@@ -1,56 +1,38 @@
-//! PHP 4, 5 and 7 code as PHP 8.3 reads it (DESIGN 3C). Two passes over the PHP files of a site: [`Facts`] collects what the files
-//! say of each other (classes, functions, constants), then [`rewrite`] changes what PHP 8 no longer parses or links, and nothing
-//! else. A file without such code is not changed, byte for byte. No line moves: a finding in the build is on the line of the source.
+//! PHP 4, 5 and 7 code as PHP 8.3 reads it (DESIGN 3C). [`Facts`] says what the files of the site say of each other, then [`rewrite`] changes
+//! what PHP 8 no longer parses or links, and nothing else. A file without such code is not changed, byte for byte. No line moves: a
+//! finding in the build is on the line of the source. A place that needs a person is in the list of `review.rs`.
 //!
 //! | Old | In the build |
 //! |---|---|
-//! | `$s{0}`, also in a string (`"{$s{0}}"`) | `$s[0]` |
-//! | `$row[name]` (a word that is no constant) | `$row['name']` |
+//! | `$s{0}`, `f(){0}`, also in a string (`"{$s{0}}"`) | `$s[0]` |
+//! | `$row[name]` (a word that is no constant), `"${row[name]}"` | `$row['name']` |
 //! | `(real)` | `(float)` |
 //! | `=& new X`, `f(&$x)` | `= new X`, `f($x)` |
+//! | `call_user_func('f', &$x)` | `call_user_func_array('f', array(&$x))` |
 //! | `implode($list, ',')` | `implode(',', $list)` |
 //! | `class A { function A($x) {} }` | `__construct`, and `A` calls it |
-//! | `$HTTP_SESSION_VARS` | `$_SESSION` |
-//! | `function __autoload($c)` | registered with `spl_autoload_register` |
+//! | `parent::A()`, `A::A()` in a class below `A` | `parent::__construct()`, `A::__construct()` |
+//! | `$HTTP_SESSION_VARS`, where it is the global one | `$_SESSION` |
+//! | `function __autoload($c)` | `azl_autoload`, registered with `spl_autoload_register` |
+//! | `parse_str($text);` | its variables made with `extract` |
 //! | `a ? b : c ? d : e` | `(a ? b : c) ? d : e`, as PHP 7 read it |
-//! | `A::f()` with `function f()` that uses no `$this` | `static function f()` |
+//! | `A::f()` with a `function f()` that needs no object | `static function f()` |
 //! | `#[2005] a comment` | `# [2005] a comment`: PHP 8 has attributes there |
 //! | `function f($a, $a)` | the first one gets another name: the last one counted |
 //! | a method with fewer or stricter parameters than the one it replaces | the missing ones, with a default |
+//! | `if (...) { function split() ... }` | only when the build has none |
 //!
 //! With `--lenient`, `count`, `strlen`, `in_array`, `array_key_exists` and `implode` with an argument that is not surely of the right
 //! type go to `\azl\lenient\...` (`compat/azl-compat.php`), which answers as PHP 7 did.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{
+    facts::{find, in_braces, is_call, Facts, Wanted, SHIMS},
     outline::{before, ident, op, outline, var, word, Function, Kind, Outline},
     phpscan::{lex_code, lex_full, Tok, Token},
     values::{is_list, Values},
 };
-
-/// What `compat/azl-compat.php` brings back.
-pub static SHIMS: [&str; 78] = [
-    "create_function", "each", "ereg", "ereg_replace", "eregi", "eregi_replace", "get_magic_quotes_gpc", "get_magic_quotes_runtime", "is_real", "magic_quotes_runtime", "money_format", "mysql",
-    "mysql_affected_rows", "mysql_client_encoding", "mysql_close", "mysql_connect", "mysql_create_db", "mysql_data_seek", "mysql_db_name", "mysql_db_query", "mysql_dbname", "mysql_drop_db",
-    "mysql_errno", "mysql_error", "mysql_escape_string", "mysql_fetch_array", "mysql_fetch_assoc", "mysql_fetch_field", "mysql_fetch_lengths", "mysql_fetch_object", "mysql_fetch_row",
-    "mysql_field_flags", "mysql_field_len", "mysql_field_name", "mysql_field_seek", "mysql_field_table", "mysql_field_type", "mysql_fieldflags", "mysql_fieldlen", "mysql_fieldname",
-    "mysql_fieldtable", "mysql_fieldtype", "mysql_free_result", "mysql_freeresult", "mysql_get_client_info", "mysql_get_host_info", "mysql_get_proto_info", "mysql_get_server_info", "mysql_info",
-    "mysql_insert_id", "mysql_list_dbs", "mysql_list_fields", "mysql_list_processes", "mysql_list_tables", "mysql_listdbs", "mysql_listfields", "mysql_listtables", "mysql_num_fields",
-    "mysql_num_rows", "mysql_numfields", "mysql_numrows", "mysql_pconnect", "mysql_ping", "mysql_query", "mysql_real_escape_string", "mysql_result", "mysql_select_db", "mysql_selectdb",
-    "mysql_set_charset", "mysql_stat", "mysql_table_name", "mysql_tablename", "mysql_thread_id", "mysql_unbuffered_query", "set_magic_quotes_runtime", "split", "spliti", "sql_regcase",
-];
-
-/// The variables that PHP 5.4 removed, and what each is now. The one of the session is not here: `session_start` makes a new
-/// `$_SESSION`, so its name is changed in the code.
-pub static LONG_ARRAYS: [(&str, &str); 6] = [
-    ("HTTP_GET_VARS", "_GET"),
-    ("HTTP_POST_VARS", "_POST"),
-    ("HTTP_COOKIE_VARS", "_COOKIE"),
-    ("HTTP_SERVER_VARS", "_SERVER"),
-    ("HTTP_ENV_VARS", "_ENV"),
-    ("HTTP_POST_FILES", "_FILES"),
-];
 
 /// The built-ins of `--lenient`, and the function that answers for each.
 static LENIENT: [(&str, &str); 7] = [
@@ -63,338 +45,8 @@ static LENIENT: [(&str, &str); 7] = [
     ("join", "implode"),
 ];
 
-/// Built-ins that call a function by the name they are given.
-static TAKE_NAMES: [&str; 16] = [
-    "array_map", "array_walk", "array_walk_recursive", "array_filter", "array_reduce", "usort", "uasort", "uksort", "call_user_func", "call_user_func_array", "preg_replace_callback", "register_shutdown_function", "set_error_handler",
-    "ob_start", "is_callable", "array_udiff",
-];
-
-/// The most files, classes and constants that are kept in mind.
-const MAX_NAMES: usize = 200_000;
-/// The most classes of one name that are kept (copies of a file in several folders).
-const MAX_SAME_NAME: usize = 16;
 /// The most passes over one file: a chain of ternaries or of nested old calls needs one for each level.
 const MAX_PASSES: usize = 24;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Method {
-    pub name: String,
-    pub is_static: bool,
-    pub is_private: bool,
-    pub required: usize,
-    pub total: usize,
-    pub variadic: bool,
-    pub by_ref: Vec<bool>,
-    pub uses_this: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClassFact {
-    pub parents: Vec<String>,
-    pub is_class: bool,
-    pub methods: Vec<Method>,
-    /// The constructor is the method with the name of the class (PHP 4).
-    pub old_constructor: bool,
-}
-
-/// What the files of a site say of each other. Names are in lower case. The classes of a file with a `namespace` are not in it: such
-/// code is of PHP 5.3 or later, a name without its namespace says little, and nothing here changes its classes.
-#[derive(Clone, Debug, Default)]
-pub struct Facts {
-    pub classes: HashMap<String, Vec<ClassFact>>,
-    /// Each method name, and the class that has it when only one does.
-    method_in: HashMap<String, Option<String>>,
-    /// The functions of the site and which parameters they take by reference.
-    pub functions: HashMap<String, Vec<bool>>,
-    /// As written: a constant has one spelling.
-    pub constants: HashSet<String>,
-    /// `define($name, ...)`: a constant may have any name.
-    pub any_constant: bool,
-    /// The shims that the site calls or names in a string.
-    pub shims: BTreeSet<String>,
-    /// Functions with the name of a shim that the site defines itself, without a look whether it is there.
-    pub own_shims: BTreeSet<String>,
-    pub long_arrays: BTreeSet<String>,
-    /// Methods that are called as `Class::method` from outside the class.
-    pub static_calls: HashSet<(String, String)>,
-    /// `self::callee()` in a method: the class, the method, the callee.
-    self_calls: HashSet<(String, String, String)>,
-    /// The site calls mysqli itself, and names none of its exceptions.
-    pub mysqli: bool,
-    pub mysqli_throws: bool,
-    /// The site has code that only PHP 8 reads, so it ran there: a method with the name of its class is no constructor.
-    pub is_php_8: bool,
-}
-
-fn uses_this(source: &[u8], tokens: &[Token], inner: &[(usize, usize)], body: Option<(usize, usize)>) -> bool {
-    let Some((from, to)) = body else { return true };
-    let this = |at: usize| var(tokens, at) == Some("this") || word(tokens, at, "parent") || matches!(&tokens[at].tok, Tok::Str(None)) && find(&source[tokens[at].start..tokens[at].end], b"$this");
-    let code = |name: &str| (from..to).any(|at| word(tokens, at, name) && is_call(tokens, at));
-    // `compact('a', 'b')` reads the variables it names; one that is not written out may be `this`.
-    let packs = |at: usize| {
-        word(tokens, at, "compact") && is_call(tokens, at) && {
-            let mut next = at + 2;
-            while matches!(tokens.get(next).map(|token| &token.tok), Some(Tok::Str(Some(name))) if name != "this") && op(tokens, next + 1, ",") {
-                next += 2;
-            }
-            !(matches!(tokens.get(next).map(|token| &token.tok), Some(Tok::Str(Some(name))) if name != "this") && op(tokens, next + 1, ")"))
-        }
-    };
-    (from..to).any(|at| this(at) || packs(at)) || code("get_defined_vars") || code("eval") || inner.iter().any(|&(start, end)| start > tokens[from].start && end < tokens[to].end && find(&source[start..end], b"$this"))
-}
-
-fn find(hay: &[u8], needle: &[u8]) -> bool {
-    hay.windows(needle.len()).any(|window| window == needle)
-}
-
-/// Whether the word at `at` is called as a function: no method, no definition, no `new`.
-pub(super) fn is_call(tokens: &[Token], at: usize) -> bool {
-    let last = before(at, 1);
-    let named = op(tokens, last, "->") || op(tokens, last, "::") || word(tokens, last, "function") || word(tokens, last, "new") || (op(tokens, last, "&") && word(tokens, before(at, 2), "function"));
-    // `\split(...)` is the function, `Name\split(...)` is not.
-    let foreign = op(tokens, last, "\\") && ident(tokens, before(at, 2)).is_some_and(|name| !["return", "echo", "print", "and", "or", "xor", "case", "else", "new"].contains(&name.to_ascii_lowercase().as_str()));
-    op(tokens, at + 1, "(") && !named && !foreign
-}
-
-impl Facts {
-    /// Reads one file.
-    pub fn add(&mut self, source: &[u8]) {
-        let lexed = lex_full(source, true);
-        let tokens = &lexed.tokens;
-        let shape = outline(tokens);
-        let mut own: Vec<Vec<&Function>> = vec![Vec::new(); shape.classes.len()];
-        for function in &shape.functions {
-            if let Some(class) = function.class {
-                own[class].push(function);
-            }
-        }
-        for (class, functions) in shape.classes.iter().zip(own) {
-            if class.name.is_empty() || shape.namespaced || self.classes.len() >= MAX_NAMES {
-                continue;
-            }
-            let methods: Vec<Method> = functions
-                .into_iter()
-                .filter_map(|function| {
-                    Some(Method {
-                        name: function.name.as_ref()?.to_ascii_lowercase(),
-                        is_static: function.is_static,
-                        is_private: function.is_private,
-                        required: function.required(),
-                        total: function.params.iter().filter(|param| !param.variadic).count(),
-                        variadic: function.params.iter().any(|param| param.variadic),
-                        by_ref: function.params.iter().map(|param| param.by_ref).collect(),
-                        uses_this: uses_this(source, tokens, &lexed.inner, function.body),
-                    })
-                })
-                .collect();
-            let name = class.name.to_ascii_lowercase();
-            let old_constructor = class.kind == Kind::Class && has_old_constructor(&name, &methods);
-            let parents = class.extends.iter().chain(&class.implements).map(|parent| parent.to_ascii_lowercase()).collect();
-            for method in &methods {
-                match self.method_in.get_mut(&method.name) {
-                    Some(class) if class.as_ref() != Some(&name) => *class = None,
-                    Some(_) => {}
-                    None => {
-                        self.method_in.insert(method.name.clone(), Some(name.clone()));
-                    }
-                }
-            }
-            let known = self.classes.entry(name).or_default();
-            if known.len() < MAX_SAME_NAME {
-                known.push(ClassFact { parents, is_class: class.kind == Kind::Class, methods, old_constructor });
-            }
-        }
-        self.is_php_8 |= has_php_8(source, tokens, &shape);
-        let guarded: HashSet<String> = (0..tokens.len())
-            .filter(|&at| word(tokens, at, "function_exists"))
-            .filter_map(|at| if let Some(Tok::Str(Some(name))) = tokens.get(at + 2).map(|token| &token.tok) { Some(name.to_ascii_lowercase()) } else { None })
-            .collect();
-        for function in shape.functions.iter().filter(|function| shape.class_at(function.word).is_none()) {
-            let Some(name) = function.name.as_ref().map(|name| name.to_ascii_lowercase()) else { continue };
-            if !shape.namespaced && SHIMS.contains(&name.as_str()) && !guarded.contains(&name) {
-                self.own_shims.insert(name.clone());
-            }
-            if self.functions.len() < MAX_NAMES {
-                self.functions.insert(name, function.params.iter().map(|param| param.by_ref).collect());
-            }
-        }
-        // The variables that are called: `$f = 'split'; $f(...)`.
-        let called: HashSet<&str> = (0..tokens.len()).filter(|&at| op(tokens, at + 1, "(")).filter_map(|at| var(tokens, at)).collect();
-        // The open round brackets, and whether each is of a function that takes the name of another one.
-        let mut calls: Vec<(usize, bool)> = Vec::new();
-        for (at, token) in tokens.iter().enumerate() {
-            while calls.last().is_some_and(|(close, _)| *close <= at) {
-                calls.pop();
-            }
-            match &token.tok {
-                Tok::Op("(") => calls.push((shape.pair[at].unwrap_or(tokens.len()), ident(tokens, before(at, 1)).is_some_and(|name| TAKE_NAMES.iter().any(|known| name.eq_ignore_ascii_case(known))))),
-                // `[$this, 'split']` is a method.
-                Tok::Op("[") => calls.push((shape.pair[at].unwrap_or(tokens.len()), false)),
-                Tok::Ident(name) => self.add_word(tokens, &shape, at, name, &guarded),
-                Tok::Var(name) if LONG_ARRAYS.iter().any(|(old, _)| old == name) => {
-                    self.long_arrays.insert(name.clone());
-                }
-                // A function by its name: array_map('mysql_escape_string', $list).
-                Tok::Str(Some(text)) if SHIMS.contains(&text.to_ascii_lowercase().as_str()) => {
-                    let by_variable = op(tokens, before(at, 1), "=") && var(tokens, before(at, 2)).is_some_and(|name| called.contains(name));
-                    if by_variable || calls.last().is_some_and(|(_, takes)| *takes) {
-                        self.shims.insert(text.to_ascii_lowercase());
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    fn add_word(&mut self, tokens: &[Token], shape: &Outline, at: usize, name: &str, guarded: &HashSet<String>) {
-        let lower = name.to_ascii_lowercase();
-        self.mysqli_throws |= lower == "mysqli_sql_exception" || lower == "mysqli_report";
-        if lower == "define" && is_call(tokens, at) {
-            match tokens.get(at + 2).map(|token| &token.tok) {
-                Some(Tok::Str(Some(constant))) if op(tokens, at + 3, ",") && self.constants.len() < MAX_NAMES => {
-                    self.constants.insert(constant.trim_start_matches('\\').rsplit('\\').next().unwrap_or("").to_string());
-                }
-                _ => self.any_constant = true,
-            }
-        } else if lower == "defined" && is_call(tokens, at) {
-            // Code that asks for the constant reads it as one.
-            if let Some(Tok::Str(Some(constant))) = tokens.get(at + 2).map(|token| &token.tok).filter(|_| self.constants.len() < MAX_NAMES) {
-                self.constants.insert(constant.clone());
-            }
-        } else if lower == "const" {
-            let mut next = at + 1;
-            while let Some(constant) = ident(tokens, next).filter(|_| self.constants.len() < MAX_NAMES) {
-                if op(tokens, next + 1, "=") {
-                    self.constants.insert(constant.to_string());
-                }
-                next += 1;
-            }
-        } else if op(tokens, at + 1, "::") && ident(tokens, at + 2).is_some() && op(tokens, at + 3, "(") {
-            let method = ident(tokens, at + 2).unwrap_or("").to_ascii_lowercase();
-            if lower == "self" || lower == "static" {
-                let here = shape.class_at(at).filter(|class| !class.name.is_empty() && !shape.namespaced && self.self_calls.len() < MAX_NAMES);
-                if let (Some(class), Some(caller)) = (here, shape.function_at(at).and_then(|function| function.name.as_ref())) {
-                    self.self_calls.insert((class.name.to_ascii_lowercase(), caller.to_ascii_lowercase(), method));
-                }
-            } else if lower != "parent" && !(op(tokens, before(at, 1), "\\") && ident(tokens, before(at, 2)).is_some()) && !shape.namespaced && shape.class_at(at).map_or(true, |class| !class.name.eq_ignore_ascii_case(name) || shape.function_at(at).is_some_and(|function| function.is_static)) && self.static_calls.len() < MAX_NAMES {
-                self.static_calls.insert((lower, method));
-            }
-        } else if is_call(tokens, at) {
-            if SHIMS.contains(&lower.as_str()) {
-                // Code that asks whether the function is there runs without it; but without mysql_* it says that the server is wrong.
-                if !guarded.contains(&lower) || lower.starts_with("mysql") {
-                    self.shims.insert(lower);
-                }
-            } else if lower.starts_with("mysqli_") {
-                self.mysqli = true;
-            }
-        } else if lower == "mysqli" && word(tokens, before(at, 1), "new") {
-            self.mysqli = true;
-        }
-    }
-
-    fn class(&self, name: &str) -> impl Iterator<Item = &ClassFact> {
-        self.classes.get(name).into_iter().flatten()
-    }
-
-    /// The names of all classes above `name`, at most 64.
-    #[must_use]
-    pub fn above(&self, name: &str) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        let mut next = vec![name.to_string()];
-        while let Some(name) = next.pop() {
-            for parent in self.class(&name).flat_map(|class| &class.parents) {
-                if out.len() < 64 && !out.contains(parent) {
-                    out.push(parent.clone());
-                    next.push(parent.clone());
-                }
-            }
-        }
-        out
-    }
-
-    /// The method `name` of the class or of one above it.
-    #[must_use]
-    pub fn method(&self, class: &str, name: &str) -> Option<(String, &Method)> {
-        std::iter::once(class.to_string()).chain(self.above(class)).find_map(|class| self.class(&class).flat_map(|fact| &fact.methods).find(|method| method.name == name).map(|method| (class.clone(), method)))
-    }
-
-    fn has_old_constructor(&self, class: &str) -> bool {
-        !self.is_php_8 && self.class(class).any(|class| class.old_constructor)
-    }
-
-    /// The methods with the names that a class above has too, for each class: built once, for the methods that become static.
-    #[must_use]
-    pub fn made_static(&self) -> HashSet<(String, String)> {
-        // A method that another class of the same family declares too stays as it is: static and not static do not mix.
-        let mut families: BTreeMap<(&str, &str), usize> = BTreeMap::new();
-        for (name, facts) in &self.classes {
-            let above = self.above(name);
-            for method in facts.iter().flat_map(|fact| &fact.methods) {
-                *families.entry((name.as_str(), method.name.as_str())).or_default() += 1;
-                for parent in &above {
-                    if let Some((parent, _)) = self.classes.get_key_value(parent) {
-                        *families.entry((parent.as_str(), method.name.as_str())).or_default() += 1;
-                        *families.entry((name.as_str(), method.name.as_str())).or_default() += usize::from(self.class(parent).any(|class| class.methods.iter().any(|other| other.name == method.name)));
-                    }
-                }
-            }
-        }
-        // From a method without an object, `self::f()` has none either: the calls of a method follow it.
-        let mut follow: HashMap<(&str, &str), Vec<&str>> = HashMap::new();
-        let mut next: Vec<(String, String)> = self.static_calls.iter().cloned().collect();
-        for (class, caller, callee) in &self.self_calls {
-            follow.entry((class.as_str(), caller.as_str())).or_default().push(callee.as_str());
-            if self.class(class).flat_map(|fact| &fact.methods).any(|method| method.name == *caller && method.is_static) {
-                next.push((class.clone(), callee.clone()));
-            }
-        }
-        let mut out = HashSet::new();
-        while let Some((class, name)) = next.pop() {
-            let Some((owner, method)) = self.method(&class, &name) else { continue };
-            let whole = self.class(&owner).all(|fact| fact.is_class && fact.parents.iter().all(|parent| self.classes.contains_key(parent)));
-            if !method.is_static && !method.uses_this && whole && families.get(&(owner.as_str(), name.as_str())) == Some(&1) && out.insert((owner.clone(), name.clone())) {
-                next.extend(follow.get(&(owner.as_str(), name.as_str())).into_iter().flatten().map(|callee| (owner.clone(), (*callee).to_string())));
-            }
-        }
-        out
-    }
-
-    /// The signature that a method has to accept, from the classes above: the fewest required and the most parameters.
-    fn wanted(&self, class: &str, method: &str, own: (usize, usize)) -> Option<(usize, usize)> {
-        let mut out: Option<(usize, usize)> = None;
-        for parent in self.above(class) {
-            let known: Vec<&Method> = self.class(&parent).flat_map(|fact| &fact.methods).filter(|known| known.name == method && !known.is_private).collect();
-            // Of several classes with the name of the parent, one is loaded: when the method fits one of them, that one is taken.
-            if known.iter().any(|known| own.0 <= known.required && own.1 >= known.total) {
-                continue;
-            }
-            for known in known {
-                let (required, total) = out.unwrap_or((usize::MAX, 0));
-                out = Some((required.min(known.required), total.max(known.total)));
-            }
-        }
-        out
-    }
-}
-
-/// `$a?->b`, `match (...) {` and `enum Name {`: a file with one of them does not load before PHP 8.
-fn has_php_8(source: &[u8], tokens: &[Token], shape: &Outline) -> bool {
-    (0..tokens.len()).any(|at| {
-        if op(tokens, at, "->") {
-            return source.get(tokens[at].start) == Some(&b'?');
-        }
-        let last = before(at, 1);
-        if word(tokens, at, "match") && op(tokens, at + 1, "(") && !op(tokens, last, "->") && !op(tokens, last, "::") && !word(tokens, last, "function") {
-            return shape.pair[at + 1].is_some_and(|close| op(tokens, close + 1, "{"));
-        }
-        word(tokens, at, "enum") && ident(tokens, at + 1).is_some() && (op(tokens, at + 2, "{") || op(tokens, at + 2, ":")) && !op(tokens, last, "->")
-    })
-}
-
-fn has_old_constructor(class: &str, methods: &[Method]) -> bool {
-    !methods.iter().any(|method| method.name == "__construct") && methods.iter().any(|method| method.name == class && !method.is_static)
-}
 
 /// What one run needs besides the file.
 #[derive(Debug)]
@@ -408,25 +60,73 @@ pub struct Plan<'a> {
 /// How often each rewrite was made, by its name.
 pub type Counts = BTreeMap<&'static str, usize>;
 
+/// One place that changes, and the group it belongs to: a group is made whole or not at all.
+struct Edit {
+    from: usize,
+    to: usize,
+    /// Bytes, not text: old sites are often in ISO 8859-1, and what moves has to stay what it is.
+    text: Vec<u8>,
+    group: usize,
+}
+
 struct Edits<'a> {
     source: &'a [u8],
-    /// Bytes, not text: old sites are often in ISO 8859-1, and what moves has to stay what it is.
-    list: Vec<(usize, usize, Vec<u8>)>,
-    counts: Counts,
+    list: Vec<Edit>,
+    /// The name of each group.
+    groups: Vec<&'static str>,
 }
 
 impl Edits<'_> {
+    /// The first place of a new group.
     fn push(&mut self, what: &'static str, from: usize, to: usize, text: impl Into<Vec<u8>>) {
-        self.list.push((from, to, text.into()));
-        *self.counts.entry(what).or_default() += 1;
+        self.groups.push(what);
+        self.part(from, to, text);
     }
 
+    /// One more place of the last group.
     fn part(&mut self, from: usize, to: usize, text: impl Into<Vec<u8>>) {
-        self.list.push((from, to, text.into()));
+        let group = self.groups.len().saturating_sub(1);
+        self.list.push(Edit { from, to, text: text.into(), group });
     }
 
     fn slice(&self, from: usize, to: usize) -> Vec<u8> {
         self.source[from..to].to_vec()
+    }
+
+    /// The source with the groups that have no place in common with an earlier one, how often each kind was made, and whether one was left out.
+    fn apply(mut self) -> (Vec<u8>, Counts, bool) {
+        self.list.sort_by_key(|edit| (edit.from, edit.to, edit.group));
+        let mut out: HashSet<usize> = HashSet::new();
+        loop {
+            let (mut at, mut last, mut found) = (0, usize::MAX, None);
+            for edit in self.list.iter().filter(|edit| !out.contains(&edit.group)) {
+                if edit.from < at && edit.group != last {
+                    found = Some(edit.group.max(last));
+                    break;
+                }
+                if edit.to > at {
+                    (at, last) = (edit.to, edit.group);
+                }
+            }
+            match found {
+                Some(group) => out.insert(group),
+                None => break,
+            };
+        }
+        let mut counts = Counts::new();
+        for (group, what) in self.groups.iter().enumerate().filter(|(group, _)| !out.contains(group)) {
+            let _ = group;
+            *counts.entry(*what).or_default() += 1;
+        }
+        let mut text = Vec::with_capacity(self.source.len() + self.list.len() * 8);
+        let mut at = 0;
+        for edit in self.list.iter().filter(|edit| !out.contains(&edit.group)) {
+            text.extend_from_slice(&self.source[at.min(edit.from)..edit.from]);
+            text.extend_from_slice(&edit.text);
+            at = edit.to.max(at);
+        }
+        text.extend_from_slice(&self.source[at..]);
+        (text, counts, !out.is_empty())
     }
 }
 
@@ -441,55 +141,56 @@ pub fn rewrite(source: &[u8], plan: &Plan<'_>, counts: &mut Counts) -> Option<Ve
         if lexed.capped {
             return None;
         }
-        let shape = outline(&lexed.tokens);
-        let mut edits = Edits { source: bytes, list: Vec::new(), counts: Counts::new() };
+        let tokens = &lexed.tokens;
+        let shape = outline(tokens);
+        let mut edits = Edits { source: bytes, list: Vec::new(), groups: Vec::new() };
         if first {
-            simple(&lexed.tokens, &shape, 0, plan, &mut edits, false);
+            let session = session_scope(tokens, &shape);
+            simple(tokens, &shape, 0, plan, &mut edits, &|at| session(at));
+            // The token of the string that a place is in.
+            let around = |place: usize| tokens.partition_point(|token| token.start <= place).saturating_sub(1);
             for &(from, to) in &lexed.inner {
                 let code = lex_code(&bytes[from..to]);
-                simple(&code.tokens, &outline(&code.tokens), from, plan, &mut edits, true);
+                let is_global = session(around(from));
+                simple(&code.tokens, &outline(&code.tokens), from, plan, &mut edits, &|_| is_global);
+            }
+            for &(from, to) in &lexed.names {
+                // `${row[name]}`: the first word is the name of the variable.
+                let code = lex_code(&bytes[from..to]).tokens;
+                if let ([Token { tok: Tok::Ident(_), .. }, open, key, close], Some(name)) = (&code[..], ident(&code, 2)) {
+                    if open.tok == Tok::Op("[") && close.tok == Tok::Op("]") {
+                        if let Some(text) = quoted_key(name, &bytes[from + key.start..from + key.end], plan.facts) {
+                            edits.push("a key without quotes", from + key.start, from + key.end, text);
+                        }
+                    }
+                }
             }
             for &at in &lexed.old_comments {
                 edits.push("#[ in a comment", at + 1, at + 1, " ");
             }
-            methods(&lexed.tokens, &shape, plan, &mut edits);
+            in_plain_strings(tokens, &lexed.inner, &session, &mut edits);
+            declarations(tokens, &shape, plan, &mut edits);
         }
         if !first || edits.list.is_empty() {
-            ordered(&lexed.tokens, &shape, plan, &mut edits);
+            ordered(tokens, &shape, plan, &mut edits);
         }
-        first = false;
         if edits.list.is_empty() {
             break;
         }
-        for (what, count) in std::mem::take(&mut edits.counts) {
+        let (text, made, left_out) = edits.apply();
+        for (what, count) in made {
             *counts.entry(what).or_default() += count;
         }
-        let list = edits.list;
-        now = Some(apply(bytes, list));
+        // What had no place beside another change gets one in the next pass.
+        first = first && left_out;
+        now = Some(text);
     }
     now
 }
 
-/// The source with the edits made; of two that overlap, the first one counts.
-fn apply(source: &[u8], mut list: Vec<(usize, usize, Vec<u8>)>) -> Vec<u8> {
-    list.sort_by_key(|(from, to, _)| (*from, *to));
-    let mut out = Vec::with_capacity(source.len() + list.len() * 8);
-    let mut at = 0;
-    for (from, to, text) in list {
-        if from < at {
-            continue;
-        }
-        out.extend_from_slice(&source[at..from]);
-        out.extend_from_slice(&text);
-        at = to;
-    }
-    out.extend_from_slice(&source[at..]);
-    out
-}
-
 /// Words in front of a `(` that is no call.
-static NO_CALL: [&str; 33] = [
-    "array", "list", "function", "fn", "use", "if", "elseif", "while", "for", "foreach", "switch", "isset", "empty", "unset", "return", "echo", "print", "and", "or", "xor", "catch", "match", "declare", "exit", "die", "include",
+static NO_CALL: [&str; 34] = [
+    "class", "array", "list", "function", "fn", "use", "if", "elseif", "while", "for", "foreach", "switch", "isset", "empty", "unset", "return", "echo", "print", "and", "or", "xor", "catch", "match", "declare", "exit", "die", "include",
     "include_once", "require", "require_once", "case", "else", "clone", "instanceof",
 ];
 
@@ -510,36 +211,114 @@ fn quoted_key(name: &str, raw: &[u8], facts: &Facts) -> Option<Vec<u8>> {
     Some(if small && !facts.any_constant { quoted } else { [&b"(defined("[..], &quoted, b") ? constant(", &quoted, b") : ", &quoted, b")"].concat() })
 }
 
-/// The rewrites that need no order: each touches tokens of its own.
-fn simple(tokens: &[Token], shape: &Outline, base: usize, plan: &Plan<'_>, edits: &mut Edits<'_>, in_string: bool) {
-    // The closing braces of old offsets: `$a{0}{1}`.
-    let mut offsets: HashSet<usize> = HashSet::new();
-    // The open round brackets: whether each is a call, its name, and the argument that is read.
-    let mut calls: Vec<(usize, Option<String>, bool, usize)> = Vec::new();
+/// Whether `$HTTP_SESSION_VARS` at a token is the global one: outside of functions, or in one that says `global $HTTP_SESSION_VARS`.
+/// Anywhere else it is a variable like others.
+fn session_scope<'a>(tokens: &'a [Token], shape: &'a Outline) -> impl Fn(usize) -> bool + 'a {
+    let mut named: HashSet<usize> = HashSet::new();
+    for at in (0..tokens.len()).filter(|&at| word(tokens, at, "global")) {
+        let mut next = at + 1;
+        while let Some(name) = var(tokens, next) {
+            if let (true, Some(function)) = (name == "HTTP_SESSION_VARS", shape.function_at(at)) {
+                named.insert(function.word);
+            }
+            next += if op(tokens, next + 1, ",") { 2 } else { break };
+        }
+    }
+    move |at| shape.function_at(at).map_or(true, |function| named.contains(&function.word))
+}
+
+/// `"Hello $HTTP_SESSION_VARS[user]"`: the name inside a string, outside of the code that is read on its own.
+fn in_plain_strings(tokens: &[Token], inner: &[(usize, usize)], session: &dyn Fn(usize) -> bool, edits: &mut Edits<'_>) {
+    let name = b"$HTTP_SESSION_VARS";
+    for (at, token) in tokens.iter().enumerate().filter(|(_, token)| token.tok == Tok::Str(None)) {
+        let text = &edits.source[token.start..token.end];
+        if !find(text, name) || !session(at) {
+            continue;
+        }
+        let places: Vec<usize> = text.windows(name.len()).enumerate().filter(|(place, window)| window == name && !text[..*place].ends_with(b"\\") && !text.get(place + name.len()).is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')).map(|(place, _)| token.start + place).collect();
+        for place in places {
+            if !inner.iter().any(|&(from, to)| from <= place && place < to) {
+                edits.push("$HTTP_SESSION_VARS", place, place + name.len(), "$_SESSION");
+            }
+        }
+    }
+}
+
+/// An open bracket on the way through the tokens.
+struct Frame {
+    close: usize,
+    /// The word before the bracket, in lower case.
+    name: Option<String>,
+    /// The bracket is of a call (of a function, a method, a variable or `new`).
+    called: bool,
+    /// The bracket is of the parameters of a declaration.
+    defines: bool,
+    /// The references in it stay.
+    keeps: bool,
+}
+
+/// The rewrites that need no order: each touches tokens of its own. `is_global`: see [`session_scope`].
+fn simple(tokens: &[Token], shape: &Outline, base: usize, plan: &Plan<'_>, edits: &mut Edits<'_>, is_global: &dyn Fn(usize) -> bool) {
+    // The closing brackets that an old offset may follow: of offsets (`$a{0}{1}`), of calls (`f(){0}`), of names (`$o->{'s'}{0}`).
+    let mut holders: HashSet<usize> = HashSet::new();
+    let mut frames: Vec<Frame> = Vec::new();
     for (at, token) in tokens.iter().enumerate() {
-        while calls.last().is_some_and(|(close, ..)| *close <= at) {
-            calls.pop();
+        while frames.last().is_some_and(|frame| frame.close <= at) {
+            frames.pop();
         }
         let (start, end) = (base + token.start, base + token.end);
         let last = before(at, 1);
+        let far = tokens.len();
+        let holds = |holders: &HashSet<usize>| var(tokens, last).is_some() || op(tokens, last, "]") || holders.contains(&last) || (ident(tokens, last).is_some() && op(tokens, before(at, 2), "->"));
         match &token.tok {
             Tok::Op("(") => {
                 let name = ident(tokens, last).map(str::to_ascii_lowercase);
-                let defines = word(tokens, before(at, 2), "function") || op(tokens, before(at, 2), "&") && word(tokens, before(at, 3), "function");
+                let defines = word(tokens, before(at, 2), "function") || (op(tokens, before(at, 2), "&") && word(tokens, before(at, 3), "function")) || name.as_deref().is_some_and(|name| name == "function" || name == "fn");
+                let member = op(tokens, before(at, 2), "->") || op(tokens, before(at, 2), "::");
+                let made = word(tokens, before(at, 2), "new");
                 let called = match &name {
-                    Some(name) => !defines && (!NO_CALL.contains(&name.as_str()) || op(tokens, before(at, 2), "->") || op(tokens, before(at, 2), "::")),
-                    None => var(tokens, last).is_some() || op(tokens, last, "]") || op(tokens, last, "}"),
+                    Some(name) => !defines && (!NO_CALL.contains(&name.as_str()) || member),
+                    None => var(tokens, last).is_some() || op(tokens, last, "]") || op(tokens, last, "}") || op(tokens, last, ")") && holders.contains(&last),
                 };
-                let plain = called && !op(tokens, before(at, 2), "->") && !op(tokens, before(at, 2), "::") && !word(tokens, before(at, 2), "new");
-                calls.push((shape.pair[at].unwrap_or(tokens.len()), name.filter(|_| plain), called, 0));
-                if word(tokens, at + 1, "real") && op(tokens, at + 2, ")") && edits.source[base + tokens[at].end..base + tokens[at + 1].start].iter().chain(&edits.source[base + tokens[at + 1].end..base + tokens[at + 2].start]).all(|byte| matches!(byte, b' ' | b'\t')) {
+                let mut keeps = false;
+                if name.as_deref() == Some("call_user_func") && called && !member {
+                    // The reference reaches the function only in a list.
+                    let given = shape.arguments(tokens, at);
+                    if given.iter().skip(1).any(|&(from, _)| op(tokens, from, "&")) {
+                        keeps = true;
+                        edits.push("call_user_func('f', &$x)", base + tokens[last].start, base + tokens[last].end, "call_user_func_array");
+                        edits.part(base + tokens[given[1].0].start, base + tokens[given[1].0].start, "array(");
+                        let end = base + tokens[given[given.len() - 1].1 - 1].end;
+                        edits.part(end, end, ")");
+                    }
+                }
+                if name.as_deref() == Some("create_function") && called && !member {
+                    for (from, _) in shape.arguments(tokens, at).into_iter().filter(|&(from, to)| to == from + 1) {
+                        if let Tok::Str(Some(text)) = &tokens[from].tok {
+                            if let Some(code) = fragment(text, plan) {
+                                edits.push("code in a text for create_function", base + tokens[from].start, base + tokens[from].end, code);
+                            }
+                        }
+                    }
+                }
+                if name.as_deref() == Some("parse_str") && called && !member && shape.arguments(tokens, at).len() == 1 {
+                    let alone = matches!(tokens.get(before(at, 2)).map(|token| &token.tok), None | Some(Tok::Op(";" | "{" | "}") | Tok::Open));
+                    if let Some(close) = shape.pair[at].filter(|&close| alone && op(tokens, close + 1, ";")) {
+                        edits.push("parse_str($text)", base + tokens[close].start, base + tokens[close].start, ", $azParsed); extract($azParsed");
+                    }
+                }
+                if called && !made {
+                    holders.extend(shape.pair[at]);
+                }
+                frames.push(Frame { close: shape.pair[at].unwrap_or(far), name, called, defines, keeps });
+                let only_spaces = |from: usize, to: usize| edits.source[from..to].iter().all(|byte| matches!(byte, b' ' | b'\t'));
+                if word(tokens, at + 1, "real") && op(tokens, at + 2, ")") && only_spaces(end, base + tokens[at + 1].start) && only_spaces(base + tokens[at + 1].end, base + tokens[at + 2].start) {
                     edits.push("(real)", base + tokens[at + 1].start, base + tokens[at + 1].end, "float");
                 }
             }
             Tok::Op("[") => {
-                calls.push((shape.pair[at].unwrap_or(tokens.len()), None, false, 0));
-                let holder = var(tokens, last).is_some() || op(tokens, last, "]") || offsets.contains(&last) || ident(tokens, last).is_some() && op(tokens, before(at, 2), "->");
-                if let (true, Some(name), true) = (holder, ident(tokens, at + 1), op(tokens, at + 2, "]")) {
+                frames.push(Frame { close: shape.pair[at].unwrap_or(far), name: None, called: false, defines: false, keeps: false });
+                if let (true, Some(name), true) = (holds(&holders), ident(tokens, at + 1), op(tokens, at + 2, "]")) {
                     let (from, to) = (base + tokens[at + 1].start, base + tokens[at + 1].end);
                     if let Some(text) = quoted_key(name, &edits.source[from..to], plan.facts) {
                         edits.push("a key without quotes", from, to, text);
@@ -547,8 +326,13 @@ fn simple(tokens: &[Token], shape: &Outline, base: usize, plan: &Plan<'_>, edits
                 }
             }
             Tok::Op("{") => {
-                calls.push((shape.pair[at].unwrap_or(tokens.len()), None, false, 0));
-                let holder = var(tokens, last).is_some() || op(tokens, last, "]") || offsets.contains(&last) || ident(tokens, last).is_some() && op(tokens, before(at, 2), "->");
+                frames.push(Frame { close: shape.pair[at].unwrap_or(far), name: None, called: false, defines: false, keeps: false });
+                if op(tokens, last, "->") || op(tokens, last, "$") {
+                    // `$o->{'name'}`, `${'name'}`: an offset may follow.
+                    holders.extend(shape.pair[at]);
+                    continue;
+                }
+                let holder = holds(&holders) || matches!(tokens.get(last).map(|token| &token.tok), Some(Tok::Str(_)));
                 let Some(close) = shape.pair[at].filter(|&close| holder && close > at + 1) else { continue };
                 // An offset is one expression; the hooks of a property (`$x { get; }`) are not.
                 let mut index = at + 1;
@@ -560,44 +344,65 @@ fn simple(tokens: &[Token], shape: &Outline, base: usize, plan: &Plan<'_>, edits
                 }
                 edits.push("an offset in braces", start, end, "[");
                 edits.part(base + tokens[close].start, base + tokens[close].end, "]");
-                offsets.insert(close);
-            }
-            Tok::Op(",") => {
-                if let Some((_, _, _, index)) = calls.last_mut() {
-                    *index += 1;
-                }
+                holders.insert(close);
             }
             Tok::Var(name) if name == "HTTP_SESSION_VARS" => {
-                // `global $_SESSION` is an error, and the old line does nothing.
+                // `global $_SESSION` is an error, and the old line does nothing. As a parameter, or unset, it is a variable like others.
                 let mut first = at;
                 while op(tokens, before(first, 1), ",") && var(tokens, before(first, 2)).is_some() && at - first < 128 {
                     first -= 2;
                 }
-                if !word(tokens, before(first, 1), "global") {
+                let whole = op(tokens, at + 1, ")") || op(tokens, at + 1, ",");
+                let its_own = frames.last().is_some_and(|frame| frame.defines || (frame.name.as_deref() == Some("unset") && whole));
+                if !word(tokens, before(first, 1), "global") && !its_own && is_global(at) {
                     edits.push("$HTTP_SESSION_VARS", start, end, "$_SESSION");
                 }
             }
+            Tok::Str(Some(name)) if name == "HTTP_SESSION_VARS" && op(tokens, last, "[") && var(tokens, before(at, 2)) == Some("GLOBALS") => {
+                edits.push("$HTTP_SESSION_VARS", start, end, "'_SESSION'");
+            }
             Tok::Op("&") if word(tokens, at + 1, "new") => edits.push("=& new", start, end, ""),
-            Tok::Op("&") if (op(tokens, last, "(") || op(tokens, last, ",")) && (var(tokens, at + 1).is_some() || op(tokens, at + 1, "$")) => {
-                if calls.last().is_some_and(|(_, _, called, _)| *called) {
+            Tok::Op("&") if (op(tokens, last, "(") || op(tokens, last, ",")) && (var(tokens, at + 1).is_some() || op(tokens, at + 1, "$") || (ident(tokens, at + 1).is_some() && op(tokens, at + 2, "::"))) => {
+                if frames.last().is_some_and(|frame| frame.called && !frame.keeps) {
                     edits.push("f(&$x)", start, end, "");
                 }
             }
-            Tok::Ident(name) if name.eq_ignore_ascii_case("__autoload") && op(tokens, at + 1, "(") && !op(tokens, last, "->") && !op(tokens, last, "::") && !in_string => {
-                if word(tokens, last, "function") {
-                    if shape.class_at(at).is_some() {
-                        continue;
-                    }
-                    edits.push("__autoload", base + tokens[last].start, base + tokens[last].start, "spl_autoload_register(static function ($azName) { azl_autoload($azName); }); ");
+            Tok::Str(Some(name)) if name.eq_ignore_ascii_case("__autoload") => {
+                let asks = ["spl_autoload_register", "spl_autoload_unregister", "function_exists", "is_callable", "call_user_func"];
+                if frames.last().and_then(|frame| frame.name.as_deref()).is_some_and(|name| asks.contains(&name)) {
+                    edits.push("__autoload", start, end, "'azl_autoload'");
                 }
-                edits.part(start, end, "azl_autoload");
             }
-            // `parent::Name(...)`: the constructor of the class above, which has its new name.
-            Tok::Ident(name) if op(tokens, last, "::") && op(tokens, at + 1, "(") && plan.facts.has_old_constructor(&name.to_ascii_lowercase()) => {
-                let by_parent = word(tokens, before(at, 2), "parent");
-                let by_name = word(tokens, before(at, 2), name) && shape.class_at(at).is_some_and(|class| plan.facts.above(&class.name.to_ascii_lowercase()).iter().any(|above| name.eq_ignore_ascii_case(above)));
-                if by_parent || by_name {
+            Tok::Ident(name) if name.eq_ignore_ascii_case("__autoload") && op(tokens, at + 1, "(") && !op(tokens, last, "->") && !op(tokens, last, "::") => {
+                if !word(tokens, last, "function") {
+                    edits.push("__autoload", start, end, "azl_autoload");
+                    continue;
+                }
+                let Some(function) = shape.functions.iter().find(|function| function.at == at && shape.class_at(at).is_none()) else { continue };
+                let Some((_, close)) = function.body else { continue };
+                edits.push("__autoload", start, end, "azl_autoload");
+                // PHP 5 knew a function at the top of a file from its first line on.
+                let opened = matches!(tokens.first(), Some(token) if token.tok == Tok::Open) && !edits.source[base + tokens[0].start..base + tokens[0].end].ends_with(b"=") && !word(tokens, 1, "namespace") && !word(tokens, 1, "declare");
+                let place = if frames.is_empty() && opened { base + tokens[0].end } else { base + tokens[close].end };
+                edits.part(place, place, " spl_autoload_register('azl_autoload');");
+            }
+            // `parent::Name(...)`, `Name::Name(...)`: the constructor of a class above, which has its new name.
+            Tok::Ident(name) if op(tokens, last, "::") && op(tokens, at + 1, "(") && !shape.namespaced => {
+                let lower = name.to_ascii_lowercase();
+                let Some(class) = shape.class_at(at).filter(|class| !class.name.is_empty() && plan.facts.has_old_constructor(&lower)) else { continue };
+                let qualifier = ident(tokens, before(at, 2)).unwrap_or("").to_ascii_lowercase();
+                let here = class.name.to_ascii_lowercase();
+                let from = if qualifier == "parent" { class.extends.first().map(|parent| parent.to_ascii_lowercase()) } else { Some(qualifier.clone()) };
+                // The method that the name means there has to be that constructor, and not one of a class between.
+                let meant = from.filter(|from| plan.facts.above(&here).contains(from)).and_then(|from| plan.facts.method(&from, &lower)).is_some_and(|(owner, _)| owner == lower);
+                if !meant || (qualifier != "parent" && qualifier != lower) {
+                    continue;
+                }
+                if qualifier == lower || class.extends.first().is_some_and(|parent| parent.eq_ignore_ascii_case(name)) {
                     edits.push("parent::Name()", start, end, "__construct");
+                } else {
+                    // Over the head of the class right above.
+                    edits.push("parent::Name()", base + tokens[before(at, 2)].start, end, format!("{name}::__construct"));
                 }
             }
             _ => {}
@@ -605,8 +410,33 @@ fn simple(tokens: &[Token], shape: &Outline, base: usize, plan: &Plan<'_>, edits
     }
 }
 
+/// The code of a text for `create_function`, rewritten, as a text in single quotes; `None` when it stays.
+fn fragment(text: &str, plan: &Plan<'_>) -> Option<Vec<u8>> {
+    let source = text.as_bytes();
+    let lexed = lex_code(source);
+    if lexed.capped || !text.is_ascii() {
+        return None;
+    }
+    let mut edits = Edits { source, list: Vec::new(), groups: Vec::new() };
+    simple(&lexed.tokens, &outline(&lexed.tokens), 0, plan, &mut edits, &|_| false);
+    if edits.list.is_empty() {
+        return None;
+    }
+    let (code, _, _) = edits.apply();
+    let mut out = vec![b'\''];
+    for byte in code {
+        if byte == b'\'' || byte == b'\\' {
+            out.push(b'\\');
+        }
+        out.push(byte);
+    }
+    out.push(b'\'');
+    Some(out)
+}
+
 /// The rewrites of declarations: old constructors, methods that are called without an object, signatures that do not fit.
-fn methods(tokens: &[Token], shape: &Outline, plan: &Plan<'_>, edits: &mut Edits<'_>) {
+fn declarations(tokens: &[Token], shape: &Outline, plan: &Plan<'_>, edits: &mut Edits<'_>) {
+    let inner = in_braces(tokens, shape);
     for function in &shape.functions {
         let mut last: HashMap<&str, usize> = HashMap::new();
         for (index, param) in function.params.iter().enumerate() {
@@ -615,19 +445,23 @@ fn methods(tokens: &[Token], shape: &Outline, plan: &Plan<'_>, edits: &mut Edits
         for (index, param) in function.params.iter().enumerate().filter(|(index, param)| last.get(param.name.as_str()) != Some(index)) {
             edits.push("function f($a, $a)", tokens[param.at].start, tokens[param.at].end, format!("$azSame{index}"));
         }
+        // `if (version_compare(...)) { function split() {...} }`: the build has it already when the block runs.
+        let name = function.name.as_deref().unwrap_or("").to_ascii_lowercase();
+        if let (true, Some((_, close))) = (inner[function.word] && function.class.is_none() && !shape.namespaced && SHIMS.contains(&name.as_str()), function.body) {
+            edits.push("if (...) { function split() }", tokens[function.word].start, tokens[function.word].start, format!("if (!function_exists('{name}')) {{ "));
+            edits.part(tokens[close].end, tokens[close].end, " }");
+        }
     }
     if shape.namespaced {
         return;
     }
-    let named: HashSet<usize> = shape.functions.iter().filter(|function| function.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case("__construct"))).filter_map(|function| function.class).collect();
     for function in &shape.functions {
         let (Some(name), Some(class)) = (&function.name, function.class.map(|class| &shape.classes[class])) else { continue };
         if class.name.is_empty() {
             continue;
         }
         let (lower, owner) = (name.to_ascii_lowercase(), class.name.to_ascii_lowercase());
-        let old = !plan.facts.is_php_8 && class.kind == Kind::Class && lower == owner && !function.is_static && !function.class.is_some_and(|class| named.contains(&class));
-        if old {
+        if class.kind == Kind::Class && lower == owner && !function.is_static && plan.facts.has_old_constructor(&owner) {
             edits.push("a PHP 4 constructor", tokens[function.at].start, tokens[function.at].end, "__construct");
             if let Some(alias) = alias_of(tokens, function, name, plan.facts, edits) {
                 let end = function.body.map_or(tokens[function.close].end, |(_, close)| tokens[close].end);
@@ -641,18 +475,17 @@ fn methods(tokens: &[Token], shape: &Outline, plan: &Plan<'_>, edits: &mut Edits
         if lower.starts_with("__") || function.is_private {
             continue;
         }
-        if let Some((required, total)) = plan.facts.wanted(&owner, &lower, (function.required(), function.params.len())) {
-            fit(tokens, function, required, total, edits);
+        if let Some(wanted) = plan.facts.wanted(&owner, &lower, (function.required(), function.params.len())) {
+            fit(tokens, function, &wanted, edits);
         }
     }
 }
 
-/// The method with the old name, which calls the constructor of its own class. `None` when a class below or above has a method of that
-/// name (two signatures would have to fit), or a comment stands between the parameters.
+/// The method with the old name, which calls the constructor of its own class. `None` when a class of the family has a method of that name
+/// (two signatures would have to fit; the list names the place), or a comment stands between the parameters.
 fn alias_of(tokens: &[Token], function: &Function, name: &str, facts: &Facts, edits: &Edits<'_>) -> Option<Vec<u8>> {
-    let lower = name.to_ascii_lowercase();
-    function.body?;
-    if facts.method_in.get(&lower).is_some_and(|class| class.as_deref() != Some(&lower)) {
+    let (from, to) = function.body?;
+    if !facts.keeps_old_name(&name.to_ascii_lowercase()) {
         return None;
     }
     let params = edits.slice(tokens[function.open].end, tokens[function.close].start);
@@ -660,24 +493,31 @@ fn alias_of(tokens: &[Token], function: &Function, name: &str, facts: &Facts, ed
         return None;
     }
     let params: Vec<u8> = params.into_iter().map(|byte| if matches!(byte, b'\r' | b'\n') { b' ' } else { byte }).collect();
-    let given: Vec<String> = function.params.iter().map(|param| format!("{}${}", if param.variadic { "..." } else { "" }, param.name)).collect();
+    // A constructor that counts what it was given gets just that; a reference reaches it by its name only.
+    let counts = (from..to).any(|at| ["func_get_args", "func_num_args", "func_get_arg"].iter().any(|known| word(tokens, at, known)));
+    let given = if counts && !function.params.iter().any(|param| param.by_ref) {
+        "...func_get_args()".to_string()
+    } else {
+        function.params.iter().map(|param| format!("{}${}", if param.variadic { "..." } else { "" }, param.name)).collect::<Vec<_>>().join(", ")
+    };
     let head = format!(" {} function {name}(", function.visibility.as_deref().unwrap_or("public"));
-    Some([head.as_bytes(), &params, format!(") {{ self::__construct({}); }}", given.join(", ")).as_bytes()].concat())
+    Some([head.as_bytes(), &params, format!(") {{ self::__construct({given}); }}").as_bytes()].concat())
 }
 
 /// Makes the parameters of a method accept what the one above accepts.
-fn fit(tokens: &[Token], function: &Function, required: usize, total: usize, edits: &mut Edits<'_>) {
+fn fit(tokens: &[Token], function: &Function, wanted: &Wanted, edits: &mut Edits<'_>) {
     if function.params.iter().any(|param| param.variadic) {
         return;
     }
     let own = function.required();
-    for param in function.params.iter().skip(required).take(own.saturating_sub(required)).filter(|param| !param.optional) {
+    for param in function.params.iter().skip(wanted.required).take(own.saturating_sub(wanted.required)).filter(|param| !param.optional) {
         edits.push("a parameter that the class above does not ask for", tokens[param.last].end, tokens[param.last].end, " = null");
     }
-    let missing = total.saturating_sub(function.params.len());
+    let have = function.params.len();
+    let missing = wanted.total.saturating_sub(have);
     if missing > 0 && missing <= 64 {
         // The names are free: a parameter of the source has no such name.
-        let list: Vec<String> = (0..missing).map(|at| format!("$azMore{at} = null")).collect();
+        let list: Vec<String> = (0..missing).map(|at| format!("{}$azMore{at} = null", if wanted.by_ref.get(have + at) == Some(&true) { "&" } else { "" })).collect();
         let text = format!("{}{}", if function.params.is_empty() { "" } else { ", " }, list.join(", "));
         let at = function.params.last().map_or(tokens[function.open].end, |param| tokens[param.last].end);
         edits.push("a parameter that the class above has", at, at, text);
@@ -687,6 +527,10 @@ fn fit(tokens: &[Token], function: &Function, required: usize, total: usize, edi
 /// The rewrites that move text: one level for each pass, on the result of the pass before.
 fn ordered(tokens: &[Token], shape: &Outline, plan: &Plan<'_>, edits: &mut Edits<'_>) {
     ternaries(tokens, shape, edits);
+    if !edits.list.is_empty() {
+        // The brackets first; what stands in them moves in the next pass.
+        return;
+    }
     let values = Values::new(tokens, shape);
     let mut free = 0;
     for at in 0..tokens.len() {

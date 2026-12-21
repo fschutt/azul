@@ -419,6 +419,12 @@ impl Rules {
                     let regex = if by_regex { target } else { glob_regex(&target) };
                     stack.push(Container::Files { patterns: files_match(&regex, dir), place: place.clone(), scope: Scope { files: Some(regex), ..Scope::default() } });
                 }
+                "adddefaultcharset" => match args {
+                    [name] if name.eq_ignore_ascii_case("off") => {}
+                    // PHP says the set of every page itself.
+                    [name] if self.ini.iter().all(|(key, _)| !key.eq_ignore_ascii_case("default_charset")) => self.ini.push(("default_charset".to_string(), name.clone())),
+                    _ => self.drop(&place, format!("{first}: default_charset of PHP is set already")),
+                },
                 "order" => match args.concat().to_ascii_lowercase().as_str() {
                     "allow,deny" | "mutual-failure" => scope.closed = true,
                     "deny,allow" => scope.closed = false,
@@ -429,7 +435,7 @@ impl Rules {
                         self.refuse(&place, format!("{first}: files that do not end in .php are run as PHP there, and their source would be sent here. Give them the ending .php"));
                     }
                 }
-                "rewriteengine" | "options" | "expiresactive" | "satisfy" | "fileetag" | "addtype" | "adddefaultcharset" | "addcharset" | "defaultlanguage"
+                "rewriteengine" | "options" | "expiresactive" | "satisfy" | "fileetag" | "addtype" | "addcharset" | "defaultlanguage"
                 | "serversignature" | "addoutputfilterbytype" | "setoutputfilter" | "browsermatch" | "setenvifnocase" | "setenvif" | "addencoding" | "indexignore" => {
                     if !matches!(name.as_str(), "rewriteengine" | "expiresactive") {
                         self.drop(&place, format!("{first}: the proxy sets the types, the compression and the listing itself"));

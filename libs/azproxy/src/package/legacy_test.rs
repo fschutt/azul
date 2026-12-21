@@ -1,12 +1,12 @@
 use std::{fs, path::PathBuf};
 
-use super::*;
+use super::{super::facts::Old, *};
 
 /// The files as the build has them: each text, or `None` for a file that is copied as it is.
 fn built(files: &[&str], lenient: bool) -> Vec<Option<String>> {
     let mut facts = Facts::default();
     for text in files {
-        facts.add(text.as_bytes());
+        facts.add(text.as_bytes(), true);
     }
     let made_static = facts.made_static();
     let plan = Plan { facts: &facts, made_static: &made_static, lenient };
@@ -116,7 +116,7 @@ fn a_chain_of_ternaries_is_bracketed_as_php_7_read_it() {
 
 #[test]
 fn autoload_the_session_array_and_casts() {
-    assert_eq!(one("function __autoload($c) {} __autoload('x');"), "spl_autoload_register(static function ($azName) { azl_autoload($azName); }); function azl_autoload($c) {} azl_autoload('x');");
+    assert_eq!(one("function __autoload($c) {} __autoload('x');"), " spl_autoload_register('azl_autoload');function azl_autoload($c) {} azl_autoload('x');");
     assert_eq!(one("global $a, $HTTP_SESSION_VARS; $HTTP_SESSION_VARS['x'] = \"{$HTTP_SESSION_VARS['y']}\";"), "global $a, $HTTP_SESSION_VARS; $_SESSION['x'] = \"{$_SESSION['y']}\";");
     assert_eq!(one("(real) $a + ( Real\t)$b;"), "(float) $a + ( float\t)$b;");
     assert_eq!(one("$o->__autoload(1); class A { function __autoload() {} }"), "unchanged");
@@ -127,7 +127,7 @@ fn bytes_that_are_no_utf_8_stay_what_they_are() {
     let mut facts = Facts::default();
     // ISO 8859-1: `ö` is one byte.
     let source = b"<?php class A { function A($x = '\xf6') {} } echo implode($a['gr\xf6\xdfe'], '\xe4'), $r[gr\xf6\xdfe], '\xfc';".to_vec();
-    facts.add(&source);
+    facts.add(&source, true);
     let plan = Plan { facts: &facts, made_static: &facts.made_static(), lenient: false };
     let out = rewrite(&source, &plan, &mut Counts::new()).unwrap();
     let wanted = b"<?php class A { function __construct($x = '\xf6') {} public function A($x = '\xf6') { self::__construct($x); } } echo implode('\xe4', $a['gr\xf6\xdfe']), $r['gr\xf6\xdfe'], '\xfc';";
@@ -166,31 +166,6 @@ fn lenient_calls_are_for_what_is_not_surely_a_list() {
     );
 }
 
-#[test]
-fn what_the_files_of_a_site_say() {
-    let mut facts = Facts::default();
-    facts.add(b"<?php if (!function_exists('split')) { function split($a) {} } function ereg() {} \\mysql_query('x'); $o->each(); A\\each(); array_map('mysql_escape_string', $x); $g = 'spliti'; $g(1); array_map([$this, 'split'], $x); usort($x, array($o, 'eregi')); $h = 'each'; $f = array('split' => 1); $HTTP_GET_VARS; mysqli_query($l, 'x');");
-    assert_eq!(facts.own_shims.iter().map(String::as_str).collect::<Vec<_>>(), ["ereg"], "split looks first");
-    assert_eq!(facts.shims.iter().map(String::as_str).collect::<Vec<_>>(), ["mysql_escape_string", "mysql_query", "spliti"]);
-    assert!(facts.long_arrays.contains("HTTP_GET_VARS") && facts.mysqli);
-    let mut asked = Facts::default();
-    asked.add(b"<?php if (function_exists('get_magic_quotes_gpc') && get_magic_quotes_gpc()) {} if (!function_exists('mysql_connect')) die(); mysql_connect();");
-    assert_eq!(asked.shims.iter().map(String::as_str).collect::<Vec<_>>(), ["mysql_connect"], "code that asks first runs without the function");
-}
-
-#[test]
-fn the_list_of_shims_is_the_one_of_the_library() {
-    let lexed = lex_full(crate::package::compat::LIBRARY.as_bytes(), false);
-    let shape = outline(&lexed.tokens);
-    let gentle = lexed.tokens.iter().position(|token| token.tok == Tok::Ident("lenient".into())).unwrap();
-    let here = |lenient: bool| shape.functions.iter().filter(move |function| (function.word > gentle) == lenient).filter_map(|function| function.name.clone()).collect::<Vec<_>>();
-    let mut known: Vec<String> = here(false).into_iter().filter(|name| !name.starts_with("azl_")).collect();
-    known.extend(["get_magic_quotes_gpc", "get_magic_quotes_runtime", "set_magic_quotes_runtime", "magic_quotes_runtime"].map(str::to_string));
-    known.sort();
-    assert_eq!(known, SHIMS);
-    assert!(LENIENT.iter().all(|(_, name)| here(true).contains(&(*name).to_string())));
-}
-
 fn corpus() -> Vec<(String, String)> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("compat/corpus");
     let mut files: Vec<(String, String)> = fs::read_dir(dir).unwrap().map(|item| item.unwrap().path()).filter(|path| path.extension().is_some_and(|ending| ending == "php")).map(|path| (path.file_stem().unwrap().to_string_lossy().into_owned(), fs::read_to_string(&path).unwrap())).collect();
@@ -203,7 +178,7 @@ fn the_corpus_is_rewritten_once_and_no_line_moves() {
     let files = corpus();
     assert!(files.len() >= 26);
     // These run on the library alone, or have nothing old in them.
-    let same = ["create_function", "each_list", "ereg", "ereg_replace", "lenient_calls", "long_arrays", "magic_quotes", "money_format", "own_shim", "shim_by_name", "split", "untouched"];
+    let same = ["each_list", "ereg", "ereg_longest", "mysql_closed", "ereg_replace", "lenient_calls", "long_arrays", "magic_quotes", "money_format", "own_shim", "shim_by_name", "split", "untouched"];
     for (name, text) in &files {
         let out = &built(&[text], false)[0];
         assert_eq!(out.is_none(), same.contains(&name.as_str()), "{name}: {out:?}");
@@ -231,15 +206,14 @@ fn broken_and_large_files_end_without_a_panic() {
     for text in &texts {
         let mut review = crate::package::review::Review::default();
         let mut facts = Facts::default();
-        facts.add(text.as_bytes());
-        review.file("x.php", text.as_bytes(), &facts, false);
+        facts.add(text.as_bytes(), true);
+        review.file("x.php", text.as_bytes(), &facts, &facts.made_static(), false);
         let _ = built(&[text], true);
     }
 }
 
 #[test]
 fn deep_and_long_files_take_no_more_than_their_length() {
-    let started = std::time::Instant::now();
     let deep = |open: &str, close: &str, count: usize| format!("<?php $x = {}1{};", open.repeat(count), close.repeat(count));
     let long = |part: &str, count: usize| format!("<?php {}", part.repeat(count));
     for text in [
@@ -255,16 +229,142 @@ fn deep_and_long_files_take_no_more_than_their_length() {
         long("$a + ", 200_000),
         long("f(&$a, ", 50_000),
         long("$a ? 1 : ", 20_000),
+        long("#[/*\n", 50_000),
+        long("#[a(\n", 50_000),
+        long("\"{$a{$a", 60_000),
+        long("class A { function f() { ", 6_000),
+        long("class A { function A($x) { A::A(); self::b(); } function b() {} } ", 5_000),
         format!("<?php // {}", "x".repeat(10 * 1024 * 1024)),
         format!("<?php $x = \"{}\";", "{$a} ".repeat(200_000)),
     ] {
+        let started = std::time::Instant::now();
         let mut facts = Facts::default();
-        facts.add(text.as_bytes());
+        facts.add(text.as_bytes(), true);
         let mut review = crate::package::review::Review::default();
-        review.file("x.php", text.as_bytes(), &facts, false);
+        review.file("x.php", text.as_bytes(), &facts, &facts.made_static(), false);
         let out = &built(&[&text], true)[0];
         assert!(out.as_ref().map_or(0, String::len) < 16 * 1024 * 1024, "{}", &text[..40.min(text.len())]);
         eprintln!("{:?} {}", started.elapsed(), &text[..30.min(text.len())]);
-        assert!(started.elapsed().as_secs() < 120, "too slow at {}", &text[..40.min(text.len())]);
+        assert!(started.elapsed().as_secs() < 12, "too slow at {}", &text[..40.min(text.len())]);
     }
+}
+
+/// Finding 1 of the review: a name that a class somewhere has too.
+#[test]
+fn parent_and_a_name_mean_the_constructor_only_when_that_class_is_above() {
+    let page = "<?php class Base { function display() { return 'base'; } } class Page extends Base { function display() { return 'page' . parent::display(); } }";
+    let out = built(&[page, "<?php class Display { var $x; function Display() { $this->x = 1; } }"], false);
+    assert_eq!(out[0], None);
+    assert!(out[1].as_deref().unwrap().contains("__construct"));
+    // Over the head of B, whose own constructor is another one.
+    let out = built(&["<?php class A { function A() {} } class B extends A { function B() { parent::A(); } } class C extends B { function C() { parent::A(); A::A(); parent::B(); } }"], false);
+    let out = out[0].as_deref().unwrap();
+    assert!(out.contains("function __construct() { parent::__construct(); }") && out.contains("function __construct() { A::__construct(); A::__construct(); parent::__construct(); }"), "{out}");
+    // A class between has a method of that name.
+    let out = built(&["<?php class A { function A() {} }", "<?php class B extends A { function B() {} function a() {} }", "<?php class C extends B { function m() { parent::A(); } }"], false);
+    assert_eq!(out[2], None);
+}
+
+/// Findings 2 and 3: what keeps its object.
+#[test]
+fn a_method_that_needs_its_object_or_is_overridden_anywhere_stays() {
+    for text in [
+        "class A { public $n = 'ok'; function a1() { return self::b(); } function b() { return $this->n; } } A::a1();",
+        "class A { public $n; function a1() { return A::inner(); } function inner() { return $this->n; } } A::a1();",
+        "class A { public $n; function a1() { return call_user_func('self::z'); } function z() { return $this->n; } } A::a1();",
+        "class V { public $t; function render($f) { include $f; } } V::render('t.php');",
+        "class V { function m($f) { return self::$f(); } } V::m('x');",
+        "class V { use T; function m() { return self::from_trait(); } } V::m();",
+        // Called from a class below, with its object.
+        "class V { function r() { return 1; } } class P extends V { function s() { return V::r(); } }",
+        // Overridden by a class without a name.
+        "class T { function m() { return 1; } } T::m(); $o = new class extends T { function m() { return 2; } };",
+        // Its own call could not follow.
+        "class T { function m() { return self::k(); } function k() { return 1; } } class U extends T { function k() { return 2; } } T::m();",
+    ] {
+        assert_eq!(one(text), "unchanged", "{text}");
+    }
+    let out = built(&["<?php class T { function m() { return 1; } } T::m();", "<?php namespace N; class S extends \\T { function m() { return 2; } }"], false);
+    assert_eq!(out[0], None);
+    let class = "class T { function m() { return 1; } }";
+    for call in ["array_map(array('T', 'm'), $x);", "call_user_func('T::m');", "usort($x, ['T', 'm']);", "class U { static function s() { T::m(); } }", "class U { function s() { T::m(); } }"] {
+        assert_eq!(one(&format!("{class} {call}")), format!("{} {call}", class.replace("function m", "static function m")), "{call}");
+    }
+}
+
+/// Finding 4: a method with the name of its class in code that is not old.
+#[test]
+fn a_method_is_no_constructor_when_the_code_says_so() {
+    let query = "class Query { public function query($sql) { return \"q:$sql\"; } }";
+    assert_eq!(one(&format!("{query} echo (new Query)->query('a');")), "unchanged");
+    assert_eq!(one(&format!("{query} $q = new Query; $q->query('a');")), "unchanged", "it is called like a method, and `new` gives nothing");
+    assert_eq!(one("class Filter { public function filter($x): string { return $x; } }"), "unchanged", "a constructor has no return type");
+    for modern in ["function f(string|int $a) {}", "class B { function __construct(private $a) {} }", "final class C { public readonly int $a; }", "#[Attr]\nclass D {}", "try {} catch (E) {}", "function g(): static {}", "echo str_contains($a, 'b');", "function h(mixed $a) {}"] {
+        assert_eq!(built(&["<?php class Filter { function filter($x) {} }", &format!("<?php {modern}")], false)[0], None, "{modern}");
+    }
+    for old in ["#[ReturnTypeWillChange]\nfunction f() {}", "if (!function_exists('str_contains')) { function str_contains() {} } str_contains($a, 'b');", "function g(?int $a): int {}"] {
+        assert!(built(&["<?php class Filter { function filter($x) {} }", &format!("<?php {old}")], false)[0].is_some(), "{old}");
+    }
+    // Written as in PHP 4: it is the constructor, whatever else calls it.
+    let mut facts = Facts::default();
+    facts.add(b"<?php class Query { function Query($a) {} } class Page { public function Page($a) {} } $q = new Query(1); $q->Query(2); $p->page(1);", true);
+    assert_eq!((facts.old_constructor("query"), facts.old_constructor("page"), facts.old_constructor("other")), (Old::Doubtful, Old::Left, Old::No));
+}
+
+/// Findings 7 and 20: the old name of a constructor.
+#[test]
+fn the_old_name_stays_unless_the_family_has_it() {
+    let out = built(&["<?php class Cache { function Cache($d) {} } class FileCache extends Cache { function FileCache() { $this->Cache('/tmp'); } }", "<?php class Page { function cache() {} }"], false);
+    assert!(out[0].as_deref().unwrap().contains("public function Cache($d) { self::__construct($d); }"), "a class of another family does not matter");
+    let out = one("class Db { function Db($q = null) { $this->q = func_get_args(); } } class E { function E(&$a) { func_get_args(); } }");
+    assert!(out.contains("public function Db($q = null) { self::__construct(...func_get_args()); }") && out.contains("public function E(&$a) { self::__construct($a); }"), "{out}");
+}
+
+/// Finding 8: a function is known from the first line of its file on.
+#[test]
+fn the_loader_of_classes_is_there_before_the_first_line() {
+    assert_eq!(built(&["<?php\n$x = new Foo();\nfunction __autoload($c) {}\n"], false)[0].as_deref().unwrap(), "<?php spl_autoload_register('azl_autoload');\n$x = new Foo();\nfunction azl_autoload($c) {}\n");
+    assert_eq!(one("if (!function_exists('__autoload')) { function __autoload($c) {} }"), "if (!function_exists('azl_autoload')) { function azl_autoload($c) {} spl_autoload_register('azl_autoload'); }");
+    assert_eq!(one("spl_autoload_register('__autoload'); $x = '__autoload';"), "spl_autoload_register('azl_autoload'); $x = '__autoload';");
+}
+
+/// Findings 11 to 14: places that the first form did not reach, or changed too much.
+#[test]
+fn offsets_references_and_old_arrays_in_every_place() {
+    assert_eq!(one("echo f(){0}, \"abc\"{1}, $o->{'s'}{2}, $o->m(){0}{1}, ${'n'}{0};"), "echo f()[0], \"abc\"[1], $o->{'s'}[2], $o->m()[0][1], ${'n'}[0];");
+    assert_eq!(one("echo \"${r[name]} ${r['x']} ${r}\";"), "echo \"${r['name']} ${r['x']} ${r}\";");
+    assert_eq!(one("sort(&self::$l); f(&A::$x);"), "sort(self::$l); f(A::$x);");
+    assert_eq!(one("call_user_func('add', &$n, 2); call_user_func('add', $n);"), "call_user_func_array('add', array(&$n, 2)); call_user_func('add', $n);");
+    assert_eq!(one("parse_str($text); parse_str($t, $v); $x = parse_str($t);"), "parse_str($text, $azParsed); extract($azParsed); parse_str($t, $v); $x = parse_str($t);");
+    assert_eq!(one("$f = create_function('$r', 'return $r{0} . $r[name] . \\'x\\';');"), "$f = create_function('$r', 'return $r[0] . $r[\\'name\\'] . \\'x\\';');");
+    assert_eq!(one("echo \"Hello $HTTP_SESSION_VARS[user] {$HTTP_SESSION_VARS['a']} \\$HTTP_SESSION_VARS\";"), "echo \"Hello $_SESSION[user] {$_SESSION['a']} \\$HTTP_SESSION_VARS\";");
+    assert_eq!(one("$GLOBALS['HTTP_SESSION_VARS']['x'] = 1;"), "$GLOBALS['_SESSION']['x'] = 1;");
+    for text in ["function f() { $HTTP_SESSION_VARS = array(); echo \"$HTTP_SESSION_VARS[a]\"; }", "unset($HTTP_SESSION_VARS);", "function f($HTTP_SESSION_VARS) {}"] {
+        assert_eq!(one(text), "unchanged", "{text}");
+    }
+    assert_eq!(one("function f() { global $HTTP_SESSION_VARS; return $HTTP_SESSION_VARS['a']; }"), "function f() { global $HTTP_SESSION_VARS; return $_SESSION['a']; }");
+    let out = built(&["<?php class A { function m(&$x) {} } class B extends A { function m() {} }"], false);
+    assert!(out[0].as_deref().unwrap().contains("function m(&$azMore0 = null)"));
+    assert_eq!(one("#[old helpers, see bug 12]\nfunction f() {}"), "# [old helpers, see bug 12]\nfunction f() {}");
+    assert_eq!(one("if (version_compare(PHP_VERSION, '5.2.3', '<')) { function mysql_set_charset($c) {} }"), "if (version_compare(PHP_VERSION, '5.2.3', '<')) { if (!function_exists('mysql_set_charset')) { function mysql_set_charset($c) {} } }");
+}
+
+/// Finding 18: two changes that have a place in common.
+#[test]
+fn a_change_is_made_whole_or_not_at_all() {
+    assert_eq!(one("implode($a ? $z : $b ? $y : $z, ',');"), "implode(',', ($a ? $z : $b) ? $y : $z);");
+    let mut edits = Edits { source: b"abcdef", list: Vec::new(), groups: Vec::new() };
+    edits.push("one", 0, 1, "X");
+    edits.part(4, 5, "Y");
+    edits.push("two", 0, 2, "Z");
+    edits.push("three", 2, 2, "-");
+    let (text, counts, left_out) = edits.apply();
+    assert_eq!((text.as_slice(), left_out), (&b"Xb-cdYf"[..], true));
+    assert_eq!(counts.keys().copied().collect::<Vec<_>>(), ["one", "three"]);
+}
+
+/// Finding 25: a constant of a class is no constant of the site.
+#[test]
+fn a_constant_of_a_class_is_no_key() {
+    assert_eq!(one("class Col { const ID = 1; } echo $row[ID], $row[id];"), "class Col { const ID = 1; } echo $row[(defined('ID') ? constant('ID') : 'ID')], $row['id'];");
 }

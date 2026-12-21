@@ -9,3 +9,7 @@ $g = create_function('&$n', '$n++;');
 $n = 1;
 $g($n);
 echo $n, "\n";
+var_dump(is_string($f), isset(array('x' => 1)[$f]));
+$h = create_function('$r', 'return $r{0} . $r[1];');
+echo $h('yz'), "\n";
+var_dump(@create_function('$a', 'return (;'));

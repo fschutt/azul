@@ -429,7 +429,7 @@ fn php_facts(tree: &Tree, overlay: &[String], found: &mut Detection) {
         for (name, line) in names {
             if let Some((_, instead)) = REMOVED.iter().find(|(gone, _)| *gone == name) {
                 removed.push((format!("{name}() at {}", place(line)), (*instead).to_string()));
-            } else if name.starts_with("mysql_") {
+            } else if name.starts_with("mysql_") && super::facts::SHIMS.contains(&name.as_str()) {
                 removed.push((format!("{name}() at {}", place(line)), "mysqli or PDO".to_string()));
             }
             if DEPRECATED.contains(&name.as_str()) {

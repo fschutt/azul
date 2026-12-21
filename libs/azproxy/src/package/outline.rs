@@ -10,6 +10,10 @@ pub struct Param {
     pub by_ref: bool,
     pub variadic: bool,
     pub optional: bool,
+    /// The type as it is written, in lower case and without spaces; empty without one.
+    pub kind: String,
+    /// `public $x` in a constructor of PHP 8.
+    pub promoted: bool,
     /// The token of the variable.
     pub at: usize,
     /// The last token of the parameter.
@@ -34,6 +38,8 @@ pub struct Function {
     pub params: Vec<Param>,
     pub open: usize,
     pub close: usize,
+    /// A type after the parameters.
+    pub returns: bool,
     /// The braces of the body.
     pub body: Option<(usize, usize)>,
 }
@@ -190,15 +196,19 @@ static MODIFIERS: [&str; 8] = ["public", "protected", "private", "static", "abst
 
 fn params_of(tokens: &[Token], pair: &[Option<usize>], open: usize, close: usize) -> Vec<Param> {
     let mut out: Vec<Param> = Vec::new();
-    let (mut by_ref, mut variadic, mut fresh) = (false, false, true);
+    let (mut by_ref, mut variadic, mut fresh, mut promoted) = (false, false, true, false);
+    let mut kind = String::new();
     let mut at = open + 1;
     while at < close {
         match &tokens[at].tok {
-            Tok::Op(",") => (by_ref, variadic, fresh) = (false, false, true),
+            Tok::Op(",") => {
+                (by_ref, variadic, fresh, promoted) = (false, false, true, false);
+                kind.clear();
+            }
             Tok::Op("&") if fresh => by_ref = true,
             Tok::Op("...") if fresh => variadic = true,
             Tok::Var(name) if fresh => {
-                out.push(Param { name: name.clone(), by_ref, variadic, optional: false, at, last: at });
+                out.push(Param { name: name.clone(), by_ref, variadic, optional: false, kind: std::mem::take(&mut kind), promoted, at, last: at });
                 fresh = false;
             }
             Tok::Op("=") => {
@@ -206,7 +216,16 @@ fn params_of(tokens: &[Token], pair: &[Option<usize>], open: usize, close: usize
                     param.optional = true;
                 }
             }
+            // An attribute, a default value, or a type with brackets.
             Tok::Op("(" | "[" | "{") => at = pair[at].unwrap_or(at).min(close.saturating_sub(1)).max(at),
+            Tok::Ident(word) if fresh => {
+                if ["public", "protected", "private", "readonly"].iter().any(|known| word.eq_ignore_ascii_case(known)) {
+                    promoted = true;
+                } else {
+                    kind.push_str(&word.to_ascii_lowercase());
+                }
+            }
+            Tok::Op(sign @ ("?" | "|" | "\\")) if fresh => kind.push_str(sign),
             _ => {}
         }
         if let Some(param) = out.last_mut().filter(|_| !fresh) {
@@ -307,6 +326,7 @@ pub fn outline(tokens: &[Token]) -> Outline {
                     is_private: visibility.as_deref() == Some("private"),
                     visibility,
                     params: params_of(tokens, &pair, open, close),
+                    returns: op(tokens, close + 1, ":"),
                     open,
                     close,
                     body,

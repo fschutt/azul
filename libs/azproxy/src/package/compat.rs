@@ -2,8 +2,8 @@
 //! variables and folders, and brings back what PHP 8 took from old code (`compat/azl-compat.php`), when the site needs it.
 
 use super::{
+    facts::{Facts, LONG_ARRAYS},
     frameworks::Platform,
-    legacy::{Facts, LONG_ARRAYS},
 };
 
 /// The functions that PHP 7 and 8 took, and `azl\lenient` (see the head of the file).
@@ -22,6 +22,8 @@ pub struct Start {
     pub folders: Vec<String>,
     /// The library is read: the functions with its names that the site defines itself.
     pub library: Option<Vec<String>>,
+    /// The library escapes what visitors send, as `magic_quotes_gpc` did.
+    pub escapes: bool,
     /// The variables of PHP 4 that the site reads (`HTTP_GET_VARS`), with what each is now.
     pub long_arrays: Vec<(String, String)>,
     /// The prepend file of the old server, run last.
@@ -36,13 +38,13 @@ impl Start {
     }
 
     /// Adds what the code of the site needs; `lenient`: the build calls `azl\lenient`.
-    pub fn add_legacy(&mut self, facts: &Facts, lenient: bool) {
-        // A site that calls mysqli itself was written for its answers without exceptions, which the library sets.
-        if lenient || !facts.shims.is_empty() {
+    pub fn add_legacy(&mut self, facts: &Facts, lenient: bool, escapes: bool) {
+        self.escapes = escapes;
+        if lenient || escapes || !facts.shims.is_empty() {
             self.library = Some(facts.own_shims.iter().cloned().collect());
         }
         self.long_arrays = LONG_ARRAYS.iter().filter(|(old, _)| facts.long_arrays.contains(*old)).map(|(old, new)| ((*old).to_string(), (*new).to_string())).collect();
-        if facts.mysqli && !facts.mysqli_throws && !facts.is_php_8 && self.library.is_none() {
+        if facts.mysqli && !facts.mysqli_throws && !facts.is_php_8 {
             self.lines.push_str("// PHP 8.1 throws on an error of the database; the code of the site looks at the answer.\nextension_loaded('mysqli') && mysqli_report(MYSQLI_REPORT_OFF);\n");
         }
     }
@@ -80,6 +82,9 @@ pub fn start_php(start: &Start) -> String {
         out.push_str("unset($azName);\n");
     }
     if let Some(own) = &start.library {
+        if start.escapes {
+            out.push_str("define('AZL_COMPAT_ESCAPES', true);\n");
+        }
         out.push_str(&format!("define('AZL_COMPAT_OWN', {});\nrequire __DIR__ . '/{LIBRARY_NAME}';\n", php_list(own)));
     }
     for (old, new) in &start.long_arrays {

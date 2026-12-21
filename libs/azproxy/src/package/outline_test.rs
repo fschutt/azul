@@ -40,3 +40,11 @@ fn broken_code_has_no_pairs_and_no_panic() {
         }
     }
 }
+
+#[test]
+fn types_promotion_and_return_types() {
+    let (_, shape) = read("<?php class A { function __construct(private readonly \\N\\X|null $a, ?int &$b, #[S(1)] string $c = 'x', $d) {} function b(): int { return 1; } function c() {} }");
+    let make = &shape.functions[0];
+    assert_eq!(make.params.iter().map(|param| (param.kind.as_str(), param.promoted, param.by_ref)).collect::<Vec<_>>(), [("\\n\\x|null", true, false), ("?int", false, true), ("string", false, false), ("", false, false)]);
+    assert_eq!(shape.functions.iter().map(|function| function.returns).collect::<Vec<_>>(), [false, true, false]);
+}

@@ -1,0 +1,6 @@
+ab a.X 1,2
+aab a
+bool(false)
+bool(false)
+bool(false)
+bool(false)

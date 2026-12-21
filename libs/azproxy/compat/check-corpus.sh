@@ -2,7 +2,7 @@
 # Runs the corpus of old PHP (compat/corpus) on a PHP 8.3 before and after azproxy package, and counts what is right.
 #   compat/check-corpus.sh AZPROXY PHP... : AZPROXY is the program; PHP... is a command that runs PHP with the folder $APP as /app,
 #   as the app runner does.
-# The file NAME.txt is what PHP 5 prints, written by hand from the manual. mysql.php needs DB_HOST, DB_PORT, DB_NAME, DB_USER and
+# The file NAME.txt is what PHP 5 prints, written by hand from the manual. mysql*.php need DB_HOST, DB_PORT, DB_NAME, DB_USER and
 # DB_PASSWORD of a database for tests; without them it is left out. Prints no variable of the environment.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -20,7 +20,7 @@ for mode in "" --lenient; do
   rm -rf "$WORK/site"; mkdir -p "$WORK/site" "$WORK/before"
   for file in "$HERE"/corpus/*.php; do
     name=$(basename "$file" .php)
-    [ "$name" = mysql ] && [ -z "${DB_HOST:-}" ] && continue
+    case "$name" in mysql*) [ -z "${DB_HOST:-}" ] && continue;; esac
     case "$mode:$name" in :lenient_*) continue;; --lenient:lenient_*) ;; --lenient:*) continue;; esac
     cp "$file" "$WORK/site/"; cp "$file" "$WORK/before/"
   done

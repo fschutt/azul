@@ -1,13 +1,13 @@
 //! What no rewrite changes: places where PHP 8 answers in another way than PHP 5 and 7, each with its file and line, for a person to
 //! look at. The list is a hint, not a proof: it names what is likely to matter and leaves out what is surely the same.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use super::{
+    facts::{find, is_call, Facts, Old, LONG_ARRAYS, SHIMS},
     htaccess::Rules,
-    legacy::{is_call, Facts, SHIMS},
     outline::{before, ident, op, outline, var, word, Kind, Outline},
-    phpscan::{lex_full, Tok, Token},
+    phpscan::{lex_full, looks_like_sql, Tok, Token},
     values::{is_list, Value, Values},
 };
 
@@ -23,8 +23,14 @@ pub struct Item {
 }
 
 /// Each kind, what changed, and what to do. The ones that stop the page come first.
-pub static KINDS: [(&str, &str, &str); 18] = [
+pub static KINDS: [(&str, &str, &str); 27] = [
+    ("magic-quotes", "the old server put a \\ before every quote of a visitor's text (magic_quotes_gpc), and PHP has no such setting; the build does the same in $_GET, $_POST, $_COOKIE and $_REQUEST", "escape where the SQL is made, then take the setting out of .htaccess"),
+    ("visitor-in-sql", "a visitor's text goes into SQL as it comes; servers before PHP 5.4 may have escaped it (magic_quotes_gpc)", "use mysql_real_escape_string(), a number with (int), or a prepared statement"),
+    ("not-parsed", "PHP 8 does not read this, and azproxy did not change it", "write it in another way"),
     ("signature", "a method does not fit the one of the class above; PHP 8 stops at the class", "give it the same parameters"),
+    ("constructor", "a method has the name of its class, which made it the constructor up to PHP 7; the site also calls it like a method, or makes objects without its arguments", "name the constructor __construct, and the method as it is meant"),
+    ("constructor-name", "a constructor has its new name only: another class of its family has a method with the old one", "call it as __construct"),
+    ("own-function", "the site has a function with the name of one that PHP took away, so the build brings none; where its file is not read, the function is missing", "read the file everywhere, or take the function out"),
     ("reserved-name", "the name is a word of PHP 8", "rename the class or the function"),
     ("removed-function", "PHP 8 has no such function, and azproxy brings no replacement", "use the extension or the function that replaced it"),
     ("static-call", "a method that needs its object is called without one; PHP 8 stops there", "call it on an object, or make it static"),
@@ -35,6 +41,8 @@ pub static KINDS: [(&str, &str, &str); 18] = [
     ("list-argument", "in_array(), array_key_exists() or implode() with something that is no list stops with a TypeError", "package with --lenient, or check the value first"),
     ("compare-zero", "0 == \"text\" is false since PHP 8, and was true", "compare with ===, or with '' for an empty text"),
     ("call-by-reference", "the call passed the variable by reference and the function does not ask for that: it no longer changes the variable", "write & at the parameter of the function"),
+    ("operator-order", "in 'a' . $b + $c PHP 8 adds first; before, it went from left to right", "write brackets"),
+    ("charset", "files of the site are not in UTF-8, and others are: PHP 8 says UTF-8 for all of them", "set default_charset in .htaccess, or save the files in one way"),
     ("resource", "is_resource() is false for what mysql_*, curl_* and image functions give now", "compare with false"),
     ("variable-order", "$$name['x'] and $object->$name['x'] read from left to right since PHP 7", "write ${$name['x']} or $object->{$name['x']} for the old reading"),
     ("constant-case", "a constant has one spelling since PHP 8", "write the constant as it is defined"),
@@ -76,7 +84,8 @@ impl Review {
     }
 
     /// Reads one file as it is in the repository.
-    pub fn file(&mut self, path: &str, source: &[u8], facts: &Facts, lenient: bool) {
+    /// `made_static`: from [`Facts::made_static`].
+    pub fn file(&mut self, path: &str, source: &[u8], facts: &Facts, made_static: &HashSet<(String, String)>, lenient: bool) {
         let lexed = lex_full(source, true);
         if lexed.capped {
             self.add("not-read", path, 1, "");
@@ -85,6 +94,8 @@ impl Review {
         let tokens = &lexed.tokens;
         let shape = outline(tokens);
         let values = Values::new(tokens, &shape);
+        self.sql(path, source, tokens, &shape);
+        self.operators(path, tokens);
         self.declarations(path, tokens, &shape, facts);
         for (at, token) in tokens.iter().enumerate() {
             let line = token.line;
@@ -93,10 +104,28 @@ impl Review {
                     let lower = name.to_ascii_lowercase();
                     if is_call(tokens, at) {
                         self.call(path, line, &lower, (tokens, &shape, &values), at, facts, lenient);
-                    } else if op(tokens, at + 1, "::") && ident(tokens, at + 2).is_some() && op(tokens, at + 3, "(") {
-                        self.static_call(path, line, &lower, (tokens, &shape), at, facts);
+                    } else if op(tokens, at + 1, "::") && op(tokens, at + 3, "(") {
+                        if let Some(method) = ident(tokens, at + 2) {
+                            self.static_call(path, line, (&lower, method), (tokens, &shape), at, facts, made_static);
+                        }
+                    } else if (lower == "global" || lower == "static") && var(tokens, at + 1) == Some("this") {
+                        self.add("not-parsed", path, line, format!("{lower} $this"));
+                    } else if lower == "switch" {
+                        self.switch(path, tokens, &shape, &values, at);
                     } else if lower == "pdo" && word(tokens, before(at, 1), "new") {
                         self.add("pdo-errors", path, line, "new PDO");
+                    }
+                }
+                // `(unset) $a`.
+                Tok::Op("(") if word(tokens, at + 1, "unset") && op(tokens, at + 2, ")") => self.add("not-parsed", path, line, "(unset)"),
+                // `array('Util', 'clean')`, `'Util::clean'`: a function by its name.
+                Tok::Str(Some(text)) => {
+                    if let Some((class, method)) = text.split_once("::") {
+                        self.static_call(path, line, (&class.to_ascii_lowercase(), method), (tokens, &shape), at, facts, made_static);
+                    } else if op(tokens, at + 1, ",") && (op(tokens, before(at, 1), "[") || (op(tokens, before(at, 1), "(") && word(tokens, before(at, 2), "array"))) && (op(tokens, at + 3, "]") || op(tokens, at + 3, ")")) {
+                        if let Some(Tok::Str(Some(method))) = tokens.get(at + 2).map(|token| &token.tok) {
+                            self.static_call(path, line, (&text.to_ascii_lowercase(), method), (tokens, &shape), at, facts, made_static);
+                        }
                     }
                 }
                 Tok::Op(operator @ ("==" | "!=" | "<>")) => {
@@ -121,7 +150,7 @@ impl Review {
                         self.add("variable-order", path, line, format!("{}${}[...]", if op(tokens, before(at, 2), "$") { "$" } else { "->" }, var(tokens, before(at, 1)).unwrap_or("")));
                     }
                 }
-                Tok::Op("&") if (op(tokens, before(at, 1), "(") || op(tokens, before(at, 1), ",")) && var(tokens, at + 1).is_some() => self.reference(path, line, tokens, &shape, at, facts),
+                Tok::Op("&") if (op(tokens, before(at, 1), "(") || op(tokens, before(at, 1), ",")) && (var(tokens, at + 1).is_some() || op(tokens, at + 2, "::")) => self.reference(path, line, tokens, &shape, at, facts),
                 _ => {}
             }
         }
@@ -133,16 +162,25 @@ impl Review {
         }
     }
 
-    /// Takes the settings of `.htaccess` that PHP no longer has out of `rules`: one that is on stops PHP at its start.
-    pub fn settings(&mut self, rules: &mut Rules) {
+    /// Takes the settings of `.htaccess` that PHP no longer has out of `rules`: one that is on stops PHP at its start. Returns whether the
+    /// old server escaped what visitors send.
+    pub fn settings(&mut self, rules: &mut Rules) -> bool {
+        let mut escapes = false;
         rules.ini.retain(|(key, value)| {
             let lower = key.to_ascii_lowercase();
             let gone = GONE_SETTINGS.contains(&lower.as_str());
-            if gone && lower == "register_globals" && ["on", "1", "yes", "true"].contains(&value.to_ascii_lowercase().as_str()) {
-                self.add("register-globals", ".htaccess", 1, "register_globals");
+            let is_on = ["on", "1", "yes", "true"].contains(&value.to_ascii_lowercase().as_str());
+            match lower.as_str() {
+                "register_globals" if is_on => self.add("register-globals", ".htaccess", 1, "register_globals"),
+                "magic_quotes_gpc" => escapes = is_on,
+                _ => {}
             }
             !gone
         });
+        if escapes {
+            self.add("magic-quotes", ".htaccess", 1, "magic_quotes_gpc");
+        }
+        escapes
     }
 
     fn declarations(&mut self, path: &str, tokens: &[Token], shape: &Outline, facts: &Facts) {
@@ -152,15 +190,32 @@ impl Review {
             }
         }
         for function in &shape.functions {
-            let Some(name) = &function.name else { continue };
             let line = tokens[function.at].line;
+            if function.params.iter().any(|param| param.name == "this") {
+                self.add("not-parsed", path, line, "a parameter $this");
+            }
+            let Some(name) = &function.name else { continue };
             let lower = name.to_ascii_lowercase();
             let Some(class) = function.class.map(|class| &shape.classes[class]) else {
                 if ["match", "fn"].contains(&lower.as_str()) {
                     self.add("reserved-name", path, line, format!("function {name}"));
                 }
+                if !shape.namespaced && facts.own_shims.contains(&lower) {
+                    self.add("own-function", path, line, format!("{name}()"));
+                }
                 continue;
             };
+            let owner = class.name.to_ascii_lowercase();
+            if lower == owner && !shape.namespaced && class.kind == Kind::Class {
+                match facts.old_constructor(&owner) {
+                    Old::Doubtful => self.add("constructor", path, line, format!("{name}() became the constructor")),
+                    Old::Left => self.add("constructor", path, line, format!("{name}() stayed a method")),
+                    Old::Yes | Old::No => {}
+                }
+                if facts.has_old_constructor(&owner) && !facts.keeps_old_name(&owner) {
+                    self.add("constructor-name", path, line, format!("{name}()"));
+                }
+            }
             if class.name.is_empty() || shape.namespaced || lower.starts_with("__") || function.is_private || class.kind == Kind::Trait {
                 continue;
             }
@@ -170,7 +225,9 @@ impl Review {
                 // What the rewrite cannot make fit: a reference, `static`, or `...`.
                 let references = function.params.iter().zip(&known.by_ref).any(|(param, by_ref)| param.by_ref != *by_ref);
                 let rest = known.variadic && !function.params.iter().any(|param| param.variadic);
-                if references || rest || known.is_static != function.is_static {
+                // A type that the method above does not have, or has otherwise: PHP 5 and 7 gave a warning.
+                let types = function.params.iter().zip(&known.kinds).any(|(param, kind)| !param.kind.is_empty() && param.kind != *kind);
+                if references || rest || types || known.is_static != function.is_static {
                     self.add("signature", path, line, format!("{}::{name}() and {parent}::{name}()", class.name));
                     break;
                 }
@@ -210,18 +267,107 @@ impl Review {
         }
     }
 
-    fn static_call(&mut self, path: &str, line: usize, class: &str, (tokens, shape): (&[Token], &Outline), at: usize, facts: &Facts) {
-        let Some(name) = ident(tokens, at + 2).filter(|_| !shape.namespaced) else { return };
+    #[allow(clippy::too_many_arguments)]
+    fn static_call(&mut self, path: &str, line: usize, (class, name): (&str, &str), (tokens, shape): (&[Token], &Outline), at: usize, facts: &Facts, made_static: &HashSet<(String, String)>) {
+        if shape.namespaced || ["self", "static", "parent"].contains(&class) || (op(tokens, before(at, 1), "\\") && ident(tokens, before(at, 2)).is_some()) {
+            return;
+        }
         let lower = name.to_ascii_lowercase();
         let Some((owner, method)) = facts.method(class, &lower) else { return };
+        if method.is_static || made_static.contains(&(owner.clone(), lower)) {
+            return;
+        }
         // A method of the class itself or of one above it is called on the object at hand.
-        let own = shape.class_at(at).is_some_and(|here| {
-            let here = here.name.to_ascii_lowercase();
-            (here == class || facts.above(&here).iter().any(|above| above == class)) && shape.function_at(at).is_some_and(|function| !function.is_static)
-        });
-        if !method.is_static && method.uses_this && !own {
+        let around = shape.class_at(at).map(|class| class.name.to_ascii_lowercase());
+        let is_static = shape.function_at(at).map_or(true, |function| function.is_static);
+        if !facts.call_has_object(around.as_deref().map(|name| (name, is_static)), class) {
             self.add("static-call", path, line, format!("{owner}::{name}()"));
         }
+    }
+
+    /// `switch ($text) { case 0: ... case 'a': }`: with a text, the 0 was the first that fits.
+    fn switch(&mut self, path: &str, tokens: &[Token], shape: &Outline, values: &Values<'_>, at: usize) {
+        let Some(close) = shape.pair.get(at + 1).copied().flatten().filter(|_| op(tokens, at + 1, "(")) else { return };
+        let Some(end) = shape.pair.get(close + 1).copied().flatten().filter(|_| op(tokens, close + 1, "{")) else { return };
+        if values.of((at + 2, close)) == Value::Number {
+            return;
+        }
+        let (mut number, mut text) = (None, false);
+        let mut next = close + 2;
+        while next < end {
+            if word(tokens, next, "case") {
+                match tokens.get(next + 1).map(|token| &token.tok) {
+                    Some(Tok::Num) if number.is_none() => number = Some(tokens[next + 1].line),
+                    Some(Tok::Str(Some(value))) => text |= value.trim().parse::<f64>().is_err(),
+                    _ => {}
+                }
+            }
+            next = shape.pair[next].filter(|&partner| partner > next).unwrap_or(next) + 1;
+        }
+        if let (Some(line), true) = (number, text) {
+            self.add("compare-zero", path, line, "case number");
+        }
+    }
+
+    /// `"Sum: " . $a + $b`.
+    fn operators(&mut self, path: &str, tokens: &[Token]) {
+        let mut dots = vec![false];
+        for (at, token) in tokens.iter().enumerate() {
+            let Some(dot) = dots.last_mut() else { return };
+            match token.tok {
+                Tok::Op("(" | "[" | "{") => dots.push(false),
+                Tok::Op(")" | "]" | "}") if dots.len() > 1 => {
+                    dots.pop();
+                }
+                Tok::Op(".") => *dot = true,
+                Tok::Op(sign @ ("+" | "-")) => {
+                    // Between two values: a sign after an operator is the sign of a number.
+                    let two = matches!(tokens.get(before(at, 1)).map(|token| &token.tok), Some(Tok::Var(_) | Tok::Num | Tok::Str(_) | Tok::Op(")" | "]" | "}")));
+                    if *dot && two {
+                        self.add("operator-order", path, token.line, format!(". {sign}"));
+                        *dot = false;
+                    }
+                }
+                Tok::Op("*" | "/" | "%" | "->" | "::" | "\\" | "!" | "@" | "++" | "--" | "~" | "$" | "**") | Tok::Var(_) | Tok::Num | Tok::Str(_) => {}
+                Tok::Ident(ref name) if !["return", "echo", "print", "and", "or", "xor", "case"].iter().any(|word| name.eq_ignore_ascii_case(word)) => {}
+                _ => *dot = false,
+            }
+        }
+    }
+
+    /// A text that starts like SQL and has `$_GET` in it, or beside it without a call around it.
+    fn sql(&mut self, path: &str, source: &[u8], tokens: &[Token], shape: &Outline) {
+        let sent = |name: &str| ["_GET", "_POST", "_COOKIE", "_REQUEST"].contains(&name) || LONG_ARRAYS.iter().take(3).any(|(old, _)| *old == name);
+        let mut free = 0;
+        for (at, token) in tokens.iter().enumerate() {
+            let Tok::Str(value) = &token.tok else { continue };
+            let raw = &source[token.start..token.end];
+            let text = value.clone().unwrap_or_else(|| String::from_utf8_lossy(&raw[1.min(raw.len())..raw.len().min(200)]).into_owned());
+            if at < free || !looks_like_sql(&text) {
+                continue;
+            }
+            // To the end of the statement: the parts that are put together, over the brackets of calls.
+            let mut next = at;
+            while next < tokens.len() && next < at + 2_000 && !matches!(tokens[next].tok, Tok::Op(";") | Tok::Close) {
+                let found = match &tokens[next].tok {
+                    Tok::Str(None) => ["_GET", "_POST", "_COOKIE", "_REQUEST", "HTTP_GET_VARS", "HTTP_POST_VARS", "HTTP_COOKIE_VARS"].iter().any(|name| find(&source[tokens[next].start..tokens[next].end], format!("${name}").as_bytes())),
+                    Tok::Var(name) => sent(name) && !(op(tokens, before(next, 1), ")") && op(tokens, before(next, 3), "(")),
+                    _ => false,
+                };
+                if found {
+                    self.add("visitor-in-sql", path, tokens[next].line, "");
+                    break;
+                }
+                let is_function = op(tokens, next, "(") && ident(tokens, before(next, 1)).is_some();
+                next = if is_function { shape.pair[next].filter(|&partner| partner > next).unwrap_or(next) } else { next } + 1;
+            }
+            free = next;
+        }
+    }
+
+    /// The files of the site are in more than one way of writing letters.
+    pub fn mixed_charsets(&mut self, path: &str) {
+        self.add("charset", path, 1, "");
     }
 
     fn reference(&mut self, path: &str, line: usize, tokens: &[Token], shape: &Outline, at: usize, facts: &Facts) {
@@ -239,9 +385,24 @@ impl Review {
             }
         }
         let name_at = before(open, 1);
-        let Some(name) = ident(tokens, name_at).filter(|_| op(tokens, open, "(") && is_call(tokens, name_at)) else { return };
-        if facts.functions.get(&name.to_ascii_lowercase()).is_some_and(|by_ref| by_ref.get(index).is_some_and(|by_ref| !by_ref)) {
-            self.add("call-by-reference", path, line, format!("{name}(&${})", var(tokens, at + 1).unwrap_or("")));
+        if !op(tokens, open, "(") {
+            return;
+        }
+        let shown = var(tokens, at + 1).unwrap_or("...");
+        let Some(name) = ident(tokens, name_at) else {
+            // `$f(&$x)`: what it calls is not known.
+            if var(tokens, name_at).is_some() || op(tokens, name_at, "]") {
+                self.add("call-by-reference", path, line, format!("$f(&${shown})"));
+            }
+            return;
+        };
+        let lower = name.to_ascii_lowercase();
+        if op(tokens, before(name_at, 1), "->") || op(tokens, before(name_at, 1), "::") {
+            if facts.some_method_takes_reference(&lower, index) != Some(true) {
+                self.add("call-by-reference", path, line, format!("{name}(&${shown})"));
+            }
+        } else if is_call(tokens, name_at) && facts.functions.get(&lower).is_some_and(|by_ref| by_ref.get(index).is_some_and(|by_ref| !by_ref)) {
+            self.add("call-by-reference", path, line, format!("{name}(&${shown})"));
         }
     }
 }
