@@ -8,14 +8,15 @@ name, the files of the case in /work. Its exit code has to be the documented one
   ok           the documented code
   FALSE PASS   a failure that ended with 0: the tool is not to be used and not to be uploaded
   WRONG CODE   a failure with another code than the documented one
-  KNOWN GAP    the case names the gap; it is printed at every run and counted, and a gap that is closed is said (GAP CLOSED). When the case also
-               names what the gap prints today, another failure is not the gap
+  KNOWN GAP    the case names the gap and the code that it gives today (today_code, and in today what it prints); it is counted and printed at every run
+  GAP CLOSED   the case passes now: take the gap out of it. It fails the run until that is done
+  GAP CHANGED  another failure than the known one. It fails the run
   NOT RUN      the guest did not start, or a program of the case is not in it. It fails the run: a case that wants 1 or 127 would count this as ok
   SKIP         a tool of the case is not among the files; never silent
 DIR holds the tools as NAME.webc or NAME.wasm. --base holds bash.webc and coreutils.webc (default: DIR). --strict: a WRONG CODE fails the run too.
 FILE gets one record for each tool: its sha384, the engine, the cases and the verdict. upload.py asks for it (class.json says for which tools).
 Before the script of a case, the guest prints a mark and looks for every program that the case needs ("programs").
-Exit codes: 0 no false pass, 1 a false pass or a case that did not run (or, with --strict, a wrong code), 2 usage.
+Exit codes: 0 good, 1 a false pass, a case that did not run or a gap that is not the known one (or, with --strict, a wrong code), 2 usage.
 """
 import argparse
 import concurrent.futures
@@ -137,10 +138,12 @@ class Suite:
         good = code in want and all(line in said for line in case.get("says", "").split("\n")) and case.get("stdout") in (None, out)
         if good:
             return ("GAP CLOSED" if "gap" in case else "ok"), code, last
-        if "gap" in case and all(line in said for line in case.get("today", "").split("\n")):
+        if code == 0 and 0 not in want:  # whatever the case knows
+            return "FALSE PASS", code, last
+        if "gap" in case and code == case.get("today_code", code) and all(line in said for line in case.get("today", "").split("\n")):
             return "KNOWN GAP", code, case["gap"]
-        if code == 0:
-            return "FALSE PASS" if 0 not in want else "WRONG CODE", code, last
+        if "gap" in case:
+            return "GAP CHANGED", code, last
         if code == 79 and any(isinstance(w, int) and w > 79 for w in want):
             return "WRONG CODE", code, ENGINE_GAP
         return "WRONG CODE", code, last
@@ -186,11 +189,12 @@ def main(argv=None):
                 file = suite.file_of(tool)
                 if file is None and tool in ("bash", "coreutils"):
                     file = (args.base or args.files) / f"{tool}.webc"
-                proven = "ok" in by and not {"FALSE PASS", "NOT RUN", "SKIP"} & set(by)
+                proven = "ok" in by and not {"FALSE PASS", "NOT RUN", "SKIP", "GAP CHANGED"} & set(by)
                 out["tools"][tool] = {"sha384": sha384(file) if file else None, "proven": proven, "cases": by}
             args.out.write_text(json.dumps(out, indent=1, sort_keys=True) + "\n")
     print("SUMMARY | " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
-    return 1 if counts.get("FALSE PASS") or counts.get("NOT RUN") or (args.strict and counts.get("WRONG CODE")) else 0
+    red = {"FALSE PASS", "NOT RUN", "GAP CLOSED", "GAP CHANGED"} | ({"WRONG CODE"} if args.strict else set())
+    return 1 if red & set(counts) else 0
 
 
 if __name__ == "__main__":

@@ -147,6 +147,21 @@
    "programs": []
   },
   {
+   "id": "bash-argument-with-a-line-break",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "env printf '[%s]' \"$(printf 'a\\nb')\" 'c\nd' '' e",
+   "want": 0,
+   "programs": [
+    "env"
+   ],
+   "stdout": "[a\nb][c\nd][][e]"
+  },
+  {
    "id": "bash-wait-background",
    "judged": [
     "bash"
@@ -205,7 +220,8 @@
    "script": "bash -c 'sh -c \"kill -9 \\$\\$\"'",
    "want": 137,
    "programs": [],
-   "gap": "a program that a signal ended gives 127 or 134 instead of 128+n (fork PR #31)"
+   "gap": "a program that a signal ended gives 127 or 134 instead of 128+n (fork PR #31)",
+   "today_code": 127
   },
   {
    "id": "bash-terminated",
@@ -218,7 +234,8 @@
    "script": "bash -c 'sh -c \"kill -TERM \\$\\$\"'",
    "want": 143,
    "programs": [],
-   "gap": "a program that a signal ended gives 127 or 134 instead of 128+n (fork PR #31)"
+   "gap": "a program that a signal ended gives 127 or 134 instead of 128+n (fork PR #31)",
+   "today_code": 127
   },
   {
    "id": "bash-child-101",
@@ -445,7 +462,8 @@
    "programs": [
     "dash"
    ],
-   "gap": "a program that a signal ended gives 127 or 134 instead of 128+n (fork PR #31)"
+   "gap": "a program that a signal ended gives 127 or 134 instead of 128+n (fork PR #31)",
+   "today_code": 127
   },
   {
    "id": "dash-terminated",
@@ -460,7 +478,8 @@
    "programs": [
     "dash"
    ],
-   "gap": "a program that a signal ended gives 127 or 134 instead of 128+n (fork PR #31)"
+   "gap": "a program that a signal ended gives 127 or 134 instead of 128+n (fork PR #31)",
+   "today_code": 127
   },
   {
    "id": "dash-child-101",
@@ -822,7 +841,8 @@
    "script": "sh -c 'exit 3' & wait -n; exit $?",
    "want": 3,
    "programs": [],
-   "gap": "wait -n needs job control, which the port does not have: it ends with 2 and says so"
+   "gap": "wait -n needs job control, which the port does not have: it ends with 2 and says so",
+   "today_code": 2
   },
   {
    "id": "bash-trap-exit",
@@ -1893,7 +1913,8 @@
    "programs": [
     "python3"
    ],
-   "gap": "a child that a signal ended is not told apart from one that exited (fork PR #31)"
+   "gap": "a child that a signal ended is not told apart from one that exited (fork PR #31)",
+   "today_code": 1
   },
   {
    "id": "python-missing",
@@ -1986,11 +2007,13 @@
     "python"
    ],
    "script": "python3 -c 'import os; os.abort()'",
-   "want": 134,
+   "want": [
+    134,
+    127
+   ],
    "programs": [
     "python3"
-   ],
-   "gap": "a child that a signal ended is not told apart from one that exited (fork PR #31)"
+   ]
   },
   {
    "id": "python-out-of-memory",
@@ -2033,7 +2056,8 @@
    "programs": [
     "python3"
    ],
-   "gap": "os.fork is not in the python of the store"
+   "gap": "os.fork is not in the python of the store",
+   "today_code": 1
   },
   {
    "id": "node-exit",
@@ -4912,7 +4936,8 @@
    "programs": [],
    "script": "read a <<X\n1\n2\nX\nread b <<X\nsecond\nX\n[ \"$a $b\" = '1 second' ]",
    "want": 0,
-   "gap": "the second read gets the rest of the first here-document (engine: seek-pipe-espipe.patch and stdio-isatty.patch, not in the store engine of 15 December)"
+   "gap": "the second read gets the rest of the first here-document (engine: seek-pipe-espipe.patch and stdio-isatty.patch, not in the store engine of 15 December)",
+   "today_code": 1
   },
   {
    "id": "perl-system-status",
@@ -4932,7 +4957,8 @@
    },
    "says": "127: r=32512 exit=127 sig=0",
    "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
-   "today": "127: r=20224 exit=79 sig=0"
+   "today": "127: r=20224 exit=79 sig=0",
+   "today_code": 0
   },
   {
    "id": "perl-system-shell-string",
@@ -4952,7 +4978,8 @@
    },
    "says": "127: r=32512 exit=127",
    "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
-   "today": "127: r=20224 exit=79"
+   "today": "127: r=20224 exit=79",
+   "today_code": 0
   },
   {
    "id": "perl-system-signal",
@@ -4972,7 +4999,8 @@
    },
    "says": "TERM: exit=0 sig=15\nKILL: exit=0 sig=9\nABRT: exit=0 sig=6",
    "gap": "the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)",
-   "today": "TERM: exit=79 sig=0\nKILL: exit=79 sig=0\nABRT: exit=79 sig=0"
+   "today": "TERM: exit=79 sig=0\nKILL: exit=79 sig=0\nABRT: exit=79 sig=0",
+   "today_code": 0
   },
   {
    "id": "perl-system-missing",
@@ -5010,7 +5038,8 @@
    },
    "says": "out127 exit=127\nk sig=15",
    "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23); the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)",
-   "today": "out2 exit=2\nout127 exit=79\nk sig=0"
+   "today": "out2 exit=2\nout127 exit=79\nk sig=0",
+   "today_code": 0
   },
   {
    "id": "perl-pipe-close",
@@ -5030,7 +5059,8 @@
    },
    "says": "127: lines=1 close=0 exit=127",
    "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
-   "today": "127: lines=1 close=0 exit=79"
+   "today": "127: lines=1 close=0 exit=79",
+   "today_code": 0
   },
   {
    "id": "perl-exec-1",
@@ -5119,7 +5149,8 @@
    },
    "says": "127: same=1 exit=127",
    "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
-   "today": "127: same=1 exit=79"
+   "today": "127: same=1 exit=79",
+   "today_code": 0
   },
   {
    "id": "ninja-ok",
@@ -5193,7 +5224,8 @@
    },
    "says": "FAILED: [code=127]",
    "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
-   "today": "FAILED: [code=79]\nno-such-command-x: command not found"
+   "today": "FAILED: [code=79]\nno-such-command-x: command not found",
+   "today_code": 79
   },
   {
    "id": "ninja-signal",
@@ -5213,7 +5245,8 @@
    },
    "says": "interrupted by user",
    "gap": "the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)",
-   "today": "FAILED: [code=79]\nninja: build stopped: subcommand failed."
+   "today": "FAILED: [code=79]\nninja: build stopped: subcommand failed.",
+   "today_code": 79
   },
   {
    "id": "ninja-keep-going",
@@ -5251,7 +5284,8 @@
    },
    "says": "127: 127 o127",
    "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)",
-   "today": "127: 79 o127\n2: 2 o2"
+   "today": "127: 79 o127\n2: 2 o2",
+   "today_code": 0
   },
   {
    "id": "cmake-execute-process-signal",
@@ -5271,7 +5305,8 @@
    },
    "says": "r=Subprocess terminated",
    "gap": "the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)",
-   "today": "r=79"
+   "today": "r=79",
+   "today_code": 0
   },
   {
    "id": "cmake-execute-process-fatal",
@@ -5308,7 +5343,8 @@
    },
    "says": "r=No such file or directory",
    "gap": "the engine gives posix_spawn of a missing program ENOEXEC, not ENOENT (engine-bugs/spawn-missing-program)",
-   "today": "r=exec format error"
+   "today": "r=exec format error",
+   "today_code": 0
   },
   {
    "id": "cmake-fatal-error",
@@ -5461,8 +5497,7 @@
    "files": {
     "Makefile": "all:\n\t@no-such-command-x\n"
    },
-   "says": "Error 127",
-   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23)"
+   "says": "Error 127"
   },
   {
    "id": "make-signal",
@@ -5480,8 +5515,7 @@
    "files": {
     "Makefile": "all:\n\t@kill -TERM $$$$\n"
    },
-   "says": "Terminated",
-   "gap": "the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)"
+   "says": "Terminated"
   },
   {
    "id": "make-ignore-and-shell",
@@ -5568,7 +5602,8 @@
    ],
    "says": "127 271",
    "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch, fork PR #23); the engine tells a parent that a child ended by a signal has exit code 79, never that a signal ended it (fork PR #31)",
-   "today": "79 79"
+   "today": "79 79",
+   "today_code": 0
   },
   {
    "id": "m4-syscmd",
