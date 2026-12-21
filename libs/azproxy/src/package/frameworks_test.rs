@@ -316,6 +316,17 @@ fn the_owners_password_on_the_admin_pages_is_not_dropped() {
 }
 
 #[test]
+fn only_the_source_of_known_packages_is_let_through_with_the_marks_of_a_key() {
+    let marks = ["<?php\n$a = '-----BEGIN ", "RSA PRIVATE KEY-----';\n"].concat();
+    let keys = "vendor/phpseclib/phpseclib/phpseclib/Crypt/RSA/Formats/Keys/PKCS1.php";
+    let files = [("index.php", "<?php\n"), (keys, marks.as_str()), ("vendor/other/keys/PKCS1.php", marks.as_str()), ("vendor/composer/ca-bundle/res/cacert.pem", "x"), ("myvendor/composer/ca-bundle/res/cacert.pem", "x"), ("vendor/composer/ca-bundle/res/mine.pem", "x")];
+    let repo = fixture("pkg-allow", &files);
+    let tree = walk::walk(repo.path(), WalkLimits::default()).unwrap();
+    let found = crate::package::detect::detect(&tree, &[]);
+    assert_eq!(allowed_names(&tree, &found), ["/vendor/composer/ca-bundle/res/cacert.pem".to_string(), format!("/{keys}")]);
+}
+
+#[test]
 fn copies_and_dumps_stay_here_and_templates_go() {
     for path in ["a/.env.local", "prod.env", "a/b.bak", "x/index.php~", "wp-config.php.old", "db.php_backup", "index.php-2019-01-02", "class.phpmailer.php.1", "sql/dump.SQL", "a/.svn/entries", "a/.htpasswd", "x.php.save", "Kopie/conf.php.kopie"] {
         assert!(stays_here(path), "{path}");
