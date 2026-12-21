@@ -4,7 +4,7 @@ use azlin_sdt::{
 };
 
 use super::*;
-use crate::package::htaccess::Front;
+use crate::package::{detect::Framework, htaccess::Front};
 
 fn detection(framework: Framework, docroot: &str, router: Option<&str>, short_tags: usize) -> Detection {
     Detection {
