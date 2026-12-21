@@ -213,6 +213,15 @@ impl Imap {
             .any(|(other, other_id)| other_id == id && other != path)
     }
 
+    /// The other mailboxes than `path` whose copy of `id` is flagged `\Deleted`.
+    pub(crate) fn also_flagged(&self, path: &str, id: &str) -> Vec<String> {
+        self.deleted_marks()
+            .iter()
+            .filter(|(other, other_id)| other_id == id && other != path)
+            .map(|(other, _)| other.clone())
+            .collect()
+    }
+
     /// Records that the copy of `id` in `path` is (`on`) or is no longer flagged `\Deleted`.
     pub(crate) fn note_deleted(&self, path: &str, id: &str, on: bool) {
         let key = (path.to_string(), id.to_string());
