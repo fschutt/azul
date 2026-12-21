@@ -55,7 +55,7 @@ class WithIcons(unittest.TestCase):
 class LoaderTest(unittest.TestCase):
     def test_every_app_of_the_build_list_has_its_own_id(self):
         m = demo_apps.load()
-        apps = m["app"] + m["qa_app"] + m["cut_app"]
+        apps = m["app"] + m["qa_app"] + m.get("cut_app", [])
         ids = {a["package"]: app_meta.of(a["package"]).id for a in apps}
         self.assertEqual(len(set(ids.values())), len(apps))
         for package, app_id in ids.items():
