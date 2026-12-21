@@ -10,12 +10,12 @@ package = "AzDrive"   # from code: scripts/demo_apps.toml
 dir = "apps/drive"   # from code: scripts/demo_apps.toml
 ships = true
 platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
-bundle_id = "io.azlin.drive"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzDrive (scripts/demo_apps.py:100)
+bundle_id = "io.azlin.drive"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux
 homepage = "https://drive.azlin.io"   # from code: api.json apps.AzDrive.web
 
 [version]
 marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
-build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+build = "ci-run"   # new: the run number of the build job (GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
 
 # new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
 [name]
@@ -64,7 +64,6 @@ freedesktop = ["System", "FileManager"]   # new (the AzWorkspace table apps/work
 kind = "biometric"
 used = true
 used_in = "apps/drive/src/presence.rs:158"   # from code: the first use in the sources
-declared_today = ["android"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
 # effect: Info.plist NSFaceIDUsageDescription; USE_BIOMETRIC
 purpose = { en = "Face ID or Touch ID confirms actions that reveal or change the keys of a drive.", de = "Face ID oder Touch ID bestätigt Aktionen, die die Schlüssel eines Laufwerks anzeigen oder ändern." }   # new
 
@@ -72,7 +71,6 @@ purpose = { en = "Face ID or Touch ID confirms actions that reveal or change the
 kind = "notifications"
 used = true
 used_in = "apps/drive/src/archive.rs:248"   # from code: the first use in the sources
-declared_today = ["android"]   # from code: where scripts/demo_apps.toml and the Android template declare it today
 # effect: POST_NOTIFICATIONS
 purpose = { en = "Messages about your drives, such as a sync problem, a new device or a renewal, appear as notifications.", de = "Meldungen zu Ihren Laufwerken, etwa ein Synchronisierungsproblem, ein neues Gerät oder eine Verlängerung, erscheinen als Benachrichtigungen." }   # new
 

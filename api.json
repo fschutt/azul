@@ -10620,7 +10620,7 @@
                     {
                         "title": "Install and update Azlin apps",
                         "text": [
-                            "Press Install apps on the Overview and pick the apps to install into your own user directory with no admin prompts.",
+                            "Press Install apps in Updates and pick the apps to install into your own user directory with no admin prompts.",
                             "Switch Stable or Beta channels and use Update, Revert, or Uninstall anytime."
                         ],
                         "shots": [
@@ -10649,7 +10649,7 @@
                     "",
                     "## Installing the apps",
                     "",
-                    "Press Install apps on the Overview. A guided wizard installs the Azlin apps you pick into a folder of your own without administrator rights. On the Welcome page, you can optionally provide a custom storage server address and team drive ID, or skip both for standard setup.",
+                    "Press Install apps in Updates. A guided wizard installs the Azlin apps you pick into a folder of your own without administrator rights. On the Welcome page, you can optionally provide a custom storage server address and team drive ID, or skip both for standard setup.",
                     "",
                     "<!-- shot:desktop:welcome -->",
                     "",
@@ -303529,7 +303529,7 @@
                                 },
                                 "KeepBoth": {
                                     "doc": [
-                                        "Keep both: the other side's file gets a conflict name."
+                                        "Keep both: this device's file gets a conflict name."
                                     ]
                                 }
                             }

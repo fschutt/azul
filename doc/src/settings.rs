@@ -39,6 +39,8 @@ pub const ANDROID_NO_DEPLOY: &str = "AZ_ANDROID_NO_DEPLOY";
 pub const ANDROID_EXTRA_FEATURES: &str = "AZ_ANDROID_EXTRA_FEATURES";
 /// `scripts/build-ios.sh`: print the plan, run nothing.
 pub const IOS_DRYRUN: &str = "AZ_IOS_DRYRUN";
+/// The build scripts of the phones: the folder of an `app.toml`, which names the app (id, names, permissions, icon).
+pub const APP_DIR: &str = "AZ_APP_DIR";
 /// The E2E script the app on a device runs.
 pub const E2E: &str = "AZ_E2E";
 /// The azul-doc binary an apply agent calls back into.

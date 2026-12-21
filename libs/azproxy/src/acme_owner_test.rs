@@ -21,7 +21,7 @@ fn connect_to(authority: &Arc<Ca>) -> impl Fn(&str) -> Result<Box<dyn Transport>
 }
 
 fn ask() -> Ask<'static> {
-    Ask { host: HOST, staging: false, directory: Some(DIRECTORY), accept_terms: true, email: None, new_account: false, renew: false, wait_seconds: 30, now: crate::ca::NOW }
+    Ask { host: HOST, names: Vec::new(), dns: None, staging: false, directory: Some(DIRECTORY), accept_terms: true, email: None, new_account: false, renew: false, wait_seconds: 30, now: crate::ca::NOW }
 }
 
 fn rng() -> SeqRng {
@@ -33,7 +33,7 @@ fn no_sleep(_: u64) {}
 fn plan_of(dir: &TempDir, renew: bool) -> Plan {
     let home = Home::new(dir.path().join("home"));
     let (account, _) = acme::account_key(&home, "main", DIRECTORY, &mut rng(), false).unwrap();
-    let settings = acme_site::Settings { directory: DIRECTORY.to_string(), contact: Some("me@example.org".to_string()), terms: Some("https://ca.test/terms.pdf".to_string()) };
+    let settings = acme_site::Settings { directory: DIRECTORY.to_string(), contact: Some("me@example.org".to_string()), terms: Some("https://ca.test/terms.pdf".to_string()), way: crate::acme_site::Way::Http, names: Vec::new() };
     Plan::new(HOST, settings, &account, renew, 30).unwrap()
 }
 
@@ -66,18 +66,18 @@ fn what_a_server_says_about_port_80_is_read_and_each_trouble_is_a_sentence_with_
     let said = |https: &str, redirect: &str, port80: &str| format!("AZ-ACME-THUMBPRINT=abc-_\nAZ-ACME-HTTPS={https}\nAZ-ACME-REDIRECT={redirect}\nAZ-ACME-DIRECTORY=ca.test\nAZ-ACME-PORT80={port80}\n");
     let good = Facts::read(&said("on", "80", "ours")).unwrap();
     assert_eq!(good, Facts { https: true, redirect: Some(80), port80: Port80::Ours, thumbprint: "abc-_".to_string() });
-    assert_eq!(good.problem("web1"), None);
-    assert_eq!(Facts::read(&said("on", "80", "unknown")).unwrap().problem("web1"), None, "a server without ss cannot tell, and is not refused for that");
-    let off = Facts::read(&said("off", "none", "free")).unwrap().problem("web1").unwrap();
+    assert_eq!(good.problem("web1", Way::Http), None);
+    assert_eq!(Facts::read(&said("on", "80", "unknown")).unwrap().problem("web1", Way::Http), None, "a server without ss cannot tell, and is not refused for that");
+    let off = Facts::read(&said("off", "none", "free")).unwrap().problem("web1", Way::Http).unwrap();
     assert!(off.starts_with("web1: HTTPS is off") && off.ends_with("azproxy install --server web1 --public"), "{off}");
-    let none = Facts::read(&said("on", "none", "free")).unwrap().problem("web1").unwrap();
+    let none = Facts::read(&said("on", "none", "free")).unwrap().problem("web1", Way::Http).unwrap();
     assert!(none.contains("no listener on port 80") && none.ends_with("azproxy install --server web1 --public"), "{none}");
-    let moved = Facts::read(&said("on", "8080", "free")).unwrap().problem("web1").unwrap();
+    let moved = Facts::read(&said("on", "8080", "free")).unwrap().problem("web1", Way::Http).unwrap();
     assert!(moved.contains("on port 8080") && moved.ends_with("azproxy install --server web1 --public --redirect-port 80"), "{moved}");
     let taken = Facts::read(&said("on", "80", "taken:nginx (pid 412)")).unwrap();
     assert_eq!(taken.port80, Port80::Taken("nginx (pid 412)".to_string()));
-    assert!(taken.problem("web1").unwrap().contains("port 80 is taken by nginx (pid 412)"), "{:?}", taken.problem("web1"));
-    let free = Facts::read(&said("on", "80", "free")).unwrap().problem("web1").unwrap();
+    assert!(taken.problem("web1", Way::Http).unwrap().contains("port 80 is taken by nginx (pid 412)"), "{:?}", taken.problem("web1", Way::Http));
+    let free = Facts::read(&said("on", "80", "free")).unwrap().problem("web1", Way::Http).unwrap();
     assert!(free.contains("nothing listens on port 80") && free.ends_with("azproxy status --proxy web1"), "{free}");
 }
 
@@ -129,7 +129,7 @@ fn terms_that_are_not_accepted_stop_everything_before_a_key_is_made() {
     let authority = authority();
     let connect = connect_to(&authority);
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let refused = prepare(&home, "main", &Ask { accept_terms: false, ..ask() }, &connect, &mut rng(), &no_sleep, &mut out, &mut err).err().unwrap();
+    let refused = prepare(&home, "main", &Ask { accept_terms: false, ..ask() }, None, &connect, &mut rng(), &no_sleep, &mut out, &mut err).err().unwrap();
     assert_eq!((refused.exit, refused.code.as_str()), (exit::REFUSED, "terms-not-accepted"));
     assert!(refused.message.contains("ca.test has terms of service: https://ca.test/terms.pdf") && refused.message.contains("--accept-terms"), "{}", refused.message);
     assert!(!acme::acme_dir(&home).exists(), "no account key is made before the person has read the terms");
@@ -144,18 +144,18 @@ fn accepted_terms_make_the_account_key_once_and_the_plan_has_what_the_person_typ
     let authority = authority();
     let connect = connect_to(&authority);
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let plan = prepare(&home, "main", &ask(), &connect, &mut rng(), &no_sleep, &mut out, &mut err).unwrap();
-    assert_eq!(plan.settings, acme_site::Settings { directory: DIRECTORY.to_string(), contact: None, terms: Some("https://ca.test/terms.pdf".to_string()) }, "no contact address unless the person typed one");
+    let plan = prepare(&home, "main", &ask(), None, &connect, &mut rng(), &no_sleep, &mut out, &mut err).unwrap();
+    assert_eq!(plan.settings, acme_site::Settings { directory: DIRECTORY.to_string(), contact: None, terms: Some("https://ca.test/terms.pdf".to_string()), way: crate::acme_site::Way::Http, names: Vec::new() }, "no contact address unless the person typed one");
     let (out, err) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
     assert_eq!(out, format!("account of main at ca.test: key {}\n", plan.thumbprint));
     assert!(err.contains("you agreed to the terms of service of ca.test: https://ca.test/terms.pdf") && err.contains("a new account key for ca.test is in "), "{err}");
     assert!(!out.contains("PRIVATE KEY") && !err.contains("PRIVATE KEY"));
-    let again = prepare(&home, "main", &ask(), &connect, &mut rng(), &no_sleep, &mut Vec::new(), &mut Vec::new()).unwrap();
+    let again = prepare(&home, "main", &ask(), None, &connect, &mut rng(), &no_sleep, &mut Vec::new(), &mut Vec::new()).unwrap();
     assert_eq!(again.thumbprint, plan.thumbprint, "the account key is kept");
-    let renewed = prepare(&home, "main", &Ask { new_account: true, email: Some("me@example.org"), ..ask() }, &connect, &mut SeqRng::counting(100, 4096), &no_sleep, &mut Vec::new(), &mut Vec::new()).unwrap();
+    let renewed = prepare(&home, "main", &Ask { new_account: true, email: Some("me@example.org"), ..ask() }, None, &connect, &mut SeqRng::counting(100, 4096), &no_sleep, &mut Vec::new(), &mut Vec::new()).unwrap();
     assert_ne!(renewed.thumbprint, plan.thumbprint, "--new-account makes a new key");
     assert_eq!(renewed.settings.contact.as_deref(), Some("me@example.org"));
-    let other = prepare(&home, "pages", &ask(), &connect, &mut SeqRng::counting(50, 4096), &no_sleep, &mut Vec::new(), &mut Vec::new()).unwrap();
+    let other = prepare(&home, "pages", &ask(), None, &connect, &mut SeqRng::counting(50, 4096), &no_sleep, &mut Vec::new(), &mut Vec::new()).unwrap();
     assert_ne!(other.thumbprint, renewed.thumbprint, "a proxy of its own has an account of its own");
 }
 
@@ -169,13 +169,13 @@ fn staging_is_said_and_the_directory_that_is_asked_is_the_staging_one() {
         Err("not reached in this test".to_string())
     };
     let mut err = Vec::new();
-    let failure = prepare(&home, "main", &Ask { staging: true, directory: None, ..ask() }, &connect, &mut rng(), &no_sleep, &mut Vec::new(), &mut err).err().unwrap();
+    let failure = prepare(&home, "main", &Ask { staging: true, directory: None, ..ask() }, None, &connect, &mut rng(), &no_sleep, &mut Vec::new(), &mut err).err().unwrap();
     assert_eq!(failure.code, "acme-transport");
     assert_eq!(asked.into_inner(), [acme::LETS_ENCRYPT_STAGING]);
     assert!(String::from_utf8(err).unwrap().starts_with("staging: this is the test service of Let's Encrypt"));
-    let usage = prepare(&home, "main", &Ask { staging: true, ..ask() }, &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut Vec::new()).err().unwrap();
+    let usage = prepare(&home, "main", &Ask { staging: true, ..ask() }, None, &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut Vec::new()).err().unwrap();
     assert_eq!(usage.exit, exit::USAGE);
-    let no_wait = prepare(&home, "main", &Ask { wait_seconds: 0, ..ask() }, &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut Vec::new()).err().unwrap();
+    let no_wait = prepare(&home, "main", &Ask { wait_seconds: 0, ..ask() }, None, &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut Vec::new()).err().unwrap();
     assert_eq!(no_wait.exit, exit::USAGE);
 }
 
@@ -218,6 +218,51 @@ fn install_local_replaces_the_files_of_an_earlier_run() {
     let second = Plan { settings: acme_site::Settings { contact: None, ..first.settings.clone() }, ..plan_of(&dir, false) };
     install_local(&proxy, &second).unwrap();
     assert_eq!(acme_site::Settings::load(&proxy.site(HOST).unwrap()).unwrap().contact, None);
+}
+
+fn dns() -> Option<acme_dns::Config> {
+    Some(acme_dns::Config::cloudflare(b"tok-secret".to_vec(), 40).unwrap())
+}
+
+#[test]
+fn a_proxy_on_this_computer_keeps_the_names_and_the_proof_when_they_are_not_said_again_and_acme_off_ends_it() {
+    let dir = TempDir::new("azproxy-acme-owner");
+    let home = Home::new(dir.path().join("home"));
+    let authority = authority();
+    let proxy = Store::new(dir.path().join("proxy"));
+    let run = |ask: &Ask<'_>| {
+        let mut err = Vec::new();
+        run_local(&home, &proxy, ask, &connect_to(&authority), &mut rng(), &no_sleep, &mut Vec::new(), &mut err).map(|_| String::from_utf8(err).unwrap())
+    };
+    let wild = vec!["*.example.test".to_string()];
+    let refused = run(&Ask { names: wild.clone(), ..ask() }).unwrap_err();
+    assert!(refused.exit == exit::USAGE && refused.message.contains("--dns-01"), "{}", refused.message);
+    assert!(!proxy.root().exists() && authority.log().is_empty(), "refused before anything is asked or made");
+    let err = run(&Ask { names: wild.clone(), dns: dns(), ..ask() }).unwrap();
+    assert!(!err.contains("tok-secret"));
+    let site = proxy.site(HOST).unwrap();
+    let kept = |names: &[String]| {
+        let settings = acme_site::Settings::load(&site).unwrap();
+        assert_eq!((settings.way, settings.names.as_slice()), (Way::Dns, names));
+        assert_eq!(acme_dns::Config::load(&site).unwrap().wait, 40);
+    };
+    kept(&wild);
+    let err = run(&ask()).unwrap();
+    assert!(err.contains("as before, the names *.example.test and the proof over DNS"), "{err}");
+    kept(&wild);
+    run(&Ask { names: vec![HOST.to_string(), "b.test".to_string()], ..ask() }).unwrap();
+    kept(&["b.test".to_string()]);
+    let mut out = Vec::new();
+    assert_eq!(off_local(&proxy, HOST, crate::ca::NOW, &mut out).unwrap(), 0);
+    let out = String::from_utf8(out).unwrap();
+    assert!(out.contains("www.example.test is off ACME") && out.lines().last().unwrap().starts_with("Next: azproxy cert --root "), "{out}");
+    assert!(!site.acme_file().exists() && !acme_dns::file(&site).exists());
+    run(&ask()).unwrap();
+    let afresh = acme_site::Settings::load(&site).unwrap();
+    assert_eq!((afresh.way, afresh.names.len()), (Way::Http, 0));
+    assert_eq!(off_local(&proxy, "none.test", crate::ca::NOW, &mut Vec::new()).unwrap_err().code, "unknown-site");
+    let missing = run(&Ask { names: vec!["c.test".to_string()], ..ask() }).unwrap_err();
+    assert!(missing.message.contains("no site c.test"), "over HTTP a name needs its site: {}", missing.message);
 }
 
 #[cfg(feature = "install")]
@@ -322,7 +367,7 @@ mod ssh_flow {
                 }
             }
             assert!(script.contains("az_put 0600 ") || step == Step::Check, "{step:?}: the files of the folder of the proxy are written through the functions");
-            for placeholder in ["@ROOT@", "@BIN@", "@USER@", "@CONFIG@", "@SITE@", "@MARKER@", "@RENEW@", "@TRIES@", "@KEY@", "@SETTINGS@", "@PRIVILEGE@", "@FUNCTIONS@", "@ORDERER@"] {
+            for placeholder in ["@ROOT@", "@BIN@", "@USER@", "@CONFIG@", "@SITE@", "@MARKER@", "@RENEW@", "@TRIES@", "@KEY@", "@SETTINGS@", "@PRIVILEGE@", "@FUNCTIONS@", "@ORDERER@", "@DNS@", "@HASDNS@"] {
                 assert!(!script.contains(placeholder), "{step:?}: {placeholder} was not replaced\n{script}");
             }
             for line in script.lines().filter(|line| line.contains("$BIN") || line.contains("$SUDO")) {
@@ -581,6 +626,84 @@ mod ssh_flow {
         assert_eq!(ssh.scripts().len(), 3);
         assert!(acme::account_file(&home, "web1", DIRECTORY).unwrap().is_file());
         assert!(!acme::account_file(&home, "main", DIRECTORY).unwrap().exists(), "the account of the network was not made for one proxy");
+    }
+
+    #[test]
+    fn the_token_of_the_zone_goes_to_every_server_in_a_here_document_and_a_second_run_does_not_need_it() {
+        let (_dir, home, ssh) = setup(Vec::new());
+        let thumb = thumbprint_of_account(&home);
+        let bundle = bundle_for(&["*.example.test"]);
+        let answers = || {
+            vec![
+                output(0, &facts(&thumb, "on", "none", "free"), ""),
+                output(0, &facts(&thumb, "on", "8080", "taken:nginx (pid 1)"), ""),
+                output(0, &armed(&thumb), ""),
+                output(0, &armed(&thumb), ""),
+                output(0, &went("issued", OK_NOTE), ""),
+                output(0, &took(&bundle), ""),
+                output(0, &put_in_place(), ""),
+                output(0, &went("", OK_NOTE), ""),
+            ]
+        };
+        *ssh.answers.lock().unwrap() = answers();
+        let wild = Ask { names: vec!["*.example.test".to_string()], dns: dns(), ..ask() };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let status = run_remote(&ssh, &home, Scope::Network("main"), &wild, &connect_to(&authority()), &mut rng(), &no_sleep, &mut out, &mut err).unwrap();
+        let said = String::from_utf8([out, err].concat()).unwrap();
+        assert_eq!(status, 0, "nothing is asked of port 80: {said}");
+        assert!(!said.contains("tok-secret"), "{said}");
+        let scripts = ssh.scripts();
+        for script in &scripts {
+            parses(script);
+        }
+        for (index, script) in scripts.iter().enumerate() {
+            assert_eq!(script.contains("tok-secret"), index == 2 || index == 3, "only the two scripts that put it in place carry the token: {index}");
+        }
+        for script in &scripts[2..4] {
+            assert!(script.contains("challenge dns-01\nnames *.example.test\n") && script.contains("token tok-secret\nAZPROXY_END_"), "{script}");
+            assert!(script.contains("az_put 0600 \"$ROOT/sites/$SITE/acme-dns.txt\" < \"$TMP/dns\""), "{script}");
+            assert!(!script.lines().any(|line| line.contains("tok-secret") && line != "token tok-secret"), "{script}");
+        }
+        assert!(!scripts[0].contains("acme-dns.txt"), "the check does not look for what the command brings");
+        // Again without the flags: the names and the proof stay, and each server is asked whether it has its token.
+        let before = scripts.len();
+        *ssh.answers.lock().unwrap() = answers();
+        let mut err = Vec::new();
+        assert_eq!(run_remote(&ssh, &home, Scope::Network("main"), &ask(), &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut err).unwrap(), 0);
+        assert!(String::from_utf8(err).unwrap().contains("as before, the names *.example.test and the proof over DNS"));
+        let again = &ssh.scripts()[before..];
+        assert!(again[0].contains("AZ-ERROR=no-dns-token") && again[2].contains("names *.example.test\n") && !again[2].contains("az_put 0600 \"$ROOT/sites/$SITE/acme-dns.txt\"") && !again[2].contains("az_rm \"$ROOT/sites/$SITE/acme-dns.txt\""), "{}", again[2]);
+        again.iter().for_each(|script| parses(script));
+    }
+
+    #[test]
+    fn a_proof_over_http_takes_a_token_of_an_earlier_time_away() {
+        let dir = TempDir::new("azproxy-acme-owner");
+        let arm = script(&plan_of(&dir, false), &Instance::default(), Step::Arm, &mut SeqRng::new(&[1; 64])).unwrap();
+        assert!(arm.contains("az_rm \"$ROOT/sites/$SITE/acme-dns.txt\""), "{arm}");
+    }
+
+    #[test]
+    fn acme_off_goes_to_every_server_and_one_that_does_not_answer_is_named() {
+        let (_dir, home, ssh) = setup(vec![
+            output(0, "AZ-ACME-WAS=yes\nAZ-ACME-CERT=serving, 61 days left (until X)\nAZ-SITE=www.example.test\nAZ-STATE=changed\n", ""),
+            output(40, "", "AZ-ERROR=not-installed\n"),
+        ]);
+        remember(&home, "main", HOST, Some(&plan_of(&TempDir::new("azproxy-acme-owner"), false).settings)).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_ne!(run_off(&ssh, &home, Scope::Network("main"), HOST, &mut out, &mut err).unwrap(), 0);
+        let (said, trouble) = (String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap());
+        assert!(said.starts_with("web1: www.example.test is off ACME; certificate serving, 61 days left (until X)\n"), "{said}");
+        assert!(trouble.starts_with("azproxy: web2: www.example.test is still on ACME: ") && said.contains("Next: azproxy acme off www.example.test --network main"), "{said}{trouble}");
+        assert!(remembered(&home, "main", HOST).is_some(), "not forgotten while a server still has it");
+        let script = &ssh.scripts()[0];
+        parses(script);
+        assert!(!script.contains("@ROOT@") && !script.contains("@CONFIG@") && !script.contains("@SITE@") && script.contains("/acme.txt\" ") && !script.contains("bundle.pem"), "{script}");
+        *ssh.answers.lock().unwrap() = vec![output(0, "AZ-ACME-WAS=no\nAZ-ACME-CERT=self-signed\n", ""), output(0, "AZ-ACME-WAS=yes\nAZ-ACME-CERT=\n", "")];
+        let mut out = Vec::new();
+        assert_eq!(run_off(&ssh, &home, Scope::Network("main"), HOST, &mut out, &mut Vec::new()).unwrap(), 0);
+        assert!(String::from_utf8(out).unwrap().starts_with("web1: www.example.test was not kept by ACME; certificate self-signed\nweb2: www.example.test is off ACME\n"));
+        assert!(remembered(&home, "main", HOST).is_none());
     }
 
     #[test]

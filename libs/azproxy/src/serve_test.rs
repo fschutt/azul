@@ -307,7 +307,7 @@ fn a_site_that_fails_does_not_stop_the_others() {
 }
 
 mod https {
-    use rustls::{pki_types::ServerName, ClientConnection, StreamOwned};
+    use rustls::{pki_types::{pem::PemObject, CertificateDer, ServerName}, ClientConnection, StreamOwned};
 
     use super::*;
     use crate::{
@@ -393,12 +393,12 @@ mod https {
         let started = start(&proxy, &https_config(), &limits, &clock, &mut |line| log.push(line.to_string())).unwrap();
         assert!(log.iter().any(|line| line.starts_with("b.test: the certificate file is not taken: ") && line.contains("not for b.test")), "{log:?}");
         let table = started.fleet.certificates.as_ref().unwrap();
-        assert_eq!(table.hosts(), ["a.test"], "b has no certificate in the table");
-        assert_eq!(CertStatus::load(&b).unwrap().unwrap().state, CertState::None);
+        assert_eq!(table.get("b.test").unwrap().facts.names, ["b.test"], "b has its self-signed pair in the table");
+        assert_eq!(CertStatus::load(&b).unwrap().unwrap().state, CertState::SelfSigned);
         let https = started.https_addr.unwrap();
         assert_eq!(secure_get_as(https, &pki_a, "a.test").1, pki_a.leaf_der);
         let (answer, leaf) = secure_get_as(https, &pki_a, "b.test");
-        assert!(leaf.is_empty() && answer.is_empty(), "no certificate for b.test: no handshake and no page: {answer}");
+        assert!(leaf.is_empty() && answer.is_empty(), "a visitor who trusts the authority refuses the self-signed pair of b.test: {answer}");
         // The right certificate for b is taken at the next look.
         certs::import(&b, &certs::join_bundle(&pki_b.chain_pem, &pki_b.key_pem), &limits, Policy::Hybrid, NOW).unwrap();
         let (status, _) = started.fleet.run("b.test").unwrap().keeper.as_ref().unwrap().look(&b, &limits, NOW + 30);
@@ -424,22 +424,31 @@ mod https {
     }
 
     #[test]
-    fn a_proxy_with_https_and_no_certificate_yet_starts_and_says_what_is_missing() {
+    fn a_proxy_with_https_and_no_certificate_yet_answers_with_a_self_signed_pair_and_says_what_is_missing() {
         let dir = TempDir::new("azproxy-serve");
         let proxy = Store::new(dir.path().join("state"));
         let store = proxy.ensure_site("example.test").unwrap();
-        let clock: Clock = Arc::new(|| NOW);
+        // The client of this test looks at the dates with the clock of this computer.
+        let clock: Clock = Arc::new(crate::clock::now);
         let mut log = Vec::new();
         let started = start(&proxy, &https_config(), &Limits::default(), &clock, &mut |line| log.push(line.to_string())).unwrap();
         let status = CertStatus::load(&store).unwrap().unwrap();
-        assert_eq!(status.state, CertState::None);
+        assert_eq!(status.state, CertState::SelfSigned);
         assert!(status.note.contains("azproxy cert --site example.test"), "{}", status.note);
+        // A client that trusts exactly the pair of the server (its certificate is its own authority) gets the page of the site over HTTPS.
+        let own = std::fs::read(crate::selfsigned::file(&store)).unwrap();
+        let leaf = CertificateDer::pem_slice_iter(&own).next().unwrap().unwrap().to_vec();
+        assert_eq!(status.sha256, Some(azul_crypto::compat::sha256(&leaf)));
+        let trusting = pki::Pki { ca_der: leaf.clone(), leaf_der: leaf.clone(), chain_pem: Vec::new(), key_pem: Vec::new() };
+        let (answer, shown) = secure_get_as(started.https_addr.unwrap(), &trusting, "example.test");
+        assert_eq!(shown, leaf);
+        assert!(answer.starts_with("HTTP/1.1 503 "), "the site has no version yet, and says so over HTTPS: {answer}");
         let mut raw = TcpStream::connect(started.redirect_addr.unwrap()).unwrap();
         raw.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         raw.write_all(b"GET / HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n").unwrap();
         let mut text = String::new();
         let _ = raw.read_to_string(&mut text);
-        assert!(text.starts_with("HTTP/1.1 503 "), "{text}");
+        assert!(text.starts_with("HTTP/1.1 308 "), "HTTPS answers, so plain HTTP leads there: {text}");
         assert!(get(started.addr, "/").starts_with("HTTP/1.1 503 "), "the plain listener on this computer answers all the same");
         started.stop();
     }

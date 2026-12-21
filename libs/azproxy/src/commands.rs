@@ -111,6 +111,7 @@ fn certificate_lines(store: &Store, config: &Config, limits: &Limits, now: u64, 
             let sha = cert.sha256.map_or_else(String::new, |sha| format!(", sha256 {}", &hex(&sha)[..16]));
             let line = match cert.state {
                 CertState::None => "none yet: put one in place with azproxy cert".to_string(),
+                CertState::SelfSigned => format!("self-signed: made by this server until a certificate is in place, {names}{sha}"),
                 CertState::Serving => format!("serving, {} days left (until {}), {names}{sha}", cert.days_left(now), crate::http::http_date(cert.not_after)),
                 CertState::Kept => format!("kept: the file holds one that was not taken, the old one serves, {} days left, {names}{sha}", cert.days_left(now)),
             };

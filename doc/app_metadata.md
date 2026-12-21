@@ -1,13 +1,14 @@
 # App metadata: one file per app
 
-Every app keeps two files next to its crate, in the `dir` that `scripts/demo_apps.toml` names for it:
+Every app keeps three files next to its crate, in the `dir` that `scripts/demo_apps.toml` names for it:
 
 * `<dir>/app.toml`: the names, id, store texts, categories, permissions and store pictures of the app.
 * `<dir>/icon.svg`: the app icon (1024 x 1024, the macOS 11 grid with an 824 body).
+* `<dir>/icon.png`: the same at 256 x 256, compiled into the program (`libs/app-identity`): a program that was started without a package shows it in the Dock and in its windows. `scripts/app_icons.py window` draws it again when `icon.svg` changed.
 
-`apps/app_common.toml` holds what all apps share. `scripts/demo_apps.toml` keeps what is about building (`cargo_package`, `platforms`, `e2e`, `mobile_lib`, `needs`, the smoke tests).
+`apps/app_common.toml` holds what all apps share. `scripts/demo_apps.toml` keeps what is about building (`cargo_package`, `platforms`, `e2e`, `mobile_lib`, `needs`, the smoke tests). Every build reads the two files through `scripts/app_meta.py`; an id, a permission, a file type or a link in `scripts/demo_apps.toml` is an error of `demo_apps.py check`.
 
-There are 27 shipping apps. `apps/code` and `apps/password-manager` have `ships = false`: they are cut from the release (`cut = true` in `scripts/demo_apps.toml`). `libs/forge-ui/app.toml` belongs to the preview window of the forge views; it has `ships = false` and carries only `[app]`.
+There are 27 shipping apps. The hidden apps (Maps, News, Player, Terminal, ERP), the QA app AzSelfTest and the two apps that are cut from the release (`apps/code` and `apps/password-manager`, `cut = true` in `scripts/demo_apps.toml`) have `ships = false`: they have their id, names, permissions and icon. `libs/forge-ui/app.toml` belongs to the preview window of the forge views; it has `ships = false` and carries only `[app]`.
 
 Each value has a comment. `from code:` names the path where the tree held the value before these files; `new:` marks a value these files introduced. The loader ignores comments.
 
@@ -17,7 +18,7 @@ Each value has a comment. `from code:` names the path where the tree held the va
 |---|---|---|---|
 | `[app]` | `slug` | string | `[a-z0-9]+`, unique; the folder name of the screenshot run and the site page |
 | | `package`, `dir` | string | the package and folder of `scripts/demo_apps.toml` |
-| | `ships` | bool | false for `forge` and for an app that is cut from the release |
+| | `ships` | bool | false for `forge` and for an app that is in no store: hidden, cut from the release, or a QA build |
 | | `platforms` | list | subset of linux, macos, windows, android, ios; at least one desktop and one phone platform |
 | | `bundle_id` | string | `io.azlin.<slug>`; the one string for `CFBundleIdentifier`, `applicationId`, the AppStream id, the Flatpak id, the desktop file name and `AppConfig::with_app_id` |
 | | `homepage` | url | `api.json` `apps.<Package>.web` |
@@ -30,7 +31,6 @@ Each value has a comment. `from code:` names the path where the tree held the va
 | `[category]` | `apple_macos`, `app_store`, `play`, `microsoft`, `freedesktop` | | the category of each store; `app_store` is primary and secondary, `freedesktop` main category first |
 | `[[permission]]` | `kind` | string | a kind of section 2 |
 | | `used`, `used_in` | bool, string | whether the app's own `src/` uses it, and the `file:line` of the first use |
-| | `declared_today` | list | where the build declared it before these files |
 | | `purpose` | `{ en, de }` | one sentence of at most 200 characters on what the app does with it |
 | `[[document]]` | `name`, `role`, `extensions`, `mime`, `uti` | | the file types the app opens |
 | `[links]` | `schemes`, `hosts` | lists | the links the app opens |
@@ -51,6 +51,7 @@ A kind in a file means the app uses it. Every Android app also keeps `INTERNET`,
 | `location` | `NSLocationWhenInUseUsageDescription` | `NSLocationUsageDescription`, `NSLocationWhenInUseUsageDescription`; `com.apple.security.personal-information.location` | `ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION` | `location` | GeoClue2 talk name |
 | `biometric` | `NSFaceIDUsageDescription` | Touch ID uses no key | `USE_BIOMETRIC` | Windows Hello uses no capability | |
 | `local_network` | `NSLocalNetworkUsageDescription`, `NSBonjourServices = [_irohv1._udp]` | same keys | `ACCESS_WIFI_STATE`, `CHANGE_WIFI_MULTICAST_STATE` | `privateNetworkClientServer` | `--share=network` |
+| `motion` | `NSMotionUsageDescription` | | `ACTIVITY_RECOGNITION` | | |
 | `notifications` | the system asks at the first post | | `POST_NOTIFICATIONS` | | |
 | `screen_capture` | the system picker | the system asks at the first use | the system dialog | | `--socket=wayland` and the portal |
 
@@ -100,6 +101,19 @@ A slot is listed when the app has the platform. Phone slots take the phone scene
 
 ## 6. Scripts
 
-* `python3 -I scripts/app_meta_check.py` parses every `app.toml` and checks the limits of `[limits]` for name, subtitle, short description, description and keywords in each shipped language, that each slug is unique, that `bundle_id` is `io.azlin.<slug>`, that `dir` is the folder of the file and that every app has its `icon.svg`. It prints one `PROBLEM` line per finding and exits 1 when there is one.
+* `python3 -I scripts/app_meta_check.py` checks every `app.toml`: the id is `io.azlin.<slug>`, each slug is unique, the names and the purpose of every permission are there in each shipped language, `icon.svg` is there, and the store texts of an app that ships keep the limits of `[limits]`. It refuses `com.azul.*` and `org.azul.*`. It prints one `PROBLEM` line per finding and exits 1 when there is one. The preflight job runs it.
+* `python3 -I scripts/app_meta.py` prints one value of an app or writes `strings.xml`, `InfoPlist.strings`, `PrivacyInfo.xcprivacy`, the desktop file and the metainfo.
 * `python3 -I scripts/app_icons.py svg` draws every icon and writes `<dir>/icon.svg`. The drawing code in the script is the source of the icons.
-* `python3 -I scripts/app_icons.py png <out dir> [sizes]` renders each `<dir>/icon.svg` to `<out>/<slug>-<size>.png` and writes a preview page `<out>/index.html`. It uses resvg, rsvg-convert, headless Chrome or Inkscape, whichever runs first. The PNGs are build output and stay out of the tree.
+* `python3 -I scripts/app_icons.py png <out dir> [sizes]` renders each `<dir>/icon.svg` to `<out>/<slug>-<size>.png` and writes a preview page `<out>/index.html`.
+* `python3 -I scripts/app_icons.py build <out dir>` draws every picture the packages need. `AZ_APP_ICONS` names that folder for a computer without a renderer; without it each build draws its own. `files <system> <app> <out dir>` packs them: `.icns`, `.ico`, the Android mipmaps, the iOS pictures, the hicolor folders. It uses resvg, rsvg-convert, Chrome, Brave, Edge or Inkscape, whichever runs first. An icon that is missing or comes out empty ends the build. These pictures are build output and stay out of the tree.
+* `python3 -I scripts/app_bundle.py macos <app> <program> <out dir>` makes the signed `.app` of a program on a Mac; `linux` and `windows` write what those systems read.
+
+## 7. What a build puts into an app
+
+| System | Id | Names, texts | Icon |
+|---|---|---|---|
+| Android | `applicationId` | `values/strings.xml`, `values-de/strings.xml`: `app_name`, `permission_<kind>` | mipmaps, with an adaptive icon |
+| iOS | `CFBundleIdentifier` | `Info.plist`, `en.lproj` and `de.lproj/InfoPlist.strings` | `AppIcon*.png` without alpha |
+| macOS | `CFBundleIdentifier` | the same | `AppIcon.icns` |
+| Windows | the AppUserModelID (`AppConfig::with_app_id`), `InternalName` | the version resource in both languages | icon resource 1 |
+| Linux | `<id>.desktop`, `StartupWMClass`, `<id>.metainfo.xml` | `Name`, `Comment`, `Keywords` in both languages | `share/icons/hicolor/*/apps/<id>.png` and `.svg` |

@@ -981,7 +981,8 @@ fn the_tiles_of_every_page_and_the_release_page_list_the_same_files_for_every_ap
     let release = demos_section_html("0.2.0", &m, deploy::asset_url);
     for a in &m.apps {
         let builds = builds_of(a);
-        assert!(!builds.is_empty(), "{} has no download", a.package);
+        // an app that is cut from the release has no file, and every other app has one
+        assert_eq!(builds.is_empty(), a.cut, "{}", a.package);
         // one list: the order of the columns, no column twice, nothing left out
         let order: Vec<usize> = builds
             .iter()

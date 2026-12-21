@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # A certificate from a certificate authority over ACME (the proof over HTTP), against Pebble, the test authority of the ACME working
 # group, on the sshd of a CI runner. Two proxies on one computer stand for two servers: the first listens on 127.0.0.1 (ports 80 and 443),
-# the second, an instance, on 127.0.0.2. Both answer the authority for the one host, either may be asked, and each asks for its own
-# certificate and keeps its own key. It edits ~/.ssh, adds two users and two services, and opens ports 80 and 443 on both addresses.
+# the second, an instance, on 127.0.0.2. Both answer the authority for the one host and either may be asked; one of them orders the
+# certificate and the owner's computer puts it on the other. It edits ~/.ssh, adds two users and two services, and opens ports 80 and 443 on both addresses.
 # A real authority is never asked: Pebble and its DNS (pebble-challtestsrv) are downloaded here, checked against their SHA-256 and run
 # on this computer; the owner's program and the servers trust the root of the test authority in acme/test-roots.pem, and only the programs
 # that were built with the feature acme-test-roots read that file.
@@ -12,7 +12,13 @@
 # Runners only.
 #   bash libs/azproxy/smoke-acme.sh <azproxy for this computer> <azproxy for the server (static, --no-default-features)>
 # Both programs must be built with --features acme-test-roots.
+# As an ordinary user, on any Linux computer, one proxy on the loopback (wildcard names, the proof over DNS, renewals, acme off, mcp):
+#   bash libs/azproxy/smoke-acme.sh --here <azproxy for this computer>
 set -euo pipefail
+if [ "${1:-}" = --here ]; then
+  shift
+  exec bash "$(dirname "$0")/smoke-acme-here.sh" "$@"
+fi
 test -n "${CI:-}" || { echo "for CI runners only"; exit 1; }
 azproxy="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 server="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
@@ -246,7 +252,7 @@ sudo pkill -f '[h]ttp.server 80 --bind 127.0.0.1' || true
 sudo systemctl start azproxy.service azproxy-two.service
 for _ in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1/ && curl -s -o /dev/null http://127.0.0.2/ && break; sleep 1; done
 
-step "the certificate: both servers ask Pebble for their own, the account key is the same on both and is not printed"
+step "the certificate: one server asks Pebble and the other takes it, the account key is the same on both and is not printed"
 first_pid="$(systemctl show -p MainPID --value azproxy.service)"
 if command -v strace > /dev/null && [ -n "$first_pid" ] && [ "$first_pid" != 0 ]; then
   sudo timeout 400 strace -f -tt -s 120 -e 'trace=!nanosleep,clock_nanosleep,restart_syscall' -p "$first_pid" -o "$base/strace-first.log" > /dev/null 2>&1 &
@@ -281,7 +287,7 @@ thumbprint="$(sudo cat /var/lib/azproxy/acme/account.thumbprint)"
 first1="$(served_after 127.0.0.1 "$host" "")"
 first2="$(served_after 127.0.0.2 "$host" "")"
 if [ -z "$first1" ] || [ -z "$first2" ]; then fail "a server shows no certificate for $host"; fi
-[ "$first1" != "$first2" ] || fail "the two servers show one certificate: each asks for its own"
+[ "$first1" = "$first2" ] || fail "the two servers show two certificates: one of them orders for the network"
 # a visitor's browser would check the chain against the root of Pebble's issuer: here it is the one that Pebble publishes
 for address in 127.0.0.1 127.0.0.2; do
   curl -sS --cacert "$base/pebble-issuer.pem" --resolve "$host:443:$address" -o /dev/null "https://$host/" || fail "the chain that $address shows does not lead to the root of the authority"
@@ -310,7 +316,7 @@ has 'renews it by itself' "$base/status1.log"
 good "$base/list1.log" "$azproxy" site list --network main
 has 'renews by itself' "$base/list1.log"
 
-step "a new certificate on both servers, the authority asked only at the second server: the key of the account does not change, each certificate does"
+step "a new certificate on both servers, the authority asked only at the second server: the key of the account does not change, the certificate does"
 # every challenge of this step is fetched from 127.0.0.2: the first server's order is answered by the second server
 curl -fsS -X POST -d "{\"host\":\"$host\"}" "$dns/clear-a"
 curl -fsS -X POST -d "{\"host\":\"$host\",\"addresses\":[\"127.0.0.2\"]}" "$dns/add-a"
@@ -330,6 +336,13 @@ has 'did not give one 1 time' "$base/lost.log"
 [ "$(sha_of "$account")" = "$account_sha" ] || fail "the account key changed"
 good "$base/status2.log" "$azproxy" status --long --network main
 has 'URGENT: no certificate' "$base/status2.log"
+
+step "acme off: the settings are gone from both servers, and the certificate in place serves on"
+good "$base/off.log" "$azproxy" acme off "$host" --network main
+has "one: $host is off ACME; certificate serving" "$base/off.log"
+has "two: $host is off ACME; certificate serving" "$base/off.log"
+if sudo test -e "/var/lib/azproxy/sites/$host/acme.txt" || sudo test -e "/var/lib/azproxy-two/sites/$host/acme.txt"; then fail "acme off left the settings on a server"; fi
+{ [ "$(served 127.0.0.1 "$host")" = "$second1" ] && [ "$(served 127.0.0.2 "$host")" = "$second2" ]; } || fail "acme off changed the certificate that is served"
 
 step "a server that leaves: the line that makes the account good for nothing for it, and a new account for the one that stays"
 good "$base/leave.log" "$azproxy" network remove main two

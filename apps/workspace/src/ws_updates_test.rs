@@ -25,6 +25,7 @@ fn every_installed_app_is_a_card_and_an_app_with_a_newer_version_has_update() {
         assert!(has_id(&dom, &format!("workspace-uninstall-{}", a.entry.key)));
     }
     assert!(has_id(&dom, "workspace-check") && has_id(&dom, "workspace-update-all"));
+    assert!(has_id(&dom, "workspace-install-start"), "another app can be installed");
     assert!(!has_id(&dom, "workspace-no-source"), "the invented apps need no source");
 }
 
@@ -97,4 +98,11 @@ fn a_retired_app_says_that_it_is_no_longer_updated_and_offers_only_uninstall() {
     m.apps[0].owner = Owner::Homebrew;
     let dom = apps_page(&m, &RefAny::new(0u8));
     assert!(!has_id(&dom, "workspace-copy-azpasswordmanager"), "there is no command that updates it");
+    // whoever has only this one still gets to the install of the others, on the Overview too
+    assert!(!crate::any_app(&m), "it does not count as an app of the computer");
+    assert!(has_id(&dom, "workspace-install-start"));
+    let overview = crate::ws_overview::page(&m, &RefAny::new(0u8), &[]);
+    assert!(has_id(&overview, "workspace-install-card"));
+    m.apps = sample_installed(1_800_000_000);
+    assert!(crate::any_app(&m));
 }

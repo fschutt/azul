@@ -240,37 +240,6 @@ mod cloudflare {
     }
 
     #[test]
-    fn the_proof_adds_one_text_record_beside_the_others_and_takes_only_that_one_away() {
-        use crate::acme::DnsHook;
-        let name = "_acme-challenge.wp.example.org";
-        let cf = fake(vec![record("t1", "TXT", name, "\"someone-else\"", false), record("t2", "TXT", name, "\"an-older-proof\"", true), record("a1", "A", "wp.example.org", "192.0.2.1", false)]);
-        let mut proof = CloudflareProof::new(&cf, Endpoints::production(), Secret::new(TOKEN));
-        proof.present("wp.example.org", "abc_DEF-1").unwrap();
-        let here = at(&cf, name);
-        assert_eq!(here.len(), 3, "{here:?}");
-        assert!(here.contains(&("TXT abc_DEF-1".to_string(), true, u64::from(PROOF_TTL), true)), "{here:?}");
-        proof.cleanup("wp.example.org", "abc_DEF-1").unwrap();
-        let left: Vec<String> = at(&cf, name).into_iter().map(|(record, ..)| record).collect();
-        assert_eq!(left, vec!["TXT \"an-older-proof\"", "TXT \"someone-else\""]);
-        assert_eq!(at(&cf, "wp.example.org").len(), 1, "the address stays");
-        let batches = *cf.batches.lock().unwrap();
-        proof.cleanup("wp.example.org", "abc_DEF-1").unwrap();
-        assert_eq!(*cf.batches.lock().unwrap(), batches, "nothing left to delete: no call");
-    }
-
-    #[test]
-    fn a_proof_with_a_refused_token_or_no_zone_fails_without_the_token_in_the_words() {
-        use crate::acme::DnsHook;
-        let cf = fake(Vec::new());
-        let denied = CloudflareProof::new(&cf, Endpoints::production(), Secret::new("tok-wrong-secret")).present("wp.example.org", "v").unwrap_err();
-        assert_eq!((denied.exit, denied.code.as_str()), (77, "dns-token-denied"));
-        assert!(!format!("{denied:?}").contains("tok-wrong-secret"));
-        let stranger = CloudflareProof::new(&cf, Endpoints::production(), Secret::new(TOKEN)).present("wp.other.net", "v").unwrap_err();
-        assert_eq!((stranger.exit, stranger.code.as_str()), (2, "dns-no-zone"));
-        assert!(cf.records.lock().unwrap().is_empty());
-    }
-
-    #[test]
     fn the_token_is_one_line_of_the_standard_input() {
         assert_eq!(read_token(b"  tok-123\n".to_vec()).unwrap().expose(), "tok-123");
         assert_eq!(read_token(Vec::new()).unwrap_err().exit, 64);

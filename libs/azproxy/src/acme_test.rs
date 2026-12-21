@@ -71,9 +71,13 @@ impl Bench {
         let sleeps = RefCell::new(Vec::new());
         let record = |seconds: u64| sleeps.borrow_mut().push(seconds);
         let mut err = Vec::new();
-        let result = Client::new(&self.ca, &self.account, settings, &record).and_then(|mut client| client.issue(HOST, &self.certificate_key, Proof::Dns01(hook), &mut err));
+        let result = Client::new(&self.ca, &self.account, settings, &record).and_then(|mut client| client.issue(&only(HOST), &self.certificate_key, Proof::Dns01(hook), &mut err));
         (result, String::from_utf8(err).unwrap(), sleeps.into_inner())
     }
+}
+
+fn only(name: &str) -> Vec<String> {
+    vec![name.to_string()]
 }
 
 fn limits() -> Limits {
@@ -124,6 +128,82 @@ fn a_certificate_is_issued_for_a_host_with_the_proof_in_the_zone() {
         assert!(err.contains(step), "{err}");
     }
     assert!(!err.contains("PRIVATE KEY") && !err.contains(&base64url(bench.account.secret().expose())), "no key is shown: {err}");
+}
+
+#[test]
+fn one_certificate_for_a_host_and_its_wildcard_has_both_records_in_the_zone_before_the_authority_looks() {
+    let bench = bench();
+    let mut hook = bench.hook();
+    let sleeps = RefCell::new(Vec::new());
+    let record = |seconds: u64| sleeps.borrow_mut().push((seconds, bench.zone.lock().unwrap().len()));
+    let names = names_of("example.test", &["*.example.test".to_string(), "www.other.test".to_string()]).unwrap();
+    assert_eq!(names, ["example.test", "*.example.test", "www.other.test"]);
+    let mut err = Vec::new();
+    let chain = Client::new(&bench.ca, &bench.account, bench.settings(), &record).unwrap().issue(&names, &bench.certificate_key, Proof::Dns01(&mut hook), &mut err).unwrap();
+    assert!(bench.ca.problems().is_empty(), "{:?}", bench.ca.problems());
+    assert_eq!(sleeps.borrow()[0], (7, 3), "one wait, when all three records are there");
+    let value = |index: usize| record_value(&token_of(TOKEN, index), &bench.account);
+    assert_eq!(
+        hook.calls,
+        [
+            format!("present example.test {}", value(0)),
+            format!("present example.test {}", value(1)),
+            format!("present www.other.test {}", value(2)),
+            format!("cleanup example.test {}", value(0)),
+            format!("cleanup example.test {}", value(1)),
+            format!("cleanup www.other.test {}", value(2)),
+        ],
+        "the wildcard is proven at the name without its star"
+    );
+    assert!(bench.zone.lock().unwrap().is_empty());
+    let bundle = certs::join_bundle(&chain, key_pem(&bench.certificate_key).as_bytes());
+    for host in ["example.test", "shop.example.test", "www.other.test"] {
+        assert!(certs::check(&bundle, &limits(), Policy::Hybrid, NOW, Some(host)).is_ok(), "{host}");
+    }
+    assert!(certs::check(&bundle, &limits(), Policy::Hybrid, NOW, Some("a.shop.example.test")).is_err(), "a wildcard is one label");
+}
+
+#[test]
+fn a_record_that_cannot_be_put_takes_the_ones_before_it_away_and_nothing_is_looked_at() {
+    struct Second(Hook);
+    impl DnsHook for Second {
+        fn present(&mut self, host: &str, value: &str) -> Result<(), Failure> {
+            self.0.fail_present = self.0.calls.len() == 1;
+            self.0.present(host, value)
+        }
+        fn cleanup(&mut self, host: &str, value: &str) -> Result<(), Failure> {
+            self.0.cleanup(host, value)
+        }
+    }
+    let bench = bench();
+    let mut hook = Second(bench.hook());
+    let names = names_of("example.test", &["*.example.test".to_string()]).unwrap();
+    let failure = Client::new(&bench.ca, &bench.account, bench.settings(), &|_| {}).unwrap().issue(&names, &bench.certificate_key, Proof::Dns01(&mut hook), &mut Vec::<u8>::new()).unwrap_err();
+    assert_eq!(failure.code, "dns-hook-failed");
+    let kinds: Vec<&str> = hook.0.calls.iter().map(|call| call.split(' ').next().unwrap()).collect();
+    assert_eq!(kinds, ["present", "present", "cleanup", "cleanup"]);
+    assert!(bench.zone.lock().unwrap().is_empty() && !bench.ca.log().iter().any(|line| line.contains("/chall/")));
+}
+
+#[test]
+fn the_names_of_a_certificate_are_each_once_and_none_that_a_wildcard_has() {
+    let names = |more: &[&str]| names_of("shop.example.test", &more.iter().map(|name| (*name).to_string()).collect::<Vec<_>>());
+    assert_eq!(names(&[]).unwrap(), ["shop.example.test"]);
+    assert_eq!(names(&["shop.example.test", "www.example.test", "www.example.test"]).unwrap(), ["shop.example.test", "www.example.test"]);
+    assert_eq!(names(&["*.example.test", "example.test"]).unwrap(), ["*.example.test", "example.test"], "an authority refuses a host beside the wildcard that has it");
+    for bad in ["localhost", "*.*.example.test", "a*.example.test", "*", "Upper.test", ""] {
+        assert_eq!(names(&[bad]).unwrap_err().exit, exit::USAGE, "{bad:?}");
+    }
+    let many: Vec<String> = (0..NAMES_MAX).map(|n| format!("n{n}.example.test")).collect();
+    assert!(names_of("shop.example.test", &many).unwrap_err().message.contains("1 to 16 names"));
+}
+
+#[test]
+fn a_wildcard_is_never_ordered_with_the_proof_over_http() {
+    let bench = bench();
+    let failure = Client::new(&bench.ca, &bench.account, bench.settings(), &|_| {}).unwrap().issue(&only("*.example.test"), &bench.certificate_key, Proof::Http01, &mut Vec::<u8>::new()).unwrap_err();
+    assert!(failure.exit == exit::USAGE && failure.message.contains("--dns-01"), "{}", failure.message);
+    assert!(bench.ca.log().is_empty(), "nothing was sent");
 }
 
 #[test]
@@ -314,7 +394,7 @@ fn a_directory_without_the_three_addresses_is_not_an_acme_directory() {
         let settings = Settings { directory: DIRECTORY.to_string(), email: None, agree_terms: true, dns_wait: 0 };
         let mut hook = Hook { zone: Arc::new(Mutex::new(Vec::new())), calls: Vec::new(), fail_present: false, publish: true };
         let key = Es256Key::from_secret(&[9u8; 32]).unwrap();
-        let failure = Client::new(&odd, &account, settings, &sleep).unwrap().issue(HOST, &key, Proof::Dns01(&mut hook), &mut Vec::<u8>::new()).unwrap_err();
+        let failure = Client::new(&odd, &account, settings, &sleep).unwrap().issue(&only(HOST), &key, Proof::Dns01(&mut hook), &mut Vec::<u8>::new()).unwrap_err();
         assert_eq!(failure.code, "acme-directory", "{body}");
     }
 }
@@ -332,7 +412,7 @@ fn an_authority_that_cannot_be_reached_is_a_try_later_that_names_the_host() {
     let sleep = |_: u64| {};
     let settings = Settings { directory: DIRECTORY.to_string(), email: None, agree_terms: true, dns_wait: 0 };
     let mut hook = Hook { zone: Arc::new(Mutex::new(Vec::new())), calls: Vec::new(), fail_present: false, publish: true };
-    let failure = Client::new(&Down, &account, settings, &sleep).unwrap().issue(HOST, &key, Proof::Dns01(&mut hook), &mut Vec::<u8>::new()).unwrap_err();
+    let failure = Client::new(&Down, &account, settings, &sleep).unwrap().issue(&only(HOST), &key, Proof::Dns01(&mut hook), &mut Vec::<u8>::new()).unwrap_err();
     assert_eq!((failure.exit, failure.code.as_str()), (exit::TRY_LATER, "acme-unreachable"));
     assert!(failure.message.starts_with("ca.test cannot be reached: connection refused second line"), "{}", failure.message);
 }
@@ -350,7 +430,7 @@ fn an_authority_that_gives_no_answer_in_time_is_a_try_later_that_names_the_host_
     let key = Es256Key::from_secret(&[9u8; 32]).unwrap();
     let sleep = |_: u64| {};
     let settings = Settings { directory: DIRECTORY.to_string(), email: None, agree_terms: true, dns_wait: 0 };
-    let failure = Client::new(&Silent, &account, settings, &sleep).unwrap().with_request_time(Duration::from_secs(7)).issue(HOST, &key, Proof::Http01, &mut Vec::<u8>::new()).unwrap_err();
+    let failure = Client::new(&Silent, &account, settings, &sleep).unwrap().with_request_time(Duration::from_secs(7)).issue(&only(HOST), &key, Proof::Http01, &mut Vec::<u8>::new()).unwrap_err();
     assert_eq!((failure.exit, failure.code.as_str()), (exit::TRY_LATER, "acme-timeout"));
     assert_eq!(failure.message, "ca.test: waiting for the directory of the authority: no answer in 7 s");
 }
@@ -369,7 +449,7 @@ fn a_request_after_the_directory_that_gets_no_answer_names_what_was_waited_for_a
     let bench = bench();
     let sleep = |_: u64| {};
     let silent = SilentNonce(&bench.ca);
-    let failure = Client::new(&silent, &bench.account, bench.settings(), &sleep).unwrap().issue(HOST, &bench.certificate_key, Proof::Http01, &mut Vec::<u8>::new()).unwrap_err();
+    let failure = Client::new(&silent, &bench.account, bench.settings(), &sleep).unwrap().issue(&only(HOST), &bench.certificate_key, Proof::Http01, &mut Vec::<u8>::new()).unwrap_err();
     assert_eq!((failure.exit, failure.code.as_str()), (exit::TRY_LATER, "acme-timeout"));
     assert_eq!(failure.message, "ca.test: waiting for a nonce: no answer in 30 s");
     assert_eq!(REQUEST_SECONDS, 30);
@@ -378,11 +458,11 @@ fn a_request_after_the_directory_that_gets_no_answer_names_what_was_waited_for_a
 #[test]
 fn a_host_that_cannot_be_in_a_certificate_is_refused_before_anything_is_sent() {
     let bench = bench();
-    for host in ["", "localhost", "127.0.0.1", "UPPER.example.test", "a b.example.test", "-a.example.test", "a..example.test", "*.example.test", "a.example.test.", "a;b.example.test", "ex\u{e4}mple.test"] {
+    for host in ["", "localhost", "127.0.0.1", "UPPER.example.test", "a b.example.test", "-a.example.test", "a..example.test", "*.*.example.test", "*.test", "a.example.test.", "a;b.example.test", "ex\u{e4}mple.test"] {
         let mut hook = bench.hook();
         let sleeps = RefCell::new(Vec::<u64>::new());
         let record = |seconds: u64| sleeps.borrow_mut().push(seconds);
-        let failure = Client::new(&bench.ca, &bench.account, bench.settings(), &record).unwrap().issue(host, &bench.certificate_key, Proof::Dns01(&mut hook), &mut Vec::<u8>::new()).unwrap_err();
+        let failure = Client::new(&bench.ca, &bench.account, bench.settings(), &record).unwrap().issue(&only(host), &bench.certificate_key, Proof::Dns01(&mut hook), &mut Vec::<u8>::new()).unwrap_err();
         assert_eq!(failure.exit, exit::USAGE, "{host:?}");
     }
     assert!(bench.ca.log().is_empty());
@@ -462,7 +542,7 @@ fn text_that_is_not_a_key_of_this_program_is_refused_by_name() {
 #[test]
 fn the_certificate_request_is_a_pkcs10_signed_by_its_own_key_for_the_host() {
     let key = Es256Key::from_secret(&[9u8; 32]).unwrap();
-    let csr = certificate_request(&key, HOST).unwrap();
+    let csr = certificate_request(&key, &only(HOST)).unwrap();
     let read = read_csr(&csr);
     assert_eq!(read.public, key.public_sec1().to_vec());
     assert!(es256_verify_der(&read.public, &read.info, &read.signature));
@@ -479,7 +559,7 @@ fn a_host_over_64_bytes_has_no_common_name_and_the_request_still_names_it() {
     let key = Es256Key::from_secret(&[9u8; 32]).unwrap();
     let host = format!("{}.{}.{}.example.test", "a".repeat(40), "b".repeat(40), "c".repeat(40));
     assert!(valid_name(&host) && host.len() > 64);
-    let read = read_csr(&certificate_request(&key, &host).unwrap());
+    let read = read_csr(&certificate_request(&key, &only(&host)).unwrap());
     assert_eq!(read.subject, Vec::<u8>::new(), "an empty name");
     assert!(read.attributes.windows(host.len()).any(|window| window == host.as_bytes()));
     assert!(es256_verify_der(&read.public, &read.info, &read.signature), "long lengths are encoded and signed right");
@@ -684,8 +764,8 @@ mod command {
 // The files, and the whole of a request.
 // -------------------------------------------------------------------------------------------------------------------------
 
-fn request<'a>(bench: &Bench, limits: &'a Limits, renew: bool) -> Request<'a> {
-    Request { host: HOST, scope: SCOPE, settings: bench.settings(), renew, new_account: false, limits, now: NOW }
+fn request<'a>(bench: &Bench, names: &'a [String], limits: &'a Limits, renew: bool) -> Request<'a> {
+    Request { host: HOST, names, scope: SCOPE, settings: bench.settings(), renew, new_account: false, limits, now: NOW }
 }
 
 fn obtain_with(home: &Home, bench: &Bench, limits: &Limits, renew: bool, hook: Option<&mut Hook>, seed: u8) -> (Result<Obtained, Failure>, String) {
@@ -693,7 +773,7 @@ fn obtain_with(home: &Home, bench: &Bench, limits: &Limits, renew: bool, hook: O
     let sleep = |_: u64| {};
     let mut rng = SeqRng::counting(seed, 4096);
     let dns = hook.map(|hook| hook as &mut dyn DnsHook);
-    let result = obtain(home, &request(bench, limits, renew), &bench.ca, dns, &mut rng, &sleep, &mut err);
+    let result = obtain(home, &request(bench, &only(HOST), limits, renew), &bench.ca, dns, &mut rng, &sleep, &mut err);
     (result, String::from_utf8(err).unwrap())
 }
 
@@ -797,9 +877,7 @@ fn a_saved_certificate_with_fewer_than_the_days_to_renew_is_asked_for_again() {
     assert!(certs::check(&first.bundle, &limits, Policy::Hybrid, NOW, Some(HOST)).unwrap().days_left(NOW) < RENEW_DAYS);
     bench.ca.with(|state| {
         state.valid = pki::LONG;
-        state.challenge_answered = false;
-        state.challenge_ok = false;
-        state.looks = 0;
+        state.proofs.clear();
         state.finalized = false;
         state.order_reads = 0;
     });
@@ -831,7 +909,8 @@ fn a_host_that_is_no_name_for_a_certificate_is_refused_first() {
     let bench = bench();
     let limits = limits();
     let mut hook = bench.hook();
-    let mut asked = request(&bench, &limits, false);
+    let names = only(HOST);
+    let mut asked = request(&bench, &names, &limits, false);
     asked.host = "localhost";
     let mut rng = SeqRng::counting(1, 4096);
     let sleep = |_: u64| {};
@@ -893,7 +972,8 @@ fn a_certificate_of_another_host_than_the_one_asked_for_is_not_saved() {
     let limits = limits();
     let bench = bench();
     let mut hook = Hook { zone, calls: Vec::new(), fail_present: false, publish: true };
-    let asked = request(&bench, &limits, false);
+    let names = only(HOST);
+    let asked = request(&bench, &names, &limits, false);
     let mut rng = SeqRng::counting(1, 4096);
     let sleep = |_: u64| {};
     let failure = obtain(&home, &asked, &wrong, Some(&mut hook), &mut rng, &sleep, &mut Vec::<u8>::new()).unwrap_err();
@@ -920,7 +1000,7 @@ impl Bench {
         let sleeps = RefCell::new(Vec::new());
         let record = |seconds: u64| sleeps.borrow_mut().push(seconds);
         let mut err = Vec::new();
-        let result = Client::new(&self.ca, &self.account, self.settings(), &record).and_then(|mut client| client.issue(HOST, &self.certificate_key, Proof::Http01, &mut err));
+        let result = Client::new(&self.ca, &self.account, self.settings(), &record).and_then(|mut client| client.issue(&only(HOST), &self.certificate_key, Proof::Http01, &mut err));
         (result, String::from_utf8(err).unwrap(), sleeps.into_inner())
     }
 }
@@ -985,7 +1065,7 @@ fn a_token_of_more_than_128_characters_is_refused_for_http_01() {
         let bench = Bench::http();
         let long = Long(&bench.ca, length);
         let sleep = |_: u64| {};
-        let result = Client::new(&long, &bench.account, bench.settings(), &sleep).unwrap().issue(HOST, &bench.certificate_key, Proof::Http01, &mut Vec::<u8>::new());
+        let result = Client::new(&long, &bench.account, bench.settings(), &sleep).unwrap().issue(&only(HOST), &bench.certificate_key, Proof::Http01, &mut Vec::<u8>::new());
         if accepted {
             result.unwrap();
         } else {
@@ -1006,7 +1086,7 @@ fn a_rate_limit_keeps_the_seconds_the_authority_names_and_nothing_else() {
         });
         let sleep = |_: u64| {};
         let mut client = Client::new(&bench.ca, &bench.account, bench.settings(), &sleep).unwrap();
-        let failure = client.issue(HOST, &bench.certificate_key, Proof::Http01, &mut Vec::<u8>::new()).unwrap_err();
+        let failure = client.issue(&only(HOST), &bench.certificate_key, Proof::Http01, &mut Vec::<u8>::new()).unwrap_err();
         assert_eq!((failure.exit, failure.code.as_str()), (exit::TRY_LATER, "acme-rate-limited"), "{header:?}");
         assert_eq!(client.retry_after(), wanted, "{header:?}");
     }

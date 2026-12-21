@@ -20,6 +20,9 @@
 #                          skip simctl install / launch / codesign / deploy.
 #   AZ_IOS_FEATURES=...    cargo --features list. Default: 'std,logging,link-static,a11y'.
 #   IOS_SIGNING_IDENTITY   codesign -s value for device deploy.
+#   AZ_APP_DIR=apps/notes  the folder of an app.toml (doc/app_metadata.md): the bundle id, the names and the texts of the prompts in every
+#                          language, the device family, the category, the privacy manifest and the icon come from there (BUNDLE_ID,
+#                          DISPLAY_NAME and the usage knobs below do not count). AZ_APP_SUFFIX=e2e marks the names of a QA build
 #   APP_NAME, BUNDLE_ID, DISPLAY_NAME, VERSION, BUILD, MIN_OS — Info.plist overrides.
 #   AZ_IOS_LOCAL_NETWORK="<why the app uses the local network>"
 #                          an app that uses IrohEndpoint (local-network discovery is ON by default):
@@ -119,6 +122,17 @@ WORKSPACE_ROOT="${AZ_WORKSPACE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 # Where the templates + helper scripts live (android/*.java, cargo_bin_path.py).
 # Same directory as this script when in-tree; the cache dir when materialized.
 ASSET_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+# The app's own identity, read before anything is built: a wrong app.toml or a missing icon stops here.
+APP_FILES=""
+if [[ -n "${AZ_APP_DIR:-}" ]]; then
+    BUNDLE_ID="$(python3 "$ASSET_ROOT/scripts/app_meta.py" get "$AZ_APP_DIR" id)" || exit 10
+    DISPLAY_NAME="$(python3 "$ASSET_ROOT/scripts/app_meta.py" get "$AZ_APP_DIR" name.en)${AZ_APP_SUFFIX:+ $AZ_APP_SUFFIX}" || exit 10
+    APP_FILES="$WORKSPACE_ROOT/target/ios-bundle/${TARGET}/${APP_NAME}-identity"
+    rm -rf "$APP_FILES"
+    python3 "$ASSET_ROOT/scripts/app_meta.py" ios-files "$AZ_APP_DIR" "$APP_FILES" ${AZ_APP_SUFFIX:+"$AZ_APP_SUFFIX"} || exit 10
+    python3 "$ASSET_ROOT/scripts/app_icons.py" files ios "$AZ_APP_DIR" "$APP_FILES" || exit 10
+fi
 
 # azul-dll takes its features explicitly; a demo/example crate already pins its
 # own azul features (link-static) in its Cargo.toml, so build it with defaults.
@@ -224,9 +238,13 @@ rm -f "$PLIST_EXTRA_FILE"
 # What the template cannot say: which platform the bundle is for, and a launch screen (without one iOS
 # runs the app letterboxed in a small window). plistlib, so the file stays well-formed whatever the
 # environment put in it.
-# A home-screen icon (scripts/demo_icon.py draws one from the app's name; without the script the app has none).
+# A home-screen icon: the app's own (AZ_APP_DIR), else scripts/demo_icon.py draws one from the app's name (without the script: none).
 HAVE_ICON=0
-if [[ -f "$ASSET_ROOT/scripts/demo_icon.py" && "${AZ_IOS_NO_ICON:-}" != "1" ]]; then
+if [[ -n "$APP_FILES" ]]; then
+    cp -R "$APP_FILES/." "$BUNDLE_DIR/"
+    HAVE_ICON=1
+fi
+if [[ -f "$ASSET_ROOT/scripts/demo_icon.py" && "$HAVE_ICON" == "0" && "${AZ_IOS_NO_ICON:-}" != "1" ]]; then
     python3 "$ASSET_ROOT/scripts/demo_icon.py" ios "$APP_NAME" "$BUNDLE_DIR" && HAVE_ICON=1
 fi
 python3 - "$BUNDLE_DIR/Info.plist" "$IS_SIM" "$HAVE_ICON" "$ASSET_ROOT/scripts" "$BUNDLE_ID" <<'PY'
@@ -238,6 +256,13 @@ with open(path, "rb") as f:
 plist["CFBundleSupportedPlatforms"] = ["iPhoneSimulator" if is_sim else "iPhoneOS"]
 plist["UILaunchScreen"] = {}
 plist.pop("UILaunchStoryboardName", None)
+# What the app's app.toml says: the texts of the prompts, the languages, the category, the device family.
+if os.environ.get("AZ_APP_DIR", ""):
+    sys.path.insert(0, scripts_dir)
+    import app_meta
+    for key in [k for k in plist if k.endswith("UsageDescription")]:
+        del plist[key]
+    plist.update(app_meta.apple_plist(app_meta.find(os.environ["AZ_APP_DIR"]), "ios"))
 # The files and links the app opens (AZ_DOCUMENTS names the JSON of its [[app.documents]] / [app.links] in scripts/demo_apps.toml):
 # CFBundleDocumentTypes, the types it defines, in-place opening for an editor, CFBundleURLTypes; AZ_IOS_FILE_SHARING=1 shows the
 # app's Documents folder in the Files app. Nothing is written for an app that declares nothing.
