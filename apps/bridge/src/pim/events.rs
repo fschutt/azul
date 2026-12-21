@@ -124,8 +124,8 @@ pub fn may_overlap(event: &Event, from: Option<NaiveDateTime>, to: Option<NaiveD
     from.is_none_or(|from| end + margin > from) && to.is_none_or(|to| start - margin < to)
 }
 
-/// The id of an occurrence the program moved (its uid `<uid>#<day>`) of the event `id`: the same
-/// every time the event is sent again, shaped as AzCalendar's ids are (a version-4 UUID in
+/// The id of an occurrence the program moved (its uid `<uid>#<day>`) of the event `id`, or of a new event
+/// (its uid) that a program sends under the name `id`: the same every time it is sent again, shaped as AzCalendar's ids are (a version-4 UUID in
 /// lower case).
 #[must_use]
 pub fn occurrence_id(id: &str, uid: &str) -> String {
@@ -513,13 +513,19 @@ impl Pim {
             return Ok(dav_error(Status::FORBIDDEN, "<C:supported-calendar-component/>"));
         };
         let moved: Vec<Imported> = all.collect();
-        let id = self.event_id(name).unwrap_or_else(event::new_event_id);
+        // A new event has the same id each time the program sends it. With a new one each time, a try that
+        // failed half way would leave its occurrences behind, and the next try would make them again.
+        let id = self.event_id(name).unwrap_or_else(|| occurrence_id(name, &master.uid));
         let key = event::object_key(&id);
         let current = match self.calendar.head(&key) {
             Ok(info) => Some(info),
             Err(DriveError::NotFound { .. }) => None,
             Err(e) => return Err(e),
         };
+        if current.is_some() && id != name {
+            // The answer to a save was lost before the name was kept: the program finds its event by it.
+            self.names.set(Kind::Event, name, &id);
+        }
         if let Some(refusal) = precondition(head, current.as_ref().map(version_of).as_deref()) {
             return Ok(refusal);
         }
@@ -555,14 +561,16 @@ impl Pim {
                 }
             }
         }
-        write_as_seen(&*self.calendar, &key, event::to_json(&new).as_bytes(), current.as_ref())?;
-        // Before its occurrences: a program that hears of a failure sends the series again, and without
-        // the name that would be a second one.
-        if id != name {
-            self.names.set(Kind::Event, name, &id);
-        }
+        // The occurrences first: the series leaves out their days. Written first, and the drive gone after
+        // it, it would be there without them, and the next try would hear that it is there (412): the
+        // program takes that for the truth, and the appointment is gone. This way round it is there twice
+        // until the next try.
         for (key, json, seen) in occurrences {
             self.write_moved(key, &json, seen.as_ref())?;
+        }
+        write_as_seen(&*self.calendar, &key, event::to_json(&new).as_bytes(), current.as_ref())?;
+        if id != name {
+            self.names.set(Kind::Event, name, &id);
         }
         // No ETag: the file is AzCalendar's, not the program's text - it fetches what it became.
         Ok(Response::new(if current.is_some() { Status::NO_CONTENT } else { Status::CREATED }))
