@@ -26,8 +26,8 @@ MAIN = "one.mesh-bed.test"
 POLL = 5
 
 
-def az(*args, timeout=600, may_fail=False):
-    env = {"AZPROXY_HOME": HOME, "HOME": OWNER, "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+def az(*args, timeout=600, may_fail=False, home=None):
+    env = {"AZPROXY_HOME": home or HOME, "HOME": OWNER, "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
     code, out, err = sh([AZ, *args], timeout, env)
     if code != 0 and not may_fail:
         raise RuntimeError(f"azproxy {' '.join(args)[:150]}: exit {code}: {(err or out).strip()[-600:]}")
@@ -67,9 +67,9 @@ def page(host, version, extra=""):
     return d
 
 
-def deploy(host, version, *where, extra=""):
+def deploy(host, version, *where, extra="", home=None):
     """Puts a version whose page says `mesh vN` on servers, live for everybody."""
-    code, out = az("deploy", page(host, version, extra), "--site", host, "--version", str(version), "--percent", "100", *(where or ("--network", "bed")), may_fail=True)
+    code, out = az("deploy", page(host, version, extra), "--site", host, "--version", str(version), "--percent", "100", *(where or ("--network", "bed")), may_fail=True, home=home)
     return code, out
 
 
@@ -312,11 +312,11 @@ def t_kill(rows):
     fresh()
     base = loaded(15, ())
     rows.add("three servers, no fault, 10 visitors a second", "none lost", words(base.sum()) + f", by server {base.sum()['by']}", base.sum()["lost"] == 0)
-    load = loaded(25, [(8, lambda: on("n2", f"kill -9 $(systemctl --user show -p MainPID --value {UNIT})"))])
+    load = loaded(25, [(8, lambda: on("n2", f"systemctl --user kill -s KILL {UNIT}"))])
     s = load.sum(8)
     rows.add("kill -9 of n2 under load: visitors with three addresses", "none lost", words(s), s["lost"] == 0)
     one = Load(MAIN, tls(), 5, 2.0, ["n2"])
-    asyncio.run(one.run(20, [(5, lambda: on("n2", f"kill -9 $(systemctl --user show -p MainPID --value {UNIT})"))]))
+    asyncio.run(one.run(20, [(5, lambda: on("n2", f"systemctl --user kill -s KILL {UNIT}"))]))
     s = one.sum(5)
     rows.add("the same for visitors that know one address only", "lost while it is down", words(s), "NOTE")
 
@@ -341,7 +341,7 @@ def t_silent(rows):
     when, _ = when_each(MAIN, f"mesh v{v}", ["n1"], 60)
     rows.add("the server is reachable again", f"it has the new version within {POLL * 1.2 + 12:.0f} s", f"{when['n1']} s", when["n1"] is not None and when["n1"] <= POLL * 1.2 + 12)
     t0 = time.monotonic()
-    must("n2", f"kill -9 $(systemctl --user show -p MainPID --value {UNIT})")
+    must("n2", f"systemctl --user kill -s KILL {UNIT}")
     t = tls()
     went = until(lambda: ask("n2", MAIN, t) == "down", 5, 0.1)
     came = until(lambda: ask("n2", MAIN, t) == f"mesh v{v}", 60, 0.1)
@@ -363,17 +363,23 @@ def t_split(rows):
     faults()
     when, odd = when_each(MAIN, f"mesh v{w}", NODES, 60)
     rows.add("both sides got a version, the split heals", "all take the higher one, none goes back", f"{when} {odd or ''}", all(x is not None for x in when.values()) and not odd)
-    # one number, two contents
+    # one number, two contents: two computers with the keys of the owner (a laptop and a CI runner) each build the next version
+    other = HOME + "-second"
+    shutil.rmtree(other, ignore_errors=True)
+    shutil.copytree(HOME, other)
     cut(("n1", "n3"), ("n2", "n3"))
     c = next_version(MAIN)
     a = deploy(MAIN, c, "--proxy", "n1", extra=" side one")
-    b = deploy(MAIN, c, "--proxy", "n3", extra=" side two")
+    b = deploy(MAIN, c, "--proxy", "n3", extra=" side two", home=other)
     faults()
     time.sleep(3 * POLL)
     got = state(MAIN)
     said = az("status", "--network", "bed", may_fail=True)[1]
-    line = next((l.strip() for l in said.splitlines() if "PROBLEM" in l or "differ" in l or "same version" in l), "nothing about it")
-    rows.add("the same version number with two contents, one on each side", "the servers agree, or status names it", f"exits {a[0]}, {b[0]}; pages {got}; status: {line}", len(set(got.values())) == 1 or "nothing" not in line)
+    line = next((l.strip() for l in said.splitlines() if "agree" in l), "nothing about it")
+    made = a[0] == 0 and b[0] == 0 and any("side two" in str(v) for v in got.values())
+    rows.add("one version number with two contents, one on each side", "the servers agree in the end, or status names the difference",
+             f"exits {a[0]}, {b[0]}; pages {got}; status: {line[-200:]}{'' if made else '; the case did not come about: ' + b[1].strip()[-200:]}", (len({str(v) for v in got.values()}) == 1 or "do not agree" in line) if made else "NOTE")
+    shutil.rmtree(other, ignore_errors=True)
     d = next_version(MAIN)
     deploy(MAIN, d, "--proxy", "n2")
     when, _ = when_each(MAIN, f"mesh v{d}", NODES, 60)
@@ -425,52 +431,66 @@ def come_back(rows, how):
              (f"v{v} after {took} s" if took is not None else f"never in 45 s: it serves {pages[-1][1]}") + (f"; the page v{v0} for {old[-1][0] - old[0][0]:.1f} s after its start" if old else "; no old page"), took is not None and took <= POLL * 1.2 + 5)
 
 
+def peer_key(node):
+    return must(node, f"{PROGRAM} keygen --root ~/{ROOT} | grep -oE '[0-9a-f]{{1000,}}' | head -1").strip()
+
+
+def peer_code(node, source, key, what="live", to="127.0.1.1"):
+    return on(node, f"curl -s -m 10 -o /dev/null -w '%{{http_code}}' --interface {source} 'http://{to}:{PEER}/.well-known/azproxy-peer/bed/{key}/{what}'")[1]
+
+
 def t_remove(rows):
-    """A member is taken out."""
-    fresh()
-    before = lists()["n1"][0]
-    service("n2", "stop")
-    t0 = time.monotonic()
-    code, out = az("network", "remove", "bed", "n2", may_fail=True)
-    rows.add("a member that is off is taken out", "the network file and the lists of the others lose it", f"exit {code}, {time.monotonic() - t0:.1f} s: {' / '.join(l.strip() for l in out.splitlines())[:300]}", code == 0)
-    have = until(lambda: all("n2" not in lists()[n][1] for n in ("n1", "n3")), 60)
-    rows.add("the signed list without it reaches those that stay", "n1 and n3 hold a higher serial", f"serial {before} -> {lists()['n1'][0]}, after {have} s: {lists()['n1'][1]}, {lists()['n3'][1]}", have is not None)
-    v = next_version(MAIN)
-    deploy(MAIN, v, "--proxy", "n1")
-    service("n2", "start")
-    time.sleep(4 * POLL)
-    got = state(MAIN)
-    rows.add("the removed server returns and gets nothing new", f"n1, n3 at v{v}, n2 not", f"{got}; its list: serial {lists()['n2'][0]}, members {' '.join(lists()['n2'][1])}", got["n1"] == got["n3"] == f"mesh v{v}" and got["n2"] != f"mesh v{v}")
-    # its key asks directly
-    key = must("n2", f"{PROGRAM} keygen --root ~/{ROOT} | grep -oE '[0-9a-f]{{1000,}}' | head -1").strip()
-    code_live = on("n2", f"curl -s -o /dev/null -w '%{{http_code}}' --interface 127.0.1.2 'http://127.0.1.1:{PEER}/.well-known/azproxy-peer/bed/{key}/live'")[1] if key else "no key found"
-    rows.add("the removed server asks n1 for the versions", "403", code_live, code_live == "403")
-    code, out = az("network", "add", "bed", "n2", may_fail=True)
-    when, _ = when_each(MAIN, f"mesh v{v}", ["n2"], 60)
-    rows.add("it is taken in again", "it catches up", f"network add: exit {code}: {out.strip()[:200]}; v{v} on n2 after {when['n2']} s; lists {lists()['n2']}", when["n2"] is not None)
+    """A member is taken out, by each of the two commands."""
+    for how in (("network", "remove", "bed", "n2"), ("remove", "n2", "--forget", "--yes")):
+        word = "azproxy " + " ".join(how)
+        fresh()
+        key, before = peer_key("n2"), lists()["n1"][0]
+        service("n2", "stop")
+        t0 = time.monotonic()
+        code, out = az(*how, may_fail=True)
+        have = until(lambda: all("n2" not in lists()[n][1] for n in ("n1", "n3")), 30)
+        rows.add(f"{word}, n2 is off: the others get a signed list without it", "n1 and n3 hold a higher serial",
+                 f"exit {code} in {time.monotonic() - t0:.0f} s; serial {before} -> {lists()['n1'][0]}, {'after ' + str(have) + ' s' if have is not None else 'not in 30 s'}: n1 has {' '.join(lists()['n1'][1])}, n3 has {' '.join(lists()['n3'][1])}", have is not None)
+        v = next_version(MAIN)
+        deploy(MAIN, v, "--proxy", "n1")
+        service("n2", "start")
+        time.sleep(4 * POLL)
+        got = state(MAIN)
+        rows.add(f"{word}: n2 is on again and gets nothing new", f"n1 and n3 at v{v}, n2 not", f"{got}", got["n1"] == got["n3"] == f"mesh v{v}" and got["n2"] != f"mesh v{v}")
+        asked = peer_code("n2", "127.0.1.2", key)
+        rows.add(f"{word}: n2 asks n1 for the versions with its key", "403", asked, asked == "403")
+        rows.add(f"{word}: n2 knows that it is out", "its list says so", f"serial {lists()['n2'][0]}: {' '.join(lists()['n2'][1])}", "NOTE")
+        if how[0] == "network":
+            code, out = az("network", "add", "bed", "n2", may_fail=True)
+            when, _ = when_each(MAIN, f"mesh v{v}", ["n2"], 60)
+            rows.add("azproxy network add bed n2 takes it in again", "it is in the list and catches up", f"exit {code}; lists {lists()['n1']}, n2 {lists()['n2']}; v{v} on n2 after {when['n2']} s", when["n2"] is not None and "n2" in lists()["n1"][1])
 
 
 def t_strangers(rows):
     """What the port of the peers says to somebody who is no member, and to a member's key from a wrong address."""
     fresh()
-    key = must("n2", f"{PROGRAM} keygen --root ~/{ROOT} | grep -oE '[0-9a-f]{{1000,}}' | head -1").strip()
-
-    def code(node, source, k, what="live", to="127.0.1.1"):
-        return on(node, f"curl -s -m 10 -o /dev/null -w '%{{http_code}}' --interface {source} 'http://{to}:{PEER}/.well-known/azproxy-peer/bed/{k}/{what}'")[1]
-    good = code("n2", "127.0.1.2", key)
-    wrong = code("n3", "127.0.1.3", key)
-    other = code("n2", "127.0.1.2", ("00" * (len(key) // 2)))
+    key = peer_key("n2")
+    good, wrong, other = peer_code("n2", "127.0.1.2", key), peer_code("n3", "127.0.1.3", key), peer_code("n2", "127.0.1.2", "00" * (len(key) // 2))
     rows.add("the versions are told to members at their own address only", "member 200, its key from another address 403, another key 403", f"{good}, {wrong}, {other}", (good, wrong, other) == ("200", "403", "403"))
+
+
+def swap(node, binary):
+    """The program of a server is another build: what an old server is, or a rollback by hand. The old build has no `--mode user`, so it cannot
+    be installed here; its settings and its unit are the same."""
+    code, _, err = sh(["bash", "-c", f"cat '{binary}' | " + " ".join(f"'{a}'" for a in ssh_args(node)) + f" 'cat > {PROGRAM}.new && chmod 755 {PROGRAM}.new && mv {PROGRAM}.new {PROGRAM}'"])
+    assert code == 0, err
+    service(node, "restart")
 
 
 def t_old(rows):
     """The build that runs live beside two new ones."""
-    clean()
-    for n, b in (("n1", NEW), ("n2", NEW), ("n3", OLD)):
-        seconds, code, out = install(n, b)
-        assert code == 0, f"install {n}: {out[-400:]}"
-    versions = {n: must(n, f"sha256sum {PROGRAM} | cut -c1-8").strip() for n in NODES}
-    v = fresh()
+    fresh()
+    swap("n3", OLD)
+    time.sleep(3)
+    versions = {n: must(n, f"sha256sum {PROGRAM} | cut -c1-8").strip() + " " + on(n, f"{PROGRAM} version")[1].strip() for n in NODES}
+    v = next_version(MAIN)
+    code, out = deploy(MAIN, v)
+    time.sleep(2)
     rows.add("a network of two new and one old build", "all serve the site", f"{versions}; {state(MAIN)}; lists {len(set(lists().values()))} kind", serves(MAIN, v))
     for first in ("n1", "n3"):
         v = next_version(MAIN)

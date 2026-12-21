@@ -8,6 +8,7 @@
 #   bash bed.sh wait [N]                       up to N times 10 seconds, until the suite has ended
 #   bash bed.sh announce MESH.md "WHAT"        before a test with load: the line in MESH.md, and the permission for an hour
 #   bash bed.sh table FILE                     the result rows of all suites, fetched, as a table in FILE
+#   bash bed.sh heal                           starts the wire and the sshd of the bed again
 #   bash bed.sh down                           everything away: services, folders, ports; then it looks whether something is left
 #
 # On the public address of a server listens one program, the wire: TLS 1.3, a certificate of the bed on both sides, port 28443. The sshd
@@ -75,12 +76,8 @@ done
 chmod 755 shim/systemctl
 echo "SetEnv HOME=\$HOME/$B/home PATH=\$HOME/$B/shim:\$HOME/$B/home/.local/bin:/usr/bin:/bin AZCI_SERVICE=off AZCI_HOME=\$HOME/$B/home/azci AZCI_MESH_HOME=\$HOME/$B/home/azci-mesh" >> sshd_28023.conf
 # (no semicolons above: sshd reads one directive a line)
-run() { systemd-run --user --quiet --collect --unit="\$1" -p RuntimeMaxSec=12h -p StandardOutput=append:\$HOME/$B/\$1.log -p StandardError=append:\$HOME/$B/\$1.log "\${@:2}"; }
-run mesh-bed-link /usr/bin/python3 -I \$HOME/$B/link.py \$HOME/$B/link.json
-run mesh-bed-sshd /usr/sbin/sshd -D -e -f \$HOME/$B/sshd_28022.conf
-run mesh-bed-sshd-home /usr/sbin/sshd -D -e -f \$HOME/$B/sshd_28023.conf
-sleep 1; systemctl --user is-active mesh-bed-link mesh-bed-sshd mesh-bed-sshd-home | tr '\n' ' '; echo "$n up"
 REMOTE
+    on "$h" bash -s < "$HERE/units.sh"
   done
   # the programs: the new ones of the build, the old azproxy as it runs live on n1 (copied, never touched)
   on "$CTL" "cp ~/warm/mesh/out/$sha/* ~/$B/bin/; echo $sha > ~/$B/bin/COMMIT"
@@ -103,18 +100,8 @@ down() {
 case ${1:-} in
   build) scp -q "$HERE/build.sh" "$CTL:warm/mesh/build.sh"; on "$CTL" "bash ~/warm/mesh/build.sh ${2:?SHA} ${3:-all} > ~/warm/mesh/build.out 2>&1; tail -n 12 ~/warm/mesh/build.out" ;;
   up) up "${2:-}" ;;
-  wire) # link.py again, after a change
-    for h in "${HOSTS[@]}"; do scp -q "$HERE/link.py" "$h:$B/link.py"; on "$h" bash -s <<REMOTE
-cd ~/$B; export XDG_RUNTIME_DIR=/run/user/\$(id -u)
-python3 - <<P
-import json
-c = json.load(open("link.json")); c["faulty"] = $FAULTY; c["ssh"] = 28023; json.dump(c, open("link.json", "w"))
-P
-echo '{}' > faults.json; systemctl --user stop mesh-bed-link; sleep 1
-systemd-run --user --quiet --collect --unit=mesh-bed-link -p RuntimeMaxSec=11h -p StandardOutput=append:\$HOME/$B/mesh-bed-link.log -p StandardError=append:\$HOME/$B/mesh-bed-link.log /usr/bin/python3 -I \$HOME/$B/link.py \$HOME/$B/link.json
-sleep 1; systemctl --user is-active mesh-bed-link
-REMOTE
-    done ;;
+  heal) # link.py again (after a change), and the units on every server (after its user manager was started again)
+    for h in "${HOSTS[@]}"; do scp -q "$HERE/link.py" "$h:$B/link.py"; on "$h" bash -s < "$HERE/units.sh"; done ;;
   push) scp -q "$HERE"/*.py "$HERE"/*.c "$CTL:$B/" ;;
   run) # one suite at a time, detached on n3: a lost connection does not stop it, and nothing runs on this computer
     scp -q "$HERE"/*.py "$HERE"/*.c "$CTL:$B/"
@@ -124,5 +111,5 @@ REMOTE
     printf '%s load test announced: %s\n' "$(date '+%F %H:%M')" "${3:?what}" >> "${2:?MESH.md}"; on "$CTL" "date +%s > ~/$B/announced" ;;
   table) on "$CTL" "cd ~/$B && python3 -B rows.py results" > "${2:?file}" ;;
   down) down ;;
-  *) sed -n '2,13p' "$0"; exit 2 ;;
+  *) sed -n '2,14p' "$0"; exit 2 ;;
 esac

@@ -18,8 +18,10 @@ ENV = "export HOME=$HOME/mesh-bed/home AZCI_SERVICE=off; export AZCI_HOME=$HOME/
 REPO = "mkdir -p ~/repo && cd ~/repo && { test -d .git || { git init -q . && echo tracked > input.txt && git add input.txt; }; } && "
 
 
-# Ends the programs of the bed's azci and nothing else, by the file each process runs (a pattern would hit the shell that asks).
-KILL = 'for p in /proc/[0-9]*; do case "$(readlink $p/exe 2>/dev/null)" in "$HOME"/mesh-bed/home/*) kill -9 ${p#/proc/};; esac; done; '
+# What the bed starts, it stops by the name of its unit, never by looking for processes. A job of the listener runs in the unit of the
+# listener, a step that came over ssh in the unit of the sshd: both units killed is a machine that is gone.
+SSHD = "mesh-bed-sshd-home"
+GONE = f"systemctl --user kill -s KILL {UNIT} {SSHD} 2>/dev/null; true"
 
 
 def azci(node, args, timeout=300):
@@ -37,6 +39,12 @@ def listener(node, skew=None):
     must(node, f"systemctl --user stop {UNIT} 2>/dev/null; true")
     clock = f"-E LD_PRELOAD=$HOME/mesh-bed/skew.so -E SKEW_SECONDS={skew} " if skew else ""
     must(node, f"systemd-run --user --quiet --collect --unit={UNIT} -p RuntimeMaxSec=12h -p StandardOutput=append:$HOME/mesh-bed/azci.log -p StandardError=append:$HOME/mesh-bed/azci.log {clock}-E HOME=$HOME/mesh-bed/home -E AZCI_SERVICE=off -E AZCI_HOME=$HOME/mesh-bed/home/azci -E AZCI_MESH_HOME=$HOME/mesh-bed/home/azci-mesh $HOME/mesh-bed/home/.local/bin/azci __serve --port {UDP}")
+
+
+def back(node):
+    """The machine is there again: its sshd and its listener."""
+    must(node, f"systemctl --user is-active -q {SSHD} || {{ systemctl --user reset-failed {SSHD} 2>/dev/null; systemd-run --user --quiet --collect --unit={SSHD} -p RuntimeMaxSec=11h -p StandardOutput=append:$HOME/mesh-bed/{SSHD}.log -p StandardError=append:$HOME/mesh-bed/{SSHD}.log /usr/sbin/sshd -D -e -f $HOME/mesh-bed/sshd_28023.conf; }}")
+    listener(node)
 
 
 def network(node):
@@ -89,7 +97,7 @@ def join(node, through, accept=True, wrong=False):
 def clean():
     faults()
     for n in NODES:
-        on(n, f"systemctl --user stop {UNIT} 2>/dev/null; " + KILL + "cd ~/mesh-bed/home && rm -rf azci azci-mesh repo .azlin .wasmer .local/bin/azci .local/share/azci *.log bed_key; rm -f ~/mesh-bed/azci.log")
+        on(n, f"systemctl --user stop {UNIT} 2>/dev/null; cd ~/mesh-bed/home && rm -rf azci azci-mesh repo .azlin .wasmer .local/bin/azci .local/share/azci *.log bed_key; rm -f ~/mesh-bed/azci.log")
         sh(["ssh-keygen", "-R", f"[{LO[n]}]:{SSH_HOME}"])
 
 
@@ -186,19 +194,17 @@ def t_dies(rows):
     # a job on a member of the mesh
     must("n3", ENV + REPO + "(azci run --node n2 -- 'echo start; sleep 40; echo end > late.txt' < /dev/null > ~/run.log 2>&1; echo EXIT $? >> ~/run.log) > /dev/null 2>&1 &")
     started = until(lambda: "start" in on("n3", ENV + "cat ~/run.log")[1], 90)
-    must("n2", f"systemctl --user kill -s KILL {UNIT}; {KILL} true")
+    must("n2", GONE)
     ended = until(lambda: "EXIT" in on("n3", ENV + "cat ~/run.log")[1], 120, 1)
     text = on("n3", ENV + "cat ~/run.log")[1].strip()
     rows.add("a mesh member dies in the middle of a job", "the job runs once more, on another node", f"started after {started} s; the command {'ended ' + str(ended) + ' s after the kill' if ended else 'still waits 120 s after the kill'}: {' / '.join(text.splitlines()[-3:])[:350]}", "EXIT 0" in text)
     code, out = azci("n3", "status", 60)
     rows.add("what the sender says about that job", "lost, with the name of the node", " / ".join(out.strip().splitlines()[:3])[:300], "NOTE")
-    on("n3", f"systemctl --user stop {UNIT}; {KILL} true")
-    listener("n3")
-    listener("n2")
+    back("n2")
     # a step of a split, over ssh; its programs die
     ssh_nodes("n3")
     must("n3", ENV + REPO + "for i in 1 2 3 4; do echo \"date +%s.%N > began-$i.txt; sleep 25; echo $i > out-$i.txt\"; done > steps.txt; git add steps.txt")
-    for how, hit, heal in (("its azci is killed", lambda: must("n2", KILL + "true"), lambda: listener("n2")),
+    for how, hit, heal in (("the machine is gone", lambda: must("n2", GONE), lambda: back("n2")),
                            ("its network stops", lambda: cut(("n2", "n3"), ssh=True), lambda: faults())):
         for n in ("n1", "n2"):
             on(n, ENV + "rm -rf ~/azci/jobs/*")

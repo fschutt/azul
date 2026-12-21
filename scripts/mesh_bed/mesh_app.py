@@ -238,12 +238,12 @@ def t_runner(rows):
 def t_kill(rows):
     """A server dies under load; then only its app runner."""
     fresh()
-    s = visitors(25, 8, list(NODES), [(10, lambda: on("n2", f"systemctl --user kill -s KILL {RUNNER} & kill -9 $(systemctl --user show -p MainPID --value {proxy.UNIT}); wait"))])
+    s = visitors(25, 8, list(NODES), [(10, lambda: on("n2", f"systemctl --user kill -s KILL {RUNNER} {proxy.UNIT}"))])
     rows.add("kill -9 of azproxy and azrun of n2, visitors at all three", "no GET lost, no POST twice; a POST that was under way may fail", words(s), s["lost_get"] == 0 and s["post_twice"] == 0)
     runner("n2")
     until(lambda: ask("n2", "/work?id=0&n=1")[0] == 200, 60)
     time.sleep(20)
-    s = visitors(25, 8, ["n1"], [(10, lambda: on("n2", f"systemctl --user kill -s KILL {RUNNER} & kill -9 $(systemctl --user show -p MainPID --value {proxy.UNIT}); wait"))], rounds=200000)
+    s = visitors(25, 8, ["n1"], [(10, lambda: on("n2", f"systemctl --user kill -s KILL {RUNNER} {proxy.UNIT}"))], rounds=200000)
     rows.add("the same, all visitors at n1, which passes requests on to n2", "the visitors of n1 lose no GET, no POST runs twice", words(s), s["lost_get"] == 0 and s["post_twice"] == 0)
     runner("n2")
 
