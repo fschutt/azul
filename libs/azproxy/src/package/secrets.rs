@@ -268,8 +268,8 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
     let bytes = wide.as_deref().unwrap_or(bytes);
     let binary = bytes[..bytes.len().min(8000)].contains(&0);
     let browser = is_browser_file(path);
-    let program = super::detect::is_php_path(path) || browser || path.to_ascii_lowercase().ends_with(".test");
-    let code = !names_settings(path) && program;
+    let program = super::detect::is_php_path(path) || browser || [".test", ".css", ".scss", ".less"].iter().any(|end| path.to_ascii_lowercase().ends_with(end));
+    let settings = names_settings(path);
     let (mut live, mut others) = (0usize, 0usize);
     // The whole file once more for the keys: keyfind reads the lines after a marker and says whether the key is encrypted.
     let keys = keyfind::scan(bytes, &keyfind::Limits { max_bytes: bytes.len().max(1), max_hits: limits.max_findings });
@@ -291,6 +291,8 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         for (kind, class, span) in pieces(line, limits.max_line_bytes, browser, binary).into_iter().chain(calls.iter().filter(|(start, _)| (line_start..offset).contains(start)).map(|&(start, end)| ("db-password", Class::Live, (end <= line_start + line.len()).then(|| (start - line_start, end - line_start))))) {
             let text = span.map_or(&b""[..], |(start, end)| &line[start..end]);
+            // A program for the browser that a tool made has long lines, and `settings.min.js` is the page of the settings.
+            let code = program && (!settings || (browser && line.len() > 1000));
             if program && BY_NAME.contains(&kind) && span.is_some_and(|(start, _)| is_no_text(line, start, text)) {
                 continue;
             }
@@ -664,10 +666,6 @@ enum Quote {
 
 /// The kind of a secret that a name announces.
 fn secret_name(key: &str, after_query: bool) -> Option<&'static str> {
-    // `'PW' => 'Palau'`: a country.
-    if key == "PW" {
-        return None;
-    }
     let key = key.to_ascii_lowercase();
     let last = key.rsplit('.').next().unwrap_or(&key);
     if after_query && ["key", "apikey", "api_key", "api-key"].contains(&last) {
@@ -815,6 +813,10 @@ fn assignments(line: &[u8], browser: bool, out: &mut Hits) {
         }
         let Some(kind) = secret_name(&key, after_query) else { continue };
         if quoted != Quote::Bare && (repeats(&key, value) || is_joined(line, value)) {
+            continue;
+        }
+        // `'PW' => 'Palau'`, `'PW' => '+680'`: a country. And `pw` is a variable that a tool named in a program for the browser.
+        if (key == "PW" && sep_len == 2 && (value == b"Palau" || value.first() == Some(&b'+'))) || (key == "pw" && browser && line.len() > 1000) {
             continue;
         }
         if kind == "api-key" && value.len() < 16 {

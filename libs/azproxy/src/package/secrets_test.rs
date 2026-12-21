@@ -306,6 +306,12 @@ fn lines_of_programs_that_hold_no_secret() {
     ] {
         assert!(!found("wp-content/plugins/x/class-settings.php", line), "{line}");
     }
+    assert!(found("a.php", &format!("define('PW', '{}');", body(9))) && found("a.php", &format!("$x = array('PW' => '{}');", body(9))));
+    assert!(!found("a.css", ".fa-user-secret:before{content:\"\\f21b\"}.fa-key{a:b}"), "the name of a symbol");
+    let long = "a(1);".repeat(220);
+    assert!(!found("settings.min.js", &format!("{long}var pw=\"--panel-height\";x={{generate_password:\"password_field\"}}")));
+    assert!(found("settings.min.js", &format!("{long}x={{password:\"{}\"}}", body(12))), "a password in a long line");
+    assert!(found("login.js", &format!("var pw = \"{}\";", body(9))));
     let font = format!("@font-face{{src:url(data:font/woff;base64,{}Pw=ab12cd34{});}}", "d09GRg".repeat(40), "AAAB".repeat(40));
     assert!(!found("fa.css", &font));
     let key = joined(&["$k = \"-----BEGIN ", "RSA PRIVATE", " KEY-----\\n", &"MIIEowIBAAKCAQEA".repeat(4), "\";"]);

@@ -529,8 +529,10 @@ pub fn with_tail(text: &[u8], tail: &str) -> Vec<u8> {
     out
 }
 
-/// The files of a WordPress release; the themes by their names, so a child theme (`twentytwentyone-child`) is the owner's.
-static WORDPRESS_OWN: [&str; 27] = [
+/// The files of a WordPress release; the themes by their names, so a child theme (`twentytwentyone-child`) is the owner's. And the folders of
+/// two usual plugins with keys that are in every copy of them on wordpress.org.
+static WORDPRESS_OWN: [&str; 29] = [
+    "wp-content/plugins/wordpress-seo/src/", "wp-content/plugins/updraftplus/central/",
     "wp-admin/", "wp-includes/", "wp-config-sample.php", "wp-login.php", "wp-signup.php", "wp-activate.php", "wp-settings.php", "wp-mail.php", "xmlrpc.php", "wp-content/plugins/akismet/",
     "wp-content/plugins/hello.php", "wp-content/themes/twentyten/", "wp-content/themes/twentyeleven/", "wp-content/themes/twentytwelve/", "wp-content/themes/twentythirteen/",
     "wp-content/themes/twentyfourteen/", "wp-content/themes/twentyfifteen/", "wp-content/themes/twentysixteen/", "wp-content/themes/twentyseventeen/", "wp-content/themes/twentynineteen/",
