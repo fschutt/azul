@@ -451,6 +451,18 @@ pub fn place(detection: &Detection, path: &str, in_app: bool) -> String {
     under(&dir, path)
 }
 
+/// Files of composer packages that the packer takes for keys: the public certificates of the authorities, and source code that reads and
+/// writes keys, so it has the first and the last line of one in a text. The folder of the package, and the end of the name.
+static PACKAGE_FILES: [(&str, &str); 7] = [
+    ("vendor/composer/ca-bundle/res/", "cacert.pem"),
+    ("vendor/phpseclib/phpseclib/phpseclib/Crypt/Common/Formats/Keys/", ".php"),
+    ("vendor/phpseclib/phpseclib/phpseclib/Crypt/RSA/Formats/Keys/", ".php"),
+    ("vendor/phpseclib/phpseclib/phpseclib/Crypt/DSA/Formats/Keys/", ".php"),
+    ("vendor/phpseclib/phpseclib/phpseclib/Crypt/EC/Formats/Keys/", ".php"),
+    ("vendor/phpseclib/phpseclib/phpseclib/Crypt/DH/Formats/Keys/", ".php"),
+    ("vendor/web-token/jwt-library/Core/Util/", "ECKey.php"),
+];
+
 /// The paths for `[package] allow`: what the release has under a name that looks like a key, and the public certificates that composer
 /// packages bring, as far as they are there.
 #[must_use]
@@ -458,7 +470,7 @@ pub fn allowed_names(tree: &Tree, detection: &Detection) -> Vec<String> {
     let app = under(&detection.app_root, "");
     let platform = detection.framework.platform().map_or(&[][..], |platform| platform.allow);
     let mut out: Vec<String> = platform.iter().map(|path| place(detection, path, false)).filter(|path| tree.has(path) || tree.has_dir(path)).collect();
-    out.extend(tree.files.iter().filter(|file| file.path.starts_with(&app) && file.path.ends_with("vendor/composer/ca-bundle/res/cacert.pem")).map(|file| file.path.clone()));
+    out.extend(tree.files.iter().filter(|file| file.path.starts_with(&app) && PACKAGE_FILES.iter().any(|(folder, end)| file.path.rsplit_once(folder).is_some_and(|(before, name)| (before.is_empty() || before.ends_with('/')) && name.ends_with(end)))).map(|file| file.path.clone()));
     out.iter().map(|path| format!("/{}", path.strip_prefix(&app).unwrap_or(path))).collect()
 }
 
