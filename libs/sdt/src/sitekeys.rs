@@ -324,7 +324,7 @@ static CLIENT: [Key; 3] = [
 ];
 
 /// The keys at the top of the file, in the order the writer prints them.
-pub static ROOT: [Key; 24] = [
+pub static ROOT: [Key; 25] = [
     key("$schema", "The address or the path of the schema, for the help of an editor.", Shape::Text("azproxy.schema.json")),
     key("format", "The number of the format: 3.", Shape::Int(3, 3, 3)).needed(),
     key("min_azproxy", "The oldest azproxy that may serve the site. azproxy package raises it when the file uses a newer key.", Shape::Text("0.3.0")),
@@ -335,6 +335,7 @@ pub static ROOT: [Key; 24] = [
     key("pages", "How long a rendered page is good, and where its PHP runs. The first entry that covers a page says how long it is kept. Without an entry a page of a PHP site is good for 1h and is made again on a write.", Shape::Rows(&PAGE)).web(),
     key("server_functions", "PHP functions that a page in the browser calls and that run on the server.", Shape::Rows(&FUNCTION)).web(),
     key("line", "What a page in the browser may open through the server. Everything else is closed.", Shape::Table(&LINE)).web(),
+    key("idle_controls", "Written when a desktop app is packed: how many controls do nothing in the browser yet.", Shape::Int(0, 1_000_000, 12)).web(),
     key("run", "How the app runner starts the app.", Shape::Table(&RUN)),
     key("routes", "Special pages, closed paths and the paths the proxy answers itself.", Shape::Table(&ROUTES)),
     key("redirects", "Addresses that send a visitor to another one.", Shape::Rows(&REDIRECT)).was("redirect"),

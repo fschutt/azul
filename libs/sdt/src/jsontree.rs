@@ -333,6 +333,106 @@ impl Reader<'_> {
     }
 }
 
+/// The most characters of a line that [`pretty`] fills before it breaks a list or an object.
+const LINE_WIDTH: usize = 120;
+
+/// A value in one line: `{ "match": "/", "render": "5m" }`.
+#[must_use]
+pub fn inline(node: &Node) -> String {
+    let mut out = String::new();
+    write_inline(node, &mut out);
+    out
+}
+
+fn write_text(text: &str, out: &mut String) {
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if u32::from(c) < 0x20 || c == '\u{7f}' => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn write_inline(node: &Node, out: &mut String) {
+    match node {
+        Node::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
+        Node::Int(number) => out.push_str(&number.to_string()),
+        Node::Str(text) => write_text(text, out),
+        Node::Arr(items) => {
+            out.push('[');
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    out.push_str(", ");
+                }
+                write_inline(&item.node, out);
+            }
+            out.push(']');
+        }
+        Node::Obj(members) => {
+            out.push('{');
+            for (at, member) in members.iter().enumerate() {
+                out.push_str(if at > 0 { ", " } else { " " });
+                write_text(&member.key, out);
+                out.push_str(": ");
+                write_inline(&member.value.node, out);
+            }
+            out.push_str(if members.is_empty() { "}" } else { " }" });
+        }
+    }
+}
+
+fn write_lines(node: &Node, indent: usize, column: usize, top: bool, out: &mut String) {
+    let short = inline(node);
+    if !top && column + short.chars().count() < LINE_WIDTH {
+        out.push_str(&short);
+        return;
+    }
+    let space = " ".repeat(indent + 2);
+    match node {
+        Node::Arr(items) if !items.is_empty() => {
+            out.push_str("[\n");
+            for (at, item) in items.iter().enumerate() {
+                out.push_str(&space);
+                write_lines(&item.node, indent + 2, indent + 2, false, out);
+                out.push_str(if at + 1 < items.len() { ",\n" } else { "\n" });
+            }
+            out.push_str(&" ".repeat(indent));
+            out.push(']');
+        }
+        Node::Obj(members) if !members.is_empty() => {
+            out.push_str("{\n");
+            for (at, member) in members.iter().enumerate() {
+                out.push_str(&space);
+                let mut key = String::new();
+                write_text(&member.key, &mut key);
+                key.push_str(": ");
+                out.push_str(&key);
+                write_lines(&member.value.node, indent + 2, indent + 2 + key.chars().count(), false, out);
+                out.push_str(if at + 1 < members.len() { ",\n" } else { "\n" });
+            }
+            out.push_str(&" ".repeat(indent));
+            out.push('}');
+        }
+        _ => out.push_str(&short),
+    }
+}
+
+/// The text of a file: one key in a line, and what is short in one line. The same value gives the same text.
+#[must_use]
+pub fn pretty(node: &Node) -> String {
+    let mut out = String::new();
+    write_lines(node, 0, 0, true, &mut out);
+    out.push('\n');
+    out
+}
+
 #[cfg(test)]
 #[path = "jsontree_test.rs"]
 mod tests;

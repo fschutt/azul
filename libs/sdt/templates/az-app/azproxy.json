@@ -1,0 +1,9 @@
+{
+  "format": 3,
+  "site": { "name": "@NAME@", "hosts": ["@HOST@"], "kind": "app" },
+  "optimize": { "variants": ["br", "gzip"] },
+  "client": {
+    "requires": ["opfs"],
+    "app": { "shell": "/index.html", "state": { "persist": "opfs", "quota_mb": 100 }, "network": "none" }
+  }
+}

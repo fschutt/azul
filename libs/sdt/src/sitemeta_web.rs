@@ -287,6 +287,8 @@ pub struct Web {
     pub icon: Option<String>,
     /// The languages of the site (`en`, `de-AT`), the first one is the one to start with.
     pub languages: Vec<String>,
+    /// How many controls of a packed desktop app do nothing in the browser yet.
+    pub idle_controls: u64,
     pub prerender: Prerender,
     /// The most pages a deploy renders.
     pub prerender_max: usize,
@@ -298,7 +300,7 @@ pub struct Web {
 
 impl Default for Web {
     fn default() -> Web {
-        Web { app: false, php: None, title: None, icon: None, languages: Vec::new(), prerender: Prerender::default(), prerender_max: PRERENDER_USUAL, pages: Vec::new(), functions: Vec::new(), line: Line::default() }
+        Web { app: false, php: None, title: None, icon: None, languages: Vec::new(), idle_controls: 0, prerender: Prerender::default(), prerender_max: PRERENDER_USUAL, pages: Vec::new(), functions: Vec::new(), line: Line::default() }
     }
 }
 
@@ -366,6 +368,16 @@ pub struct Entry<'a> {
     pub pages: Vec<&'a str>,
     /// Where the other pages are found.
     pub pick: Option<&'a Pick>,
+}
+
+/// The folders whose files are a framework and no part of the site: the PHP runtime, and what a packed Azul app has from its library. Their files
+/// are named by their content, and a browser keeps them when a new version comes.
+pub static FRAMEWORK_DIRS: [&str; 2] = ["/_azl/rt/", "/az/fw/"];
+
+/// Whether the file at `path` is a framework file.
+#[must_use]
+pub fn is_framework(path: &str) -> bool {
+    FRAMEWORK_DIRS.iter().any(|dir| path.starts_with(dir))
 }
 
 /// Whether a pattern is one page (no star, no `:name`).
@@ -440,11 +452,12 @@ impl PagePlans {
 const KB: u64 = 1024;
 const MB: u64 = 1024 * 1024;
 
-pub(crate) static WEB_KEYS: [(&str, &str); 9] = [
+pub(crate) static WEB_KEYS: [(&str, &str); 10] = [
     ("php", "php = { runs = \"browser\" }"),
     ("title", "title = \"Example\""),
     ("icon", "icon = \"/icon.png\""),
     ("languages", "languages = [\"en\", \"de\"]"),
+    ("idle_controls", "idle_controls = 12"),
     ("prerender", "prerender = \"auto\""),
     ("prerender_max", "prerender_max = 200"),
     ("pages", "pages = [{ match = \"/blog/*\", render = \"1h\", on_write = true }]"),
@@ -1032,8 +1045,9 @@ pub(crate) fn parse(root: &Rd<'_>) -> Result<Web> {
             return Err(rd.fail("sdt-toml-value", "languages", format!("{language} is written twice in languages")));
         }
     }
+    let idle_controls = rd.int_opt("idle_controls", 0, 1_000_000)?.unwrap_or(0);
     let app = matches!(site.str_opt("kind")?, Some("client-run"));
-    Ok(Web { app, php, title, icon, languages, prerender, prerender_max, pages, functions, line })
+    Ok(Web { app, php, title, icon, languages, idle_controls, prerender, prerender_max, pages, functions, line })
 }
 
 /// What the keys of this file ask of the rest: rendered pages need a program, and PHP keys need a PHP site.
