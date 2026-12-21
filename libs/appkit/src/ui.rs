@@ -216,6 +216,15 @@ pub(crate) fn make_data_root(root: &Path) -> std::io::Result<()> {
     azul_storage::durable::create_private_dirs(root)
 }
 
+/// The folders of the Azlin apps that an earlier version made with the default mode, so that other users of the
+/// computer could read them: the default data root and `~/.azlin`. A root that the user named may be shared on
+/// purpose and is left as it is.
+pub(crate) fn own_folders(root: &Path, world: &KitWorld) -> Vec<PathBuf> {
+    let default_root = world.os_data_dir.as_deref().is_some_and(|os| root == os.join(data::ROOT_DIR));
+    let config = world.home.as_deref().map(|home| home.join(azlin_config::CONFIG_DIR));
+    default_root.then(|| root.to_path_buf()).into_iter().chain(config).collect()
+}
+
 /// The user's data folder from the OS.
 fn os_data_dir() -> Option<PathBuf> {
     FilePath::get_data_dir()
@@ -302,6 +311,11 @@ pub fn create_kit_in(
     // The root is made before anything moves into it: it is for this user alone.
     if let Err(e) = make_data_root(&data_root) {
         eprintln!("[{}] {}: {e}", spec.binary, data_root.display());
+    }
+    for folder in own_folders(&data_root, world) {
+        if let Err(e) = azul_storage::durable::close_own_dir(&folder) {
+            eprintln!("[{}] {}: {e}", spec.binary, folder.display());
+        }
     }
     // One data root for every app: this app's folder from the data folder an
     // older build used (`azul/`, `Azul/`, `AzNotes/`) moves in, once.
