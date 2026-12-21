@@ -1499,11 +1499,11 @@ mod autotest_generated {
     fn build_segment_style_geometry_is_absolute_and_symmetric() {
         for (selected, first, last) in ALL_FLAGS {
             let style = build_segment_style(selected, first, last);
-            // padding: 6px 12px — `px()` asserts the metric on every value it reads.
+            // The step's padding — `px()` asserts the metric on every value it reads.
             assert_eq!(
                 padding_px(&style),
-                (Some(6.0), Some(6.0), Some(12.0), Some(12.0)),
-                "({selected}, {first}, {last}): padding is not 6px 12px"
+                (Some(2.0), Some(2.0), Some(12.0), Some(12.0)),
+                "({selected}, {first}, {last}): padding is not 2px 12px"
             );
             assert_eq!(
                 font_size_px(&style),
