@@ -291,6 +291,9 @@ pub fn upload_rgba(gl: &GlContextPtr, texture_id: u32, frame: &VideoFrame) {
 pub struct CaptureRequest {
     /// Camera device index / display index (0 = default).
     pub index: u32,
+    /// Cameras: the side asked for. A backend that knows the side of its cameras counts `index`
+    /// among those of this side, and takes the camera at `index` when it has none there.
+    pub facing: azul_core::camera::CameraFacing,
     /// Screens: the display by the system's own id (`0`: by `index`). On macOS the
     /// `CGDirectDisplayID`; a backend that cannot tell displays by id uses the primary display.
     pub display_id: u32,
@@ -327,6 +330,7 @@ impl CaptureRequest {
     pub const fn new(index: u32, width: u32, height: u32) -> Self {
         Self {
             index,
+            facing: azul_core::camera::CameraFacing::Back,
             display_id: 0,
             window: 0,
             width,
@@ -902,6 +906,9 @@ pub struct CaptureSession {
     /// The widget's writeback (its `extern "C"` wrapper around
     /// [`present_captured`]).
     pub writeback: WriteBackCallbackType,
+    /// The tile shows the picture mirrored (a person's own camera); the hook and the consumers get
+    /// it as captured.
+    pub mirror_preview: bool,
     /// The scaler for the fan-out ([`frame_resampler`]).
     pub resample: ResampleFn,
     /// Minimum milliseconds between two reopens ([`REOPEN_COOLDOWN_MS`] for
@@ -1017,6 +1024,7 @@ pub fn run_capture_loop(
             &mut buf,
             (fw, fh, format),
             session.resample,
+            session.mirror_preview,
             &in_flight,
         );
         in_flight.store(true, Ordering::Release);
@@ -1051,12 +1059,15 @@ fn open_with_fallback(session: &CaptureSession, request: &CaptureRequest) -> (Ca
 /// (`fw` x `fh` in `format`), moving the pixels out only when the source
 /// frame itself must travel (hook wants it, or no preview cut). Every cut
 /// keeps the frame's format (`image_scale::frame_output_format`): a BGRA or
-/// NV12 capture reaches the tile and the encoder without a conversion.
+/// NV12 capture reaches the tile and the encoder without a conversion. With
+/// `mirror_preview` the tile always gets a picture of its own, flipped left
+/// to right.
 fn cut_frame(
     targets: &CaptureTargets,
     buf: &mut Vec<u8>,
     (fw, fh, format): (u32, u32, azul_core::resources::RawImageFormat),
     resample: ResampleFn,
+    mirror_preview: bool,
     in_flight: &Arc<AtomicBool>,
 ) -> CapturedFrames {
     let src = SrcImage {
@@ -1070,6 +1081,14 @@ fn cut_frame(
         let bytes = image_scale::cut(&src, pw, ph, resample);
         (!bytes.is_empty()).then(|| VideoFrame::with_format(pw, ph, bytes.into(), cut_format))
     });
+    let preview = match preview {
+        Some(cut) => Some(azul_core::image_turn::turned_frame(cut, 0, mirror_preview)),
+        None if mirror_preview => {
+            let bytes = azul_core::image_turn::turned(&src, 0, true);
+            (!bytes.is_empty()).then(|| VideoFrame::with_format(fw, fh, bytes.into(), format))
+        }
+        None => None,
+    };
     let consumers = image_scale::fan_out(&src, &targets.consumers, resample);
     // The frame travels as it is: the worker keeps a buffer with the frame's
     // room, which the next read swaps into the platform's capture slot, so
@@ -2509,6 +2528,7 @@ mod autotest_generated {
             floor,
             fallback: (640, 480),
             writeback: loop_writeback,
+            mirror_preview: false,
             resample: image_scale::resample_frame_rect,
             reopen_cooldown_ms: 0,
         };
@@ -3054,6 +3074,7 @@ mod frame_buffer_tests {
                 &mut buf,
                 (w, h, RawImageFormat::BGRA8),
                 crate::image_scale::resample_frame_rect,
+                false,
                 &in_flight,
             );
             let source = captured
@@ -3069,3 +3090,7 @@ mod frame_buffer_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "capture_mirror_test.rs"]
+mod capture_mirror_test;

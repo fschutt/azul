@@ -316,6 +316,7 @@ const fn capture_request(config: &ScreenCaptureConfig) -> CaptureRequest {
     };
     CaptureRequest {
         index,
+        facing: azul_core::camera::CameraFacing::External,
         display_id,
         window,
         width: 0,
@@ -418,6 +419,7 @@ extern "C" fn screencap_worker(
         floor,
         fallback: (DEFAULT_W, DEFAULT_H),
         writeback: screencap_writeback,
+        mirror_preview: false,
         resample: frame_resampler(),
         reopen_cooldown_ms: REOPEN_COOLDOWN_MS,
     };
