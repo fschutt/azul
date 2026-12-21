@@ -1293,6 +1293,7 @@ fn x_delta_apps3_14_a_record_of_another_process_waits_for_its_grace_and_a_runnin
         folder: true,
         destination_is_folder: true,
         moving: false,
+        onto_free: false,
     };
     records
         .put("1000-4294967295-0", &serde_json::to_vec(&intent).unwrap())
@@ -1370,6 +1371,7 @@ fn x_delta_apps4_1_a_record_left_for_its_grace_is_settled_by_a_later_request() {
         folder: true,
         destination_is_folder: true,
         moving: false,
+        onto_free: false,
     };
     records
         .put("1000-4294967295-0", &serde_json::to_vec(&intent).unwrap())
@@ -2204,6 +2206,7 @@ fn x_delta_apps5_5_a_record_dated_by_a_clock_that_was_wrong_ahead_is_settled_und
             folder: true,
             destination_is_folder: true,
             moving: false,
+            onto_free: false,
         };
         let instance = crate::single::claim(&state.0).unwrap();
         let mut records = SwapRecords::of_drive(&state.0, Some("folder:shared"));
