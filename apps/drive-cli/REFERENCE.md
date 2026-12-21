@@ -185,6 +185,8 @@ Uploads a file, or what arrives on standard input when the path is -. The data i
 
 A name that ends in / takes the file name of the path. A name that starts with .azlin/ is refused (the drive keeps its own files there). With --plain the bytes are stored as they are, for a bucket that holds plain data.
 
+A pipe hides whether the program before it failed: an empty input is refused with code 10, and anything else is stored as it comes. For a dump use azdrive backup db or azdrive backup command, which start the program themselves and see how it ends.
+
 Flags:
 
 - `--plain`: store the plain bytes as they are: sealing and compression are off
@@ -287,6 +289,8 @@ The object is named <folder>/<set>/<UTC time>.<kind>.azb. A tool that exits with
 This computer holds the PUBLIC key only: it makes backups, and the secret key that azdrive keygen made opens them on another computer.
 
 A password stays off the command line: give a file with --password-file (mode 0600), or use what the tool reads itself: .pgpass, my.cnf, a service file. For sqlite the database is the path of the file.
+
+When --set is left out, the backups of the postgres database shop go into the set postgres-shop. A second database that would get the same set on this computer (another host, another folder) is refused with code 64: give it a --set of its own. When sqlite3 finds damage in a sqlite file, the copy is stored, every older backup is kept, and the command ends with code 1.
 
 Flags:
 
@@ -472,7 +476,7 @@ Opens the backup with the owner's secret key and gives it to the restore tool of
 
 The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that checks out reaches a database.
 
-An existing target stays as it is: a database or file that is there is refused with exit 73. To restore into it anyway, give its name in full: --overwrite-confirm NAME, the same text as --to. A dump of SQL goes into a new database or new file only. A database this command made is left as it is when the tool fails, and the message says so.
+An existing target stays as it is: a database or file that is there is refused with exit 73. To restore into it anyway, give its name in full: --overwrite-confirm NAME, the same text as --to. A dump of SQL goes into a new database or new file only. A log beside a sqlite target (-wal, -shm, -journal) is refused with 73 as well: stop the program and move the log away, or sqlite plays it into the restored file. A database this command made is left as it is when the tool fails, and the message says so.
 
 Restoring needs the secret key, which belongs on the owner's computer and stays off the backup host. A mysql dump of every database is restored with --one-database, so only the statements of the database named by --to are applied. For mongodb, read the backup with azdrive get BACKUP - --secret-file FILE and pipe it to mongorestore --archive.
 
@@ -1322,7 +1326,7 @@ The exit code is the same on every command. A script can act on it. With `--json
 | 64 | `usage` | wrong arguments |
 | 65 | `integrity` | a checksum or an authentication tag differs, or the stream is cut |
 | 66 | `not-found` | the remote object is missing |
-| 73 | `cannot-create` | the target exists, and an overwrite waits for its confirmation |
+| 73 | `cannot-create` | the target exists and an overwrite waits for its confirmation, or a file in the way is left as it is |
 | 74 | `io` | a read or write error on this computer |
 | 75 | `try-later` | the storage is silent; try again later |
 | 77 | `denied` | the credential was refused or has expired, or root is needed |
