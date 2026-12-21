@@ -39,6 +39,10 @@ fn press(stage: &Stage, st: &mut FleetUi, model: &mut Workspace, act: FleetAct) 
         }
         cmds = next;
     }
+    // a look is stamped with the clock of the computer, and the stage has a time of its own
+    if st.looked_at != 0 {
+        st.looked_at = Stage::NOW;
+    }
     all
 }
 
