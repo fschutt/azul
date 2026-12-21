@@ -1819,6 +1819,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         }
         crate::github::add(&mut like.variables, &root);
         like.variables.push((step_plan::IN_A_STEP.to_string(), "1".to_string()));
+        // `env: AZCI_MEMORY` of the workflow or of the job is for the supervisor of each step, which does not read the script
+        like.variables.extend(plan.job_env.iter().filter(|(name, _)| name == crate::job_memory::JOB_VARIABLE).cloned());
         // the files of GITHUB_ENV and GITHUB_OUTPUT are in the folder of the job, where the steps after a step find them
         like.variables.retain(|(name, _)| name != "GITHUB_ENV" && name != "GITHUB_OUTPUT");
         like.tools = tool_use::fetch_for_job(store, &tool_names, &mut secrets::Wanted::default())?;

@@ -11,7 +11,7 @@ use std::{
         Arc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use azlin_secrets::Zeroizing;
@@ -23,6 +23,7 @@ use crate::{
     clock::now_ms,
     host_panic,
     job::{Job, Spec, State, Status, Store},
+    job_memory,
     metrics::{self, Channel, Event, Kind, Ring, Sampler},
     profile::{self, Back},
     secrets,
@@ -542,7 +543,14 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     let mut kept = Vec::new();
     // the tag of the engine run and the host panic its error output reports
     let mut watch: Option<host_panic::Watch> = None;
+    let memory = {
+        let spec = job.spec();
+        let asked = spec.variables.iter().rev().find(|(name, _)| name == job_memory::JOB_VARIABLE).map(|(_, value)| value.as_str());
+        job_memory::limit_mb(asked, std::env::var(job_memory::MACHINE_VARIABLE).ok().as_deref(), crate::plan::memory_mb())
+    };
+    let limit_mb = memory.as_ref().ok().copied().flatten();
     let child = engine.and_then(|engine| {
+        memory?;
         let mut spec = job.spec();
         let values = values?;
         // the Wasmer of the tool store is the default and is not named; any other engine is named
@@ -624,12 +632,14 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         }
         Ok(child)
     });
+    let mut over = None;
     (state.status, state.exit) = match child {
         Err(why) => {
             eprintln!("AzCI: {why}");
             (Status::Failed, Some(127))
         }
         Ok(mut child) => {
+            let mut looked = Instant::now();
             let sampler = channel.as_ref().map(|channel| {
                 channel.event_at(Event { t_ms: now_ms(), kind: Kind::Start, value: 0, program: program.clone() });
                 Sampler::start(child.id(), &job.work(), Duration::from_millis(config.interval_ms), channel.clone())
@@ -639,6 +649,15 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                     let _ = child.kill();
                     let _ = child.wait();
                     break (Status::Cancelled, None);
+                }
+                if let Some(limit) = limit_mb.filter(|_| looked.elapsed() >= job_memory::LOOK_EVERY) {
+                    looked = Instant::now();
+                    if job_memory::used_mb(child.id()) > limit {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        over = Some(limit);
+                        break (Status::Failed, Some(137));
+                    }
                 }
                 match child.try_wait() {
                     Ok(Some(end)) if end.success() => break (Status::Passed, Some(0)),
@@ -663,6 +682,9 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     // the whole error output is read before the job is judged: the line of a host panic may come last
     for relay in relays {
         let _ = relay.join();
+    }
+    if let Some(limit) = over {
+        eprintln!("{}", job_memory::sentence(limit));
     }
     let panic = watch.as_ref().and_then(host_panic::Watch::found);
     if let Some(reason) = &panic {

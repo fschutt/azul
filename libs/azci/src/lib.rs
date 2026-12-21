@@ -85,6 +85,7 @@ mod loopback;
 mod lost;
 mod retention;
 pub mod mesh;
+mod job_memory;
 mod metrics;
 mod metrics_cmd;
 mod metrics_flow;
