@@ -1701,7 +1701,7 @@
           "/tmp/smoke.o",
           "-v"
         ],
-        "expect": "-fwasm-exceptions"
+        "expect": "/clang23/sysroot/include/c++/v1"
       }
     },
     {
@@ -4094,7 +4094,15 @@
           "/src/libs/azci-tools/m4-wasix/smoke.m4"
         ],
         "expect": "m4 42 b"
-      }
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/coreutils-wasix/patches/0003-gnulib-getlocalename-wasi.patch",
+          "sha384": "a18a5096b0ff22c0d14108e083f8e2d6673813cf926e2ab173af139454d5c50919822359e848830faf41eecddd945d2b",
+          "upstream": "",
+          "why": "gnulib asks for a port of getlocalename_l: WASIX has the C locale only"
+        }
+      ]
     },
     {
       "name": "wasix-make",
@@ -4154,7 +4162,15 @@
           "/src/libs/azci-tools/make-wasix/smoke.mk"
         ],
         "expect": "echo made 42"
-      }
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/make-wasix/patches/0001-wasi-dirent-name-size.patch",
+          "sha384": "ec2ab3fecac6c2a29a2136e4e0e3d7837590859eb5c6a079260d22ebe8612306390f8bb463828cab287af651f0e0e691",
+          "upstream": "",
+          "why": "the d_name of a WASIX dirent has no size, and make takes sizeof of it"
+        }
+      ]
     },
     {
       "name": "wasix-gawk",

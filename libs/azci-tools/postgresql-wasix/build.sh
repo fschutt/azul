@@ -9,7 +9,10 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC=$PWD; TOP="$(cd .. && pwd)"; NATIVE="$TOP/native"; J="${AZCI_JOBS:-2}"; PRE=/postgresql
-ZLIB="$(ls -d "$TOP"/zlib-[0-9]*)"; CLIENTS="psql pg_dump scripts pgbench"
+CLIENTS="psql pg_dump scripts pgbench"
+# folder <name prefix>: the unpacked folder of a release (its archive lies next to it)
+folder() { local d; for d in "$TOP/$1"*/; do [ -d "$d" ] && { echo "${d%/}"; return; }; done; echo "no folder $1 in $TOP" >&2; return 2; }
+ZLIB="$(folder zlib-)"
 export PATH="$NATIVE/bin:$TOP/wbin:$PATH"
 # run <log> <command...>: the output into the log; its errors when the command fails
 run() { local log="$TOP/$1.log"; shift; "$@" > "$log" 2>&1 || { grep -m 40 -E 'error|undefined|Error' "$log" >&2; echo "--"; tail -n 15 "$log" >&2; echo "postgresql: $* failed" >&2; exit 4; }; }
@@ -19,7 +22,7 @@ wasm() { [ "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')" = 0061736d ]; }
 export WASIXCC_WASM_EXCEPTIONS=yes
 case "${1:-}" in
 tools)
-  for d in "$TOP"/bison-[0-9]* "$TOP"/flex-[0-9]*; do
+  for d in "$(folder bison-)" "$(folder flex-)"; do
     (cd "$d" && unset CC AR NM RANLIB && run "host-$(basename "$d")" ./configure --prefix="$NATIVE" --disable-nls && run "host-$(basename "$d")-make" make -j"$J" && run "host-$(basename "$d")-install" make install)
   done
   mkdir -p "$TOP/wbin"

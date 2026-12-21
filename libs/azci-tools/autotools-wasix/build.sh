@@ -12,12 +12,13 @@ set -euo pipefail
 umask 022
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOP="$(cd .. && pwd)"; AC="$PWD"; NATIVE="$TOP/native"; J="${AZCI_JOBS:-2}"
-AM="$(ls -d "$TOP"/automake-[0-9]*)"; LT="$(ls -d "$TOP"/libtool-[0-9]*)"; M4="$(ls -d "$TOP"/m4-[0-9]*)"
-PERL="$(ls -d "$TOP"/perl-[0-9]*)"; CROSS="$(ls -d "$TOP"/perl-cross-*)"
+# folder <name prefix>: the unpacked folder of a release (its archive lies next to it)
+folder() { local d; for d in "$TOP/$1"*/; do [ -d "$d" ] && { echo "${d%/}"; return; }; done; echo "no folder $1 in $TOP" >&2; return 2; }
+AM="$(folder automake-)"; LT="$(folder libtool-)"; M4="$(folder m4-)"; PERL="$(folder perl-5)"; CROSS="$(folder perl-cross-)"
 HOSTPERL="$(command -v perl)"
 unset CC AR NM RANLIB
 export PATH="$NATIVE/bin:$PATH"
-# host <log> <folder> <configure argument...>: configure, make and install in a copy of the folder
+# in_copy: configure, make and install in a copy of the folder
 in_copy() { # <source> <copy> <destdir or ""> <configure args...>
   local src=$1 copy=$2 dest=$3; shift 3
   rm -rf "$copy"; cp -Rp "$src" "$copy"
@@ -36,7 +37,7 @@ perl)
   ;;
 m4)
   cp -Rp "$M4" "$TOP/g-m4"
-  cd "$TOP/g-m4" && AZCI_STAGE="$TOP/m4-stage" bash "$HERE/../m4-wasix/build.sh"
+  cd "$TOP/g-m4" && patch -p1 < "$HERE/../coreutils-wasix/patches/0003-gnulib-getlocalename-wasi.patch" && AZCI_STAGE="$TOP/m4-stage" bash "$HERE/../m4-wasix/build.sh"
   ;;
 tree)
   : "${AZCI_STAGE:?}"

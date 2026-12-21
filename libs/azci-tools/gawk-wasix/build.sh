@@ -9,7 +9,7 @@ export WASIXCC_WASM_EXCEPTIONS=no WASIXCC_AUTOCONF_WORKAROUNDS=yes
 export CFLAGS="-O2 -g0 -ffile-prefix-map=$PWD=."
 CC=wasixcc AR=wasixar RANLIB=wasixranlib ./configure --host=wasm32-wasmer-wasi --build="$(build-aux/config.guess)" --prefix=/gawk --disable-nls \
   --disable-extensions --disable-mpfr --without-readline > configure.log 2>&1 || { tail -n 30 configure.log >&2; echo "gawk-wasix: configure failed" >&2; exit 3; }
-make -j"${AZCI_JOBS:-2}" gawk > make.log 2>&1 || { grep -m 30 -E 'error|undefined' make.log >&2; echo "gawk-wasix: make failed" >&2; exit 4; }
+{ make -C support -j"${AZCI_JOBS:-2}" && make -j"${AZCI_JOBS:-2}" gawk; } > make.log 2>&1 || { grep -m 30 -E 'error|undefined' make.log >&2; echo "gawk-wasix: make failed" >&2; exit 4; }
 [ "$(head -c 4 gawk | od -An -tx1 | tr -d ' \n')" = 0061736d ] || { echo "gawk-wasix: the program is no wasm file" >&2; exit 4; }
 mkdir -p "$AZCI_STAGE/bin" "$AZCI_STAGE/share/awk"
 cp gawk "$AZCI_STAGE/bin/gawk"; chmod 0755 "$AZCI_STAGE/bin/gawk"
