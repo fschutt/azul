@@ -75,7 +75,7 @@ pub struct Outline {
 }
 
 /// The most tokens between the parameters and the body of a function (`use (...)`, a return type).
-const MAX_HEAD_TOKENS: usize = 2_000;
+const MAX_HEAD_TOKENS: usize = 256;
 
 #[must_use]
 pub fn op(tokens: &[Token], at: usize, text: &str) -> bool {

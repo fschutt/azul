@@ -63,6 +63,8 @@ static LENIENT: [(&str, &str); 7] = [
 
 /// The most files, classes and constants that are kept in mind.
 const MAX_NAMES: usize = 200_000;
+/// The most classes of one name that are kept (copies of a file in several folders).
+const MAX_SAME_NAME: usize = 16;
 /// The most passes over one file: a chain of ternaries or of nested old calls needs one for each level.
 const MAX_PASSES: usize = 24;
 
@@ -91,6 +93,8 @@ pub struct ClassFact {
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
     pub classes: HashMap<String, Vec<ClassFact>>,
+    /// Each method name, and the class that has it when only one does.
+    method_in: HashMap<String, Option<String>>,
     /// The functions of the site and which parameters they take by reference.
     pub functions: HashMap<String, Vec<bool>>,
     /// As written: a constant has one spelling.
@@ -134,14 +138,18 @@ impl Facts {
         let lexed = lex_full(source, true);
         let tokens = &lexed.tokens;
         let shape = outline(tokens);
-        for (index, class) in shape.classes.iter().enumerate() {
+        let mut own: Vec<Vec<&Function>> = vec![Vec::new(); shape.classes.len()];
+        for function in &shape.functions {
+            if let Some(class) = function.class {
+                own[class].push(function);
+            }
+        }
+        for (class, functions) in shape.classes.iter().zip(own) {
             if class.name.is_empty() || self.classes.len() >= MAX_NAMES {
                 continue;
             }
-            let methods: Vec<Method> = shape
-                .functions
-                .iter()
-                .filter(|function| function.class == Some(index))
+            let methods: Vec<Method> = functions
+                .into_iter()
                 .filter_map(|function| {
                     Some(Method {
                         name: function.name.as_ref()?.to_ascii_lowercase(),
@@ -158,7 +166,19 @@ impl Facts {
             let name = class.name.to_ascii_lowercase();
             let old_constructor = class.kind == Kind::Class && !shape.namespaced && has_old_constructor(&name, &methods);
             let parents = class.extends.iter().chain(&class.implements).map(|parent| parent.to_ascii_lowercase()).collect();
-            self.classes.entry(name).or_default().push(ClassFact { parents, is_class: class.kind == Kind::Class, methods, old_constructor });
+            for method in &methods {
+                match self.method_in.get_mut(&method.name) {
+                    Some(class) if class.as_ref() != Some(&name) => *class = None,
+                    Some(_) => {}
+                    None => {
+                        self.method_in.insert(method.name.clone(), Some(name.clone()));
+                    }
+                }
+            }
+            let known = self.classes.entry(name).or_default();
+            if known.len() < MAX_SAME_NAME {
+                known.push(ClassFact { parents, is_class: class.kind == Kind::Class, methods, old_constructor });
+            }
         }
         let guarded: HashSet<String> = (0..tokens.len())
             .filter(|&at| word(tokens, at, "function_exists"))
@@ -450,7 +470,11 @@ fn simple(tokens: &[Token], shape: &Outline, base: usize, plan: &Plan<'_>, edits
                 let holder = var(tokens, last).is_some() || op(tokens, last, "]") || offsets.contains(&last) || ident(tokens, last).is_some() && op(tokens, before(at, 2), "->");
                 let Some(close) = shape.pair[at].filter(|&close| holder && close > at + 1) else { continue };
                 // An offset is one expression; the hooks of a property (`$x { get; }`) are not.
-                if (at + 1..close).any(|index| op(tokens, index, ";") || op(tokens, index, "=>") || tokens[index].tok == Tok::Close) {
+                let mut index = at + 1;
+                while index < close && !(op(tokens, index, ";") || op(tokens, index, "=>") || tokens[index].tok == Tok::Close) {
+                    index = shape.pair[index].filter(|&partner| partner > index).unwrap_or(index) + 1;
+                }
+                if index < close {
                     continue;
                 }
                 edits.push("an offset in braces", start, end, "[");
@@ -502,13 +526,14 @@ fn simple(tokens: &[Token], shape: &Outline, base: usize, plan: &Plan<'_>, edits
 
 /// The rewrites of declarations: old constructors, methods that are called without an object, signatures that do not fit.
 fn methods(tokens: &[Token], shape: &Outline, plan: &Plan<'_>, edits: &mut Edits<'_>) {
+    let named: HashSet<usize> = shape.functions.iter().filter(|function| function.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case("__construct"))).filter_map(|function| function.class).collect();
     for function in &shape.functions {
         let (Some(name), Some(class)) = (&function.name, function.class.map(|class| &shape.classes[class])) else { continue };
         if class.name.is_empty() {
             continue;
         }
         let (lower, owner) = (name.to_ascii_lowercase(), class.name.to_ascii_lowercase());
-        let old = class.kind == Kind::Class && !shape.namespaced && lower == owner && !function.is_static && !shape.functions.iter().any(|other| other.class == function.class && other.name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case("__construct")));
+        let old = class.kind == Kind::Class && !shape.namespaced && lower == owner && !function.is_static && !function.class.is_some_and(|class| named.contains(&class));
         if old {
             edits.push("a PHP 4 constructor", tokens[function.at].start, tokens[function.at].end, "__construct");
             if let Some(alias) = alias_of(tokens, function, name, plan.facts, edits) {
@@ -534,7 +559,7 @@ fn methods(tokens: &[Token], shape: &Outline, plan: &Plan<'_>, edits: &mut Edits
 fn alias_of(tokens: &[Token], function: &Function, name: &str, facts: &Facts, edits: &Edits<'_>) -> Option<String> {
     let lower = name.to_ascii_lowercase();
     function.body?;
-    if facts.classes.iter().any(|(class, all)| *class != lower && all.iter().any(|fact| fact.methods.iter().any(|method| method.name == lower))) {
+    if facts.method_in.get(&lower).is_some_and(|class| class.as_deref() != Some(&lower)) {
         return None;
     }
     let params = edits.slice(tokens[function.open].end, tokens[function.close].start);
