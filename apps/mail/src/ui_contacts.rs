@@ -191,7 +191,7 @@ fn person(index: usize, contact: &Contact, app: &RefAny) -> Dom {
             .dom()
             .with_accessibility_name(label(name))
             .with_attribute(AttributeType::Title(label(name)))
-            .with_css("flex-shrink: 0; margin-left: 6px;")
+            .with_css("flex-shrink: 0; align-self: center; margin-left: 6px;")
     };
     let address = mail_address(contact);
     let shown = address
