@@ -274,7 +274,7 @@
         },
         {
           "file": "libs/azci-tools/bash-wasix/patches/0003-background-commands-without-job-control.patch",
-          "sha384": "fee487cc25efa67b7daafa750fea71904dc7bf1fa2c3871e3375f6980fa7d6c618d6f192c9ba821d08287c70a755a575",
+          "sha384": "625a772098de6d52a3374c1b5da006ef409ad9bb193d22a816fe10dac9057e38c3b2c60c5d9ac7247d68c54f9bc6ff12",
           "upstream": null,
           "why": "Three things let a script pass or hang. jobs, disown, wait -n and %1 were not there, so a loop over $(jobs -p) checked nothing. set -m was an error that took -e with it (set -em). And the shell asked for any ended child after each command; the engine blocks on that question, so a command after `server &` never ended and `for ... do cmd & done` ran one after the other. The patch keeps a list of the background commands and asks for each child by its pid."
         },
@@ -282,7 +282,7 @@
           "file": "libs/azci-tools/bash-wasix/patches/0004-a-descriptor-the-engine-keeps-ends-the-script.patch",
           "sha384": "7fd585ae1fbb8985d49bc9873e1e1699e88cec9f45bfdf6a6a29a01426cc8c8b429b13dcd7d0022cd5d7ba0ef367808a",
           "upstream": null,
-          "why": "The engine refuses dup2 onto the descriptors 3 to 5 (fschutt/wasmer#13). `exec 3< file` was an error the script went on after, and the loop that reads from 3 was skipped. The script ends with 2 instead."
+          "why": "The engine refuses dup2 onto the descriptors 3 to 5 (fschutt/wasmer#13). `exec 3< file` was an error the script went on after, and the loop that reads from 3 was skipped. The script ends with an error instead."
         }
       ],
       "build": [

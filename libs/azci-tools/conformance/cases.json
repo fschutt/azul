@@ -831,6 +831,68 @@
    "stdout": "8\n"
   },
   {
+   "id": "bash-jobs-p-loop",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "for i in 1 2 3; do (sleep 0.2; exit $i) & done; f=0; for p in $(jobs -p); do wait $p || f=$((f+1)); done; exit $f",
+   "want": 3,
+   "programs": []
+  },
+  {
+   "id": "bash-jobs-p-errexit",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -e; (sleep 0.2; exit 3) & wait $(jobs -p); echo reached",
+   "want": 3,
+   "programs": []
+  },
+  {
+   "id": "bash-jobs-p-names-a-pipeline",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -o pipefail; (sleep 0.2; exit 3) | true & wait $(jobs -p)",
+   "want": 3,
+   "programs": []
+  },
+  {
+   "id": "bash-jobs-lists",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "sleep 1 & sleep 1 | cat & jobs",
+   "want": 0,
+   "programs": [],
+   "stdout": "[1]-  Running                 sleep 1 &\n[2]+  Running                 sleep 1 | cat &\n"
+  },
+  {
+   "id": "bash-jobs-r-ends",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "sleep 0.3 & n=0; while [ $(jobs -r | wc -l) -gt 0 ]; do sleep 0.1; n=$((n+1)); [ $n -lt 50 ] || exit 9; done; echo over",
+   "want": 0,
+   "programs": [],
+   "stdout": "over\n"
+  },
+  {
    "id": "bash-wait-n",
    "judged": [
     "bash"
@@ -838,11 +900,294 @@
    "tools": [
     "bash"
    ],
-   "script": "sh -c 'exit 3' & wait -n; exit $?",
-   "want": 3,
+   "script": "(sleep 0.8; exit 3) & (sleep 0.1; exit 4) & wait -n; a=$?; wait -n; b=$?; wait -n; echo $a $b $?",
+   "want": 0,
    "programs": [],
-   "gap": "wait -n needs job control, which the port does not have: it ends with 2 and says so",
-   "today_code": 2
+   "stdout": "4 3 127\n"
+  },
+  {
+   "id": "bash-wait-n-of-a-list",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "(sleep 0.1; exit 3) & (sleep 0.4; exit 4) & p=$!; wait -n -p v $p; echo $? $((v == p))",
+   "want": 0,
+   "programs": [],
+   "stdout": "4 1\n"
+  },
+  {
+   "id": "bash-wait-jobspec",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "(sleep 0.1; exit 3) & wait %1; echo $?; wait %1; echo $?",
+   "want": 0,
+   "programs": [],
+   "stdout": "3\n127\n"
+  },
+  {
+   "id": "bash-wait-is-over-after-the-last-child",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "SECONDS=0; for i in 1 2 3 4 5; do sleep 2 & done; wait; [ $SECONDS -ge 2 ] && [ $SECONDS -lt 6 ] && jobs && echo together",
+   "want": 0,
+   "programs": [],
+   "stdout": "together\n"
+  },
+  {
+   "id": "bash-command-beside-a-background-one",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "SECONDS=0; sleep 8 & env true; env true; [ $SECONDS -lt 5 ] && echo quick; kill $!; wait $! ; [ $? -ne 0 ] && echo ended",
+   "want": 0,
+   "programs": [],
+   "says": "quick\nended"
+  },
+  {
+   "id": "bash-foreground-status-beside-a-background-one",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "sleep 1 & env sh -c 'exit 6'; a=$?; env sh -c 'exit 7'; b=$?; env sh -c 'exit 5' | cat; c=${PIPESTATUS[0]}; echo $a $b $c; wait $!; echo $?",
+   "want": 0,
+   "programs": [],
+   "stdout": "6 7 5\n0\n"
+  },
+  {
+   "id": "bash-kill-0-of-an-ended-child",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "(exit 3) & p=$!; sleep 0.3; kill -0 $p 2>/dev/null && echo alive; wait $p; echo $?",
+   "want": 0,
+   "programs": [],
+   "stdout": "3\n"
+  },
+  {
+   "id": "bash-kill-0-of-a-running-child",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "sleep 3 & p=$!; sleep 0.2; kill -0 $p && echo alive; kill $p; wait $p; [ $? -ne 0 ] && echo ended",
+   "want": 0,
+   "programs": [],
+   "says": "alive\nended"
+  },
+  {
+   "id": "bash-set-em",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -em; false; echo reached",
+   "want": 1,
+   "programs": [],
+   "stdout": ""
+  },
+  {
+   "id": "bash-set-eb",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -eb; false; echo reached",
+   "want": 1,
+   "programs": [],
+   "stdout": ""
+  },
+  {
+   "id": "bash-set-o-monitor",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -o monitor -o notify; echo $?; set +m +b; echo $?",
+   "want": 0,
+   "programs": [],
+   "stdout": "0\n0\n"
+  },
+  {
+   "id": "bash-disown",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "sleep 30 & disown; jobs; SECONDS=0; wait; [ $SECONDS -lt 10 ] && echo free; kill $!",
+   "want": 0,
+   "programs": [],
+   "stdout": "free\n"
+  },
+  {
+   "id": "bash-procsub-without-end",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "read -r l < <(while :; do echo 0123456789012345678901234567890123456789012345678901234567890123456789; done | head -c 300000000); echo reached",
+   "want": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120,
+    121,
+    122,
+    123,
+    124,
+    125,
+    126,
+    127
+   ],
+   "programs": [],
+   "says": "larger than 256 MiB"
   },
   {
    "id": "bash-trap-exit",
@@ -4924,6 +5269,34 @@
    "programs": [],
    "script": "f(){ [ $1 = 0 ] || f $(( $1 - 1 )); }; f 1000",
    "want": 0
+  },
+  {
+   "id": "bash-descriptor-7",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "echo a > f; exec 7< f; while read -r -u 7 l; do echo got $l; done; echo end 8>&1 >&8",
+   "want": 0,
+   "programs": [],
+   "says": "got a\nend"
+  },
+  {
+   "id": "bash-descriptor-3",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "echo a > f; exec 3< f; while read -r -u 3 l; do echo got $l; done; echo end",
+   "want": 0,
+   "programs": [],
+   "says": "got a\nend",
+   "gap": "the engine refuses dup2 onto the descriptors 3 to 5 (fork PR #13); the shell ends the script with an error",
+   "today": "keeps file descriptor 3 for itself"
   },
   {
    "id": "bash-two-heredocs",

@@ -17,14 +17,14 @@
  
  /* Return values from find_status_by_pid */
  #define PROC_BAD	 -1
-@@ -155,8 +158,29 @@
+@@ -155,9 +158,30 @@
  static void pl_wait PARAMS((struct pipeline *));
  static int pl_finish PARAMS((struct pipeline *, int));
  static int pl_result PARAMS((struct pipeline *, int));
 +static struct pipeline *pl_in_background PARAMS((pid_t));
  static void pl_settle PARAMS((struct pipeline *));
  static struct pipeline *pl_ending_with PARAMS((pid_t));
-+
+ 
 +/* The commands in the background that nobody waited for yet, the newest first,
 +   for `jobs', `disown', `wait -n' and the words %1, %+ and so on. */
 +struct bgjob {
@@ -44,9 +44,10 @@
 +static void bg_forget PARAMS((pid_t));
 +static void bg_notified PARAMS((void));
 +static int bg_running PARAMS((struct bgjob *));
- 
++
  static void alloc_pid_list PARAMS((void));
  static int find_proc_slot PARAMS((pid_t));
+ static int find_index_by_pid PARAMS((pid_t));
 @@ -267,13 +291,14 @@
  }
  
@@ -97,21 +98,33 @@
  }
  
  /* The completed pipeline whose last process is PID. */
-@@ -716,13 +761,18 @@
+@@ -314,7 +359,7 @@
+     while (pl->procs[i].running)
+       {
+ 	waiting_for_child = 1;
+-	got_pid = WAITPID (-1, &status, 0);
++	got_pid = WAITPID (pl->procs[i].pid, &status, 0);
+ 	waiting_for_child = 0;
+ 	CHECK_TERMSIG;
+ 	if (pl->async)
+@@ -716,13 +761,20 @@
  reap_zombie_children ()
  {
  #  if defined (WNOHANG)
 -  pid_t pid;
-   WAIT status;
+-  WAIT status;
++  WAIT status;
 +  int i;
  
    CHECK_TERMSIG;
    CHECK_WAIT_INTR;
 -  while ((pid = waitpid (-1, (int *)&status, WNOHANG)) > 0)
 -    set_pid_status (pid, status);
-+  /* One by one: the engine waits for a child that ends when it is asked for
-+     any (-1), WNOHANG or not.  A shell with a server in the background stood
-+     still after its next command, and a loop started one child at a time. */
++  /* This shell asks for each child by its pid, here and wherever it waits.
++     Asked for any (-1), the engine waits for one that ends, WNOHANG or not: a
++     shell with a server in the background stood still after its next command,
++     and a loop started one child at a time.  And once a running child was
++     asked for by its pid, -1 does not find it any more (ECHILD). */
 +  for (i = 0; i < pid_list_size; i++)
 +    if (pid_list[i].pid != NO_PID && (pid_list[i].flags & PROC_RUNNING) && (pid_list[i].flags & PROC_INHERITED) == 0)
 +      if (waitpid (pid_list[i].pid, (int *)&status, WNOHANG) == pid_list[i].pid)
@@ -119,18 +132,18 @@
  #  endif /* WNOHANG */
    CHECK_TERMSIG;
    CHECK_WAIT_INTR;
-@@ -765,14 +815,16 @@
+@@ -765,14 +817,16 @@
  )
  {
    pid_t pid;
 -  int async_p, forksleep;
 +  int async_p, forksleep, i;
    sigset_t set, oset;
-+
+ 
 +  async_p = (flags & FORK_ASYNC);
 +  if (async_p)
 +    bg_name (command);
- 
++
    /* Discard saved memory. */
    if (command)
      free (command);
@@ -139,7 +152,7 @@
    start_pipeline ();
  
  #if defined (BUFFERED_INPUT)
-@@ -852,6 +904,9 @@
+@@ -852,6 +906,9 @@
        /* The pipelines are the parent's. */
        pl_current = pl_list = (struct pipeline *)NULL;
        making_async_pipeline = 0;
@@ -149,7 +162,7 @@
      }
    else
      {
-@@ -937,9 +992,9 @@
+@@ -937,9 +994,9 @@
    int pstatus;
    struct pipeline *pl;
  
@@ -162,7 +175,7 @@
      {
        siginterrupt (SIGINT, 1);
        pl_wait (pl);
-@@ -959,6 +1014,7 @@
+@@ -959,6 +1016,7 @@
      {
        if (pstatus > 128)
  	last_command_exit_signal = find_termsig_by_pid (pid);
@@ -170,7 +183,20 @@
        return (pstatus);
      }
  
-@@ -984,6 +1040,7 @@
+@@ -967,9 +1025,11 @@
+     {
+       CHECK_TERMSIG;
+       CHECK_WAIT_INTR;
++      if (got_pid < 0 && errno == EINTR)
++	continue;	/* a trap leaves through CHECK_WAIT_INTR */
+       if (got_pid < 0)
+ 	{
+-	  if (errno != EINTR && errno != ECHILD)
++	  if (errno != ECHILD)
+ 	    {
+ 	      siginterrupt (SIGINT, 0);
+ 	      sys_error ("wait");
+@@ -984,6 +1044,7 @@
      {
        set_pid_status (got_pid, status);
        set_pid_flags (got_pid, PROC_NOTIFIED);
@@ -178,7 +204,16 @@
      }
  
    siginterrupt (SIGINT, 0);
-@@ -1024,6 +1081,7 @@
+@@ -1005,7 +1066,7 @@
+   while (find_status_by_pid (pid) == PROC_STILL_ALIVE)
+     {
+       waiting_for_child = 1;
+-      got_pid = WAITPID (-1, &status, 0);
++      got_pid = WAITPID (pid, &status, 0);
+       waiting_for_child = 0;
+       CHECK_TERMSIG;
+       if (got_pid > 0)
+@@ -1024,6 +1085,7 @@
  {
    pid_t got_pid;
    WAIT status;
@@ -186,26 +221,56 @@
  
    /* If we aren't using job control, we let the kernel take care of the
       bookkeeping for us.  wait () will return -1 and set errno to ECHILD
-@@ -1032,10 +1090,16 @@
+@@ -1032,27 +1094,27 @@
  
    siginterrupt (SIGINT, 1);
  
 -  /* Wait for ECHILD */
-+  /* Wait for ECHILD, or until only processes are left that were disowned */
-   waiting_for_child = 1;
+-  waiting_for_child = 1;
 -  while ((got_pid = WAITPID (-1, &status, 0)) != -1)
-+  while (1)
-     {
-+      for (i = 0; i < pid_list_size; i++)
-+	if (pid_list[i].pid != NO_PID && (pid_list[i].flags & (PROC_RUNNING|PROC_INHERITED|PROC_DISOWNED)) == PROC_RUNNING)
+-    {
+-      waiting_for_child = 0;
+-      set_pid_status (got_pid, status);
+-      if (ps)
+-	{
+-	  ps->pid = got_pid;
+-	  ps->status = process_exit_status (status);
+-	}
+-      waiting_for_child = 1;
+-      CHECK_WAIT_INTR;
+-    }
+-  waiting_for_child = 0;
+-
+-  if (errno != EINTR && errno != ECHILD)
+-    {
+-      siginterrupt (SIGINT, 0);
+-      sys_error("wait");
+-    }
++  /* The ones that were disowned are left alone. */
++  for (i = 0; i < pid_list_size; i++)
++    while (pid_list[i].pid != NO_PID && (pid_list[i].flags & (PROC_RUNNING|PROC_INHERITED|PROC_DISOWNED)) == PROC_RUNNING)
++      {
++	waiting_for_child = 1;
++	got_pid = WAITPID (pid_list[i].pid, &status, 0);
++	waiting_for_child = 0;
++	CHECK_TERMSIG;
++	CHECK_WAIT_INTR;
++	if (got_pid > 0)
++	  {
++	    set_pid_status (got_pid, status);
++	    if (ps)
++	      {
++		ps->pid = got_pid;
++		ps->status = process_exit_status (status);
++	      }
++	  }
++	else if (errno != EINTR)
 +	  break;
-+      errno = ECHILD;
-+      if (i == pid_list_size || (got_pid = WAITPID (-1, &status, 0)) == -1)
-+	break;
-       waiting_for_child = 0;
-       set_pid_status (got_pid, status);
-       if (ps)
-@@ -1060,6 +1124,7 @@
++      }
+ 
+   siginterrupt (SIGINT, 0);
+   QUIT;
+@@ -1060,6 +1122,7 @@
  
    mark_dead_jobs_as_notified (1);
    cleanup_dead_jobs ();
@@ -213,7 +278,39 @@
  }
  
  void
-@@ -1271,6 +1336,7 @@
+@@ -1178,24 +1241,20 @@
+ 
+   waiting_for_child = 1;  
+   CHECK_WAIT_INTR;
+-  while ((got_pid = WAITPID (-1, &status, 0)) != pid) /* XXX was pid now -1 */
++  while ((got_pid = WAITPID (pid, &status, 0)) != pid)
+     {
+       waiting_for_child = 0;
+       CHECK_TERMSIG;
+       CHECK_WAIT_INTR;
+-      if (got_pid < 0 && errno == ECHILD)
++      if (got_pid < 0 && errno != EINTR)
+ 	{
+-#if !defined (_POSIX_VERSION)
+-	  status.w_termsig = status.w_retcode = 0;
+-#else
+-	  status = 0;
+-#endif /* _POSIX_VERSION */
++	  if (errno != ECHILD)
++	    programming_error ("wait_for(%ld): %s", (long)pid, strerror(errno));
++	  /* Nobody knows how it ended: that is no success. */
++	  status = 127 << 8;
++	  set_pid_status (pid, status);
+ 	  break;
+ 	}
+-      else if (got_pid < 0 && errno != EINTR)
+-	programming_error ("wait_for(%ld): %s", (long)pid, strerror(errno));
+-      else if (got_pid > 0)
+-	set_pid_status (got_pid, status);
+       waiting_for_child = 1;
+     }
+   waiting_for_child = 0;
+@@ -1271,6 +1330,7 @@
  
    if (pl)
      return_val = pl_finish (pl, return_val);
@@ -221,7 +318,7 @@
  
    return (return_val);
  }
-@@ -1284,14 +1350,473 @@
+@@ -1284,17 +1344,471 @@
       int group
  )
  {
@@ -232,7 +329,7 @@
      {
        pid = -pid;
        group = 1;
-+    }
+     }
 +  /* A child that has ended is gone for a shell that hears of it at once
 +     (SIGCHLD); for the engine it is there until somebody waits for it. */
 +  if (group == 0 && pid > 0)
@@ -244,11 +341,11 @@
 +	  errno = ESRCH;
 +	  return (-1);
 +	}
-     }
++    }
    result = group ? killpg (pid, signal) : kill (pid, signal);
-+  return (result);
-+}
-+
+   return (result);
+ }
+ 
 +/* **************************************************************** */
 +/*								    */
 +/*	The commands in the background, without job control	    */
@@ -450,8 +547,7 @@
 +  struct bgjob *j, *found;
 +  WORD_LIST *l;
 +  int some, status;
-+  pid_t got_pid;
-+  WAIT s;
++  useconds_t pause = 1000;
 +
 +  for (j = bg_jobs; j; j = j->next)
 +    j->wanted = (list == 0);
@@ -474,15 +570,11 @@
 +	  }
 +      if (found || some == 0)
 +	break;
-+      waiting_for_child = 1;
-+      got_pid = WAITPID (-1, &s, 0);
-+      waiting_for_child = 0;
 +      CHECK_TERMSIG;
 +      CHECK_WAIT_INTR;
-+      if (got_pid > 0)
-+	set_pid_status (got_pid, s);
-+      else if (got_pid < 0 && errno != EINTR)
-+	break;
++      usleep (pause);
++      if (pause < 50000)
++	pause *= 2;
 +    }
 +  siginterrupt (SIGINT, 0);
 +  QUIT;
@@ -693,10 +785,13 @@
 +	bg_bad (list->word->word);
 +	result = EXECUTION_FAILURE;
 +      }
-   return (result);
- }
++  return (result);
++}
++
+ static TTYSTRUCT shell_tty_info;
+ static int got_tty_state;
  
-@@ -1363,6 +1888,7 @@
+@@ -1363,6 +1877,7 @@
        if (making_async_pipeline == 0)
  	pl_dispose (pl_current);	/* PID_LIST says everything about it */
        making_async_pipeline = 0;
