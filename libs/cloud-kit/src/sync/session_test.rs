@@ -4,7 +4,8 @@
 use std::{
     fs,
     path::Path,
-    sync::{atomic::AtomicBool, Arc, Mutex},
+    sync::{atomic::AtomicBool, mpsc, Arc, Mutex},
+    time::Duration,
 };
 
 use azul_storage::testing::TempDir;
@@ -129,6 +130,84 @@ fn a_file_freed_while_another_one_is_opened_stays_on_the_drive() {
     );
     let back = opening.open("thesis.txt").unwrap();
     assert_eq!(fs::read(back).unwrap(), b"the only thesis");
+}
+
+/// A file was opened while a pass ran that had met a newer version of it on the drive. The pass saved
+/// "cloud only, the new version" beside the old version that had come down; the next pass took the old
+/// one for an edit and sent it over the other device's.
+#[test]
+fn a_file_opened_during_a_pass_never_takes_a_newer_versions_place() {
+    let store = Arc::new(S3Bucket::new());
+    let other = TempDir::new("azcloud-open-newer-other");
+    let other_state = TempDir::new("azcloud-open-newer-other-state");
+    fs::write(other.path().join("film.bin"), b"version 1").unwrap();
+    let dev_b = Arc::new(session(
+        other.path(),
+        other_state.path(),
+        "dev-b",
+        store.clone(),
+    ));
+    pass(&dev_b);
+
+    let folder = TempDir::new("azcloud-open-newer");
+    let state = TempDir::new("azcloud-open-newer-state");
+    fs::write(folder.path().join("note.txt"), b"a note").unwrap();
+    let slow = Arc::new(Meanwhile {
+        inner: store.clone(),
+        during: Mutex::new(None),
+    });
+    let opening = session(folder.path(), state.path(), "dev-a", slow.clone());
+    pass(&opening);
+
+    // Version 1 is on its way here. The other device saves version 2, and a pass begins on this one
+    // that has looked at the folder before the film is in it, and goes on once the film is open.
+    let (scanned, has_scanned) = mpsc::channel::<()>();
+    let (opened, is_open) = mpsc::channel::<()>();
+    let (scanned, is_open) = (Mutex::new(scanned), Mutex::new(Some(is_open)));
+    let passing = session(folder.path(), state.path(), "dev-a", store.clone()).with_points(
+        Arc::new(move |point: &str| {
+            if point == "after-scan" {
+                if let Some(is_open) = is_open.lock().unwrap().take() {
+                    scanned.lock().unwrap().send(()).unwrap();
+                    is_open.recv_timeout(Duration::from_secs(60)).unwrap();
+                }
+            }
+        }),
+    );
+    let running = Arc::new(Mutex::new(None));
+    let (film, thread) = (other.path().join("film.bin"), running.clone());
+    *slow.during.lock().unwrap() = Some(Box::new(move || {
+        fs::write(film, b"version 2, longer").unwrap();
+        pass(&dev_b);
+        *thread.lock().unwrap() = Some(std::thread::spawn(move || pass(&passing)));
+        has_scanned.recv_timeout(Duration::from_secs(60)).unwrap();
+    }));
+    let film = opening.open("film.bin").unwrap();
+    assert_eq!(fs::read(&film).unwrap(), b"version 1");
+    opened.send(()).unwrap();
+    let running = running.lock().unwrap().take().expect("a pass runs");
+    running.join().unwrap();
+
+    pass(&opening);
+    let on_drive = || {
+        let index = store.read("Documents/.azlin/index.json").unwrap();
+        let index: serde_json::Value = serde_json::from_slice(&index).unwrap();
+        index["files"]["film.bin"]["hash"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let hash = crate::sync::local::hash_bytes;
+    assert_eq!(
+        on_drive(),
+        hash(b"version 2, longer"),
+        "the other device's version stays"
+    );
+    assert_eq!(
+        fs::read(&film).unwrap(),
+        b"version 2, longer",
+        "and comes here"
+    );
 }
 
 /// "Delete from the drive" takes the whole selection when one file of it is in the cloud only. The

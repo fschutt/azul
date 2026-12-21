@@ -4239,6 +4239,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
     local::settle(&root.path, &root.rules, opts.settle, SETTLE_MAX, &|| {
         hooks.cancelled()
     });
+    let read_at = written_at(index_path);
     // D5: a base that cannot be read (damaged, from a newer version) is no reason to delete
     // anything: the run pairs afresh, a union of both sides, and says so.
     let mut index = match LocalIndex::load(index_path) {
@@ -4937,9 +4938,11 @@ fn run_pass<R: SyncRemote + ?Sized>(
     index.remote_etag = etag.clone().filter(|e| !e.is_empty());
     hooks.point("before-base-save");
     {
-        // collapse-ok: a lock that cannot be had is no reason to lose the pass's base; a file opened
-        // meanwhile then only makes the next pass compare once more.
+        // collapse-ok: a lock that cannot be had is no reason to lose the pass's base.
         let _held = base_lock(index_path).ok();
+        if written_at(index_path) != read_at {
+            keep_opened(root, index_path, &scan, &mut index.files);
+        }
         index.save(index_path)?;
     }
     // The base knows what this pass sent now.
@@ -4953,6 +4956,38 @@ fn run_pass<R: SyncRemote + ?Sized>(
         .collect();
     report.remote = Some(committed);
     Ok(report)
+}
+
+/// When the base at `index_path` was last put in place, and its size: whether it is the one a pass read.
+fn written_at(index_path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = fs::metadata(index_path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Takes into the base a pass is about to save (`files`) the files that were opened from the cloud while
+/// it ran: their entries are in the base on disk, and the files here. The pass knows such a file as a
+/// cloud-only one of the version it met on the drive, or as one the drive deleted. Saved so beside the
+/// version that was opened, the next pass took that version for an edit made here and sent it over a
+/// newer one of another device.
+fn keep_opened(
+    root: &LocalRoot,
+    index_path: &Path,
+    scan: &Scan,
+    files: &mut BTreeMap<String, BaseEntry>,
+) {
+    // collapse-ok: a base that cannot be read holds nothing to keep; the pass's own is saved.
+    let Ok(Some(on_disk)) = LocalIndex::load(index_path) else {
+        return;
+    };
+    for (key, opened) in on_disk.files {
+        let known = files.get(&key).is_some_and(|entry| !entry.cloud_only);
+        if opened.cloud_only || known || scan.files.contains_key(&key) {
+            continue;
+        }
+        if matches!(local::stat_now(&root.path, &key), Ok(Some(st)) if st.kind == Kind::File) {
+            files.insert(key, opened);
+        }
+    }
 }
 
 /// How long a change of the base waits for another one: each holds the lock for a read and a write
