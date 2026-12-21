@@ -101,7 +101,7 @@ pub mod trust;
 pub mod verify;
 pub mod watcher;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -4279,12 +4279,6 @@ fn run_pass<R: SyncRemote + ?Sized>(
             fresh_index(root, opts)
         }
     };
-    let in_the_cloud: HashSet<String> = index
-        .files
-        .iter()
-        .filter(|(_, entry)| entry.cloud_only)
-        .map(|(key, _)| key.clone())
-        .collect();
     // D3: the paired folder, or nothing changes anywhere. A missing folder, or one without the
     // marker it was paired with (an unplugged disk's empty mount point, a stale copy under it),
     // is never "every file deleted".
@@ -4936,7 +4930,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
             }
         }
     }
-    index.files = base;
+    let before = std::mem::replace(&mut index.files, base);
     index.generation = committed.generation;
     index.restore_epoch = restore_epoch;
     index.kept = kept;
@@ -4947,7 +4941,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
         // collapse-ok: a lock that cannot be had is no reason to lose the pass's base.
         let _held = base_lock(index_path).ok();
         if written_at(index_path) != read_at {
-            keep_opened(root, index_path, &scan, &in_the_cloud, &mut index.files);
+            keep_opened(root, index_path, &scan, &before, &mut index.files);
         }
         index.save(index_path)?;
     }
@@ -4974,13 +4968,13 @@ fn written_at(index_path: &Path) -> Option<(std::time::SystemTime, u64)> {
 /// it ran: their entries are in the base on disk, and the files here. The pass knows such a file as a
 /// cloud-only one of the version it met on the drive, or as one the drive deleted. Saved so beside the
 /// version that was opened, the next pass took that version for an edit made here and sent it over a
-/// newer one of another device. Only what the pass met as a cloud-only file (`in_the_cloud`) can have been
-/// opened: the old entry of any other file that came back meanwhile would send it into the trash.
+/// newer one of another device. An entry that is as the pass read it at its start (`before`) is of no
+/// opened file: the old entry of a file that was away and came back would send it into the trash.
 fn keep_opened(
     root: &LocalRoot,
     index_path: &Path,
     scan: &Scan,
-    in_the_cloud: &HashSet<String>,
+    before: &BTreeMap<String, BaseEntry>,
     files: &mut BTreeMap<String, BaseEntry>,
 ) {
     // collapse-ok: a base that cannot be read holds nothing to keep; the pass's own is saved.
@@ -4989,7 +4983,7 @@ fn keep_opened(
     };
     for (key, opened) in on_disk.files {
         let known = files.get(&key).is_some_and(|entry| !entry.cloud_only);
-        if opened.cloud_only || known || scan.files.contains_key(&key) || !in_the_cloud.contains(&key) {
+        if opened.cloud_only || known || scan.files.contains_key(&key) || before.get(&key) == Some(&opened) {
             continue;
         }
         if matches!(local::stat_now(&root.path, &key), Ok(Some(st)) if st.kind == Kind::File) {
