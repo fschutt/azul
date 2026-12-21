@@ -1,6 +1,7 @@
 //! Which server this is. Several servers may write to one drive, and the keep rules of one must
 //! never remove the backups of another. So a server draws a random id once and keeps it in its state
-//! folder (`server.json`). Two things come from it:
+//! folder (`server.json`). Each scheduled job of the system has a state folder and so an id of its own:
+//! two jobs with databases of one name are two servers here. Two things come from an id:
 //!
 //! * the MARK, a hash of the id: it goes into the record beside each backup
 //!   ([`azul_storage::verbs::retention::record_key`]), and a run removes backups of its own mark only;
@@ -106,12 +107,6 @@ impl Server {
     #[must_use]
     pub fn keeps_names(&self) -> bool {
         !self.given
-    }
-
-    /// A second of the minute that is always this server's.
-    #[must_use]
-    pub fn second_of_the_minute(&self) -> u64 {
-        u64::from(sha256(self.id.as_bytes())[0]) % 60
     }
 
     /// The name of a set for `what` (`postgres-shop`) that no other server has:
@@ -255,7 +250,21 @@ enum Found {
     Kept(Server, String),
 }
 
+/// A state folder may belong to another user than the one who looks: what is no file there (a pipe that
+/// nobody writes to, a link) is not opened.
+fn plain_file(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.is_file() {
+        return Ok(());
+    }
+    Err(io::Error::other("it is no file"))
+}
+
 fn read(path: &Path) -> Result<Found, Failure> {
+    match plain_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Found::Nothing),
+        Err(e) => return Err(Failure::io(&path.display().to_string(), &e)),
+        Ok(()) => {}
+    }
     let bytes = match perm::read_capped(path, FILE_MAX) {
         Ok(bytes) => bytes,
         Err(failure) if failure.code == "file-missing" => return Ok(Found::Nothing),
@@ -271,36 +280,6 @@ fn read(path: &Path) -> Result<Found, Failure> {
     })
 }
 
-/// The state folder of the computer, under which each job of the system has its own.
-fn root_of(cx: &Ctx<'_, '_>) -> PathBuf {
-    cx.parts.platform.physical(&config::state_dir(&cx.settings.vars, true))
-}
-
-/// The files that may hold the id for the state folder `dir`: its own, and for a job of the system the
-/// computer's, so that the jobs of one computer are one server.
-fn files_of(dir: &Path, root: &Path) -> Vec<PathBuf> {
-    let mut files = vec![dir.join(FILE)];
-    if dir.parent() == Some(root) {
-        files.push(root.join(FILE));
-    }
-    files
-}
-
-/// The server that one of `files` names, when it was made on this computer. The first file is the state
-/// folder's own: one that is there and cannot be read is an error, and no reason for a second id.
-fn found_in(files: &[PathBuf], here: &str) -> Result<Option<Server>, Failure> {
-    let mut trouble = None;
-    for (index, path) in files.iter().enumerate() {
-        match read(path) {
-            Ok(Found::Kept(server, computer)) if computer == here => return Ok(Some(server)),
-            Ok(_) => {}
-            Err(failure) if index == 0 => trouble = Some(failure),
-            Err(_) => {}
-        }
-    }
-    trouble.map_or(Ok(None), Err)
-}
-
 /// This server: the id that was given, else the one in the state folder, which is made now when there
 /// is none. `None` when the state folder does not last, so an id would be another one every time.
 ///
@@ -314,49 +293,38 @@ pub fn this(cx: &mut Ctx<'_, '_>) -> Result<Option<Server>, Failure> {
     if !state_lasts(&cx.parts.platform, &cx.settings.state_dir) {
         return Ok(None);
     }
+    let path = cx.settings.state_dir.join(FILE);
     let here = computer(&cx.parts.platform);
-    let root = root_of(cx);
-    let mut files = files_of(&cx.settings.state_dir, &root);
-    if let Some(server) = found_in(&files, &here)? {
-        return Ok(Some(server));
-    }
+    let first = match read(&path)? {
+        Found::Kept(server, computer) if computer == here => return Ok(Some(server)),
+        Found::Nothing => true,
+        Found::Kept(..) | Found::Unusable => false,
+    };
     let id = new_id(&mut *cx.parts.entropy)?;
     let mine = Server::new(&id, &cx.parts.host);
     let text = json!({ "version": 1, "id": id, "host": mine.host, "computer": here }).to_string();
-    // The computer's first. A job that runs as another user than root may not write there.
-    files.reverse();
-    let mut last = None;
-    for path in &files {
-        let stale = path.exists();
-        // The computer's is for the jobs of every user, and it is no secret.
-        let mode = if path.parent() == Some(root.as_path()) { 0o644 } else { 0o600 };
-        match perm::write_file(path, text.as_bytes(), mode, stale) {
-            Ok(()) => {}
-            // Two first runs at one moment: the second one takes the id of the first.
-            Err(failure) if !stale && failure.code == "exists" => {}
-            Err(failure) => {
-                last = Some(failure);
-                continue;
-            }
-        }
-        if stale {
-            let _ = writeln!(
-                cx.io.stderr,
-                "azdrive: warning: {} was made on another computer or under another name of this one. This server has a new id now, and its keep rules leave the older backups alone",
-                path.display()
-            );
-        } else {
-            cx.note(&format!(
-                "azdrive: this server is new here and has an id now, in {}. Backups from before are left alone by the keep rules",
-                path.display()
-            ));
-        }
-        return match read(path)? {
-            Found::Kept(server, _) => Ok(Some(server)),
-            Found::Nothing | Found::Unusable => Err(Failure::io(&path.display().to_string(), &io::Error::other("it cannot be read back"))),
-        };
+    match perm::write_file(&path, text.as_bytes(), 0o600, !first) {
+        Ok(()) => {}
+        // Two first runs at one moment: the second one takes the id of the first.
+        Err(failure) if first && failure.code == "exists" => {}
+        Err(failure) => return Err(failure),
     }
-    Err(last.unwrap_or_else(|| Failure::new(exit::IO, "io", "the state folder cannot be written")))
+    if first {
+        cx.note(&format!(
+            "azdrive: this server is new here and has an id now, in {}. Backups from before are left alone by the keep rules",
+            path.display()
+        ));
+    } else {
+        let _ = writeln!(
+            cx.io.stderr,
+            "azdrive: warning: {} was made on another computer or under another name of this one. This server has a new id now, and its keep rules leave the older backups alone",
+            path.display()
+        );
+    }
+    match read(&path)? {
+        Found::Kept(server, _) => Ok(Some(server)),
+        Found::Nothing | Found::Unusable => Err(Failure::io(&path.display().to_string(), &io::Error::other("it cannot be read back"))),
+    }
 }
 
 fn made_file(dir: &Path, set: &str) -> PathBuf {
@@ -380,7 +348,9 @@ pub fn remember(settings: &Settings, set: &str, key: &str) -> Result<(), Failure
 
 fn made_in(dir: &Path, set: &str) -> HashSet<String> {
     let read = || -> io::Result<Vec<u8>> {
-        let mut file = fs::File::open(made_file(dir, set))?;
+        let path = made_file(dir, set);
+        plain_file(&path)?;
+        let mut file = fs::File::open(path)?;
         let skip = file.metadata()?.len().saturating_sub(MADE_MAX);
         file.seek(SeekFrom::Start(skip))?;
         let mut bytes = Vec::new();
@@ -392,8 +362,8 @@ fn made_in(dir: &Path, set: &str) -> HashSet<String> {
     String::from_utf8_lossy(&bytes).lines().filter(|line| !line.is_empty()).map(str::to_string).collect()
 }
 
-/// The backups of the set that are this computer's: of every state folder of its jobs that this user may
-/// read. The jobs of one computer look after each other's backups, and one may do nothing but prune.
+/// The backups of the set that are this computer's: those of each state folder of its jobs that this user
+/// may read, each folder by itself. A job may do nothing but prune, and has none of its own.
 ///
 /// # Errors
 ///
@@ -406,44 +376,34 @@ pub fn owners(cx: &Ctx<'_, '_>, set: &str) -> Result<Vec<Own>, Failure> {
             made: None,
         });
     }
-    let (root, here) = (root_of(cx), computer(&cx.parts.platform));
+    // Each job of the system has its state folder under this one.
+    let root = cx.parts.platform.physical(&config::state_dir(&cx.settings.vars, true));
+    let here = computer(&cx.parts.platform);
     let mut dirs = vec![cx.settings.state_dir.clone(), root.clone()];
     let jobs = fs::read_dir(&root).into_iter().flatten().flatten().map(|entry| entry.path()).filter(|path| path.is_dir());
     dirs.extend(jobs.take(JOBS_MAX));
     dirs.sort();
     dirs.dedup();
-    let mut marks: Vec<String> = Vec::new();
-    let mut made: HashSet<String> = HashSet::new();
     for dir in dirs {
-        if let Ok(Some(server)) = found_in(&files_of(&dir, &root), &here) {
-            marks.push(server.mark());
-            made.extend(made_in(&dir, set));
+        match read(&dir.join(FILE)) {
+            Ok(Found::Kept(server, computer)) if computer == here => all.push(Own {
+                mark: server.mark(),
+                made: Some(made_in(&dir, set)),
+            }),
+            _ => {}
         }
     }
-    marks.sort();
-    marks.dedup();
-    all.extend(marks.into_iter().map(|mark| Own {
-        mark,
-        made: Some(made.clone()),
-    }));
     Ok(all)
 }
 
-/// What the keep rules of a run of `server` may look at.
-///
-/// # Errors
-///
-/// As [`owners`].
-pub fn own(cx: &Ctx<'_, '_>, server: &Server, set: &str) -> Result<Own, Failure> {
-    let mark = server.mark();
-    if server.given {
-        return Ok(Own { mark, made: None });
+/// What the keep rules of a run of `server` may look at: what was made from this state folder. Another job
+/// of the computer may keep another database in the same set, or the same one with other rules.
+#[must_use]
+pub fn own(cx: &Ctx<'_, '_>, server: &Server, set: &str) -> Own {
+    Own {
+        mark: server.mark(),
+        made: (!server.given).then(|| made_in(&cx.settings.state_dir, set)),
     }
-    let found = owners(cx, set)?.into_iter().find(|own| own.mark == mark);
-    Ok(found.unwrap_or(Own {
-        mark,
-        made: Some(HashSet::new()),
-    }))
 }
 
 /// The set of a backup whose set the user did not name: `what` with this server's name in front. A server

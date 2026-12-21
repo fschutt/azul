@@ -359,8 +359,8 @@ what the tool reads itself: .pgpass, my.cnf, a service file. For sqlite the data
 of the file.\n\n\
 When --set is left out, the set has the name of this server, the engine and the database: \
 web1-3f9a2c-postgres-shop. The digits are of an id that this server draws once and keeps in its state \
-folder. A server that has its backups in the older set postgres-shop goes on there. A second database \
-that would get the same set on this computer (another host, another folder) is refused with code 64: \
+folder; each job that hook install makes for the system has one of its own. A server that has its \
+backups in the older set postgres-shop goes on there. A second database that would get the same set there (another host, another folder) is refused with code 64: \
 give it a --set of its own.\n\n\
 The --keep rules count and remove the backups that this server made, also in a set that several \
 servers share. Every other backup stays. A container that loses its state folder after each run lacks \

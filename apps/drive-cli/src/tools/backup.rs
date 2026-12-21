@@ -58,6 +58,8 @@ pub const KEEP_MAX: u32 = 100_000;
 pub const PASSWORD_FILE_MAX: u64 = 4096;
 /// The most bytes of a job file.
 pub const JOB_FILE_MAX: u64 = 64 * 1024;
+/// How new a backup is that says that a copy of this server is at work.
+const COPY_SEEN_SECONDS: u64 = 2 * 86_400;
 /// How many seconds of a name are looked at for a free one.
 const SECONDS_TRIED: u32 = 60;
 /// The most sets of one ending that a restore looks at.
@@ -381,9 +383,14 @@ fn status_file(cx: &Ctx<'_, '_>, common: &Common) -> PathBuf {
 /// Leaves the record beside the backup at `key` that says which server made it, or that none can tell
 /// ([`retention::NOBODY`]), and keeps the name of the backup on this computer. It comes after the backup,
 /// so that no record speaks of a backup that another server makes. A backup without it is left alone by
-/// the keep rules.
-fn leave_record(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, set: &str, key: &str, server: Option<&Server>) {
-    let mark = server.map_or_else(|| retention::NOBODY.to_string(), Server::mark);
+/// the keep rules. A copy of a damaged database is none that a rule may count: it would remove a good one
+/// for it, one day after the database is well again ([`retention::DAMAGED`]).
+fn leave_record(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, set: &str, key: &str, server: Option<&Server>, damaged: bool) {
+    let mark = match server {
+        _ if damaged => retention::DAMAGED.to_string(),
+        Some(server) => server.mark(),
+        None => retention::NOBODY.to_string(),
+    };
     let Some(record) = retention::record_key(key, &mark) else {
         return;
     };
@@ -393,7 +400,9 @@ fn leave_record(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive, set: &str
         warn(cx, &format!("the backup is stored and its record is not ({error}), so the keep rules never remove it"));
         return;
     }
-    remember(cx, set, key, server);
+    if !damaged {
+        remember(cx, set, key, server);
+    }
 }
 
 /// Keeps the name of a backup this server made: the keep rules of a run look at no other.
@@ -415,7 +424,7 @@ fn keep_rules(
     kind: &str,
 ) -> (Option<PruneReport>, Option<String>) {
     let done = set_base(cx.settings, &common.folder, &common.set).and_then(|base| {
-        let own = server::own(cx, server, &common.set)?;
+        let own = server::own(cx, server, &common.set);
         retention::prune(drive, &base, &common.keep, Whose::Run { own: &own, kind }, false, &Control::none())
             .map_err(|e| from_ops(&e, common.name))
     });
@@ -431,29 +440,46 @@ fn keep_rules(
 
 /// The second in the name of a backup. Two servers may share a set, and with one schedule they start in
 /// the same second: then one of them would be refused after its whole dump, every night. So a server that
-/// sees another one in the set takes a second of the minute that is always its own, and one that cannot be
-/// told apart (copies of a container that start together) draws one. A second that is taken is passed
-/// over.
+/// sees another one in the set draws a second of the minute that begins now, each time anew, and so does
+/// one that cannot be told apart (copies of a container that start together). A second that is taken is
+/// passed over.
+///
+/// Backups of these days with the mark of this server that were not made from its state folder are of a
+/// copy of it. Nothing else shows that there is one, so it is said.
 pub(super) fn free_second(
     cx: &mut Ctx<'_, '_>,
     drive: &dyn azul_storage::Drive,
     base: &str,
+    set: &str,
     started: u64,
     kind: &str,
     server: Option<&Server>,
 ) -> u64 {
-    let mut drawn = [0u8; 1];
-    let offset = match server {
-        Some(server) => {
-            let mark = server.mark();
-            // A credential that may not list sees nobody.
-            let others = retention::list_backups(drive, base).is_ok_and(|all| all.iter().any(|b| b.by.as_ref().is_some_and(|by| *by != mark)));
-            if others { server.second_of_the_minute() } else { 0 }
+    let (mut others, mut copy) = (server.is_none(), false);
+    if let Some(server) = server {
+        let own = server::own(cx, server, set);
+        // A credential that may not list sees nobody.
+        for backup in retention::list_backups(drive, base).unwrap_or_default() {
+            let by = backup.by.as_deref().filter(|by| *by != retention::DAMAGED);
+            if own.holds(&backup) || (by.is_none() && !backup.disputed) {
+                continue;
+            }
+            others = true;
+            copy |= by == Some(own.mark.as_str()) && backup.created.saturating_add(COPY_SEEN_SECONDS) > started;
         }
-        None if cx.parts.entropy.fill(&mut drawn).is_ok() => u64::from(drawn[0]) % 60,
-        None => 0,
-    };
-    let mut second = started + offset;
+    }
+    if copy {
+        let text = format!(
+            "{set} has new backups with the id of this server that were not made from {}: a copy of this server is at work, or this folder was put back from an older state. The keep rules leave them alone",
+            cx.settings.state_dir.display()
+        );
+        warn(cx, &text);
+    }
+    let mut drawn = [0u8; 1];
+    let mut second = started;
+    if others && cx.parts.entropy.fill(&mut drawn).is_ok() {
+        second += u64::from(drawn[0]) % 60;
+    }
     for _ in 0..SECONDS_TRIED {
         // A credential that may not look finds nothing taken: then the upload itself refuses.
         if drive.head(&retention::object_key(base, second, kind)).is_err() {
@@ -493,7 +519,7 @@ fn pipeline(
     }
     let program = plan.spec.program.clone();
     let base = set_base(cx.settings, &common.folder, &common.set)?;
-    let created = free_second(cx, session.handle.drive(), &base, started, &plan.kind, server);
+    let created = free_second(cx, session.handle.drive(), &base, &common.set, started, &plan.kind, server);
     let key = retention::object_key(&base, created, &plan.kind);
     let meta = StreamMeta::new(&common.set, created, &plan.engine, &plan.kind, &track.tool, &cx.parts.host);
     let mut options = StreamOptions::new(meta);
@@ -548,11 +574,7 @@ fn pipeline(
             format!("{program} ended well and printed nothing. A backup of nothing is not kept"),
         ));
     }
-    // A copy of a damaged database gets no record: a rule that counted it would remove a good backup for
-    // it, one day after the database is well again.
-    if damaged.is_none() {
-        leave_record(cx, session.handle.drive(), &common.set, &key, server);
-    }
+    leave_record(cx, session.handle.drive(), &common.set, &key, server, damaged.is_some());
     let (prune, prune_error) = match server {
         Some(server) if !common.keep.is_empty() && damaged.is_none() => {
             keep_rules(cx, common, session.handle.drive(), server, &plan.kind)
@@ -1023,9 +1045,12 @@ fn set_arg(cx: &Ctx<'_, '_>, what: &str) -> Result<String, Failure> {
     }
 }
 
-/// How many servers left a record in these backups. Containers that cannot be told apart are one more.
+/// How many servers left a record in these backups. Containers that cannot be told apart are one more, and
+/// a backup that several claim says that there are several.
 fn servers_in(found: &[retention::Candidate]) -> usize {
-    found.iter().filter_map(|item| item.by.as_deref()).collect::<std::collections::BTreeSet<_>>().len()
+    let marks: std::collections::BTreeSet<&str> =
+        found.iter().filter_map(|item| item.by.as_deref()).filter(|by| *by != retention::DAMAGED).collect();
+    if found.iter().any(|item| item.disputed) { marks.len().max(2) } else { marks.len() }
 }
 
 /// The names of the sets in the folder of the backups.
@@ -1066,11 +1091,13 @@ pub fn list(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         let size = size_of(&item.key);
         let shown = session::shown(cx.settings, &item.key);
         if cx.settings.json {
-            let line = json!({ "key": shown, "created": item.created, "size": size, "kind": kind, "server": item.by });
+            let line = json!({ "key": shown, "created": item.created, "size": size, "kind": kind, "server": item.by, "disputed": item.disputed, "damaged": item.by.as_deref() == Some(retention::DAMAGED) });
             text.push_str(&format!("{line}\n"));
         } else {
             // The mark tells the servers apart; their names are sealed in the backups.
             let server = match &item.by {
+                Some(by) if by == retention::DAMAGED => "  copy of a damaged database".to_string(),
+                None if item.disputed => "  several servers".to_string(),
                 Some(by) if several => format!("  server {}", by.get(..8).unwrap_or(by)),
                 None if several => "  no server".to_string(),
                 _ => String::new(),
@@ -1116,7 +1143,9 @@ pub fn prune(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         cx.note(&format!("left {}: it is not a backup this program made", session::shown(cx.settings, key)));
     }
     cx.note(&format!("kept {}, {verb} {}{}", report.kept.len(), report.pruned.len(), left_text(&report)));
-    if !report.left_alone.is_empty() {
+    if !report.left_alone.is_empty() && everyone {
+        cx.note("the ones left alone have the records of several servers, and nobody can say whose they are. azdrive rm takes them by name");
+    } else if !report.left_alone.is_empty() {
         let text = "the ones left alone are of other servers or say no server. --all-servers applies the rules to them too, to each server's by itself";
         if report.kept.is_empty() && report.pruned.is_empty() {
             // A prune on a schedule that does nothing: whoever reads its mail has to see that.
@@ -1152,19 +1181,38 @@ pub(super) fn find_backup(cx: &mut Ctx<'_, '_>, drive: &dyn azul_storage::Drive,
         return Err(Failure::usage(format!("\"{target}\" is not a name for a set or an object")));
     }
     let folder = folder_of(cx.parsed)?;
-    let newest = |set: &str| -> Result<(Option<retention::Candidate>, usize), Failure> {
-        let all = retention::list_backups(drive, &set_base(cx.settings, &folder, set)?).map_err(|e| from_ops(&e, what))?;
+    // The last good backup, the last copy of a damaged database, and how many servers there are.
+    type Newest = (Option<retention::Candidate>, Option<retention::Candidate>, usize);
+    let settings = cx.settings;
+    let newest = |set: &str| -> Result<Newest, Failure> {
+        let all = retention::list_backups(drive, &set_base(settings, &folder, set)?).map_err(|e| from_ops(&e, what))?;
         let servers = servers_in(&all);
-        let last = all.into_iter().max_by(|a, b| a.created.cmp(&b.created).then_with(|| a.key.cmp(&b.key)));
-        Ok((last, servers))
+        let (damaged, good): (Vec<_>, Vec<_>) = all.into_iter().partition(|b| b.by.as_deref() == Some(retention::DAMAGED));
+        let last = |all: Vec<retention::Candidate>| all.into_iter().max_by(|a, b| a.created.cmp(&b.created).then_with(|| a.key.cmp(&b.key)));
+        Ok((last(good), last(damaged), servers))
     };
-    let (found, servers) = newest(target)?;
+    let (good, damaged, servers) = newest(target)?;
+    // A copy of a damaged database is taken when there is nothing else, or by its own name.
+    if let (Some(good), Some(damaged)) = (&good, &damaged) {
+        if damaged.created > good.created {
+            warn(
+                cx,
+                &format!(
+                    "{target} has a newer copy of {} UTC, of a damaged database. This is the last good one, of {} UTC; to take the other name it: {}",
+                    timefmt::utc(damaged.created),
+                    timefmt::utc(good.created),
+                    session::shown(settings, &damaged.key)
+                ),
+            );
+        }
+    }
+    let found = good.or(damaged);
     // `postgres-shop` can be an old set whose server goes on in `web1-3f9a2c-postgres-shop`, and the
     // restore of an old backup looks like that of the newest one.
     let ending = format!("-{target}");
     let mut others: Vec<(String, u64)> = Vec::new();
     for set in sets_in(cx, drive, what).unwrap_or_default().into_iter().filter(|set| set.ends_with(&ending)).take(OTHER_SETS_MAX) {
-        if let (Some(backup), _) = newest(&set)? {
+        if let (Some(backup), _, _) = newest(&set)? {
             others.push((set, backup.created));
         }
     }

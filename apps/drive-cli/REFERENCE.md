@@ -111,7 +111,7 @@ The backup is read and checked first, chunk by chunk. Only a backup that checks 
 
 `--keep-last`, `--keep-daily`, `--keep-weekly`, `--keep-monthly` and `--keep-yearly` work on `backup db`, `backup command` and `backup prune`. The newest backup always stays. Only objects that are named like a backup and start with the backup magic are removed. A file that somebody else put in the folder stays.
 
-A server removes only the backups that it made, and it counts only those. Beside each backup is a small record (`.by`) with a mark: a hash of the random id that the server drew at its first run and keeps in its state folder (`server.json`). The jobs of one computer are one server. The state folder also keeps the names of the backups that were made from it (`made`), and only those are removed: so the clone of a machine and its original keep theirs. Several servers can share a set, and each keeps its own backups. A backup that lacks a record, for example one of an older version, stays until you remove it.
+A server removes only the backups that it made, and it counts only those. Beside each backup is a small record (`.by`) with a mark: a hash of the random id that the server drew at its first run and keeps in its state folder (`server.json`). Each job of the system has a state folder and an id of its own, so two jobs never remove each other's backups; `azdrive backup prune SET` on that computer knows all of them. The state folder also keeps the names of the backups that were made from it (`made`), and only those are removed: so the clone of a machine and its original keep theirs. Two jobs of a user share one state folder: give a second rhythm for the same database a set of its own. Several servers can share a set, and each keeps its own backups. A backup that lacks a record, for example one of an older version, stays until you remove it.
 
 Use `azdrive backup prune SET --keep-daily 7 --dry-run` to see what would go. Add `--all-servers` to apply the rules to the backups of every server, those of each server and each kind by itself.
 
@@ -135,7 +135,7 @@ Times are the local time of the computer. A user hook of systemd runs only while
 
 ```bash
 azdrive hook print nightly --kubernetes-cronjob --image registry.example/pg-azdrive:16 -- backup db postgres shop --host db --set shop
-azdrive hook print nightly --compose-sidecar -- backup db mysql shop --host db
+azdrive hook print nightly --compose-sidecar -- backup db mysql shop --host db --set shop
 azdrive hook print nightly --docker-run -- backup db postgres shop --host db --set shop
 ```
 
@@ -298,7 +298,7 @@ This computer holds the PUBLIC key only: it makes backups, and the secret key th
 
 A password stays off the command line: give a file with --password-file (mode 0600), or use what the tool reads itself: .pgpass, my.cnf, a service file. For sqlite the database is the path of the file.
 
-When --set is left out, the set has the name of this server, the engine and the database: web1-3f9a2c-postgres-shop. The digits are of an id that this server draws once and keeps in its state folder. A server that has its backups in the older set postgres-shop goes on there. A second database that would get the same set on this computer (another host, another folder) is refused with code 64: give it a --set of its own.
+When --set is left out, the set has the name of this server, the engine and the database: web1-3f9a2c-postgres-shop. The digits are of an id that this server draws once and keeps in its state folder; each job that hook install makes for the system has one of its own. A server that has its backups in the older set postgres-shop goes on there. A second database that would get the same set there (another host, another folder) is refused with code 64: give it a --set of its own.
 
 The --keep rules count and remove the backups that this server made, also in a set that several servers share. Every other backup stays. A container that loses its state folder after each run lacks the means to tell its own backups: it goes on in the older set, keeps every backup, and says in each run what to add. azdrive backup status shows such a set. When sqlite3 finds damage in a sqlite file, the copy is stored, every older backup is kept, and the command ends with code 1.
 
