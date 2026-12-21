@@ -62,6 +62,7 @@ const COM_PING: u8 = 0x0E;
 const COM_STMT_PREPARE: u8 = 0x16;
 const COM_STMT_EXECUTE: u8 = 0x17;
 const COM_STMT_CLOSE: u8 = 0x19;
+const COM_RESET_CONNECTION: u8 = 0x1F;
 
 // Column types.
 const MYSQL_TYPE_DECIMAL: u8 = 0x00;
@@ -315,7 +316,7 @@ pub(crate) fn sha1_digest(data: &[u8]) -> [u8; 20] {
 
 /// Computes `mysql_native_password` scramble: `SHA1(pw) XOR SHA1(salt || SHA1(SHA1(pw)))`.
 #[must_use]
-pub(crate) fn scramble_native_password(password: &[u8], salt: &[u8]) -> Vec<u8> {
+pub(crate) fn native_scramble(password: &[u8], salt: &[u8]) -> Vec<u8> {
     if password.is_empty() {
         return Vec::new();
     }
@@ -345,7 +346,7 @@ pub(crate) fn scramble_caching_sha2(password: &[u8], salt: &[u8]) -> Vec<u8> {
 
 fn auth_response_for(plugin: &str, password: &[u8], salt: &[u8]) -> Result<Vec<u8>, RelayError> {
     match plugin {
-        "mysql_native_password" | "" => Ok(scramble_native_password(password, salt)),
+        "mysql_native_password" | "" => Ok(native_scramble(password, salt)),
         "caching_sha2_password" => Ok(scramble_caching_sha2(password, salt)),
         _ => Err(RelayError::Auth("unsupported MySQL authentication plugin".to_string())),
     }
@@ -412,6 +413,19 @@ fn read_lenenc_bytes<'a>(data: &'a [u8], pos: &mut usize) -> Result<&'a [u8], Re
     let slice = &data[*pos..end];
     *pos = end;
     Ok(slice)
+}
+
+/// A number with its length in front, from bytes that the peer sent; `None` when there is none.
+pub(super) fn lenenc(data: &[u8], pos: &mut usize) -> Option<u64> {
+    read_lenenc_int(data, pos).ok()
+}
+
+/// A text that ends with a zero, or with the end of the bytes.
+pub(super) fn read_nul_text(data: &[u8], pos: &mut usize) -> Option<String> {
+    let rest = data.get(*pos..)?;
+    let len = rest.iter().position(|byte| *byte == 0).unwrap_or(rest.len());
+    *pos += (len + 1).min(rest.len());
+    std::str::from_utf8(&rest[..len]).ok().map(str::to_string)
 }
 
 fn write_lenenc_int(out: &mut Vec<u8>, val: u64) {
@@ -804,6 +818,11 @@ impl Dialer {
         self.database.as_deref()
     }
 
+    #[must_use]
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
     pub(super) fn dial(&self, login: Login) -> Result<MySqlConn, RelayError> {
         MySqlConn::connect(self, login)
     }
@@ -938,8 +957,31 @@ impl MySqlConn {
         Ok(())
     }
 
+    /// The answer that was begun is read to its end.
     pub(super) fn clean(&mut self) {
         self.dirty = false;
+    }
+
+    pub(super) fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// More time for an answer that goes on.
+    pub(super) fn extend(&mut self, time: Duration) {
+        self.deadline = Instant::now() + time;
+    }
+
+    /// Puts the session back to what it was after the login: a transaction is rolled back, variables, temporary tables, locks and
+    /// prepared statements go.
+    pub(super) fn reset_session(&mut self) -> Result<(), RelayError> {
+        self.begin(self.timeout, MAX_PACKET_LEN);
+        let _ = self.write_packet(0, &[COM_RESET_CONNECTION])?;
+        let (_, pkt) = self.read_packet()?;
+        match pkt.first().copied() {
+            Some(0x00) => self.end(parse_ok_packet(&pkt)?.2),
+            Some(0xFF) => Err(parse_err_packet(&pkt, true)),
+            _ => Err(RelayError::Protocol("unexpected answer to a reset".to_string())),
+        }
     }
 
     pub(super) fn version(&self) -> &str {
@@ -1091,7 +1133,7 @@ impl MySqlConn {
         }
     }
 
-    fn ping(&mut self) -> Result<(), RelayError> {
+    pub(super) fn ping(&mut self) -> Result<(), RelayError> {
         self.begin(self.timeout, MAX_PACKET_LEN);
         let _ = self.write_packet(0, &[COM_PING])?;
         let (_, pkt) = self.read_packet()?;

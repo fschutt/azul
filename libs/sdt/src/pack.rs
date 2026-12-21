@@ -24,6 +24,7 @@ use crate::{
     sdtfile::{self, digest_of, Build, FileInput, OpenOptions},
     sitemeta::{self, Kind, Mode, Options, SiteMeta},
     source::{read_plain_file, FileSource},
+    statements,
     suite::DIGEST_BYTES,
     zip::{Compress, Part, Variant},
 };
@@ -419,8 +420,15 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
     let excludes = Excludes::new(&meta.package.exclude)?;
     out_inside_root(request.out, &root_dir, &excludes)?;
     check_old_declaration(request.folder, &root_dir)?;
-    let skip_top: &[&str] = if meta.package.root == "." { &["sdt.toml"] } else { &[] };
+    let skip_top: &[&str] = if meta.package.root == "." { &["sdt.toml", statements::FILE, statements::TEXT_FILE] } else { &[] };
     let found = walk(&root_dir, &excludes, skip_top, limits)?;
+    if let Some(file) = found.files.iter().find(|file| file.path.starts_with(statements::RESERVED)) {
+        return Err(SdtError::input("sdt-pack-statements", format!("{}: the path {} of a site belongs to the proxy: give the folder another name", file.path, statements::RESERVED)));
+    }
+    if let Some(file) = found.files.iter().find(|file| file.path.ends_with(&format!("/{}", statements::TEXT_FILE))) {
+        return Err(SdtError::input("sdt-pack-statements", format!("{} holds the SQL of the statements and stays on this computer: keep it next to sdt.toml, outside of the folder that is packaged, or name it in [package] exclude", file.path)));
+    }
+    let listed = statements::read_folder(request.folder)?;
     let tree = Tree::new(&found.files);
     let root_abs = fs::canonicalize(&root_dir).map(|path| path.to_string_lossy().to_string()).unwrap_or_default();
     let allow = normalized_allow(&meta, request);
@@ -455,6 +463,9 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
     if let Some((path, bytes)) = &changed.script {
         inputs.push(FileInput { name: format!("files{path}"), content: bytes, compress: Compress::Smallest });
     }
+    if let Some(bytes) = &listed {
+        inputs.push(FileInput { name: statements::ENTRY.to_string(), content: bytes, compress: Compress::Smallest });
+    }
     for variant in &variants {
         inputs.push(FileInput { name: variant.name.clone(), content: &variant.bytes, compress: Compress::Stored });
     }
@@ -472,7 +483,7 @@ pub fn pack(request: &Request<'_>, ledger: &mut dyn Ledger, owner: &OwnerKeys, l
         kind: meta.site.kind,
         version,
         site_id,
-        files: found.files.len() + usize::from(changed.script.is_some()),
+        files: found.files.len() + usize::from(changed.script.is_some()) + usize::from(listed.is_some()),
         variants: variants.len(),
         unpacked_bytes: found.total,
         size: written.size,

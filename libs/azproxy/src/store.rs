@@ -174,10 +174,12 @@ impl Store {
         self.state_dir().join("access.txt")
     }
 
-    /// The path of the site's relay Unix domain socket under `<proxy_root>/relay/<host>.sock`.
+    /// The socket on which the relay of a site takes the connections of its app: `<proxy_root>/relay/<digest of the host>.sock`. A path
+    /// of a socket has at most 107 bytes and a host can have 253, so the name is of one length.
     #[must_use]
     pub fn relay_socket(&self, host: &str) -> PathBuf {
-        self.keys.join("relay").join(format!("{host}.sock"))
+        let name = azlin_sdt::text::hex(&azul_crypto::hash::sha256_parts(&[b"azl-relay-socket\0", host.as_bytes()])[..8]);
+        self.keys.join("relay").join(format!("{name}.sock"))
     }
 
     #[must_use]

@@ -45,8 +45,60 @@ pub struct Announce {
     pub mode: Mode,
     /// The secrets that are set for the site, by name.
     pub secrets: Vec<(String, String)>,
-    /// Optional host path of the per-site SQL relay Unix domain socket to bind-mount into Wasmer.
-    pub relay_socket: Option<PathBuf>,
+    /// The way to the database of the site, for a site that has one behind the SQL relay of the proxy.
+    pub relay: Option<RelayLink>,
+}
+
+/// The way of an app to its database: a socket of the proxy that speaks the MySQL protocol, and the sign-in that is for this app alone.
+/// The guest has no Unix sockets, so the runner opens a port on the loopback of its own network and passes it on ([`crate::dbdoor`]).
+#[derive(Clone, PartialEq, Eq)]
+pub struct RelayLink {
+    pub socket: PathBuf,
+    pub user: String,
+    pub password: String,
+    pub database: String,
+    /// The port on the loopback, once the runner has opened it.
+    pub port: Option<u16>,
+    /// The path of the script with which a page of the site asks the database.
+    pub client: Option<String>,
+}
+
+impl std::fmt::Debug for RelayLink {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("RelayLink").field("socket", &self.socket).field("user", &self.user).field("database", &self.database).field("port", &self.port).finish_non_exhaustive()
+    }
+}
+
+impl RelayLink {
+    /// A short name for this way: an app that was started with another one has to start again. It tells nothing of the password.
+    #[must_use]
+    pub fn id(&self) -> String {
+        let parts = [self.socket.as_os_str().as_encoded_bytes(), b"\0", self.user.as_bytes(), b"\0", self.password.as_bytes(), b"\0", self.database.as_bytes()];
+        azlin_sdt::text::hex(&azlin_sdt::suite::Suite::V3.digest(&parts)[..8])
+    }
+
+    fn from_json(value: &serde_json::Value) -> Result<RelayLink, String> {
+        let text = |name: &str, most: usize| -> Result<String, String> {
+            let text = value.get(name).and_then(|v| v.as_str()).ok_or_else(|| format!("\"relay\" needs \"{name}\""))?;
+            if text.is_empty() || text.len() > most || text.chars().any(char::is_control) {
+                return Err(format!("\"{name}\" of \"relay\" is empty, over {most} bytes, or has a control character"));
+            }
+            Ok(text.to_string())
+        };
+        let socket = PathBuf::from(text("socket", 107)?);
+        if !plain_absolute(&socket) {
+            return Err(format!("the relay socket {} is an absolute path without . and .. parts", socket.display()));
+        }
+        let client = match value.get("client") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(_) => Some(text("client", 200)?),
+        };
+        Ok(RelayLink { socket, user: text("user", 64)?, password: text("password", 256)?, database: text("database", 64)?, port: None, client })
+    }
+
+    fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({ "socket": self.socket.display().to_string(), "user": self.user, "password": self.password, "database": self.database, "client": self.client })
+    }
 }
 
 /// A host name: lower-case letters, digits, `-` and `.`, at most 253 bytes.
@@ -111,18 +163,11 @@ impl Announce {
                 secrets.push((name.clone(), value.to_string()));
             }
         }
-        let relay_socket = match object.get("relay_socket") {
+        let relay = match object.get("relay") {
             None | Some(serde_json::Value::Null) => None,
-            Some(serde_json::Value::String(text)) => {
-                let path = PathBuf::from(text);
-                if text.is_empty() || text.len() > 1024 || text.contains([':', '\0']) || text.chars().any(char::is_control) || !plain_absolute(&path) {
-                    return Err(format!("relay_socket {text:?} is an absolute path without ., .., : or control characters"));
-                }
-                Some(path)
-            }
-            Some(_) => return Err("\"relay_socket\" is text (an absolute socket path)".to_string()),
+            Some(value) => Some(RelayLink::from_json(value)?),
         };
-        Ok(Announce { site: site.to_string(), version, dir, mode, secrets, relay_socket })
+        Ok(Announce { site: site.to_string(), version, dir, mode, secrets, relay })
     }
 
     /// The JSON of the call, as the proxy writes it.
@@ -130,8 +175,8 @@ impl Announce {
     pub fn to_json(&self) -> String {
         let secrets: serde_json::Map<String, serde_json::Value> = self.secrets.iter().map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone()))).collect();
         let mut obj = serde_json::json!({ "site": self.site, "version": self.version, "dir": self.dir.display().to_string(), "mode": self.mode.word(), "secrets": secrets });
-        if let Some(socket) = &self.relay_socket {
-            obj["relay_socket"] = serde_json::Value::String(socket.display().to_string());
+        if let Some(relay) = &self.relay {
+            obj["relay"] = relay.to_json();
         }
         obj.to_string()
     }
@@ -160,8 +205,8 @@ pub struct Plan {
     pub secrets: Vec<(String, String)>,
     /// The static routes that read a persistent folder, in the order of `sdt.toml`.
     pub statics: Vec<MountRoute>,
-    /// Optional host path of the per-site SQL relay Unix domain socket bind-mounted into the guest.
-    pub relay_socket: Option<PathBuf>,
+    /// The way to the database of the site.
+    pub relay: Option<RelayLink>,
 }
 
 impl Plan {
@@ -221,30 +266,13 @@ impl Plan {
             Source::Tree => None,
         });
         let statics: Vec<MountRoute> = statics.collect();
-        let relay_socket = match &announce.relay_socket {
-            None => None,
-            Some(socket) => {
-                let text = socket.to_str().ok_or("relay_socket must be valid UTF-8")?;
-                if text.is_empty() || text.len() > 1024 || text.contains([':', '\0']) || text.chars().any(char::is_control) || !plain_absolute(socket) {
-                    return Err(format!("relay_socket {text:?} is an absolute path without ., .., : or control characters"));
-                }
-                Some(socket.clone())
-            }
-        };
-        Ok(Plan { site: announce.site.clone(), host, version: announce.version, mode: announce.mode, dir: announce.dir.clone(), tree, run, health, secrets, statics, relay_socket })
-    }
-
-    /// Returns this plan with its SQL relay Unix socket path set.
-    #[must_use]
-    pub fn with_relay_socket(mut self, relay_socket: Option<PathBuf>) -> Plan {
-        self.relay_socket = relay_socket;
-        self
+        Ok(Plan { site: announce.site.clone(), host, version: announce.version, mode: announce.mode, dir: announce.dir.clone(), tree, run, health, secrets, statics, relay: announce.relay.clone() })
     }
 
     /// The values of the secrets, for the lines of a log to be cleaned of them.
     #[must_use]
     pub fn secret_values(&self) -> Vec<String> {
-        self.secrets.iter().map(|(_, value)| value.clone()).collect()
+        self.secrets.iter().map(|(_, value)| value.clone()).chain(self.relay.as_ref().map(|relay| relay.password.clone())).collect()
     }
 }
 

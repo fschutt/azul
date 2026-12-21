@@ -304,6 +304,48 @@ fn audit_command(parsed: &Parsed, relay_dir: &Path, out: &mut dyn Write) -> Resu
     Ok(exit::OK)
 }
 
+/// `relay add`: approves one statement in the folder of a site on the owner's computer. The list (`statements.toml`) goes into the
+/// package with the next `azproxy package`; the SQL (`statements.text.toml`) goes to the servers with `relay push-statements`.
+fn add(parsed: &Parsed, env: &Env, host: &str, out: &mut dyn Write) -> Result<i32, Failure> {
+    let folder = Path::new(need(parsed, "folder", "add")?);
+    if !folder.join("sdt.toml").is_file() {
+        return Err(Failure::usage(format!("relay add: {} has no sdt.toml: give the folder of the site", folder.display())));
+    }
+    let name = need(parsed, "name", "add")?;
+    if name.is_empty() || name.len() > 64 || !name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-') {
+        return Err(Failure::usage("relay add: --name is of letters, digits, _ and -"));
+    }
+    let sql = match (parsed.value("file"), &env.stdin) {
+        (Some(file), _) => perm::read_capped(Path::new(file), 64 * 1024)?,
+        (None, Some(input)) => input.read(64 * 1024).map_err(|error| Failure::io("stdin", &error))?,
+        (None, None) => return Err(Failure::usage("relay add: give the SQL on the standard input or with --file PATH")),
+    };
+    let sql = std::str::from_utf8(&sql).map_err(|_| Failure::usage("relay add: the SQL is not UTF-8 text"))?;
+    let engine = parsed.value("engine").map_or(Some(BackendKind::MySql), |word| BackendKind::from_word(word).filter(|_| ENGINES.contains(&word))).ok_or_else(|| Failure::usage(format!("relay add: --engine is one of {}", ENGINES.join(", "))))?;
+    let key = crate::package::site_key(&crate::cli::home_of(env)?, host, &mut azul_crypto::rng::OsRng)?;
+    let entry = store::add_to_folder(folder, sql, name, engine, &key).map_err(refused)?;
+    say(out, &format!("{name}: handle {}, a {} with {} values\n", entry.handle, entry.kind.word(), entry.call_arity()))?;
+    say(out, &format!("Next: azproxy relay push-statements --site {host} --folder {} --network NAME, then package and deploy the site\n", folder.display()))?;
+    Ok(exit::OK)
+}
+
+/// The two halves of the approved statements: of a folder (`--folder`), of two files, or as one JSON text on the standard input (`--pair -`).
+pub(super) fn pair_of(parsed: &Parsed, env: &Env) -> Result<(String, String), Failure> {
+    const CAP: u64 = 16 * 1024 * 1024;
+    let text = |path: &Path| perm::read_capped(path, CAP).and_then(|bytes| String::from_utf8(bytes).map_err(|_| refused(format!("{} is not UTF-8 text", path.display()))));
+    if parsed.value("pair") == Some("-") {
+        let input = env.stdin.as_ref().ok_or_else(|| Failure::usage("relay push-statements: --pair - reads the standard input"))?.read(CAP as usize).map_err(|error| Failure::io("stdin", &error))?;
+        let value: Value = serde_json::from_slice(&input).map_err(|_| refused("the statements on the standard input are not JSON"))?;
+        let half = |name: &str| value[name].as_str().map(str::to_string).ok_or_else(|| refused(format!("the statements on the standard input have no {name:?}")));
+        return Ok((half("manifest")?, half("text")?));
+    }
+    if let Some(folder) = parsed.value("folder") {
+        let folder = Path::new(folder);
+        return Ok((text(&folder.join(azlin_sdt::statements::FILE))?, text(&folder.join(azlin_sdt::statements::TEXT_FILE))?));
+    }
+    Ok((text(Path::new(need(parsed, "manifest", "push-statements")?))?, text(Path::new(need(parsed, "text-store", "push-statements")?))?))
+}
+
 /// `azproxy relay SUB --site HOST ...`.
 ///
 /// # Errors
@@ -313,6 +355,9 @@ fn audit_command(parsed: &Parsed, relay_dir: &Path, out: &mut dyn Write) -> Resu
 pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     let sub = parsed.positionals.first().map_or("", String::as_str);
     let host = site_of(parsed, "relay")?;
+    if sub == "add" {
+        return add(parsed, env, host, out);
+    }
     #[cfg(feature = "install")]
     if let Some(servers) = super::remote::servers_of(parsed)? {
         return super::remote::command(parsed, env, &servers, sub, host, out);
@@ -373,8 +418,8 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
             Ok(if health.ok { exit::OK } else { exit::REFUSED })
         }
         "push-statements" => {
-            let read = |name: &str| perm::read_capped(Path::new(need(parsed, name, sub)?), 16 * 1024 * 1024);
-            let count = store::push_statements(&relay_dir, &read("manifest")?, &read("text-store")?).map_err(refused)?;
+            let (manifest, text) = pair_of(parsed, env)?;
+            let count = store::push_statements(&relay_dir, manifest.as_bytes(), text.as_bytes()).map_err(refused)?;
             own()?;
             done(out, format!("{host} has {count} approved statements"))
         }
@@ -406,7 +451,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
             done(out, format!("statement {id} of {host} is refused from now on"))
         }
         "audit" => audit_command(parsed, &relay_dir, out),
-        other => Err(Failure::usage(format!("relay: {other:?} is none of bind, unbind, check, push-statements, statements, approve, disable, enable, audit, settings, topology, nodes and promote"))),
+        other => Err(Failure::usage(format!("relay: {other:?} is none of bind, unbind, check, add, push-statements, statements, approve, disable, enable, audit, settings, topology, nodes and promote"))),
     }
 }
 

@@ -2,7 +2,7 @@ use super::*;
 use crate::testkit::{author_toml, Scratch};
 
 fn announce(dir: &Path, secrets: &[(&str, &str)]) -> Announce {
-    Announce { site: "blog.test".to_string(), version: 3, dir: dir.to_path_buf(), mode: Mode::Live, secrets: secrets.iter().map(|(n, v)| ((*n).to_string(), (*v).to_string())).collect(), relay_socket: None }
+    Announce { site: "blog.test".to_string(), version: 3, dir: dir.to_path_buf(), mode: Mode::Live, secrets: secrets.iter().map(|(n, v)| ((*n).to_string(), (*v).to_string())).collect(), relay: None }
 }
 
 fn meta(extra: &str) -> SiteMeta {
@@ -15,6 +15,21 @@ fn the_call_is_read_and_written_back_the_same() {
     let call = announce(Path::new("/var/lib/azproxy/versions/3-abc"), &[("WP_SECRET", "s3cr3t-s3cr3t")]);
     let again = Announce::from_json(&call.to_json()).unwrap();
     assert_eq!(again, call);
+}
+
+#[test]
+fn the_way_to_the_database_is_read_back_and_shows_no_password() {
+    let link = RelayLink { socket: PathBuf::from("/run/a.sock"), user: "azl".to_string(), password: "geheim-geheim".to_string(), database: "wp".to_string(), port: None, client: None };
+    let mut call = announce(Path::new("/v"), &[]);
+    call.relay = Some(link.clone());
+    assert_eq!(Announce::from_json(&call.to_json()).unwrap(), call);
+    assert!(!format!("{call:?}").contains("geheim"));
+    let other = RelayLink { password: "another".to_string(), ..link.clone() };
+    assert!(link.id().len() == 16 && link.id() != other.id() && link.id() == RelayLink { port: Some(7), ..link.clone() }.id());
+    for (from, to) in [("/run/a.sock", "run/a.sock"), ("/run/a.sock", "/run/../a.sock"), ("\"azl\"", "\"\""), ("\"wp\"", "7"), ("geheim-geheim", "a\\nb")] {
+        let text = call.to_json().replace(from, to);
+        assert!(Announce::from_json(&text).unwrap_err().contains("relay"), "{text}");
+    }
 }
 
 #[test]

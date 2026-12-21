@@ -42,10 +42,13 @@ pub struct Line {
     pub panic_tag: Option<String>,
 }
 
-/// Guest path where a site's SQL relay Unix domain socket is bind-mounted under Wasmer.
-pub const RELAY_GUEST_SOCKET: &str = "/run/azl/relay.sock";
-/// Environment variable naming the SQL relay Unix domain socket path for the guest app.
-pub const RELAY_SOCKET_ENV: &str = "AZL_RELAY_SOCKET";
+/// The variables that tell an app where its database is: the address with the port, the name of the database, the user. The password is
+/// the file `/run/secrets/AZL_DB_PASSWORD`, as every secret is. `AZL_CLIENT_JS` is the path of the script of the pages.
+pub static DB_HOST_ENV: &str = "AZL_DB_HOST";
+pub static DB_NAME_ENV: &str = "AZL_DB_NAME";
+pub static DB_USER_ENV: &str = "AZL_DB_USER";
+pub static DB_PASSWORD_ENV: &str = "AZL_DB_PASSWORD";
+pub static CLIENT_JS_ENV: &str = "AZL_CLIENT_JS";
 
 /// The package file of a runtime: `tools/HEX`.
 #[must_use]
@@ -88,14 +91,22 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             plain.push((name.clone(), filled));
         }
     }
+    if let Some(relay) = &plan.relay {
+        let port = relay.port.ok_or("the port to the database is not open")?;
+        // The names belong to the runner: a variable of the plan does not replace one.
+        let own = [(DB_HOST_ENV, format!("127.0.0.1:{port}")), (DB_NAME_ENV, relay.database.clone()), (DB_USER_ENV, relay.user.clone())];
+        plain.retain(|(name, _)| !name.starts_with("AZL_"));
+        hidden.retain(|(name, _)| !name.starts_with("AZL_"));
+        plain.extend(own.into_iter().chain(relay.client.clone().map(|path| (CLIENT_JS_ENV, path))).map(|(name, value)| (name.to_string(), value)));
+        hidden.push((DB_PASSWORD_ENV.to_string(), relay.password.clone()));
+        if crate::phpwire::has_guest_folder(engine) {
+            words = crate::phpwire::with_prepend(words, plan, secrets_dir);
+        }
+    }
     match engine {
         Engine::Direct => {
             let mut env = base_env(run_dir);
             env.extend(plain);
-            if let Some(relay_sock) = &plan.relay_socket {
-                env.retain(|(name, _)| name != RELAY_SOCKET_ENV);
-                env.push((RELAY_SOCKET_ENV.to_string(), relay_sock.display().to_string()));
-            }
             env.extend(hidden);
             Ok(Line { argv: words, env, cwd: Some(plan.tree.clone()), panic_tag: None })
         }
@@ -107,23 +118,11 @@ pub fn line(engine: &Engine, plan: &Plan, mounts: &[MountPath], secrets_dir: &Pa
             }
             argv.push("--volume".to_string());
             argv.push(format!("{}:/run/secrets", secrets_dir.display()));
-            if let Some(relay_sock) = &plan.relay_socket {
-                let text = relay_sock.to_str().ok_or("relay_socket must be valid UTF-8")?;
-                if text.contains([':', '\0']) || !crate::plan::plain_absolute(relay_sock) {
-                    return Err(format!("relay_socket {text:?} is not a valid absolute path"));
-                }
-                argv.push("--volume".to_string());
-                argv.push(format!("{text}:{RELAY_GUEST_SOCKET}"));
-            }
             argv.push("--cwd".to_string());
             argv.push(plan.run.workdir.clone());
             for (name, value) in &plain {
                 argv.push("--env".to_string());
                 argv.push(format!("{name}={value}"));
-            }
-            if plan.relay_socket.is_some() {
-                argv.push("--env".to_string());
-                argv.push(format!("{RELAY_SOCKET_ENV}={RELAY_GUEST_SOCKET}"));
             }
             match &plan.run.program {
                 Program::Package { sha256, .. } => {

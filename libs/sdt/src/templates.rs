@@ -134,13 +134,14 @@ pub static TEMPLATES: [Template; 12] = [
     Template {
         name: "wordpress",
         kind: "wasix",
-        about: "a WordPress site with a SQLite database, started by the app runner",
+        about: "a WordPress site with a SQLite database, or your MySQL database behind the proxy (azproxy relay bind)",
         files: &[
             TemplateFile { path: "sdt.toml", text: include_str!("../templates/wordpress/sdt.toml") },
             TemplateFile { path: "app/azrun.ini", text: include_str!("../templates/wordpress/app/azrun.ini") },
             TemplateFile { path: "app/azrun-router.php", text: include_str!("../templates/wordpress/app/azrun-router.php") },
             TemplateFile { path: "app/wp-config.php", text: include_str!("../templates/wordpress/app/wp-config.php") },
             TemplateFile { path: "app/wp-content/mu-plugins/azrun.php", text: include_str!("../templates/wordpress/app/wp-content/mu-plugins/azrun.php") },
+            TemplateFile { path: "app/wp-content/mu-plugins/azl-live.php", text: include_str!("../templates/wordpress/app/wp-content/mu-plugins/azl-live.php") },
             TemplateFile { path: "app/azrun-health.php", text: include_str!("../templates/wordpress/app/azrun-health.php") },
             TemplateFile { path: "app/azrun-503.html", text: include_str!("../templates/wordpress/app/azrun-503.html") },
             TemplateFile { path: "app/azrun-backup.php", text: include_str!("../templates/wordpress/app/azrun-backup.php") },

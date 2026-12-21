@@ -133,7 +133,7 @@ impl Services {
     #[must_use]
     pub fn problems(&self) -> Vec<String> {
         let say = |name: &str, state: &Option<ServiceState>| state.as_ref().filter(|state| state.word == Word::Failed).map(|state| format!("{name}: {}", state.note));
-        say("the app does not answer", &self.app).into_iter().chain(say("the SQL relay does not answer", &self.relay)).chain(say("the site is closed", &self.access)).collect()
+        say("the app does not answer", &self.app).into_iter().chain(say("the database", &self.relay)).chain(say("the site is closed", &self.access)).collect()
     }
 
     #[must_use]

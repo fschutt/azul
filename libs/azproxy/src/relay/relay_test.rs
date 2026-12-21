@@ -20,7 +20,7 @@ use super::{
     audit::{self, AuditEvent, AuditLog, Decision},
     backend::{parse_backend_url, BackendConfig, BackendKind, BindValue, Column, QueryResult, RelayError, SqlBackend, TlsMode},
     libsql::LibSqlBackend,
-    mysql::{scramble_native_password, sha1_digest, MySqlBackend},
+    mysql::{native_scramble, sha1_digest, MySqlBackend},
     store::{approve_statement, disable_statement, enable_statement, list_statements, load_allowlist, load_config, parse_entries, push_statements, relay_config_summary, save_config, secret_read, secret_write, BrowserAccess, RelayConfig, WritePolicy},
     Relay, RelayRequest, VisitorClaims,
 };
@@ -324,7 +324,7 @@ fn mysql_mock_v10_native_password_com_query_and_prepared_execute() {
         let auth_len = resp[p] as usize;
         p += 1;
         let auth_got = &resp[p..p + auth_len];
-        assert_eq!(auth_got, scramble_native_password(expected_pw, &salt).as_slice());
+        assert_eq!(auth_got, native_scramble(expected_pw, &salt).as_slice());
         // Send OK
         srv_write_pkt(&mut sock, 2, &[0x00, 0, 0, 2, 0, 0, 0]);
 

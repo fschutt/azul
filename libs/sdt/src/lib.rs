@@ -46,6 +46,7 @@ pub mod sig;
 pub mod sitemeta;
 pub mod sitemeta_run;
 pub mod source;
+pub mod statements;
 pub mod suite;
 pub mod templates;
 pub mod text;

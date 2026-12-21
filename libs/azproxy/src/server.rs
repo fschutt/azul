@@ -73,6 +73,7 @@ pub struct Shared {
     /// Whether no version that is held names another host, so that [`Shared::beside`] is empty, for whoever has no time to look. `false` says
     /// nothing.
     alone: AtomicBool,
+    relay: RwLock<Option<Arc<crate::relay::service::SiteRelay>>>,
 }
 
 impl Shared {
@@ -91,6 +92,7 @@ impl Shared {
             traffic: Arc::default(),
             table: OnceLock::new(),
             alone: AtomicBool::new(false),
+            relay: RwLock::new(None),
         };
         shared.show_kept(0);
         shared
@@ -164,6 +166,16 @@ impl Shared {
     /// Sets whether this site is pinned in memory.
     pub fn set_pinned(&self, pinned: bool) {
         self.pinned.store(pinned, Ordering::Relaxed);
+    }
+
+    /// The SQL relay of the site, when it has a database.
+    #[must_use]
+    pub fn relay(&self) -> Option<Arc<crate::relay::service::SiteRelay>> {
+        self.relay.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    pub fn set_relay(&self, relay: Option<Arc<crate::relay::service::SiteRelay>>) {
+        *self.relay.write().unwrap_or_else(std::sync::PoisonError::into_inner) = relay;
     }
 
     /// The name the runner knows the app of the site by; `None` until the loop of the site has looked, or when the site may run no app.
@@ -903,6 +915,17 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
         if let Ok(head) = &head {
             let door = crate::visitor::front::Door { listener: mode, sites, server_name: server_name.as_deref(), address, port: local.map(|address| address.port()), read_seconds: limits.read_seconds, now };
             taken = crate::visitor::front::own(head, &mut rest, &mut wire, &door);
+        }
+        // Everything else in the folder of the proxy (`/_azl/`) is the relay's, on every site, also before the app and the files.
+        if let (Ok(head), None) = (&head, &taken) {
+            if let Some(claim) = crate::relay::route::claims(head, mode, sites, server_name.as_deref()) {
+                if crate::relay::route::serve(&claim, &mut rest, &mut wire, address, mode.is_tls(), limits.read_seconds, served + 1 < MOST_REQUESTS_PER_CONNECTION) {
+                    served += 1;
+                    continue;
+                }
+                wire.finish();
+                return;
+            }
         }
         // A request for the app of a site goes to the runner, whatever its method; the files of the version are answered below.
         if let (Ok(head), None) = (&head, &taken) {

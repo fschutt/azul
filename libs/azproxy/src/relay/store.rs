@@ -761,6 +761,53 @@ pub fn approve_statement(relay_dir: &Path, sql: &str, name: &str, alias: &str, e
     Ok(entry)
 }
 
+/// The handles that a manifest names; nothing for a text that is none.
+#[must_use]
+pub fn handles_in(manifest: &str) -> Vec<String> {
+    let Ok(table) = tomlite::parse(manifest) else { return Vec::new() };
+    let Some(TomlValue::Arr(rows)) = table.get("stmt") else { return Vec::new() };
+    rows.iter().filter_map(|row| match row {
+        TomlValue::Table(row) => get_str(row, "handle").map(str::to_string),
+        _ => None,
+    }).collect()
+}
+
+/// The name of the database in the address of a configuration.
+#[must_use]
+pub fn database_of(relay_dir: &Path) -> Option<String> {
+    let cfg = load_config(relay_dir).ok()?;
+    DbAddress::parse(cfg.engine, cfg.address.as_deref()?).ok().map(|address| address.database)
+}
+
+/// Approves one statement in the folder of a site: `statements.toml` and `statements.text.toml` beside its `sdt.toml`.
+///
+/// # Errors
+///
+/// As [`approve_statement`], and for a name that another statement has.
+pub fn add_to_folder(folder: &Path, sql: &str, name: &str, engine: BackendKind, site_key: &[u8]) -> Result<Entry, String> {
+    let (list, texts) = (folder.join(azlin_sdt::statements::FILE), folder.join(azlin_sdt::statements::TEXT_FILE));
+    let read = |path: &Path| std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()));
+    let mut entries = match (list.exists(), texts.exists()) {
+        (false, false) => Vec::new(),
+        _ => parse_entries(&read(&list)?, &read(&texts)?)?,
+    };
+    let norm = normalize(sql.trim(), dialect_of(engine), NormLimits::default()).map_err(|e| e.to_string())?;
+    let entry = Entry::from_source(&norm, name, "main", "added", site_key)?;
+    // The same name again is a new text for it.
+    entries.retain(|one| one.name != name);
+    if entries.iter().any(|one| one.id == entry.id) {
+        return Err(format!("the statement is there already (handle {})", entry.handle));
+    }
+    entries.push(entry.clone());
+    let (manifest, text) = halves_of(&entries, engine);
+    if parse_entries(&manifest, &text)? != entries {
+        return Err("the statement has a value that cannot be kept as it is".to_string());
+    }
+    perm::write_file(&texts, text.as_bytes(), 0o600, true).map_err(|f| f.message)?;
+    perm::write_file(&list, manifest.as_bytes(), 0o644, true).map_err(|f| f.message)?;
+    Ok(entry)
+}
+
 /// Safe metadata view of one statement (never contains raw SQL template text).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatementSummary {

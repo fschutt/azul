@@ -12,11 +12,15 @@
 
 pub mod audit;
 pub mod backend;
+pub mod client;
 pub mod command;
+pub mod front;
 pub mod libsql;
 pub mod mysql;
 #[cfg(feature = "install")]
 pub mod remote;
+pub mod route;
+pub mod service;
 pub mod settings;
 pub mod store;
 pub mod topology;
@@ -258,14 +262,16 @@ pub struct Relay {
 
 struct ActiveGuard<'a> {
     rate: &'a Mutex<RateState>,
-    visitor: Vec<u8>,
+    visitor: Option<Vec<u8>>,
     address: Option<Vec<u8>>,
 }
 
 impl Drop for ActiveGuard<'_> {
     fn drop(&mut self) {
         let mut rate = self.rate.lock().unwrap_or_else(PoisonError::into_inner);
-        rate.visitors.leave(&self.visitor);
+        if let Some(visitor) = &self.visitor {
+            rate.visitors.leave(visitor);
+        }
         if let Some(address) = &self.address {
             rate.addresses.leave(address);
         }
@@ -509,13 +515,26 @@ impl Relay {
         let _ = log.flush();
     }
 
+    /// Writes what was summed up when its minute is over, and brings what was written to the disk.
+    pub(crate) fn tidy_audit(&self) {
+        let over = {
+            let tally = self.tally.lock().unwrap_or_else(PoisonError::into_inner);
+            !tally.lines.is_empty() && self.now_ms().saturating_sub(tally.since_ms) >= TALLY_MS
+        };
+        if over {
+            self.flush_audit();
+        } else if let Some(log) = &self.audit {
+            let _ = log.flush();
+        }
+    }
+
     /// Whether the audit log takes no entries now, and how many were lost.
     #[must_use]
     pub fn audit_trouble(&self) -> Option<u64> {
         self.audit.as_ref().filter(|log| log.is_down()).map(|log| log.failures())
     }
 
-    fn check_limits(&self, scope: &[u8], address: Option<IpAddr>, now_ms: u64) -> Result<ActiveGuard<'_>, RelayError> {
+    fn check_limits(&self, scope: &[u8], has_token: bool, address: Option<IpAddr>, now_ms: u64) -> Result<ActiveGuard<'_>, RelayError> {
         let over = RelayError::RateLimited { retry_after_s: WINDOW_MS / 1000 };
         let (asked, active) = (self.config.stmts_per_10s, self.config.conns_per_token);
         let mut rate = self.rate.lock().unwrap_or_else(PoisonError::into_inner);
@@ -526,11 +545,17 @@ impl Relay {
             }
             None => None,
         };
-        let Some(visitor) = rate.visitors.enter(scope, now_ms, asked, active) else {
-            if let Some(address) = &address {
-                rate.addresses.leave(address);
-            }
-            return Err(over);
+        // A visitor without a token is known by his address alone: one count for all of them would let one stop the others.
+        let visitor = if address.is_some() && !has_token {
+            None
+        } else {
+            let Some(visitor) = rate.visitors.enter(scope, now_ms, asked, active) else {
+                if let Some(address) = &address {
+                    rate.addresses.leave(address);
+                }
+                return Err(over);
+            };
+            Some(visitor)
         };
         Ok(ActiveGuard { rate: &self.rate, visitor, address })
     }
@@ -626,7 +651,7 @@ impl Relay {
             return Err(RelayError::BadRequest("this site has no database of that name".to_string()));
         }
         let scope = visitor.scope_key();
-        let _active = self.check_limits(&scope, visitor.address, self.now_ms())?;
+        let _active = self.check_limits(&scope, !visitor.token.is_empty(), visitor.address, self.now_ms())?;
         let stmt = self.resolve(req, visitor)?;
         *told = (stmt.id.clone(), stmt.kind.word());
         self.check_write(stmt.kind, visitor)?;

@@ -30,7 +30,7 @@ use azrun::{
     bridge::{self, Link, Visit as Passed},
     forward::runs_as_code,
     http as raw,
-    plan::{Announce, Mode as AppMode},
+    plan::{Announce, Mode as AppMode, RelayLink},
     unit::Names,
 };
 
@@ -201,6 +201,13 @@ struct Known {
     /// Whether it works on folders that are thrown away with it (a preview beside a live version). `None` for an app that keeps no files, and
     /// from a runner of an earlier version.
     own_folders: Option<bool>,
+    /// The database it was started with ([`RelayLink::id`]).
+    relay: Option<String>,
+}
+
+/// Whether the runner passes a database on to an app. One of an earlier version ignores it and starts the app without.
+fn takes_a_database(link: &Link) -> Result<bool, String> {
+    link.state(None).map(|value| value["relay_links"].as_bool() == Some(true)).map_err(|note| format!("app runner: {note}"))
 }
 
 /// What the runner has for a site.
@@ -227,6 +234,7 @@ fn known(link: &Link, host: &str) -> Result<Has, String> {
             seconds: entry["seconds_in_state"].as_u64().unwrap_or(0),
             reason: entry["reason"].as_str().unwrap_or("the runner gave it up").to_string(),
             own_folders: entry["own_folders"].as_bool(),
+            relay: entry["relay"].as_str().map(str::to_string),
         })
     };
     let versions: Vec<Known> = site["versions"].as_array().map(|list| list.iter().filter_map(read).collect()).unwrap_or_default();
@@ -280,17 +288,50 @@ impl Done {
     }
 }
 
+/// The group of the app runner that goes with this proxy; `None` for a proxy whose runner is the same user (a trial, a test).
+#[must_use]
+pub fn runner_group(store: &Store) -> Option<u32> {
+    names_of(store.proxy_root()).and_then(|names| bridge::group_id(&names.user()))
+}
+
+/// The way to its database for the app of the site. While a site has a database and its relay has no door yet, the app waits: started
+/// without it, it would run on whatever it finds (a new and empty file of SQLite) until somebody starts it again.
+fn relay_for(store: &Store, shared: &Shared) -> Result<Option<RelayLink>, String> {
+    let Some(relay) = shared.relay() else {
+        return if store.relay_dir().join("config.toml").exists() { Err("app: waits for the database of the site".to_string()) } else { Ok(None) };
+    };
+    let state = || ServiceState::load(&store.relay_state_file()).map_or_else(String::new, |state| format!(": {}", state.note));
+    match (relay.app(), relay.visitors()) {
+        (Some(link), _) => Ok(Some(link.clone())),
+        // A database that the app does not reach through the relay (libSQL).
+        (None, Some(_)) => Ok(None),
+        (None, None) => Err(format!("app: waits for the database of the site{}", state())),
+    }
+}
+
 fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMode)]) -> Result<Done, String> {
     let mut done = Done::new();
     let Some(host) = wanted.first().and_then(|(site, _)| host_of(site)) else { return Ok(done) };
+    let relay = relay_for(store, shared)?;
+    let wanted_relay = relay.as_ref().map(RelayLink::id);
     let Has { versions: running, live, next } = known(link, &host)?;
-    let group = names_of(store.proxy_root()).and_then(|names| bridge::group_id(&names.user()));
+    if relay.is_some() && !running.iter().any(|known| known.relay.is_some()) && !takes_a_database(link)? {
+        return Err("app: the app runner of this server is older than the proxy and passes no database on: update it (azproxy update)".to_string());
+    }
+    let group = runner_group(store);
     if let (Some(group), Some((first, _))) = (group, wanted.first()) {
         open_the_way(store.proxy_root(), first.dir(), group)?;
     }
     for (site, mode) in wanted {
         let version = site.version;
         let have = running.iter().find(|known| known.version == version);
+        if have.is_some_and(|known| matches!(known.state.as_str(), "starting" | "ready") && known.relay != wanted_relay) {
+            // It was started with another database, or before there was one: its environment is fixed, so it starts again.
+            link.stop(&host, version).map_err(|note| format!("app runner: {note}"))?;
+            done.starting = true;
+            done.lines.push(format!("app: version {version} of {host} starts again: its database is another one"));
+            continue;
+        }
         // A preview that goes live or gets a share worked on a copy, and a version that is a preview again worked on the folders of the site:
         // announced again, it starts anew on the folders that go with what it is now.
         let beside_live = wanted.iter().any(|(other, mode)| *mode == AppMode::Live && other.version != version);
@@ -335,11 +376,7 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
         bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("app: the files of version {version} of {host} cannot be laid out for the runner: {note}"))?;
         let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
         let secrets = secrets_of(store.proxy_root(), &host, &names)?;
-        let relay_socket = {
-            let candidate = store.relay_socket(&host);
-            candidate.exists().then_some(candidate)
-        };
-        let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay_socket };
+        let call = Announce { site: host.clone(), version, dir: site.dir().to_path_buf(), mode: *mode, secrets, relay: relay.clone() };
         link.announce(&call).map_err(|note| format!("app runner: {note}"))?;
         done.starting = true;
         done.started.push(version);

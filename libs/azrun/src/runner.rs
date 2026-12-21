@@ -28,7 +28,7 @@ use crate::{
     jobs::{self, Schedule},
     logs::Logs,
     mounts,
-    plan::{Announce, Mode, Plan},
+    plan::{Announce, Mode, Plan, RelayLink},
 };
 
 /// A call that could not be done: the status and the sentence of the answer.
@@ -147,7 +147,7 @@ impl Runner {
         let has_live = site.had_live || site.live.is_some() || site.wanted_live.is_some();
         if let Some(existing) = site.versions.get(&plan.version).cloned() {
             if running(&existing) || existing.state() == State::Draining {
-                if existing.plan.dir != plan.dir || existing.plan.relay_socket != plan.relay_socket {
+                if existing.plan.dir != plan.dir || existing.plan.relay.as_ref().map(RelayLink::id) != plan.relay.as_ref().map(RelayLink::id) {
                     return Err(ApiError::new(409, format!("version {} of {} runs from {} and the call names {}: a version number names one set of files", plan.version, plan.site, existing.plan.dir.display(), plan.dir.display())));
                 }
                 // It is ending to start anew: the last call says as what.
@@ -394,25 +394,19 @@ impl Runner {
                         .collect()
                 })
                 .unwrap_or_default();
-            let relay_socket = site
-                .live
-                .and_then(|number| site.versions.get(&number))
-                .and_then(|instance| instance.plan.relay_socket.as_ref())
-                .map(|path| path.display().to_string());
-            let mut site_json = json!({
+            let site_json = json!({
                 "live": site.live,
                 "wanted_live": site.wanted_live,
                 "versions": versions,
                 "folders": folders,
                 "gate": { "places": site.shared.gate.total(), "free": site.shared.gate.free(), "waiting": site.shared.gate.waiting() },
             });
-            if let Some(socket) = relay_socket {
-                site_json["relay_socket"] = json!(socket);
-            }
             list.insert(name.clone(), site_json);
         }
         Ok(json!({
             "program": "azrun",
+            // The proxy asks before it sends an app with a database here: a runner that does not say it starts the app without one.
+            "relay_links": true,
             "version": crate::VERSION,
             "ports": { "first": self.ctx.limits.port_first, "last": self.ctx.limits.port_last, "leased": self.ctx.ports.leased() },
             "sites": list,

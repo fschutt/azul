@@ -250,6 +250,23 @@ pub fn check(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str) -> R
     })
 }
 
+/// The two halves as one text for the standard input of the server, after they were read as the server will read them.
+fn pair_text(manifest: &str, text: &str) -> Result<Vec<u8>, Failure> {
+    super::store::parse_entries(manifest, text).map_err(super::command::refused)?;
+    Ok(serde_json::json!({ "manifest": manifest, "text": text }).to_string().into_bytes())
+}
+
+/// Puts the approved statements of a site in place on the servers: `manifest` is the text of `statements.toml`, `text` the one of
+/// `statements.text.toml`. What a version of the site offers of them is said by the list in its signed package.
+///
+/// # Errors
+///
+/// As [`bind`]; a refusal when the two do not belong together.
+pub fn push_statements(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str, manifest: &str, text: &str) -> Result<Vec<OnServer<()>>, Failure> {
+    let pair = pair_text(manifest, text)?;
+    each(home, to, site, |proxy| ask(ssh, home, proxy, &["relay", "push-statements", "--site", site, "--pair", "-", "--json"], Some(&pair), None).map(|_| ()))
+}
+
 /// The approved statements of a site, without their text.
 ///
 /// # Errors
@@ -471,7 +488,9 @@ pub(super) fn command(parsed: &Parsed, env: &Env, servers: &Servers, sub: &str, 
         words.extend(["--ca", "-"]);
     }
     if sub == "push-statements" {
-        return Err(Failure::usage("relay push-statements: run it on the server (--root DIR); azproxy deploy sends the statements of a site"));
+        let (manifest, text) = super::command::pair_of(parsed, env)?;
+        input = Some(pair_text(&manifest, &text)?);
+        words.extend(["--pair", "-"]);
     }
     words.push("--json");
     let done = each(&home, servers, site, |proxy| ask(&ssh, &home, proxy, &words, input.as_deref(), Some(exit::REFUSED).filter(|_| matches!(sub, "check" | "audit"))))?;

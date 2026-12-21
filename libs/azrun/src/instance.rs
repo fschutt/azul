@@ -24,6 +24,7 @@ use serde_json::json;
 
 use crate::{
     child::{self, Spawned},
+    dbdoor::DbDoor,
     engine::{self, Engine, Line},
     gate::Gate,
     http,
@@ -100,6 +101,8 @@ pub struct Instance {
     mounts: Vec<MountPath>,
     run_dir: PathBuf,
     secrets_dir: PathBuf,
+    /// The port to the database of the site; it closes with the instance. The jobs of the version use it too.
+    _door: Option<DbDoor>,
     inner: Mutex<Live>,
     changed: Condvar,
     inflight: Mutex<usize>,
@@ -148,7 +151,15 @@ impl Instance {
     /// # Errors
     ///
     /// A sentence when a folder or a file cannot be made.
-    pub fn start(plan: Plan, ctx: &Arc<Context>, site: &Arc<SiteShared>, mounts: Vec<MountPath>) -> Result<Arc<Instance>, String> {
+    pub fn start(mut plan: Plan, ctx: &Arc<Context>, site: &Arc<SiteShared>, mounts: Vec<MountPath>) -> Result<Arc<Instance>, String> {
+        let door = match &mut plan.relay {
+            Some(relay) => {
+                let door = DbDoor::open(&ctx.ports, &relay.socket)?;
+                relay.port = Some(door.port());
+                Some(door)
+            }
+            None => None,
+        };
         let run_dir = ctx.home.join("run").join(&plan.site).join(format!("v{}", plan.version));
         mounts::make_private_dir(&run_dir.join("tmp")).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         let secrets_dir = mounts::write_secrets(&run_dir, &plan)?;
@@ -161,6 +172,7 @@ impl Instance {
             mounts,
             run_dir,
             secrets_dir,
+            _door: door,
             inner: Mutex::new(live),
             changed: Condvar::new(),
             inflight: Mutex::new(0),
@@ -367,6 +379,9 @@ impl Instance {
             "in_flight": self.in_flight(),
             "own_folders": self.on_own_folders(),
         });
+        if let Some(relay) = &self.plan.relay {
+            value["relay"] = json!(relay.id());
+        }
         if let State::Failed(why) = &live.state {
             value["reason"] = json!(why);
         }
