@@ -3896,6 +3896,37 @@
         "expect": "/src/libs/azci-tools/worker/deploy.sh",
         "mount_source": true
       }
+    },
+    {
+      "name": "wasix-gofumpt",
+      "version": "0.11.0",
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "3ffd3576875cec2ca5d8e0f6ec7d871d6fba8cb87cfb2285347fddce108fc57c",
+          "LICENSE.google": "2d36597f7117c38b006835ae7f537487207d8ec407aa9d9980794b2030cbc067"
+        }
+      },
+      "needed_by": "Go projects that check their format with gofumpt as a CI step (0.12 needs Go 1.26)",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/mvdan/gofumpt",
+        "ref": "v0.11.0",
+        "commit": "5dca7d819315c5c6338d290ad2e7847f07438693"
+      },
+      "go": {
+        "package": ".",
+        "flags": [
+          "-ldflags=-s -w -X main.version=v0.11.0"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "-version"
+        ],
+        "expect": "v0.11.0 (go1.25.5)"
+      }
     }
   ]
 }
