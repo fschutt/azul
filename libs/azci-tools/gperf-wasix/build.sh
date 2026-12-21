@@ -3,7 +3,7 @@
 # Installs gperf/bin/gperf and COPYING into $AZCI_STAGE; the row mounts the tree at /gperf. Needs: wasixcc/wasix++ on PATH, a host make.
 set -euo pipefail
 : "${AZCI_STAGE:?}"
-export WASIXCC_WASM_EXCEPTIONS=no
+export WASIXCC_WASM_EXCEPTIONS=yes   # gperf throws (arraylist.cc): the exceptions sysroot
 export WASIXCC_AUTOCONF_WORKAROUNDS=yes
 export CFLAGS="-O2 -g0 -ffile-prefix-map=$PWD=."
 export CXXFLAGS="-O2 -g0 -ffile-prefix-map=$PWD=."
