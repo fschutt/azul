@@ -135,6 +135,9 @@ pub struct SiteInfo {
     pub certificate: Option<CertificateInfo>,
     /// Why part of this row is missing (a plan or a version that cannot be read).
     pub problem: Option<String>,
+    /// The key of the publisher the site is pinned to, in hexadecimal; `None` before the first version, and from a server of an
+    /// earlier version of this program.
+    pub publisher: Option<String>,
 }
 
 fn version_of_name(name: &str) -> Option<VersionRef> {
@@ -230,6 +233,7 @@ fn collect_site(store: &Store, host: &str, now: u64) -> SiteInfo {
         follows,
         certificate,
         problem: if problems.is_empty() { None } else { Some(problems.join("; ")) },
+        publisher: crate::status::load_publisher(store).ok().flatten().map(|key| azlin_sdt::text::hex(&key)),
     }
 }
 
@@ -260,6 +264,7 @@ impl SiteInfo {
             "follows": self.follows,
             "certificate": self.certificate.as_ref().map(|one| json!({ "state": one.state, "days_left": one.days_left, "ended": one.ended, "renewal": one.renewal, "failing": one.failing })),
             "problem": self.problem,
+            "publisher": self.publisher,
         })
     }
 
@@ -286,6 +291,7 @@ impl SiteInfo {
             follows: value.get("follows").and_then(Value::as_str).map(str::to_string),
             certificate: value.get("certificate").filter(|row| row.is_object()).and_then(|row| Some(CertificateInfo { state: row.get("state")?.as_str()?.to_string(), days_left: row.get("days_left")?.as_u64()?, ended: row.get("ended")?.as_bool()?, renewal: row.get("renewal").and_then(|text| text.as_str()).map(str::to_string), failing: row.get("failing").and_then(Value::as_bool).unwrap_or(false) })),
             problem: value.get("problem").and_then(Value::as_str).map(str::to_string),
+            publisher: value.get("publisher").and_then(Value::as_str).filter(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())).map(str::to_string),
         })
     }
 
@@ -935,13 +941,13 @@ mod remote_list {
         stalwart_plan::{sh_quote, values},
     };
 
-    use super::{read_server_json, ProxySites};
+    use super::ProxySites;
     use crate::{
         home::{split_login, Home},
         networks,
         remote::{pick, trust_host, Remote, SCRIPT_SECONDS},
         store::Store,
-        unit::{Instance, BINARY_PATH},
+        unit::Instance,
     };
 
     /// Which proxies to ask.
@@ -994,18 +1000,22 @@ mod remote_list {
     /// The script that asks the proxy of the instance for its sites, as the user it runs as.
     #[must_use]
     pub fn list_script(instance: &Instance, site: Option<&str>) -> String {
-        let (root, user) = (instance.root(), instance.user());
         let only = site.map_or_else(String::new, |host| format!(" --site {}", sh_quote(host)));
         format!(
             "set -u\n\
-             if [ \"$(id -u)\" = 0 ]; then AS='runuser -u {user} --'; else AS='sudo -n -u {user}'; fi\n\
-             BIN={BINARY_PATH}\nROOT={root}\n\
+             {as_line}\
+             BIN={binary}\nROOT={root}\n\
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
              RC=0\n\
-             OUT=$($AS \"$BIN\" site list --root \"$ROOT\" --json{only} 2>&1) || RC=$?\n\
+             ERRF=$(mktemp) || ERRF=/dev/null\n\
+             OUT=$($AS \"$BIN\" site list --root \"$ROOT\" --json{only} 2>\"$ERRF\") || RC=$?\n\
              echo \"AZ-RC=$RC\"\n\
-             printf 'AZ-JSON=%s\\n' \"$(printf '%s' \"$OUT\" | tr -d '\\n')\"\n",
-            root = sh_quote(&root),
+             printf 'AZ-JSON=%s\\n' \"$(printf '%s' \"$OUT\" | tr -d '\\n')\"\n\
+             printf 'AZ-ERR=%s\\n' \"$(head -c 2000 \"$ERRF\" | tr '\\n' ' ')\"\n\
+             [ \"$ERRF\" = /dev/null ] || rm -f -- \"$ERRF\"\n",
+            root = instance.root_word(),
+            as_line = instance.as_line(),
+            binary = instance.binary(),
         )
     }
 
@@ -1020,9 +1030,20 @@ mod remote_list {
         let output = remote.run_ok(&list_script(&record.server()?, None), SCRIPT_SECONDS, "listing the sites")?;
         let code = pick(&output, "AZ-RC").and_then(|text| text.parse::<i32>().ok()).unwrap_or(1);
         let json = values(&output.stdout, "AZ-JSON", ANSWER_MAX).into_iter().next().unwrap_or("");
+        let said = values(&output.stdout, "AZ-ERR", ANSWER_MAX).into_iter().next().unwrap_or("").trim();
+        answer_of(code, json, said)
+    }
+
+    /// The sites from the answer of [`list_script`]: the JSON on the standard output when the program ended well (a line on its
+    /// standard error, such as a warning of the loader, is not part of it and is named only when the JSON does not read), else
+    /// the words of its standard error.
+    pub(crate) fn answer_of(code: i32, json: &str, said: &str) -> Result<Vec<super::SiteInfo>, Failure> {
         match code {
-            0 => read_server_json(json),
-            _ => Err(Failure::new(exit::FAILED, "site-list", format!("the proxy said: {}", if json.is_empty() { "nothing" } else { json }))),
+            0 => super::read_server_json(json).map_err(|failure| if said.is_empty() { failure } else { Failure::new(failure.exit, &failure.code, format!("{}; the program also said: {said}", failure.message)) }),
+            _ => {
+                let words = [said, json].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join("; ");
+                Err(Failure::new(exit::FAILED, "site-list", format!("the proxy said: {}", if words.is_empty() { "nothing" } else { &words })))
+            }
         }
     }
 

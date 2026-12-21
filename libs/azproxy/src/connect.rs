@@ -178,9 +178,16 @@ pub(crate) mod remote_connect {
     use crate::{
         home::{split_login, Home},
         random::hex_token,
-        remote::{pick, picked_site, privilege_line, site_fragment, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
-        unit::{Instance, BINARY_PATH},
+        remote::{pick, picked_site, site_fragment, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
+        unit::{Instance, Mode},
     };
+
+    /// For a service of the user: the place names the drive file under `$HOME` (the folder of the proxy is in the home of the user),
+    /// and the proxy reads it as a path, so the script writes the home into it. `&`, `|` and `\\` of the home are escaped for sed.
+    pub(crate) static HOME_IN_PLACE: &str = r#"H=$(printf '%s' "$HOME" | sed 's/[\\&|]/\\&/g')
+sed "s|\$HOME/|$H/|g" "$TMP/place" > "$TMP/place.home"
+mv -f "$TMP/place.home" "$TMP/place"
+"#;
 
     /// The script: the files arrive in the text itself (the standard input of `sh -s`, never an
     /// argument), each inside a here-document whose end marker is a random word that is not in the text.
@@ -189,7 +196,7 @@ pub(crate) mod remote_connect {
     ///
     /// A failure (1) when the random source does not answer, a usage failure (64) for a site that is no host name.
     pub fn connect_script(bundle: &Bundle, site: Option<&str>, instance: &Instance, rng: &mut dyn Rng) -> Result<String, Failure> {
-        let (root, user, service, config) = (instance.root(), instance.user(), instance.service(), instance.config_flag());
+        let (root, service, config) = (instance.root(), instance.service(), instance.config_flag());
         let chosen = site_fragment(site)?;
         let place = bundle.place.to_text();
         let marker = |payload: &str, rng: &mut dyn Rng| -> Result<String, Failure> {
@@ -201,11 +208,15 @@ pub(crate) mod remote_connect {
             }
         };
         let mut script = format!(
-            "set -eu\n{privilege}ROOT={root}\nBIN={BINARY_PATH}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}{FILE_FUNCTIONS}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\naz_dir \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/state\"\n",
-            privilege = privilege_line(&user),
+            "set -eu\n{privilege}ROOT={root}\nBIN={binary}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}{FILE_FUNCTIONS}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\naz_dir \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/state\"\n",
+            privilege = instance.privilege(),
+            binary = instance.binary(),
         );
         let word = marker(&place, rng)?;
         script.push_str(&format!("cat > \"$TMP/place\" <<'{word}'\n{place}{word}\n"));
+        if instance.mode() == Mode::User {
+            script.push_str(HOME_IN_PLACE);
+        }
         if let Some(json) = &bundle.drive_json {
             let word = marker(json, rng)?;
             script.push_str(&format!("cat > \"$TMP/drive\" <<'{word}'\n{}\n{word}\n", json.as_str()));
@@ -214,13 +225,14 @@ pub(crate) mod remote_connect {
         script.push_str(&format!(
             "az_put 0600 \"$ROOT/sites/$SITE/place.txt\" < \"$TMP/place\"\n\
              az_rm \"$ROOT/sites/$SITE/state/seen.txt\" \"$ROOT/sites/$SITE/state/status.txt\"\n\
-             $SUDO systemctl restart {service}\n\
+             {systemctl} restart {service}\n\
              LINE=''\n\
              for _ in $(seq 1 30); do\n  LINE=$($AS \"$BIN\" status{config} --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^state  *//p' | head -n 1) || true\n  case \"$LINE\" in 'no look yet'|'') sleep 1 ;; *) break ;; esac\ndone\n\
              echo \"AZ-STATUS=$LINE\"\n\
              echo \"AZ-NOTE=$($AS \"$BIN\" status{config} --root \"$ROOT\" --site \"$SITE\" | sed -n 's/^note  *//p' | head -n 1)\"\n\
              echo \"AZ-SITE=$SITE\"\n\
-             echo 'AZ-STATE=changed'\n"
+             echo 'AZ-STATE=changed'\n",
+            systemctl = instance.systemctl(),
         ));
         Ok(script)
     }

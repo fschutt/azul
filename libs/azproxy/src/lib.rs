@@ -30,6 +30,8 @@ pub mod appcache;
 pub mod args;
 pub mod bring;
 pub mod builds;
+pub mod catchup;
+pub mod check;
 pub mod certs;
 pub mod cli;
 pub mod clock;
@@ -51,6 +53,8 @@ pub mod http;
 pub mod app_install;
 #[cfg(feature = "install")]
 pub mod install;
+#[cfg(feature = "install")]
+pub mod server_program;
 pub mod issue;
 pub mod keychain;
 pub mod lan;
@@ -70,6 +74,8 @@ pub mod packager;
 pub mod pages;
 pub mod plan;
 pub mod place;
+pub mod serving;
+pub mod pool;
 pub mod position;
 pub mod proxy_protocol;
 pub mod proxylist;
@@ -96,6 +102,7 @@ pub mod strict;
 pub mod sync;
 pub mod tls;
 pub mod unit;
+pub mod unknown;
 
 #[cfg(test)]
 #[path = "ca_test.rs"]

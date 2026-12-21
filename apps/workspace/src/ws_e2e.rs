@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 267] = [
+pub(crate) static SCENES: [&str; 277] = [
     "overview",
     "servers",
     "server-detail",
@@ -189,6 +189,16 @@ pub(crate) static SCENES: [&str; 267] = [
     "sheet-page-versions",
     "sheet-page-remove",
     "sheet-pages-vm-add",
+    "page-connect-card",
+    "sheet-page-connect-domain",
+    "sheet-page-connect-token",
+    "sheet-page-connect-target",
+    "sheet-page-connect-progress",
+    "sheet-page-connect-red",
+    "sheet-page-connect-again",
+    "sheet-page-connect-provider-key",
+    "sheet-page-connect-served",
+    "sheet-page-connect-no-owner-key",
     "mail-sending",
     "mail-sending-open",
     "mail-sending-shut",
@@ -339,6 +349,7 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Networks(sheet) => crate::ws_networks::name(sheet),
         Sheet::Deploy(sheet) => crate::ws_deploy::name(sheet),
         Sheet::Mesh(sheet) => crate::ws_mesh::name(sheet),
+        Sheet::PageConnect(sheet) => crate::ws_connect::name(sheet),
     }
 }
 
@@ -397,6 +408,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.networks_ui = crate::ws_networks::NetworksUi::default();
     ws.deploy_ui = crate::ws_deploy::DeployUi::default();
     ws.mesh_ui = crate::ws_mesh::MeshUi::default();
+    ws.connect_ui = crate::ws_connect::ConnectUi::default();
     ws.outbox.clear();
     ws.onboarding_open = false;
     ws.unreadable = None;

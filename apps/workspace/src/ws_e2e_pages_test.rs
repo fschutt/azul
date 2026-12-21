@@ -101,3 +101,43 @@ fn the_link_scene_text_is_made_up_and_never_a_real_link() {
     assert!(MADE_UP_LINK.starts_with("https://view.example.org/"));
     assert!(MADE_UP_LINK.ends_with(&"1".repeat(64)));
 }
+
+#[test]
+fn the_connect_scenes_walk_the_shop_through_the_sheets() {
+    for (name, sheet) in [
+        ("page-connect-card", "page"),
+        ("sheet-page-connect-domain", "page-connect-domain"),
+        ("sheet-page-connect-token", "page-connect-credentials"),
+        ("sheet-page-connect-target", "page-connect-target"),
+        ("sheet-page-connect-progress", "page-connect-progress"),
+        ("sheet-page-connect-red", "page-connect-progress"),
+        ("sheet-page-connect-again", "page-connect-progress"),
+        ("sheet-page-connect-provider-key", "page-connect-credentials"),
+        ("sheet-page-connect-served", "page-connect-progress"),
+        ("sheet-page-connect-no-owner-key", "page-connect-progress"),
+    ] {
+        let mut ws = window();
+        scene(&mut ws, name).expect("a scene");
+        assert_eq!(state(&ws)["sheet"], sheet, "{name}");
+    }
+    let mut ws = window();
+    scene(&mut ws, "sheet-page-connect-domain").expect("a scene");
+    assert_eq!(ws.connect_ui.found.as_ref().and_then(|f| f.provider.as_deref()), Some("Cloudflare"));
+    let done = |ws: &Ws| ws.connect_ui.rows.iter().filter(|row| **row == crate::ws_connect::Row::Done).count();
+    scene(&mut ws, "sheet-page-connect-progress").expect("a scene");
+    assert_eq!(done(&ws), 5);
+    scene(&mut ws, "sheet-page-connect-red").expect("a scene");
+    assert_eq!(done(&ws), 3);
+    assert!(matches!(ws.connect_ui.rows[3], crate::ws_connect::Row::Failed(_)));
+    scene(&mut ws, "sheet-page-connect-again").expect("a scene");
+    assert_eq!(done(&ws), 5);
+    scene(&mut ws, "sheet-page-connect-provider-key").expect("a scene");
+    assert_eq!(ws.connect_ui.way(), Some(azworkspace_core::connect::Way::Provider(azworkspace_core::providers::ProviderId::Hetzner)));
+    assert!(!ws.connect_ui.key_saved);
+    scene(&mut ws, "sheet-page-connect-served").expect("a scene");
+    assert_eq!(done(&ws), 5);
+    assert!(ws.connect_ui.served);
+    scene(&mut ws, "sheet-page-connect-no-owner-key").expect("a scene");
+    assert_eq!(done(&ws), 3);
+    assert!(matches!(&ws.connect_ui.rows[3], crate::ws_connect::Row::Failed(stop) if stop.fix == azworkspace_core::connect::ConnectFix::ImportKey));
+}

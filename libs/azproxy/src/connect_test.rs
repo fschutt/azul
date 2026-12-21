@@ -112,18 +112,35 @@ mod remote {
 
     use super::*;
     use crate::{
-        connect::remote_connect::{connect_remote, connect_script},
+        connect::remote_connect::{connect_remote, connect_script, HOME_IN_PLACE},
         home::{Home, ProxyRecord},
         scripted::{output, Scripted},
         unit::Instance,
     };
 
     fn record() -> ProxyRecord {
-        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None }
+        ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System }
     }
 
     fn folder_bundle(object: &str) -> Bundle {
         Bundle { place: Place { source: Source::Folder("/srv/drive".into()), object: object.to_string(), publisher: None }, drive_json: None, drive: None }
+    }
+
+    #[test]
+    fn a_service_of_the_user_gets_its_home_written_into_the_place_and_one_of_the_system_does_not() {
+        let user = Instance::default().in_mode(crate::unit::Mode::User);
+        let script = connect_script(&folder_bundle("a.sdt"), Some("pages.test"), &user, &mut SeqRng::new(&[0xab; 64])).unwrap();
+        assert!(script.contains(HOME_IN_PLACE) && script.contains("systemctl --user restart azproxy.service") && script.contains("BIN=$HOME/.local/bin/azproxy"), "{script}");
+        assert!(script.find(HOME_IN_PLACE).unwrap() < script.find("az_put 0600 \"$ROOT/sites/$SITE/place.txt\"").unwrap(), "{script}");
+        assert!(!connect_script(&folder_bundle("a.sdt"), Some("pages.test"), &Instance::default(), &mut SeqRng::new(&[0xab; 64])).unwrap().contains("place.home"));
+        // The lines run: a home with the characters sed reads as its own is written as it is.
+        let dir = azul_storage::testing::TempDir::new("home-in-place");
+        std::fs::write(dir.path().join("place"), "azproxy-place 1\nlink $HOME/.local/share/azproxy/sites/a/drive.json\n").unwrap();
+        let home = "/home/a&b|c\\d";
+        let ran = std::process::Command::new("sh").arg("-c").arg(HOME_IN_PLACE).env("TMP", dir.path()).env("HOME", home).status().unwrap();
+        assert!(ran.success());
+        let text = std::fs::read_to_string(dir.path().join("place")).unwrap();
+        assert_eq!(text, format!("azproxy-place 1\nlink {home}/.local/share/azproxy/sites/a/drive.json\n"));
     }
 
     #[test]
@@ -283,7 +300,7 @@ mod instance {
     fn connecting_an_instance_sends_its_names_and_keeps_its_name_in_the_record() {
         let dir = TempDir::new("azproxy-connect");
         let home = Home::new(dir.path());
-        home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8081, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: Some("two".to_string()) }).unwrap();
+        home.save_record(&ProxyRecord { name: "web".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "0.0.0.0".to_string(), port: 8081, bridge_public: vec![4; 32], version: "azproxy_0.1.0".to_string(), object: None, drive: None, publisher: None, instance: Some("two".to_string()), peer_port: None, mode: crate::unit::Mode::System }).unwrap();
         let ssh = Scripted::new(1).answering(vec![output(0, "AZ-STATUS=serving, version 1, looked 0 s ago\nAZ-STATE=changed\n", "")]);
         pin(&home.known_hosts(), &ssh.key).unwrap();
         connect_remote(&ssh, &home, "web", Some("pages.test"), &bundle(), &mut azul_crypto::rng::OsRng, &mut Vec::new(), &mut Vec::new()).unwrap();

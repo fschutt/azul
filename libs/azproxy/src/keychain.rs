@@ -26,7 +26,7 @@ use azdrive_cli::tools::{
     perm,
 };
 use azlin_sdt::{
-    custody::{self, Custody, KeyShelf, ShelfError, OWNER_ITEM, OWNER_SERVICE},
+    custody::{self, Custody, KeyShelf, ShelfError},
     keys::MAX_KEY_FILE_BYTES,
     OwnerKeys, Suite,
 };
@@ -35,6 +35,11 @@ use azul_storage::keyring::{KeyringError, KeyringStore};
 use zeroize::Zeroizing;
 
 use crate::home::Home;
+
+/// The service of the owner's keys in a keyring (`io.azlin.azproxy`) and the item of the owner key: the owner key and the control key
+/// ([`CONTROL_ITEM`]) are its items. A program that hands azproxy its own keyring ([`Keychain::in_keyring`]) opens it under
+/// this service, so the command line and that program share the keys.
+pub use azlin_sdt::custody::{OWNER_ITEM, OWNER_SERVICE};
 
 /// The commands that reach for the owner's keys: the key that signs pages (`package`, `deploy`, `connect`) and the
 /// control key that signs records (`control-key`, `site`, `set`, `deploy`, `preview`, `rollback`), and `install`, which hands the
@@ -114,7 +119,7 @@ impl Keychain {
 
     /// The keyring of the system for a command the person typed: its gate is open from the start, because the
     /// whole run is one explicit action. Nothing is asked of the system here.
-    #[cfg(feature = "keyring")]
+    #[cfg(any(feature = "keyring", feature = "keyring-static"))]
     #[must_use]
     pub fn for_command(why: &'static str) -> Keychain {
         let keyrings = azul_storage_azul::azul_keyring::AppKeyrings::opened_in(OWNER_SERVICE, why);
@@ -123,7 +128,7 @@ impl Keychain {
 
     /// The keyring of the system behind a gate that stays closed: it answers `Deferred` to every call and asks
     /// the system nothing. For a caller that holds a keychain and has not run a command of the person yet.
-    #[cfg(feature = "keyring")]
+    #[cfg(any(feature = "keyring", feature = "keyring-static"))]
     #[must_use]
     pub fn closed(why: &'static str) -> Keychain {
         // The background keyring, not the person's: the person's keyring opens the gate with its first call, which is
@@ -138,7 +143,7 @@ impl Keychain {
     /// feature `keyring` has the file.
     #[must_use]
     pub fn of_this_build(arguments: &[String]) -> Keychain {
-        #[cfg(feature = "keyring")]
+        #[cfg(any(feature = "keyring", feature = "keyring-static"))]
         {
             if needs_owner_key(arguments) {
                 Keychain::for_command("an azproxy command that needs the owner key")
@@ -146,7 +151,7 @@ impl Keychain {
                 Keychain::closed("an azproxy command that needs no key")
             }
         }
-        #[cfg(not(feature = "keyring"))]
+        #[cfg(not(any(feature = "keyring", feature = "keyring-static")))]
         {
             let _ = arguments;
             Keychain::files()
@@ -207,10 +212,63 @@ impl Keychain {
 }
 
 impl Keychain {
+    /// Whether this computer has an owner key, without making one and without moving it: the entry of the keyring, else
+    /// (the keyring has none, or this computer has no keyring) the file of the first version in `home`. For a program
+    /// that asks before it runs a command that would make the key (`deploy` of a folder packages it with `create`).
+    ///
+    /// # Errors
+    ///
+    /// The keyring did not answer: (77) the person declined its prompt, (1) it is closed or failed.
+    pub fn has_owner_key(&self, home: &Home) -> Result<bool, Failure> {
+        let file = home.owner_key_file();
+        let Some(store) = &self.store else { return Ok(file.is_file()) };
+        match Ring(store.as_ref()).get() {
+            Ok(Some(_)) => Ok(true),
+            Ok(None) | Err(ShelfError::Unavailable) => Ok(file.is_file()),
+            Err(error) => Err(failure(Custody::Shelf(error))),
+        }
+    }
+
+    /// Keeps the owner key `text` (the text of a key file, as pasted: the line ends may be spaces) in the keyring. It is
+    /// checked first; the same key again changes nothing. Never a file.
+    ///
+    /// # Errors
+    ///
+    /// (78) the text is no owner key, or the keyring holds a different one (nothing is changed); (1) there is no keyring,
+    /// or it does not keep the key; (77) the person declined its prompt.
+    pub fn import_owner_key(&self, text: &str) -> Result<(), Failure> {
+        let Some(store) = &self.store else { return Err(failure(Custody::Shelf(ShelfError::Unavailable))) };
+        if text.len() > MAX_KEY_FILE_BYTES {
+            return Err(Failure::config("owner-key", format!("this is no owner key: a key file is at most {MAX_KEY_FILE_BYTES} bytes")));
+        }
+        // the words in pairs, one pair a line: `azproxy-owner-key 1`, `suite 3`, `root HEX`, ... The text never grows past
+        // its capacity, so no copy of it is left behind unwiped.
+        let mut lines = Zeroizing::new(String::with_capacity(text.len() + 1));
+        for (at, word) in text.split_whitespace().enumerate() {
+            if at > 0 {
+                lines.push(if at % 2 == 0 { '\n' } else { ' ' });
+            }
+            lines.push_str(word);
+        }
+        lines.push('\n');
+        let keys = OwnerKeys::from_text(&lines).map_err(|error| Failure::config("owner-key", format!("this is no owner key: {}", error.detail)))?;
+        let ring = Ring(store.as_ref());
+        match ring.get() {
+            Ok(Some(there)) if *there == *keys.to_text() => return Ok(()),
+            Ok(Some(_)) => {
+                return Err(Failure::config("owner-key-twice", format!("the keyring of this computer holds a different owner key (service {OWNER_SERVICE}, item {OWNER_ITEM}). Nothing was changed")));
+            }
+            Ok(None) => {}
+            Err(error) => return Err(failure(Custody::Shelf(error))),
+        }
+        custody::keep(&ring, &keys).map_err(failure)
+    }
+
     /// The control key that signs records. With `create` it is made when there is none.
     ///
-    /// With a keyring it is the entry `control-key` of the service of the owner key. Without one, or on a computer whose
-    /// system has none, it is the file `control.key` of the home folder (mode 0600).
+    /// With a keyring it is the entry `control-key` of the service of the owner key; a `control.key` file found while the
+    /// entry is empty moves into it, as the owner key does. Without a keyring, or on a computer whose system has none, it is
+    /// the file `control.key` of the home folder (mode 0600).
     ///
     /// # Errors
     ///
@@ -223,14 +281,20 @@ impl Keychain {
             None => control_file_text(&file, create)?,
             Some(store) => match store.get(CONTROL_ITEM) {
                 Ok(Some(text)) => Zeroizing::new(text),
+                Ok(None) if file.is_file() => {
+                    let text = read_text(&file)?;
+                    crate::records::secret_from_text(&text).map_err(|refusal| Failure::config("control-key", format!("the control key in {} is damaged and was left as it is: {refusal}", file.display())))?;
+                    keep_control(store.as_ref(), &text)?;
+                    match fs::remove_file(&file) {
+                        Ok(()) => notes.push(format!("the control key moved from {} into the keyring of this computer (service {OWNER_SERVICE}, item {CONTROL_ITEM}); the file is removed", file.display())),
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(Failure::io(&file.display().to_string(), &error)),
+                    }
+                    text
+                }
                 Ok(None) if create => {
                     let text = new_control_text()?;
-                    store.set(CONTROL_ITEM, &text).map_err(|error| failure(Custody::Shelf(shelf_error(error))))?;
-                    match store.get(CONTROL_ITEM) {
-                        Ok(Some(back)) if back == *text => {}
-                        Ok(_) => return Err(Failure::new(exit::FAILED, "keyring-not-kept", "the keyring took the control key and did not give it back, so it was not kept")),
-                        Err(error) => return Err(failure(Custody::Shelf(shelf_error(error)))),
-                    }
+                    keep_control(store.as_ref(), &text)?;
                     text
                 }
                 Ok(None) => return Err(no_control_key()),
@@ -243,6 +307,16 @@ impl Keychain {
         };
         let keys = crate::records::secret_from_text(&text).map_err(|refusal| Failure::config("control-key", format!("the control key is damaged and was left as it is: {refusal}")))?;
         Ok(HeldControl { keys, notes })
+    }
+}
+
+/// Keeps the control key `text` in the keyring and reads it back.
+fn keep_control(store: &dyn KeyringStore, text: &str) -> Result<(), Failure> {
+    store.set(CONTROL_ITEM, text).map_err(|error| failure(Custody::Shelf(shelf_error(error))))?;
+    match store.get(CONTROL_ITEM) {
+        Ok(Some(back)) if back == text => Ok(()),
+        Ok(_) => Err(Failure::new(exit::FAILED, "keyring-not-kept", "the keyring took the control key and did not give it back, so it was not kept")),
+        Err(error) => Err(failure(Custody::Shelf(shelf_error(error)))),
     }
 }
 

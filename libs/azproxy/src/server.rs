@@ -125,10 +125,19 @@ impl Stop {
     /// Asks the listener to stop; it does after the connection it is waiting for (this one wakes it).
     pub fn stop(&self) {
         self.flag.store(true, Ordering::SeqCst);
-        let wake = if self.addr.ip().is_unspecified() { SocketAddr::new(if self.addr.is_ipv4() { IpAddr::from([127, 0, 0, 1]) } else { IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1]) }, self.addr.port()) } else { self.addr };
-        let _ = TcpStream::connect_timeout(&wake, Duration::from_secs(2));
+        wake(self.addr);
     }
 }
+
+/// Connects to a listener once, so that a thread that waits in its `accept` sees the flag of [`Stop`].
+fn wake(addr: SocketAddr) {
+    let to = if addr.ip().is_unspecified() { SocketAddr::new(if addr.is_ipv4() { IpAddr::from([127, 0, 0, 1]) } else { IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1]) }, addr.port()) } else { addr };
+    let _ = TcpStream::connect_timeout(&to, Duration::from_secs(2));
+}
+
+/// The threads that accept the connections of one listener at most (each takes the next connection the system hands out; one thread
+/// alone tops out at a few ten thousand new connections a second).
+pub const MOST_ACCEPTORS: usize = 4;
 
 /// What a listener speaks.
 #[derive(Clone)]
@@ -163,6 +172,10 @@ pub struct Server {
     /// The refused connections whose rest of a request is still being read and thrown away.
     draining: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
+    /// The threads that answer the connections ([`crate::pool`]).
+    pool: Arc<crate::pool::Pool>,
+    /// The self-check of the page for a host that no site here serves ([`crate::unknown`]).
+    host_check: Arc<crate::unknown::HostCheck>,
 }
 
 /// How many refused connections are read to their end at once.
@@ -392,11 +405,18 @@ impl Write for Wire {
     }
 }
 
-/// Reads the head of a request. What the client sent after the head (the start of a body) is put in `rest`.
-fn read_head(wire: &mut Wire, limits: &Limits, rest: &mut Vec<u8>) -> Result<Vec<u8>, HeadError> {
-    let deadline = Instant::now() + Duration::from_secs(limits.read_seconds);
-    let mut buffer: Vec<u8> = Vec::with_capacity(1024);
-    let mut chunk = [0u8; 1024];
+/// The seconds a kept connection waits for the start of its next request.
+pub const KEEP_ALIVE_SECONDS: u64 = 5;
+/// The requests one connection carries at most; the response to the last one closes it.
+pub const MOST_REQUESTS_PER_CONNECTION: usize = 1000;
+
+/// Reads the head of a request within `seconds`. `rest` holds what the client sent after the head before (the next request of a
+/// client that sends them one after the other); it is read first, and what comes after this head is put back in it.
+fn read_head(wire: &mut Wire, limits: &Limits, rest: &mut Vec<u8>, seconds: u64) -> Result<Vec<u8>, HeadError> {
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    let mut buffer: Vec<u8> = std::mem::take(rest);
+    buffer.reserve(1024);
+    let mut chunk = [0u8; 4096];
     let mut seen = 0usize;
     loop {
         if proxy_protocol::is_header(&buffer) {
@@ -424,11 +444,15 @@ fn read_head(wire: &mut Wire, limits: &Limits, rest: &mut Vec<u8>) -> Result<Vec
 
 /// The answer of the redirect listener to a request that was understood: a 308 for the host of a site that has a
 /// certificate that names it, a 503 for a site that has none yet, a 421 for every other host.
-fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, acme: Option<&Responder>, lists: Option<&Path>, request: &http::Request, now: u64) -> http::Response {
+fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, acme: Option<&Responder>, lists: Option<&Path>, request: &http::Request, nobody: &Nobody<'_>, now: u64) -> http::Response {
     // The signed proxy list of a network, for the peers of this server: the same text for any host (it is checked by its signature).
     if let (Some(root), http::Method::Get) = (lists, request.method) {
         if let Some(found) = crate::proxylist::answer(root, &request.path) {
             return found.map_or_else(|| http::plain(404, "not found", now), |text| http::list_answer(&text, now));
+        }
+        // A peer of a network that asks which versions are live here, or for the signed file of one ([`crate::catchup`]).
+        if let Some(found) = crate::catchup::answer(&crate::store::Store::new(root), &request.path, nobody.client, &mut azul_crypto::rng::OsRng, now) {
+            return found;
         }
     }
     if let (Some(responder), http::Method::Get) = (acme, request.method) {
@@ -442,7 +466,7 @@ fn redirect(sites: &Sites, certificates: &Certificates, https_port: u16, acme: O
         }
     }
     let Some(host) = request.host.as_deref().filter(|host| sites.get(host).is_some()) else {
-        return http::plain(421, "this host is not served here", now);
+        return nobody.page(request.host.as_deref(), now);
     };
     if certificates.get(host).is_some_and(|loaded| loaded.names_host(host)) {
         http::redirect_to_https(host, https_port, request, now)
@@ -490,25 +514,52 @@ fn from_site(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u
 }
 
 /// The answer of the plain listener: the site the `Host` names (or the only site), a 421 otherwise.
-fn plain_site(sites: &Sites, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
+fn plain_site(sites: &Sites, request: &http::Request, visit: &Visit<'_>, nobody: &Nobody<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     match sites.route_plain(request.host.as_deref()) {
         Route::Site(shared) => from_site(&shared, request, visit, now),
         Route::Nobody => (http::respond(None, request, now), None),
-        Route::Foreign => (http::plain(421, "this host is not served here", now), None),
+        Route::Foreign => (nobody.page(request.host.as_deref(), now), None),
+    }
+}
+
+/// What the answer for a host that no site here serves needs: the self-check, the addresses of the connection, how it came in.
+struct Nobody<'a> {
+    check: &'a crate::unknown::HostCheck,
+    local: Option<SocketAddr>,
+    client: Option<IpAddr>,
+}
+
+impl Nobody<'_> {
+    fn asked<'h>(&self, host: Option<&'h str>, reached: crate::unknown::Reached, now: u64) -> crate::unknown::Asked<'h> {
+        crate::unknown::Asked { host, reached, local: self.local.map(|address| address.ip()), client: self.client, now }
+    }
+
+    /// The page over plain HTTP.
+    fn page(&self, host: Option<&str>, now: u64) -> http::Response {
+        let port = self.local.map_or(0, |address| address.port());
+        crate::unknown::page(self.check, &self.asked(host, crate::unknown::Reached::Plain(port), now))
+    }
+
+    /// The 421 over HTTPS.
+    fn tls(&self, host: Option<&str>, sni_matched: bool, now: u64) -> http::Response {
+        crate::unknown::tls_text(&self.asked(host, crate::unknown::Reached::Tls { sni_matched }, now))
     }
 }
 
 /// The answer on HTTPS: the site of the name the handshake used, if the `Host` of the request is that name.
-fn tls_site(sites: &Sites, server_name: Option<&str>, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
+fn tls_site(sites: &Sites, server_name: Option<&str>, request: &http::Request, visit: &Visit<'_>, nobody: &Nobody<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     let Some(name) = server_name else {
-        return (http::plain(421, "this host is not served here", now), None);
+        return (nobody.tls(request.host.as_deref(), false, now), None);
     };
-    if request.host.as_deref().is_some_and(|host| host != name) {
-        return (http::plain(421, "this host is not served on this connection: the certificate is for another name", now), None);
+    if let Some(host) = request.host.as_deref().filter(|host| *host != name) {
+        if sites.get(host).is_some() {
+            return (http::plain(421, &format!("{host} is served here, on a connection of its own: this connection was made for {name} (the name of the handshake, SNI), and its certificate is for that name"), now), None);
+        }
+        return (nobody.tls(Some(host), false, now), None);
     }
     match sites.get(name) {
         Some(shared) => from_site(&shared, request, visit, now),
-        None => (http::plain(421, "this host is not served here", now), None),
+        None => (nobody.tls(Some(name), true, now), None),
     }
 }
 
@@ -531,9 +582,10 @@ fn behind_balancer(stream: &TcpStream, counts: &Arc<AddressCounts>, limits: &Lim
 
 /// Answers one connection. `behind` is the count of the addresses of this listener when the connection comes from a balancer
 /// (`proxy-from`): it starts with a PROXY header, which is read here, and the address in it is counted here.
-fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock: &Clock, behind: Option<&Arc<AddressCounts>>) {
+fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock: &Clock, behind: Option<&Arc<AddressCounts>>, check: &crate::unknown::HostCheck) {
     let _ = stream.set_nodelay(true);
     let mut address = stream.peer_addr().ok().map(|peer| peer.ip());
+    let local = stream.local_addr().ok();
     let now = clock();
     let _ = stream.set_write_timeout(Some(Duration::from_secs(limits.write_seconds)));
     let mut early = None;
@@ -559,43 +611,63 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
         _ => Wire::Plain(stream),
     };
     let mut rest = Vec::new();
-    let head = match early {
-        Some(response) => Err(HeadError::Early(response)),
-        None => read_head(&mut wire, limits, &mut rest),
-    };
-    // A request for the app of a site goes to the runner, whatever its method; the files of the version are answered below.
-    if let Ok(head) = &head {
-        if let Some(claim) = crate::app::claims(head, mode, sites, server_name.as_deref(), now) {
-            crate::app::serve(&claim, head, rest, &mut wire, address, mode.is_tls(), limits.read_seconds, now);
-            wire.finish();
+    // The write timeout the socket has now, kept from one response to the next so that it is set again only when it changes.
+    let mut set = None;
+    let mut served = 0usize;
+    loop {
+        let now = if served == 0 { now } else { clock() };
+        // The first request has `read-seconds`; the next one has to start within the keep-alive time, or the connection closes.
+        let wait = if served == 0 { limits.read_seconds } else { limits.read_seconds.min(KEEP_ALIVE_SECONDS) };
+        let head = match early.take() {
+            Some(response) => Err(HeadError::Early(response)),
+            None => read_head(&mut wire, limits, &mut rest, wait),
+        };
+        // A request for the app of a site goes to the runner, whatever its method; the files of the version are answered below.
+        if let Ok(head) = &head {
+            if let Some(claim) = crate::app::claims(head, mode, sites, server_name.as_deref(), now) {
+                crate::app::serve(&claim, head, std::mem::take(&mut rest), &mut wire, address, mode.is_tls(), limits.read_seconds, now);
+                wire.finish();
+                return;
+            }
+        }
+        let mut keep = false;
+        let (mut response, site) = match head {
+            // The client closed, or said nothing in time (after a response that kept the connection open, the normal end).
+            Err(HeadError::Gone) => return,
+            Err(HeadError::TooLarge) => (http::plain(431, "the request head is too long", now), None),
+            Err(HeadError::ProxyHeader) => (http::plain(400, "this connection starts with a PROXY protocol header, and its address is not in proxy-from: list the address of the balancer in proxy-from, or turn the header off at the balancer", now), None),
+            Err(HeadError::Early(response)) => (response, None),
+            Ok(head) => match http::parse(&head) {
+                Ok(request) => {
+                    keep = request.keep_alive && served + 1 < MOST_REQUESTS_PER_CONNECTION;
+                    let extras = http::extras(&head);
+                    let visit = Visit { address, extras: &extras, secure: mode.is_tls() };
+                    let nobody = Nobody { check, local, client: address };
+                    match mode {
+                        Mode::Redirect { https_port, certificates, acme, lists } => (redirect(sites, certificates, *https_port, acme.as_deref(), lists.as_deref().map(PathBuf::as_path), &request, &nobody, now), None),
+                        Mode::Tls { .. } => tls_site(sites, server_name.as_deref(), &request, &visit, &nobody, now),
+                        Mode::Plain => plain_site(sites, &request, &visit, &nobody, now),
+                    }
+                }
+                Err(refusal) => (http::refuse(&refusal, now), None),
+            },
+        };
+        if mode.is_tls() {
+            http::add_hsts(&mut response);
+        }
+        http::set_connection(&mut response, keep);
+        let seconds = response_seconds(limits.write_seconds, if response.send_body { response.body.len() } else { 0 });
+        let mut paced = Paced { wire: &mut wire, deadline: Instant::now() + Duration::from_secs(seconds), each: Duration::from_secs(limits.write_seconds), set };
+        let written = http::write_response(&mut paced, &response, site.as_deref()).and_then(|()| paced.flush());
+        set = paced.set;
+        if written.is_err() {
             return;
         }
+        if !keep {
+            break;
+        }
+        served += 1;
     }
-    let (mut response, site) = match head {
-        Err(HeadError::Gone) => return,
-        Err(HeadError::TooLarge) => (http::plain(431, "the request head is too long", now), None),
-        Err(HeadError::ProxyHeader) => (http::plain(400, "this connection starts with a PROXY protocol header, and its address is not in proxy-from: list the address of the balancer in proxy-from, or turn the header off at the balancer", now), None),
-        Err(HeadError::Early(response)) => (response, None),
-        Ok(head) => match http::parse(&head) {
-            Ok(request) => {
-                let extras = http::extras(&head);
-                let visit = Visit { address, extras: &extras, secure: mode.is_tls() };
-                match mode {
-                    Mode::Redirect { https_port, certificates, acme, lists } => (redirect(sites, certificates, *https_port, acme.as_deref(), lists.as_deref().map(PathBuf::as_path), &request, now), None),
-                    Mode::Tls { .. } => tls_site(sites, server_name.as_deref(), &request, &visit, now),
-                    Mode::Plain => plain_site(sites, &request, &visit, now),
-                }
-            }
-            Err(refusal) => (http::refuse(&refusal, now), None),
-        },
-    };
-    if mode.is_tls() {
-        http::add_hsts(&mut response);
-    }
-    let seconds = response_seconds(limits.write_seconds, if response.send_body { response.body.len() } else { 0 });
-    let mut paced = Paced { wire: &mut wire, deadline: Instant::now() + Duration::from_secs(seconds), each: Duration::from_secs(limits.write_seconds), set: None };
-    let _ = http::write_response(&mut paced, &response, site.as_deref());
-    let _ = wire.flush();
     wire.finish();
     // Whatever else the client sent is read and dropped for a moment, so that closing does not reset the
     // connection under an answer that is still on its way.
@@ -653,7 +725,7 @@ impl Server {
             };
             Failure::new(74, "listen", format!("cannot listen on {ip}:{port}: {error}{hint}"))
         })?;
-        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), per_address: Arc::new(AddressCounts::default()), trusted: Trusted::default(), draining: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)) })
+        Ok(Server { listener, mode, sites, limits, clock, active: Arc::new(AtomicUsize::new(0)), per_address: Arc::new(AddressCounts::default()), trusted: Trusted::default(), draining: Arc::new(AtomicUsize::new(0)), stop: Arc::new(AtomicBool::new(false)), pool: crate::pool::Pool::new("azproxy-connection", Duration::from_secs(crate::pool::IDLE_SECONDS)), host_check: Arc::default() })
     }
 
     /// Names the addresses of the balancers in front of this listener (`proxy-from`). A connection from one of them starts with a
@@ -661,6 +733,14 @@ impl Server {
     #[must_use]
     pub fn with_trusted(mut self, trusted: Trusted) -> Server {
         self.trusted = trusted;
+        self
+    }
+
+    /// Shares the self-check of the page for an unknown host with the other listeners of the proxy (one cache, one count per client),
+    /// or gives a test its own lookup.
+    #[must_use]
+    pub fn with_host_check(mut self, check: Arc<crate::unknown::HostCheck>) -> Server {
+        self.host_check = check;
         self
     }
 
@@ -716,10 +796,24 @@ impl Server {
         });
     }
 
-    /// Answers connections until [`Stop::stop`].
+    /// Answers connections until [`Stop::stop`], with one accepting thread for each CPU up to [`MOST_ACCEPTORS`].
     pub fn run(self) {
-        for stream in self.listener.incoming() {
+        let acceptors = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).clamp(1, MOST_ACCEPTORS);
+        thread::scope(|scope| {
+            for _ in 1..acceptors {
+                let Ok(listener) = self.listener.try_clone() else { break };
+                let server = &self;
+                let _ = thread::Builder::new().name("azproxy-accept".to_string()).spawn_scoped(scope, move || server.accept_from(&listener));
+            }
+            self.accept_from(&self.listener);
+        });
+    }
+
+    /// One accepting thread. The one that sees the flag of [`Stop`] wakes the next before it ends.
+    fn accept_from(&self, listener: &TcpListener) {
+        for stream in listener.incoming() {
             if self.stop.load(Ordering::SeqCst) {
+                wake(self.addr());
                 break;
             }
             let Ok(stream) = stream else {
@@ -753,12 +847,12 @@ impl Server {
                 },
                 _ => None,
             };
-            let (mode, sites, limits, clock) = (self.mode.clone(), Arc::clone(&self.sites), self.limits.clone(), Arc::clone(&self.clock));
-            let _ = thread::Builder::new().name("azproxy-connection".to_string()).spawn(move || {
+            let (mode, sites, limits, clock, check) = (self.mode.clone(), Arc::clone(&self.sites), self.limits.clone(), Arc::clone(&self.clock), Arc::clone(&self.host_check));
+            let _ = self.pool.run(Box::new(move || {
                 let _slot = slot;
                 let _own = own;
-                answer(stream, &mode, &sites, &limits, &clock, behind.as_ref());
-            });
+                answer(stream, &mode, &sites, &limits, &clock, behind.as_ref(), &check);
+            }));
         }
     }
 }

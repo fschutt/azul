@@ -76,6 +76,8 @@ pub struct Member {
     pub addresses: Vec<IpAddr>,
     /// Where it was declared to be.
     pub place: Option<Position>,
+    /// The port its peers ask it on (its redirect listener), when it is not 80.
+    pub port: Option<u16>,
 }
 
 /// The list of a network.
@@ -109,6 +111,9 @@ impl Member {
         for address in &self.addresses {
             line.push_str(&format!(" addr {address}"));
         }
+        if let Some(port) = self.port {
+            line.push_str(&format!(" port {port}"));
+        }
         if let Some(place) = &self.place {
             line.push_str(&format!(" place {}", place.coordinates()));
             if let Some(label) = &place.label {
@@ -141,7 +146,7 @@ impl Member {
         if id.len() != crate::records::FINGERPRINT_DIGITS || !id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
             return Err(malformed(format!("the id of {name} is {} lower case hexadecimal digits", crate::records::FINGERPRINT_DIGITS)));
         }
-        let mut member = Member { name: name.to_string(), id: id.to_string(), addresses: Vec::new(), place: None };
+        let mut member = Member { name: name.to_string(), id: id.to_string(), addresses: Vec::new(), place: None, port: None };
         let mut place: Option<&str> = None;
         while let Some(key) = words.next() {
             let value = words.next().ok_or_else(|| malformed(format!("the line of {name} ends with {key:?} and no value")))?;
@@ -156,8 +161,11 @@ impl Member {
                     }
                     member.addresses.push(address);
                 }
+                "port" if place.is_none() && member.port.is_none() => {
+                    member.port = Some(value.parse::<u16>().ok().filter(|port| *port != 0 && *port != 80).ok_or_else(|| malformed(format!("the port of {name} is from 1 to 65535 and not 80 (80 is written as no port)")))?);
+                }
                 "place" if place.is_none() => place = Some(value),
-                _ => return Err(malformed(format!("the line of {name} has {key:?} where it has addr, place or label, in that order"))),
+                _ => return Err(malformed(format!("the line of {name} has {key:?} where it has addr, port, place or label, in that order"))),
             }
         }
         member.place = match (place, label) {
@@ -392,13 +400,20 @@ pub fn answer(root: &Path, path: &str) -> Option<Option<String>> {
     Some(held_text(root, network))
 }
 
-/// The address of the list of `network` on a peer at `address`.
+/// `http://ADDRESS[:PORT]`: where a peer is asked (its redirect listener; port 80 when it names none).
 #[must_use]
-pub fn peer_url(address: IpAddr, network: &str) -> String {
+pub fn peer_base(address: IpAddr, port: Option<u16>) -> String {
+    let port = port.map_or_else(String::new, |port| format!(":{port}"));
     match address {
-        IpAddr::V4(v4) => format!("http://{v4}{PATH_PREFIX}{network}"),
-        IpAddr::V6(v6) => format!("http://[{v6}]{PATH_PREFIX}{network}"),
+        IpAddr::V4(v4) => format!("http://{v4}{port}"),
+        IpAddr::V6(v6) => format!("http://[{v6}]{port}"),
     }
+}
+
+/// The address of the list of `network` on a peer at `address` and `port`.
+#[must_use]
+pub fn peer_url(address: IpAddr, port: Option<u16>, network: &str) -> String {
+    format!("{}{PATH_PREFIX}{network}", peer_base(address, port))
 }
 
 /// Asks the peers of the lists a server holds for newer ones.
@@ -410,10 +425,10 @@ pub struct ListPuller<'a> {
 
 impl ListPuller<'_> {
     /// The signed text of the list of `network` that a peer at `address` holds, when it answers with one.
-    fn ask(&self, address: IpAddr, network: &str) -> Option<String> {
+    fn ask(&self, address: IpAddr, port: Option<u16>, network: &str) -> Option<String> {
         let call = HttpCall {
             method: Method::Get,
-            url: peer_url(address, network),
+            url: peer_url(address, port, network),
             headers: Vec::new(),
             body: Vec::new(),
             content_type: String::new(),
@@ -436,7 +451,7 @@ impl ListPuller<'_> {
         for network in networks(self.store.root()) {
             let Ok(Some(list)) = held(self.store.root(), &network) else { continue };
             for peer in list.members.iter().filter(|member| member.id != own) {
-                let Some(text) = peer.addresses.iter().find_map(|address| self.ask(*address, &network)) else { continue };
+                let Some(text) = peer.addresses.iter().find_map(|address| self.ask(*address, peer.port, &network)) else { continue };
                 // Only the serial is read before the signature: a peer that holds the same or an older list costs no check.
                 let offered = split_signed(&text).ok().and_then(|(body, _)| body.lines().nth(2).and_then(|line| line.strip_prefix("serial ")).and_then(|serial| serial.parse::<u64>().ok()));
                 let Some(serial) = offered else { continue };
@@ -451,6 +466,8 @@ impl ListPuller<'_> {
                 }
             }
         }
+        // Then the versions: a server that was off takes what the others went live with ([`crate::catchup`]).
+        lines.extend(crate::catchup::CatchUp { store: self.store, limits: self.limits, transport: self.transport }.look(now));
         lines
     }
 
@@ -524,7 +541,7 @@ mod owner {
             let (_, host) = crate::home::split_login(&record.login)?;
             let mut addresses: Vec<IpAddr> = host.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>().map_or_else(|_| resolve(host), |address| vec![address]);
             addresses.truncate(MAX_ADDRESSES);
-            members.push(Member { name: name.clone(), id: crate::records::fingerprint(&record.bridge_public), addresses, place: home.place(name)? });
+            members.push(Member { name: name.clone(), id: crate::records::fingerprint(&record.bridge_public), addresses, place: home.place(name)?, port: record.peer_port });
         }
         members.sort_by(|left, right| left.name.cmp(&right.name));
         let serial = saved(home, &network.name)?.map_or(1, |list| list.serial.saturating_add(1));

@@ -1,0 +1,112 @@
+//! The owner key of azproxy for "Connect": azproxy's own keyring entry, a key file of its first version moved in by azproxy
+//! itself, and no key made by the app.
+
+use std::{path::PathBuf, sync::Arc};
+
+use azproxy::{
+    home::Home,
+    keychain::{Keychain, OWNER_ITEM},
+};
+use azul_storage::{
+    keyring::{CountingKeyring, KeyringStore},
+    testing::TempDir,
+};
+use azworkspace_core::{
+    connect::{ConnectBackend, Points, Serve, NO_OWNER_KEY},
+    stalwart_plan::Secret,
+    words::Words,
+};
+
+use super::{lists_host, AzproxyConnect};
+
+fn home_of(dir: &TempDir) -> PathBuf {
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    home
+}
+
+fn connect(home: &PathBuf, keyring: &Arc<CountingKeyring>) -> AzproxyConnect {
+    let store: Arc<dyn KeyringStore> = keyring.clone();
+    AzproxyConnect { home: Some(home.clone()), ssh_dir: None, exe_dir: None, keyring: Some(store) }
+}
+
+fn failed(why: String) -> Words {
+    Words::new("azworkspace-connect-register-failed").arg("why", why)
+}
+
+#[test]
+fn with_no_key_anywhere_the_flow_stops_and_nothing_is_made() {
+    let dir = TempDir::new("connect-no-owner-key");
+    let home = home_of(&dir);
+    let keyring = Arc::new(CountingKeyring::new());
+    let words = connect(&home, &keyring).register(&Serve::Network("main".to_string()), "shop.example.com", &Points::Folder("site".to_string())).unwrap_err();
+    assert_eq!(words.key, NO_OWNER_KEY);
+    assert!(keyring.names().is_empty(), "no key in the keyring");
+    assert_eq!(keyring.counts().1, 0, "nothing was written");
+    assert!(!Home::new(home.clone()).owner_key_file().exists(), "no key file");
+}
+
+#[test]
+fn a_key_file_of_the_first_version_counts_and_azproxy_moves_it_into_the_keyring() {
+    let dir = TempDir::new("connect-owner-key-file");
+    let home = home_of(&dir);
+    let made = Home::new(home.clone()).owner_keys(true).expect("azproxy of the first version made its key file");
+    let file = Home::new(home.clone()).owner_key_file();
+    let keyring = Arc::new(CountingKeyring::new());
+    let keychain = connect(&home, &keyring).keychain_with_key(&failed).expect("there is a key");
+    assert!(file.is_file(), "asking moves nothing");
+    // the command reads the key the way the command line does: the file goes into the entry, then away
+    let held = Home::new(home.clone()).with_keychain(keychain).owner_keys(false).expect("the key");
+    assert_eq!(held.publisher(), made.publisher(), "the same key, not a new one");
+    assert_eq!(keyring.names(), [OWNER_ITEM]);
+    assert!(!file.exists(), "the file is gone");
+}
+
+#[test]
+fn with_the_entry_there_the_file_is_not_read() {
+    let dir = TempDir::new("connect-owner-key-entry");
+    let home = home_of(&dir);
+    let file = Home::new(home.clone()).owner_key_file();
+    // not a key: reading it would fail
+    std::fs::write(&file, "not a key").unwrap();
+    let keyring = Arc::new(CountingKeyring::new());
+    keyring.set(OWNER_ITEM, "the kept key").unwrap();
+    assert!(connect(&home, &keyring).keychain_with_key(&failed).is_ok());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "not a key");
+    assert_eq!(keyring.counts(), (1, 1, 0), "one read, and only the write of this test");
+}
+
+#[test]
+fn an_imported_key_goes_into_the_keyring_of_azproxy() {
+    let dir = TempDir::new("connect-owner-key-import");
+    let home = home_of(&dir);
+    // a key file made elsewhere, pasted as text
+    let other = dir.path().join("elsewhere");
+    std::fs::create_dir_all(&other).unwrap();
+    let made = Home::new(other.clone()).owner_keys(true).expect("a key");
+    let text = std::fs::read_to_string(Home::new(other).owner_key_file()).unwrap();
+    let keyring = Arc::new(CountingKeyring::new());
+    let real = connect(&home, &keyring);
+    assert_eq!(real.import_owner_key(&Secret::new("not a key")).unwrap_err().key, "azworkspace-connect-owner-key-invalid");
+    real.import_owner_key(&Secret::new(&text)).expect("imported");
+    assert_eq!(keyring.names(), [OWNER_ITEM]);
+    assert!(!Home::new(home.clone()).owner_key_file().exists(), "never a file");
+    let held = Home::new(home).with_keychain(Keychain::in_keyring(keyring.clone())).owner_keys(false).expect("the key");
+    assert_eq!(held.publisher(), made.publisher());
+}
+
+#[test]
+fn without_a_keyring_nothing_runs() {
+    let real = AzproxyConnect { home: None, ssh_dir: None, exe_dir: None, keyring: None };
+    let words = real.register(&Serve::Network("main".to_string()), "shop.example.com", &Points::Folder("site".to_string())).unwrap_err();
+    assert_eq!(words.key, "azworkspace-connect-no-keychain");
+}
+
+#[test]
+fn the_site_list_of_azproxy_says_which_hosts_are_served() {
+    let json = br#"{"proxies": [], "sites": [{"host": "shop.example.com", "agree": true, "summary": ""}], "next": "", "network": "main"}"#;
+    assert_eq!(lists_host(json, "shop.example.com"), Ok(true));
+    assert_eq!(lists_host(json, "blog.example.com"), Ok(false));
+    assert!(lists_host(b"{}", "shop.example.com").is_err());
+    assert!(lists_host(b"not json", "shop.example.com").is_err());
+}

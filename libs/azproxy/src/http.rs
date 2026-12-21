@@ -1,6 +1,7 @@
-//! The HTTP the proxy speaks: one request, one response, then the connection is closed. A request is a
-//! `GET`, `HEAD` or `OPTIONS` for a path; there is no request body, no keep-alive, no upgrade and no
-//! proxying, so there is nothing to smuggle. The path is decoded and looked up in the table of the live
+//! The HTTP the proxy speaks: HTTP/1.1 with keep-alive, one response after the other. A request is a
+//! `GET`, `HEAD` or `OPTIONS` for a path; there is no request body, no upgrade and no proxying. A request that says it has a body
+//! (`Content-Length` other than 0, any `Transfer-Encoding`) is answered and the connection is closed after it, so the bytes of a
+//! body are never read as the next request: there is nothing to smuggle. The path is decoded and looked up in the table of the live
 //! version ([`Site::route`]); it is never joined to a folder.
 //!
 //! A file answers with the copy that the browser asks for (`Accept-Encoding`: br, then gzip, else the file as it is), with
@@ -48,6 +49,8 @@ pub struct Request {
     pub range: Option<String>,
     /// Whether the request has an `If-Range` header: a range is then not answered, the whole file is.
     pub if_range: bool,
+    /// Whether the connection may carry the next request after this one: HTTP/1.1, no `Connection: close`, and no body announced.
+    pub keep_alive: bool,
 }
 
 /// A request that was not.
@@ -153,6 +156,7 @@ pub fn parse(head: &[u8]) -> Result<Request, Refusal> {
     let mut accept_encoding: Option<String> = None;
     let mut range = None;
     let mut if_range = false;
+    let mut keep_alive = *version == "HTTP/1.1";
     let mut count = 0;
     for line in lines {
         count += 1;
@@ -181,9 +185,19 @@ pub fn parse(head: &[u8]) -> Result<Request, Refusal> {
             range = Some(value.trim().chars().take(MAX_RANGE_CHARS).collect());
         } else if name.eq_ignore_ascii_case("if-range") {
             if_range = true;
+        } else if name.eq_ignore_ascii_case("connection") {
+            if value.split(',').any(|word| word.trim().eq_ignore_ascii_case("close")) {
+                keep_alive = false;
+            }
+        } else if name.eq_ignore_ascii_case("content-length") {
+            if value.trim() != "0" {
+                keep_alive = false;
+            }
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            keep_alive = false;
         }
     }
-    Ok(Request { method, path, if_none_match, host, query, accept_encoding, range, if_range })
+    Ok(Request { method, path, if_none_match, host, query, accept_encoding, range, if_range, keep_alive })
 }
 
 /// The most characters of a `Cookie` header that are kept.
@@ -381,6 +395,38 @@ pub fn reason(status: u16) -> &'static str {
 fn base(status: u16, now: u64) -> Response {
     let headers = vec![("Date", http_date(now)), ("Server", "azproxy".to_string()), ("Connection", "close".to_string()), ("X-Content-Type-Options", "nosniff".to_string())];
     Response { status, headers, extra: Vec::new(), body: Body::None, send_body: true }
+}
+
+/// Says in the head of `response` whether the connection stays open after it (`Connection: keep-alive`) or closes.
+pub fn set_connection(response: &mut Response, keep: bool) {
+    let word = if keep { "keep-alive" } else { "close" };
+    match response.headers.iter_mut().find(|(name, _)| *name == "Connection") {
+        Some((_, value)) => word.clone_into(value),
+        None => response.headers.push(("Connection", word.to_string())),
+    }
+}
+
+/// A small HTML page that the proxy itself writes (no script, nothing of a site), not kept by a cache.
+#[must_use]
+pub fn html(status: u16, bytes: Vec<u8>, now: u64) -> Response {
+    let mut response = base(status, now);
+    response.headers.push(("Content-Type", "text/html; charset=utf-8".to_string()));
+    response.headers.push(("Content-Length", bytes.len().to_string()));
+    response.headers.push(("Cache-Control", "no-store".to_string()));
+    response.headers.push(("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'".to_string()));
+    response.body = Body::Bytes(bytes);
+    response
+}
+
+/// Bytes for a program, not for a browser (the sealed answer to a peer of the network).
+#[must_use]
+pub fn bytes(status: u16, bytes: Vec<u8>, now: u64) -> Response {
+    let mut response = base(status, now);
+    response.headers.push(("Content-Type", "application/octet-stream".to_string()));
+    response.headers.push(("Content-Length", bytes.len().to_string()));
+    response.headers.push(("Cache-Control", "no-store".to_string()));
+    response.body = Body::Bytes(bytes);
+    response
 }
 
 /// A short plain-text answer.
@@ -687,22 +733,40 @@ pub fn respond(site: Option<&Site>, request: &Request, now: u64) -> Response {
     response
 }
 
-/// Writes the head of `response`, then its body when it has one to send. A body that is kept in memory is written as it is; one
-/// that is on the disk is read from `site` and copied, and a file that is shorter than its length is cut off there (the
-/// connection closes).
+/// The most bytes of a body kept in memory that go out in the same write as the head (one packet, one TLS record for a small
+/// file); a larger body is written after the head.
+pub const JOINED_BODY_BYTES: usize = 16 * 1024;
+
+/// Writes the head of `response`, then its body when it has one to send. A body that is kept in memory is written as it is (a small
+/// one in the same write as the head); one that is on the disk is read from `site` and copied.
 ///
 /// # Errors
 ///
-/// The error of the writer, or of opening the file.
+/// The error of the writer, or of opening the file; [`io::ErrorKind::UnexpectedEof`] for a file that is shorter than its length (the
+/// response is cut off there, and the connection must close).
 pub fn write_response(out: &mut dyn Write, response: &Response, site: Option<&Site>) -> io::Result<()> {
-    let mut head = format!("HTTP/1.1 {} {}\r\n", response.status, reason(response.status));
+    use std::fmt::Write as _;
+    let mut head = String::with_capacity(512);
+    let _ = write!(head, "HTTP/1.1 {} {}\r\n", response.status, reason(response.status));
     for (name, value) in &response.headers {
-        head.push_str(&format!("{name}: {value}\r\n"));
+        let _ = write!(head, "{name}: {value}\r\n");
     }
     for (name, value) in &response.extra {
-        head.push_str(&format!("{name}: {value}\r\n"));
+        let _ = write!(head, "{name}: {value}\r\n");
     }
     head.push_str("\r\n");
+    let small: Option<&[u8]> = match &response.body {
+        _ if !response.send_body => None,
+        Body::Bytes(bytes) => Some(bytes),
+        Body::Memory { bytes, start, len } => Some(bytes.get(*start..start.saturating_add(*len)).unwrap_or(&[])),
+        _ => None,
+    };
+    if let Some(body) = small.filter(|body| body.len() <= JOINED_BODY_BYTES) {
+        let mut joined = head.into_bytes();
+        joined.extend_from_slice(body);
+        out.write_all(&joined)?;
+        return out.flush();
+    }
     out.write_all(head.as_bytes())?;
     if response.send_body {
         match (&response.body, site) {
@@ -716,7 +780,9 @@ pub fn write_response(out: &mut dyn Write, response: &Response, site: Option<&Si
                 if *start > 0 {
                     source.seek(SeekFrom::Start(*start))?;
                 }
-                io::copy(&mut io::Read::take(&mut source, *len), out)?;
+                if io::copy(&mut io::Read::take(&mut source, *len), out)? < *len {
+                    return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the file is shorter than its length"));
+                }
             }
             _ => {}
         }

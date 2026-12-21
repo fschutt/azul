@@ -17,6 +17,7 @@ fn record(name: &str, login: &str, instance: Option<&str>) -> ProxyRecord {
         drive: None,
         publisher: None,
         instance: instance.map(str::to_string),
+        peer_port: None, mode: crate::unit::Mode::System,
     }
 }
 
@@ -113,6 +114,22 @@ mod remote {
     }
 
     #[test]
+    fn the_scripts_of_a_service_of_the_user_stop_and_delete_in_the_home_and_need_no_sudo() {
+        for instance in [Instance::default().in_mode(crate::unit::Mode::User), Instance::new(Some("two")).unwrap().in_mode(crate::unit::Mode::User)] {
+            let stop = remove_script(&instance, false);
+            parses(&stop);
+            assert!(stop.contains(&format!("systemctl --user disable --now {}", instance.service())) && !stop.contains("rm ") && !stop.contains("sudo"), "{stop}");
+            let gone = remove_script(&instance, true);
+            parses(&gone);
+            for line in [format!("rm -f \"{}\"", instance.unit_path()), format!("rm -f \"{}\"", instance.config_path()), format!("rm -rf -- \"{}\"", instance.root())] {
+                assert!(gone.contains(&line), "{line}: {gone}");
+            }
+            assert!(gone.contains("\"$HOME\"/.local/share/azproxy|\"$HOME\"/.local/share/azproxy-[a-z]*)") && !gone.contains("userdel") && !gone.contains("/etc/"), "{gone}");
+            assert!(gone.find("PROGRAM=kept").unwrap() < gone.find("rm -f \"$HOME/.local/bin/azproxy\"").unwrap(), "{gone}");
+        }
+    }
+
+    #[test]
     fn an_uninstalled_proxy_says_what_was_deleted_and_what_stays_because_another_proxy_uses_it() {
         let (_dir, home) = home_with(&[("one", "u@example.org"), ("two", "u@example.org")]);
         let ssh = Scripted::new(1).answering(vec![output(0, "SERVICE=stopped\nPROGRAM=removed\n", ""), output(0, "SERVICE=stopped\nPROGRAM=kept\n", "")]);
@@ -120,13 +137,31 @@ mod remote {
         let gone = remove(&ssh, &home, "one", How::Uninstall, 7).unwrap();
         assert!(gone.uninstalled && gone.left_on_server.is_empty(), "{gone:?}");
         let text = gone.to_text();
-        assert!(text.starts_with("azproxy.service on u@example.org is stopped and deleted: its settings, its folder with the keys and the pages, and its user\n") && !text.contains("left on the server") && text.ends_with("Next: azproxy list\n"), "{text}");
+        assert!(text.starts_with("azproxy.service on u@example.org is stopped and deleted: its unit, its settings, its folder with the keys and the pages, its user, and the program /usr/local/bin/azproxy\n") && !text.contains("left on the server") && text.ends_with("Next: azproxy list\n"), "{text}");
         assert_eq!(gone.to_json()["uninstalled"], true);
         assert!(ssh.scripts()[0].contains("userdel azproxy"), "{}", ssh.scripts()[0]);
         let shared = remove(&ssh, &home, "two", How::Uninstall, 8).unwrap();
         assert_eq!(shared.left_on_server.len(), 1);
         assert!(shared.left_on_server[0].contains("another proxy of this server uses it") && shared.to_text().contains("left on the server: the program "), "{shared:?}");
         assert!(home.names().is_empty(), "both records were moved");
+        assert!(shared.to_text().contains("deleted: its unit, its settings, its folder with the keys and the pages, and its user\n"), "{}", shared.to_text());
+    }
+
+    #[test]
+    fn an_uninstalled_service_of_the_user_names_what_went_and_no_user() {
+        let (_dir, home) = home_with(&[("one", "u@example.org")]);
+        let mut record = home.record("one").unwrap();
+        record.mode = crate::unit::Mode::User;
+        home.save_record(&record).unwrap();
+        let ssh = Scripted::new(1).answering(vec![output(0, "SERVICE=stopped\nPROGRAM=removed\n", "")]);
+        pinned(&home, &ssh);
+        let gone = remove(&ssh, &home, "one", How::Uninstall, 7).unwrap();
+        let text = gone.to_text();
+        assert!(text.starts_with("azproxy.service on u@example.org is stopped and deleted: its unit, its settings, its folder with the keys and the pages, and the program ~/.local/bin/azproxy\n"), "{text}");
+        assert!(!text.contains("its user") && gone.to_json()["deleted"].as_array().unwrap().len() == 4, "{text}");
+        assert!(ssh.scripts()[0].contains("systemctl --user disable --now azproxy.service") && !ssh.scripts()[0].contains("userdel"), "{}", ssh.scripts()[0]);
+        let kept = remove(&ssh, &home, "one", How::Stop, 8);
+        assert!(kept.is_err(), "the record was moved by the uninstall");
     }
 
     #[test]
@@ -226,7 +261,7 @@ mod remote {
         // `one` is brought to the new program; the answers of `two` are missing, so it fails.
         *ssh.answers.lock().unwrap() = answers("changed");
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let done = update(&ssh, &home, &[], Some(&binary), None, &mut |_, _| false, &mut OsRng, &mut out, &mut err).unwrap();
+        let done = update(&ssh, &home, &[], Some(&binary), None, None, &mut |_, _| false, &mut OsRng, &mut out, &mut err).unwrap();
         assert_eq!(done.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["one", "two"]);
         let first = done[0].result.as_ref().unwrap();
         assert_eq!((first.name.as_str(), first.version.as_str(), first.changed), ("one", "azproxy 0.2.0", true));
@@ -254,12 +289,12 @@ mod remote {
         pinned(&home, &ssh);
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let names = ["second".to_string(), "nope".to_string()];
-        let done = update(&ssh, &home, &names, Some(&binary), None, &mut |_, _| false, &mut OsRng, &mut out, &mut err).unwrap();
+        let done = update(&ssh, &home, &names, Some(&binary), None, None, &mut |_, _| false, &mut OsRng, &mut out, &mut err).unwrap();
         assert_eq!(done[0].result.as_ref().unwrap().instance.as_deref(), Some("two"));
         assert_eq!(done[1].result.as_ref().unwrap_err().code, "unknown-proxy");
         let install = &ssh.scripts()[1];
         assert!(install.contains("PORT=8081") && install.contains("azproxy-two"), "{install}");
         let none = Home::new(dir.path().join("empty"));
-        assert_eq!(update(&ssh, &none, &[], None, None, &mut |_, _| false, &mut OsRng, &mut out, &mut err).unwrap_err().code, "no-proxies");
+        assert_eq!(update(&ssh, &none, &[], None, None, None, &mut |_, _| false, &mut OsRng, &mut out, &mut err).unwrap_err().code, "no-proxies");
     }
 }

@@ -267,7 +267,7 @@ fn only_the_commands_that_need_the_owner_key_are_on_the_list_and_all_of_them_exi
     assert!(!NEEDS_OWNER_KEYS.contains(&"serve") && !NEEDS_OWNER_KEYS.contains(&"sync"), "a server never reaches for the owner key");
 }
 
-#[cfg(not(feature = "keyring"))]
+#[cfg(not(any(feature = "keyring", feature = "keyring-static")))]
 #[test]
 fn a_build_without_the_keyring_feature_keeps_a_file_for_every_command() {
     for line in ["package x", "connect y", "serve", ""] {
@@ -277,14 +277,14 @@ fn a_build_without_the_keyring_feature_keeps_a_file_for_every_command() {
 }
 
 /// The arguments of a command line, as the program gets them.
-#[cfg(feature = "keyring")]
+#[cfg(any(feature = "keyring", feature = "keyring-static"))]
 fn arguments(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_string).collect()
 }
 
 /// Run only with the feature `keyring`, which links libazul: one step of a runner that has built libazul (see the README). The
 /// keyring of the system is made and never asked in these two tests: no entry is read or written.
-#[cfg(feature = "keyring")]
+#[cfg(any(feature = "keyring", feature = "keyring-static"))]
 #[test]
 fn a_build_with_the_keyring_feature_has_the_keyring_of_the_system_for_every_command_and_asks_it_nothing() {
     for line in ["package x", "connect y", "status", "serve", ""] {
@@ -295,7 +295,7 @@ fn a_build_with_the_keyring_feature_has_the_keyring_of_the_system_for_every_comm
     assert_eq!(format!("{:?}", Keychain::closed("a test")), "Keychain(keyring)");
 }
 
-#[cfg(feature = "keyring")]
+#[cfg(any(feature = "keyring", feature = "keyring-static"))]
 #[test]
 fn a_command_that_needs_no_key_gets_the_keyring_of_the_system_behind_a_closed_gate_and_makes_nothing() {
     let dir = TempDir::new("azproxy-keychain");
@@ -364,6 +364,36 @@ fn a_keyring_holds_the_control_key_in_its_own_item_and_no_file_is_made() {
 }
 
 #[test]
+fn a_control_key_file_moves_into_an_empty_keyring_once_and_one_line_says_so() {
+    let dir = TempDir::new("azproxy-keychain");
+    let home = home(&dir);
+    let made = Keychain::files().control_keys(&home, true).unwrap();
+    let (memory, keychain) = ring();
+    let moved = keychain.control_keys(&home, false).unwrap();
+    assert_eq!(moved.notes.len(), 1, "{:?}", moved.notes);
+    assert!(moved.notes[0].contains("moved"), "{:?}", moved.notes);
+    assert_eq!(memory.names(), [CONTROL_ITEM]);
+    assert!(!home.control_key_file().exists());
+    let public = |held: &HeldControl| crate::records::public_text(&held.keys.verify_keys());
+    assert_eq!(public(&moved), public(&made));
+    let again = keychain.control_keys(&home, false).unwrap();
+    assert!(again.notes.is_empty());
+    assert_eq!(public(&again), public(&made));
+}
+
+#[test]
+fn a_damaged_control_key_file_is_not_moved_and_left_as_it_is() {
+    let dir = TempDir::new("azproxy-keychain");
+    let home = home(&dir);
+    Keychain::files().control_keys(&home, true).unwrap();
+    std::fs::write(home.control_key_file(), "not a key\n").unwrap();
+    let (memory, keychain) = ring();
+    assert_eq!(keychain.control_keys(&home, false).unwrap_err().code, "control-key");
+    assert!(memory.names().is_empty());
+    assert_eq!(std::fs::read_to_string(home.control_key_file()).unwrap(), "not a key\n");
+}
+
+#[test]
 fn a_system_without_a_keyring_keeps_the_control_key_in_a_file_and_says_so() {
     let dir = TempDir::new("azproxy-keychain");
     let home = home(&dir);
@@ -421,4 +451,57 @@ fn every_command_that_signs_opens_the_gate() {
     for command in ["follow", "accept", "status", "cert", "keygen", "help"] {
         assert!(!NEEDS_OWNER_KEYS.contains(&command), "{command} needs no key of the owner");
     }
+}
+
+#[test]
+fn whether_there_is_an_owner_key_is_asked_without_making_or_moving_one() {
+    let dir = TempDir::new("azproxy-keychain-has");
+    let home = home(&dir);
+    let (memory, keychain) = ring();
+    assert!(!keychain.has_owner_key(&home).unwrap());
+    assert!(memory.names().is_empty() && !home.owner_key_file().exists(), "nothing is made");
+    // the file of the first version counts, and stays where it is
+    old_file(&home);
+    assert!(keychain.has_owner_key(&home).unwrap());
+    assert!(home.owner_key_file().is_file() && memory.names().is_empty(), "nothing is moved");
+    assert!(Keychain::files().has_owner_key(&home).unwrap());
+    // a keyring that is not there: the file decides
+    assert!(Keychain::in_keyring(Arc::new(Refusing(KeyringError::Unavailable))).has_owner_key(&home).unwrap());
+    assert_eq!(Keychain::in_keyring(Arc::new(Refusing(KeyringError::Deferred))).has_owner_key(&home).unwrap_err().code, "keyring-closed");
+}
+
+#[test]
+fn with_the_entry_there_the_file_is_not_read_to_answer() {
+    let dir = TempDir::new("azproxy-keychain-has-entry");
+    let home = home(&dir);
+    let (memory, keychain) = ring();
+    memory.set(OWNER_ITEM, &OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap().to_text()).unwrap();
+    std::fs::create_dir_all(home.dir()).unwrap();
+    std::fs::write(home.owner_key_file(), "not a key").unwrap();
+    assert!(keychain.has_owner_key(&home).unwrap());
+    assert_eq!(std::fs::read_to_string(home.owner_key_file()).unwrap(), "not a key");
+}
+
+#[test]
+fn an_imported_owner_key_goes_into_the_keyring_and_never_into_a_file() {
+    let dir = TempDir::new("azproxy-keychain-import");
+    let home = home(&dir);
+    let (memory, keychain) = ring();
+    let keys = OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap();
+    let text = keys.to_text();
+    // pasted into one line: the line ends became spaces
+    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    keychain.import_owner_key(&format!("  {one_line}  ")).unwrap();
+    assert_eq!(memory.get(OWNER_ITEM).unwrap().as_deref(), Some(text.as_str()));
+    assert!(!home.owner_key_file().exists());
+    assert_eq!(keychain.owner_keys(&home, false).unwrap().publisher(), keys.publisher());
+    // the same key again changes nothing; another key is refused
+    keychain.import_owner_key(&text).unwrap();
+    let other = OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap().to_text();
+    assert_eq!(keychain.import_owner_key(&other).unwrap_err().code, "owner-key-twice");
+    assert_eq!(memory.get(OWNER_ITEM).unwrap().as_deref(), Some(text.as_str()));
+    // no key, and no keyring
+    assert_eq!(keychain.import_owner_key("not a key").unwrap_err().code, "owner-key");
+    assert!(Keychain::files().import_owner_key(&text).is_err());
+    assert!(!home.owner_key_file().exists(), "never a file");
 }

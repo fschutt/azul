@@ -19,6 +19,7 @@ fn site(host: &str, live: Option<(u64, char)>, follows: Option<&str>, mode: &str
         follows: follows.map(str::to_string),
         certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 80, ended: false, renewal: acme.then(|| "renews by itself".to_string()), failing: false }),
         problem: None,
+        publisher: None,
     }
 }
 

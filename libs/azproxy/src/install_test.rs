@@ -43,7 +43,11 @@ const CONTROL: &str = "azproxy-control-public 1\nsuite 3\nkey 00ff\n";
 
 #[test]
 fn the_scripts_are_valid_shell() {
-    assert!(parses(&probe_script("/tmp/azlin-stage.azproxy-0011223344556677")));
+    assert!(parses(&probe_script("/tmp/azlin-stage.azproxy-0011223344556677", &Instance::default())));
+    let user = Instance::new(Some("two")).unwrap().in_mode(Mode::User);
+    assert!(parses(&probe_script("/tmp/azlin-stage.azproxy-00", &user)));
+    assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 8081, true, Some("https-bind 0.0.0.0\nhttps-port 8443\nredirect-port 8080\n"), None, CONTROL, &user)));
+    assert!(parses(&check_script(&user)));
     assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "0.0.0.0", 8080, false, None, None, CONTROL, &Instance::default())));
     assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 80, true, None, None, CONTROL, &Instance::default())));
     assert!(parses(&install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 8080, true, Some("https-bind 0.0.0.0\nhttps-port 443\nredirect-port 80\n"), None, CONTROL, &Instance::default())));
@@ -67,7 +71,7 @@ fn the_install_script_checks_the_hash_before_it_changes_anything_and_keeps_what_
 
 #[test]
 fn the_probe_answer_must_say_a_linux_server_with_systemd_and_the_right_to_install() {
-    let facts = |text: &str| parse_probe(&Output { stdout: text.to_string(), ..Output::default() });
+    let facts = |text: &str| parse_probe(&Output { stdout: text.to_string(), ..Output::default() }, Mode::System);
     let ok = facts(PROBE_OK).unwrap();
     assert_eq!((ok.arch.as_str(), ok.triple, ok.installed.as_str()), ("x86_64", "x86_64-unknown-linux-musl", ""));
     assert_eq!(facts(&PROBE_OK.replace("x86_64", "aarch64").replace("INSTALLED=", "INSTALLED=azproxy 0.0.9")).unwrap().installed, "azproxy 0.0.9");
@@ -94,11 +98,11 @@ fn a_program_is_for_the_cpu_its_header_says() {
 fn the_program_is_the_one_named_or_the_one_beside_this_program_or_an_error_that_says_what_to_build() {
     let dir = TempDir::new("azproxy-install");
     let file = dir.path().join("azproxy-x86_64-unknown-linux-musl");
-    assert!(find_binary(None, Some(dir.path()), "x86_64-unknown-linux-musl").unwrap_err().message.contains("cargo build --release --no-default-features --target x86_64-unknown-linux-musl"));
+    assert!(find_binary(None, Some(dir.path()), None, "x86_64-unknown-linux-musl").unwrap_err().message.contains("cargo build --release --no-default-features --target x86_64-unknown-linux-musl"));
     std::fs::write(&file, elf(0x3e)).unwrap();
-    assert_eq!(find_binary(None, Some(dir.path()), "x86_64-unknown-linux-musl").unwrap(), file);
-    assert_eq!(find_binary(Some(&file), None, "x").unwrap(), file);
-    assert_eq!(find_binary(Some(&dir.path().join("none")), Some(dir.path()), "x").unwrap_err().code, "no-binary");
+    assert_eq!(find_binary(None, Some(dir.path()), None, "x86_64-unknown-linux-musl").unwrap(), file);
+    assert_eq!(find_binary(Some(&file), None, None, "x").unwrap(), file);
+    assert_eq!(find_binary(Some(&dir.path().join("none")), Some(dir.path()), None, "x").unwrap_err().code, "no-binary");
 }
 
 struct Bench {
@@ -160,7 +164,7 @@ fn an_install_goes_through_four_steps_and_ends_with_the_next_command() {
 #[test]
 fn an_install_that_finds_everything_as_wanted_says_so_and_keeps_what_was_connected() {
     let bench = bench(answers("unchanged"));
-    bench.home.save_record(&ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![0xab; 32], version: "old".to_string(), object: Some("pages/site.sdt".to_string()), drive: Some("folder example.org /srv/drive".to_string()), publisher: Some([7; 32]), instance: None }).unwrap();
+    bench.home.save_record(&ProxyRecord { name: "example.org".to_string(), login: "deploy@example.org".to_string(), ssh_port: 22, key: "/old".into(), bind: "0.0.0.0".to_string(), port: 8080, bridge_public: vec![0xab; 32], version: "old".to_string(), object: Some("pages/site.sdt".to_string()), drive: Some("folder example.org /srv/drive".to_string()), publisher: Some([7; 32]), instance: None, peer_port: None, mode: crate::unit::Mode::System }).unwrap();
     let (result, out, _) = go(&bench);
     result.unwrap();
     assert!(out.contains("(unchanged: it was as wanted)"), "{out}");
@@ -624,4 +628,100 @@ fn the_script_keeps_the_proxy_from_line_and_replaces_or_takes_it_out_when_it_is_
     assert!(parsed.https.is_some() && parsed.proxy_from.contains("10.1.1.1".parse().unwrap()), "{fresh}");
     let plain = rewritten(None, None, None).unwrap();
     assert!(!plain.contains("proxy-from") && Config::parse(&plain).unwrap().proxy_from.is_empty(), "{plain}");
+}
+
+#[test]
+fn the_peers_of_a_server_ask_it_on_its_redirect_port_when_that_is_not_80() {
+    let said = |text: &str| output(0, text, "").unwrap();
+    assert_eq!(peer_port_of(&said("HTTPS=on\nREDIRECT=8080\n")), Some(8080));
+    assert_eq!(peer_port_of(&said("HTTPS=on\nREDIRECT=80\n")), None);
+    assert_eq!(peer_port_of(&said("HTTPS=off\nREDIRECT=8080\n")), None);
+    assert_eq!(peer_port_of(&said("HTTPS=on\nREDIRECT=\n")), None);
+    assert!(check_script(&Instance::default()).contains("REDIRECT="));
+}
+
+/// An ELF head with one program header of type PT_INTERP that names `loader`.
+fn dynamic_elf(loader: &str) -> Vec<u8> {
+    let mut bytes = elf(0x3e);
+    bytes[0x20..0x28].copy_from_slice(&64u64.to_le_bytes());
+    bytes[0x36..0x38].copy_from_slice(&56u16.to_le_bytes());
+    bytes[0x38..0x3a].copy_from_slice(&2u16.to_le_bytes());
+    let mut header = vec![0u8; 112];
+    header[0..4].copy_from_slice(&1u32.to_le_bytes());
+    header[56..60].copy_from_slice(&3u32.to_le_bytes());
+    header[56 + 8..56 + 16].copy_from_slice(&176u64.to_le_bytes());
+    header[56 + 32..56 + 40].copy_from_slice(&(loader.len() as u64 + 1).to_le_bytes());
+    bytes.extend_from_slice(&header);
+    bytes.extend_from_slice(loader.as_bytes());
+    bytes.push(0);
+    bytes
+}
+
+#[test]
+fn a_program_that_needs_the_loader_of_the_system_is_named_and_a_static_one_is_not() {
+    assert_eq!(elf_interpreter(&dynamic_elf("/lib64/ld-linux-x86-64.so.2")).as_deref(), Some("/lib64/ld-linux-x86-64.so.2"));
+    assert_eq!(elf_interpreter(&elf(0x3e)), None);
+    assert_eq!(elf_interpreter(b"\x7fELF"), None);
+    let mut broken = dynamic_elf("/lib/ld.so");
+    broken[0x20..0x28].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert_eq!(elf_interpreter(&broken), None, "a table past the end is no loader, and no panic");
+}
+
+#[test]
+fn a_service_of_the_user_lives_in_the_home_of_the_user_and_needs_no_sudo() {
+    let user = Instance::default().in_mode(Mode::User);
+    let script = install_script("/tmp/azlin-stage.azproxy-00", &"ab".repeat(32), "127.0.0.1", 8081, true, None, None, CONTROL, &user);
+    for line in ["SUDO=''; AS=''", "BIN=$HOME/.local/bin/azproxy", "CONF=$HOME/.config/azproxy/azproxy.conf", "ROOT=$HOME/.local/share/azproxy", "UNIT=$HOME/.config/systemd/user/azproxy.service", "systemctl --user daemon-reload", "systemctl --user restart azproxy.service", "print-unit --root \"$ROOT\" --mode user", "loginctl enable-linger"] {
+        assert!(script.contains(line), "{line}\n{script}");
+    }
+    for absent in ["useradd", "chown", "sudo", "/etc/", "/usr/local/bin", "/var/lib"] {
+        assert!(!script.contains(absent), "{absent}\n{script}");
+    }
+    let check = check_script(&user);
+    assert!(check.contains("systemctl --user is-active azproxy.service") && check.contains("journalctl --user -u azproxy.service") && check.contains("$HOME/.local/bin/azproxy probe"), "{check}");
+    assert!(!check.contains("sudo -n"), "{check}");
+    let probe = probe_script("/tmp/x", &user);
+    assert!(probe.contains("systemctl --user show-environment") && probe.contains("ip_unprivileged_port_start") && probe.contains("$HOME/.local/bin/azproxy version"), "{probe}");
+    // The scripts of a service of the system stay as they were.
+    assert!(!probe_script("/tmp/x", &Instance::default()).contains("systemctl --user"));
+    assert!(!install_script("/tmp/x", "ab", "0.0.0.0", 1, true, None, None, CONTROL, &Instance::default()).contains("systemctl --user"));
+}
+
+#[test]
+fn the_probe_of_a_service_of_the_user_needs_a_manager_of_the_user_and_no_sudo() {
+    let facts = |text: &str| parse_probe(&Output { stdout: text.to_string(), ..Output::default() }, Mode::User);
+    let no_sudo = PROBE_OK.replace("PRIVILEGE=sudo", "PRIVILEGE=none");
+    let ok = facts(&format!("{no_sudo}USER_SYSTEMD=1\nPORT_START=80\n")).unwrap();
+    assert_eq!(ok.port_start, 80);
+    assert_eq!(facts(&format!("{no_sudo}USER_SYSTEMD=1\nPORT_START=\n")).unwrap().port_start, 1024);
+    assert_eq!(facts(&format!("{no_sudo}USER_SYSTEMD=0\n")).unwrap_err().code, "no-user-systemd");
+    assert_eq!(facts(&no_sudo).unwrap_err().code, "no-user-systemd");
+    let refused = parse_probe(&Output { stdout: no_sudo, ..Output::default() }, Mode::System).unwrap_err();
+    assert_eq!(refused.code, "no-sudo");
+    assert!(refused.message.contains("--mode user"), "{}", refused.message);
+}
+
+#[test]
+fn a_service_of_the_user_is_refused_a_port_below_what_the_server_lets_a_user_take() {
+    let public = InstallArgs { https_bind: Some("0.0.0.0".to_string()), ..InstallArgs::default() };
+    assert_eq!(listening_ports(8080, &InstallArgs::default()), vec![8080]);
+    assert_eq!(listening_ports(8080, &public), vec![8080, 443, 80]);
+    assert_eq!(low_ports(&listening_ports(8080, &public), 1024), vec![443, 80]);
+    assert_eq!(low_ports(&listening_ports(8080, &public), 80), Vec::<u16>::new());
+    let high = InstallArgs { https_port: Some(8443), redirect_port: Some(0), ..public };
+    assert_eq!(low_ports(&listening_ports(8081, &high), 1024), Vec::<u16>::new());
+    assert_eq!(low_ports(&[80, 80, 443], 1024), vec![80, 443]);
+}
+
+#[test]
+fn the_report_of_a_service_of_the_user_says_so_and_names_the_fix_when_it_stops_at_sign_out() {
+    let report = Installed { name: "web".to_string(), login: "me@example.org".to_string(), ssh_port: 22, instance: None, mode: Mode::User, lingers: Some(false), version: "azproxy 0.1.0".to_string(), changed: true, port: 8081, http: "503".to_string(), control: Control::Set, wants_certificate: false, follows: None, firewall: None, next: "azproxy follow LINK --proxy web --site HOST".to_string() };
+    let text = report.to_text();
+    assert!(text.starts_with("azproxy 0.1.0 is installed on me@example.org as \"web\", a service of the user (changed)\n"), "{text}");
+    assert!(text.contains("the service stops when me signs out: as root on the server run loginctl enable-linger me\n"), "{text}");
+    assert_eq!(report.to_json()["mode"], "user");
+    let lingers = Installed { lingers: Some(true), ..report.clone() };
+    assert!(!lingers.to_text().contains("signs out"));
+    let system = Installed { mode: Mode::System, lingers: None, ..report };
+    assert!(!system.to_text().contains("service of the user") && system.to_json()["lingers"].is_null());
 }

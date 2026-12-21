@@ -1,0 +1,177 @@
+//! The real seam of "Connect": the site and its certificate through the library of azproxy (`azproxy::cli::run`), in this
+//! process. No program is started, so no token ever stands in the arguments or the environment of a process: the DNS proof
+//! gets the token through `--token -`, which reads it from an [`Input`] that holds it in memory and wipes it when the call
+//! is over. azproxy keeps its records in its own home, the one it shares with AzWorkspace.
+//!
+//! The owner key and the control key are azproxy's, in the keyring of its own service (`io.azlin.azproxy`, as its command
+//! line keeps them): a job hands that keyring to azproxy (`Keychain::in_keyring`), behind the gate of the app. azproxy reads
+//! the key there, and moves a key file of its first version (`<home>/owner.key`) into it on its own. Before a command that
+//! would make a key (`deploy` of a folder packages with `create`), the job asks whether there is one: without one the flow
+//! stops and offers the import; no key is ever made here. Every call blocks: only a job makes it.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use azproxy::{
+    cli::{self, Env, Input, Vars},
+    home::{home_dir, Home},
+    keychain::Keychain,
+};
+use azul_storage::keyring::KeyringStore;
+use azworkspace_core::{
+    connect::{cert_args, deploy_args, ConnectBackend, Points, Proof, Serve, NO_OWNER_KEY},
+    secret_stores::Zeroizing,
+    stalwart_plan::Secret,
+    words::{redact, Words},
+};
+
+/// The most characters of what azproxy said that the words of a failure carry.
+const MAX_WHY_CHARS: usize = 300;
+
+/// The most bytes of output of one call that are kept.
+const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+
+/// azproxy in this process, with the folders of this computer and the keyring of azproxy's keys.
+pub(crate) struct AzproxyConnect {
+    home: Option<PathBuf>,
+    ssh_dir: Option<PathBuf>,
+    exe_dir: Option<PathBuf>,
+    keyring: Option<Arc<dyn KeyringStore>>,
+}
+
+fn variable(name: &str) -> Option<String> {
+    std::env::var_os(name).and_then(|value| value.into_string().ok())
+}
+
+impl AzproxyConnect {
+    /// The folders as the program azproxy finds them (`AZPROXY_HOME`, `XDG_CONFIG_HOME`, `HOME`). Reads the environment
+    /// only; touches no file and no keychain.
+    pub(crate) fn of_this_computer() -> AzproxyConnect {
+        let config_home = variable("XDG_CONFIG_HOME");
+        #[cfg(windows)]
+        let config_home = config_home.or_else(|| variable("LOCALAPPDATA"));
+        let user_home = variable("HOME").or_else(|| variable("USERPROFILE"));
+        AzproxyConnect {
+            home: home_dir(variable("AZPROXY_HOME").as_deref(), config_home.as_deref(), variable("HOME").as_deref()),
+            ssh_dir: user_home.map(|home| PathBuf::from(home).join(".ssh")),
+            exe_dir: std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)),
+            keyring: None,
+        }
+    }
+
+    /// The same, with the keyring of azproxy's keys of a job. Makes no keyring call itself.
+    pub(crate) fn with_keyring(self, keyring: Option<Arc<dyn KeyringStore>>) -> AzproxyConnect {
+        AzproxyConnect { keyring, ..self }
+    }
+
+    /// The keychain azproxy gets for one command: the keyring, never a file.
+    fn keychain(&self) -> Result<Keychain, Words> {
+        self.keyring.clone().map(Keychain::in_keyring).ok_or_else(|| Words::new("azworkspace-connect-no-keychain"))
+    }
+
+    /// The keychain for a command that signs, once it is known that there is an owner key (none is made: the answer is
+    /// [`NO_OWNER_KEY`]). `failed` words a keyring that did not answer.
+    fn keychain_with_key(&self, failed: &dyn Fn(String) -> Words) -> Result<Keychain, Words> {
+        let keychain = self.keychain()?;
+        if let Some(dir) = &self.home {
+            match keychain.has_owner_key(&Home::new(dir.clone())) {
+                Ok(true) => {}
+                Ok(false) => return Err(Words::new(NO_OWNER_KEY)),
+                Err(failure) => return Err(failed(failure.message)),
+            }
+        }
+        Ok(keychain)
+    }
+
+    /// Runs one command. `token`, when given, is what `--token -` reads. Returns what azproxy wrote to its standard output
+    /// (at most [`MAX_OUTPUT_BYTES`]). The error is the last line azproxy wrote to its standard error, without the token, at
+    /// most [`MAX_WHY_CHARS`] characters.
+    fn call(&self, keychain: Keychain, args: &[String], token: Option<&Secret>) -> Result<Vec<u8>, String> {
+        let stdin = token.map(|token| {
+            let bytes = Zeroizing::new(token.expose().as_bytes().to_vec());
+            Input::new(move |cap| Ok(bytes.iter().take(cap).copied().collect()))
+        });
+        let env = Env {
+            home: self.home.clone(),
+            keychain,
+            exe_dir: self.exe_dir.clone(),
+            ssh_dir: self.ssh_dir.clone(),
+            host_name: None,
+            vars: Vars::default(),
+            resolve: None,
+            now: azproxy::clock::now(),
+            stdin,
+            cloudflare_api: None,
+        };
+        let mut out: Vec<u8> = Vec::new();
+        let mut err: Vec<u8> = Vec::new();
+        let status = cli::run(args, &env, &mut out, &mut err);
+        drop(env);
+        if status == 0 {
+            out.truncate(MAX_OUTPUT_BYTES);
+            return Ok(out);
+        }
+        err.truncate(MAX_OUTPUT_BYTES);
+        let text = String::from_utf8_lossy(&err).to_string();
+        let last = text.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_string();
+        let last = match token {
+            Some(token) => redact(&last, &[token.expose()]),
+            None => last,
+        };
+        let shown: String = if last.is_empty() { format!("exit {status}") } else { last.chars().take(MAX_WHY_CHARS).collect() };
+        Err(shown)
+    }
+}
+
+/// Whether the JSON of `azproxy site list --json` (`{"sites": [{"host": ...}, ...], ...}`) names `host`.
+pub(crate) fn lists_host(json: &[u8], host: &str) -> Result<bool, String> {
+    let value: serde_json::Value = serde_json::from_slice(json).map_err(|error| error.to_string())?;
+    let Some(sites) = value.get("sites").and_then(serde_json::Value::as_array) else {
+        return Err("no site list".to_string());
+    };
+    Ok(sites.iter().any(|site| site.get("host").and_then(serde_json::Value::as_str) == Some(host)))
+}
+
+impl ConnectBackend for AzproxyConnect {
+    fn is_sample(&self) -> bool {
+        false
+    }
+
+    fn serves(&self, serve: &Serve, host: &str) -> Result<bool, Words> {
+        let failed = |why: String| Words::new("azworkspace-connect-register-failed").arg("host", host).arg("why", why);
+        let mut args = vec!["site".to_string(), "list".to_string()];
+        args.extend(serve.flag());
+        args.push("--json".to_string());
+        self.call(self.keychain()?, &args, None).and_then(|out| lists_host(&out, host)).map_err(failed)
+    }
+
+    fn register(&self, serve: &Serve, host: &str, points: &Points) -> Result<(), Words> {
+        let failed = |why: String| Words::new("azworkspace-connect-register-failed").arg("host", host).arg("why", why);
+        let keychain = self.keychain_with_key(&failed)?;
+        self.call(keychain, &deploy_args(points, host, serve), None).map(|_| ()).map_err(failed)
+    }
+
+    fn certificate(&self, serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>) -> Result<(), Words> {
+        let token = if proof == Proof::Dns { token } else { None };
+        if proof == Proof::Dns && token.is_none() {
+            return Err(Words::new("azworkspace-connect-port-80-closed").arg("host", host));
+        }
+        let failed = |why: String| Words::new("azworkspace-connect-cert-failed").arg("host", host).arg("why", why);
+        let keychain = self.keychain_with_key(&failed)?;
+        self.call(keychain, &cert_args(host, serve, proof), token).map(|_| ()).map_err(failed)
+    }
+
+    fn import_owner_key(&self, text: &Secret) -> Result<(), Words> {
+        self.keychain()?.import_owner_key(text.expose()).map_err(|failure| match failure.code.as_str() {
+            "owner-key" => Words::new("azworkspace-connect-owner-key-invalid"),
+            "owner-key-twice" => Words::new("azworkspace-connect-owner-key-other"),
+            _ => Words::new("azworkspace-connect-import-failed").arg("why", failure.message.chars().take(MAX_WHY_CHARS).collect::<String>()),
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "ws_connect_real_test.rs"]
+mod ws_connect_real_test;

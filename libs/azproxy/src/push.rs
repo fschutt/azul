@@ -106,7 +106,23 @@ pub fn describe(accepted: &Accepted) -> String {
 /// As [`accept`], and (74) when the output cannot be written.
 pub fn accept_report(store: &Store, limits: &Limits, now: u64, file: &Path, staged: bool, out: &mut dyn Write) -> Result<(), Failure> {
     let accepted = accept(store, limits, now, file, staged)?;
-    writeln!(out, "{}", describe(&accepted)).map_err(|error| Failure::io("the output", &error))
+    // "is live" is said once the running server answers with the version, not when it is named on the disk.
+    let taken = match accepted {
+        Accepted::Live { version, .. } => crate::serving::wait_for(store, version, std::time::Duration::from_secs(crate::serving::WAIT_SECONDS)),
+        _ => crate::serving::Taken::Answers,
+    };
+    writeln!(out, "{}", describe_taken(&accepted, taken)).map_err(|error| Failure::io("the output", &error))
+}
+
+/// [`describe`], for a new version the running server did not answer with in time.
+#[must_use]
+pub fn describe_taken(accepted: &Accepted, taken: crate::serving::Taken) -> String {
+    match (accepted, taken) {
+        (Accepted::Live { version, files }, crate::serving::Taken::NotYet) => {
+            format!("accepted: version {version} is in place ({files} files); the running server did not answer with it within {} seconds, and takes it at its next look", crate::serving::WAIT_SECONDS)
+        }
+        _ => describe(accepted),
+    }
 }
 
 #[cfg(feature = "install")]
@@ -126,8 +142,8 @@ pub(crate) mod remote_push {
     use crate::{
         home::{split_login, Home},
         random::hex_token,
-        remote::{pick, picked_site, privilege_line, site_fragment, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
-        unit::{Instance, BINARY_PATH},
+        remote::{pick, picked_site, site_fragment, trust_host, Remote, FILE_FUNCTIONS, SCRIPT_SECONDS},
+        unit::Instance,
     };
 
     /// The script that makes the private folder the file is copied to.
@@ -151,10 +167,10 @@ pub(crate) mod remote_push {
         let id: String = stage.chars().rev().take_while(char::is_ascii_alphanumeric).collect::<Vec<char>>().into_iter().rev().collect();
         let incoming = format!("push-{id}.sdt");
         let chosen = site_fragment(site)?;
-        let (root, user, config) = (instance.root(), instance.user(), instance.config_flag());
+        let config = instance.config_flag();
         Ok(format!(
             "set -eu\n{privilege}\
-             STAGE={stage}\nROOT={root}\nBIN={BINARY_PATH}\n\
+             STAGE={stage}\nROOT={root}\nBIN={binary}\n\
              trap '$SUDO rm -rf \"$STAGE\"' EXIT\n\
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
              {chosen}{FILE_FUNCTIONS}\
@@ -168,8 +184,9 @@ pub(crate) mod remote_push {
              echo \"AZ-SITE=$SITE\"\n\
              echo 'AZ-STATE=changed'\n",
             stage = sh_quote(stage),
-            root = sh_quote(&root),
-            privilege = privilege_line(&user),
+            root = instance.root_word(),
+            privilege = instance.privilege(),
+            binary = instance.binary(),
         ))
     }
 
@@ -229,10 +246,35 @@ pub(crate) mod remote_push {
                 let _ = writeln!(out, "Next: azproxy status --proxy {name}{}", served.as_ref().map_or_else(String::new, |host| format!(" --site {host}")));
                 Ok(())
             }
-            2 => Err(Failure::new(exit::REFUSED, "refused", format!("the proxy refused the file: {note}"))),
+            2 => Err(Failure::new(exit::REFUSED, super::refusal_code(&note), super::refused_words(&note, name, site))),
             other => Err(Failure::new(exit::FAILED, "push", format!("the proxy could not take the file (status {other}): {note}"))),
         }
     }
+}
+
+/// The code of a refusal of the proxy: `no-runner` for a file of kind wasix on a proxy without the app runner (a server of a network
+/// may have none: `install --network` passes such a site by), `refused` for every other.
+#[must_use]
+pub fn refusal_code(note: &str) -> &'static str {
+    if note.ends_with("(sdt-kind-wasix)") {
+        NO_RUNNER
+    } else {
+        "refused"
+    }
+}
+
+/// The code of a file of kind wasix that a proxy without the app runner refused.
+pub static NO_RUNNER: &str = "no-runner";
+
+/// The words of a file the proxy `name` refused. A file of another publisher than the one the site is pinned to names the command that
+/// frees the site: the pin goes with the site.
+#[must_use]
+pub fn refused_words(note: &str, name: &str, site: Option<&str>) -> String {
+    if note.contains("sdt-reject-signer") && note.contains("pinned to") {
+        let host = site.unwrap_or("HOST");
+        return format!("the proxy refused the file: {note}. The site keeps the publisher of its first file; to give it to this key, take the site off {name} with azproxy site remove {host} --proxy {name} --yes (its versions and its certificate go with it), then deploy again");
+    }
+    format!("the proxy refused the file: {note}")
 }
 
 #[cfg(test)]

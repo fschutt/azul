@@ -104,8 +104,9 @@ const ALLOWED: &[Allow] = &[
     Allow::rule(
         "apps/workspace/src/ws.rs",
         BUILT,
-        "Services::real: the person's keyring (opens the gate), the timers' keyring (never does) and the \
-         secrets library's keyring, over one closed gate; the page says the saved keys are not read yet \
+        "Services::real: the person's keyring (opens the gate), the timers' keyring (never does), the \
+         secrets library's keyring and the keyring of the owner key of azproxy (io.azlin.azproxy, asked by a Connect job only), \
+         over one closed gate; the page says the saved keys are not read yet \
          until the person reads them or acts",
     ),
     Allow::rule(
@@ -159,7 +160,7 @@ const ALLOWED: &[Allow] = &[
          the person typed (package, connect) is one explicit action, so its gate is open from the start. \
          Keychain::closed makes it with `AppKeyrings::closed_in` for every other command: its gate stays \
          closed and a call it should not make is turned away before the system is asked. Both are behind the \
-         cargo feature `keyring`, which the build for a server never has; nothing is asked of the keyring at \
+         cargo features `keyring` and `keyring-static` (the release build `desktop`), which the build for a server never has; nothing is asked of the keyring at \
          the start of the program, only when a command reaches for the owner's keys",
     ),
     // ---- keyrings asked by hand: behind a gate, or from a click of the person ----

@@ -63,12 +63,17 @@ pub(crate) struct Services {
     pub(crate) timer_keyring: Arc<dyn KeyringStore>,
     /// The gate of both: closed until the person's first action that reaches for a credential.
     pub(crate) gate: KeyringGate,
+    /// The keyring of azproxy's keys (service `io.azlin.azproxy`: the owner key and the control key, shared with the command
+    /// line), behind the same gate. Only a job of "Connect" hands it to azproxy.
+    pub(crate) owner_keyring: Arc<dyn KeyringStore>,
     /// What the move of a domain's DNS to Cloudflare touches besides the web: the name servers, the clock, the saved state.
     pub(crate) mover: crate::ws_move_fakes::MoveServices,
     /// The stores of secrets and the question to the person before a value is shown.
     pub(crate) secrets: crate::ws_secrets::SecretServices,
     /// The seams to the machines that serve the pages and build together: the proxy, the mesh, the install of their programs.
     pub(crate) backends: crate::ws_backends::Backends,
+    /// The DNS of "Connect" of a page: who keeps the zone of a host, and whether the host answers with the servers.
+    pub(crate) connect_dns: Arc<dyn DnsLookup>,
 }
 
 /// The client of the signing service of the Domain Connect links, at its own address. The private key is
@@ -96,10 +101,12 @@ impl Services {
             buy: crate::ws_buy_fakes::BuyServices::real(),
             keyring: Arc::new(azlin_keyring(&gate, Asking::User).opening_for("a workspace action")),
             timer_keyring: Arc::new(azlin_keyring(&gate, Asking::Never)),
+            owner_keyring: Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).opening_for("a workspace action")),
             gate,
             mover: crate::ws_move_fakes::MoveServices::real(),
             secrets: crate::ws_secrets::SecretServices::real(),
             backends: crate::ws_backends::Backends::real(),
+            connect_dns: Arc::new(MicroDns::default()),
         }
     }
 
@@ -125,6 +132,11 @@ impl Services {
         self.sample_dns.is_none().then(|| self.keyring.clone())
     }
 
+    /// The keyring of azproxy's keys for a job of "Connect": none in a sample run.
+    pub(crate) fn owner_keyring_for_jobs(&self) -> Option<Arc<dyn KeyringStore>> {
+        self.sample_dns.is_none().then(|| self.owner_keyring.clone())
+    }
+
     /// Whether a credential may be read: the person's action opened the gate (a sample run has none).
     pub(crate) fn keys_ready(&self) -> bool {
         self.gate.is_open()
@@ -145,10 +157,12 @@ impl Services {
             buy: crate::ws_buy_fakes::BuyServices::sample(buy_world),
             timer_keyring: keyring.clone(),
             keyring,
+            owner_keyring: Arc::new(ws_fakes::SampleKeyring::default()),
             gate: KeyringGate::opened_for("a sample run"),
             mover: crate::ws_move_fakes::MoveServices::sample(crate::ws_move_fakes::MoveWorld::new()),
             secrets: crate::ws_secrets::SecretServices::sample(),
             backends: crate::ws_backends::Backends::sample(azul_appkit::update::unix_now()),
+            connect_dns: Arc::new(ws_fakes::connect_dns()),
         }
     }
 
@@ -232,6 +246,8 @@ pub(crate) enum Field {
     Runners(crate::ws_runners::RunnerField),
     /// A text of the SSH keys (a passphrase, a password: in memory only, cleared when used).
     Ssh(crate::ws_sshagent::SshField),
+    /// A text of "Connect" of a page (the host name, the Cloudflare token: in memory only, the source).
+    PageConnect(crate::ws_connect::ConnectField),
 }
 
 /// The drafts, one per field.
@@ -304,6 +320,8 @@ impl Drafts {
             Field::Buy(field) => self.buy.get(*field),
             Field::Secrets(field) => self.secrets.get(*field),
             Field::Deploy(_) => "",
+            // the texts of "Connect" are kept by its screen (`Ws::draft`)
+            Field::PageConnect(_) => "",
             // the texts of the networks are kept by their screen (`Ws::draft`)
             Field::Networks(_) => "",
             // the texts of the Runners section are kept by their screen (`Ws::draft`)
@@ -352,6 +370,8 @@ impl Drafts {
                 return;
             }
             Field::Deploy(_) => return,
+            // the texts of "Connect" are kept by its screen (`Ws::keep_draft`)
+            Field::PageConnect(_) => return,
             // the texts of the networks are kept by their screen (`Ws::keep_draft`)
             Field::Networks(_) => return,
             // the texts of the Runners section are kept by their screen (`Ws::keep_draft`)
@@ -484,6 +504,8 @@ pub(crate) enum Sheet {
     Deploy(crate::ws_deploy::DeploySheet),
     /// A request to join the mesh of the runners, or the question before a machine leaves it.
     Mesh(crate::ws_mesh::MeshSheet),
+    /// "Connect" of a page: the host name, the way the records are written, the servers, the progress.
+    PageConnect(crate::ws_connect::ConnectSheet),
 }
 
 /// The test mail sent to a mailbox that was just made: whom it went to, and what it found once that
@@ -648,6 +670,8 @@ pub(crate) struct Ws {
     pub(crate) mesh_ui: crate::ws_mesh::MeshUi,
     /// The SSH keys: the company of the steps, the audit, the keys being moved.
     pub(crate) ssh_ui: crate::ws_sshkeys::SshUi,
+    /// "Connect" of a page while its sheets are open (the token in memory only).
+    pub(crate) connect_ui: crate::ws_connect::ConnectUi,
     /// The notifications of the system that an answer asked for; the window posts them and empties the list.
     pub(crate) outbox: Vec<crate::ws_notify::Outgoing>,
     /// The login screen: before the workspace in a real run, signed in from the start in a sample run.
@@ -666,6 +690,7 @@ impl Ws {
             Sheet::Secrets(_) => crate::ws_secrets::closed(self),
             Sheet::Programs(_) => crate::ws_host_programs::closed(self),
             Sheet::Deploy(_) => crate::ws_host_deploy::closed(self),
+            Sheet::PageConnect(_) => crate::ws_host_connect::closed(self),
             _ => {}
         }
     }
@@ -759,6 +784,7 @@ impl Ws {
             deploy_ui: crate::ws_deploy::DeployUi::default(),
             mesh_ui: crate::ws_mesh::MeshUi::default(),
             ssh_ui: crate::ws_sshkeys::SshUi::default(),
+            connect_ui: crate::ws_connect::ConnectUi::default(),
             outbox: Vec::new(),
             login: crate::ws_login::LoginUi::default(),
             login_art: None,
@@ -786,6 +812,7 @@ impl Ws {
         self.tab = 0;
         // a preview link is held until its sheet is gone, by whatever way
         crate::ws_host_deploy::closed(self);
+        crate::ws_host_connect::closed(self);
         self.sheet = Sheet::None;
         self.onboarding_open = false;
     }

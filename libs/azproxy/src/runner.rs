@@ -151,6 +151,14 @@ impl Runner<'_> {
                 self.shared.set(site);
             }
         }
+        // The version this server answers with, for `azproxy accept` to wait on ([`crate::serving`]).
+        let mut serving = crate::serving::Holder::take(self.store);
+        let mut tell = |shared: &Shared| {
+            if let Some(holder) = serving.as_mut() {
+                holder.tell(shared.get().map(|site| site.version));
+            }
+        };
+        tell(self.shared);
         while !stop.load(Ordering::SeqCst) {
             let planned = self.take_plan();
             if planned != last_plan {
@@ -160,6 +168,7 @@ impl Runner<'_> {
                 last_plan = planned;
             }
             let pass = self.step(clock());
+            tell(self.shared);
             let mut hurry = crate::app::sync(self.store, self.shared, clock(), &mut app_note, log);
             if let Some(keeper) = self.keeper {
                 if let (_, Some(line)) = keeper.look(self.store, self.limits, clock()) {
@@ -179,11 +188,12 @@ impl Runner<'_> {
                     return;
                 }
                 thread::sleep(Duration::from_millis(100));
-                // Once a second: a file that was pushed, a new record of the plan, a version that arrived: taken at once.
+                // A file that was pushed, a new record of the plan, a version that arrived: taken at once (a tenth of a second later,
+                // which `azproxy accept` waits for).
+                if self.stamp() != named {
+                    break;
+                }
                 if tick % 10 == 9 {
-                    if self.stamp() != named {
-                        break;
-                    }
                     // A version that the runner is starting is looked at once a second, so that it is live when it is ready and not at
                     // the end of the wait.
                     if hurry {

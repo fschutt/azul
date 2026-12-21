@@ -1,0 +1,319 @@
+//! A server of a network that was off when a version was deployed takes it from a peer, so it does not stay behind until the next
+//! deploy. Each server keeps the signed file of each version it took (`signed.sdt` beside the version, [`keep_signed`]). The
+//! servers of a network ask each other, with the round of the proxy list ([`crate::proxylist::ListPuller`]):
+//!
+//! 1. `GET /.well-known/azproxy-peer/NETWORK/KEY/live`: which version of each site is live there.
+//! 2. `GET /.well-known/azproxy-peer/NETWORK/KEY/file/HOST/VERSION`: the signed file of that live version.
+//!
+//! `KEY` is the public key of the server that asks, in hexadecimal. The server that answers takes the question only when the
+//! fingerprint of `KEY` is a member of its signed list of `NETWORK` (signed by the owner) and the question comes from an address of
+//! that member, and it seals the answer to `KEY`: only that member opens it. The member then takes the file as a push is taken
+//! ([`crate::push::accept`]): the signature, and the publisher that the site is pinned to. A peer can hold a server back by not
+//! answering, never give it a file that the owner's publisher did not sign. Only sites that the asking server holds are taken, only a
+//! version newer than its live one, and never for a site that follows a link (it asks the link itself).
+
+use std::{
+    fs,
+    net::IpAddr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use azdrive_cli::tools::exit::Failure;
+use azlin_sdt::{
+    text::{hex, unhex_vec},
+    Suite,
+};
+use azul_crypto::Rng;
+use azul_storage::{CallLimits, ExpectedBody, HttpCall, Method, RequestTimeout, Transport};
+
+use crate::{
+    http,
+    limits::Limits,
+    proxylist::{self, ProxyList},
+    records::fingerprint,
+    store::{is_version_name, Store},
+};
+
+/// The path under which a server answers its peers.
+pub static PREFIX: &str = "/.well-known/azproxy-peer/";
+/// The name of the signed file beside a version.
+pub const SIGNED_FILE: &str = "signed.sdt";
+/// The largest file that is handed to a peer (it is sealed in memory).
+pub const MOST_FILE_BYTES: u64 = 256 * 1024 * 1024;
+/// The largest list of live versions.
+pub const MOST_LIVE_BYTES: u64 = 256 * 1024;
+/// The seconds a peer has to send a file.
+pub const FILE_SECONDS: u64 = 300;
+/// The bytes of the nonce of the seal.
+const NONCE: usize = azlin_sdt::suite::NONCE_BYTES;
+
+/// Keeps the signed file `file` beside the version folder `version` (`<version>/signed.sdt`), once. A copy that fails costs only
+/// the catch-up of a peer, so it is not an error of the adoption.
+pub fn keep_signed(file: &Path, version: &Path) {
+    let target = version.join(SIGNED_FILE);
+    if target.is_file() {
+        return;
+    }
+    let part = version.join(format!("{SIGNED_FILE}.part"));
+    if fs::copy(file, &part).is_ok() {
+        let _ = fs::rename(&part, &target);
+    }
+    let _ = fs::remove_file(&part);
+}
+
+/// The live version of a site: its number and the folder name.
+#[must_use]
+pub fn live_of(site: &Store) -> Option<(u64, String)> {
+    let dir = site.current().ok().flatten()?;
+    let name = dir.file_name()?.to_str()?.to_string();
+    if !is_version_name(&name) {
+        return None;
+    }
+    Some((name.split_once('-')?.0.parse().ok()?, name))
+}
+
+/// The words that bind a seal to its network and question.
+fn info(network: &str, question: &str) -> Vec<u8> {
+    format!("azproxy-peer-1|{network}|{question}").into_bytes()
+}
+
+/// Seals `plain` to the public key `key`: the wrapped key, the nonce, the sealed bytes.
+///
+/// # Errors
+///
+/// The words of the crypto that refused.
+pub fn seal(key: &[u8], network: &str, question: &str, plain: &[u8], rng: &mut dyn Rng) -> Result<Vec<u8>, String> {
+    let suite = Suite::DEFAULT;
+    let bound = info(network, question);
+    let mut file_key = zeroize::Zeroizing::new([0u8; azlin_sdt::suite::KEY_BYTES]);
+    suite.random(rng, &mut *file_key).map_err(|error| error.detail)?;
+    let mut nonce = [0u8; NONCE];
+    suite.random(rng, &mut nonce).map_err(|error| error.detail)?;
+    let wrap = suite.wrap_key(key, &bound, &file_key, rng).map_err(|error| error.detail)?;
+    let sealed = suite.seal(&file_key, &nonce, &bound, plain).map_err(|error| error.detail)?;
+    let mut out = Vec::with_capacity(wrap.len() + NONCE + sealed.len());
+    out.extend_from_slice(&wrap);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&sealed);
+    Ok(out)
+}
+
+/// Opens what [`seal`] made for the secret `secret`.
+///
+/// # Errors
+///
+/// A short sentence: the bytes are too short, or they were not sealed to this key for this question.
+pub fn open(secret: &[u8; azlin_sdt::suite::KEY_BYTES], network: &str, question: &str, bytes: &[u8]) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
+    let suite = Suite::DEFAULT;
+    let bound = info(network, question);
+    let wrap_len = suite.wrap_bytes();
+    if bytes.len() < wrap_len + NONCE {
+        return Err("the answer is too short".to_string());
+    }
+    let (wrap, rest) = bytes.split_at(wrap_len);
+    let (nonce, sealed) = rest.split_at(NONCE);
+    let nonce: [u8; NONCE] = nonce.try_into().map_err(|_| "the nonce".to_string())?;
+    let file_key = suite.unwrap_key(secret, &bound, wrap).map_err(|_| "the answer was not sealed to this server".to_string())?;
+    suite.open(&file_key, &nonce, &bound, sealed).map_err(|_| "the answer does not open".to_string())
+}
+
+/// A question of a peer, read from the path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    pub network: String,
+    pub key: Vec<u8>,
+    /// `live`, or `file|HOST|VERSION`.
+    pub what: What,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum What {
+    Live,
+    File { host: String, version: u64 },
+}
+
+impl What {
+    fn words(&self) -> String {
+        match self {
+            What::Live => "live".to_string(),
+            What::File { host, version } => format!("file|{host}|{version}"),
+        }
+    }
+}
+
+/// The question in `path`, `None` when the path is not under [`PREFIX`] or is not a question.
+#[must_use]
+pub fn question(path: &str) -> Option<Question> {
+    let rest = path.strip_prefix(PREFIX)?;
+    let parts: Vec<&str> = rest.split('/').collect();
+    let (network, key) = (parts.first()?, parts.get(1)?);
+    if network.is_empty() || network.len() > 64 || !network.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return None;
+    }
+    if key.len() != Suite::DEFAULT.slot_public_bytes() * 2 {
+        return None;
+    }
+    let key = unhex_vec(key)?;
+    let what = match &parts[2..] {
+        ["live"] => What::Live,
+        ["file", host, version] if crate::store::valid_site_name(host) => What::File { host: (*host).to_string(), version: version.parse().ok()? },
+        _ => return None,
+    };
+    Some(Question { network: (*network).to_string(), key, what })
+}
+
+/// The answer of the redirect listener to a peer: `None` when the path is no question of a peer; 403 for a key that is no member of
+/// the network or an address that is not the member's; 404 for a site or a version this server does not hold live; else the sealed
+/// answer.
+pub fn answer(proxy: &Store, path: &str, client: Option<IpAddr>, rng: &mut dyn Rng, now: u64) -> Option<http::Response> {
+    if !path.starts_with(PREFIX) {
+        return None;
+    }
+    let Some(asked) = question(path) else { return Some(http::plain(404, "not found", now)) };
+    let Ok(Some(list)) = proxylist::held(proxy.root(), &asked.network) else { return Some(http::plain(404, "not found", now)) };
+    if !is_member_at(&list, &asked.key, client) {
+        return Some(http::plain(403, "this key is not a server of this network at this address", now));
+    }
+    let plain = match &asked.what {
+        What::Live => live_text(proxy).into_bytes(),
+        What::File { host, version } => match signed_file(proxy, host, *version) {
+            Some(bytes) => bytes,
+            None => return Some(http::plain(404, "not found", now)),
+        },
+    };
+    match seal(&asked.key, &asked.network, &asked.what.words(), &plain, rng) {
+        Ok(sealed) => Some(http::bytes(200, sealed, now)),
+        Err(why) => Some(http::plain(500, &format!("the answer could not be sealed: {why}"), now)),
+    }
+}
+
+/// Whether `key` is a member of `list` (not this server is checked by the caller) and `client` is one of its addresses.
+fn is_member_at(list: &ProxyList, key: &[u8], client: Option<IpAddr>) -> bool {
+    let id = fingerprint(key);
+    list.members.iter().any(|member| member.id == id && client.is_some_and(|ip| member.addresses.contains(&ip)))
+}
+
+/// `HOST VERSION` for each site with a live version whose signed file is kept, one line each.
+#[must_use]
+pub fn live_text(proxy: &Store) -> String {
+    let mut text = String::new();
+    for host in proxy.site_names() {
+        let Ok(site) = proxy.site(&host) else { continue };
+        let Some((version, name)) = live_of(&site) else { continue };
+        if site.versions_dir().join(&name).join(SIGNED_FILE).is_file() {
+            text.push_str(&format!("{host} {version}\n"));
+        }
+    }
+    text
+}
+
+/// The signed file of the live version `version` of `host`, when it is that and is kept, and not too big.
+fn signed_file(proxy: &Store, host: &str, version: u64) -> Option<Vec<u8>> {
+    let site = proxy.site(host).ok()?;
+    let (live, name) = live_of(&site)?;
+    if live != version {
+        return None;
+    }
+    let path = site.versions_dir().join(name).join(SIGNED_FILE);
+    if fs::metadata(&path).ok()?.len() > MOST_FILE_BYTES {
+        return None;
+    }
+    fs::read(path).ok()
+}
+
+/// The address of a question to a peer at `address` and `port` (its redirect listener).
+#[must_use]
+pub fn peer_url(address: IpAddr, port: Option<u16>, question: &Question) -> String {
+    let what = match &question.what {
+        What::Live => "live".to_string(),
+        What::File { host, version } => format!("file/{host}/{version}"),
+    };
+    format!("{}{PREFIX}{}/{}/{what}", proxylist::peer_base(address, port), question.network, hex(&question.key))
+}
+
+/// The catch-up of one server: asks its peers and takes what is newer.
+pub struct CatchUp<'a> {
+    pub store: &'a Store,
+    pub limits: &'a Limits,
+    pub transport: &'a dyn Transport,
+}
+
+impl CatchUp<'_> {
+    #[allow(clippy::too_many_arguments)]
+    fn ask(&self, address: IpAddr, port: Option<u16>, question: &Question, secret: &[u8; azlin_sdt::suite::KEY_BYTES], max: u64, seconds: u64) -> Option<zeroize::Zeroizing<Vec<u8>>> {
+        let call = HttpCall {
+            method: Method::Get,
+            url: peer_url(address, port, question),
+            headers: Vec::new(),
+            body: Vec::new(),
+            content_type: String::new(),
+            limits: CallLimits { timeout: RequestTimeout::Overall(Duration::from_secs(seconds)), answer: ExpectedBody::Stream { max } },
+        };
+        let reply = self.transport.send(&call).ok()?;
+        if reply.status != 200 || reply.body.len() as u64 > max.saturating_add(4096) {
+            return None;
+        }
+        open(secret, &question.network, &question.what.words(), &reply.body).ok()
+    }
+
+    /// One round: for each network, each peer, the live versions; a site this server holds (and does not follow a link for) whose
+    /// live version there is newer is taken from that peer. One line for each version taken and each one refused.
+    #[must_use]
+    pub fn look(&self, now: u64) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.store.site_names().is_empty() {
+            return lines;
+        }
+        let Ok(key) = self.store.bridge_key() else { return lines };
+        let Ok(public) = key.announced_public() else { return lines };
+        let own = fingerprint(&public);
+        let mut done: Vec<String> = Vec::new();
+        for network in proxylist::networks(self.store.root()) {
+            let Ok(Some(list)) = proxylist::held(self.store.root(), &network) else { continue };
+            for peer in list.members.iter().filter(|member| member.id != own) {
+                let live = Question { network: network.clone(), key: public.clone(), what: What::Live };
+                let Some((address, text)) = peer.addresses.iter().find_map(|address| self.ask(*address, peer.port, &live, &key.slot_secret, MOST_LIVE_BYTES, proxylist::PEER_SECONDS).map(|text| (*address, text))) else { continue };
+                let text = String::from_utf8_lossy(&text).to_string();
+                for line in text.lines() {
+                    let Some((host, version)) = line.split_once(' ') else { continue };
+                    let Ok(version) = version.parse::<u64>() else { continue };
+                    if done.iter().any(|seen| seen == host) || !self.store.site_names().iter().any(|name| name == host) {
+                        continue;
+                    }
+                    let Ok(site) = self.store.site(host) else { continue };
+                    if site.place().is_ok() || live_of(&site).is_some_and(|(have, _)| have >= version) {
+                        continue;
+                    }
+                    let file = Question { network: network.clone(), key: public.clone(), what: What::File { host: host.to_string(), version } };
+                    let max = MOST_FILE_BYTES.min(self.limits.sdt.container_bytes);
+                    let Some(bytes) = self.ask(address, peer.port, &file, &key.slot_secret, max, FILE_SECONDS) else {
+                        lines.push(format!("{host}: version {version} of {} did not come", peer.name));
+                        continue;
+                    };
+                    done.push(host.to_string());
+                    lines.push(match self.take(&site, &bytes, now) {
+                        Ok(words) => format!("{host}: version {version} taken from {} ({words})", peer.name),
+                        Err(failure) => format!("{host}: version {version} of {} refused: {}", peer.name, failure.message),
+                    });
+                }
+            }
+        }
+        lines
+    }
+
+    /// Takes the bytes of a signed file into the site as a push is taken.
+    fn take(&self, site: &Store, bytes: &[u8], now: u64) -> Result<String, Failure> {
+        site.ensure()?;
+        let path: PathBuf = site.incoming_dir().join(format!("catchup-{}.sdt", std::process::id()));
+        fs::create_dir_all(site.incoming_dir()).map_err(|error| Failure::io(&site.incoming_dir().display().to_string(), &error))?;
+        fs::write(&path, bytes).map_err(|error| Failure::io(&path.display().to_string(), &error))?;
+        let taken = crate::push::accept(site, self.limits, now, &path, false);
+        let _ = fs::remove_file(&path);
+        taken.map(|accepted| crate::push::describe(&accepted))
+    }
+}
+
+#[cfg(test)]
+#[path = "catchup_test.rs"]
+mod tests;

@@ -13,6 +13,8 @@
 //! | [`cloudflare`] | the Cloudflare API with a pasted token: check, zones, records, one batch |
 //! | [`cloudflare_signin`] | "Continue with Cloudflare": OAuth with PKCE, the refresh token in the key store, sign-out; dormant until the owner has made the client |
 //! | [`cloudflare_edge`] | the addresses of Cloudflare's own servers, to tell a proxied (orange cloud) answer from a real one |
+//! | [`connect`] | "Connect" of a page: the provider of a host, the token, the records, DNS, the site and its certificate, step by step; the seam to azproxy |
+//! | [`connect_fake`] | the stand-in of that seam for the tests and the sample run |
 //! | [`domain_connect`] | Domain Connect: discovery, the apply link, the templates |
 //! | [`presets`] | the table of DNS providers: name servers, sellers, where to click, search pages |
 //! | [`signer_client`] | the client of the signing service: the apply link is signed there, the key is never in the app |
@@ -97,6 +99,8 @@ pub mod checks;
 pub mod cloudflare;
 pub mod cloudflare_edge;
 pub mod cloudflare_signin;
+pub mod connect;
+pub mod connect_fake;
 pub mod dns;
 pub mod dns_path;
 pub mod dns_records;
