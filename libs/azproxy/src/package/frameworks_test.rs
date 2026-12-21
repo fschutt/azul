@@ -25,7 +25,7 @@ fn package(what: &str, files: &[(&str, &str)]) -> (Outcome, sitemeta::SiteMeta, 
         history: false,
         private_dir: None,
         filter_repo: false,
-        lenient: false, fix_history: false,
+        allow: &[], lenient: false, fix_history: false,
     })
     .unwrap();
     assert_eq!(outcome.refusals, [], "{}", report::text(&outcome));
@@ -42,7 +42,7 @@ fn refusals_of(what: &str, files: &[(&str, &str)], history: bool) -> Vec<crate::
             crate::package::history::tests::git(repo.path(), args);
         }
     }
-    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history, private_dir: None, filter_repo: false, lenient: false, fix_history: false };
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history, private_dir: None, filter_repo: false, allow: &[], lenient: false, fix_history: false };
     prepare(&request).unwrap().refusals
 }
 
@@ -227,7 +227,7 @@ fn laravel_and_symfony_write_outside_the_app_folder() {
 #[test]
 fn a_rule_of_the_owner_in_the_stock_htaccess_is_still_refused() {
     let repo = fixture("pkg-joomla-own", &[("index.php", "<?php\n"), ("configuration.php", "<?php\nclass JConfig {}\n"), ("administrator/index.php", "<?php\n"), ("libraries/src/Version.php", "<?php\n"), (".htaccess", "RewriteEngine On\nRewriteCond %{QUERY_STRING} ^id=7$\nRewriteRule ^old$ /new [R=301,L]\n")]);
-    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: false, private_dir: None, filter_repo: false, lenient: false, fix_history: false };
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: false, private_dir: None, filter_repo: false, allow: &[], lenient: false, fix_history: false };
     let outcome = prepare(&request).unwrap();
     assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-htaccess"]);
 }
@@ -312,7 +312,7 @@ fn a_release_in_git_is_packaged_and_a_leaked_env_file_is_not_forgotten() {
     fs::write(repo.path().join(".gitignore"), "/.env\n").unwrap();
     git(repo.path(), &["add", ".gitignore"]);
     git(repo.path(), &["commit", "-q", "-m", "two"]);
-    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: true, private_dir: None, filter_repo: false, lenient: false, fix_history: false };
+    let request = Request { repo: repo.path(), host: "cms.example.test", overlay: None, secret_ok: &[], sql: SqlMode::Text, site_key: KEY, walk: WalkLimits::default(), scan: ScanLimits::default(), history: true, private_dir: None, filter_repo: false, allow: &[], lenient: false, fix_history: false };
     let outcome = prepare(&request).unwrap();
     assert_eq!(outcome.refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), ["pkg-secret"], "the commit from before has it");
 }

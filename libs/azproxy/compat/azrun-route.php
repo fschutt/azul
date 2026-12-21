@@ -42,8 +42,8 @@ $azMatches = static function (array $patterns, string $path): bool {
     return false;
 };
 $azRegex = static function (string $regex, string $text, bool $broken): bool {
-    // A regular expression that PHP does not read counts for what is stricter.
-    $found = @preg_match('~' . str_replace('~', '\~', $regex) . '~', $text);
+    // The sign 1 around it, since a regular expression may hold any other. One that PHP does not read counts for what is stricter.
+    $found = @preg_match("\x01$regex\x01", $text);
     return $found === false ? $broken : $found === 1;
 };
 
