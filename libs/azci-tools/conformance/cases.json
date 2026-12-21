@@ -5403,6 +5403,1370 @@
     "a.rb": "exec('/bin/sh','-c','exit 2')\n"
    },
    "stdout": ""
+  },
+  {
+   "id": "wasix-go-test-one-of-two-fails",
+   "judged": [
+    "wasix-go"
+   ],
+   "tools": [
+    "wasix-go"
+   ],
+   "script": "go test ./pass ./fail",
+   "want": 1,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "pass/a.go": "package pass\n\nfunc One() int { return 1 }\n",
+    "pass/a_test.go": "package pass\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal(\"not one\")\n\t}\n}\n",
+    "fail/a_test.go": "package fail\n\nimport \"testing\"\n\nfunc TestBad(t *testing.T) { t.Fatal(\"this fails\") }\n"
+   },
+   "says": "ok  \tcases/pass",
+   "timeout": 600,
+   "programs": [
+    "go"
+   ]
+  },
+  {
+   "id": "wasix-go-test-program-exits-127",
+   "judged": [
+    "wasix-go"
+   ],
+   "tools": [
+    "wasix-go"
+   ],
+   "script": "go test ./exits",
+   "want": 1,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "exits/a_test.go": "package exits\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestExit(t *testing.T) { os.Exit(127) }\n"
+   },
+   "says": "FAIL\tcases/exits",
+   "timeout": 600,
+   "programs": [
+    "go"
+   ]
+  },
+  {
+   "id": "wasix-go-test-no-tests",
+   "judged": [
+    "wasix-go"
+   ],
+   "tools": [
+    "wasix-go"
+   ],
+   "script": "go test ./notests",
+   "want": 0,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "notests/a.go": "package notests\n\nvar X = 1\n"
+   },
+   "says": "[no test files]",
+   "timeout": 600,
+   "programs": [
+    "go"
+   ]
+  },
+  {
+   "id": "wasix-go-test-vet-finding",
+   "judged": [
+    "wasix-go"
+   ],
+   "tools": [
+    "wasix-go"
+   ],
+   "script": "go test ./vet",
+   "want": 1,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "vet/a.go": "package vet\n\nimport \"fmt\"\n\nfunc F() { fmt.Printf(\"%d\\n\", \"text\") }\n"
+   },
+   "says": "wrong type string",
+   "timeout": 600,
+   "programs": [
+    "go"
+   ]
+  },
+  {
+   "id": "wasix-go-test-json-fails",
+   "judged": [
+    "wasix-go"
+   ],
+   "tools": [
+    "wasix-go"
+   ],
+   "script": "go test -json ./fail",
+   "want": 1,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "fail/a_test.go": "package fail\n\nimport \"testing\"\n\nfunc TestBad(t *testing.T) { t.Fatal(\"this fails\") }\n"
+   },
+   "says": "\"Action\":\"fail\"",
+   "timeout": 600,
+   "programs": [
+    "go"
+   ]
+  },
+  {
+   "id": "wasix-go-vet-passes",
+   "judged": [
+    "wasix-go"
+   ],
+   "tools": [
+    "wasix-go"
+   ],
+   "script": "go vet ./pass",
+   "want": 0,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "pass/a.go": "package pass\n\nfunc One() int { return 1 }\n",
+    "pass/a_test.go": "package pass\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal(\"not one\")\n\t}\n}\n"
+   },
+   "timeout": 600,
+   "programs": [
+    "go"
+   ]
+  },
+  {
+   "id": "wasix-go-child-status",
+   "judged": [
+    "wasix-go"
+   ],
+   "tools": [
+    "wasix-go"
+   ],
+   "script": "go run ./child",
+   "want": 0,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "child/main.go": "package main\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"os\"\n\t\"os/exec\"\n\t\"strconv\"\n\t\"time\"\n)\n\nfunc main() {\n\tif len(os.Args) > 1 {\n\t\tif os.Args[1] == \"sleep\" {\n\t\t\ttime.Sleep(time.Hour)\n\t\t}\n\t\tn, _ := strconv.Atoi(os.Args[1])\n\t\tos.Exit(n)\n\t}\n\tself, err := os.Executable()\n\tif err != nil {\n\t\tfmt.Println(err)\n\t\tos.Exit(9)\n\t}\n\tfor _, n := range []string{\"0\", \"1\", \"2\", \"127\"} {\n\t\terr := exec.Command(self, n).Run()\n\t\tgot := 0\n\t\tvar e *exec.ExitError\n\t\tif errors.As(err, &e) {\n\t\t\tgot = e.ExitCode()\n\t\t} else if err != nil {\n\t\t\tgot = -100\n\t\t}\n\t\tfmt.Printf(\"child %s gives %d\\n\", n, got)\n\t}\n\tc := exec.Command(self, \"sleep\")\n\tif err := c.Start(); err != nil {\n\t\tfmt.Println(err)\n\t\tos.Exit(9)\n\t}\n\ttime.Sleep(100 * time.Millisecond)\n\tc.Process.Kill()\n\tfmt.Printf(\"killed child fails: %v\\n\", c.Wait() != nil && !c.ProcessState.Success())\n}\n"
+   },
+   "says": "child 0 gives 0\nchild 1 gives 1\nchild 2 gives 2\n",
+   "timeout": 600,
+   "programs": [
+    "go"
+   ]
+  },
+  {
+   "id": "wasix-go-child-status-127",
+   "judged": [
+    "wasix-go"
+   ],
+   "tools": [
+    "wasix-go"
+   ],
+   "script": "go run ./child",
+   "want": 0,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "child/main.go": "package main\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"os\"\n\t\"os/exec\"\n\t\"strconv\"\n\t\"time\"\n)\n\nfunc main() {\n\tif len(os.Args) > 1 {\n\t\tif os.Args[1] == \"sleep\" {\n\t\t\ttime.Sleep(time.Hour)\n\t\t}\n\t\tn, _ := strconv.Atoi(os.Args[1])\n\t\tos.Exit(n)\n\t}\n\tself, err := os.Executable()\n\tif err != nil {\n\t\tfmt.Println(err)\n\t\tos.Exit(9)\n\t}\n\tfor _, n := range []string{\"0\", \"1\", \"2\", \"127\"} {\n\t\terr := exec.Command(self, n).Run()\n\t\tgot := 0\n\t\tvar e *exec.ExitError\n\t\tif errors.As(err, &e) {\n\t\t\tgot = e.ExitCode()\n\t\t} else if err != nil {\n\t\t\tgot = -100\n\t\t}\n\t\tfmt.Printf(\"child %s gives %d\\n\", n, got)\n\t}\n\tc := exec.Command(self, \"sleep\")\n\tif err := c.Start(); err != nil {\n\t\tfmt.Println(err)\n\t\tos.Exit(9)\n\t}\n\ttime.Sleep(100 * time.Millisecond)\n\tc.Process.Kill()\n\tfmt.Printf(\"killed child fails: %v\\n\", c.Wait() != nil && !c.ProcessState.Success())\n}\n"
+   },
+   "says": "child 127 gives 127",
+   "timeout": 600,
+   "programs": [
+    "go"
+   ],
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch)",
+   "today": "child 127 gives 79"
+  },
+  {
+   "id": "wasix-go-child-killed",
+   "judged": [
+    "wasix-go"
+   ],
+   "tools": [
+    "wasix-go"
+   ],
+   "script": "go run ./child",
+   "want": 0,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "child/main.go": "package main\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"os\"\n\t\"os/exec\"\n\t\"strconv\"\n\t\"time\"\n)\n\nfunc main() {\n\tif len(os.Args) > 1 {\n\t\tif os.Args[1] == \"sleep\" {\n\t\t\ttime.Sleep(time.Hour)\n\t\t}\n\t\tn, _ := strconv.Atoi(os.Args[1])\n\t\tos.Exit(n)\n\t}\n\tself, err := os.Executable()\n\tif err != nil {\n\t\tfmt.Println(err)\n\t\tos.Exit(9)\n\t}\n\tfor _, n := range []string{\"0\", \"1\", \"2\", \"127\"} {\n\t\terr := exec.Command(self, n).Run()\n\t\tgot := 0\n\t\tvar e *exec.ExitError\n\t\tif errors.As(err, &e) {\n\t\t\tgot = e.ExitCode()\n\t\t} else if err != nil {\n\t\t\tgot = -100\n\t\t}\n\t\tfmt.Printf(\"child %s gives %d\\n\", n, got)\n\t}\n\tc := exec.Command(self, \"sleep\")\n\tif err := c.Start(); err != nil {\n\t\tfmt.Println(err)\n\t\tos.Exit(9)\n\t}\n\ttime.Sleep(100 * time.Millisecond)\n\tc.Process.Kill()\n\tfmt.Printf(\"killed child fails: %v\\n\", c.Wait() != nil && !c.ProcessState.Success())\n}\n"
+   },
+   "says": "killed child fails: true",
+   "timeout": 600,
+   "programs": [
+    "go"
+   ]
+  },
+  {
+   "id": "wasix-go-wrong-flag",
+   "judged": [
+    "wasix-go"
+   ],
+   "tools": [
+    "wasix-go"
+   ],
+   "script": "go build -nosuchflag",
+   "want": 2,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n"
+   },
+   "says": "flag provided but not defined",
+   "timeout": 600,
+   "programs": [
+    "go"
+   ]
+  },
+  {
+   "id": "wasix-go-no-package",
+   "judged": [
+    "wasix-go"
+   ],
+   "tools": [
+    "wasix-go"
+   ],
+   "script": "go build ./nosuch",
+   "want": 1,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n"
+   },
+   "says": "directory not found",
+   "timeout": 600,
+   "programs": [
+    "go"
+   ]
+  },
+  {
+   "id": "wasix-go-gofmt-syntax",
+   "judged": [
+    "wasix-go"
+   ],
+   "tools": [
+    "wasix-go"
+   ],
+   "script": "gofmt a.go",
+   "want": 2,
+   "files": {
+    "a.go": "package a\nfunc {\n"
+   },
+   "says": "a.go:2:6: expected",
+   "timeout": 600,
+   "programs": [
+    "gofmt"
+   ]
+  },
+  {
+   "id": "wasix-go-generate-fails",
+   "judged": [
+    "wasix-go"
+   ],
+   "tools": [
+    "wasix-go"
+   ],
+   "script": "go generate ./...",
+   "want": 1,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "a.go": "package cases\n\n//go:generate sh -c \"exit 3\"\n"
+   },
+   "says": "exit status 3",
+   "timeout": 600,
+   "programs": [
+    "go"
+   ]
+  },
+  {
+   "id": "gotestsum-passes",
+   "judged": [
+    "wasix-gotestsum"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-gotestsum"
+   ],
+   "script": "wasix-gotestsum --junitfile=j.xml -- ./pass && [[ $(<j.xml) == *'failures=\"0\"'* ]]",
+   "want": 0,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "pass/a.go": "package pass\n\nfunc One() int { return 1 }\n",
+    "pass/a_test.go": "package pass\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal(\"not one\")\n\t}\n}\n"
+   },
+   "says": "DONE 1 tests",
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-gotestsum"
+   ]
+  },
+  {
+   "id": "gotestsum-fails",
+   "judged": [
+    "wasix-gotestsum"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-gotestsum"
+   ],
+   "script": "wasix-gotestsum -- ./fail",
+   "want": 1,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "fail/a_test.go": "package fail\n\nimport \"testing\"\n\nfunc TestBad(t *testing.T) { t.Fatal(\"this fails\") }\n"
+   },
+   "says": "DONE 1 tests, 1 failure",
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-gotestsum"
+   ]
+  },
+  {
+   "id": "gotestsum-panics",
+   "judged": [
+    "wasix-gotestsum"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-gotestsum"
+   ],
+   "script": "wasix-gotestsum -- ./panics",
+   "want": 1,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "panics/a_test.go": "package panics\n\nimport \"testing\"\n\nfunc TestPanic(t *testing.T) { panic(\"this panics\") }\n"
+   },
+   "says": "panic: this panics",
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-gotestsum"
+   ]
+  },
+  {
+   "id": "gotestsum-build-error",
+   "judged": [
+    "wasix-gotestsum"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-gotestsum"
+   ],
+   "script": "wasix-gotestsum -- ./broken",
+   "want": 1,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "broken/a.go": "package broken\n\nfunc F() int { return \"text\" }\n"
+   },
+   "says": "cannot use \"text\"",
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-gotestsum"
+   ]
+  },
+  {
+   "id": "gotestsum-program-fails",
+   "judged": [
+    "wasix-gotestsum"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-gotestsum"
+   ],
+   "script": "wasix-gotestsum --raw-command -- sh -c 'echo ran; exit 3'",
+   "want": 3,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n"
+   },
+   "says": "DONE 0 tests",
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-gotestsum"
+   ]
+  },
+  {
+   "id": "staticcheck-passes",
+   "judged": [
+    "wasix-staticcheck"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-staticcheck"
+   ],
+   "script": "wasix-staticcheck ./pass",
+   "want": 0,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "pass/a.go": "package pass\n\nfunc One() int { return 1 }\n",
+    "pass/a_test.go": "package pass\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal(\"not one\")\n\t}\n}\n"
+   },
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-staticcheck"
+   ]
+  },
+  {
+   "id": "staticcheck-finding",
+   "judged": [
+    "wasix-staticcheck"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-staticcheck"
+   ],
+   "script": "wasix-staticcheck ./a",
+   "want": 1,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "a/a.go": "package a\n\nimport \"fmt\"\n\nfunc F() { fmt.Sprintf(\"a\") }\n"
+   },
+   "says": "SA4017",
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-staticcheck"
+   ]
+  },
+  {
+   "id": "staticcheck-build-error",
+   "judged": [
+    "wasix-staticcheck"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-staticcheck"
+   ],
+   "script": "wasix-staticcheck ./broken",
+   "want": 1,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "broken/a.go": "package broken\n\nfunc F() int { return \"text\" }\n"
+   },
+   "says": "cannot use \"text\"",
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-staticcheck"
+   ]
+  },
+  {
+   "id": "golangci-lint-passes",
+   "judged": [
+    "wasix-golangci-lint"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-golangci-lint"
+   ],
+   "script": "wasix-golangci-lint run ./pass",
+   "want": 0,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "pass/a.go": "package pass\n\nfunc One() int { return 1 }\n",
+    "pass/a_test.go": "package pass\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal(\"not one\")\n\t}\n}\n"
+   },
+   "says": "0 issues.",
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-golangci-lint"
+   ]
+  },
+  {
+   "id": "golangci-lint-finding",
+   "judged": [
+    "wasix-golangci-lint"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-golangci-lint"
+   ],
+   "script": "wasix-golangci-lint run ./a",
+   "want": 1,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "a/a.go": "package a\n\nimport \"fmt\"\n\nfunc F() { fmt.Sprintf(\"a\") }\n"
+   },
+   "says": "unusedresult",
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-golangci-lint"
+   ]
+  },
+  {
+   "id": "golangci-lint-errcheck",
+   "judged": [
+    "wasix-golangci-lint"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-golangci-lint"
+   ],
+   "script": "wasix-golangci-lint run ./a",
+   "want": 1,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "a/a.go": "package a\n\nimport \"os\"\n\nfunc F() { os.Remove(\"x\") }\n"
+   },
+   "says": "errcheck",
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-golangci-lint"
+   ]
+  },
+  {
+   "id": "golangci-lint-build-error",
+   "judged": [
+    "wasix-golangci-lint"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-golangci-lint"
+   ],
+   "script": "wasix-golangci-lint run ./broken",
+   "want": 1,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "broken/a.go": "package broken\n\nfunc F() int { return \"text\" }\n"
+   },
+   "says": "cannot use \"text\"",
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-golangci-lint"
+   ]
+  },
+  {
+   "id": "golangci-lint-no-go",
+   "judged": [
+    "wasix-golangci-lint"
+   ],
+   "tools": [
+    "wasix-golangci-lint"
+   ],
+   "script": "wasix-golangci-lint run ./pass",
+   "want": 3,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "pass/a.go": "package pass\n\nfunc One() int { return 1 }\n",
+    "pass/a_test.go": "package pass\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal(\"not one\")\n\t}\n}\n"
+   },
+   "says": "executable file not found",
+   "timeout": 600,
+   "programs": [
+    "wasix-golangci-lint"
+   ]
+  },
+  {
+   "id": "golangci-lint-wrong-config",
+   "judged": [
+    "wasix-golangci-lint"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-golangci-lint"
+   ],
+   "script": "wasix-golangci-lint run ./pass",
+   "want": 3,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "pass/a.go": "package pass\n\nfunc One() int { return 1 }\n",
+    "pass/a_test.go": "package pass\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal(\"not one\")\n\t}\n}\n",
+    ".golangci.yml": "version: \"9\"\n"
+   },
+   "says": "unsupported version of the configuration",
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-golangci-lint"
+   ]
+  },
+  {
+   "id": "govulncheck-finding",
+   "judged": [
+    "wasix-govulncheck"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-govulncheck"
+   ],
+   "script": "wasix-govulncheck -db=file:///work/db ./v",
+   "want": 3,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "db/index/db.json": "{\"modified\":\"2026-01-01T00:00:00Z\"}",
+    "db/index/modules.json": "[{\"path\":\"stdlib\",\"vulns\":[{\"id\":\"GO-2099-0001\",\"modified\":\"2026-01-01T00:00:00Z\",\"fixed\":\"1.99.0\"}]}]",
+    "db/index/vulns.json": "[{\"id\":\"GO-2099-0001\",\"modified\":\"2026-01-01T00:00:00Z\"}]",
+    "db/ID/GO-2099-0001.json": "{\"schema_version\": \"1.3.1\", \"id\": \"GO-2099-0001\", \"modified\": \"2026-01-01T00:00:00Z\", \"published\": \"2026-01-01T00:00:00Z\", \"aliases\": [], \"summary\": \"A test entry\", \"details\": \"A test entry of the conformance suite.\", \"affected\": [{\"package\": {\"name\": \"stdlib\", \"ecosystem\": \"Go\"}, \"ranges\": [{\"type\": \"SEMVER\", \"events\": [{\"introduced\": \"0\"}, {\"fixed\": \"1.99.0\"}]}], \"ecosystem_specific\": {\"imports\": [{\"path\": \"strings\", \"symbols\": [\"ToUpper\"]}]}}], \"database_specific\": {\"url\": \"https://pkg.go.dev/vuln/GO-2099-0001\"}}",
+    "v/main.go": "package main\n\nimport (\n\t\"os\"\n\t\"strings\"\n)\n\nfunc main() { os.Stdout.WriteString(strings.ToUpper(\"a\")) }\n",
+    "n/main.go": "package main\n\nfunc main() {}\n"
+   },
+   "says": "GO-2099-0001",
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-govulncheck"
+   ]
+  },
+  {
+   "id": "govulncheck-passes",
+   "judged": [
+    "wasix-govulncheck"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-govulncheck"
+   ],
+   "script": "wasix-govulncheck -db=file:///work/db ./n",
+   "want": 0,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "db/index/db.json": "{\"modified\":\"2026-01-01T00:00:00Z\"}",
+    "db/index/modules.json": "[{\"path\":\"stdlib\",\"vulns\":[{\"id\":\"GO-2099-0001\",\"modified\":\"2026-01-01T00:00:00Z\",\"fixed\":\"1.99.0\"}]}]",
+    "db/index/vulns.json": "[{\"id\":\"GO-2099-0001\",\"modified\":\"2026-01-01T00:00:00Z\"}]",
+    "db/ID/GO-2099-0001.json": "{\"schema_version\": \"1.3.1\", \"id\": \"GO-2099-0001\", \"modified\": \"2026-01-01T00:00:00Z\", \"published\": \"2026-01-01T00:00:00Z\", \"aliases\": [], \"summary\": \"A test entry\", \"details\": \"A test entry of the conformance suite.\", \"affected\": [{\"package\": {\"name\": \"stdlib\", \"ecosystem\": \"Go\"}, \"ranges\": [{\"type\": \"SEMVER\", \"events\": [{\"introduced\": \"0\"}, {\"fixed\": \"1.99.0\"}]}], \"ecosystem_specific\": {\"imports\": [{\"path\": \"strings\", \"symbols\": [\"ToUpper\"]}]}}], \"database_specific\": {\"url\": \"https://pkg.go.dev/vuln/GO-2099-0001\"}}",
+    "v/main.go": "package main\n\nimport (\n\t\"os\"\n\t\"strings\"\n)\n\nfunc main() { os.Stdout.WriteString(strings.ToUpper(\"a\")) }\n",
+    "n/main.go": "package main\n\nfunc main() {}\n"
+   },
+   "says": "No vulnerabilities found",
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-govulncheck"
+   ]
+  },
+  {
+   "id": "govulncheck-build-error",
+   "judged": [
+    "wasix-govulncheck"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-govulncheck"
+   ],
+   "script": "wasix-govulncheck -db=file:///work/db ./broken",
+   "want": 1,
+   "files": {
+    "go.mod": "module cases\n\ngo 1.25\n",
+    "broken/a.go": "package broken\n\nfunc F() int { return \"text\" }\n",
+    "db/index/db.json": "{\"modified\":\"2026-01-01T00:00:00Z\"}",
+    "db/index/modules.json": "[{\"path\":\"stdlib\",\"vulns\":[{\"id\":\"GO-2099-0001\",\"modified\":\"2026-01-01T00:00:00Z\",\"fixed\":\"1.99.0\"}]}]",
+    "db/index/vulns.json": "[{\"id\":\"GO-2099-0001\",\"modified\":\"2026-01-01T00:00:00Z\"}]",
+    "db/ID/GO-2099-0001.json": "{\"schema_version\": \"1.3.1\", \"id\": \"GO-2099-0001\", \"modified\": \"2026-01-01T00:00:00Z\", \"published\": \"2026-01-01T00:00:00Z\", \"aliases\": [], \"summary\": \"A test entry\", \"details\": \"A test entry of the conformance suite.\", \"affected\": [{\"package\": {\"name\": \"stdlib\", \"ecosystem\": \"Go\"}, \"ranges\": [{\"type\": \"SEMVER\", \"events\": [{\"introduced\": \"0\"}, {\"fixed\": \"1.99.0\"}]}], \"ecosystem_specific\": {\"imports\": [{\"path\": \"strings\", \"symbols\": [\"ToUpper\"]}]}}], \"database_specific\": {\"url\": \"https://pkg.go.dev/vuln/GO-2099-0001\"}}"
+   },
+   "says": "cannot use \"text\"",
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-govulncheck"
+   ]
+  },
+  {
+   "id": "goimports-syntax",
+   "judged": [
+    "wasix-goimports"
+   ],
+   "tools": [
+    "wasix-goimports"
+   ],
+   "script": "wasix-goimports a.go",
+   "want": 2,
+   "files": {
+    "a.go": "package a\nfunc {\n"
+   },
+   "says": "a.go:2:6: expected",
+   "timeout": 180,
+   "programs": [
+    "wasix-goimports"
+   ]
+  },
+  {
+   "id": "goimports-lists",
+   "judged": [
+    "wasix-goimports"
+   ],
+   "tools": [
+    "wasix-go",
+    "wasix-goimports"
+   ],
+   "script": "wasix-goimports -l a.go",
+   "want": 0,
+   "files": {
+    "a.go": "package a\n\nimport \"os\"\n"
+   },
+   "says": "a.go",
+   "timeout": 600,
+   "programs": [
+    "go",
+    "wasix-goimports"
+   ]
+  },
+  {
+   "id": "gofumpt-diff",
+   "judged": [
+    "wasix-gofumpt"
+   ],
+   "tools": [
+    "wasix-gofumpt"
+   ],
+   "script": "wasix-gofumpt -d a.go",
+   "want": 1,
+   "files": {
+    "a.go": "package a\nfunc  F() {}\n"
+   },
+   "says": "+func F() {}",
+   "timeout": 180,
+   "programs": [
+    "wasix-gofumpt"
+   ]
+  },
+  {
+   "id": "gofumpt-syntax",
+   "judged": [
+    "wasix-gofumpt"
+   ],
+   "tools": [
+    "wasix-gofumpt"
+   ],
+   "script": "wasix-gofumpt a.go",
+   "want": 2,
+   "files": {
+    "a.go": "package a\nfunc {\n"
+   },
+   "says": "a.go:2:6: expected",
+   "timeout": 180,
+   "programs": [
+    "wasix-gofumpt"
+   ]
+  },
+  {
+   "id": "gitleaks-leak",
+   "judged": [
+    "wasix-gitleaks"
+   ],
+   "tools": [
+    "wasix-gitleaks"
+   ],
+   "script": "wasix-gitleaks dir --no-banner .",
+   "want": 1,
+   "files": {
+    ".gitleaks.toml": "[[rules]]\nid = \"test\"\nregex = \"token-[0-9]{6}\"\n",
+    "a.txt": "token-123456\n"
+   },
+   "says": "leaks found: 1",
+   "timeout": 180,
+   "programs": [
+    "wasix-gitleaks"
+   ]
+  },
+  {
+   "id": "gitleaks-clean",
+   "judged": [
+    "wasix-gitleaks"
+   ],
+   "tools": [
+    "wasix-gitleaks"
+   ],
+   "script": "wasix-gitleaks dir --no-banner .",
+   "want": 0,
+   "files": {
+    "a.txt": "nothing\n"
+   },
+   "says": "no leaks found",
+   "timeout": 180,
+   "programs": [
+    "wasix-gitleaks"
+   ]
+  },
+  {
+   "id": "gitleaks-no-folder",
+   "judged": [
+    "wasix-gitleaks"
+   ],
+   "tools": [
+    "wasix-gitleaks"
+   ],
+   "script": "wasix-gitleaks dir --no-banner nosuch",
+   "want": 1,
+   "files": {},
+   "says": "nosuch",
+   "timeout": 180,
+   "programs": [
+    "wasix-gitleaks"
+   ]
+  },
+  {
+   "id": "shfmt-diff",
+   "judged": [
+    "wasix-shfmt"
+   ],
+   "tools": [
+    "wasix-shfmt"
+   ],
+   "script": "wasix-shfmt -d a.sh",
+   "want": 1,
+   "files": {
+    "a.sh": "if true;then\necho a\nfi\n"
+   },
+   "says": "+if true; then",
+   "timeout": 180,
+   "programs": [
+    "wasix-shfmt"
+   ]
+  },
+  {
+   "id": "shfmt-syntax",
+   "judged": [
+    "wasix-shfmt"
+   ],
+   "tools": [
+    "wasix-shfmt"
+   ],
+   "script": "wasix-shfmt a.sh",
+   "want": 1,
+   "files": {
+    "a.sh": "if true\n"
+   },
+   "says": "must be followed by",
+   "timeout": 180,
+   "programs": [
+    "wasix-shfmt"
+   ]
+  },
+  {
+   "id": "actionlint-finding",
+   "judged": [
+    "wasix-actionlint"
+   ],
+   "tools": [
+    "wasix-actionlint"
+   ],
+   "script": "wasix-actionlint a.yml",
+   "want": 1,
+   "files": {
+    "a.yml": "on: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ${{ matrix.os }}\n"
+   },
+   "says": "is not defined in object type",
+   "timeout": 180,
+   "programs": [
+    "wasix-actionlint"
+   ]
+  },
+  {
+   "id": "actionlint-no-file",
+   "judged": [
+    "wasix-actionlint"
+   ],
+   "tools": [
+    "wasix-actionlint"
+   ],
+   "script": "wasix-actionlint nosuch.yml",
+   "want": 3,
+   "files": {},
+   "says": "could not read",
+   "timeout": 180,
+   "programs": [
+    "wasix-actionlint"
+   ]
+  },
+  {
+   "id": "yq-syntax",
+   "judged": [
+    "wasix-yq"
+   ],
+   "tools": [
+    "wasix-yq"
+   ],
+   "script": "wasix-yq . a.yml",
+   "want": 1,
+   "files": {
+    "a.yml": "a: [1\n"
+   },
+   "says": "bad file",
+   "timeout": 180,
+   "programs": [
+    "wasix-yq"
+   ]
+  },
+  {
+   "id": "yq-exit-status",
+   "judged": [
+    "wasix-yq"
+   ],
+   "tools": [
+    "wasix-yq"
+   ],
+   "script": "wasix-yq -e .b a.yml",
+   "want": 1,
+   "files": {
+    "a.yml": "a: 1\n"
+   },
+   "says": "no matches found",
+   "timeout": 180,
+   "programs": [
+    "wasix-yq"
+   ]
+  },
+  {
+   "id": "esbuild-syntax",
+   "judged": [
+    "wasix-esbuild"
+   ],
+   "tools": [
+    "wasix-esbuild"
+   ],
+   "script": "wasix-esbuild a.js",
+   "want": 1,
+   "files": {
+    "a.js": "let = ;\n"
+   },
+   "says": "[ERROR]",
+   "timeout": 180,
+   "programs": [
+    "wasix-esbuild"
+   ]
+  },
+  {
+   "id": "esbuild-missing-import",
+   "judged": [
+    "wasix-esbuild"
+   ],
+   "tools": [
+    "wasix-esbuild"
+   ],
+   "script": "wasix-esbuild a.js --bundle",
+   "want": 1,
+   "files": {
+    "a.js": "import \"./nosuch\"\n"
+   },
+   "says": "Could not resolve",
+   "timeout": 180,
+   "programs": [
+    "wasix-esbuild"
+   ]
+  },
+  {
+   "id": "just-passes",
+   "judged": [
+    "wasix-just"
+   ],
+   "tools": [
+    "wasix-just"
+   ],
+   "script": "wasix-just ok",
+   "want": 0,
+   "files": {
+    "justfile": "ok:\n    @sh -c 'exit 0'\n    @echo done\n"
+   },
+   "says": "done",
+   "timeout": 180,
+   "programs": [
+    "wasix-just"
+   ]
+  },
+  {
+   "id": "just-line-fails",
+   "judged": [
+    "wasix-just"
+   ],
+   "tools": [
+    "wasix-just"
+   ],
+   "script": "wasix-just bad",
+   "want": 7,
+   "files": {
+    "justfile": "bad:\n    exit 7\n    @echo reached\n"
+   },
+   "says": "with exit code 7",
+   "timeout": 180,
+   "programs": [
+    "wasix-just"
+   ]
+  },
+  {
+   "id": "just-child-fails",
+   "judged": [
+    "wasix-just"
+   ],
+   "tools": [
+    "wasix-just"
+   ],
+   "script": "wasix-just bad",
+   "want": 3,
+   "files": {
+    "justfile": "bad:\n    sh -c 'exit 3'\n    @echo reached\n"
+   },
+   "says": "with exit code 3",
+   "timeout": 180,
+   "programs": [
+    "wasix-just"
+   ]
+  },
+  {
+   "id": "just-dependency-fails",
+   "judged": [
+    "wasix-just"
+   ],
+   "tools": [
+    "wasix-just"
+   ],
+   "script": "wasix-just top",
+   "want": 3,
+   "files": {
+    "justfile": "bad:\n    sh -c 'exit 3'\ntop: bad\n    @echo reached\n"
+   },
+   "says": "with exit code 3",
+   "timeout": 180,
+   "programs": [
+    "wasix-just"
+   ]
+  },
+  {
+   "id": "just-script-fails",
+   "judged": [
+    "wasix-just"
+   ],
+   "tools": [
+    "wasix-just"
+   ],
+   "script": "wasix-just bad",
+   "want": 3,
+   "files": {
+    "justfile": "bad:\n    #!/usr/bin/env bash\n    set -e\n    sh -c \"exit 3\"\n    echo reached\n"
+   },
+   "says": "with exit code 3",
+   "timeout": 180,
+   "programs": [
+    "wasix-just"
+   ]
+  },
+  {
+   "id": "just-missing-program",
+   "judged": [
+    "wasix-just"
+   ],
+   "tools": [
+    "wasix-just"
+   ],
+   "script": "wasix-just bad",
+   "want": 127,
+   "files": {
+    "justfile": "bad:\n    nosuchprogram\n"
+   },
+   "says": "with exit code 127",
+   "timeout": 180,
+   "programs": [
+    "wasix-just"
+   ]
+  },
+  {
+   "id": "just-backtick-fails",
+   "judged": [
+    "wasix-just"
+   ],
+   "tools": [
+    "wasix-just"
+   ],
+   "script": "wasix-just ok",
+   "want": 3,
+   "files": {
+    "justfile": "x := `exit 3`\nok:\n    @echo {{x}}\n"
+   },
+   "says": "ackt",
+   "timeout": 180,
+   "programs": [
+    "wasix-just"
+   ]
+  },
+  {
+   "id": "just-no-recipe",
+   "judged": [
+    "wasix-just"
+   ],
+   "tools": [
+    "wasix-just"
+   ],
+   "script": "wasix-just nosuch",
+   "want": 1,
+   "files": {
+    "justfile": "ok:\n    @true\n"
+   },
+   "says": "does not contain recipe",
+   "timeout": 180,
+   "programs": [
+    "wasix-just"
+   ]
+  },
+  {
+   "id": "just-syntax",
+   "judged": [
+    "wasix-just"
+   ],
+   "tools": [
+    "wasix-just"
+   ],
+   "script": "wasix-just ok",
+   "want": 1,
+   "files": {
+    "justfile": "ok\n    @true\n"
+   },
+   "says": "error",
+   "timeout": 180,
+   "programs": [
+    "wasix-just"
+   ]
+  },
+  {
+   "id": "just-fmt-check",
+   "judged": [
+    "wasix-just"
+   ],
+   "tools": [
+    "wasix-just"
+   ],
+   "script": "wasix-just --unstable --fmt --check",
+   "want": 1,
+   "files": {
+    "justfile": "ok:\n  @true\n"
+   },
+   "timeout": 180,
+   "programs": [
+    "wasix-just"
+   ],
+   "says": "Formatted justfile differs"
+  },
+  {
+   "id": "cargo-machete-unused",
+   "judged": [
+    "wasix-cargo-machete"
+   ],
+   "tools": [
+    "wasix-cargo-machete"
+   ],
+   "script": "wasix-cargo-machete .",
+   "want": 1,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nserde = \"1\"\nanyhow = \"1\"\n",
+    "src/lib.rs": "pub fn f() -> anyhow::Result<()> { Ok(()) }\n"
+   },
+   "says": "\tserde",
+   "timeout": 180,
+   "programs": [
+    "wasix-cargo-machete"
+   ]
+  },
+  {
+   "id": "cargo-machete-clean",
+   "judged": [
+    "wasix-cargo-machete"
+   ],
+   "tools": [
+    "wasix-cargo-machete"
+   ],
+   "script": "wasix-cargo-machete .",
+   "want": 0,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nserde = \"1\"\nanyhow = \"1\"\n",
+    "src/lib.rs": "pub fn f() -> anyhow::Result<()> { Ok(()) }\nuse serde as _;\n"
+   },
+   "says": "didn't find any unused",
+   "timeout": 180,
+   "programs": [
+    "wasix-cargo-machete"
+   ]
+  },
+  {
+   "id": "cargo-machete-no-manifest",
+   "judged": [
+    "wasix-cargo-machete"
+   ],
+   "tools": [
+    "wasix-cargo-machete"
+   ],
+   "script": "wasix-cargo-machete nosuch",
+   "want": 2,
+   "files": {},
+   "says": "nosuch",
+   "timeout": 180,
+   "programs": [
+    "wasix-cargo-machete"
+   ]
+  },
+  {
+   "id": "cargo-sort-unsorted",
+   "judged": [
+    "wasix-cargo-sort"
+   ],
+   "tools": [
+    "wasix-cargo-sort"
+   ],
+   "script": "wasix-cargo-sort --check",
+   "want": 1,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nserde = \"1\"\nanyhow = \"1\"\n",
+    "src/lib.rs": "pub fn f() -> anyhow::Result<()> { Ok(()) }\n"
+   },
+   "says": "are not sorted",
+   "timeout": 180,
+   "programs": [
+    "wasix-cargo-sort"
+   ]
+  },
+  {
+   "id": "cargo-sort-sorted",
+   "judged": [
+    "wasix-cargo-sort"
+   ],
+   "tools": [
+    "wasix-cargo-sort"
+   ],
+   "script": "wasix-cargo-sort --check",
+   "want": 0,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nanyhow = \"1\"\nserde = \"1\"\n",
+    "src/lib.rs": "pub fn f() -> anyhow::Result<()> { Ok(()) }\n"
+   },
+   "timeout": 180,
+   "programs": [
+    "wasix-cargo-sort"
+   ]
+  },
+  {
+   "id": "cargo-sort-no-manifest",
+   "judged": [
+    "wasix-cargo-sort"
+   ],
+   "tools": [
+    "wasix-cargo-sort"
+   ],
+   "script": "wasix-cargo-sort --check",
+   "want": 1,
+   "files": {},
+   "says": "error",
+   "timeout": 180,
+   "programs": [
+    "wasix-cargo-sort"
+   ]
+  },
+  {
+   "id": "cbindgen-syntax",
+   "judged": [
+    "wasix-cbindgen"
+   ],
+   "tools": [
+    "wasix-cbindgen"
+   ],
+   "script": "wasix-cbindgen --lang c a.rs",
+   "want": 1,
+   "files": {
+    "a.rs": "pub extern \"C\" fn {\n"
+   },
+   "says": "ERROR",
+   "timeout": 180,
+   "programs": [
+    "wasix-cbindgen"
+   ]
+  },
+  {
+   "id": "cbindgen-writes",
+   "judged": [
+    "wasix-cbindgen"
+   ],
+   "tools": [
+    "wasix-cbindgen"
+   ],
+   "script": "wasix-cbindgen --lang c a.rs",
+   "want": 0,
+   "files": {
+    "a.rs": "#[no_mangle]\npub extern \"C\" fn f(x: i32) -> i32 { x }\n"
+   },
+   "says": "int32_t f(int32_t x);",
+   "timeout": 180,
+   "programs": [
+    "wasix-cbindgen"
+   ]
+  },
+  {
+   "id": "cbindgen-verify",
+   "judged": [
+    "wasix-cbindgen"
+   ],
+   "tools": [
+    "wasix-cbindgen"
+   ],
+   "script": "wasix-cbindgen --lang c --verify -o a.h a.rs",
+   "want": 2,
+   "files": {
+    "a.h": "old\n",
+    "a.rs": "#[no_mangle]\npub extern \"C\" fn f(x: i32) -> i32 { x }\n"
+   },
+   "timeout": 180,
+   "programs": [
+    "wasix-cbindgen"
+   ],
+   "says": "ERROR"
+  },
+  {
+   "id": "cargo-hack-passes",
+   "judged": [
+    "wasix-cargo-hack"
+   ],
+   "tools": [
+    "cargo",
+    "rustc",
+    "wasix-cargo-hack"
+   ],
+   "script": "wasix-cargo-hack hack check --offline --feature-powerset",
+   "want": 0,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\na = []\nb = []\n",
+    "src/lib.rs": ""
+   },
+   "says": "(4/4)",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc",
+    "wasix-cargo-hack"
+   ]
+  },
+  {
+   "id": "cargo-hack-feature-fails",
+   "judged": [
+    "wasix-cargo-hack"
+   ],
+   "tools": [
+    "cargo",
+    "rustc",
+    "wasix-cargo-hack"
+   ],
+   "script": "wasix-cargo-hack hack check --offline --each-feature",
+   "want": 1,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\na = []\nb = []\n",
+    "src/lib.rs": "#[cfg(feature = \"b\")]\ncompile_error!(\"feature b is broken\");\n"
+   },
+   "says": "feature b is broken",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc",
+    "wasix-cargo-hack"
+   ]
+  },
+  {
+   "id": "cargo-hack-no-cargo",
+   "judged": [
+    "wasix-cargo-hack"
+   ],
+   "tools": [
+    "wasix-cargo-hack"
+   ],
+   "script": "wasix-cargo-hack hack check --each-feature",
+   "want": 1,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[features]\na = []\nb = []\n",
+    "src/lib.rs": "#[cfg(feature = \"b\")]\ncompile_error!(\"feature b is broken\");\n"
+   },
+   "says": "could not execute process",
+   "timeout": 180,
+   "programs": [
+    "wasix-cargo-hack"
+   ]
   }
  ]
 }
