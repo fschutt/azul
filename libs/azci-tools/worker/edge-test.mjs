@@ -106,7 +106,7 @@ async function putObject(world, bytes, { encoding = "identity", key, stored = by
 }
 
 async function putTool(world, name, version, target, object, size = object.size) {
-  const provenance = JSON.stringify({ base: {}, patches: [{ file: "a.patch", sha384: "ab".repeat(48), upstream: null, why: "private reason" }], crate_patches: [{ crate: "c", version: "1", file: "c.patch", sha384: "ab".repeat(48), upstream: null, why: "private reason" }], added: [{ file: "f", sha384: "ab".repeat(48), to: "t", why: "private reason" }] });
+  const provenance = JSON.stringify({ base: {}, patches: [{ file: "a.patch", sha384: "ab".repeat(48), upstream: null, why: "private reason" }], crate_patches: [{ crate: "c", version: "1", file: "c.patch", sha384: "ab".repeat(48), upstream: "", why: "private reason" }], added: [{ file: "f", sha384: "ab".repeat(48), to: "t", why: "private reason" }] });
   await world.sql([
     [
       "INSERT INTO tools (name, version, target, digest, size, chunks, file, source, smoke, provenance, encoding, stored_size) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'f', 'src', 'smoke', ?7, ?8, ?9)",
@@ -313,6 +313,7 @@ async function run(world) {
   assert.equal(String(listed.tools.length), rowCount, "the tools in the index are the rows of the store");
   assert.equal(listed.tables.artifacts.rows.length, 1);
   assert.ok(listed.tools.every((row) => row.source === "" && row.smoke === "" && !JSON.stringify(row.provenance).includes("private reason")), "the private columns stay private");
+  assert.ok(listed.tools.every((row) => (JSON.parse(row.provenance).crate_patches ?? []).every((patch) => patch.upstream === null)), "a patch without a link says null");
   assert.equal((await counted(world, TOOLS, "/v1/index.json", { "if-none-match": `W/${etag}` })).answer.status, 304, "a weak tag (Cloudflare makes one when it compresses) gets 304");
   assert.equal((await counted(world, TOOLS, "/v1/index.json", { "if-none-match": `"other", ${etag}` })).answer.status, 304);
   assert.equal((await counted(world, TOOLS, "/v1/index.json", { "if-none-match": "*" })).answer.status, 304);

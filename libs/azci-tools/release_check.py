@@ -3,6 +3,7 @@
 
   release_check.py [--key FILE] live            the live manifest of every program of install/hosts.json that has builds is signed by the key
   release_check.py [--key FILE] file FILE SIG   FILE is signed by the key
+  release_check.py --key FILE key               it is the release key, by its id; reads nothing from the network
 
 The key is 5,248 hex digits. Its id has to be the one in install/release-key-id, so an old key or a test key stops here. Without --key the key is
 read from the live install script; the id decides, not where the key came from. The signature is checked by azlin-verify, whose sha256 is pinned in
@@ -107,13 +108,15 @@ def main(argv):
     file = None
     if argv[:1] == ["--key"] and len(argv) > 1:
         file, argv = argv[1], argv[2:]
-    if not (argv == ["live"] or (len(argv) == 3 and argv[0] == "file")):
+    if not (argv == ["live"] or (argv == ["key"] and file) or (len(argv) == 3 and argv[0] == "file")):
         print(__doc__, file=sys.stderr)
         return 2
     try:
         key = release_key(file)
         if argv == ["live"]:
             live(key)
+        elif argv == ["key"]:
+            print(f"this is the release key {key_id(key)}")
         else:
             verify(key, pathlib.Path(argv[1]).read_bytes(), pathlib.Path(argv[2]).read_bytes())
             print(f"{argv[1]} is signed by the release key {key_id(key)}")
