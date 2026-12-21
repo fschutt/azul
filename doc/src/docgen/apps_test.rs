@@ -1068,7 +1068,7 @@ fn a_map_without_an_app_of_the_suite_draws_no_section_and_no_entry() {
     assert_eq!(suite_section(&map, Some(&suite_copy(true))), "");
     let suite = &map.product("workspace").unwrap().groups[0];
     let titles: Vec<&str> = suite.pages.iter().map(|p| p.title.as_str()).collect();
-    assert_eq!(titles, ["Overview", "Workspace", "Apps", "FAQ", "Blog"]);
+    assert_eq!(titles, ["Overview", "Workspace", "Apps", "Documentation", "FAQ", "Blog"]);
     assert_eq!(suite_front_html(&map, &manifest(), Path::new("/nonexistent"), Some(&suite_copy(true))), "");
     // The menu of every page has a group of that name, so the list is what has to leave it out.
     let list = index_html(&map, &manifest());
@@ -1115,6 +1115,7 @@ fn the_app_of_the_suite_is_the_workspace_entry_of_the_suite_listed_first_and_not
             ("Overview", "/"),
             ("Workspace", "/apps/workspace"),
             ("Apps", "/apps"),
+            ("Documentation", "/workspace/docs"),
             ("FAQ", "/#faq"),
             ("Blog", "/blog")
         ]

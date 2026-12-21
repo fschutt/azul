@@ -243,9 +243,12 @@ fn every_type_block_lists_exactly_the_fields_of_its_source_one_to_a_line() {
         }
     }
     assert!(with_fields >= 15, "{with_fields} types with fields");
-    // nothing else is a block: the enums, the types with fields and the types with calls
+    // nothing else is a block: the enums, the types with fields, the types with calls and the
+    // examples of the quick start (they start with `let`)
     let calls = classes.iter().filter(|c| !c.2.is_empty()).count();
-    assert_eq!(blocks.len(), enums.len() + with_fields + calls);
+    let examples = blocks.iter().filter(|b| b.starts_with("let ")).count();
+    assert!(examples <= 2, "{examples} examples");
+    assert_eq!(blocks.len() - examples, enums.len() + with_fields + calls);
 }
 
 #[test]
