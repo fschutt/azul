@@ -6,7 +6,9 @@ use super::*;
 use crate::{ws::Services, ws_actions::{reduce as press, Act}};
 
 fn window() -> Ws {
-    Ws::with(PathBuf::from("/nonexistent"), Workspace::default(), Limits::default(), Services::sample(), None)
+    let mut services = Services::sample();
+    services.backends.fleet = std::sync::Arc::new(azworkspace_core::fleet_fake::FakeFleet::new());
+    Ws::with(PathBuf::from("/nonexistent"), Workspace::default(), Limits::default(), services, None)
 }
 
 /// Runs every job of `effects` and what follows from its answers, as the window does.

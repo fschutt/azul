@@ -9,9 +9,10 @@ use std::{
 use azul::prelude::*;
 use azul_storage::keyring::{CountingKeyring, GatedKeyring, KeyringGate, KeyringStore};
 use azworkspace_core::{
-    connect::{zone_token_entry, ConnectFix, Proof, Step, Way},
+    connect::{zone_token_entry, CertKind, ConnectFix, Step, Way},
     connect_fake::FakeConnect,
     dns::{DnsLookup, Kind, StaticDns},
+    fleet_fake::{FakeFleet, OLD},
     limits::Limits,
     providers::{ProviderId, SavedKey},
     words::Outcome,
@@ -140,7 +141,7 @@ fn open_sheet(ws: &Ws) -> ConnectSheet {
 fn the_card_has_the_button_and_it_opens_the_host_of_the_page() {
     let _words = crate::l10n::in_english();
     let (mut ws, page, _, _) = shop();
-    let card = crate::ws_pages_ui::page_card(&ws.workspace, &ws.deploy_ui, &ws.file_ui, &crate::screen::Stage::new("").facts(), &RefAny::new(()), &page);
+    let card = crate::ws_pages_ui::page_card(&ws.workspace, &ws.deploy_ui, &ws.file_ui, &ws.connect_ui, &crate::screen::Stage::new("").facts(), &RefAny::new(()), &page);
     assert!(has_id(&card, "workspace-page-connect"));
     go(&mut ws, ConnectAct::Open { page: page.clone() });
     assert_eq!(ws.sheet, Sheet::PageConnect(ConnectSheet::Domain { page: page.clone() }));
@@ -172,7 +173,7 @@ fn every_row_is_green_on_the_way_of_a_zone_token() {
     assert!(has_id(&dom, "workspace-connect-target-0") && has_id(&dom, "workspace-connect-source") && has_id(&dom, "workspace-connect-start"));
     go(&mut ws, ConnectAct::Start);
     assert_eq!(rows(&ws), ["done"; 5]);
-    assert_eq!(ws.connect_ui.proof, Some(Proof::Http));
+    assert_eq!(ws.connect_ui.kinds.get(&page).map(Vec::as_slice), Some(&[("main".to_string(), CertKind::Kept { by: "Let's Encrypt".to_string() })][..]));
     assert_eq!(ws.sheet, Sheet::PageConnect(ConnectSheet::Progress { page }));
     let mut written: Vec<String> = cf.sim.records(&cf.zone).into_iter().filter(|(kind, name, ..)| kind == "A" && name == CASE_SHOP_HOST).map(|(_, _, content, ..)| content).collect();
     written.sort();
@@ -282,10 +283,70 @@ fn a_failed_http_proof_falls_back_to_the_dns_proof_with_the_token_in_memory() {
     fill(&mut ws, &page, TOKEN);
     go(&mut ws, ConnectAct::Start);
     assert_eq!(rows(&ws), ["done"; 5]);
-    assert_eq!(ws.connect_ui.proof, Some(Proof::Dns));
     assert_eq!(fake.calls().last().map(String::as_str), Some("certificate shop.example.com dns token"));
     assert!(fake.calls().iter().all(|line| !line.contains(TOKEN)));
     assert!(!format!("{:?}", ws.connect_ui).contains(TOKEN), "no Debug output holds the token");
+}
+
+#[test]
+fn servers_that_are_too_old_or_silent_come_first_and_nothing_is_started() {
+    let _words = crate::l10n::in_english();
+    let old: [(FakeFleet, Option<&str>); 2] = [(FakeFleet::new(), Some(OLD)), (FakeFleet::up_to_date().silent("vps1").silent("vps2"), None)];
+    for (fleet, version) in old {
+        let (mut ws, page, cf, fake) = shop();
+        // every proxy of the shop is one of the stand-in, whatever its name
+        let network = ws.workspace.networks.list[0].clone();
+        let fleet = network.members.iter().fold(fleet, |fleet, id| if version.is_none() { fleet.silent(&ws.workspace.program_name(id, azworkspace_core::installs::Program::Azproxy)) } else { fleet });
+        ws.services.backends.fleet = Arc::new(fleet);
+        fill(&mut ws, &page, TOKEN);
+        go(&mut ws, ConnectAct::Start);
+        assert_eq!(open_sheet(&ws), ConnectSheet::Target { page: page.clone() }, "the sheet stays");
+        assert_eq!(ws.connect_ui.not_ready.len(), 2);
+        assert!(ws.connect_ui.not_ready.iter().all(|(_, have)| have.as_ref().ok().map(String::as_str) == version), "{:?}", ws.connect_ui.not_ready);
+        assert_eq!(rows(&ws), ["waiting"; 5]);
+        assert!(fake.calls().is_empty() && cf.sim.records(&cf.zone).is_empty(), "nothing was written anywhere");
+        let (_, dom) = show(&ws, &open_sheet(&ws));
+        assert!(has_id(&dom, "workspace-connect-not-ready") && has_id(&dom, "workspace-connect-open-updates"));
+        go(&mut ws, ConnectAct::OpenUpdates);
+        assert_eq!((ws.view(), ws.sheet == Sheet::None), (crate::ws_nav::View::Fleet, true));
+    }
+}
+
+#[test]
+fn a_hand_made_certificate_is_never_done_and_goes_only_when_the_person_says_so() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _, fake) = shop();
+    fake.hold(CertKind::SelfSigned);
+    fill(&mut ws, &page, TOKEN);
+    go(&mut ws, ConnectAct::Start);
+    assert_eq!(rows(&ws), ["done", "done", "done", "done", "failed"]);
+    let stop = stop_at(&ws, Step::Certificate);
+    assert_eq!((stop.fix, stop.words.key.as_str()), (ConnectFix::ReplaceCertificate, "azworkspace-connect-cert-self-signed"));
+    assert!(!fake.calls().iter().any(|call| call.starts_with("certificate")), "nothing was ordered: {:?}", fake.calls());
+    let (_, dom) = show(&ws, &open_sheet(&ws));
+    assert!(has_id(&dom, "workspace-connect-replace-certificate"));
+    // Try again without the word of the person stops in the same way
+    go(&mut ws, ConnectAct::Again(Step::Certificate));
+    assert_eq!(stop_at(&ws, Step::Certificate).fix, ConnectFix::ReplaceCertificate);
+    go(&mut ws, ConnectAct::ReplaceCertificate);
+    assert_eq!(rows(&ws), ["done"; 5]);
+    assert_eq!(fake.calls().last().map(String::as_str), Some("certificate shop.example.com http replace"));
+}
+
+#[test]
+fn the_page_says_which_certificate_its_servers_show_and_keeps_it_when_the_sheet_closes() {
+    let _words = crate::l10n::in_english();
+    let (mut ws, page, _, fake) = shop();
+    fake.hold(CertKind::SelfSigned);
+    let card = |ws: &Ws| crate::ws_host_pages::page_card(ws, &RefAny::new(()), &page);
+    assert!(has_id(&card(&ws), "workspace-page-cert-look") && !has_id(&card(&ws), "workspace-page-cert-0"));
+    go(&mut ws, ConnectAct::Look { page: page.clone() });
+    assert_eq!(ws.connect_ui.kinds[&page][0].1, CertKind::SelfSigned);
+    assert!(!ws.connect_ui.busy && has_id(&card(&ws), "workspace-page-cert-0"));
+    go(&mut ws, ConnectAct::Open { page: page.clone() });
+    press(&mut ws, Act::CloseSheet);
+    assert_eq!(ws.connect_ui.kinds[&page][0].1, CertKind::SelfSigned);
+    assert!(fake.calls().is_empty(), "a look orders nothing");
 }
 
 #[test]

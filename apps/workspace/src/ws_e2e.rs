@@ -343,6 +343,8 @@ pub(crate) static SCENES: [&str; 300] = [
     "file",
     "file-pushed",
     "file-changed",
+    "connect-old",
+    "connect-new",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.

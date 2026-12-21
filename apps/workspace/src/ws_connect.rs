@@ -9,27 +9,32 @@
 //! DNS again every `RESOLVE_EVERY_SECONDS` through the timer of the window ([`due`]), up to `RESOLVE_WAIT_SECONDS`.
 //! Nothing here sleeps.
 //!
-//! The token is in memory only: in the field, in the state of the open sheet and in the jobs, never in a file, an
-//! argument or a log. A typed token is kept in the keychain under the entry of its zone (`connect::zone_token_entry`) once
-//! the records were written with it; with no typed token, the Token step reads that entry. Both happen in a job that the
-//! person's press started, never at the start of the app. Closing the sheet forgets the token and stops the flow.
+//! Before the first step the servers say which azproxy they run ([`too_old`]): one that is too old would take the site and
+//! order no certificate, so the sheet says "Update the servers first" and leads to the updates, and nothing is started.
+//!
+//! On this computer the token is in memory only: in the field, in the state of the open sheet and in the jobs, never in a file,
+//! an argument or a log. For the DNS proof the servers keep it, to renew the certificate; the sheet of the token says so. A typed token is
+//! kept in the keychain under the entry of its zone (`connect::zone_token_entry`) once the records were written with it; with no
+//! typed token, the Token step reads that entry. Both happen in a job that the person's press started, never at the start of the
+//! app. Closing the sheet forgets the token and stops the flow; what the servers showed for a page is kept for its card.
 
-use std::{fmt, net::IpAddr, sync::Arc};
+use std::{collections::BTreeMap, fmt, net::IpAddr, sync::Arc};
 
 use azul_storage::{keyring::KeyringStore, transport::Transport};
 use azworkspace_core::{
     admin_model::{Id, Workspace},
     cloudflare::{Cloudflare, Endpoints},
     connect::{
-        certify, clean_host, dc_apply_link, find_provider, manual_rows, provider_records, provider_token, register, resolves, zone_token_entry, ConnectBackend, ConnectFix, Connector, Found, Plan,
-        Points, Proof, RecordsDone, Registration, Resolved, Serve, Step, Stop, Way, ZoneFound,
+        certify, clean_host, dc_apply_link, find_provider, manual_rows, provider_records, provider_token, register, resolves, too_old, zone_token_entry, CertKind, ConnectBackend, ConnectFix, Connector, Found,
+        Plan, Points, RecordsDone, Registration, Resolved, Serve, Step, Stop, Way, ZoneFound,
     },
     dns::DnsLookup,
     domain_connect::{discover_pages, page_variables, Discovery, PagesDiscovery as DcDiscovery, TemplateState, UrlSigner},
+    fleet::{FleetBackend, Node},
     installs::Program,
     limits::Limits,
     networks::NetworkKind,
-    pages::PagesCtx,
+    pages::{PageMode, PagesCtx},
     providers::{self, ProviderId, SavedKey, Site},
     secret_stores::Zeroizing,
     stalwart_plan::Secret,
@@ -152,7 +157,10 @@ pub(crate) enum Row {
     Failed(Stop),
 }
 
-/// What the screen holds while a sheet of "Connect" is open. Everything is forgotten when the sheet closes.
+/// What each server showed a visitor, by its name.
+pub(crate) type Kinds = Vec<(String, CertKind)>;
+
+/// What the screen holds while a sheet of "Connect" is open. Everything but [`ConnectUi::kinds`] is forgotten when the sheet closes.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ConnectUi {
     /// The number of the flow: it rises when the sheet closes and when the steps start again. An answer of another flow is
@@ -189,8 +197,12 @@ pub(crate) struct ConnectUi {
     pub(crate) missing: Vec<String>,
     /// A job of the sheet runs.
     pub(crate) busy: bool,
-    /// The proof that got the certificate.
-    pub(crate) proof: Option<Proof>,
+    /// What the servers showed for each page when they were last looked at: by the certificate step, and by the button of the card.
+    pub(crate) kinds: BTreeMap<Id, Kinds>,
+    /// The person said that the certificate files on the servers go.
+    pub(crate) replace_certificate: bool,
+    /// The servers that "Connect" does not start on: each with its version when it is too old, or with why it did not say one.
+    pub(crate) not_ready: Vec<(String, Result<String, Words>)>,
     /// The machines already served the site: the Registered row sent nothing.
     pub(crate) served: bool,
     /// The keychain holds a key of the found provider (read by the job that found it, or kept by Save).
@@ -201,7 +213,7 @@ pub(crate) struct ConnectUi {
 impl ConnectUi {
     /// The sheet was closed: the token, the fields and the flow are gone.
     pub(crate) fn forget(&mut self) {
-        *self = ConnectUi { flow: self.flow + 1, ..ConnectUi::default() };
+        *self = ConnectUi { flow: self.flow + 1, kinds: std::mem::take(&mut self.kinds), ..ConnectUi::default() };
     }
 
     /// The way of the flow: the picked one, else the found one.
@@ -227,6 +239,12 @@ pub(crate) enum ConnectAct {
     Again(Step),
     /// The records in the way go; the records step runs again.
     Replace,
+    /// The certificate files on the servers go; the certificate step runs again.
+    ReplaceCertificate,
+    /// The updates of the servers, from "Update the servers first".
+    OpenUpdates,
+    /// "Check certificate" of the page card: the servers of the page are looked at as a visitor sees them.
+    Look { page: Id },
     /// Puts the records to type by hand on the clipboard.
     CopyRows,
     /// Opens the Domain Connect approval link in the browser.
@@ -250,11 +268,14 @@ pub(crate) enum ConnectAct {
 #[derive(Clone, Debug)]
 pub(crate) enum Work {
     Find { host: String },
+    /// Which azproxy the servers run, by the names of their proxies.
+    Versions { proxies: Vec<String> },
+    Look { page: Id, serve: Serve, host: String },
     Token { plan: Plan, way: Way, zone: String, token: Option<Secret> },
     Records { plan: Plan, way: Way, zone: ZoneFound, token: Option<Secret>, keep: bool, dc: Option<Discovery> },
     Resolves { plan: Plan, since: u64, now: u64 },
     Registered { serve: Serve, host: String, points: Points },
-    Certificate { serve: Serve, plan: Plan, token: Option<Secret> },
+    Certificate { serve: Serve, plan: Plan, token: Option<Secret>, replace: bool },
     SaveKey { id: ProviderId, key: Secret },
     ImportKey { key: Secret },
 }
@@ -267,6 +288,7 @@ pub(crate) struct World {
     pub(crate) keyring: Option<Arc<dyn KeyringStore>>,
     pub(crate) reach: Arc<dyn Reach>,
     pub(crate) backend: Arc<dyn ConnectBackend>,
+    pub(crate) fleet: Arc<dyn FleetBackend>,
     pub(crate) signer: Option<Arc<dyn UrlSigner>>,
     pub(crate) limits: Limits,
 }
@@ -285,6 +307,9 @@ pub(crate) struct Job {
 pub(crate) enum Answer {
     /// The provider of `host`; `key_saved` when the keychain holds a key of it; `dc` when Domain Connect discovery ran; `can_sign` when a signer is configured.
     Found { host: String, result: Result<Found, Words>, key_saved: bool, dc: Option<DcDiscovery>, can_sign: bool },
+    /// The version of azproxy on each server, or why it did not say one.
+    Versions(Vec<(String, Result<String, Words>)>),
+    Looked { page: Id, result: Result<Kinds, Words> },
     /// The zone, and the token when it was read from the keychain.
     Token(Result<(ZoneFound, Option<Secret>), Stop>),
     Records(Result<RecordsDone, Stop>),
@@ -292,7 +317,7 @@ pub(crate) enum Answer {
     DcLink(Result<String, Stop>),
     Resolves(Result<Resolved, Stop>),
     Registered(Result<Registration, Stop>),
-    Certificate(Result<Proof, Stop>),
+    Certificate(Result<Kinds, Stop>),
     KeySaved(Result<(), Words>),
     KeyImported(Result<(), Words>),
 }
@@ -426,9 +451,22 @@ pub(crate) fn run(job: Job) -> Answer {
         Work::Records { plan, way, zone, token, keep, .. } => Answer::Records(records_step(world, &plan, way, &zone, token.as_ref(), keep)),
         Work::Resolves { plan, since, now } => Answer::Resolves(resolves(world.dns.as_ref(), &plan, since, now)),
         Work::Registered { serve, host, points } => Answer::Registered(register(world.backend.as_ref(), &serve, &host, &points)),
-        Work::Certificate { serve, plan, token } => {
+        Work::Versions { proxies } => Answer::Versions(
+            world
+                .fleet
+                .look(&proxies)
+                .into_iter()
+                .map(|(name, seen)| {
+                    let nothing = || Words::new("azworkspace-fleet-nothing-there");
+                    let version = seen.map_err(|error| error.words()).and_then(|seen| seen.nodes.into_iter().find(|node| node.node == Node::Azproxy).map(|node| node.version).ok_or_else(nothing));
+                    (name, version)
+                })
+                .collect(),
+        ),
+        Work::Look { page, serve, host } => Answer::Looked { page, result: world.backend.certificates(&serve, &host) },
+        Work::Certificate { serve, plan, token, replace } => {
             let reached = plan.addresses.iter().all(|address| world.reach.can_connect(&address.to_string(), 80));
-            Answer::Certificate(certify(world.backend.as_ref(), &serve, &plan.host, reached, token.as_ref()))
+            Answer::Certificate(certify(world.backend.as_ref(), &serve, &plan.host, reached, token.as_ref(), replace).map(|(_, shown)| shown))
         }
     }
 }
@@ -439,6 +477,8 @@ pub(crate) fn run(job: Job) -> Answer {
 pub(crate) enum Out {
     /// A step goes to a worker; the host gives it its world. `busy` is the key of the words shown while it runs.
     Job { busy: &'static str, work: Work },
+    /// The updates of the servers are shown.
+    OpenUpdates,
     /// Opens a link in the user's browser.
     OpenUrl(String),
 }
@@ -534,7 +574,11 @@ pub(crate) fn due(st: &ConnectUi, f: &Facts<'_>) -> Option<ConnectAct> {
 
 fn job(st: &mut ConnectUi, work: Work, cmds: &mut Vec<Cmd>) {
     st.busy = true;
-    let busy = if matches!(work, Work::Find { .. }) { "azworkspace-busy-pageconnect-find" } else { "azworkspace-busy-pageconnect-step" };
+    let busy = match work {
+        Work::Find { .. } => "azworkspace-busy-pageconnect-find",
+        Work::Look { .. } => "azworkspace-busy-pageconnect-look",
+        _ => "azworkspace-busy-pageconnect-step",
+    };
     cmds.push(Cmd::Out(Out::Job { busy, work }));
 }
 
@@ -593,7 +637,7 @@ fn run_from(st: &mut ConnectUi, f: &Facts<'_>, step: Step, cmds: &mut Vec<Cmd>) 
                 return;
             }
         },
-        Step::Certificate => Work::Certificate { serve, plan, token: st.token.clone() },
+        Step::Certificate => Work::Certificate { serve, plan, token: st.token.clone(), replace: st.replace_certificate },
     };
     st.rows[at] = Row::Running;
     job(st, work, cmds);
@@ -601,7 +645,9 @@ fn run_from(st: &mut ConnectUi, f: &Facts<'_>, step: Step, cmds: &mut Vec<Cmd>) 
 
 /// "Connect" on the servers sheet: the plan is made from what the sheets hold, and the first step runs.
 fn start(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
-    let Some(page) = st.page.clone() else { return };
+    if st.page.is_none() {
+        return;
+    }
     let Some(found) = st.found.clone() else {
         cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pageconnect-find-first"))));
         return;
@@ -669,7 +715,6 @@ fn start(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cm
     st.way = Some(way);
     st.rows = Default::default();
     st.zone = None;
-    st.proof = None;
     st.dc_url = None;
     // a job of the steps before may still run: its answer is not for this start
     st.flow += 1;
@@ -688,9 +733,38 @@ fn start(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cm
         }
         Way::Cloudflare | Way::Provider(_) => {}
     }
+    st.not_ready.clear();
+    st.replace_certificate = false;
+    let proxies = match &st.target {
+        Some(Target::Network(id)) => model.network(id).map(|network| network.members.iter().map(|server| model.program_name(server, Program::Azproxy)).collect()).unwrap_or_default(),
+        Some(Target::Server(id)) => vec![model.program_name(id, Program::Azproxy)],
+        None => Vec::new(),
+    };
     cmds.push(Cmd::Unfocus);
-    cmds.push(Cmd::Open(ConnectSheet::Progress { page }));
-    run_from(st, f, Step::Token, cmds);
+    cmds.push(Cmd::Notice(None));
+    job(st, Work::Versions { proxies }, cmds);
+}
+
+/// The servers said which azproxy they run: the steps start, or the sheet says what comes first. One that says nothing may be too
+/// old, so nothing is started on it.
+fn after_versions(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, versions: Vec<(String, Result<String, Words>)>, cmds: &mut Vec<Cmd>) {
+    let Some(page) = st.page.clone() else { return };
+    if versions.is_empty() {
+        cmds.push(Cmd::Notice(Some(Words::new("azworkspace-pageconnect-no-target"))));
+        return;
+    }
+    st.not_ready = versions.into_iter().filter(|(_, version)| version.as_ref().map_or(true, |version| too_old(version))).map(|(name, version)| (model.proxy_label(&name), version)).collect();
+    if st.not_ready.is_empty() {
+        cmds.push(Cmd::Open(ConnectSheet::Progress { page }));
+        run_from(st, f, Step::Token, cmds);
+    }
+}
+
+/// The servers and the host of a page that is served by azproxy at an address.
+pub(crate) fn served(model: &Workspace, page: &str) -> Option<(Serve, String)> {
+    let page = model.page(page).filter(|page| page.mode == PageMode::Proxy && !page.address.is_empty())?;
+    let target = page.networks.first().cloned().map(Target::Network).or_else(|| page.vms.first().cloned().map(Target::Server))?;
+    Some((serve_of(model, &target)?.0, page.address.clone()))
 }
 
 /// What the buttons of "Connect" do.
@@ -740,6 +814,18 @@ pub(crate) fn update(st: &mut ConnectUi, model: &Workspace, f: &Facts<'_>, sheet
             st.replace = true;
             if !st.busy {
                 run_from(st, f, Step::Records, &mut cmds);
+            }
+        }
+        ConnectAct::ReplaceCertificate => {
+            st.replace_certificate = true;
+            if !st.busy {
+                run_from(st, f, Step::Certificate, &mut cmds);
+            }
+        }
+        ConnectAct::OpenUpdates => cmds.push(Cmd::Out(Out::OpenUpdates)),
+        ConnectAct::Look { page } => {
+            if let (false, Some((serve, host))) = (st.busy, served(model, &page)) {
+                job(st, Work::Look { page, serve, host }, &mut cmds);
             }
         }
         ConnectAct::CopyRows => {
@@ -824,11 +910,23 @@ fn set_address(st: &ConnectUi, model: &mut Workspace, f: &Facts<'_>, cmds: &mut 
 pub(crate) fn apply(st: &mut ConnectUi, model: &mut Workspace, f: &Facts<'_>, answer: Answer) -> Vec<Cmd> {
     let mut cmds = Vec::new();
     st.busy = false;
+    // the look of the page card belongs to no sheet
+    if let Answer::Looked { page, result } = answer {
+        match result {
+            Ok(kinds) => {
+                cmds.push(Cmd::Notice(None));
+                st.kinds.insert(page, kinds);
+            }
+            Err(words) => cmds.push(Cmd::Notice(Some(words))),
+        }
+        return cmds;
+    }
     // the sheet was closed while the job ran: the answer goes nowhere
     if st.page.is_none() {
         return cmds;
     }
     match answer {
+        Answer::Looked { .. } => {}
         Answer::Found { host, result, key_saved, dc, can_sign } => {
             if clean_host(&st.drafts.host).ok().as_deref() != Some(host.as_str()) {
                 return cmds;
@@ -846,6 +944,7 @@ pub(crate) fn apply(st: &mut ConnectUi, model: &mut Workspace, f: &Facts<'_>, an
                 Err(words) => cmds.push(Cmd::Notice(Some(words))),
             }
         }
+        Answer::Versions(versions) => after_versions(st, model, f, versions, &mut cmds),
         Answer::Token(Ok((zone, loaded))) => {
             st.rows[index(Step::Token)] = Row::Done;
             st.zone = Some(zone);
@@ -882,9 +981,12 @@ pub(crate) fn apply(st: &mut ConnectUi, model: &mut Workspace, f: &Facts<'_>, an
             st.served = registration == Registration::AlreadyServed;
             run_from(st, f, Step::Certificate, &mut cmds);
         }
-        Answer::Certificate(Ok(proof)) => {
+        Answer::Certificate(Ok(shown)) => {
             st.rows[index(Step::Certificate)] = Row::Done;
-            st.proof = Some(proof);
+            if let Some(page) = st.page.clone() {
+                st.kinds.insert(page, shown);
+            }
+            st.replace_certificate = false;
             if let Some(plan) = &st.plan {
                 cmds.push(Cmd::Log(f.now, Words::new("azworkspace-pageconnect-connected").arg("host", &plan.host)));
             }

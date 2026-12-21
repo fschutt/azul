@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::{
-    connect::{ConnectBackend, Points, Proof, Serve, NO_OWNER_KEY},
+    connect::{CertKind, ConnectBackend, Points, Proof, Serve, NO_OWNER_KEY},
     stalwart_plan::Secret,
     words::Words,
 };
@@ -23,6 +23,10 @@ struct State {
     no_owner_key: bool,
     registered: Vec<String>,
     certified: Vec<(String, Proof)>,
+    /// The file of a person on the machines: it stays until a certificate is ordered in its place.
+    by_person: Option<CertKind>,
+    /// The machines report a certificate that they do not show (what a server that holds any file did).
+    only_says: bool,
     calls: Vec<String>,
 }
 
@@ -55,6 +59,16 @@ impl FakeConnect {
     /// Every DNS proof fails.
     pub fn fail_dns_proof(&self) {
         self.state().fail_dns = true;
+    }
+
+    /// The machines hold this certificate of a person.
+    pub fn hold(&self, kind: CertKind) {
+        self.state().by_person = Some(kind);
+    }
+
+    /// The machines say that the certificate is there, and go on showing what they had.
+    pub fn only_say(&self) {
+        self.state().only_says = true;
     }
 
     /// This computer has no owner key: registration and certificate stop with [`NO_OWNER_KEY`] until a key is imported.
@@ -130,7 +144,7 @@ impl ConnectBackend for FakeConnect {
         Ok(())
     }
 
-    fn certificate(&self, serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>) -> Result<(), Words> {
+    fn certificate(&self, serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>, replace: bool) -> Result<(), Words> {
         let mut state = self.state();
         let _ = serve;
         if state.no_owner_key {
@@ -141,7 +155,7 @@ impl ConnectBackend for FakeConnect {
             (Proof::Dns, true) => format!("certificate {host} dns token"),
             (Proof::Dns, false) => format!("certificate {host} dns"),
         };
-        log(&mut state, line);
+        log(&mut state, if replace { format!("{line} replace") } else { line });
         let failed = match proof {
             Proof::Http => state.fail_http,
             Proof::Dns => state.fail_dns || token.is_none(),
@@ -149,11 +163,27 @@ impl ConnectBackend for FakeConnect {
         if failed {
             return Err(Words::new("azworkspace-connect-cert-failed").arg("host", host).arg("why", "a server did not answer"));
         }
+        // a server that holds a file orders nothing on its own, and says that all is well
+        if state.only_says || (state.by_person.is_some() && !replace) {
+            return Ok(());
+        }
+        state.by_person = None;
         state.certified.retain(|(have, _)| have != host);
         if state.certified.len() < MAX_CALLS {
             state.certified.push((host.to_string(), proof));
         }
         Ok(())
+    }
+
+    fn certificates(&self, serve: &Serve, host: &str) -> Result<Vec<(String, CertKind)>, Words> {
+        let state = self.state();
+        let [_, name] = serve.flag();
+        let kind = match &state.by_person {
+            Some(kind) => kind.clone(),
+            None if state.certified.iter().any(|(have, _)| have == host) => CertKind::Kept { by: "Let's Encrypt".to_string() },
+            None => CertKind::StandIn,
+        };
+        Ok(vec![(name, kind)])
     }
 
     fn import_owner_key(&self, text: &Secret) -> Result<(), Words> {

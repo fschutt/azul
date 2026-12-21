@@ -70,7 +70,7 @@ fn every_step_is_green_with_a_zone_token() {
     let serve = Serve::Network("main".to_string());
     register(&fake, &serve, HOST, &Points::Folder("site".to_string())).expect("registered");
     let token = Secret::new(ZONE_TOKEN);
-    assert_eq!(certify(&fake, &serve, HOST, true, Some(&token)), Ok(Proof::Http));
+    assert_eq!(certify(&fake, &serve, HOST, true, Some(&token), false).map(|(proof, _)| proof), Ok(Proof::Http));
 }
 
 #[test]

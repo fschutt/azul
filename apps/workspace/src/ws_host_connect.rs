@@ -29,7 +29,7 @@ fn world(ws: &Ws) -> World {
         let ssh = Arc::new(crate::ws_keyssh::KeySsh::new(keyring.clone()));
         Arc::new(AzproxyConnect::of_this_computer().with_keyring(ws.services.owner_keyring_for_jobs()).with_ssh(ssh))
     };
-    World { http: ws.services.http.clone(), dns: ws.services.connect_dns.clone(), keyring, reach: ws.services.reach.clone(), backend, signer: ws.services.signer.clone(), limits: ws.limits.clone() }
+    World { http: ws.services.http.clone(), dns: ws.services.connect_dns.clone(), keyring, reach: ws.services.reach.clone(), backend, fleet: ws.services.backends.fleet.clone(), signer: ws.services.signer.clone(), limits: ws.limits.clone() }
 }
 
 /// A sheet of "Connect" was closed: the token and the flow are forgotten.
@@ -44,6 +44,7 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
             work(ws, busy, WsJob::PageConnect(Box::new(job)), out);
         }
         Out::OpenUrl(url) => out.push(Effect::OpenUrl(url)),
+        Out::OpenUpdates => crate::ws_host_fleet::open(ws),
     }
 }
 

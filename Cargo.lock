@@ -949,12 +949,14 @@ dependencies = [
  "azlin-sdt",
  "azlin-storage",
  "azlin-storage-azul",
+ "azlin-tls",
  "azlin-workspace-core",
  "azul-dll",
  "mimalloc",
  "rustls",
  "rustls-rustcrypto-azul",
  "serde_json",
+ "webpki-roots 1.0.12",
  "zeroize",
 ]
 

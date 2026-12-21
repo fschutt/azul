@@ -66,6 +66,8 @@ pub mod fleet;
 #[cfg(feature = "install")]
 pub mod upgrade;
 #[cfg(feature = "install")]
+pub mod certlook;
+#[cfg(feature = "install")]
 pub mod home_import;
 pub mod issue;
 pub mod keychain;

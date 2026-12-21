@@ -8,7 +8,11 @@
 //! 3. [`Step::Resolves`]: DNS answers with exactly those addresses ([`resolves`]); asked again until [`RESOLVE_WAIT_SECONDS`].
 //! 4. [`Step::Registered`]: azproxy takes the site (`deploy LINK|FOLDER --site HOST --network NET`, [`deploy_args`]).
 //! 5. [`Step::Certificate`]: the proof over HTTP when port 80 of the servers is reached, else the DNS proof with the same token
-//!    ([`proof_for`], [`cert_args`]); a certificate of the DNS proof is renewed by the app, which warns [`RENEW_WARN_DAYS`] ahead.
+//!    ([`proof_for`], [`cert_args`]). The servers renew it by themselves; for the DNS proof they keep the token. The step is done
+//!    when every server shows a certificate that browsers trust and that it renews ([`CertKind::Kept`]): what a server says of
+//!    itself is not enough, because one that holds a file of a person says "serving" too.
+//!
+//! Before all of it the versions of the servers are looked at: a server below [`LEAST_AZPROXY`] orders no certificate over DNS.
 //!
 //! Every stop carries the fix the sheet shows ([`ConnectFix`]). Nothing here sleeps or keeps the token: the caller holds both.
 //!
@@ -40,8 +44,75 @@ pub const RESOLVE_WAIT_SECONDS: u64 = 600;
 /// The seconds between two questions to DNS.
 pub const RESOLVE_EVERY_SECONDS: u64 = 15;
 
-/// A certificate of the DNS proof is renewed by the app; it warns this many days before the end.
-pub const RENEW_WARN_DAYS: u64 = 30;
+/// The oldest azproxy that "Connect" works with. One before it takes no token for the DNS proof.
+pub const LEAST_AZPROXY: &str = "0.3.0";
+
+/// Whether a server with this version of azproxy (`0.2.0`, `azproxy 0.2.0`) has to be updated before "Connect".
+#[must_use]
+pub fn too_old(version: &str) -> bool {
+    let version = version.trim();
+    crate::fleet::newer(LEAST_AZPROXY, version.strip_prefix("azproxy").unwrap_or(version).trim())
+}
+
+/// What a server shows a visitor of the host, and who looks after it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CertKind {
+    /// Browsers trust it and the server renews it.
+    Kept { by: String },
+    /// Browsers trust it and nobody renews it: a person put it there.
+    ByHand { by: String },
+    /// Self-signed, and a person put it there.
+    SelfSigned,
+    /// Of an authority that browsers do not trust.
+    Untrusted { by: String },
+    /// The self-signed pair that the server made for itself until there is a certificate.
+    StandIn,
+    /// The server answers no HTTPS for the host.
+    None,
+}
+
+/// What a visitor is shown: who issued it, whether it is its own issuer, whether browsers trust it for the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    pub issuer: String,
+    pub own: bool,
+    pub trusted: bool,
+}
+
+impl CertKind {
+    /// The kind, from what a visitor is shown (`None`: no certificate came) and from what the server says of the site: the word
+    /// of its state, and whether it renews it. What is shown decides; the server only says who put it there.
+    #[must_use]
+    pub fn of(shown: Option<&Shown>, state: &str, renews: bool) -> CertKind {
+        match shown {
+            None => CertKind::None,
+            Some(shown) if shown.trusted && renews => CertKind::Kept { by: shown.issuer.clone() },
+            Some(shown) if shown.trusted => CertKind::ByHand { by: shown.issuer.clone() },
+            Some(_) if state == "self-signed" => CertKind::StandIn,
+            Some(shown) if shown.own => CertKind::SelfSigned,
+            Some(shown) => CertKind::Untrusted { by: shown.issuer.clone() },
+        }
+    }
+
+    /// Whether it is the file of a person: a server that holds one orders nothing, and it goes only when the person says so.
+    #[must_use]
+    pub const fn in_the_way(&self) -> bool {
+        matches!(self, CertKind::SelfSigned | CertKind::Untrusted { .. } | CertKind::ByHand { .. })
+    }
+
+    /// The words for the person.
+    #[must_use]
+    pub fn words(&self) -> Words {
+        match self {
+            CertKind::Kept { by } => Words::new("azworkspace-sitecert-kept").arg("by", by),
+            CertKind::ByHand { by } => Words::new("azworkspace-sitecert-by-hand").arg("by", by),
+            CertKind::SelfSigned => Words::new("azworkspace-sitecert-self-signed"),
+            CertKind::Untrusted { by } => Words::new("azworkspace-sitecert-untrusted").arg("by", by),
+            CertKind::StandIn => Words::new("azworkspace-sitecert-stand-in"),
+            CertKind::None => Words::new("azworkspace-sitecert-none"),
+        }
+    }
+}
 
 /// The most servers one address points at (the most members of an azproxy network).
 pub const MOST_ADDRESSES: usize = 15;
@@ -93,6 +164,8 @@ pub enum ConnectFix {
     TryAgain,
     /// This computer has no owner key: import it (into the keychain).
     ImportKey,
+    /// A server holds a certificate of a person: replace it (the person says so).
+    ReplaceCertificate,
 }
 
 impl ConnectFix {
@@ -108,6 +181,7 @@ impl ConnectFix {
             ConnectFix::UseDnsProof => "azworkspace-connect-fix-dns-proof",
             ConnectFix::TryAgain => "azworkspace-connect-fix-try-again",
             ConnectFix::ImportKey => "azworkspace-connect-fix-import-key",
+            ConnectFix::ReplaceCertificate => "azworkspace-connect-fix-replace-certificate",
         })
     }
 }
@@ -417,7 +491,7 @@ pub fn deploy_args(points: &Points, host: &str, serve: &Serve) -> Vec<String> {
 pub enum Proof {
     /// Over HTTP, port 80 of every server: the servers renew it by themselves.
     Http,
-    /// A text record at Cloudflare, with the token: the app renews it.
+    /// A text record at Cloudflare, with the token: the servers keep the token and renew it by themselves.
     Dns,
 }
 
@@ -432,22 +506,20 @@ pub fn proof_for(port_80_reached: bool) -> Proof {
 }
 
 /// The arguments of azproxy that get the certificate. The DNS proof reads the token on its standard input (`--token -`): the caller
-/// hands it over in memory, never as an argument.
+/// hands it over in memory, never as an argument. `replace` orders a new one whatever file is there: without it a server that holds
+/// any certificate file orders nothing.
 #[must_use]
-pub fn cert_args(host: &str, serve: &Serve, proof: Proof) -> Vec<String> {
+pub fn cert_args(host: &str, serve: &Serve, proof: Proof, replace: bool) -> Vec<String> {
     let mut args: Vec<String> = ["cert", host, "--acme"].iter().map(ToString::to_string).collect();
     args.extend(serve.flag());
     args.push("--accept-terms".to_string());
+    if replace {
+        args.push("--renew".to_string());
+    }
     if proof == Proof::Dns {
         args.extend(["--dns-01", "cloudflare", "--token", "-"].iter().map(ToString::to_string));
     }
     args
-}
-
-/// The warning of a certificate of the DNS proof that the app renews: from [`RENEW_WARN_DAYS`] before the end.
-#[must_use]
-pub fn renew_warning(proof: Proof, host: &str, days_left: u64) -> Option<Words> {
-    (proof == Proof::Dns && days_left <= RENEW_WARN_DAYS).then(|| Words::new("azworkspace-connect-renew-soon").arg("host", host).arg("days", days_left))
 }
 
 /// The keychain entry of the Cloudflare token of one zone: `azworkspace.cloudflare.zone-token.example.org`. A token that
@@ -601,7 +673,14 @@ pub trait ConnectBackend: Send + Sync {
     /// # Errors
     ///
     /// The words of what failed.
-    fn certificate(&self, serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>) -> Result<(), Words>;
+    fn certificate(&self, serve: &Serve, host: &str, proof: Proof, token: Option<&Secret>, replace: bool) -> Result<(), Words>;
+
+    /// What every machine of `serve` shows a visitor of `host` now, by the name of the machine.
+    ///
+    /// # Errors
+    ///
+    /// The words of what failed (the machines could not be asked).
+    fn certificates(&self, serve: &Serve, host: &str) -> Result<Vec<(String, CertKind)>, Words>;
 
     /// Keeps the owner key `text` (the text of a key file, as pasted) in the keychain: never a file. Answers [`NO_OWNER_KEY`]
     /// no more once it worked.
@@ -634,28 +713,61 @@ pub fn register(backend: &dyn ConnectBackend, serve: &Serve, host: &str, points:
     backend.register(serve, host, points).map(|()| Registration::New).map_err(|words| Stop::of_backend(Step::Registered, words))
 }
 
-/// Step 5 through the backend: the HTTP proof when port 80 was reached; when it fails, or port 80 was not reached, the DNS
-/// proof with `token`. Returns the proof that worked.
+/// The stop for the first machine whose certificate is not one that browsers trust and that it renews; `None` when all are fine.
+fn unfinished(kinds: &[(String, CertKind)]) -> Option<Stop> {
+    let (server, kind) = kinds.iter().find(|(_, kind)| kind.in_the_way()).or_else(|| kinds.iter().find(|(_, kind)| !matches!(kind, CertKind::Kept { .. })))?;
+    let fix = if kind.in_the_way() { ConnectFix::ReplaceCertificate } else { ConnectFix::TryAgain };
+    let key = match kind {
+        CertKind::SelfSigned => "azworkspace-connect-cert-self-signed",
+        CertKind::Untrusted { .. } => "azworkspace-connect-cert-untrusted",
+        CertKind::ByHand { .. } => "azworkspace-connect-cert-by-hand",
+        CertKind::StandIn | CertKind::Kept { .. } => "azworkspace-connect-cert-stand-in",
+        CertKind::None => "azworkspace-connect-cert-none",
+    };
+    let words = Words::new(key).arg("server", server);
+    let words = match kind {
+        CertKind::Untrusted { by } | CertKind::ByHand { by } => words.arg("by", by),
+        _ => words,
+    };
+    Some(Stop::new(Step::Certificate, words, fix))
+}
+
+/// Step 5 through the backend. A certificate that a person put on a machine stops it before anything is changed, until the person
+/// says to replace it. Then the HTTP proof when port 80 was reached; when it fails, or port 80 was not
+/// reached, the DNS proof with `token`. At the end every machine is looked at as a visitor sees it: the step is done only when each
+/// one shows a certificate that browsers trust and that it renews. Returns the proof that worked and what each machine shows.
 ///
 /// # Errors
 ///
-/// A [`Stop`] on the Certificate row: [`ConnectFix::ImportKey`] when there is no owner key, [`ConnectFix::UseDnsProof`] when the
-/// DNS proof is needed and there is no token, else [`ConnectFix::TryAgain`].
-pub fn certify(backend: &dyn ConnectBackend, serve: &Serve, host: &str, port_80_reached: bool, token: Option<&Secret>) -> Result<Proof, Stop> {
-    let http_failed = if proof_for(port_80_reached) == Proof::Http {
-        match backend.certificate(serve, host, Proof::Http, None) {
-            Ok(()) => return Ok(Proof::Http),
-            Err(words) if words.key == NO_OWNER_KEY => return Err(Stop::of_backend(Step::Certificate, words)),
-            Err(words) => Some(words),
+/// A [`Stop`] on the Certificate row: [`ConnectFix::ReplaceCertificate`] for a file of a person, [`ConnectFix::ImportKey`] when there
+/// is no owner key, [`ConnectFix::UseDnsProof`] when the DNS proof is needed and there is no token, else [`ConnectFix::TryAgain`].
+pub fn certify(backend: &dyn ConnectBackend, serve: &Serve, host: &str, port_80_reached: bool, token: Option<&Secret>, replace: bool) -> Result<(Proof, Vec<(String, CertKind)>), Stop> {
+    let refused = |words: Words| Stop::of_backend(Step::Certificate, words);
+    let before = backend.certificates(serve, host).map_err(refused)?;
+    let in_the_way = before.iter().any(|(_, kind)| kind.in_the_way());
+    if in_the_way && !replace {
+        return Err(unfinished(&before).unwrap_or_else(|| refused(Words::new("azworkspace-connect-cert-failed").arg("host", host).arg("why", "?"))));
+    }
+    let order = |proof: Proof, token: Option<&Secret>| backend.certificate(serve, host, proof, token, in_the_way);
+    let http = if proof_for(port_80_reached) == Proof::Http { Some(order(Proof::Http, None)) } else { None };
+    let proof = match http {
+        Some(Ok(())) => Proof::Http,
+        Some(Err(words)) if words.key == NO_OWNER_KEY => return Err(refused(words)),
+        failed => {
+            let Some(token) = token else {
+                let words = failed.and_then(Result::err).unwrap_or_else(|| Words::new("azworkspace-connect-port-80-closed").arg("host", host));
+                return Err(Stop::new(Step::Certificate, words, ConnectFix::UseDnsProof));
+            };
+            order(Proof::Dns, Some(token)).map_err(refused)?;
+            Proof::Dns
         }
-    } else {
-        None
     };
-    let Some(token) = token else {
-        let words = http_failed.unwrap_or_else(|| Words::new("azworkspace-connect-port-80-closed").arg("host", host));
-        return Err(Stop::new(Step::Certificate, words, ConnectFix::UseDnsProof));
-    };
-    backend.certificate(serve, host, Proof::Dns, Some(token)).map(|()| Proof::Dns).map_err(|words| Stop::of_backend(Step::Certificate, words))
+    let after = backend.certificates(serve, host).map_err(refused)?;
+    match unfinished(&after) {
+        Some(stop) => Err(stop),
+        None if after.is_empty() => Err(refused(Words::new("azworkspace-connect-cert-none").arg("server", host))),
+        None => Ok((proof, after)),
+    }
 }
 
 #[cfg(test)]

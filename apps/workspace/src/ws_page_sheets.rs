@@ -16,6 +16,7 @@ use azworkspace_core::{admin_model::Workspace, networks::NetworkKind, pages::Pag
 use crate::{
     screen::Facts,
     ws_actions::Act,
+    ws_connect::ConnectUi,
     ws_deploy::DeployUi,
     ws_group_sheets::said_words,
     ws_groups::date_words,
@@ -40,9 +41,10 @@ pub(crate) fn name(sheet: &PageSheet) -> &'static str {
 }
 
 /// The title (a key) and the content of a sheet.
-pub(crate) fn sheet(st: &PagesUi, model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::FileUi, f: &Facts<'_>, app: &RefAny, sheet: &PageSheet) -> (&'static str, Dom) {
+#[allow(clippy::too_many_arguments)] // one screen each that has a part in the card of a page
+pub(crate) fn sheet(st: &PagesUi, model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::FileUi, connect: &ConnectUi, f: &Facts<'_>, app: &RefAny, sheet: &PageSheet) -> (&'static str, Dom) {
     let (title, rows) = match sheet {
-        PageSheet::Page { id } => ("azworkspace-pages-sheet-page", one_page(model, deploy, files, f, app, id)),
+        PageSheet::Page { id } => ("azworkspace-pages-sheet-page", one_page(model, deploy, files, connect, f, app, id)),
         PageSheet::Add => ("azworkspace-pages-sheet-add", add(st, model, f, app)),
         PageSheet::Rename { .. } => ("azworkspace-pages-sheet-rename", rename(st, model, f, app)),
         PageSheet::Address { id } => ("azworkspace-pages-sheet-address", address(st, model, f, app, id)),
@@ -61,9 +63,9 @@ fn foot(app: &RefAny, back: Option<&str>, ok: Dom) -> Dom {
 
 // ---- one page ----
 
-fn one_page(model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::FileUi, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
+fn one_page(model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::FileUi, connect: &ConnectUi, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
     let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
-    rows.push(page_card(model, deploy, files, f, app, id));
+    rows.push(page_card(model, deploy, files, connect, f, app, id));
     rows.push(controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)]));
     rows
 }

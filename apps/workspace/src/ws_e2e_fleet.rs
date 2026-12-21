@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use azworkspace_core::{admin_model::Workspace, fleet::Step, fleet_fake::FakeFleet, page_file::OnDisk, pages_backend_fake::FakePages, words::Words};
+use azworkspace_core::{admin_model::Workspace, connect::CertKind, connect_fake::FakeConnect, dns::Kind, fleet::Step, fleet_fake::FakeFleet, page_file::OnDisk, pages_backend_fake::FakePages, words::Words};
 
 use crate::{
     ws::{Sheet, Ws},
@@ -28,6 +28,8 @@ const SCENES: [&str; 12] = [
     "file",
     "file-pushed",
     "file-changed",
+    "connect-old",
+    "connect-new",
 ];
 
 /// Whether `name` is one of them.
@@ -61,6 +63,18 @@ fn imported(ws: &mut Ws, fleet: FakeFleet) {
     ws.services.backends.fleet = Arc::new(fleet);
     crate::ws_host_fleet::open(ws);
     press(ws, Act::Fleet(FleetAct::Import(FOLDER.to_string())));
+}
+
+/// The world of "Connect" for the page of the file: its host answers with both servers, its zone is at a provider without an API,
+/// and both servers hold the self-signed certificate that a person made.
+fn connect_world(ws: &mut Ws) {
+    let dns = crate::ws_fakes::connect_dns()
+        .with("example.org", Kind::Ns, &["ns1.smalldns.example", "ns2.smalldns.example"])
+        .with("wp.example.org", Kind::A, &["203.0.113.10", "203.0.113.11"]);
+    ws.services.connect_dns = Arc::new(dns);
+    let servers = FakeConnect::new();
+    servers.hold(CertKind::SelfSigned);
+    ws.services.backends.connect = Arc::new(servers);
 }
 
 /// Puts the scene `name` into the window.
@@ -118,6 +132,23 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) {
                 if ws.phone {
                     ws.sheet = Sheet::Pages(crate::ws_pages::PageSheet::Page { id });
                 }
+            }
+        }
+        // the page of a file, on servers whose certificate a person made: old ones, and the same after the update
+        "connect-old" | "connect-new" => {
+            scene(ws, "file-pushed");
+            press(ws, Act::CloseSheet);
+            ws.notice = None;
+            connect_world(ws);
+            if name == "connect-new" {
+                press(ws, Act::Fleet(FleetAct::Update(None)));
+                ws.open_section(crate::ws_nav::Section::Pages);
+                ws.notice = None;
+            }
+            let id = ws.workspace.page_of_file(FILE).map(|page| page.id.clone()).unwrap_or_default();
+            ws.pages_ui.page = Some(id.clone());
+            if ws.phone {
+                ws.sheet = Sheet::Pages(crate::ws_pages::PageSheet::Page { id });
             }
         }
         _ => ws.notice = Some(Words::new("azworkspace-ask-other")),
