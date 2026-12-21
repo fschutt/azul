@@ -11,8 +11,9 @@
 //!   folder, readable by this user only (0600), written through a flushed temporary file - for a
 //!   build without libazul (the CI, a server without a desktop session).
 //!
-//! The drive's own session (its credentials and rotating drive token) stays in the state
-//! folder's secrets file: azlin-cloud-kit's device account keeps it there.
+//! The drive's own session (its credentials and rotating drive token) is in the same place, under
+//! names of this state folder ([`azcloud_kit::state::StateDir::with_keyring`]): what an earlier version
+//! kept in `secrets.json` moves into the OS keyring the first time it is used.
 
 use std::sync::Arc;
 

@@ -24,10 +24,11 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
-use azul_storage::footprint::Allow;
+use azul_storage::{footprint::Allow, keyring::KeyringStore};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
@@ -98,11 +99,23 @@ fn random_name() -> String {
 }
 
 /// The state folder of one device.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct StateDir {
     root: PathBuf,
     /// Whether its secrets file may hold a drive's keys (the user said so).
     allow: Allow,
+    /// The keyring its secrets are in instead of the file.
+    keyring: Option<Arc<dyn KeyringStore>>,
+}
+
+impl std::fmt::Debug for StateDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StateDir")
+            .field("root", &self.root)
+            .field("allow", &self.allow)
+            .field("keyring", &self.keyring.is_some())
+            .finish()
+    }
 }
 
 impl StateDir {
@@ -118,7 +131,17 @@ impl StateDir {
         Ok(StateDir {
             root: root.to_path_buf(),
             allow: Allow::Nothing,
+            keyring: None,
         })
+    }
+
+    /// This folder with its secrets in `keyring` instead of its secrets file
+    /// ([`FileSecrets::in_keyring`]). The entries are this folder's own: another state folder of the
+    /// same drive, and AzDrive, have theirs.
+    #[must_use]
+    pub fn with_keyring(mut self, keyring: Arc<dyn KeyringStore>) -> StateDir {
+        self.keyring = Some(keyring);
+        self
     }
 
     /// This folder with the user's word on keeping a drive's keys in its secrets file
@@ -161,10 +184,21 @@ impl StateDir {
         crate::outbox::Outbox::new(self.root.join(crate::outbox::OUTBOX_DIR))
     }
 
+    /// What stands before this folder's entries in a keyring: a digest of its path.
+    fn entry_prefix(&self) -> String {
+        let path = fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        let digest = azul_crypto::hash::blake3_256(path.to_string_lossy().as_bytes());
+        format!("azcloud/state/{}/", azul_crypto::vectors::encode_hex(&digest[..8]))
+    }
+
     /// The secrets file.
     #[must_use]
     pub fn secrets(&self) -> FileSecrets {
-        FileSecrets::new(self.root.join(SECRETS_FILE)).allowing(self.allow)
+        let secrets = FileSecrets::new(self.root.join(SECRETS_FILE)).allowing(self.allow);
+        match &self.keyring {
+            Some(keyring) => secrets.in_keyring(keyring.clone(), &self.entry_prefix()),
+            None => secrets,
+        }
     }
 
     /// This device, minted the first time: named `name`, else what
