@@ -232,6 +232,18 @@ pub fn grouped_rows<Tz: TimeZone>(entries: &[IndexEntry], today: NaiveDate, tz: 
     rows
 }
 
+/// The rows (by number, ascending) that show the messages `uids`: where a selection is after the list was
+/// built anew. A message that is not listed any more has none.
+#[must_use]
+pub fn rows_of(rows: &[ListRow], uids: &[u32]) -> Vec<u64> {
+    let uids: std::collections::HashSet<u32> = uids.iter().copied().collect();
+    rows.iter()
+        .enumerate()
+        .filter(|(_, row)| matches!(row, ListRow::Message(uid) if uids.contains(uid)))
+        .map(|(index, _)| index as u64)
+        .collect()
+}
+
 /// A synced folder as the navigation pane needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderInfo {
@@ -481,6 +493,10 @@ where
         ),
     }
 }
+
+#[cfg(test)]
+#[path = "listing_selection_test.rs"]
+mod listing_selection_test;
 
 #[cfg(test)]
 mod tests {
