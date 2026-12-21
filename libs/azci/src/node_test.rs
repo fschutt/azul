@@ -39,6 +39,7 @@ fn a_node_survives_its_text() {
         port: 5022,
         key: PathBuf::from("/home/me/a key=1"),
         control: None,
+        pins: None,
         kex: Default::default(),
     };
     assert_eq!(Node::parse("vm", &node.to_text()), Some(node));
@@ -117,7 +118,7 @@ fn scratch(name: &str) -> Scratch {
 }
 
 fn node_in(control: Option<PathBuf>, port: u16) -> Node {
-    Node { name: "n".to_string(), login: "me@box".to_string(), port, key: PathBuf::from("/k"), control, kex: Default::default() }
+    Node { name: "n".to_string(), login: "me@box".to_string(), port, key: PathBuf::from("/k"), control, pins: None, kex: Default::default() }
 }
 
 fn args_of(command: &Command) -> Vec<String> {
@@ -248,3 +249,35 @@ fn a_join_ends_with_what_the_probe_of_the_node_said_about_the_device() {
     assert!(kvm_line("far", Some("hello")).contains("the node gave no answer"));
 }
 
+
+#[test]
+fn a_host_key_that_was_confirmed_in_the_store_is_the_only_one_ssh_takes() {
+    let dir = scratch("pins");
+    let root = dir.join("a store");
+    fs::create_dir_all(root.join("nodes")).unwrap();
+    fs::write(root.join("nodes/web1"), "login=me@Web1.example\nport=2222\nkey=/k\n").unwrap();
+    let store = Store { root: root.clone() };
+    let has = |args: &[String], option: &str| args.windows(2).any(|w| w[0] == "-o" && w[1] == option);
+
+    // no file, and a file with other hosts or the same host on another port: the rule of the user's own file
+    let open = Node::load(&store, "web1").unwrap();
+    assert_eq!(open.pins, None);
+    assert!(has(&args_of(&open.ssh("true")), "StrictHostKeyChecking=accept-new"));
+    fs::write(root.join("known_hosts"), "web1.example ssh-ed25519 AAAA\n[other]:2222 ssh-ed25519 AAAA\n").unwrap();
+    assert_eq!(Node::load(&store, "web1").unwrap().pins, None);
+
+    // the host has its line: that file only, and no key beside it
+    fs::write(root.join("known_hosts"), "[other]:2222 ssh-ed25519 AAAA\n[web1.example]:2222 ssh-ed25519 AAAA\n").unwrap();
+    let pinned = Node::load(&store, "web1").unwrap();
+    let args = args_of(&pinned.ssh("true"));
+    assert!(has(&args, "StrictHostKeyChecking=yes"), "{args:?}");
+    assert!(has(&args, &format!("UserKnownHostsFile=\"{}\"", root.join("known_hosts").display())), "{args:?}");
+    assert!(args.iter().any(|a| a.starts_with("GlobalKnownHostsFile=")), "{args:?}");
+    assert!(!args.iter().any(|a| a.contains("accept-new")), "{args:?}");
+    assert_ne!(pinned.control_path(Path::new("/s")), open.control_path(Path::new("/s")), "a connection from before the pin is not used again");
+
+    // a file that cannot be read as one is no reason to take a new key
+    fs::remove_file(root.join("known_hosts")).unwrap();
+    fs::create_dir(root.join("known_hosts")).unwrap();
+    assert!(Node::load(&store, "web1").unwrap().pins.is_some());
+}

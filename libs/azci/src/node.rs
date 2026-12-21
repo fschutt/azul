@@ -94,6 +94,9 @@ pub struct Node {
     /// The folder for the control sockets of ssh (`<root>/ssh`): the commands of one node share one connection. `None` for a node
     /// that was made without a store.
     pub control: Option<PathBuf>,
+    /// The `known_hosts` of the store, when it holds a key for this host: ssh then takes that key and no other. `None`: nobody confirmed a
+    /// key for the host here, and ssh keeps to the `known_hosts` of the user.
+    pub pins: Option<PathBuf>,
     /// The key exchanges ssh offers the node: the post-quantum ones, and after them the classical default only for a node added with
     /// `--allow-classical-kex` (see [`crate::ssh_kex`]).
     pub kex: Kex,
@@ -135,6 +138,34 @@ pub fn valid_store_name(name: &str) -> bool {
         && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
+/// A path as a value of `ssh -o NAME=VALUE`: ssh splits it at white space and reads `%` as the start of a token, so white space and quotes are
+/// written in double quotes and a `%` twice.
+fn path_option(path: &Path) -> String {
+    let text = path.display().to_string().replace('%', "%%");
+    if text.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'') {
+        format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        text
+    }
+}
+
+/// The `known_hosts` of the store at `root` when it has a line for the host of `login` at `port` (a key that a person confirmed, see
+/// `install::trust_host`). A file that is there and cannot be read counts as one: ssh then refuses, instead of taking a new key.
+pub(crate) fn pins_for(root: &Path, login: &str, port: u16) -> Option<PathBuf> {
+    let file = root.join("known_hosts");
+    let host = login.rsplit_once('@').map_or(login, |(_, host)| host);
+    let name = if port == 22 { host.to_string() } else { format!("[{host}]:{port}") };
+    match fs::read(&file) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes)
+            .lines()
+            // a line starts with its hosts, or with a mark (`@revoked`) and then its hosts
+            .any(|line| line.split_whitespace().take(2).any(|word| word.split(',').any(|h| h.eq_ignore_ascii_case(&name))))
+            .then_some(file),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => Some(file),
+    }
+}
+
 pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(['.', '-'])
@@ -164,6 +195,7 @@ impl Node {
             port: value("port")?.parse().ok()?,
             key,
             control: None,
+            pins: None,
             kex: Kex { allow_classical: value("kex") == Some("classical"), known: None },
         })
     }
@@ -176,7 +208,8 @@ impl Node {
         let text = fs::read_to_string(store.root.join("nodes").join(name)).map_err(|_| unknown())?;
         let node = Node::parse(name, &text).ok_or_else(|| format!("the file of node {name:?} is damaged"))?;
         let kex = Kex::of_this_computer(node.kex.allow_classical)?;
-        Ok(Node { control: control_folder(&store.root, user_home().as_deref()).ok(), kex, ..node })
+        let pins = pins_for(&store.root, &node.login, node.port);
+        Ok(Node { control: control_folder(&store.root, user_home().as_deref()).ok(), pins, kex, ..node })
     }
 
     /// The `-o` words that make the commands of one node share a connection; none when the name of the socket does not fit.
@@ -191,7 +224,9 @@ impl Node {
     /// long, which a deep folder does not leave room for). `None` when even the short name does not fit: the commands then each make
     /// their own connection, slower and the same.
     pub(crate) fn control_path(&self, folder: &Path) -> Option<PathBuf> {
-        let who = format!("{}\0{}\0{}", self.login, self.port, self.key.display());
+        // a connection that was opened before the key of the host was pinned is not shared with the commands after it
+        let pinned = if self.pins.is_some() { "\0pinned" } else { "" };
+        let who = format!("{}\0{}\0{}{pinned}", self.login, self.port, self.key.display());
         let id = id_of(HashRole::Content, &[who.as_bytes()]);
         let hex = id.split_once('-').map_or(id.as_str(), |(_, hex)| hex);
         let path = folder.join(format!("cm-{}", &hex[..hex.len().min(SOCKET_LETTERS)]));
@@ -208,6 +243,19 @@ impl Node {
             ));
         }
         Ok(())
+    }
+
+    /// The `-o` words that say which host key ssh takes: with a pin in the store only that one, else the rule of the user's own file (a new
+    /// host is taken once).
+    fn host_key_options(&self) -> Vec<String> {
+        match &self.pins {
+            Some(file) => vec![
+                "StrictHostKeyChecking=yes".to_string(),
+                format!("UserKnownHostsFile={}", path_option(file)),
+                format!("GlobalKnownHostsFile={}", if cfg!(windows) { "NUL" } else { "/dev/null" }),
+            ],
+            None => vec!["StrictHostKeyChecking=accept-new".to_string()],
+        }
     }
 
     /// `ssh ... user@host <script>`
@@ -227,9 +275,11 @@ impl Node {
             "BatchMode=yes",
             "ConnectTimeout=15",
             "ServerAliveInterval=30",
-            "StrictHostKeyChecking=accept-new",
         ] {
             ssh.args(["-o", option]);
+        }
+        for option in self.host_key_options() {
+            ssh.args(["-o", &option]);
         }
         for option in more {
             ssh.args(["-o", option]);
@@ -671,7 +721,8 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
         return Err(format!("{name:?} cannot be a node name: use letters, digits, . _ -"));
     }
     let kex = Kex::of_this_computer(allow_classical)?;
-    let node = Node { name, login, port, key, control: control_folder(&store.root, user_home().as_deref()).ok(), kex };
+    let pins = pins_for(&store.root, &login, port);
+    let node = Node { name, login, port, key, control: control_folder(&store.root, user_home().as_deref()).ok(), pins, kex };
 
     eprintln!("[1/4] asking {} what it is", node.login);
     let system = first_contact(&node)?;
