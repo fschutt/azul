@@ -278,7 +278,7 @@ fn a_way_back_that_is_refused_half_way_goes_on_with_the_next_try() {
     let home = Home::with_keys(keep.to_path_buf(), of_the_system(&ring));
     keys::load_or_create(&home).unwrap();
     keys::create_owner(&home).unwrap();
-    for refused in ["mesh/node/", "mesh/owner/"] {
+    for refused in ["mesh/owner/", "mesh/node/"] {
         let refusing = Home::by_rule(keep.to_path_buf(), Arc::new(Refuses(OfTheSystem(ring.clone()), refused)), Some("the setting keys of azci says so"));
         assert!(keys::settle(&refusing, KeysIn::File).is_err());
         assert!(has_reference(&keep) && text(&home.key_file()).starts_with(key_file::REFERENCE_HEADER), "{refused}");
