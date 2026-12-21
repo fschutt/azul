@@ -65,6 +65,10 @@ freedesktop = ["Network", "Email"]   # new (the AzWorkspace table apps/workspace
 [links]
 schemes = ["mailto"]
 
+[[permission]]
+kind = "notifications"
+purpose = { en = "New mail is announced as a notification.", de = "Neue E-Mails werden als Benachrichtigung gemeldet." }
+
 # The pictures of the store slots: scenes of scripts/site_screens.toml. "mobile:key" and "desktop:key" are scenes of this app, "hero-mobile:key" a hero scene,
 # "<slug>:mobile:key" a scene of another app. The job renders each slot at its own size (doc/app_metadata.md).
 [store.pictures]
