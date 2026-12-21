@@ -89,7 +89,13 @@ azpdf-pages-skipped =
         [one] 1 page — { $skipped } parts of the file were skipped
        *[other] { $count } pages — { $skipped } parts of the file were skipped
     }
-azpdf-not-opened = { $title } could not be opened
+azpdf-open-file-failed = { $title } could not be read: { $why }
+azpdf-open-no-pdf = { $title } is not a PDF.
+azpdf-open-protected = { $title } is protected by a password. AzPdf opens files without a password.
+azpdf-open-damaged = { $title } is damaged: { $why }
+azpdf-shortcut-next-hit = The next match
+azpdf-shortcut-previous-hit = The previous match
+azpdf-shortcut-save-copy = Save the filled or signed copy
 azpdf-saved = Saved { $name }
 azpdf-not-filled = The form could not be filled: { $why }
 azpdf-sample-not-made = Could not create sample PDF: { $why }

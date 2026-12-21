@@ -25,7 +25,9 @@ use azul::{
     xml::Xml,
 };
 
-use crate::model::{file_title, is_pdf_bytes, Field, FieldKind, FieldWidget, PageSize};
+use azul_appkit::l10n::{t_args, Arg};
+
+use crate::model::{file_title, is_pdf_bytes, is_protected, Field, FieldKind, FieldWidget, PageSize};
 
 /// What a render of a page makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +109,43 @@ impl Doc {
     }
 }
 
+/// Why a PDF did not open. The job's thread has no language: the window says it ([`OpenError::say`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenError {
+    /// The file could not be read (the system's words).
+    File(String),
+    /// The file is something else.
+    NotPdf,
+    /// The file asks for a password.
+    Protected,
+    /// The file is damaged (the parser's words).
+    Unread(String),
+}
+
+impl OpenError {
+    /// The sentence for the person about the file `title`.
+    #[must_use]
+    pub fn say(&self, title: &str) -> String {
+        match self {
+            OpenError::File(why) => t_args("azpdf-open-file-failed", &[("title", Arg::from(title)), ("why", Arg::from(why.as_str()))]),
+            OpenError::NotPdf => t_args("azpdf-open-no-pdf", &[("title", Arg::from(title))]),
+            OpenError::Protected => t_args("azpdf-open-protected", &[("title", Arg::from(title))]),
+            OpenError::Unread(why) => t_args("azpdf-open-damaged", &[("title", Arg::from(title)), ("why", Arg::from(why.as_str()))]),
+        }
+    }
+
+    /// The same for a terminal, which has no words of the window.
+    #[must_use]
+    pub fn in_english(&self, title: &str) -> String {
+        match self {
+            OpenError::File(why) => why.clone(),
+            OpenError::NotPdf => format!("{title} is not a PDF."),
+            OpenError::Protected => format!("{title} is protected by a password."),
+            OpenError::Unread(why) => format!("{title} could not be read: {why}"),
+        }
+    }
+}
+
 /// One piece of blocking work.
 pub enum Job {
     /// Read the PDF at `path` and parse it.
@@ -139,7 +178,7 @@ pub enum Outcome {
     Opened {
         generation: u64,
         path: String,
-        result: Result<Doc, String>,
+        result: Result<Doc, OpenError>,
     },
     /// A page's DOM made (`None`: the page has none).
     PageDom {
@@ -285,20 +324,21 @@ pub extern "C" fn job_thread(
 
 /// Reads and parses the PDF at `path`: the document, or why not, as a
 /// sentence.
-pub fn open(path: &str) -> Result<Doc, String> {
-    let bytes = azul_appkit::files::read_outside(Path::new(path))?;
+pub fn open(path: &str) -> Result<Doc, OpenError> {
+    let bytes = azul_appkit::files::read_outside(Path::new(path)).map_err(OpenError::File)?;
     if !is_pdf_bytes(&bytes) {
-        return Err(format!("{} is not a PDF.", file_title(path)));
+        return Err(OpenError::NotPdf);
     }
     let pdf = ParsedPdf::create_from_bytes(U8VecRef::from(&bytes[..]));
     if !pdf.is_valid() {
-        return Err(format!(
-            "{} could not be read: {}",
-            file_title(path),
-            pdf.get_error().as_str()
-        ));
+        let why = pdf.get_error().as_str().to_string();
+        return Err(if is_protected(&bytes) { OpenError::Protected } else { OpenError::Unread(why) });
     }
-    Ok(Doc::from_pdf(path, pdf))
+    let doc = Doc::from_pdf(path, pdf);
+    if doc.page_count() == 0 && is_protected(&bytes) {
+        return Err(OpenError::Protected);
+    }
+    Ok(doc)
 }
 
 /// The fields of `pdf`'s form, as the model keeps them.

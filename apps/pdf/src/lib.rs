@@ -57,8 +57,8 @@ use azul::{
     vec::StringVec,
     error::KeyringResult,
     pdf::PdfStamp,
-    svg::PdfRect,
-    widgets::{CloseGuardEvent, CloseGuardEventKind, DialogState},
+    svg::{CssPath, CssPathSelector, PdfRect},
+    widgets::{CloseGuardEvent, CloseGuardEventKind, DialogState, ModalState, StandardDialogEvent, StandardDialogEventKind},
 };
 use azul_appkit::{
     about::AboutInfo,
@@ -67,6 +67,7 @@ use azul_appkit::{
     files::{FileJob, FileOutcome},
     find::TextMatch,
     l10n::{t, t_args, Arg},
+    share,
     shortcuts::Shortcut,
     ui as kit,
 };
@@ -118,7 +119,7 @@ pub const ABOUT: AboutInfo = AboutInfo {
 
 /// The keys AzPdf answers (the kit adds Mod+, / F1 / Escape): the groups and what the keys do
 /// are keys of AzPdf's words.
-pub const SHORTCUTS: [Shortcut; 7] = [
+pub const SHORTCUTS: [Shortcut; 10] = [
     Shortcut::new("azpdf-document", "Mod+O", "azpdf-open-pdf"),
     Shortcut::new("azpdf-shortcuts-view", "Mod+=", "azpdf-zoom-in"),
     Shortcut::new("azpdf-shortcuts-view", "Mod+-", "azpdf-zoom-out"),
@@ -137,11 +138,10 @@ pub const SHORTCUTS: [Shortcut; 7] = [
         "Mod+Home / Mod+End",
         "azpdf-shortcut-first-last",
     ),
-    Shortcut::new(
-        "azpdf-shortcuts-search",
-        "Return in the search field",
-        "azpdf-shortcut-find",
-    ),
+    Shortcut::new("azpdf-document", "Mod+S", "azpdf-shortcut-save-copy"),
+    Shortcut::new("azpdf-shortcuts-search", "Mod+F", "azpdf-shortcut-find"),
+    Shortcut::new("azpdf-shortcuts-search", "Enter / F3", "azpdf-shortcut-next-hit"),
+    Shortcut::new("azpdf-shortcuts-search", "Shift+Enter / Shift+F3", "azpdf-shortcut-previous-hit"),
 ];
 
 /// The recent documents' file in the app's folder.
@@ -188,6 +188,8 @@ pub struct SearchState {
     /// A search ran (the side pane shows its hits, none included).
     pub ran: bool,
     pub hits: Vec<Hit>,
+    /// The hit shown last (Enter and F3 go on from it).
+    pub at: Option<usize>,
 }
 
 pub struct AppState {
@@ -244,6 +246,8 @@ pub struct AppState {
     pub nav: Nav,
     pub recent: Recent,
     pub recent_dirty: bool,
+    /// The list of the last run was read: before that a save would leave only the document that is open.
+    pub recent_loaded: bool,
     pub saving_recent: bool,
     pub last_recent_save: StdInstant,
     pub search: SearchState,
@@ -253,6 +257,10 @@ pub struct AppState {
     pub asking_close: bool,
     /// "Save" on that question: the window closes once the filled copy is saved.
     pub close_after_fill: bool,
+    /// The PDF to open next: the open one holds values or signatures no saved copy has, and the question about them shows
+    /// (`asking_open`) or its copy is being saved.
+    pub open_after: Option<String>,
+    pub asking_open: bool,
     /// Scroll to this page once the view has laid out (after an open or a
     /// zoom change).
     pub pending_scroll: Option<usize>,
@@ -319,12 +327,15 @@ impl AppState {
             nav: Nav::Pages,
             recent: Recent::default(),
             recent_dirty: false,
+            recent_loaded: false,
             saving_recent: false,
             last_recent_save: StdInstant::now(),
             search: SearchState::default(),
             form: FormValues::default(),
             asking_close: false,
             close_after_fill: false,
+            open_after: None,
+            asking_open: false,
             pending_scroll: None,
             status: String::new(),
             toolbar_fit: azul_appkit::pieces::ToolbarFit::default(),
@@ -347,6 +358,31 @@ impl AppState {
     #[must_use]
     pub fn unsaved(&self) -> bool {
         self.form.unsaved() || self.signature_revision != self.signatures_kept
+    }
+
+    /// "Don't Save": what was typed and placed counts as kept, so that nothing asks about it again.
+    pub fn let_go(&mut self) {
+        let values = self.form.all();
+        self.form.keep(&values);
+        self.signatures_kept = self.signature_revision;
+    }
+
+    /// The recent list of the last run arrived. A document that was opened before it starts at the page it was left at, unless pages were
+    /// turned since. The document stays first in the list.
+    pub fn take_recent(&mut self, mut loaded: Recent) {
+        self.recent_loaded = true;
+        let left_at = self.doc.as_ref().and_then(|d| loaded.get(&d.path).map(|r| r.last_page.min(d.page_count().saturating_sub(1))));
+        if let (Some(page), 0) = (left_at, self.current_page) {
+            self.current_page = page;
+            self.shown_page = page;
+            self.visible = page..page + 1;
+            self.pending_scroll = Some(page);
+        }
+        if let Some(entry) = self.recent_entry() {
+            loaded.touch(entry);
+            self.recent_dirty = true;
+        }
+        self.recent = loaded;
     }
 
     /// The placed signatures as the engine draws them into a copy.
@@ -541,6 +577,7 @@ impl AppState {
         self.search.hits = search(texts, self.search.query.trim(), TextMatch::default());
         self.search.ran = true;
         self.search.running = false;
+        self.search.at = None;
         println!("AZPDF_HITS {}", self.search.hits.len());
         self.status = match self.search.hits.len() {
             0 => t_args(
@@ -620,7 +657,7 @@ pub fn run() {
 /// `--export-png` / `--export-svg`: one page written without a window,
 /// through the viewer's own path.
 fn export(request: &ExportRequest) -> Result<String, String> {
-    let doc = jobs::open(&request.file)?;
+    let doc = jobs::open(&request.file).map_err(|why| why.in_english(&model::file_title(&request.file)))?;
     if request.page >= doc.page_count() {
         return Err(format!(
             "{} has {} pages, there is no page {}",
@@ -682,8 +719,10 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
     let pump = Timer::create(handle.clone(), on_pump, info.get_system_time_fn())
         .with_interval(Duration::System(SystemTimeDiff::from_millis(PUMP_MS)));
     info.add_timer(s.pump, pump);
+    // What the system hands to the app ("Open with", a double click while the window is open).
+    info.set_open_handler(handle.clone(), on_open_request);
     if let Some(path) = s.open_on_start.take() {
-        start_open(&mut info, &handle, &mut s, path);
+        open_or_ask(&mut info, &handle, &mut s, path);
     } else if s.sample {
         s.status = t("azpdf-making-sample");
         spawn(&mut info, &handle, Job::Sample);
@@ -703,8 +742,82 @@ fn spawn(info: &mut CallbackInfo, app: &RefAny, job: Job) {
     );
 }
 
+/// What the system hands to the app: the first PDF of the request opens; one that did not arrive says why.
+extern "C" fn on_open_request(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(request) = info.get_open_request().into_option() else {
+        return Update::DoNothing;
+    };
+    let arrived = share::arrived_files(&request);
+    let handle = data.clone();
+    let Some(mut s) = data.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    for file in arrived {
+        match file {
+            share::Arrived::File { path, .. } => {
+                open_or_ask(&mut info, &handle, &mut s, path.display().to_string());
+                return Update::RefreshDom;
+            }
+            share::Arrived::Failed { sentence } => s.status = sentence,
+        }
+    }
+    Update::RefreshDom
+}
+
+/// Opens the PDF at `path`, unless the open one holds what no saved copy does: then the person is asked first ([`on_open_answer`]).
+fn open_or_ask(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, path: String) {
+    if s.unsaved() {
+        s.open_after = Some(path);
+        s.asking_open = true;
+    } else {
+        start_open(info, app, s, path);
+    }
+}
+
+/// The question before another PDF takes the place of one with unsaved values: Save makes the copy and opens the other one once it is
+/// saved, Don't Save opens it now, Cancel stays.
+pub extern "C" fn on_open_answer(mut data: RefAny, mut info: CallbackInfo, event: StandardDialogEvent) -> Update {
+    let handle = data.clone();
+    let Some(mut s) = data.downcast_mut::<AppState>() else {
+        return Update::DoNothing;
+    };
+    s.asking_open = false;
+    match (event.kind, event.index) {
+        (StandardDialogEventKind::Button, 0) => {
+            if !export_filled(&mut s, &mut info, &handle) {
+                s.open_after = None;
+            }
+        }
+        (StandardDialogEventKind::Button, 1) => {
+            s.let_go();
+            if let Some(path) = s.open_after.take() {
+                start_open(&mut info, &handle, &mut s, path);
+            }
+        }
+        _ => s.open_after = None,
+    }
+    Update::RefreshDom
+}
+
+/// The question was closed (Escape, its close button): Cancel.
+pub extern "C" fn on_open_question_closed(mut data: RefAny, _info: CallbackInfo, _state: ModalState) -> Update {
+    if let Some(mut s) = data.downcast_mut::<AppState>() {
+        s.asking_open = false;
+        s.open_after = None;
+    }
+    Update::RefreshDom
+}
+
+/// The biggest PDF AzPdf reads: a scanned book has a few hundred megabytes.
+const OPEN_CAP_BYTES: u64 = 512 << 20;
+
 /// Opens the PDF at `path` (read and parsed on a Thread).
 pub(crate) fn start_open(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, path: String) {
+    if let Some(sentence) = share::open_refusal_at(Path::new(&path), OPEN_CAP_BYTES) {
+        s.status.clone_from(&sentence);
+        s.error = Some(sentence);
+        return;
+    }
     s.generation += 1;
     s.loading = Some(path.clone());
     s.error = None;
@@ -776,7 +889,7 @@ fn show(s: &mut AppState, doc: Doc) {
 
 /// Writes `pdf/recent.json` on a Thread (one write at a time).
 fn save_recent(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
-    if s.saving_recent {
+    if s.saving_recent || !s.recent_loaded {
         s.recent_dirty = true;
         return;
     }
@@ -920,12 +1033,11 @@ pub extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
                     save_recent(&mut info, &handle, &mut s);
                 }
                 Err(why) => {
-                    println!("AZPDF_OPEN_ERROR {why}");
-                    s.status = t_args(
-                        "azpdf-not-opened",
-                        &[("title", Arg::from(model::file_title(&path)))],
-                    );
-                    s.error = Some(why);
+                    println!("AZPDF_OPEN_ERROR {}", why.in_english(&model::file_title(&path)));
+                    // the sentence stands on the start screen, or in the status bar under a document that stays open
+                    let sentence = why.say(&model::file_title(&path));
+                    s.status.clone_from(&sentence);
+                    s.error = Some(sentence);
                 }
             }
             Update::RefreshDom
@@ -991,6 +1103,7 @@ pub extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
             }
             s.search.texts = Some(texts);
             s.run_search();
+            go_to_hit(&mut info, &mut s, false);
             Update::RefreshDom
         }
         Outcome::Filled {
@@ -1017,6 +1130,13 @@ pub extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
                     }
                 }
                 Err(why) => s.status = t_args("azpdf-not-filled", &[("why", Arg::from(why))]),
+            }
+            if let Some(path) = s.open_after.take() {
+                // a copy that was not saved (Cancel in the save dialog) keeps the document
+                if saved {
+                    start_open(&mut info, &handle, &mut s, path);
+                    return Update::RefreshDom;
+                }
             }
             if std::mem::take(&mut s.close_after_fill) && saved && !s.unsaved() {
                 // "Save" on the close's question: the filled copy is saved, the window goes.
@@ -1062,17 +1182,12 @@ extern "C" fn on_file_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackI
     match reply.tag {
         TAG_RECENT_LOAD => {
             for outcome in reply.outcomes {
-                if let FileOutcome::Got {
-                    result: Ok(Some(bytes)),
-                    ..
-                } = outcome
-                {
-                    let mut loaded = Recent::parse(&String::from_utf8_lossy(&bytes));
-                    // A document opened before the list arrived stays first.
-                    if let Some(entry) = s.recent_entry() {
-                        loaded.touch(entry);
-                    }
-                    s.recent = loaded;
+                match outcome {
+                    FileOutcome::Got { result: Ok(Some(bytes)), .. } => s.take_recent(Recent::parse(&String::from_utf8_lossy(&bytes))),
+                    // the first start: there is no list yet
+                    FileOutcome::Got { result: Ok(None), .. } => s.take_recent(Recent::default()),
+                    // a list that cannot be read now is not written over
+                    _ => {}
                 }
             }
             Update::RefreshDom
@@ -1135,7 +1250,7 @@ extern "C" fn on_open_picked(mut data: RefAny, mut info: CallbackInfo, result: R
     let Some(mut s) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
-    start_open(&mut info, &handle, &mut s, path);
+    open_or_ask(&mut info, &handle, &mut s, path);
     Update::RefreshDom
 }
 
@@ -1154,7 +1269,7 @@ pub extern "C" fn on_dropped(mut data: RefAny, mut info: CallbackInfo) -> Update
     let Some(mut s) = data.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
-    start_open(&mut info, &handle, &mut s, path);
+    open_or_ask(&mut info, &handle, &mut s, path);
     Update::RefreshDom
 }
 
@@ -1177,7 +1292,7 @@ pub extern "C" fn on_recent(mut data: RefAny, mut info: CallbackInfo) -> Update 
         );
         return Update::RefreshDom;
     }
-    start_open(&mut info, &handle, &mut s, path);
+    open_or_ask(&mut info, &handle, &mut s, path);
     Update::RefreshDom
 }
 
@@ -1294,10 +1409,17 @@ pub extern "C" fn on_search_key(
     let mut update = Update::DoNothing;
     if is_return(&info) {
         info.stop_propagation();
+        let back = info.get_key_modifiers().shift;
         let query = state.get_text().as_str().to_string();
         let handle = data.clone();
         if let Some(mut s) = data.downcast_mut::<AppState>() {
-            update = start_search(&mut info, &handle, &mut s, query);
+            // Enter again goes to the next hit, with Shift to the one before
+            if s.search.ran && s.search.query == query && !s.search.hits.is_empty() {
+                go_to_hit(&mut info, &mut s, back);
+                update = Update::RefreshDom;
+            } else {
+                update = start_search(&mut info, &handle, &mut s, query);
+            }
         }
     }
     azul::widgets::OnTextInputReturn {
@@ -1315,6 +1437,16 @@ fn is_return(info: &CallbackInfo) -> bool {
     )
 }
 
+/// Shows the page of the next hit of the search, or of the one before (`model::step_hit`).
+fn go_to_hit(info: &mut CallbackInfo, s: &mut AppState, back: bool) {
+    let Some(at) = model::step_hit(&s.search.hits, s.search.at, s.current_page, back) else {
+        return;
+    };
+    s.search.at = Some(at);
+    let page = s.search.hits[at].page;
+    jump_to(info, s, page);
+}
+
 /// Searches for `query`: now if the pages' text is read, else after it is.
 fn start_search(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, query: String) -> Update {
     s.search.query = query;
@@ -1327,6 +1459,7 @@ fn start_search(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, query: 
     }
     if s.search.texts.is_some() {
         s.run_search();
+        go_to_hit(info, s, false);
         return Update::RefreshDom;
     }
     let Some(pdf) = s.doc.as_ref().map(|d| d.pdf.clone()) else {
@@ -1387,7 +1520,12 @@ pub extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event
             let started = export_filled(&mut s, &mut info, &handle);
             s.close_after_fill = started;
         }
-        CloseGuardEventKind::Discard | CloseGuardEventKind::Cancel => s.asking_close = false,
+        CloseGuardEventKind::Discard => {
+            s.asking_close = false;
+            // the guard closes the window and asks the state again: nothing may be left to save
+            s.let_go();
+        }
+        CloseGuardEventKind::Cancel => s.asking_close = false,
     }
     Update::RefreshDom
 }
@@ -1669,6 +1807,7 @@ pub extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     else {
         return Update::DoNothing;
     };
+    let handle = data.clone();
     let primary = info.get_key_modifiers().primary_down();
     if primary && matches!(key, VirtualKeyCode::O) {
         info.prevent_default();
@@ -1680,6 +1819,7 @@ pub extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     if s.doc.is_none() {
         return Update::DoNothing;
     }
+    let shift = info.get_key_modifiers().shift;
     let page = s.current_page;
     let last = s
         .doc
@@ -1695,6 +1835,15 @@ pub extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             set_zoom(&mut s, zoom);
         }
         VirtualKeyCode::Key0 if primary => set_zoom(&mut s, Zoom::Percent(100)),
+        VirtualKeyCode::F if primary => info.set_focus_to_path(
+            DomId { inner: 0 },
+            CssPath { selectors: vec![CssPathSelector::Id(ids::SEARCH_FIELD)].into() },
+        ),
+        VirtualKeyCode::F3 => go_to_hit(&mut info, &mut s, shift),
+        VirtualKeyCode::G if primary => go_to_hit(&mut info, &mut s, shift),
+        VirtualKeyCode::S if primary && s.unsaved() => {
+            let _started = export_filled(&mut s, &mut info, &handle);
+        }
         VirtualKeyCode::PageDown => jump_to(&mut info, &mut s, page + 1),
         VirtualKeyCode::PageUp => jump_to(&mut info, &mut s, page.saturating_sub(1)),
         VirtualKeyCode::Home if primary => jump_to(&mut info, &mut s, 0),

@@ -16,7 +16,7 @@ use azul::{
         ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, DialogOnCloseCallbackType,
         DropDownOnChoiceChangeCallbackType, SegmentedOnChangeCallbackType,
         TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType,
-        ToolbarOnEventCallbackType,
+        ToolbarOnEventCallbackType, ModalOnCloseCallbackType, StandardDialogOnEventCallbackType,
     },
     css::{Css, CssDeclaration, CssPropertyWithConditions},
     dom::{AccessibilityInfo, AccessibilityRole, VirtualViewCallbackReason},
@@ -26,7 +26,7 @@ use azul::{
     str::String as AzString,
     vec::{CssPropertyWithConditionsVec, StringVec},
     widgets::{
-        Button, ButtonType, CheckBox, CheckBoxState, Dialog, DropDown, OnTextInputReturn,
+        Button, ButtonType, CheckBox, CheckBoxState, Dialog, DropDown, MessageBox, MessageBoxKind, Modal, OnTextInputReturn,
         Segmented, StatusBar,
         StatusBarSegment, TextInputState, TextInputValid, Toolbar, ToolbarEvent, ToolbarEventKind,
         ToolbarItem,
@@ -131,7 +131,11 @@ pub extern "C" fn layout(data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .with_asking(s.asking_close)
         .with_on_event(data.clone(), crate::on_close_guard)
         .dom();
-    ShellThemeScope::create(Dom::create_div().with_css(COLUMN).with_child(content))
+    let mut content = Dom::create_div().with_css(COLUMN).with_child(content);
+    if s.asking_open {
+        content.add_child(open_question(&document, &data));
+    }
+    ShellThemeScope::create(content)
         .with_accent(ShellThemeAccent::Clay)
         .body()
         .with_callback(
@@ -149,6 +153,26 @@ pub extern "C" fn layout(data: RefAny, info: LayoutCallbackInfo) -> Dom {
             data.clone(),
             crate::on_keyring_result,
         )
+}
+
+/// "Save changes?" before another PDF takes the place of `document`: the words of the close question.
+fn open_question(document: &str, data: &RefAny) -> Dom {
+    let title = t_args("kit-close-question", &[("document", Arg::from(document))]);
+    let question = MessageBox::create(MessageBoxKind::Question, AzString::from(title), AzString::from(t("kit-close-text")))
+        .with_buttons(
+            StringVec::from_vec(vec![
+                AzString::from(t("kit-close-save")),
+                AzString::from(t("kit-close-discard")),
+                AzString::from(t("kit-button-cancel")),
+            ]),
+            0,
+        )
+        .with_on_event(data.clone(), crate::on_open_answer as StandardDialogOnEventCallbackType);
+    Modal::create(question.dom())
+        .with_title("AzPdf")
+        .with_open(true)
+        .with_on_close(data.clone(), crate::on_open_question_closed as ModalOnCloseCallbackType)
+        .dom()
 }
 
 // ==== The start screen ====
@@ -1148,6 +1172,7 @@ fn hits_pane(s: &AppState, data: &RefAny) -> Dom {
                 "display: flex; flex-direction: column; gap: 2px; padding: 6px 12px; \
                  border-bottom: 1px solid system:separator;",
             )
+            .with_css(if s.search.at == Some(i) { "border-left: 3px solid system:accent;" } else { "" })
             .clickable_as(
                 t_args("azpdf-page-n", &[("page", Arg::from(hit.page + 1))]).as_str(),
                 AccessibilityRole::Link,

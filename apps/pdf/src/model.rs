@@ -642,8 +642,14 @@ pub fn search(pages: &[String], needle: &str, how: TextMatch) -> Vec<Hit> {
     if needle.is_empty() {
         return hits;
     }
+    let needle = one_line(needle);
+    if needle.is_empty() {
+        return hits;
+    }
     for (page, text) in pages.iter().enumerate() {
-        for (start, end) in matches(text, needle, how) {
+        // words that are parted by the end of a line on the page are together in the person's mind
+        let text = one_line(text);
+        for (start, end) in matches(&text, &needle, how) {
             let before: Vec<char> = text[..start].chars().collect();
             let after: Vec<char> = text[end..].chars().collect();
             let cut_before = before.len() > SNIPPET_CONTEXT;
@@ -664,6 +670,21 @@ pub fn search(pages: &[String], needle: &str, how: TextMatch) -> Vec<Hit> {
         }
     }
     hits
+}
+
+/// The hit to go to from hit `at` (`None`: none was shown yet) on page `page`: the next one, or the one before with `back`, around the end of
+/// the document; the first time the first one from the page on. `None` without hits.
+#[must_use]
+pub fn step_hit(hits: &[Hit], at: Option<usize>, page: usize, back: bool) -> Option<usize> {
+    if hits.is_empty() {
+        return None;
+    }
+    Some(match (at, back) {
+        (Some(at), false) => (at + 1) % hits.len(),
+        (Some(at), true) => (at.min(hits.len()) + hits.len() - 1) % hits.len(),
+        (None, false) => hits.iter().position(|h| h.page >= page).unwrap_or(0),
+        (None, true) => hits.iter().rposition(|h| h.page <= page).unwrap_or(hits.len() - 1),
+    })
 }
 
 // ==== The recent documents (pdf/recent.json) ====
@@ -751,6 +772,12 @@ pub fn file_title(path: &str) -> String {
 pub fn is_pdf_bytes(bytes: &[u8]) -> bool {
     let head = &bytes[..bytes.len().min(1024)];
     head.windows(5).any(|w| w == b"%PDF-")
+}
+
+/// The file asks for a password: its trailer names an encryption dictionary.
+#[must_use]
+pub fn is_protected(bytes: &[u8]) -> bool {
+    bytes.windows(8).any(|w| w == b"/Encrypt")
 }
 
 /// The path names a PDF (by its extension).

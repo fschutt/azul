@@ -790,3 +790,30 @@ fn a_view_the_engine_asks_afresh_is_always_built() {
     assert!(memo.must_build(7, true));
     assert!(!memo.must_build(7, false), "and kept again after it");
 }
+
+#[test]
+fn a_search_finds_words_that_are_parted_by_the_end_of_a_line() {
+    let page = vec![String::from("the annual\r\n   report of 2026")];
+    assert_eq!(search(&page, "annual report", TextMatch::default()).len(), 1);
+    assert_eq!(search(&page, "annual  report", TextMatch::default()).len(), 1);
+}
+
+#[test]
+fn enter_again_goes_from_hit_to_hit_and_around() {
+    let hit = |page| Hit { page, snippet: String::new() };
+    let hits = [hit(0), hit(2), hit(2), hit(5)];
+    assert_eq!(step_hit(&hits, None, 1, false), Some(1), "the first one from the page on");
+    assert_eq!(step_hit(&hits, None, 1, true), Some(0));
+    assert_eq!(step_hit(&hits, None, 9, false), Some(0), "none is further down: from the top");
+    assert_eq!(step_hit(&hits, Some(1), 0, false), Some(2));
+    assert_eq!(step_hit(&hits, Some(3), 0, false), Some(0));
+    assert_eq!(step_hit(&hits, Some(0), 0, true), Some(3));
+    assert_eq!(step_hit(&[], Some(3), 0, false), None);
+}
+
+#[test]
+fn a_file_with_an_encryption_dictionary_is_protected() {
+    assert!(is_protected(b"trailer << /Root 1 0 R /Encrypt 9 0 R >>"));
+    assert!(!is_protected(b"trailer << /Root 1 0 R >>"));
+    assert!(!is_protected(b""));
+}
