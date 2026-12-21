@@ -1717,7 +1717,11 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
 /// store (the master, `tools.azlin.io`), else the local cache with the reason the live store was not used. The first line of a
 /// report says which one it was and how many tools it holds.
 pub fn catalogue_of(manifests: &[String]) -> Result<Catalogue, String> {
-    catalogue_from(manifests, &crate::replicate::Setup::from_env()?, &crate::bundled::Bundled)
+    let setup = crate::replicate::Setup::from_env()?;
+    if manifests.is_empty() {
+        crate::replicate::refresh_list(&setup, &mut |line| eprintln!("tools: {line}"));
+    }
+    catalogue_from(manifests, &setup, &crate::bundled::Bundled)
 }
 
 pub fn catalogue_from(manifests: &[String], setup: &crate::replicate::Setup, transport: &dyn azlin_secrets::Transport) -> Result<Catalogue, String> {
@@ -1730,8 +1734,14 @@ pub fn catalogue_from(manifests: &[String], setup: &crate::replicate::Setup, tra
     // the index of a live store behind a web address is kept with its ETag: a run asks whether it changed and a store that says it did not
     // sends no bytes
     let from = |store: &crate::location::Location, name: &str, keep: Option<std::path::PathBuf>| -> Result<Catalogue, String> {
-        let tools = crate::replicate::tools_of_kept(store, transport, setup.scratch.join("own"), keep)?;
-        Ok(Catalogue::from_store(&tools, &format!("{name} ({} tools)", tools.len())))
+        let tools = crate::replicate::tools_of_kept(store, transport, setup.scratch.join("own"), keep.clone())?;
+        let mut catalogue = Catalogue::from_store(&tools, &format!("{name} ({} tools)", tools.len()));
+        // a job takes a tool on the signed list only: a tool that the list lacks is no tool of this machine, though the store still has it
+        let guard = crate::replicate::guard_by(setup, crate::tools_list::Rules::with_days(crate::tools_list::LIST_DAYS));
+        for (name, why) in crate::replicate::refused_tools(store, transport, setup.scratch.join("own"), keep, &guard)? {
+            catalogue.refuse(&name, &why);
+        }
+        Ok(catalogue)
     };
     if let Some(own) = &setup.own {
         catalogue.overlay(from(own, "your tool store", None)?);

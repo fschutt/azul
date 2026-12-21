@@ -45,7 +45,7 @@ AZCI="${AZCI:-}"
 LIST="$OUT_DIR/tools-list"
 [ ! -e "$LIST" ] || die "$LIST exists: a list is never replaced here"
 
-"$AZCI" tool list-text --serial "$SERIAL" --out "$LIST"
+"$AZCI" tool list-text --serial "$SERIAL" --out "$LIST" --withdrawn "$(dirname "${BASH_SOURCE[0]}")/tools-withdrawn.json"
 [ -f "$LIST" ] || die "azci wrote no list"
 # The list comes from the index of the store. A new tool counts only with its build in store-held.json.
 python3 "$(dirname "${BASH_SOURCE[0]}")/store_held.py" prove "$LIST" || die "the list is not to be signed"

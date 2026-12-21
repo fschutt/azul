@@ -233,6 +233,7 @@ pub fn fetch(store: &Store, names: &[String], wanted: &mut Wanted) -> Result<Vec
     let setup = Setup::from_env()?;
     replicate::refresh_list(&setup, &mut |line| eprintln!("tools: {line}"));
     let guard = replicate::guard_by(&setup, tools_list::Rules::of(&settings::load(store)));
+    say_old_list(&setup);
     let brought = replicate::bring_with(&setup, &Bundled, names, &folder(store), &guard, &mut |line| {
         eprintln!("tools: {line}")
     })?;
@@ -343,6 +344,32 @@ pub fn give_heard(node: &Node, store: &Store, tools: &[Used], heard: &mut dyn Fn
         heard(false, began.elapsed().as_millis() as u64);
     }
     Ok(())
+}
+
+fn say_old_list(setup: &Setup) {
+    if setup.own.is_some() {
+        return;
+    }
+    if let Some(line) = tools_list::old_look(&setup.cache, crate::clock::now_s()) {
+        eprintln!("warning: {line}");
+    }
+}
+
+/// The tools of a job that another machine sends, judged by the signed list of this machine before the job starts: the pinned base stands
+/// on its pins, every other file has to be on the list.
+pub fn judge_handed(store: &Store, tools: &[Used]) -> Result<(), String> {
+    let handed: Vec<&Used> = tools.iter().filter(|used| !is_base(used)).collect();
+    if handed.is_empty() {
+        return Ok(());
+    }
+    let setup = Setup::from_env()?;
+    replicate::refresh_list(&setup, &mut |line| eprintln!("tools: {line}"));
+    say_old_list(&setup);
+    judge_with(&replicate::guard_by(&setup, tools_list::Rules::of(&settings::load(store))), &handed)
+}
+
+fn judge_with(guard: &Guard, handed: &[&Used]) -> Result<(), String> {
+    handed.iter().try_for_each(|used| guard.handed(&used.name, &used.digest))
 }
 
 /// `__has-tool`, on a node.

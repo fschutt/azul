@@ -33,6 +33,14 @@ class StoreHeldTest(unittest.TestCase):
         self.assertIn("which build", mod.untraced(NEW, OLD, {"objects": [row("dash", "2", "sha384:bbb")]})[0])
         self.assertIn("store-held.json has", mod.untraced(NEW, OLD, added(digest="sha384:ccc"))[0])
 
+    def test_a_withdrawn_tool_never_comes_back(self):
+        denied = {"sha384:bbb": "failing tests pass"}
+        self.assertIn("withdrawn", mod.untraced(NEW, OLD, added(), denied)[0])
+        self.assertIn("withdrawn", mod.untraced(NEW, NEW, added(), denied)[0])
+        said = OLD + "tool dash 2 withdrawn/wasm32-wasix/failing-tests-pass sha384:bbb -\n"
+        self.assertEqual(mod.untraced(said, OLD, {"objects": []}, denied), [])
+        self.assertIn("sha384:eafddf55", " ".join(mod.withdrawn_digests()))
+
     def test_a_signed_tool_whose_digest_changed_needs_a_build_too(self):
         self.assertEqual(len(mod.untraced(OLD.replace("aaa", "eee"), OLD, {"objects": []})), 1)
 

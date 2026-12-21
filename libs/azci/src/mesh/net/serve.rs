@@ -1283,6 +1283,9 @@ impl Server {
         // the tools the box lacks, as files by hash first
         let mut tool_wants = Vec::new();
         if let Some(store) = &self.store {
+            // the list of this machine decides, whatever the submitter sends; the look at a newer list blocks
+            let (own, tools) = (store.clone(), spec.tools.clone());
+            tokio::task::spawn_blocking(move || crate::tool_use::judge_handed(&own, &tools)).await.map_err(|e| format!("the tools of the job: {e}"))??;
             for used in &spec.tools {
                 if crate::tool_use::has(store, used) {
                     continue;

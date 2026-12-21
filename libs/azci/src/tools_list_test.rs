@@ -420,3 +420,72 @@ fn the_rules_of_a_node_require_a_list_unless_the_setting_says_false() {
     chosen.tools_require_list = Some(true);
     assert!(Rules::of(&chosen).require);
 }
+
+fn withdrawn_line(digest: &str) -> ToolLine {
+    ToolLine { name: "go".to_string(), version: "1.25.8".to_string(), target: format!("{WITHDRAWN}wasm32-wasix/a-failing-test-ends-with-0"), digest: digest.to_string(), variables: Vec::new() }
+}
+
+#[test]
+fn a_reader_from_before_takes_a_list_with_a_withdrawn_tool_and_refuses_a_line_of_another_kind() {
+    let mut made = list(8, 100);
+    made.tools.push(withdrawn_line(D3));
+    let text = made.text().unwrap();
+    assert!(text.contains("tool go 1.25.8 withdrawn/wasm32-wasix/a-failing-test-ends-with-0 sha384:cc33dd44ee55ff66 -\n"), "{text}");
+    // the form of the lines is the one that every reader since the first list knows
+    assert_eq!(parse(text.as_bytes(), 0).unwrap().tools.len(), 3);
+    let own_kind = text.replace("tool go ", "withdrawn go ");
+    assert!(parse(own_kind.as_bytes(), 0).unwrap_err().contains("where a tool or module line belongs"));
+}
+
+#[test]
+fn a_withdrawn_tool_is_refused_with_its_reason_in_the_store_in_the_cache_and_from_another_machine() {
+    let release = Signing::generate().unwrap();
+    let mut made = list(8, 100);
+    made.tools.push(withdrawn_line(D3));
+    let (_, guard) = kept_guard("withdrawn", &release, &made, 200, 30);
+    let go = row(json!({"name": "go", "version": "1.25.8", "target": "wasm32-wasix", "digest": D3}));
+    assert_eq!(guard.tool(&go).unwrap_err(), "go 1.25.8 (wasm32-wasix): withdrawn by the signed list (serial 8): a failing test ends with 0");
+    assert_eq!(guard.refusal(&go), guard.tool(&go).err());
+    assert_eq!(guard.refusal(&tool_row("bash", D1, Value::Null)), None);
+    assert_eq!(guard.handed("go", D3).unwrap_err(), "go (sha384:cc33dd44): withdrawn by the signed list (serial 8): a failing test ends with 0: this machine does not run it");
+}
+
+#[test]
+fn a_tool_that_another_machine_hands_over_is_judged_by_the_list_of_this_one() {
+    let release = Signing::generate().unwrap();
+    let (cache, guard) = kept_guard("handed", &release, &list(7, 100), 200, 30);
+    assert!(guard.handed("bash", D1).is_ok());
+    assert!(guard.handed("sed", D3).unwrap_err().contains("the signed list (serial 7) lacks this tool"));
+    // the setting of the user, and a store of the user's own, take a tool on its digest
+    let loose = Guard::kept_by(&cache, Ok(release.verify_keys()), 200, Rules { list_days: 30, tool_days: None, require: false });
+    assert!(loose.handed("sed", D3).is_ok() && Guard::off().handed("sed", D3).is_ok());
+    // no list, and a list that is too old for the setting, take none
+    let held = folder("handed-none");
+    let none = Guard::kept(&held.join("tools.sqlite.db"), Ok(release.verify_keys()), 200, 30);
+    assert!(none.handed("bash", D1).unwrap_err().contains("require_list is on"));
+    assert_eq!(none.refusal(&tool_row("sed", D3, Value::Null)), None, "a report without a list says what the store has");
+    let old = Guard::kept_by(&cache, Ok(release.verify_keys()), 100 + 31 * DAY, required(Some(30)));
+    assert!(old.handed("bash", D1).unwrap_err().contains("issued 31 days ago"));
+}
+
+#[test]
+fn a_machine_without_a_fresh_look_for_seven_days_says_so() {
+    let release = Signing::generate().unwrap();
+    let held = folder("old-look");
+    let cache = held.join("tools.sqlite.db");
+    assert_eq!(old_look(&cache, 100 * DAY), None, "no list is another message");
+    let text = list(7, DAY).text().unwrap();
+    let master = Master::with(&text, signed(&release, &text));
+    let keys = release.verify_keys();
+    let ask = |now: u64| refresh(&cache, "https://tools.test/v1", &|url| master.fetch(url), &keys, now);
+    assert_eq!(ask(100 * DAY), None);
+    assert_eq!(old_look(&cache, 106 * DAY), None);
+    // a look that brought nothing does not count as one
+    *master.list.borrow_mut() = None;
+    assert_eq!(ask(107 * DAY), None);
+    let said = old_look(&cache, 107 * DAY).unwrap();
+    assert!(said.contains("last fetched 7 days ago") && said.contains("tool_days"), "{said}");
+    // a list from a version that did not write the look down counts from its issue
+    fs::remove_file(Kept::beside(&cache).fresh).unwrap();
+    assert!(old_look(&cache, 31 * DAY).unwrap().contains("30 days ago"));
+}

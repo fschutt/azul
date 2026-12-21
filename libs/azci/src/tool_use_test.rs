@@ -109,3 +109,10 @@ fn the_shell_check_ends_a_job_on_a_faulty_shell_only() {
     assert_eq!(handed_command("@linux make"), "@linux make");
     assert_eq!((received_command(&handed_command("make test")).as_str(), received_command("make test").as_str()), ("make test", "make test"));
 }
+
+#[test]
+fn the_pinned_base_of_a_handed_job_stands_on_its_pins() {
+    let store = store("handed-base");
+    let base: Vec<Used> = BASE.iter().map(|b| Used { name: b.tool.to_string(), digest: b.digest.to_string(), package: true }).collect();
+    assert!(judge_handed(&store, &base).is_ok(), "no list and no network is asked for the base");
+}

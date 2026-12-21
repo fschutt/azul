@@ -1022,6 +1022,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--encoding", "E", "with pack: azc1 (segments of 16 MiB), zstd (one frame) or identity; a node unpacks both"),
             ("--out", "FILE", "with pack: the packed file; with list-text: the text of the list"),
             ("--serial", "N", "with list-text: the serial of the list, higher with every list"),
+            ("--withdrawn", "FILE", "with list-text: the record of withdrawn tools (libs/azci-tools/tools-withdrawn.json); each loses its line and gets one with the reason"),
             ("--issued", "SECONDS", "with list-text: the time of issue in seconds since 1970; the time of the call by default"),
             ("--level", "N", "with pack: the compression level, 1 to 19 for azc1 and 1 to 22 for zstd, 19 by default"),
             ("--window-log", "N", "with pack: the window of zstd as a power of two, 10 to 27, 27 by default"),

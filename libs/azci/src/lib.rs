@@ -346,6 +346,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
                 native_linux::Place::of(&store).admit(&native_linux::Step::parse(&spec.command)?)?;
             } else {
                 runner::find_wasmer(&store)?;
+                tool_use::judge_handed(&store, &spec.tools)?;
             }
             let job = runner::start_from(&store, &spec, &secrets, "ssh", runner::unpack_stdin)?;
             say(&job.code.to_string());

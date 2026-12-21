@@ -44,6 +44,8 @@ USER_AGENT = "azci-tools-check/1"
 # The key of an artifact, as store-held.json, /v1/index.json and a "module" line of the list order it; the digest follows.
 ARTIFACT_KEY = ("module", "engine", "patch_set", "compiler", "settings", "target", "cpu")
 Artifacts = dict[tuple[str, ...], str]
+# The target of a line that says a tool was withdrawn begins with this (libs/azci/src/tools_list.rs).
+WITHDRAWN = "withdrawn/"
 
 
 def read_source(target: str, timeout: int = 15) -> bytes:
@@ -130,9 +132,19 @@ def parse_tools_list(text: str) -> tuple[str, dict[tuple[str, str, str], str], A
     return serial, tools, modules
 
 
-def compare_store_and_list(index_data: dict[str, Any], list_text: str, *, allow_missing_release_rows: bool = False) -> dict[str, Any]:
+def withdrawn_digests() -> set[str]:
+    record = pathlib.Path(__file__).resolve().parent / "tools-withdrawn.json"
+    return {entry["digest"] for entry in json.loads(record.read_text())["withdrawn"]}
+
+
+def compare_store_and_list(
+    index_data: dict[str, Any], list_text: str, *, allow_missing_release_rows: bool = False, withdrawn: frozenset[str] | set[str] = frozenset()
+) -> dict[str, Any]:
     index_tools, index_artifacts = parse_index_tools_and_artifacts(index_data)
     serial, list_tools, list_artifacts = parse_tools_list(list_text)
+    # a withdrawn tool stays in the store and is off the list, or on it with the reason
+    index_tools = {k: d for k, d in index_tools.items() if d not in withdrawn}
+    list_tools = {k: d for k, d in list_tools.items() if not k[2].startswith(WITHDRAWN)}
 
     unsigned = [
         {"name": k[0], "version": k[1], "target": k[2], "digest": index_tools[k]}
@@ -189,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
         index_data = json.loads(read_source(args.index).decode("utf-8"))
         list_bytes = read_source(list_target)
         list_text = list_bytes.decode("utf-8")
-        report = compare_store_and_list(index_data, list_text, allow_missing_release_rows=args.allow_missing_release_rows)
+        report = compare_store_and_list(index_data, list_text, allow_missing_release_rows=args.allow_missing_release_rows, withdrawn=withdrawn_digests())
         report["signature"] = "good"
         try:
             release_check.verify(release_check.release_key(args.key), list_bytes, read_source(list_target + ".sig"))
