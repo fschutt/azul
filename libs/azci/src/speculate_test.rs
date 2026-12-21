@@ -142,3 +142,16 @@ fn the_cap_of_a_trace_is_the_default_or_a_value_in_range_and_a_bad_one_is_not_ta
     assert_eq!(most_trace_bytes_for(Some("99999999999999")), MOST_TRACE_BYTES, "over the largest");
     assert_eq!(most_trace_bytes_for(Some("a lot")), MOST_TRACE_BYTES);
 }
+
+#[test]
+fn a_copy_of_a_folder_keeps_the_times_of_its_files() {
+    let folder = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-copy-times-{}", std::process::id())));
+    let (from, to) = (folder.join("from"), folder.join("to"));
+    fs::create_dir_all(from.join("a")).unwrap();
+    fs::create_dir_all(&to).unwrap();
+    fs::write(from.join("a/x"), "x").unwrap();
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    fs::File::options().write(true).open(from.join("a/x")).unwrap().set_times(fs::FileTimes::new().set_modified(old)).unwrap();
+    copy_tree(&from, &to).unwrap();
+    assert_eq!(fs::metadata(to.join("a/x")).unwrap().modified().unwrap(), old);
+}

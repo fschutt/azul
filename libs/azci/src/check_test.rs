@@ -1177,6 +1177,20 @@ fn the_notes_of_the_workflow_reader_are_capped_with_a_line() {
     assert_eq!(capped(&notes[..3]), notes[..3]);
 }
 
+#[test]
+fn the_tools_of_a_job_are_the_ones_its_programs_and_actions_need_with_the_first_step() {
+    let text = "jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - uses: actions/setup-python@v5\n      - run: sort x | grep y\n      - run: cargo test | grep z\n  k:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: jq . x\n";
+    let workflow = workflow::read(text, "t.yml", &Options::default()).unwrap();
+    let catalogue = sample();
+    let report = check(&workflow, &catalogue, None);
+    let tools = tools_of_cell(&report, &catalogue, "j");
+    let has = |name: &str| tools.get(name).copied();
+    assert_eq!((has("python"), has("grep"), has("cargo"), has("rustc")), (Some(0), Some(1), Some(2), Some(2)));
+    assert_eq!(has("jq"), None);
+    assert_eq!(action_tools("actions/checkout"), Vec::<&str>::new());
+    assert_eq!(action_tools("actions/setup-node"), ["node"]);
+}
+
 const MULTI_LINE_STEPS: &str = include_str!("../testdata/multi-line-steps.yml");
 
 fn script_finding<'a>(report: &'a Report, program: &str) -> &'a Finding {

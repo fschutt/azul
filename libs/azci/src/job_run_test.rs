@@ -134,7 +134,7 @@ fn state_of(report: &Report, label: &str) -> StepState {
 fn every_step_of_the_job_is_planned_as_what_it_is_here() {
     let (_, plan) = planned(Unknown::Skip);
     let acts: Vec<&Act> = plan.steps.iter().map(|s| &s.act).collect();
-    assert!(matches!(acts[0], Act::Checkout { sparse } if sparse.is_empty()));
+    assert!(matches!(acts[0], Act::Checkout { sparse, .. } if sparse.is_empty()));
     assert!(matches!(acts[1], Act::Toolchain { command } if command == "rustup toolchain install 1.100.1 --profile minimal --no-self-update -c clippy && rustup default 1.100.1"));
     assert!(matches!(acts[2], Act::Download { name: Some(n), path, merge: false, .. } if n == "tool-bin" && path == "dl"));
     assert!(matches!(acts[3], Act::Run { dir: Some(d), env, .. } if d == "sub" && env == &[("LEVEL".to_string(), "high".to_string())]));
@@ -562,11 +562,13 @@ jobs:
 ";
     let workflow = of(flow);
     let plan = plan(&workflow, &workflow.jobs[0], Unknown::Skip, Path::new("/there-is-none")).unwrap();
-    assert_eq!(packages_wanted(&plan, &[]), vec![("python/python", 2)]);
-    assert!(packages_wanted(&plan, &["python/python".to_string()]).is_empty());
+    assert_eq!(packages_wanted(&plan, &[], &[]), vec![("python/python", 2)]);
+    assert!(packages_wanted(&plan, &["python/python".to_string()], &[]).is_empty());
+    // the python of the tool store stands for the package
+    assert!(packages_wanted(&plan, &[], &["python".to_string()]).is_empty());
     let plain = of("jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: cargo build\n");
     let plan = plan_of_first(&plain);
-    assert!(packages_wanted(&plan, &[]).is_empty());
+    assert!(packages_wanted(&plan, &[], &[]).is_empty());
 }
 
 fn plan_of_first(workflow: &Workflow) -> Plan {
@@ -1229,9 +1231,10 @@ fn a_program_that_is_not_found_is_noted_when_the_script_hides_it() {
 }
 
 #[test]
-fn a_checkout_of_another_repository_or_into_a_folder_could_not_run_and_is_never_provided() {
+fn a_checkout_that_cannot_be_fetched_could_not_run_and_is_never_provided() {
     let flow = |with: &str| format!("jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - name: other\n        uses: actions/checkout@v5\n        with:\n          {with}\n      - name: after\n        run: ls\n");
-    for (at, with) in ["repository: acme/docs", "repository: ${{ vars.DOCS }}", "path: .docs"].iter().enumerate() {
+    // the checkout of the plan is not there, so its files cannot go into a folder either
+    for (at, with) in ["repository: ${{ vars.DOCS }}", "repository: --upload-pack=x/y", "path: ../out", "path: .docs", "ref: gh-pages"].iter().enumerate() {
         let workflow = of(&flow(with));
         let plan = plan_of_first(&workflow);
         for place in [Place::Guest, Place::Native] {
@@ -1241,12 +1244,56 @@ fn a_checkout_of_another_repository_or_into_a_folder_could_not_run_and_is_never_
             assert_eq!(report.exit_code(), 2, "{with}");
         }
     }
-    for with in ["repository: ${{ github.repository }}", "path: .", "fetch-depth: 0"] {
+    let workflow = of(&flow("repository: acme/docs"));
+    assert!(matches!(&plan_of_first(&workflow).steps[0].act, Act::CheckoutOther(other) if other.repository == "acme/docs"));
+    for (with, history) in [("repository: ${{ github.repository }}", false), ("path: .", false), ("fetch-depth: 0", true)] {
         let workflow = of(&flow(with));
-        assert!(matches!(plan_of_first(&workflow).steps[0].act, Act::Checkout { .. }), "{with}");
+        assert!(matches!(plan_of_first(&workflow).steps[0].act, Act::Checkout { whole, unknown: None, .. } if whole == history), "{with}");
+    }
+    // a ref that only a run on GitHub knows makes the checkout a guess
+    let workflow = of(&flow("ref: ${{ steps.x.outputs.ref }}"));
+    let mut exec = Fake::new("unknown-ref", Place::Guest, Vec::new());
+    assert_eq!(run(&plan_of_first(&workflow), &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]).result(), "approximated");
+}
+
+#[test]
+fn a_setup_action_is_provided_by_the_tool_that_the_guest_has_and_a_version_that_is_asked_for_makes_it_a_guess() {
+    let flow = "jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - name: py\n        uses: actions/setup-python@v5\n        with:\n          python-version: '3.11'\n      - name: after\n        run: echo x\n";
+    let workflow = of(flow);
+    let plan = plan_of_first(&workflow);
+    let options = |tools: &[&str]| Options { tools: tools.iter().map(|t| t.to_string()).collect(), ..Options::default() };
+    let mut exec = Fake::new("stand-in", Place::Guest, Vec::new());
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &options(&["python"]), &[]);
+    assert_eq!((state_of(&report, "py"), state_of(&report, "after")), (StepState::Provided, StepState::Passed));
+    assert!(report.steps[0].reason.contains("python-version 3.11"), "{}", report.steps[0].reason);
+    assert_eq!(report.result(), "approximated");
+    let plain = of(&flow.replace("        with:\n          python-version: '3.11'\n", ""));
+    let mut exec = Fake::new("stand-in-plain", Place::Guest, Vec::new());
+    assert_eq!(run(&plan_of_first(&plain), &plain.jobs[0], &[], &mut exec, &options(&["python"]), &[]).result(), "passed");
+    // without the tool, and on a machine of its own, the step is not run
+    for (name, place, tools) in [("stand-in-none", Place::Guest, &[][..]), ("stand-in-native", Place::Native, &["python"][..])] {
+        let mut exec = Fake::new(name, place, Vec::new());
+        let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &options(tools), &[]);
+        assert_eq!((state_of(&report, "py"), state_of(&report, "after")), (StepState::NotRun, StepState::NotRun), "{name}");
     }
 }
 
+#[test]
+fn the_tools_of_the_steps_come_without_the_base_and_the_named_ones() {
+    let needed = [("bash", 0), ("coreutils", 0), ("wasmer", 1), ("git", 2), ("jq", 3)].map(|(tool, step)| (tool.to_string(), step)).into_iter().collect();
+    assert_eq!(tools_besides(needed, &["jq".to_string()]), [("git".to_string(), 3)]);
+}
+
+#[test]
+fn a_guest_that_runs_git_gets_a_repository_and_one_that_cannot_have_it_is_a_guess() {
+    let workflow = of("jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - name: co\n        uses: actions/checkout@v5\n      - run: git status\n");
+    let plan = plan_of_first(&workflow);
+    let mut exec = Fake::new("no-repository", Place::Guest, Vec::new());
+    let options = Options { repository: Some(PathBuf::from("/there-is-no-such-checkout")), ..Options::default() };
+    let report = run(&plan, &workflow.jobs[0], &[], &mut exec, &options, &[]);
+    assert_eq!((state_of(&report, "co"), report.result().as_str()), (StepState::Provided, "approximated"));
+    assert!(report.steps[0].reason.contains("no git repository: git: "), "{}", report.steps[0].reason);
+}
 #[cfg(unix)]
 #[test]
 fn a_machine_that_lacks_a_rustup_default_runs_cargo_in_a_native_step() {

@@ -111,8 +111,10 @@ fn reads_of(planned: Option<&job_run::Plan>) -> ci_cache::Reads {
     let mut checkouts = 0;
     for step in &plan.steps {
         match &step.act {
-            Act::Checkout { sparse } if sparse.is_empty() => return ci_cache::Reads::Whole,
-            Act::Checkout { sparse } => {
+            Act::Checkout { sparse, .. } if sparse.is_empty() => return ci_cache::Reads::Whole,
+            // the files of this checkout in a folder of their own
+            Act::CheckoutOther(other) if other.local.is_some() => return ci_cache::Reads::Whole,
+            Act::Checkout { sparse, .. } => {
                 checkouts += 1;
                 paths.extend(sparse.iter().cloned());
             }
@@ -209,6 +211,16 @@ pub fn fate_of(workflow: &Workflow, job: &Job, verdict: Option<&JobVerdict>, lis
     }
 }
 
+/// Whether the step takes files that can be others the next time although nothing here has changed: a branch of another repository, or a
+/// `ref` that is not known here.
+fn moves(act: &Act) -> bool {
+    match act {
+        Act::CheckoutOther(other) => other.local.is_none() && !other.is_one_commit(),
+        Act::Checkout { unknown, .. } => unknown.is_some(),
+        _ => false,
+    }
+}
+
 /// The entries of one file of the plan.
 pub fn entries_of(file: &Path, workflow: &Workflow, report: &check::Report, verdicts: &verdict::Verdicts, catalogue: &crate::catalogue::Catalogue, listing: &Listing) -> Vec<Entry> {
     workflow
@@ -216,14 +228,12 @@ pub fn entries_of(file: &Path, workflow: &Workflow, report: &check::Report, verd
         .iter()
         .map(|job| {
             let verdict = verdicts.jobs.iter().find(|v| v.job == job.key);
-            let mut tools: BTreeSet<String> = BTreeSet::new();
-            let mut tool_marks: BTreeSet<String> = BTreeSet::new();
-            for finding in report.findings.iter().filter(|f| f.cell == job.id && f.kind == check::Need::Program && f.verdict <= check::Verdict::Patched) {
-                if let Some(tool) = catalogue.tool_of(&finding.what) {
-                    tools.insert(tool.name.clone());
-                    tool_marks.insert(format!("{} {} {:?} {}", tool.name, tool.version, tool.state, tool.patches.join("|")));
-                }
-            }
+            let tools: BTreeSet<String> = check::tools_of_cell(report, catalogue, &job.id).into_keys().collect();
+            let tool_marks: BTreeSet<String> = tools
+                .iter()
+                .filter_map(|name| catalogue.get(name))
+                .map(|tool| format!("{} {} {:?} {}", tool.name, tool.version, tool.state, tool.patches.join("|")))
+                .collect();
             let planned = job_run::plan_with(workflow, job, Unknown::Skip, listing).ok();
             let caches: Vec<CacheUse> = planned
                 .iter()
@@ -235,7 +245,7 @@ pub fn entries_of(file: &Path, workflow: &Workflow, report: &check::Report, verd
                 .collect();
             let cacheable = job.reusable.is_none()
                 && !names_a_publisher(job)
-                && planned.as_ref().is_some_and(|p| !p.steps.iter().any(|s| matches!(s.act, Act::Never(_))));
+                && planned.as_ref().is_some_and(|p| !p.steps.iter().any(|s| matches!(s.act, Act::Never(_)) || moves(&s.act)));
             Entry {
                 file: file.to_path_buf(),
                 key: job.key.clone(),

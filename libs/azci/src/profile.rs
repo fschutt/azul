@@ -47,7 +47,15 @@ pub struct Runs {
 /// the same for the commands that start the program directly (gem, make, xargs).
 /// RUBYOPT also loads rubygems, which a ruby.wasm leaves unloaded, so `require "rubygems/package"`
 /// and `Gem::Specification` work as on a machine with its own Ruby.
-static RUNS: [Runs; 3] = [
+///
+/// git takes the output of a step for a terminal (the engine says so of every output of a guest) and starts the pager `less`, which is not there.
+static RUNS: [Runs; 4] = [
+    Runs {
+        name: "git",
+        variables: &[("GIT_PAGER", "cat")],
+        flags: &[],
+        shell: &[],
+    },
     Runs {
         name: "cargo",
         variables: &[("HOME", "/tmp"), ("CARGO", "/usr/bin/cargo"), ("CARGO_INCREMENTAL", "0")],

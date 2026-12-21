@@ -123,6 +123,11 @@ fn the_function_for_ruby_starts_the_program_in_the_folder_of_the_shell() {
 }
 
 #[test]
+fn git_starts_no_pager_in_a_guest() {
+    assert_eq!(defaults(["git"]).variables, [("GIT_PAGER".to_string(), "cat".to_string())]);
+}
+
+#[test]
 fn only_the_named_files_and_the_bundle_are_sent() {
     let top = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../target/azci-profile-test-{}", std::process::id())));

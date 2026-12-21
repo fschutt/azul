@@ -293,6 +293,10 @@ fn copy_entry(from: &Path, to: &Path) -> Result<(), String> {
         return std::os::unix::fs::symlink(target, to).map_err(failed);
     }
     fs::copy(from, to).map_err(failed)?;
+    // the copy keeps the time of the file: git and cargo take a file with another time for a changed one and read all of it again
+    if let Ok(modified) = meta.modified() {
+        let _ = fs::File::options().write(true).open(to).and_then(|file| file.set_times(fs::FileTimes::new().set_modified(modified)));
+    }
     Ok(())
 }
 

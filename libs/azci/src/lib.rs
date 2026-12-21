@@ -121,6 +121,7 @@ mod ready;
 mod regress;
 mod remote;
 pub mod replicate;
+mod repo_steps;
 mod replicate_schema;
 mod runner;
 mod runtime;

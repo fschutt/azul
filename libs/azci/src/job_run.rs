@@ -33,6 +33,7 @@ use crate::{
     clock::seconds,
     job::{Code, Spec, Status, Store, LOST_AFTER_MS},
     ready::{self, Scope},
+    repo_steps,
     said,
     lanes::{LaneModel, Reason},
     native_linux, runner, secrets,
@@ -72,8 +73,13 @@ pub enum Act {
     /// `actions/cache`: restore the folders, and save them when the job has passed. `left_out` paths were not below the job's folder.
     Cache { key: String, restore_keys: Vec<String>, paths: Vec<String>, restore: bool, save: bool, left_out: usize },
     Toolchain { command: String },
-    /// `actions/checkout`; `sparse` are the paths of its `sparse-checkout`, none when it takes the whole tree.
-    Checkout { sparse: Vec<String> },
+    /// `actions/checkout`; `sparse` are the paths of its `sparse-checkout`, none when it takes the whole tree. `whole`: with the history
+    /// (`fetch-depth: 0`). `unknown` is a `ref` that only a run on GitHub knows.
+    Checkout { sparse: Vec<String>, whole: bool, unknown: Option<String> },
+    /// `actions/checkout` of another repository, or into a folder: fetched from GitHub without a login.
+    CheckoutOther(repo_steps::Other),
+    /// An action that sets a program up (`actions/setup-python`): the tools of the store that stand in for it, and the version it asks for.
+    StandIn { action: String, tools: &'static [&'static str], asked: String },
     /// Nothing to do, and the reason.
     Skip(String),
     /// A step that publishes: never run.
@@ -91,7 +97,7 @@ pub enum Act {
 impl Act {
     /// A step that changes what the job does when it is left out.
     fn matters(&self) -> bool {
-        matches!(self, Act::Run { .. } | Act::Download { .. } | Act::Toolchain { .. })
+        matches!(self, Act::Run { .. } | Act::Download { .. } | Act::Toolchain { .. } | Act::CheckoutOther(_))
     }
 }
 
@@ -129,7 +135,7 @@ fn interpreter_of(shell: Option<&str>) -> Result<&'static str, String> {
 }
 
 /// A relative path without `..`, below the folder the job runs in.
-fn plain_relative(path: &str) -> bool {
+pub(crate) fn plain_relative(path: &str) -> bool {
     let p = Path::new(path);
     !path.is_empty() && p.is_relative() && p.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir))
 }
@@ -229,32 +235,16 @@ fn cache_act(action: &str, with: &std::collections::BTreeMap<String, String>, li
     Act::Cache { key, restore_keys, paths, restore, save, left_out }
 }
 
-/// Why the files of an `actions/checkout` step are not there: they are of another repository, or go into a folder of their own. `None` for
-/// the files of this checkout at the top, which every job has.
-fn other_checkout(with: &std::collections::BTreeMap<String, String>, root: &Path) -> Option<String> {
-    let input = |name: &str| with.get(name).map_or("", |value| value.trim());
-    let (repository, path) = (input("repository"), input("path"));
-    if !matches!(path, "" | "." | "./") {
-        let of = if repository.is_empty() { "this repository" } else { repository };
-        return Some(format!("the checkout of {of} into the folder {path} is not made here"));
-    }
-    if repository.is_empty() || repository.replace(' ', "") == "${{github.repository}}" {
-        return None;
-    }
-    let origin = Command::new("git").arg("-C").arg(root).args(["remote", "get-url", "origin"]).stdin(Stdio::null()).output().ok();
-    let own = origin.filter(|out| out.status.success()).and_then(|out| crate::github::repository(String::from_utf8_lossy(&out.stdout).trim()));
-    (!own.is_some_and(|own| own.eq_ignore_ascii_case(repository))).then(|| format!("the checkout of {repository} is not made here"))
-}
-
 /// What a step that uses an action is.
 fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<String, String>, listing: &dircache::Listing) -> Act {
     let is = |name: &str| action == name || action.strip_prefix(name).is_some_and(|rest| rest.starts_with('/'));
     if is("actions/checkout") {
         let sparse = with.get("sparse-checkout").map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()).unwrap_or_default();
-        if let Some(why) = other_checkout(with, listing.root()) {
-            return Act::NoRun(why);
-        }
-        return Act::Checkout { sparse };
+        return match repo_steps::asked(with, listing.root()) {
+            Err(why) => Act::NoRun(why),
+            Ok(repo_steps::Asked::Other(other)) => Act::CheckoutOther(other),
+            Ok(repo_steps::Asked::Here(unknown)) => Act::Checkout { sparse, whole: with.get("fetch-depth").is_some_and(|depth| depth.trim() == "0"), unknown },
+        };
     }
     if is("actions/download-artifact") {
         let path = with.get("path").cloned().unwrap_or_else(|| ".".to_string());
@@ -283,6 +273,12 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
             Ok(command) => Act::Toolchain { command },
             Err(why) => Act::NoRun(why),
         };
+    }
+    let tools = check::action_tools(action);
+    if !tools.is_empty() {
+        let versions = with.iter().filter(|(name, value)| name.ends_with("-version") && !value.trim().is_empty());
+        let asked = versions.map(|(name, value)| format!("{name} {}", value.trim())).collect::<Vec<_>>().join(", ");
+        return Act::StandIn { action: action.to_string(), tools, asked };
     }
     let judgement = step_class::judge_action(action);
     if judgement.class == Some(Class::Publisher) {
@@ -812,7 +808,7 @@ fn download(options: &Options, uploads: &[(String, String)], work: &Path, name: 
 }
 
 /// The first link on the way from `work` to `relative` (the path itself or a folder before it), when there is one.
-fn link_on_the_way(work: &Path, relative: &str) -> Option<PathBuf> {
+pub(crate) fn link_on_the_way(work: &Path, relative: &str) -> Option<PathBuf> {
     let mut at = work.to_path_buf();
     for part in relative.split('/').filter(|p| !p.is_empty() && *p != ".") {
         at.push(part);
@@ -1042,6 +1038,10 @@ pub struct Options {
     /// The folder below which each run makes a folder of its own for the files of the seed cache, written before the first program
     /// step of a job (the lock files of the job pick them); without it nothing is written.
     pub seed_out: Option<PathBuf>,
+    /// The tools of the store that the guest has, by name.
+    pub tools: Vec<String>,
+    /// The checkout that the guest gets a git repository of: set when a step runs git.
+    pub repository: Option<PathBuf>,
     /// What each restore step of the step cache said ahead of the first step: the place of the step in the plan and the line.
     pub restored: Vec<(usize, String)>,
 }
@@ -1099,8 +1099,12 @@ fn kind_of(interpreter: &str) -> Shell {
 
 /// The Wasmer package that has a program the steps of the plan run, and the step that runs it first. A package named with
 /// `--use` is not added a second time.
-pub fn packages_wanted(plan: &Plan, named: &[String]) -> Vec<(&'static str, usize)> {
+pub fn packages_wanted(plan: &Plan, named: &[String], tools: &[String]) -> Vec<(&'static str, usize)> {
     const PACKAGES: [(&str, &str); 2] = [("python3", "python/python"), ("python", "python/python")];
+    // the python of the tool store is the pinned one
+    if tools.iter().any(|tool| tool == "python") {
+        return Vec::new();
+    }
     let mut found: Vec<(&'static str, usize)> = Vec::new();
     for step in &plan.steps {
         let Act::Run { script, interpreter, .. } = &step.act else { continue };
@@ -1116,6 +1120,27 @@ pub fn packages_wanted(plan: &Plan, named: &[String]) -> Vec<(&'static str, usiz
         }
     }
     found
+}
+
+/// The tools of the store that the steps of a job need besides those that are `named`, each with the number of the first step that needs it.
+/// The base of every job is left out. Without a tool list there are none, and a line says so.
+fn tools_wanted(workflow: &Workflow, job: &Job, root: &Path, named: &[String]) -> Vec<(String, usize)> {
+    let catalogue = check::catalogue_of(&[]).and_then(|catalogue| if catalogue.is_empty() { Err(catalogue.source_or_none()) } else { Ok(catalogue) });
+    let catalogue = match catalogue {
+        Ok(catalogue) => catalogue,
+        Err(why) => {
+            crate::say(&format!("tools: only the ones that --tool names: {why}"));
+            return Vec::new();
+        }
+    };
+    let report = check::check(workflow, &catalogue, Some(root));
+    tools_besides(check::tools_of_cell(&report, &catalogue, &job.id), named)
+}
+
+/// `needed` (steps from 0) without the base of every job and the tools that are `named`, with the steps from 1.
+fn tools_besides(needed: std::collections::BTreeMap<String, usize>, named: &[String]) -> Vec<(String, usize)> {
+    let base = |tool: &str| matches!(tool, "wasmer" | "bash") || tool_use::BASE.iter().any(|base| base.tool == tool);
+    needed.into_iter().filter(|(tool, _)| !base(tool) && !named.contains(tool)).map(|(tool, step)| (tool, step + 1)).collect()
 }
 
 /// The one reason of the closed list why a step cannot run in a guest, found by reading its script alone, and what shows it.
@@ -1198,7 +1223,7 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
             tail: Vec::new(),
             lane: String::new(),
         };
-        let needs_run = matches!(planned.act, Act::Run { .. } | Act::Download { .. } | Act::Toolchain { .. });
+        let needs_run = matches!(planned.act, Act::Run { .. } | Act::Download { .. } | Act::Toolchain { .. } | Act::CheckoutOther(_));
         // in a guest, bash hands the arguments of a program on separated by line breaks: a multi-line argument is cut
         let cut = match (&planned.act, place) {
             (Act::Run { script, interpreter, .. }, Place::Guest) => line_break_in(script, kind_of(interpreter)),
@@ -1236,14 +1261,53 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
                 report.reason = why.clone();
                 stopped = halt(options, format!("step {} could not run", planned.number));
             }
-            (Act::Checkout { .. }, _) => {
+            (Act::Checkout { whole, unknown, .. }, _) => {
                 report.state = StepState::Provided;
-                report.reason = match place {
-                    Place::Guest => "the guest has the files git tracks in this checkout".to_string(),
-                    Place::Native => "the folder the job runs in is this checkout".to_string(),
+                report.reason = match (place, &options.repository) {
+                    (Place::Guest, Some(root)) => match repo_steps::give(root, &work, *whole) {
+                        Ok(()) => "the guest has the files git tracks in this checkout, and a git repository of its commit".to_string(),
+                        Err(why) => {
+                            report.guess = true;
+                            format!("the guest has the files git tracks in this checkout and no git repository: {why}")
+                        }
+                    },
+                    (Place::Guest, None) => "the guest has the files git tracks in this checkout".to_string(),
+                    (Place::Native, _) => "the folder the job runs in is this checkout".to_string(),
                 };
+                if let Some(reference) = unknown {
+                    report.guess = true;
+                    report.reason.push_str(&format!("; the ref {reference} is not known here"));
+                }
+            }
+            (Act::CheckoutOther(other), _) => match repo_steps::fetch(other, &work) {
+                Ok(commit) => {
+                    report.state = StepState::Provided;
+                    report.reason = format!("{} at {commit} is in {}", other.repository, other.path);
+                }
+                Err(why) => {
+                    report.state = StepState::NotRun;
+                    report.reason = why;
+                    stopped = halt(options, format!("step {} could not run", planned.number));
+                }
+            },
+            (Act::StandIn { tools, asked, .. }, _) if place == Place::Guest && tools.iter().all(|tool| options.tools.iter().any(|have| have == tool)) => {
+                report.state = StepState::Provided;
+                // the tool has one version: a job that asks for one is not told that it got it
+                report.guess = !asked.is_empty();
+                let version = if asked.is_empty() { String::new() } else { format!(" ({asked} is asked for)") };
+                report.reason = format!("{} of the tool store stands in{version}", tools.join(" and "));
+            }
+            (Act::StandIn { action, .. }, _) => {
+                report.state = StepState::NotRun;
+                report.reason = format!("the action {action} is not run here");
+                stopped = halt(options, format!("step {} could not run", planned.number));
             }
             (Act::Toolchain { command }, _) => match place {
+                Place::Guest if options.tools.iter().any(|tool| tool == "cargo") => {
+                    report.state = StepState::Provided;
+                    report.guess = true;
+                    report.reason = "cargo and rustc of the tool store stand in for the toolchain that the step names".to_string();
+                }
                 Place::Guest => {
                     report.state = StepState::Skipped;
                     report.guess = true;
@@ -1906,7 +1970,13 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?
     } else {
         let wasmer = runner::announced(store)?;
-        for (package, step) in packages_wanted(&plan, &like.packages) {
+        for (tool, step) in tools_wanted(&workflow, job, &root, &tool_names) {
+            crate::say(&format!("tool {tool} added: step {step} needs it"));
+            tool_names.push(tool);
+        }
+        options.repository = tool_names.iter().any(|tool| tool == "git").then(|| root.clone());
+        options.tools.clone_from(&tool_names);
+        for (package, step) in packages_wanted(&plan, &like.packages, &tool_names) {
             crate::say(&format!("package {package} added: step {step} runs a program that it has"));
             like.packages.push(package.to_string());
         }

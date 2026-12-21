@@ -196,6 +196,22 @@ const READS: &str = "jobs:
       - uses: actions/checkout@v4
         with:
           path: other
+  pinned:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: acme/docs
+          ref: 0123456789abcdef0123456789abcdef01234567
+      - run: ls
+  moving:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: acme/docs
+          ref: main
+      - run: ls
 ";
 
 #[test]
@@ -206,6 +222,9 @@ fn the_files_a_job_reads_follow_its_checkout_steps() {
     assert_eq!(reads("sparse"), ci_cache::Reads::Paths(vec!["docs/guide/".to_string(), "src".to_string()]));
     assert_eq!(reads("none"), ci_cache::Reads::NoFile);
     assert_eq!(reads("two"), ci_cache::Reads::Whole, "one checkout that takes it all makes the whole tree");
+    // a branch of another repository can move while nothing here changes, so a run of the job says nothing about the next one
+    let cacheable = |id: &str| entries.iter().find(|e| e.id == id).unwrap().cacheable;
+    assert_eq!((cacheable("whole"), cacheable("pinned"), cacheable("moving")), (true, true, false));
 }
 
 #[test]

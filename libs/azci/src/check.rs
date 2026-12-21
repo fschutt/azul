@@ -1713,6 +1713,41 @@ fn parse(args: &[String]) -> Result<Arguments, String> {
     Ok(out)
 }
 
+/// The tools of the store that the steps of one cell need, each with the first step that needs it (from 0): the ones that its programs come
+/// from, and the ones that stand in for an action that sets a program up.
+pub fn tools_of_cell(report: &Report, catalogue: &Catalogue, cell: &str) -> BTreeMap<String, usize> {
+    let mut out: BTreeMap<String, usize> = BTreeMap::new();
+    let mut need = |tool: &str, step: Option<usize>| {
+        let step = step.unwrap_or(0);
+        let first = out.entry(tool.to_string()).or_insert(step);
+        *first = step.min(*first);
+    };
+    for finding in report.findings.iter().filter(|f| f.cell == cell && f.verdict <= Verdict::Patched) {
+        match finding.kind {
+            Need::Program => {
+                if let Some(entry) = catalogue.tool_of(&finding.what) {
+                    need(&entry.name, finding.step);
+                }
+            }
+            Need::Action => action_tools(&finding.what).iter().for_each(|tool| need(tool, finding.step)),
+            Need::Script | Need::Runner => {}
+        }
+    }
+    // cargo starts rustc, and a guest has no other compiler
+    if let Some(step) = out.get("cargo").copied() {
+        out.entry("rustc".to_string()).or_insert(step);
+    }
+    out
+}
+
+/// The tools of the store that stand in for an action that sets a program up (`actions/setup-python`); none for the other actions.
+pub fn action_tools(action: &str) -> &'static [&'static str] {
+    match ACTIONS.iter().find(|(name, _)| action == *name) {
+        Some((_, Rule::Tools(tools))) => tools,
+        _ => &[],
+    }
+}
+
 /// The tool list of this machine: the manifests named (and then no store is asked for more), else your own store, else the live
 /// store (the master, `tools.azlin.io`), else the local cache with the reason the live store was not used. The first line of a
 /// report says which one it was and how many tools it holds.
