@@ -265,7 +265,8 @@ impl AzMailSubmitter {
             .into_iter()
             .map(|entry| (entry.id.clone(), entry))
             .collect();
-        self.drain();
+        // The reports are written down before the drive is asked anything: the outbox says "failed" already,
+        // and what is not in the spool when the bridge ends now is never said.
         for (id, status) in results {
             let Some(reason) = status.failure() else {
                 continue;
@@ -315,13 +316,15 @@ impl AzMailSubmitter {
                     .iter()
                     .any(|r| r.state == RecipientProgress::Sent)
             });
-            self.file_report(&old.from, eml, &failures, others);
+            self.keep_report(&old.from, eml, &failures, others);
         }
+        self.drain();
+        self.file_reports();
     }
 
-    /// Puts a delivery report into the drive's Inbox (unread) for the mail `original` of
-    /// `sender`; never sends it anywhere.
-    fn file_report(&self, sender: &str, original: &[u8], failures: &[Failure], others_got_it: bool) {
+    /// Keeps a delivery report for the mail `original` of `sender` in the spool, for the drive's Inbox
+    /// ([`AzMailSubmitter::file_reports`]); never sends it anywhere.
+    fn keep_report(&self, sender: &str, original: &[u8], failures: &[Failure], others_got_it: bool) {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let now = crate::store::now();
         let token = format!("{now:x}{:x}", COUNTER.fetch_add(1, Ordering::SeqCst));
@@ -333,15 +336,13 @@ impl AzMailSubmitter {
             i64::try_from(now).unwrap_or(0),
             &token,
         );
-        // Into the spool first: a drive that cannot be reached is often why the mail did not go
-        // either, and the report is the only word the user ever gets of it.
+        // A drive that cannot be reached is often why the mail did not go either, and the report is the
+        // only word the user ever gets of it.
         let spool = local::MailStore::new(account::account_dir(&self.spool, &self.account_id));
         if let Err(e) = spool.put(&format!("{REPORTS_DIR}/{now:012}-{token}.eml"), &bytes) {
             eprintln!("[azul-bridge] a delivery report cannot be kept: {e}");
             let _ = self.append_report(&bytes, now);
-            return;
         }
-        self.file_reports();
     }
 
     /// Puts the reports that wait in the spool into the Inbox, oldest first; one the drive does not
@@ -384,7 +385,6 @@ impl Submitter for AzMailSubmitter {
             bytes: submission.message.clone(),
         };
         let outcome = send::send_prepared(&self.spool, &self.account_id, &settings, &mail);
-        self.drain();
         // Taken with failures (some got it, or some still wait): the sender learns who will
         // never get it from a report in the Inbox, as from any mail server.
         let taken = outcome.delivered > 0 || outcome.pending > 0;
@@ -398,8 +398,10 @@ impl Submitter for AzMailSubmitter {
                     reason: r.reason.clone(),
                 })
                 .collect();
-            self.file_report(&submission.from, &submission.message, &failures, outcome.delivered > 0);
+            self.keep_report(&submission.from, &submission.message, &failures, outcome.delivered > 0);
         }
+        self.drain();
+        self.file_reports();
         match outcome.status {
             SendStatus::Sent { .. } => Verdict::Accepted(String::from("Sent")),
             SendStatus::Queued { reason } => {
