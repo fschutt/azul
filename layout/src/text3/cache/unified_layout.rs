@@ -47,23 +47,15 @@ impl UnifiedLayout {
     /// `None` for layouts with no text clusters.
     #[must_use]
     pub fn end_cursor(&self) -> Option<TextCursor> {
-        use azul_core::selection::CursorAffinity;
-        let mut best: Option<GraphemeClusterId> = None;
+        let mut best: Option<&ShapedCluster> = None;
         for item in &self.items {
             if let ShapedItem::Cluster(c) = &item.item {
-                let id = c.source_cluster_id;
-                let better = best.is_none_or(|b| {
-                    (id.source_run, id.start_byte_in_run) > (b.source_run, b.start_byte_in_run)
-                });
-                if better {
-                    best = Some(id);
+                if best.is_none_or(|b| c.source_cluster_id > b.source_cluster_id) {
+                    best = Some(c);
                 }
             }
         }
-        Some(TextCursor {
-            cluster_id: best?,
-            affinity: CursorAffinity::Trailing,
-        })
+        Some(best?.letters().end())
     }
 
     /// Calculate the bounding box of all positioned items.
@@ -220,16 +212,21 @@ impl UnifiedLayout {
     pub fn hittest_cursor(&self, point: LogicalPosition) -> Option<TextCursor> {
         let (index, cluster) = self.cluster_under(point)?;
         let item = &self.items[index];
-        let on_left_half = point.x < item.position.x + cluster.advance / 2.0;
-        let affinity = if on_left_half == cluster.direction.is_rtl() {
-            CursorAffinity::Trailing
-        } else {
-            CursorAffinity::Leading
-        };
-        Some(TextCursor {
-            cluster_id: cluster.source_cluster_id,
-            affinity,
+        Some(cluster.letters().caret_near(item.position.x, cluster.advance, point.x))
+    }
+
+    /// The index of the item `cursor` stands in or at, and its cluster.
+    fn position_of(&self, cursor: &TextCursor) -> Option<(usize, &ShapedCluster)> {
+        self.items.iter().enumerate().find_map(|(index, item)| {
+            let cluster = item.item.as_cluster()?;
+            cluster.letters().holds(cursor.cluster_id).then_some((index, cluster))
         })
+    }
+
+    /// The item `cursor` stands in or at, and its cluster.
+    pub(crate) fn cluster_of(&self, cursor: &TextCursor) -> Option<(&PositionedItem, &ShapedCluster)> {
+        let (index, cluster) = self.position_of(cursor)?;
+        Some((self.items.get(index)?, cluster))
     }
 
     /// The positioned cluster a point resolves to: on the line whose band
@@ -294,7 +291,7 @@ impl UnifiedLayout {
             .items
             .iter()
             .find_map(|item| match &item.item {
-                ShapedItem::Cluster(c) if c.source_cluster_id == anchor.cluster_id => {
+                ShapedItem::Cluster(c) if c.letters().holds(anchor.cluster_id) => {
                     Some(c.direction)
                 }
                 _ => None,
@@ -303,12 +300,17 @@ impl UnifiedLayout {
             return Some(hit);
         };
         let Some((item, cluster)) = self.items.iter().find_map(|item| match &item.item {
-            ShapedItem::Cluster(c) if c.source_cluster_id == hit.cluster_id => Some((item, c)),
+            ShapedItem::Cluster(c) if c.letters().holds(hit.cluster_id) => Some((item, c)),
             _ => None,
         }) else {
             return Some(hit);
         };
         if cluster.direction == anchor_direction {
+            return Some(hit);
+        }
+        let letters = cluster.letters();
+        if hit != letters.start() && hit != letters.end() {
+            // Between two letters of a ligature: no edge the other direction starts at.
             return Some(hit);
         }
         // The caret's edge on screen, and the grapheme drawn on its other side.
@@ -339,15 +341,8 @@ impl UnifiedLayout {
         // The neighbour touches the edge with its left side when the caret
         // stands on the hit grapheme's right side; a left side is the start
         // of left-to-right text and the end of right-to-left text.
-        let affinity = if on_right_edge == neighbour.direction.is_rtl() {
-            CursorAffinity::Trailing
-        } else {
-            CursorAffinity::Leading
-        };
-        Some(TextCursor {
-            cluster_id: neighbour.source_cluster_id,
-            affinity,
-        })
+        let letters = neighbour.letters();
+        Some(if on_right_edge == letters.rtl { letters.end() } else { letters.start() })
     }
 
     /// Given a logical selection range, returns a vector of visual rectangles
@@ -355,15 +350,7 @@ impl UnifiedLayout {
     #[allow(clippy::too_many_lines)] // large but cohesive: single-purpose layout/render/parse routine (one branch per case)
     #[must_use]
     pub fn get_selection_rects(&self, range: &SelectionRange) -> Vec<LogicalRect> {
-        // 1. Build a map from the logical cluster ID to the visual PositionedItem for fast lookups.
-        let mut cluster_map: HashMap<GraphemeClusterId, &PositionedItem> = HashMap::new();
-        for item in &self.items {
-            if let Some(cluster) = item.item.as_cluster() {
-                cluster_map.insert(cluster.source_cluster_id, item);
-            }
-        }
-
-        // 2. Normalize the range to ensure start always logically precedes end.
+        // 1. Normalize the range to ensure start always logically precedes end.
         let (start_cursor, end_cursor) = if range.start.cluster_id > range.end.cluster_id
             || (range.start.cluster_id == range.end.cluster_id
                 && range.start.affinity > range.end.affinity)
@@ -388,29 +375,22 @@ impl UnifiedLayout {
             return rects;
         };
 
-        // 3. Find the positioned items corresponding to the start and end of the selection.
-        let Some(start_item) = cluster_map.get(&start_cursor.cluster_id) else {
+        // 2. Find the positioned items corresponding to the start and end of the selection.
+        let Some((start_item, start_cluster)) = self.cluster_of(&start_cursor) else {
             return Vec::new();
         };
-        let Some(end_item) = cluster_map.get(&end_cursor.cluster_id) else {
+        let Some((end_item, end_cluster)) = self.cluster_of(&end_cursor) else {
             return Vec::new();
         };
 
-
-        // Helper to get the absolute visual X coordinate of a cursor. The logical
-        // start (Leading) edge is the cluster's LEFT for LTR but its RIGHT for RTL;
-        // Trailing is the mirror.
-        let get_cursor_x = |item: &PositionedItem, affinity: CursorAffinity| -> f32 {
-            let left = item.position.x;
-            let right = item.position.x + get_item_measure(&item.item, false);
-            let rtl = item.item.as_cluster().is_some_and(|c| c.direction.is_rtl());
-            match (affinity, rtl) {
-                (CursorAffinity::Leading, false) | (CursorAffinity::Trailing, true) => left,
-                (CursorAffinity::Trailing, false) | (CursorAffinity::Leading, true) => right,
-            }
+        // Helper to get the absolute visual X coordinate of a cursor of a cluster.
+        let get_cursor_x = |item: &PositionedItem, cluster: &ShapedCluster, cursor: &TextCursor| -> f32 {
+            cluster
+                .letters()
+                .caret_x(item.position.x, get_item_measure(&item.item, false), cursor)
         };
 
-        // The visual bounding box of all content on each line, found in ONE
+        // 3. The visual bounding box of all content on each line, found in ONE
         // pass over the items: a selection over many lines asked for every
         // line's box, and each ask walked all the items (O(lines x items)).
         // Each line folds its items in the same order as that walk did.
@@ -462,22 +442,28 @@ impl UnifiedLayout {
                     let Some(c) = item.item.as_cluster() else {
                         continue;
                     };
-                    let id = c.source_cluster_id;
-                    // A cluster is selected when it lies within the (affinity-aware)
-                    // logical range: the start cluster is included only if the start
-                    // cursor sits on its leading edge; the end cluster only if the end
-                    // cursor sits on its trailing edge.
-                    let after_start = id > start_cursor.cluster_id
-                        || (id == start_cursor.cluster_id
-                            && start_cursor.affinity == CursorAffinity::Leading);
-                    let before_end = id < end_cursor.cluster_id
-                        || (id == end_cursor.cluster_id
-                            && end_cursor.affinity == CursorAffinity::Trailing);
-                    if !(after_start && before_end) {
+                    let letters = c.letters();
+                    // The part of the cluster between the two cursors: all of it, or the
+                    // letters of a ligature that are selected.
+                    let from = if letters.holds(start_cursor.cluster_id) {
+                        start_cursor
+                    } else if letters.id > start_cursor.cluster_id {
+                        letters.start()
+                    } else {
+                        continue;
+                    };
+                    let to = if letters.holds(end_cursor.cluster_id) {
+                        end_cursor
+                    } else if letters.id < end_cursor.cluster_id {
+                        letters.end()
+                    } else {
+                        continue;
+                    };
+                    if letters.share_before(&from) >= letters.share_before(&to) {
                         continue;
                     }
-                    let x0 = item.position.x;
-                    let x1 = item.position.x + get_item_measure(&item.item, false);
+                    let x0 = get_cursor_x(item, c, &from);
+                    let x1 = get_cursor_x(item, c, &to);
                     let (lo, hi) = (x0.min(x1), x0.max(x1));
                     if let Some(last) = segments.last_mut() {
                         let contiguous = lo <= last.1 + 0.5 && hi >= last.0 - 0.5;
@@ -493,8 +479,8 @@ impl UnifiedLayout {
                 if segments.is_empty() {
                     // No glyph-bearing clusters (e.g. zero-advance selection):
                     // fall back to the endpoint span so a caret-width rect still shows.
-                    let start_x = get_cursor_x(start_item, start_cursor.affinity);
-                    let end_x = get_cursor_x(end_item, end_cursor.affinity);
+                    let start_x = get_cursor_x(start_item, start_cluster, &start_cursor);
+                    let end_x = get_cursor_x(end_item, end_cluster, &end_cursor);
                     rects.push(LogicalRect {
                         origin: LogicalPosition {
                             x: start_x.min(end_x),
@@ -527,13 +513,10 @@ impl UnifiedLayout {
             // in READING order). For an LTR line that is rightward (to the line's
             // right content edge); for an RTL line it is leftward (to the left edge).
             if let Some(start_line_bounds) = get_line_bounds(start_item.line_index) {
-                let start_x = get_cursor_x(start_item, start_cursor.affinity);
+                let start_x = get_cursor_x(start_item, start_cluster, &start_cursor);
                 let line_left = start_line_bounds.origin.x;
                 let line_right = start_line_bounds.origin.x + start_line_bounds.size.width;
-                let rtl = start_item
-                    .item
-                    .as_cluster()
-                    .is_some_and(|c| c.direction.is_rtl());
+                let rtl = start_cluster.direction.is_rtl();
                 let (lo, hi) = if rtl {
                     (line_left, start_x)
                 } else {
@@ -562,13 +545,10 @@ impl UnifiedLayout {
             // the end cursor). For an LTR line that starts at the left content edge;
             // for an RTL line it starts at the right edge.
             if let Some(end_line_bounds) = get_line_bounds(end_item.line_index) {
-                let end_x = get_cursor_x(end_item, end_cursor.affinity);
+                let end_x = get_cursor_x(end_item, end_cluster, &end_cursor);
                 let line_left = end_line_bounds.origin.x;
                 let line_right = end_line_bounds.origin.x + end_line_bounds.size.width;
-                let rtl = end_item
-                    .item
-                    .as_cluster()
-                    .is_some_and(|c| c.direction.is_rtl());
+                let rtl = end_cluster.direction.is_rtl();
                 let (lo, hi) = if rtl {
                     (end_x, line_right)
                 } else {
@@ -600,21 +580,11 @@ impl UnifiedLayout {
         let mut last_cluster: Option<(&PositionedItem, &ShapedCluster)> = None;
         for item in &self.items {
             if let ShapedItem::Cluster(cluster) = &item.item {
-                if cluster.source_cluster_id == cursor.cluster_id {
+                let letters = cluster.letters();
+                if letters.holds(cursor.cluster_id) {
                     // Exact match
                     let line_height = item.item.bounds().height;
-                    // The logical-start (Leading) caret edge is the glyph's LEFT side for
-                    // an LTR cluster but its RIGHT side for an RTL cluster; Trailing is the
-                    // mirror. Resolve the edges from the cluster's own bidi direction.
-                    let (lead_x, trail_x) = if cluster.direction.is_rtl() {
-                        (item.position.x + cluster.advance, item.position.x)
-                    } else {
-                        (item.position.x, item.position.x + cluster.advance)
-                    };
-                    let cursor_x = match cursor.affinity {
-                        CursorAffinity::Leading => lead_x,
-                        CursorAffinity::Trailing => trail_x,
-                    };
+                    let cursor_x = letters.caret_x(item.position.x, cluster.advance, cursor);
                     return Some(LogicalRect {
                         origin: LogicalPosition {
                             x: cursor_x,
@@ -757,46 +727,33 @@ impl UnifiedLayout {
     /// The trailing edge of the last cluster in VISUAL order: where a walk over the items towards their end ends
     /// ([`Self::first_visual_cluster_cursor`]).
     fn last_visual_cluster_cursor(&self) -> Option<TextCursor> {
-        for item in self.items.iter().rev() {
-            if let ShapedItem::Cluster(cluster) = &item.item {
-                return Some(TextCursor {
-                    cluster_id: cluster.source_cluster_id,
-                    affinity: CursorAffinity::Trailing,
-                });
-            }
-        }
-        None
+        self.items
+            .iter()
+            .rev()
+            .find_map(|item| item.item.as_cluster())
+            .map(|cluster| cluster.letters().end())
     }
 
     /// Logical sequence of caret-stop grapheme clusters, sorted by
     /// `(source_run, start_byte_in_run)` and de-duplicated, with combining-mark
     /// continuations folded into their base (UAX#29). Left/right caret motion
     /// advances over THIS sequence so a base and its combining marks move as one
-    /// unit, and so the document start/end are always reachable.
+    /// unit, and so the document start/end are always reachable. A ligature is a
+    /// stop per letter: "ffi" takes three presses, as it took three to type.
     #[doc(hidden)] // pub for the dense-equivalence gate only
     #[must_use]
     pub fn grapheme_stops(&self) -> Vec<GraphemeClusterId> {
-        let mut stops: Vec<(GraphemeClusterId, &str, bool)> = self
-            .items
-            .iter()
-            .filter_map(|it| {
-                it.item.as_cluster().map(|c| {
-                    (
-                        c.source_cluster_id,
-                        c.text(),
-                        c.flags.has(ClusterFlags::GRAPHEME_CONTINUATION),
-                    )
-                })
-            })
-            .collect();
-        stops.sort_by(|a, b| {
-            (a.0.source_run, a.0.start_byte_in_run).cmp(&(b.0.source_run, b.0.start_byte_in_run))
-        });
-        stops.dedup_by_key(|(id, _, _)| *id);
-        stops
+        let mut clusters: Vec<&ShapedCluster> =
+            self.items.iter().filter_map(|it| it.item.as_cluster()).collect();
+        clusters.sort_by_key(|c| c.source_cluster_id);
+        clusters.dedup_by_key(|c| c.source_cluster_id);
+        clusters
             .into_iter()
-            .filter(|(_, text, flagged)| !(*flagged || Self::cluster_is_grapheme_continuation(text)))
-            .map(|(id, _, _)| id)
+            .filter(|c| {
+                !(c.flags.has(ClusterFlags::GRAPHEME_CONTINUATION)
+                    || Self::cluster_is_grapheme_continuation(c.text()))
+            })
+            .flat_map(|c| c.letters().ids())
             .collect()
     }
 
@@ -912,7 +869,7 @@ impl UnifiedLayout {
         let is_cluster = |id: &GraphemeClusterId| {
             self.items
                 .iter()
-                .any(|it| it.item.as_cluster().is_some_and(|c| c.source_cluster_id == *id))
+                .any(|it| it.item.as_cluster().is_some_and(|c| c.letters().holds(*id)))
         };
         let Some(target) = Self::grapheme_caret_step(&stops, &cursor, &is_cluster, false) else {
             return cursor;
@@ -943,7 +900,7 @@ impl UnifiedLayout {
         let is_cluster = |id: &GraphemeClusterId| {
             self.items
                 .iter()
-                .any(|it| it.item.as_cluster().is_some_and(|c| c.source_cluster_id == *id))
+                .any(|it| it.item.as_cluster().is_some_and(|c| c.letters().holds(*id)))
         };
         let Some(target) = Self::grapheme_caret_step(&stops, &cursor, &is_cluster, true) else {
             return cursor;
@@ -972,11 +929,7 @@ impl UnifiedLayout {
             ));
         }
 
-        let Some(current_item) = self.items.iter().find(|i| {
-            i.item
-                .as_cluster()
-                .is_some_and(|c| c.source_cluster_id == cursor.cluster_id)
-        }) else {
+        let Some((current_item, current)) = self.cluster_of(&cursor) else {
             if let Some(d) = debug {
                 d.push(format!(
                     "[Cursor] move_cursor_up: cursor not found in items, staying at byte {}",
@@ -1005,12 +958,11 @@ impl UnifiedLayout {
         }
 
         let current_x = goal_x.unwrap_or_else(|| {
-            let x = match cursor.affinity {
-                CursorAffinity::Leading => current_item.position.x,
-                CursorAffinity::Trailing => {
-                    current_item.position.x + get_item_measure(&current_item.item, false)
-                }
-            };
+            let x = current.letters().caret_x(
+                current_item.position.x,
+                get_item_measure(&current_item.item, false),
+                &cursor,
+            );
             *goal_x = Some(x);
             x
         });
@@ -1062,11 +1014,7 @@ impl UnifiedLayout {
             ));
         }
 
-        let Some(current_item) = self.items.iter().find(|i| {
-            i.item
-                .as_cluster()
-                .is_some_and(|c| c.source_cluster_id == cursor.cluster_id)
-        }) else {
+        let Some((current_item, current)) = self.cluster_of(&cursor) else {
             if let Some(d) = debug {
                 d.push(format!(
                     "[Cursor] move_cursor_down: cursor not found in items, staying at byte {}",
@@ -1096,12 +1044,11 @@ impl UnifiedLayout {
         }
 
         let current_x = goal_x.unwrap_or_else(|| {
-            let x = match cursor.affinity {
-                CursorAffinity::Leading => current_item.position.x,
-                CursorAffinity::Trailing => {
-                    current_item.position.x + get_item_measure(&current_item.item, false)
-                }
-            };
+            let x = current.letters().caret_x(
+                current_item.position.x,
+                get_item_measure(&current_item.item, false),
+                &cursor,
+            );
             *goal_x = Some(x);
             x
         });
@@ -1150,11 +1097,7 @@ impl UnifiedLayout {
             ));
         }
 
-        let Some(current_item) = self.items.iter().find(|i| {
-            i.item
-                .as_cluster()
-                .is_some_and(|c| c.source_cluster_id == cursor.cluster_id)
-        }) else {
+        let Some((current_item, _)) = self.cluster_of(&cursor) else {
             if let Some(d) = debug {
                 d.push(format!(
                     "[Cursor] move_cursor_to_line_start: cursor not found, staying at byte {}",
@@ -1216,11 +1159,7 @@ impl UnifiedLayout {
             ));
         }
 
-        let Some(current_item) = self.items.iter().find(|i| {
-            i.item
-                .as_cluster()
-                .is_some_and(|c| c.source_cluster_id == cursor.cluster_id)
-        }) else {
+        let Some((current_item, _)) = self.cluster_of(&cursor) else {
             if let Some(d) = debug {
                 d.push(format!(
                     "[Cursor] move_cursor_to_line_end: cursor not found, staying at byte {}",
@@ -1246,10 +1185,7 @@ impl UnifiedLayout {
 
         if let Some(item) = last_item_on_line {
             if let ShapedItem::Cluster(c) = &item.item {
-                let result = TextCursor {
-                    cluster_id: c.source_cluster_id,
-                    affinity: CursorAffinity::Trailing,
-                };
+                let result = c.letters().end();
                 if let Some(d) = debug {
                     d.push(format!(
                         "[Cursor] move_cursor_to_line_end: result byte {}, affinity {:?}",
@@ -1288,20 +1224,16 @@ impl UnifiedLayout {
             ));
         }
 
-        let Some(current_pos) = self.items.iter().position(|i| {
-            i.item
-                .as_cluster()
-                .is_some_and(|c| c.source_cluster_id == cursor.cluster_id)
-        }) else {
+        let Some((current_pos, current)) = self.position_of(&cursor) else {
             return cursor;
         };
 
         // Phase 1: Skip whitespace going left
-        let mut pos = if cursor.affinity == CursorAffinity::Leading {
+        let mut pos = if current.letters().share_before(&cursor) <= 0.0 {
             // Already at leading edge, start from previous item
             current_pos.checked_sub(1)
         } else {
-            // At trailing edge, start from current item
+            // Behind it, or between the letters of a ligature: start from current item
             Some(current_pos)
         };
 
@@ -1372,18 +1304,14 @@ impl UnifiedLayout {
             ));
         }
 
-        let Some(current_pos) = self.items.iter().position(|i| {
-            i.item
-                .as_cluster()
-                .is_some_and(|c| c.source_cluster_id == cursor.cluster_id)
-        }) else {
+        let Some((current_pos, current)) = self.position_of(&cursor) else {
             return cursor;
         };
 
         let len = self.items.len();
 
         // Start position: if at leading edge, start from current; if trailing, start from next
-        let start = if cursor.affinity == CursorAffinity::Trailing {
+        let start = if current.letters().share_before(&cursor) >= 1.0 {
             current_pos + 1
         } else {
             current_pos

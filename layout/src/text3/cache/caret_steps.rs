@@ -61,16 +61,10 @@ impl Paragraph {
 
 /// The first and the last of some clusters in the order the text is read.
 fn first_and_last(clusters: &[(&PositionedItem, &ShapedCluster)]) -> Option<(TextCursor, TextCursor)> {
-    let ids = || clusters.iter().map(|(_, c)| c.source_cluster_id);
+    let all = || clusters.iter().map(|(_, cluster)| cluster);
     Some((
-        TextCursor {
-            cluster_id: ids().min()?,
-            affinity: CursorAffinity::Leading,
-        },
-        TextCursor {
-            cluster_id: ids().max()?,
-            affinity: CursorAffinity::Trailing,
-        },
+        all().min_by_key(|c| c.source_cluster_id)?.letters().start(),
+        all().max_by_key(|c| c.source_cluster_id)?.letters().end(),
     ))
 }
 
@@ -86,20 +80,20 @@ impl UnifiedLayout {
     /// cluster that can be drawn and that a step can start from.
     pub(crate) fn on_a_cluster(&self, cursor: TextCursor) -> TextCursor {
         let at = cursor.cluster_id;
-        let mut before: Option<GraphemeClusterId> = None;
+        let mut before: Option<&ShapedCluster> = None;
         for (_, cluster) in self.clusters() {
-            let id = cluster.source_cluster_id;
-            if id == at {
+            let letters = cluster.letters();
+            if letters.holds(at) {
                 return cursor;
             }
-            if id.source_run == at.source_run && id < at && before.is_none_or(|b| b < id) {
-                before = Some(id);
+            if letters.id.source_run == at.source_run
+                && letters.id < at
+                && before.is_none_or(|b| b.source_cluster_id < letters.id)
+            {
+                before = Some(cluster);
             }
         }
-        before.map_or(cursor, |cluster_id| TextCursor {
-            cluster_id,
-            affinity: CursorAffinity::Trailing,
-        })
+        before.map_or(cursor, |cluster| cluster.letters().end())
     }
 
     /// The two ends of a selection on clusters it can be drawn between, in the order of the text, and
@@ -111,18 +105,20 @@ impl UnifiedLayout {
         end: TextCursor,
     ) -> (Option<(TextCursor, TextCursor)>, Vec<TextCursor>) {
         let (start, end) = (self.on_a_cluster(start), self.on_a_cluster(end));
-        let mut first: Option<GraphemeClusterId> = None;
-        let mut last: Option<GraphemeClusterId> = None;
+        let mut first: Option<&ShapedCluster> = None;
+        let mut last: Option<&ShapedCluster> = None;
         let (mut has_start, mut has_end) = (false, false);
         for (_, cluster) in self.clusters() {
-            let id = cluster.source_cluster_id;
-            has_start |= id == start.cluster_id;
-            has_end |= id == end.cluster_id;
-            if id >= start.cluster_id && first.is_none_or(|f| id < f) {
-                first = Some(id);
+            let letters = cluster.letters();
+            has_start |= letters.holds(start.cluster_id);
+            has_end |= letters.holds(end.cluster_id);
+            if letters.id >= start.cluster_id
+                && first.is_none_or(|f| letters.id < f.source_cluster_id)
+            {
+                first = Some(cluster);
             }
-            if id <= end.cluster_id && last.is_none_or(|l| id > l) {
-                last = Some(id);
+            if letters.id <= end.cluster_id && last.is_none_or(|l| letters.id > l.source_cluster_id) {
+                last = Some(cluster);
             }
         }
         let mut empty = Vec::new();
@@ -130,7 +126,7 @@ impl UnifiedLayout {
             Some(start)
         } else {
             empty.push(start);
-            first.map(|cluster_id| TextCursor { cluster_id, affinity: CursorAffinity::Leading })
+            first.map(|cluster| cluster.letters().start())
         };
         let to = if has_end {
             Some(end)
@@ -138,7 +134,7 @@ impl UnifiedLayout {
             if end != start {
                 empty.push(end);
             }
-            last.map(|cluster_id| TextCursor { cluster_id, affinity: CursorAffinity::Trailing })
+            last.map(|cluster| cluster.letters().end())
         };
         let ends = match (from, to) {
             (Some(from), Some(to)) if from.cluster_id <= to.cluster_id => Some((from, to)),
@@ -278,14 +274,8 @@ impl UnifiedLayout {
                         .iter()
                         .filter(|(item, _)| item.line_index == line)
                         .min_by(|a, b| a.0.position.x.total_cmp(&b.0.position.x))?;
-                    TextCursor {
-                        cluster_id: cluster.source_cluster_id,
-                        affinity: if cluster.direction.is_rtl() {
-                            CursorAffinity::Trailing
-                        } else {
-                            CursorAffinity::Leading
-                        },
-                    }
+                    let letters = cluster.letters();
+                    if letters.rtl { letters.end() } else { letters.start() }
                 }
             });
         }
@@ -310,7 +300,7 @@ impl UnifiedLayout {
         }
         let line = own
             .iter()
-            .find(|(_, c)| c.source_cluster_id == from.cluster_id)
+            .find(|(_, c)| c.letters().holds(from.cluster_id))
             .map(|(item, _)| item.line_index)?;
         let mut lines = own.iter().map(|(item, _)| item.line_index);
         let leaves = if forward {

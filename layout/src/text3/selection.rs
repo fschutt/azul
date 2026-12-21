@@ -16,7 +16,7 @@ pub fn select_word_at_cursor(
     layout: &UnifiedLayout,
 ) -> Option<SelectionRange> {
     // Find the item containing this cursor
-    let (item_idx, _cluster) = find_cluster_at_cursor(cursor, layout)?;
+    let (item_idx, cluster) = find_cluster_at_cursor(cursor, layout)?;
 
     // Get text and cluster mapping for this line
     let (line_text, cluster_map) = extract_line_text_and_clusters(item_idx, layout);
@@ -24,7 +24,7 @@ pub fn select_word_at_cursor(
     // Compute byte offset within concatenated line text
     let cursor_byte_offset = cluster_map
         .iter()
-        .take_while(|(id, _)| *id != cursor.cluster_id)
+        .take_while(|(id, _)| *id != cluster.source_cluster_id)
         .map(|(_, len)| len)
         .sum::<usize>();
 
@@ -41,10 +41,7 @@ pub fn select_word_at_cursor(
             cluster_id: start_cluster_id,
             affinity: CursorAffinity::Leading,
         },
-        end: TextCursor {
-            cluster_id: end_cluster_id,
-            affinity: CursorAffinity::Trailing,
-        },
+        end: behind_cluster(end_cluster_id, layout)?,
     })
 }
 
@@ -126,10 +123,7 @@ pub fn select_paragraph_at_cursor(
             cluster_id: first?,
             affinity: CursorAffinity::Leading,
         },
-        end: TextCursor {
-            cluster_id: last?,
-            affinity: CursorAffinity::Trailing,
-        },
+        end: behind_cluster(last?, layout)?,
     })
 }
 
@@ -142,12 +136,22 @@ fn find_cluster_at_cursor<'a>(
 ) -> Option<(usize, &'a ShapedCluster)> {
     layout.items.iter().enumerate().find_map(|(idx, item)| {
         if let ShapedItem::Cluster(cluster) = &item.item {
-            if cluster.source_cluster_id == cursor.cluster_id {
+            if cluster.letters().holds(cursor.cluster_id) {
                 return Some((idx, cluster));
             }
         }
         None
     })
+}
+
+/// The caret behind the cluster `id`.
+fn behind_cluster(id: GraphemeClusterId, layout: &UnifiedLayout) -> Option<TextCursor> {
+    layout
+        .items
+        .iter()
+        .filter_map(|item| item.item.as_cluster())
+        .find(|cluster| cluster.source_cluster_id == id)
+        .map(|cluster| cluster.letters().end())
 }
 
 /// Extract text and cluster ID mapping for the cursor's logical run.

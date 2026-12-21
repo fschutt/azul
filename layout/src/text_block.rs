@@ -299,13 +299,8 @@ impl TextTarget {
     /// the block.
     #[must_use]
     pub fn caret_on_line_of(&self, cursor: &TextCursor, x: f32) -> Option<TextCursor> {
-        let line = self.layout.items.iter().find_map(|item| match &item.item {
-            ShapedItem::Cluster(cluster) if cluster.source_cluster_id == cursor.cluster_id => {
-                Some(item.line_index)
-            }
-            _ => None,
-        })?;
-        self.caret_on_line(line, x)
+        let (item, _) = self.layout.cluster_of(&self.layout.on_a_cluster(*cursor))?;
+        self.caret_on_line(item.line_index, x)
     }
 
     /// The caret at column `x` on line `line`: a hit at the middle of the

@@ -513,7 +513,8 @@ impl DenseText {
     /// `UnifiedLayout::grapheme_stops`: cluster ids sorted by
     /// (run, byte), deduped, grapheme-continuation clusters excluded —
     /// via the precomputed flag instead of the text probe (the flags are
-    /// pinned equal to the sparse classification by the base gate).
+    /// pinned equal to the sparse classification by the base gate). A
+    /// ligature is a stop per letter.
     #[must_use]
     pub fn grapheme_stops(&self) -> Vec<azul_core::selection::GraphemeClusterId> {
         use azul_core::selection::GraphemeClusterId;
@@ -526,14 +527,43 @@ impl DenseText {
                     .flags
                     .has(ClusterFlags::GRAPHEME_CONTINUATION)
             })
-            .map(|(ci, r)| GraphemeClusterId {
-                source_run: r.source_run,
-                start_byte_in_run: self.clusters[ci as usize].start_byte,
-            })
+            .flat_map(|(ci, r)| self.letters_in(ci, r).ids())
             .collect();
         stops.sort_by_key(|id| (id.source_run, id.start_byte_in_run));
         stops.dedup();
         stops
+    }
+
+    /// Cluster `ci` of `run` as the carets see it: the twin of `ShapedCluster::letters`.
+    fn letters_in<'a>(&'a self, ci: u32, run: &'a DenseRun) -> super::cache::ClusterLetters<'a> {
+        let start = self.clusters[ci as usize].start_byte;
+        let len = self.details.binary_search_by_key(&ci, |d| d.cluster).map_or_else(
+            |_| {
+                // Without a detail the cluster is one letter ([`Self::cluster_byte_len`]).
+                use unicode_segmentation::UnicodeSegmentation;
+                run.text
+                    .get(start as usize..)
+                    .and_then(|s| s.graphemes(true).next())
+                    .map_or(0, str::len)
+            },
+            |i| self.details[i].byte_len as usize,
+        );
+        super::cache::ClusterLetters {
+            id: azul_core::selection::GraphemeClusterId {
+                source_run: run.source_run,
+                start_byte_in_run: start,
+            },
+            text: run
+                .text
+                .get(start as usize..(start as usize).saturating_add(len))
+                .unwrap_or(""),
+            rtl: run.direction.is_rtl(),
+        }
+    }
+
+    /// Cluster `ci` as the carets see it, `None` past the last one.
+    fn letters(&self, ci: u32) -> Option<super::cache::ClusterLetters<'_>> {
+        self.run_of(ci).map(|run| self.letters_in(ci, run))
     }
 
     /// (d6e) The cluster's source text slice (run text at `start_byte` for
@@ -567,17 +597,12 @@ impl DenseText {
         &self,
         cursor: azul_core::selection::TextCursor,
     ) -> azul_core::selection::TextCursor {
-        use azul_core::selection::{CursorAffinity, TextCursor};
         let Some((_, line_ord)) = self.find_cursor_cluster(&cursor) else {
             return cursor;
         };
-        let Some(cluster_id) = self.reading_order_ids(line_ord).min() else {
-            return cursor;
-        };
-        TextCursor {
-            cluster_id,
-            affinity: CursorAffinity::Leading,
-        }
+        self.reading_order(line_ord)
+            .min_by_key(|letters| letters.id)
+            .map_or(cursor, super::cache::ClusterLetters::start)
     }
 
     /// (d6e) Line end in reading order: the last character of the line, Trailing.
@@ -586,17 +611,12 @@ impl DenseText {
         &self,
         cursor: azul_core::selection::TextCursor,
     ) -> azul_core::selection::TextCursor {
-        use azul_core::selection::{CursorAffinity, TextCursor};
         let Some((_, line_ord)) = self.find_cursor_cluster(&cursor) else {
             return cursor;
         };
-        let Some(cluster_id) = self.reading_order_ids(line_ord).max() else {
-            return cursor;
-        };
-        TextCursor {
-            cluster_id,
-            affinity: CursorAffinity::Trailing,
-        }
+        self.reading_order(line_ord)
+            .max_by_key(|letters| letters.id)
+            .map_or(cursor, super::cache::ClusterLetters::end)
     }
 
     /// (d6e) Cursor at index `ci`, given affinity.
@@ -629,7 +649,10 @@ impl DenseText {
         let Some((current, _)) = self.find_cursor_cluster(&cursor) else {
             return cursor;
         };
-        let mut pos = if cursor.affinity == CursorAffinity::Leading {
+        let Some(letters) = self.letters(current) else {
+            return cursor;
+        };
+        let mut pos = if letters.share_before(&cursor) <= 0.0 {
             current.checked_sub(1)
         } else {
             Some(current)
@@ -867,7 +890,10 @@ impl DenseText {
             return cursor;
         };
         let len = self.clusters.len() as u32;
-        let start = if cursor.affinity == CursorAffinity::Trailing {
+        let Some(letters) = self.letters(current) else {
+            return cursor;
+        };
+        let start = if letters.share_before(&cursor) >= 1.0 {
             current + 1
         } else {
             current
@@ -902,7 +928,6 @@ impl DenseText {
     /// [`UnifiedLayout::hittest_cursor`]: crate::text3::cache::UnifiedLayout::hittest_cursor
     #[must_use]
     pub fn hittest_cursor(&self, point: Point) -> Option<azul_core::selection::TextCursor> {
-        use azul_core::selection::{CursorAffinity, GraphemeClusterId, TextCursor};
         if self.clusters.is_empty() {
             return None;
         }
@@ -949,34 +974,18 @@ impl DenseText {
         }
         let (_, ci, run) = best?;
         let c = &self.clusters[ci as usize];
-        let on_left_half = point.x < c.x + c.advance / 2.0;
-        let affinity = if on_left_half == run.direction.is_rtl() {
-            CursorAffinity::Trailing
-        } else {
-            CursorAffinity::Leading
-        };
-        Some(TextCursor {
-            cluster_id: GraphemeClusterId {
-                source_run: run.source_run,
-                start_byte_in_run: c.start_byte,
-            },
-            affinity,
-        })
+        Some(self.letters_in(ci, run).caret_near(c.x, c.advance, point.x))
     }
 
-    /// The ids of the clusters on line `line_ord`: their order is the order the text is read in.
-    fn reading_order_ids(
+    /// The clusters on line `line_ord`: the order of their ids is the order the text is read in.
+    fn reading_order(
         &self,
         line_ord: usize,
-    ) -> impl Iterator<Item = azul_core::selection::GraphemeClusterId> + '_ {
+    ) -> impl Iterator<Item = super::cache::ClusterLetters<'_>> + '_ {
         let (first, end) = self.lines.get(line_ord).map_or((0, 0), |line| line.clusters);
         self.runs.iter().flat_map(move |run| {
-            (run.clusters.start.max(first)..run.clusters.end.min(end)).map(move |ci| {
-                azul_core::selection::GraphemeClusterId {
-                    source_run: run.source_run,
-                    start_byte_in_run: self.clusters[ci as usize].start_byte,
-                }
-            })
+            (run.clusters.start.max(first)..run.clusters.end.min(end))
+                .map(move |ci| self.letters_in(ci, run))
         })
     }
 
@@ -990,7 +999,7 @@ impl DenseText {
                 continue;
             }
             for ci in r.clusters.start..r.clusters.end {
-                if self.clusters[ci as usize].start_byte == cursor.cluster_id.start_byte_in_run {
+                if self.letters_in(ci, r).holds(cursor.cluster_id) {
                     let line = self
                         .lines
                         .iter()
@@ -1012,7 +1021,6 @@ impl DenseText {
         cursor: azul_core::selection::TextCursor,
         goal_x: &mut Option<f32>,
     ) -> azul_core::selection::TextCursor {
-        use azul_core::selection::CursorAffinity;
         let Some((ci, line_ord)) = self.find_cursor_cluster(&cursor) else {
             return cursor;
         };
@@ -1020,11 +1028,11 @@ impl DenseText {
             return cursor;
         }
         let c = &self.clusters[ci as usize];
+        let Some(letters) = self.letters(ci) else {
+            return cursor;
+        };
         let current_x = goal_x.unwrap_or_else(|| {
-            let x = match cursor.affinity {
-                CursorAffinity::Leading => c.x,
-                CursorAffinity::Trailing => c.x + c.advance,
-            };
+            let x = letters.caret_x(c.x, c.advance, &cursor);
             *goal_x = Some(x);
             x
         });
@@ -1044,7 +1052,6 @@ impl DenseText {
         cursor: azul_core::selection::TextCursor,
         goal_x: &mut Option<f32>,
     ) -> azul_core::selection::TextCursor {
-        use azul_core::selection::CursorAffinity;
         let Some((ci, line_ord)) = self.find_cursor_cluster(&cursor) else {
             return cursor;
         };
@@ -1052,11 +1059,11 @@ impl DenseText {
             return cursor;
         }
         let c = &self.clusters[ci as usize];
+        let Some(letters) = self.letters(ci) else {
+            return cursor;
+        };
         let current_x = goal_x.unwrap_or_else(|| {
-            let x = match cursor.affinity {
-                CursorAffinity::Leading => c.x,
-                CursorAffinity::Trailing => c.x + c.advance,
-            };
+            let x = letters.caret_x(c.x, c.advance, &cursor);
             *goal_x = Some(x);
             x
         });
@@ -1087,7 +1094,7 @@ impl DenseText {
             self.runs.iter().any(|r| {
                 r.source_run == id.source_run
                     && (r.clusters.start..r.clusters.end)
-                        .any(|ci| self.clusters[ci as usize].start_byte == id.start_byte_in_run)
+                        .any(|ci| self.letters_in(ci, r).holds(*id))
             })
         };
         let Some(target) = UnifiedLayout::grapheme_caret_step(&stops, &cursor, &is_cluster, false)
@@ -1112,7 +1119,7 @@ impl DenseText {
             self.runs.iter().any(|r| {
                 r.source_run == id.source_run
                     && (r.clusters.start..r.clusters.end)
-                        .any(|ci| self.clusters[ci as usize].start_byte == id.start_byte_in_run)
+                        .any(|ci| self.letters_in(ci, r).holds(*id))
             })
         };
         let Some(target) = UnifiedLayout::grapheme_caret_step(&stops, &cursor, &is_cluster, true)
@@ -1144,48 +1151,25 @@ impl DenseText {
         &self,
         last: bool,
     ) -> Option<azul_core::selection::TextCursor> {
-        use azul_core::selection::{CursorAffinity, GraphemeClusterId, TextCursor};
-        let mut edge: Option<(u32, u32)> = None;
+        let mut edge: Option<((u32, u32), u32)> = None;
         for run in &self.runs {
             for ci in run.clusters.start..run.clusters.end {
                 let key = (run.source_run, self.clusters.get(ci as usize)?.start_byte);
                 edge = Some(match edge {
-                    Some(held) if (last && held >= key) || (!last && held <= key) => held,
-                    _ => key,
+                    Some((held, at)) if (last && held >= key) || (!last && held <= key) => (held, at),
+                    _ => (key, ci),
                 });
             }
         }
-        let (source_run, start_byte_in_run) = edge?;
-        Some(TextCursor {
-            cluster_id: GraphemeClusterId {
-                source_run,
-                start_byte_in_run,
-            },
-            affinity: if last {
-                CursorAffinity::Trailing
-            } else {
-                CursorAffinity::Leading
-            },
-        })
+        let letters = self.letters(edge?.1)?;
+        Some(if last { letters.end() } else { letters.start() })
     }
 
     /// The trailing cursor on the last cluster in VISUAL order: where a walk over the clusters towards their end
     /// stops (`move_cursor_to_next_word`, as the sparse walk over the items does).
     fn visual_last_cluster_cursor(&self) -> Option<azul_core::selection::TextCursor> {
         let last_ci = u32::try_from(self.clusters.len()).ok()?.checked_sub(1)?;
-        let c = self.clusters.last()?;
-        let run = self
-            .runs
-            .iter()
-            .rev()
-            .find(|r| r.clusters.contains(&last_ci))?;
-        Some(azul_core::selection::TextCursor {
-            cluster_id: azul_core::selection::GraphemeClusterId {
-                source_run: run.source_run,
-                start_byte_in_run: c.start_byte,
-            },
-            affinity: azul_core::selection::CursorAffinity::Trailing,
-        })
+        self.letters(last_ci).map(super::cache::ClusterLetters::end)
     }
 }
 
