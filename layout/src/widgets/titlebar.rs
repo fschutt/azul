@@ -789,14 +789,31 @@ impl Titlebar {
     /// buttons and the drag region, and nothing that takes a title's width.
     #[must_use]
     pub fn dom_controls_only(
+        self,
+        buttons: &TitlebarButtons,
+        button_side: TitlebarButtonSide,
+    ) -> Dom {
+        self.dom_controls_only_in(buttons, button_side, None)
+    }
+
+    /// [`Self::dom_controls_only`] whose glyphs are drawn in `ink` at rest: the text color of the page they stand on, when that
+    /// page has one of its own (a video call is dark in a light system). `None`: the window's text color.
+    #[must_use]
+    pub fn dom_controls_only_in(
         mut self,
         buttons: &TitlebarButtons,
         button_side: TitlebarButtonSide,
+        ink: Option<ColorU>,
     ) -> Dom {
         // An overlay the size of its buttons, on top of the app's own chrome:
         // no line under it.
         self.separator_color = OptionColorU::None;
-        let look = TitlebarLook::of(&self, true);
+        let mut look = TitlebarLook::of(&self, true);
+        if let Some(ink) = ink {
+            for style in [&mut look.button, &mut look.close, &mut look.maximize_glyph] {
+                *style = rest_in_ink(style, ink);
+            }
+        }
         // `None`: this overlay is sized to its buttons, not to a bar, so the
         // button block claims no share of anything.
         let button_container = button_container_painted(buttons, &look, None);
@@ -822,7 +839,12 @@ impl Titlebar {
             .with_ids_and_classes(IdOrClassVec::from_vec(container_classes))
             .with_css_props(CssPropertyWithConditionsVec::from_vec(container));
         // the ink is a declaration of the node itself (the controls under it inherit it), where the theme's own are
-        overlay.root.set_css("color: system:text;");
+        match ink {
+            Some(ink) => overlay
+                .root
+                .set_css(&format!("color: rgba({}, {}, {}, {});", ink.r, ink.g, ink.b, f32::from(ink.a) / 255.0)),
+            None => overlay.root.set_css("color: system:text;"),
+        }
         overlay.with_css(&chrome_text_cap()).with_child(button_container)
     }
 
@@ -1462,6 +1484,24 @@ impl TitlebarLook {
             UiTheme::Flora => flora::titlebar_look(bar, show_buttons),
         }
     }
+}
+
+/// `style` with `ink` for the color it has at rest: under the pointer it keeps its own.
+fn rest_in_ink(style: &CssPropertyWithConditionsVec, ink: ColorU) -> CssPropertyWithConditionsVec {
+    use azul_css::dynamic_selector::DynamicSelector;
+
+    let of_a_state = |p: &CssPropertyWithConditions| {
+        p.apply_if.as_ref().iter().any(|c| matches!(c, DynamicSelector::PseudoState(_)))
+    };
+    let mut out = vec![CssPropertyWithConditions::simple(CssProperty::const_text_color(StyleTextColor { inner: ink }))];
+    out.extend(
+        style
+            .as_ref()
+            .iter()
+            .filter(|p| p.property.get_type() != CssPropertyType::TextColor || of_a_state(p))
+            .cloned(),
+    );
+    CssPropertyWithConditionsVec::from_vec(out)
 }
 
 /// The flat look's hover background for a window control, as an inline

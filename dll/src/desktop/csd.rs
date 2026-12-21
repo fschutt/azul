@@ -5,7 +5,10 @@
 //! menu bar is injected earlier inside the user DOM by `shell2::common::layout::regenerate_layout`.
 
 use azul_core::{dom::Dom, styled_dom::StyledDom, window::WindowDecorations};
-use azul_css::system::SystemStyle;
+use azul_css::{
+    props::basic::color::{ColorU, OptionColorU},
+    system::{DarkLightMode, SystemStyle},
+};
 use azul_layout::widgets::titlebar::Titlebar;
 
 // Titlebar creation (delegates to Titlebar)
@@ -155,17 +158,46 @@ pub(crate) fn csd_injection_changed(
 }
 
 /// Builds a controls-only `StyledDom` overlaid on the corner of the user DOM without claiming title width.
+/// `ink` is the color the app declares for its own root ([`ink_of`]): the controls stand on the app's ground, so an app that is dark
+/// in a light system (a video call) gets light controls. `None` keeps the window's text color.
 pub(crate) fn create_controls_only_styled_dom(
     system_style: &SystemStyle,
     icons: &azul_core::icon::SharedIconProvider,
+    ink: Option<ColorU>,
 ) -> StyledDom {
+    // The stylesheet of the controls takes the plate under the pointer from the system's mode: light ink says that the ground is dark.
+    let on_ink;
+    let system_style = match ink {
+        Some(ink) => {
+            let mut style = system_style.clone();
+            style.colors.text = OptionColorU::Some(ink);
+            style.mode = if is_light(ink) { DarkLightMode::Dark } else { DarkLightMode::Light };
+            on_ink = style;
+            &on_ink
+        }
+        None => system_style,
+    };
     let tm = &system_style.metrics.titlebar;
     let titlebar = Titlebar::from_system_style_csd(String::new().into(), system_style);
-    let mut dom = titlebar.dom_controls_only(&tm.buttons, tm.button_side);
+    let mut dom = titlebar.dom_controls_only_in(&tm.buttons, tm.button_side, ink);
     // Resolve icons before the cascade (see create_titlebar_styled_dom).
     azul_core::icon::resolve_icons_in_dom(&mut dom, icons, system_style);
     let css = system_style.create_csd_stylesheet();
     StyledDom::create(&mut dom, css)
+}
+
+/// Whether `color` is nearer to white than to black.
+fn is_light(color: ColorU) -> bool {
+    299 * u32::from(color.r) + 587 * u32::from(color.g) + 114 * u32::from(color.b) > 127_500
+}
+
+/// The text color the root of the app's DOM (its `<body>`) has, inherited or its own: what the drawn window controls over it take.
+pub(crate) fn ink_of(user_dom: &StyledDom) -> Option<ColorU> {
+    let root = user_dom.root.into_crate_internal()?;
+    let node = user_dom.node_data.as_ref().get(root.index())?;
+    let state = &user_dom.styled_nodes.as_ref().get(root.index())?.styled_node_state;
+    let color = user_dom.css_property_cache.ptr.get_text_color(node, &root, state)?;
+    color.get_property().map(|c| c.inner)
 }
 
 /// Overlays controls-only chrome on top of the user DOM so `NoTitle` windows retain the full client area.
@@ -432,6 +464,49 @@ mod icon_resolution_tests {
 
     use super::{create_controls_only_styled_dom, create_titlebar_styled_dom};
 
+    fn body(css: &str) -> azul_core::styled_dom::StyledDom {
+        let mut dom = azul_core::dom::Dom::create_body().with_css(css);
+        azul_core::styled_dom::StyledDom::create(&mut dom, azul_css::css::Css::empty())
+    }
+
+    #[test]
+    fn the_controls_over_a_dark_page_take_the_ink_the_page_declares() {
+        let ink = super::ink_of(&body("background: #111214; color: #eceef0;")).expect("the page has a text color");
+        assert_eq!((ink.r, ink.g, ink.b), (0xec, 0xee, 0xf0));
+        let icons = SharedIconProvider::from_handle(azul_core::icon::IconProviderHandle::new());
+        let controls = create_controls_only_styled_dom(&SystemStyle::default(), &icons, Some(ink));
+        assert_eq!(super::ink_of(&controls), Some(ink));
+        // the buttons too, whose color the stylesheet of the controls names
+        let mut buttons = 0;
+        for (i, node) in controls.node_data.as_ref().iter().enumerate() {
+            let is_button = node
+                .get_ids_and_classes()
+                .as_ref()
+                .iter()
+                .any(|c| matches!(c, azul_core::dom::IdOrClass::Class(name) if name.as_str() == "csd-button"));
+            if !is_button {
+                continue;
+            }
+            buttons += 1;
+            let id = azul_core::dom::NodeId::new(i);
+            let state = &controls.styled_nodes.as_ref()[i].styled_node_state;
+            let color = controls.css_property_cache.ptr.get_text_color(node, &id, state).and_then(|c| c.get_property()).map(|c| c.inner);
+            assert_eq!(color, Some(ink), "button {buttons}");
+        }
+        assert!(buttons > 0, "there are buttons");
+    }
+
+    #[test]
+    fn dark_ink_keeps_the_light_controls_and_no_ink_the_systems() {
+        assert!(super::is_light(azul_css::props::basic::color::ColorU::new_rgb(0xec, 0xee, 0xf0)));
+        assert!(!super::is_light(azul_css::props::basic::color::ColorU::new_rgb(0x20, 0x22, 0x24)));
+        let icons = SharedIconProvider::from_handle(azul_core::icon::IconProviderHandle::new());
+        assert_ne!(
+            super::ink_of(&create_controls_only_styled_dom(&SystemStyle::default(), &icons, None)),
+            Some(azul_css::props::basic::color::ColorU::new_rgb(0xec, 0xee, 0xf0)),
+        );
+    }
+
     fn unresolved_icons(styled: &azul_core::styled_dom::StyledDom) -> usize {
         styled
             .node_data
@@ -446,7 +521,7 @@ mod icon_resolution_tests {
         let style = SystemStyle::default();
         let icons = SharedIconProvider::from_handle(azul_core::icon::IconProviderHandle::new());
         assert_eq!(
-            unresolved_icons(&create_controls_only_styled_dom(&style, &icons)),
+            unresolved_icons(&create_controls_only_styled_dom(&style, &icons, None)),
             0,
             "an <icon> that reaches the cascade can never become artwork"
         );
