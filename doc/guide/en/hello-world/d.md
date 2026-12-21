@@ -114,7 +114,8 @@ dmd hello-world.d azul.d -L/LIBPATH:. azul.dll.lib -of=hello-world.exe
 hello-world.exe
 ```
 
-Note on the weird `-L-L. -L-lazul`: 
+Note on the weird `-L-L. -L-lazul`: the first `-L` hands the rest to the linker, so the linker 
+gets `-L.` (search the current directory) and `-lazul` (link `libazul`).
 
 ### Building from source
 
