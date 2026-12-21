@@ -243,11 +243,16 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
         Page::HostCheck => {
             let server = ws.workspace.onboarding.server.as_deref().and_then(|id| ws.workspace.server(id));
             match server {
-                Some(server) if !server.checks.is_empty() => server
-                    .checks
-                    .iter()
-                    .map(|c| ws_look::line_row(&format!("workspace-ob-check-{}", c.id), c.level, "", &ws_look::say(&c.words), Vec::new()))
-                    .collect(),
+                Some(server) if !server.checks.is_empty() => {
+                    let row = |c: &azworkspace_core::checks::Check| {
+                        let id = format!("workspace-ob-check-{}", c.id);
+                        let fix = c.fix.and_then(|fix| crate::ws_lines::fix_label(fix).map(|label| button(app, label, &format!("{id}-fix"), Act::ServerFix(server.id.clone(), fix))));
+                        ws_look::line_row(&id, c.level, "", &ws_look::say(&c.words), fix.into_iter().collect())
+                    };
+                    let mut rows: Vec<Dom> = server.checks.iter().map(row).collect();
+                    rows.push(controls(vec![button(app, "azworkspace-check-now", "workspace-ob-check-again", Act::CheckServer(server.id.clone()))]));
+                    rows
+                }
                 _ => vec![muted(&t("azworkspace-ob-hostcheck-wait"))],
             }
         }

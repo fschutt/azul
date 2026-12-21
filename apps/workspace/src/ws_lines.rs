@@ -66,6 +66,7 @@ pub(crate) fn fix_label(fix: Fix) -> Option<&'static str> {
         Fix::AddDnsRecords => Some("azworkspace-fix-add-lines"),
         Fix::GetCertificate => Some("azworkspace-fix-certificate"),
         Fix::InstallAgain => Some("azworkspace-fix-install-again"),
+        Fix::AddKey => Some("azworkspace-first-login-button"),
         Fix::AtTheHost => None,
     }
 }

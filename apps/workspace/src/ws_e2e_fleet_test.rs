@@ -220,3 +220,19 @@ fn one_save_at_a_time_and_none_over_a_newer_file() {
     ws.unreadable = Some(Words::new("azworkspace-model-newer"));
     assert!(ws.take_save().is_none());
 }
+
+/// Finding 9 of the usability review: the usual rented server runs already and knows a password, not the key.
+#[test]
+fn a_server_that_refuses_the_key_offers_the_sign_in_with_its_password() {
+    use azworkspace_core::checks::Fix;
+    let mut ws = empty();
+    scene(&mut ws, "first-server");
+    let id = ws.workspace.servers[0].id.clone();
+    let refused = |key: &str| crate::ws_jobs::no_connection(Words::new(key).arg("host", "vps1").arg("user", "root"));
+    assert_eq!(refused("azworkspace-ssh-unreachable").fix, None);
+    ws.workspace.servers[0].checks = vec![refused("azworkspace-ssh-auth-failed")];
+    assert_eq!(ws.workspace.servers[0].checks[0].fix, Some(Fix::AddKey));
+    // from the line on the Overview and on the page of the server
+    press(&mut ws, Act::Fix(format!("server:{id}:connect")));
+    assert!(matches!(&ws.sheet, Sheet::Ssh(_)), "{:?}", ws.sheet);
+}

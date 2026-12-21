@@ -489,7 +489,7 @@ fn server_fix(services: &Services, target: &Target, domain: &str, fix: Fix, limi
         Fix::OpenPorts => stalwart_ssh::open_ports(ssh, target, &spec, limits).map(|_| ()),
         // the authority writes to this address about the certificate; postmaster is the one every domain has
         Fix::GetCertificate => stalwart_ssh::enable_certificate(ssh, target, &spec, &format!("postmaster@{}", spec.domain), limits).map(|_| ()),
-        Fix::AddDnsRecords | Fix::AtTheHost | Fix::InstallAgain => Err(Words::new("azworkspace-fix-not-here")),
+        Fix::AddDnsRecords | Fix::AtTheHost | Fix::InstallAgain | Fix::AddKey => Err(Words::new("azworkspace-fix-not-here")),
     }
 }
 
@@ -1050,7 +1050,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             entry.checked_at = at;
             entry.checks = match result {
                 Ok(found) => found.checks,
-                Err(words) => vec![Check::new("connect", Level::Fail, words)],
+                Err(words) => vec![no_connection(words)],
             };
             Next::save()
         }
@@ -1071,11 +1071,18 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                     next.jobs.extend(crate::ws_host_fleet::find_job(ws, &server));
                     return next;
                 }
-                Err(words) => entry.checks = vec![Check::new("connect", Level::Fail, words)],
+                Err(words) => entry.checks = vec![no_connection(words)],
             }
             Next::save()
         }
     }
+}
+
+/// Why a server could not be looked at. One that refused the key gets the button that puts the key there with the password.
+pub(crate) fn no_connection(words: Words) -> Check {
+    let refused = words.key == "azworkspace-ssh-auth-failed";
+    let check = Check::new("connect", Level::Fail, words);
+    if refused { check.fixed_by(Fix::AddKey) } else { check }
 }
 
 /// The install ended: what the steps came to, the keys the server made, the lines to add.
@@ -1149,7 +1156,7 @@ fn host_scanned(ws: &mut Ws, server: &str, result: Result<HostTrust, Words>) -> 
         }
         Err(words) => {
             if let Some(entry) = ws.workspace.server_mut(server) {
-                entry.checks = vec![Check::new("connect", Level::Fail, words.clone())];
+                entry.checks = vec![no_connection(words.clone())];
             }
             ws.notice = Some(words);
             Next::save()

@@ -375,6 +375,10 @@ fn make_mailbox(ws: &mut Ws, domain: &str, local: &str, out: &mut Vec<Effect>) {
 /// Runs what a fix says on `server`: the service is started again, the ports are opened, the
 /// certificate is asked for, or the install runs again.
 fn server_fix(ws: &mut Ws, server: &str, fix: Fix, out: &mut Vec<Effect>) {
+    if fix == Fix::AddKey {
+        ws.sheet = Sheet::Ssh(crate::ws_sshkeys::SshSheet::Agent(crate::ws_sshagent::AgentSheet::FirstLogin { server: server.to_string() }));
+        return;
+    }
     let (job, busy) = match fix {
         Fix::InstallAgain => (ws_jobs::install_job(ws, server), "azworkspace-busy-install"),
         _ => (ws_jobs::fix_job(ws, server, fix), "azworkspace-busy-fix"),
@@ -572,7 +576,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
             }
         }
         crate::ws_lines::Place::Server(server) => match line.fix {
-            Some(fix @ (Fix::RestartService | Fix::OpenPorts | Fix::GetCertificate | Fix::InstallAgain)) => {
+            Some(fix @ (Fix::RestartService | Fix::OpenPorts | Fix::GetCertificate | Fix::InstallAgain | Fix::AddKey)) => {
                 let server = server.clone();
                 server_fix(ws, &server, fix, out);
             }
