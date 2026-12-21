@@ -278,10 +278,11 @@ static NO_WORDS: &[(&str, &str)] = &[
     ("widgets/map.rs", "Failed"),
     ("widgets/node_graph.rs", "Invalid node"),
     ("widgets/node_graph.rs", "No root node found"),
-    // names: a font, two currencies, the makers of the map styles; the ends of a gradient
+    // names: a font, two currencies, the head of a sound file, the makers of the map styles; the ends of a gradient
     ("widgets/node_graph.rs", "Material Icons"),
     ("widgets/money_input.rs", "Ft"),
     ("widgets/money_input.rs", "Rp"),
+    ("widgets/waveform.rs", "WAVEfmt "),
     ("widgets/map.rs", "Style: "),
     ("widgets/ribbon.rs", "to right"),
     ("widgets/ribbon.rs", "to left"),
@@ -350,6 +351,59 @@ fn no_widget_holds_an_english_text_outside_the_table() {
         "an English text of a widget belongs into ENGINE_WORDS, with its German (see the head of engine_words.rs):\n{}",
         left.join("\n")
     );
+}
+
+/// The strings a node shows or declares: its text, its accessible name, description and value, and its string attributes.
+#[cfg(feature = "widgets")]
+fn strings_of(node: &azul_core::dom::NodeData) -> Vec<azul_css::corety::AzString> {
+    use azul_core::dom::{AttributeType, NodeType};
+
+    let mut out = Vec::new();
+    if let NodeType::Text(text) = node.get_node_type() {
+        out.push(text.as_ref().clone());
+    }
+    if let Some(info) = node.get_accessibility_info() {
+        out.extend(info.accessibility_name.as_ref().cloned());
+        out.extend(info.description.as_ref().cloned());
+        out.extend(info.accessibility_value.as_ref().cloned());
+    }
+    for attribute in node.attributes().as_ref() {
+        if let AttributeType::AriaLabel(text) | AttributeType::Alt(text) | AttributeType::Title(text) | AttributeType::Placeholder(text) = attribute {
+            out.push(text.clone());
+        }
+    }
+    out
+}
+
+/// A key is a word only while the string is marked as one (`AzString::tr`): glued to another text, or read with `as_str` on its way
+/// into the DOM, it is shown and read out as it stands ("azul-wizard-space-required 600 MB"). Every widget is built and every string of
+/// it asked, and each of its words is said in German without a key left over.
+#[cfg(feature = "widgets")]
+#[test]
+fn no_widget_shows_a_key_in_place_of_its_word() {
+    fn walk(widget: &str, dom: &azul_core::dom::Dom, words: &mut usize, wrong: &mut Vec<String>) {
+        for text in strings_of(&dom.root) {
+            let holds_a_key = |text: &str| text.contains(COMPOSED) || ENGINE_WORDS.iter().any(|(key, _, _)| text.contains(key));
+            if !holds_a_key(text.as_str()) {
+                continue;
+            }
+            *words += 1;
+            let args = word_args(dom.root.fluent_args.as_deref());
+            let german = text.is_localizable().then(|| engine_text(text.as_str(), "de-DE", &args)).flatten();
+            if german.as_deref().is_none_or(holds_a_key) {
+                wrong.push(format!("{widget}: {:?} (a key: {}) is said {german:?}", text.as_str(), text.is_localizable()));
+            }
+        }
+        for child in dom.children.as_ref() {
+            walk(widget, child, words, wrong);
+        }
+    }
+    let (mut words, mut wrong) = (0, Vec::new());
+    for (widget, dom) in crate::widgets::all_widget_doms_for_lint() {
+        walk(widget, &dom, &mut words, &mut wrong);
+    }
+    assert!(words > 100, "the widgets say their words by key: {words}");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 // ---- a text made of several words -------------------------------------------------------------------

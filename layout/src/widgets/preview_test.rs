@@ -151,6 +151,8 @@ fn a_right_pane_an_app_listens_to_ends_with_the_collapse_row_and_a_bottom_pane_h
     assert!(has_class(last, PREVIEW_COLLAPSE_CLASS), "the foot row is the last");
     assert_eq!(text_of(last).trim(), "azul-preview-collapse", "the engine's word for Collapse, by its key (the glyph adds no word)");
     assert!(!last.root.get_callbacks().as_ref().is_empty(), "the row is a button");
+    let name = last.root.get_accessibility_info().and_then(|info| info.accessibility_name.clone().into_option()).expect("a name");
+    assert!(name.is_localizable(), "a screen reader hears the word, not its key");
     let bottom = preview().with_form(FormFactor::Phone).with_on_event(RefAny::new(()), listen as PreviewOnEventCallbackType).dom();
     assert!(first(&bottom, PREVIEW_COLLAPSE_CLASS).is_none(), "the grip and the cross close a bottom pane");
     let silent = preview().with_form(FormFactor::Desktop).dom();

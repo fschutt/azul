@@ -1024,7 +1024,7 @@ fn collapse_row(state: &RefAny) -> Dom {
          :focus-visible { box-shadow: inset 0px 0px 0px 2px #4a8be8; }",
     )
     .with_ids_and_classes(classes(&[PREVIEW_COLLAPSE_CLASS]))
-    .with_accessibility_info(AccessibilityInfo::named(name.as_str(), AccessibilityRole::PushButton))
+    .with_accessibility_info(AccessibilityInfo::named(name, AccessibilityRole::PushButton))
     .with_tab_index(TabIndex::Auto)
     .with_callbacks(
         alloc::vec![

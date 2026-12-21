@@ -1428,10 +1428,10 @@ fn build_components(page: WizardComponentsPage, look: &DialogKitLook) -> Dom {
             ))
             .with_children(DomVec::from_vec(rows)),
         dialog_kit::line(
-            AzString::from(alloc::format!(
+            crate::engine_words::say(&alloc::format!(
                 "{} {}",
-                page.total_label.as_str(),
-                crate::file::DiskSpace::format_bytes(total)
+                crate::engine_words::part(&page.total_label),
+                crate::engine_words::verbatim(crate::file::DiskSpace::format_bytes(total).as_str())
             )),
             &[],
             &look.total,
