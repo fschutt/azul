@@ -1,0 +1,198 @@
+--- a/nojobs.c
++++ b/nojobs.c
+@@ -991,6 +991,28 @@
+   CHECK_WAIT_INTR;
+ 
+   return (got_pid > 0 ? process_exit_status (status) : -1);
++}
++
++/* Wait until PID has ended, and keep its status for the `wait' builtin. */
++void
++wait_for_procsub (
++     pid_t pid
++)
++{
++  pid_t got_pid;
++  WAIT status;
++
++  while (find_status_by_pid (pid) == PROC_STILL_ALIVE)
++    {
++      waiting_for_child = 1;
++      got_pid = WAITPID (-1, &status, 0);
++      waiting_for_child = 0;
++      CHECK_TERMSIG;
++      if (got_pid > 0)
++	set_pid_status (got_pid, status);
++      else if (got_pid < 0 && errno != EINTR)
++	break;
++    }
+ }
+ 
+ /* Wait for all of the shell's children to exit.  Called by the `wait'
+--- a/subst.c
++++ b/subst.c
+@@ -5855,8 +5855,56 @@
+ 
+   dev_fd_list[fd] = 1;		/* marker; updated later */
+   nfds++;
++}
++
++#if defined (__wasm__)
++/* The guest has no /dev/fd, so the words <(...) name a file.  FD, a copy of
++   the read end that is open in this shell, stands for it in DEV_FD_LIST. */
++struct ps_file {
++  char *name;
++  int fd;
++  pid_t owner;		/* a subshell leaves the files of its parent alone */
++  struct ps_file *next;
++};
++static struct ps_file *ps_files = (struct ps_file *)NULL;
++
++static void
++ps_add (
++     char *name,
++     int fd
++)
++{
++  struct ps_file *f;
++
++  f = (struct ps_file *)xmalloc (sizeof (struct ps_file));
++  f->name = savestring (name);
++  f->fd = fd;
++  f->owner = getpid ();
++  f->next = ps_files;
++  ps_files = f;
+ }
+ 
++static void
++ps_remove (
++     int fd
++)
++{
++  struct ps_file **p, *f;
++
++  for (p = &ps_files; *p; p = &(*p)->next)
++    if ((*p)->fd == fd)
++      {
++	f = *p;
++	*p = f->next;
++	if (f->owner == getpid ())
++	  unlink (f->name);
++	free (f->name);
++	free (f);
++	return;
++      }
++}
++#endif /* __wasm__ */
++
+ int
+ fifos_pending ()
+ {
+@@ -5877,6 +5925,9 @@
+   if (dev_fd_list[fd])
+     {
+       close (fd);
++#if defined (__wasm__)
++      ps_remove (fd);
++#endif
+       dev_fd_list[fd] = 0;
+       nfds--;
+     }
+@@ -6061,18 +6112,43 @@
+ #if defined (JOB_CONTROL)
+   pid_t old_pipeline_pgrp;
+ #endif
++#if defined (__wasm__)
++  extern void wait_for_procsub PARAMS((pid_t));
++  char *filename;
++#endif
+ 
+   if (!string || !*string || wordexp_only)
+     return ((char *)NULL);
++
++#if defined (__wasm__)
++  /* The guest has no /dev/fd.  The command of <(...) runs to its end and its
++     output is a file.  The command of >(...) would have to run beside the one
++     that writes: the script ends here, because going on without it lets a
++     script pass that did not do its work. */
++  filename = (char *)NULL;
++  fildes[0] = fildes[1] = -1;
++  if (open_for_read_in_child)
++    report_error (_("process substitution >(...) is not supported here: use a pipeline or a file"));
++  else if ((fildes[1] = sh_mktmpfd ("bash-ps", MT_USERANDOM|MT_USETMPDIR, &filename)) < 0 ||
++	   (fildes[0] = open (filename, O_RDONLY)) < 0)
++    sys_error ("%s", _("cannot make a file for process substitution"));
++  if (fildes[0] < 0)
++    {
++      last_command_exit_value = EX_USAGE;
++      exp_jump_to_top_level (FORCE_EOF);
++    }
++#endif
+ 
+ #if !defined (HAVE_DEV_FD)
+   pathname = make_named_pipe ();
+ #else /* HAVE_DEV_FD */
++#if !defined (__wasm__)
+   if (pipe (fildes) < 0)
+     {
+       sys_error ("%s", _("cannot make pipe for process substitution"));
+       return ((char *)NULL);
+     }
++#endif
+   /* If OPEN_FOR_READ_IN_CHILD == 1, we want to use the write end of
+      the pipe in the parent, otherwise the read end. */
+   parent_pipe_fd = fildes[open_for_read_in_child];
+@@ -6082,6 +6158,11 @@
+   parent_pipe_fd = move_to_high_fd (parent_pipe_fd, 1, 64);
+ 
+   pathname = make_dev_fd_filename (parent_pipe_fd);
++#if defined (__wasm__)
++  ps_add (filename, parent_pipe_fd);
++  free (pathname);
++  pathname = filename;
++#endif
+ #endif /* HAVE_DEV_FD */
+ 
+   if (pathname == 0)
+@@ -6168,7 +6249,10 @@
+       procsub_add (last_procsub_child);
+ #endif
+ 
+-#if defined (HAVE_DEV_FD)
++#if defined (__wasm__)
++      /* DEV_FD_LIST keeps the mark of add_fifo_list (): the file is needed
++	 after the process has ended. */
++#elif defined (HAVE_DEV_FD)
+       dev_fd_list[parent_pipe_fd] = pid;
+ #else
+       fifo_list[nfifo-1].proc = pid;
+@@ -6183,6 +6267,9 @@
+ #if defined (HAVE_DEV_FD)
+       close (child_pipe_fd);
+ #endif /* HAVE_DEV_FD */
++#if defined (__wasm__)
++      wait_for_procsub (pid);
++#endif
+ 
+       return (pathname);
+     }
+--- a/y.tab.c
++++ b/y.tab.c
+@@ -7473,6 +7473,17 @@
+ 	  if MBTEST(peek_char == '(' ||
+ 		((peek_char == '{' || peek_char == '[') && character == '$'))	/* ) ] } */
+ 	    {
++#if defined (__wasm__)
++	      /* The command of >(...) has to run beside the one that writes,
++		 and the guest has no /dev/fd to connect them.  The script
++		 ends here, before the line runs: a shell that went on would
++		 let a script pass that did not do its work. */
++	      if (character == '>')
++		{
++		  parser_error (line_number, "%s", _("process substitution >(...) is not supported here: use a pipeline or a file"));
++		  return -1;
++		}
++#endif
+ 	      if (peek_char == '{')		/* } */
+ 		ttok = parse_matched_pair (cd, '{', '}', &ttoklen, P_FIRSTCLOSE|P_DOLBRACE);
+ 	      else if (peek_char == '(')		/* ) */
