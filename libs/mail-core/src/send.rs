@@ -1524,7 +1524,7 @@ pub(crate) fn send_again_with(
         };
     }
     kept();
-    hand_over(root, account_id, &mut entry, now);
+    hand_over(root, account_id, &mut entry);
     let attempted = attempt(
         root, account_id, settings, &mut entry, &bytes, now, transport,
     );
@@ -1631,7 +1631,7 @@ pub(crate) fn retry_outbox_with(
     let outbox = MailStore::new(outbox_dir(root, account_id));
     // A stop came before the refused recipients of an entry that was sent again were taken out of it.
     for mut entry in outbox_entries(root, account_id) {
-        hand_over(root, account_id, &mut entry, now);
+        hand_over(root, account_id, &mut entry);
     }
     let mut results = Vec::new();
     for mut entry in outbox_entries(root, account_id) {
@@ -1673,11 +1673,11 @@ pub(crate) fn retry_outbox_with(
 
 /// Takes the refused recipients out of the entry that `entry` replaces: `entry` has them now
 /// ([`send_again`]). Runs once; one that fails is tried again by the next retry.
-fn hand_over(root: &DriveFolder, account_id: &str, entry: &mut OutboxEntry, now: i64) {
+fn hand_over(root: &DriveFolder, account_id: &str, entry: &mut OutboxEntry) {
     let Some(again) = &entry.replaces else {
         return;
     };
-    match drop_refused(root, account_id, again, now) {
+    match drop_refused(root, account_id, again) {
         Ok(()) => {
             entry.replaces = None;
             // collapse-ok: written again it finds nothing left to take out.
@@ -1693,14 +1693,14 @@ fn hand_over(root: &DriveFolder, account_id: &str, entry: &mut OutboxEntry, now:
 ///
 /// # Errors
 ///
-/// The entry cannot be read, held or written.
+/// The entry or Sent cannot be read, or the entry cannot be written.
 pub fn forget_refused(root: &DriveFolder, account_id: &str, again: &Again) -> std::io::Result<()> {
     let _lock = OUTBOX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    drop_refused(root, account_id, again, now_secs())
+    drop_refused(root, account_id, again)
 }
 
 /// [`forget_refused`] with the Outbox's lock held.
-fn drop_refused(root: &DriveFolder, account_id: &str, again: &Again, now: i64) -> std::io::Result<()> {
+fn drop_refused(root: &DriveFolder, account_id: &str, again: &Again) -> std::io::Result<()> {
     let id = &again.entry;
     let outbox = MailStore::new(outbox_dir(root, account_id));
     let text = match outbox.get(&format!("{id}.json")) {
@@ -1718,12 +1718,14 @@ fn drop_refused(root: &DriveFolder, account_id: &str, again: &Again, now: i64) -
     if !entry.recipients.iter().any(taken) {
         return Ok(());
     }
-    if entry.recipients.iter().all(|r| r.state == RecipientProgress::Sent || taken(r)) {
-        // A clock that cannot date the hold keeps the row; its recipients are out of it all the same.
-        match hold_and_remove(root, account_id, id, &text, now) {
-            Ok(()) => return Ok(()),
-            Err(e) => eprintln!("[azmail] {e}"),
-        }
+    let nobody_left = entry.recipients.iter().all(|r| r.state == RecipientProgress::Sent || taken(r));
+    let reached = entry.count(RecipientProgress::Sent) > 0;
+    // The text is in the mail that took over, and in Sent when somebody got it: nothing is held. A copy
+    // that never came into Sent keeps its entry, the only one there is.
+    if nobody_left && (!reached || is_filed(root, account_id, &entry.message_id)?) {
+        // ARCH30-4: Why::Superseded. The entry first: an orphan message file is garbage, never a lie.
+        outbox.delete(&format!("{id}.json"))?;
+        return outbox.delete(&format!("{id}.eml"));
     }
     entry.recipients.retain(|r| !taken(r));
     write_entry(&outbox, &entry)
@@ -2352,6 +2354,19 @@ fn stopped() -> SendStatus {
     }
 }
 
+/// Whether the account's Sent folder has the message `message_id`. A folder never filed into has none; an
+/// index that cannot be read is an error.
+fn is_filed(root: &DriveFolder, account_id: &str, message_id: &str) -> std::io::Result<bool> {
+    let store = MailStore::new(sent_store_root(root, account_id));
+    match store.get(&store::index_key(Role::Sent.key().unwrap_or("sent"))) {
+        Ok(text) => Ok(store::index_from_jsonl(&String::from_utf8_lossy(&text))
+            .iter()
+            .any(|line| !message_id.is_empty() && line.message_id == message_id)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Files the message of the delivered `entry` in the account's Sent folder - unless Sent holds its
 /// Message-ID already, filed by the run a kill cut short: a retry never files a copy twice. A read
 /// of the folder's index that FAILS is the error of the filing, as [`file_message`] makes it.
@@ -2362,21 +2377,11 @@ fn file_sent_once(
     bytes: &[u8],
     now: i64,
 ) -> std::io::Result<()> {
+    if is_filed(root, account_id, &entry.message_id)? {
+        return Ok(());
+    }
     let store_root = sent_store_root(root, account_id);
     let folder = Role::Sent.key().unwrap_or("sent");
-    let store = MailStore::new(store_root.clone());
-    match store.get(&store::index_key(folder)) {
-        Ok(text) => {
-            let filed = store::index_from_jsonl(&String::from_utf8_lossy(&text))
-                .iter()
-                .any(|line| !entry.message_id.is_empty() && line.message_id == entry.message_id);
-            if filed {
-                return Ok(());
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
     file_message(&store_root, folder, bytes, &[String::from("\\Seen")], now).map(|_| ())
 }
 

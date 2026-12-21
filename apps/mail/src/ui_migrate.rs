@@ -10,12 +10,12 @@
 //! the provider: the page says so and starts nothing for them.
 
 use azul::{
-    callbacks::{ButtonOnClickCallbackType, DropDownOnChoiceChangeCallbackType},
+    callbacks::{ButtonOnClickCallbackType, DropDownOnChoiceChangeCallbackType, TextInputOnTextInputCallbackType},
     option::OptionThreadSendMsg,
     prelude::*,
     str::String as AzString,
     vec::StringVec,
-    widgets::DropDown,
+    widgets::{DropDown, OnTextInputReturn, TextInput, TextInputState, TextInputValid},
 };
 use azul_appkit::{
     backstage::{command_button, note, page as backstage_page},
@@ -25,7 +25,7 @@ use azul_appkit::{
 use crate::{
     account::{self, Account, Protocol, Secret},
     ids,
-    migrate::{self, Method},
+    migrate::{self, Method, Provider},
     sources,
     store::{DriveFolder, MailStore},
     ui_backstage, with_app, KeyringCall, KeyringOp, MailApp, SyncState,
@@ -139,6 +139,9 @@ pub(crate) fn page(s: &MailApp, app: &RefAny) -> Dom {
     } else {
         "azmail-migrate-unfinished"
     }));
+    if let Some(provider) = method.needs_app() {
+        children.extend(app_rows(s, app, provider));
+    }
     let Some(state) = s.migration.as_ref().filter(|_| can_choose(&s.accounts)) else {
         children.push(note("azmail-migrate-need-two"));
         return backstage_page("azmail-migrate-title", children);
@@ -188,6 +191,73 @@ pub(crate) fn page(s: &MailApp, app: &RefAny) -> Dom {
         );
     }
     backstage_page("azmail-migrate-title", children)
+}
+
+/// The OAuth app of `provider`: the ID there is, why the team's cannot be used, and a field for one's own.
+fn app_rows(s: &MailApp, app: &RefAny, provider: Provider) -> Vec<Dom> {
+    let (found, problem) = migrate::app_among(provider, &s.app_folders(), &s.app_ids);
+    let name = Arg::from(t(&format!("azmail-provider-{}", provider.word())));
+    let mut rows = vec![note(&match &found {
+        Some(app) => t_args(
+            "azmail-app-id-is",
+            &[("provider", name), ("id", Arg::from(app.client_id.as_str()))],
+        ),
+        None => t_args("azmail-app-id-missing", &[("provider", name)]),
+    })];
+    if let Some(why) = problem {
+        rows.push(note(&t_args("azmail-app-id-problem", &[("why", Arg::from(why))])));
+    }
+    let typed = s.app_ids.clone().slot(provider).clone().unwrap_or_default();
+    rows.push(label_row(
+        "azmail-app-id-own",
+        TextInput::create()
+            .with_text(typed.as_str())
+            .with_on_text_input(
+                RefAny::new(AppIdRef {
+                    app: app.clone(),
+                    provider,
+                }),
+                on_app_id as TextInputOnTextInputCallbackType,
+            )
+            .dom()
+            .with_id(ids::MIGRATE_APP_ID),
+    ));
+    rows
+}
+
+/// Whose app ID a field is for.
+struct AppIdRef {
+    app: RefAny,
+    provider: Provider,
+}
+
+/// The settings key of a pasted app ID.
+fn set_app_id(provider: Provider) -> String {
+    format!("app_id_{}", provider.word())
+}
+
+/// The app IDs the settings hold.
+pub(crate) fn app_ids_setting(settings: &azul_appkit::AppSettings) -> migrate::AppIds {
+    let of = |provider: Provider| settings.get(&set_app_id(provider)).map(str::to_string);
+    migrate::AppIds {
+        google: of(Provider::Google),
+        microsoft: of(Provider::Microsoft),
+    }
+}
+
+extern "C" fn on_app_id(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    let target = data.downcast_ref::<AppIdRef>().map(|r| (r.app.clone(), r.provider));
+    if let Some((mut app, provider)) = target {
+        let id = state.get_text().as_str().trim().to_string();
+        with_app(&mut app, |s, _| {
+            azul_appkit::ui::set_value(&s.kit, &mut info, &set_app_id(provider), &id);
+            *s.app_ids.slot(provider) = Some(id);
+        });
+    }
+    OnTextInputReturn {
+        update: Update::DoNothing,
+        valid: TextInputValid::Yes,
+    }
 }
 
 /// The methods the page can start: the copy runs for Pull and for the IMAP copy.

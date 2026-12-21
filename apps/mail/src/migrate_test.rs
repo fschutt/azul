@@ -334,3 +334,48 @@ fn an_id_is_kept_for_the_drive_only_when_asked_and_reads_back() {
     std::fs::create_dir_all(drive.join(Provider::Microsoft.file())).unwrap();
     assert!(read_app(drive, Provider::Microsoft).is_err());
 }
+
+#[test]
+fn the_apps_of_several_drives_are_asked_in_turn_and_the_copy_follows_the_drive() {
+    let dir = TempDir::new("migrate-app-among");
+    let folders = [dir.0.join("one"), dir.0.join("two")];
+    let pasted = AppIds { google: Some(String::from("pasted")), microsoft: None };
+    let id = |provider| app_among(provider, &folders, &pasted).0.map(|app| app.client_id);
+    assert_eq!(id(Provider::Google).as_deref(), Some("pasted"));
+    let file = br#"{ "provider": "google", "client_id": "of-the-team" }"#;
+    mirror_app(&folders[1], Provider::Google, Some(file)).unwrap();
+    assert_eq!(id(Provider::Google).as_deref(), Some("of-the-team"), "the admin's comes first");
+    // The admin's file is damaged: the pasted ID, and the reason.
+    mirror_app(&folders[1], Provider::Google, Some(b"{ nope")).unwrap();
+    let (app, why) = app_among(Provider::Google, &folders, &pasted);
+    assert_eq!(app.map(|app| app.client_id).as_deref(), Some("pasted"));
+    assert!(why.unwrap().contains("google.json"));
+    // Taken out of the drive: gone here too, and a second time is no error.
+    mirror_app(&folders[1], Provider::Google, None).unwrap();
+    mirror_app(&folders[1], Provider::Google, None).unwrap();
+    assert_eq!(app_among(Provider::Google, &folders, &AppIds::default()), (None, None));
+}
+
+#[test]
+fn a_sign_in_without_its_app_id_gets_the_one_of_its_provider() {
+    let grant = crate::oauth::Grant {
+        access_token: String::from("a"),
+        refresh_token: String::from("r"),
+        expires_at: 1,
+        token_url: String::from("https://oauth2.googleapis.com/token"),
+        client_id: String::new(),
+        client_secret: String::new(),
+    };
+    let pasted = AppIds { google: Some(String::from("my-id")), microsoft: None };
+    let full = with_app_id(&grant, &[], &pasted).unwrap().unwrap();
+    assert_eq!(full.client_id, "my-id");
+    assert!(full.can_refresh());
+    assert_eq!(with_app_id(&full, &[], &AppIds::default()), Ok(None), "it has one");
+    let why = with_app_id(&grant, &[], &AppIds::default()).unwrap_err();
+    assert!(why.contains("google"), "{why}");
+    let unknown = crate::oauth::Grant { token_url: String::from("https://oauth.example/token"), ..grant.clone() };
+    assert_eq!(with_app_id(&unknown, &[], &pasted), Ok(None), "no provider of ours");
+    // A look-alike host gets no ID of ours.
+    assert_eq!(provider_of("https://oauth2.googleapis.com.evil.example/token"), None);
+    assert_eq!(provider_of("https://login.microsoftonline.com/common/oauth2/v2.0/token"), Some(Provider::Microsoft));
+}
