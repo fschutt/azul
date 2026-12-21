@@ -150,6 +150,13 @@ pub(crate) fn read_view_settings(s: &mut MailApp, settings: &azul_appkit::AppSet
         s.category = None;
         s.reload_messages();
     }
+    s.announcer.hide_content = !view(crate::announce::SET_NOTIFY_CONTENT, true);
+    s.announcer.off = s
+        .accounts
+        .iter()
+        .filter(|account| !view(&crate::announce::setting(&account.id), true))
+        .map(|account| account.id.clone())
+        .collect();
     s.migration_method = crate::ui_migrate::method_setting(settings.get(crate::ui_migrate::SET_MIGRATION_METHOD));
     s.window = window_setting(
         view(SET_RECENT_ONLY, true),
@@ -531,11 +538,48 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
                 check("azmail-option-isp-database", s.isp_database, Action::IspDatabase, ids::OPTION_ISP_DATABASE),
                 check("azmail-option-chips", s.show_chips, Action::ToggleChips, ids::OPTION_CHIPS),
                 check("azmail-option-recent-only", s.window.is_some(), Action::RecentOnly, ids::OPTION_RECENT_ONLY),
+                azul_appkit::look::section("azmail-option-notify", notify_options(s, app)),
                 azul_appkit::ui::row("azmail-option-migration-method", crate::ui_migrate::method_picker(s, app)),
                 azul_appkit::ui::note("azmail-option-note"),
             ],
         ),
     }, ai]
+}
+
+/// Whose new mail the system announces, and how much a notification says.
+fn notify_options(s: &MailApp, app: &RefAny) -> Dom {
+    let check = |label: &str, on: bool, action: Action, id: AzString| {
+        azul_appkit::ui::row(
+            label,
+            CheckBox::create(on)
+                .with_on_toggle(
+                    action_ref(app, action),
+                    on_option_toggle as CheckBoxOnToggleCallbackType,
+                )
+                .dom()
+                .with_id(id),
+        )
+    };
+    let mut rows: Vec<Dom> = s
+        .accounts
+        .iter()
+        .enumerate()
+        .map(|(index, account)| {
+            check(
+                &account.email,
+                !s.announcer.off.contains(&account.id),
+                Action::ToggleNotify(index),
+                ids::option_notify(index),
+            )
+        })
+        .collect();
+    rows.push(check(
+        "azmail-option-notify-content",
+        !s.announcer.hide_content,
+        Action::ToggleNotifyContent,
+        ids::OPTION_NOTIFY_CONTENT,
+    ));
+    azul_appkit::pieces::column("", rows)
 }
 
 /// A check box of File > Options' Mail page: the View tab's action of the same name - the main
@@ -554,6 +598,30 @@ extern "C" fn on_option_toggle(mut data: RefAny, mut info: CallbackInfo, _state:
 }
 
 // ==== Actions (the ribbon, the backstage's buttons, the window's keys) ====
+
+/// Opens the message `uid` of the shown folder as a click on its row does; a message that has no row (a
+/// folded conversation) opens all the same.
+pub(crate) fn open_uid(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, uid: u32) {
+    let row = s
+        .rows
+        .iter()
+        .position(|row| matches!(row, ListRow::Message(message) if *message == uid));
+    if let Some(index) = row {
+        if index < s.first_row || index >= s.first_row + LIST_WINDOW {
+            s.first_row = index.saturating_sub(LIST_WINDOW / 4);
+        }
+        choose_row(s, info, app, index, uid);
+        return;
+    }
+    s.selection = azul::widgets::ListSelection::create();
+    stop_pictures(s, info);
+    let flags = s.open_message(uid);
+    show_own_pictures(s, info, app);
+    crate::fetch_if_needed(s, info, app.clone());
+    if let Some(flags) = flags {
+        crate::save_flags(s, info, app.clone(), flags);
+    }
+}
 
 /// What a ribbon button, a backstage button or a key does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -666,6 +734,10 @@ pub(crate) enum Action {
     /// Folder > Open conversation: all messages of the conversation of the selected message have a row, or
     /// are folded to the newest again.
     ToggleConversation,
+    /// The Mail options' switches of the notifications: new mail of the n-th account, and whether a
+    /// notification names the sender and the subject.
+    ToggleNotify(usize),
+    ToggleNotifyContent,
     /// The Mail options' switch: download only recent mail at the first Send/Receive of a folder.
     RecentOnly,
     /// Folder > Load older mail: the next messages the first Send/Receive left on the server.
@@ -1404,6 +1476,22 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
                 }
                 None => s.notice = t("azmail-notice-select-first"),
             }
+        }
+        Action::ToggleNotify(index) => {
+            let Some(id) = s.accounts.get(index).map(|account| account.id.clone()) else {
+                return Update::DoNothing;
+            };
+            let on = s.announcer.off.remove(&id);
+            if on {
+                info.request_notification_permission();
+            } else {
+                s.announcer.off.insert(id.clone());
+            }
+            remember(s, info, &crate::announce::setting(&id), on);
+        }
+        Action::ToggleNotifyContent => {
+            s.announcer.hide_content = !s.announcer.hide_content;
+            remember(s, info, crate::announce::SET_NOTIFY_CONTENT, !s.announcer.hide_content);
         }
         Action::RecentOnly => {
             let on = s.window.is_none();
