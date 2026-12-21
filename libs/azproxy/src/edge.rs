@@ -92,6 +92,49 @@ pub fn render_cache(rule: &CacheRule) -> String {
     parts.join(", ")
 }
 
+/// `path` (decoded, starting with `/`) as a folder without `//`, `/./` and `/x/../`: `/a/b/`, or `/`.
+fn as_folder(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    let mut folder = String::with_capacity(path.len() + 1);
+    for part in parts {
+        folder.push('/');
+        folder.push_str(part);
+    }
+    folder.push('/');
+    folder
+}
+
+/// The spellings of `path` that a rule of what is refused is asked about; `folder` is [`as_folder`] of it. An app behind the proxy takes
+/// several for one file: `/a//b`, `/a/./b` and `/x/../a/b` are `/a/b`, a folder is found with and without its slash, and for `/a.php/rest`
+/// or `/a.sql/rest` the PHP server takes the beginning that is a file. So every beginning whose last part has a dot is one of them.
+fn spellings<'a>(path: &'a str, folder: &'a str) -> impl Iterator<Item = &'a str> {
+    let last = folder.len() - 1;
+    let beginnings = folder.match_indices('/').map(|(at, _)| at).filter(move |at| *at > 0).map(|at| &folder[..at]);
+    [path, folder].into_iter().chain(beginnings.filter(move |one| one.len() == last || one.rsplit('/').next().is_some_and(|part| part.contains('.'))))
+}
+
+/// The names of the page of a folder: a rule for `/admin/index.php` is a rule for `/admin/` and `/admin`.
+static INDEX_NAMES: [&str; 3] = ["index.php", "index.html", "index.htm"];
+
+/// Whether one of `patterns` is for `one`.
+fn names(patterns: &[Pattern], one: &str) -> bool {
+    patterns.iter().any(|pattern| pattern.matches(one).is_some())
+}
+
+/// Whether one of `patterns` is the page of `folder` (`/admin/`), the top folder left out: `/` is the site.
+fn names_index(patterns: &[Pattern], folder: &str) -> bool {
+    folder != "/" && patterns.iter().any(|pattern| pattern.text().strip_prefix(folder).is_some_and(|name| INDEX_NAMES.contains(&name)))
+}
+
 impl Rules {
     /// The rules of `meta`. A pattern that cannot be read is left out: the packager refused such a file, so there is none.
     #[must_use]
@@ -119,16 +162,36 @@ impl Rules {
         }
     }
 
-    /// Whether the path is one that only a visitor with a preview link reaches.
+    /// Whether the path is one that only a visitor with a preview link reaches: each of its [`spellings`] that is refused is refused by
+    /// `preview_only`.
     #[must_use]
     pub fn preview_only(&self, path: &str) -> bool {
-        self.preview_only.iter().any(|pattern| pattern.matches(path).is_some())
+        if self.preview_only.is_empty() {
+            return false;
+        }
+        let folder = as_folder(path);
+        let mut refused = names_index(&self.deny, &folder);
+        if refused && !names_index(&self.preview_only, &folder) {
+            return false;
+        }
+        for one in spellings(path, &folder).filter(|one| names(&self.deny, one)) {
+            // `/private/step.php/` is `/private/step.php`: the slash alone makes no other page of it.
+            if !names(&self.preview_only, one) && !names(&self.preview_only, one.trim_end_matches('/')) {
+                return false;
+            }
+            refused = true;
+        }
+        refused
     }
 
-    /// Whether the path is one that the version refuses to give.
+    /// Whether the path is one that the version refuses to give, in any of its [`spellings`].
     #[must_use]
     pub fn denies(&self, path: &str) -> bool {
-        self.deny.iter().any(|pattern| pattern.matches(path).is_some())
+        if self.deny.is_empty() {
+            return false;
+        }
+        let folder = as_folder(path);
+        spellings(path, &folder).any(|one| names(&self.deny, one)) || names_index(&self.deny, &folder)
     }
 
     /// The address and the status of the first redirect that matches, with the star and the `:name`s filled in.
