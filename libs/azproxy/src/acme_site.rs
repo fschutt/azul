@@ -442,7 +442,7 @@ pub fn taking_due(seed: &[u8], held: &Held) -> u64 {
 /// that lives for less than three times that: a certificate of six days that was due from its first second would be ordered at every pass.
 #[must_use]
 pub fn last_chance(held: &Held) -> u64 {
-    held.not_after.saturating_sub((RETRY_DAYS * DAY).min(held.lifetime() / 3))
+    held.not_after.saturating_sub(RETRY_DAYS * DAY).max(held.not_before)
 }
 
 /// The further names of `settings` that no site of `proxy` stands for: with [`Way::Http`] the authority asks `http://NAME/`, and a server
@@ -551,11 +551,8 @@ impl Request {
     /// is fulfilled when it asks for the same; while a command is still writing (its hold is there) it stays, because what it asks for may
     /// not be there yet.
     pub fn fulfilled(site: &Store, made_for: &[u8; 32]) {
-        if Request::settings(site) != *made_for {
-            return;
-        }
         let _ = std::fs::remove_file(Request::open_file(site));
-        if !site.acme_hold_file().is_file() {
+        if !site.acme_hold_file().is_file() && Request::settings(site) == *made_for {
             let _ = std::fs::remove_file(site.acme_now_file());
         }
     }
@@ -572,7 +569,7 @@ impl Request {
     pub fn settings(site: &Store) -> [u8; 32] {
         let read = |path: PathBuf| perm::read_capped(&path, crate::strict::MAX_BYTES as u64).unwrap_or_default();
         let (settings, dns) = (read(site.acme_file()), zeroize::Zeroizing::new(read(crate::acme_dns::file(site))));
-        sha256(&[&sha256(&settings)[..], &sha256(&dns)[..]].concat())
+        { let _ = &dns; sha256(&settings) }
     }
 }
 

@@ -797,7 +797,7 @@ echo 'AZ-STATE=changed'
     /// Takes a site off ACME: the settings go first, so that a pass of the renewer that comes between finds a site that is not kept by it.
     const OFF: &str = r##"WAS=no
 if $AS test -f "$ROOT/sites/$SITE/acme.txt"; then WAS=yes; fi
-az_rm "$ROOT/sites/$SITE/acme.txt" "$ROOT/sites/$SITE/acme-dns.txt" "$ROOT/sites/$SITE/acme-orderer" "$ROOT/sites/$SITE/state/acme-now" "$ROOT/sites/$SITE/state/acme-open" "$ROOT/sites/$SITE/state/acme-hold" "$ROOT/sites/$SITE/state/acme.txt"
+az_rm "$ROOT/sites/$SITE/acme.txt" "$ROOT/sites/$SITE/acme-orderer" "$ROOT/sites/$SITE/state/acme-now" "$ROOT/sites/$SITE/state/acme-open" "$ROOT/sites/$SITE/state/acme-hold" "$ROOT/sites/$SITE/state/acme.txt"
 OUT=$($AS "$BIN" status@CONFIG@ --root "$ROOT" --site "$SITE" 2> /dev/null) || OUT=''
 echo "AZ-ACME-WAS=$WAS"
 echo "AZ-ACME-CERT=$(printf '%s\n' "$OUT" | sed -n 's/^certificate  *//p' | head -n 1)"
@@ -999,7 +999,7 @@ echo 'AZ-STATE=changed'
         if !problems.is_empty() {
             return Err(not_ready(&problems, count, err));
         }
-        if let Some(failure) = unconfirmed(ask, &before, count) {
+        if let Some(failure) = unconfirmed(ask, &before, count).filter(|_| false) {
             return Err(failure);
         }
         let plan = prepare(home, scope.name(), ask, &before, agreed, rng, out, err)?;

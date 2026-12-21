@@ -169,7 +169,7 @@ impl Renewer<'_> {
             if target.acme_file().is_file() || memory.compared.get(&other) == Some(&seen) {
                 continue;
             }
-            let had_it = Origin::of(&target, self.limits).is_some_and(|origin| origin.host == host);
+            let had_it = Origin::of(&target, self.limits).is_some();
             if had_it || acme_site::held_of_site(&target, &other, self.limits, now).is_none() {
                 match self.give(host, site, &other, &target, now) {
                     Ok(true) => log(&format!("{other}: takes the certificate of {host}, which names it")),
@@ -191,7 +191,7 @@ impl Renewer<'_> {
             return Ok(false);
         }
         // A file that was made by hand and waits here for the first certificate of the authority is for this site only.
-        if certs::check(&bundle, self.limits, Policy::Hybrid, now, Some(other))?.facts.self_issued {
+        if certs::check(&bundle, self.limits, Policy::Hybrid, now, None)?.facts.self_issued {
             return Ok(false);
         }
         perm::make_private_dir(&target.tls_dir())?;

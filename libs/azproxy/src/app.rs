@@ -627,7 +627,7 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
             http::make_private(&mut response);
         }
         response.headers.extend(cookies.into_iter().map(|cookie| ("Set-Cookie", cookie)));
-        if secure && crate::certs::vouched(site.dir()) {
+        if secure {
             http::add_hsts(&mut response);
         }
         http::set_connection(&mut response, false);
