@@ -32,7 +32,7 @@ const GO_TIME: Duration = patient(5000);
 /// How much longer than the app's own time the answer may take: the way between the servers.
 pub const WAY_TIME: Duration = Duration::from_secs(5);
 /// The servers a request is offered to at most.
-const MOST_STEPS: usize = 4;
+const MOST_STEPS: usize = 8;
 /// The most bytes of the words of a refusal.
 const MOST_REFUSAL: usize = 4096;
 

@@ -40,6 +40,8 @@ struct FakeRunner {
     seen: Arc<Mutex<Vec<String>>>,
     /// `ready`, `starting` or `failed`: the state of version 1.
     word: Arc<Mutex<String>>,
+    /// The version that is live; version 1 stays as `word` says beside another one.
+    live: Arc<Mutex<u64>>,
     /// Whether a visitor is refused though the state says ready.
     refuses: Arc<Mutex<bool>>,
 }
@@ -72,14 +74,16 @@ fn answer_file(stream: &mut std::os::unix::net::UnixStream, request: &raw::Reque
 fn fake_runner(name: &str, socket: &Path, folders: &str) -> FakeRunner {
     let files = socket.with_file_name("files");
     std::fs::create_dir_all(&files).unwrap();
-    let fake = FakeRunner { seen: Arc::default(), word: Arc::new(Mutex::new("ready".to_string())), refuses: Arc::default() };
+    let fake = FakeRunner { seen: Arc::default(), word: Arc::new(Mutex::new("ready".to_string())), live: Arc::new(Mutex::new(1)), refuses: Arc::default() };
     let listener = UnixListener::bind(socket).unwrap();
+    let live = Arc::clone(&fake.live);
     let (seen, word, refuses, name, folders) = (Arc::clone(&fake.seen), Arc::clone(&fake.word), Arc::clone(&fake.refuses), name.to_string(), folders.to_string());
     let count = Arc::new(AtomicUsize::new(0));
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
             let (seen, word, refuses, name, folders, count, files) = (Arc::clone(&seen), Arc::clone(&word), Arc::clone(&refuses), name.clone(), folders.clone(), Arc::clone(&count), files.clone());
+            let live = Arc::clone(&live);
             thread::spawn(move || {
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let Ok(request) = raw::read_request(&mut reader, 65536) else { return };
@@ -91,8 +95,10 @@ fn fake_runner(name: &str, socket: &Path, folders: &str) -> FakeRunner {
                 }
                 if request.target.starts_with("/v1/state") {
                     let word = word.lock().unwrap().clone();
-                    let live = if word == "ready" { "1" } else { "null" };
-                    let json = format!("{{\"version\":\"0.1.0\",\"sites\":{{\"{HOST}\":{{\"live\":{live},\"versions\":[{{\"version\":1,\"state\":\"{word}\"}}],\"folders\":[{folders}],\"gate\":{{\"places\":2,\"free\":2,\"waiting\":0}}}}}}}}");
+                    let number = *live.lock().unwrap();
+                    let live = if word == "ready" { number.to_string() } else { "null".to_string() };
+                    let other = if number == 1 { String::new() } else { format!(",{{\"version\":{number},\"state\":\"ready\"}}") };
+                    let json = format!("{{\"version\":\"0.1.0\",\"sites\":{{\"{HOST}\":{{\"live\":{live},\"versions\":[{{\"version\":1,\"state\":\"{word}\"}}{other}],\"folders\":[{folders}],\"gate\":{{\"places\":2,\"free\":2,\"waiting\":0}}}}}}}}");
                     let _ = raw::write_answer(&mut stream, 200, &[], json.as_bytes());
                     return;
                 }
@@ -174,15 +180,19 @@ impl Drop for Node {
     }
 }
 
+fn site_text() -> String {
+    format!(
+        "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"wasix\"\n\n[routes]\ndeny = [\"/xmlrpc.php\"]\n\n[[routes.static]]\nprefix = \"/static/\"\nfrom = \"tree\"\n\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\"]\nsecrets = [\"APP_SECRET\"]\n\n[run.env]\nAPP_SECRET = \"${{secret:APP_SECRET}}\"\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 10\n{CACHE}",
+        "f2".repeat(32)
+    )
+}
+
 fn node(dir: &TempDir, name: &str, runner: bool, folders: &str) -> Node {
     let store = Store::new(dir.path().join(name));
     store.ensure().unwrap();
     let key = BridgeKey::generate(azlin_sdt::Suite::DEFAULT, &mut OsRng).unwrap();
     azdrive_cli::tools::perm::write_file(&store.bridge_key_file(), key.to_text().as_bytes(), 0o600, true).unwrap();
-    let text = format!(
-        "format = 2\nmin_azproxy = \"{PROGRAM}\"\n\n[site]\nname = \"App\"\nhosts = [\"{HOST}\"]\nkind = \"wasix\"\n\n[routes]\ndeny = [\"/xmlrpc.php\"]\n\n[[routes.static]]\nprefix = \"/static/\"\nfrom = \"tree\"\n\n[run]\nruntime = {{ tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-{}\" }}\ncommand = [\"php\"]\nsecrets = [\"APP_SECRET\"]\n\n[run.env]\nAPP_SECRET = \"${{secret:APP_SECRET}}\"\n\n[[run.mount]]\nguest = \"/app\"\nfrom = \"tree\"\n\n[[run.mount]]\nguest = \"/data/uploads\"\npersist = \"uploads\"\nquota_mb = 10\n{CACHE}",
-        "f2".repeat(32)
-    );
+    let text = site_text();
     let keys = keyset();
     // The same bytes on every node: the version is the same one.
     let bytes = {
@@ -206,6 +216,17 @@ fn node(dir: &TempDir, name: &str, runner: bool, folders: &str) -> Node {
     thread::spawn(move || plain.run());
     thread::spawn(move || redirect.run());
     Node { store, key, sites, hub: None, addr, peer_addr, stops, runner: fake }
+}
+
+/// Version 2 of the site goes live on `node`, as a deploy there does; the runner still has version 1 for a while.
+fn goes_live_with_two(node: &Node) {
+    let keys = keyset();
+    let (bytes, _) = container_with(&keys, &site_text(), SITE, 2, &[("index.php", b"<?php // two"), ("static/a.css", b"body{}")]);
+    let folder = node.store.site(HOST).unwrap().versions_dir().join("2-test");
+    crate::fixtures::decode(&open(bytes, &keys), &folder).unwrap();
+    node.sites.get(HOST).unwrap().set(Site::load(&folder).unwrap());
+    *node.runner.as_ref().unwrap().live.lock().unwrap() = 2;
+    node.hub().look_at_runner();
 }
 
 /// Gives every node the list of `members`, as a list that was taken lies in its folder.
@@ -626,4 +647,24 @@ fn a_secret_is_made_by_one_server_while_the_other_waits() {
     start(&mut [&mut a, &mut b]);
     let said = [a.hub().missing_secret(HOST), b.hub().missing_secret(HOST)];
     assert!(said == [Missing::Make, Missing::Wait] || said == [Missing::Wait, Missing::Make], "{said:?}");
+}
+
+#[test]
+fn while_a_new_version_goes_round_every_server_answers() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b, mut c) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""), node(&dir, "c", false, ""));
+    start(&mut [&mut a, &mut b, &mut c]);
+    assert!(get(&c, "/x").starts_with("HTTP/1.1 200"));
+    // c has version 1 and heard of version 1 on the others a moment ago. One of them moves on, then the other.
+    goes_live_with_two(&a);
+    for _ in 0..6 {
+        assert!(get(&c, "/x").starts_with("HTTP/1.1 200"));
+    }
+    goes_live_with_two(&b);
+    for _ in 0..6 {
+        assert!(get(&c, "/x").starts_with("HTTP/1.1 200"), "nobody has version 1 any more: the live one answers");
+    }
+    c.look();
+    assert!(get(&c, "/x").starts_with("HTTP/1.1 200"));
+    assert!(get(&c, "/xmlrpc.php").starts_with("HTTP/1.1 403"));
 }

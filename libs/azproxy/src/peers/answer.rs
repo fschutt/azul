@@ -23,7 +23,7 @@ use super::{
     pass::{run_here, status_of, Refused},
     peer::HANDSHAKE_TIME,
 };
-use crate::{http, limits::Limits, server::Wire};
+use crate::{app::Reach, http, limits::Limits, server::Wire};
 
 /// The seconds a link waits for the next question.
 pub const IDLE_SECONDS: u64 = 60;
@@ -233,8 +233,11 @@ fn admit(hub: &Arc<Hub>, app: &str, text: &str) -> Result<Passed, Refused> {
     if hub.waits_for_database(app).is_some() {
         return Err(not_here());
     }
-    if crate::app::is_denied(&shared, passed.version, &passed.request, hub.now()) {
-        return Err(refused(403, "this path is not public", false));
+    match crate::app::reach(&shared, passed.version, &passed.request, hub.now()) {
+        Reach::Open => {}
+        Reach::Denied => return Err(refused(403, "this path is not public", false)),
+        // It went live with another version a moment ago: the one who asks tries the next server, or asks for whatever is live.
+        Reach::NoVersion => return Err(not_here()),
     }
     if let Some(limits) = shared.get().and_then(|live| live.meta.as_ref().and_then(|meta| meta.run.as_ref().map(|run| run.limits.clone()))) {
         passed.body_cap = passed.body_cap.min(limits.body_mb.saturating_mul(1024 * 1024));

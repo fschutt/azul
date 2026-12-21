@@ -679,7 +679,8 @@ fn a_path_that_the_version_that_runs_keeps_from_visitors_is_denied_whoever_asks(
     let dir = TempDir::new("app-denied");
     let shared = Shared::new(Some(version(&dir, 1)));
     let asked = |target: &str| raw::read_request(&mut Cursor::new(format!("GET {target} HTTP/1.1\r\nHost: {HOST}\r\n\r\n")), 4096).unwrap();
-    assert!(is_denied(&shared, None, &asked("/xmlrpc.php"), 100) && is_denied(&shared, Some(1), &asked("/xmlrpc.php?a=1"), 100));
-    assert!(!is_denied(&shared, None, &asked("/index.php"), 100) && !is_denied(&shared, Some(1), &asked("/any/page"), 100));
-    assert!(is_denied(&shared, Some(9), &asked("/index.php"), 100), "a version that nobody is shown");
+    let reach = |version: Option<u64>, target: &str| reach(&shared, version, &asked(target), 100);
+    assert_eq!([reach(None, "/xmlrpc.php"), reach(Some(1), "/xmlrpc.php?a=1"), reach(Some(1), "/%78mlrpc.php")], [Reach::Denied; 3]);
+    assert_eq!([reach(None, "/index.php"), reach(Some(1), "/any/page")], [Reach::Open; 2]);
+    assert_eq!([reach(Some(9), "/index.php"), reach(Some(9), "/xmlrpc.php")], [Reach::NoVersion; 2], "a version that nobody is shown");
 }

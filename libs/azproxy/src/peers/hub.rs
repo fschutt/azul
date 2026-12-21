@@ -473,6 +473,11 @@ impl Hub {
         }
         let turn = self.turn.fetch_add(1, Ordering::Relaxed);
         let mut found: Vec<Step> = choose::order(&offers, turn).into_iter().map(|at| steps[at].clone()).collect();
+        // A server that said it has this version may have gone live with another one since. Then that one is better than no answer.
+        if !apart {
+            let any: Vec<Step> = found.iter().filter_map(|step| match step { Step::There { peer, exact: true } => Some(Step::There { peer: Arc::clone(peer), exact: false }), _ => None }).collect();
+            found.extend(any);
+        }
         // The runner may know more than the last look at it: it is asked before a visitor is turned away.
         if may(None) && self.runner.exists() && !found.iter().any(|step| matches!(step, Step::Here)) {
             found.push(Step::Here);

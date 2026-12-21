@@ -696,19 +696,33 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     relayed.whole
 }
 
-/// Whether the version of the site of `shared` that runs a request (`version`, or the live one) keeps its path from visitors. A server that
-/// passed the request looked at its own version, which may be another one. A path of `preview_only` is open to a visitor with a preview link.
+/// How a path stands in the version of a site that is to run a request for another server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    Open,
+    /// The version keeps the path from visitors.
+    Denied,
+    /// This server shows no such version to anybody (any more).
+    NoVersion,
+}
+
+/// How the path of `request` stands in the version `version` (or the live one) of the site of `shared`. A server that passed the request
+/// looked at its own version, which may be another one. A path of `preview_only` is open to a visitor with a preview link.
 #[must_use]
-pub fn is_denied(shared: &Shared, version: Option<u64>, request: &raw::Request, now: u64) -> bool {
+pub fn reach(shared: &Shared, version: Option<u64>, request: &raw::Request, now: u64) -> Reach {
     let picture = shared.picture();
     let mut all: Vec<Arc<Site>> = shared.get().into_iter().collect();
     all.extend(picture.split.iter().flat_map(|split| [Arc::clone(&split.new), Arc::clone(&split.old)]));
     all.extend(picture.previews.iter().map(|preview| Arc::clone(&preview.site)));
-    let Some(site) = all.iter().find(|site| version.is_none_or(|version| site.version == version)) else { return true };
-    let Ok(probe) = http::parse(format!("GET {} HTTP/1.1\r\nHost: x", request.target).as_bytes()) else { return true };
-    matches!(site.route(&probe.path, probe.query.as_deref()), FileRoute::Denied(_)) && !(site.preview_only(&probe.path) && rollout::holds_preview(shared, request.header("Cookie"), now))
+    let Some(site) = all.iter().find(|site| version.is_none_or(|version| site.version == version)) else { return Reach::NoVersion };
+    let Ok(probe) = http::parse(format!("GET {} HTTP/1.1\r\nHost: x", request.target).as_bytes()) else { return Reach::Denied };
+    let denied = matches!(site.route(&probe.path, probe.query.as_deref()), FileRoute::Denied(_));
+    if denied && !(site.preview_only(&probe.path) && rollout::holds_preview(shared, request.header("Cookie"), now)) {
+        Reach::Denied
+    } else {
+        Reach::Open
+    }
 }
-
 
 /// Asks the app for a new page of `key` in a thread of its own, with the request of this visitor and no body, and keeps the answer when it
 /// may be kept. At most one runs for a key at a time ([`Look::Stale`] says which request starts it).
