@@ -4,6 +4,7 @@ use crate::{
     op::{Kind, Owner, Place, Value},
     session::Pace,
     sim::{body, tick, Rng, World},
+    state::Role,
     Attrs, Node,
 };
 
@@ -25,6 +26,7 @@ fn run(seed: u64, people: u8, steps: u64, chaos: bool) -> [u64; 3] {
             page: 2 + rng.below(12) as usize,
         });
     }
+    let roles = chaos && seed % 3 == 0;
     let loud = TRACE.with(std::cell::Cell::get);
     for step in 0..steps {
         let site = rng.below(u64::from(people)) as usize;
@@ -34,7 +36,17 @@ fn run(seed: u64, people: u8, steps: u64, chaos: bool) -> [u64; 3] {
             println!("-- {step}: site {site}, {what}, line {}; {}", w.replica(site).line(), w.trace.join("; "));
             w.trace.clear();
         }
+        if rng.one_in(40) {
+            w.check_snapshot(site);
+        }
+        // Whoever may not write waits; what they typed before that waits with them.
+        if roles && site > 0 && rng.one_in(60) {
+            let role = [Role::Edit, Role::Edit, Role::View, Role::Comment, Role::None][rng.below(5) as usize];
+            w.change_role(site, role);
+            tick(&mut w.sites[site]);
+        }
         match what {
+            0..=54 if !w.may_edit(site) || w.replica(site).role() < Role::Edit => {}
             0..=54 => w.edit(site),
             55..=94 => {
                 tick(&mut w.sites[site]);

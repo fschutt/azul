@@ -550,8 +550,12 @@ impl World {
             // slides and objects
             75..=86 => self.edit_slides(site, now, goes_on),
             87..=91 => {
+                let others = self.words_of_others(site);
                 let undone = self.sites[site].session.replica.undo(now);
                 if undone {
+                    let left = self.words_of_others(site);
+                    let lost: Vec<&char> = others.difference(&left).collect();
+                    assert!(lost.is_empty(), "undo took away what others wrote: {lost:?}");
                     self.after_undo(site);
                 }
             }
@@ -562,6 +566,57 @@ impl World {
             94..=96 => self.edit_comments(site, now),
             _ => self.edit_whole(site, now),
         }
+    }
+
+    /// What other sessions wrote and this copy shows, in the document or beside a field.
+    fn words_of_others(&self, site: usize) -> BTreeSet<char> {
+        let mine = self.replica(site).me();
+        let state = self.replica(site).state();
+        let mut out = BTreeSet::new();
+        for (_, seq) in state.places.iter().filter(|(p, _)| state.ancestors(p.owner).into_iter().all(|i| state.shows(i))) {
+            for span in seq.iter().filter(|s| s.shown && s.id.actor != mine) {
+                if let crate::seq::Stuff::Text(t) = &span.stuff {
+                    out.extend(t.chars());
+                }
+            }
+        }
+        for ((owner, _), writes) in &state.regs {
+            if state.ancestors(*owner).into_iter().all(|i| state.shows(i)) {
+                let (shown, beside) = state.pick(writes);
+                let seen = shown.into_iter().chain(beside).filter_map(|ix| writes.get(ix));
+                seen.filter(|w| w.id.actor != mine).for_each(|w| out.extend(words(&w.value).chars()));
+            }
+        }
+        out
+    }
+
+    /// What this copy would be after a start from its own snapshot: the same.
+    pub(crate) fn check_snapshot(&self, site: usize) {
+        let settled = self.replica(site).settled();
+        let bytes = settled.encode();
+        let again = crate::state::State::decode(&bytes).expect("its own bytes read");
+        assert!(again.encode() == bytes, "site {site}: other bytes after a start");
+        assert!(
+            crate::model::read(&again, Owner::Root) == crate::model::read(settled, Owner::Root),
+            "site {site}: another document after a start: {}",
+            difference(&again, settled)
+        );
+        for seq in settled.places.values().chain(self.replica(site).state().places.values()) {
+            assert!(seq.in_order(), "site {site}: a sequence is out of order");
+        }
+    }
+
+    /// Somebody may only read, or only comment, for a while. (The first one always manages.)
+    pub(crate) fn change_role(&mut self, site: usize, role: Role) {
+        let mut s = self.shared.borrow_mut();
+        let mut entry = s.members.entries.last().expect("members").clone();
+        entry.insert(person(site as u8), role);
+        s.members.entries.push(entry);
+    }
+
+    pub(crate) fn may_edit(&self, site: usize) -> bool {
+        let s = self.shared.borrow();
+        s.members.entries.last().and_then(|e| e.get(&person(site as u8))).is_some_and(|r| *r >= Role::Edit)
     }
 
     /// Every character this session typed that does not show now was taken back or removed. Undo hides
@@ -835,6 +890,9 @@ impl World {
         }
         for s in &mut self.sites {
             s.files.fail = false;
+        }
+        for site in (1..self.sites.len()).filter(|s| !self.may_edit(*s)).collect::<Vec<_>>() {
+            self.change_role(site, Role::Edit);
         }
         for round in 0..400 {
             self.shared.borrow_mut().now += 5_000;

@@ -386,6 +386,11 @@ impl Replica {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn role(&self) -> Role {
+        self.role
+    }
+
     pub(crate) fn set_role(&mut self, role: Role) {
         self.role = role;
     }
