@@ -4524,6 +4524,8 @@ fn prepare_layout_context<'a, T: ParsedFontTrait>(
     // 2.2 10.5): its used height is only a placeholder until its content is
     // laid out, never a height its children's percentages resolve against.
     let height_is_auto = super::sizing::height_is_auto_for_children(
+        ctx.styled_dom,
+        dom_id,
         node.formatting_context,
         warm.computed_style.height.as_ref(),
         cb.height.is_definite(),
