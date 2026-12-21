@@ -517,7 +517,7 @@ fn finish(s: &mut MeetState, info: &mut CallbackInfo, done: Done) {
     let root = data_tree::files_root();
     let done = finished(&meeting, result, root.is_some());
     if let (Some(root), Some(file)) = (root, done.file) {
-        store::save(info, root, vec![file]);
+        store::save(info, root, vec![file.into()]);
     }
     // A model of this device that could not write: the notes are the key sentences, and the room's view says why (a provider's reason
     // is shown instead when there is one: a run has one engine).

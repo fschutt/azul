@@ -18,7 +18,10 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard, PoisonError,
+    },
 };
 
 use azul::{
@@ -491,9 +494,13 @@ extern "C" fn save_thread(_init: RefAny, mut sender: ThreadSender, _receiver: Th
             std::mem::take(&mut q.files)
         };
         let mut outcomes = Vec::with_capacity(files.len());
-        for (root, key, bytes) in files {
+        for (root, file) in files {
             let drive = LocalDrive::new(root);
-            outcomes.extend(run_jobs(&drive, vec![FileJob::Put { key, bytes }]));
+            let done = run_jobs(&drive, vec![FileJob::Put { key: file.key, bytes: file.bytes }]);
+            if let Some((written, number)) = file.written.filter(|_| done.iter().all(|outcome| outcome.error().is_none())) {
+                written.fetch_max(number, Ordering::AcqRel);
+            }
+            outcomes.extend(done);
         }
         let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
             on_saved,
@@ -517,21 +524,35 @@ extern "C" fn on_saved(_data: RefAny, mut msg: RefAny, _info: CallbackInfo) -> U
     Update::DoNothing
 }
 
-/// A file waiting to be written: the data root, the key, the bytes.
-type Pending = (PathBuf, String, Vec<u8>);
+/// A file to write into the data tree.
+pub struct File {
+    pub key: String,
+    pub bytes: Vec<u8>,
+    /// Told once it is on the disk: the number of this write goes there (the newest counts, an older one of the same file is in it).
+    pub written: Option<(Arc<AtomicU64>, u64)>,
+}
+
+impl From<(String, Vec<u8>)> for File {
+    fn from((key, bytes): (String, Vec<u8>)) -> File {
+        File { key, bytes, written: None }
+    }
+}
+
+/// A file waiting to be written, and the data root it goes to.
+type Pending = (PathBuf, File);
 
 /// Queues `files` under `root` behind what waits already; a file queued again replaces its older
 /// bytes (one write, the newer bytes, in the newer place).
-fn enqueue(queue: &mut Vec<Pending>, root: &Path, files: Vec<(String, Vec<u8>)>) {
-    for (key, bytes) in files {
-        queue.retain(|(r, k, _)| !(r == root && *k == key));
-        queue.push((root.to_path_buf(), key, bytes));
+fn enqueue(queue: &mut Vec<Pending>, root: &Path, files: Vec<File>) {
+    for file in files {
+        queue.retain(|(r, waiting)| !(r == root && waiting.key == file.key));
+        queue.push((root.to_path_buf(), file));
     }
 }
 
 /// Writes `files` (key, bytes) into the data tree at `root` on an azul Thread: queued, and a
 /// thread started when none runs.
-pub fn save(info: &mut CallbackInfo, root: &Path, files: Vec<(String, Vec<u8>)>) {
+pub fn save(info: &mut CallbackInfo, root: &Path, files: Vec<File>) {
     if files.is_empty() {
         return;
     }
@@ -805,17 +826,17 @@ mod tests {
     fn a_file_saved_again_before_the_thread_writes_it_is_written_once_with_the_newer_bytes() {
         let root = PathBuf::from("/data");
         let mut queue = Vec::new();
-        enqueue(&mut queue, &root, vec![(String::from("meet/a/chat.jsonl"), b"1".to_vec())]);
-        enqueue(&mut queue, &root, vec![(String::from("meet/settings.json"), b"s".to_vec())]);
-        enqueue(&mut queue, &root, vec![(String::from("meet/a/chat.jsonl"), b"12".to_vec())]);
+        enqueue(&mut queue, &root, vec![(String::from("meet/a/chat.jsonl"), b"1".to_vec()).into()]);
+        enqueue(&mut queue, &root, vec![(String::from("meet/settings.json"), b"s".to_vec()).into()]);
+        enqueue(&mut queue, &root, vec![(String::from("meet/a/chat.jsonl"), b"12".to_vec()).into()]);
         let keys: Vec<(&str, &[u8])> =
-            queue.iter().map(|(_, k, b)| (k.as_str(), b.as_slice())).collect();
+            queue.iter().map(|(_, file)| (file.key.as_str(), file.bytes.as_slice())).collect();
         assert_eq!(
             keys,
             vec![("meet/settings.json", &b"s"[..]), ("meet/a/chat.jsonl", &b"12"[..])],
             "the older bytes are dropped, the newer go last"
         );
-        enqueue(&mut queue, &PathBuf::from("/other"), vec![(String::from("meet/settings.json"), b"o".to_vec())]);
+        enqueue(&mut queue, &PathBuf::from("/other"), vec![(String::from("meet/settings.json"), b"o".to_vec()).into()]);
         assert_eq!(queue.len(), 3, "the same key under another root is another file");
     }
 
