@@ -100,7 +100,7 @@ fn a_message_about_a_job_opens_only_for_its_box_its_signer_and_its_time() {
     assert_eq!((opened.op.as_str(), opened.job.as_str(), opened.offset), ("attach", "abc-defg-hij", 1234));
     assert_eq!(opened, control);
     // the signature of a job is no signature of a message: the domains differ
-    let as_job = sign(&submitter, &Body { signer: control.signer.clone(), target: control.target.clone(), tree: tree(), spec: "x".to_string(), nonce: control.nonce.clone(), issued: NOW, expires: NOW + 300, detach: false }).unwrap();
+    let as_job = sign(&submitter, &Body { signer: control.signer.clone(), target: control.target.clone(), tree: tree(), spec: "x".to_string(), nonce: control.nonce.clone(), issued: NOW, expires: NOW + 300, detach: false, sealed: None }).unwrap();
     let swapped = json!({"v": 1, "body": hex(&control.to_bytes()), "sig": as_job["sig"]});
     assert!(open_control(&swapped, &device, &boxed.id_hex(), &submitter.id_hex(), NOW).is_err());
     // another connection, another box, a message that ran out

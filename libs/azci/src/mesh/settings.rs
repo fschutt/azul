@@ -58,6 +58,8 @@ pub const LEAST_PORT: u16 = 1024;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub disk_max_mb: Option<u64>,
+    /// `[disk] keep_free_mb`: how much of the disk stays free (`disk_guard.rs`).
+    pub disk_keep_free_mb: Option<u64>,
     pub relay: Option<String>,
     pub request_minutes: Option<u64>,
     /// `[mesh] notify`: false keeps the window from posting a system notification when a machine wants to join.
@@ -200,6 +202,11 @@ pub fn parse(text: &str, name: &str) -> Settings {
         match disk.get("max_mb").map(toml::Value::as_integer) {
             Some(Some(mb)) if mb > 0 => settings.disk_max_mb = Some(mb as u64),
             Some(_) => eprintln!("AzCI: {name}: [disk] max_mb must be a whole number of MiB above 0, ignored"),
+            None => {}
+        }
+        match disk.get("keep_free_mb").map(toml::Value::as_integer) {
+            Some(Some(mb)) if mb >= 0 => settings.disk_keep_free_mb = Some(mb as u64),
+            Some(_) => eprintln!("AzCI: {name}: [disk] keep_free_mb must be a whole number of MiB, ignored"),
             None => {}
         }
     }

@@ -14,7 +14,8 @@
 //! id that iroh proved), the signer, that the job is for THIS box (a job signed for one box is no job for another), the
 //! time (at most 10 minutes valid, 60 seconds of clock skew), and that the nonce is new (it is kept on disk, so a restart
 //! of the box does not let a job in a second time). The tree hash covers the workflow's files too: a changed file is a
-//! different job and needs a new signature. The spec names no secret and the box gets none.
+//! different job and needs a new signature. The spec names no secret; the
+//! ones a job is given come sealed beside it, and the body names their digest.
 
 use crate::fsio::write_private;
 use std::{
@@ -32,6 +33,7 @@ use super::{
     devices::{Device, ROLE_FOUNDER, ROLE_MEMBER},
     keys::{self, Identity, DOMAIN_CONTROL, DOMAIN_JOB, MAX_SIG_BYTES},
     limits::*,
+    seal::Sealed,
     util::{hex, s, unhex},
 };
 
@@ -52,6 +54,8 @@ pub struct Body {
     pub expires: u64,
     /// The box lets the job go on when the connection ends, and answers `attach` for it.
     pub detach: bool,
+    /// The secrets that come sealed beside the job: the key they are sealed to and their digest (see `seal.rs`).
+    pub sealed: Option<Sealed>,
 }
 
 impl Body {
@@ -62,6 +66,9 @@ impl Body {
         });
         if self.detach {
             value["detach"] = json!(true);
+        }
+        if let Some(sealed) = &self.sealed {
+            value["sealed"] = json!({"key": sealed.key, "digest": sealed.digest});
         }
         serde_json::to_vec(&value).unwrap_or_default()
     }
@@ -82,6 +89,13 @@ impl Body {
             issued: number("issued")?,
             expires: number("expires")?,
             detach: value.get("detach").and_then(Value::as_bool).unwrap_or(false),
+            sealed: match value.get("sealed") {
+                None => None,
+                Some(part) => Some(Sealed {
+                    key: part.get("key").and_then(Value::as_str).ok_or("the secrets of the job name no key")?.to_string(),
+                    digest: part.get("digest").and_then(Value::as_str).ok_or("the secrets of the job name no digest")?.to_string(),
+                }),
+            },
         })
     }
 }
@@ -104,6 +118,7 @@ pub fn new_body(identity: &Identity, target: &str, tree: &str, spec: &str, now: 
         issued: now,
         expires: now + JOB_VALID_S,
         detach: false,
+        sealed: None,
     })
 }
 
@@ -176,6 +191,8 @@ pub struct Control {
     pub job: String,
     /// For `attach`: the byte of the log to begin at.
     pub offset: u64,
+    /// For `attach`: the log comes once a second and compressed, not as it is written.
+    pub pack: bool,
     pub nonce: String,
     pub issued: u64,
     pub expires: u64,
@@ -188,11 +205,14 @@ pub fn valid_job_code(code: &str) -> bool {
 
 impl Control {
     pub fn to_bytes(&self) -> Vec<u8> {
-        serde_json::to_vec(&json!({
+        let mut value = json!({
             "v": 1, "signer": self.signer, "target": self.target, "op": self.op, "job": self.job, "offset": self.offset,
             "nonce": self.nonce, "issued": self.issued, "expires": self.expires,
-        }))
-        .unwrap_or_default()
+        });
+        if self.pack {
+            value["pack"] = json!(true);
+        }
+        serde_json::to_vec(&value).unwrap_or_default()
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Control, String> {
@@ -208,6 +228,7 @@ impl Control {
             op: text("op")?,
             job: text("job")?,
             offset: number("offset")?,
+            pack: value.get("pack").and_then(Value::as_bool).unwrap_or(false),
             nonce: text("nonce")?,
             issued: number("issued")?,
             expires: number("expires")?,
@@ -223,6 +244,7 @@ pub fn new_control(identity: &Identity, target: &str, op: &str, job: &str, offse
         op: op.to_string(),
         job: job.to_string(),
         offset,
+        pack: op == "attach",
         nonce: hex(&super::pair::nonce()?),
         issued: now,
         expires: now + JOB_VALID_S,

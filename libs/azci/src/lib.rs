@@ -70,9 +70,15 @@ mod lanes;
 mod lan;
 mod bundled;
 mod dircache;
+mod disk_guard;
+mod ci_ask;
+mod ci_box;
 mod ci_cache;
 mod ci_files;
+mod ci_log;
+mod ci_remote;
 mod ci_run;
+mod ci_secrets;
 mod ci_watch;
 mod https;
 mod keychain;
@@ -446,6 +452,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "trace" => return trace_cmd::command(&store, rest),
         "job" => return job_run::command(&store, rest),
         "regress" => return regress::command(&store, rest),
+        ci_box::VERB => ci_box::supervise(&store, &job_named(&store, rest)?)?,
         "__supervise" => runner::supervise(&store, &job_named(&store, rest)?)?,
         "__remote" => remote::follow(&store, &job_named(&store, rest)?)?,
         "-V" | "--version" => say(&format!("azci {}", update::build())),
@@ -620,10 +627,6 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
     if node.is_none() && native_linux::is_step(&run.spec.command) {
         native_linux::Place::of(store).admit(&native_linux::Step::parse(&run.spec.command)?)?;
     }
-    let wanted = &run.wanted;
-    if node.is_some() && (!wanted.names.is_empty() || wanted.repository.is_some() || wanted.environment.is_some() || wanted.store.is_some()) {
-        return Err("no secret goes to another machine: the mesh sends none (see the note M-PQ). Run the job here, or take the secret out of the job".to_string());
-    }
     let here = std::env::current_dir().map_err(|e| format!("this folder: {e}"))?;
     let (config, config_notes) = agentcfg::Config::load(&store.root);
     for note in &config_notes {
@@ -641,7 +644,8 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
     let checkout = runner::checkout_root()?;
     github::add(&mut run.spec.variables, &checkout);
     run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
-    let secrets = secrets_of(&run.wanted, "local")?;
+    // a job on another machine is the runner of that name; its secrets travel sealed to a key made for this one job
+    let secrets = secrets_of(&run.wanted, node.unwrap_or("local"))?;
     let copy = |work: &Path| runner::copy_checkout(&checkout, work);
     let job = match node {
         None => {
@@ -658,7 +662,7 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
     }
     match node {
         None => runner::launch(store, &job, &secrets)?,
-        Some(_) => remote::launch(store, &job)?,
+        Some(_) => remote::launch(store, &job, &secrets)?,
     }
     if intent.is_some() {
         jobhook::spawn_supervisor(store, &job)?;
@@ -813,8 +817,16 @@ fn on_nodes(store: &Store, names: &[String], via: Option<nodes::Via>, args: &[St
         return Err("only split takes several --node".to_string());
     };
     let picked = nodes::pick(name, nodes::resolve(store, name)?, via)?;
-    if !matches!(picked, nodes::Resolved::Here) && args.first().is_some_and(|a| a == "run") && args.get(1).is_some_and(|a| is_ci_form(a)) {
-        return Err("--node goes with a command (azci run --node NAME -- 'cargo test'): the jobs of ci:EVENT and of a workflow file start on this machine".to_string());
+    if args.first().is_some_and(|a| a == "run") && args.get(1).is_some_and(|a| is_ci_form(a)) {
+        // the jobs of a run go to that machine only; without --node they go to every member of the network
+        let node = match &picked {
+            nodes::Resolved::Here => "here".to_string(),
+            nodes::Resolved::Mesh(name) => name.clone(),
+            _ => return Err(format!("{name} is no member of the network: the jobs of ci:EVENT and of a workflow file go to members (azci join on that machine)")),
+        };
+        let mut args = args[1..].to_vec();
+        args.extend(["--node".to_string(), node]);
+        return run_form(store, &args).map(Some);
     }
     match picked {
         nodes::Resolved::Here => Ok(None),

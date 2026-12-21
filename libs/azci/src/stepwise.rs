@@ -16,6 +16,8 @@ use crate::{
 /// The folder the steps carry on: a job that is made and never started.
 pub struct Workspace {
     pub job: Job,
+    /// The packed secrets of the job: each step gets them over the standard input of its shell. They are in no file.
+    pub secrets: azlin_secrets::Zeroizing<Vec<u8>>,
 }
 
 /// What one step did.
@@ -74,7 +76,7 @@ impl Workspace {
         let mut state = State::new(Status::Running);
         state.started_ms = now_ms();
         let _ = job.write_state(&state);
-        Ok(Workspace { job })
+        Ok(Workspace { job, secrets: azlin_secrets::Zeroizing::new(Vec::new()) })
     }
 
     pub fn work(&self) -> std::path::PathBuf {
@@ -116,7 +118,7 @@ impl Workspace {
         let before = scan(&job.work());
         // `ci cancel` looks here for the guest that is going
         let _ = fs::write(self.job.dir.join("current"), job.code.to_string());
-        runner::launch(store, &job, &[])?;
+        runner::launch(store, &job, &self.secrets)?;
         let mut limited = false;
         let state = match limit_s {
             None => runner::wait(&job),

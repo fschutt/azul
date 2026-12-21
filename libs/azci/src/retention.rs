@@ -156,6 +156,10 @@ pub fn sweep(store: &Store, policy: &Policy, at: u64) -> Swept {
     let mut failed_seen = 0;
     for job in store.jobs() {
         let Some(failed) = ended(&job, at) else { continue };
+        // the machine that sent it has not fetched its files yet
+        if crate::ci_box::waits(&job, at) {
+            continue;
+        }
         let log = job.log_bytes();
         if log > 0 {
             logs.push((job.clone(), log));
@@ -203,6 +207,20 @@ pub fn sweep(store: &Store, policy: &Policy, at: u64) -> Swept {
         }
     }
     swept
+}
+
+/// The disk is low: the files of finished jobs go, the oldest first, until `bytes` are free or none is left. With `[storage] when_full =
+/// "fail"` they stay. The line says what went.
+pub fn free_up(store: &Store, bytes: u64) -> Option<String> {
+    let (mut policy, _) = Policy::load(store);
+    if policy.when_full == WhenFull::Fail {
+        return None;
+    }
+    let at = now_ms();
+    let held: u64 = store.jobs().iter().filter(|job| ended(job, at).is_some()).map(held_by).sum();
+    policy.max_bytes = policy.max_bytes.min(held.saturating_sub(bytes));
+    let swept = sweep(store, &policy, at);
+    (swept.folders + swept.logs > 0).then(|| format!("removed {} job folders and {} logs of finished jobs, {}", swept.folders, swept.logs, crate::textfmt::size(swept.bytes + swept.log_bytes)))
 }
 
 /// What every start of azci does: the sweep once a minute, with a line on stderr when it removed folders.

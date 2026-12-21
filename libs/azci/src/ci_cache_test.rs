@@ -33,6 +33,7 @@ fn entry(id: &str, needs: &[&str]) -> Entry {
         cacheable: true,
         reads: Reads::Whole,
         print: None,
+        secrets: Vec::new(),
     }
 }
 

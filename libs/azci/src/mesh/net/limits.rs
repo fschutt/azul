@@ -92,6 +92,10 @@ pub const FIND_BOX: Duration = Duration::from_secs(25);
 pub const MAX_CANDIDATES: usize = 8;
 /// How often the log of a running job is looked at.
 pub const LOG_POLL: Duration = Duration::from_millis(150);
+/// How often the log of a job goes to a machine that asked for it compressed.
+pub const PACK_EVERY: Duration = Duration::from_secs(1);
+/// How long the machine with a job of a workflow run may stay silent before the run counts it as lost.
+pub const CI_GIVE_UP: Duration = Duration::from_secs(180);
 /// The longest a job may run on a box, in seconds. A longer job is cancelled and said so.
 pub const MAX_JOB_S: u64 = 6 * 3600;
 /// The largest file of a release of azci: a static program is 35 MB today.

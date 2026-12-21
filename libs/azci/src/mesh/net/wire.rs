@@ -1,5 +1,5 @@
 //! The frames on a stream of the mesh, and nothing else: `[kind u8][length u32 big endian][payload]`. Kind 1 is one JSON
-//! message (a request, an answer, a signed job), kind 2 is a piece of a job's log. Both are capped: a peer that sends more
+//! message (a request, an answer, a signed job), kind 2 is a piece of a job's log, kind 3 such a piece compressed. All are capped: a peer that sends more
 //! than the cap gets the stream closed and an error, never a crash. Peer input is never unwrapped.
 
 use iroh::endpoint::{RecvStream, SendStream};
@@ -9,6 +9,10 @@ use super::{limits::*, util::s};
 
 const KIND_JSON: u8 = 1;
 const KIND_LOG: u8 = 2;
+/// A piece of a log, compressed with zstd.
+const KIND_PACKED: u8 = 3;
+/// The most bytes of a log in one compressed piece. The receiver makes room for so many and no more.
+pub const PACKED_CHUNK: usize = 256 << 10;
 
 /// What arrived on a stream.
 #[derive(Debug)]
@@ -42,6 +46,27 @@ pub async fn send_log(send: &mut SendStream, bytes: &[u8]) -> Result<(), String>
     Ok(())
 }
 
+/// Sends a piece of a log compressed: what does not get smaller goes as it is.
+pub async fn send_log_packed(send: &mut SendStream, bytes: &[u8]) -> Result<(), String> {
+    for piece in bytes.chunks(PACKED_CHUNK) {
+        match pack(piece) {
+            Some(small) => send_frame(send, KIND_PACKED, &small, PACKED_CHUNK).await?,
+            None => send_log(send, piece).await?,
+        }
+    }
+    Ok(())
+}
+
+/// `piece` compressed, when that makes it smaller.
+pub fn pack(piece: &[u8]) -> Option<Vec<u8>> {
+    zstd::bulk::compress(piece, 3).ok().filter(|small| small.len() < piece.len())
+}
+
+/// A compressed piece as it was. More than [`PACKED_CHUNK`] bytes are refused before they are written.
+pub fn unpack(small: &[u8]) -> Result<Vec<u8>, String> {
+    zstd::bulk::decompress(small, PACKED_CHUNK).map_err(|e| format!("a compressed log message: {e}"))
+}
+
 /// The next frame. An error is a closed stream, a frame over its cap or a message that is no JSON.
 pub async fn recv_frame(recv: &mut RecvStream) -> Result<Frame, String> {
     let mut head = [0u8; 5];
@@ -64,6 +89,14 @@ pub async fn recv_frame(recv: &mut RecvStream) -> Result<Frame, String> {
             recv.read_exact(&mut bytes).await.map_err(s)?;
             Ok(Frame::Log(bytes))
         }
+        KIND_PACKED => {
+            if len > PACKED_CHUNK {
+                return Err(format!("a compressed log message of {len} bytes is over the cap of {PACKED_CHUNK} bytes"));
+            }
+            let mut bytes = vec![0u8; len];
+            recv.read_exact(&mut bytes).await.map_err(s)?;
+            unpack(&bytes).map(Frame::Log)
+        }
         other => Err(format!("a frame of kind {other}, which this AzCI does not know")),
     }
 }
@@ -80,3 +113,7 @@ pub async fn recv_json(recv: &mut RecvStream) -> Result<Value, String> {
 pub fn text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
     value.get(key).and_then(Value::as_str).ok_or_else(|| format!("the message has no text {key:?}"))
 }
+
+#[cfg(test)]
+#[path = "wire_test.rs"]
+mod tests;

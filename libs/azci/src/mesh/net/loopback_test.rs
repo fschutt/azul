@@ -681,7 +681,7 @@ fn local_job(name: &str, node: &str, command: &str, text: &str) -> (Store, Job, 
 }
 
 fn setup_of(home: Home, identity: Identity, give_up: Duration) -> Setup {
-    Setup { home, identity, relay: None, lan: Lan::Off, give_up, alone_wait: crate::fsio::LOCK_GRACE }
+    Setup { home, identity, relay: None, lan: Lan::Off, give_up, alone_wait: crate::fsio::LOCK_GRACE, secrets: azlin_secrets::Zeroizing::new(Vec::new()) }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

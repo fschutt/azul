@@ -368,6 +368,7 @@ pub fn prepare(
     spec: &Spec,
     fill: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Job, String> {
+    crate::disk_guard::admit(store)?;
     crate::retention::admit(store)?;
     let job = store.create(spec).map_err(|e| format!("new job: {e}"))?;
     match fill(&job.work()) {
@@ -615,7 +616,14 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
                 channel.event_at(Event { t_ms: now_ms(), kind: Kind::Start, value: 0, program: program.clone() });
                 Sampler::start(child.id(), &job.work(), Duration::from_millis(config.interval_ms), channel.clone())
             });
+            let mut disk = crate::disk_guard::Watch::start(store);
             let outcome = loop {
+                if let Some(why) = disk.full() {
+                    eprintln!("AzCI: {why}");
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break (Status::Failed, None);
+                }
                 if job.cancel_requested() {
                     let _ = child.kill();
                     let _ = child.wait();

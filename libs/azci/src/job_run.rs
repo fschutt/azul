@@ -468,6 +468,7 @@ impl Exec for GuestExec<'_> {
     }
 
     fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String> {
+        let _weave = crate::ci_log::Weave::start(self.store, &self.workspace.job);
         let run = self.workspace.run_step_limited(self.store, command, &self.like, limit_s)?;
         let exit = run.exit.or(run.passed.then_some(0));
         self.last = Some((run.code, exit));
@@ -483,6 +484,8 @@ impl Exec for GuestExec<'_> {
         let (job, exit) = self.last.take().map_or((None, None), |(job, exit)| (Some(job), exit));
         let line = StepLine { number: report.number, state: report.state.word().to_string(), ms: report.ms, exit, job, label: report.label.clone() };
         let _ = follow::append_step(&self.workspace.job, &line);
+        let reason = if report.reason.is_empty() { String::new() } else { format!(": {}", report.reason) };
+        crate::ci_log::line(&self.workspace.job, &format!("step {} {}: {}, {}{reason}", report.number, report.label, report.state.word(), crate::clock::seconds(report.ms)));
     }
 }
 
@@ -672,11 +675,11 @@ fn wrapper_text(arch: Arch, job_env: &[(String, String)], number: usize, interpr
     text.push_str(&export::prelude(arch));
     text.push_str("AZCI_ROOT=\"$PWD\"\n");
     for (key, value) in job_env {
-        text.push_str(&format!("export {key}={}\n", shell::quote(value)));
+        text.push_str(&format!("export {key}={}\n", crate::ci_secrets::shell_value(value)));
     }
     text.push_str("azci_carry\n( ");
     for (key, value) in env {
-        text.push_str(&format!("export {key}={}; ", shell::quote(value)));
+        text.push_str(&format!("export {key}={}; ", crate::ci_secrets::shell_value(value)));
     }
     if let Some(dir) = dir {
         text.push_str(&format!("cd {} && ", shell::quote(dir)));
@@ -1602,6 +1605,8 @@ struct ReadAsk<'a> {
     cell: Option<&'a str>,
     unknown: Unknown,
     root: &'a Path,
+    /// The names of the secrets that the job is given.
+    secrets: &'a [String],
 }
 
 /// Reads the file and plans the job. `facts` are what is known about the run besides the file: the outputs of the restore steps
@@ -1613,6 +1618,7 @@ fn read_plan(ask: &ReadAsk<'_>, facts: &[(String, String)], say_cells: bool) -> 
     }
     let mut workflow = workflow::read_file(Path::new(ask.file), &options_file)?;
     workflow.include_called(&options_file);
+    crate::ci_secrets::mark(&mut workflow, ask.secrets);
     let named = ask.job_name.to_string();
     let cells = export::chosen(&workflow, std::slice::from_ref(&named))?;
     let job = match ask.cell {
@@ -1682,6 +1688,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut like = Spec::default();
     let mut tool_names = Vec::new();
     let mut busted: Vec<String> = Vec::new();
+    let mut secrets = azlin_secrets::Zeroizing::new(Vec::new());
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -1715,6 +1722,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             }
             "--forge" => forge = Some(it.next().ok_or(USAGE)?.clone()),
             "--allow-public" => allow_public = true,
+            // what a run hands to the job: the packed secrets on the standard input, read before anything else starts
+            "--secrets-stdin" => {
+                std::io::Read::read_to_end(&mut std::io::Read::take(std::io::stdin(), crate::secrets::LARGEST_PACK as u64), &mut secrets).map_err(|e| format!("reading the job's secrets: {e}"))?;
+            }
             "--keep-going" => {
                 options.keep_going = true;
                 forward.push(arg.clone());
@@ -1760,7 +1771,11 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     }
     let root = runner::checkout_root()?;
     options.dircache = crate::nodehome::node_dir().ok().map(|dir| dir.join("dircache"));
-    let asked = ReadAsk { file: &file, job_name: &job_name, cell: cell.as_deref(), unknown, root: &root };
+    let secret_names: Vec<String> = crate::secrets::unpack(&secrets)?.into_keys().collect();
+    if !secrets.is_empty() && (native || forge.is_some()) {
+        return Err("--secrets-stdin is for a job in the WASM lane".to_string());
+    }
+    let asked = ReadAsk { file: &file, job_name: &job_name, cell: cell.as_deref(), unknown, root: &root, secrets: &secret_names };
     let (mut workflow, mut at, mut plan) = read_plan(&asked, &[], true)?;
     // a job with restore steps is planned as if every restore missed: the packages and the tools of the steps that a hit leaves out
     // are made ready too
@@ -1822,7 +1837,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         like.variables.retain(|(name, _)| name != "GITHUB_ENV" && name != "GITHUB_OUTPUT");
         like.tools = tool_use::fetch_for_job(store, &tool_names, &mut secrets::Wanted::default())?;
         runner::warm_up(store, &*crate::engine::select_from_env(like.engine, wasmer, store)?, &like)?;
-        let workspace = Workspace::new(store, &root, &like, &format!("job {}", job.id))?;
+        let mut workspace = Workspace::new(store, &root, &like, &format!("job {}", job.id))?;
+        workspace.secrets = secrets;
         // `ci run` reads the code of the job from here while the job runs
         if let Some(file) = std::env::var_os("AZCI_CI_CODE_FILE") {
             let _ = fs::write(file, workspace.job.code.to_string());
@@ -1830,7 +1846,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         let mut exec = GuestExec { store, workspace, like, last: None };
         options.seed_out = Some(store.root.join("seed-out"));
         let report = run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?;
-        exec.workspace.finish(!report.failed());
+        // a job that did not run completely did not pass, for `azci wait CODE` too
+        exec.workspace.finish(report.exit_code() == 0);
         report
     };
     record_workarounds(store, &root, metrics_to.as_deref(), &used_workarounds(&report, &plan, job, &found))?;
