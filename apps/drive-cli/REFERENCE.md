@@ -44,11 +44,11 @@ Then back up a database, and check it from the owner's computer:
 
 ```bash
 azdrive backup db postgres shop --user shop --keep-daily 7 --keep-weekly 4
-azdrive backup list
+azdrive backup status
 azdrive backup verify web1-3f9a2c-postgres-shop --secret-file backups.key
 ```
 
-The set has the name of the server in front, so two servers with a database of one name have two sets. `azdrive backup list` shows the names. Give a name of your own with `--set NAME`.
+The set has the name of the server in front, so two servers with a database of one name have two sets. `azdrive backup status` shows the names. Give a name of your own with `--set NAME`.
 
 ## Files and streams
 
@@ -142,6 +142,8 @@ azdrive hook print nightly --docker-run -- backup db postgres shop --host db --s
 The image needs the `azdrive` program and the dump tool of the database. The snippet mounts the login read-only, and the secrets stay in the mounted files.
 
 The container starts empty each time, so the backup needs a set of its own name (`--set`). The snippet has an id in `AZDRIVE_SERVER`: the keep rules remove the backups with this id. Keep the id when you change the job, and give every copy of the job another one.
+
+A container job of an older version goes on in the set it had, and keeps every backup: it cannot tell its own from those of another container. Each run says what to add, and `azdrive backup status` marks the set.
 
 ## Watching a backup
 

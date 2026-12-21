@@ -452,6 +452,8 @@ fn the_arguments_are_checked_before_anything_starts() {
         (&["backup", "db", "postgres", "-rf"], "unknown flag -rf"),
         (&["backup", "db", "postgres", "shop", "--folder", "/"], "--folder"),
         (&["backup", "prune", "x"], "at least one rule"),
+        (&["backup", "list"], "name the set"),
+        (&["backup", "status", "x"], "takes no arguments"),
         (&["backup", "verify"], "name the set"),
         (&["backup", "run"], "name the set"),
         (&["backup"], "unknown command"),

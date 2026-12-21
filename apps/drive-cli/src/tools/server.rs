@@ -10,7 +10,8 @@
 //! A state folder that was copied to another computer (a cloned machine) gives that computer an id of
 //! its own: the file says which computer it was made on. A copy that kept the machine's id and its name
 //! cannot be told apart here. A container that keeps nothing between two
-//! runs would be a new server every time. It has no id, unless `AZDRIVE_SERVER` gives it one.
+//! runs would be a new server every time. It has no id, unless `AZDRIVE_SERVER` gives it one. It makes its
+//! backups all the same, under the name they always had, and removes none.
 
 use std::{
     io,
@@ -293,25 +294,19 @@ pub fn known_mark(cx: &Ctx<'_, '_>) -> Result<Option<String>, Failure> {
     })
 }
 
-/// The set of a backup whose set the user did not name. A server that already keeps its backups in the
-/// set `what` goes on there: `settled` says whether it does. Every other one gets a set with its own
-/// name in front.
-///
-/// # Errors
-///
-/// A failure (64) in a container that keeps nothing between two runs, and the failures of [`this`].
-pub fn default_set(cx: &mut Ctx<'_, '_>, command: &str, what: &str, settled: bool) -> Result<String, Failure> {
-    if settled {
-        return Ok(what.to_string());
+/// The set of a backup whose set the user did not name: `what` with this server's name in front. A server
+/// that already keeps its backups in the set `what` goes on there (`settled`), and so does one that has no
+/// name that lasts: a job that ran until now must not stop, and a new name each time would be a new set
+/// each time.
+pub fn default_set(cx: &mut Ctx<'_, '_>, what: &str, settled: bool) -> String {
+    if settled || !state_lasts(&cx.parts.platform, &cx.settings.state_dir) {
+        return what.to_string();
     }
-    if !state_lasts(&cx.parts.platform, &cx.settings.state_dir) {
-        return Err(Failure::usage(format!(
-            "{command}: {} is gone before the next run, so this server has no name that lasts: name the set of its backups with --set NAME (a set without a name was {what} until now)",
-            cx.settings.state_dir.display()
-        )));
+    match this(cx) {
+        Ok(Some(server)) => server.set_name(what),
+        // The run says what is wrong with the state folder.
+        Ok(None) | Err(_) => what.to_string(),
     }
-    let server = this(cx)?.ok_or_else(|| Failure::usage(format!("{command}: name the set of the backups with --set NAME")))?;
-    Ok(server.set_name(what))
 }
 
 #[cfg(test)]

@@ -23,6 +23,7 @@ fn cand(set: &str, created: u64) -> Candidate {
         key: object_key(set, created, "sql"),
         created,
         by: None,
+        size: 0,
     }
 }
 

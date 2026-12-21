@@ -106,6 +106,10 @@ pub static RECORD_EXTENSION: &str = "by";
 /// The digits of a server's mark.
 pub const MARK_CHARS: usize = 16;
 
+/// The mark in the record of a run that cannot tell its server from another one: a container that keeps
+/// nothing between two runs. No run removes such a backup.
+pub static NOBODY: &str = "0000000000000000";
+
 /// Whether `text` is a mark: 16 lowercase hexadecimal digits.
 #[must_use]
 pub fn is_mark(text: &str) -> bool {
@@ -161,6 +165,8 @@ pub struct Candidate {
     pub created: u64,
     /// The mark of the server that made it; `None` when no record says it, or two say it differently.
     pub by: Option<String>,
+    /// The bytes on the drive.
+    pub size: u64,
 }
 
 /// What the plan says about one backup.
@@ -279,6 +285,7 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
                 key: info.key,
                 created: name.created,
                 by: None,
+                size: info.size,
             });
         }
     }
@@ -286,6 +293,38 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
         item.by = marks.remove(&item.key).flatten();
     }
     Ok(found)
+}
+
+/// What a set holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SetSummary {
+    pub backups: u64,
+    /// The bytes of everything in the folder of the set.
+    pub bytes: u64,
+    /// When the newest backup was made; 0 in an empty set.
+    pub newest: u64,
+    /// Something writes to the set that cannot tell its own backups ([`NOBODY`]), so nothing removes them.
+    pub only_grows: bool,
+}
+
+/// Counts what is in the folder `set`.
+///
+/// # Errors
+///
+/// What the drive answers to the listing.
+pub fn summary(drive: &dyn Drive, set: &str) -> Result<SetSummary, OpsError> {
+    let folder = format!("{}/", set.trim_end_matches('/'));
+    check_key(&folder)?;
+    let mut sum = SetSummary::default();
+    for info in ops::list_all(drive, &folder)? {
+        sum.bytes = sum.bytes.saturating_add(info.size);
+        sum.only_grows |= parse_record(&info.key).is_some_and(|(_, mark)| mark == NOBODY);
+        if let Some(name) = parse_name(&info.key).filter(|name| name.set == folder.trim_end_matches('/')) {
+            sum.backups += 1;
+            sum.newest = sum.newest.max(name.created);
+        }
+    }
+    Ok(sum)
 }
 
 /// Whether the object starts with the stream magic: the second half of "ours".
@@ -314,6 +353,8 @@ pub struct PruneReport {
     pub skipped_not_ours: Vec<String>,
     /// The backups the rules did not look at: another server's, another kind, or nobody's.
     pub left_alone: Vec<String>,
+    /// The bytes of those on the drive.
+    pub left_bytes: u64,
     /// Keys the drive refused to remove.
     pub failed: Vec<Failure>,
 }
@@ -359,12 +400,13 @@ pub fn prune(
     control: &Control<'_>,
 ) -> Result<PruneReport, OpsError> {
     let mut groups = Groups::new();
-    let mut left_alone = Vec::new();
+    let (mut left_alone, mut left_bytes) = (Vec::new(), 0u64);
     for item in list_backups(drive, set)? {
         let kind = parse_name(&item.key).map(|n| n.kind).unwrap_or_default();
         if whose.holds(&item, &kind) {
             groups.entry((item.by.clone(), kind)).or_default().push(item);
         } else {
+            left_bytes = left_bytes.saturating_add(item.size);
             left_alone.push(item.key);
         }
     }
@@ -387,6 +429,7 @@ pub fn prune(
         pruned: Vec::new(),
         skipped_not_ours: Vec::new(),
         left_alone,
+        left_bytes,
         failed: Vec::new(),
     };
     control.set_total(doomed.len() as u64);
