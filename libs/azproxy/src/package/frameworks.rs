@@ -238,7 +238,11 @@ pub static JOOMLA: Platform = Platform {
     htaccess_known: &["base64_encode[^(]*\\([^)]*\\)", "(<|%3C)([^s]*s)+cript.*(>|%3E)", "GLOBALS(=|\\[|\\%[0-9A-Z]{0,2})", "_REQUEST(=|\\[|\\%[0-9A-Z]{0,2})"],
     allow: &["media/mod_languages/images/id_id.gif"],
     own: &[
-        "administrator/includes/", "administrator/language/*.ini", "language/*.ini", "installation/", "libraries/src/", "libraries/php-encryption/", "libraries/phpass/", "media/vendor/",
+        "administrator/includes/", "administrator/language/*.ini", "language/*.ini", "installation/", "libraries/src/", "libraries/php-encryption/", "libraries/phpass/", "media/com_actionlogs/", "media/com_admin/", "media/com_associations/", "media/com_banners/", "media/com_cache/", "media/com_categories/", "media/com_config/",
+        "media/com_contact/", "media/com_content/", "media/com_contenthistory/", "media/com_cpanel/", "media/com_fields/", "media/com_finder/", "media/com_guidedtours/",
+        "media/com_installer/", "media/com_joomlaupdate/", "media/com_languages/", "media/com_mails/", "media/com_media/", "media/com_menus/", "media/com_modules/",
+        "media/com_scheduler/", "media/com_tags/", "media/com_templates/", "media/com_users/", "media/com_workflow/", "media/com_wrapper/",
+        "media/vendor/",
         "media/system/", "layouts/joomla/", "api/components/com_users/", "administrator/components/com_actionlogs/", "administrator/components/com_admin/",
         "administrator/components/com_ajax/", "administrator/components/com_associations/", "administrator/components/com_banners/", "administrator/components/com_cache/",
         "administrator/components/com_categories/", "administrator/components/com_checkin/", "administrator/components/com_config/", "administrator/components/com_contact/",
