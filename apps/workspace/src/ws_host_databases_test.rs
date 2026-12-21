@@ -63,6 +63,7 @@ fn type_in(ws: &mut Ws, name: &str, address: &str) {
 
 #[test]
 fn the_page_without_a_database_is_the_guides_row() {
+    let _words = crate::l10n::in_english();
     let mut m = manager(sample());
     m.ws.open_section(Section::Databases);
     assert_eq!(m.ws.view(), View::Databases);
@@ -74,6 +75,7 @@ fn the_page_without_a_database_is_the_guides_row() {
 
 #[test]
 fn the_guides_step_opens_the_page_and_the_form() {
+    let _words = crate::l10n::in_english();
     let mut m = manager(sample());
     let _effects = ws_actions::reduce(&mut m.ws, Act::Start(Step::Database));
     assert_eq!(m.ws.section, Section::Databases);
@@ -85,6 +87,7 @@ fn the_guides_step_opens_the_page_and_the_form() {
 
 #[test]
 fn a_database_typed_into_the_form_is_a_row_of_the_page_and_can_be_removed() {
+    let _words = crate::l10n::in_english();
     let mut m = manager(sample());
     m.ws.open_section(Section::Databases);
     let mut out = Vec::new();
@@ -114,6 +117,7 @@ fn a_database_typed_into_the_form_is_a_row_of_the_page_and_can_be_removed() {
 
 #[test]
 fn an_address_with_a_password_is_refused_in_the_form_and_nothing_is_kept() {
+    let _words = crate::l10n::in_english();
     let mut m = manager(sample());
     m.ws.open_section(Section::Databases);
     let mut out = Vec::new();
@@ -130,6 +134,7 @@ fn an_address_with_a_password_is_refused_in_the_form_and_nothing_is_kept() {
 
 #[test]
 fn the_guides_runner_step_opens_the_runners_and_the_form_of_a_server_that_is_a_runner() {
+    let _words = crate::l10n::in_english();
     let mut m = manager(sample());
     let _effects = ws_actions::reduce(&mut m.ws, Act::Start(Step::Runner));
     assert_eq!(m.ws.section, Section::Runners);

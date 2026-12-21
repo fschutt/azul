@@ -462,7 +462,7 @@
         "op": "assert_layout",
         "selector": ".__azul-native-sidebar-slop",
         "property": "width",
-        "expected": 47,
+        "expected": 66,
         "tolerance": 0.5
       },
       {

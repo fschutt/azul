@@ -62,6 +62,19 @@ azctl server add --name <name> --dc <datacenter> --profile <profile>
 
 <!-- insert:figure:wizard -->
 
+## Guides
+
+- [Try it on one computer](/storage/docs/try-locally): start a test cluster with test drives, and point AzDrive at it.
+- [Install the first server](/storage/docs/install): the Setup checklist, the boot media, the first boot, the first cluster map.
+- [Add servers](/storage/docs/add-servers): grow the cluster, preview a change, apply it, take a server out.
+- [Disks and health](/storage/docs/disks-and-health): read disk health, run the check, replace a disk, follow repairs, handle alerts.
+- [Updates](/storage/docs/updates): sign a server image, roll it out one server at a time, roll back.
+- [Backups](/storage/docs/backups): the off-site copy, the daily export of the control database, restore, and `azdrive` backups on your own servers.
+- [Selling storage](/storage/docs/selling-storage): prices, drives, connections, the capacity stop and unpaid drives.
+- [Keys and security](/storage/docs/keys-and-security): what stays on user devices, and the keys you keep as operator.
+- [Buckets and the interface](/storage/docs/buckets-and-interface): buckets, access keys and the operations the servers answer.
+
+
 ## AzCtl
 
 Each AzCtl screen maps directly to an `azctl <command>`. Paid, destructive, or cluster-wide operations preview impact first and wait for confirmation. Screenshots show sample data.

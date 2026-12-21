@@ -169,7 +169,7 @@ mod tests {
         assert_eq!(blue.accent, Color::rgb(0x2F, 0x4A, 0x85));
         assert_eq!(blue.deep, Color::rgb(0x1E, 0x32, 0x60));
         assert_eq!(stone(4).expect("Slate").glow, Color::rgb(0x8A, 0xA0, 0xB0));
-        assert_eq!(paper(), Color::rgb(0xF4, 0xF2, 0xEA));
+        assert_eq!(paper(), Color::rgb(0xF1, 0xF2, 0xF3), "flora's cool neutral day ground");
         assert!(stone(5).is_none());
     }
 

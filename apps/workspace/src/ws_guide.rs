@@ -50,7 +50,7 @@ impl Has {
             runner: !workspace.servers.is_empty(),
             domain: !workspace.domains.is_empty(),
             mailbox: !workspace.people.is_empty(),
-            team: !workspace.groups.groups.is_empty(),
+            team: workspace.groups.groups.len() > 1, // "Everyone" is always there
             page: !workspace.pages.list.is_empty(),
             database: !workspace.databases.list.is_empty(),
         }

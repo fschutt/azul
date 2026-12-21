@@ -21,7 +21,7 @@ curl -fsSL proxy.azlin.io/install.sh | bash
 In PowerShell, the same address gives the script for PowerShell:
 
 ```
-irm proxy.azlin.io/install.sh | iex
+irm proxy.azlin.io/install.ps1 | iex
 ```
 
 To read the script first, download it, look at it, and run it:

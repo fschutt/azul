@@ -21,7 +21,7 @@ curl -fsSL ci.azlin.io/install.sh | bash
 In PowerShell, the same address gives the script for PowerShell:
 
 ```
-irm ci.azlin.io/install.sh | iex
+irm ci.azlin.io/install.ps1 | iex
 ```
 
 To read the script first, download it, look at it, and run it:
@@ -89,6 +89,13 @@ Run the CI files of your repository the same way: `azci check` says which jobs c
 - `azci artifacts RUN [--to PLACE]`: fetch the outputs of a run.
 - `azci check`, `azci plan`, `azci job`, `azci inventory`, `azci export`: read and run workflow files.
 - `azci network`, `azci join`, `azci leave`, `azci node`, `azci list`, `azci install --ssh`: machines.
+- `azci node add <user@host> --key <file>`: Install azci on a Linux machine over ssh.
+- `azci node ls`: List the nodes and their addresses.
+- `azci node accept NAME CODE`: Approve a pending host using its 6-digit `CODE`.
+- `azci mesh ls`: List network members and reachability (`azci mesh status` prints local key, network, and settings).
+- `azci forge add github:OWNER/NAME [--name N] [--branch B] [--workflow FILE] [--calls-per-hour N] [--parallel N]`: Register a repository as a forge node (defaults: `1000` API calls/hour, `4` concurrent runs).
+- `azci credits topup AMOUNT [--method card|sepa|paypal|usdc] [--wait T]`: Purchase credits in the browser and wait for confirmation (default `15m`).
+- `azci advise [FILE.yml | FOLDER] [--rules] [--json]`: Suggest workflow and `Cargo.toml` optimizations without modifying files (`--rules` lists checks such as timeouts, caches, incremental builds, `cdylib`/`rlib` separation, and pinned actions).
 - `azci cache ...`, `azci tool ...`, `azci secret ...`: cache, tools, secrets.
 - `azci mcp`, `azci skill`, `azci watch`, `azci watch-github`, `azci hooks`: agents.
 - `azci report`, `azci metrics`, `azci explain`, `azci workaround`, `azci bench`, `azci trace`: numbers and proofs.

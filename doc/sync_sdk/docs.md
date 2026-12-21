@@ -29,6 +29,19 @@ folder.start()
 
 ![Sync folder lifecycle: connect with SyncClient, open a StorageSpace, attach a SyncFolder, run background passes emitting events, and resolve reported problems or conflicts](/docs-flow/sdk/sync.svg)
 
+## Guides
+
+- [Quick start](/sdk/docs/quick-start): link the library, log in, first upload.
+- [Sync folders](/sdk/docs/sync-folders): two-way sync, background sync, preview, pause and resume.
+- [Conflicts and errors](/sdk/docs/conflicts-and-errors): answer conflicts, read problems, handle error kinds.
+- [Backups](/sdk/docs/backups): back up a folder or a database dump, and verify it.
+- [Files](/sdk/docs/files): download, byte ranges, list, move, copy, delete.
+- [Spaces and teams](/sdk/docs/spaces-and-teams): one space per customer, adding devices, sharing.
+- [Keys and encryption](/sdk/docs/keys-and-encryption): what is encrypted where, lockdown, recovery.
+- [Plans and payment](/sdk/docs/plans-and-payment): check quota, buy storage.
+- [Own server](/sdk/docs/own-server): point the SDK at your own Storage Server or a local test folder.
+
+
 ## Use cases
 
 <!-- insert:use-cases -->
