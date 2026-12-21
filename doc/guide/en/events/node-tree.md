@@ -53,7 +53,7 @@ let parent = info.get_parent(some_dom_node_id);       // OptionDomNodeId
 
 `NodeHierarchyItemId` encodes its own invalid/none sentinel; check it before indexing.
 
-Single-DOM apps use `DomId::ROOT_ID`. Sub-DOMs come from virtual views; `get_dom_ids()` returns all active `DomId`s.
+Single-DOM apps use `DomId::create_default()`. Sub-DOMs come from virtual views; `get_dom_ids()` returns all active `DomId`s.
 
 ## Which node fired
 
