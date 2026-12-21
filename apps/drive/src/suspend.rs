@@ -10,17 +10,16 @@
 //! - a sync pass stops between two files and runs again after Unlock, as after every lock;
 //! - an encryption is not stopped: the drive is locked when it ended.
 
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+use std::{
+    collections::HashSet,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 use azul::prelude::*;
-use azul_storage::{
-    ops,
-    xfer::{Choice, Plan, PlannedFile},
-    Drive, DriveError, ObjectInfo,
-};
+use azul_storage::{ops, xfer::Plan, Drive, DriveError};
 
 use crate::{
     actions,
@@ -35,7 +34,13 @@ pub(crate) const AWAY_SECONDS: u64 = 5;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Before {
     pub done: usize,
+    /// The items it renamed, `(from, to)`.
     pub moved: Vec<(String, String)>,
+    /// The files it wrote at the target, by their source key.
+    pub copied: Vec<String>,
+    /// What there is to say of those: a file that was copied, and kept where it was. What failed
+    /// is tried again and says so itself.
+    failed: Vec<(String, azul_appkit::l10n::Text)>,
 }
 
 impl Before {
@@ -43,12 +48,18 @@ impl Before {
     pub(crate) fn add(&mut self, report: TransferReport) {
         self.done += report.done;
         self.moved.extend(report.moved);
+        let copied: HashSet<&String> = report.copied.iter().collect();
+        self.failed
+            .extend(report.failed.into_iter().filter(|(key, _)| copied.contains(key)));
+        self.copied.extend(report.copied);
     }
 
     /// The whole transfer, `last` its last run.
     pub(crate) fn with(self, mut last: TransferReport) -> TransferReport {
         last.done += self.done;
         last.moved = self.moved.into_iter().chain(last.moved).collect();
+        last.copied = self.copied.into_iter().chain(last.copied).collect();
+        last.failed = self.failed.into_iter().chain(last.failed).collect();
         last
     }
 }
@@ -192,27 +203,22 @@ pub(crate) fn go_on(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     actions::pump_queue(info, app, s);
 }
 
-/// `plan` without what its earlier runs did: the renames in `moved` and the files that are at the
-/// target. Every choice stays as the user made it, and so does what each file expects at the
-/// target: a file that came there since is a conflict of the run, not replaced.
+/// `plan` without what its earlier runs did ([`Before`]). Every choice stays as the user made it, and
+/// so does what each file expects at the target: a file that came there since is a conflict of the
+/// run, not replaced.
 ///
 /// # Errors
 ///
-/// A look at a drive that failed: nothing is known then, and nothing may run.
+/// A look at the target that failed: nothing is known then, and nothing may run.
 pub(crate) fn what_is_left(
     mut plan: Plan,
-    moved: &[(String, String)],
-    source: &dyn Drive,
+    before: &Before,
     target: &dyn Drive,
 ) -> Result<Plan, DriveError> {
-    plan.moves.retain(|(from, _)| !moved.iter().any(|(gone, _)| gone == from));
-    let mut left = Vec::with_capacity(plan.files.len());
-    for file in std::mem::take(&mut plan.files) {
-        if !landed(&file, source, target)? {
-            left.push(file);
-        }
-    }
-    plan.files = left;
+    let moved: HashSet<&String> = before.moved.iter().map(|(from, _)| from).collect();
+    let copied: HashSet<&String> = before.copied.iter().collect();
+    plan.moves.retain(|(from, _)| !moved.contains(from));
+    plan.files.retain(|file| !copied.contains(&file.source_key));
     let mut folders = Vec::with_capacity(plan.folders.len());
     for folder in std::mem::take(&mut plan.folders) {
         if !ops::folder_exists(target, &folder)? {
@@ -221,40 +227,4 @@ pub(crate) fn what_is_left(
     }
     plan.folders = folders;
     Ok(plan)
-}
-
-/// What is at `key`, `None` for nothing.
-fn look(drive: &dyn Drive, key: &str) -> Result<Option<ObjectInfo>, DriveError> {
-    match drive.head(key) {
-        Ok(info) => Ok(Some(info)),
-        Err(DriveError::NotFound { .. }) => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-/// Whether an earlier run put `file` at the target: something of its size is there, and it is not
-/// the file the user chose to replace.
-fn landed(file: &PlannedFile, source: &dyn Drive, target: &dyn Drive) -> Result<bool, DriveError> {
-    if file.conflict && !matches!(file.choice, Some(Choice::Replace | Choice::KeepBoth)) {
-        // Skipped: the run says so again.
-        return Ok(false);
-    }
-    let Some(there) = look(target, &file.target_key)? else {
-        return Ok(false);
-    };
-    if file.conflict && file.choice == Some(Choice::Replace) {
-        let as_planned = match (&file.target_etag, &there.etag) {
-            (Some(then), Some(now)) => then == now,
-            _ => file.target_size == Some(there.size) && file.target_modified == there.modified,
-        };
-        if as_planned {
-            return Ok(false);
-        }
-    }
-    let size = match file.size {
-        Some(size) => Some(size),
-        None => look(source, &file.source_key)?.map(|info| info.size),
-    };
-    // No size at all: the source is gone, a move took it away after it landed.
-    Ok(size.is_none_or(|size| size == there.size))
 }

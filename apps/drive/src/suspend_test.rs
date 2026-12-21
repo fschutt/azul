@@ -50,6 +50,13 @@ fn run_until(plan: &Plan, from: &MemoryBucket, to: &MemoryBucket, kind: Transfer
     })
 }
 
+/// What the transfer remembers of a run that a pause stopped.
+fn after(first: &TransferReport) -> Before {
+    let mut before = Before::default();
+    before.add(first.clone());
+    before
+}
+
 fn has(bucket: &MemoryBucket, name: &str) -> bool {
     bucket.get(name).is_ok_and(|bytes| bytes == content(name))
 }
@@ -62,10 +69,9 @@ fn a_paused_copy_goes_on_with_the_files_that_are_not_there() {
     let plan = planned(&from, &to, &NAMES, TransferKind::Copy);
     let first = run_until(&plan, &from, &to, TransferKind::Copy, 2);
     assert!(first.cancelled && first.done >= 2 && first.done < 4, "premise: it stopped inside: {first:?}");
-    let mut before = Before::default();
-    before.add(first.clone());
+    let before = after(&first);
 
-    let left = what_is_left(plan, &before.moved, &from, &to).expect("a look");
+    let left = what_is_left(plan, &before, &to).expect("a look");
     assert_eq!(left.files.len(), 4 - first.done);
     let last = run_until(&left, &from, &to, TransferKind::Copy, usize::MAX);
     assert!(last.failed.is_empty(), "{last:?}");
@@ -81,7 +87,7 @@ fn a_paused_move_has_every_file_on_one_side_and_ends_on_the_other() {
     assert!(first.cancelled, "premise: it stopped inside");
     assert!(NAMES.iter().all(|name| has(&from, name) || has(&to, name)), "none is lost");
 
-    let left = what_is_left(plan, &first.moved, &from, &to).expect("a look");
+    let left = what_is_left(plan, &after(&first), &to).expect("a look");
     let last = run_until(&left, &from, &to, TransferKind::Move, usize::MAX);
     assert!(last.failed.is_empty(), "a file that moved before is no failure: {last:?}");
     assert!(NAMES.iter().all(|name| has(&to, name) && !has(&from, name)));
@@ -96,10 +102,27 @@ fn a_file_that_came_while_it_was_paused_is_not_written_over() {
     let theirs = b"another file".to_vec();
     to.put("d.bin", &theirs).expect("their file");
 
-    let left = what_is_left(plan, &first.moved, &from, &to).expect("a look");
+    let left = what_is_left(plan, &after(&first), &to).expect("a look");
     let last = run_until(&left, &from, &to, TransferKind::Copy, usize::MAX);
     assert_eq!(last.failed.len(), 1, "{last:?}");
     assert_eq!(to.get("d.bin").expect("their file"), theirs);
+}
+
+/// ... also when it has the very size of the file that waits: only what the transfer wrote counts as
+/// copied, or it would end well without the user's file.
+#[test]
+fn a_file_of_the_same_size_is_not_taken_for_the_copy() {
+    let (from, to) = (bucket(&NAMES), bucket(&[]));
+    let plan = planned(&from, &to, &NAMES, TransferKind::Move);
+    let first = run_until(&plan, &from, &to, TransferKind::Move, 1);
+    let theirs = vec![0_u8; content("d.bin").len()];
+    to.put("d.bin", &theirs).expect("their file");
+
+    let left = what_is_left(plan, &after(&first), &to).expect("a look");
+    let last = run_until(&left, &from, &to, TransferKind::Move, usize::MAX);
+    assert_eq!(last.failed.len(), 1, "{last:?}");
+    assert_eq!(to.get("d.bin").expect("their file"), theirs);
+    assert!(has(&from, "d.bin"), "the user's file is where it was");
 }
 
 #[test]
@@ -114,7 +137,7 @@ fn the_choices_of_the_user_stay() {
         plan.choose(at, choice);
     }
     let first = run_until(&plan, &from, &to, TransferKind::Copy, 1);
-    let left = what_is_left(plan, &first.moved, &from, &to).expect("a look");
+    let left = what_is_left(plan, &after(&first), &to).expect("a look");
     assert!(left.unresolved().is_none(), "nothing is asked again");
     let last = run_until(&left, &from, &to, TransferKind::Copy, usize::MAX);
     assert!(last.failed.is_empty(), "{last:?}");

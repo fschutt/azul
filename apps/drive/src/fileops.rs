@@ -253,6 +253,8 @@ pub struct TransferReport {
     /// The items renamed in place, `(from, to)`: what an Undo puts back, and nothing it did not
     /// do (AZ-U17).
     pub moved: Vec<(String, String)>,
+    /// The files written at the target, by their source key.
+    pub copied: Vec<String>,
     /// The folders of a move that stay because something is still in them.
     pub left: Vec<String>,
 }
@@ -301,6 +303,7 @@ pub fn run_transfer(
             .collect(),
         cancelled: ran.cancelled,
         moved: ran.moved,
+        copied: ran.copied,
         left: ran.left,
     }
 }

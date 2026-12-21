@@ -2296,8 +2296,7 @@ pub(crate) fn pump_queue(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         Some(plan) => Job::WhatIsLeft {
             id,
             plan: plan.clone(),
-            moved: job.before.moved.clone(),
-            source,
+            before: job.before.clone(),
             target,
         },
         None => Job::Plan {

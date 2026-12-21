@@ -227,9 +227,8 @@ pub(crate) enum Job {
     WhatIsLeft {
         id: u64,
         plan: Plan,
-        /// The items its earlier runs renamed.
-        moved: Vec<(String, String)>,
-        source: Arc<dyn Drive>,
+        /// What its earlier runs did.
+        before: crate::suspend::Before,
         target: Arc<dyn Drive>,
     },
     /// Runs transfer `id`, sending its progress while it copies.
@@ -4153,12 +4152,11 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
         Job::WhatIsLeft {
             id,
             plan,
-            moved,
-            source,
+            before,
             target,
         } => Outcome::Planned {
             id,
-            result: crate::suspend::what_is_left(plan, &moved, &*source, &*target),
+            result: crate::suspend::what_is_left(plan, &before, &*target),
         },
         Job::Run {
             id,
