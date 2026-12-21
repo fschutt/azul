@@ -466,7 +466,7 @@ pub fn prepare(home: &Home, scope: &str, ask: &Ask<'_>, before: &[acme_site::Set
         let _ = writeln!(err, "a new account key for {} is in {} (mode 0600): it goes to every server of {scope}, and nowhere else", acme::host_name(&directory), acme::account_file(home, scope, &directory)?.display());
     }
     // The server waits after it wrote the record, before the authority looks: that time comes on top.
-    let dns_wait = if way == Way::Dns { ask.dns.as_ref().map_or(acme::DNS_WAIT_DEFAULT, |dns| dns.wait) } else { 0 };
+    let dns_wait = if way == Way::Dns { ask.dns.as_ref().map_or(0, |_| 0) } else { 0 };
     let plan = Plan { dns: ask.dns.clone(), ..Plan::new(ask.host, settings, &account, ask.renew, ask.wait_seconds + dns_wait)? };
     let _ = writeln!(out, "account of {scope} at {}: key {}", acme::host_name(&plan.settings.directory), plan.thumbprint);
     Ok(plan)
@@ -686,8 +686,7 @@ echo 'AZ-STATE=armed'
 "##;
 
     /// A file that is there and cannot be read ends the script (`set -e`): it is never taken for no file.
-    const LOOK: &str = r##"$AS true
-echo 'AZ-SETTINGS-BEGIN'
+    const LOOK: &str = r##"echo 'AZ-SETTINGS-BEGIN'
 if $AS test -e "$ROOT/sites/$SITE/acme.txt"; then $AS cat "$ROOT/sites/$SITE/acme.txt"; fi
 echo 'AZ-SETTINGS-END'
 echo "AZ-SITE=$SITE"

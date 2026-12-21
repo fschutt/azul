@@ -818,3 +818,15 @@ mod ssh_flow {
         assert_eq!(acme::certificate_id(facts.authority_key.as_deref().unwrap(), &facts.serial), acme::certificate_id(&pki::authority_key_of(9), &[2]));
     }
 }
+
+#[test]
+fn r1_the_wait_of_the_command_does_not_know_the_wait_that_the_servers_have() {
+    let dir = TempDir::new("azproxy-acme-owner");
+    let home = Home::new(dir.path().join("home"));
+    let authority = authority();
+    let before = acme_site::Settings { directory: DIRECTORY.to_string(), contact: None, terms: None, way: crate::acme_site::Way::Dns, names: vec!["*.example.test".to_string()] };
+    let agreed = agree(&ask(), &connect_to(&authority), &mut rng(), &no_sleep, &mut Vec::new()).unwrap();
+    let plan = prepare(&home, "main", &ask(), &[before], agreed, &mut rng(), &mut Vec::new(), &mut Vec::new()).unwrap();
+    println!("R1 wait: the command waits {} s in all with --wait {}; --dns-wait may be up to {}", plan.wait_seconds, ask().wait_seconds, acme::DNS_WAIT_MAX);
+    assert!(plan.wait_seconds < acme::DNS_WAIT_MAX);
+}
