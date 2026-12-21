@@ -98,13 +98,16 @@ WORKDIR /src/azul
 # ships, without the debug server and the E2E engines) is sufficient (web-transpiler-static
 # would only help the non-default in-process native path). See README.md / use_native_remill
 # docs.
+# The bindings are generated from api.json; azul-dll does not compile without them.
+RUN cargo run --release -p azul-doc -- codegen all
 RUN cargo build --profile prod-release -p azul-dll --features="dist"
 
-# Build a minimal azul app WITH the subprocess web transpiler so we can drive
-# the whole-framework lift. Best-effort: if the `web` feature isn't wired in the
-# built ref, this is a no-op and the cache warms on the first real request.
-RUN cargo build --profile prod-release -p azul-examples --features web 2>/dev/null \
-    || echo "[prelift] azul-examples[web] not buildable in this ref — cache warms on first request"
+# The demo app: the hello-world example with the web backend and the subprocess
+# transpiler. Stage 3 runs it to lift the framework, and the image starts it when a
+# container names no command of its own.
+RUN cargo build --profile prod-release -p azul-examples \
+        --no-default-features --features web --example hello-world \
+    && install -D target/prod-release/examples/hello-world /opt/azul/demo/hello-world
 
 # ---------------------------------------------------------------------
 # Stage 3: warm the lift cache (the actual "prelift").
@@ -129,11 +132,12 @@ ENV WASM_LD=/usr/lib/llvm-21/bin/wasm-ld
 # Drive the one-shot whole-framework lift with the `web-prelift` backend: it runs
 # the exact run_web startup (Phase A/B/D lift the eventloop + framework/callback
 # fns into ${AZ_LIFT_CACHE_DIR}) then EXITS before binding the server — no harness,
-# no synthetic-event hack, no hang. Best-effort; a missing binary is a no-op.
+# no synthetic-event hack, no hang. Best-effort: a lift that fails leaves the cache
+# to warm on the first real request.
 RUN AZ_BACKEND="web-prelift://127.0.0.1:0" \
     LD_LIBRARY_PATH=/src/azul/target/prod-release \
-    /src/azul/target/prod-release/azul-examples 2>&1 | tail -40 \
-    || echo "[prelift] harness not present — cache will warm on first real request"
+    /opt/azul/demo/hello-world 2>&1 | tail -40 \
+    || echo "[prelift] failed — cache will warm on first real request"
 
 # ---------------------------------------------------------------------
 # Stage 4: slim runtime image — toolchain + libazul + warm cache.
@@ -161,6 +165,8 @@ COPY --from=toolchain /usr/local/bin/remill-lift-17                /usr/local/bi
 # Prebuilt libazul + the warm IR cache.
 COPY --from=builder  /src/azul/target/prod-release/libazul.so      /usr/local/lib/libazul.so
 COPY --from=prelift  /opt/azul/lift-cache                          /opt/azul/lift-cache
+# The demo app a container without a command of its own starts.
+COPY --from=builder  /opt/azul/demo/hello-world                    /opt/azul/demo/hello-world
 
 ENV PATH="/usr/lib/llvm-${LLVM_VERSION}/bin:${PATH}"
 ENV LD_LIBRARY_PATH="/usr/local/lib:${LD_LIBRARY_PATH}"
@@ -175,6 +181,7 @@ ENV WASM_LD=/usr/lib/llvm-${LLVM_VERSION}/bin/wasm-ld
 ENV AZ_LIFT_CACHE_DIR=/opt/azul/lift-cache
 ENV AZ_LIFT_CACHE=1
 
-# Derived apps set their own ENTRYPOINT/CMD. A sensible default bind:
+# A sensible default bind, and the demo app. Derived apps set their own CMD.
 ENV AZ_BACKEND="web://0.0.0.0:8080?allow_public=1"
 EXPOSE 8080
+CMD ["/opt/azul/demo/hello-world"]
