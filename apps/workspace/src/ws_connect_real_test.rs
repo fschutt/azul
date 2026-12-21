@@ -13,12 +13,12 @@ use azul_storage::{
     testing::TempDir,
 };
 use azworkspace_core::{
-    connect::{ConnectBackend, Points, Serve, NO_OWNER_KEY},
+    connect::{CertKind, ConnectBackend, Points, Serve, Shown, CERTIFICATE_LATER, NO_OWNER_KEY},
     stalwart_plan::Secret,
     words::Words,
 };
 
-use super::{lists_host, reason_of, said_of, AzproxyConnect, Ran, Zeroizing, HTTPS_PORT};
+use super::{lists_host, ordered, reason_of, said_of, AzproxyConnect, Ran, Zeroizing, HTTPS_PORT};
 
 fn home_of(dir: &TempDir) -> PathBuf {
     let home = dir.path().join("home");
@@ -157,6 +157,30 @@ fn what_a_server_says_of_a_certificate_is_read_from_its_own_row() {
     let one = br#"{"proxies":[],"sites":[{"host":"wp.example.org","certificate":{"state":"serving","days_left":61,"ended":false,"renewal":"renewed in 31 days","failing":false}}]}"#;
     assert_eq!(said_of(one, "vps1", "wp.example.org"), Some(("serving".to_string(), true)));
     assert_eq!(said_of(b"nothing", "vps1", "wp.example.org"), None);
+}
+
+/// A newer azproxy writes `none` and `self_signed` for the pair the server made for itself. It is no file of a person: Connect orders
+/// over it without a question.
+#[test]
+fn the_own_pair_of_a_server_is_the_same_in_both_forms() {
+    let shown = Shown { issuer: "wp.example.org".to_string(), own: true, trusted: false };
+    for certificate in [r#"{"state":"none","self_signed":true,"days_left":396,"ended":false,"renewal":null,"failing":false}"#, r#"{"state":"self-signed","days_left":396,"ended":false,"renewal":null,"failing":false}"#] {
+        let list = format!(r#"{{"proxies":[],"sites":[{{"host":"wp.example.org","certificate":{certificate}}}]}}"#);
+        let (state, renews) = said_of(list.as_bytes(), "vps1", "wp.example.org").expect("the site");
+        let kind = CertKind::of(Some(&shown), &state, renews);
+        assert_eq!((kind.clone(), kind.in_the_way()), (CertKind::StandIn, false), "{certificate}");
+    }
+    let by_hand = br#"{"proxies":[],"sites":[{"host":"wp.example.org","certificate":{"state":"serving","self_signed":false,"days_left":300,"ended":false,"renewal":null,"failing":false}}]}"#;
+    let (state, renews) = said_of(by_hand, "vps1", "wp.example.org").expect("the site");
+    assert_eq!(CertKind::of(Some(&shown), &state, renews), CertKind::SelfSigned, "a self-signed file of a person stays one");
+}
+
+#[test]
+fn a_limit_of_the_authority_is_later_and_not_a_failed_proof() {
+    let ran = |status: i32| Ran { status, out: Zeroizing::new(Vec::new()), why: "waiting for the weekly limit".to_string() };
+    assert_eq!(ordered(&ran(0), "wp.example.org"), Ok(()));
+    assert_eq!(ordered(&ran(75), "wp.example.org").unwrap_err().key, CERTIFICATE_LATER);
+    assert_eq!(ordered(&ran(1), "wp.example.org").unwrap_err().key, "azworkspace-connect-cert-failed");
 }
 
 #[test]

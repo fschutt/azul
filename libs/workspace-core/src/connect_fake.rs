@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::{
-    connect::{CertKind, ConnectBackend, Points, Proof, Serve, NO_OWNER_KEY},
+    connect::{CertKind, ConnectBackend, Points, Proof, Serve, CERTIFICATE_LATER, NO_OWNER_KEY},
     stalwart_plan::Secret,
     words::Words,
 };
@@ -23,6 +23,8 @@ struct State {
     no_owner_key: bool,
     registered: Vec<String>,
     certified: Vec<(String, Proof)>,
+    /// The weekly limit of the authority is reached.
+    at_limit: bool,
     /// The file of a person on the machines: it stays until a certificate is ordered in its place.
     by_person: Option<CertKind>,
     /// The machines report a certificate that they do not show (what a server that holds any file did).
@@ -56,6 +58,11 @@ impl FakeConnect {
     /// Every HTTP proof fails (the authority does not reach port 80).
     pub fn fail_http_proof(&self) {
         self.state().fail_http = true;
+    }
+
+    /// The authority gives no certificate now: its weekly limit is reached.
+    pub fn at_the_limit(&self) {
+        self.state().at_limit = true;
     }
 
     /// Every DNS proof fails.
@@ -158,6 +165,9 @@ impl ConnectBackend for FakeConnect {
             (Proof::Dns, false) => format!("certificate {host} dns"),
         };
         log(&mut state, if replace { format!("{line} replace") } else { line });
+        if state.at_limit {
+            return Err(Words::new(CERTIFICATE_LATER).arg("host", host).arg("why", "the weekly limit of the authority is reached"));
+        }
         let failed = match proof {
             Proof::Http => state.fail_http,
             Proof::Dns => state.fail_dns || token.is_none(),

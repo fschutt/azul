@@ -191,6 +191,19 @@ fn the_token_goes_to_no_machine_before_the_person_says_yes() {
     }
 }
 
+/// The weekly limit of the authority is the same for every proof: no question about the token, no order over DNS, only "try again".
+#[test]
+fn a_certificate_that_has_to_wait_asks_for_no_token() {
+    let token = Secret::new("zone-token-0000");
+    for keep_token in [false, true] {
+        let fake = FakeConnect::new();
+        fake.at_the_limit();
+        let stop = certify(&fake, &network(), HOST, true, Some(&token), Yes { keep_token, ..Yes::default() }).unwrap_err();
+        assert_eq!((stop.step, stop.fix, stop.words.key.as_str()), (Step::Certificate, ConnectFix::TryAgain, CERTIFICATE_LATER));
+        assert_eq!(fake.calls(), [format!("certificate {HOST} http")], "nothing went over DNS");
+    }
+}
+
 #[test]
 fn the_renewal_stops_and_the_certificate_is_one_that_nobody_renews() {
     let fake = FakeConnect::new();

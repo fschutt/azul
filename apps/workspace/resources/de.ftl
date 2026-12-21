@@ -3664,6 +3664,7 @@ azworkspace-connect-no-name-servers = Keine Nameserver für { $host }.
 azworkspace-connect-port-80-closed = Port 80 der Server ist geschlossen.
 azworkspace-connect-register-failed = { $host } nicht registriert: { $why }
 azworkspace-connect-cert-failed = Kein Zertifikat für { $host }: { $why }
+azworkspace-connect-cert-later = Noch kein Zertifikat für { $host }: { $why }
 azworkspace-pageconnect-button = Verbinden
 azworkspace-pageconnect-title-domain = Verbinden: Host
 azworkspace-pageconnect-title-credentials = Verbinden: Zugang

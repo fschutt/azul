@@ -23,7 +23,7 @@ use azproxy::{
 };
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    connect::{cert_args, deploy_args, CertKind, ConnectBackend, Points, Proof, Serve, Shown, NO_OWNER_KEY},
+    connect::{cert_args, deploy_args, CertKind, ConnectBackend, Points, Proof, Serve, Shown, CERTIFICATE_LATER, NO_OWNER_KEY, OWN_PAIR},
     secret_stores::Zeroizing,
     page_file::PushStep,
     ssh::{HostKey, Output, SshTransport, Target},
@@ -212,6 +212,9 @@ impl SshTransport for WatchedSsh {
     }
 }
 
+/// The exit status of azproxy for "not now, try later".
+const LATER: i32 = 75;
+
 /// What one command of azproxy said.
 pub(crate) struct Ran {
     /// The exit status: 0 when it worked.
@@ -248,6 +251,16 @@ pub(crate) fn reason_of(ran: &Ran) -> String {
     text.lines().rev().find(said).map_or_else(|| ran.why.clone(), |line| line.trim().chars().take(MAX_WHY_CHARS).collect())
 }
 
+/// What an order for a certificate came to: there, to be tried later, or refused.
+pub(crate) fn ordered(ran: &Ran, host: &str) -> Result<(), Words> {
+    let key = match ran.status {
+        0 => return Ok(()),
+        LATER => CERTIFICATE_LATER,
+        _ => "azworkspace-connect-cert-failed",
+    };
+    Err(Words::new(key).arg("host", host).arg("why", reason_of(ran)))
+}
+
 /// What the server at `server` shows for `host`; `None` when it shows no certificate or does not answer.
 fn look_at(server: &str, port: u16, host: &str) -> Option<Shown> {
     let address = (server, port).to_socket_addrs().ok()?.next()?;
@@ -267,8 +280,10 @@ pub(crate) fn said_of(json: &[u8], name: &str, host: &str) -> Option<(String, bo
         None => &value,
     };
     let certificate = server.get("sites")?.as_array()?.iter().find(|site| text(site, "host").as_deref() == Some(host))?.get("certificate")?;
-    let failing = certificate.get("failing").and_then(serde_json::Value::as_bool) == Some(true);
-    Some((text(certificate, "state").unwrap_or_default(), text(certificate, "renewal").is_some() && !failing))
+    let yes = |key: &str| certificate.get(key).and_then(serde_json::Value::as_bool) == Some(true);
+    // a newer azproxy says `none` and `self_signed` for the pair the server made for itself, an older one the word alone
+    let state = if yes("self_signed") { OWN_PAIR.to_string() } else { text(certificate, "state").unwrap_or_default() };
+    Some((state, text(certificate, "renewal").is_some() && !yes("failing")))
 }
 
 impl ConnectBackend for AzproxyConnect {
@@ -297,7 +312,7 @@ impl ConnectBackend for AzproxyConnect {
         }
         let failed = |why: String| Words::new("azworkspace-connect-cert-failed").arg("host", host).arg("why", why);
         let ran = self.run(self.keychain_with_key(&failed)?, &cert_args(host, serve, proof, replace), token);
-        if ran.status == 0 { Ok(()) } else { Err(failed(reason_of(&ran))) }
+        ordered(&ran, host)
     }
 
     fn stop_renewal(&self, serve: &Serve, host: &str) -> Result<(), Words> {
