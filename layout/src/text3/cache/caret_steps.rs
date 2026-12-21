@@ -25,6 +25,14 @@ const fn item_source_run(item: &ShapedItem) -> Option<u32> {
     }
 }
 
+/// Where a caret can stand in a paragraph.
+enum Place<'a> {
+    /// At its characters.
+    Text(Vec<(&'a PositionedItem, &'a ShapedCluster)>),
+    /// On its empty line.
+    Blank(TextCursor),
+}
+
 /// The runs of one paragraph: from `first`, before `end`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Paragraph {
@@ -33,21 +41,37 @@ struct Paragraph {
 }
 
 impl Paragraph {
-    /// The caret of a paragraph without a character: its empty run, or - behind the last break of a
-    /// text the app set - the run an edit there makes (`LayoutWindow::seed_run_at_caret`). `None`
-    /// between two breaks with nothing at all between them.
-    const fn empty_caret(self) -> Option<TextCursor> {
+    /// The caret of a paragraph without a character: the empty run of the content that is its line.
+    /// `None` when the content has none there - two breaks of an app's text with nothing between them, a
+    /// `<br>` that ends its block and opens no line.
+    fn empty_caret(self, blank: &BTreeSet<u32>) -> Option<TextCursor> {
         if self.first >= self.end {
             return None;
         }
+        let run = *blank.range(self.first..self.end).next()?;
         Some(TextCursor {
             cluster_id: GraphemeClusterId {
-                source_run: self.first,
+                source_run: run,
                 start_byte_in_run: 0,
             },
             affinity: CursorAffinity::Leading,
         })
     }
+}
+
+/// The first and the last of some clusters in the order the text is read.
+fn first_and_last(clusters: &[(&PositionedItem, &ShapedCluster)]) -> Option<(TextCursor, TextCursor)> {
+    let ids = || clusters.iter().map(|(_, c)| c.source_cluster_id);
+    Some((
+        TextCursor {
+            cluster_id: ids().min()?,
+            affinity: CursorAffinity::Leading,
+        },
+        TextCursor {
+            cluster_id: ids().max()?,
+            affinity: CursorAffinity::Trailing,
+        },
+    ))
 }
 
 impl UnifiedLayout {
@@ -166,108 +190,179 @@ impl UnifiedLayout {
             .collect()
     }
 
-    /// Where `step` leads when it starts on a line without a character or ends on one. `None`:
-    /// neither, the movement functions answer.
-    pub(crate) fn step_at_an_empty_line(
+    /// The line of a text that has nothing but line breaks where `cursor` stands: 0 for the first.
+    /// `None` when the layout has anything else, which gives the caret its place.
+    pub(crate) fn blank_line_of(&self, cursor: &TextCursor) -> Option<usize> {
+        let mut line = 0;
+        for item in &self.items {
+            let ShapedItem::Break { source, .. } = &item.item else {
+                return None;
+            };
+            if source.run_index < cursor.cluster_id.source_run {
+                line = line.max(item.line_index + 1);
+            }
+        }
+        Some(line)
+    }
+
+    /// The nearest paragraph after (`forward`) or before the paragraph `here` where a caret can stand:
+    /// its clusters, or its empty line. `None` at the end of the text, and in front of a line that holds
+    /// only a tab or a picture, which the movement functions step to.
+    fn next_place(
+        &self,
+        all: &[Paragraph],
+        here: usize,
+        forward: bool,
+        blank: &BTreeSet<u32>,
+    ) -> Option<Place<'_>> {
+        let mut at = here;
+        loop {
+            at = if forward { at.checked_add(1)? } else { at.checked_sub(1)? };
+            let paragraph = *all.get(at)?;
+            let clusters = self.clusters_of(paragraph);
+            if !clusters.is_empty() {
+                return Some(Place::Text(clusters));
+            }
+            if self.holds_something(paragraph) {
+                return None;
+            }
+            if let Some(caret) = paragraph.empty_caret(blank) {
+                return Some(Place::Blank(caret));
+            }
+        }
+    }
+
+    /// Where `step` leads when a line break is in its way: from and to a line without a character, and
+    /// from the end of a line to the start of the next one or back - one place each, not one. `blank`
+    /// are the runs of the content that hold no character ([`Paragraph::empty_caret`]). `None`: no break
+    /// is in the way, the movement functions answer ([`Self::held_at_a_break`]).
+    pub(crate) fn step_over_a_break(
         &self,
         cursor: &TextCursor,
         forward: bool,
         step: SelectionStep,
+        blank: &BTreeSet<u32>,
     ) -> Option<TextCursor> {
-        if !matches!(step, SelectionStep::Character | SelectionStep::VisualLine | SelectionStep::Line) {
+        let by_character = matches!(step, SelectionStep::Character | SelectionStep::Word);
+        if !by_character && !matches!(step, SelectionStep::VisualLine | SelectionStep::Line) {
             return None;
         }
         let (all, here) = self.paragraphs(cursor.cluster_id.source_run);
         if all.len() < 2 {
             return None;
         }
-        let next = if forward { here.checked_add(1) } else { here.checked_sub(1) }
-            .and_then(|index| all.get(index))
-            .copied();
-        let own = self.clusters_of(*all.get(here)?);
+        let paragraph = *all.get(here)?;
+        let own = self.clusters_of(paragraph);
 
-        if own.is_empty() && self.holds_something(*all.get(here)?) {
-            return None;
-        }
         if own.is_empty() {
-            // Home and End of an empty line are where the caret is; before the first and behind the
-            // last line there is nothing.
-            let (false, Some(next)) = (step == SelectionStep::Line, next) else {
-                return Some(*cursor);
-            };
-            let there = self.clusters_of(next);
-            if there.is_empty() {
-                // A tab or a picture alone: no character to stand at.
-                return if self.holds_something(next) {
-                    Some(*cursor)
-                } else {
-                    next.empty_caret().or(Some(*cursor))
-                };
+            if self.holds_something(paragraph) || paragraph.empty_caret(blank).is_none() {
+                return None;
             }
-            return if step == SelectionStep::Character {
-                let ends = |(_, c): &&(&PositionedItem, &ShapedCluster)| {
-                    (c.source_cluster_id.source_run, c.source_cluster_id.start_byte_in_run)
-                };
-                let (cluster, affinity) = if forward {
-                    (there.iter().min_by_key(ends)?, CursorAffinity::Leading)
-                } else {
-                    (there.iter().max_by_key(ends)?, CursorAffinity::Trailing)
-                };
-                Some(TextCursor {
-                    cluster_id: cluster.1.source_cluster_id,
-                    affinity,
-                })
-            } else {
+            // Home and End of an empty line are where the caret is; in front of the first and behind the
+            // last line there is nothing.
+            if step == SelectionStep::Line {
+                return Some(*cursor);
+            }
+            return Some(match self.next_place(&all, here, forward, blank) {
+                None => *cursor,
+                Some(Place::Blank(caret)) => caret,
+                Some(Place::Text(there)) if by_character => {
+                    let (first, last) = first_and_last(&there)?;
+                    if forward { first } else { last }
+                }
                 // The caret of an empty line stands at its left edge: so does the next one.
-                let lines = there.iter().map(|(item, _)| item.line_index);
-                let line = if forward { lines.min()? } else { lines.max()? };
-                let (_, cluster) = there
-                    .iter()
-                    .filter(|(item, _)| item.line_index == line)
-                    .min_by(|a, b| a.0.position.x.total_cmp(&b.0.position.x))?;
-                Some(TextCursor {
-                    cluster_id: cluster.source_cluster_id,
-                    affinity: if cluster.direction.is_rtl() {
-                        CursorAffinity::Trailing
-                    } else {
-                        CursorAffinity::Leading
-                    },
-                })
-            };
+                Some(Place::Text(there)) => {
+                    let lines = there.iter().map(|(item, _)| item.line_index);
+                    let line = if forward { lines.min()? } else { lines.max()? };
+                    let (_, cluster) = there
+                        .iter()
+                        .filter(|(item, _)| item.line_index == line)
+                        .min_by(|a, b| a.0.position.x.total_cmp(&b.0.position.x))?;
+                    TextCursor {
+                        cluster_id: cluster.source_cluster_id,
+                        affinity: if cluster.direction.is_rtl() {
+                            CursorAffinity::Trailing
+                        } else {
+                            CursorAffinity::Leading
+                        },
+                    }
+                }
+            });
         }
 
-        // From a line with characters onto one without.
-        let next = next?;
-        if step == SelectionStep::Line || self.holds_something(next) {
+        // From a line with characters, over its edge.
+        let from = self.on_a_cluster(*cursor);
+        if by_character {
+            let edge = self.edge_of(paragraph, &own, forward)?;
+            if from != edge {
+                return None;
+            }
+            return match self.next_place(&all, here, forward, blank)? {
+                Place::Blank(caret) => Some(caret),
+                Place::Text(there) => {
+                    let (first, last) = first_and_last(&there)?;
+                    Some(if forward { first } else { last })
+                }
+            };
+        }
+        if step == SelectionStep::Line {
             return None;
         }
-        let from = self.on_a_cluster(*cursor);
-        let leaves = if step == SelectionStep::Character {
-            let ids = own.iter().map(|(_, c)| {
-                (c.source_cluster_id.source_run, c.source_cluster_id.start_byte_in_run)
-            });
-            let at = (from.cluster_id.source_run, from.cluster_id.start_byte_in_run);
-            if forward {
-                ids.max() == Some(at) && from.affinity == CursorAffinity::Trailing
-            } else {
-                ids.min() == Some(at) && from.affinity == CursorAffinity::Leading
-            }
+        let line = own
+            .iter()
+            .find(|(_, c)| c.source_cluster_id == from.cluster_id)
+            .map(|(item, _)| item.line_index)?;
+        let mut lines = own.iter().map(|(item, _)| item.line_index);
+        let leaves = if forward {
+            lines.all(|other| other <= line)
         } else {
-            let line = own
-                .iter()
-                .find(|(_, c)| c.source_cluster_id == from.cluster_id)
-                .map(|(item, _)| item.line_index)?;
-            let mut lines = own.iter().map(|(item, _)| item.line_index);
-            if forward {
-                lines.all(|other| other <= line)
-            } else {
-                lines.all(|other| other >= line)
-            }
+            lines.all(|other| other >= line)
         };
-        if leaves {
-            next.empty_caret()
-        } else {
-            None
+        match self.next_place(&all, here, forward, blank)? {
+            Place::Blank(caret) if leaves => Some(caret),
+            _ => None,
         }
+    }
+
+    /// The last (`forward`) or first caret of a paragraph's characters. `None` when a tab or a picture
+    /// stands behind (in front of) them: the edge is not a character's.
+    fn edge_of(
+        &self,
+        paragraph: Paragraph,
+        own: &[(&PositionedItem, &ShapedCluster)],
+        forward: bool,
+    ) -> Option<TextCursor> {
+        let (first, last) = first_and_last(own)?;
+        let beyond = self.items.iter().any(|item| {
+            !matches!(&item.item, ShapedItem::Break { .. } | ShapedItem::Cluster(_))
+                && item_source_run(&item.item).is_some_and(|run| {
+                    (paragraph.first..paragraph.end).contains(&run)
+                        && if forward {
+                            run > last.cluster_id.source_run
+                        } else {
+                            run < first.cluster_id.source_run
+                        }
+                })
+        });
+        (!beyond).then_some(if forward { last } else { first })
+    }
+
+    /// The step from `from` to `stepped` by a character or a word, held at the edge of its line when it
+    /// went over a line break: the end of a line is a place of its own, and a break ends a word -
+    /// Ctrl+Backspace behind "Jon" took the line before it as well.
+    pub(crate) fn held_at_a_break(
+        &self,
+        from: &TextCursor,
+        stepped: TextCursor,
+        forward: bool,
+    ) -> TextCursor {
+        let (all, here) = self.paragraphs(from.cluster_id.source_run);
+        let there = self.paragraphs(stepped.cluster_id.source_run).1;
+        if here == there {
+            return stepped;
+        }
+        all.get(here)
+            .and_then(|paragraph| self.edge_of(*paragraph, &self.clusters_of(*paragraph), forward))
+            .unwrap_or(stepped)
     }
 }

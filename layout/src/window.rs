@@ -338,6 +338,27 @@ struct CullingStamp {
     window: (u32, u32),
 }
 
+/// Whether the text of `node` keeps the line breaks it is written with (`white-space: pre` and its kin).
+fn keeps_line_breaks(styled_dom: &StyledDom, node: NodeId) -> bool {
+    use azul_css::props::style::StyleWhiteSpace;
+
+    use crate::solver3::getters::{get_white_space_property, MultiValue};
+
+    let nodes = styled_dom.styled_nodes.as_container();
+    let Some(styled) = nodes.get(node) else {
+        return false;
+    };
+    matches!(
+        get_white_space_property(styled_dom, node, &styled.styled_node_state),
+        MultiValue::Exact(
+            StyleWhiteSpace::Pre
+                | StyleWhiteSpace::PreWrap
+                | StyleWhiteSpace::PreLine
+                | StyleWhiteSpace::BreakSpaces
+        )
+    )
+}
+
 /// How [`LayoutWindow::refresh_carets`] brought the carets to the phase of the blink.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum CaretRefresh {
@@ -6894,6 +6915,22 @@ impl LayoutWindow {
             .take_while(|item| generated_side(styled_dom, item).is_some())
             .count();
         content.truncate(content.len() - behind);
+        // The line behind the last break of a text that keeps its breaks ("Dear\n" in a text area). A
+        // text typed here has an empty run for it, which an Enter makes; an app's text comes without
+        // one, and a caret there stood in a run that did not exist: what was typed was dropped.
+        // A block without any text gets its run in front instead ([`Self::seed_empty_run`]).
+        if matches!(content.last(), Some(InlineContent::LineBreak(_)))
+            && content[generated..].iter().any(|item| matches!(item, InlineContent::Text(_)))
+            && keeps_line_breaks(styled_dom, node_id)
+        {
+            let style_node = self.seed_style_node(dom_id, node_id);
+            content.push(InlineContent::Text(StyledRun {
+                text: Arc::from(""),
+                style: self.get_text_style_for_node(dom_id, style_node.unwrap_or(node_id)),
+                logical_start_byte: 0,
+                source_node_id: style_node,
+            }));
+        }
         // The flat text reads an inline-block's text where the box stands,
         // and a generated item amid the text as nothing.
         let readings = content
@@ -19290,6 +19327,7 @@ impl LayoutWindow {
             self.dense_text_verify(),
             text_target.dense.as_deref(),
             &text_target.layout,
+            &self.blank_runs(text_target.block),
             &cursor,
             direction,
             step,
@@ -19316,37 +19354,62 @@ impl LayoutWindow {
         verify: bool,
         dense: Option<&crate::text3::dense::DenseText>,
         layout: &UnifiedLayout,
+        blank: &BTreeSet<u32>,
         cursor: &TextCursor,
         direction: azul_core::events::SelectionDirection,
         step: azul_core::events::SelectionStep,
     ) -> TextCursor {
         use azul_core::events::{SelectionDirection, SelectionStep};
-        // The caret of a line without a character, and the one typing leaves behind the last
-        // character, stand at no cluster: Home, End, Up and Down answered "stay" for them, so
-        // Home after typing a word did nothing.
         let forward = direction == SelectionDirection::Forward;
-        if let Some(stepped) = layout.step_at_an_empty_line(cursor, forward, step) {
+        if let Some(stepped) = layout.step_over_a_break(cursor, forward, step, blank) {
             return stepped;
         }
-        if matches!(step, SelectionStep::Word | SelectionStep::Line | SelectionStep::VisualLine) {
-            let from = layout.on_a_cluster(*cursor);
-            if from != *cursor {
-                let stepped = Self::resolve_step_with(verify, dense, layout, &from, direction, step);
-                return if stepped == from { *cursor } else { stepped };
+        // The caret typing leaves behind the last character stands at no cluster: Home, End, Up, Down
+        // and the word steps answered "stay" for it, so Home after typing a word did nothing.
+        let from = if matches!(
+            step,
+            SelectionStep::Word | SelectionStep::Line | SelectionStep::VisualLine
+        ) {
+            layout.on_a_cluster(*cursor)
+        } else {
+            *cursor
+        };
+        let mut stepped = match dense {
+            Some(d) => {
+                let dense_result = d.resolve_step(&from, direction, step);
+                if verify {
+                    let sparse = Self::resolve_step_static(layout, &from, direction, step);
+                    assert_eq!(
+                        dense_result, sparse,
+                        "d6f verify: step ({direction:?}, {step:?}) diverged"
+                    );
+                }
+                dense_result
             }
+            None => Self::resolve_step_static(layout, &from, direction, step),
+        };
+        if matches!(step, SelectionStep::Character | SelectionStep::Word) {
+            stepped = layout.held_at_a_break(&from, stepped, forward);
         }
-        if let Some(d) = dense {
-            let dense_result = d.resolve_step(cursor, direction, step);
-            if verify {
-                let sparse = Self::resolve_step_static(layout, cursor, direction, step);
-                assert_eq!(
-                    dense_result, sparse,
-                    "d6f verify: step ({direction:?}, {step:?}) diverged"
-                );
-            }
-            return dense_result;
+        if stepped == from {
+            *cursor
+        } else {
+            stepped
         }
-        Self::resolve_step_static(layout, cursor, direction, step)
+    }
+
+    /// The runs of `block`'s content that hold no character: the lines an Enter made, and the line
+    /// behind the last break of an app's text. The layout has nothing of them.
+    fn blank_runs(&self, block: TextBlock) -> BTreeSet<u32> {
+        let content = self.block_content(block);
+        content
+            .items()
+            .iter()
+            .enumerate()
+            .skip(content.generated())
+            .filter(|(_, item)| matches!(item, InlineContent::Text(run) if run.text.is_empty()))
+            .filter_map(|(index, _)| u32::try_from(index).ok())
+            .collect()
     }
 
     /// Single dispatch: (direction, step) → `UnifiedLayout` cursor movement.
@@ -19719,6 +19782,7 @@ impl LayoutWindow {
             self.dense_text_verify(),
             target.dense.as_deref(),
             &target.layout,
+            &self.blank_runs(focus.0),
             &focus.1,
             op.direction,
             op.step,
@@ -20316,6 +20380,7 @@ impl LayoutWindow {
         // below can then resolve without touching `self`.
         let layout = text_target.layout.clone();
         let dense = text_target.dense.clone();
+        let blank = self.blank_runs(text_target.block);
 
         if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
             return self.apply_seat_selection_op(
@@ -20350,12 +20415,27 @@ impl LayoutWindow {
                 let collapse = matches!(op.step, SelectionStep::Character);
                 let verify = self.dense_text_verify();
                 if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
+                    // The end typing leaves and the edge of its character are one place with two
+                    // names: a selection from the one to the other is a range of nothing, with no
+                    // highlight and no caret.
+                    if extend {
+                        for sel in mc.selections.iter_mut().filter(|s| s.owner.is_local()) {
+                            sel.selection = match sel.selection {
+                                Selection::Cursor(c) => Selection::Cursor(layout.on_a_cluster(c)),
+                                Selection::Range(r) => Selection::Range(SelectionRange {
+                                    start: layout.on_a_cluster(r.start),
+                                    end: layout.on_a_cluster(r.end),
+                                }),
+                            };
+                        }
+                    }
                     for _ in 0..op.repeat.max(1) {
                         mc.move_all_cursors_with(extend, collapse, |c| {
                             Self::resolve_step_with(
                                 verify,
                                 dense.as_deref(),
                                 &layout,
+                                &blank,
                                 c,
                                 op.direction,
                                 op.step,
@@ -20377,6 +20457,7 @@ impl LayoutWindow {
                                     verify,
                                     dense.as_deref(),
                                     &layout,
+                                    &blank,
                                     c,
                                     op.direction,
                                     op.step,
@@ -20613,8 +20694,9 @@ impl LayoutWindow {
                 anchor: None,
             });
         let verify = self.dense_text_verify();
+        let blank = self.blank_runs(block);
         let step = |c: &TextCursor| {
-            Self::resolve_step_with(verify, dense, layout, c, op.direction, op.step)
+            Self::resolve_step_with(verify, dense, layout, &blank, c, op.direction, op.step)
         };
 
         match op.mode {
@@ -24995,8 +25077,14 @@ impl LayoutWindow {
         // method's window opens at an empty field too.
         let mut cursor_rect = match inline_layout.get_cursor_rect(&cursor) {
             Some(rect) => rect,
-            None if inline_layout.items.is_empty() => self.empty_caret_rect(block)?,
-            None => return None,
+            None => {
+                let line = inline_layout.blank_line_of(&cursor)?;
+                let mut rect = self.empty_caret_rect(block)?;
+                #[allow(clippy::cast_precision_loss)] // line counts are small
+                let down = line as f32 * rect.size.height;
+                rect.origin.y += down;
+                rect
+            }
         };
 
         // Add layout position to cursor rect (both already in logical units)
@@ -30237,8 +30325,6 @@ impl LayoutWindow {
             generated,
         );
 
-        self.seed_run_at_caret(dom_id, node_id, &mut content, &current_selection);
-
         // Capture pre-state for undo/redo BEFORE mutation
         let old_text = self.extract_text_from_inline_content(&content[generated..]);
         let old_cursor = current_selection.first().and_then(|sel| {
@@ -30821,36 +30907,6 @@ impl LayoutWindow {
                 source_node_id: style_node,
             }),
         );
-    }
-
-    /// The run a caret behind the last line break of a text stands in, when the text has none: the
-    /// app's "Dear\n" is a text and a break, and an edit writes into a run. (A text typed here has it:
-    /// an Enter makes the break and the empty run behind it.)
-    fn seed_run_at_caret(
-        &self,
-        dom_id: DomId,
-        node_id: NodeId,
-        content: &mut Vec<InlineContent>,
-        selections: &[Selection],
-    ) {
-        let behind = content.len();
-        let stands_there = selections.iter().any(|selection| {
-            let at = |cursor: &TextCursor| cursor.cluster_id.source_run as usize == behind;
-            match selection {
-                Selection::Cursor(cursor) => at(cursor),
-                Selection::Range(range) => at(&range.start) || at(&range.end),
-            }
-        });
-        if !stands_there || !matches!(content.last(), Some(InlineContent::LineBreak(_))) {
-            return;
-        }
-        let style_node = self.seed_style_node(dom_id, node_id);
-        content.push(InlineContent::Text(StyledRun {
-            text: Arc::from(""),
-            style: self.get_text_style_for_node(dom_id, style_node.unwrap_or(node_id)),
-            logical_start_byte: 0,
-            source_node_id: style_node,
-        }));
     }
 
     /// The node whose cascade the seeded empty run must carry: the first
@@ -33968,10 +34024,27 @@ impl LayoutWindow {
     ) -> BTreeMap<u32, (Arc<str>, Arc<StyleProperties>)> {
         let layout = self.block_inline_layout(block);
         let mut out: BTreeMap<u32, (Arc<str>, Arc<StyleProperties>)> = BTreeMap::new();
+        let mut breaks: Vec<u32> = Vec::new();
         for item in layout.iter().flat_map(|l| l.items.iter()) {
-            if let ShapedItem::Cluster(c) = &item.item {
-                out.entry(c.source_cluster_id.source_run)
-                    .or_insert_with(|| (c.source_text.clone(), c.style.clone()));
+            match &item.item {
+                ShapedItem::Cluster(c) => {
+                    out.entry(c.source_cluster_id.source_run)
+                        .or_insert_with(|| (c.source_text.clone(), c.style.clone()));
+                }
+                ShapedItem::Break { source, .. } => breaks.push(source.run_index),
+                _ => {}
+            }
+        }
+        // A line break is a character of the text: two lines cut from a text area came back as one.
+        // Not the break that ends its block and opens no line (`<p><br></p>`), and not a newline inside of
+        // a run, which that run's text has.
+        let last = out.keys().max().copied().max(self.blank_runs(block).last().copied());
+        let style = out.values().next().map(|(_, style)| style.clone());
+        for run in breaks {
+            if last.is_some_and(|last| run < last) && !out.contains_key(&run) {
+                let near = out.range(..run).next_back().map(|(_, (_, style))| style.clone());
+                let style = near.or_else(|| style.clone()).unwrap_or_default();
+                out.insert(run, (Arc::from("\n"), style));
             }
         }
         out
@@ -35556,7 +35629,6 @@ impl LayoutWindow {
             current_selections,
             generated,
         );
-        self.seed_run_at_caret(dom_id, node_id, &mut content, &current_selections);
 
         let edit = if forward {
             crate::text3::edit::TextEdit::DeleteForward
@@ -35644,8 +35716,9 @@ impl LayoutWindow {
     /// layout's run table its cursors are numbered against
     /// ([`Self::selection_runs_for_block`]). Either direction; affinity-aware
     /// (a Trailing end is AFTER its grapheme); a run the range passes over is
-    /// taken whole, and an end on a non-text item (a `<br>`, a `::marker`)
-    /// has no entry, which takes its neighbours whole.
+    /// taken whole (a line break is a run of one newline), and an end on an item
+    /// that is no text (a picture, a `::marker`) has no entry, which takes its
+    /// neighbours whole.
     fn push_layout_range(
         acc: &mut ClipboardExtract,
         runs: &BTreeMap<u32, (Arc<str>, Arc<StyleProperties>)>,

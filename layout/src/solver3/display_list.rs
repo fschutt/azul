@@ -8142,9 +8142,11 @@ where
             // either — the field looked dead). The first character will
             // create a line box at the content-box origin one line-height
             // tall; the caret stands where that line will be.
-            let rect = match layout.get_cursor_rect(cursor) {
-                Some(rect) => rect,
-                None if layout.items.is_empty() => {
+            // So it is with a text of line breaks alone: Enter in an empty field.
+            let blank_line = layout.blank_line_of(cursor);
+            let rect = match (layout.get_cursor_rect(cursor), blank_line) {
+                (Some(rect), _) => rect,
+                (None, Some(line)) => {
                     let font_size = super::getters::get_element_font_size(
                         self.ctx.styled_dom,
                         dom_id,
@@ -8161,9 +8163,13 @@ where
                         ),
                     )
                     .resolve(font_size, 0.0, 0.0, 0.0, 0);
-                    empty_editable_caret_rect(line_height)
+                    let mut rect = empty_editable_caret_rect(line_height);
+                    #[allow(clippy::cast_precision_loss)] // line counts are small
+                    let down = line as f32 * rect.size.height;
+                    rect.origin.y += down;
+                    rect
                 }
-                None => continue,
+                (None, None) => continue,
             };
             let mut rect = rect;
 

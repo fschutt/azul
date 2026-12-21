@@ -4,8 +4,9 @@
 use super::run_e2e_test_keeping_runner;
 use crate::e2e::E2eTest;
 
-/// Type and press into an empty editable: a `'` in front of a text, `+` in front of a key pressed
-/// with Shift, else the name of a key.
+/// Type and press into an empty editable: a `'` in front of a text, `;` in front of an input method's
+/// text, else the name of a key: with `+` in front pressed with Shift, with `^` with the key of the
+/// shortcuts, with `~` with the key that makes a step a word.
 fn steps(sequence: &[&str], checks: serde_json::Value) -> E2eTest {
     steps_in("", sequence, checks)
 }
@@ -21,18 +22,26 @@ fn steps_in(text: &str, sequence: &[&str], checks: serde_json::Value) -> E2eTest
         serde_json::json!({ "op": "wait_frame" }),
     ];
     for entry in sequence {
-        match entry.strip_prefix('\'') {
-            Some(text) => steps.push(serde_json::json!({ "op": "text_input", "text": text })),
-            None => {
-                let shift = entry.starts_with('+');
-                let key = entry.trim_start_matches('+');
-                for op in ["key_down", "wait_frame", "key_up"] {
-                    steps.push(if op == "wait_frame" {
-                        serde_json::json!({ "op": op })
-                    } else {
-                        serde_json::json!({ "op": op, "key": key, "modifiers": { "shift": shift } })
-                    });
-                }
+        if let Some(text) = entry.strip_prefix('\'') {
+            steps.push(serde_json::json!({ "op": "text_input", "text": text }));
+        } else if let Some(text) = entry.strip_prefix(';') {
+            steps.push(serde_json::json!({ "op": "ime_composition_update", "text": text }));
+        } else {
+            let key = entry.trim_start_matches(['+', '^', '~']);
+            let held = &entry[..entry.len() - key.len()];
+            let word = held.contains('~');
+            let mac = azul_core::window::mac_shortcut_conventions();
+            let modifiers = serde_json::json!({
+                "shift": held.contains('+'),
+                "primary": held.contains('^') || (word && !mac),
+                "alt": word && mac,
+            });
+            for op in ["key_down", "wait_frame", "key_up"] {
+                steps.push(if op == "wait_frame" {
+                    serde_json::json!({ "op": op })
+                } else {
+                    serde_json::json!({ "op": op, "key": key, "modifiers": modifiers.clone() })
+                });
             }
         }
         steps.push(serde_json::json!({ "op": "wait_frame" }));
@@ -237,4 +246,118 @@ fn a_key_that_moves_the_caret_shows_it() {
         let steps: Vec<_> = dark.iter().cloned().chain(press(key)).chain(waits(3)).collect();
         assert!(shown(steps), "300 ms after {key}");
     }
+}
+
+/// The text the field holds after `sequence`, begun in the app's `text`.
+fn leaves(text: &str, sequence: &[&str]) -> String {
+    text_of(&played(&steps_in(text, sequence, serde_json::json!([]))))
+}
+
+/// A line break ends a word: the line above stays.
+#[test]
+fn deleting_a_word_stops_at_the_start_of_its_line() {
+    assert_eq!(leaves("", &["'Dear", "Return", "'Jon", "~Backspace"]), "Dear\n");
+    assert_eq!(leaves("", &["'Dear", "Return", "'Jon", "Up", "Home", "~Delete"]), "\nJon");
+}
+
+/// The end of a line and the start of the next one are two places, and so is a line without a character
+/// between them.
+#[test]
+fn the_arrows_stop_on_both_sides_of_a_line_break() {
+    let two = ["'Dear", "Return", "Return", "'ab", "Up", "Up", "End"];
+    for (rights, byte) in [(0, 4), (1, 5), (2, 6), (3, 7)] {
+        let sequence: Vec<&str> = two.iter().copied().chain(vec!["Right"; rights]).collect();
+        stands_at(&sequence, byte);
+    }
+    let back = ["'Dear", "Return", "Return", "'ab", "Home"];
+    for (lefts, byte) in [(0, 6), (1, 5), (2, 4), (3, 3)] {
+        let sequence: Vec<&str> = back.iter().copied().chain(vec!["Left"; lefts]).collect();
+        stands_at(&sequence, byte);
+    }
+}
+
+/// An arrow without Shift goes to the end of the selection it points to, not one place on from it.
+#[test]
+fn an_arrow_leaves_a_selection_at_its_end() {
+    stands_at(&["'abc", "+Home", "Left"], 0);
+    stands_at(&["'abc", "+Home", "Right"], 3);
+    stands_at(&["'abc", "Home", "+End", "Right"], 3);
+    stands_at(&["'abc", "Home", "+End", "Left"], 0);
+    // Out and back is no selection: the caret is painted again.
+    stands_at(&["'abc", "+Home", "+End"], 3);
+}
+
+/// An Enter in an empty field makes two lines, and the caret is on the second.
+#[test]
+fn enter_in_an_empty_field_opens_a_line() {
+    stands_at(&["Return"], 1);
+    stands_at(&["Return", "Return"], 2);
+    assert_eq!(leaves("", &["Return", "'x"]), "\nx");
+    assert_eq!(leaves("", &["Return", "Return", "'x"]), "\n\nx");
+    assert_eq!(leaves("", &["Return", "Return", "Up", "'x"]), "\nx\n");
+}
+
+/// A field that holds only a line break takes what is typed, wherever the arrows were.
+#[test]
+fn typing_beside_a_lone_line_break_lands() {
+    for sequence in [&["'x"][..], &["Down", "'x"], &["Right", "'x"], &["End", "'x"]] {
+        let text = leaves("<br/>", sequence);
+        assert_eq!(text.trim(), "x", "{sequence:?}: {text:?}");
+    }
+}
+
+/// Typed, deleted and typed again on the line behind an app's last break.
+#[test]
+fn the_last_line_keeps_taking_text_after_it_was_emptied() {
+    assert_eq!(leaves("Dear\n", &["Up", "End", "Right", "'x", "Backspace", "'y"]), "Dear\ny");
+    assert_eq!(leaves("", &["'Dear", "Return", "'x", "Backspace", "'y"]), "Dear\ny");
+}
+
+/// Copied lines keep the break between them.
+#[test]
+fn a_copy_over_two_lines_has_their_break() {
+    let runner = played(&steps(
+        &["'Dear", "Return", "'ab", "+Up", "+Home"],
+        serde_json::json!([]),
+    ));
+    let copied = runner
+        .layout_window
+        .get_selected_content_for_clipboard(&azul_core::dom::DomId::ROOT_ID)
+        .expect("a selection");
+    assert_eq!(copied.plain_text.as_str(), "Dear\nab");
+}
+
+/// Redo puts the caret behind what it brings back, also behind an Enter.
+#[test]
+fn typing_goes_on_behind_what_a_redo_brings_back() {
+    let sequence = ["'Dear", "Return", "Backspace", "^z", "^+z", "'s"];
+    assert_eq!(leaves("", &sequence), "Dears");
+}
+
+/// The lowest place a glyph is painted at.
+fn lowest_glyph(runner: &super::Runner) -> f32 {
+    use crate::solver3::display_list::DisplayListItem;
+    runner.layout_window.layout_results[&azul_core::dom::DomId::ROOT_ID]
+        .display_list
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayListItem::Text { glyphs, .. } => {
+                glyphs.iter().map(|g| g.point.y).max_by(f32::total_cmp)
+            }
+            _ => None,
+        })
+        .fold(0.0, f32::max)
+}
+
+/// What an input method shows before it commits stands on the caret's line, also when that is the empty
+/// line behind an Enter.
+#[test]
+fn an_input_methods_text_is_painted_on_the_empty_line_the_caret_is_on() {
+    let none = serde_json::json!([]);
+    let first = lowest_glyph(&played(&steps(&["'Dear"], none.clone())));
+    let typed = lowest_glyph(&played(&steps(&["'Dear", "Return", "'x"], none.clone())));
+    let composed = lowest_glyph(&played(&steps(&["'Dear", "Return", ";x"], none)));
+    assert!(typed > first + 5.0, "premise: the second line is below the first, {first} and {typed}");
+    assert!((composed - typed).abs() < 0.5, "composed at {composed}, typed at {typed}");
 }

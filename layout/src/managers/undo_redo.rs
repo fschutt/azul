@@ -782,11 +782,49 @@ impl crate::window::LayoutWindow {
     }
 
     /// `SystemChange::RedoTextEdit`: the PRIMARY seat's text redo on
-    /// `target`. `false` = nothing redone.
+    /// `target`, its caret put behind what the redo changed - left where it
+    /// was, it could stand in a run the redo took away, and the next
+    /// character went nowhere. `false` = nothing redone.
     pub fn redo_text_edit(&mut self, target: azul_core::dom::DomNodeId) -> bool {
-        self.redo_text_edit_for_seat(target, azul_core::window::PRIMARY_POINTER_SEAT)
+        let Some(block) = self.text_edit_manager.get_editing_block() else {
+            return self.redo_text_edit_for_seat(target, azul_core::window::PRIMARY_POINTER_SEAT);
+        };
+        let before = self.block_content(block).flat_text();
+        if !self.redo_text_edit_for_seat(target, azul_core::window::PRIMARY_POINTER_SEAT) {
+            return false;
+        }
+        let content = self.block_content(block);
+        let behind = end_of_change(&before, &content.flat_text());
+        if let Some(caret) = content.caret_at(crate::block_content::FlatByte(behind)) {
+            if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
+                mc.set_single_cursor(caret);
+            }
+        }
+        true
     }
 }
+
+/// Where in `after` the part that differs from `before` ends, in bytes: the texts are the same behind it.
+fn end_of_change(before: &str, after: &str) -> usize {
+    let front: usize = before
+        .chars()
+        .zip(after.chars())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    let same_behind: usize = before[front..]
+        .chars()
+        .rev()
+        .zip(after[front..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    after.len() - same_behind
+}
+
+#[cfg(test)]
+#[path = "undo_redo_caret_test.rs"]
+mod undo_redo_caret_test;
 
 #[cfg(test)]
 mod undo_redo_tests {

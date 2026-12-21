@@ -936,8 +936,13 @@ impl MultiCursorState {
                         } else {
                             (r.end, r.start)
                         };
+                        // A step that stays is at the edge of the text the focus stands at.
                         let probe = move_fn(&r.end);
-                        let collapsed = if probe >= r.end { hi } else { lo };
+                        let collapsed = match probe.cmp(&r.end) {
+                            core::cmp::Ordering::Greater => hi,
+                            core::cmp::Ordering::Less => lo,
+                            core::cmp::Ordering::Equal => r.end,
+                        };
                         sel.selection = Selection::Cursor(collapsed);
                     } else {
                         // Non-collapsing steps (Home/End, word, visual line) advance from focus.
