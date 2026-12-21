@@ -67,17 +67,12 @@ You then add these resources to your `AppConfig` before creating the app:
 ```rust
 let mut app_config = AppConfig::default();
 
-let mut locales = StringPairVec::new();
-locales.push(StringPair::new(
-    "en".into(),
-    include_str!("resources/en.ftl").into()
-));
-locales.push(StringPair::new(
-    "de".into(),
-    include_str!("resources/de.ftl").into()
-));
+let locales = vec![
+    StringPair::create("en", include_str!("resources/en.ftl")),
+    StringPair::create("de", include_str!("resources/de.ftl")),
+];
 
-app_config.fluent_locales = locales;
+app_config.fluent_locales = locales.into();
 ```
 
 ### Localizing XML
