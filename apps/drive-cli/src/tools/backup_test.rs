@@ -352,39 +352,97 @@ fn two_servers_of_one_name_have_two_sets() {
         assert!(set.starts_with("db1-"), "{set}");
         assert_eq!(stored(&one, set), 2, "the second night goes where the first one went");
     }
-    let listed = one.run(&["backup", "list"], b"");
-    assert_eq!(listed.out(), format!("{}\n{}\n", sets[0], sets[1]));
+    let shown = one.run(&["backup", "status"], b"").out();
+    assert_eq!(shown.lines().count(), 2, "{shown}");
+    assert!(sets.iter().all(|set| shown.contains(&format!("{set}: 2 backups, "))), "{shown}");
+    assert!(!shown.contains("not removed"), "{shown}");
 }
 
-/// A container starts empty each time: a random name would be a new one every night, and `postgres-shop`
-/// may be another server's.
-#[test]
-fn a_container_that_keeps_nothing_has_to_name_the_set() {
-    let mut w = server("backup-container", b"a container");
+/// A server whose state folder is gone after each run, as in a container.
+fn container(w: &World) {
     fs::create_dir_all(w.path("root")).unwrap();
     fs::write(w.path("root/.dockerenv"), b"").unwrap();
+}
+
+fn started_empty(w: &World) {
+    let _ = fs::remove_dir_all(w.path("state"));
+}
+
+/// A container job from before sets had names of servers. It must not stop, and it cannot know which
+/// backups are its own: it removes none, and says so each time.
+#[test]
+fn an_old_container_job_goes_on_and_removes_nothing() {
+    let mut w = server("backup-container", b"a container");
+    container(&w);
     w.set("AZDRIVE_PING_URL", "https://hc.example.test/abc");
-    let refused = night(&mut w, NOW, &["--keep-last", "1"]);
-    assert_eq!(refused.code, 64, "{}", refused.stderr);
-    assert!(refused.stderr.contains("--set NAME") && refused.stderr.contains("postgres-shop until now"), "{}", refused.stderr);
-    assert!(names(&w, "backups", "").is_empty() && w.starts().is_empty());
-    assert!(w.pings().last().unwrap().0.ends_with("/fail"), "who watches the job hears of it");
-
-    let named = ["--set", "shop", "--keep-last", "1"];
-    for at in [NOW, NOW + DAY] {
-        let out = night(&mut w, at, &named);
+    old_backup(&w, NOW - DAY);
+    for day in 0..3u64 {
+        started_empty(&w);
+        let out = night(&mut w, NOW + day * DAY, &["--keep-last", "1"]);
         assert_eq!(out.code, 0, "{}", out.stderr);
-        assert!(out.stderr.contains("AZDRIVE_SERVER"), "it says why the keep rules rest: {}", out.stderr);
+        let said: Vec<&str> = out.stderr.lines().filter(|line| line.contains("old backups are not removed")).collect();
+        assert_eq!(said.len(), 1, "one line, every time: {}", out.stderr);
+        assert!(said[0].contains("Add --set postgres-shop and AZDRIVE_SERVER="), "{}", said[0]);
+        let (url, body) = w.pings().pop().unwrap();
+        assert!(url.ends_with("/abc") && body.contains("old backups are not removed"), "{url}: {body}");
+        assert_eq!(stored(&w, "postgres-shop"), 2 + day as usize);
     }
-    assert_eq!(stored(&w, "shop"), 2);
-    assert!(!w.path("state/server.json").exists());
+    assert!(there(&w, "postgres-shop", NOW - DAY));
+    assert_eq!(status(&w, "postgres-shop")["ok"], true);
+    let shown = w.run(&["backup", "status"], b"");
+    assert!(shown.out().starts_with("postgres-shop: 4 backups, "), "{}", shown.out());
+    assert!(shown.out().ends_with(", old backups are not removed\n"), "{}", shown.out());
+    assert_eq!(w.run(&["backup", "status", "--json"], b"").json()["old_backups_removed"], false);
+    let prune = w.run(&["backup", "prune", "postgres-shop", "--keep-last", "1"], b"");
+    assert!(prune.stderr.contains("removed 0, left 4 alone ("), "how many and how much: {}", prune.stderr);
 
+    // With what the line says to add, the keep rules go on, for its own backups.
     w.set("AZDRIVE_SERVER", "shop-cron-1");
-    for at in [NOW + 2 * DAY, NOW + 3 * DAY] {
-        assert_eq!(night(&mut w, at, &named).code, 0);
+    for day in 3..6u64 {
+        started_empty(&w);
+        let out = night(&mut w, NOW + day * DAY, &["--set", "postgres-shop", "--keep-last", "1"]);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert!(!out.stderr.contains("not removed"), "{}", out.stderr);
     }
-    assert_eq!(stored(&w, "shop"), 3, "one of its own, and the two that are nobody's");
-    assert!(there(&w, "shop", NOW) && there(&w, "shop", NOW + DAY) && there(&w, "shop", NOW + 3 * DAY));
+    assert_eq!(stored(&w, "postgres-shop"), 5, "one of its own, and the four that are nobody's");
+}
+
+/// Copies of one container start in the same second.
+#[test]
+fn two_containers_of_one_name_lose_no_backup() {
+    let (mut one, mut two) = two_servers("backup-two-containers");
+    container(&one);
+    container(&two);
+    for day in 0..3u64 {
+        for w in [&mut one, &mut two] {
+            started_empty(w);
+            let out = night(w, NOW + day * DAY, &["--keep-daily", "1"]);
+            assert_eq!(out.code, 0, "{}", out.stderr);
+        }
+        assert_eq!(stored(&one, "postgres-shop"), 2 * (day as usize + 1));
+    }
+}
+
+/// Two jobs of one set in one second: the later one was refused after its dump.
+#[test]
+fn a_second_that_is_taken_is_passed_over() {
+    let mut w = server("backup-one-second", b"a server");
+    for more in 1..=3 {
+        let out = night(&mut w, NOW, &["--set", "shop"]);
+        assert_eq!(out.code, 0, "{}", out.stderr);
+        assert_eq!(stored(&w, "shop"), more);
+    }
+}
+
+/// A state folder that cannot be written stops no backup.
+#[test]
+fn a_server_without_an_id_goes_on_in_the_old_set() {
+    let mut w = server("backup-no-id", b"a server");
+    fs::create_dir_all(w.path("state/server.json")).unwrap();
+    let out = night(&mut w, NOW, &["--keep-last", "1"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains("old backups are not removed"), "{}", out.stderr);
+    assert_eq!(names(&w, "backups", ""), ["postgres-shop"]);
 }
 
 /// The owner prunes for servers that may only write.
@@ -404,7 +462,7 @@ fn a_prune_leaves_other_servers_alone_unless_it_is_told() {
     let prune = ["backup", "prune", "postgres-shop", "--keep-last", "1"];
     let out = owner.run(&prune, b"");
     assert_eq!(out.code, 0, "{}", out.stderr);
-    assert!(out.stderr.contains("left 6 alone") && out.stderr.contains("--all-servers"), "{}", out.stderr);
+    assert!(out.stderr.contains("left 6 alone (") && out.stderr.contains("--all-servers"), "{}", out.stderr);
     assert_eq!(stored(&one, "postgres-shop"), 6);
 
     assert_eq!(one.run(&prune, b"").code, 0);

@@ -65,6 +65,7 @@ pub mod restore_plan;
 pub mod schedule;
 pub mod server;
 pub mod session;
+pub mod sets;
 pub mod snippets;
 pub mod spec;
 #[cfg(feature = "cloud")]
@@ -192,6 +193,7 @@ pub static HANDLERS: &[(&str, Handler)] = &[
     ("rm", files::rm),
     ("backup db", backup::db),
     ("backup command", backup::command),
+    ("backup status", sets::status),
     ("backup list", backup::list),
     ("backup prune", backup::prune),
     ("backup verify", backup::verify),

@@ -44,6 +44,8 @@ pub struct RunRecord {
     pub source: Option<String>,
     /// Where the set is: the login and the folder.
     pub place: Option<String>,
+    /// What the user should change, although the run went well.
+    pub warning: Option<String>,
 }
 
 impl RunRecord {
@@ -71,6 +73,7 @@ impl RunRecord {
             "kept": self.kept,
             "source": self.source,
             "place": self.place,
+            "warning": self.warning,
             "last_success": last_success,
         })
     }

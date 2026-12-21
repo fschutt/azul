@@ -125,7 +125,7 @@ fn a_state_folder_on_another_computer_starts_a_new_server() {
 #[test]
 fn an_id_that_is_given_is_checked_before_anything_starts() {
     let mut w = world("server-given");
-    for bad in ["short", "has a space in it", &"x".repeat(65)] {
+    for bad in ["short", "has a space in it", "x".repeat(65).as_str()] {
         w.set("AZDRIVE_SERVER", bad);
         let out = w.run(&["backup", "command", "--set", "logs", "--", "gen"], b"");
         assert_eq!(out.code, 78, "{bad}: {}", out.stderr);
@@ -134,7 +134,6 @@ fn an_id_that_is_given_is_checked_before_anything_starts() {
     assert_eq!(w.starts(), Vec::<ProcSpec>::new());
 }
 
-/// A state folder that cannot be written makes no backup fail that has a set of its own name.
 #[test]
 fn a_file_that_is_no_id_is_replaced_and_one_that_cannot_be_read_stays() {
     let mut w = world("server-unusable");
@@ -146,7 +145,7 @@ fn a_file_that_is_no_id_is_replaced_and_one_that_cannot_be_read_stays() {
     fs::remove_file(w.path("state/server.json")).unwrap();
     fs::create_dir(w.path("state/server.json")).unwrap();
     let said = run(&mut w, NOW + 60);
-    assert!(said.contains("this server has no id"), "{said}");
+    assert!(said.contains("old backups are not removed"), "{said}");
     assert_eq!(stored(&w), 2, "it is stored, and nothing is removed");
     assert!(w.path("state/server.json").is_dir());
 }

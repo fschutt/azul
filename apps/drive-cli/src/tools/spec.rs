@@ -361,9 +361,11 @@ When --set is left out, the set has the name of this server, the engine and the 
 web1-3f9a2c-postgres-shop. The digits are of an id that this server draws once and keeps in its state \
 folder. A server that has its backups in the older set postgres-shop goes on there. A second database \
 that would get the same set on this computer (another host, another folder) is refused with code 64: \
-give it a --set of its own. A container that loses its state folder after each run needs --set NAME.\n\n\
+give it a --set of its own.\n\n\
 The --keep rules count and remove the backups that this server made, also in a set that several \
-servers share. Every other backup stays. When sqlite3 finds damage in \
+servers share. Every other backup stays. A container that loses its state folder after each run lacks \
+the means to tell its own backups: it goes on in the older set, keeps every backup, and says in each run \
+what to add. azdrive backup status shows such a set. When sqlite3 finds damage in \
 a sqlite file, the \
 copy is stored, every older backup is kept, and the command ends with code 1.",
         flags: backup_flags![
@@ -429,18 +431,33 @@ of its arguments.",
         examples: &["azdrive backup command --set www --kind tar -- tar -C /srv/www -c ."],
     },
     CommandSpec {
-        name: "backup list",
-        summary: "list the sets, or the backups of a set",
-        usage: "backup list [<set>] [--folder DIR]",
-        details: "Lists the backups of a set, newest first, with their size and time. Only the names \
-of backups are shown. With the set left out it lists the names of all sets.",
+        name: "backup status",
+        summary: "show every set: how many backups, how much space, the newest",
+        usage: "backup status [--folder DIR]",
+        details: "Shows a line for each set on the drive: the number of its backups, the space they take \
+and the time of the newest. A set that only grows is marked: a container that loses its state folder \
+after each run writes to it, and that container keeps every backup until it gets an id in AZDRIVE_SERVER.",
         flags: &[FlagSpec {
             long: "folder",
             short: None,
             value: Some("DIR"),
             help: "the remote folder of all backups; default backups",
         }],
-        examples: &["azdrive backup list", "azdrive backup list app --json"],
+        examples: &["azdrive backup status", "azdrive backup status --json"],
+    },
+    CommandSpec {
+        name: "backup list",
+        summary: "list the backups of a set",
+        usage: "backup list <set> [--folder DIR]",
+        details: "Lists the backups of a set, newest first, with their size and time. Only the names \
+of backups are shown. The names of the sets: azdrive backup status.",
+        flags: &[FlagSpec {
+            long: "folder",
+            short: None,
+            value: Some("DIR"),
+            help: "the remote folder of all backups; default backups",
+        }],
+        examples: &["azdrive backup list web1-3f9a2c-postgres-shop", "azdrive backup list app --json"],
     },
     CommandSpec {
         name: "backup prune",
@@ -1018,7 +1035,7 @@ pub static GROUPS: &[(&str, &[&str])] = &[
     ("Files and streams", &["put", "get", "ls", "rm"]),
     (
         "Backups",
-        &["backup db", "backup command", "backup list", "backup prune", "backup verify", "backup run", "backup detect", "restore db"],
+        &["backup db", "backup command", "backup status", "backup list", "backup prune", "backup verify", "backup run", "backup detect", "restore db"],
     ),
     ("Schedules", &["hook install", "hook status", "hook uninstall", "hook print"]),
     ("Login and keys", &["login", "logout", "whoami", "keygen"]),
