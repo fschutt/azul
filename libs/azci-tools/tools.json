@@ -4066,6 +4066,12 @@
           "sha384": "038ead84d4575822ac20cc6d188ed0a3ca4d74c6a54fc14c4c82b97a7dbf36994e42568fe2026982065c1a213cefacc2",
           "upstream": "",
           "why": "the d_name of a WASIX dirent has no size, and make takes sizeof of it"
+        },
+        {
+          "file": "libs/azci-tools/make-wasix/patches/0002-wasi-main-two-arguments.patch",
+          "sha384": "ab0c08ca2e37b2c61f364f290bdd1bb71e331d9acd39aacefd6a9215764a49191cfaa1843461dd08e53566be1326368c",
+          "upstream": "",
+          "why": "the start code of WASIX calls a main of two arguments, and a main of three is not found by the linker"
         }
       ]
     },
