@@ -711,6 +711,8 @@ def part_files(folder):
     """The part files on a volume, in any folder of it."""
 
     def refused(error):
+        if error.filename == folder and not isinstance(error, PermissionError):
+            raise PartError("the stick cannot be read: %s" % error.strerror)
         if error.filename == folder:
             raise PartError("macOS does not let Terminal read the stick: System Settings, Privacy & Security, Files and Folders, Terminal, Removable Volumes")
 
@@ -1224,15 +1226,23 @@ def give_to_printer(screen, part, date, given, address=None):
 
 def give_to_stick(screen, part, date, given):
     while True:
-        good = [v for v in volumes() if not stick_problem(v, volume_facts(v))][:9]
+        good, bad = {}, []
+        for folder in volumes():
+            facts = volume_facts(folder)
+            problem = stick_problem(folder, facts)
+            if not problem:
+                good[str(len(good) + 1)] = folder
+            elif facts.get("Internal") is False:
+                bad.append("  not taken: " + problem)
         rows = ["Put in an empty USB stick, one that holds no other part.", ""]
-        rows += ["  %d  %s" % (n, os.path.basename(v)) for n, v in enumerate(good, 1)] or ["  no stick found"]
-        answer = screen.ask(screen.show(rows), "Number, name, Enter to look again, or b to go back: ")
+        rows += ["  %s  %s" % (n, os.path.basename(folder)) for n, folder in list(good.items())[:9]] or ["  no stick found"]
+        answer = screen.ask(screen.show(rows + [""] + bad[:3]), "Number or name, Enter to look again, b to go back: ")
         if answer.lower() == "b":
             raise Back
-        if answer:
+        good.update({os.path.basename(folder): folder for folder in good.values()})
+        if answer.replace("/Volumes/", "", 1) in good:
+            folder = good[answer.replace("/Volumes/", "", 1)]
             break
-    folder = good[int(answer) - 1] if answer.isdigit() and 1 <= int(answer) <= len(good) else os.path.join("/Volumes", answer.replace("/Volumes/", "", 1))
     screen.show(["Writing part %d to %s ..." % (part.number, os.path.basename(folder))])
     ejected = write_to_stick(folder, part, date, lambda: given.begin(part))
     row = screen.show(["Part %d is on the stick and was read back." % part.number, "", "Take the stick out%s and label it: part %d." % ("" if ejected else " (eject it in the Finder first)", part.number)])

@@ -109,7 +109,7 @@ def stand_ins(state):
     rk.check_place = lambda: None
     rk.file_vault_is_off = lambda: how("filevault-off")
     rk.volumes = lambda: sorted(os.path.join(sticks, name) for name in os.listdir(sticks))
-    rk.volume_facts = lambda folder: {"MountPoint": folder, "Internal": False, "BusProtocol": "USB", "FilesystemType": "exfat", "WritableVolume": True}
+    rk.volume_facts = lambda folder: {"MountPoint": folder, "Internal": False, "BusProtocol": "USB", "FilesystemType": "apfs" if "BACKUP" in folder else "exfat", "WritableVolume": True}
     rk.eject = lambda disk: True
     rk.find_printers = lambda: []
     os.path.ismount = lambda folder: True
@@ -636,7 +636,7 @@ class WithKey(unittest.TestCase):
     def type_lines(self, screen, lines):
         for n, line in enumerate(lines, 1):
             screen.wait("%d  " % n).type(line)
-            screen.wait(line[-4:]).type("\r")
+            screen.wait(line[-4:].upper()).type("\r")
 
     def type_part(self, screen, lines):
         screen.wait("1, 2 or 3").type("1\r")
@@ -703,7 +703,7 @@ class WithKey(unittest.TestCase):
     def test_split_on_a_printer_a_stick_and_by_hand(self):
         self.store()
         server = fake_printer(self)
-        for name in ("RED", "BLUE"):
+        for name in ("RED", "BLUE", "BACKUP"):
             os.mkdir(os.path.join(self.state, "sticks", name))
         screen = self.start("split", "--printer", server.uri)
         screen.wait("Enter to read the key").type("\r")
@@ -714,10 +714,10 @@ class WithKey(unittest.TestCase):
         self.type_lines(screen, page)
         screen.wait("Part 1 is read back").type("n\r")
         screen.wait("PART 2 OF 3").wait("1, 2 or 3").type("2\r").wait("a printer gets one part only")
-        screen.type("3\r").wait("1  BLUE").wait("Number, name").type("RED\r").wait("was read back").wait("Enter when it is out").type("\r")
+        screen.type("3\r").wait("1  BLUE").wait("not taken: ").wait("Number or name").type("GREEN\r").type("BACKUP\r").type("RED\r").wait("was read back").wait("Enter when it is out").type("\r")
         screen.wait("Part 2 is read back").type("n\r")
         screen.wait("PART 3 OF 3").wait("1, 2 or 3").type("3\r").wait("2  RED").type("2\r").wait("already")
-        screen.type("3\r").wait("Number, name").type("BLUE\r").wait("Enter when it is out").type("\r").wait("Part 3 is read back").type("n\r")
+        screen.type("3\r").wait("Number or name").type("BLUE\r").wait("Enter when it is out").type("\r").wait("Part 3 is read back").type("n\r")
         screen.wait("Parts 2 and 3 would both be on sticks only")
         self.type_lines(screen, self.write_down(screen, 3))
         screen.wait("Part 3 is read back").type("n\r")
@@ -736,7 +736,8 @@ class WithKey(unittest.TestCase):
         screen = self.start("split")
         screen.wait("Enter to read the key").type("\r")
         self.write_down(screen, 1)
-        screen.type(old[0].lines()[0] + "\r").wait("It has to be").type("\r")
+        self.type_lines(screen, old[0].lines()[:3])  # the key id fills the first lines, the set id is in line 3
+        screen.wait("Line 3 is not right").wait("It has to be").type("\r")
         screen.type("\x03")
         self.assertEqual(screen.end()[0], 130)
 
