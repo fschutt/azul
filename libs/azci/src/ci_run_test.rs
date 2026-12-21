@@ -803,6 +803,7 @@ fn the_arguments_name_an_event_or_files_and_the_options() {
         no_cache: false,
         bust: vec![],
         run: None,
+        ..Arguments::default()
     });
     assert!(parse(&words("ci:push --no-cache")).unwrap().no_cache);
     assert_eq!(parse(&words("ci:push --bust-cache codegen,docs")).unwrap().bust, ["codegen", "docs"]);
