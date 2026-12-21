@@ -108,6 +108,8 @@ STAND_IN = """#!{python} -I
 import pathlib, shlex, sys
 here = pathlib.Path(__file__).parent
 item, args = here / "item", sys.argv[1:]
+if args != ["-i"]:
+    assert args[:5] == ["find-generic-password", "-a", "azlin-release", "-s", "azlin-android-signing-key"], args
 with open(here / "calls", "a") as f:
     f.write(repr(args) + chr(10))
 if args == ["-i"]:
@@ -137,6 +139,7 @@ class Key(unittest.TestCase):
         self.assertIn('\nOPENSSL = "/usr/bin/openssl"\n', source)
         self.assertIn('\nSECURITY = "/usr/bin/security" ', source)
         self.assertNotIn('["security"', source)
+        self.assertNotIn('["openssl"', source)
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -173,6 +176,8 @@ class Key(unittest.TestCase):
         for text in (said, (self.d / "calls").read_text(), self.cert.read_text()):
             self.assertNotIn(secret[40:80], text)
         self.assertIn("never Always Allow", said)
+        self.assertIn("scripts/android/release_cert.sha256", said)
+        self.assertIn("backup", said)
         self.assertIn("already", self.run_it("create", self.cert))
         self.assertEqual((self.d / "item").read_text().strip(), secret)
 
@@ -227,6 +232,15 @@ class Key(unittest.TestCase):
                 self.run_it(*args)
         self.assertFalse((self.d / "out.apk").exists())
 
+    def test_a_pin_stays_when_the_keychain_has_another_key(self):
+        self.run_it("create", self.cert)
+        self.pin()
+        self.assertNotIn("commit", self.run_it("create", self.cert))
+        rs.PIN.write_text("0" * 64)
+        with self.assertRaisesRegex(rs.SignError, "Never change release_cert.sha256"):
+            self.run_it("create", self.cert)
+        self.assertEqual(rs.PIN.read_text(), "0" * 64)
+
     def test_the_pin_is_read_as_people_write_it_and_nothing_else_passes_for_one(self):
         self.run_it("create", self.cert)
         source = self.d / "in.apk"
@@ -237,7 +251,7 @@ class Key(unittest.TestCase):
             rs.PIN.write_text(text, encoding="utf-8")
             self.run_it("sign", self.cert, source, self.d / "out.apk")
         for text in ("", "Prüfsumme", digest[:-1], digest + "0", digest + " " + digest):
-            rs.PIN.write_text(text, encoding="utf-8")
+            rs.PIN.write_text(text, encoding="latin-1")
             with self.assertRaisesRegex(rs.SignError, "does not hold one SHA-256"):
                 self.run_it("sign", self.cert, source, self.d / "out.apk")
 

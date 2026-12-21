@@ -91,6 +91,12 @@ def pinned():
     return found[0]
 
 
+def check_pin(cert_path):
+    """The certificate is the one the repo names, when it names one."""
+    if pinned() not in (None, hashlib.sha256(certificate(cert_path)[0]).hexdigest()):
+        raise SignError(f"{cert_path} is not the certificate {PIN.name} names: installed apps would refuse the update. Never change {PIN.name}")
+
+
 def check_stored_key(cert_path):
     """The key the keychain gives back is the one of the certificate."""
     if public_key_of(load_key()) != certificate(cert_path)[1]:
@@ -103,16 +109,19 @@ def create(cert_path):
     path = pathlib.Path(cert_path)
     if stored():
         if path.exists():
+            check_pin(cert_path)
             check_stored_key(cert_path)
             return "the key was in the keychain already"
         raise SignError(f"the keychain has {ITEM} already, but {cert_path} is missing: put the certificate back (from the repo, the backup or "
-                        "a published APK). A new one, or a second key, would lock every installed app out of updates")
+                        "a published APK). A new one, or a second key, would lock every installed app out of updates. Only if nothing was ever "
+                        f"signed with this key, delete {ITEM} in Keychain Access and run this again")
     if pinned():
         raise SignError(f"the release key was made already ({PIN.name} names its certificate), but this keychain does not have it: put the backup "
                         "of the key back. A second key would lock every installed app out of updates")
     if path.exists():
-        raise SignError(f"{cert_path} exists, but this keychain does not have its key: put the backup of the key back. Only if that key was "
-                        "never stored (an earlier run stopped half way), delete the file and run this again")
+        raise SignError(f"{cert_path} exists, but this keychain does not find its key: look for {ITEM} in Keychain Access first, then put the "
+                        "backup of the key back. Only if that key was never stored (an earlier run stopped half way), delete the file and run "
+                        "this again")
     pem = run([OPENSSL, "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:4096"])
     cert = run([OPENSSL, "req", "-new", "-x509", "-sha512", "-days", str(DAYS), "-subj", "/CN=Azlin", "-key", "KEY"], secret=pem)
     der = b"".join(line for line in pem.splitlines() if not line.startswith(b"-----"))
@@ -210,15 +219,17 @@ def signed(apk, cert, public, sign):
 
 def main(argv):
     if len(argv) == 2 and argv[0] == "create":
-        print(f"{create(argv[1])} ({ITEM}), the certificate in {argv[1]}: commit it, and its SHA-256 as {PIN.name}")
+        print(f"{create(argv[1])} ({ITEM}), the certificate in {argv[1]}")
+        if not pinned():
+            print(f"Now commit the certificate, and its SHA-256 as scripts/android/{PIN.name}")
+        print("This keychain may hold the only copy of the key. Publish nothing that is signed with it before there is a backup")
         argv = ["cert", argv[1]]
     if len(argv) == 2 and argv[0] == "cert":
         print("SHA-256 " + hashlib.sha256(certificate(argv[1])[0]).hexdigest())
         return 0
     if len(argv) >= 4 and len(argv) % 2 == 0 and argv[0] == "sign":
         cert, public = certificate(argv[1])
-        if pinned() not in (None, hashlib.sha256(cert).hexdigest()):
-            raise SignError(f"{argv[1]} is not the certificate {PIN.name} names: installed apps would refuse the update")
+        check_pin(argv[1])
         key = load_key()
         if public_key_of(key) != public:
             raise SignError(f"{argv[1]} is not the certificate of the key in the keychain")
