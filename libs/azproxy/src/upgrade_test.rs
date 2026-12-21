@@ -197,14 +197,15 @@ fn both_programs_and_their_units_are_replaced_and_kept() {
 }
 
 #[test]
-fn a_rollback_starts_the_kept_programs_and_a_second_one_goes_forward_again() {
+fn a_rollback_starts_the_kept_programs_and_a_second_one_has_nothing_to_start() {
     let server = Server::new();
     server.answers("azproxy 0.3.0", "200");
     server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap();
     assert_eq!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(site(200, 200)));
     assert_eq!((server.version("bin/azproxy").as_str(), server.unit("unit").as_str()), ("azproxy 0.2.0", "unit of 0.2.0"));
-    server.run(Task::Back, &[]).unwrap();
-    assert_eq!((server.version("bin/azproxy").as_str(), server.unit("unit").as_str()), ("azproxy 0.3.0", "unit of 0.3.0"));
+    assert_eq!(server.run(Task::Back, &[]).unwrap_err().code, "nothing-kept");
+    assert_eq!(server.version("bin/azproxy"), "azproxy 0.2.0");
+    assert!(!server.at("unit.prev").exists());
 }
 
 #[test]
