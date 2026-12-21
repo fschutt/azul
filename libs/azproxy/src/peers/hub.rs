@@ -45,6 +45,8 @@ use crate::{
 pub static VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The time another server has to say how it stands.
 const HEALTH_TIME: Duration = patient(3000);
+/// The hundredths of a second until a server that missed an answer is asked again.
+const DOUBT_HUNDREDTHS: u64 = 50;
 /// The time it has to take a word about a change, while a visitor waits.
 const WORD_TIME: Duration = patient(1000);
 /// The seconds for which the jobs of an app are left to another server, and how often that is said again.
@@ -998,7 +1000,9 @@ fn watch(hub: &Weak<Hub>, peer: &Arc<Peer>, ended: &AtomicBool) {
     while !ended.load(Ordering::SeqCst) {
         let Some(hub) = hub.upgrade() else { return };
         hub.look_at(peer);
-        let wait = spread(health::EVERY_SECONDS * 100, hub.boot ^ round.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        // One that missed an answer is asked again soon: requests may be stuck in it, and are let go when it counts as down.
+        let every = if peer.is_up() && peer.is_doubtful() { DOUBT_HUNDREDTHS } else { health::EVERY_SECONDS * 100 };
+        let wait = spread(every, hub.boot ^ round.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         drop(hub);
         round = round.wrapping_add(1);
         for turn in 0..wait / 10 {
