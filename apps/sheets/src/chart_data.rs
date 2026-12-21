@@ -33,9 +33,9 @@ pub struct ChartData {
 }
 
 /// A number as a cell shows it: "1,234.50", "12 %", "$3", "(5)" (a loss in brackets), "-7"; `None` for anything else and for what is
-/// no finite number.
+/// no finite number. With `comma` the marks change places: "1.234,50".
 #[must_use]
-pub fn parse_number(shown: &str) -> Option<f64> {
+pub fn parse_number(shown: &str, comma: bool) -> Option<f64> {
     let trimmed = shown.trim();
     if trimmed.is_empty() {
         return None;
@@ -44,7 +44,12 @@ pub fn parse_number(shown: &str) -> Option<f64> {
     let percent = trimmed.ends_with('%');
     let digits: String = trimmed
         .chars()
-        .filter(|c| !matches!(c, ',' | ' ' | '\u{a0}' | '(' | ')' | '%' | '$' | '\u{20ac}' | '\u{a3}' | '\u{a5}'))
+        .filter_map(|c| match (c, comma) {
+            ('.', true) | (',', false) => None,
+            (',', true) => Some('.'),
+            _ => Some(c),
+        })
+        .filter(|c| !matches!(c, ' ' | '\u{a0}' | '(' | ')' | '%' | '$' | '\u{20ac}' | '\u{a3}' | '\u{a5}'))
         .collect();
     let mut value: f64 = digits.parse().ok()?;
     if !value.is_finite() {
@@ -60,7 +65,7 @@ pub fn parse_number(shown: &str) -> Option<f64> {
 fn is_number(cache: &ViewCache, row: i32, column: i32) -> bool {
     cache
         .cell(row, column)
-        .is_some_and(|v| v.kind == ValueKind::Number || (v.kind != ValueKind::Text && parse_number(&v.formatted).is_some()))
+        .is_some_and(|v| v.kind == ValueKind::Number || (v.kind != ValueKind::Text && parse_number(&v.formatted, cache.snapshot.decimal_comma).is_some()))
 }
 
 /// What the cell at `row`, `column` shows ("" when the snapshot has nothing there).
@@ -126,7 +131,7 @@ pub fn from_range_by(cache: &ViewCache, area: CellArea, by_rows: bool) -> ChartD
             continue;
         }
         let values = (data_first..=last_kept)
-            .map(|r| parse_number(&shown_at(r, column)).map_or(0.0, |v| v as f32))
+            .map(|r| parse_number(&shown_at(r, column), cache.snapshot.decimal_comma).map_or(0.0, |v| v as f32))
             .collect();
         let name = if header { shown_at(first_row, column) } else { String::new() };
         data.series.push(Series { name, values });

@@ -54,6 +54,8 @@ pub struct Sidecar {
     /// The file the workbook was opened from on a desktop (a path the person picked or named): a save writes it back there too.
     /// `None` for a workbook made here, one the system handed over as a working copy, and every workbook on a phone.
     pub origin: Option<String>,
+    /// What that file held when the app last read or wrote it ([`mark_of`]): a save does not write over what another app put there since.
+    pub origin_seen: Option<u64>,
     /// The charts anchored in the workbook (`crate::charts`); a file written before charts were anchored has none.
     pub charts: Vec<crate::charts::ChartSpec>,
     /// The functions of the conditional formats (`crate::conditional_panel`), kept with the rules; a file written before has none.
@@ -70,6 +72,7 @@ impl Default for Sidecar {
             top_left: (1, 1),
             modified: 0,
             origin: None,
+            origin_seen: None,
             charts: Vec::new(),
             rule_texts: Vec::new(),
         }
@@ -97,10 +100,33 @@ pub fn now_secs() -> u64 {
 
 /// Writes the workbook and its sidecar.
 pub fn save(drive: &dyn Drive, id: &str, xlsx: &[u8], sidecar: &Sidecar) -> Result<(), DriveError> {
-    let json = serde_json::to_vec_pretty(sidecar)
-        .map_err(|e| DriveError::Protocol(format!("the sidecar: {e}")))?;
+    let json = json_of(sidecar)?;
     drive.put(&xlsx_key(id), xlsx)?;
     drive.put(&sidecar_key(id), &json)
+}
+
+/// Writes the sidecar alone.
+pub fn save_sidecar(drive: &dyn Drive, id: &str, sidecar: &Sidecar) -> Result<(), DriveError> {
+    drive.put(&sidecar_key(id), &json_of(sidecar)?)
+}
+
+fn json_of(sidecar: &Sidecar) -> Result<Vec<u8>, DriveError> {
+    serde_json::to_vec_pretty(sidecar).map_err(|e| DriveError::Protocol(format!("the sidecar: {e}")))
+}
+
+/// What a file holds, in one number (FNV-1a), the same on every device and in every version of the app. It tells whether another app
+/// wrote a file since; it is no protection against somebody who wants two files to look the same.
+#[must_use]
+pub fn mark_of(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// The mark the file `sidecar` came from had the last time the app saw it: the one of the last write (in the data folder), else the one
+/// of the open workbook, which is from the day it was opened.
+#[must_use]
+pub fn origin_seen(drive: &dyn Drive, id: &str, sidecar: &Sidecar) -> Option<u64> {
+    let written = drive.get(&sidecar_key(id)).ok().and_then(|bytes| serde_json::from_slice::<Sidecar>(&bytes).ok());
+    written.filter(|before| before.origin == sidecar.origin).and_then(|before| before.origin_seen).or(sidecar.origin_seen)
 }
 
 /// The sidecar of `id`, or one titled by the id when it is missing or does
@@ -205,6 +231,7 @@ mod tests {
             top_left: (3, 1),
             modified: 1_790_000_000,
             origin: Some(String::from("/home/me/Budget.xlsx")),
+            origin_seen: Some(u64::MAX),
             charts: Vec::new(),
             rule_texts: vec![crate::conditional_panel::RuleText::of(
                 crate::engine::CellArea::spanning(0, 3, 2, 12, 2),

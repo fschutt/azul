@@ -31,22 +31,22 @@ fn cache(cells: Vec<CellView>) -> ViewCache {
 
 #[test]
 fn a_number_is_read_the_way_a_cell_shows_it() {
-    assert_eq!(parse_number("42"), Some(42.0));
-    assert_eq!(parse_number("-7.5"), Some(-7.5));
-    assert_eq!(parse_number("1,234.50"), Some(1234.5));
-    assert_eq!(parse_number(" 3 "), Some(3.0));
-    assert_eq!(parse_number("$3"), Some(3.0));
-    assert_eq!(parse_number("\u{20ac}1,000"), Some(1000.0));
-    assert_eq!(parse_number("12%"), Some(0.12));
-    assert_eq!(parse_number("12.5 %"), Some(0.125));
-    assert_eq!(parse_number("(5)"), Some(-5.0), "a loss in brackets");
-    assert_eq!(parse_number("1e3"), Some(1000.0));
+    assert_eq!(parse_number("42", false), Some(42.0));
+    assert_eq!(parse_number("-7.5", false), Some(-7.5));
+    assert_eq!(parse_number("1,234.50", false), Some(1234.5));
+    assert_eq!(parse_number(" 3 ", false), Some(3.0));
+    assert_eq!(parse_number("$3", false), Some(3.0));
+    assert_eq!(parse_number("\u{20ac}1,000", false), Some(1000.0));
+    assert_eq!(parse_number("12%", false), Some(0.12));
+    assert_eq!(parse_number("12.5 %", false), Some(0.125));
+    assert_eq!(parse_number("(5)", false), Some(-5.0), "a loss in brackets");
+    assert_eq!(parse_number("1e3", false), Some(1000.0));
 }
 
 #[test]
 fn what_is_no_number_is_none_and_so_is_what_has_no_finite_value() {
     for text in ["", "  ", "Total", "abc", "12 apples", "-", ".", "inf", "NaN", "1/2/2027", "#DIV/0!"] {
-        assert_eq!(parse_number(text), None, "{text:?}");
+        assert_eq!(parse_number(text, false), None, "{text:?}");
     }
 }
 
@@ -189,4 +189,11 @@ fn one_selected_cell_draws_the_block_of_filled_cells_around_it() {
     assert_eq!((alone.row, alone.column, alone.width, alone.height), (9, 9, 1, 1), "a lone cell is itself");
     let empty = region_around(&c, 0, 20, 20);
     assert_eq!((empty.width, empty.height), (1, 1));
+}
+
+#[test]
+fn a_german_number_is_read_with_its_own_marks() {
+    assert_eq!(parse_number("1.234,50", true), Some(1234.5));
+    assert_eq!(parse_number("12,5 %", true), Some(0.125));
+    assert_eq!(parse_number("1.000", true), Some(1000.0));
 }

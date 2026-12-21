@@ -45,7 +45,7 @@ fn the_first_picture_shows_what_the_engine_shows() {
     let bytes = workbook();
     let peek = Peek::open(&bytes, None).unwrap();
     let request = view((1, 8), (1, 4));
-    let easy = snapshot(&peek, "Book", &request);
+    let easy = snapshot(&peek, "Book", &request, false);
     let engine = IronCalcEngine::from_xlsx_bytes(&bytes, "Book").unwrap();
     let real = worker::snapshot(&engine, &request);
     assert!(!real.cells.is_empty());
@@ -65,7 +65,7 @@ fn the_first_picture_shows_what_the_engine_shows() {
 #[test]
 fn numbers_are_formatted_with_the_workbooks_own_formats() {
     let peek = Peek::open(&workbook(), None).unwrap();
-    let easy = snapshot(&peek, "Book", &view((1, 8), (1, 4)));
+    let easy = snapshot(&peek, "Book", &view((1, 8), (1, 4)), false);
     assert_eq!(cell_of(&easy, 2, 2).map(|c| c.formatted.as_str()), Some("1,234.50"));
     assert_eq!(cell_of(&easy, 3, 2).map(|c| c.formatted.as_str()), Some("19%"));
     assert_eq!(cell_of(&easy, 5, 2).map(|c| c.formatted.as_str()), Some("TRUE"));
@@ -78,14 +78,14 @@ fn another_sheet_than_the_one_peeked_is_empty_until_the_engine_is_ready() {
     let peek = Peek::open(&workbook(), None).unwrap();
     let mut request = view((1, 8), (1, 4));
     request.sheet = 7;
-    let easy = snapshot(&peek, "Book", &request);
+    let easy = snapshot(&peek, "Book", &request, false);
     assert_eq!(easy.sheet, 0, "a sheet that is not there is the last one that is");
     let mut e = IronCalcEngine::new_empty();
     e.add_sheet().unwrap();
     let two = e.save_xlsx().unwrap();
     let peek = Peek::open(&two, Some(0)).unwrap();
     request.sheet = 1;
-    let easy = snapshot(&peek, "Book", &request);
+    let easy = snapshot(&peek, "Book", &request, false);
     assert_eq!(easy.sheet, 1);
     assert!(easy.cells.is_empty());
     assert_eq!(easy.sheets.len(), 2);
@@ -94,7 +94,7 @@ fn another_sheet_than_the_one_peeked_is_empty_until_the_engine_is_ready() {
 #[test]
 fn rows_and_columns_have_the_sizes_of_the_sheet() {
     let peek = Peek::open(&workbook(), None).unwrap();
-    let easy = snapshot(&peek, "Book", &view((1, 3), (1, 2)));
+    let easy = snapshot(&peek, "Book", &view((1, 3), (1, 2)), false);
     assert_eq!(easy.row_heights.len(), 3);
     assert_eq!(easy.column_widths.len(), 2);
     assert!(easy.row_heights.iter().all(|(_, h)| *h > 0.0));

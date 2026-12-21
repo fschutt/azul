@@ -15,8 +15,15 @@ use crate::{
     worker::{clamp_spans, lines, CellView, Snapshot, ValueKind, ViewRequest},
 };
 
-/// The language numbers are formatted in.
-const LOCALE: &str = "en";
+/// The locale numbers are formatted in: the one of the engine that is loading (`SheetEngine::decimal_comma`), so that nothing changes its
+/// look when the engine is ready.
+const fn locale(comma: bool) -> &'static str {
+    if comma {
+        "de"
+    } else {
+        "en"
+    }
+}
 
 /// The format code of a style: the workbook's own, else the built-in one of its id.
 fn format_code(style: &PeekStyle) -> String {
@@ -27,24 +34,25 @@ fn format_code(style: &PeekStyle) -> String {
 }
 
 /// What a cell shows.
-fn shown(value: &PeekValue, style: &PeekStyle) -> String {
+fn shown(value: &PeekValue, style: &PeekStyle, comma: bool) -> String {
     match value {
         PeekValue::Empty => String::new(),
         PeekValue::Text(text) => text.clone(),
         PeekValue::Boolean(on) => String::from(if *on { "TRUE" } else { "FALSE" }),
         PeekValue::Error(text) => text.clone(),
-        PeekValue::Number(n) => format_number(*n, &format_code(style), LOCALE).text,
+        PeekValue::Number(n) => format_number(*n, &format_code(style), locale(comma)).text,
     }
 }
 
 /// What the formula bar shows: the formula, else the value as typed.
-fn typed(cell: &PeekCell) -> String {
+fn typed(cell: &PeekCell, comma: bool) -> String {
     if let Some(formula) = &cell.formula {
         return format!("={formula}");
     }
     match &cell.value {
         PeekValue::Empty => String::new(),
-        PeekValue::Number(n) => format!("{n}"),
+        PeekValue::Number(n) if comma => n.to_string().replace('.', ","),
+        PeekValue::Number(n) => n.to_string(),
         PeekValue::Text(text) | PeekValue::Error(text) => text.clone(),
         PeekValue::Boolean(on) => String::from(if *on { "TRUE" } else { "FALSE" }),
     }
@@ -88,9 +96,9 @@ pub fn cell_style(style: &PeekStyle) -> CellStyle {
     }
 }
 
-/// The view `view` of the workbook, from its saved values. `name` is the workbook's name.
+/// The view `view` of the workbook, from its saved values. `name` is the workbook's name, `comma` says that numbers have a decimal comma.
 #[must_use]
-pub fn snapshot(peek: &Peek, name: &str, view: &ViewRequest) -> Snapshot {
+pub fn snapshot(peek: &Peek, name: &str, view: &ViewRequest, comma: bool) -> Snapshot {
     let sheets: Vec<SheetInfo> = peek
         .info
         .sheets
@@ -137,8 +145,8 @@ pub fn snapshot(peek: &Peek, name: &str, view: &ViewRequest) -> Snapshot {
                     cells.push(CellView {
                         row: i32::try_from(cell.row).unwrap_or(i32::MAX),
                         column: i32::try_from(cell.column).unwrap_or(i32::MAX),
-                        formatted: shown(&cell.value, &peek_style),
-                        input: typed(&cell),
+                        formatted: shown(&cell.value, &peek_style, comma),
+                        input: typed(&cell, comma),
                         kind: kind_of(&cell.value),
                         style: index,
                     });
@@ -181,6 +189,7 @@ pub fn snapshot(peek: &Peek, name: &str, view: &ViewRequest) -> Snapshot {
         can_undo: false,
         can_redo: false,
         workbook_name: name.to_string(),
+        decimal_comma: comma,
     }
 }
 

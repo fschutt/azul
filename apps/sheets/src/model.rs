@@ -224,6 +224,69 @@ pub fn tsv_of(rows: &[Vec<String>]) -> String {
         .unwrap_or_default()
 }
 
+/// Tab-separated text as the rectangle the engine's paste reads whole ([`tsv_of`]): every line is a row, an empty one too, and a short one
+/// is filled up. A field in quotes keeps the tabs and line breaks in it. Empty lines at the end are no rows.
+#[must_use]
+pub fn rectangular(tsv: &str) -> String {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    // how many rows there are up to the last one that is more than an empty line
+    let mut held = 0;
+    let mut row: Vec<String> = Vec::new();
+    let mut field = String::new();
+    let (mut in_quotes, mut was_quoted, mut any) = (false, false, false);
+    let mut chars = tsv.chars().peekable();
+    loop {
+        let next = chars.next();
+        if in_quotes {
+            match next {
+                Some('"') if chars.peek() == Some(&'"') => {
+                    chars.next();
+                    field.push('"');
+                }
+                Some('"') => in_quotes = false,
+                Some(c) => field.push(c),
+                None => in_quotes = false,
+            }
+            if next.is_some() {
+                continue;
+            }
+        }
+        match next {
+            Some('"') if field.is_empty() && !was_quoted => {
+                in_quotes = true;
+                was_quoted = true;
+                any = true;
+            }
+            Some('\t') => {
+                row.push(std::mem::take(&mut field));
+                was_quoted = false;
+                any = true;
+            }
+            Some('\r') if chars.peek() == Some(&'\n') => {}
+            Some('\n' | '\r') | None => {
+                if next.is_none() && !any {
+                    break;
+                }
+                row.push(std::mem::take(&mut field));
+                rows.push(std::mem::take(&mut row));
+                if any {
+                    held = rows.len();
+                }
+                (was_quoted, any) = (false, false);
+                if next.is_none() {
+                    break;
+                }
+            }
+            Some(c) => {
+                field.push(c);
+                any = true;
+            }
+        }
+    }
+    rows.truncate(held);
+    tsv_of(&rows)
+}
+
 /// The sheet Ctrl+PageDown (`forward`) or Ctrl+PageUp goes to from `from`:
 /// the next visible one, wrapping; `None` when no other sheet is visible.
 #[must_use]

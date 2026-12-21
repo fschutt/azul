@@ -25,7 +25,7 @@ use ironcalc::base::{
     expressions::types::Area,
     types::{BorderItem, CellType, Color, Dxf, DxfFont, Fill, HorizontalAlignment, Style, VerticalAlignment},
     expressions::utils::{column_to_number, number_to_column},
-    BorderArea, Model, UserModel,
+    BorderArea, ClipboardData, Model, UserModel,
 };
 
 use azul_appkit::{
@@ -44,8 +44,11 @@ use crate::undo_groups::UndoGroups;
 const DEFAULT_COLUMN_WIDTH: f64 = 90.0;
 /// IronCalc's default row height, px.
 const DEFAULT_ROW_HEIGHT: f64 = 25.0;
-/// The locale, time zone and formula language of new workbooks.
+/// The locale of a workbook where numbers have a decimal point, and of one where they have a decimal comma. It says how a typed number, a
+/// typed date (`31.12.2026`) and the arguments of a formula are read and shown; a file has the same content in both.
 const LOCALE: &str = "en";
+const LOCALE_COMMA: &str = "de";
+/// The time zone and formula language of new workbooks.
 const TIMEZONE: &str = "UTC";
 const LANGUAGE: &str = "en";
 
@@ -57,6 +60,17 @@ pub struct IronCalcEngine {
     /// The length of the model's send queue when it holds no step. The model queues every step it pushes (and every Undo and Redo)
     /// for a second model to take over, and that is how the steps are counted: after each call the queue is read and emptied.
     idle: usize,
+    /// How numbers, dates and formulas are read and shown ([`LOCALE`] or [`LOCALE_COMMA`]).
+    locale: &'static str,
+}
+
+/// The locale of an engine with a decimal comma, or without.
+const fn locale_of(comma: bool) -> &'static str {
+    if comma {
+        LOCALE_COMMA
+    } else {
+        LOCALE
+    }
 }
 
 impl Default for IronCalcEngine {
@@ -73,13 +87,23 @@ impl IronCalcEngine {
     /// own built-ins.
     #[must_use]
     pub fn new_empty() -> Self {
-        Self::with_model(empty_model("Book1").expect("the built-in locale, time zone and language"))
+        Self::new_empty_in(false)
+    }
+
+    /// [`Self::new_empty`] that reads and shows numbers with a decimal comma when `comma` is set (a German window).
+    ///
+    /// # Panics
+    /// As [`Self::new_empty`].
+    #[must_use]
+    pub fn new_empty_in(comma: bool) -> Self {
+        let locale = locale_of(comma);
+        Self::with_model(empty_model("Book1", locale).expect("the built-in locale, time zone and language"), locale)
     }
 
     /// An engine for `model`, which has no step in its send queue.
-    fn with_model(mut model: UserModel<'static>) -> Self {
+    fn with_model(mut model: UserModel<'static>, locale: &'static str) -> Self {
         let idle = model.flush_send_queue().len();
-        Self { model, groups: UndoGroups::default(), idle }
+        Self { model, groups: UndoGroups::default(), idle, locale }
     }
 
     /// Runs `call` on the model and counts the undo steps it pushed (none when the model refuses before it changes anything, one for
@@ -104,15 +128,17 @@ impl IronCalcEngine {
     /// # Errors
     /// The importer's own error, in the app's words.
     pub fn from_xlsx_bytes(bytes: &[u8], name: &str) -> Result<Self, EngineError> {
-        Self::from_xlsx_bytes_with(bytes, name, &Token::free())
+        Self::from_xlsx_bytes_with(bytes, name, &Token::free(), false)
     }
 
     /// [`IronCalcEngine::from_xlsx_bytes`] for a job: `token` is asked between the steps, and says how far the load is. The last step,
     /// IronCalc's evaluation of the whole workbook, is one call that cannot be interrupted: a cancel during it is seen when it ends.
+    /// `comma`: see [`IronCalcEngine::new_empty_in`].
     ///
     /// # Errors
     /// The importer's own error, or the stop (cancelled, over the time budget) as a sentence.
-    pub fn from_xlsx_bytes_with(bytes: &[u8], name: &str, token: &Token) -> Result<Self, EngineError> {
+    pub fn from_xlsx_bytes_with(bytes: &[u8], name: &str, token: &Token, comma: bool) -> Result<Self, EngineError> {
+        let locale = locale_of(comma);
         let stopped = |stop: Stop| keyed_error(stop.key(), "");
         token.progress(0.05, "kit-job-word-checking");
         token.check().map_err(stopped)?;
@@ -121,7 +147,7 @@ impl IronCalcEngine {
         let bytes = repaired.as_deref().unwrap_or(bytes);
         token.progress(0.15, "kit-job-word-parsing");
         token.check().map_err(stopped)?;
-        let workbook = ironcalc::import::load_from_xlsx_bytes(bytes, name, LOCALE, TIMEZONE)
+        let workbook = ironcalc::import::load_from_xlsx_bytes(bytes, name, locale, TIMEZONE)
             .map_err(|e| keyed_error("azsheets-read-workbook-failed", &e.to_string()))?;
         token.progress(0.45, "kit-job-word-parsing");
         token.check().map_err(stopped)?;
@@ -133,7 +159,7 @@ impl IronCalcEngine {
         token.working("kit-job-word-calculating");
         model.evaluate();
         token.check().map_err(stopped)?;
-        Ok(Self::with_model(model))
+        Ok(Self::with_model(model, locale))
     }
 
     /// `Ok` when the workbook has a sheet at index `sheet`.
@@ -154,8 +180,8 @@ impl IronCalcEngine {
 
 /// An empty `UserModel<'static>` named `name` (set on the `Model`, so the
 /// new workbook has no undo history).
-fn empty_model(name: &str) -> Result<UserModel<'static>, EngineError> {
-    let mut model = Model::new_empty("Book1", LOCALE, TIMEZONE, LANGUAGE)?;
+fn empty_model(name: &str, locale: &'static str) -> Result<UserModel<'static>, EngineError> {
+    let mut model = Model::new_empty("Book1", locale, TIMEZONE, LANGUAGE)?;
     model.workbook.name = name.to_string();
     Ok(UserModel::from_model(model))
 }
@@ -189,6 +215,21 @@ fn ref_of_area(a: &CellArea) -> Option<String> {
         number_to_column(a.last_column())?,
         a.last_row()
     ))
+}
+
+/// The rule with its numbers written for an engine with a decimal comma (the rules are written with a point: `value > 2.5`). A text or a
+/// formula stays as it is.
+fn with_comma(rule: &CondRule) -> CondRule {
+    let number = |text: &String| if text.trim().parse::<f64>().is_ok() { text.replace('.', ",") } else { text.clone() };
+    match rule {
+        CondRule::GreaterThan(v) => CondRule::GreaterThan(number(v)),
+        CondRule::GreaterOrEqual(v) => CondRule::GreaterOrEqual(number(v)),
+        CondRule::LessThan(v) => CondRule::LessThan(number(v)),
+        CondRule::LessOrEqual(v) => CondRule::LessOrEqual(number(v)),
+        CondRule::EqualTo(v) => CondRule::EqualTo(number(v)),
+        CondRule::Between(a, b) => CondRule::Between(number(a), number(b)),
+        other => other.clone(),
+    }
 }
 
 /// A rule in IronCalc's terms, matching cells drawn in `look`.
@@ -456,12 +497,12 @@ impl IronCalcEngine {
 
 impl SheetEngine for IronCalcEngine {
     fn new_workbook(&mut self, name: &str) -> Result<(), EngineError> {
-        *self = Self::with_model(empty_model(name)?);
+        *self = Self::with_model(empty_model(name, self.locale)?, self.locale);
         Ok(())
     }
 
     fn load_xlsx(&mut self, bytes: &[u8], name: &str) -> Result<(), EngineError> {
-        *self = Self::from_xlsx_bytes(bytes, name)?;
+        *self = Self::from_xlsx_bytes_with(bytes, name, &Token::free(), self.decimal_comma())?;
         Ok(())
     }
 
@@ -568,7 +609,33 @@ impl SheetEngine for IronCalcEngine {
     }
 
     fn paste_tsv(&mut self, top_left: CellAddr, tsv: &str) -> Result<(), EngineError> {
-        self.tracked(|m| m.paste_csv_string(&area(CellArea::cell(top_left)), tsv))
+        // IronCalc leaves out a row of another length and an empty line: the rows below an empty one would move up
+        let tsv = crate::model::rectangular(tsv);
+        self.tracked(|m| m.paste_csv_string(&area(CellArea::cell(top_left)), &tsv))
+    }
+
+    fn copy_cells(&mut self, source: CellArea, to: CellAddr, cut: bool) -> Result<(), EngineError> {
+        self.check_sheet(source.sheet)?;
+        self.check_sheet(to.sheet)?;
+        let held = source.held_by(self.extent(source.sheet));
+        held.fits_at(to)?;
+        let unread = |e: serde_json::Error| e.to_string();
+        self.tracked(|m| {
+            m.set_selected_sheet(held.sheet)?;
+            m.set_selected_cell(held.row, held.column)?;
+            m.set_selected_range(held.row, held.column, held.last_row(), held.last_column())?;
+            // the clipboard's fields are private to IronCalc, which hands them to its web app as JSON: they are read the same way
+            let mut clipboard = serde_json::to_value(m.copy_to_clipboard()?).map_err(unread)?;
+            let range: (i32, i32, i32, i32) = serde_json::from_value(clipboard["range"].take()).map_err(unread)?;
+            let cells: ClipboardData = serde_json::from_value(clipboard["data"].take()).map_err(unread)?;
+            m.set_selected_sheet(to.sheet)?;
+            m.set_selected_cell(to.row, to.column)?;
+            m.paste_from_clipboard(held.sheet, range, &cells, cut)
+        })
+    }
+
+    fn decimal_comma(&self) -> bool {
+        self.locale == LOCALE_COMMA
     }
 
     fn cell_input(&self, at: CellAddr) -> String {
@@ -881,8 +948,9 @@ impl SheetEngine for IronCalcEngine {
     }
 
     fn add_conditional_format(&mut self, area: CellArea, rule: &CondRule, look: CondLook) -> Result<(), EngineError> {
+        let rule = if self.decimal_comma() { with_comma(rule) } else { rule.clone() };
         let range = ref_of_area(&area).ok_or_else(|| keyed_error("azsheets-range-outside", ""))?;
-        self.tracked(|m| m.add_conditional_formatting(area.sheet, &range, rule_input(rule, look)))
+        self.tracked(|m| m.add_conditional_formatting(area.sheet, &range, rule_input(&rule, look)))
     }
 
     fn clear_conditional_formats(&mut self, area: CellArea) -> Result<(), EngineError> {

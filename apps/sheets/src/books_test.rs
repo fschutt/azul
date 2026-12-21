@@ -33,6 +33,7 @@ fn book(tag: u32, cache: &Arc<ViewCache>) -> Book {
             title: format!("Book {tag}"),
             dirty: tag % 2 == 1,
             origin: None,
+            origin_seen: None,
         },
         name_box: Some(format!("name{tag}")),
         renaming: Some((tag, format!("sheet{tag}"))),
@@ -41,6 +42,7 @@ fn book(tag: u32, cache: &Arc<ViewCache>) -> Book {
         saving: tag as usize + 1,
         blank: false,
         last_change: u64::from(tag) * 10,
+        kept: u64::from(tag),
         charts: charts_of(tag),
         rule_texts: texts_of(tag),
         chart_log: log_of(tag),
@@ -92,6 +94,7 @@ fn same(a: &Book, b: &Book) -> bool {
         && a.saving == b.saving
         && a.blank == b.blank
         && a.last_change == b.last_change
+        && a.kept == b.kept
         && a.charts == b.charts
         && a.rule_texts == b.rule_texts
         && a.chart_log == b.chart_log
@@ -124,6 +127,7 @@ fn on_screen(s: &mut AppState) -> Book {
         saving: holder.saving,
         blank: holder.blank,
         last_change: holder.last_change,
+        kept: holder.kept,
         charts: holder.charts.clone(),
         rule_texts: holder.rule_texts.clone(),
         chart_log: holder.chart_log.clone(),

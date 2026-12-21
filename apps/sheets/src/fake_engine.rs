@@ -661,6 +661,7 @@ impl SheetEngine for FakeEngine {
 
     fn paste_tsv(&mut self, top_left: CellAddr, tsv: &str) -> Result<(), EngineError> {
         self.check_sheet(top_left.sheet)?;
+        let tsv = crate::model::rectangular(tsv);
         let mut reader = csv::ReaderBuilder::new()
             .delimiter(b'\t')
             .has_headers(false)

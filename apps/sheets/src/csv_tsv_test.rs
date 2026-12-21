@@ -96,3 +96,36 @@ fn more_columns_than_the_cap_are_counted_and_left_out() {
     assert_eq!(parsed.cut_columns, 3);
     assert_eq!(parsed.tsv.trim_end().split('\t').count(), MAX_COLUMNS);
 }
+
+#[test]
+fn a_title_above_the_table_does_not_hide_the_delimiter() {
+    assert_eq!(delimiter_of("Sales 2026\n\na;b;c\n1;2;3"), b';');
+}
+
+#[test]
+fn a_file_of_an_old_spreadsheet_keeps_its_umlauts() {
+    assert_eq!(text_of(b"Gr\xF6\xDFe;5 \x80"), "Größe;5 \u{20ac}");
+    assert_eq!(text_of("Größe".as_bytes()), "Größe");
+    assert_eq!(text_of(b"\xFF\xFEa\x00\t\x00"), "a\t");
+}
+
+#[test]
+fn numbers_change_their_marks_and_nothing_else_does() {
+    assert_eq!(swapped("1.234,50", ',').as_deref(), Some("1,234.50"));
+    assert_eq!(swapped("-2.5", '.').as_deref(), Some("-2,5"));
+    assert_eq!(swapped("1,234", '.').as_deref(), Some("1.234"));
+    for text in ["31.12.2026", "12", "1.2.3", "a,b", "", ",", "1,2,3", "12,34.5x"] {
+        assert_eq!(swapped(text, ','), None, "{text:?}");
+    }
+}
+
+#[test]
+fn a_table_is_read_with_the_marks_of_the_engine() {
+    let german = "Ware;Preis;Tag\nTee;2,50;31.12.2026\nReis;1.234,00;1.1.2027\n";
+    assert_eq!(to_tsv_for(german, false).expect("a table").tsv, "Ware\tPreis\tTag\nTee\t2.50\t31.12.2026\nReis\t1,234.00\t1.1.2027\n");
+    assert!(to_tsv_for(german, true).expect("a table").tsv.contains("1.234,00"), "a German engine reads it as it is");
+    let english = "item,price\ntea,2.50\nrice,1.125\n";
+    assert_eq!(to_tsv_for(english, true).expect("a table").tsv, "item\tprice\ntea\t2,50\nrice\t1,125\n");
+    let whole = "a,b\n1,1.234\n";
+    assert!(to_tsv_for(whole, true).expect("a table").tsv.contains("1.234"), "no number says which mark the file has");
+}

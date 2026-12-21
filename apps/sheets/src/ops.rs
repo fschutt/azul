@@ -100,6 +100,54 @@ fn data_rows(
     (first.max(clipped.row) <= clipped.last_row()).then_some((first.max(clipped.row), clipped))
 }
 
+/// The table around `at`: the block of filled cells it stands in or touches, and whether its first row is a header (no number, nothing
+/// calculated). The engine is asked and not the window, which holds only the rows on screen: a sort of those would tear the rows below
+/// them from the rest.
+#[must_use]
+pub fn table_around(engine: &dyn SheetEngine, at: CellAddr) -> (CellArea, bool) {
+    let (max_row, max_column) = engine.extent(at.sheet);
+    let filled = |row: i32, column: i32| {
+        (1..=max_row).contains(&row) && (1..=max_column).contains(&column) && {
+            let cell = CellAddr::new(at.sheet, row, column);
+            !engine.cell_input(cell).is_empty() || engine.cell_value(cell) != CellValue::Empty
+        }
+    };
+    let (mut r0, mut c0, mut r1, mut c1) = (at.row, at.column, at.row, at.column);
+    loop {
+        let before = (r0, c0, r1, c1);
+        // down and up as far as it goes first: the columns are looked at over all the rows, once per turn
+        while (c0 - 1..=c1 + 1).any(|c| filled(r1 + 1, c)) {
+            r1 += 1;
+        }
+        while (c0 - 1..=c1 + 1).any(|c| filled(r0 - 1, c)) {
+            r0 -= 1;
+        }
+        if (r0 - 1..=r1 + 1).any(|r| filled(r, c0 - 1)) {
+            c0 -= 1;
+        }
+        if (r0 - 1..=r1 + 1).any(|r| filled(r, c1 + 1)) {
+            c1 += 1;
+        }
+        if (r0, c0, r1, c1) == before {
+            break;
+        }
+    }
+    let area = CellArea::spanning(at.sheet, r0, c0, r1, c1);
+    let header = area.height > 1
+        && (c0..=c1).all(|c| matches!(engine.cell_value(CellAddr::new(at.sheet, r0, c)), CellValue::Text(_) | CellValue::Empty));
+    (area, header)
+}
+
+/// The cells of `area` as other apps paste them: the displayed values, tab-separated, one line per row.
+#[must_use]
+pub fn copied_text(engine: &dyn SheetEngine, area: CellArea) -> String {
+    let held = area.held_by(engine.extent(area.sheet));
+    let rows: Vec<Vec<String>> = (held.row..=held.last_row())
+        .map(|row| (held.column..=held.last_column()).map(|column| engine.cell_formatted(CellAddr::new(held.sheet, row, column))).collect())
+        .collect();
+    crate::model::tsv_of(&rows)
+}
+
 /// The inputs of row `row` across `area`'s columns.
 fn row_inputs(engine: &dyn SheetEngine, area: CellArea, row: i32) -> Vec<String> {
     (area.column..=area.last_column())
@@ -521,11 +569,12 @@ pub fn duplicate_sheet(engine: &mut dyn SheetEngine, sheet: u32) -> Result<(), E
 }
 
 /// The sheet's used range as CSV (RFC 4180 quoting, `\n` lines), the
-/// displayed values.
+/// displayed values. Where numbers have a decimal comma the fields are parted by semicolons, as the spreadsheets there read them.
 #[must_use]
 pub fn export_csv(engine: &dyn SheetEngine, sheet: u32) -> String {
     let (max_row, max_column) = engine.extent(sheet);
     let mut writer = csv::WriterBuilder::new()
+        .delimiter(if engine.decimal_comma() { b';' } else { b',' })
         .terminator(csv::Terminator::Any(b'\n'))
         .from_writer(Vec::new());
     for row in 1..=max_row {

@@ -63,6 +63,8 @@ pub struct Book {
     pub blank: bool,
     /// The number of the last message that changed it (a save covers the changes sent before it, not the ones after).
     pub last_change: u64,
+    /// The number of the message whose write (Save, or the one that comes by itself) has its changes in the data folder.
+    pub kept: u64,
     /// Its charts (saved in its sidecar).
     pub charts: Vec<ChartSpec>,
     /// The functions of its conditional formats (saved in its sidecar).
@@ -98,6 +100,7 @@ impl Book {
                 title: title.to_string(),
                 dirty: false,
                 origin: None,
+                origin_seen: None,
             },
             name_box: None,
             renaming: None,
@@ -106,6 +109,7 @@ impl Book {
             saving: 0,
             blank: true,
             last_change: 0,
+            kept: 0,
             charts: Vec::new(),
             rule_texts: Vec::new(),
             chart_log: History::default(),
@@ -137,6 +141,7 @@ impl AppState {
         std::mem::swap(&mut self.saving, &mut other.saving);
         std::mem::swap(&mut self.blank, &mut other.blank);
         std::mem::swap(&mut self.last_change, &mut other.last_change);
+        std::mem::swap(&mut self.kept, &mut other.kept);
         std::mem::swap(&mut self.charts, &mut other.charts);
         std::mem::swap(&mut self.rule_texts, &mut other.rule_texts);
         std::mem::swap(&mut self.chart_log, &mut other.chart_log);
@@ -184,6 +189,20 @@ impl AppState {
             })
             .cloned()
             .collect()
+    }
+
+    /// The ids of the open workbooks with changes that are in no file of the data folder, and no write on its way.
+    #[must_use]
+    pub fn unkept_ids(&self) -> Vec<String> {
+        let shown = (self.doc.dirty && self.last_change > self.kept && self.saving == 0).then(|| self.doc.id.clone());
+        let parked = self.parked.iter().filter(|b| b.doc.dirty && b.last_change > b.kept && b.saving == 0).map(|b| b.doc.id.clone());
+        shown.into_iter().chain(parked).collect()
+    }
+
+    /// The number of the newest message that changed one of the open workbooks.
+    #[must_use]
+    pub fn newest_change(&self) -> u64 {
+        self.parked.iter().map(|b| b.last_change).fold(self.last_change, u64::max)
     }
 
     /// What the sidebar's row of workbook `id` says: its title, whether it has unwritten changes, the writes on their way, whether its

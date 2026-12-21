@@ -65,6 +65,16 @@ fn header(engine: &mut dyn SheetEngine, area: CellArea) -> Result<(), EngineErro
     engine.update_style(area, &StylePatch::Fill(Some(HEADER_FILL.to_string())))
 }
 
+/// `rows` with their numbers written the way `engine` reads them (`0.03` is `0,03` with a decimal comma).
+fn spoken(engine: &dyn SheetEngine, mut rows: Vec<Vec<String>>) -> Vec<Vec<String>> {
+    if engine.decimal_comma() {
+        for cell in rows.iter_mut().flatten().filter(|cell| cell.parse::<f64>().is_ok()) {
+            *cell = cell.replace('.', ",");
+        }
+    }
+    rows
+}
+
 /// Writes the sample into `engine`'s current workbook (call it on an empty
 /// one: the worker's `Sample` command starts a new workbook first).
 pub fn budget(engine: &mut dyn SheetEngine) -> Result<(), EngineError> {
@@ -76,14 +86,13 @@ pub fn budget(engine: &mut dyn SheetEngine) -> Result<(), EngineError> {
     engine.rename_sheet(ASSUMPTIONS, "Assumptions")?;
 
     // ---- Assumptions: the growth rate first, the name the Summary reads ----
-    engine.set_inputs(
-        CellAddr::new(ASSUMPTIONS, 1, 1),
-        &[
-            row(&["Assumption", "", "Value"]),
-            row(&["Growth rate", "", "0.03"]),
-            row(&["Currency", "", "EUR"]),
-        ],
-    )?;
+    let rows = vec![
+        row(&["Assumption", "", "Value"]),
+        row(&["Growth rate", "", "0.03"]),
+        row(&["Currency", "", "EUR"]),
+    ];
+    let rows = spoken(engine, rows);
+    engine.set_inputs(CellAddr::new(ASSUMPTIONS, 1, 1), &rows)?;
     header(engine, CellArea::spanning(ASSUMPTIONS, 1, 1, 1, 3))?;
     engine.update_style(
         CellArea::cell(CellAddr::new(ASSUMPTIONS, 2, 3)),
@@ -116,6 +125,7 @@ pub fn budget(engine: &mut dyn SheetEngine) -> Result<(), EngineError> {
         total.push(format!("=SUM({c}3:{c}{last})"));
     }
     rows.push(total);
+    let rows = spoken(engine, rows);
     engine.set_inputs(CellAddr::new(SUMMARY, 1, 1), &rows)?;
 
     let title = CellArea::cell(CellAddr::new(SUMMARY, 1, 1));
@@ -164,6 +174,7 @@ pub fn budget(engine: &mut dyn SheetEngine) -> Result<(), EngineError> {
         total.push(format!("=SUM({c}2:{c}{last})"));
     }
     rows.push(total);
+    let rows = spoken(engine, rows);
     engine.set_inputs(CellAddr::new(MONTHLY, 1, 1), &rows)?;
     header(
         engine,

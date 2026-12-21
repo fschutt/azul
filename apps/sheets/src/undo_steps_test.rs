@@ -58,6 +58,10 @@ fn rows() -> Vec<(&'static str, Vec<Command>, Command)> {
     vec![
         ("an input", vec![], Command::SetInput { at: at(1, 3), input: String::from("5") }),
         ("a paste", vec![], Command::Paste { at: at(1, 3), tsv: String::from("1\t2\n3\t4") }),
+        ("cells copied", vec![], Command::CopyCells { source: area(2, 1, 3, 1), to: at(2, 3), cut: false }),
+        ("cells moved", vec![], Command::CopyCells { source: area(2, 1, 3, 1), to: at(3, 3), cut: true }),
+        ("a table sorted", vec![], Command::OnTable { at: at(2, 1), what: crate::worker::TableOp::Sort { descending: true } }),
+        ("a table filtered", vec![], Command::OnTable { at: at(2, 1), what: crate::worker::TableOp::Filter }),
         ("three areas cleared", vec![], Command::Clear { areas: vec![area(1, 1, 2, 1), area(2, 2, 3, 2), area(5, 1, 5, 1)] }),
         ("two areas of formats cleared", vec![], Command::ClearFormats { areas: vec![area(1, 1, 2, 1), area(4, 2, 5, 2)] }),
         (

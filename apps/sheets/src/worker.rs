@@ -17,6 +17,7 @@
 //! closed), the loader thread runs to its end by itself and its result is dropped.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeSet, HashMap, VecDeque},
     sync::{
         mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError},
@@ -74,6 +75,22 @@ pub enum Command {
     Paste {
         at: CellAddr,
         tsv: String,
+    },
+    /// The cells of `source` copied (or moved) to the area whose top left cell is `to`: formulas move their references, looks go along
+    /// ([`SheetEngine::copy_cells`]).
+    CopyCells {
+        source: CellArea,
+        to: CellAddr,
+        cut: bool,
+    },
+    /// `Reply::csv` = the displayed cells of the area as tab-separated text, for the clipboard of the system.
+    CopyText {
+        area: CellArea,
+    },
+    /// Something done to the table around a cell, whose edges only the engine knows ([`ops::table_around`]).
+    OnTable {
+        at: CellAddr,
+        what: TableOp,
     },
     Clear {
         areas: Vec<CellArea>,
@@ -227,6 +244,30 @@ pub enum Command {
     Evaluate,
 }
 
+/// What is done to a whole table ([`Command::OnTable`]); the column is the one of the cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableOp {
+    Sort { descending: bool },
+    /// Shows the rows with the value of the cell.
+    Filter,
+    ClearFilter,
+    RemoveDuplicates,
+}
+
+/// The command as it runs: the table of a [`Command::OnTable`] is found and named, every other command is what it is.
+fn concrete<'a>(engine: &dyn SheetEngine, command: &'a Command) -> Cow<'a, Command> {
+    let Command::OnTable { at, what } = command else {
+        return Cow::Borrowed(command);
+    };
+    let (area, has_header) = ops::table_around(engine, *at);
+    Cow::Owned(match what {
+        TableOp::Sort { descending } => Command::Sort { area, key_column: at.column, descending: *descending, has_header },
+        TableOp::Filter => Command::Filter { area, column: at.column, keep: Some(engine.cell_formatted(*at)) },
+        TableOp::ClearFilter => Command::Filter { area, column: at.column, keep: None },
+        TableOp::RemoveDuplicates => Command::RemoveDuplicates { area, has_header },
+    })
+}
+
 /// What the UI shows: the sheet and the cell window it wants back with every
 /// reply.
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -310,6 +351,8 @@ pub struct Snapshot {
     pub can_undo: bool,
     pub can_redo: bool,
     pub workbook_name: String,
+    /// The texts of the cells have a decimal comma ([`SheetEngine::decimal_comma`]).
+    pub decimal_comma: bool,
 }
 
 /// The engine's answer to one message.
@@ -448,6 +491,7 @@ pub fn snapshot(engine: &dyn SheetEngine, view: &ViewRequest) -> Snapshot {
         can_undo: engine.can_undo(),
         can_redo: engine.can_redo(),
         workbook_name: engine.workbook_name(),
+        decimal_comma: engine.decimal_comma(),
     }
 }
 
@@ -464,11 +508,13 @@ fn run(
         Command::Fetch
             | Command::Save
             | Command::ExportCsv { .. }
+            | Command::CopyText { .. }
             | Command::Find { .. }
             | Command::Evaluate
             | Command::Undo
             | Command::Redo
             | Command::Filter { .. }
+            | Command::OnTable { .. }
     ) {
         engine.end_undo_groups();
     }
@@ -492,6 +538,15 @@ fn run(
         }
         Command::SetInput { at, input } => engine.set_cell_input(*at, input),
         Command::Paste { at, tsv } => engine.paste_tsv(*at, tsv),
+        Command::CopyCells { source, to, cut } => engine.copy_cells(*source, *to, *cut),
+        Command::CopyText { area } => {
+            extras.csv = Some(ops::copied_text(engine, *area));
+            Ok(())
+        }
+        Command::OnTable { .. } => {
+            let command = concrete(engine, command).into_owned();
+            run(engine, &command, extras, origin)
+        }
         Command::Clear { areas } => areas.iter().try_for_each(|a| engine.clear_contents(*a)),
         Command::ClearFormats { areas } => areas.iter().try_for_each(|a| engine.clear_formats(*a)),
         Command::Styles { areas, patches } => areas
@@ -622,10 +677,11 @@ pub fn handle(engine: &mut dyn SheetEngine, msg: &EngineMsg) -> Reply {
 pub fn handle_with(engine: &mut dyn SheetEngine, msg: &EngineMsg, origin: &mut Origin) -> Reply {
     let started = Instant::now();
     let mut extras = Extras::default();
-    origin.before(&msg.command, &*engine);
+    let command = concrete(&*engine, &msg.command);
+    origin.before(&command, &*engine);
     let made = engine.undo_steps_made();
     let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        run(engine, &msg.command, &mut extras, origin)
+        run(engine, &command, &mut extras, origin)
     })) {
         Ok(result) => result,
         Err(payload) => Err(crate::engine::keyed_error(
@@ -695,12 +751,12 @@ struct Load {
 }
 
 /// The reply to a `Fetch` that arrives while the workbook loads: the first picture.
-fn picture_reply(msg: &EngineMsg, peek: &Peek, name: &str) -> Reply {
+fn picture_reply(msg: &EngineMsg, peek: &Peek, name: &str, comma: bool) -> Reply {
     let started = Instant::now();
     Reply {
         seq: msg.seq,
         result: Ok(()),
-        snapshot: crate::easy::snapshot(peek, name, &msg.view),
+        snapshot: crate::easy::snapshot(peek, name, &msg.view, comma),
         saved: None,
         lossy: Vec::new(),
         csv: None,
@@ -748,7 +804,7 @@ fn run_load(
                 Ok(msg) if only_looks(&msg.command) && peek.is_some() => {
                     if let Some(peek) = peek.as_deref() {
                         // the UI may have stopped listening: not an error
-                        let _ = msg.reply.send(picture_reply(&msg, peek, &name));
+                        let _ = msg.reply.send(picture_reply(&msg, peek, &name, engine.decimal_comma()));
                     }
                 }
                 Ok(msg) => waiting.push(msg),

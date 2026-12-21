@@ -182,3 +182,11 @@ fn every_command_is_classified() {
     assert_eq!(classify(&Command::Save), Class::Reads);
     assert_eq!(classify(&Command::Undo), Class::Contents);
 }
+
+#[test]
+fn a_formula_of_a_german_engine_is_written_the_way_every_file_has_it() {
+    assert_eq!(in_the_file("ROUND(A1*1,5;2)", true), "ROUND(A1*1.5,2)");
+    assert_eq!(in_the_file("IF(A1=\"a;b,c\";'Jan; Feb'!B2;0)", true), "IF(A1=\"a;b,c\",'Jan; Feb'!B2,0)");
+    assert_eq!(in_the_file("SUM({1;2/3;4})/2", true), "SUM({1,2;3,4})/2");
+    assert_eq!(in_the_file("IF(A1,1.5,2)", false), "IF(A1,1.5,2)");
+}

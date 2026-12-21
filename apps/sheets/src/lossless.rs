@@ -85,9 +85,14 @@ fn classify(command: &Command) -> Class {
         | Command::Save
         | Command::ExportCsv { .. }
         | Command::Find { .. }
+        | Command::CopyText { .. }
         | Command::Evaluate => Class::Reads,
         Command::SetInput { .. }
         | Command::Paste { .. }
+        // the merges and the conditional formats that go along: `Origin::before`
+        | Command::CopyCells { .. }
+        // it is the command `worker::concrete` makes of it by the time it runs
+        | Command::OnTable { .. }
         | Command::Clear { .. }
         | Command::Fill { .. }
         | Command::Sort { .. }
@@ -311,6 +316,14 @@ impl Origin {
                 if self.snapshot.is_none() {
                     self.snapshot = self.take(engine);
                 }
+                if let Command::CopyCells { source, to, .. } = command {
+                    // the cells take their merges with them, and a cut takes them away
+                    self.touch(Touch::Merges { sheet: source.sheet }, engine);
+                    self.touch(Touch::Merges { sheet: to.sheet }, engine);
+                    if engine.conditional_formats(source.sheet).iter().any(|format| format.area.overlaps(source)) {
+                        self.other.insert("azsheets-lossy-conditional");
+                    }
+                }
             }
             Class::Layout(touch) => {
                 // a merge changes cells as well: the picture of the cells is taken before the first change of any kind
@@ -531,7 +544,7 @@ impl Origin {
         // which sheet of the file each sheet is; the engine must have the sheets the commands led to
         let names: Vec<String> = engine.sheets().into_iter().map(|s| s.name).collect();
         let Some(plan) = self.track.as_ref().and_then(|track| track.plan(&names)) else { return lossy(vec!["azsheets-lossy-sheets"]) };
-        let Some((set, drop)) = name_changes(&snapshot.names, &engine.defined_names(), &plan) else { return lossy(vec!["azsheets-lossy-names"]) };
+        let Some((set, drop)) = name_changes(&snapshot.names, &engine.defined_names(), &plan, engine.decimal_comma()) else { return lossy(vec!["azsheets-lossy-names"]) };
         let original_names = self.track.as_ref().map(|track| track.original().to_vec()).unwrap_or_default();
         let structure = Structure { original: original_names, sheets: plan.clone(), set, drop };
         // the rows that moved: the file must hold nothing else that would have to move with them
@@ -578,8 +591,8 @@ enum Scope {
 }
 
 /// The defined names now against the names the file had: those that are new or have another formula, and those that are gone. `None` when a
-/// name belongs to a sheet that is not there.
-fn name_changes(before: &[DefinedName], now: &[DefinedName], plan: &[SheetPlan]) -> Option<(Vec<NameSet>, Vec<NameDrop>)> {
+/// name belongs to a sheet that is not there. `comma`: see [`in_the_file`].
+fn name_changes(before: &[DefinedName], now: &[DefinedName], plan: &[SheetPlan], comma: bool) -> Option<(Vec<NameSet>, Vec<NameDrop>)> {
     let place = |scope: u32| usize::try_from(scope).ok();
     let key_before = |name: &DefinedName| (name.name.to_lowercase(), name.scope.and_then(place).map_or(Scope::Workbook, Scope::File));
     let by_key: HashMap<(String, Scope), &DefinedName> = before.iter().map(|name| (key_before(name), name)).collect();
@@ -594,8 +607,9 @@ fn name_changes(before: &[DefinedName], now: &[DefinedName], plan: &[SheetPlan])
             }
         };
         let key = (name.name.to_lowercase(), scope);
-        let formula = name.formula.trim_start_matches('=').to_string();
+        let formula = name.formula.trim_start_matches('=');
         let same = by_key.get(&key).is_some_and(|old| old.formula.trim_start_matches('=') == formula);
+        let formula = in_the_file(formula, comma);
         keys_now.insert(key);
         if !same {
             set.push(NameSet { name: name.name.clone(), scope: name.scope.and_then(place), formula });
@@ -603,6 +617,42 @@ fn name_changes(before: &[DefinedName], now: &[DefinedName], plan: &[SheetPlan])
     }
     let drop = before.iter().filter(|name| !keys_now.contains(&key_before(name))).map(|name| NameDrop { name: name.name.clone(), scope: name.scope.and_then(place) }).collect();
     Some((set, drop))
+}
+
+/// A formula as a file has it, from the formula as the engine shows it: with a decimal comma (`comma`) the engine writes `ROUND(A1*1,5;2)`
+/// and the rows of an array with `/`, where every file has `ROUND(A1*1.5,2)` and `;`. What stands in quotes (a text, a sheet's name) stays.
+#[must_use]
+pub(crate) fn in_the_file(formula: &str, comma: bool) -> String {
+    if !comma {
+        return formula.to_string();
+    }
+    let mut out = String::with_capacity(formula.len());
+    let mut quote: Option<char> = None;
+    let mut in_array = false;
+    for c in formula.chars() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            out.push(c);
+            continue;
+        }
+        out.push(match c {
+            '"' | '\'' => {
+                quote = Some(c);
+                c
+            }
+            '{' | '}' => {
+                in_array = c == '{';
+                c
+            }
+            ',' => '.',
+            ';' => ',',
+            '/' | '\\' if in_array => ';',
+            other => other,
+        });
+    }
+    out
 }
 
 /// What the cell at `at` is now, as an edit.
@@ -619,7 +669,7 @@ fn edit_of(engine: &dyn SheetEngine, sheet: &str, at: CellAddr, present: bool) -
         CellValue::Boolean(b) => Value::Bool(b),
         CellValue::Error(e) => Value::Error(e),
     };
-    let formula = input.strip_prefix('=').map(str::to_string);
+    let formula = input.strip_prefix('=').map(|formula| in_the_file(formula, engine.decimal_comma()));
     Edit { sheet: sheet.to_string(), row, col, cell: Some(Cell { value, formula, style: None }) }
 }
 

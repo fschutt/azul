@@ -421,6 +421,28 @@ pub trait SheetEngine: Send {
     fn set_inputs(&mut self, top_left: CellAddr, rows: &[Vec<String>]) -> Result<(), EngineError>;
     /// Tab-separated text (a clipboard paste) as ONE undo step.
     fn paste_tsv(&mut self, top_left: CellAddr, tsv: &str) -> Result<(), EngineError>;
+    /// Copies the cells of `source` to the area whose top left cell is `to`, as ONE undo step: what a cell holds and how it looks, the
+    /// references of a formula moved with it (`=A1` one row further down is `=A2`). With `cut` the cells move: the source is empty
+    /// afterwards, also where the two areas overlap.
+    ///
+    /// # Errors
+    /// The copy would stand over the edge of the sheet, or a sheet is not there. Nothing is changed then.
+    fn copy_cells(&mut self, source: CellArea, to: CellAddr, cut: bool) -> Result<(), EngineError> {
+        // an engine that cannot move references copies the inputs as they are
+        let held = source.held_by(self.extent(source.sheet));
+        held.fits_at(to)?;
+        let rows: Vec<Vec<String>> = (held.row..=held.last_row())
+            .map(|row| (held.column..=held.last_column()).map(|column| self.cell_input(CellAddr::new(held.sheet, row, column))).collect())
+            .collect();
+        if cut {
+            self.clear_contents(held)?;
+        }
+        self.set_inputs(to, &rows)
+    }
+    /// Whether the engine reads and shows numbers with a decimal comma (`1.234,50`), its formulas with `;` between the arguments.
+    fn decimal_comma(&self) -> bool {
+        false
+    }
     /// The formula (`=SUM(A1:A3)`) or the typed text; empty for an empty cell.
     fn cell_input(&self, at: CellAddr) -> String;
     fn cell_value(&self, at: CellAddr) -> CellValue;
@@ -522,6 +544,30 @@ pub trait SheetEngine: Send {
 }
 
 impl CellArea {
+    /// The part of the area a copy takes: a whole column ends at the last row of the sheet's data (`extent`), and an area past the data
+    /// is its first cell.
+    #[must_use]
+    pub fn held_by(&self, extent: (i32, i32)) -> CellArea {
+        CellArea::spanning(
+            self.sheet,
+            self.row,
+            self.column,
+            self.last_row().min(extent.0).max(self.row),
+            self.last_column().min(extent.1).max(self.column),
+        )
+    }
+
+    /// Whether the area, put down at `to`, stays on the sheet.
+    ///
+    /// # Errors
+    /// The sentence that says it does not.
+    pub fn fits_at(&self, to: CellAddr) -> Result<(), EngineError> {
+        if to.row < 1 || to.column < 1 || to.row > LAST_ROW - (self.height - 1) || to.column > LAST_COLUMN - (self.width - 1) {
+            return Err(keyed_error("azsheets-paste-past-edge", ""));
+        }
+        Ok(())
+    }
+
     /// Whether the two areas share a cell (on the same sheet).
     #[must_use]
     pub const fn overlaps(&self, other: &CellArea) -> bool {

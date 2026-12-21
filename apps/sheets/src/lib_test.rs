@@ -357,3 +357,48 @@ fn a_name_made_in_the_name_box_is_a_reference_the_engine_takes() {
     assert_eq!(names.len(), 1);
     assert_eq!((names[0].name.as_str(), names[0].scope), ("Rent", None));
 }
+
+#[test]
+fn enter_and_tab_go_on_and_with_shift_go_back_and_stay_on_the_sheet() {
+    let at = |row, column| CellGridCellRef { row, column };
+    assert_eq!(cell_after(at(3, 2), true, false), at(4, 2));
+    assert_eq!(cell_after(at(3, 2), true, true), at(2, 2));
+    assert_eq!(cell_after(at(3, 2), false, false), at(3, 3));
+    assert_eq!(cell_after(at(3, 2), false, true), at(3, 1));
+    assert_eq!(cell_after(at(0, 0), true, true), at(0, 0));
+    let last = at(u32::try_from(LAST_ROW - 1).unwrap(), u32::try_from(LAST_COLUMN - 1).unwrap());
+    assert_eq!(cell_after(last, true, false), last);
+    assert_eq!(cell_after(last, false, false), last);
+}
+
+#[test]
+fn a_pdf_has_every_column_of_a_wide_table() {
+    assert_eq!(pdf_bands(3), [(1, 3)]);
+    assert_eq!(pdf_bands(8), [(1, 8)]);
+    assert_eq!(pdf_bands(20), [(1, 8), (9, 16), (17, 20)]);
+    assert!(pdf_bands(0).is_empty());
+}
+
+#[test]
+fn a_save_does_not_write_over_what_another_app_put_into_the_file() {
+    let root = std::env::temp_dir().join(format!("azsheets-origin-{}", storage::new_id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("budget.xlsx");
+    std::fs::write(&path, b"as opened").unwrap();
+    let drive = LocalDrive::new(root.join("data"));
+    let opened = Sidecar { origin: Some(path.display().to_string()), origin_seen: Some(storage::mark_of(b"as opened")), ..Sidecar::titled("budget") };
+    let write = |bytes: &[u8], origin: bool| write_book(&drive, "w", bytes, &mut opened.clone(), origin);
+    // a write that comes by itself leaves the file of the person alone
+    assert!(write(b"draft", false).is_ok());
+    assert_eq!(std::fs::read(&path).unwrap(), b"as opened");
+    assert!(write(b"first", true).is_ok());
+    assert_eq!(std::fs::read(&path).unwrap(), b"first");
+    assert!(write(b"second", true).is_ok(), "the app's own write is no change of another app");
+    std::fs::write(&path, b"from a colleague").unwrap();
+    assert!(write(b"third", true).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"from a colleague");
+    assert_eq!(storage::load(&drive, "w").unwrap().0, b"third", "the workbook itself is kept");
+    std::fs::remove_file(&path).unwrap();
+    assert!(write(b"fourth", true).is_ok(), "a file that is gone is written again");
+    let _ = std::fs::remove_dir_all(&root);
+}

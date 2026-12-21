@@ -32,11 +32,13 @@
 //! before a window existed, told once the window is up: a phone's output is not read earlier).
 
 pub mod args;
+pub mod autosave;
 pub mod books;
 mod cell_styles;
 pub mod chart_data;
 pub mod chart_history;
 pub mod charts;
+pub mod clip;
 pub mod conditional_panel;
 pub mod csv_tsv;
 pub mod engine;
@@ -88,17 +90,19 @@ use azul::{
         CellGridDataSourceCallbackType, CellGridOnEventCallbackType,
         CellGridStyleSourceCallbackType, RibbonOnTabClickCallbackType,
         CloseGuardOnEventCallbackType,
-        StandardDialogOnEventCallbackType,
+        StandardDialogOnEventCallbackType, TimerCallbackInfo, TimerCallbackReturn,
         TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType,
     },
     dialog::{FileDialog, FileOpenResult},
-    dom::{AccessibilityInfo, AccessibilityRole, AttributeType, LifecycleEvent, VirtualKeyCode},
+    dom::{AccessibilityInfo, AccessibilityRole, AttributeType, ClipboardContent, LifecycleEvent, VirtualKeyCode},
     option::{OptionColorU, OptionFileTypeList, OptionLifecycleEvent, OptionString},
     pdf::Pdf,
     prelude::*,
     shells::{ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
-    vec::{CellGridRangeVec, CellGridSizeVec, StringVec},
+    task::{Timer, TimerId},
+    time::{Duration as AzDuration, SystemTimeDiff},
+    vec::{CellGridRangeVec, CellGridSizeVec, StringVec, StyledTextRunVec},
     widgets::{
         AboutDialog, Button, CellGrid, CellGridCell,
         CloseGuardEvent, CloseGuardEventKind,
@@ -245,6 +249,12 @@ pub enum Pending {
     Opened { id: String, job: Option<JobId>, note: String },
     /// The workbook was written (`AZSHEETS_SAVED`).
     Saved,
+    /// The workbook was written by itself (`autosave`), into the data folder only.
+    Kept,
+    /// `Reply::csv` is the text of the copied area, for the clipboard of the system.
+    Copied(CellArea),
+    /// The snapshot has the cells of the PDF.
+    Pdf,
     /// The CSV was written.
     Exported,
     /// `Reply::saved` is the workbook as a file for the person to save where they choose, under this name.
@@ -263,6 +273,8 @@ pub struct DocInfo {
     pub dirty: bool,
     /// The file it was opened from on a desktop, which a save writes back to ([`Sidecar::origin`]).
     pub origin: Option<String>,
+    /// What that file held when it was opened ([`Sidecar::origin_seen`]).
+    pub origin_seen: Option<u64>,
 }
 
 /// The snapshot the grid draws from, indexed: (row, column), 1-based, to
@@ -373,9 +385,8 @@ pub struct AppState {
     pub unlock: Option<unlock::Unlock>,
     /// The jobs of the messages to an engine that take a while (a save, a CSV export), by the number of the message, until it is answered.
     pub engine_jobs: Vec<(u64, JobId)>,
-    /// The internal clipboard of the ribbon's Copy / Cut: the range, cut?,
-    /// its inputs.
-    pub clipboard: Option<(CellArea, bool, Vec<Vec<String>>)>,
+    /// The cells the last Copy or Cut took (the text of them is on the clipboard of the system).
+    pub clipboard: Option<clip::Clip>,
     /// The data folder (for the user's eyes: files go through `drive`).
     pub data_root: PathBuf,
     /// The ONE drive every file job of the app goes through - a `LocalDrive`
@@ -413,6 +424,14 @@ pub struct AppState {
     pub blank: bool,
     /// The number of the last message that changed the workbook on screen (a save covers the changes sent before it).
     pub last_change: u64,
+    /// The number of the message whose write has the changes of the workbook on screen in the data folder.
+    pub kept: u64,
+    /// When the workbooks are written by themselves.
+    pub autosave: autosave::Autosave,
+    /// The workbooks that close as soon as their write has landed.
+    pub closing: Vec<String>,
+    /// What is said with the next export that is written: what it left out.
+    pub export_note: String,
     /// The sidebar: the 18 px rail, or the open drawer.
     pub sidebar: SidebarState,
     /// How many quick buttons the phone's rail left out the last time (said once per change).
@@ -490,6 +509,7 @@ impl AppState {
                 title: model::next_book_title(&[]),
                 dirty: false,
                 origin: None,
+                origin_seen: None,
             },
             screen: Screen::Workbook,
             backstage_pane: 0,
@@ -528,6 +548,10 @@ impl AppState {
             saving: 0,
             blank: true,
             last_change: 0,
+            kept: 0,
+            autosave: autosave::Autosave::default(),
+            closing: Vec::new(),
+            export_note: String::new(),
             sidebar: SidebarState::Rail,
             rail_note: azul_appkit::rail_budget_rules::RailNote::default(),
             form_seen: None,
@@ -672,6 +696,15 @@ impl AppState {
             // the pages show the whole sheet (to the limits of the page view), not the window of a grid
             row_spans.push((1, snap.extent.0.clamp(1, page_layout::FETCH_ROWS)));
             column_spans.push((1, snap.extent.1.clamp(1, page_layout::FETCH_COLUMNS)));
+            row_spans = model::merge(row_spans);
+            column_spans = model::merge(column_spans);
+        }
+        if let Some(chart) = self.chart_open.and_then(|id| charts::find(&self.charts, id)).filter(|chart| chart.sheet == self.sheet) {
+            // the open chart draws its whole range, also the rows that are not on screen
+            let area = ui_chart::area_of(chart);
+            let most = |cells: usize| i32::try_from(cells).unwrap_or(i32::MAX);
+            row_spans.push((area.row, area.last_row().min(area.row.saturating_add(most(chart_data::MAX_CATEGORIES)))));
+            column_spans.push((area.column, area.last_column().min(area.column.saturating_add(most(chart_data::MAX_CATEGORIES)))));
             row_spans = model::merge(row_spans);
             column_spans = model::merge(column_spans);
         }
@@ -873,6 +906,8 @@ enum Post {
         drive: Arc<dyn Drive>,
         id: String,
         sidecar: Sidecar,
+        /// The file the workbook was opened from is written too.
+        origin: bool,
     },
     /// `exports/<name>.csv` from `Reply::csv`, into the data tree.
     Csv { drive: Arc<dyn Drive>, name: String },
@@ -923,36 +958,51 @@ pub(crate) fn file_name_of(path: &std::path::Path) -> String {
     path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
-/// The file the workbook was opened from, written with the workbook's new version (nothing for a workbook made here).
-fn write_back(sidecar: &Sidecar, bytes: &[u8]) -> Result<(), Text> {
-    let Some(origin) = &sidecar.origin else {
+/// The file the workbook was opened from, written with the workbook's new version (nothing for a workbook made here). A file another app
+/// changed since the app last saw it (`seen`) is left as it is: the workbook is in the data folder, and the person decides.
+fn write_back(origin: Option<&str>, seen: Option<u64>, bytes: &[u8]) -> Result<(), Text> {
+    let Some(origin) = origin else {
         return Ok(());
     };
-    azul_storage::durable::replace(std::path::Path::new(origin), bytes, azul_storage::durable::Mode::Shared).map_err(|e| {
-        Text::from(Phrase::new("azsheets-write-origin-failed").arg("name", file_name_of(std::path::Path::new(origin))).arg("why", e.to_string()))
-    })
+    let path = std::path::Path::new(origin);
+    if let (Some(seen), Ok(now)) = (seen, std::fs::read(path)) {
+        if storage::mark_of(&now) != seen {
+            return Err(Text::from(Phrase::new("azsheets-origin-changed").arg("name", file_name_of(path))));
+        }
+    }
+    azul_storage::durable::replace(path, bytes, azul_storage::durable::Mode::Shared)
+        .map_err(|e| Text::from(Phrase::new("azsheets-write-origin-failed").arg("name", file_name_of(path)).arg("why", e.to_string())))
+}
+
+/// The workbook written into the data folder and, when `origin` says so, into the file it came from.
+fn write_book(drive: &dyn Drive, id: &str, bytes: &[u8], sidecar: &mut Sidecar, origin: bool) -> Result<(), Text> {
+    sidecar.origin_seen = storage::origin_seen(drive, id, sidecar);
+    storage::save(drive, id, bytes, sidecar).map_err(|e| failed("azsheets-save-failed", &e))?;
+    if !origin || sidecar.origin.is_none() {
+        return Ok(());
+    }
+    write_back(sidecar.origin.as_deref(), sidecar.origin_seen, bytes)?;
+    sidecar.origin_seen = Some(storage::mark_of(bytes));
+    storage::save_sidecar(drive, id, sidecar).map_err(|e| failed("azsheets-save-failed", &e))
 }
 
 /// The post step of a reply.
 fn run_post(post: Post, reply: &Reply) -> Option<Result<String, Text>> {
     match post {
         Post::None => None,
-        Post::Save { drive, id, sidecar } => {
+        Post::Save { drive, id, mut sidecar, origin } => {
             let bytes = reply.saved.as_ref()?;
-            Some(
-                storage::save(&*drive, &id, bytes, &sidecar)
-                    .map_err(|e| failed("azsheets-save-failed", &e))
-                    // the file the workbook came from is written only when nothing of it is lost (the engine's own file is not)
-                    .and_then(|()| if reply.lossy.is_empty() { write_back(&sidecar, bytes) } else { Ok(()) })
-                    .map(|()| id),
-            )
+            // the file the workbook came from is written only when nothing of it is lost (the engine's own file is not)
+            let origin = origin && reply.lossy.is_empty();
+            Some(write_book(&*drive, &id, bytes, &mut sidecar, origin).map(|()| id))
         }
         Post::Csv { drive, name } => {
             let csv = reply.csv.as_ref()?;
             let key = storage::export_key(&name, "csv");
             Some(
                 drive
-                    .put(&key, csv.as_bytes())
+                    // the mark in front tells a spreadsheet that the umlauts are UTF-8
+                    .put(&key, &["\u{feff}".as_bytes(), csv.as_bytes()].concat())
                     .map(|()| storage::shown_path(&*drive, &key))
                     .map_err(|e| failed("azsheets-export-failed", &e)),
             )
@@ -985,13 +1035,20 @@ extern "C" fn wait_thread(mut init: RefAny, mut sender: ThreadSender, _receiver:
 
 /// Sends `command` to the engine with the window in view, and starts the
 /// thread that waits for its reply.
-fn send(
+fn send(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, command: Command, pending: Pending, post: Post) {
+    let view = s.view_request();
+    send_viewing(info, app, s, command, pending, post, view);
+}
+
+/// [`send`] whose reply shows `view` in place of the window.
+fn send_viewing(
     info: &mut CallbackInfo,
     app: &RefAny,
     s: &mut AppState,
     command: Command,
     pending: Pending,
     post: Post,
+    view: ViewRequest,
 ) {
     let Some(engine) = s.engine.clone() else {
         s.message = t("azsheets-engine-not-running");
@@ -1008,16 +1065,17 @@ fn send(
     // a save or an export takes a while on the engine's thread, and so may an edit of a heavy workbook (every edit calculates the whole
     // of it): the message bar says so until the message is answered, an edit only when it takes longer than a second
     let verb = match &command {
-        Command::Save => Some(("kit-job-saving", true)),
+        // a write that comes by itself is no news
+        Command::Save => Some(("kit-job-saving", pending != Pending::Kept)),
         Command::ExportCsv { .. } => Some(("kit-job-exporting", true)),
-        Command::Fetch | Command::Load { .. } | Command::Find { .. } | Command::SumRange { .. } => None,
+        Command::Fetch | Command::Load { .. } | Command::Find { .. } | Command::SumRange { .. } | Command::CopyText { .. } => None,
         _ => Some(("kit-job-calculating", false)),
     };
     let (tx, rx) = std::sync::mpsc::channel();
     let msg = EngineMsg {
         seq: s.seq,
         command,
-        view: s.view_request(),
+        view,
         reply: tx,
     };
     if engine.send(msg).is_err() {
@@ -1063,7 +1121,10 @@ fn run_with(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, command: Co
     if let Some(cut) = cut {
         s.message = t_args(cut.key(), &[("max", Arg::from(cut.max()))]);
     }
-    let changes = !matches!(command, Command::Fetch | Command::Save | Command::ExportCsv { .. });
+    if clip::moves_cells(&command) {
+        s.clipboard = None;
+    }
+    let changes = !matches!(command, Command::Fetch | Command::Save | Command::ExportCsv { .. } | Command::CopyText { .. });
     if changes {
         send_changing(info, app, s, command, pending, Post::None);
     } else {
@@ -1094,6 +1155,7 @@ const fn may_push_steps(command: &Command) -> bool {
         Command::Fetch
             | Command::Save
             | Command::ExportCsv { .. }
+            | Command::CopyText { .. }
             | Command::Find { .. }
             | Command::SumRange { .. }
             | Command::Evaluate
@@ -1205,7 +1267,7 @@ fn apply_reply(
     s.in_flight = s.in_flight.saturating_sub(1);
     let pending = s.pending.remove(&reply.seq).unwrap_or(Pending::Other);
     // a write that came back with no outcome at all (the engine could not make the file) is a failed write too
-    let write_without_outcome = matches!(pending, Pending::Saved) && io.is_none();
+    let write_without_outcome = matches!(pending, Pending::Saved | Pending::Kept) && io.is_none();
     println!(
         "AZSHEETS_REPLY {} {}",
         reply.seq,
@@ -1224,6 +1286,7 @@ fn apply_reply(
             Pending::Saved => {
                 s.saving = s.saving.saturating_sub(1);
                 s.save_failed = false;
+                s.kept = s.kept.max(reply.seq);
                 // the write covers the changes sent before it, not the ones sent after it
                 s.doc.dirty = dirty_after_save(s.last_change, reply.seq);
                 s.message = t_args("azsheets-saved", &[("title", Arg::from(&s.doc.title))]);
@@ -1238,6 +1301,20 @@ fn apply_reply(
                     info.close_window();
                 }
             }
+            Pending::Kept => {
+                s.saving = s.saving.saturating_sub(1);
+                s.save_failed = false;
+                s.kept = s.kept.max(reply.seq);
+                s.autosave.took(reply.elapsed_ms);
+                // the file a workbook was opened from still has the old version: only Save writes it
+                if s.doc.origin.is_none() {
+                    s.doc.dirty = dirty_after_save(s.last_change, reply.seq);
+                }
+                if s.close_after_save && s.saving_total() == 0 && !s.any_dirty() {
+                    s.close_after_save = false;
+                    info.close_window();
+                }
+            }
             Pending::Exported => {
                 s.message = share_out(info, s, &text);
                 println!("AZSHEETS_EXPORTED {text}");
@@ -1245,7 +1322,7 @@ fn apply_reply(
             _ => {}
         },
         Some(Err(e)) => {
-            if matches!(pending, Pending::Saved) {
+            if matches!(pending, Pending::Saved | Pending::Kept) {
                 s.saving = s.saving.saturating_sub(1);
                 s.save_failed = true;
             }
@@ -1324,11 +1401,19 @@ fn apply_reply(
                 s.opening = false;
             }
         }
+        Pending::Copied(area) => {
+            // the grid put what is on screen on the clipboard; this is all of the area, unless something else was copied meanwhile
+            if let (Some(text), Some(clip)) = (&reply.csv, s.clipboard.as_mut().filter(|clip| clip.area == *area)) {
+                info.set_clipboard_content(plain_text(text));
+                clip.text.clone_from(text);
+            }
+        }
+        Pending::Pdf => write_pdf(info, app, s, &ViewCache::of(reply.snapshot.clone())),
         Pending::Copy(name) => match reply.saved.clone() {
             Some(bytes) => azul_appkit::share::save_copy(name, XLSX_MIME, bytes, app.clone(), on_copy_saved),
             None => s.message = t("azsheets-copy-failed"),
         },
-        Pending::Other | Pending::Saved | Pending::Exported | Pending::Show(_) => {}
+        Pending::Other | Pending::Saved | Pending::Kept | Pending::Exported | Pending::Show(_) => {}
     }
     let refused = reply.result.is_err();
     // The answer to a load is the finished workbook: it is shown although the views asked for while it loaded (the first picture) carry
@@ -1384,6 +1469,7 @@ extern "C" fn on_reply(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo)
     if s.is_open(&book) {
         // a workbook that is not on screen is on screen for the moment its reply is applied
         s.with_book(&book, |s| apply_reply(&mut info, &handle, s, reply, io));
+        finish_closing(&mut info, &handle, s, &book);
     } else if let Some(Err(e)) = io {
         // the workbook was closed while its message was on the way; a write that went wrong still says so
         s.message = t_text(&e);
@@ -1405,7 +1491,8 @@ enum Job {
     /// The same file once the person typed the password it asked for: the bytes it was read as, so the disk is not read twice.
     ImportProtected { path: PathBuf, in_place: bool, bytes: Arc<Vec<u8>>, password: String },
     /// A CSV file the user picked from anywhere on disk: read, its delimiter found, turned into the table the engine pastes.
-    ImportCsv { path: PathBuf },
+    /// `comma`: the engine that takes it reads numbers with a decimal comma.
+    ImportCsv { path: PathBuf, comma: bool },
     /// Bytes to `key` in the data tree (the PDF export).
     Write { drive: Arc<dyn Drive>, key: String, bytes: Vec<u8> },
 }
@@ -1463,7 +1550,7 @@ fn run_job(job: Job, token: &Token) -> JobDone {
         ),
         Job::Import { path, in_place } => import_file(&path, in_place, None, token),
         Job::ImportProtected { path, in_place, bytes, password } => import_file(&path, in_place, Some((bytes, password)), token),
-        Job::ImportCsv { path } => JobDone::LoadedCsv(
+        Job::ImportCsv { path, comma } => JobDone::LoadedCsv(
             std::fs::read(&path)
                 .map_err(|e| {
                     Text::from(
@@ -1473,7 +1560,7 @@ fn run_job(job: Job, token: &Token) -> JobDone {
                     )
                 })
                 .and_then(|bytes| {
-                    csv_tsv::to_tsv(&String::from_utf8_lossy(&bytes)).map_err(|why| {
+                    csv_tsv::to_tsv_for(&csv_tsv::text_of(&bytes), comma).map_err(|why| {
                         Text::from(
                             Phrase::new("azsheets-read-failed")
                                 .arg("name", file_name_of(&path))
@@ -1523,7 +1610,11 @@ fn import_file(path: &std::path::Path, in_place: bool, unlocked: Option<(Arc<Vec
         Err(Unchecked::Asks(refusal)) => return JobDone::Asks { path: path.to_path_buf(), in_place, refusal, bytes: file },
         Err(Unchecked::Said(text)) => return JobDone::Loaded(Err(text)),
     };
-    JobDone::Loaded(loaded_book(path, in_place, checked, token))
+    let seen = storage::mark_of(&file);
+    JobDone::Loaded(loaded_book(path, in_place, checked, token).map(|mut book| {
+        book.sidecar.origin_seen = book.sidecar.origin.is_some().then_some(seen);
+        book
+    }))
 }
 
 /// The workbook of a file that was checked: its title, where a save goes, and the first picture of a heavy one.
@@ -1616,7 +1707,7 @@ fn job_label(job: &Job) -> (&'static str, String, job_ui::How) {
     match job {
         Job::List { .. } => ("kit-job-opening", String::new(), job_ui::How::Quiet),
         Job::Load { id, .. } => ("kit-job-opening", id.clone(), job_ui::How::Cancellable),
-        Job::Import { path, .. } | Job::ImportProtected { path, .. } | Job::ImportCsv { path } => ("kit-job-opening", name_of(path), job_ui::How::Cancellable),
+        Job::Import { path, .. } | Job::ImportProtected { path, .. } | Job::ImportCsv { path, .. } => ("kit-job-opening", name_of(path), job_ui::How::Cancellable),
         Job::Write { key, .. } => ("kit-job-exporting", key.rsplit('/').next().unwrap_or(key).to_string(), job_ui::How::Fixed),
     }
 }
@@ -1665,6 +1756,10 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
         }
         JobDone::Wrote(Ok(path)) => {
             s.message = share_out(&mut info, s, &path);
+            let note = std::mem::take(&mut s.export_note);
+            if !note.is_empty() {
+                s.message = format!("{} {note}", s.message).trim_start().to_string();
+            }
             println!("AZSHEETS_EXPORTED {path}");
         }
         JobDone::Loaded(Ok(LoadedBook { id, bytes, sidecar, imported, lost, left_alone, origin, peek })) => {
@@ -1756,12 +1851,14 @@ fn open_bytes(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, book: Ope
         said_opened(s);
         return;
     }
+    commit_in_place(info, app, s);
     if !s.make_room(&id, spawn_book_engine) {
         s.opening = false;
         return;
     }
     s.blank = false;
     s.last_change = 0;
+    s.kept = 0;
     s.save_failed = false;
     s.saving = 0;
     s.collab = false;
@@ -1772,8 +1869,10 @@ fn open_bytes(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, book: Ope
         } else {
             sidecar.title.clone()
         },
-        dirty: imported,
+        // a file opened where it is has everything already; a copy the system handed over is in no file of the person's yet
+        dirty: imported && sidecar.origin.is_none(),
         origin: sidecar.origin.clone(),
+        origin_seen: sidecar.origin_seen,
     };
     s.zoom = sidecar.zoom.clamp(ZOOM_MIN, ZOOM_MAX);
     s.charts = sidecar.charts.clone();
@@ -1807,12 +1906,14 @@ fn open_bytes(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, book: Ope
 
 /// Shows a CSV file as a new workbook: the engine starts an empty one and the table is pasted at A1 (a workbook nobody saved yet).
 fn open_csv(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: String, parsed: csv_tsv::Parsed, title: String) {
+    commit_in_place(info, app, s);
     if !s.make_room(&id, spawn_book_engine) {
         s.opening = false;
         return;
     }
     s.blank = false;
     s.last_change = 0;
+    s.kept = 0;
     s.save_failed = false;
     s.saving = 0;
     s.collab = false;
@@ -1821,6 +1922,7 @@ fn open_csv(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: String,
         title: title.clone(),
         dirty: true,
         origin: None,
+        origin_seen: None,
     };
     said_opened(s);
     s.sheet = 0;
@@ -1860,27 +1962,122 @@ fn sidecar_of(s: &AppState) -> Sidecar {
         ),
         modified: storage::now_secs(),
         origin: s.doc.origin.clone(),
+        origin_seen: s.doc.origin_seen,
         charts: s.charts.clone(),
         rule_texts: s.rule_texts.clone(),
     }
 }
 
-/// Saves the workbook on screen as `sheets/<id>.xlsx` (+ sidecar).
+/// Saves the workbook on screen as `sheets/<id>.xlsx` (+ sidecar), and into the file it was opened from. A cell being edited is part
+/// of what is saved.
 fn save(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
+    commit_in_place(info, app, s);
+    write(info, app, s, Pending::Saved);
+}
+
+/// Writes the workbook on screen: all of it for a Save, the copy in the data folder for a write that comes by itself (`Pending::Kept`).
+fn write(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, pending: Pending) {
     let post = Post::Save {
         drive: Arc::clone(&s.drive),
         id: s.doc.id.clone(),
         sidecar: sidecar_of(s),
+        origin: pending == Pending::Saved,
     };
     let before = s.in_flight;
-    send(info, app, s, Command::Save, Pending::Saved, post);
+    send(info, app, s, Command::Save, pending, post);
     if s.in_flight > before {
         s.saving += 1;
     }
 }
 
+/// Once a second: the workbooks with changes are written when they are due ([`autosave::Autosave`]). A cell that is being edited stays
+/// open, its text is written when it is entered.
+extern "C" fn on_autosave_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let app = data.clone();
+    if let Some(mut guard) = data.downcast_mut::<AppState>() {
+        let s = &mut *guard;
+        let newest = s.newest_change();
+        if s.autosave.tick(newest) {
+            for id in s.unkept_ids() {
+                s.with_book(&id, |s| write(&mut info.callback_info, &app, s, Pending::Kept));
+            }
+        }
+    }
+    TimerCallbackReturn::continue_unchanged()
+}
+
+/// The text typed into a cell and not entered yet (`None`: nothing is edited, or it is what the cell has).
+fn open_edit(s: &AppState) -> Option<String> {
+    let at = s.active();
+    let typed = s.view.edit_text.as_str();
+    (s.view.edit_mode != CellGridEditMode::None && typed != s.cache.input(at.row, at.column)).then(|| typed.to_string())
+}
+
+/// Enters what is typed in the cell being edited; the cursor stays on it. The workbook is about to be written, left or closed, and what
+/// is typed belongs to it.
+fn commit_in_place(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
+    let typed = open_edit(s);
+    let at = s.active();
+    if s.view.edit_mode != CellGridEditMode::None {
+        cancel_edit(s);
+    }
+    if let Some(input) = typed {
+        run(info, app, s, Command::SetInput { at, input });
+    }
+}
+
+/// Whether the numbers of a new engine have a decimal comma: the language of the window says it.
+fn decimal_comma() -> bool {
+    azul_appkit::l10n::locale().to_ascii_lowercase().starts_with("de")
+}
+
+/// `text` as the content of the clipboard of the system.
+fn plain_text(text: &str) -> ClipboardContent {
+    ClipboardContent {
+        plain_text: AzString::from(text),
+        styled_runs: StyledTextRunVec::create(),
+        html: OptionString::None,
+        files: StringVec::create(),
+        image: azul::option::OptionU8Vec::None,
+        link: OptionString::None,
+        concealed: false,
+    }
+}
+
+/// Takes the cells of `area` for a paste. The grid put what it shows on the clipboard of the system already (`by_grid`), for the ribbon it
+/// is done here. The window holds the rows on screen: for an area that goes on below them the engine is asked for the text.
+fn copy(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, area: CellArea, cut: bool, by_grid: bool) {
+    let text = clip::shown_text(&s.cache, area);
+    if !by_grid {
+        info.set_clipboard_content(plain_text(&text));
+    }
+    let whole = clip::is_whole(&s.cache, area);
+    s.clipboard = Some(clip::Clip { book: s.doc.id.clone(), area, cut, text });
+    if !whole {
+        run_with(info, app, s, Command::CopyText { area }, Pending::Copied(area));
+    }
+}
+
+/// Pastes at `at`: the cells copied here as long as `text`, what the clipboard of the system has, is theirs, else that text.
+fn paste(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, at: CellAddr, text: Option<&str>) {
+    match clip::pasted(s.clipboard.as_ref(), &s.doc.id, text) {
+        clip::Pasted::Cells(clip) => {
+            if !clip::stays(&clip, at) {
+                run(info, app, s, Command::CopyCells { source: clip.area, to: at, cut: clip.cut });
+            }
+            if clip.cut {
+                // a cut moves its cells once
+                s.clipboard = None;
+            }
+        }
+        clip::Pasted::Text(tsv) => run(info, app, s, Command::Paste { at, tsv }),
+        clip::Pasted::Nothing => s.message = t("azsheets-nothing-copied"),
+    }
+}
+
 /// Writes every open workbook that has changes (the app is leaving the foreground, or the window's close question was answered Save).
 fn save_all(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
+    commit_in_place(info, app, s);
     for id in s.dirty_ids() {
         s.with_book(&id, |s| save(info, app, s));
     }
@@ -1888,11 +2085,15 @@ fn save_all(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
 
 /// The engine of a workbook opened beside the others: its own thread.
 fn spawn_book_engine() -> std::io::Result<Sender<EngineMsg>> {
-    worker::spawn_engine_with(make_engine, ironcalc_builder())
+    let comma = decimal_comma();
+    worker::spawn_engine_with(move || make_engine(comma), ironcalc_builder(comma))
 }
 
 /// Shows the open workbook `id` (the one on screen is parked in its place).
 fn switch_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str) {
+    if s.doc.id != id {
+        commit_in_place(info, app, s);
+    }
     s.screen = Screen::Workbook;
     s.sheet_book = None;
     s.sheet_menu = None;
@@ -1902,16 +2103,30 @@ fn switch_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str
     }
 }
 
-/// Closes workbook `id`: written first when it has changes (the write goes on after the workbook is gone), then the one that slid
-/// into its place is shown. The only open workbook is replaced by a new blank one.
+/// Closes workbook `id`. One with changes is written first and goes when the write has landed ([`finish_closing`]): on a full disk it
+/// stays, with everything in it. Then the one that slid into its place is shown. The only open workbook is replaced by a new blank one.
 fn close_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str) {
     s.sheet_book = None;
     s.sheet_menu = None;
     if !s.is_open(id) {
         return;
     }
+    if s.doc.id == id {
+        commit_in_place(info, app, s);
+    }
     if s.dirty_ids().iter().any(|dirty| dirty == id) {
         s.with_book(id, |s| save(info, app, s));
+    }
+    if s.with_book(id, |s| s.saving).unwrap_or(0) > 0 {
+        if !s.closing.iter().any(|closing| closing == id) {
+            s.closing.push(id.to_string());
+        }
+        s.screen = Screen::Workbook;
+        return;
+    }
+    if s.with_book(id, |s| s.doc.dirty).unwrap_or(false) {
+        // nothing could be sent (the engine is gone, the message says so): what is on screen is the last there is of it
+        return;
     }
     if s.open_count() == 1 {
         if s.blank {
@@ -1922,6 +2137,21 @@ fn close_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str)
     }
     s.drop_book(id);
     s.screen = Screen::Workbook;
+}
+
+/// A message of workbook `id` was answered: when it waits for its write to close, it closes now, or stays when the write failed.
+fn finish_closing(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str) {
+    let Some(at) = s.closing.iter().position(|closing| closing == id) else {
+        return;
+    };
+    let (saving, failed) = s.with_book(id, |s| (s.saving, s.save_failed)).unwrap_or((0, false));
+    if saving > 0 {
+        return;
+    }
+    s.closing.remove(at);
+    if !failed {
+        close_book(info, app, s, id);
+    }
 }
 
 /// Whether a save writes the file the workbook was opened from: a desktop's own file, never a phone's working copy.
@@ -1943,7 +2173,7 @@ fn open_external(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, path: 
     s.message = t_args("azsheets-opening-path", &[("name", Arg::from(file_name_of(&path)))]);
     s.opening = true;
     let job = if csv_tsv::is_csv(&path) {
-        Job::ImportCsv { path }
+        Job::ImportCsv { path, comma: decimal_comma() }
     } else {
         Job::Import { path, in_place: in_place && writes_back() }
     };
@@ -3037,7 +3267,8 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // request is held while a workbook is dirty (the standard question
     // over the window, the answer in on_close_guard).
     let mut guarded = kit::close_guard(content, &s.doc.title)
-        .with_dirty(s.any_dirty())
+        // a write on its way counts: the window takes its threads with it
+        .with_dirty(s.any_dirty() || s.saving_total() > 0 || open_edit(s).is_some())
         .with_asking(s.asking_close)
         .with_on_event(app.clone(), on_close_guard as CloseGuardOnEventCallbackType)
         .dom();
@@ -3064,14 +3295,28 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 /// or stay.
 extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event: CloseGuardEvent) -> Update {
     with_app(&mut data, &mut info, |info, app, s| match event.kind {
-        CloseGuardEventKind::Ask => s.asking_close = true,
+        CloseGuardEventKind::Ask => {
+            commit_in_place(info, app, s);
+            if s.any_dirty() {
+                s.asking_close = true;
+            } else if s.saving_total() > 0 {
+                // everything is on its way to its file: the window goes when the last write lands
+                s.close_after_save = true;
+            } else {
+                info.close_window();
+            }
+        }
         CloseGuardEventKind::Save => {
             s.asking_close = false;
             s.close_after_save = true;
             save_all(info, app, s);
-            // nothing could be sent (the engine is gone): the window stays, the message says why
             if s.saving_total() == 0 {
                 s.close_after_save = false;
+                // the last write landed while the question stood; else nothing could be sent (the engine is gone): the window stays,
+                // the message says why
+                if !s.any_dirty() {
+                    info.close_window();
+                }
             }
         }
         CloseGuardEventKind::Discard => {
@@ -3098,14 +3343,6 @@ fn with_app(
     };
     f(info, &app, &mut guard);
     Update::RefreshDom
-}
-
-/// The inputs of `area` from the snapshot (what the internal clipboard
-/// keeps).
-fn inputs_of(s: &AppState, area: CellArea) -> Vec<Vec<String>> {
-    (area.row..=area.last_row())
-        .map(|r| (area.column..=area.last_column()).map(|c| s.cache.input(r, c)).collect())
-        .collect()
 }
 
 /// The block of filled cells around `at` (Excel's "current region"): grown
@@ -3139,22 +3376,15 @@ pub fn current_region(cache: &ViewCache, at: CellAddr) -> CellArea {
     CellArea::spanning(at.sheet, r0, c0, r1, c1)
 }
 
-/// The range a sort / filter / dedupe works on: the selection when it is
-/// more than one cell (no header), else the current region (a header when
-/// its first row is all text).
-fn data_area(s: &AppState) -> (CellArea, bool) {
+/// What a sort, a filter or Remove Duplicates works on: the selection when it is more than one cell (`chosen` makes the command of it),
+/// else the table around the cell, which the engine finds (`what`): the window has only the rows on screen.
+fn on_data(s: &AppState, chosen: impl FnOnce(CellArea) -> Command, what: worker::TableOp) -> Command {
     let area = s.current_area();
     if area.width > 1 || area.height > 1 {
-        return (area, false);
+        chosen(area)
+    } else {
+        Command::OnTable { at: s.active(), what }
     }
-    let region = current_region(&s.cache, s.active());
-    let header = region.height > 1
-        && (region.column..=region.last_column()).all(|c| {
-            s.cache
-                .cell(region.row, c)
-                .is_none_or(|v| v.kind == ValueKind::Text || v.kind == ValueKind::Empty)
-        });
-    (region, header)
 }
 
 /// "$B$3:$D$6" (absolute) for a defined name.
@@ -3273,20 +3503,11 @@ fn grid_event(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, event: Ce
         }
         CellGridEventKind::Copy | CellGridEventKind::Cut => {
             let area = to_area(sheet, event.range);
-            let cut = event.kind == CellGridEventKind::Cut;
-            s.clipboard = Some((area, cut, inputs_of(s, area)));
+            copy(info, app, s, area, event.kind == CellGridEventKind::Cut, true);
         }
         CellGridEventKind::Paste => {
             let at = to_addr(sheet, event.range.first);
-            let tsv = event.text.as_str().to_string();
-            run(info, app, s, Command::Paste { at, tsv });
-            if let Some((source, true, _)) = s.clipboard.clone() {
-                // A cut moves: the source is cleared once it is pasted.
-                if source.row != at.row || source.column != at.column {
-                    run(info, app, s, Command::Clear { areas: vec![source] });
-                }
-                s.clipboard = None;
-            }
+            paste(info, app, s, at, Some(event.text.as_str()));
         }
         CellGridEventKind::Delete => {
             let areas = s.areas();
@@ -3328,6 +3549,27 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
         .cloned()
         .unwrap_or_default();
     let color = |hex: &str| Some(String::from(hex));
+    // these leave the cell that is being edited, or move it: what is typed in it is entered first
+    if matches!(
+        action,
+        Action::InsertSheet
+            | Action::DuplicateSheet
+            | Action::DeleteSheet
+            | Action::SheetLeft
+            | Action::SheetRight
+            | Action::InsertRow
+            | Action::InsertColumn
+            | Action::DeleteRow
+            | Action::DeleteColumn
+            | Action::SortAsc
+            | Action::SortDesc
+            | Action::RemoveDuplicates
+            | Action::ExportCsv
+            | Action::ExportPdf
+            | Action::SaveCopyFile
+    ) {
+        commit_in_place(info, app, s);
+    }
     match action {
         Action::FormatCells(tab) => format_dialog::open(s, style.clone(), usize::from(tab)),
         Action::Conditional => s.panel = Panel::Conditional,
@@ -3348,20 +3590,14 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
         Action::Undo => run(info, app, s, Command::Undo),
         Action::Redo => run(info, app, s, Command::Redo),
         Action::Copy | Action::Cut => {
-            s.clipboard = Some((area, action == Action::Cut, inputs_of(s, area)));
+            copy(info, app, s, area, action == Action::Cut, false);
             let said = if action == Action::Cut { "azsheets-cut-area" } else { "azsheets-copied-area" };
             s.message = t_args(said, &[("area", Arg::from(a1_area(area)))]);
         }
-        Action::Paste => match s.clipboard.clone() {
-            Some((source, cut, rows)) => {
-                run(info, app, s, Command::Paste { at, tsv: model::tsv_of(&rows) });
-                if cut {
-                    run(info, app, s, Command::Clear { areas: vec![source] });
-                    s.clipboard = None;
-                }
-            }
-            None => s.message = t("azsheets-nothing-copied"),
-        },
+        Action::Paste => {
+            let text = info.get_system_clipboard().into_option().map(|content| content.plain_text.as_str().to_string());
+            paste(info, app, s, at, text.as_deref());
+        }
         Action::Bold => restyle(info, app, s, vec![StylePatch::Bold(!style.bold)]),
         Action::Italic => restyle(info, app, s, vec![StylePatch::Italic(!style.italic)]),
         Action::Underline => restyle(info, app, s, vec![StylePatch::Underline(!style.underline)]),
@@ -3523,45 +3759,26 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
             }
         }
         Action::SortAsc | Action::SortDesc => {
-            let (data, has_header) = data_area(s);
-            run(
-                info,
-                app,
-                s,
-                Command::Sort {
-                    area: data,
-                    key_column: at.column.clamp(data.column, data.last_column()),
-                    descending: action == Action::SortDesc,
-                    has_header,
-                },
-            );
+            let descending = action == Action::SortDesc;
+            let chosen = |area: CellArea| Command::Sort {
+                area,
+                key_column: at.column.clamp(area.column, area.last_column()),
+                descending,
+                has_header: false,
+            };
+            let command = on_data(s, chosen, worker::TableOp::Sort { descending });
+            run(info, app, s, command);
         }
         Action::Filter | Action::ClearFilter => {
-            let (data, _) = data_area(s);
             let keep = (action == Action::Filter).then(|| s.cache.shown(at.row, at.column));
-            send_changing(
-                info,
-                app,
-                s,
-                Command::Filter {
-                    area: data,
-                    column: at.column,
-                    keep,
-                },
-                Pending::Filter,
-                Post::None,
-            );
+            let what = if keep.is_some() { worker::TableOp::Filter } else { worker::TableOp::ClearFilter };
+            let command = on_data(s, |area| Command::Filter { area, column: at.column, keep }, what);
+            send_changing(info, app, s, command, Pending::Filter, Post::None);
         }
         Action::RemoveDuplicates => {
-            let (data, has_header) = data_area(s);
-            send_changing(
-                info,
-                app,
-                s,
-                Command::RemoveDuplicates { area: data, has_header },
-                Pending::RemoveDuplicates,
-                Post::None,
-            );
+            let command = on_data(s, |area| Command::RemoveDuplicates { area, has_header: false }, worker::TableOp::RemoveDuplicates);
+            s.clipboard = None;
+            send_changing(info, app, s, command, Pending::RemoveDuplicates, Post::None);
         }
         Action::Find | Action::Replace => {
             s.panel = Panel::Find;
@@ -3578,7 +3795,7 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
         }
         Action::CommitEdit => {
             if s.view.edit_mode != CellGridEditMode::None {
-                commit_formula(info, app, s, true);
+                commit_formula(info, app, s, true, false);
             }
         }
         Action::CancelEdit => cancel_edit(s),
@@ -3654,32 +3871,75 @@ extern "C" fn on_action(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_app(&mut app, &mut info, |info, app, s| act(info, app, s, action))
 }
 
-/// The sheet's data as a plain table, rendered to PDF, written to
-/// `exports/<title>.pdf` from a worker thread.
+/// The most rows and columns of a sheet a PDF has: more would keep the window busy for minutes, and the message says what is left out.
+const PDF_ROWS: i32 = 2000;
+const PDF_COLUMNS: i32 = 40;
+/// The columns that stand side by side on a page of a PDF (80 px each, a border and the padding, on A4 with 48 px of margin).
+const PDF_PAGE_COLUMNS: i32 = 8;
+
+/// The columns of a PDF, page by page: a table wider than a page goes on under itself and is not cut at the edge of the paper.
+#[must_use]
+pub fn pdf_bands(columns: i32) -> Vec<(i32, i32)> {
+    (0..(columns + PDF_PAGE_COLUMNS - 1) / PDF_PAGE_COLUMNS)
+        .map(|band| (band * PDF_PAGE_COLUMNS + 1, ((band + 1) * PDF_PAGE_COLUMNS).min(columns)))
+        .collect()
+}
+
+/// Asks the engine for the cells of the sheet (the window has only the ones on screen); [`write_pdf`] makes the PDF of them.
 fn export_pdf(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
     let (max_row, max_column) = s.cache.snapshot.extent;
     if max_row == 0 || max_column == 0 {
         s.message = t("azsheets-nothing-to-export");
         return;
     }
-    let mut table = Dom::create_div().with_css("display: flex; flex-direction: column; font-size: 10px;");
-    for r in 1..=max_row.min(500) {
-        let mut line = Dom::create_div().with_css("display: flex; flex-direction: row;");
-        for c in 1..=max_column.min(26) {
-            let text = s.cache.shown(r, c);
-            let numeric = s.cache.cell(r, c).is_some_and(|v| v.kind == ValueKind::Number);
-            line.add_child(
-                Dom::create_div()
-                    .with_css(format!(
-                        "width: 80px; min-width: 80px; padding: 1px 3px; border: 1px solid #cccccc; \
-                         overflow: hidden; text-align: {};",
-                        if numeric { "right" } else { "left" }
-                    ))
-                    .with_child(Dom::create_p_with_text(AzString::from(text))),
-            );
-        }
-        table.add_child(line);
+    let view = ViewRequest {
+        sheet: s.sheet,
+        rows: vec![(1, max_row.min(PDF_ROWS))],
+        columns: vec![(1, max_column.min(PDF_COLUMNS))],
+        selection: s.areas(),
+    };
+    send_viewing(info, app, s, Command::Fetch, Pending::Pdf, Post::None, view);
+}
+
+/// The sheet's data as a plain table, rendered to PDF, written to
+/// `exports/<title>.pdf` from a worker thread. `cells` holds all of it.
+fn write_pdf(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, cells: &ViewCache) {
+    let (max_row, max_column) = cells.snapshot.extent;
+    if max_row > PDF_ROWS || max_column > PDF_COLUMNS {
+        s.export_note = t_args("azsheets-pdf-cut", &[("rows", Arg::from(PDF_ROWS)), ("columns", Arg::from(PDF_COLUMNS))]);
     }
+    let mut table = Dom::create_div().with_css("font-size: 10px;");
+    for (band, (first, last)) in pdf_bands(max_column.min(PDF_COLUMNS)).into_iter().enumerate() {
+        let mut part = Dom::create_div().with_css(if band == 0 { "display: block;" } else { "display: block; break-before: page;" });
+        for r in 1..=max_row.min(PDF_ROWS) {
+            part.add_child(pdf_row(cells, r, first, last));
+        }
+        table.add_child(part);
+    }
+    pdf_of_table(info, app, s, table);
+}
+
+/// The cells `first` to `last` of row `r` as a line of the PDF's table.
+fn pdf_row(cells: &ViewCache, r: i32, first: i32, last: i32) -> Dom {
+    let mut line = Dom::create_div().with_css("display: flex; flex-direction: row;");
+    for c in first..=last {
+        let text = cells.shown(r, c);
+        let numeric = cells.cell(r, c).is_some_and(|v| v.kind == ValueKind::Number);
+        line.add_child(
+            Dom::create_div()
+                .with_css(format!(
+                    "width: 80px; min-width: 80px; padding: 1px 3px; border: 1px solid #cccccc; \
+                     overflow: hidden; text-align: {};",
+                    if numeric { "right" } else { "left" }
+                ))
+                .with_child(Dom::create_p_with_text(AzString::from(text))),
+        );
+    }
+    line
+}
+
+/// The PDF of `table` under the workbook's title, on its way to its file.
+fn pdf_of_table(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, table: Dom) {
     let doc = Dom::create_body()
         .with_css("margin: 0px; padding: 48px; background: white; color: black; font-family: sans-serif;")
         .with_child(
@@ -3842,7 +4102,7 @@ pub(crate) fn follow_selection_with_chart(s: &mut AppState) {
     // a look at the first rows and columns is enough to know whether the cells hold numbers
     let rows = area.row..area.row + area.height.clamp(1, 200);
     let has_number = rows.into_iter().any(|row| {
-        (area.column..area.column + area.width.clamp(1, 50)).any(|column| s.cache.input(row, column).trim().parse::<f64>().is_ok())
+        (area.column..area.column + area.width.clamp(1, 50)).any(|column| chart_data::parse_number(&s.cache.input(row, column), s.cache.snapshot.decimal_comma).is_some())
     });
     if !has_number {
         return;
@@ -3876,26 +4136,33 @@ fn cancel_edit(s: &mut AppState) {
     s.view.edit_cursor = 0;
 }
 
+/// The cell Enter (`down`) or Tab goes to from `at`, the one before it with Shift (`back`); it stays on the sheet.
+#[must_use]
+pub fn cell_after(at: CellGridCellRef, down: bool, back: bool) -> CellGridCellRef {
+    let step = |index: u32, last: i32| {
+        if back {
+            index.saturating_sub(1)
+        } else {
+            index.saturating_add(1).min(u32::try_from(last - 1).unwrap_or(u32::MAX))
+        }
+    };
+    if down {
+        CellGridCellRef { row: step(at.row, LAST_ROW), column: at.column }
+    } else {
+        CellGridCellRef { row: at.row, column: step(at.column, LAST_COLUMN) }
+    }
+}
+
 /// Commits the edit in progress at the active cell and moves on (Enter in
 /// the formula bar).
-fn commit_formula(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, down: bool) {
+fn commit_formula(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, down: bool, back: bool) {
     let at = s.active();
     let input = s.view.edit_text.as_str().to_string();
     s.view.edit_mode = CellGridEditMode::None;
     s.view.edit_text = AzString::from("");
     s.view.edit_cursor = 0;
     run(info, app, s, Command::SetInput { at, input });
-    let next = if down {
-        CellGridCellRef {
-            row: s.view.active.row.saturating_add(1),
-            column: s.view.active.column,
-        }
-    } else {
-        CellGridCellRef {
-            row: s.view.active.row,
-            column: s.view.active.column.saturating_add(1),
-        }
-    };
+    let next = cell_after(s.view.active, down, back);
     s.view.active = next;
     s.view.anchor = next;
     s.view.ranges = CellGridRangeVec::from_vec(vec![CellGridRange { first: next, last: next }]);
@@ -3911,8 +4178,10 @@ pub(crate) extern "C" fn on_field_key(mut data: RefAny, mut info: CallbackInfo, 
     if !handled {
         return text_return(Update::DoNothing);
     }
+    let back = info.get_key_modifiers().shift;
     let update = with_app(&mut app, &mut info, |info, app, s| match (which, key) {
         (Field::NameBox, Some(VirtualKeyCode::Return)) => {
+            commit_in_place(info, app, s);
             let sheets = s.cache.snapshot.sheets.clone();
             let names = s.cache.snapshot.names.clone();
             // what line 1 said before it was typed in: giving it back is no new name
@@ -3960,8 +4229,8 @@ pub(crate) extern "C" fn on_field_key(mut data: RefAny, mut info: CallbackInfo, 
         }
         (Field::NameBox, _) => s.name_box = None,
         (Field::Formula, Some(VirtualKeyCode::Escape)) => cancel_edit(s),
-        (Field::Formula, Some(VirtualKeyCode::Tab)) => commit_formula(info, app, s, false),
-        (Field::Formula, _) => commit_formula(info, app, s, true),
+        (Field::Formula, Some(VirtualKeyCode::Tab)) => commit_formula(info, app, s, false, back),
+        (Field::Formula, _) => commit_formula(info, app, s, true, back),
         (Field::Rename, Some(VirtualKeyCode::Return)) => {
             if let Some((sheet, name)) = s.renaming.take() {
                 let name = name.trim().to_string();
@@ -4036,6 +4305,7 @@ extern "C" fn on_panel_close(mut data: RefAny, mut info: CallbackInfo) -> Update
 /// Switches to `sheet`: a fresh view of it, fetched.
 fn switch_sheet(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sheet: u32) {
     if s.sheet != sheet {
+        commit_in_place(info, app, s);
         s.sheet = sheet;
         s.view = CellGridView::create();
         send(info, app, s, Command::Fetch, Pending::Other, Post::None);
@@ -4189,12 +4459,14 @@ fn new_workbook(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sample:
         model::next_book_title(&taken)
     };
     let id = storage::new_id();
+    commit_in_place(info, app, s);
     if !s.make_room(&id, spawn_book_engine) {
         s.screen = Screen::Workbook;
         return;
     }
     s.blank = !sample;
     s.last_change = 0;
+    s.kept = 0;
     s.save_failed = false;
     s.saving = 0;
     s.collab = false;
@@ -4203,6 +4475,7 @@ fn new_workbook(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, sample:
         title: title.clone(),
         dirty: sample,
         origin: None,
+        origin_seen: None,
     };
     s.sheet = 0;
     s.view = CellGridView::create();
@@ -4376,6 +4649,9 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
                 s.format = None;
             } else if s.screen == Screen::Backstage {
                 s.screen = Screen::Workbook;
+            } else if s.view.edit_mode == CellGridEditMode::None {
+                // the drawer over the grid
+                s.panel = Panel::None;
             }
         }),
         _ => Update::DoNothing,
@@ -4416,6 +4692,9 @@ extern "C" fn startup(mut data: RefAny, mut info: CallbackInfo) -> Update {
         info.set_open_handler(app.clone(), on_open);
         // what the app said stays for the time its length asks, then the timer takes it away
         azul_appkit::notice::watch::<AppState>(app, info);
+        let timer = Timer::create(app.clone(), on_autosave_tick, info.get_system_time_fn())
+            .with_interval(AzDuration::System(SystemTimeDiff::from_millis(1_000)));
+        info.add_timer(TimerId::unique(), timer);
         if let Some(path) = args.open.clone() {
             open_external(info, app, s, path, true);
         } else if args.sample() {
@@ -4450,14 +4729,14 @@ extern "C" fn on_lifecycle(mut data: RefAny, mut info: CallbackInfo) -> Update {
 // ==== Entry ====
 
 /// The engine the app runs: IronCalc, built on the engine thread.
-fn make_engine() -> Box<dyn engine::SheetEngine> {
-    Box::new(IronCalcEngine::new_empty())
+fn make_engine(comma: bool) -> Box<dyn engine::SheetEngine> {
+    Box::new(IronCalcEngine::new_empty_in(comma))
 }
 
 /// Builds the workbook of an `.xlsx` file with IronCalc, on the loader thread of a load (`worker::Command::Load`).
-fn ironcalc_builder() -> Arc<worker::Builder> {
-    Arc::new(|bytes, name, token| {
-        IronCalcEngine::from_xlsx_bytes_with(bytes, name, token).map(|engine| Box::new(engine) as Box<dyn engine::SheetEngine>)
+fn ironcalc_builder(comma: bool) -> Arc<worker::Builder> {
+    Arc::new(move |bytes, name, token| {
+        IronCalcEngine::from_xlsx_bytes_with(bytes, name, token, comma).map(|engine| Box::new(engine) as Box<dyn engine::SheetEngine>)
     })
 }
 
@@ -4487,7 +4766,7 @@ pub fn start(args: Args) {
         .map(|language| azul_appkit::l10n::set_locale(language.tag()));
     let mut state = AppState::new(kit_data_root(&kit_ref));
     state.kit = Some(kit_ref.clone());
-    match worker::spawn_engine_with(make_engine, ironcalc_builder()) {
+    match spawn_book_engine() {
         Ok(tx) => state.engine = Some(tx),
         Err(e) => state.message = t_args("azsheets-engine-start-failed", &[("why", Arg::from(e.to_string()))]),
     }
