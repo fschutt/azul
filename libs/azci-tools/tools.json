@@ -4155,6 +4155,51 @@
         "exit": 2,
         "mount_source": true
       }
+    },
+    {
+      "name": "wasix-gitleaks",
+      "version": "8.30.1",
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "e3884b252b3bfc045e55be43a34d1e80da070bc6f804ac95bf4660e97d62ebc6"
+        }
+      },
+      "needed_by": "repositories that scan for committed secrets as a CI step: gitleaks in the engine",
+      "why": "`gitleaks dir` and `gitleaks stdin` need nothing else; `gitleaks git` starts git and needs the store git on PATH.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/gitleaks/gitleaks",
+        "ref": "v8.30.1",
+        "commit": "83d9cd684c87d95d656c1458ef04895a7f1cbd8e"
+      },
+      "module_patches": [
+        {
+          "module": "github.com/muesli/termenv",
+          "version": "v0.15.1",
+          "file": "libs/azci-tools/gitleaks/patches/termenv-0.15.1-no-terminal-on-wasip1.patch",
+          "sha384": "df9206702aabda3e46c5d8cbaf12405544c6c1a97612f7a52039cd7fb985645c9fb10135e11f9dc762f3b85c19b3074e",
+          "upstream": null,
+          "why": "it has no code for wasip1 (foregroundColor undefined); it uses the one for systems without a terminal query, as on AIX and js."
+        }
+      ],
+      "go": {
+        "package": ".",
+        "flags": [
+          "-ldflags=-s -w -X github.com/zricethezav/gitleaks/v8/version.Version=8.30.1"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "dir",
+          "--no-banner",
+          "--no-color",
+          "/src/libs/azci-tools/worker"
+        ],
+        "expect": "no leaks found",
+        "mount_source": true
+      }
     }
   ]
 }
