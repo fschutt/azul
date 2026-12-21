@@ -25,21 +25,42 @@ fn nothing_is_restored_beside_the_log_of_the_database_that_was_there() {
             ..Program::default()
         },
     );
-    assert_eq!(w.run(&["backup", "db", "sqlite", "/srv/app.db"], b"").code, 0);
+    assert_eq!(
+        w.run(&["backup", "db", "sqlite", "/srv/app.db"], b"").code,
+        0
+    );
 
     let to = w.path("app.db").display().to_string();
     fs::write(&to, b"the damaged database").unwrap();
     for ending in ["-wal", "-shm", "-journal"] {
         let log = format!("{to}{ending}");
         fs::write(&log, b"its log").unwrap();
-        let args = ["restore", "db", "sqlite", "sqlite-app", "--to", &to, "--overwrite-confirm", &to];
+        let args = [
+            "restore",
+            "db",
+            "sqlite",
+            "sqlite-app",
+            "--to",
+            &to,
+            "--overwrite-confirm",
+            &to,
+        ];
         let refused = w.run(&args, b"");
         assert_eq!(refused.code, 73, "{ending}: {}", refused.stderr);
         assert!(refused.stderr.contains(&log), "{}", refused.stderr);
         assert_eq!(fs::read(&to).unwrap(), b"the damaged database");
         fs::remove_file(&log).unwrap();
     }
-    let args = ["restore", "db", "sqlite", "sqlite-app", "--to", &to, "--overwrite-confirm", &to];
+    let args = [
+        "restore",
+        "db",
+        "sqlite",
+        "sqlite-app",
+        "--to",
+        &to,
+        "--overwrite-confirm",
+        &to,
+    ];
     let done = w.run(&args, b"");
     assert_eq!(done.code, 0, "{}", done.stderr);
     assert_eq!(fs::read(&to).unwrap(), b"SQLite format 3\0 good pages");

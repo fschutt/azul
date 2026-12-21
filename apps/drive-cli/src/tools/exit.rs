@@ -31,7 +31,7 @@ pub const USAGE: i32 = 64;
 pub const INTEGRITY: i32 = 65;
 /// The remote object is not there.
 pub const NOT_FOUND: i32 = 66;
-/// The target exists and no overwrite was confirmed.
+/// The target exists and no overwrite was confirmed, or something in the way is left as it is.
 pub const CANNOT_CREATE: i32 = 73;
 /// A read or write error on this computer.
 pub const IO: i32 = 74;
@@ -53,7 +53,7 @@ pub static TABLE: [(i32, &str, &str); 14] = [
     (USAGE, "usage", "wrong arguments"),
     (INTEGRITY, "integrity", "a checksum or an authentication tag differs, or the stream is cut"),
     (NOT_FOUND, "not-found", "the remote object is missing"),
-    (CANNOT_CREATE, "cannot-create", "the target exists, and an overwrite waits for its confirmation"),
+    (CANNOT_CREATE, "cannot-create", "the target exists and no overwrite was confirmed, or a file in the way is left as it is"),
     (IO, "io", "a read or write error on this computer"),
     (TRY_LATER, "try-later", "the storage is silent; try again later"),
     (DENIED, "denied", "the credential was refused or has expired, or root is needed"),

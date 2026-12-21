@@ -55,26 +55,86 @@ fn a_dump_that_was_broken_off_is_no_backup_and_removes_none() {
     assert_eq!(good.code, 0, "{}", good.stderr);
     assert_eq!(stored(&w, "sqlite-app"), 1);
 
-    w.program("sqlite3", sqlite3(b"BEGIN TRANSACTION;\nROLLBACK; -- due to errors\n", None));
+    w.program(
+        "sqlite3",
+        sqlite3(b"BEGIN TRANSACTION;\nROLLBACK; -- due to errors\n", None),
+    );
     w.clock.set(NOW + 86_400);
     let cut = backup(&mut w, "/srv/app.db", &how);
     assert_eq!(cut.code, 10, "{}", cut.stderr);
     assert!(cut.stderr.contains("not whole"), "{}", cut.stderr);
-    assert_eq!(stored(&w, "sqlite-app"), 1, "the good one is still there, alone");
+    assert_eq!(
+        stored(&w, "sqlite-app"),
+        1,
+        "the good one is still there, alone"
+    );
     assert_eq!(status(&w, "sqlite-app")["ok"], false);
     assert_eq!(status(&w, "sqlite-app")["last_success"], NOW);
 }
 
-/// `.backup` copies damaged pages as they are and ends with 0.
+/// `.backup` copies damaged pages as they are and ends with 0. The copy may be all there is, so it is
+/// stored; it takes no older backup's place, and the run ends with an error.
 #[test]
-fn a_copy_of_a_damaged_database_is_no_backup() {
+fn a_copy_of_a_damaged_database_is_stored_and_removes_no_older_one() {
     let mut w = world("backup-damaged-copy");
+    let pages: Option<&'static [u8]> = Some(b"SQLite format 3\0 pages");
+    w.program("sqlite3", sqlite3(b"ok\n", pages));
+    let keep = ["--keep-last", "1"];
+    assert_eq!(backup(&mut w, "/srv/app.db", &keep).code, 0);
+
     let said = b"*** in database main ***\nPage 2: btreeInitPage() returns error code 11\n";
-    w.program("sqlite3", sqlite3(said, Some(b"SQLite format 3\0 damaged pages")));
-    let out = backup(&mut w, "/srv/app.db", &[]);
-    assert_eq!(out.code, 10, "{}", out.stderr);
-    assert!(out.stderr.contains("Page 2"), "{}", out.stderr);
-    assert_eq!(stored(&w, "sqlite-app"), 0);
+    let malformed = Program {
+        code_when: Some(Arc::new(|spec| {
+            i32::from(spec.args.iter().any(|a| a.contains("quick_check")))
+        })),
+        stderr: String::from("Error: stepping, database disk image is malformed (11)"),
+        ..sqlite3(b"", pages)
+    };
+    for (at, program) in [(1, sqlite3(said, pages)), (2, malformed)] {
+        w.program("sqlite3", program);
+        w.clock.set(NOW + at * 60);
+        let out = backup(&mut w, "/srv/app.db", &keep);
+        assert_eq!(out.code, 1, "{}", out.stderr);
+        assert!(
+            out.stderr.contains("the database is damaged"),
+            "{}",
+            out.stderr
+        );
+        assert_eq!(
+            stored(&w, "sqlite-app"),
+            1 + at as usize,
+            "stored beside the good one"
+        );
+        assert_eq!(status(&w, "sqlite-app")["code"], "database-damaged");
+        assert_eq!(status(&w, "sqlite-app")["last_success"], NOW);
+    }
+}
+
+/// A database whose program brings a collation of its own is whole: sqlite3 only cannot say so.
+#[test]
+fn a_copy_that_cannot_be_checked_is_a_backup_with_a_warning() {
+    let mut w = world("backup-unchecked-copy");
+    let own_collation = Program {
+        code_when: Some(Arc::new(|spec| {
+            i32::from(spec.args.iter().any(|a| a.contains("quick_check")))
+        })),
+        stderr: String::from("Error: in prepare, no such collation sequence: icu_root"),
+        ..sqlite3(b"", Some(b"SQLite format 3\0 pages"))
+    };
+    w.program("sqlite3", own_collation);
+    let out = backup(&mut w, "/srv/app.db", &["--keep-last", "1"]);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert!(out.stderr.contains("no such collation"), "{}", out.stderr);
+    assert_eq!(stored(&w, "sqlite-app"), 1);
+    // A settings file of the user's must not dress the answer up.
+    let asked = w
+        .starts()
+        .into_iter()
+        .find(|s| s.args.iter().any(|a| a.contains("quick_check")))
+        .unwrap();
+    assert!(
+        asked.args.contains(&"-noheader".to_string()) && asked.args.contains(&"-list".to_string())
+    );
 }
 
 /// Two databases with one file name had one set: the keep rules of the one removed the backups of
@@ -82,7 +142,10 @@ fn a_copy_of_a_damaged_database_is_no_backup() {
 #[test]
 fn a_second_database_of_the_same_name_needs_a_set_of_its_own() {
     let mut w = world("backup-same-name");
-    w.program("sqlite3", sqlite3(b"ok\n", Some(b"SQLite format 3\0 pages")));
+    w.program(
+        "sqlite3",
+        sqlite3(b"ok\n", Some(b"SQLite format 3\0 pages")),
+    );
     let keep = ["--keep-last", "1"];
     assert_eq!(backup(&mut w, "/srv/blog/db.sqlite3", &keep).code, 0);
     w.clock.set(NOW + 60);
@@ -93,11 +156,45 @@ fn a_second_database_of_the_same_name_needs_a_set_of_its_own() {
         "{}",
         other.stderr
     );
-    assert_eq!(stored(&w, "sqlite-db"), 1, "the blog's backup is still there");
+    assert_eq!(
+        stored(&w, "sqlite-db"),
+        1,
+        "the blog's backup is still there"
+    );
+    assert_eq!(status(&w, "sqlite-db")["ok"], true, "and so is its status");
 
-    let named = backup(&mut w, "/srv/shop/db.sqlite3", &["--set", "shop", "--keep-last", "1"]);
+    let named = backup(
+        &mut w,
+        "/srv/shop/db.sqlite3",
+        &["--set", "shop", "--keep-last", "1"],
+    );
     assert_eq!(named.code, 0, "{}", named.stderr);
     w.clock.set(NOW + 120);
-    let again = backup(&mut w, "/srv/blog/db.sqlite3", &keep);
-    assert_eq!(again.code, 0, "the first one goes on: {}", again.stderr);
+    let again = backup(&mut w, "/srv/shop/../blog/./db.sqlite3", &keep);
+    assert_eq!(
+        again.code, 0,
+        "the first one goes on, however it is spelled: {}",
+        again.stderr
+    );
+
+    w.program(
+        "pg_dump",
+        Program {
+            stdout: b"a dump".to_vec(),
+            ..Program::default()
+        },
+    );
+    for (at, more) in [&[][..], &["--host", "localhost"], &["--port", "5432"]]
+        .into_iter()
+        .enumerate()
+    {
+        w.clock.set(NOW + 200 + at as u64);
+        let out = w.run(
+            &[&["backup", "db", "postgres", "shop"][..], more].concat(),
+            b"",
+        );
+        assert_eq!(out.code, 0, "{more:?}: {}", out.stderr);
+    }
+    let elsewhere = w.run(&["backup", "db", "postgres", "shop", "--host", "db2"], b"");
+    assert_eq!(elsewhere.code, 64, "{}", elsewhere.stderr);
 }
