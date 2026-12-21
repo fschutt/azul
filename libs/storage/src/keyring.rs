@@ -12,7 +12,7 @@
 use std::{
     fmt,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     },
 };
@@ -150,6 +150,12 @@ pub trait KeyringStore: Send + Sync {
 /// first call answers `true`, and that caller starts the background work that waited for the
 /// keyring.
 ///
+/// A sign-out closes the gate ([`KeyringGate::close`]) and ends its session. From then on only an
+/// explicit [`KeyringGate::open`] (the press of "Sign in") opens it: a keyring that opens the gate
+/// by itself ([`GatedKeyring::opening_for`]) does so before the first close and never after one, so a
+/// job that is still running cannot open it. A keyring of one session ([`KeyringGate::for_this_session`])
+/// stays shut for good once its session ended, also after the next sign-in.
+///
 /// The counts are for tests and diagnostics. [`KeyringGate::refused`] counts what a closed gate
 /// turned away. An app that works as designed has none: it never asks before the person acts.
 /// [`KeyringGate::admitted`] counts what an open gate let through.
@@ -160,11 +166,25 @@ pub struct KeyringGate {
 
 #[derive(Debug, Default)]
 struct GateState {
-    opened: AtomicBool,
-    why: Mutex<Option<&'static str>>,
+    door: Mutex<Door>,
     refused: AtomicUsize,
     admitted: AtomicUsize,
 }
+
+/// What decides an operation, read and changed as one.
+#[derive(Debug, Default)]
+struct Door {
+    /// The action that opened the gate; `None` while it is closed.
+    opened_by: Option<&'static str>,
+    /// Raised by every close.
+    session: u64,
+    /// The last change was a close: only [`KeyringGate::open`] opens the gate again.
+    ended: bool,
+}
+
+/// One session of a [`KeyringGate`]: from its start, or from a close, to the next close.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GateSession(u64);
 
 impl KeyringGate {
     /// A closed gate: the state of an app at its start.
@@ -188,40 +208,69 @@ impl KeyringGate {
     /// "add drive"). Answers `true` for the call that opened it and `false` for every later one:
     /// the caller that sees `true` starts the background work that waited.
     pub fn open(&self, why: &'static str) -> bool {
-        if self
-            .state
-            .opened
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
+        let mut door = self.door();
+        if door.opened_by.is_some() {
             return false;
         }
-        *self.state.why.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
+        door.opened_by = Some(why);
+        door.ended = false;
         true
     }
 
+    /// Opens the gate for an operation that opens it by itself: not after a close.
+    fn open_unless_ended(&self, why: &'static str) {
+        let mut door = self.door();
+        if door.opened_by.is_none() && !door.ended {
+            door.opened_by = Some(why);
+        }
+    }
+
+    fn door(&self) -> std::sync::MutexGuard<'_, Door> {
+        self.state.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Closes the gate (on sign-out or session expiry), refusing later keyring operations until
-    /// another explicit action calls [`KeyringGate::open`]. Answers `true` when this call closed
-    /// an open gate and `false` when it was already closed.
+    /// another explicit action calls [`KeyringGate::open`], and ends the session: the keyrings of
+    /// [`KeyringGate::for_this_session`] made before stay shut for good. An operation that is inside
+    /// the system at this moment ends there; what it read is not handed out by a keyring of the
+    /// ended session. Answers `true` when this call closed an open gate and `false` when it was
+    /// already closed (the session ends in both cases).
     pub fn close(&self) -> bool {
-        let was_open = self.state.opened.swap(false, Ordering::SeqCst);
-        *self.state.why.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        was_open
+        let mut door = self.door();
+        door.session = door.session.wrapping_add(1);
+        door.ended = true;
+        door.opened_by.take().is_some()
+    }
+
+    /// The session that runs now.
+    #[must_use]
+    pub fn session(&self) -> GateSession {
+        GateSession(self.door().session)
+    }
+
+    /// `keyring` for the work of the session that runs now: what a job is given, and what the
+    /// services made at a sign-in hold. Once the session ended ([`KeyringGate::close`]) every
+    /// operation answers [`KeyringError::Deferred`] and opens nothing, also when somebody has
+    /// signed in again since. `keyring` is one behind this gate.
+    #[must_use]
+    pub fn for_this_session(&self, keyring: Arc<dyn KeyringStore>) -> Arc<dyn KeyringStore> {
+        Arc::new(SessionKeyring {
+            inner: keyring,
+            gate: self.clone(),
+            session: self.session(),
+        })
     }
 
     /// Whether the gate is open.
     #[must_use]
     pub fn is_open(&self) -> bool {
-        self.state.opened.load(Ordering::SeqCst)
+        self.door().opened_by.is_some()
     }
 
     /// The action that opened the gate (`None` while it is closed).
     #[must_use]
     pub fn opened_by(&self) -> Option<&'static str> {
-        if !self.is_open() {
-            return None;
-        }
-        *self.state.why.lock().unwrap_or_else(|e| e.into_inner())
+        self.door().opened_by
     }
 
     /// How many operations the closed gate turned away.
@@ -246,6 +295,11 @@ impl KeyringGate {
             self.state.admitted.fetch_add(1, Ordering::SeqCst);
             return Ok(());
         }
+        Err(self.turn_away(op))
+    }
+
+    /// Counts and says one operation that is turned away.
+    fn turn_away(&self, op: &str) -> KeyringError {
         let before = self.state.refused.fetch_add(1, Ordering::SeqCst);
         // The first few say where the app asked too early; a loop of them says it once.
         if before < REFUSALS_SAID {
@@ -253,7 +307,7 @@ impl KeyringGate {
                 "[keyring] {op} turned away: no action of the person has opened the keyring yet"
             );
         }
-        Err(KeyringError::Deferred)
+        KeyringError::Deferred
     }
 }
 
@@ -283,7 +337,8 @@ impl<K> GatedKeyring<K> {
     }
 
     /// This keyring as the one of what the person does: its first operation IS the person's action
-    /// `why` reaching for a credential, so it opens the gate (once; later ones change nothing).
+    /// `why` reaching for a credential, so it opens the gate (once; later ones change nothing). A gate
+    /// that was closed by a sign-out stays closed: only [`KeyringGate::open`] opens that one.
     /// Work that runs by itself must never hold this one.
     #[must_use]
     pub fn opening_for(mut self, why: &'static str) -> Self {
@@ -293,7 +348,7 @@ impl<K> GatedKeyring<K> {
 
     fn admit(&self, op: &str) -> Result<(), KeyringError> {
         if let Some(why) = self.opens {
-            self.gate.open(why);
+            self.gate.open_unless_ended(why);
         }
         self.gate.admit(op)
     }
@@ -345,6 +400,66 @@ impl<K: KeyringStore> KeyringStore for GatedKeyring<K> {
         // A hold is a lock file of this user, not an operation on the system's keyring.
         self.inner.hold(key)
     }
+}
+
+/// A keyring of one session of a gate ([`KeyringGate::for_this_session`]).
+struct SessionKeyring {
+    inner: Arc<dyn KeyringStore>,
+    gate: KeyringGate,
+    session: GateSession,
+}
+
+impl SessionKeyring {
+    fn check(&self, op: &str) -> Result<(), KeyringError> {
+        if self.gate.session() == self.session {
+            Ok(())
+        } else {
+            Err(self.gate.turn_away(op))
+        }
+    }
+}
+
+impl KeyringStore for SessionKeyring {
+    fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
+        self.check("get")?;
+        let answer = self.inner.get(key);
+        // the session may have ended while the system asked the person
+        self.check("get")?;
+        answer
+    }
+
+    fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
+        self.check("set")?;
+        self.inner.set(key, secret)
+    }
+
+    fn delete(&self, key: &str) -> Result<(), KeyringError> {
+        self.check("delete")?;
+        self.inner.delete(key)
+    }
+
+    fn protection(&self) -> Protection {
+        self.inner.protection()
+    }
+
+    fn hold(&self, key: &str) -> Result<crate::lock::HeldLock, KeyringError> {
+        self.inner.hold(key)
+    }
+}
+
+/// Holds the entry `key` of `service` in every process of this user: the lock that the apps' keyring of the same service takes, for
+/// a [`KeyringStore::hold`] of a keyring that is reached another way.
+///
+/// # Errors
+///
+/// As [`KeyringStore::hold`].
+pub fn hold_entry_of(service: &str, key: &str) -> Result<crate::lock::HeldLock, KeyringError> {
+    use crate::lock;
+    match lock::user_config_dir() {
+        Some(config) => lock::LockDir::new(lock::keyring_lock_root(&config).join(lock::namespace_folder(service))).lock(key, ENTRY_LOCK_WAIT),
+        None => lock::in_process(key, ENTRY_LOCK_WAIT),
+    }
+    .map_err(|e| KeyringError::Failed(e.to_string()))
 }
 
 /// How long a holder of a keyring entry ([`KeyringStore::hold`]) waits for another: the entries
