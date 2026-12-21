@@ -180,9 +180,12 @@ fn a_word_of_the_program_is_listed_and_every_other_word_is_a_password() {
     assert_eq!(classes("web/ace.js", "{token: \"keyword.operator\", regex: 1}"), [Class::Listed]);
     for line in ["'password' => 'hashed',", "'token' => 'X-CSRF-Token',", "'password' => 'new-password',", "'secret' => 'recaptcha-secret',", "'token' => 'WC_Payment_Token',", "'TOKEN' => 'Tokens',"] {
         assert_eq!(classes("app/Models/User.php", line), [Class::Listed], "{line}");
-        let settings = if line.contains("recaptcha") || line.contains("WC_") || line.contains("CSRF") { Class::Live } else { Class::Listed };
+        let settings = if line.contains("'hashed'") { Class::Listed } else { Class::Live };
         assert_eq!(classes("config/database.php", line), [settings], "a file of settings: {line}");
         assert_eq!(classes("notes.txt", line), [Class::Live], "no program code: {line}");
+    }
+    for word in ["secret", "password", "Password", "login", "x"] {
+        assert_eq!(classes("config/database.php", &format!("'password' => '{word}',")), [Class::Live], "the password of many a database: {word}");
     }
     let words = [joined(&["Sommer", "urlaub!"]), joined(&["qwmzkf", "jxtrplvbna"]), joined(&["geheimes", "-passwort"])];
     for word in &words {

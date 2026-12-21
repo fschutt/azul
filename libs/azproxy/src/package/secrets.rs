@@ -297,9 +297,9 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
             if program && kind == "private-key" && !has_key_after_mark(bytes, line_start) {
                 continue;
             }
-            // A word of the program is one in a file of settings too; a name put together only in other code.
-            let all_words = program && BY_NAME.contains(&kind) && is_all_program_words(text);
-            let is_word = class == Class::Live && span.is_some() && (((all_words || (code && is_word_of_code(kind, text, browser))) && !*account.get_or_insert_with(|| names_account(line))) || (translates && BY_NAME.contains(&kind) && !text.iter().any(u8::is_ascii_digit)));
+            // In a file of settings only a type is no password: `secret` and `password` are the ones of many a database.
+            let a_type = program && BY_NAME.contains(&kind) && TYPE_WORDS.contains(&String::from_utf8_lossy(text).as_ref());
+            let is_word = class == Class::Live && span.is_some() && (((a_type || (code && is_word_of_code(kind, text, browser))) && !*account.get_or_insert_with(|| names_account(line))) || (translates && BY_NAME.contains(&kind) && !text.iter().any(u8::is_ascii_digit)));
             let class = if is_word { Class::Listed } else { class };
             if let (Some(values), Some((start, end)), Class::Live) = (values.as_deref_mut(), span, class) {
                 values.keep(&line[start..end], format!("{path}:{}", at + 1), limits.max_findings);
@@ -471,6 +471,9 @@ static PROGRAM_WORDS: [&str; 66] = [
     "integer", "array", "object", "mixed", "null", "field", "fields", "input", "type", "types", "name", "names", "label", "title", "value", "values", "id", "form", "reset", "forgot", "forgotten", "lost", "change", "changed", "new",
     "old", "current", "confirm", "confirmation", "repeat", "retype", "csrf", "xsrf", "nonce", "header", "cookie", "auth", "login", "required",
 ];
+
+/// The types that a description of settings gives a field: `'password' => 'text'`.
+static TYPE_WORDS: [&str; 9] = ["text", "string", "hashed", "encrypted", "bool", "boolean", "array", "object", "required"];
 
 /// Whether every word of a value is one of [`PROGRAM_WORDS`]: `text`, `new-password`.
 fn is_all_program_words(value: &[u8]) -> bool {
