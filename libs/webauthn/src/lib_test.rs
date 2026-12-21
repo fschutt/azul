@@ -1,6 +1,9 @@
 //! The checks of a passkey's answers, against answers made here with a P-256 key the way an authenticator makes them.
 
-use azul_crypto::compat::{es256_signature_to_der, Es256Key};
+use azul_crypto::{
+    compat::{es256_signature_to_der, Es256Key, RS256_MIN_BITS},
+    rng::OsRng,
+};
 
 use super::*;
 
@@ -107,4 +110,29 @@ fn a_registration_gives_the_point_of_an_es256_key_only() {
 fn the_codes_name_the_refusals() {
     assert_eq!(WebauthnError::Signature.code(), "webauthn-signature");
     assert_eq!(WebauthnError::Signature.to_string(), WebauthnError::Signature.code());
+}
+
+#[test]
+fn a_key_of_windows_hello_registers_and_signs_and_neither_kind_passes_for_the_other() {
+    let rsa = Rs256Key::generate(RS256_MIN_BITS, &mut OsRng).expect("a key");
+    let (rsa_spki, ec) = (rsa.public_spki_der().expect("spki"), key());
+    let auth = auth_data(RP, FLAG_UP | FLAG_UV, 3);
+    let made = client_data("webauthn.create", &CHALLENGE, ORIGIN);
+    assert!(check_registration_of(&made, &auth, &rsa_spki, COSE_RS256, &expected()).is_ok());
+    assert!(check_registration_of(&made, &auth, &spki(&ec), COSE_ES256, &expected()).is_ok());
+    for (key, alg) in [(rsa_spki.clone(), COSE_ES256), (spki(&ec), COSE_RS256), (rsa_spki.clone(), -37), (Vec::new(), COSE_RS256), (rsa_spki[1..].to_vec(), COSE_RS256)] {
+        assert_eq!(check_registration_of(&made, &auth, &key, alg, &expected()), Err(WebauthnError::Key));
+    }
+    let used = client_data("webauthn.get", &CHALLENGE, ORIGIN);
+    let signed = [auth.clone(), sha256(&used).to_vec()].concat();
+    let by_rsa = rsa.sign(&signed, &mut OsRng).expect("signed");
+    let by_ec = sign(&ec, &auth, &used);
+    let check = |key: &[u8], client: &[u8], signature: &[u8]| verify_assertion_of(key, &Assertion { auth_data: &auth, client_data_json: client, signature_der: signature }, &expected());
+    assert_eq!(check(&rsa_spki, &used, &by_rsa).expect("verified").sign_count, 3);
+    assert!(check(&spki(&ec), &used, &by_ec).is_ok());
+    for (key, signature) in [(&rsa_spki, &by_ec), (&spki(&ec), &by_rsa), (&rsa_spki, &Vec::new())] {
+        assert_eq!(check(key, &used, signature), Err(WebauthnError::Signature));
+    }
+    let elsewhere = client_data("webauthn.get", &CHALLENGE, "https://evil.example");
+    assert_eq!(check(&rsa_spki, &elsewhere, &by_rsa), Err(WebauthnError::Origin));
 }
