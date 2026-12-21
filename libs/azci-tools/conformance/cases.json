@@ -5501,13 +5501,13 @@
    "tools": [
     "bash"
    ],
-   "script": "bash in.sh; echo $?",
+   "script": "bash in.sh",
    "want": 0,
    "programs": [],
    "files": {
-    "in.sh": "echo a > l\nx=$( ( cat <&3 ) 3< l ) \necho reached > r\n"
+    "in.sh": "echo a > l\nx=$( ( cat <&3 ) 3< l )\n[ \"$x\" = a ]\n"
    },
-   "stdout": "0\n",
+   "stdout": "",
    "gap": "the engine refuses dup2 onto the descriptors 3 to 5 (fork PR #13); the shell ends the script with an error",
    "today": "keeps file descriptor 3 for itself",
    "today_code": 2

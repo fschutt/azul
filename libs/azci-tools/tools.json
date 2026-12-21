@@ -274,7 +274,7 @@
         },
         {
           "file": "libs/azci-tools/bash-wasix/patches/0003-background-commands-without-job-control.patch",
-          "sha384": "d768047837afe45a47545cbe2a001c123be47a713e8fa1813ca58b875ef774c594ba585a8cc4dabd02b82c51403c0d6c",
+          "sha384": "0194d9307e9b3b8f88250c0862e7772f2c9446c11644cf531a4c85df8c86cf941732a6a85bddfd0dd352069ea9194ff8",
           "upstream": null,
           "why": "Three things let a script pass or hang. jobs, disown, wait -n and %1 were not there, so a loop over $(jobs -p) checked nothing. set -m was an error that took -e with it (set -em). And the shell asked for any ended child after each command; the engine blocks on that question, so a command after `server &` never ended and `for ... do cmd & done` ran one after the other. The patch keeps a list of the background commands and asks for each child by its pid."
         },
