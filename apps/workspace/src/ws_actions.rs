@@ -1160,7 +1160,7 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
             }
             Effect::PickSdt => {
                 let title = azul_appkit::l10n::label("azworkspace-file-open");
-                let kinds = azul::dialog::FileTypeList { document_types: vec![AzString::from("*.sdt")].into(), document_descriptor: AzString::from(".sdt") };
+                let kinds = azul::file::FileTypeList { document_types: vec![azul::str::String::from("*.sdt")].into(), document_descriptor: azul::str::String::from(".sdt") };
                 let _request = azul::dialog::FileDialog::open_file(title, azul::option::OptionString::None, azul::option::OptionFileTypeList::Some(kinds), handle.clone(), crate::ws_host_openfile::on_picked);
             }
             Effect::PickFolder => {
