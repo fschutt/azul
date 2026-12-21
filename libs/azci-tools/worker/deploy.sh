@@ -3,9 +3,10 @@
 #
 # Uses the exact wrangler version pinned in .github/workflows/tools-worker.yml, refuses to
 # deploy empty install-scripts.json (which would break ci.azlin.io/install.sh and
-# proxy.azlin.io/install.sh), runs worker tests against the real store before deploying,
-# fails if wrangler warns about unexpected/dropped wrangler.toml fields (e.g. [[ratelimits]]),
-# and smoke-checks GET + HEAD on all three domains afterward.
+# proxy.azlin.io/install.sh), refuses a public key that is not the release key or that did not sign
+# the live manifests, runs worker tests against the real store before deploying,
+# stops at a dry run of wrangler that drops a binding (e.g. [[ratelimits]]) before anything is live,
+# and smoke-checks GET + HEAD on all three domains afterward. A check that fails after the deploy rolls it back.
 #
 # Required env vars:
 #   CLOUDFLARE_API_TOKEN   (or CF_API_TOKEN_FILE pointing at a token file)
@@ -46,7 +47,34 @@ export CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID INSTALL_PUBLIC_KEY TOOL_STORE_
 
 KEY_TMP="$(mktemp "${TMPDIR:-/tmp}/azci-install-pub.XXXXXX")"
 DEPLOY_LOG="$(mktemp "${TMPDIR:-/tmp}/azci-wrangler-deploy.XXXXXX")"
-trap 'rm -f "$KEY_TMP" "$DEPLOY_LOG"' EXIT
+SCRIPTS_BEFORE="$(mktemp "${TMPDIR:-/tmp}/azci-install-scripts.XXXXXX")"
+cp install-scripts.json "$SCRIPTS_BEFORE"
+# install-scripts.json is a tracked file: it goes back to what it was, however this script ends
+trap 'cp "$SCRIPTS_BEFORE" install-scripts.json; rm -f "$KEY_TMP" "$DEPLOY_LOG" "$SCRIPTS_BEFORE"' EXIT
+
+wrangler() { npx --yes "$WRANGLER_SPEC" "$@"; }
+
+# bindings_ok LOG: wrangler read every field of wrangler.toml, and the Worker keeps its rate limiter
+bindings_ok() {
+  if grep -q "Unexpected fields found" "$1"; then
+    echo "deploy.sh: wrangler does not know a field of wrangler.toml, so a binding would be dropped" >&2
+    return 1
+  fi
+  if grep -q "No bindings found\." "$1" || ! grep -q "env\.LIMITER" "$1"; then
+    echo "deploy.sh: the Worker would have no LIMITER binding, and every request would fail" >&2
+    return 1
+  fi
+}
+
+roll_back() {
+  echo "deploy.sh: $1. Rolling back to the version before." >&2
+  if wrangler rollback --yes --message "deploy.sh: $1" --config wrangler.toml; then
+    echo "deploy.sh: rolled back" >&2
+  else
+    echo "deploy.sh: THE ROLLBACK FAILED, the new version is still live. Run: npx $WRANGLER_SPEC rollback --config wrangler.toml" >&2
+  fi
+  exit 1
+}
 
 INSTALL_KEY_FILE="$KEY_TMP" bash prepare-install.sh
 if [ "$(tr -d '[:space:]' < install-scripts.json)" = "{}" ]; then
@@ -54,21 +82,21 @@ if [ "$(tr -d '[:space:]' < install-scripts.json)" = "{}" ]; then
   exit 2
 fi
 
+echo "==> Checking that this is the release key, and that it signed the live manifests"
+python3 ../release_check.py --key "$KEY_TMP" live
+
 echo "==> Running pre-deploy tests"
 node check-test.mjs
 INSTALL_KEY_FILE="$KEY_TMP" node edge-test.mjs
 INSTALL_KEY_FILE="$KEY_TMP" node test.mjs
 
+echo "==> Dry run with $WRANGLER_SPEC"
+wrangler deploy --dry-run --config wrangler.toml 2>&1 | tee "$DEPLOY_LOG"
+bindings_ok "$DEPLOY_LOG" || { echo "deploy.sh: nothing was deployed" >&2; exit 1; }
+
 echo "==> Deploying with $WRANGLER_SPEC"
-npx --yes "$WRANGLER_SPEC" deploy --config wrangler.toml 2>&1 | tee "$DEPLOY_LOG"
-if grep -q "Unexpected fields found" "$DEPLOY_LOG"; then
-  echo "deploy.sh: wrangler reported unexpected wrangler.toml fields (bindings may have been dropped!)" >&2
-  exit 1
-fi
-if grep -q "No bindings found\." "$DEPLOY_LOG"; then
-  echo "deploy.sh: wrangler reported no bindings (LIMITER would be undefined at runtime!)" >&2
-  exit 1
-fi
+wrangler deploy --config wrangler.toml 2>&1 | tee "$DEPLOY_LOG"
+bindings_ok "$DEPLOY_LOG" || roll_back "the live Worker lacks a binding"
 
 echo "==> Smoke-checking live endpoints (waiting for edge propagation)"
 fail=0
@@ -85,9 +113,9 @@ for check in \
   code="000"
   for _attempt in 1 2 3 4 5 6; do
     if [ "$method" = "HEAD" ]; then
-      code="$(curl -sS -o /dev/null -w '%{http_code}' -I "$url")"
+      code="$(curl -sS -o /dev/null -w '%{http_code}' -I "$url" || true)"
     else
-      code="$(curl -sS -o /dev/null -w '%{http_code}' "$url")"
+      code="$(curl -sS -o /dev/null -w '%{http_code}' "$url" || true)"
     fi
     [ "$code" = "200" ] && break
     sleep 3
@@ -95,8 +123,8 @@ for check in \
   echo "  $method $url -> $code"
   [ "$code" = "200" ] || fail=1
 done
-install_head="$(curl -sS -o /dev/null -w '%{http_code}' -I https://tools.azlin.io/install.sh)"
+install_head="$(curl -sS -o /dev/null -w '%{http_code}' -I https://tools.azlin.io/install.sh || true)"
 echo "  HEAD https://tools.azlin.io/install.sh -> $install_head (expected 405)"
 [ "$install_head" = "405" ] || fail=1
-[ "$fail" -eq 0 ] || { echo "deploy.sh: live smoke check failed!" >&2; exit 1; }
+[ "$fail" -eq 0 ] || roll_back "the live smoke check failed"
 echo "==> Worker deploy OK ($WRANGLER_SPEC)"
