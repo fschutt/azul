@@ -19,6 +19,7 @@ import app_icons  # noqa: E402
 import app_meta  # noqa: E402
 
 LISTS = ("scripts/demo_apps.toml",)
+OLD_APP_ID = re.compile(r"\b(?:com|org)\.azul\.Az[A-Z]\w*")
 OLD_ID = re.compile(r"\b(?:com|org)\.azul\.[A-Za-z]\w*")
 
 
@@ -57,6 +58,19 @@ def icon_problems(folder, is_app=True):
     return []
 
 
+def scripts_with_old_ids(root):
+    """The scripts and workflows that call one of our apps by an id of the time before: the app they ask for is not on the phone. A test may
+    hold one, to show that it is refused."""
+    found = []
+    for path in sorted([*(root / "scripts").rglob("*.py"), *(root / "scripts").rglob("*.sh"), *(root / ".github" / "workflows").glob("*.yml")]):
+        if path.name.startswith("test_"):
+            continue
+        for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            if OLD_APP_ID.search(line):
+                found.append((path.relative_to(root).as_posix(), f"line {n}: {OLD_APP_ID.search(line).group(0)} (app_meta.py has the id of today)"))
+    return found
+
+
 def old_ids(path):
     """The ids of the time before in a file: ["line 12: com.azul.X"]. The Java packages of the engine are no ids and in none of these files."""
     lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -93,7 +107,7 @@ def problems(root=app_meta.ROOT):
     for name in LISTS:
         if (root / name).is_file():
             found += [(name, text) for text in old_ids(root / name)]
-    return found
+    return found + scripts_with_old_ids(root)
 
 
 def main(argv):

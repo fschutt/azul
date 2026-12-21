@@ -133,6 +133,13 @@ class CheckTest(unittest.TestCase):
             found = self.check(edit)
             self.assertTrue(any(expected in f for f in found), (expected, found))
 
+    def test_a_script_that_starts_an_app_by_an_old_id_is_a_problem(self):
+        def edit(root):
+            (root / "scripts/ci").mkdir(parents=True)
+            (root / "scripts/ci/x.sh").write_text("adb shell am start -n com.azul.AzNotes/com.azul.app.AzulActivity\n")
+            (root / "scripts/ci/test_x.py").write_text("com.azul.AzNotes\n")
+        self.assertEqual(self.check(edit), ["scripts/ci/x.sh: line 1: com.azul.AzNotes (app_meta.py has the id of today)"])
+
     def test_an_old_id_in_the_build_list_is_a_problem(self):
         def edit(root):
             (root / "scripts").mkdir()
