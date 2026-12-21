@@ -156,7 +156,10 @@ text = "AzCtl shows the temperature and the errors of every disk. A failing disk
 picture = "disks"
 terminal = [
   "$ azctl disks",
-  "summary: 70 healthy, 1 warning (n2/sdd), 1 burn-in (n5/sdf)",
+  "n2    azlin-data4    UNHEALTHY pending 12     realloc 31",
+  "$ azctl disk life n2",
+  "n2 azlin-data4 (Slot 04, serial ZL2ABC12): suspect, map in",
+  "    SMART: 5=31 197=12 187=0 198=0, 47 C, 30412 h",
 ]
 
 [[showcase.block]]
@@ -165,7 +168,8 @@ text = "One check covers the servers, the off-site backups and the data. A drive
 picture = "health"
 terminal = [
   "$ azctl check",
-  "verdict: ATTENTION (1 warning, 0 critical across 6 servers)",
+  "cluster eu1, map epoch 14: GREEN - everything is OK",
+  "placement groups: 6/6 16384, 5/6 0, 4/6 0, below 0",
 ]
 
 [[showcase.block]]
@@ -174,7 +178,8 @@ text = "Add servers step by step, with no downtime. Before you apply a change, y
 picture = "preview"
 terminal = [
   "$ azctl map plan",
-  "epoch 14 -> 15: +3 servers (n7, n8, n9), +36 disks",
+  "cluster eu1: epoch 14 -> 15 (rule three-dcs-two-servers)",
+  "about 4000 GB to copy, 1 h 6 min at 1000 MB/s",
 ]
 
 [[showcase.block]]
@@ -183,7 +188,9 @@ text = "Servers run a signed system image. An update goes to one test server fir
 picture = "releases"
 terminal = [
   "$ azctl rollout status",
-  "rollout v1.4.0: step 2 of 6, not halted, rollback v1.3.2 ready",
+  "b1:",
+  "  n1       running v1.4.0       desired v1.4.0",
+  "  n2       running v1.3.2       desired v1.4.0        <- pending",
 ]
 
 [[showcase.block]]
@@ -192,9 +199,9 @@ text = "Offer drives that your customers encrypt themselves, on your own hardwar
 picture = "drives"
 terminal = [
   "$ azctl prices show",
-  "sold: 94.0 TiB of 102.4 TiB sellable (91.8%, stops at 100%)",
+  "capacity: 64.0 TB of 102.4 TB sold (625 permille)",
   "$ azctl connections",
-  "load balancer: 6/6 healthy, 482 open sessions, 0 errors",
+  "open S3 connections over the nodes: 482",
 ]
 
 [[showcase.block]]
@@ -203,5 +210,6 @@ text = "Start a small test cluster on one computer. Connect AzDrive or the Sync 
 picture = "local"
 terminal = [
   "$ azctl dev up --processes",
-  "created test drive `d_local01` (100 GB) for AzDrive and the SDK",
+  "nodes: 3 started",
+  "n1: healthy (s3 :9001, admin :9101)",
 ]

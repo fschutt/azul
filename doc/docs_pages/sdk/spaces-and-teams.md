@@ -10,7 +10,7 @@ A space name is one word. `create_space` makes the space, or opens it when it ex
 
 To add a device, the first device calls `invite` and shows the code. The new device calls `join` with the service and the code. The new device then holds its own device key.
 
-Members, groups, roles (reader, writer, admin), audit, and retention of a space are managed in [AzWorkspace](/apps/workspace). Removing a member blocks future access and writes with new keys.
+Members, groups, roles (manager, editor, viewer, uploader), audit, and retention of a space are managed in [AzWorkspace](/apps/workspace). Removing a member blocks future access and writes with new keys.
 
 ## Set up
 
