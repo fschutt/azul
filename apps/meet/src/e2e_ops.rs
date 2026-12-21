@@ -222,6 +222,7 @@ fn reset(s: &mut MeetState) {
         room.stage = Stage::Start;
         // a lookup a test left running (its answer is ignored now: the stage is not Opening) must not hold the next one
         room.busy = false;
+        room.entry = None;
         room.room_id.clear();
         room.code.clear();
         room.link.clear();

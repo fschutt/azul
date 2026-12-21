@@ -128,13 +128,13 @@ impl HttpJob {
     }
 
     /// This endpoint's ticket in the room, signed by this device (CRYPTO.md section 10): its
-    /// name is the member record's, sealed, so none goes here.
+    /// name is the member record's, sealed, so none goes here: only the word the link gave for it, if it did (`LinkEntry::alias`).
     pub(crate) fn announce(room: &RoomSession, me: &crypto::Identity, ts: u64) -> Self {
         let sig = me.sign_peer(&room.room_id, &room.node_id, &room.ticket);
         let body = serde_json::json!({
             "node_id": room.node_id,
             "ticket": room.ticket,
-            "name": "",
+            "name": room.entry_for(&room.room_id).alias,
             "device": me.device(),
             "sig": sig,
         })
@@ -718,7 +718,7 @@ pub(crate) fn open_found(
     }
     let straight_in = s.room.as_ref().is_some_and(|room| room.straight_in);
     if straight_in {
-        apply_join_defaults(s);
+        apply_join_defaults(s, &found.room);
         return enter_room(s, info, app, found);
     }
     // For scripts: the waiting room is up, for this link.
@@ -744,12 +744,13 @@ pub(crate) fn open_found(
     let room = s.room.as_mut()?;
     room.stage = Stage::Waiting;
     room.copied = false;
+    let meeting = found.room.clone();
     room.waiting = Some(found);
     room.close_waiting();
     // Who is in the meeting already: asked now, then every poll while waiting.
     let job = if s.watch.covers(&room.worker, wall_ms()) { None } else { room.waiting_job() };
     s.notice = Text::default();
-    apply_join_defaults(s);
+    apply_join_defaults(s, &meeting);
     job
 }
 

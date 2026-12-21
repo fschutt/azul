@@ -204,3 +204,70 @@ fn somebody_without_a_ticket_is_shown_in_the_waiting_room_and_not_dialed() {
     assert_eq!(devices_without_ticket(&json), ["d-cleo"]);
     assert_eq!(peers_from(&json).iter().map(|p| p.node_id.as_str()).collect::<Vec<_>>(), ["n"], "only one of them can be dialed");
 }
+
+/// The word AzChat puts in a link.
+const WORD: &str = "0123456789abcdef01234567";
+
+/// `s` with the words of a link that was opened for `room`.
+fn opened_for(s: &mut MeetState, room: &str, entry: rooms::LinkEntry) {
+    s.room.as_mut().unwrap().entry = Some((room.to_string(), entry));
+}
+
+/// AzChat names the people in a voice channel by the word its link gave them.
+#[test]
+fn the_word_of_the_link_is_announced_in_its_call_and_nowhere_else() {
+    let word = || rooms::LinkEntry { alias: String::from(WORD), ..rooms::LinkEntry::default() };
+    let named = |s: &mut MeetState| -> Vec<serde_json::Value> {
+        let jobs = jobs_at(s, true, NOW);
+        let rooms = body(&jobs[0])["rooms"].as_array().cloned().unwrap_or_default();
+        rooms.iter().filter(|room| room.to_string().contains(WORD)).map(|room| room["room"].clone()).collect()
+    };
+    let mut s = state();
+    call(&mut s, "room-b");
+    opened_for(&mut s, "room-b", word());
+    assert_eq!(named(&mut s), vec![serde_json::json!("room-b")]);
+    // the link was for another room: the call the person is in now does not get its word, in neither way of announcing
+    let mut s = state();
+    call(&mut s, "room-b");
+    opened_for(&mut s, "room-a", word());
+    assert!(named(&mut s).is_empty());
+    let me = crypto::Identity::from_seed([7u8; 32]);
+    let name = |s: &MeetState| body(&HttpJob::announce(s.room.as_ref().unwrap(), &me, NOW))["name"].clone();
+    assert_eq!(name(&s), "");
+    opened_for(&mut s, "room-b", word());
+    assert_eq!(name(&s), WORD);
+}
+
+/// Any page can hold a link: its words switch the sound off for that meeting, and the next one has it again.
+#[test]
+fn the_sound_a_link_switched_off_is_back_in_the_next_meeting() {
+    let off = || rooms::LinkEntry { sound: Some(false), ..rooms::LinkEntry::default() };
+    let mut s = state();
+    opened_for(&mut s, "room-a", off());
+    apply_join_defaults(&mut s, "room-a");
+    assert!(s.deafened);
+    apply_join_defaults(&mut s, "room-b");
+    assert!(!s.deafened, "the words are for room-a");
+    // a direct call has no link
+    s.room.as_mut().unwrap().direct = true;
+    apply_join_defaults(&mut s, "");
+    assert!(!s.deafened);
+    s.room.as_mut().unwrap().direct = false;
+    // the person's own choice stays
+    s.deafened = true;
+    apply_join_defaults(&mut s, "room-a");
+    apply_join_defaults(&mut s, "room-b");
+    assert!(s.deafened);
+}
+
+#[test]
+fn a_link_replaces_the_words_of_the_one_before_and_a_code_has_none() {
+    let mut s = state();
+    let room = s.room.as_mut().unwrap();
+    let id = "a2h859hyqkfaa11nhzxfh3gd7f";
+    room.keep_entry(&rooms::read_room_link(&format!("azlin://meet/{id}?as={WORD}&mic=off")).unwrap());
+    assert_eq!((room.entry_for(id).alias.as_str(), room.entry_for(id).microphone), (WORD, Some(false)));
+    assert_eq!(room.entry_for("another"), rooms::LinkEntry::default());
+    room.keep_entry(&rooms::read_room_link(&format!("azlin://meet/{id}")).unwrap());
+    assert_eq!(room.entry_for(id), rooms::LinkEntry::default());
+}

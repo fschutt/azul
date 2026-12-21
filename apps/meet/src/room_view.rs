@@ -42,6 +42,9 @@ pub(crate) fn close_room_view(s: &mut MeetState) {
     s.call.leaving = None;
     s.room_copied = false;
     chat_link::close(s);
+    if let Some(room) = s.room.as_mut().filter(|room| room.stage == Stage::Start) {
+        room.entry = None;
+    }
 }
 
 /// The room view's Back: to the start screen.
@@ -113,7 +116,7 @@ pub(crate) extern "C" fn on_room_call(mut data: RefAny, mut info: CallbackInfo) 
         let job = if s.watch.covers(&room.worker, wall_ms()) { None } else { room.waiting_job() };
         s.open_room = None;
         s.notice = Text::default();
-        apply_join_defaults(s);
+        apply_join_defaults(s, &id);
         job
     };
     if let Some(job) = job {

@@ -416,7 +416,7 @@ fn jobs_at(s: &mut MeetState, focused: bool, now: u64) -> Vec<HttpJob> {
             // The others accept only a member's announcement.
             announce: chat.state == chatroom::Membership::Member && (called || shown),
             chat_only: !called,
-            alias: String::new(),
+            alias: s.room.as_ref().filter(|_| called).map(|room| room.entry_for(&chat.room).alias).unwrap_or_default(),
             need: plans.get(&chat.room).copied().unwrap_or(Need::None),
         });
     }
