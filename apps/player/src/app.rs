@@ -215,9 +215,10 @@ impl Player {
             let mut options = Options::read(&k.settings.values);
             // The language of this run (a `--language` switch wins over the settings').
             options.set(options::LANGUAGE, k.language().name());
-            (options, options::saved_folders(&k.settings.values))
+            let volume = options::saved_volume(&k.settings.values);
+            (options, options::saved_folders(&k.settings.values), volume)
         });
-        let (options, saved) = read.unwrap_or_default();
+        let (options, saved, volume) = read.unwrap_or_else(|| (Options::default(), Folders::default(), 1.0));
         let folders = Folders::resolve(&args.folders, &saved);
         let window = args.kit.size.unwrap_or((1100.0, 700.0));
         let mut nav = vec![Place::new(Screen::Start)];
@@ -255,7 +256,7 @@ impl Player {
             audio: None,
             music: None,
             video: None,
-            volume: 1.0,
+            volume,
             muted: false,
             fullscreen: false,
             controls: ControlsVisibility::default(),

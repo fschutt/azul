@@ -20,7 +20,7 @@ use azul::{
     widgets::{SeekBar, SeekBarState},
     window::WindowFrame,
 };
-use azul_appkit::l10n;
+use azul_appkit::{l10n, ui as kit};
 
 use crate::{
     app::{self, Player},
@@ -855,12 +855,13 @@ fn set_fullscreen(s: &mut Player, info: &mut CallbackInfo, on: bool) {
     println!("AZPLAYER_FULLSCREEN {}", if on { "on" } else { "off" });
 }
 
-fn set_volume(s: &mut Player, volume: f32) {
+fn set_volume(s: &mut Player, info: &mut CallbackInfo, volume: f32) {
     s.volume = volume.clamp(0.0, 1.0);
     s.muted = false;
     if let Some(a) = s.audio.as_ref() {
         a.set_volume(s.volume);
     }
+    kit::set_value(&s.kit, info, crate::options::VOLUME, &crate::options::volume_text(s.volume));
     let text = volume_osd(s.volume, false);
     s.osd(text);
 }
@@ -1096,12 +1097,12 @@ pub fn run(app: &RefAny, info: &mut CallbackInfo, command: Command) -> Update {
         }
         (Command::VolumeUp, _) => {
             let v = s.volume + 0.1;
-            set_volume(s, v);
+            set_volume(s, info, v);
             rebuild = false;
         }
         (Command::VolumeDown, _) => {
             let v = s.volume - 0.1;
-            set_volume(s, v);
+            set_volume(s, info, v);
             rebuild = false;
         }
         (Command::Fullscreen, _) => {

@@ -156,6 +156,23 @@ pub const START_FULLSCREEN: &str = "player.start_fullscreen";
 /// The language of the words: the kit's setting (`azul_appkit::settings::LANGUAGE_KEY`, the
 /// one every Azlin app keeps; `system`, `en`, `de`).
 pub const LANGUAGE: &str = azul_appkit::settings::LANGUAGE_KEY;
+/// The volume, `0`..`100`, kept over a restart (no row of a settings page).
+pub const VOLUME: &str = "player.volume";
+
+/// The volume as kept.
+#[must_use]
+pub fn volume_text(volume: f32) -> String {
+    format!("{:.0}", volume.clamp(0.0, 1.0) * 100.0)
+}
+
+/// The volume the settings file keeps (`0.0..=1.0`): full without one.
+#[must_use]
+pub fn saved_volume(values: &BTreeMap<String, String>) -> f32 {
+    values
+        .get(VOLUME)
+        .and_then(|v| v.trim().parse::<u8>().ok())
+        .map_or(1.0, |percent| f32::from(percent.min(100)) / 100.0)
+}
 
 /// One option: its key in the settings file, its default, the values it takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -912,3 +929,7 @@ mod tests {
         assert!(scroll_for(&rows, Some(1), 60.0) > 0.0, "below the view: scrolled to it");
     }
 }
+
+#[cfg(test)]
+#[path = "options_test.rs"]
+mod options_test;
