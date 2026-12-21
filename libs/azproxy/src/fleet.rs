@@ -1,0 +1,417 @@
+//! What a server says about its programs: which azproxy, azrun and azci it runs, whether they answer, which networks it is in,
+//! and which proxies are there that this computer has no record of. Everything here only reads the server; [`crate::upgrade`]
+//! changes it.
+//!
+//! A program is known by the SHA-256 of the file that RUNS (`/proc/PID/exe` of its service), not by the version it prints:
+//! two builds can print the same version, and a file that was replaced without a restart is not what answers the visitors.
+
+use std::path::{Path, PathBuf};
+
+use azdrive_cli::tools::exit::{self, Failure};
+use azrun::unit::Names;
+use azworkspace_core::{
+    ssh::{Output, SshTransport, Target},
+    stalwart_plan::{triple_for, values},
+};
+
+use crate::{
+    home::{split_login, valid_name, Home, ProxyRecord, NAME_MAX},
+    install::default_name,
+    proxylist::{ProxyList, MAX_LISTS, MAX_PROXIES},
+    remote::{pick, pick_key, trust_host, Remote, SCRIPT_SECONDS},
+    server_program::{Part, Release},
+    unit::{Instance, Mode},
+};
+
+/// The most sites of one server that are read and asked.
+pub const SITES_MOST: usize = 64;
+
+/// The most proxies that are looked for on one server.
+pub const FOUND_MOST: usize = 16;
+
+/// The longest line of a proxy list that a script hands back.
+const LIST_LINE_MAX: usize = 1024;
+
+/// A program on a server.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Running {
+    /// What the program prints as its version (`azproxy 0.2.0`), plain text.
+    pub version: String,
+    /// The SHA-256 of what runs; of the file when the service does not run. Empty when the server did not say.
+    pub sha256: String,
+    /// The service is active.
+    pub active: bool,
+    /// The version of the program that a rollback starts again, when one is kept.
+    pub kept: Option<String>,
+}
+
+/// What a server says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// The triple of the programs the server takes; empty for a CPU there is no program for.
+    pub triple: String,
+    pub azproxy: Option<Running>,
+    pub azrun: Option<Running>,
+    /// azci of the user that signs in, or of the system.
+    pub azci: Option<Running>,
+    /// The networks whose signed server list the proxy holds, with the serial of each.
+    pub lists: Vec<(String, u64)>,
+    /// The sites of the proxy.
+    pub sites: Vec<String>,
+}
+
+/// How a program stands against the release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// It is the one of the release.
+    Current,
+    /// It is another one.
+    Outdated,
+    /// The program is not on the server.
+    Absent,
+    /// The release has no program for this server, or the server did not say what it runs.
+    Unknown,
+}
+
+impl Seen {
+    /// The program `part`, when it is on the server.
+    #[must_use]
+    pub fn part(&self, part: Part) -> Option<&Running> {
+        match part {
+            Part::Proxy => self.azproxy.as_ref(),
+            Part::Runner => self.azrun.as_ref(),
+        }
+    }
+
+    /// How `part` stands against `release`.
+    #[must_use]
+    pub fn standing(&self, part: Part, release: &Release) -> Standing {
+        let Some(running) = self.part(part) else { return Standing::Absent };
+        match release.file(part, &self.triple) {
+            Some(file) if running.sha256.len() == 64 => {
+                if file.sha256 == running.sha256 {
+                    Standing::Current
+                } else {
+                    Standing::Outdated
+                }
+            }
+            _ => Standing::Unknown,
+        }
+    }
+
+    /// Whether a program of the server is not the one of `release`.
+    #[must_use]
+    pub fn outdated(&self, release: &Release) -> bool {
+        [Part::Proxy, Part::Runner].into_iter().any(|part| self.standing(part, release) == Standing::Outdated)
+    }
+
+    /// Whether a rollback has a program to start.
+    #[must_use]
+    pub fn can_roll_back(&self) -> bool {
+        [Part::Proxy, Part::Runner].into_iter().any(|part| self.part(part).is_some_and(|running| running.kept.is_some()))
+    }
+}
+
+/// The shell function that says what a service runs: `az_program NAME FILE SERVICE` prints `NAME_VERSION`, `NAME_SHA`,
+/// `NAME_ACTIVE` and, when another program is kept beside it, `NAME_KEPT`.
+pub(crate) fn program_function(query: &str) -> String {
+    format!(
+        r#"az_sha() {{ $SUDO sha256sum "$1" 2>/dev/null | awk '{{ print $1 }}'; }}
+az_program() {{
+  $SUDO test -x "$2" || return 0
+  SHA=''
+  if [ -n "$3" ]; then
+    P=$({query} show -p MainPID --value "$3" 2>/dev/null || true)
+    if [ -n "$P" ] && [ "$P" != 0 ]; then SHA=$(az_sha "/proc/$P/exe"); fi
+    echo "$1_ACTIVE=$({query} is-active "$3" 2>/dev/null || true)"
+  fi
+  FILE=$(az_sha "$2")
+  echo "$1_SHA=${{SHA:-$FILE}}"
+  echo "$1_VERSION=$("$2" version 2>/dev/null | head -n 1)"
+  if $SUDO test -x "$2.prev" && [ "$(az_sha "$2.prev")" != "$FILE" ]; then echo "$1_KEPT=$("$2.prev" version 2>/dev/null | head -n 1)"; fi
+}}
+"#
+    )
+}
+
+/// What `systemctl` is asked as without a right to change anything.
+pub(crate) fn query_of(instance: &Instance) -> &'static str {
+    match instance.mode() {
+        Mode::System => "systemctl",
+        Mode::User => "systemctl --user",
+    }
+}
+
+/// The script that reads what the server runs. It changes nothing.
+///
+/// # Errors
+///
+/// A usage failure (64) for an instance that has no runner names.
+pub fn look_script(instance: &Instance) -> Result<String, Failure> {
+    let names = Names::new(instance.name()).map_err(Failure::usage)?;
+    Ok(format!(
+        r#"set -u
+{privilege}{functions}ROOT={root}
+echo "ARCH=$(uname -m)"
+az_program AZPROXY {binary} {service}
+{runner_line}for B in "$HOME/.local/bin/azci" /usr/local/bin/azci; do
+  if [ -x "$B" ]; then
+    echo "AZCI_VERSION=$("$B" --version 2>/dev/null | head -n 1)"
+    echo "AZCI_SHA=$(az_sha "$B")"
+    break
+  fi
+done
+$SUDO ls -1 "$ROOT/sites" 2>/dev/null | head -n {SITES_MOST} | sed 's/^/SITE=/' || true
+for F in $($SUDO ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
+  echo "LIST=${{F%.txt}} $($SUDO sed -n 's/^serial //p' "$ROOT/proxylist/$F" | head -n 1)"
+done
+"#,
+        privilege = instance.privilege(),
+        functions = program_function(query_of(instance)),
+        root = instance.root_word(),
+        binary = instance.binary(),
+        service = instance.service(),
+        // the app runner is a service of the system: a proxy that is a service of the user has none
+        runner_line = match instance.mode() {
+            Mode::System => format!("if $SUDO test -f /etc/systemd/system/{service}; then az_program AZRUN {} {service}; fi\n", azrun::unit::BINARY_PATH, service = names.service()),
+            Mode::User => String::new(),
+        },
+    ))
+}
+
+/// The program `name` in the answer of [`look_script`].
+fn running_in(output: &Output, name: &str) -> Option<Running> {
+    let version = pick(output, &format!("{name}_VERSION"))?;
+    let sha256 = pick(output, &format!("{name}_SHA")).filter(|text| text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())).unwrap_or_default();
+    Some(Running { version, sha256, active: pick(output, &format!("{name}_ACTIVE")).is_none_or(|word| word == "active"), kept: pick(output, &format!("{name}_KEPT")) })
+}
+
+/// Reads the answer of [`look_script`]. What the server says is cut at the caps, and a word that is not what it should be is left out.
+#[must_use]
+pub fn parse_look(output: &Output) -> Seen {
+    let triple = pick(output, "ARCH").and_then(|arch| triple_for(&arch).ok()).unwrap_or_default().to_string();
+    let lists = values(&output.stdout, "LIST", 120).into_iter().take(MAX_LISTS).filter_map(|line| line.split_once(' ')).filter(|(name, _)| valid_name(name)).filter_map(|(name, serial)| Some((name.to_string(), serial.parse().ok()?))).collect();
+    let sites = values(&output.stdout, "SITE", 260).into_iter().filter(|site| crate::store::valid_site_name(site)).take(SITES_MOST).map(str::to_string).collect();
+    Seen { triple, azproxy: running_in(output, "AZPROXY"), azrun: running_in(output, "AZRUN"), azci: running_in(output, "AZCI"), lists, sites }
+}
+
+/// The login of the proxy `record`, with its host key checked against the one that was confirmed. Nothing is confirmed here.
+///
+/// # Errors
+///
+/// A connection that does not work, a host key that is new or is not the one that was confirmed (77).
+pub(crate) fn sign_in<'a>(ssh: &'a dyn SshTransport, home: &Home, record: &ProxyRecord) -> Result<Remote<'a>, Failure> {
+    let (user, host) = split_login(&record.login)?;
+    let remote = Remote::new(ssh, Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() });
+    remote.validate()?;
+    trust_host(ssh, home, host, record.ssh_port, None, &mut |_| false)?;
+    Ok(remote)
+}
+
+/// Looks at the server of the proxy `name`.
+///
+/// # Errors
+///
+/// As [`sign_in`]; (2) for a proxy that this computer has no record of.
+pub fn look(ssh: &dyn SshTransport, home: &Home, name: &str) -> Result<Seen, Failure> {
+    let record = home.record(name)?;
+    let remote = sign_in(ssh, home, &record)?;
+    look_at(&remote, &record.server()?)
+}
+
+/// [`look`] on a login that is there already.
+///
+/// # Errors
+///
+/// A connection that does not work.
+pub fn look_at(remote: &Remote<'_>, instance: &Instance) -> Result<Seen, Failure> {
+    remote.run_ok(&look_script(instance)?, SCRIPT_SECONDS, "looking at the programs").map(|output| parse_look(&output))
+}
+
+// ---- a proxy that is there already ----
+
+/// A server to look at that this computer has no record of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Address {
+    /// `user@host`.
+    pub login: String,
+    pub ssh_port: u16,
+    /// A key file, or `store:NAME`.
+    pub key: PathBuf,
+    /// The fingerprint of the host key that the person confirmed.
+    pub host_key: String,
+}
+
+impl Address {
+    fn remote<'a>(&self, ssh: &'a dyn SshTransport, home: &Home) -> Result<Remote<'a>, Failure> {
+        let (user, host) = split_login(&self.login)?;
+        let remote = Remote::new(ssh, Target { host: host.to_string(), port: self.ssh_port, user: user.to_string(), key_path: self.key.clone(), known_hosts: home.known_hosts() });
+        remote.validate()?;
+        azdrive_cli::tools::perm::make_private_dir(home.dir())?;
+        trust_host(ssh, home, host, self.ssh_port, Some(&self.host_key), &mut |_| false)?;
+        Ok(remote)
+    }
+}
+
+/// The script that looks for the proxies of a server: the services azproxy installs, of the system and of the user.
+#[must_use]
+pub fn find_script() -> String {
+    format!(
+        r#"set -u
+for D in /etc/systemd/system "$HOME/.config/systemd/user"; do
+  MODE=user; if [ "$D" = /etc/systemd/system ]; then MODE=system; fi
+  ls -1 "$D" 2>/dev/null | sed -n -e 's/^azproxy\.service$/-/p' -e 's/^azproxy-\([a-z0-9-]*\)\.service$/\1/p' | head -n {FOUND_MOST} | sed "s/^/PROXY=$MODE /"
+done
+if [ -x "$HOME/.local/bin/azci" ]; then echo "AZCI=$("$HOME/.local/bin/azci" --version 2>/dev/null | head -n 1)"; fi
+"#
+    )
+}
+
+/// What runs on a server that this computer may have no record of.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Found {
+    /// The proxies: the instance and how it is installed.
+    pub proxies: Vec<Instance>,
+    /// The version of azci of the user that signs in.
+    pub azci: Option<String>,
+}
+
+/// Looks for the programs of the server at `address`. Nothing on the server changes; its host key is kept.
+///
+/// # Errors
+///
+/// A connection that does not work, a host key that is not the one that was confirmed (77).
+pub fn find(ssh: &dyn SshTransport, home: &Home, address: &Address) -> Result<Found, Failure> {
+    let output = address.remote(ssh, home)?.run_ok(&find_script(), SCRIPT_SECONDS, "looking for azproxy")?;
+    let proxies = values(&output.stdout, "PROXY", 80)
+        .into_iter()
+        .take(FOUND_MOST)
+        .filter_map(|line| line.split_once(' '))
+        .filter_map(|(mode, name)| Some(Instance::new((name != "-").then_some(name)).ok()?.in_mode(Mode::parse(mode)?)))
+        .collect();
+    Ok(Found { proxies, azci: pick(&output, "AZCI") })
+}
+
+/// Whose records the proxy takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    /// The control key of this computer.
+    Mine,
+    /// Another key: this computer can look, and cannot change the pages.
+    Other,
+    /// Nobody's yet.
+    Nobody,
+}
+
+/// A proxy that was taken over from a server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Adopted {
+    pub record: ProxyRecord,
+    pub owner: Owner,
+    /// The server lists the proxy holds: the networks it is in, with the other servers of each.
+    pub networks: Vec<ProxyList>,
+}
+
+/// The script that reads what a record needs: the settings, the public key of the proxy, the key it takes records from, its lists.
+#[must_use]
+pub fn adopt_script(instance: &Instance) -> String {
+    format!(
+        r#"set -u
+{privilege}ROOT={root}
+BIN={binary}
+CONF={config}
+if ! $SUDO test -x "$BIN" || ! $SUDO test -f "$CONF" || ! $SUDO test -d "$ROOT"; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi
+echo "VERSION=$("$BIN" version | head -n 1)"
+for K in bind port https-bind redirect-port; do echo "$K=$($SUDO sed -n "s/^$K //p" "$CONF" | head -n 1)"; done
+$AS "$BIN" keygen --root "$ROOT" | grep '^BRIDGE_PUBLIC='
+$SUDO cat "$ROOT/control/owner.pub" 2>/dev/null | tr '\n' ' ' | sed 's/^/OWNER=/'
+echo
+for F in $($SUDO ls -1 "$ROOT/proxylist" 2>/dev/null | grep -E '^[A-Za-z0-9._-]+\.txt$' | head -n {MAX_LISTS}); do
+  $SUDO sed -n '/^sig /q;s/^/LISTED=/p' "$ROOT/proxylist/$F" | head -n {lines}
+done
+"#,
+        privilege = instance.privilege(),
+        root = instance.root_word(),
+        binary = instance.binary(),
+        config = instance.config_path(),
+        lines = MAX_PROXIES + 4,
+    )
+}
+
+/// The lists in the answer of [`adopt_script`]; one that is no list is left out.
+fn lists_in(output: &Output) -> Vec<ProxyList> {
+    let mut texts: Vec<String> = Vec::new();
+    for line in values(&output.stdout, "LISTED", LIST_LINE_MAX) {
+        if line == crate::proxylist::LIST_HEADER {
+            texts.push(String::new());
+        }
+        if let Some(text) = texts.last_mut() {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    texts.iter().take(MAX_LISTS).filter_map(|text| ProxyList::parse_body(text).ok()).collect()
+}
+
+/// Makes the record of a proxy that is on a server already: it is not installed again, and nothing on the server changes. The
+/// proxy is called as the lists it holds call it, else `name`, else as an install would call it.
+///
+/// # Errors
+///
+/// A connection that does not work, a server without that proxy (1, `not-installed`), a name another proxy has here (2,
+/// `name-taken`), the disk (74).
+pub fn adopt(ssh: &dyn SshTransport, home: &Home, address: &Address, instance: &Instance, name: Option<&str>) -> Result<Adopted, Failure> {
+    let remote = address.remote(ssh, home)?;
+    let output = remote.run_ok(&adopt_script(instance), SCRIPT_SECONDS, "reading the proxy")?;
+    let bridge_public = pick_key(&output, "BRIDGE_PUBLIC").and_then(|text| azlin_sdt::keys::public_from_text(&text).ok()).ok_or_else(|| Failure::new(exit::FAILED, "no-key", "the server did not say the public key of the proxy"))?;
+    let networks = lists_in(&output);
+    let id = crate::records::fingerprint(&bridge_public);
+    let listed = networks.iter().find_map(|list| list.member(&id)).map(|member| member.name.clone());
+    let host = split_login(&address.login)?.1;
+    let name = listed.or_else(|| name.map(str::to_string)).unwrap_or_else(|| default_name(host, instance));
+    if !valid_name(&name) {
+        return Err(Failure::usage(format!("{name:?} cannot name a proxy: use letters, digits, . _ - (at most {NAME_MAX})")));
+    }
+    let known = home.record(&name).ok();
+    if known.as_ref().is_some_and(|known| known.bridge_public != bridge_public) {
+        return Err(Failure::new(exit::REFUSED, "name-taken", format!("the name {name:?} is another proxy on this computer")));
+    }
+    let number = |key: &str| pick(&output, key).and_then(|text| text.parse::<u16>().ok()).filter(|port| *port != 0);
+    let https = pick(&output, "https-bind").is_some_and(|text| !text.is_empty());
+    let record = ProxyRecord {
+        name,
+        login: address.login.clone(),
+        ssh_port: address.ssh_port,
+        key: address.key.clone(),
+        bind: pick(&output, "bind").filter(|text| azlin_sdt::proxy::valid_bind(text)).unwrap_or_else(|| crate::config::DEFAULT_BIND.to_string()),
+        port: number("port").unwrap_or(crate::config::DEFAULT_PORT),
+        bridge_public,
+        version: pick(&output, "VERSION").unwrap_or_default(),
+        object: known.as_ref().and_then(|known| known.object.clone()),
+        drive: known.as_ref().and_then(|known| known.drive.clone()),
+        publisher: known.as_ref().and_then(|known| known.publisher),
+        instance: instance.name().map(str::to_string),
+        peer_port: number("redirect-port").filter(|port| https && *port != 80),
+        mode: instance.mode(),
+    };
+    home.save_record(&record)?;
+    let trusted = values(&output.stdout, "OWNER", 32 * 1024).into_iter().next().map(str::trim).filter(|text| !text.is_empty()).map(str::to_string);
+    let mine = home.control_keys(false).ok().map(|held| crate::records::public_text(&held.keys.verify_keys()));
+    let same = |left: &str, right: &str| left.split_whitespace().eq(right.split_whitespace());
+    let owner = match (trusted, mine) {
+        (None, _) => Owner::Nobody,
+        (Some(theirs), Some(mine)) if same(&theirs, &mine) => Owner::Mine,
+        (Some(_), _) => Owner::Other,
+    };
+    Ok(Adopted { record, owner, networks })
+}
+
+/// The folder of a proxy home that a person picked: the folder itself, or the `home` in it.
+#[must_use]
+pub fn home_in(folder: &Path) -> Option<PathBuf> {
+    [folder.to_path_buf(), folder.join("home")].into_iter().find(|dir| dir.join("proxies").is_dir())
+}
+
+#[cfg(test)]
+#[path = "fleet_test.rs"]
+mod tests;

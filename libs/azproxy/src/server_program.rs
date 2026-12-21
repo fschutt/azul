@@ -70,10 +70,61 @@ pub struct ServerSource {
 /// The platform of a manifest line for the program of a server of `triple`.
 #[must_use]
 pub fn platform_of(triple: &str) -> Option<&'static str> {
-    match triple {
-        "x86_64-unknown-linux-musl" => Some("server-x86_64-linux"),
-        "aarch64-unknown-linux-musl" => Some("server-aarch64-linux"),
-        _ => None,
+    Part::Proxy.platform(triple)
+}
+
+/// A program of a server that the manifest of azproxy lists: the proxy and the app runner are one release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Part {
+    /// `azproxy`.
+    Proxy,
+    /// `azrun`, the app runner.
+    Runner,
+}
+
+impl Part {
+    /// The name of the program.
+    #[must_use]
+    pub const fn bin(self) -> &'static str {
+        match self {
+            Part::Proxy => "azproxy",
+            Part::Runner => "azrun",
+        }
+    }
+
+    /// The platform of its manifest line for a server of `triple`.
+    #[must_use]
+    pub fn platform(self, triple: &str) -> Option<&'static str> {
+        match (self, triple) {
+            (Part::Proxy, "x86_64-unknown-linux-musl") => Some("server-x86_64-linux"),
+            (Part::Proxy, "aarch64-unknown-linux-musl") => Some("server-aarch64-linux"),
+            (Part::Runner, "x86_64-unknown-linux-musl") => Some("runner-x86_64-linux"),
+            (Part::Runner, "aarch64-unknown-linux-musl") => Some("runner-aarch64-linux"),
+            _ => None,
+        }
+    }
+}
+
+/// The triples of the servers a release has programs for.
+pub static TRIPLES: [&str; 2] = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"];
+
+/// The release that a source offers: its manifest, checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Release {
+    /// The version, as the manifest writes it.
+    pub version: String,
+    /// The serial: higher with every release.
+    pub serial: u128,
+    /// When the manifest was made, in seconds since 1970.
+    pub issued: u64,
+    files: Vec<(Part, &'static str, Listed)>,
+}
+
+impl Release {
+    /// The file of `part` for a server of `triple`, when the release has one.
+    #[must_use]
+    pub fn file(&self, part: Part, triple: &str) -> Option<&Listed> {
+        self.files.iter().find(|(have, on, _)| *have == part && *on == triple).map(|(_, _, file)| file)
     }
 }
 
@@ -198,6 +249,74 @@ fn read(base: &str, path: &str, max: u64) -> Result<Vec<u8>, Failure> {
     perm::read_capped(&folder.join(path), max)
 }
 
+/// The text of the manifest of the source, after its signature was checked.
+fn signed_manifest(source: &ServerSource) -> Result<String, Failure> {
+    let release = release_keys(source.release.as_deref())?;
+    let manifest = read(&source.base, "azproxy/manifest", MANIFEST_MAX)?;
+    let signature = read(&source.base, "azproxy/manifest.sig", SIGNATURE_MAX)?;
+    check_signature(&release, &manifest, &signature)?;
+    String::from_utf8(manifest).map_err(|_| bad("the manifest is not text"))
+}
+
+/// The one value of the line `word VALUE` of a manifest.
+fn value_of<'a>(manifest: &'a str, word: &str) -> Option<&'a str> {
+    manifest.lines().find_map(|line| line.strip_prefix(word)?.strip_prefix(' '))
+}
+
+/// Reads a manifest whose signature was checked.
+///
+/// # Errors
+///
+/// As [`listed`], and (78) for a version or a serial that is none.
+pub fn parse_release(manifest: &str, now: u64) -> Result<Release, Failure> {
+    let version = value_of(manifest, "version").filter(|text| !text.is_empty() && text.len() <= 80 && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))).ok_or_else(|| bad("the version line of the manifest is no version"))?;
+    let serial = value_of(manifest, "serial").filter(|text| text.len() <= 20 && !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())).and_then(|text| text.parse::<u128>().ok()).ok_or_else(|| bad("the serial line of the manifest is no number"))?;
+    let issued = value_of(manifest, "issued").and_then(|text| text.parse::<u64>().ok()).unwrap_or_default();
+    let mut files = Vec::new();
+    for part in [Part::Proxy, Part::Runner] {
+        for triple in TRIPLES {
+            let Some(platform) = part.platform(triple) else { continue };
+            match listed(manifest, platform, now) {
+                Ok(file) => files.push((part, triple, file)),
+                Err(failure) if failure.code == "no-server-build" => {}
+                Err(failure) => return Err(failure),
+            }
+        }
+    }
+    Ok(Release { version: version.to_string(), serial, issued, files })
+}
+
+/// The newest release of the source. The highest serial seen is kept beside the programs, and a manifest with a lower one is
+/// refused: a source that is taken over cannot bring back an old program.
+///
+/// # Errors
+///
+/// As [`fetch`], and (78, `manifest-older`) for a serial below one that was seen.
+pub fn newest(source: &ServerSource) -> Result<Release, Failure> {
+    let release = parse_release(&signed_manifest(source)?, source.now)?;
+    let file = source.cache.join("azproxy.serial");
+    let seen = perm::read_capped(&file, 64).ok().and_then(|bytes| String::from_utf8(bytes).ok()).and_then(|text| text.trim().parse::<u128>().ok()).unwrap_or(0);
+    if release.serial < seen {
+        return Err(Failure::config("manifest-older", format!("the manifest has the serial {}, and {seen} was seen before: it is refused", release.serial)));
+    }
+    if release.serial > seen {
+        std::fs::create_dir_all(&source.cache).map_err(|error| Failure::io(&source.cache.display().to_string(), &error))?;
+        perm::write_file(&file, format!("{}\n", release.serial).as_bytes(), 0o644, true)?;
+    }
+    Ok(release)
+}
+
+/// The program `part` of `release` for a server of `triple`: the kept one when it has the SHA-256 of the release, else fetched and
+/// kept as `<cache>/<program>-<triple>`.
+///
+/// # Errors
+///
+/// As [`fetch`].
+pub fn program(source: &ServerSource, release: &Release, part: Part, triple: &str) -> Result<PathBuf, Failure> {
+    let file = release.file(part, triple).ok_or_else(|| refused("no-server-build", format!("the release {} has no {} for a server of {triple}", release.version, part.bin())))?;
+    keep(source, file, &format!("{}-{triple}", part.bin()))
+}
+
 /// The program for a server of `triple`: the kept one when the manifest names its SHA-256, else fetched and kept.
 ///
 /// # Errors
@@ -206,13 +325,13 @@ fn read(base: &str, path: &str, max: u64) -> Result<Vec<u8>, Failure> {
 /// cannot be reached; (78) a manifest or a program that fails a check (nothing is kept then); (74) the disk.
 pub fn fetch(source: &ServerSource, triple: &str) -> Result<PathBuf, Failure> {
     let platform = platform_of(triple).ok_or_else(|| refused("no-server-build", format!("there is no program of azproxy for a server of {triple}")))?;
-    let release = release_keys(source.release.as_deref())?;
-    let manifest = read(&source.base, "azproxy/manifest", MANIFEST_MAX)?;
-    let signature = read(&source.base, "azproxy/manifest.sig", SIGNATURE_MAX)?;
-    check_signature(&release, &manifest, &signature)?;
-    let text = std::str::from_utf8(&manifest).map_err(|_| bad("the manifest is not text"))?;
-    let file = listed(text, platform, source.now)?;
-    let kept = source.cache.join(format!("azproxy-{triple}"));
+    let file = listed(&signed_manifest(source)?, platform, source.now)?;
+    keep(source, &file, &format!("azproxy-{triple}"))
+}
+
+/// The file `file` of the source, kept under `name` in the folder of the programs.
+fn keep(source: &ServerSource, file: &Listed, name: &str) -> Result<PathBuf, Failure> {
+    let kept = source.cache.join(name);
     if kept.is_file() {
         if let Ok(bytes) = perm::read_capped(&kept, BINARY_MAX) {
             if hex(&Suite::V1.digest(&[&bytes])) == file.sha256 {

@@ -56,6 +56,10 @@ pub mod app_install;
 pub mod install;
 #[cfg(feature = "install")]
 pub mod server_program;
+#[cfg(feature = "install")]
+pub mod fleet;
+#[cfg(feature = "install")]
+pub mod upgrade;
 pub mod issue;
 #[cfg(target_os = "linux")]
 mod hot;

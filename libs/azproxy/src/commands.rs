@@ -67,14 +67,30 @@ pub fn print_unit(root: &str, instance: &unit::Instance, out: &mut dyn Write) ->
 ///
 /// A failure (75) when nothing answers there or the answer is not HTTP.
 pub fn probe(host: &str, port: u16, path: &str, out: &mut dyn Write) -> Result<(), Failure> {
+    probe_site(host, port, path, None, 5, out)
+}
+
+/// The longest wait of [`probe_site`], in seconds.
+pub const PROBE_WAIT_MAX: u64 = 120;
+
+/// [`probe`] for one site of the server: the request names `site` as its host, and the answer may take `wait` seconds (an app
+/// that starts with the first request needs more than a page).
+///
+/// # Errors
+///
+/// As [`probe`], and a usage failure (64) for a site that is no host name.
+pub fn probe_site(host: &str, port: u16, path: &str, site: Option<&str>, wait: u64, out: &mut dyn Write) -> Result<(), Failure> {
+    if site.is_some_and(|name| !crate::store::valid_site_name(name)) {
+        return Err(Failure::usage("probe: --site is a host name in lower case letters, digits, - and ."));
+    }
     if !path.starts_with('/') || path.bytes().any(|b| b <= b' ' || b == 0x7f) {
         return Err(Failure::usage("probe: the path starts with / and holds no space or control character"));
     }
     let nothing = |why: String| Failure::new(exit::TRY_LATER, "no-answer", format!("nothing answers on {host}:{port}: {why}"));
     let addr = (host, port).to_socket_addrs().map_err(|error| nothing(error.to_string()))?.next().ok_or_else(|| nothing("no address".to_string()))?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|error| nothing(error.to_string()))?;
-    stream.set_read_timeout(Some(Duration::from_secs(5))).and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(5)))).map_err(|error| nothing(error.to_string()))?;
-    stream.write_all(format!("GET {path} HTTP/1.0\r\nHost: probe\r\n\r\n").as_bytes()).map_err(|error| nothing(error.to_string()))?;
+    stream.set_read_timeout(Some(Duration::from_secs(wait.clamp(1, PROBE_WAIT_MAX)))).and_then(|()| stream.set_write_timeout(Some(Duration::from_secs(5)))).map_err(|error| nothing(error.to_string()))?;
+    stream.write_all(format!("GET {path} HTTP/1.0\r\nHost: {}\r\n\r\n", site.unwrap_or("probe")).as_bytes()).map_err(|error| nothing(error.to_string()))?;
     let mut head = Vec::new();
     (&stream).take(4096).read_to_end(&mut head).map_err(|error| nothing(error.to_string()))?;
     let text = String::from_utf8_lossy(&head);
