@@ -65,11 +65,10 @@ pub const CURSOR_BLINK_TIMER_ID: TimerId = TimerId { id: 0x0001 };
 pub const SCROLL_MOMENTUM_TIMER_ID: TimerId = TimerId { id: 0x0002 };
 /// Timer ID for auto-scroll during drag operations near edges
 pub const DRAG_AUTOSCROLL_TIMER_ID: TimerId = TimerId { id: 0x0003 };
-/// Timer ID for tooltip show delay.
+/// Timer ID of the window's tooltip (`azul_layout::tooltip`).
 ///
-/// Started on hover over a node with a `title` attribute; fires once after
-/// `SystemStyle::input_metrics.hover_time_ms` (default 400 ms) to emit `ShowTooltip`,
-/// and is torn down on hover loss (`HideTooltip`).
+/// Runs only while something is due: the end of the hover delay
+/// (`SystemStyle::input.hover_time_ms`), the end of a tip the pointer has left, a step of its fade.
 pub const TOOLTIP_DELAY_TIMER_ID: TimerId = TimerId { id: 0x0004 };
 /// Timer ID for the single-threaded capability pump.
 ///

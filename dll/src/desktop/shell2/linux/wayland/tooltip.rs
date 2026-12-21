@@ -2,42 +2,27 @@
 //!
 //! Uses `xdg_popup` (rather than `wl_subsurface`) so the compositor constrains placement to the
 //! screen via [`FloatingPlacement`] without knowing window screen coordinates. The popup takes no
-//! pointer/keyboard grab and sets an empty input region so pointer events pass through. Text is
-//! rasterized into a device-resolution ARGB8888 `wl_shm` buffer and scaled to logical size via
-//! `wp_viewport`.
+//! pointer/keyboard grab and sets an empty input region so pointer events pass through. The picture
+//! (`cpurender::render_tooltip`) goes into a device-resolution ARGB8888 `wl_shm` buffer, scaled to
+//! logical size via `wp_viewport`. A protocol has no window opacity: a step of a fade commits the
+//! picture again with its pixels scaled down.
 
 use std::{cell::Cell, ffi::c_void, rc::Rc, sync::Arc};
 
-use azul_core::geom::{LogicalRect, LogicalSize};
-use azul_css::props::basic::ColorU;
-use azul_layout::placement::{tooltip_text_width, FloatingPlacement};
+use azul_core::geom::LogicalSize;
+use azul_layout::{
+    cpurender::{render_tooltip, AzulPixmap},
+    placement::FloatingPlacement,
+    tooltip::TooltipView,
+};
 use rust_fontconfig::FcFontCache;
 
 use super::{super::super::common::debug_server::LogCategory, defines::*, dlopen::Wayland};
 use crate::log_error;
 
-/// Tooltip font size in logical pixels.
-const TOOLTIP_FONT_SIZE_PX: f32 = 12.0;
-/// Padding around tooltip text in logical pixels.
-const TOOLTIP_PADDING_PX: f32 = 4.0;
 /// The tallest a tooltip's text grows when no output's size is known, in
 /// logical pixels.
 const FALLBACK_MAX_TEXT_HEIGHT_PX: f32 = 1000.0;
-/// Tooltip background color (light yellow), matching the X11 backend.
-const TOOLTIP_BG_COLOR: ColorU = ColorU {
-    r: 0xFF,
-    g: 0xFF,
-    b: 0xF0,
-    a: 0xFF,
-};
-/// Tooltip text color (black), matching the X11 backend.
-const TOOLTIP_TEXT_COLOR: ColorU = ColorU {
-    r: 0x00,
-    g: 0x00,
-    b: 0x00,
-    a: 0xFF,
-};
-
 /// What the tooltip popup's listeners need: the buffer to show on the surface
 /// once the compositor has configured (and so placed) the popup.
 struct PopupState {
@@ -49,6 +34,8 @@ struct PopupState {
     logical_size: (i32, i32),
     /// The buffer's size in device pixels.
     device_size: (i32, i32),
+    /// The compositor has configured the popup: its surface takes new pictures.
+    configured: Cell<bool>,
     /// The compositor dismissed the popup (`popup_done`).
     dismissed: Cell<bool>,
 }
@@ -76,6 +63,8 @@ pub struct TooltipWindow {
 
     /// The popup currently shown, if any.
     popup: Option<TooltipPopup>,
+    /// Its picture, at full opacity.
+    picture: Option<AzulPixmap>,
 
     // Shared memory buffer for rendering
     pool: Option<*mut wl_shm_pool>,
@@ -125,6 +114,7 @@ impl TooltipWindow {
             parent_xdg_surface,
             viewporter,
             popup: None,
+            picture: None,
             pool: None,
             buffer: None,
             data: None,
@@ -137,14 +127,14 @@ impl TooltipWindow {
         })
     }
 
-    /// Show `text` anchored to `anchor` (parent-local logical coordinates) at `dpi_factor`.
+    /// Show `tip`, placed in parent-local logical coordinates, at `dpi_factor`.
     /// Recreates the popup on each call because `xdg_popup` placement is fixed at creation.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_possible_wrap,
         clippy::cast_precision_loss
     )] // buffer pixels
-    pub fn show(&mut self, text: &str, anchor: LogicalRect, dpi_factor: f32) -> Result<(), String> {
+    pub fn show(&mut self, tip: &TooltipView, dpi_factor: f32) -> Result<(), String> {
         let dpi = dpi_factor;
         self.destroy_popup();
 
@@ -159,29 +149,16 @@ impl TooltipWindow {
         } else {
             FALLBACK_MAX_TEXT_HEIGHT_PX
         };
-        let max_text = LogicalSize::new(
-            tooltip_text_width(f32::INFINITY, TOOLTIP_PADDING_PX),
-            (max_height - TOOLTIP_PADDING_PX - TOOLTIP_PADDING_PX).max(1.0),
-        );
-        let pixmap = azul_layout::cpurender::render_wrapped_text_to_pixmap(
-            &self.fc_cache,
-            text,
-            TOOLTIP_FONT_SIZE_PX,
-            TOOLTIP_TEXT_COLOR,
-            TOOLTIP_BG_COLOR,
-            TOOLTIP_PADDING_PX,
-            dpi,
-            max_text,
-        )
-        .ok_or_else(|| "no font to draw the tooltip's text with".to_string())?;
+        let screen = LogicalSize::new(f32::INFINITY, max_height);
+        let pixmap = render_tooltip(&self.fc_cache, tip, dpi, screen)
+            .ok_or_else(|| "no font to draw the tooltip's text with".to_string())?;
 
         let (width, height) = (pixmap.width() as i32, pixmap.height() as i32);
         if self.width != width || self.height != height || self.buffer.is_none() {
             self.allocate_shm_buffer(width, height)?;
         }
-        if let Some(data) = self.data {
-            Self::blit_pixmap(data, self.mapped_size, self.stride, self.width, self.height, &pixmap);
-        }
+        self.picture = Some(pixmap);
+        self.fill_buffer(tip.opacity);
         let Some(buffer) = self.buffer else {
             return Err("no tooltip buffer".to_string());
         };
@@ -190,7 +167,7 @@ impl TooltipWindow {
             ((height as f32 / dpi).ceil() as i32).max(1),
         );
 
-        self.popup = Some(self.create_popup(anchor, buffer, logical_size, (width, height))?);
+        self.popup = Some(self.create_popup(&tip.placement, buffer, logical_size, (width, height))?);
         unsafe {
             (self.wayland.wl_display_flush)(self.display);
         }
@@ -198,12 +175,44 @@ impl TooltipWindow {
         Ok(())
     }
 
+    /// One step of the fade, from 0 to 1.
+    pub fn set_opacity(&mut self, opacity: f32) {
+        self.fill_buffer(opacity);
+        let Some(popup) = &self.popup else {
+            return;
+        };
+        // SAFETY: the popup's proxies and its state live until `destroy_popup`.
+        unsafe {
+            let state = &*popup.state;
+            if state.configured.get() && !state.dismissed.get() {
+                show_buffer(state);
+                (self.wayland.wl_display_flush)(self.display);
+            }
+        }
+    }
+
+    /// The picture at `opacity` into the buffer.
+    fn fill_buffer(&self, opacity: f32) {
+        let (Some(data), Some(picture)) = (self.data, &self.picture) else {
+            return;
+        };
+        let faded = (opacity < 1.0).then(|| faded(picture, opacity)).flatten();
+        Self::blit_pixmap(
+            data,
+            self.mapped_size,
+            self.stride,
+            self.width,
+            self.height,
+            faded.as_ref().unwrap_or(picture),
+        );
+    }
+
     /// Create the popup for a surface of `logical_size` showing `buffer`,
-    /// placed by the tooltip rule against `anchor`. The buffer is attached
-    /// when the compositor configures the popup.
+    /// placed by `placement`. The buffer is attached when the compositor
+    /// configures the popup.
     fn create_popup(
         &self,
-        anchor: LogicalRect,
+        placement: &FloatingPlacement,
         buffer: *mut wl_buffer,
         logical_size: (i32, i32),
         device_size: (i32, i32),
@@ -219,7 +228,7 @@ impl TooltipWindow {
             super::configure_positioner(
                 wayland,
                 positioner,
-                &FloatingPlacement::tooltip(anchor),
+                placement,
                 size,
             );
 
@@ -266,6 +275,7 @@ impl TooltipWindow {
                 viewport,
                 logical_size,
                 device_size,
+                configured: Cell::new(false),
                 dismissed: Cell::new(false),
             }));
             // 'static: the proxies keep the listener pointers.
@@ -459,6 +469,17 @@ impl Drop for TooltipWindow {
     }
 }
 
+/// `picture` at `opacity`: its pixels are premultiplied, so every channel shrinks alike.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a share of a byte
+fn faded(picture: &AzulPixmap, opacity: f32) -> Option<AzulPixmap> {
+    let mut faded = AzulPixmap::new(picture.width(), picture.height())?;
+    let opacity = opacity.clamp(0.0, 1.0);
+    for (to, from) in faded.data_mut().iter_mut().zip(picture.data()) {
+        *to = (f32::from(*from) * opacity).round() as u8;
+    }
+    Some(faded)
+}
+
 /// `xdg_surface.destroy` (opcode 0) + proxy teardown.
 unsafe fn destroy_xdg_surface(wayland: &Wayland, xdg_surface: *mut xdg_surface) {
     if xdg_surface.is_null() {
@@ -486,6 +507,14 @@ extern "C" fn tooltip_surface_configure(
     unsafe {
         let state = &*(data as *const PopupState);
         (state.wayland.xdg_surface_ack_configure)(xdg_surface, serial);
+        state.configured.set(true);
+        show_buffer(state);
+    }
+}
+
+/// Attach the buffer as it is now and commit it.
+unsafe fn show_buffer(state: &PopupState) {
+    unsafe {
         (state.wayland.wl_surface_attach)(state.surface, state.buffer, 0, 0);
         // Buffer is at device resolution; `wp_viewport` scales it to logical size for HiDPI
         // outputs (falls back to 1:1 behavior when viewporter is unavailable).

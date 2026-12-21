@@ -97,6 +97,28 @@ impl TooltipCause {
     }
 }
 
+/// `change` as the callback of `node` for `event` made it: its tooltip requests name their cause. For
+/// the dispatcher of events; a request without one is a call.
+#[must_use]
+pub fn with_cause(
+    change: crate::callbacks::CallbackChange,
+    event: EventType,
+    node: DomNodeId,
+) -> crate::callbacks::CallbackChange {
+    use crate::callbacks::CallbackChange;
+    match change {
+        CallbackChange::ShowTooltip { text, anchor, .. } => CallbackChange::ShowTooltip {
+            text,
+            anchor,
+            cause: TooltipCause::of_event(event, node),
+        },
+        CallbackChange::HideTooltip { .. } => {
+            CallbackChange::HideTooltip { cause: TooltipCause::of_event(event, node) }
+        }
+        other => other,
+    }
+}
+
 /// Which way a tip was come by: it decides the delay and the place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Via {
@@ -267,10 +289,13 @@ impl TooltipManager {
         (self.shows, self.hides)
     }
 
-    /// Nothing is open, waiting or fading: a frame has no work here.
+    /// Nothing is open, waiting, fading or asked for: a frame has no work here.
     #[must_use]
     pub const fn is_idle(&self) -> bool {
-        matches!(self.phase, Phase::Idle) && self.on_screen.is_none() && self.timer.is_none()
+        matches!(self.phase, Phase::Idle)
+            && self.on_screen.is_none()
+            && self.timer.is_none()
+            && self.called.is_none()
     }
 
     /// The element an open tip explains.
@@ -876,6 +901,17 @@ impl LayoutWindow {
             commands.push(TooltipCommand::Sleep);
         }
         commands
+    }
+
+    /// A screen reader asks to see the title of `node`, or to be rid of it.
+    pub(crate) fn accessibility_tooltip(&mut self, node: DomNodeId, show: bool) {
+        let cause = TooltipCause::Call(Some(node));
+        if !show {
+            self.tooltip.withdraw(cause);
+        } else if let Some(Some(title)) = self.title_subject(node, Via::Call) {
+            let control = self.get_node_laid_out_bounds_on_screen(node);
+            self.tooltip.ask(cause, &title.text, control);
+        }
     }
 
     fn tooltip_seen(

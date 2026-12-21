@@ -3734,6 +3734,39 @@ pub trait PlatformWindow {
         }
     }
 
+    /// Brings the window's tooltip up to date with what the pointer and the focus are on now
+    /// (`LayoutWindow::tooltip_step`), and tells the shell what changes on the screen.
+    fn sync_tooltip(&mut self) {
+        use azul_layout::tooltip::TooltipCommand;
+
+        let now = (ExternalSystemCallbacks::rust_internal().get_system_time_fn.cb)();
+        let commands = {
+            let borrows = self.get_common_mut().layout_borrows();
+            let Some(layout_window) = borrows.layout_window else {
+                return;
+            };
+            layout_window.tooltip_step(&now, borrows.current_window_state, borrows.system_style)
+        };
+        let id = azul_core::task::TOOLTIP_DELAY_TIMER_ID.id;
+        for command in commands {
+            match command {
+                TooltipCommand::Show(tip) => self.show_tooltip_window(&tip),
+                TooltipCommand::Opacity(opacity) => self.fade_tooltip_window(opacity),
+                TooltipCommand::Hide => self.hide_tooltip_window(),
+                TooltipCommand::Wake(timer) => self.start_timer(id, timer),
+                TooltipCommand::Sleep => self.stop_timer(id),
+            }
+        }
+    }
+
+    /// [`Self::sync_tooltip`] after a layout or a turn of the timers: the element of the tooltip may
+    /// be gone or scrolled away. Nothing to do without a tooltip.
+    fn sync_open_tooltip(&mut self) {
+        if self.get_layout_window().is_some_and(|lw| !lw.tooltip.is_idle()) {
+            self.sync_tooltip();
+        }
+    }
+
     /// Repaces frame-rate drivers and arms any framework animation timers (caret tween,
     /// scroll physics, CSS animations) with pending work.
     fn arm_animation_drivers_if_needed(&mut self) {
@@ -4042,6 +4075,7 @@ pub trait PlatformWindow {
                     lw.forget_animation_stall();
                 }
                 self.arm_animation_drivers_if_needed();
+                self.sync_open_tooltip();
                 self.end_editing_when_the_focus_left_the_field();
                 // A layout callback may have started a request; its result must not wait for input.
                 self.sync_capability_pump_timer();
@@ -4081,6 +4115,7 @@ pub trait PlatformWindow {
             lw.forget_animation_stall();
         }
         self.arm_animation_drivers_if_needed();
+        self.sync_open_tooltip();
         self.end_editing_when_the_focus_left_the_field();
         self.sync_capability_pump_timer();
         // Warn when lifecycle refreshes fail to converge within MAX_LIFECYCLE_REGEN_PASSES.
@@ -4892,12 +4927,16 @@ pub trait PlatformWindow {
 
     // Required: Tooltip Display (Platform-Specific)
 
-    /// Displays a tooltip with `text` anchored to `anchor` (wrapped at `TOOLTIP_MAX_WIDTH` and
-    /// positioned via `FloatingPlacement::tooltip(anchor)` or Wayland's compositor positioner).
-    fn show_tooltip_from_callback(&mut self, text: &str, anchor: azul_core::geom::LogicalRect);
+    /// Shows the window's tooltip; one that is on the screen already changes to `tip` in place. What
+    /// it says, where it goes, how it looks and when is decided in `azul_layout::tooltip`. The
+    /// surface takes neither the pointer nor the keyboard.
+    fn show_tooltip_window(&mut self, tip: &azul_layout::tooltip::TooltipView);
 
-    /// Hides any currently displayed tooltip.
-    fn hide_tooltip_from_callback(&mut self);
+    /// One step of the fade of the tooltip on the screen, from 0 to 1.
+    fn fade_tooltip_window(&mut self, opacity: f32);
+
+    /// Takes the tooltip off the screen.
+    fn hide_tooltip_window(&mut self);
 
     /// Returns this window's content-area origin and scale in screen units for placing floating
     /// popups, or `None` on backends without screen coordinates (Wayland, headless, mobile).
@@ -6305,13 +6344,27 @@ pub trait PlatformWindow {
                 ProcessEventResult::DoNothing
             }
 
-            CallbackChange::ShowTooltip { text, anchor } => {
-                self.show_tooltip_from_callback(text.as_str(), *anchor);
+            CallbackChange::ShowTooltip { text, anchor, cause } => {
+                if let Some(lw) = self.get_layout_window_mut() {
+                    lw.tooltip.ask(*cause, text, *anchor);
+                }
+                self.sync_tooltip();
                 ProcessEventResult::DoNothing
             }
 
-            CallbackChange::HideTooltip => {
-                self.hide_tooltip_from_callback();
+            CallbackChange::HideTooltip { cause } => {
+                if let Some(lw) = self.get_layout_window_mut() {
+                    lw.tooltip.withdraw(*cause);
+                }
+                self.sync_tooltip();
+                ProcessEventResult::DoNothing
+            }
+
+            CallbackChange::TooltipTimer => {
+                if let Some(lw) = self.get_layout_window_mut() {
+                    lw.tooltip.note_timer();
+                }
+                self.sync_tooltip();
                 ProcessEventResult::DoNothing
             }
 
@@ -8766,7 +8819,7 @@ pub trait PlatformWindow {
                     thread,
                     owner: Some(hit_node),
                 },
-                other => other,
+                other => azul_layout::tooltip::with_cause(other, planned.event_type, hit_node),
             }));
 
             // stopPropagation: record that we should stop after remaining same-node handlers
@@ -9951,6 +10004,11 @@ pub trait PlatformWindow {
             lw.frame_report.terminal_result = result as u8;
         }
 
+        // The tooltip, after everything the pass changed: what the pointer and the focus are on now.
+        if depth == 0 {
+            self.sync_tooltip();
+        }
+
         // A display-list pass may have left a caret tween in flight, and a
         // callback may have pushed scroll input (caret-into-view glide,
         // scroll_to_animated) that no platform wheel handler will drain.
@@ -10334,6 +10392,12 @@ pub trait PlatformWindow {
             }
         }
 
+        // A key, a press, the wheel, a drag or the window's focus lost takes the tooltip away. Told before
+        // the callbacks run: one of them may show its own.
+        if let Some(lw) = self.get_layout_window_mut() {
+            lw.tooltip.note_events(&synthetic_events);
+        }
+
         // Dispatch menu accelerators before DOM key handlers (mirrors AppKit key equivalents) and remove handled KeyDowns.
         let accelerator_result = match self.dispatch_menu_accelerators() {
             Some(result) => {
@@ -10353,34 +10417,6 @@ pub trait PlatformWindow {
 
         // A window with one surface shows a context menu inside itself.
         let context_menu_result = self.open_context_menu_overlay(&synthetic_events);
-
-        // Arm or stop `TOOLTIP_DELAY_TIMER_ID` on hover transitions over nodes with `title` (default 400 ms).
-        {
-            let hover_time_ms = self.get_system_style().input.hover_time_ms;
-            let tooltip_action = self
-                .get_layout_window()
-                .map(|lw| lw.handle_hover_change_for_tooltip(hover_time_ms));
-
-            if let Some(action) = tooltip_action {
-                match action {
-                    azul_layout::TooltipTimerAction::Start(timer) => {
-                        if let Some(lw) = self.get_layout_window_mut() {
-                            lw.timers
-                                .insert(azul_core::task::TOOLTIP_DELAY_TIMER_ID, timer.clone());
-                        }
-                        self.start_timer(azul_core::task::TOOLTIP_DELAY_TIMER_ID.id, timer);
-                    }
-                    azul_layout::TooltipTimerAction::Stop => {
-                        if let Some(lw) = self.get_layout_window_mut() {
-                            lw.timers.remove(&azul_core::task::TOOLTIP_DELAY_TIMER_ID);
-                        }
-                        self.stop_timer(azul_core::task::TOOLTIP_DELAY_TIMER_ID.id);
-                        self.hide_tooltip_from_callback();
-                    }
-                    azul_layout::TooltipTimerAction::NoChange => {}
-                }
-            }
-        }
 
         // Mark hover transitions delivered so passes without a new hit test do not re-emit enter/leave.
         if let Some(lw) = self.get_layout_window_mut() {
@@ -12126,6 +12162,7 @@ pub trait PlatformWindow {
         // harness, an app timer editing text) and build the display list that
         // starts the tween — arm its driver here too, not only after input.
         self.arm_animation_drivers_if_needed();
+        self.sync_open_tooltip();
 
         // Drain haptics and system sounds queued by this timer/thread turn.
         self.drain_haptics();
