@@ -607,9 +607,9 @@ impl FakeFleet {
 }
 
 impl Fleet for FakeFleet {
-    fn facts(&self, _: &str) -> Option<String> {
+    fn facts(&self, _: &str) -> Result<String, String> {
         self.log.borrow_mut().push("facts".to_string());
-        next(&self.facts)
+        next(&self.facts).ok_or_else(|| SILENT.to_string())
     }
     fn running(&self, _: &str) -> Option<usize> {
         self.log.borrow_mut().push("running".to_string());
@@ -817,6 +817,19 @@ fn a_program_there_that_is_not_the_one_sent_is_put_back() {
     let Outcome::Failed(why) = update_node(&fleet, "box", &programs, false) else { panic!() };
     assert!(why.contains("not the one that was sent") && why.contains("the old program is back"), "{why}");
     assert!(!fleet.said().contains(&"smoke".to_string()));
+}
+
+#[test]
+fn a_node_whose_key_is_in_the_key_store_is_not_one_that_does_not_answer() {
+    let store = scratch("key-store");
+    fs::create_dir_all(store.root.join("nodes")).unwrap();
+    fs::write(store.root.join("nodes/web1"), "login=root@203.0.113.12\nport=22\nkey=store:deploy-0011\n").unwrap();
+    let programs = |_: &str, _: &str| -> Result<Program, String> { panic!("no program is asked for") };
+    let Outcome::Failed(why) = update_node(&SshFleet { store: &store }, "web1", &programs, false) else { panic!() };
+    assert!(why.contains("AzWorkspace") && !why.contains(SILENT), "{why}");
+    fs::write(store.root.join("nodes/web2"), "no line of a node\n").unwrap();
+    let Outcome::Failed(why) = update_node(&SshFleet { store: &store }, "web2", &programs, false) else { panic!() };
+    assert!(why.contains("web2") && !why.contains(SILENT), "{why}");
 }
 
 #[test]

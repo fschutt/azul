@@ -350,6 +350,43 @@ fn happy_path_four_steps_wasmer_present_and_setup_fallback() {
 }
 
 #[test]
+fn a_classical_key_exchange_is_refused_before_the_program_is_sent() {
+    let dir = scratch("classical-kex");
+    let store_root = dir.join("store");
+    let release = Signing::generate().unwrap();
+    let (bin, _) = write_signed_binary(&dir, "azci-x86_64-unknown-linux-musl", &elf_x86_64(), &release);
+    let classical = |stdout: &str| Output { kex: Some("curve25519-sha256".to_string()), ..ok(stdout) };
+    let (ssh, state) = ScriptedSsh::new(vec![Ok(classical("Linux x86_64\n"))]);
+    let args = InstallArgs {
+        ssh: "root@203.0.113.12".to_string(),
+        key: PathBuf::from("store:deploy-0011"),
+        name: Some("box1".to_string()),
+        binary: Some(bin),
+        host_key: Some(FP.to_string()),
+        allow_classical_kex: false,
+        release_key: Some(key_hex(&release)),
+    };
+    let why = run_in_process(&ssh, &store_root, &args, None, &mut |_| true, &mut |_| {}).unwrap_err();
+    assert_eq!(why.code, "ssh-kex", "{}", why.message);
+    assert!(why.message.contains("curve25519-sha256") && why.message.contains("--allow-classical-kex"), "{}", why.message);
+    assert!(state.lock().unwrap().copies.is_empty());
+    assert!(!store_root.join("nodes/box1").exists());
+
+    // an update of a node that is there already, and of one that may use a classical exchange
+    fs::create_dir_all(store_root.join("nodes")).unwrap();
+    let store = Store { root: store_root.clone() };
+    let facts = "azci=0.1.0+g000000000001\ntarget=x86_64-unknown-linux-musl\nos=linux\narch=x86_64\nproto=3\n";
+    let programs = |_: &str, _: &str| Err("asked for a program".to_string());
+    for (line, said) in [("", "no post-quantum key exchange"), ("kex=classical\n", "asked for a program")] {
+        fs::write(store_root.join("nodes/box1"), format!("login=root@203.0.113.12\nport=22\nkey=store:deploy-0011\n{line}")).unwrap();
+        let (ssh, _) = ScriptedSsh::new(vec![Ok(classical(facts))]);
+        let fleet = TransportFleet::new(&ssh, &store, store_root.join("known_hosts"));
+        let UpdateOutcome::Failed(why) = update::update_node(&fleet, "box1", &programs, false) else { panic!("{line:?}") };
+        assert!(why.contains(said), "{line:?}: {why}");
+    }
+}
+
+#[test]
 fn tampered_local_wasmer_blob_is_not_staged() {
     let dir = scratch("tampered-wasmer");
     let store_root = dir.join("store");

@@ -552,6 +552,9 @@ pub fn run_in_process(
     on(&Event::step(1, format!("connected to {login}:{ssh_port}, host key {fingerprint}")));
 
     let uname = ssh.run(&target, "uname -sm\n", SCRIPT_TIMEOUT).map_err(|w| failure_of_ssh(&w))?;
+    if let Some(why) = classical(args.allow_classical_kex, &login, &uname) {
+        return Err(Failure::refused("ssh-kex", why));
+    }
     if uname.code != 0 {
         return Err(script_failure(&uname, "asking the node what it is"));
     }
@@ -626,6 +629,13 @@ pub fn run_in_process(
     Ok(Installed { name, login, ssh_port, version, changed, kvm_line, join_error, next })
 }
 
+/// Why a connection that used a classical key exchange is refused. `None` when the node may use one, and when the transport names no exchange.
+fn classical(allowed: bool, login: &str, out: &Output) -> Option<String> {
+    let kex = out.kex.as_deref().filter(|kex| !allowed && !crate::ssh_kex::is_post_quantum(kex))?;
+    let flag = crate::ssh_kex::FLAG;
+    Some(format!("{login} offers no post-quantum key exchange (this connection used {kex}); update its OpenSSH (9.0 or later), or add it with {flag}"))
+}
+
 /// [`update::Fleet`] implemented over [`SshTransport`] and the store's `known_hosts` (no local `ssh` or `tar`).
 pub struct TransportFleet<'a> {
     pub ssh: &'a dyn SshTransport,
@@ -638,13 +648,17 @@ impl<'a> TransportFleet<'a> {
         TransportFleet { ssh, store, known_hosts }
     }
 
-    fn target_for(&self, name: &str) -> Result<Target, String> {
+    fn node(&self, name: &str) -> Result<Node, String> {
         if !node::valid_name(name) {
             return Err(format!("there is no node {name:?}, see `azci list`"));
         }
         let text = fs::read_to_string(self.store.root.join("nodes").join(name))
             .map_err(|_| format!("there is no node {name:?}, see `azci list`"))?;
-        let node = Node::parse(name, &text).ok_or_else(|| format!("the file of node {name:?} is damaged"))?;
+        Node::parse(name, &text).ok_or_else(|| format!("the file of node {name:?} is damaged"))
+    }
+
+    fn target_for(&self, name: &str) -> Result<Target, String> {
+        let node = self.node(name)?;
         let (user, host) = split_login(&node.login).map_err(|f| f.message)?;
         let target = Target {
             host: host.to_string(),
@@ -673,14 +687,19 @@ impl<'a> TransportFleet<'a> {
 }
 
 impl update::Fleet for TransportFleet<'_> {
-    fn facts(&self, name: &str) -> Option<String> {
-        let target = self.target_for(name).ok()?;
-        let out = self.ssh.run(&target, &format!("{THERE_BIN} __facts\n"), SCRIPT_TIMEOUT).ok()?;
+    fn facts(&self, name: &str) -> Result<String, String> {
+        let node = self.node(name)?;
+        let target = self.target_for(name)?;
+        let out = self.ssh.run(&target, &format!("{THERE_BIN} __facts\n"), SCRIPT_TIMEOUT).map_err(|words| describe_ssh(&words))?;
+        // the first connection of an update: a refusal here comes before anything is sent
+        if let Some(why) = classical(node.kex.allow_classical, &node.login, &out) {
+            return Err(why);
+        }
         if out.code != 0 {
-            return None;
+            return Err(update::SILENT.to_string());
         }
         update::record(self.store, &[(name.to_string(), out.stdout.clone())], clock::now_ms());
-        Some(out.stdout)
+        Ok(out.stdout)
     }
 
     fn running(&self, name: &str) -> Option<usize> {

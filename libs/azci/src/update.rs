@@ -659,10 +659,13 @@ pub(crate) fn hex_of(text: &str) -> Option<String> {
 // ---------------------------------------------------------------------------------------------------------------
 // `azci node update`
 
+/// A node that was asked and said nothing.
+pub(crate) const SILENT: &str = "the node does not answer";
+
 /// What `node update` does to the machines, in the order it asks for it. The real one speaks ssh; the tests have a made-up one.
 pub trait Fleet {
-    /// What `azci __facts` says there, `None` when the node does not answer.
-    fn facts(&self, name: &str) -> Option<String>;
+    /// What `azci __facts` says there, or why it cannot be asked: a key that this command cannot read is not a node that does not answer.
+    fn facts(&self, name: &str) -> Result<String, String>;
     /// How many jobs are preparing or running there.
     fn running(&self, name: &str) -> Option<usize>;
     /// The sha384 of the program there.
@@ -742,8 +745,9 @@ pub fn update_node(
     programs: &dyn Fn(&str, &str) -> Result<Program, String>,
     dry_run: bool,
 ) -> Outcome {
-    let Some(facts) = fleet.facts(name) else {
-        return Outcome::Failed("the node does not answer".to_string());
+    let facts = match fleet.facts(name) {
+        Ok(facts) => facts,
+        Err(why) => return Outcome::Failed(why),
     };
     let before = parse_reported(&facts);
     let (Some(os), Some(arch)) = (os_in(&facts), arch_in(&facts)) else {
@@ -971,12 +975,12 @@ fn must(command: &mut Command, what: &str) -> Result<(), String> {
 }
 
 impl Fleet for SshFleet<'_> {
-    fn facts(&self, name: &str) -> Option<String> {
-        let node = Node::load(self.store, name).ok()?;
-        node.check_cli_key().ok()?;
-        let text = node::facts(&node)?;
+    fn facts(&self, name: &str) -> Result<String, String> {
+        let node = Node::load(self.store, name)?;
+        node.check_cli_key()?;
+        let text = node::facts(&node).ok_or(SILENT)?;
         record(self.store, &[(name.to_string(), text.clone())], now_ms());
-        Some(text)
+        Ok(text)
     }
 
     fn running(&self, name: &str) -> Option<usize> {
