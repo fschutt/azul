@@ -377,9 +377,20 @@ fn note_keeper(root: Option<&Path>) {
     }
 }
 
+/// A library built for tests reads its switches (`AZ_KEYRING=file`) when azul creates an app, and a program without a window creates
+/// none. The library of a release has no such switches: there this does nothing but look for the variable.
+fn read_test_switches() {
+    if std::env::var_os("AZ_KEYRING").is_some() {
+        use azul::prelude::{App, AppConfig, RefAny};
+        // kept: nothing is gained by taking it apart again
+        std::mem::forget(App::create(RefAny::new(0u8), AppConfig::create()));
+    }
+}
+
 /// `AzWorkspace ci-secrets`: the secrets of a job for the AzCI that asks on stdin, without a window. The keyring is opened by the
 /// person's own command (`azci run --secret`) and never shows a dialog, as in AzCI.
 pub(crate) fn answer_azci() -> i32 {
+    read_test_switches();
     let keyring = AppKeyrings::opened_in(azworkspace_core::secret_stores_library::KEYRING_SERVICE, "a job of AzCI").background();
     let answered = azci::nodehome::node_dir().and_then(|root| {
         // the workspace is in the folder above the node folder (`Ws::open`): it says which runner may see which secret

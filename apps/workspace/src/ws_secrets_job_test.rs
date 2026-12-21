@@ -49,6 +49,7 @@ fn a_secret_typed_into_the_window_reaches_a_job_of_azci_and_goes_when_it_is_dele
     let dir = TempDir::new("secrets-job");
     let home = dir.path().canonicalize().expect("a folder");
     let root = home.join("azci/node");
+    read_test_switches();
     let keyring = AppKeyrings::opened_in(KEYRING_SERVICE, "a test").user();
     let mut ws = Ws::with(home.join("workspace"), sample_with_runners(), Limits::default(), Services::sample(), None);
     ws.services.secrets = SecretServices::real_in(root.clone(), keyring);
