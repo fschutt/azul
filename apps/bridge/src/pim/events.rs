@@ -25,7 +25,7 @@ use azcal_core::{
 use azul_storage::{ops, DriveError, ObjectInfo};
 use chrono::{Duration, NaiveDateTime};
 
-use super::{dav_error, precondition, version_of, Item, Kind, Patched, Pim, Place, APPLE, DEFAULT_SEGMENT};
+use super::{dav_error, delete_as_seen, precondition, version_of, write_as_seen, Item, Kind, Patched, Pim, Place, APPLE, DEFAULT_SEGMENT};
 use crate::dav::DAV;
 use crate::{
     dates, digest,
@@ -476,7 +476,7 @@ impl Pim {
                 }
             }
         }
-        self.calendar.put(&key, event::to_json(&new).as_bytes())?;
+        write_as_seen(&*self.calendar, &key, event::to_json(&new).as_bytes(), current.as_ref())?;
         for occurrence in &moved {
             let moved_id = occurrence_id(&id, &occurrence.uid);
             if let Ok(moved_event) = occurrence.to_event(&moved_id, &calendar_id) {
@@ -498,7 +498,7 @@ impl Pim {
         if let Some(refusal) = precondition(head, Some(version_of(&info).as_str())) {
             return Ok(refusal);
         }
-        self.calendar.delete(&info.key)?;
+        delete_as_seen(&*self.calendar, &info)?;
         self.names.forget(Kind::Event, name);
         // The occurrences it moved go with it.
         let moved = format!("{}#", event.ical_uid());
