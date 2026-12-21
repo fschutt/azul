@@ -337,7 +337,6 @@ fn guided_path(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     let mut rows = vec![
         controls(vec![back(app)]),
         heading(&t_args("azworkspace-vmp-guided-title", &[("provider", Arg::from(ProviderId::BuyVm.display()))])),
-        plain(&t("azworkspace-vmp-guided-lead")),
         heading(&t("azworkspace-vmp-guided-step-place")),
     ];
     let places = guided::BUYVM_REGIONS.iter().map(|r| toggle_text(app, &format!("{} ({})", r.city, r.country), &format!("workspace-order-region-{}", r.id), VmAct::Region(r.id.to_string()), ws.vm.region == r.id)).collect();

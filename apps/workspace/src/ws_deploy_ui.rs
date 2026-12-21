@@ -150,7 +150,6 @@ pub(crate) fn part(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAny
         act(DeployAct::Pin { page: id.to_string(), pinned: !page.pin_in_memory }),
         on,
     ));
-    rows.push(muted(&t("azworkspace-pages-pin-note")));
     if page.reports.is_empty() {
         rows.push(muted(&t("azworkspace-pages-report-none")).with_id("workspace-page-reports-none"));
     }
@@ -256,7 +255,7 @@ fn rollout(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet:
         .iter()
         .map(|p| chip(app, &t_args("azworkspace-pages-percent", &[("percent", Arg::from(usize::from(*p)))]), &format!("workspace-deploy-percent-{p}"), act(DeployAct::Percent(*p)), st.percent == *p))
         .collect();
-    let mut rows = vec![muted(&t("azworkspace-pages-rollout-note")), heading(&t("azworkspace-pages-rollout-version")), version_chips(st, model, app, found), heading(&t("azworkspace-pages-rollout-share")), pieces::flex_row("gap: 8px; flex-wrap: wrap;", steps)];
+    let mut rows = vec![heading(&t("azworkspace-pages-rollout-version")), version_chips(st, model, app, found), heading(&t("azworkspace-pages-rollout-share")), pieces::flex_row("gap: 8px; flex-wrap: wrap;", steps)];
     rows.push(muted(&t(if st.percent >= 100 { "azworkspace-pages-rollout-full" } else { "azworkspace-pages-rollout-part" })));
     rows.extend(said_words(f.notice));
     rows.extend(command_lines(st, model, f, app, sheet));
@@ -312,7 +311,7 @@ fn links(st: &DeployUi, f: &Facts<'_>, app: &RefAny, page: &str) -> Vec<Dom> {
 
 fn memory_sheet(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &DeploySheet, network: &str) -> Vec<Dom> {
     let Some(net) = model.network(network) else { return vec![muted(&t("azworkspace-networks-unknown"))] };
-    let mut rows = vec![muted(&t_args("azworkspace-pages-memory-note", &[("network", Arg::from(net.name.as_str()))]))];
+    let mut rows = vec![muted(&net.name)];
     rows.extend(said_words(f.notice));
     rows.push(field(app, key(DeployField::MemoryMb), &st.drafts.memory_mb, "azworkspace-pages-memory-mb", "azworkspace-pages-memory-mb-ph", "workspace-memory-mb", "gap: 3px;"));
     rows.push(field(app, key(DeployField::SurgeHeadroomMb), &st.drafts.surge_headroom_mb, "azworkspace-pages-surge-headroom-mb", "azworkspace-pages-surge-headroom-mb-ph", "workspace-surge-headroom-mb", "gap: 3px;"));

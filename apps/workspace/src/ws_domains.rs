@@ -93,7 +93,6 @@ fn add_card(ws: &Ws, app: &RefAny) -> Dom {
         "workspace-add-domain",
         vec![
             heading(&t("azworkspace-domain-add-title")),
-            muted(&t("azworkspace-domain-add-note")),
             controls(vec![
                 field(app, Field::Domain, &ws.drafts.domain, "azworkspace-domain-field", "azworkspace-domain-placeholder", "workspace-domain-input", "gap: 3px; flex-grow: 1; min-width: 220px;"),
                 primary(app, "azworkspace-domain-add", "workspace-domain-add", Act::AddDomain),

@@ -89,24 +89,19 @@ pub(crate) fn title(page: Page) -> &'static str {
     }
 }
 
-/// The key of the sentence under the title of a page.
+/// The key of the sentence under the title of a page; none when the title and the fields say it.
 #[must_use]
-pub(crate) fn lead(page: Page) -> &'static str {
-    match page {
+pub(crate) fn lead(page: Page) -> Option<&'static str> {
+    Some(match page {
+        Page::Goal | Page::WebAddress | Page::Server | Page::HostCheck | Page::FirstAddress | Page::Done => return None,
         Page::Welcome => "azworkspace-ob-welcome-lead",
-        Page::Goal => "azworkspace-ob-goal-lead",
         Page::Storage => "azworkspace-ob-storage-lead",
-        Page::WebAddress => "azworkspace-ob-address-lead",
-        Page::Server => "azworkspace-ob-server-lead",
         Page::Key => "azworkspace-ob-key-lead",
         Page::Fingerprint => "azworkspace-ob-fingerprint-lead",
-        Page::HostCheck => "azworkspace-ob-hostcheck-lead",
         Page::Install => "azworkspace-ob-install-lead",
         Page::DnsLines => "azworkspace-ob-dns-lead",
         Page::Waiting => "azworkspace-ob-waiting-lead",
-        Page::FirstAddress => "azworkspace-ob-first-lead",
-        Page::Done => "azworkspace-ob-done-lead",
-    }
+    })
 }
 
 /// The key of the name of a chapter of the left rail.

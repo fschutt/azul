@@ -162,8 +162,8 @@ fn page_of(m: &Manager, app: &RefAny, page: Page) -> Dom {
     let mut children = vec![
         muted(&t_args("azworkspace-ob-step", &[("n", Arg::from(page.number())), ("of", Arg::from(Page::ALL.len()))])),
         pieces::block("font-size: 24px; font-weight: bold;", pieces::text(t(ws_onboard::title(page)))).with_id("workspace-ob-title"),
-        plain(&t(ws_onboard::lead(page))),
     ];
+    children.extend(ws_onboard::lead(page).map(|key| plain(&t(key))));
     children.extend(content(m, app, page));
     if let Some(line) = notice_line(ws) {
         children.push(line);

@@ -177,8 +177,7 @@ fn new_form(st: &NetworksUi, f: &Facts<'_>, app: &RefAny, kind: NetworkKind) -> 
 /// The servers that could join, and the ones that need their program first.
 fn add_server(model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
     let program = model.network(id).map_or(Program::Azproxy, |n| n.kind.program());
-    let mut rows = vec![muted(&t_args("azworkspace-networks-add-note", &[("program", Arg::from(program.bin()))]))];
-    rows.extend(said_words(f.notice));
+    let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
     let candidates = model.network_candidates(id);
     if candidates.is_empty() {
         rows.push(muted(&t("azworkspace-networks-add-none")).with_id("workspace-network-add-none"));

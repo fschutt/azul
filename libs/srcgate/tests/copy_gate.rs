@@ -72,7 +72,7 @@ static EXPLAINERS: &[(&str, usize)] = &[
     ("apps/tasks", 2),
     ("apps/term", 1),
     ("apps/videocut", 3),
-    ("apps/workspace", 103),
+    ("apps/workspace", 101),
     ("apps/writer", 1),
     ("examples/azul-widgets", 1),
     ("libs/appkit", 9),
