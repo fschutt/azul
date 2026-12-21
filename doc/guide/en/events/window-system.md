@@ -101,7 +101,7 @@ Check `Capability` permissions before calling gated device APIs:
 
 ```rust,ignore
 match info.get_permission_status(Capability::Geolocation) {
-    PermissionState::Granted => { /* ... */ }
+    PermissionState::Granted(_) => { /* ... */ }
     _ => { /* ask, or degrade */ }
 }
 ```
