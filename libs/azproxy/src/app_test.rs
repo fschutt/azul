@@ -709,6 +709,9 @@ fn the_source_of_an_app_is_no_answer_whatever_the_head_is() {
         // What is passed on has the one slash that was judged: `//a/xmlrpc.php/x` is the host a for a router that takes the address apart.
         assert!(ask(&format!("GET //a/xmlrpc.php/x?y=//z HTTP/1.1\r\n{host}Connection: close\r\n\r\n")).ends_with("app says hi"));
         assert!(fake.seen()[1].starts_with("GET /a/xmlrpc.php/x?y=//z "), "{:?}", fake.seen());
+        // Up to the `#`: a router that cuts at the `?` only would judge `/static/a.css` where PHP runs `/up/a.php`.
+        assert!(ask(&format!("GET /up/a.php#/../../static/a.css?x=1 HTTP/1.1\r\n{host}Connection: close\r\n\r\n")).ends_with("app says hi"));
+        assert!(fake.seen()[2].starts_with("GET /up/a.php "), "{:?}", fake.seen());
     });
 }
 
@@ -723,10 +726,12 @@ fn the_rules_of_the_version_that_answers_hold_and_not_only_those_of_the_live_one
     shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), split: Some(crate::rollout::Split { new, old, percent: 100 }), ..crate::rollout::Picture::default() });
     with_server(&dir, shared, |ask, fake| {
         for path in ["/inc/x.php", "/setup.php"] {
-            for method in ["GET", "HEAD", "POST"] {
+            for (method, status) in [("GET", 403), ("HEAD", 403), ("POST", 405)] {
                 let answer = ask(&format!("{method} {path} HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
-                assert!(answer.starts_with("HTTP/1.1 403"), "{method} {path}: {answer}");
+                assert!(answer.starts_with(&format!("HTTP/1.1 {status}")), "{method} {path}: {answer}");
                 assert!(method != "HEAD" || answer.ends_with("\r\n\r\n"), "{answer}");
+                // The refusal is one of a share: it is private to the visitor, who gets the cookie of the share with it.
+                assert!(method == "POST" || (answer.contains("\r\nSet-Cookie: azp-bucket=") && (answer.contains("private") || answer.contains("no-store"))), "{answer}");
             }
         }
         assert!(fake.seen().is_empty(), "{:?}", fake.seen());
@@ -743,4 +748,65 @@ fn an_answer_is_a_failure_of_the_version_only_when_it_is_its_own() {
     assert_eq!(of(503, true, true), Fault::Runner, "it starts, or it has ended");
     assert_eq!(of(503, false, true), Fault::None, "the visitor left in the middle of the body");
     assert_eq!(of(413, false, true), Fault::None);
+}
+
+/// A site of plain pages gets its first version with an app: a visitor of the share and the holder of a preview link reach the app (the
+/// installer of WordPress is behind such a link), everybody else gets the pages.
+#[test]
+fn an_app_behind_plain_pages_is_reached_by_its_share_and_by_a_preview_link() {
+    let dir = TempDir::new("app-first");
+    let keys = keyset();
+    let (bytes, _) = container_with(&keys, &crate::fixtures::authored(""), SITE, 1, &[("index.html", b"plain page"), ("setup.php", b"SOURCE")]);
+    let folder = store_of(&dir).versions_dir().join("1-test");
+    crate::fixtures::decode(&open(bytes, &keys), &folder).unwrap();
+    let plain = Arc::new(Site::load(&folder).unwrap());
+    let text = wasix_text().replace("deny = [\"/xmlrpc.php\"]", "deny = [\"/xmlrpc.php\"]\npreview_only = [\"/setup.php\"]");
+    let app = Arc::new(with_scripts(&dir, 2, &text));
+    let request = |path: &str, cookie: &str| format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\n{cookie}Connection: close\r\n\r\n");
+
+    let shared = Shared::new(None);
+    shared.set_arc(Arc::clone(&plain));
+    let preview = crate::rollout::Preview { token: crate::plan::token_hash(HOST, "tok1"), until: 1_800_000_100, site: Arc::clone(&app) };
+    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), previews: vec![preview], ..crate::rollout::Picture::default() });
+    with_server(&dir, shared, |ask, fake| {
+        let owner = "Cookie: azp-preview=tok1\r\n";
+        for path in ["/", "/setup.php"] {
+            let answer = ask(&request(path, owner));
+            assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("app says hi"), "{path}: {answer}");
+        }
+        assert_eq!(fake.seen().len(), 2, "{:?}", fake.seen());
+        assert!(fake.seen()[1].contains("version=2"), "{:?}", fake.seen());
+        assert!(ask(&request("/", "")).ends_with("plain page"));
+        assert!(ask(&request("/xmlrpc.php", owner)).starts_with("HTTP/1.1 403"));
+        let link = ask(&request("/?azp-preview=tok1", ""));
+        assert!(link.starts_with("HTTP/1.1 302") && link.contains("Set-Cookie: azp-preview=tok1"), "{link}");
+        assert_eq!(fake.seen().len(), 2, "{:?}", fake.seen());
+    });
+
+    let dir = TempDir::new("app-first-share");
+    store_of(&dir);
+    let shared = Shared::new(None);
+    shared.set_arc(Arc::clone(&plain));
+    shared.set_picture(crate::rollout::Picture { host: HOST.to_string(), split: Some(crate::rollout::Split { new: app, old: plain, percent: 50 }), ..crate::rollout::Picture::default() });
+    with_server(&dir, shared, |ask, _| {
+        let mut seen = std::collections::BTreeSet::new();
+        for n in 0..60 {
+            let answer = ask(&request("/", &format!("User-Agent: visitor {n}\r\n")));
+            assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+            seen.insert(answer.rsplit("\r\n").next().unwrap().to_string());
+        }
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["app says hi", "plain page"]);
+    });
+}
+
+#[test]
+fn a_page_for_an_error_that_is_a_script_is_not_sent() {
+    let dir = TempDir::new("app-error-page");
+    let text = wasix_text().replace("deny = [\"/xmlrpc.php\"]", "error_403 = \"/config/mail.php\"\nerror_503 = \"/index.php\"\ndeny = [\"/xmlrpc.php\"]");
+    let site = with_scripts(&dir, 1, &text);
+    assert!(error_page(&site).is_none());
+    with_server(&dir, Shared::new(Some(site)), |ask, _| {
+        let answer = ask(&format!("GET /xmlrpc.php HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n"));
+        assert!(answer.starts_with("HTTP/1.1 403") && !answer.contains("SOURCE"), "{answer}");
+    });
 }
