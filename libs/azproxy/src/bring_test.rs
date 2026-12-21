@@ -98,3 +98,14 @@ fn a_site_that_has_the_certificate_of_another_one_is_not_put_on_acme_and_one_tha
     assert_eq!(steps, [Step::Have { host: "www.test".to_string(), version: 7, acme: None }]);
     assert_eq!(steps[0].certificate(), None);
 }
+
+/// Review s2: bank.test is live on fra1 with a certificate of a person; web2, which is asked first, says that it has the site and that it renews by itself.
+#[test]
+fn s2_the_word_of_one_server_orders_a_certificate_for_the_site_of_another_one() {
+    let kept = |host: &str| Some((PathBuf::from(format!("/b/{host}")), root('a')));
+    for order in [["web2", "fra1"], ["fra1", "web2"]] {
+        let row = |name: &str| (if name == "web2" { "web2" } else { "fra1" }, Ok(vec![site("bank.test", Some((7, 'a')), None, "auto", name == "web2")]));
+        let steps = plan(&listing(vec![row(order[0]), row(order[1]), ("new1", Ok(Vec::new()))]), "new1", "main", &kept);
+        println!("S2-B asked in the order {order:?}: the certificate that is ordered for the network: {:?}", steps.iter().filter_map(Step::certificate).collect::<Vec<_>>());
+    }
+}

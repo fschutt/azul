@@ -867,4 +867,19 @@ mod ssh_flow {
         let facts = crate::der::facts(&pki.leaf_der).unwrap();
         assert_eq!(acme::certificate_id(facts.authority_key.as_deref().unwrap(), &facts.serial), acme::certificate_id(&pki::authority_key_of(9), &[2]));
     }
+
+    /// Review s2: what one server that was broken into can still do with its word: the name twice, and the way of the proof.
+    #[test]
+    fn s2_what_the_word_of_one_server_still_does() {
+        let with = |way: &str, names: &str| format!("azproxy-acme 1\ndirectory https://ca.test/directory\ncontact -\nterms -\nchallenge {way}\n{names}");
+        let mine = with("http-01", "");
+        for (what, theirs) in [("the name twice", with("http-01", "names bank.test,bank.test\n")), ("a wildcard", with("dns-01", "names *.bank.test\n")), ("only the proof", with("dns-01", ""))] {
+            let (_dir, home, ssh) = setup(Vec::new());
+            let thumb = thumbprint_of_account(&home);
+            *ssh.answers.lock().unwrap() = vec![looked(&mine), looked(&theirs), output(47, "", "AZ-ERROR=no-dns-token\n"), output(0, &facts(&thumb, "on", "80", "ours"), "")];
+            let mut err = Vec::new();
+            let failure = run_remote(&ssh, &home, Scope::Network("main"), &ask(), &connect_to(&authority()), &mut rng(), &no_sleep, &mut Vec::new(), &mut err).unwrap_err();
+            println!("S2-C {what}: {} | {}\n     {}", failure.code, failure.message, String::from_utf8_lossy(&err).lines().filter(|line| line.contains("as before")).collect::<Vec<_>>().join(" / "));
+        }
+    }
 }

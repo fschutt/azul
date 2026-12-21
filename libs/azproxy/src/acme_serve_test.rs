@@ -1204,3 +1204,19 @@ fn a_site_that_is_kept_by_acme_takes_a_certificate_of_a_person_and_no_hand_made_
     pass_dns(&proxy, &authority, NOW + 70, 3);
     assert_eq!(std::fs::read(site.bundle_file()).unwrap(), mine, "a request from before is over: the person put another one there");
 }
+
+/// Review s2: `renew-days` (0 to 90) is longer than the certificate lives: 64 days from 2027-02-10, 45 from 2028-02-16.
+#[test]
+fn s2_renew_days_longer_than_the_certificate_lives() {
+    for (life, renew_days) in [(90, 90), (64, 90), (64, 78), (45, 60), (16, 30)] {
+        let dir = TempDir::new("azproxy-acme-serve");
+        let proxy = server(&dir, "one");
+        let authority = authority_of(&[&proxy]);
+        authority.with(|state| state.valid = (NOW - 3600, NOW - 3600 + life * DAY));
+        let limits = Limits { renew_days, ..Limits::default() };
+        for step in 0..6 {
+            pass(&proxy, &authority, &limits, NOW + 10 * step, 1);
+        }
+        println!("S2-A lifetime {life}, renew-days {renew_days}: {} orders in 50 seconds", orders(&authority));
+    }
+}
