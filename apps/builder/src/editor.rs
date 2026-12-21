@@ -22,6 +22,15 @@ pub enum Outcome {
     NoServer,
 }
 
+/// The words of the button that copies the link: what it does, then that it did.
+pub const fn copy_label(copied: bool) -> &'static str {
+    if copied {
+        "Link copied"
+    } else {
+        "Copy link"
+    }
+}
+
 /// The words of a window that tells the user something.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {

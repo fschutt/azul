@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use super::{start, Outcome};
+use super::{copy_label, start, Outcome};
 
 const ADDRESS: &str = "http://127.0.0.1:41000/?key=0123456789abcdef0123456789abcdef";
 
@@ -40,4 +40,10 @@ fn a_library_without_the_debug_server_is_said_in_plain_words_and_never_opens_the
 fn a_terminal_gets_the_address_whether_or_not_the_browser_opened() {
     assert_eq!(Outcome::Opened(ADDRESS.to_string()).line(), Some(format!("AzBuilder editor: {ADDRESS}")));
     assert_eq!(Outcome::NoBrowser(ADDRESS.to_string()).line(), Some(format!("AzBuilder editor: {ADDRESS}")));
+}
+
+#[test]
+fn the_copy_button_says_that_the_link_was_copied() {
+    assert_eq!(copy_label(false), "Copy link");
+    assert_eq!(copy_label(true), "Link copied");
 }

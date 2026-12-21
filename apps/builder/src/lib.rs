@@ -29,6 +29,8 @@ use editor::Notice;
 struct Builder {
     /// What the start has to say (`editor::Outcome::notice`); `None` while nothing does.
     notice: Option<Notice>,
+    /// The link was copied: the button says so.
+    copied: bool,
 }
 
 /// The canvas: an empty body (see the module documentation).
@@ -87,7 +89,10 @@ fn open_in_browser(address: &str) -> bool {
 /// The window that tells the user what the start found (`editor::Outcome::notice`): a few lines, the
 /// address to copy when there is one, and the button that copies it.
 extern "C" fn notice_layout(mut data: RefAny, _: LayoutCallbackInfo) -> Dom {
-    let Some(notice) = data.downcast_ref::<Builder>().and_then(|b| b.notice.clone()) else {
+    let Some((notice, copied)) = data
+        .downcast_ref::<Builder>()
+        .and_then(|b| b.notice.clone().map(|notice| (notice, b.copied)))
+    else {
         return Dom::create_body();
     };
     let mut body = Dom::create_body()
@@ -102,7 +107,7 @@ extern "C" fn notice_layout(mut data: RefAny, _: LayoutCallbackInfo) -> Dom {
     }
     let mut buttons = Dom::create_div().with_css("display: flex; flex-direction: row;");
     if notice.address.is_some() {
-        let mut copy = Button::create("Copy link");
+        let mut copy = Button::create(editor::copy_label(copied));
         copy.set_on_click(data.clone(), on_copy);
         buttons = buttons.with_child(copy.dom().with_css("margin-right: 8px;"));
     }
@@ -113,13 +118,15 @@ extern "C" fn notice_layout(mut data: RefAny, _: LayoutCallbackInfo) -> Dom {
 
 /// The copy button: the address on the clipboard.
 extern "C" fn on_copy(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    let address = data
-        .downcast_ref::<Builder>()
-        .and_then(|b| b.notice.as_ref().and_then(|n| n.address.clone()));
-    if let Some(address) = address {
-        info.set_clipboard_content(plain_text(&address));
-    }
-    Update::DoNothing
+    let Some(mut builder) = data.downcast_mut::<Builder>() else {
+        return Update::DoNothing;
+    };
+    let Some(address) = builder.notice.as_ref().and_then(|n| n.address.clone()) else {
+        return Update::DoNothing;
+    };
+    builder.copied = true;
+    info.set_clipboard_content(plain_text(&address));
+    Update::RefreshDom
 }
 
 /// The close button: this window goes, the canvas stays.
