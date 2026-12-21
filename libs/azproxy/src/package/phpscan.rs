@@ -63,7 +63,7 @@ static OPS: [&str; 30] = [
 /// Reads a file. `short_tags`: whether `<?` opens PHP (the setting `short_open_tag`).
 #[must_use]
 pub fn lex(bytes: &[u8], short_tags: bool) -> Lexed {
-    let mut lexer = Lexer { bytes, at: 0, line: 1, out: Lexed::default(), short_tags, full: false };
+    let mut lexer = Lexer { bytes, at: 0, line: 1, out: Lexed::default(), short_tags, full: false, round: 0 };
     lexer.run();
     lexer.out
 }
@@ -72,7 +72,7 @@ pub fn lex(bytes: &[u8], short_tags: bool) -> Lexed {
 /// inside strings is listed.
 #[must_use]
 pub fn lex_full(bytes: &[u8], short_tags: bool) -> Lexed {
-    let mut lexer = Lexer { bytes, at: 0, line: 1, out: Lexed::default(), short_tags, full: true };
+    let mut lexer = Lexer { bytes, at: 0, line: 1, out: Lexed::default(), short_tags, full: true, round: 0 };
     lexer.run();
     lexer.out
 }
@@ -80,7 +80,7 @@ pub fn lex_full(bytes: &[u8], short_tags: bool) -> Lexed {
 /// The tokens of a piece of code without its open tag (a span of [`Lexed::inner`]), from the start of `bytes`.
 #[must_use]
 pub fn lex_code(bytes: &[u8]) -> Lexed {
-    let mut lexer = Lexer { bytes, at: 0, line: 1, out: Lexed::default(), short_tags: false, full: true };
+    let mut lexer = Lexer { bytes, at: 0, line: 1, out: Lexed::default(), short_tags: false, full: true, round: 0 };
     lexer.php();
     lexer.out
 }
@@ -99,6 +99,8 @@ struct Lexer<'a> {
     out: Lexed,
     short_tags: bool,
     full: bool,
+    /// How many round brackets are open.
+    round: usize,
 }
 
 fn is_ident_start(byte: u8) -> bool {
@@ -182,7 +184,7 @@ impl<'a> Lexer<'a> {
                     return self.push(Tok::Close, start, line);
                 }
                 b'#' if self.full && self.peek(1) == Some(b'[') => {
-                    if is_attribute(self.bytes, self.at) {
+                    if is_attribute(self.bytes, self.at, self.round > 0) {
                         // Its brackets and words are code.
                         self.advance(1);
                     } else {
@@ -257,6 +259,11 @@ impl<'a> Lexer<'a> {
                         Some(op) => {
                             self.advance(op.len());
                             let op = if op == "?->" { "->" } else { op };
+                            match op {
+                                "(" => self.round += 1,
+                                ")" => self.round = self.round.saturating_sub(1),
+                                _ => {}
+                            }
                             if !self.push(Tok::Op(op), start, line) {
                                 return false;
                             }
@@ -404,7 +411,8 @@ impl<'a> Lexer<'a> {
 
 /// Whether `#[` at `at` starts an attribute of PHP 8: a name, brackets that close, and a declaration (or one more attribute) after them.
 /// Else it is a comment of old code, `#[2005-01-01] changed`.
-fn is_attribute(bytes: &[u8], at: usize) -> bool {
+/// `in_list`: round brackets are open, so it may be before a parameter.
+fn is_attribute(bytes: &[u8], at: usize, in_list: bool) -> bool {
     let after = |mut cursor: usize| {
         while bytes.get(cursor).is_some_and(u8::is_ascii_whitespace) {
             cursor += 1;
@@ -454,9 +462,9 @@ fn is_attribute(bytes: &[u8], at: usize) -> bool {
     let rest = &bytes[next.min(bytes.len())..];
     let word: Vec<u8> = rest.iter().take(16).take_while(|&&byte| is_ident_byte(byte)).map(u8::to_ascii_lowercase).collect();
     static DECLARES: [&[u8]; 15] = [b"class", b"function", b"fn", b"abstract", b"final", b"public", b"protected", b"private", b"static", b"readonly", b"enum", b"interface", b"trait", b"const", b"case"];
-    // In the list of parameters a type or the variable comes next; a comment of old code ends at its line.
-    let one_line = !bytes[at..cursor.min(bytes.len())].contains(&b'\n') && bytes[cursor.min(bytes.len())..next.min(bytes.len())].contains(&b'\n');
-    DECLARES.contains(&word.as_slice()) || rest.starts_with(b"#[") || (cursor < last && !one_line && (rest.starts_with(b"$") || rest.starts_with(b"?") || rest.starts_with(b"\\") || !word.is_empty()))
+    // Before a parameter comes its type or its variable; the name of a class starts with a capital letter there, a word of a comment seldom.
+    let before_parameter = in_list && (bytes[first] == b'\\' || bytes[first].is_ascii_uppercase()) && (rest.starts_with(b"$") || rest.starts_with(b"?") || rest.starts_with(b"&") || rest.starts_with(b"\\") || rest.starts_with(b"...") || !word.is_empty());
+    cursor < last && (DECLARES.contains(&word.as_slice()) || rest.starts_with(b"#[") || before_parameter)
 }
 
 /// The longest code inside a string that is read.

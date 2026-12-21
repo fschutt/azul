@@ -231,7 +231,13 @@ fn the_lexer_finds_what_the_tokenizer_of_php_finds() {
     let mut wrong = Vec::new();
     for (file, theirs) in files.iter().zip(theirs.lines()) {
         let source = std::fs::read(file).unwrap();
-        let ours: Vec<String> = lex_full(&source, true)
+        let lexed = lex_full(&source, true);
+        if !lexed.old_comments.is_empty() {
+            // PHP 8 reads an attribute where an old comment is: here its reading is the wrong one, and the rewrite mends it.
+            eprintln!("not compared, it has a comment that starts with #[: {}", file.display());
+            continue;
+        }
+        let ours: Vec<String> = lexed
             .tokens
             .iter()
             .filter_map(|token| {
