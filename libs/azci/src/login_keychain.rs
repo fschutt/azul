@@ -6,8 +6,11 @@
 //! Apple's own tool (`azul_storage::security_tool`), which stays the same. An azci that gets a certificate one day finds the entries of
 //! the time before through the tool ([`OwnThenTool`]).
 //!
-//! No operation shows a dialog: the ones of this process switch them off for their time and answer `Denied` instead, and the tool is not
-//! started while the keychain is locked ([`is_open`]).
+//! The operations of this process show no dialog: they switch them off for their time and answer `Denied` instead. The tool is not started while
+//! the keychain is locked ([`is_open`]). One dialog is left: the tool asks the person for an entry that a signed azci made, when an azci without a
+//! certificate wants it, and is ended after ten seconds.
+//!
+//! Every operation names the login keychain by its file.
 
 use std::sync::Arc;
 #[cfg(target_os = "macos")]
@@ -25,10 +28,7 @@ use azul_storage::{
     lock::HeldLock,
 };
 #[cfg(target_os = "macos")]
-use security_framework::{
-    os::macos::keychain::SecKeychain,
-    passwords::{delete_generic_password, get_generic_password, set_generic_password},
-};
+use security_framework::os::macos::keychain::SecKeychain;
 
 /// There is no such entry (`errSecItemNotFound`).
 const NOT_FOUND: i32 = -25300;
@@ -112,25 +112,56 @@ pub fn signed_by_a_developer() -> bool {
 #[cfg(target_os = "macos")]
 static TURN: Mutex<()> = Mutex::new(());
 
-/// Whether the login keychain is open: a small entry goes in and out again, with the dialogs off. Its name is new each time, because an
-/// entry of another build would be refused for that reason.
+/// The login keychain of this user by its file, never the default one: a signing step of a build changes the default.
 #[cfg(target_os = "macos")]
-pub fn is_open() -> bool {
-    let probe = LoginKeychain::new("io.azlin.azci");
+fn login_keychain() -> Result<SecKeychain, KeyringError> {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).ok_or(KeyringError::Unavailable)?;
+    let file = azul_storage::security_tool::login_keychain_of(std::path::Path::new(&home));
+    if !file.is_file() {
+        return Err(KeyringError::Unavailable);
+    }
+    SecKeychain::open(&file).map_err(|_| KeyringError::Unavailable)
+}
+
+/// Runs `op` on the login keychain with the dialogs of this process off. The inner error is the answer of the system.
+#[cfg(target_os = "macos")]
+fn quietly<T>(op: impl FnOnce(&SecKeychain) -> Result<T, security_framework::base::Error>) -> Result<Result<T, i32>, KeyringError> {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    // On again when this value is dropped, before the turn passes. A dialog that cannot be switched off is one that would be shown.
+    let _dialogs_off = SecKeychain::disable_user_interaction().map_err(|_| KeyringError::Denied)?;
+    let keychain = login_keychain()?;
+    Ok(op(&keychain).map_err(|error| error.code()))
+}
+
+/// The entry belongs to another program: the keychain is open and refuses it (`errSecAuthFailed`). A locked one answers `errSecInteractionNotAllowed`.
+#[cfg(target_os = "macos")]
+const OF_ANOTHER_PROGRAM: i32 = -25293;
+
+/// Whether the login keychain is open, asked before the entry `key` of `service` is asked for through the tool. The entry itself tells it when it
+/// is there. Else a small entry goes in and out again; its name is new each time, because an entry of another build would be refused for that
+/// reason.
+#[cfg(target_os = "macos")]
+fn is_open(service: &str, key: &str) -> bool {
+    match quietly(|keychain| keychain.find_generic_password(service, key).map(|_| ())) {
+        Ok(Ok(()) | Err(OF_ANOTHER_PROGRAM)) => return true,
+        Ok(Err(_)) => {}
+        Err(_) => return false,
+    }
     let moment = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
     let name = format!("open/{}-{moment}", std::process::id());
-    let open = probe.set(&name, "open").is_ok();
-    if open {
-        let _ = probe.delete(&name);
-    }
-    open
+    let went_in = quietly(|keychain| {
+        keychain.add_generic_password("io.azlin.azci", &name, b"open")?;
+        keychain.find_generic_password("io.azlin.azci", &name).map(|(_, entry)| entry.delete())
+    });
+    matches!(went_in, Ok(Ok(())))
 }
 
 /// The keyring for the keys of a machine in the service `service`.
 #[cfg(target_os = "macos")]
 pub fn machine_keys(service: &str) -> Arc<dyn KeyringStore> {
     let once = std::sync::OnceLock::new();
-    let tool = Arc::new(SecurityTool::new(service, Arc::new(move || *once.get_or_init(is_open))));
+    let of = service.to_string();
+    let tool = Arc::new(SecurityTool::new(service, Arc::new(move |key: &str| *once.get_or_init(|| is_open(&of, key)))));
     if signed_by_a_developer() {
         Arc::new(OwnThenTool { own: Arc::new(LoginKeychain::new(service)), tool })
     } else {
@@ -150,13 +181,11 @@ impl LoginKeychain {
         LoginKeychain { service: service.to_string() }
     }
 
-    fn run<T>(&self, op: impl FnOnce() -> Result<T, security_framework::base::Error>) -> Result<Option<T>, KeyringError> {
-        let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-        // On again when this value is dropped, before the turn passes. A dialog that cannot be switched off is one that would be shown.
-        let _dialogs_off = SecKeychain::disable_user_interaction().map_err(|_| KeyringError::Denied)?;
-        match op() {
+    /// What `op` gives; `None`: there is no such entry.
+    fn run<T>(&self, op: impl FnOnce(&SecKeychain) -> Result<T, security_framework::base::Error>) -> Result<Option<T>, KeyringError> {
+        match quietly(op)? {
             Ok(done) => Ok(Some(done)),
-            Err(error) => meaning(error.code()).map_or(Ok(None), Err),
+            Err(status) => meaning(status).map_or(Ok(None), Err),
         }
     }
 }
@@ -164,19 +193,24 @@ impl LoginKeychain {
 #[cfg(target_os = "macos")]
 impl KeyringStore for LoginKeychain {
     fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        match self.run(|| get_generic_password(&self.service, key))? {
+        match self.run(|keychain| keychain.find_generic_password(&self.service, key).map(|(secret, _)| secret.to_vec()))? {
             None => Ok(None),
             Some(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| KeyringError::Failed("the entry is not text".to_string())),
         }
     }
 
     fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
-        self.run(|| set_generic_password(&self.service, key, secret.as_bytes()))?
+        self.run(|keychain| keychain.set_generic_password(&self.service, key, secret.as_bytes()))?
             .ok_or_else(|| KeyringError::Failed("the login keychain did not take the entry".to_string()))
     }
 
     fn delete(&self, key: &str) -> Result<(), KeyringError> {
-        self.run(|| delete_generic_password(&self.service, key)).map(|_| ())
+        self.run(|keychain| keychain.find_generic_password(&self.service, key).map(|(_, entry)| entry.delete()))?;
+        // the call that deletes says nothing: whether the entry is gone does
+        match self.get(key)? {
+            None => Ok(()),
+            Some(_) => Err(KeyringError::Failed("the login keychain keeps the entry".to_string())),
+        }
     }
 
     fn protection(&self) -> Protection {

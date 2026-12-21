@@ -96,7 +96,12 @@ pub fn state(home: &Home) -> Option<(&'static str, String)> {
 /// The key at `path`; a key file moves into the keyring when `home` says so.
 pub fn load(home: &Home, path: &Path, check: key_file::Check<'_>) -> Result<Option<SecretText>, String> {
     let read = if home.moves_keys() { key_file::load } else { key_file::load_in_place };
-    let Some(loaded) = read(home.keyring(), path, check).map_err(s)? else { return Ok(None) };
+    let loaded = read(home.keyring(), path, check).map_err(|why| match why {
+        // over ssh, for example: the way out is one command at the desk
+        KeyFileError::Keyring { why: Reason::Refused, .. } => format!("{why}; `azci set keys file` in a session at this computer puts it back into its file"),
+        why => why.to_string(),
+    })?;
+    let Some(loaded) = loaded else { return Ok(None) };
     if let (true, Kept::File(why @ (Reason::Refused | Reason::Failed(_)))) = (home.moves_keys(), &loaded.kept) {
         eprintln!("{}", stays_in_file(path, why));
     }

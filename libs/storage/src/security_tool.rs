@@ -10,13 +10,17 @@
 //!
 //! The secret goes to the tool over its standard input, as a line of its interactive mode, and comes back over its standard output. It is in no
 //! argument, no variable of the environment and no message. The tool starts at its fixed path with an empty environment (its home folder
-//! excepted, which leads it to the keychain). It gets [`DEADLINE`] to answer; one that shows a dialog is ended then and counts as a refusal. A
-//! keychain that is locked is not asked at all ([`SecurityTool::new`]).
+//! excepted). It gets [`DEADLINE`] to answer; one that shows a dialog is ended then and counts as a refusal. A keychain that is locked is not
+//! asked at all ([`SecurityTool::new`]).
+//!
+//! Every call names the login keychain by its file ([`login_keychain_of`]). Without a name the tool writes into the default keychain and
+//! searches the user's list of keychains, and a signing step of a build changes both: the key would go into a temporary keychain that the
+//! build deletes afterwards, or would not be found any more.
 
 use std::{
     ffi::OsString,
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Arc,
     time::{Duration, Instant},
@@ -40,12 +44,29 @@ pub struct SecurityTool {
     /// The program, and in a test the script it runs.
     command: Vec<OsString>,
     home: Option<PathBuf>,
+    /// The file of the login keychain.
+    keychain: Option<PathBuf>,
     service: String,
     deadline: Duration,
     /// The entries are held in every process of this user. A test holds them in its own process and writes no lock into the folder of the user.
     held_everywhere: bool,
-    /// Whether the keychain is open, asked without a dialog.
-    is_open: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Whether the keychain is open, asked without a dialog, before the entry of this name is asked for.
+    is_open: IsOpen,
+}
+
+/// Says whether the login keychain is open, for the entry of the name it gets.
+pub type IsOpen = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The file of the login keychain in the home folder `home`.
+#[must_use]
+pub fn login_keychain_of(home: &Path) -> PathBuf {
+    home.join("Library/Keychains/login.keychain-db")
+}
+
+/// `path` as one word of the interactive mode: in quotes, because a home folder may have a blank in its name. `None`: it has a character that
+/// ends the word or the line.
+fn quoted(path: &str) -> Option<String> {
+    (!path.contains(['"', '\\']) && !path.chars().any(char::is_control)).then(|| format!("\"{path}\""))
 }
 
 /// What the tool said.
@@ -93,10 +114,12 @@ impl SecurityTool {
     /// The entries of `service`. `is_open` says whether the login keychain is open without showing a dialog: a locked one would make the tool
     /// ask for the password.
     #[must_use]
-    pub fn new(service: &str, is_open: Arc<dyn Fn() -> bool + Send + Sync>) -> SecurityTool {
+    pub fn new(service: &str, is_open: IsOpen) -> SecurityTool {
+        let home = std::env::var_os("HOME").filter(|home| !home.is_empty()).map(PathBuf::from);
         SecurityTool {
             command: vec![PROGRAM.into()],
-            home: std::env::var_os("HOME").map(PathBuf::from),
+            keychain: home.as_deref().map(login_keychain_of),
+            home,
             service: service.to_string(),
             deadline: DEADLINE,
             held_everywhere: true,
@@ -104,12 +127,16 @@ impl SecurityTool {
         }
     }
 
-    fn check(&self, key: &str) -> Result<(), KeyringError> {
+    /// Whether the entry `key` can be asked for: the file of the login keychain as text.
+    fn check(&self, key: &str) -> Result<&str, KeyringError> {
         if !plain(&self.service) || !plain(key) {
             return Err(KeyringError::Failed(String::from("the name of the entry has characters that the login keychain is not asked with")));
         }
-        if (self.is_open)() {
-            Ok(())
+        // a keychain that is not there is no keychain with nothing in it, which is what the tool would say
+        let keychain = self.keychain.as_deref().filter(|file| file.is_file()).ok_or(KeyringError::Unavailable)?;
+        let keychain = keychain.to_str().ok_or(KeyringError::Unavailable)?;
+        if (self.is_open)(key) {
+            Ok(keychain)
         } else {
             Err(KeyringError::Denied)
         }
@@ -162,8 +189,8 @@ fn wait(child: &mut Child, deadline: Duration) -> Option<Option<i32>> {
 
 impl KeyringStore for SecurityTool {
     fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
-        self.check(key)?;
-        match self.run(&["find-generic-password", "-s", &self.service, "-a", key, "-w"], b"")? {
+        let keychain = self.check(key)?;
+        match self.run(&["find-generic-password", "-s", &self.service, "-a", key, "-w", keychain], b"")? {
             Said::Done(answer) => text_of(&answer)
                 .map(|text| Some(text.to_string()))
                 .ok_or_else(|| KeyringError::Failed(String::from("the entry in the login keychain is not text"))),
@@ -172,11 +199,14 @@ impl KeyringStore for SecurityTool {
     }
 
     fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
-        self.check(key)?;
+        let keychain = self.check(key)?;
+        let keychain = quoted(keychain).ok_or(KeyringError::Unavailable)?;
         let digits = Zeroizing::new(azul_crypto::vectors::encode_hex(secret.as_bytes()));
-        let mut line = Zeroizing::new(String::with_capacity(MAX_LINE + digits.len()));
+        let mut line = Zeroizing::new(String::with_capacity(MAX_LINE + digits.len() + keychain.len()));
         line.push_str(&format!("add-generic-password -U -s {} -a {key} -X ", self.service));
         line.push_str(&digits);
+        line.push(' ');
+        line.push_str(&keychain);
         line.push('\n');
         if line.len() > MAX_LINE {
             return Err(KeyringError::Failed(String::from("the secret is longer than the login keychain is given")));
@@ -188,8 +218,8 @@ impl KeyringStore for SecurityTool {
     }
 
     fn delete(&self, key: &str) -> Result<(), KeyringError> {
-        self.check(key)?;
-        match self.run(&["delete-generic-password", "-s", &self.service, "-a", key], b"")? {
+        let keychain = self.check(key)?;
+        match self.run(&["delete-generic-password", "-s", &self.service, "-a", key, keychain], b"")? {
             Said::Done(_) => Ok(()),
             Said::Refused(code) => meaning(code).map_or(Ok(()), Err),
         }

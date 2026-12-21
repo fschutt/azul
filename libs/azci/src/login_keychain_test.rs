@@ -77,7 +77,7 @@ fn an_entry_goes_into_the_login_keychain_and_comes_back() {
 #[test]
 #[ignore = "writes one entry of its own service into the login keychain"]
 fn an_entry_goes_through_the_tool_and_comes_back() {
-    let tool = SecurityTool::new("io.azlin.azci-test", Arc::new(is_open));
+    let tool = SecurityTool::new("io.azlin.azci-test", Arc::new(|key: &str| is_open("io.azlin.azci-test", key)));
     let key = format!("test/{}", std::process::id());
     assert_eq!(tool.get(&key), Ok(None));
     for secret in ["azci-test 1\nkey=00ff\n", "plain"] {

@@ -37,6 +37,10 @@ impl KeyringStore for Forgetful {
     fn delete(&self, _key: &str) -> Result<(), KeyringError> {
         Ok(())
     }
+
+    fn protection(&self) -> Protection {
+        Protection::Os
+    }
 }
 
 fn home(dir: &TempDir) -> Home {
