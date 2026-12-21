@@ -1,8 +1,8 @@
 //! The login keychain of macOS for the azci without the window, which links no azul. The entries are the ones azul reads and writes:
 //! generic passwords with the namespace as the service and the entry name as the account.
 //!
-//! An entry belongs to the program that made it: macOS asks the person when another program, or another build of azci that is not
-//! signed by the same developer, reads it. A quiet keychain ([`crate::keychain::Dialogs::Never`]) switches the dialogs of this process off
+//! An entry belongs to the program that made it: macOS asks the person when another program, or another build of an azci without a
+//! certificate of Apple ([`signed_by_a_developer`]), reads it. A quiet keychain ([`crate::keychain::Dialogs::Never`]) switches the dialogs of this process off
 //! for the time of one operation and answers `Denied` instead.
 
 #[cfg(target_os = "macos")]
@@ -39,12 +39,21 @@ fn meaning(status: i32) -> Option<KeyringError> {
     }
 }
 
-/// Whether this program has the signature of a developer whom Apple knows. macOS takes the next version of such a program for the same one, and
-/// asks nobody when it reads an entry of the last version. An ad hoc signature is another one with each build.
+/// The signatures that macOS names by their team in the partition list of an entry (`teamid:`): the Mac App Store, Developer ID, and Apple's
+/// certificates for Mac development and distribution. The next version of such a program is the same one to macOS. Any other signature, an
+/// ad hoc one and one with a certificate of one's own, is named by the hash of the file (`cdhash:`), so each build is another program and
+/// the person is asked again. The rule is `partitionIdForProcess` in securityd/src/clientid.cpp of Apple's Security sources; the check of
+/// the list comes on top of the one of the designated requirement (`validatePartition`, securityd/src/acls.cpp).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const NAMED_BY_TEAM: &str = "anchor apple generic and (certificate leaf[field.1.2.840.113635.100.6.1.9] \
+    or (certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13]) \
+    or (certificate 1[field.1.2.840.113635.100.6.2.1] and (certificate leaf[field.1.2.840.113635.100.6.1.12] or certificate leaf[field.1.2.840.113635.100.6.1.7])))";
+
+/// Whether this program has such a signature.
 #[cfg(target_os = "macos")]
 pub fn signed_by_a_developer() -> bool {
     use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement};
-    let Ok(requirement) = "anchor apple generic".parse::<SecRequirement>() else { return false };
+    let Ok(requirement) = NAMED_BY_TEAM.parse::<SecRequirement>() else { return false };
     SecCode::for_self(Flags::NONE).and_then(|code| code.check_validity(Flags::NONE, &requirement)).is_ok()
 }
 

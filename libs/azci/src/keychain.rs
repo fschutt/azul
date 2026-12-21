@@ -165,7 +165,7 @@ pub const HAS_KEYRING: bool = cfg!(any(feature = "gui", target_os = "macos"));
 /// Why the keys of the machine do not go into the keyring by themselves; `None`: they do (`mesh/net/custody.rs`).
 #[cfg(all(feature = "mesh", target_os = "macos"))]
 pub fn not_by_itself() -> Option<&'static str> {
-    (!crate::login_keychain::signed_by_a_developer()).then_some("this azci has no signature of a developer, and macOS would ask again after each update")
+    (!crate::login_keychain::signed_by_a_developer()).then_some("this azci is not signed with a certificate of Apple, and macOS would ask again after each update")
 }
 
 #[cfg(all(feature = "mesh", not(target_os = "macos")))]

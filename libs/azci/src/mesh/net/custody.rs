@@ -4,8 +4,8 @@
 //! (`azul_storage::key_file`; items `mesh/node/<id>` and `mesh/owner/<id>`). `azci status` says where the key is and why.
 //!
 //! The keys go into the keyring when `azci set keys keyring` says so, or, without a word of the person, when every azci of this computer,
-//! this one and its next version, finds them there without asking: on macOS, for an azci with the signature of a developer. macOS ties an entry
-//! to the program that made it, and takes an azci without such a signature for another program after each update; it would show a dialog
+//! this one and its next version, finds them there without asking: on macOS, for an azci that is signed with a certificate of Apple. macOS ties an entry
+//! to the program that made it, and takes any other azci for another program after each update; it would show a dialog
 //! then, and the listener, which never shows one, would stop. The azci of the install script reaches no keyring on Linux and Windows.
 //!
 //! Whatever the setting says, nothing moves in a session over ssh and under sudo: nobody opens a keyring there, or it is the keyring of
