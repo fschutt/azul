@@ -210,7 +210,7 @@ fn place(ws: &Ws) -> String {
             .as_deref()
             .and_then(|id| ws.workspace.server(id))
             .map_or_else(|| t(ws.section.def().name), |server| server.name.clone()),
-        (section, View::Mailboxes | View::Servers | View::Domains | View::Apps | View::Storage) => t(section.def().name),
+        (section, View::Mailboxes | View::Servers | View::Domains | View::Fleet | View::Storage) => t(section.def().name),
         (_, view) => t(view.name()),
     }
 }

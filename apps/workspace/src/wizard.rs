@@ -609,7 +609,7 @@ fn pressed(m: &mut Manager, info: &mut CallbackInfo, app: &RefAny, press: Press)
             // the installed apps are the Updates section
             println!("AZWORKSPACE_FINISHED show_apps=true");
             m.install_open = false;
-            m.ws.open_section(crate::ws_nav::Section::Updates);
+            crate::ws_host_fleet::open_view(&mut m.ws, crate::ws_nav::View::Apps);
             println!("AZWORKSPACE_SCREEN apps");
         }
         Press::Cancel => cancel(m),

@@ -77,7 +77,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
 pub(crate) fn card_of(ws: &Ws, app: &RefAny, server: &Server) -> Dom {
     let pre = Pre::of(ws);
     let f = facts!(ws, pre, ws.view() == View::Servers);
-    ws_programs_ui::card_of(&ws.programs_ui, &ws.workspace, &f, app, server)
+    ws_programs_ui::card_of(&ws.programs_ui, &ws.workspace, &f, app, server, ws.fleet_ui.bare.contains(&server.id))
 }
 
 /// The title (a key) and the content of the sheet of an install.

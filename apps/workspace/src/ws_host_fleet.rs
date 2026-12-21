@@ -21,7 +21,8 @@ pub(crate) fn open(ws: &mut Ws) {
     open_view(ws, View::Fleet);
 }
 
-fn open_view(ws: &mut Ws, view: View) {
+/// Shows a view of the updates: the servers, the apps of this computer, or their channel.
+pub(crate) fn open_view(ws: &mut Ws, view: View) {
     ws.open_section(Section::Updates);
     ws.tab = ws.views().iter().position(|v| *v == view).unwrap_or(0);
 }
@@ -65,6 +66,13 @@ pub(crate) fn reduce(ws: &mut Ws, act: FleetAct, out: &mut Vec<Effect>) {
     if machine {
         ws.running += 1;
     }
+}
+
+/// The look for what a server runs already: the sign-in worked, and no program of it is known.
+pub(crate) fn find_job(ws: &Ws, server: &str) -> Option<WsJob> {
+    let pre = Pre::of(ws);
+    let f = facts!(ws, pre, false);
+    ws_fleet::find(&ws.workspace, &f, server).map(|job| WsJob::Fleet(Box::new(job)))
 }
 
 /// Puts an answer into the window.
