@@ -254,9 +254,9 @@ impl UidMaps {
         map.highest += 1;
         let modseq = map.highest;
         map.modseqs.insert(name.to_string(), (modseq, state.to_string()));
-        let snapshot = map.clone();
-        drop(maps);
-        self.save(mailbox, &snapshot);
+        // Saved before the lock goes: a save that waited behind a newer one would leave the older map in
+        // the file, and a restart would give its last UID to another message.
+        self.save(mailbox, map);
         Some(modseq)
     }
 
@@ -361,13 +361,16 @@ impl UidMaps {
             vanished_floor: map.vanished_floor,
         };
         if changed {
-            let snapshot = map.clone();
-            drop(maps);
-            self.save(mailbox, &snapshot);
+            // Before the lock goes, as in [`UidMaps::record`].
+            self.save(mailbox, map);
         }
         numbered
     }
 }
+
+#[cfg(test)]
+#[path = "uids_test.rs"]
+mod uids_test;
 
 #[cfg(test)]
 mod tests {
