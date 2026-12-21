@@ -26,7 +26,9 @@ fn a_new_server_is_set_up_with_the_address_closed() {
 fn a_look_says_it_and_changes_nothing_and_an_apply_closes_it() {
     let look = script(Mode::Check);
     assert!(look.contains("AZ-DRIFT=register:open"));
-    let done = &look[..look.find("with-certificate.ndjson").unwrap()];
+    // the text of the look and of the apply is the same script: a look ends before the first change
+    let done = &look[..look.find("REPAIRED=0").unwrap()];
+    assert!(look.contains("MODE=check\n") && done.trim_end().ends_with("fi"), "{done}");
     assert!(!done.contains("cli apply") && !done.contains("cli create"), "{done}");
     let apply = script(Mode::Apply);
     let done = &apply[..apply.find("with-certificate.ndjson").unwrap()];
