@@ -3760,6 +3760,39 @@
         ],
         "expect": "re2c 4.6"
       }
+    },
+    {
+      "name": "wasix-esbuild",
+      "version": "0.28.2",
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE.md": "b40ec5baec7bb34fa5b1c09521fa3cd52d5fad7adafed74932a2010d3612a681"
+        }
+      },
+      "needed_by": "JavaScript and TypeScript projects: esbuild bundles and minifies as a CI step in the engine",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/evanw/esbuild",
+        "ref": "v0.28.2",
+        "commit": "609683d892977362a0f99026cb74b96263d728a9"
+      },
+      "go": {
+        "package": "./cmd/esbuild",
+        "flags": [
+          "-ldflags=-s -w"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "/src/libs/azci-tools/worker/worker.mjs",
+          "--minify-whitespace",
+          "--outfile=/tmp/worker.js"
+        ],
+        "expect": "Done in",
+        "mount_source": true
+      }
     }
   ]
 }
