@@ -1493,7 +1493,7 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
 /// name of the network has to have.
 #[cfg(feature = "install")]
 #[allow(clippy::too_many_arguments)]
-fn network_changed(home: &Home, ssh: &CliSsh, env: &Env, network: &str, dns: &crate::steer::DnsAsk, token: Option<&azworkspace_core::stalwart_plan::Secret>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+fn network_changed(home: &Home, ssh: &dyn azworkspace_core::ssh::SshTransport, env: &Env, network: &str, dns: &crate::steer::DnsAsk, token: Option<&azworkspace_core::stalwart_plan::Secret>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let members = home.network(network)?;
     let resolve = env.resolve.unwrap_or(crate::mesh::system_resolve);
     let published = if members.members.is_empty() {
@@ -1512,6 +1512,42 @@ fn network_changed(home: &Home, ssh: &CliSsh, env: &Env, network: &str, dns: &cr
     let writer: Option<crate::steer::Writer<'_>> = if token.is_some() { Some(&mut write) } else { None };
     crate::steer::after_change(home, network, list, dns, writer, out)?;
     Ok(if published.is_some_and(|done| !done.failed.is_empty()) { exit::TRY_LATER } else { exit::OK })
+}
+
+/// `azproxy network ...`. The servers of a network know each other by the signed list, so a change of the members signs a new one and gives
+/// it to those that are in: a server that was taken out is refused by the others from then on, and one that was added is asked by them.
+#[cfg(feature = "install")]
+fn network_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    network_command_with(&CliSsh::of(env), parsed, env, out, err)
+}
+
+#[cfg(feature = "install")]
+fn network_command_with(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let home = home_of(env)?;
+    let name = match parsed.positionals.as_slice() {
+        [verb, name, ..] if matches!(verb.as_str(), "create" | "add" | "remove") => Some(name),
+        _ => None,
+    };
+    let status = networks::run(parsed, &home, out)?;
+    let Some(name) = name.filter(|_| status == exit::OK) else { return Ok(status) };
+    // Compared with the list that was signed last, not with the members before: a list that could not be signed the last time is made up for.
+    let mut members = home.network(name)?.members;
+    members.sort();
+    let signed: Vec<String> = crate::proxylist::saved(&home, name)?.map(|list| list.members.into_iter().map(|member| member.name).collect()).unwrap_or_default();
+    if members == signed {
+        return Ok(status);
+    }
+    let done = network_changed(&home, ssh, env, name, &crate::steer::DnsAsk::default(), None, out, err);
+    if let (Err(_), Some(member)) = (&done, members.first()) {
+        // The members are saved already, so the same command would only say so: this one signs the list that is missing.
+        let _ = writeln!(err, "azproxy: the servers do not have the new list of {name} yet\nNext: azproxy network add {name} {member}");
+    }
+    done
+}
+
+#[cfg(not(feature = "install"))]
+fn network_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, _err: &mut dyn Write) -> Result<i32, Failure> {
+    networks::run(parsed, &home_of(env)?, out)
 }
 
 #[cfg(not(feature = "install"))]
@@ -2690,7 +2726,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "sync" => sync_command(&parsed, env, out, err),
         "status" => status_command(&parsed, env, out, err),
         "check" => check_command(&parsed, env, out),
-        "network" => networks::run(&parsed, &home_of(env)?, out),
+        "network" => network_command(&parsed, env, out, err),
         "deploy" => deploy_command(&parsed, env, out, err),
         "list" => list_command(&parsed, env, out),
         "remove" => remove_command(&parsed, env, &mut ask_on_terminal, out, err),

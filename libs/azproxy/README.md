@@ -218,10 +218,10 @@ azproxy status --network main
   `poll-seconds` of each other, not at one moment. Each proxy switches at once and whole, so a visitor sees one version at a
   time from one proxy. Two proxies may show two versions for up to that long.
 * The proxies of a network share one thing: the signed proxy list (`proxylist.rs`). It names each server with the id of its
-  key, its addresses and its place, has a serial, and is signed with the owner's control key (suite 3). `install --network`
-  and `remove` sign a new one, keep it on this computer (`lists/NETWORK.txt`) and give it to every server over ssh. Each
+  key, its addresses and its place, has a serial, and is signed with the owner's control key (suite 3). `install --network`,
+  `network create`, `network add`, `network remove` and `remove` sign a new one, keep it on this computer (`lists/NETWORK.txt`) and give it to every server over ssh. Each
   server keeps the list with the highest serial (`<state>/proxylist/NETWORK.txt`), answers it on port 80 at
-  `/.well-known/azproxy-list/NETWORK`, and asks the other servers of the list for theirs every 10 seconds, so a server that
+  `/.well-known/azproxy-list/NETWORK`, and asks the other servers of the list for theirs every `poll-seconds`, so a server that
   was off when the list changed takes the new one from a peer. A list with the same serial and other bytes, or one that the
   control key did not sign, is refused.
 * The id of a site is made once for the host (`sites/@HOST` in the folder of azproxy), so every proxy takes the file as the

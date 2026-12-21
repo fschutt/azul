@@ -438,7 +438,7 @@ fn a_closed_gate_turns_the_control_key_away_and_a_damaged_one_in_the_keyring_is_
 
 #[test]
 fn every_command_that_signs_opens_the_gate() {
-    for command in ["package", "deploy", "connect", "install", "control-key", "site", "set", "preview", "rollback"] {
+    for command in ["package", "deploy", "connect", "install", "control-key", "site", "set", "preview", "rollback", "network", "remove"] {
         assert!(NEEDS_OWNER_KEYS.contains(&command), "{command} signs with a key of the owner and needs the gate open");
     }
     let words = |line: &str| -> Vec<String> { line.split_whitespace().map(str::to_string).collect() };

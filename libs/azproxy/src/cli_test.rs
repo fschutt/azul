@@ -1327,7 +1327,7 @@ fn list_json_has_a_row_for_each_proxy_and_the_networks_it_is_in() {
     let home = Home::new(env.home.clone().unwrap());
     let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
-    assert_eq!(go(&env, "network create main web").0, 0);
+    networks::run(&args::parse(help::find("network").unwrap(), &words("create main web")).unwrap(), &home, &mut Vec::new()).unwrap();
     let json: serde_json::Value = serde_json::from_str(&go(&env, "list --json").1).unwrap();
     assert_eq!((json["machines"][0]["name"].as_str(), json["machines"][0]["networks"][0].as_str()), (Some("web"), Some("main")));
     assert!(go(&env, "list").1.ends_with("not connected  in main\nNext: azproxy status\n"));
@@ -1355,7 +1355,7 @@ fn remove_and_update_refuse_before_they_ask_a_server_and_forget_needs_no_server(
     let home = Home::new(env.home.clone().unwrap());
     let record = crate::home::ProxyRecord { name: "web".to_string(), login: "u@example.org".to_string(), ssh_port: 22, key: "/k".into(), bind: "127.0.0.1".to_string(), port: 8080, bridge_public: vec![1; 32], version: "v".to_string(), object: None, drive: None, publisher: None, instance: None, peer_port: None, mode: crate::unit::Mode::System };
     home.save_record(&record).unwrap();
-    assert_eq!(go(&env, "network create main web").0, 0);
+    networks::run(&args::parse(help::find("network").unwrap(), &words("create main web")).unwrap(), &home, &mut Vec::new()).unwrap();
     // Without --yes and without anybody to answer, nothing is changed; the question names the network the server leaves.
     let parsed = args::parse(help::find("remove").unwrap(), &words("web --forget")).unwrap();
     let mut asked = Vec::new();
@@ -2097,6 +2097,42 @@ mod deploy_acme {
         assert!(out.ends_with("Next: azproxy status --proxy web1\n"), "{out}");
         assert!(!err.contains("is on the servers"), "{err}");
         assert_eq!(ssh.scripts().len(), 3, "the check, the settings and the order");
+    }
+
+    /// A server that is taken out of a network by hand is out of the signed list too: without it the others go on giving it every version.
+    #[cfg(feature = "install")]
+    #[test]
+    fn a_change_of_the_members_signs_a_list_and_gives_it_to_those_that_are_in() {
+        use crate::scripted::{output, Scripted};
+
+        let bed = bed(HOST, "--proxy web1");
+        // Each server has a key of its own: the list refuses two servers with one id.
+        bed.home.save_record(&ProxyRecord { bridge_public: vec![5; 32], ..record("web2", "deploy@192.0.2.20") }).unwrap();
+        let held = |home: &Home| crate::proxylist::saved(home, "main").unwrap().map(|list| (list.serial, list.members.into_iter().map(|member| member.name).collect::<Vec<_>>()));
+        // Only web1 is scripted: a word to web2 would be a failure of the test's ssh, and the last lines say so.
+        let ssh = Scripted::on("192.0.2.10", 22, 1).answering(vec![output(0, "AZ-RC=0\nAZ-STATE=changed\n", ""), output(0, "AZ-RC=0\nAZ-STATE=changed\n", "")]);
+        azworkspace_core::ssh::pin(&bed.home.known_hosts(), &ssh.key).unwrap();
+        let run = |line: &str| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let status = network_command_with(&ssh, &args::parse(help::find("network").unwrap(), &words(line)).unwrap(), &bed.env, &mut out, &mut err).unwrap();
+            let (out, err) = texts(out, err);
+            (status, out, err)
+        };
+        assert_eq!(run("create main").0, 0);
+        assert!(held(&bed.home).is_none() && ssh.scripts().is_empty(), "an empty network has no list");
+        assert_eq!(run("add main web1").0, 0);
+        assert_eq!(held(&bed.home), Some((1, vec!["web1".to_string()])));
+        assert_eq!(run("add main web1").0, 0);
+        assert_eq!((held(&bed.home).unwrap().0, ssh.scripts().len()), (1, 1), "a member that is one already signs nothing");
+        // web2 is a member that this computer cannot reach, then it is taken out.
+        let mut network = bed.home.network("main").unwrap();
+        network.add("web2").unwrap();
+        bed.home.save_network(&network).unwrap();
+        let (status, out, err) = run("remove main web2");
+        assert_eq!((status, held(&bed.home)), (0, Some((2, vec!["web1".to_string()]))), "{out}{err}");
+        assert!(out.contains("proxy list of main: serial 2, 1 server; given to web1"), "{out}");
+        let scripts = ssh.scripts();
+        assert!(scripts.len() == 2 && scripts[1].contains("serial 2\n") && !scripts[1].contains("proxy web2 "), "the server that stays gets the list without the one that left");
     }
 
     #[test]
