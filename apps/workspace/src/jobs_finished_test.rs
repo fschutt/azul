@@ -22,6 +22,7 @@ fn installing() -> Manager {
 
 #[test]
 fn an_install_that_ended_gives_the_buttons_back_and_reads_the_apps_beside_them() {
+    let _words = crate::l10n::in_english();
     let mut m = installing();
     assert_eq!(job_finished(&mut m, JobKind::Work), After::Load);
     assert!(m.wizard.progress.finished && !m.busy, "Next on the last page and the buttons of Updates are free");
@@ -34,6 +35,7 @@ fn an_install_that_ended_gives_the_buttons_back_and_reads_the_apps_beside_them()
 
 #[test]
 fn a_job_that_runs_beside_the_others_takes_no_button_from_the_work_that_goes_on() {
+    let _words = crate::l10n::in_english();
     let mut m = installing();
     m.polling = true;
     assert_eq!(job_finished(&mut m, JobKind::Background), After::Nothing);
@@ -43,6 +45,7 @@ fn a_job_that_runs_beside_the_others_takes_no_button_from_the_work_that_goes_on(
 
 #[test]
 fn the_button_in_updates_shows_a_running_install_again_and_waits_for_other_work() {
+    let _words = crate::l10n::in_english();
     let mut m = installing();
     m.apps = sample_installed(1_800_000_000);
     m.wizard.progress.done = 1;
@@ -58,6 +61,7 @@ fn the_button_in_updates_shows_a_running_install_again_and_waits_for_other_work(
 
 #[test]
 fn a_second_install_starts_with_the_channel_that_was_chosen_for_every_app() {
+    let _words = crate::l10n::in_english();
     let mut m = manager();
     m.updates.set_channel(None, Channel::Beta);
     m.updates.set_autoupdate(None, false);
