@@ -1868,6 +1868,8 @@ fn folder_view(s: &DriveState, app: &RefAny) -> Dom {
             return ShellEmptyState::create(azul_appkit::l10n::label("azdrive-folder-unreadable"))
                 .with_icon(AzString::from("folder_off"))
                 .with_detail(azul_appkit::l10n::label("azdrive-folder-unreadable-detail"))
+                .with_action_label(azul_appkit::l10n::label("azdrive-menu-refresh"))
+                .with_on_action(action_ref(app, Action::Refresh), on_action as ButtonOnClickCallbackType)
                 .dom()
                 .with_id(ids::EMPTY_FOLDER);
         }

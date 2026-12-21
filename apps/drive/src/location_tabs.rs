@@ -164,6 +164,20 @@ impl LocationTabs {
     }
 }
 
+impl LocationTabs {
+    /// Drive `drive` was removed: a parked tab on it shows This PC, and no tab's Back or Forward
+    /// leads to it (the live tab's place is the window's to change).
+    pub fn forget_drive(&mut self, drive: &str) {
+        for tab in &mut self.tabs {
+            if matches!(&tab.place, Place::Folder { drive: on, .. } if on == drive) {
+                *tab = TabState::at(Place::ThisPc, tab.layout);
+            } else {
+                tab.history = History::default();
+            }
+        }
+    }
+}
+
 /// The Ctrl digit the overview shows beside tab `index`: the first nine tabs have one.
 #[must_use]
 pub fn shortcut_digit(index: usize) -> Option<u8> {
@@ -196,6 +210,22 @@ mod tests {
 
     fn places(tabs: &LocationTabs, live: TabState) -> Vec<Place> {
         tabs.snapshot(live).into_iter().map(|t| t.place).collect()
+    }
+
+    /// A tab parked on a drive that was removed came back as an empty window.
+    #[test]
+    fn a_removed_drives_tabs_show_this_pc_and_no_history_leads_to_it() {
+        let mut tabs = LocationTabs::new(TabState::at(folder("Documents/"), ViewLayout::Details));
+        let mut parked = lived_in("Documents/");
+        parked.place = Place::folder("bucket", "mail/");
+        let live = tabs.open(parked);
+        tabs.open(lived_in("Music/"));
+        tabs.forget_drive("bucket");
+        let all = tabs.snapshot(live);
+        assert_eq!(all[0].place, Place::ThisPc);
+        assert!(all[0].selection.is_empty() && all[0].search.is_empty());
+        assert_eq!(all[1].place, folder("Music/"), "another drive's tab stays where it is");
+        assert!(!all[1].history.can_go_back());
     }
 
     #[test]

@@ -99,6 +99,18 @@ pub(crate) fn item_rows(entry: &Entry, cloud: bool, can_share: bool) -> Vec<Item
         let at = rows.len() - 2;
         rows.insert(at, row("azdrive-menu-package-page", "web", ItemAct::Do(Action::PackageAsPage), false));
     }
+    // An item in the trash goes back from here: a phone has no context menu.
+    if crate::fileops::is_in_trash(&entry.key) && !cloud {
+        rows.insert(
+            2,
+            row(
+                "azdrive-menu-restore",
+                "restore",
+                ItemAct::Do(Action::RestoreFromTrash),
+                false,
+            ),
+        );
+    }
     // Share, after Open, where the platform has a share sheet and the file is on this computer.
     if crate::share::row_shown(can_share, entry, cloud) {
         rows.insert(2, row("azdrive-sheet-share", "share", ItemAct::Share, false));
