@@ -371,8 +371,8 @@ fn a_sign_in_without_its_app_id_gets_the_one_of_its_provider() {
     assert_eq!(full.client_id, "my-id");
     assert!(full.can_refresh());
     assert_eq!(with_app_id(&full, &[], &AppIds::default()), Ok(None), "it has one");
-    let why = with_app_id(&grant, &[], &AppIds::default()).unwrap_err();
-    assert!(why.contains("google"), "{why}");
+    let missing = with_app_id(&grant, &[], &AppIds::default()).unwrap_err();
+    assert_eq!(missing, MissingApp { provider: Provider::Google, why: None });
     let unknown = crate::oauth::Grant { token_url: String::from("https://oauth.example/token"), ..grant.clone() };
     assert_eq!(with_app_id(&unknown, &[], &pasted), Ok(None), "no provider of ours");
     // A look-alike host gets no ID of ours.

@@ -30,13 +30,24 @@ fn a_new_message_starts_in_to_and_an_answer_in_its_text() {
 #[test]
 fn a_draft_open_in_one_window_is_not_opened_in_a_second() {
     let mut c = compose();
-    let open = |c: Compose, account: &str, uid| is_being_written(&[c], account, uid);
+    let open = |c: Compose, account: &str, uid| is_being_written(&[c], account, uid, "");
     assert!(!open(compose(), "ada", None), "never saved");
     c.draft_uid = Some(7);
     assert!(open(c, "ada", Some(7)));
     let mut other = compose();
     other.draft_uid = Some(7);
     assert!(!open(other, "ben", Some(7)), "another account's draft");
+}
+
+#[test]
+fn a_draft_the_server_renumbered_is_still_open_in_its_window() {
+    let mut c = compose();
+    c.draft_uid = Some(send::LOCAL_UID_FLOOR);
+    c.draft_message_id = String::from("d1@example.org");
+    let open = |c: &Compose, id: &str| is_being_written(std::slice::from_ref(c), "ada", Some(7), id);
+    assert!(open(&c, "d1@example.org"), "filed on the server as number 7");
+    assert!(!open(&c, "d2@example.org"));
+    assert!(!open(&c, ""), "a draft without an ID is only known by its number");
 }
 
 #[test]
@@ -166,6 +177,7 @@ fn send_again_in_the_window_reaches_only_who_did_not_get_it() {
     let send::SendStatus::Undelivered(delivery) = status else {
         panic!("{status:?}");
     };
+    c.recovered = Some((c.fields(), 0));
     c.keep_only_refused(&delivery);
     assert_eq!((c.to.as_str(), c.bcc.as_str()), ("Cleo <cleo@example.org>", ""));
     let said = c.resend.as_ref().map(|r| r.said.clone()).unwrap_or_default();
@@ -202,4 +214,65 @@ fn a_draft_saved_for_the_refused_ones_takes_them_out_of_the_outbox() {
 
     assert!(matches!(run_outgoing(&job(&c, &root, OutgoingStep::Discard)), OutgoingDone::Discarded));
     assert_eq!(drafts(&root), 0);
+}
+
+#[test]
+fn what_is_typed_while_the_mail_is_sent_is_asked_about_when_some_refused_it() {
+    let _words = crate::l10n::in_english();
+    let delivery = send::Delivery {
+        entry: String::from("e1"),
+        refused: vec![serde_json::from_str(r#"{"address":"ben@example.org","state":"failed"}"#).unwrap()],
+        ..send::Delivery::default()
+    };
+    let mut c = compose();
+    c.recovered = Some((c.fields(), 0));
+    c.subject.push_str(" and more");
+    c.keep_only_refused(&delivery);
+    assert!(c.close_asks(), "the words are in no mail");
+}
+
+/// RED before: until the mail was in the Outbox it was on no disk, and a running Send/Receive can keep it waiting
+/// for minutes.
+#[test]
+fn a_mail_that_waits_for_the_outbox_is_on_disk() {
+    use crate::testutil::MailFolder;
+    let _words = crate::l10n::in_english();
+    let dir = crate::testutil::TempDir::new("window-waits");
+    let root = dir.folder();
+    let c = compose();
+    let mut job = job(&c, &root, OutgoingStep::Send);
+    // Nothing can be put into the Outbox: what is left is what a stop before it leaves.
+    let outbox = send::outbox_dir(&root, account::LOCAL_ID).path();
+    std::fs::create_dir_all(outbox.parent().unwrap()).unwrap();
+    std::fs::write(&outbox, b"a file where the folder belongs").unwrap();
+    job.fields.subject = String::from("Written in a hurry");
+    let OutgoingDone::Sent(send::SendStatus::Failed { .. }) = run_outgoing(&job) else {
+        panic!("it cannot be sent");
+    };
+    let store_root = account::account_dir(&root, account::LOCAL_ID);
+    assert_eq!(recovery::restore(&root, account::LOCAL_ID, &store_root, 1_790_757_720), 1);
+    let drafts = crate::read_index(&MailStore::new(store_root), compose::DRAFTS_FOLDER);
+    assert_eq!(drafts[0].subject, "Written in a hurry");
+}
+
+#[test]
+fn a_draft_sent_while_a_send_receive_files_it_leaves_its_message_id_to_look_for() {
+    use crate::testutil::MailFolder;
+    let dir = crate::testutil::TempDir::new("window-filed");
+    let root = dir.folder();
+    let mut c = compose();
+    c.draft_uid = Some(send::LOCAL_UID_FLOOR);
+    c.draft_message_id = String::from("d1@example.org");
+    let mut job = job(&c, &root, OutgoingStep::Discard);
+    let store = MailStore::new(job.store_root.clone());
+    assert!(matches!(server_draft(&job, &store, send::LOCAL_UID_FLOOR), ServerDraft::None), "Local Folders");
+    job.account_id = String::from("ada");
+    assert!(matches!(server_draft(&job, &store, 7), ServerDraft::Uid(7)));
+    let gone = server_draft(&job, &store, send::LOCAL_UID_FLOOR);
+    assert!(matches!(&gone, ServerDraft::Filed(id) if id == "d1@example.org"));
+    send::file_message(&job.store_root, compose::DRAFTS_FOLDER, b"Subject: x\r\n\r\n", &[], 1).unwrap();
+    assert!(
+        matches!(server_draft(&job, &store, send::LOCAL_UID_FLOOR), ServerDraft::None),
+        "still here: never filed"
+    );
 }

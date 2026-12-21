@@ -170,29 +170,38 @@ pub(crate) fn learn(s: &mut MailApp, account_id: &str) {
     }
 }
 
-/// The Inbox of `account_id` was brought up to date: its new mail is announced, unless the user has it
-/// in front of him.
+/// The new mail of `account_id` that is to be announced now that its Inbox was brought up to date. Nothing while
+/// the user has that Inbox in front of him (`focused`: the window has the focus), nor for an account whose
+/// notifications are off. It is known either way.
+fn due(s: &mut MailApp, focused: bool, account: &Account) -> Vec<IndexEntry> {
+    let Some(inbox) = inbox_of(s, account) else {
+        return Vec::new();
+    };
+    let fresh = s.announcer.fresh(&account.id, &account.email, &inbox);
+    let in_front = focused
+        && s.module == 0
+        && s.backstage.is_none()
+        && s.folder.as_deref() == Some(INBOX)
+        && s.current_account().is_some_and(|shown| shown.id == account.id);
+    if in_front || s.announcer.off.contains(&account.id) {
+        return Vec::new();
+    }
+    fresh
+}
+
+/// The Inbox of `account_id` was brought up to date: its new mail is announced.
 pub(crate) fn announce(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, account_id: &str) {
     let Some(account) = s.accounts.iter().find(|a| a.id == account_id).cloned() else {
         return;
     };
-    let Some(inbox) = inbox_of(s, &account) else {
-        return;
-    };
-    let fresh = s.announcer.fresh(account_id, &account.email, &inbox);
-    let wanted = !s.announcer.off.contains(account_id);
     // Asked after the first Send/Receive of a run; the system shows its question once ever.
-    if wanted && s.clock.auto && !s.announcer.asked {
+    if s.clock.auto && !s.announcer.asked && !s.announcer.off.contains(account_id) {
         s.announcer.asked = true;
         info.request_notification_permission();
     }
     let focused = info.get_current_window_state().flags.has_focus;
-    let shown = s
-        .current_account()
-        .filter(|_| s.module == 0 && s.backstage.is_none())
-        .zip(s.folder.as_deref())
-        .map(|(account, folder)| (account.id.as_str(), folder));
-    if fresh.is_empty() || !wanted || (focused && shown == Some((account_id, INBOX))) {
+    let fresh = due(s, focused, &account);
+    if fresh.is_empty() {
         return;
     }
     let (title, body) = words(&fresh, &account.email, s.announcer.hide_content);

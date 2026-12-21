@@ -35,12 +35,12 @@ fn a_drive_that_does_not_answer_keeps_the_rest_waiting() {
     let mut asked = 0;
     let failed = settle_with(&store, &mut |_| {
         asked += 1;
-        if asked < 2 {
-            Ok(())
-        } else {
+        if asked == 2 {
             Err(DriveError::Transport(String::from("no route")))
+        } else {
+            Ok(())
         }
     });
     assert!(failed.is_err());
-    assert_eq!(read(&store).unwrap(), ["b", "c"]);
+    assert_eq!(read(&store).unwrap(), ["b"], "one that is refused holds up no other");
 }

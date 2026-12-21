@@ -335,3 +335,31 @@ fn nothing_is_sent_again_while_the_first_entry_cannot_be_changed() {
         .collect();
     assert!(!left.iter().any(|address| address == CY), "{left:?}");
 }
+
+/// A second AzMail is a second open file here: a lock of the system's belongs to the open file.
+#[test]
+fn a_second_azmail_waits_for_its_turn_at_the_outbox() {
+    let dir = TempDir::new("send-again-turn");
+    let root = dir.folder();
+    let mut nobody = Fake::new(|_| refused());
+    let status = send_mail_with(&root, ACCOUNT, &SendSettings::default(), &letter(), OCT_1, &mut nobody);
+    let entry = undelivered(&status).entry;
+    let other = turn_file(&root, ACCOUNT).unwrap();
+    other.lock().unwrap();
+    let busy = remove_failed_entry(&root, ACCOUNT, &entry, OCT_1 + 60).unwrap_err();
+    assert_eq!(busy.kind(), std::io::ErrorKind::WouldBlock);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn({
+        let root = root.clone();
+        move || {
+            let mut take = Fake::new(|_| accepted());
+            send_mail_with(&root, ACCOUNT, &SendSettings::default(), &letter(), OCT_1 + 90, &mut take);
+            tx.send(take.calls.len()).unwrap();
+        }
+    });
+    let early = rx.recv_timeout(std::time::Duration::from_millis(300));
+    assert!(early.is_err(), "sent while the other AzMail had the turn");
+    drop(other);
+    assert!(rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap() > 0);
+    thread.join().unwrap();
+}

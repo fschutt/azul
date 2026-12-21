@@ -856,6 +856,24 @@ fn a_draft_the_server_has_that_was_replaced_is_deleted_there_once_and_the_note_c
     assert_eq!(server.calls.len(), calls, "the note is cleared: the server is not asked again");
 }
 
+/// RED before: Send pressed after a Send/Receive had filed the draft and before it fetched it left the server's
+/// copy as a draft, for nothing here named it.
+#[test]
+fn a_draft_sent_between_its_filing_and_its_fetch_goes_once_it_is_here() {
+    let mut server = Server::new()
+        .with("INBOX", &[], &[1])
+        .with("Drafts", &["\\Drafts"], &[1, 2]);
+    let (_dir, store) = synced("imap-draft-filed", &mut server);
+    let id = sync::read_index(&store, "drafts").unwrap()[&2].message_id.clone();
+    assert!(!id.is_empty() && has_draft(&store, 2) && !has_draft(&store, LOCAL_UID_FLOOR));
+    note_filed_draft(&store, &id).unwrap();
+    note_filed_draft(&store, "not-fetched-yet@example.org").unwrap();
+    assert_eq!(apply_draft_deletes(&mut server, &store).unwrap(), 1);
+    assert_eq!(server.uids("Drafts"), vec![1]);
+    assert_eq!(read_draft_deletes(&store).unwrap().message_ids, ["not-fetched-yet@example.org"], "it waits on");
+    assert_eq!(apply_draft_deletes(&mut server, &store).unwrap(), 0);
+}
+
 #[test]
 fn a_renumbered_drafts_folder_or_a_server_without_one_deletes_nothing() {
     let mut server = Server::new().with("INBOX", &[], &[1]).with("Drafts", &["\\Drafts"], &[1, 2]);

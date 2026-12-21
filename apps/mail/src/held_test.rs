@@ -100,6 +100,22 @@ fn a_stop_before_the_record_was_written_leaves_no_second_copy() {
     assert!(held_keys(&f.place).is_empty());
 }
 
+/// RED before: an equal Message-ID was taken for the same mail and the held file, the only copy, was deleted.
+#[test]
+fn another_mail_with_the_same_message_id_is_no_reason_to_drop_a_held_one() {
+    let f = fixture("held-same-id");
+    removed(&f.place, 1);
+    let list_copy = [b"X-List: garden\r\n".to_vec(), bytes(1)].concat();
+    send::file_message(f.place.mail.folder(), "inbox", &list_copy, &[], NOW).unwrap();
+    let pull = list(&f.place).unwrap().remove(0);
+    let done = restore(&f.place, "inbox", &pull.stamp, None, NOW).unwrap();
+    assert_eq!(done, Restored { back: 1, there: 0, missing: 0 });
+    let index = read_index(&f.place.mail, "inbox").unwrap();
+    let files: Vec<Vec<u8>> = index.values().map(|entry| f.place.mail.get(&entry.path).unwrap()).collect();
+    assert_eq!(files.len(), 2);
+    assert!(files.contains(&bytes(1)) && files.contains(&list_copy));
+}
+
 #[test]
 fn a_message_that_was_never_downloaded_whole_stays_listed() {
     let f = fixture("held-missing");

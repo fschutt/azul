@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    azlin, azlin_sync, compose, message,
+    azlin, azlin_sync, message,
     send::{self, OutboxEntry, OUTBOX_DIR},
     store::{self, FolderState, IndexEntry, MailStore},
 };
@@ -164,7 +164,7 @@ fn file_in(folder: &str, entry: &IndexEntry) -> String {
 }
 
 /// Puts what the pull `stamp` took out of `folder` back: all of it, or the message of the held file
-/// `only`. A message the folder has already is not filed twice, so a second press does nothing.
+/// `only`. A message the folder has already, byte for byte, is not filed twice.
 ///
 /// # Errors
 ///
@@ -234,11 +234,6 @@ fn restore_folder(
             continue;
         }
         let source = format!("{held}/{file}");
-        if index.iter().any(|line| is_same(line, &entry)) {
-            done.there += 1;
-            taken.push(source);
-            continue;
-        }
         let bytes = match mail.get(&source) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -248,6 +243,17 @@ fn restore_folder(
             }
             Err(e) => return Err(e),
         };
+        // In the folder already only when the very same bytes are: the sender chooses the Message-ID, and the
+        // copy of a mailing list has the one of the direct copy.
+        let there = index
+            .iter()
+            .filter(|line| line.message_id == entry.message_id)
+            .any(|line| mail.get(&line.path).is_ok_and(|filed| filed == bytes));
+        if there {
+            done.there += 1;
+            taken.push(source);
+            continue;
+        }
         let arrived = chrono::DateTime::parse_from_rfc3339(&entry.date).map_or(now, |date| date.timestamp());
         let (year, month) = message::year_month(arrived);
         let path = store::message_key(folder, year, month, next);
@@ -293,14 +299,6 @@ fn restore_folder(
         }
     }
     Ok(done)
-}
-
-/// Whether two lines are the same message: by the Message-ID, else by everything else they say.
-fn is_same(a: &IndexEntry, b: &IndexEntry) -> bool {
-    if a.message_id.is_empty() && b.message_id.is_empty() {
-        return a.date == b.date && a.size == b.size && a.subject == b.subject && compose::same_address(&a.from, &b.from);
-    }
-    a.message_id == b.message_id
 }
 
 fn restore_outbox(place: &Place, stamp: &str, held: &str, only: Option<&str>) -> std::io::Result<Restored> {

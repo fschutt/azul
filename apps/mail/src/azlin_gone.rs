@@ -1,9 +1,11 @@
-//! Drafts that went out while an Azlin account's drive could not be reached: their copies in the drive
-//! are deleted by the next Send/Receive, before it reads the folders. Without this the copy came back
-//! into Drafts, ready to be sent a second time.
+//! Drafts that went out, or were saved anew, while an Azlin account's drive could not be reached: their old
+//! copies in the drive are deleted by the next Send/Receive, which does not list them until then. Without
+//! this the copy came back into Drafts, ready to be sent a second time.
 //!
 //! The keys wait in `gone.json` of the account's mail folder, and a key leaves it only when the drive
 //! answered that the object is gone.
+
+use std::collections::BTreeSet;
 
 use azul_storage::{Drive, DriveError};
 
@@ -53,27 +55,49 @@ pub(crate) fn note(store: &MailStore, key: &str) -> std::io::Result<()> {
     write(store, &keys)
 }
 
-/// Deletes what waits. What could not be deleted waits on.
+/// The object `key` is gone from the drive: it waits no longer.
 ///
 /// # Errors
 ///
-/// The drive did not answer, or the list cannot be read or written.
+/// The list cannot be read or written.
+pub(crate) fn forget(store: &MailStore, key: &str) -> std::io::Result<()> {
+    let mut keys = read(store)?;
+    let before = keys.len();
+    keys.retain(|known| known != key);
+    if keys.len() == before {
+        return Ok(());
+    }
+    write(store, &keys)
+}
+
+/// What waits: the Send/Receive leaves these objects out of what the drive lists.
+///
+/// # Errors
+///
+/// The list cannot be read.
+pub(crate) fn waiting(store: &MailStore) -> std::io::Result<BTreeSet<String>> {
+    Ok(read(store)?.into_iter().collect())
+}
+
+/// Deletes what waits. An object the drive does not let go of waits on and keeps no other one waiting.
+///
+/// # Errors
+///
+/// The last delete that failed, or the list cannot be read or written.
 pub(crate) fn settle(store: &MailStore, drive: &dyn Drive) -> Result<(), SyncError> {
     settle_with(store, &mut |key| drive.delete(key))
 }
 
 fn settle_with(store: &MailStore, delete: &mut dyn FnMut(&str) -> Result<(), DriveError>) -> Result<(), SyncError> {
     let storage = |e: std::io::Error| SyncError::Storage(e.to_string());
-    let mut keys = read(store).map_err(storage)?;
-    while let Some(key) = keys.first() {
-        match delete(key) {
-            Ok(()) | Err(DriveError::NotFound { .. }) => {}
-            Err(e) => return Err(drive_error(e)),
+    let mut failed = None;
+    for key in read(store).map_err(storage)? {
+        match delete(&key) {
+            Ok(()) | Err(DriveError::NotFound { .. }) => forget(store, &key).map_err(storage)?,
+            Err(e) => failed = Some(drive_error(e)),
         }
-        keys.remove(0);
-        write(store, &keys).map_err(storage)?;
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]

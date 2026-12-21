@@ -1177,6 +1177,53 @@ pub fn lock_outbox() -> std::sync::MutexGuard<'static, ()> {
     OUTBOX_LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The folder in the AzMail folder with the files that say what a running AzMail holds.
+pub const RUNNING_DIR: &str = "running";
+
+/// The turn at the Outbox of one account: this process's lock, and a locked file that keeps a second AzMail
+/// from delivering the same entry in the same seconds. Without the file (it cannot be made, or the system
+/// has no such locks) the turn is this process's alone, as it was.
+struct Turn {
+    _process: std::sync::MutexGuard<'static, ()>,
+    _file: Option<std::fs::File>,
+}
+
+fn turn_file(root: &DriveFolder, account_id: &str) -> Option<std::fs::File> {
+    let folder = root.path().join(RUNNING_DIR);
+    std::fs::create_dir_all(&folder).ok()?;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder.join(format!("outbox-{account_id}")))
+        .ok()
+}
+
+/// Waits for the turn at the account's Outbox.
+fn take_turn(root: &DriveFolder, account_id: &str) -> Turn {
+    let process = lock_outbox();
+    let file = turn_file(root, account_id).filter(|file| file.lock().is_ok());
+    Turn { _process: process, _file: file }
+}
+
+/// The turn at the account's Outbox if it is free now.
+fn try_turn(root: &DriveFolder, account_id: &str) -> Option<Turn> {
+    let process = match OUTBOX_LOCK.try_lock() {
+        Ok(lock) => lock,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    let file = match turn_file(root, account_id) {
+        Some(file) => match file.try_lock() {
+            Ok(()) => Some(file),
+            Err(std::fs::TryLockError::WouldBlock) => return None,
+            Err(std::fs::TryLockError::Error(_)) => None,
+        },
+        None => None,
+    };
+    Some(Turn { _process: process, _file: file })
+}
+
 /// One delivery attempt. `relay`: `None` is the recipients' MX hosts.
 pub(crate) trait Transport {
     fn deliver(
@@ -1458,7 +1505,7 @@ pub(crate) fn send_again_with(
     now: i64,
     transport: &mut dyn Transport,
 ) -> SendStatus {
-    let _lock = OUTBOX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = take_turn(root, account_id);
     let from = micromail::message::address_spec(&mail.from);
     if !from.contains('@') {
         return SendStatus::Failed {
@@ -1551,7 +1598,7 @@ pub(crate) fn send_prepared_with(
         pending: 0,
         failures: Vec::new(),
     };
-    let _lock = OUTBOX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = take_turn(root, account_id);
     let from = micromail::message::address_spec(&mail.from);
     if !from.contains('@') {
         return refused("There is no sender address.");
@@ -1629,7 +1676,7 @@ pub(crate) fn retry_outbox_with(
     now: i64,
     transport: &mut dyn Transport,
 ) -> Vec<(String, SendStatus)> {
-    let _lock = OUTBOX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = take_turn(root, account_id);
     let outbox = MailStore::new(outbox_dir(root, account_id));
     let mut results = Vec::new();
     // A stop came before the refused recipients of an entry that was sent again were taken out of it.
@@ -1708,7 +1755,7 @@ fn first_try_busy(why: &std::io::Error) -> SendStatus {
 ///
 /// The entry cannot be read, or cannot be written or removed.
 pub fn forget_refused(root: &DriveFolder, account_id: &str, again: &Again) -> std::io::Result<()> {
-    let _lock = OUTBOX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _turn = take_turn(root, account_id);
     drop_refused(root, account_id, again)
 }
 
@@ -2441,15 +2488,11 @@ pub fn remove_failed_entry(
     id: &str,
     now: i64,
 ) -> std::io::Result<()> {
-    let _lock = match OUTBOX_LOCK.try_lock() {
-        Ok(lock) => lock,
-        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::WouldBlock,
-                "Send/Receive is using the Outbox",
-            ))
-        }
+    let Some(_turn) = try_turn(root, account_id) else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "Send/Receive is using the Outbox",
+        ));
     };
     let outbox = MailStore::new(outbox_dir(root, account_id));
     let text = outbox.get(&format!("{id}.json"))?;

@@ -14,6 +14,7 @@ use std::{
 
 use crate::{
     account, compose,
+    send::RUNNING_DIR,
     store::{DriveFolder, MailStore},
 };
 
@@ -80,9 +81,6 @@ impl Recovery {
         }
     }
 }
-
-/// The folder in the AzMail folder with one locked file for each AzMail that runs.
-const RUNNING_DIR: &str = "running";
 
 /// Says that this run is alive for as long as the file is held: another AzMail started meanwhile leaves
 /// its copies alone. `None` where the file cannot be made or locked: the copies are then taken for a
