@@ -39,6 +39,10 @@ pub const GAP: f32 = 16.0;
 /// Narrower than this, the charts stack instead of standing side by side.
 pub const SIDE_BY_SIDE_MIN: f32 = 900.0;
 
+/// The least height the table keeps under the charts, px: its header, its
+/// filters and a few rows.
+pub const TABLE_MIN: f32 = 180.0;
+
 const ROW_CSS: &str = "display: flex; flex-direction: row; flex-wrap: wrap; column-gap: 16px; row-gap: 16px; padding: 16px; flex-shrink: 0;";
 const CAPTION_CSS: &str = "margin: 0px 16px 12px 16px; font-size: 12px;";
 
@@ -204,8 +208,17 @@ pub fn strip_height(width: f32) -> f32 {
     row + 16.0 + 12.0
 }
 
+/// Whether a window `width` x `height` px has room for the charts and still a
+/// few rows of the table under them (`chrome` px go to the bars around both):
+/// the orders are what the window is for, so the charts give way.
+#[must_use]
+pub fn fits(width: f32, height: f32, chrome: f32) -> bool {
+    height - chrome - strip_height(width) >= TABLE_MIN
+}
+
 /// The caption under the charts: what is picked, or how to pick.
 #[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // a row's place, a u32
 pub fn caption(charts: &Charts, value_name: &str) -> String {
     let Some(series) = charts.series.as_ref() else {
         return String::new();
@@ -217,10 +230,10 @@ pub fn caption(charts: &Charts, value_name: &str) -> String {
             &[
                 (
                     "row",
-                    azul_appkit::l10n::Arg::from(format!("{}", p.x + 1.0)),
+                    azul_appkit::l10n::Arg::from(crate::table::grouped(p.x as u32 + 1)),
                 ),
                 ("column", azul_appkit::l10n::Arg::from(value_name)),
-                ("value", azul_appkit::l10n::Arg::from(format!("{:.2}", p.y))),
+                ("value", azul_appkit::l10n::Arg::from(crate::data::amount(p.y))),
             ],
         ));
     }
@@ -231,7 +244,7 @@ pub fn caption(charts: &Charts, value_name: &str) -> String {
                 &[
                     ("name", azul_appkit::l10n::Arg::from(bar_name(name))),
                     ("column", azul_appkit::l10n::Arg::from(value_name)),
-                    ("total", azul_appkit::l10n::Arg::from(format!("{total:.2}"))),
+                    ("total", azul_appkit::l10n::Arg::from(crate::data::amount(*total))),
                 ],
             ));
         }
@@ -239,7 +252,15 @@ pub fn caption(charts: &Charts, value_name: &str) -> String {
     if parts.is_empty() {
         azul_appkit::l10n::t_args(
             "azdashboard-charted",
-            &[("count", azul_appkit::l10n::Arg::from(series.line.len()))],
+            &[
+                ("count", azul_appkit::l10n::Arg::from(series.line.len())),
+                (
+                    "rows",
+                    azul_appkit::l10n::Arg::from(crate::table::grouped(
+                        u32::try_from(series.line.len()).unwrap_or(u32::MAX),
+                    )),
+                ),
+            ],
         )
     } else {
         parts.join("   |   ")
@@ -367,6 +388,10 @@ pub fn charts_dom(charts_ref: &RefAny, src: &dyn ChartSource, width: f32) -> Dom
                 .with_css(CAPTION_CSS),
         )
 }
+
+#[cfg(test)]
+#[path = "chart_test.rs"]
+mod caption_tests;
 
 #[cfg(test)]
 mod tests {

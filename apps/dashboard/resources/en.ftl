@@ -42,7 +42,7 @@ azdashboard-picked-bar = { $name }: { $column } { $total } in total
 azdashboard-charted =
     { $count ->
         [one] 1 row charted. Click a point or a bar (or Tab to a chart and press Enter) to pick it.
-       *[other] { $count } rows charted. Click a point or a bar (or Tab to a chart and press Enter) to pick it.
+       *[other] { $rows } rows charted. Click a point or a bar (or Tab to a chart and press Enter) to pick it.
     }
 azdashboard-by-row = { $column } by row
 azdashboard-row-axis = Row (table order)

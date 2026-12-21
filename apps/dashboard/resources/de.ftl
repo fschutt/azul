@@ -42,7 +42,7 @@ azdashboard-picked-bar = { $name }: { $column } { $total } insgesamt
 azdashboard-charted =
     { $count ->
         [one] 1 Zeile im Diagramm. Zum Auswählen auf einen Punkt oder einen Balken klicken oder mit Tab zu einem Diagramm gehen und die Eingabetaste drücken.
-       *[other] { $count } Zeilen im Diagramm. Zum Auswählen auf einen Punkt oder einen Balken klicken oder mit Tab zu einem Diagramm gehen und die Eingabetaste drücken.
+       *[other] { $rows } Zeilen im Diagramm. Zum Auswählen auf einen Punkt oder einen Balken klicken oder mit Tab zu einem Diagramm gehen und die Eingabetaste drücken.
     }
 azdashboard-by-row = { $column } nach Zeile
 azdashboard-row-axis = Zeile (Tabellenreihenfolge)

@@ -354,7 +354,8 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // Built from the rows the table shows (its filter and sort) once the orders
     // are in; `table::view` gets the strip's height so its viewport is right.
     let mut cards: Option<Dom> = None;
-    if let (Some(charts), Some(source)) = (s.chart.as_ref(), s.source.as_ref()) {
+    let room = chart::fits(s.window.0, s.window.1, table::CHROME_HEIGHT);
+    if let (Some(charts), Some(source), true) = (s.chart.as_ref(), s.source.as_ref(), room) {
         let mut source = source.clone();
         let strip = match source.downcast_ref::<data::DataSet>() {
             Some(set) => {

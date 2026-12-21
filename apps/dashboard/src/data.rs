@@ -451,7 +451,8 @@ impl DataSet {
             c::COST => money(o.cost_cents()),
             c::SHIPPING => money(i64::from(o.shipping_cents)),
             c::PROFIT => money(o.profit_cents()),
-            c::MARGIN => format!("{:.1}", o.margin_percent()),
+            #[allow(clippy::cast_possible_truncation)] // a percentage
+            c::MARGIN => formatted((o.margin_percent() * 10.0).round() as i64, 1),
             c::DAYS_TO_SHIP => o.days_to_ship.to_string(),
             c::RETURNED => YES_NO[usize::from(o.returned)].to_string(),
             c::RATING => o.rating.to_string(),
@@ -613,16 +614,23 @@ pub fn parse_day(text: &str) -> Option<i32> {
     Some(date.num_days_from_ce() - EPOCH_FROM_CE)
 }
 
-/// `value` in units of `10^-decimals` with commas between the thousands and
-/// `decimals` decimals (`formatted(123_456, 2)` = `1,234.56`,
-/// `formatted(500_000, 0)` = `500,000`): azul's `MoneyInput::format_amount`
-/// without a symbol - the app's one grouping, for amounts and counts.
+/// How the language of the window writes a number: `1,234.56` in English, `1.234,56` in German.
+#[must_use]
+pub fn number_marks() -> MoneyLocale {
+    MoneyLocale::from_tag(azul_appkit::l10n::locale().as_str())
+}
+
+/// `value` in units of `10^-decimals` with the language's marks between the
+/// thousands and before the `decimals` decimals (`formatted(123_456, 2)` =
+/// `1,234.56`, `formatted(500_000, 0)` = `500,000`): azul's
+/// `MoneyInput::format_amount` without a symbol - the app's one grouping,
+/// for amounts and counts.
 #[must_use]
 pub fn formatted(value: i64, decimals: u8) -> String {
     MoneyInput::format_amount(
         value,
         MoneyCurrency::create("", "", decimals),
-        MoneyLocale::en_us(),
+        number_marks(),
     )
     .as_str()
     .to_string()
@@ -634,14 +642,41 @@ pub fn money(cents: i64) -> String {
     formatted(cents, 2)
 }
 
-/// The cents of a typed amount (`1234.5`, `1,234.50`, `12`), else `None`.
+/// `value` with two decimals (a chart's sum or point, which is a float).
+#[must_use]
+#[allow(clippy::cast_possible_truncation)] // sums far below 2^63 cents
+pub fn amount(value: f64) -> String {
+    money((value * 100.0).round() as i64)
+}
+
+/// The cents of a typed amount as the window's language writes it (`1234.5`, `1,234.50`, `12`; `1.234,50` in
+/// German), else `None`.
 #[must_use]
 pub fn parse_cents(text: &str) -> Option<u32> {
-    let t: String = text.trim().chars().filter(|c| *c != ',').collect();
-    let (whole, frac) = match t.split_once('.') {
+    let marks = number_marks();
+    let mark = |code: u32, else_: char| char::from_u32(code).unwrap_or(else_);
+    parse_cents_with(text, mark(marks.decimal_separator, '.'), mark(marks.group_separator, ','))
+}
+
+/// [`parse_cents`] with the `decimal` mark and the `group` mark named. A group mark stands before three digits; the
+/// other language's `2,50` is two and a half, never two hundred and fifty.
+#[must_use]
+pub fn parse_cents_with(text: &str, decimal: char, group: char) -> Option<u32> {
+    let t: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let (whole, frac) = match t.split_once(decimal) {
         Some((w, f)) => (w, f),
-        None => (t.as_str(), ""),
+        None => match t.rsplit_once(group) {
+            Some((w, f)) if f.len() < 3 && !w.contains(group) => (w, f),
+            _ => (t.as_str(), ""),
+        },
     };
+    let mut groups = whole.split(group);
+    let first = groups.next().unwrap_or("");
+    let rest: Vec<&str> = groups.collect();
+    if !rest.is_empty() && (first.is_empty() || first.len() > 3 || rest.iter().any(|g| g.len() != 3)) {
+        return None;
+    }
+    let whole = format!("{first}{}", rest.concat());
     if whole.is_empty() && frac.is_empty() {
         return None;
     }
@@ -655,6 +690,10 @@ pub fn parse_cents(text: &str) -> Option<u32> {
     }
     units.checked_mul(100)?.checked_add(cents)
 }
+
+#[cfg(test)]
+#[path = "data_test.rs"]
+mod number_tests;
 
 #[cfg(test)]
 mod tests {
