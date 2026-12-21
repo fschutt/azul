@@ -461,7 +461,8 @@ pub fn favorites(folders: &[FolderInfo]) -> Vec<FolderNode> {
 
 /// What the Outbox's row says of a mail in it instead of its date: why it waits and when it
 /// goes - "Next try 14:05 (2 tries)" while some recipients are pending (`now` past the next
-/// try: it goes with the next Send / Receive), "Not sent (3 tries)" once nobody got it.
+/// try: it goes with the next Send / Receive), "Not sent (3 tries)" once nobody got it, and who did
+/// not get it when others did.
 pub fn outbox_line<Tz: TimeZone>(
     entry: &crate::send::OutboxEntry,
     now: i64,
@@ -472,7 +473,16 @@ where
     Tz::Offset: std::fmt::Display,
 {
     use azul_appkit::l10n::{t, t_args, Arg};
+    let refused: Vec<&str> = entry.refused().map(|r| r.address.as_str()).collect();
+    if let Some(first) = refused.first().filter(|_| refused.len() < entry.recipients.len()) {
+        return t_args(
+            "azmail-outbox-refused",
+            &[("count", Arg::from(refused.len())), ("who", Arg::from(*first))],
+        );
+    }
     match entry.state {
+        // Everyone has it, the copy in Sent Items is missing.
+        crate::send::OutboxState::Failed if refused.is_empty() => t("azmail-outbox-unfiled"),
         crate::send::OutboxState::Failed => {
             t_args("azmail-outbox-failed", &[("attempts", Arg::from(entry.attempts))])
         }
@@ -908,6 +918,14 @@ mod tests {
             azul_appkit::l10n::t("azmail-outbox-next-sync")
         );
         entry.state = crate::send::OutboxState::Failed;
-        assert!(outbox_line(&entry, noon, today, &chrono::Utc).contains('2'));
+        let recipient = |address: &str, state: &str| -> crate::send::RecipientState {
+            serde_json::from_value(serde_json::json!({ "address": address, "state": state })).unwrap()
+        };
+        entry.recipients = vec![recipient("ben@example.org", "failed")];
+        assert!(outbox_line(&entry, noon, today, &chrono::Utc).contains('2'), "nobody got it");
+        entry.recipients.push(recipient("cleo@example.org", "sent"));
+        assert_eq!(outbox_line(&entry, noon, today, &chrono::Utc), "Not delivered to ben@example.org");
+        entry.recipients.remove(0);
+        assert_eq!(outbox_line(&entry, noon, today, &chrono::Utc), "Sent, copy missing");
     }
 }

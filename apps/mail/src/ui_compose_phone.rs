@@ -32,7 +32,7 @@ use azul_appkit::l10n::label;
 
 use super::{
     address_input, attachments_row, azlin_bar, compose_ref, editor_dom, field_input, link_bar, local_bar,
-    run_compose_action, status_bar, target_of, with_compose, Compose, ComposeAction, ComposeField, ComposeStatus,
+    refused_bar, run_compose_action, send_label, status_bar, target_of, with_compose, Compose, ComposeAction, ComposeField, ComposeStatus,
 };
 use crate::ids;
 
@@ -91,6 +91,9 @@ pub(crate) fn column(c: &Compose, app: &RefAny, azlin: bool) -> Dom {
     } else if azlin {
         column.add_child(azlin_bar(c));
     }
+    if let Some(bar) = refused_bar(c) {
+        column.add_child(bar);
+    }
     column.add_child(fields(c, app));
     if c.show_link {
         column.add_child(link_bar(c, app, ROW_INSET));
@@ -110,11 +113,7 @@ pub(crate) fn column(c: &Compose, app: &RefAny, azlin: bool) -> Dom {
 /// Close at the left; Attach, Save draft, Discard and Send at the right (Send never goes into the
 /// "more" menu).
 fn top_tools(c: &Compose, app: &RefAny) -> Dom {
-    let send_label = match &c.status {
-        ComposeStatus::Sending => "azmail-compose-sending",
-        ComposeStatus::Queued(_) => "azmail-compose-queued",
-        _ => "azmail-compose-send",
-    };
+    let send_label = send_label(c);
     let items = vec![
         ToolbarItem::create_button(AzString::from(TOOL_BACK), label("azmail-compose-close"), AzString::from("arrow_back")),
         ToolbarItem::create_spacer(),

@@ -2525,7 +2525,7 @@ fn outbox_counts(results: &[(String, send::SendStatus)]) -> (usize, usize, usize
         match status {
             send::SendStatus::Sent { .. } => counts.0 += 1,
             send::SendStatus::Queued { .. } => counts.1 += 1,
-            send::SendStatus::Failed { .. } => counts.2 += 1,
+            send::SendStatus::Undelivered(_) | send::SendStatus::Failed { .. } => counts.2 += 1,
         }
     }
     counts

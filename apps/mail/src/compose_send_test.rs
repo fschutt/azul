@@ -67,3 +67,60 @@ fn a_draft_the_server_filed_under_its_own_number_is_still_the_same_draft() {
     assert_eq!(current_draft(&store, Some(saved.uid), &saved.message_id), Some(7));
     assert_eq!(current_draft(&store, Some(saved.uid), ""), Some(saved.uid), "nothing to find it by");
 }
+
+fn recipient(address: &str, state: crate::send::RecipientProgress, reason: &str) -> RecipientState {
+    RecipientState {
+        address: String::from(address),
+        state,
+        reason: String::from(reason),
+        code: None,
+        server: String::new(),
+    }
+}
+
+#[test]
+fn a_mail_opened_again_is_for_the_refused_ones_only() {
+    let sent = MessageView {
+        to: String::from("Ben <ben@example.org>, Cleo <cleo@example.org>"),
+        cc: String::from("dan@example.org"),
+        subject: String::from("Plan"),
+        ..MessageView::default()
+    };
+    let refused = [String::from("cleo@example.org"), String::from("eve@example.org")];
+    let again = again_fields(&sent, &refused);
+    assert_eq!((again.to.as_str(), again.cc.as_str()), ("Cleo <cleo@example.org>", ""));
+    assert_eq!(again.bcc, "eve@example.org", "no header names a Bcc");
+    assert_eq!(again.subject, "Plan");
+}
+
+#[test]
+fn the_window_names_who_did_not_get_it_and_why() {
+    use crate::send::RecipientProgress::{Failed, Pending};
+    let _words = crate::l10n::in_english();
+    let refused = [recipient("ben@example.org", Failed, "550 no such user")];
+    let waiting = [recipient("dan@example.org", Pending, "greylisted")];
+    assert_eq!(
+        refused_text(&refused, &[], 2),
+        "Not delivered to ben@example.org (550 no such user). Everyone else has it."
+    );
+    assert_eq!(
+        refused_text(&refused, &waiting, 2),
+        "Not delivered to ben@example.org (550 no such user). Still trying dan@example.org."
+    );
+    assert_eq!(refused_text(&refused, &[], 0), "Not delivered to ben@example.org (550 no such user).");
+}
+
+#[test]
+fn a_message_of_nothing_but_the_signature_is_blank() {
+    let blank = ComposeFields {
+        to: String::new(),
+        ..fields(" ", "\n-- \nAda")
+    };
+    assert!(is_blank(&blank));
+    assert!(!is_blank(&fields("", "")), "a recipient");
+    let written = ComposeFields {
+        to: String::new(),
+        ..fields("", "Hi")
+    };
+    assert!(!is_blank(&written));
+}
