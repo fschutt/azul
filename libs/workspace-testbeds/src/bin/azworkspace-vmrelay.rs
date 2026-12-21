@@ -37,6 +37,9 @@
 //!    away, a report is refused with 550, the look of the Configure step says `account:postmaster`,
 //!    its apply makes the group, the look says done, a report is taken again, and a second apply
 //!    changes nothing.
+//! 8. A server that was set up before programs could no longer register themselves for the sign-in: the
+//!    rule is taken away, a program registers, the look says `register:open`, the apply closes the address,
+//!    a second apply changes nothing, and a rule of the owner stays.
 //!
 //! What this program does on purpose that the app does not:
 //!
@@ -102,6 +105,9 @@ const HELP: &str = "usage:
 /// The login of every relay of the test, and the password the relay wants.
 const RELAY_USER: &str = "relay-user";
 const RELAY_PASSWORD: &str = "relay-password-of-the-test";
+
+/// An address of the computer itself that is not the loopback (RFC 1918), put on `lo` for case 8.
+const OWN_ADDRESS: &str = "10.99.0.1";
 
 /// Where the mail of the test goes: nothing answers for this domain, so a mail that leaves the
 /// relay has nowhere to go.
@@ -292,6 +298,14 @@ impl Server<'_> {
              rm -f \"$X\" \"$Z\" \"$M\"\n"
         );
         self.run(&script, 60).1
+    }
+
+    /// The status the server gives a program that registers itself, asked from an address that is not the loopback.
+    fn register(&self) -> String {
+        let script = format!(
+            "curl -s -k --noproxy '*' -o /dev/null -w 'STATUS=%{{http_code}}' -H 'Content-Type: application/json' -d '{{\"redirect_uris\":[\"http://127.0.0.1/cb\"],\"client_name\":\"vmrelay\",\"token_endpoint_auth_method\":\"none\"}}' https://{OWN_ADDRESS}/auth/register\n"
+        );
+        self.run(&script, 30).1.split("STATUS=").nth(1).unwrap_or("no answer").trim().to_string()
     }
 
     /// The ids of the DMARC reports the server keeps, as the tool prints them.
@@ -849,6 +863,42 @@ fn run(options: &Options) -> Result<bool, String> {
         Ok(state) => v.say(state == StepState::Unchanged, format!("a second apply changes nothing ({state:?})")),
         Err(w) => v.say(false, format!("the second apply failed: {w}")),
     }
+
+    // ---- 8. a server that was set up before programs could no longer register themselves ----
+    println!("--- 8. the Configure step closes the registration of programs");
+    let (_, address) = server.run(&format!("{PRELUDE}$SUDO ip addr add {OWN_ADDRESS}/32 dev lo 2>/dev/null; ip addr show dev lo\n"), 30);
+    v.say(address.contains(OWN_ADDRESS), "the computer has an address that is not the loopback (the rule lets the loopback in)");
+    v.say(server.register() == "404", format!("the server of the set-up knows no address to register at ({})", server.register()));
+    let open = r#"cli update Http --json '{"allowedEndpoints":{"match":{},"else":"200"}}' && cli create Action/ReloadSettings --json '{}'"#;
+    let (code, said) = server.cli(&format!("{open}\n"), 60);
+    v.say(code == 0, format!("the rule is taken away, as on an older server (exit {code}): {}", said.lines().last().unwrap_or_default()));
+    let before = server.register();
+    v.say(before == "201", format!("without the rule anybody registers a program ({before})"));
+    match look("look at an open server") {
+        Ok(report) => v.say(report.drift.iter().any(|d| d == "register:open"), format!("the look says it ({:?})", report.drift)),
+        Err(e) => v.say(false, e),
+    }
+    for wanted in [StepState::Changed, StepState::Unchanged] {
+        match apply_step(&ssh, &target, &spec, StepId::Configure, triple, &limits) {
+            Ok(state) => v.say(state == wanted, format!("the apply says {state:?}")),
+            Err(w) => v.say(false, format!("the apply failed: {w}")),
+        }
+    }
+    let after = server.register();
+    v.say(after == "404", format!("after it nobody does ({after})"));
+    match look("look at the closed server") {
+        Ok(report) => v.say(report.drift.is_empty(), format!("the look says done ({:?})", report.drift)),
+        Err(e) => v.say(false, e),
+    }
+    // the owner's own rule is his: it is neither reported nor replaced
+    let own = r#"cli update Http --json '{"allowedEndpoints":{"match":{"0":{"if":"starts_with(path, '"'"'/scim'"'"')","then":"403"}},"else":"200"}}' && cli create Action/ReloadSettings --json '{}'"#;
+    let (code, _) = server.cli(&format!("{own}\n"), 60);
+    match apply_step(&ssh, &target, &spec, StepId::Configure, triple, &limits) {
+        Ok(state) => v.say(code == 0 && state == StepState::Unchanged, format!("a rule of the owner is left alone ({state:?})")),
+        Err(w) => v.say(false, format!("the apply over the owner's rule failed: {w}")),
+    }
+    let (_, _) = server.cli(&format!("{open}\n"), 60);
+    let _closed = apply_step(&ssh, &target, &spec, StepId::Configure, triple, &limits);
     server.clear_queue();
     Ok(v.ok)
 }
