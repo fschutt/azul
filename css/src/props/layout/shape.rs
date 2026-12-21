@@ -1379,11 +1379,11 @@ mod autotest_generated {
         // FloatValue::new then saturates at the isize bound — which is exactly
         // what keeps the infinity from reaching layout.
         let saturated = parse_shape_margin("1e400px").expect("f32 overflow parses as inf");
-        assert_eq!(saturated.inner.number.number(), isize::MAX);
+        assert_eq!(saturated.inner.number.number(), crate::props::basic::pixel::MAX_LENGTH_NUMBER);
         assert!(saturated.inner.number.get().is_finite());
 
         let saturated_neg = parse_shape_margin("-1e400px").expect("parses as -inf");
-        assert_eq!(saturated_neg.inner.number.number(), isize::MIN);
+        assert_eq!(saturated_neg.inner.number.number(), -crate::props::basic::pixel::MAX_LENGTH_NUMBER);
         assert!(saturated_neg.inner.number.get().is_finite());
 
         // NaN saturates to 0 rather than to a bound.

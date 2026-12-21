@@ -42,6 +42,10 @@ pub const MM_PER_IN: f32 = 25.4;
 /// ([`crate::parser2::CssParseWarnMsgInner::LengthOverLimit`]).
 pub const MAX_LENGTH_PX: f32 = 33_554_432.0;
 
+/// [`MAX_LENGTH_PX`] as a [`FloatValue`] holds it.
+#[cfg(test)]
+pub(crate) const MAX_LENGTH_NUMBER: isize = 33_554_432_000;
+
 /// `px`, a product of `reference` (a font size, a containing block, a viewport), held within
 /// [`MAX_LENGTH_PX`].
 ///
@@ -594,9 +598,12 @@ impl PixelValue {
     #[must_use]
     pub fn interpolate(&self, other: &Self, t: f32) -> Self {
         if self.metric == other.metric {
-            Self {
-                metric: self.metric,
-                number: self.number.interpolate(&other.number, t),
+            let number = self.number.interpolate(&other.number, t);
+            if number.get().abs() <= max_number_of(self.metric) {
+                Self { metric: self.metric, number }
+            } else {
+                // a curve that runs past its ends, far out: a length like any other
+                Self::from_metric(self.metric, number.get())
             }
         } else {
             // Interpolate between different metrics by converting to px

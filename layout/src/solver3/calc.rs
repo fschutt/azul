@@ -270,7 +270,6 @@ pub fn resolve_pixel_value_no_percent_with_viewport(
     clippy::unreadable_literal
 )]
 mod autotest_generated {
-    use azul_css::props::basic::FP_PRECISION_MULTIPLIER;
 
     use super::*;
 
@@ -313,10 +312,9 @@ mod autotest_generated {
         SizeMetric::Vmax,
     ];
 
-    /// `FloatValue` is fixed-point (`isize` scaled by `FP_PRECISION_MULTIPLIER`),
-    /// so any `f32` too large to fit saturates to this magnitude on `get()`.
+    /// A length past the longest one the engine takes is held at it (`MAX_LENGTH_PX`), so any `f32` too large is this on `get()`.
     fn saturated_magnitude() -> f32 {
-        (isize::MAX as f32) / FP_PRECISION_MULTIPLIER
+        azul_css::props::basic::pixel::MAX_LENGTH_PX
     }
 
     fn assert_close(actual: f32, expected: f32) {
@@ -1168,8 +1166,9 @@ mod autotest_generated {
         let items = vec![val(SizeMetric::Em, 2.0), CalcAstItem::Add, px(1.0)];
         assert!(evaluate_calc(&ctx(items.clone(), f32::NAN, 10.0), 0.0).is_nan());
 
+        // what an infinite font size makes of `2em` is held at the longest length
         let inf = evaluate_calc(&ctx(items.clone(), f32::INFINITY, 10.0), 0.0);
-        assert!(inf.is_infinite() && inf.is_sign_positive());
+        assert_eq!(inf, azul_css::props::basic::pixel::MAX_LENGTH_PX);
 
         // A zero font-size is legal CSS and must give a plain 1px, not NaN.
         assert_eq!(evaluate_calc(&ctx(items, 0.0, 10.0), 0.0), 1.0);

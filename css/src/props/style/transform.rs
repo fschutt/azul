@@ -1681,7 +1681,7 @@ mod autotest_generated {
         assert_eq!(nan_px.number.number(), 0);
         assert_encodable(nan_px);
 
-        // Infinities (literal, and via decimal overflow) saturate to isize::MAX/MIN.
+        // Infinities (literal, and via decimal overflow) are held at the longest length.
         for input in [
             "translateX(inf)",
             "translateX(1e400)",
@@ -1690,14 +1690,14 @@ mod autotest_generated {
             let StyleTransform::TranslateX(px) = parse_style_transform(input).unwrap() else {
                 panic!("expected TranslateX for {input}");
             };
-            assert_eq!(px.number.number(), isize::MAX, "{input}");
+            assert_eq!(px.number.number(), crate::props::basic::pixel::MAX_LENGTH_NUMBER, "{input}");
             assert_encodable(px);
         }
         let StyleTransform::TranslateX(neg) = parse_style_transform("translateX(-inf)").unwrap()
         else {
             panic!("expected TranslateX");
         };
-        assert_eq!(neg.number.number(), isize::MIN);
+        assert_eq!(neg.number.number(), -crate::props::basic::pixel::MAX_LENGTH_NUMBER);
         assert_encodable(neg);
 
         // i64::MAX / f64-scale magnitudes: fine, just saturated.
@@ -1718,7 +1718,7 @@ mod autotest_generated {
         let StyleTransform::Rotate(a) = parse_style_transform("rotate(infdeg)").unwrap() else {
             panic!("expected Rotate");
         };
-        assert_eq!(a.number.number(), isize::MAX);
+        assert_eq!(a.number.number(), crate::props::basic::pixel::MAX_LENGTH_NUMBER);
 
         // scaleX multiplies by 100 before encoding - inf * 100 must not trap.
         let StyleTransform::ScaleX(p) = parse_style_transform("scaleX(NaN)").unwrap() else {
@@ -1912,7 +1912,7 @@ mod autotest_generated {
         let StyleTransform::TranslateX(px) = parse_style_transform(&huge).unwrap() else {
             panic!("expected TranslateX");
         };
-        assert_eq!(px.number.number(), isize::MAX);
+        assert_eq!(px.number.number(), crate::props::basic::pixel::MAX_LENGTH_NUMBER);
 
         // Long garbage of the same size must simply be an error.
         let junk = alloc::format!("translateX({})", "a".repeat(100_000));
@@ -2115,8 +2115,8 @@ mod autotest_generated {
     #[test]
     fn transform_origin_boundary_numbers_saturate() {
         let o = parse_style_transform_origin("inf% -inf%").unwrap();
-        assert_eq!(o.x.number.number(), isize::MAX);
-        assert_eq!(o.y.number.number(), isize::MIN);
+        assert_eq!(o.x.number.number(), crate::props::basic::pixel::MAX_LENGTH_NUMBER);
+        assert_eq!(o.y.number.number(), -crate::props::basic::pixel::MAX_LENGTH_NUMBER);
         assert_encodable(o.x);
         assert_encodable(o.y);
 
@@ -2127,7 +2127,7 @@ mod autotest_generated {
 
         let o = parse_style_transform_origin("-0px 1e400px").unwrap();
         assert_eq!(o.x.number.number(), 0);
-        assert_eq!(o.y.number.number(), isize::MAX);
+        assert_eq!(o.y.number.number(), crate::props::basic::pixel::MAX_LENGTH_NUMBER);
     }
 
     #[test]
@@ -2224,8 +2224,8 @@ mod autotest_generated {
             );
         }
         let o = parse_style_perspective_origin("inf -inf").unwrap();
-        assert_eq!(o.x.number.number(), isize::MAX);
-        assert_eq!(o.y.number.number(), isize::MIN);
+        assert_eq!(o.x.number.number(), crate::props::basic::pixel::MAX_LENGTH_NUMBER);
+        assert_eq!(o.y.number.number(), -crate::props::basic::pixel::MAX_LENGTH_NUMBER);
         assert_encodable(o.x);
         assert_encodable(o.y);
 
@@ -2437,12 +2437,12 @@ mod autotest_generated {
         assert_encodable(nan.x);
         assert_encodable(nan.y);
 
-        // +inf t on an increasing range saturates to isize::MAX, -inf to isize::MIN.
+        // +inf t on an increasing range is held at the longest length, -inf at its negative.
         let pos = a.interpolate(&b, f32::INFINITY);
-        assert_eq!(pos.x.number.number(), isize::MAX);
+        assert_eq!(pos.x.number.number(), crate::props::basic::pixel::MAX_LENGTH_NUMBER);
         assert_encodable(pos.x);
         let neg = a.interpolate(&b, f32::NEG_INFINITY);
-        assert_eq!(neg.x.number.number(), isize::MIN);
+        assert_eq!(neg.x.number.number(), -crate::props::basic::pixel::MAX_LENGTH_NUMBER);
         assert_encodable(neg.x);
 
         // inf * 0 (identical endpoints) is NaN, which collapses to 0.
@@ -2461,9 +2461,9 @@ mod autotest_generated {
             x: PixelValue::px(f32::MIN),
             y: PixelValue::px(f32::MAX),
         };
-        // Both endpoints are already clamped to isize::MAX / isize::MIN.
-        assert_eq!(a.x.number.number(), isize::MAX);
-        assert_eq!(a.y.number.number(), isize::MIN);
+        // Both endpoints are already held at the longest length.
+        assert_eq!(a.x.number.number(), crate::props::basic::pixel::MAX_LENGTH_NUMBER);
+        assert_eq!(a.y.number.number(), -crate::props::basic::pixel::MAX_LENGTH_NUMBER);
 
         for t in [
             -1e30,
@@ -2529,7 +2529,7 @@ mod autotest_generated {
         assert_eq!(nan.x.number.number(), 0);
         assert_encodable(nan.x);
         let inf = a.interpolate(&b, f32::INFINITY);
-        assert_eq!(inf.x.number.number(), isize::MAX);
+        assert_eq!(inf.x.number.number(), crate::props::basic::pixel::MAX_LENGTH_NUMBER);
         assert_encodable(inf.x);
 
         // Saturated extremes.

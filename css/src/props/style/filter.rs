@@ -1511,7 +1511,7 @@ pub mod parser {
                 panic!("not a blur")
             };
             assert!(b.width.number.get().is_finite(), "blur width leaked inf");
-            assert_eq!(b.width.number.number(), isize::MAX);
+            assert_eq!(b.width.number.number(), crate::props::basic::pixel::MAX_LENGTH_NUMBER);
             assert_eq!(b.width, b.height);
 
             let StyleFilter::Brightness(v) = parse_style_filter("brightness(1e400%)").unwrap()
@@ -1926,17 +1926,17 @@ pub mod parser {
             assert!(nan.width.number.get().is_finite());
 
             let inf = parse_style_blur("inf").unwrap();
-            assert_eq!(inf.width.number.number(), isize::MAX);
+            assert_eq!(inf.width.number.number(), crate::props::basic::pixel::MAX_LENGTH_NUMBER);
             assert!(inf.width.number.get().is_finite());
 
             let neg_inf = parse_style_blur("-inf").unwrap();
-            assert_eq!(neg_inf.width.number.number(), isize::MIN);
+            assert_eq!(neg_inf.width.number.number(), -crate::props::basic::pixel::MAX_LENGTH_NUMBER);
             assert!(neg_inf.width.number.get().is_finite());
 
             // Both axes independently.
             let mixed = parse_style_blur("NaN inf").unwrap();
             assert_eq!(mixed.width.number.number(), 0);
-            assert_eq!(mixed.height.number.number(), isize::MAX);
+            assert_eq!(mixed.height.number.number(), crate::props::basic::pixel::MAX_LENGTH_NUMBER);
         }
 
         #[test]

@@ -4718,25 +4718,25 @@ mod autotest_generated {
 
     #[test]
     fn text_indent_float_ctors_saturate_on_nan_and_infinity() {
-        // f32 -> isize is a saturating `as` cast: NaN -> 0, +inf -> MAX, -inf -> MIN.
+        // NaN -> 0, +inf -> the longest length, -inf -> its negative.
         assert_eq!(StyleTextIndent::px(f32::NAN).inner.number.get(), 0.0);
         assert_eq!(StyleTextIndent::em(f32::NAN).inner.number.get(), 0.0);
 
         assert_eq!(
             StyleTextIndent::px(f32::INFINITY).inner.number.number(),
-            isize::MAX
+            crate::props::basic::pixel::MAX_LENGTH_NUMBER
         );
         assert_eq!(
             StyleTextIndent::px(f32::NEG_INFINITY).inner.number.number(),
-            isize::MIN
+            -crate::props::basic::pixel::MAX_LENGTH_NUMBER
         );
         assert_eq!(
             StyleTextIndent::pt(f32::MAX).inner.number.number(),
-            isize::MAX
+            25_165_824_000, // the same length in points
         );
         assert_eq!(
             StyleTextIndent::pt(-f32::MAX).inner.number.number(),
-            isize::MIN
+            -25_165_824_000, // the same length in points
         );
 
         // Sub-precision magnitudes collapse to zero rather than trapping.
@@ -4819,11 +4819,11 @@ mod autotest_generated {
         // +/-inf saturate to the isize bounds instead of panicking.
         assert_eq!(
             a.interpolate(&b, f32::INFINITY).inner.number.number(),
-            isize::MAX
+            crate::props::basic::pixel::MAX_LENGTH_NUMBER
         );
         assert_eq!(
             a.interpolate(&b, f32::NEG_INFINITY).inner.number.number(),
-            isize::MIN
+            -crate::props::basic::pixel::MAX_LENGTH_NUMBER
         );
         // 0 * inf is NaN, so interpolating equal endpoints by inf collapses to zero.
         assert_eq!(b.interpolate(&b, f32::INFINITY).inner.number.get(), 0.0);
@@ -5392,7 +5392,7 @@ mod autotest_generated {
                     .inner
                     .number
                     .number(),
-                isize::MAX
+                crate::props::basic::pixel::MAX_LENGTH_NUMBER
             );
             assert_eq!(
                 parse_style_letter_spacing("-inf")
@@ -5400,7 +5400,7 @@ mod autotest_generated {
                     .inner
                     .number
                     .number(),
-                isize::MIN
+                -crate::props::basic::pixel::MAX_LENGTH_NUMBER
             );
             assert_eq!(
                 parse_style_word_spacing("1e400px")
@@ -5408,7 +5408,7 @@ mod autotest_generated {
                     .inner
                     .number
                     .number(),
-                isize::MAX
+                crate::props::basic::pixel::MAX_LENGTH_NUMBER
             );
             // Same story via the tab-size unitless branch.
             assert_eq!(

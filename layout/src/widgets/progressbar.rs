@@ -1135,13 +1135,12 @@ mod autotest_generated {
     fn an_out_of_range_height_saturates_instead_of_wrapping() {
         let mut pb = ProgressBar::create(0.0);
 
-        // `FloatValue::new` computes `value * 1000.0` in `f32` (which overflows to
-        // an infinity) and then casts to `isize` — a saturating cast, so the result
-        // is a bound, never a wrapped negative.
+        // A height past the longest length the engine takes (2^25 px) is held at it, with its sign.
+        const LONGEST: isize = 33_554_432_000;
         pb.set_height(PixelValue::px(f32::MAX));
         assert_eq!(
             raw(pb.height),
-            isize::MAX,
+            LONGEST,
             "an overflowing height wrapped instead of saturating"
         );
         assert!(
@@ -1150,13 +1149,13 @@ mod autotest_generated {
         );
 
         pb.set_height(PixelValue::px(f32::INFINITY));
-        assert_eq!(raw(pb.height), isize::MAX);
+        assert_eq!(raw(pb.height), LONGEST);
 
         pb.set_height(PixelValue::px(f32::MIN));
-        assert_eq!(raw(pb.height), isize::MIN);
+        assert_eq!(raw(pb.height), -LONGEST);
 
         pb.set_height(PixelValue::px(f32::NEG_INFINITY));
-        assert_eq!(raw(pb.height), isize::MIN);
+        assert_eq!(raw(pb.height), -LONGEST);
 
         pb.set_height(PixelValue::px(f32::NAN));
         assert_eq!(
