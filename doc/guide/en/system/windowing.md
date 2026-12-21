@@ -38,14 +38,14 @@ Create windows by passing `WindowCreateOptions` to `App::run` (initial window) o
 ```rust,no_run
 use azul::prelude::*;
 
-struct App;
+struct MyApp;
 
 extern "C" fn layout(_: RefAny, _: LayoutCallbackInfo) -> Dom {
     Dom::create_body()
 }
 
 fn main() {
-    let app = App::create(RefAny::new(App), AppConfig::create());
+    let app = App::create(RefAny::new(MyApp), AppConfig::create());
     app.run(WindowCreateOptions::create(layout));
 }
 ```
@@ -63,7 +63,7 @@ extern "C" fn layout(_: RefAny, _: LayoutCallbackInfo) -> Dom {
 
 let mut win = WindowCreateOptions::create(layout);
 win.window_state.title = "My App".into();
-win.window_state.size.dimensions = LogicalSize::new(1024.0, 768.0);
+win.window_state.size.dimensions = LogicalSize::create(1024.0, 768.0);
 win.window_state.flags.is_resizable = true;
 win.size_to_content = false;
 ```
@@ -126,7 +126,7 @@ Wayland requires client-side decorations (`has_decorations: true` or `NoTitleAut
 
 - `Opaque` (default), `Transparent`, `Sidebar` (light acrylic), `Menu` (acrylic), `HUD` (dark acrylic), `Titlebar` (mica), and `MicaAlt`.
 
-X11 and Wayland ignore this setting. Pair non-opaque materials with a translucent CSS `background-color` on `body`.
+Wayland makes the window transparent and asks KDE for blur; X11 has transparency only. Pair non-opaque materials with a translucent CSS `background-color` on `body`.
 
 ## Multiple windows
 
@@ -142,7 +142,7 @@ extern "C" fn child_layout(_: RefAny, _: LayoutCallbackInfo) -> Dom {
 extern "C" fn open_settings(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let mut win = WindowCreateOptions::create(child_layout);
     win.window_state.title = "Settings".into();
-    win.window_state.size.dimensions = LogicalSize::new(400.0, 300.0);
+    win.window_state.size.dimensions = LogicalSize::create(400.0, 300.0);
     info.create_window(win);
     Update::DoNothing
 }
@@ -156,7 +156,7 @@ To close the current window from a callback:
 info.close_window();
 ```
 
-Set `FullWindowState.close_callback` and clear `flags.close_requested` to veto OS close requests:
+Register a callback on `WindowEventFilter::CloseRequested` and clear `flags.close_requested` to veto OS close requests:
 
 ```rust,no_run
 use azul::prelude::*;
@@ -175,6 +175,7 @@ extern "C" fn on_close(_: RefAny, mut info: CallbackInfo) -> Update {
 
 ```rust,no_run
 use azul::prelude::*;
+use azul::menu::{Menu, MenuItem, StringMenuItem};
 
 struct State;
 
@@ -327,9 +328,9 @@ On X11, set `LinuxWindowOptions.window_icon`. macOS uses the icon from the `.app
 
 `PlatformSpecificOptions` groups the four platforms:
 
-- `windows_options: WindowsWindowOptions` — parent HWND, redirection bitmap, taskbar icon.
+- `windows_options: WindowsWindowOptions` — drag-and-drop, redirection bitmap, window and taskbar icon (the parent window is `WindowCreateOptions.parent_window_id`).
 - `linux_options: LinuxWindowOptions` — X11/Wayland app ID, WM_CLASS, theme.
-- `mac_options: MacWindowOptions` — reserved.
+- `mac_options: MacWindowOptions` — position of the traffic lights.
 - `wasm_options: WasmWindowOptions` — reserved.
 
 Linux options carry X11-specific hints (`x11_window_types`, `x11_wm_classes`, `x11_resize_increments`) and Wayland-specific identifiers (`wayland_app_id`, `wayland_theme`). Most apps don't need these — the defaults work.
