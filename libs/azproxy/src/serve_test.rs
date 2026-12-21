@@ -542,3 +542,43 @@ fn s1_what_becomes_of_a_site_whose_folder_is_moved_away_while_the_proxy_runs() {
         running.join().unwrap().unwrap();
     });
 }
+
+/// Review s1 (older than the branch): the same removal eight times, through the signed record as `azproxy site remove` applies it (`fs::rename` of the folder).
+#[test]
+fn s1b_how_often_a_removed_site_is_served_on() {
+    let mut on = 0;
+    for _ in 0..8 {
+        let dir = TempDir::new("azproxy-serve");
+        let keys = keyset();
+        let proxy = proxy_with_key(&dir, &keys);
+        let store = proxy.ensure_site("pages.test").unwrap();
+        let limits = Limits::default();
+        let (bytes, _) = container(&keys, SITE, 1, &small_site());
+        let file = dir.path().join("one.sdt");
+        std::fs::write(&file, bytes).unwrap();
+        crate::push::accept(&store, &limits, 1, &file, false).unwrap();
+        let clock: Clock = Arc::new(|| 1_800_000_000);
+        let config = local(0);
+        let sim = LinkSim::new();
+        let lines = Mutex::new(Vec::<String>::new());
+        let stop = AtomicBool::new(false);
+        let graveyard = proxy.sites_dir().join(".removed");
+        std::fs::create_dir_all(&graveyard).unwrap();
+        thread::scope(|scope| {
+            let running = scope.spawn(|| serve(&proxy, &config, &limits, &NoOpener, &*sim, &clock, &stop, &mut |line| lines.lock().unwrap().push(line.to_string())));
+            let mut addr = None;
+            for _ in 0..100 {
+                addr = lines.lock().unwrap().iter().find_map(|line| line.strip_prefix("listening on http://")?.split('/').next()?.parse::<SocketAddr>().ok());
+                if addr.is_some_and(|addr| get_host(addr, "pages.test", "/").starts_with("HTTP/1.1 200 ")) { break; }
+                thread::sleep(Duration::from_millis(100));
+            }
+            thread::sleep(Duration::from_millis(1700));
+            std::fs::rename(store.root(), graveyard.join("pages.test-1")).unwrap();
+            thread::sleep(Duration::from_millis(6000));
+            if get_host(addr.unwrap(), "pages.test", "/").starts_with("HTTP/1.1 200 ") { on += 1; }
+            stop.store(true, Ordering::SeqCst);
+            running.join().unwrap().unwrap();
+        });
+    }
+    println!("S5b served on six seconds after the removal: {on} of 8");
+}
