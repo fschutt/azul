@@ -409,12 +409,49 @@ def provenance(t, label):
     return json.dumps(p, sort_keys=True, separators=(",", ":"))
 
 
+def conformance_refusal(t, out):
+    """Why the exit status of this tool is not proven, or None. The record is conformance.json beside ingest.json, written by conformance/run.py: a tool
+    that turns a failure into a success must not reach a node, and a smoke test cannot see it (the Go and the bash of the first store passed theirs)."""
+    wasm, engine = t.get("target", TARGET) == TARGET, t["name"] == "wasmer"
+    if (not wasm and not engine) or t["name"].startswith("wasix-sysroot-"):
+        return None  # a program of a release, a signed text, a sysroot
+    file = out / "conformance.json"
+    if not file.is_file():
+        return f"there is no {file}: run libs/azci-tools/conformance/run.py --files DIR --out {file}"
+    record = json.loads(file.read_text())
+    digest = "sha384:" + hashlib.sha384((out / t["file"]).read_bytes()).hexdigest()
+    if engine:
+        if t.get("target") != "x86_64-unknown-linux-gnu":
+            print(f"note: {t['name']} {t['version']} ({t.get('target')}): the conformance suite ran on another platform, if at all")
+            return None
+        counts = record.get("counts", {})
+        if record.get("engine_sha384") != digest or not record.get("complete") or {"FALSE PASS", "NOT RUN", "GAP CHANGED"} & set(counts) or not counts.get("ok"):
+            return "the conformance suite has no complete run without a false pass on this engine file"
+        return None
+    row = record["tools"].get(t["name"])
+    if row is None:
+        return f"the conformance suite has no case for it: add one to conformance/cases.json (what must fail, and with which code) and one that must succeed"
+    if row["sha384"] != digest:
+        return "the conformance suite ran with another file of this tool"
+    if not row["proven"]:
+        return f"the conformance suite does not prove it: {json.dumps(row['cases'])[:300]}"
+    return None
+
+
+def check_conformance(items, out):
+    """Stops before anything is sent when a tool or an engine is not proven to keep a failure a failure."""
+    refused = [(label, why) for table, label, t, *_ in items if table == "tools" and (why := conformance_refusal(t, out))]
+    if refused:
+        sys.exit("\n".join(f"{label}: {why}" for label, why in refused) + "\nNothing was uploaded.")
+
+
 def planned(out):
     """Every object of OUT_DIR as (label, row for tools or artifacts, plain bytes loader, kind, encoding).
     Stops before anything is sent when a tool has no true provenance."""
     spec = policy()
     items = []
     for t in json.loads((out / "ingest.json").read_text())["tools"]:
+        t["version"] = store_version(t)
         label = f"{t['name']} {t['version']}"
         if not t["ok"]:
             print(f"skip {label}: its smoke test did not pass")
@@ -443,6 +480,15 @@ def patch_set_of(spec):
     """The patch set of the wasmer row: sha384 of the sha384 of each patch, one per line, in order (the key that store-join.py gives the artifacts)."""
     row = next((p for p in spec["tools"] if p["name"] == "wasmer"), {})
     return "sha384:" + hashlib.sha384("".join(p["sha384"] + "\n" for p in row.get("patches", [])).encode()).hexdigest()
+
+
+def store_version(t):
+    """The version of a tool in the store. The engine has one for each set of patches (engines.<target>.store_version of tools.json), and says 7.6.0 of
+    itself in all of them: an azci from before asks for the version it knows and still finds the file that it pins."""
+    if t["name"] != "wasmer" or t.get("source") != "build":
+        return t["version"]
+    row = next((p for p in tools_spec()["tools"] if p["name"] == "wasmer"), {})
+    return row.get("engines", {}).get(t.get("target", TARGET), {}).get("store_version", t["version"])
 
 
 def check_engine(t, data):
@@ -486,6 +532,7 @@ def dry_run(out, list_file=None):
     """What would go into the store: one line per object, the totals, and nothing sent. With list_file the same list is written as a file (see check_list)."""
     print(NOT_UPLOADED)
     items = planned(out)
+    check_conformance(items, out)
     work = out / "pack-work"
     total_plain = total_stored = 0
     sizes = {}
@@ -607,6 +654,7 @@ def export_folder(out, folder):
 
 def upload(db, out, list_file):
     items = planned(out)  # all are checked before one is sent
+    check_conformance(items, out)
     expected = check_list(items, out, list_file)  # every digest and size, before the first byte
     migrate(db)
     work = out / "pack-work"
