@@ -68,6 +68,10 @@ pub struct DumpPlan {
     pub output_file: Option<PathBuf>,
     /// Prints the version of the tool; `None` when there is nothing to ask.
     pub probe: Option<ProcSpec>,
+    /// What a whole dump of the tool ends with, for a tool that ends well after a dump it broke off.
+    pub ends_with: Option<&'static str>,
+    /// Asked about the file the tool wrote before it is uploaded: a whole one answers `ok`.
+    pub check: Option<ProcSpec>,
 }
 
 impl std::fmt::Debug for DumpPlan {
@@ -129,14 +133,28 @@ pub(super) fn plain_name(what: &str, value: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Whether `arg` is the short flag that carries a password for the tool of `engine`: `-pSECRET` of
+/// mysqldump, `-p SECRET` of mongodump, `-a SECRET` of redis-cli (`-P` and pg_dump's `-p` are ports).
+fn short_password(engine: &str, arg: &str) -> bool {
+    match engine {
+        "mysql" | "mariadb" | "mongodb" => arg.starts_with("-p"),
+        "redis" => arg.starts_with("-a") || arg == "--pass",
+        _ => false,
+    }
+}
+
 /// Arguments after `--` must not carry a password.
-fn check_extra(extra: &[String]) -> Result<(), Failure> {
+///
+/// # Errors
+///
+/// A usage failure (64) that names the flag to use.
+pub fn check_extra(engine: &str, extra: &[String]) -> Result<(), Failure> {
     for arg in extra {
         let lower = arg.to_ascii_lowercase();
         let uri_with_password = lower
             .split_once("://")
             .is_some_and(|(_, rest)| rest.split('/').next().unwrap_or("").split_once('@').is_some_and(|(auth, _)| auth.contains(':')));
-        if lower.starts_with("--password") || lower.starts_with("--pass=") || lower == "-w" || uri_with_password {
+        if lower.starts_with("--password") || lower.starts_with("--pass=") || lower == "-w" || uri_with_password || short_password(engine, arg) {
             return Err(Failure::new(
                 exit::USAGE,
                 "password-on-command-line",
@@ -185,6 +203,8 @@ fn base_plan(engine: &'static str, kind: &'static str, program: &str, args: Vec<
         secret_files: Vec::new(),
         output_file: None,
         probe: Some(ProcSpec::new(program, &["--version"])),
+        ends_with: None,
+        check: None,
     }
 }
 
@@ -293,9 +313,16 @@ fn sqlite(o: &DbOptions) -> Result<DumpPlan, Failure> {
     }
     match o.method {
         Method::Dump => {
-            let mut args = vec!["-readonly".to_string(), "-bail".to_string(), path.to_string(), ".dump".to_string()];
+            let mut args: Vec<String> = ["-readonly", "-bail", path, ".timeout 30000", ".dump"]
+                .iter()
+                .map(|a| (*a).to_string())
+                .collect();
             args.extend(o.extra.iter().cloned());
-            Ok(base_plan("sqlite", "sql", "sqlite3", args))
+            let mut plan = base_plan("sqlite", "sql", "sqlite3", args);
+            // A locked or a damaged database ends the text with ROLLBACK, and sqlite3 with 0. With
+            // more commands after it, the text may end with anything.
+            plan.ends_with = o.extra.is_empty().then_some("COMMIT;");
+            Ok(plan)
         }
         Method::Backup => {
             let out = o.work_dir.join("sqlite.db");
@@ -312,6 +339,8 @@ fn sqlite(o: &DbOptions) -> Result<DumpPlan, Failure> {
             ];
             args.extend(o.extra.iter().cloned());
             let mut plan = base_plan("sqlite", "sqlite", "sqlite3", args);
+            // `.backup` copies the pages as they are, the damaged ones too, and ends with 0.
+            plan.check = Some(ProcSpec::new("sqlite3", &["-readonly", &text, "PRAGMA quick_check"]));
             plan.output_file = Some(out);
             Ok(plan)
         }
@@ -388,7 +417,7 @@ fn redis(o: &DbOptions) -> Result<DumpPlan, Failure> {
 /// A usage failure (64) for an engine this version does not know, a missing database, a name that
 /// is not safe on a command line, or a password in the arguments after `--`.
 pub fn plan(options: &DbOptions, runner: &dyn Runner) -> Result<DumpPlan, Failure> {
-    check_extra(&options.extra)?;
+    check_extra(&options.engine, &options.extra)?;
     match options.engine.as_str() {
         "postgres" => postgres(options),
         "mysql" | "mariadb" => mysql_like(options, runner),

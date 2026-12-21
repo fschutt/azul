@@ -196,6 +196,7 @@ impl Runner for FakeRunner {
                     stderr_tail: String::new(),
                 },
                 stdout: program.version.into_bytes(),
+                cut: false,
             });
         }
         if let Some(effect) = &program.effect {
@@ -207,7 +208,8 @@ impl Runner for FakeRunner {
                 code: Some(code),
                 stderr_tail: program.stderr,
             },
-            stdout: program.stdout,
+            cut: program.stdout.len() > tools::proc::CAPTURE_MAX,
+            stdout: program.stdout.into_iter().take(tools::proc::CAPTURE_MAX).collect(),
         })
     }
 

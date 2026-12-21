@@ -71,6 +71,8 @@ impl ExitInfo {
 pub struct Captured {
     pub exit: ExitInfo,
     pub stdout: Vec<u8>,
+    /// The program printed more than is kept: `stdout` is its beginning only.
+    pub cut: bool,
 }
 
 /// A child whose standard output the caller reads.
@@ -350,6 +352,7 @@ impl Runner for SystemRunner {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let output = command.output()?;
         let mut stdout = output.stdout;
+        let cut = stdout.len() > CAPTURE_MAX;
         stdout.truncate(CAPTURE_MAX);
         let tail_from = output.stderr.len().saturating_sub(STDERR_TAIL_MAX);
         Ok(Captured {
@@ -358,6 +361,7 @@ impl Runner for SystemRunner {
                 stderr_tail: clean(output.stderr.get(tail_from..).unwrap_or(&[])),
             },
             stdout,
+            cut,
         })
     }
 
