@@ -3,7 +3,10 @@
 
 use std::fmt;
 
-use crate::{amount::Micros, ledger::{Row, RowKind}};
+use crate::{
+    amount::Micros,
+    ledger::{ChargeEnd, Row, RowKind, Scope},
+};
 
 impl RowKind {
     /// The word a stored row carries.
@@ -22,6 +25,7 @@ impl RowKind {
             RowKind::AutoSet { .. } => "auto_set",
             RowKind::AutoStart => "auto_start",
             RowKind::AutoEnd { .. } => "auto_end",
+            RowKind::Collected => "collected",
         }
     }
 
@@ -43,9 +47,22 @@ impl RowKind {
         match self {
             RowKind::Hold { job, .. } | RowKind::Settle { job, .. } | RowKind::Release { job, .. } => job.clone(),
             RowKind::StorageDay { namespace, .. } => namespace.clone(),
-            RowKind::Limit { scope, on } => format!("{scope}{}", if *on { "" } else { " off" }),
+            RowKind::Limit { scope, on } => {
+                let of = match scope {
+                    Scope::Account => "account".to_string(),
+                    Scope::Project(p) => format!("project {p}"),
+                    // the whole id: a refusal's text shortens it
+                    Scope::Member(m) => format!("member {m}"),
+                };
+                format!("{of}{}", if *on { "" } else { " off" })
+            }
             RowKind::AutoSet { on } => if *on { "on" } else { "off" }.to_string(),
-            RowKind::AutoEnd { paid } => if *paid { "paid" } else { "failed" }.to_string(),
+            RowKind::AutoEnd { end } => match end {
+                ChargeEnd::Paid => "paid",
+                ChargeEnd::Failed => "failed",
+                ChargeEnd::Dropped => "dropped",
+            }
+            .to_string(),
             _ => String::new(),
         }
     }
@@ -134,6 +151,7 @@ impl Sum {
             "storage_day" | "reversal" => (-(amount - extra), 0, extra),
             "refund" => (-amount, 0, 0),
             "returned" => (amount, 0, 0),
+            "collected" => (-amount, 0, -amount),
             "limit" | "auto_set" | "auto_start" | "auto_end" => (0, 0, 0),
             other => return Err(Wrong::Kind { seq: line.seq, kind: other.chars().take(40).collect() }),
         };

@@ -1,6 +1,8 @@
 use super::*;
 use crate::STORAGE_RULE;
 
+const NONE_DUE: StorageDue = StorageDue { account: Micros::ZERO, project: Micros::ZERO };
+
 const DAY: Day = Day(20_806); // 2026-12-19
 
 fn usd() -> Currency {
@@ -245,19 +247,19 @@ fn storage_beyond_the_balance_is_owed_and_the_next_deposit_pays_it() {
     assert_eq!(rows[0].kind, RowKind::StorageDay { namespace: "tools".into(), project: "azul".into(), owed: Micros(250_000) });
     assert_eq!(l.balance(), Micros::ZERO);
     assert_eq!(l.owed(), Micros(250_000));
-    assert_eq!(l.storage("azul", DAY, &STORAGE_RULE), StorageMode::ReadOnly);
+    assert_eq!(l.storage("azul", DAY, &STORAGE_RULE, NONE_DUE), StorageMode::ReadOnly);
     let rows = applied(l.apply(Event::Deposit { source: src("d2"), amount: units(5) }, DAY));
     assert_eq!(rows[0].kind, RowKind::Deposit { owed_paid: Micros(250_000) });
     assert_eq!(l.balance(), Micros(4_750_000));
     assert_eq!(l.owed(), Micros::ZERO);
-    assert_eq!(l.storage("azul", DAY, &STORAGE_RULE), StorageMode::Writable);
+    assert_eq!(l.storage("azul", DAY, &STORAGE_RULE, NONE_DUE), StorageMode::Writable);
 }
 
 #[test]
 fn storage_counts_against_the_limit_and_stops_writes_at_it() {
     let mut l = funded(50);
     applied(l.apply(Event::StorageDay { source: src("d1"), namespace: "cache".into(), project: "azul".into(), cost: DEFAULT_LIMIT }, DAY));
-    assert_eq!(l.storage("azul", DAY, &STORAGE_RULE), StorageMode::ReadOnly);
+    assert_eq!(l.storage("azul", DAY, &STORAGE_RULE, NONE_DUE), StorageMode::ReadOnly);
     assert_eq!(l.status(DAY).account.used, DEFAULT_LIMIT);
 }
 
@@ -272,12 +274,12 @@ fn storage_without_credit_is_archived_after_104_days_and_a_top_up_opens_it() {
     for i in 0..103 {
         assert!(l.count_unpaid_day(DAY.plus(i)));
         assert!(!l.count_unpaid_day(DAY.plus(i)), "a day counts once");
-        assert_eq!(l.storage("azul", DAY.plus(i), &STORAGE_RULE), StorageMode::ReadOnly);
+        assert_eq!(l.storage("azul", DAY.plus(i), &STORAGE_RULE, NONE_DUE), StorageMode::ReadOnly);
     }
     assert!(l.count_unpaid_day(DAY.plus(103)));
-    assert_eq!((l.unpaid_days(), l.storage("azul", DAY.plus(103), &STORAGE_RULE)), (104, StorageMode::Archived));
+    assert_eq!((l.unpaid_days(), l.storage("azul", DAY.plus(103), &STORAGE_RULE, NONE_DUE)), (104, StorageMode::Archived));
     applied(l.apply(Event::Deposit { source: src("d2"), amount: units(5) }, DAY.plus(110)));
-    assert_eq!((l.unpaid_days(), l.storage("azul", DAY.plus(110), &STORAGE_RULE)), (0, StorageMode::Writable));
+    assert_eq!((l.unpaid_days(), l.storage("azul", DAY.plus(110), &STORAGE_RULE, NONE_DUE)), (0, StorageMode::Writable));
 }
 
 #[test]
@@ -288,7 +290,7 @@ fn clock_a_jump_of_a_year_counts_one_unpaid_day() {
     assert!(l.count_unpaid_day(DAY.plus(365)));
     assert_eq!(l.unpaid_days(), 2);
     assert!(!l.count_unpaid_day(DAY.plus(1)), "the clock came back: no day counts twice");
-    assert_eq!(l.storage("azul", DAY.plus(1), &STORAGE_RULE), StorageMode::ReadOnly);
+    assert_eq!(l.storage("azul", DAY.plus(1), &STORAGE_RULE, NONE_DUE), StorageMode::ReadOnly);
 }
 
 #[test]
@@ -298,9 +300,9 @@ fn a_used_up_limit_stops_writes_and_never_archives_storage_that_is_paid() {
     for i in 0..200 {
         assert!(!l.count_unpaid_day(DAY.plus(i)));
     }
-    assert_eq!(l.storage("azul", DAY, &STORAGE_RULE), StorageMode::ReadOnly);
+    assert_eq!(l.storage("azul", DAY, &STORAGE_RULE, NONE_DUE), StorageMode::ReadOnly);
     let january = Day::from_date(2027, 1, 1).expect("date");
-    assert_eq!(l.storage("azul", january, &STORAGE_RULE), StorageMode::Writable);
+    assert_eq!(l.storage("azul", january, &STORAGE_RULE, NONE_DUE), StorageMode::Writable);
 }
 
 #[test]
@@ -323,11 +325,60 @@ fn reversed_money_leaves_the_free_balance_and_never_an_open_hold() {
     let rows = applied(l.apply(Event::Reversal { source: src("r1"), amount: units(10) }, DAY));
     assert_eq!(rows[0].kind, RowKind::Reversal { owed: units(3) });
     assert_eq!((l.balance(), l.held(), l.owed(), l.available()), (units(3), units(3), units(3), Micros::ZERO));
-    applied(l.apply(Event::Settle { source: src("s1"), hold: id, cost: units(3) }, DAY));
-    assert_eq!((l.balance(), l.owed()), (Micros::ZERO, units(3)));
+    let rows = applied(l.apply(Event::Settle { source: src("s1"), hold: id, cost: units(1) }, DAY));
+    // two of the three come free and pay what is owed
+    assert_eq!((rows.len(), &rows[1].kind, rows[1].amount, rows[1].source.0.as_str()), (2, &RowKind::Collected, units(2), "s1+owed"));
+    assert_eq!((l.balance(), l.owed()), (Micros::ZERO, units(1)));
     assert!(matches!(refused(hold(&mut l, "h2", "azul", 1)), Refusal::Spend { bound: Bound::Balance, .. }));
     applied(l.apply(Event::Deposit { source: src("d2"), amount: units(5) }, DAY));
-    assert_eq!((l.balance(), l.owed()), (units(2), Micros::ZERO));
+    assert_eq!((l.balance(), l.owed()), (units(4), Micros::ZERO));
+}
+
+#[test]
+fn storage_owed_while_the_balance_was_held_is_paid_once_it_is_free() {
+    let mut l = funded(5);
+    let id = hold_id(&applied(hold(&mut l, "h1", "azul", 5_000_000)));
+    store(&mut l, "d1", Micros(100_000), DAY);
+    assert_eq!((l.owed(), l.held()), (Micros(100_000), units(5)));
+    applied(l.apply(Event::Settle { source: src("s1"), hold: id, cost: units(1) }, DAY));
+    assert_eq!((l.balance(), l.owed()), (Micros(3_900_000), Micros::ZERO));
+    assert!(!l.unpaid() && !l.count_unpaid_day(DAY));
+}
+
+#[test]
+fn a_full_list_of_projects_stops_no_charge_and_lets_no_new_one_store() {
+    let mut l = funded(5);
+    for i in 0..MAX_PROJECTS {
+        let limit = Limit { monthly: units(1), on: true };
+        applied(l.apply(Event::SetLimit { source: src(&format!("p{i}")), scope: Scope::Project(format!("p{i}")), limit, by: Actor::Grant }, DAY));
+    }
+    assert_eq!(l.storage("one-more", DAY, &STORAGE_RULE, NONE_DUE), StorageMode::ReadOnly);
+    assert_eq!(l.storage("p7", DAY, &STORAGE_RULE, NONE_DUE), StorageMode::Writable);
+    let day = Event::StorageDay { source: src("d"), namespace: "ns".into(), project: "one-more".into(), cost: units(1) };
+    applied(l.apply(day, DAY));
+    assert_eq!((l.balance(), l.status(DAY).account.used), (units(4), units(1)));
+}
+
+#[test]
+fn storage_that_is_not_charged_yet_counts_against_the_credit_and_both_limits() {
+    let mut l = funded(20);
+    let mode = |l: &Ledger, account: u64, project: u64| l.storage("azul", DAY, &STORAGE_RULE, StorageDue { account: Micros(account), project: Micros(project) });
+    assert_eq!(mode(&l, 5_000_000, 5_000_000), StorageMode::Writable);
+    assert_eq!(mode(&l, 5_000_001, 1), StorageMode::ReadOnly, "the account's limit");
+    applied(l.apply(Event::SetLimit { source: src("a"), scope: Scope::Account, limit: Limit { monthly: units(50), on: true }, by: Actor::Owner }, DAY));
+    assert_eq!(mode(&l, 6_000_000, 5_000_001), StorageMode::ReadOnly, "the project's");
+    assert_eq!(mode(&l, 20_000_000, 1), StorageMode::Writable);
+    assert_eq!(mode(&l, 20_000_001, 1), StorageMode::ReadOnly, "the balance");
+}
+
+#[test]
+fn auto_a_charge_that_was_never_asked_for_leaves_the_rule_as_it_is() {
+    let mut l = Ledger::new(usd());
+    applied(l.apply(Event::SetAuto { source: src("on"), auto: auto(5, 10, 10), by: Actor::Owner }, DAY));
+    applied(l.apply(Event::AutoStart { source: src("c") }, DAY));
+    applied(l.apply(Event::AutoEnd { source: src("e"), charge: src("c"), end: ChargeEnd::Dropped }, DAY));
+    assert!(l.auto().rule.on && !l.auto().failed);
+    assert_eq!(l.auto_charged(DAY), Micros::ZERO);
 }
 
 #[test]
@@ -391,8 +442,9 @@ fn auto_charges_one_at_a_time_and_stops_at_the_monthly_maximum() {
         let charge = format!("c{i}");
         applied(l.apply(Event::AutoStart { source: src(&charge) }, DAY));
         assert_eq!(refused(l.apply(Event::AutoStart { source: src("beside") }, DAY)), Refusal::AutoNotDue, "one at a time");
-        applied(l.apply(Event::AutoEnd { source: src(&format!("e{i}")), charge: src(&charge), paid: true }, DAY));
+        applied(l.apply(Event::AutoEnd { source: src(&format!("e{i}")), charge: src(&charge), end: ChargeEnd::Paid }, DAY));
     }
+    assert_eq!(l.auto_from(DAY), Day::from_date(2027, 1, 1).expect("date"));
     assert_eq!(l.auto_due(DAY), None, "a third charge would pass 25.00");
     assert_eq!(l.auto_due(Day::from_date(2027, 1, 2).expect("date")), Some(units(10)));
 }
@@ -402,7 +454,7 @@ fn auto_one_failed_charge_switches_it_off_and_gives_the_month_its_room_back() {
     let mut l = Ledger::new(usd());
     applied(l.apply(Event::SetAuto { source: src("on"), auto: auto(5, 10, 10), by: Actor::Owner }, DAY));
     applied(l.apply(Event::AutoStart { source: src("c") }, DAY));
-    applied(l.apply(Event::AutoEnd { source: src("e"), charge: src("c"), paid: false }, DAY));
+    applied(l.apply(Event::AutoEnd { source: src("e"), charge: src("c"), end: ChargeEnd::Failed }, DAY));
     assert!(l.auto().failed && !l.auto().rule.on && l.auto().pending.is_none());
     assert_eq!(l.auto_due(DAY), None);
     applied(l.apply(Event::SetAuto { source: src("on2"), auto: auto(5, 10, 10), by: Actor::Owner }, DAY));

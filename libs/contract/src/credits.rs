@@ -11,7 +11,8 @@
 //! | `POST /v1/credits/topup`, `GET /v1/credits/topup/{id}` | a member | [`TopupOrder`], [`TopupAnswer`] |
 //! | `POST /v1/credits/redeem` | a member | [`RedeemRequest`] |
 //! | `POST /v1/credits/hold` | a member | [`HoldRequest`], [`HoldAnswer`] |
-//! | `POST /v1/credits/settle`, `/release` | a node of Azlin | [`SettleRequest`], [`ReleaseRequest`] |
+//! | `POST /v1/credits/start` | a node of Azlin | [`StartRequest`]: before the job runs |
+//! | `POST /v1/credits/settle`, `/release` | the node that started it | [`SettleRequest`], [`ReleaseRequest`] |
 //! | `POST /v1/credits/storage` | Azlin's storage service | [`StorageReport`], [`StorageAnswer`] |
 //! | `POST /v1/credits/refund` | the owner | [`RefundRequest`], [`RefundAnswer`] |
 //! | `POST /v1/credits/auto` | the owner; a member to switch it off | [`AutoRequest`] |
@@ -21,6 +22,11 @@
 //! [`DEVICE_HEADER`], [`TIME_HEADER`] and [`SIGNATURE_HEADER`] over [`signed_message`], and counts
 //! for [`MAX_SKEW_S`] seconds. The same request again (the same `key`, else the same signed
 //! message) changes nothing and gets the same answer.
+//!
+//! **What a node owes the account.** It checks the ticket, asks `start` and runs the job only when
+//! that is answered: a ticket is good for one node. It stops the job at the end of the lease, and
+//! before the CPU time and the bytes sent come to the cap by the ticket's two prices. It sends the
+//! receipt within an hour of the lease's end; a later one is refused, and Azlin bears the run.
 
 use serde::{Deserialize, Serialize};
 
@@ -250,13 +256,12 @@ pub struct HoldRequest {
     pub lease_s: u64,
 }
 
-/// The hold and its ticket: a node of Azlin takes the job with the ticket only, and stops it at
-/// the cap.
+/// The hold and its ticket: a node of Azlin takes the job with the ticket only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HoldAnswer {
     pub hold: String,
     pub cap_micros: u64,
-    /// The CPU seconds the cap buys: the node's limit.
+    /// The CPU seconds the cap buys when the job sends nothing out.
     pub cpu_s: u64,
     /// Unix seconds: the end of the lease. A receipt counts until an hour after it.
     pub expires_at: u64,
@@ -264,6 +269,20 @@ pub struct HoldAnswer {
     pub ticket: String,
     /// The server's signature set over `ticket` in [`TICKET_DOMAIN`], hex.
     pub signature: String,
+}
+
+/// `POST /v1/credits/start`: the node takes the job. The first node that asks has it, and only it
+/// settles; another one is answered 409 `hold_taken` and does not run the job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartRequest {
+    pub hold: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartAnswer {
+    pub hold: String,
+    /// Unix seconds: the job is stopped here at the latest.
+    pub stop_at: u64,
 }
 
 /// `POST /v1/credits/settle`: the node's receipt. The server computes the cost.
@@ -310,7 +329,8 @@ pub struct StorageAnswer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RefundRequest {
     pub account: String,
-    /// The top-up's id. A top-up is refunded once.
+    /// The top-up's id. A top-up is refunded once; after a refund that was `returned` another one
+    /// may be asked for.
     pub topup: String,
     /// At most what is available and what the top-up was worth.
     pub amount_micros: u64,
@@ -350,7 +370,7 @@ pub struct JournalWire {
     /// `YYYY-MM-DD`, UTC.
     pub day: String,
     /// `deposit`, `hold`, `settle`, `release`, `storage_day`, `limit`, `refund`, `returned`,
-    /// `reversal`, `auto`.
+    /// `reversal`, `collected`, `auto_set`, `auto_start`, `auto_end`.
     pub kind: String,
     /// What the row is about: a job, a namespace, a project, a top-up.
     #[serde(default, skip_serializing_if = "String::is_empty")]

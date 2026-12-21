@@ -1,10 +1,12 @@
 //! The hold ticket: what a node of Azlin needs before it takes a job. It names the hold, the cap,
-//! the class and the end, and no account; the token server signs it.
+//! the class, the two prices the cap is counted with and the end, and no account; the token server
+//! signs it. It opens a hold for one node: the one that asks `start` first.
 
 use azlin_contract::credits::TICKET_DOMAIN;
 use azul_crypto::{policy::Policy, rng::OsRng, sig::{self, SigningKeys}, SuiteId};
 
 use super::{hex, request::signed_by, unhex};
+use crate::price::{ClassPrice, Prices};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ticket {
@@ -13,7 +15,11 @@ pub struct Ticket {
     pub currency: String,
     pub class: String,
     pub cpu_s: u64,
-    /// Unix seconds.
+    /// Billionths of a unit for a CPU second, and micro-units for a GiB sent out: the node stops
+    /// the job before both together come to the cap.
+    pub cpu_nanos: u64,
+    pub egress_micros: u64,
+    /// Unix seconds: the node stops the job here.
     pub expires_at: u64,
 }
 
@@ -24,8 +30,8 @@ impl Ticket {
     #[must_use]
     pub fn text(&self) -> String {
         format!(
-            "{FIRST_LINE}\nhold={}\ncap_micros={}\ncurrency={}\nclass={}\ncpu_s={}\nexpires={}\n",
-            self.hold, self.cap_micros, self.currency, self.class, self.cpu_s, self.expires_at
+            "{FIRST_LINE}\nhold={}\ncap_micros={}\ncurrency={}\nclass={}\ncpu_s={}\ncpu_nanos={}\negress_micros_per_gib={}\nexpires={}\n",
+            self.hold, self.cap_micros, self.currency, self.class, self.cpu_s, self.cpu_nanos, self.egress_micros, self.expires_at
         )
     }
 
@@ -41,9 +47,22 @@ impl Ticket {
             currency: field("currency")?,
             class: field("class")?,
             cpu_s: field("cpu_s")?.parse().ok()?,
+            cpu_nanos: field("cpu_nanos")?.parse().ok()?,
+            egress_micros: field("egress_micros_per_gib")?.parse().ok()?,
             expires_at: field("expires")?.parse().ok()?,
         };
         (lines.next().is_none() && ticket.text() == text).then_some(ticket)
+    }
+
+    /// What the job used of the cap so far. The node ends it before this passes `cap_micros`.
+    #[must_use]
+    pub fn used_micros(&self, cpu_s: u64, egress_bytes: u64) -> u64 {
+        let prices = Prices {
+            classes: vec![ClassPrice { class: self.class.clone(), nanos_per_cpu_s: self.cpu_nanos }],
+            egress_micros_per_gib: self.egress_micros,
+            ..Prices::default()
+        };
+        prices.run_cost(&self.class, cpu_s, egress_bytes).map_or(u64::MAX, |m| m.0)
     }
 
     /// Signs the ticket: its text and the signature set, hex.

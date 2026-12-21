@@ -3,14 +3,18 @@
 //! other takes too.
 
 use azlin_contract::{
-    credits::{AutoRequest, CreditsRefusal, HoldRequest, LimitChange, RefundRequest, TopupOrder, PACKS},
+    credits::{AutoRequest, CreditsRefusal, HoldRequest, LimitChange, RefundRequest, StorageReport, TopupOrder, PACKS},
     minor_digits, Currency,
 };
 
 use super::{config::{Config, MAX_LEASE_S}, Caller};
 use crate::{
     amount::{Micros, PER_UNIT},
-    ledger::{Actor, AutoRule, Event, Ledger, Limit, Scope, Source, HOLD_FACTOR_KNOWN, HOLD_FACTOR_UNKNOWN, MAX_LIMIT, MAX_NAME},
+    day::Day,
+    ledger::{
+        Actor, AutoRule, Event, Ledger, Limit, RowKind, Scope, Source, StorageDue, HOLD_FACTOR_KNOWN, HOLD_FACTOR_UNKNOWN,
+        MAX_LIMIT, MAX_NAME,
+    },
     price::Prices,
 };
 
@@ -132,6 +136,58 @@ pub fn run_cost(prices: Option<&Prices>, class: &str, cpu_s: u64, egress_bytes: 
     prices.and_then(|p| p.run_cost(class, cpu_s, egress_bytes)).unwrap_or(Micros(u64::MAX))
 }
 
+/// The largest count of a namespace that is taken: a petabyte. Past it a report is a mistake.
+pub const MAX_BYTES: u64 = 1 << 50;
+
+/// A report of stored bytes.
+///
+/// # Errors
+/// A name that is none, or more than [`MAX_BYTES`].
+pub fn storage(r: &StorageReport) -> Result<(), Refused> {
+    if r.bytes > MAX_BYTES || !word(&r.project) || !word(&r.namespace) {
+        return Err(refused(400, "bad_request", "The report is out of range."));
+    }
+    Ok(())
+}
+
+/// The source of a namespace's day. The names are the customer's and may hold any character, so
+/// they are hashed with their lengths: no two namespaces share a source.
+#[must_use]
+pub fn storage_source(project: &str, namespace: &str, day: u32) -> Source {
+    Source(format!("storage:{}", super::id_of(&[project.as_bytes(), namespace.as_bytes(), &day.to_be_bytes()])))
+}
+
+/// What the days that are not charged yet cost, for the answer to a report of `project`: the
+/// project, the day and the bytes of each.
+#[must_use]
+pub fn storage_due<'a>(prices: Option<&Prices>, project: &str, days: impl Iterator<Item = (&'a str, Day, u64)>) -> StorageDue {
+    let mut due = StorageDue::default();
+    for (of, day, bytes) in days {
+        let cost = prices.map_or(Micros::ZERO, |p| p.storage_day(bytes, day.month().days()));
+        let add = |sum: Micros| sum.checked_add(cost).unwrap_or(Micros(u64::MAX));
+        due.account = add(due.account);
+        if of == project {
+            due.project = add(due.project);
+        }
+    }
+    due
+}
+
+/// Whether a change of a limit that counted before is the one asked for now: a key names one.
+///
+/// # Errors
+/// `key_reused`.
+pub fn same_limit(event: &Event, kind: &str, subject: &str, amount: Micros) -> Result<(), Refused> {
+    let Event::SetLimit { scope, limit, .. } = event else {
+        return Ok(());
+    };
+    let row = RowKind::Limit { scope: scope.clone(), on: limit.on };
+    if (row.name(), row.subject().as_str(), limit.monthly) == (kind, subject, amount) {
+        return Ok(());
+    }
+    Err(refused(422, "key_reused", "This key named another change."))
+}
+
 /// The rule of an automatic top-up.
 ///
 /// # Errors
@@ -192,6 +248,20 @@ pub fn machine(caller: &Caller) -> Result<(&str, bool), Refused> {
     match caller {
         Caller::Machine { device, owner } => Ok((device, *owner)),
         Caller::Service { .. } => Err(refused(403, "members_only", "Only a machine of the account's network asks for this.")),
+    }
+}
+
+/// Whether the node `by` may close a hold that `node` started: 409 when it is another one's. One
+/// that nobody started is released by any node, and settled by none.
+///
+/// # Errors
+/// `hold_taken`, `not_started`.
+pub fn closes(node: Option<&str>, by: &str, settles: bool) -> Result<(), Refused> {
+    match node {
+        Some(n) if n == by => Ok(()),
+        Some(_) => Err(refused(409, "hold_taken", "Another node runs this job.")),
+        None if settles => Err(refused(409, "not_started", "No node started this job.")),
+        None => Ok(()),
     }
 }
 

@@ -6,8 +6,8 @@
 
 use azlin_contract::credits::{
     signed_message, AutoRequest, CreditsRefusal, CreditsStatus, DevicesRequest, ExportPage, HoldAnswer, HoldRequest,
-    LimitChange, RedeemRequest, RefundAnswer, RefundRequest, ReleaseRequest, SettleAnswer, SettleRequest, StorageAnswer,
-    StorageReport, TopupAnswer, TopupOrder, DEVICES_DOMAIN, DEVICE_HEADER, SIGNATURE_HEADER, SIGN_DOMAIN, TIME_HEADER,
+    LimitChange, RedeemRequest, RefundAnswer, RefundRequest, ReleaseRequest, SettleAnswer, SettleRequest, StartAnswer,
+    StartRequest, StorageAnswer, StorageReport, TopupAnswer, TopupOrder, DEVICES_DOMAIN, DEVICE_HEADER, SIGNATURE_HEADER, SIGN_DOMAIN, TIME_HEADER,
 };
 use azul_crypto::{
     policy::Policy,
@@ -54,6 +54,10 @@ pub enum Payment {
     Expired,
     /// The payer's bank took the whole payment back.
     TakenBack,
+    /// The operator gave a quarter of the payment back at the provider.
+    QuarterBack,
+    /// The refund the owner asked for did not arrive after all, and the money is Azlin's again.
+    RefundFailed,
 }
 
 /// A server with credits, its payment provider, and nothing else.
@@ -64,6 +68,8 @@ pub trait World {
     fn payment(&mut self, topup: &TopupAnswer, what: Payment, now_s: u64);
     /// What the provider answers the next automatic charges.
     fn charges_succeed(&mut self, yes: bool);
+    /// Whether the provider takes the next refunds or refuses them for good.
+    fn refunds_go(&mut self, yes: bool);
     /// The server's periodic work.
     fn tick(&mut self, now_s: u64);
     /// The public half of the ticket key: suite and hex.
@@ -94,13 +100,14 @@ impl Machine {
 
 /// A network with its account: the owner key, the owner's machine and a member's, and the
 /// machines of Azlin. A server's own tests drive it too. A letter names who signs: `o` the owner's
-/// machine, `m` the member's, `n` a node of Azlin, `s` its storage service.
+/// machine, `m` the member's, `n` a node of Azlin, `x` another one, `s` its storage service.
 pub struct Net {
     pub world: Box<dyn World>,
     owner_key: Machine,
     owner: Machine,
     member: Machine,
     node: Machine,
+    other_node: Machine,
     store: Machine,
     pub account: String,
     /// The clock of everybody, in unix seconds.
@@ -122,17 +129,17 @@ fn prices() -> Prices {
 
 impl Net {
     fn bare(make: Make<'_>) -> Net {
-        let (node, store) = (Machine::new('e'), Machine::new('f'));
+        let (node, other_node, store) = (Machine::new('e'), Machine::new('d'), Machine::new('f'));
         let service = |m: &Machine, role| Service { id: m.id.clone(), role, suite: 3, keys: m.public() };
         let config = Config {
             prices: [("EUR".to_string(), prices()), ("USD".to_string(), prices())].into(),
             currency: "EUR".into(),
-            services: vec![service(&node, Role::Node), service(&store, Role::Storage)],
+            services: vec![service(&node, Role::Node), service(&other_node, Role::Node), service(&store, Role::Storage)],
             refund_fee: RefundFee { permille: 20, fixed_micros: 250_000 },
         };
         let owner_key = Machine::new('0');
         let account = network_id(&owner_key.public()).expect("an id")[..12].to_string();
-        Net { world: make(&config), owner_key, owner: Machine::new('a'), member: Machine::new('b'), node, store, account, now: NOON }
+        Net { world: make(&config), owner_key, owner: Machine::new('a'), member: Machine::new('b'), node, other_node, store, account, now: NOON }
     }
 
     /// With the member list registered.
@@ -200,6 +207,7 @@ impl Net {
             'o' => &self.owner,
             'm' => &self.member,
             'n' => &self.node,
+            'x' => &self.other_node,
             _ => &self.store,
         }
     }
@@ -286,6 +294,23 @@ impl Net {
         self.post(by, "/v1/credits/hold", &r)
     }
 
+    /// The node `by` takes the job of a hold.
+    ///
+    /// # Errors
+    /// The server's refusal.
+    pub fn start(&mut self, by: char, hold: &str) -> Answer<StartAnswer> {
+        self.post(by, "/v1/credits/start", &StartRequest { hold: hold.into() })
+    }
+
+    /// A job from its start to its receipt.
+    ///
+    /// # Panics
+    /// When the server refuses one of them.
+    pub fn run(&mut self, hold: &str, cpu_s: u64) -> SettleAnswer {
+        self.start('n', hold).expect("started");
+        self.settle('n', hold, cpu_s).expect("settled")
+    }
+
     pub fn settle(&mut self, by: char, hold: &str, cpu_s: u64) -> Answer<SettleAnswer> {
         self.post(by, "/v1/credits/settle", &SettleRequest { hold: hold.into(), cpu_s, egress_bytes: 0 })
     }
@@ -303,7 +328,11 @@ impl Net {
     }
 
     pub fn report(&mut self, by: char, bytes: u64) -> Answer<StorageAnswer> {
-        let r = StorageReport { account: self.account.clone(), project: "azul".into(), namespace: "cache".into(), bytes };
+        self.report_of(by, "azul", "cache", bytes)
+    }
+
+    pub fn report_of(&mut self, by: char, project: &str, namespace: &str, bytes: u64) -> Answer<StorageAnswer> {
+        let r = StorageReport { account: self.account.clone(), project: project.into(), namespace: namespace.into(), bytes };
         self.post(by, "/v1/credits/storage", &r)
     }
 }
@@ -342,6 +371,7 @@ pub static CASES: &[(&str, fn(Make<'_>))] = &[
     ("a hold takes the estimate and a half, and its ticket names no account", hold_ticket),
     ("a hold is settled once, and never above its cap", settle_once),
     ("only a node of Azlin settles and releases", settle_is_the_nodes),
+    ("a hold starts on one node, and only that one settles it", one_node),
     ("a hold without a receipt comes back in full an hour after its lease", expiry),
     ("holds side by side never pass the balance or the limit", holds_are_covered),
     ("an owner raises a limit, a member lowers it, and an old request raises nothing again", limits),
@@ -349,8 +379,11 @@ pub static CASES: &[(&str, fn(Make<'_>))] = &[
     ("a clock that jumps into another month and back forgets no spending", clock),
     ("money the bank took back leaves the balance, and what was spent of it is owed", taken_back),
     ("storage is charged by the day from the service's own count", storage_days),
+    ("storage is charged under each project and namespace, whatever their names", storage_names),
     ("storage without credit is read-only, then archived, and a top-up opens it", storage_rule),
     ("a refund goes back once, less the fee, and only by the owner", refunds),
+    ("a refund that did not go out or did not arrive is credit again", refunds_that_fail),
+    ("a refund beside one the operator made counts each once", refunds_beside),
     ("the automatic top-up is off until the owner sets it, and stops at its month", auto_topup),
     ("one failed automatic charge switches it off and says so", auto_fails),
     ("the export adds up to the balance", export),
@@ -562,7 +595,8 @@ fn hold_ticket(make: Make<'_>) {
 fn settle_once(make: Make<'_>) {
     let mut net = Net::funded(make, 20);
     let h = net.hold('o', "job-1", 100).expect("a hold");
-    let s = net.settle('n', &h.hold, 40).expect("settled");
+    assert_eq!(code(net.settle('n', &h.hold, 40)), is(409, "not_started"));
+    let s = net.run(&h.hold, 40);
     assert_eq!((s.cost_micros, s.released_micros, s.currency.as_str()), (40 * CPU_S, 110 * CPU_S, "EUR"));
     let after = (20_000_000 - 40 * CPU_S, 0, 0);
     assert_eq!(net.balance(), after);
@@ -573,7 +607,7 @@ fn settle_once(make: Make<'_>) {
     assert_eq!(net.balance(), after);
     assert_eq!(code(net.hold('o', "job-1", 100)), is(409, "hold_closed"), "a job has one hold");
     let h = net.hold('o', "job-2", 100).expect("a hold");
-    assert_eq!(net.settle('n', &h.hold, u64::MAX).expect("settled").cost_micros, 150 * CPU_S, "at most the hold");
+    assert_eq!(net.run(&h.hold, u64::MAX).cost_micros, 150 * CPU_S, "at most the hold");
     assert_eq!(code(net.settle('n', "h_nothing", 1)), is(404, "no_such_hold"));
     let s = net.status();
     assert_eq!(s.account.used_micros, 190 * CPU_S);
@@ -584,6 +618,7 @@ fn settle_is_the_nodes(make: Make<'_>) {
     let mut net = Net::funded(make, 20);
     let h = net.hold('m', "job-1", 100).expect("a hold");
     for by in ['o', 'm', 's'] {
+        assert_eq!(code(net.start(by, &h.hold)), is(403, "service_only"), "{by}");
         assert_eq!(code(net.settle(by, &h.hold, 0)), is(403, "service_only"), "{by}");
         assert_eq!(code(net.post::<SettleAnswer>(by, "/v1/credits/release", &ReleaseRequest { hold: h.hold.clone() })), is(403, "service_only"));
     }
@@ -598,9 +633,28 @@ fn settle_is_the_nodes(make: Make<'_>) {
     assert_eq!(net.balance(), (20_000_000, 0, 0));
 }
 
+/// A ticket handed to two nodes runs on one.
+fn one_node(make: Make<'_>) {
+    let mut net = Net::funded(make, 20);
+    let h = net.hold('o', "job-1", 100).expect("a hold");
+    assert_eq!(net.start('n', &h.hold).expect("started").stop_at, h.expires_at);
+    net.now += 1;
+    assert!(net.start('n', &h.hold).is_ok(), "the same node again");
+    assert_eq!(code(net.start('x', &h.hold)), is(409, "hold_taken"));
+    assert_eq!(code(net.settle('x', &h.hold, 1)), is(409, "hold_taken"));
+    assert_eq!(code(net.post::<SettleAnswer>('x', "/v1/credits/release", &ReleaseRequest { hold: h.hold.clone() })), is(409, "hold_taken"));
+    assert_eq!(net.settle('n', &h.hold, 40).expect("settled").cost_micros, 40 * CPU_S);
+    assert_eq!(code(net.start('n', &h.hold)), is(409, "hold_closed"));
+    assert_eq!(code(net.start('n', "h_nothing")), is(404, "no_such_hold"));
+    let late = net.hold('o', "job-2", 100).expect("a hold");
+    net.now = late.expires_at + 1;
+    assert_eq!(code(net.start('n', &late.hold)), is(409, "lease_over"));
+}
+
 fn expiry(make: Make<'_>) {
     let mut net = Net::funded(make, 20);
     let h = net.hold('o', "job-1", 100).expect("a hold");
+    net.start('n', &h.hold).expect("started");
     let end = h.expires_at + RECEIPT_S;
     net.world.tick(end - 1);
     net.now = end - 1;
@@ -646,6 +700,13 @@ fn limits(make: Make<'_>) {
     assert_eq!(code(net.limit('o', None, None, 2_000_000)), is(400, "refused"));
     let both = LimitChange { project: Some("azul".into()), member: Some(net.member.id.clone()), ..raise };
     assert_eq!(code(net.post::<CreditsStatus>('o', "/v1/credits/limit", &both)), is(400, "bad_request"));
+    // a key names one change
+    let account = net.account.clone();
+    let named = |units: u64| LimitChange { account: account.clone(), project: None, member: None, monthly_micros: units * 1_000_000, on: true, key: Some("k".into()) };
+    assert_eq!(net.post::<CreditsStatus>('o', "/v1/credits/limit", &named(3)).expect("set").account.monthly_micros, 3_000_000);
+    net.now += 1;
+    assert_eq!(net.post::<CreditsStatus>('o', "/v1/credits/limit", &named(3)).expect("the same").account.monthly_micros, 3_000_000);
+    assert_eq!(code(net.post::<CreditsStatus>('o', "/v1/credits/limit", &named(1))), is(422, "key_reused"));
     // the plain request azci sends today reads too
     let plain = azlin_contract::credits::LimitRequest { account: net.account.clone(), project: Some("site".into()), monthly_micros: 1_000_000, on: true };
     let s: CreditsStatus = net.post('m', "/v1/credits/limit", &plain).expect("lowered");
@@ -674,12 +735,12 @@ fn member_limit(make: Make<'_>) {
 fn clock(make: Make<'_>) {
     let mut net = Net::funded(make, 50);
     let h = net.hold('o', "job-1", 9000).expect("a hold");
-    net.settle('n', &h.hold, 9000).expect("settled");
+    net.run(&h.hold, 9000);
     let december = net.now;
     for (i, jump) in [40 * DAY_S, 4000 * DAY_S].into_iter().enumerate() {
         net.now = december + jump;
         let h = net.hold('o', &format!("jump-{i}"), 60).expect("another month has its own limit");
-        net.settle('n', &h.hold, 60).expect("settled");
+        net.run(&h.hold, 60);
         net.world.tick(net.now);
         net.now = december + 1 + i as u64;
         assert_eq!(code(net.hold('o', &format!("back-{i}"), 60)), is(402, "spend_limit"), "December's limit is used up");
@@ -692,7 +753,7 @@ fn taken_back(make: Make<'_>) {
     let t = net.top_up(20);
     net.raise_all(20);
     let h = net.hold('o', "job-1", 9000).expect("a hold");
-    net.settle('n', &h.hold, 8000).expect("settled");
+    net.run(&h.hold, 8000);
     net.world.payment(&t, Payment::TakenBack, net.now);
     net.now += 600;
     net.world.tick(net.now);
@@ -731,6 +792,28 @@ fn storage_days(make: Make<'_>) {
     assert_eq!(net.balance().0, after, "a day without a report costs nothing");
 }
 
+/// The names of a project and its namespace are the customer's: no pair of them is another's day.
+fn storage_names(make: Make<'_>) {
+    const GIB: u64 = 1 << 30;
+    let mut net = Net::funded(make, 20);
+    for (project, namespace, gib) in [("a", "b:c", 1), ("a:b", "c", 2), ("a", "b", 3)] {
+        assert_eq!(net.report_of('s', project, namespace, gib * GIB).expect("taken").storage, "writable");
+    }
+    // more than one tick takes
+    for i in 0..60 {
+        net.report_of('s', "many", &format!("n{i}"), GIB / 100).expect("taken");
+    }
+    net.now += DAY_S;
+    for _ in 0..4 {
+        net.world.tick(net.now);
+        net.now += 300;
+    }
+    // a hundredth of a GiB is 0.001, rounded up to a micro-unit
+    let small = 60 * prices().storage_day(GIB / 100, 31).0;
+    assert_eq!(net.balance().0, 20_000_000 - 600_000 - small);
+    assert_eq!(code(net.report_of('s', "a b", "c", 1)), is(400, "bad_request"));
+}
+
 fn storage_rule(make: Make<'_>) {
     const GIB: u64 = 1 << 30;
     let mut net = Net::funded(make, 5);
@@ -741,8 +824,12 @@ fn storage_rule(make: Make<'_>) {
         net.world.tick(net.now);
         word
     };
-    assert_eq!(day(&mut net, 60 * GIB), "writable");
-    assert_eq!(net.balance(), (0, 0, 1_000_000), "six were due");
+    assert_eq!(day(&mut net, 40 * GIB), "writable");
+    assert_eq!(net.balance(), (1_000_000, 0, 0));
+    // what the day costs so far is counted before it is charged
+    assert_eq!(net.report('s', 9 * GIB).expect("taken").storage, "writable");
+    assert_eq!(day(&mut net, 20 * GIB), "read_only");
+    assert_eq!(net.balance(), (0, 0, 1_000_000), "two were due");
     let mut words = Vec::new();
     for _ in 0..110 {
         words.push(day(&mut net, 0));
@@ -787,6 +874,52 @@ fn refunds(make: Make<'_>) {
     assert_eq!(code(net.post::<RefundAnswer>('o', "/v1/credits/refund", &r)), is(409, "above_available"));
 }
 
+fn refund_of(net: &Net, topup: &TopupAnswer, amount: u64) -> RefundRequest {
+    RefundRequest { account: net.account.clone(), topup: topup.id.clone(), amount_micros: amount }
+}
+
+fn refunds_that_fail(make: Make<'_>) {
+    let mut net = Net::new(make);
+    let t = net.top_up(20);
+    net.world.refunds_go(false);
+    let r = refund_of(&net, &t, 10_000_000);
+    let a: RefundAnswer = net.post('o', "/v1/credits/refund", &r).expect("an answer");
+    assert_eq!((a.state.as_str(), a.amount_micros), ("returned", 10_000_000));
+    assert_eq!(net.balance(), (20_000_000, 0, 0));
+    // another try goes out, and does not arrive
+    net.world.refunds_go(true);
+    net.now += 600;
+    let a: RefundAnswer = net.post('o', "/v1/credits/refund", &r).expect("refunded");
+    assert_eq!(a.state, "sent");
+    net.now += 600;
+    net.world.tick(net.now);
+    assert_eq!(net.balance(), (10_000_000, 0, 0));
+    net.world.payment(&t, Payment::RefundFailed, net.now);
+    for _ in 0..2 {
+        net.now += 600;
+        net.world.tick(net.now);
+        net.topup_state(&t.id);
+        assert_eq!(net.balance(), (20_000_000, 0, 0), "the money did not leave, so the credit is there, once");
+    }
+}
+
+fn refunds_beside(make: Make<'_>) {
+    let mut net = Net::new(make);
+    let t = net.top_up(20);
+    net.world.payment(&t, Payment::QuarterBack, net.now);
+    net.now += 600;
+    net.world.tick(net.now);
+    assert_eq!(net.balance(), (15_000_000, 0, 0), "what the operator gave back is no credit");
+    let r = refund_of(&net, &t, 15_000_000);
+    assert_eq!(net.post::<RefundAnswer>('o', "/v1/credits/refund", &r).expect("refunded").state, "sent");
+    for _ in 0..3 {
+        net.topup_state(&t.id);
+        assert_eq!(net.balance(), (0, 0, 0), "neither refund hides the other");
+        net.now += 600;
+        net.world.tick(net.now);
+    }
+}
+
 /// Sets the automatic top-up: ten once less than five are there, at most `month` in a month.
 ///
 /// # Errors
@@ -813,7 +946,7 @@ pub fn keep_method(net: &mut Net) {
 
 fn spend(net: &mut Net, job: &str, cpu_s: u64) {
     let h = net.hold('o', job, cpu_s).expect("a hold");
-    net.settle('n', &h.hold, cpu_s).expect("settled");
+    net.run(&h.hold, cpu_s);
 }
 
 fn auto_topup(make: Make<'_>) {
@@ -881,7 +1014,7 @@ fn export(make: Make<'_>) {
     let mut net = Net::funded(make, 20);
     for i in 0..70 {
         let h = net.hold('o', &format!("job-{i}"), 10).expect("a hold");
-        net.settle('n', &h.hold, 10 + i).expect("settled");
+        net.run(&h.hold, 10 + i);
     }
     let mut after = 0;
     let mut sum = Sum::default();

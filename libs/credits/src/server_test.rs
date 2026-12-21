@@ -136,7 +136,8 @@ fn a_request_has_the_same_name_under_a_fresh_signature_and_another_for_another_b
 #[test]
 fn a_ticket_opens_with_the_servers_key_until_its_end_and_names_no_account() {
     let key = TicketKey::generate().expect("key");
-    let t = Ticket { hold: "h_1".into(), cap_micros: 1500, currency: "EUR".into(), class: "linux-x86-64".into(), cpu_s: 30, expires_at: NOW + 60 };
+    let t = Ticket { hold: "h_1".into(), cap_micros: 1500, currency: "EUR".into(), class: "linux-x86-64".into(), cpu_s: 30, cpu_nanos: 50_000, egress_micros: 10_000, expires_at: NOW + 60 };
+    assert_eq!((t.used_micros(30, 0), t.used_micros(10, 1 << 30)), (1500, 10_500), "the bytes sent count too");
     let (text, signature) = t.sign(&key, NOW).expect("signed");
     assert!(!text.contains("account"));
     let (suite, public) = key.public();

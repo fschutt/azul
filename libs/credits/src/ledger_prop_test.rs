@@ -52,11 +52,12 @@ fn event(rng: &mut Rng, i: u32, l: &Ledger) -> Event {
             };
             Event::SetLimit { source, scope, limit: Limit { monthly: Micros(rng.below(9_000_000)), on: rng.below(5) != 0 }, by }
         }
+        16 if rng.below(3) == 0 => Event::Returned { source, amount },
         16 => Event::Refund { source, amount },
         17 => Event::Reversal { source, amount },
         18 => Event::SetAuto { source, auto: AutoRule { on: rng.below(2) == 0, below: amount, amount: Micros(1_000_000), month_max: Micros(3_000_000) }, by },
         _ => match l.auto().pending.clone() {
-            Some(p) => Event::AutoEnd { source, charge: p.source, paid: rng.below(3) != 0 },
+            Some(p) => Event::AutoEnd { source, charge: p.source, end: [ChargeEnd::Paid, ChargeEnd::Failed, ChargeEnd::Dropped][rng.below(3) as usize] },
             None => Event::AutoStart { source },
         },
     }
@@ -89,7 +90,7 @@ fn run(seed: u64, steps: u32) -> (Ledger, Outside) {
                     sum = sum.add(&Line::of(row)).unwrap_or_else(|w| panic!("seed {seed} step {i}: {w}"));
                     let amount = u128::from(row.amount.0);
                     match &row.kind {
-                        RowKind::Deposit { .. } => out.came_in += amount,
+                        RowKind::Deposit { .. } | RowKind::Returned => out.came_in += amount,
                         RowKind::Refund | RowKind::Reversal { .. } => out.went_out += amount,
                         RowKind::StorageDay { .. } => out.used += amount,
                         RowKind::Hold { hold, .. } => {
@@ -112,6 +113,7 @@ fn run(seed: u64, steps: u32) -> (Ledger, Outside) {
         assert!(l.balance >= l.held, "seed {seed} step {i}: a hold without cover");
         assert_eq!(u128::from(l.held.0), caps.values().map(|c| u128::from(*c)).sum::<u128>(), "seed {seed} step {i}: a hold leaked");
         assert_eq!(l.holds.len(), l.open.len());
+        assert!(l.owed == Micros::ZERO || l.balance == l.held, "seed {seed} step {i}: owed beside a free balance");
         // what came in is in the balance, was used, or went out again; what is owed is the rest
         assert_eq!(out.came_in + u128::from(l.owed.0), u128::from(l.balance.0) + out.used + out.went_out, "seed {seed} step {i}: money appeared or vanished");
     }

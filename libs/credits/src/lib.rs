@@ -46,8 +46,8 @@ pub mod testlist;
 pub use amount::{Micros, Round};
 pub use day::{Day, Month};
 pub use ledger::{
-    Actor, Auto, AutoCharge, AutoRule, Event, Hold, HoldId, Ledger, Limit, LimitView, Outcome, Row, RowKind, Scope, Source,
-    Status, StorageMode, DEFAULT_LIMIT, HOLD_FACTOR_KNOWN, HOLD_FACTOR_UNKNOWN, MAX_LIMIT, MAX_SEEN,
+    Actor, Auto, AutoCharge, AutoRule, ChargeEnd, Event, Hold, HoldId, Ledger, Limit, LimitView, Outcome, Row, RowKind, Scope, Source,
+    Status, StorageDue, StorageMode, DEFAULT_LIMIT, HOLD_FACTOR_KNOWN, HOLD_FACTOR_UNKNOWN, MAX_LIMIT, MAX_SEEN,
 };
 pub use price::{ClassPrice, Prices};
 pub use refusal::{Bound, Refusal};

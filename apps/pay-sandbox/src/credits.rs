@@ -20,7 +20,7 @@ use azlin_contract::{
     credits::{
         AutoRequest, CreditsStatus, DevicesAnswer, DevicesRequest, ExportPage, HoldAnswer, HoldRequest, JournalWire,
         LimitChange, RedeemRequest, RefundAnswer, RefundRequest, ReleaseRequest, RunCostWire, SettleAnswer, SettleRequest,
-        StorageAnswer, StorageReport, TopupAnswer, TopupOrder, DEVICE_HEADER, SIGNATURE_HEADER,
+        StartAnswer, StartRequest, StorageAnswer, StorageReport, TopupAnswer, TopupOrder, DEVICE_HEADER, SIGNATURE_HEADER,
     },
     Currency,
 };
@@ -35,7 +35,7 @@ use azlin_credits::{
         Caller, Claim, Config, Denied, Roster, Viewer,
     },
     testlist::Payment,
-    ClassPrice, Day, Event, HoldId, Ledger, Micros, Outcome, Prices, Row, RowKind, Source, HOLD_FACTOR_KNOWN, STORAGE_RULE,
+    ChargeEnd, ClassPrice, Day, Event, HoldId, Ledger, Micros, Outcome, Prices, Row, RowKind, Source, HOLD_FACTOR_KNOWN, STORAGE_RULE,
 };
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::json;
@@ -73,10 +73,22 @@ struct Topup {
     key: String,
     said: String,
     state: State,
+    /// What the operator gave back at the provider.
+    back: u64,
     /// What this top-up came to in the ledger so far, and how many movements that took.
     credited: u64,
     moves: u32,
+    /// The latest refund the owner asked for, whether the provider said it did not arrive, and how
+    /// many there were.
     refund: Option<(u64, RefundAnswer)>,
+    refund_failed: bool,
+    refunds: u32,
+}
+
+impl Topup {
+    fn new(account: String, order: Order, key: String, said: String, state: State) -> Topup {
+        Topup { account, order, key, said, state, back: 0, credited: 0, moves: 0, refund: None, refund_failed: false, refunds: 0 }
+    }
 }
 
 struct Account {
@@ -93,6 +105,8 @@ struct Held {
     id: HoldId,
     class: String,
     answer: HoldAnswer,
+    /// The node that runs the job.
+    node: Option<String>,
     /// The receipt that closed it (none for a release), and what it came to.
     closed: Option<(Option<(u64, u64)>, SettleAnswer)>,
 }
@@ -107,6 +121,7 @@ pub struct FakeCredits {
     holds: BTreeMap<String, Held>,
     owners: BTreeSet<String>,
     charges_fail: bool,
+    refunds_fail: bool,
     next: u64,
 }
 
@@ -151,6 +166,7 @@ impl FakeCredits {
             holds: BTreeMap::new(),
             owners: BTreeSet::new(),
             charges_fail: false,
+            refunds_fail: false,
             next: 0,
         }
     }
@@ -177,7 +193,12 @@ impl FakeCredits {
                 let (device, owner) = orders::machine(&caller)?;
                 let source = self.request_source(req, path, b.key.as_deref(), &b.account, now);
                 let event = orders::limit(&b, device, owner, source)?;
-                self.apply(&b.account, event, today)?;
+                if self.apply(&b.account, event.clone(), today)?.is_empty() {
+                    let row = self.accounts.get(&b.account).and_then(|a| a.rows.iter().find(|r| r.source == *event.source()));
+                    if let Some(r) = row {
+                        orders::same_limit(&event, r.kind.name(), &r.kind.subject(), r.amount)?;
+                    }
+                }
                 ok(&self.status(&b.account, &caller, today)?)
             }
             ("POST", "/v1/credits/topup") => self.topup(req, path, base, now),
@@ -194,15 +215,20 @@ impl FakeCredits {
                 ok(&self.status(&b.account, &caller, today)?)
             }
             ("POST", "/v1/credits/hold") => self.hold(req, path, now, today),
+            ("POST", "/v1/credits/start") => {
+                let node = self.of_service(req, path, Role::Node, now)?;
+                let b: StartRequest = body(req)?;
+                self.start(&b.hold, &node, now)
+            }
             ("POST", "/v1/credits/settle") => {
-                self.of_service(req, path, Role::Node, now)?;
+                let node = self.of_service(req, path, Role::Node, now)?;
                 let b: SettleRequest = body(req)?;
-                self.close(&b.hold, Some((b.cpu_s, b.egress_bytes)), today)
+                self.close(&b.hold, Some((b.cpu_s, b.egress_bytes)), Some(&node), today)
             }
             ("POST", "/v1/credits/release") => {
-                self.of_service(req, path, Role::Node, now)?;
+                let node = self.of_service(req, path, Role::Node, now)?;
                 let b: ReleaseRequest = body(req)?;
-                self.close(&b.hold, None, today)
+                self.close(&b.hold, None, Some(&node), today)
             }
             ("POST", "/v1/credits/storage") => self.storage(req, path, now, today),
             ("POST", "/v1/credits/refund") => self.refund(req, path, now, today),
@@ -272,11 +298,21 @@ impl FakeCredits {
             (Payment::TakenBack, State::Paid) => State::TakenBack,
             (_, state) => state,
         };
+        match what {
+            Payment::QuarterBack => t.back += t.order.amount.0 / 4,
+            Payment::RefundFailed => t.refund_failed = true,
+            _ => {}
+        }
     }
 
     /// Whether the next automatic charges go through.
     pub fn charges_succeed(&mut self, yes: bool) {
         self.charges_fail = !yes;
+    }
+
+    /// Whether the next refunds go out.
+    pub fn refunds_go(&mut self, yes: bool) {
+        self.refunds_fail = !yes;
     }
 
     /// The public half of the ticket key: suite and hex.
@@ -295,7 +331,7 @@ impl FakeCredits {
         }
         let over = |h: &Held| h.closed.is_none() && now > h.answer.expires_at.saturating_add(RECEIPT_S);
         for id in self.holds.iter().filter(|(_, h)| over(h)).map(|(id, _)| id.clone()).collect::<Vec<_>>() {
-            let _ = self.close(&id, None, today);
+            let _ = self.close(&id, None, None, today);
         }
         for name in self.accounts.keys().cloned().collect::<Vec<_>>() {
             self.storage_days(&name, today);
@@ -332,15 +368,15 @@ impl FakeCredits {
     }
 
     /// A request only a service of Azlin with `role` may make.
-    fn of_service(&mut self, req: &Request<'_>, path: &str, role: Role, now: u64) -> Result<(), Refused> {
+    fn of_service(&mut self, req: &Request<'_>, path: &str, role: Role, now: u64) -> Result<String, Refused> {
         if self.trust == Trust::Header {
-            return Ok(());
+            return Ok(req.header(DEVICE_HEADER).unwrap_or("").to_string());
         }
         let denied = |d: Denied| refused(401, d.code(), d.message());
         let claim = Claim::read(&|n| req.header(n).map(str::to_string), now).map_err(denied)?;
         let s = self.config.service(&claim.device).ok_or_else(orders::not_a_service)?;
         claim.verify(s.suite, &s.keys, req.method, &full_path(req, path), req.body, now).map_err(denied)?;
-        orders::service(&Caller::Service { id: s.id.clone(), role: s.role }, role).map(|_| ())
+        orders::service(&Caller::Service { id: s.id.clone(), role: s.role }, role).map(str::to_string)
     }
 
     /// The account of a loose sandbox, made on the first question.
@@ -446,7 +482,7 @@ impl FakeCredits {
         }
         self.next += 1;
         let id = format!("tu_{}", self.next);
-        let t = Topup { account: b.account, order, key, said, state: State::Open, credited: 0, moves: 0, refund: None };
+        let t = Topup::new(b.account, order, key, said, State::Open);
         self.topups.insert(id.clone(), t);
         ok(&self.topup_answer(&id, base))
     }
@@ -470,8 +506,9 @@ impl FakeCredits {
     /// Brings the ledger to what the top-up `id` came to: credits what was paid, takes back what
     /// the provider took back. Asked again it changes nothing.
     fn book(&mut self, id: &str, today: Day) -> Result<(), Refused> {
+        self.refund_that_failed(id, today)?;
         let Some(t) = self.topups.get_mut(id) else { return Ok(()) };
-        let want = if t.state == State::Paid { t.order.amount.0 } else { 0 };
+        let want = if t.state == State::Paid { t.order.amount.0.saturating_sub(t.back) } else { 0 };
         if want == t.credited {
             return Ok(());
         }
@@ -518,12 +555,14 @@ impl FakeCredits {
             currency: currency.as_str().to_string(),
             class: b.class.clone(),
             cpu_s: prices.cpu_s_for(&b.class, *amount).unwrap_or(0),
+            cpu_nanos: prices.class(&b.class).map_or(0, |c| c.nanos_per_cpu_s),
+            egress_micros: prices.egress_micros_per_gib,
             expires_at: now + b.lease_s,
         };
         let key = self.ticket.as_ref().ok_or_else(|| refused(500, "internal", "no ticket key"))?;
         let (text, signature) = ticket.sign(key, now).map_err(|e| refused(500, "internal", e))?;
         let answer = HoldAnswer { hold: ticket.hold, cap_micros: ticket.cap_micros, cpu_s: ticket.cpu_s, expires_at: ticket.expires_at, ticket: text, signature };
-        self.holds.insert(answer.hold.clone(), Held { account: b.account, id: *hold, class: b.class, answer: answer.clone(), closed: None });
+        self.holds.insert(answer.hold.clone(), Held { account: b.account, id: *hold, class: b.class, answer: answer.clone(), node: None, closed: None });
         ok(&answer)
     }
 
@@ -542,9 +581,30 @@ impl FakeCredits {
         self.accounts.get(account).map(|a| a.ledger.currency().clone()).ok_or_else(|| refused(404, "no_account", "This account is unknown."))
     }
 
-    /// Settles with a receipt, or releases with none.
-    fn close(&mut self, id: &str, receipt: Option<(u64, u64)>, today: Day) -> Answer {
+    /// The first node that asks has the job.
+    fn start(&mut self, id: &str, node: &str, now: u64) -> Answer {
+        let h = self.holds.get_mut(id).ok_or_else(|| refused(404, "no_such_hold", "This hold is unknown."))?;
+        if h.closed.is_some() {
+            return Err(refused(409, "hold_closed", "This hold is closed."));
+        }
+        match &h.node {
+            Some(_) => orders::closes(h.node.as_deref(), node, true)?,
+            None if now > h.answer.expires_at => return Err(refused(409, "lease_over", "The lease of this hold is over.")),
+            None => h.node = Some(node.to_string()),
+        }
+        ok(&StartAnswer { hold: id.to_string(), stop_at: h.answer.expires_at })
+    }
+
+    /// Settles with a receipt, or releases with none; `node` is who asks, none for the server
+    /// itself when no receipt came.
+    fn close(&mut self, id: &str, receipt: Option<(u64, u64)>, node: Option<&str>, today: Day) -> Answer {
         let h = self.holds.get(id).ok_or_else(|| refused(404, "no_such_hold", "This hold is unknown."))?;
+        if let Some(by) = node {
+            // a closed hold answers its own node about its receipt, and says to others that it is closed
+            if h.closed.is_none() || h.node.as_deref().is_some_and(|n| n != by) {
+                orders::closes(h.node.as_deref(), by, receipt.is_some())?;
+            }
+        }
         if let Some((by, answer)) = &h.closed {
             return if *by == receipt { ok(answer) } else { Err(refused(409, "hold_closed", "This hold is closed.")) };
         }
@@ -573,10 +633,13 @@ impl FakeCredits {
     fn storage(&mut self, req: &Request<'_>, path: &str, now: u64, today: Day) -> Answer {
         self.of_service(req, path, Role::Storage, now)?;
         let b: StorageReport = body(req)?;
+        orders::storage(&b)?;
         let a = self.accounts.get_mut(&b.account).ok_or_else(|| refused(404, "no_account", "This account is unknown."))?;
-        let mode = a.ledger.storage(&b.project, today, &STORAGE_RULE);
-        let most = a.stored.entry((b.project, b.namespace, today)).or_default();
+        let most = a.stored.entry((b.project.clone(), b.namespace, today)).or_default();
         *most = (*most).max(b.bytes);
+        let days = a.stored.iter().map(|((p, _, d), bytes)| (p.as_str(), *d, *bytes));
+        let due = orders::storage_due(self.config.prices_in(a.ledger.currency()), &b.project, days);
+        let mode = a.ledger.storage(&b.project, today, &STORAGE_RULE, due);
         ok(&StorageAnswer { storage: storage_word(mode).to_string() })
     }
 
@@ -589,7 +652,7 @@ impl FakeCredits {
         for ((project, namespace, day), bytes) in over {
             let cost = prices.as_ref().map_or(Micros::ZERO, |p| p.storage_day(bytes, day.month().days()));
             if cost > Micros::ZERO {
-                let source = Source(format!("storage:{project}:{namespace}:{}", day.0));
+                let source = orders::storage_source(&project, &namespace, day.0);
                 let _ = self.apply(account, Event::StorageDay { source, namespace, project, cost }, today);
             }
         }
@@ -604,24 +667,38 @@ impl FakeCredits {
         orders::owner(&caller)?;
         let unknown = || refused(404, "no_such_topup", "This top-up is unknown.");
         let t = self.topups.get(&b.topup).filter(|t| t.account == b.account).ok_or_else(unknown)?;
-        if let Some((amount, answer)) = &t.refund {
+        if let Some((amount, answer)) = t.refund.as_ref().filter(|(_, a)| a.state != "returned") {
             return if *amount == b.amount_micros { ok(answer) } else { Err(refused(409, "refunded", "This top-up was refunded.")) };
         }
         let worth = Micros(t.credited);
         let a = self.accounts.get(&b.account).ok_or_else(unknown)?;
         let split = orders::refund(&b, worth, &a.ledger, &self.config)?;
-        self.apply(&b.account, Event::Refund { source: Source(format!("refund:{}", b.topup)), amount: split.amount }, today)?;
+        let n = t.refunds + 1;
+        self.apply(&b.account, Event::Refund { source: Source(format!("refund:{}:{n}", b.topup)), amount: split.amount }, today)?;
+        if self.refunds_fail {
+            self.apply(&b.account, Event::Returned { source: Source(format!("refund:{}:{n}:back", b.topup)), amount: split.amount }, today)?;
+        }
         let answer = RefundAnswer {
             topup: b.topup.clone(),
             amount_micros: split.amount.0,
             paid_micros: split.paid.0,
             fee_micros: split.fee.0,
-            state: "sent".to_string(),
+            state: if self.refunds_fail { "returned" } else { "sent" }.to_string(),
         };
         if let Some(t) = self.topups.get_mut(&b.topup) {
-            t.refund = Some((b.amount_micros, answer.clone()));
+            (t.refund, t.refund_failed, t.refunds) = (Some((b.amount_micros, answer.clone())), false, n);
         }
         ok(&answer)
+    }
+
+    /// A refund the provider said did not arrive: its amount is credit again.
+    fn refund_that_failed(&mut self, id: &str, today: Day) -> Result<(), Refused> {
+        let Some(t) = self.topups.get_mut(id).filter(|t| t.refund_failed) else { return Ok(()) };
+        let (n, account) = (t.refunds, t.account.clone());
+        let Some((_, answer)) = t.refund.as_mut().filter(|(_, a)| a.state == "sent") else { return Ok(()) };
+        answer.state = "returned".to_string();
+        let amount = Micros(answer.amount_micros);
+        self.apply(&account, Event::Returned { source: Source(format!("refund:{id}:{n}:back")), amount }, today).map(|_| ())
     }
 
     /// One automatic top-up, when it is due.
@@ -637,12 +714,13 @@ impl FakeCredits {
         if paid {
             let id = format!("tu_{}", self.next);
             let order = Order { amount, currency, method: None, country: None, keep_method: false };
-            let t = Topup { account: account.into(), order, key: charge.0.clone(), said: String::new(), state: State::Paid, credited: 0, moves: 0, refund: None };
+            let t = Topup::new(account.into(), order, charge.0.clone(), String::new(), State::Paid);
             self.topups.insert(id.clone(), t);
             let _ = self.book(&id, today);
         }
         let source = Source(format!("{}:end", charge.0));
-        let _ = self.apply(account, Event::AutoEnd { source, charge, paid }, today);
+        let end = if paid { ChargeEnd::Paid } else { ChargeEnd::Failed };
+        let _ = self.apply(account, Event::AutoEnd { source, charge, end }, today);
     }
 
     fn export(&mut self, req: &Request<'_>, path: &str, now: u64) -> Answer {

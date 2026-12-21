@@ -79,6 +79,9 @@ impl World for Stand {
     fn charges_succeed(&mut self, yes: bool) {
         self.0.charges_succeed(yes);
     }
+    fn refunds_go(&mut self, yes: bool) {
+        self.0.refunds_go(yes);
+    }
     fn tick(&mut self, now_s: u64) {
         self.0.tick(now_s);
     }
