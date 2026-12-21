@@ -27,7 +27,7 @@ default-search-keys:
 
 ## Introduction
 
-Setting `AZ_DEBUG=<port>` starts an in-process HTTP debug server bound to `127.0.0.1:<port>`, serving a browser inspector at `/` and accepting JSON commands at `POST /`. The same interface powers automated testing in [End-to-End Testing](debugging/e2e-testing.md) and instrumentation in [Memory and Profiling](debugging/profiling.md).
+Setting `AZ_DEBUG=<port>` starts an in-process HTTP debug server bound to `127.0.0.1:<port>`, serving a browser inspector at `/` and accepting JSON commands at `POST /`. `AZ_DEBUG` and `AZ_E2E` need a library [built from source](hello-world/rust.md#building-from-source) with `--features build-dll`; the downloadable library is built without the debug server. The same interface powers automated testing in [End-to-End Testing](debugging/e2e-testing.md) and instrumentation in [Memory and Profiling](debugging/profiling.md).
 
 ```bash
 AZ_DEBUG=8765 ./my_app &
@@ -39,12 +39,12 @@ curl -s -X POST http://localhost:8765/ -d '{"op":"get_dom_tree"}'
 
 Environment variables are read at process startup:
 
-- `AZ_LOG=<level>`: built-in stderr logger (enabled at `debug` by default in `App::create`). Values: `off`/`0`/`false`, `error`, `warn`, `info`, `debug`, `trace`. Honors `NO_COLOR`; yields to any logger already registered by the host process.
+- `AZ_LOG=<level>`: built-in stderr logger (errors only by default, `debug` once `AZ_DEBUG`, `AZ_E2E` or `AZ_RECORD` is set). Values: `off`/`0`/`false`, `error`, `warn`, `info`, `debug`, `trace`. Honors `NO_COLOR`; yields to any logger already registered by the host process.
 - `AZ_DEBUG=<port>`: starts the HTTP debug server on `127.0.0.1:<port>` (exits on bind failure).
-- `AZ_BACKEND=<mode>`: selects `auto` (default), `gpu`, `cpu`, or `headless`.
+- `AZ_BACKEND=<mode>`: selects `cpu` (default), `gpu`, `auto`, or `headless`.
 - `AZUL_HEADLESS=1`: alias for `AZ_BACKEND=headless`.
 - `AZ_RECORD=<path>`: appends all log entries to `<path>`.
-- `AZ_E2E=<path>`: runs JSON test suites headlessly and exits `0` or `1`. See [End-to-End Testing](debugging/e2e-testing.md).
+- `AZ_E2E=<path>`: runs JSON test suites and exits `0` or `1` (add `AZ_BACKEND=headless` to run them without a window). See [End-to-End Testing](debugging/e2e-testing.md).
 - `AZ_PROFILE=<tokens>`: comma-separated profiling flags. See [Memory and Profiling](debugging/profiling.md).
 - `AZ_PROFILE_OUT=<path>`: JSONL destination paired with `AZ_PROFILE=heap,jsonl`.
 - `RUST_LOG=<filter>`: standard `log` filter string.
@@ -92,7 +92,7 @@ Each command's `op` field selects one debug event variant. Categories overlap wi
 - **Scrolling.** `get_scroll_states`, `get_scrollable_nodes`, `scroll_node_by`, `scroll_node_to`, `scroll_into_view`.
 - **Frame control.** `wait_frame`, `wait`, `relayout`, `redraw`.
 - **Screenshots.** `take_screenshot` (CPU compositor), `take_native_screenshot` (current framebuffer).
-- **Component and library introspection.** `get_component_registry`, `get_libraries`, `get_library_components`, `get_function_pointers`.
+- **Component and library introspection.** `get_component_registry`, `get_libraries`, `get_library_components`, `resolve_function_pointers`.
 - **E2E.** `run_e2e_tests`.
 
 `click` accepts whichever of `selector`, `node_id`, `text`, or `(x, y)` you pass. It resolves to a node, fires the click, and triggers a refresh if your callback returns one. This is the building block every E2E `click` step uses.
@@ -139,11 +139,11 @@ This pattern — `AZ_DEBUG`, wait, drive, query — is the foundation for both a
 
 Navigate to `http://localhost:<port>/` in any browser and the server returns the bundled inspector: DOM tree, layout box overlay, computed CSS, scroll-state monitor, log stream, and an E2E test designer. The same `POST /` endpoints power its panels, so anything you see in the browser can be reproduced from a script.
 
-The inspector is a single HTML/JS bundle compiled into the binary and served brotli-compressed. Disabling it means stripping the `AZ_DEBUG` codepath in the build. There is no runtime toggle.
+The inspector is a single HTML/JS bundle compiled into the binary and served brotli-compressed. Disabling it means stripping the `AZ_DEBUG` codepath in the build, as the downloadable library does. In a build that has it, the server starts only when `AZ_DEBUG` or `AppConfig.remote_control` names a port.
 
 ## Logging and crash handling
 
-`App::create` installs a default stderr logger (`AZ_LOG`, defaulting to `debug`) printing `log` messages including backend initialization, display selection, window creation, layout passes, and font loading unless a host logger is already set. Use `AZ_LOG=trace` for verbose output, `AZ_LOG=off` to disable, `RUST_LOG` to filter targets, `AZ_RECORD=<path>` to log to disk, and `{"op":"get_logs"}` to inspect the debug server's ring buffer.
+`App::create` installs a default stderr logger that prints errors unless a host logger is already set. `AZ_LOG=debug` adds backend initialization, display selection, window creation, layout passes, and font loading. Use `AZ_LOG=trace` for verbose output, `AZ_LOG=off` to disable, `RUST_LOG` to filter targets, `AZ_RECORD=<path>` to log to disk, and `{"op":"get_logs"}` to inspect the debug server's ring buffer.
 
 Errors returned from `App::run` write to stderr across all platforms. `App::create` also registers a panic hook that logs the demangled backtrace and displays an error dialog when possible.
 
