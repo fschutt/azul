@@ -15,7 +15,7 @@ The program `azproxy` on your computer installs a second build of itself, the pr
 
 You can run the command again and again. What is as wanted is left alone. A program that changed is replaced, and the service restarts. The settings are kept unless `--port`, `--bind` or an HTTPS flag is given. The login needs root, or sudo without a password. The command changes no firewall. When ufw or firewalld is on and lacks port 80 or 443, the last lines name the command that opens them.
 
-The program for the server is a static Linux binary, `azproxy-<triple>`, that lies beside the program on your computer. `--binary FILE` names another one.
+The program for the server is a static Linux binary. `install` takes the file `azproxy-<triple>` beside the program on your computer, or else fetches the one of the signed release. `--binary FILE` names another one.
 
 One proxy serves many sites, each by its host. A site has its own folder, `/var/lib/azproxy/sites/HOST/`, with its versions and its certificate. The key of the proxy stays in `/var/lib/azproxy/` and is shared by all sites. A new host makes a new site, up to the setting `sites` (16 by default). A host that is no site gets the answer 421.
 
