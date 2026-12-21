@@ -4051,6 +4051,46 @@
         ],
         "expect": "gotestsum version "
       }
+    },
+    {
+      "name": "wasix-staticcheck",
+      "version": "2026.1",
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "f221780eca6d16dc9dce29ce46cd089ce1ca1178998b31ebbcc89ff822c6072b",
+          "LICENSE-THIRD-PARTY": "3e7ed5dc00f1b3518b99284123bfc3e3c65b82c62988c0dcda5c86c13d913f7c"
+        }
+      },
+      "needed_by": "Go projects that run staticcheck as a CI step (2026.2 needs Go 1.26; the store go is 1.25.5)",
+      "why": "It starts `go list` to load the packages. A step gives it the store go on PATH (--use) and writable GOCACHE and GOPATH folders.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/dominikh/go-tools",
+        "ref": "2026.1",
+        "commit": "ff63afafc529279f454e02f1d060210bd4263951"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/staticcheck/patches/0001-cache-salt-without-an-executable.patch",
+          "sha384": "bcf0049dd1892ad91a1967e231851bd7fa95466344ee6332a10444e2f45a76fdce1da1dc050a996e1a6ccccd85f436a4",
+          "upstream": null,
+          "why": "staticcheck hashes its own executable to key its cache. In the engine the program is not a file of the guest, so the key is its release and the Go that built it."
+        }
+      ],
+      "go": {
+        "package": "./cmd/staticcheck",
+        "flags": [
+          "-ldflags=-s -w"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "-version"
+        ],
+        "expect": "2026.1 (v0.7.0)"
+      }
     }
   ]
 }
