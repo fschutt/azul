@@ -31,7 +31,7 @@ fn per_op(label: &str, rounds: u32, mut op: impl FnMut()) {
 }
 
 #[test]
-#[ignore = "a measurement; the ticket runs it in release mode"]
+#[cfg_attr(not(feature = "real-bench"), ignore = "a measurement: cargo test -r --features real-bench")]
 fn bench_the_gate_per_query() {
     let mut list = Allowlist::new(true, 0);
     for (n, (source, _)) in QUERIES.iter().enumerate() {
