@@ -351,6 +351,7 @@ azmail-reading-server-password = Lese Postfach-Passwort aus dem Schlüsselbund d
 azmail-keyring-no-server-password = Kein Postfach-Passwort für dieses Konto im Schlüsselbund des Systems ({ $outcome }). E-Mails warten im Postausgang. Passwort unter Kontoeinstellungen, Senden eingeben.
 azmail-acct-saved = Die Kontoeinstellungen sind gespeichert.
 azmail-acct-added = { $address } wurde hinzugefügt
+azmail-acct-exists = { $address } ist in AzMail bereits vorhanden. Ändern Sie das Konto in den Kontoeinstellungen.
 azmail-acct-enter-address = E-Mail-Adresse eingeben.
 azmail-acct-enter-token = Laufwerkstoken eingeben oder ein Laufwerk erstellen.
 azmail-acct-paste-token = OAuth-Zugriffstoken einfügen.
