@@ -67,6 +67,26 @@ fn a_lock_never_empties_a_file_that_was_made_meanwhile() {
     assert_eq!(inner.get("docs/new.txt").unwrap(), b"theirs");
 }
 
+/// A MOVE over a file copied the source and then deleted it by its name: a version another device
+/// saved in between was gone, and the copy was the older one.
+#[test]
+fn a_move_never_deletes_a_version_it_did_not_copy() {
+    let inner = drive();
+    let changing = ChangedAfterLook::new(inner.clone(), "docs/a.txt", |d| {
+        d.put("docs/a.txt", b"saved since").unwrap();
+    });
+    let dav = dav_over(Arc::new(changing.after_read()));
+    let to = [("Destination", "http://127.0.0.1/docs/b%20b.pdf")];
+    let answer = dav.respond(&head("MOVE", "/docs/a.txt", &to), b"");
+    assert_eq!(
+        answer.status,
+        Status::PRECONDITION_FAILED,
+        "{}",
+        text(&answer)
+    );
+    assert_eq!(inner.get("docs/a.txt").unwrap(), b"saved since");
+}
+
 /// `curl -C -` sends the rest of a file with `Content-Range`: it took the whole file's place.
 #[test]
 fn a_part_of_a_file_never_takes_the_files_place() {

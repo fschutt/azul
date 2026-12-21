@@ -13,6 +13,8 @@ pub(crate) struct ChangedAfterLook {
     pub inner: Arc<MemoryDrive>,
     key: String,
     change: Mutex<Option<Change>>,
+    /// The change waits for the first read of the file, not for the first look at it.
+    after_read: bool,
 }
 
 impl ChangedAfterLook {
@@ -25,6 +27,22 @@ impl ChangedAfterLook {
             inner,
             key: key.to_string(),
             change: Mutex::new(Some(Box::new(change))),
+            after_read: false,
+        }
+    }
+
+    /// The change is made right after the first read of `key` was answered.
+    pub fn after_read(mut self) -> ChangedAfterLook {
+        self.after_read = true;
+        self
+    }
+
+    fn answered(&self, key: &str, read: bool) {
+        if key == self.key && read == self.after_read {
+            let change = self.change.lock().unwrap().take();
+            if let Some(change) = change {
+                change(&self.inner);
+            }
         }
     }
 }
@@ -34,7 +52,9 @@ impl Drive for ChangedAfterLook {
         self.inner.list(request)
     }
     fn get(&self, key: &str) -> Result<Vec<u8>, DriveError> {
-        self.inner.get(key)
+        let answer = self.inner.get(key);
+        self.answered(key, true);
+        answer
     }
     fn get_range(&self, key: &str, range: ByteRange) -> Result<Vec<u8>, DriveError> {
         self.inner.get_range(key, range)
@@ -55,12 +75,7 @@ impl Drive for ChangedAfterLook {
     }
     fn head(&self, key: &str) -> Result<ObjectInfo, DriveError> {
         let answer = self.inner.head(key);
-        if key == self.key {
-            let change = self.change.lock().unwrap().take();
-            if let Some(change) = change {
-                change(&self.inner);
-            }
-        }
+        self.answered(key, false);
         answer
     }
 }

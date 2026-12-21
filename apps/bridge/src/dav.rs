@@ -1408,7 +1408,7 @@ impl Dav {
             return Ok(Response::text(Status::FORBIDDEN, "The drive itself is not copied or moved."));
         }
         let source = self.resource(key, folder_syntax)?;
-        let folder = match source {
+        let folder = match &source {
             Resource::Missing => return Ok(Response::text(Status::NOT_FOUND, "Not there.")),
             Resource::File(_) => false,
             Resource::Folder => true,
@@ -1445,9 +1445,10 @@ impl Dav {
             // that copy and then the source's removal - which only a landed copy licenses.
             (Resource::File(_), false) => {
                 self.drive.copy(key, &target)?;
-                if moving {
+                if let (true, Resource::File(copied)) = (moving, &source) {
+                    // Only the version that was looked at: one saved since the copy is nowhere else.
                     // ARCH30-4: Why::Superseded
-                    self.drive.delete(key)?;
+                    crate::pim::delete_as_seen(&*self.drive, copied)?;
                 }
             }
             _ => self.swap_in(
