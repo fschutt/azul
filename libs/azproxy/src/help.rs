@@ -41,6 +41,11 @@ static INSTALL_FLAGS: [Flag; 24] = [
     Flag { name: "lan", value: None, help: "the server is a machine on your local network (a name or an address of 10.x, 172.16-31, 192.168 or 169.254): a name that only the machine announces is found by azproxy discover; a public address is refused. For debugging. Any machine of the network can announce a name, so the host key is shown and must be confirmed like any other, and --host-key makes the check exact" },
 ];
 
+static MCP_FLAGS: [Flag; 2] = [
+    Flag { name: "root", value: Some("DIR"), help: "the tools are for the proxy that runs on this computer in this state folder, and for no other" },
+    Flag { name: "tools", value: None, help: "print the tools and what they cost a session, and end" },
+];
+
 static ACME_FLAGS: [Flag; 3] = [
     Flag { name: "network", value: Some("NAME"), help: "every server of this network" },
     Flag { name: "proxy", value: Some("NAME"), help: "the one server (made by install)" },
@@ -293,7 +298,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 35] = [
+pub static COMMANDS: [Command; 36] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -537,6 +542,15 @@ pub static COMMANDS: [Command; 35] = [
         flags: &ANNOUNCE_FLAGS,
         positionals: 0,
         examples: &["azproxy announce --name studio", "azproxy announce --seconds 600"],
+    },
+    Command {
+        name: "mcp",
+        summary: "the tools of azproxy for an AI agent, over stdin and stdout (Model Context Protocol)",
+        usage: "mcp [--root DIR] [--tools]",
+        details: "An agent program starts it and sends it messages, one JSON object a line. The tools list the sites, show the state of the servers and the versions of a site, put a folder on the servers as a staged version, give a version a share of the visitors, and send everybody back to the version before. Each tool runs the verb a person would type, with the keys of this computer. A tool that changes something says what it would do and changes nothing until the call has confirm: true. No tool prints a key, a token or a preview link, confirms the host key of a server, installs or removes.\n\nFor Claude Code: claude mcp add azproxy -- azproxy mcp",
+        flags: &MCP_FLAGS,
+        positionals: 0,
+        examples: &["azproxy mcp --tools"],
     },
     Command { name: "keygen", summary: "make the key of the proxy when there is none, and print its public half", usage: "keygen [--root DIR]", details: "Prints BRIDGE_PUBLIC=<hexadecimal digits>, the public key that names the proxy in its records (3,330 digits, the public key of suite 3), and AZ-STATE=changed or unchanged. A key that an earlier version made is printed under suite 3 and needs no new key. The secret half stays in bridge.key (mode 0600) and is never printed. install runs this; you rarely do.", flags: &ROOT_ONLY, positionals: 0, examples: &[] },
     Command { name: "print-unit", summary: "print the systemd unit of the service", usage: "print-unit [--root DIR] [--instance NAME] [--mode system|user]", details: "The unit install writes: its own user, no new privileges, a read-only disk except the state folder, the one capability to bind a low port. With --instance it is the unit of that instance: its own service, user, state folder and settings file. With --mode user it is the unit of a service of the user: the program and the settings in the home of the user (%h), no new privileges and a filter of the system calls.", flags: &PRINT_UNIT_FLAGS, positionals: 0, examples: &[] },

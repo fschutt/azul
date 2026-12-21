@@ -436,6 +436,18 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
   self-signed pair, a renewal that nobody asks for, a wildcard over DNS and its renewal, `acme off`, and the read tools of `azproxy mcp`.
   A real authority is never asked from a test.
 
+## An AI agent (`azproxy mcp`)
+
+`azproxy mcp` gives an agent program six tools over stdin and stdout (the Model Context Protocol, through `libs/agent-kit`): the list of
+the sites, the state of the servers, the versions of a site, a deploy that stays staged, a share of the visitors, and the way back. For
+Claude Code: `claude mcp add azproxy -- azproxy mcp`; for the proxy of this computer alone: `azproxy mcp --root DIR`.
+
+Each tool runs the verb that a person would type (`site list`, `status`, `site show`, `deploy PATH --percent 0`, `deploy --percent N`,
+`rollback`) with the keys of this computer, so it has the same checks and the same refusals. The three that change something answer a call
+without `confirm: true` with one sentence that names the effect, and change nothing. An answer is cut at 8,000 bytes, a message at 1 MiB.
+No tool prints a key, a token or a preview link, confirms the host key of a server, installs or removes. The first version of a new site
+goes live at once, as it does from the command line, and the tool says so before it does it.
+
 ## The owner's key
 
 The keys that sign a page and open it again are one entry of the system keyring: service `io.azlin.azproxy`, item

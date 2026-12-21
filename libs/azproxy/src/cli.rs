@@ -2683,6 +2683,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "template" => packager::template_command(&parsed, out),
         "cert" => cert_command(&parsed, env, out, err),
         "acme" => acme_command(&parsed, env, out, err),
+        "mcp" => crate::mcp::command(env, parsed.value("root"), parsed.has("tools"), &mut std::io::stdin().lock(), out),
         "cert-check" => cert_check_command(&parsed, env, out),
         "acme-check" => acme_check_command(&parsed, out),
         "serve" => serve_command(&parsed, env, out, err),

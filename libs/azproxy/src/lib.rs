@@ -63,6 +63,7 @@ pub mod limits;
 pub mod link;
 #[cfg(any(test, feature = "link-sim"))]
 pub mod link_sim;
+pub mod mcp;
 pub mod memory;
 pub mod folders;
 pub mod localserve;
