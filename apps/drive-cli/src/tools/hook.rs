@@ -20,7 +20,7 @@ use std::{
 use serde_json::{json, Value};
 
 use super::{
-    config,
+    config, engines,
     exit::{self, Failure},
     perm,
     platform::Os,
@@ -514,7 +514,16 @@ fn read_crontab(cx: &Ctx<'_, '_>) -> Result<String, Failure> {
     let spec = ProcSpec::new("crontab", &["-l"]);
     let captured = cx.parts.runner.capture(&spec).map_err(|e| missing_program("crontab", &e))?;
     if captured.exit.success() {
-        return Ok(String::from_utf8_lossy(&captured.stdout).to_string());
+        // The text goes back whole with the job's block in it: a part of it, or letters that were
+        // replaced, would take the rest of the crontab away.
+        let whole = (!captured.cut).then(|| String::from_utf8(captured.stdout).ok()).flatten();
+        return whole.ok_or_else(|| {
+            Failure::new(
+                exit::CANNOT_CREATE,
+                "crontab-unreadable",
+                "the crontab is longer than 64 KiB or is not UTF-8 text, so it is left as it is. Add the line of azdrive hook print to it with crontab -e",
+            )
+        });
     }
     if captured.exit.stderr_tail.to_ascii_lowercase().contains("no crontab") {
         return Ok(String::new());
@@ -813,6 +822,13 @@ fn check_job_args(args: &[String]) -> Result<(), Failure> {
         && args.get(3).is_some_and(|p| !p.starts_with('-') && !Path::new(p).is_absolute())
     {
         return Err(Failure::usage("the job runs from another folder than this one, so the sqlite file takes an absolute path"));
+    }
+    // The job file is readable by everyone, so a password is refused here and not first when it runs.
+    if args.get(1).map(String::as_str) == Some("db") {
+        let engine = args.get(2).and_then(|word| engines::engine_of(word)).unwrap_or("");
+        if let Some(at) = args.iter().position(|a| a == "--") {
+            engines::check_extra(engine, args.get(at + 1..).unwrap_or(&[]))?;
+        }
     }
     Ok(())
 }
@@ -1561,3 +1577,7 @@ pub fn status(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     }
     cx.print(&text)
 }
+
+#[cfg(test)]
+#[path = "hook_test.rs"]
+mod hook_test;
