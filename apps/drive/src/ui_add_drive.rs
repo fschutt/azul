@@ -244,14 +244,29 @@ fn tile(
 /// dialog's 460 px, the width holding the tile's padding and the margin after it.
 const TWO_TO_A_LINE: &str = "width: 222px; box-sizing: border-box; margin: 0px 8px 8px 0px;";
 
-/// A text field writing to `target`.
+/// What Enter in the field of `target` runs: the main button of its page. Not where that button
+/// orders or pays: money is spent by a press on it alone.
+fn enter_event(target: TextTarget) -> Option<AddEvent> {
+    match target {
+        TextTarget::Name | TextTarget::Field(_) => Some(AddEvent::Save),
+        TextTarget::VoucherCode => Some(AddEvent::RedeemVoucher),
+        TextTarget::ClaimCode => Some(AddEvent::PickUp),
+        TextTarget::BuyName
+        | TextTarget::CardName
+        | TextTarget::CountrySearch
+        | TextTarget::Payer(_) => None,
+    }
+}
+
+/// A text field writing to `target`; Enter in it presses the page's main button ([`enter_event`]).
 fn text_field(app: &RefAny, value: &str, placeholder: &str, secret: bool, target: TextTarget) -> Dom {
     let base = if secret {
         TextInput::create_password()
     } else {
         TextInput::create()
     };
-    base.with_text(AzString::from(value))
+    let field = base
+        .with_text(AzString::from(value))
         .with_placeholder(l10n::label(placeholder))
         .with_on_text_input(
             RefAny::new(TextRef {
@@ -259,7 +274,16 @@ fn text_field(app: &RefAny, value: &str, placeholder: &str, secret: bool, target
                 target,
             }),
             on_text as TextInputOnTextInputCallbackType,
-        )
+        );
+    let field = match enter_event(target) {
+        Some(event) => crate::ui_dialogs::enter_presses(
+            field,
+            event_ref(app, event),
+            on_event as ButtonOnClickCallbackType,
+        ),
+        None => field,
+    };
+    field
         .dom()
 }
 
@@ -1813,6 +1837,18 @@ mod tests {
     /// three to a line that never fit beside the tiers' two (3 x 154 px > 460 px) the last two
     /// were cut through a letter ("Code from you", "Opens PayPal'"); the pills now stand two to
     /// a line as the tiers above them, with the hint and the provider on a line each.
+    /// Enter in a form's field saves the drive, in a code's field takes the code; no Enter orders or
+    /// pays.
+    #[test]
+    fn enter_runs_the_pages_main_button_but_never_an_order() {
+        assert_eq!(enter_event(TextTarget::Field("bucket")), Some(AddEvent::Save));
+        assert_eq!(enter_event(TextTarget::Name), Some(AddEvent::Save));
+        assert_eq!(enter_event(TextTarget::VoucherCode), Some(AddEvent::RedeemVoucher));
+        assert_eq!(enter_event(TextTarget::ClaimCode), Some(AddEvent::PickUp));
+        assert_eq!(enter_event(TextTarget::BuyName), None);
+        assert_eq!(enter_event(TextTarget::CardName), None);
+    }
+
     #[test]
     fn a_pill_stands_as_wide_as_a_tier_and_says_its_hint_and_provider_on_lines_of_their_own() {
         let page = polish_buy_page();

@@ -11,3 +11,12 @@ fn the_pages_are_options_about_close_each_with_a_stable_id() {
     assert_eq!(PAGES[PAGE_CLOSE].2, "close");
     assert_eq!(PAGES.len() - 1, PAGE_CLOSE, "Close is the last row");
 }
+
+/// Enter in a dialog's field did nothing: the user had to leave the keyboard for the button.
+#[test]
+fn enter_is_the_return_key_and_the_keypads() {
+    assert!(is_enter(Some(VirtualKeyCode::Return)));
+    assert!(is_enter(Some(VirtualKeyCode::NumpadEnter)));
+    assert!(!is_enter(Some(VirtualKeyCode::Space)));
+    assert!(!is_enter(None));
+}

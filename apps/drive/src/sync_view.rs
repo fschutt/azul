@@ -76,7 +76,9 @@ use crate::{
     browse::{self, Entry, Place},
     ids,
     sync_jobs::{self, PassProgress},
-    ui_dialogs::{button, buttons, label, line, on_cancel_popup, text_line, typed_button},
+    ui_dialogs::{
+        button, buttons, enter_presses, label, line, on_cancel_popup, text_line, typed_button,
+    },
     with_state, DriveState, Popup,
 };
 
@@ -1171,6 +1173,13 @@ struct AnswerRef {
     answer: Answer,
 }
 
+fn answer_ref(app: &RefAny, answer: Answer) -> RefAny {
+    RefAny::new(AnswerRef {
+        app: app.clone(),
+        answer,
+    })
+}
+
 fn answer_button(text: &str, app: &RefAny, answer: Answer, id: AzString, primary: bool) -> Dom {
     let kind = if primary {
         ButtonType::Primary
@@ -1193,13 +1202,7 @@ fn answer_button_of(
     kind: ButtonType,
 ) -> Dom {
     Button::with_type(l10n::label(text), kind)
-        .with_on_click(
-            RefAny::new(AnswerRef {
-                app: app.clone(),
-                answer,
-            }),
-            on_answer as ButtonOnClickCallbackType,
-        )
+        .with_on_click(answer_ref(app, answer), on_answer as ButtonOnClickCallbackType)
         .dom()
         .with_id(id)
         .with_css("margin-left: 6px;")
@@ -1218,16 +1221,24 @@ pub(crate) fn dialog_parts(dialog: &SyncDialog, s: &DriveState, app: &RefAny) ->
             let mut body = column(vec![
                 line("azdrive-sync-pair-what"),
                 label("azdrive-sync-pair-folder"),
-                TextInput::create()
-                    .with_text(AzString::from(folder.as_str()))
-                    .with_on_text_input(app.clone(), on_pair_folder as TextInputOnTextInputCallbackType)
+                enter_presses(
+                    TextInput::create()
+                        .with_text(AzString::from(folder.as_str()))
+                        .with_on_text_input(app.clone(), on_pair_folder as TextInputOnTextInputCallbackType),
+                    answer_ref(app, Answer::Pair),
+                    on_answer,
+                )
                     .dom()
                     .with_id(ids::SYNC_FOLDER),
                 label("azdrive-sync-pair-prefix"),
-                TextInput::create()
-                    .with_text(AzString::from(prefix.as_str()))
-                    .with_placeholder(AzString::from("Documents/"))
-                    .with_on_text_input(app.clone(), on_pair_prefix as TextInputOnTextInputCallbackType)
+                enter_presses(
+                    TextInput::create()
+                        .with_text(AzString::from(prefix.as_str()))
+                        .with_placeholder(AzString::from("Documents/"))
+                        .with_on_text_input(app.clone(), on_pair_prefix as TextInputOnTextInputCallbackType),
+                    answer_ref(app, Answer::Pair),
+                    on_answer,
+                )
                     .dom()
                     .with_id(ids::SYNC_PREFIX),
             ]);

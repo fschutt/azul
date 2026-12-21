@@ -51,7 +51,10 @@ use std::{
 };
 
 use azul::{
-    callbacks::{TextInputOnTextInputCallbackType, TimerCallbackInfo, TimerCallbackReturn},
+    callbacks::{
+        ButtonOnClickCallbackType, TextInputOnTextInputCallbackType, TimerCallbackInfo,
+        TimerCallbackReturn,
+    },
     prelude::*,
     str::String as AzString,
     task::{Timer, TimerId},
@@ -1102,6 +1105,19 @@ fn dialog_column(children: Vec<Dom>) -> Dom {
         .with_children(DomVec::from(children))
 }
 
+/// The field of a recovery code typed to unlock, to lock down or to prove a drive; Enter in it
+/// presses the dialog's button `press`.
+fn code_field(app: &RefAny, press: ButtonOnClickCallbackType) -> Dom {
+    crate::ui_dialogs::enter_presses(
+        TextInput::create()
+            .with_placeholder(AzString::from(crate::recovery::CODE_PLACEHOLDER))
+            .with_on_text_input(app.clone(), on_typed as TextInputOnTextInputCallbackType),
+        app.clone(),
+        press,
+    )
+    .dom()
+}
+
 /// The second step of the recovery sheet: the code is NOT on this page. The groups asked for are
 /// typed from the user's own copy; a sheet that keeps the code on the screen while it is checked
 /// is checked by copying it (AZ-K12).
@@ -1121,16 +1137,20 @@ fn check_page(sheet: &Sheet, app: &RefAny) -> Dom {
                     &[("n", Arg::from(group + 1))],
                 )))
                 .with_child(
-                    TextInput::create()
-                        .with_text(AzString::from(typed.as_str()))
-                        .with_placeholder(AzString::from(group_hint(sheet, group)))
-                        .with_on_text_input(
-                            RefAny::new(GroupRef {
-                                app: app.clone(),
-                                slot,
-                            }),
-                            on_group_typed as TextInputOnTextInputCallbackType,
-                        )
+                    crate::ui_dialogs::enter_presses(
+                        TextInput::create()
+                            .with_text(AzString::from(typed.as_str()))
+                            .with_placeholder(AzString::from(group_hint(sheet, group)))
+                            .with_on_text_input(
+                                RefAny::new(GroupRef {
+                                    app: app.clone(),
+                                    slot,
+                                }),
+                                on_group_typed as TextInputOnTextInputCallbackType,
+                            ),
+                        app.clone(),
+                        on_sheet_done,
+                    )
                         .dom()
                         .with_id(crate::ids::sheet_group(slot)),
                 ),
@@ -1271,10 +1291,7 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
             let mut body = column(vec![
                 line("azdrive-enc-unlock-what"),
                 label("azdrive-drill-code"),
-                TextInput::create()
-                    .with_placeholder(AzString::from(crate::recovery::CODE_PLACEHOLDER))
-                    .with_on_text_input(app.clone(), on_typed as TextInputOnTextInputCallbackType)
-                    .dom()
+                code_field(app, on_unlock)
                     .with_id(crate::ids::UNLOCK_CODE),
             ]);
             if !error.is_empty() {
@@ -1295,10 +1312,7 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
             let mut body = column(vec![
                 line("azdrive-enc-from-computer-lost-drive"),
                 label("azdrive-drill-code"),
-                TextInput::create()
-                    .with_placeholder(AzString::from(crate::recovery::CODE_PLACEHOLDER))
-                    .with_on_text_input(app.clone(), on_typed as TextInputOnTextInputCallbackType)
-                    .dom(),
+                code_field(app, on_recovery_lockdown),
             ]);
             if !error.is_empty() {
                 body.add_child(line(error).with_css("color: system:danger;"));
@@ -1372,10 +1386,7 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
             let mut body = column(vec![
                 line("azdrive-enc-lockdown-started-recovery-code"),
                 label("azdrive-drill-code"),
-                TextInput::create()
-                    .with_placeholder(AzString::from(crate::recovery::CODE_PLACEHOLDER))
-                    .with_on_text_input(app.clone(), on_typed as TextInputOnTextInputCallbackType)
-                    .dom()
+                code_field(app, on_cancel_lockdown_signed)
                     .with_id(crate::ids::LOCKDOWN_CANCEL_CODE),
             ]);
             if !error.is_empty() {
@@ -1402,10 +1413,7 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
             let mut body = column(vec![
                 line("azdrive-archive-code-why"),
                 label("azdrive-drill-code"),
-                TextInput::create()
-                    .with_placeholder(AzString::from(crate::recovery::CODE_PLACEHOLDER))
-                    .with_on_text_input(app.clone(), on_typed as TextInputOnTextInputCallbackType)
-                    .dom()
+                code_field(app, on_get_back_signed)
                     .with_id(crate::ids::ARCHIVE_CODE),
             ]);
             if !error.is_empty() {
@@ -1439,10 +1447,7 @@ pub(crate) fn dialog_parts(dialog: &Dialog, s: &DriveState, app: &RefAny) -> (St
                 line("azdrive-enc-rotate-history"),
                 label("azdrive-enc-your-current-recovery-code"),
                 line("azdrive-enc-token-server-takes-new").with_css("font-size: 12px;"),
-                TextInput::create()
-                    .with_placeholder(AzString::from(crate::recovery::CODE_PLACEHOLDER))
-                    .with_on_text_input(app.clone(), on_typed as TextInputOnTextInputCallbackType)
-                    .dom()
+                code_field(app, on_rotate)
                     .with_id(crate::ids::ROTATE_CODE),
                 line(error).with_css("color: system:danger;"),
                 buttons(vec![

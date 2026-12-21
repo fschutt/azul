@@ -31,7 +31,9 @@ use azul_appkit::l10n::{t, t_args, Arg, Text};
 use crate::{
     ids,
     popup_slot::PopupSlot,
-    ui_dialogs::{button, buttons, label, line, on_cancel_popup, text_line, typed_button},
+    ui_dialogs::{
+        button, buttons, enter_presses, label, line, on_cancel_popup, text_line, typed_button,
+    },
     with_state, DriveState, Popup,
 };
 
@@ -291,12 +293,16 @@ pub(crate) fn dialog_parts(check: &NameCheck, s: &DriveState, app: &RefAny) -> (
             &[("name", Arg::from(name.as_str()))],
         )))
         .with_child(
-            TextInput::create()
-                .with_text(AzString::from(check.typed.as_str()))
-                .with_on_text_input(
-                    app.clone(),
-                    on_name_typed as TextInputOnTextInputCallbackType,
-                )
+            enter_presses(
+                TextInput::create()
+                    .with_text(AzString::from(check.typed.as_str()))
+                    .with_on_text_input(
+                        app.clone(),
+                        on_name_typed as TextInputOnTextInputCallbackType,
+                    ),
+                app.clone(),
+                on_name_confirmed,
+            )
                 .dom()
                 .with_id(ids::PRESENCE_NAME),
         );
