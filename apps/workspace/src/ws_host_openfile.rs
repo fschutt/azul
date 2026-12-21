@@ -27,7 +27,7 @@ fn carry_answered(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
         Out::Pick => out.push(Effect::PickSdt),
         Out::Look => {
             if let Some(job) = crate::ws_deploy::look_job(&ws.workspace, &ws.services.backends) {
-                out.push(Effect::Job(Box::new(WsJob::Deploy(Box::new(job)))));
+                out.push(Effect::Job(Box::new(WsJob::Pages(Box::new(job)))));
             }
         }
     }
