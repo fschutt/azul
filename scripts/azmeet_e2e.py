@@ -661,7 +661,7 @@ def chat(sender, receiver, sender_name, text, use_enter, deadline, procs):
     Every click goes through the shared `click`, which waits for the animations first: a
     rebuild (a tile coming in, the rejoin) slides the side panel's nodes, and a click at their
     layout rects missed the Chat tab (2026-10-06)."""
-    # the call's chat is the Preview: the panel is chosen by the op (the View tab's button has no id)
+    # the chat is a panel at the side of the call
     sender.op("azmeet_panel", panel="chat")
     sender.frame()
     sender.click(selector="#" + sender.id("chat-field"))
@@ -682,10 +682,8 @@ def chat(sender, receiver, sender_name, text, use_enter, deadline, procs):
     until("%s's message from the peers (AZMEET_PEER_CHAT) on %s's stdout" % (sender_name, receiver.tag),
           lambda: "%s: %s" % (sender_name, text) in receiver.printed("AZMEET_PEER_CHAT"),
           deadline, procs)
-    # the unread count is on the View tab's Chat button: that tab is shown to read it
-    receiver.op("azmeet_tab", index=3)
-    receiver.frame()
-    if not any(t.startswith("Chat (") for t in receiver.texts()):
+    # the unread count is the mark on the Chat button beside the bar
+    if not any(t.strip().isdigit() for t in receiver.texts_within("#" + receiver.id("chat-button"))):
         # The receiver's chat may already be open (the answer goes to Ada, whose chat is open).
         if not any(text in t for t in receiver.texts()):
             raise Failure("%s's window neither counts the message unread nor shows it" % receiver.tag)
@@ -749,6 +747,27 @@ def see_each_other(ada, ben, args, deadline, procs):
         log("%s decodes %s's camera: %s, %d frames" % (app.tag, other, got[0], got[1]))
         if args.require_h264 and got[0] != "H.264":
             raise Failure("%s gets %s's camera as %s, not H.264" % (app.tag, other, got[0]))
+
+
+def wave(sender, receiver, sender_name, deadline, procs):
+    """`sender` raises the hand and sends a heart: `receiver` hears of the hand and shows the heart; the hand goes down again."""
+    def hand():
+        answer = receiver.value("azmeet_call_report")
+        answer = answer.get("result", answer) if isinstance(answer, dict) else {}
+        return [p.get("hand") for p in (answer.get("report") or {}).get("peers", []) if p.get("name") == sender_name]
+
+    def flying():
+        # the first reaction this window shows
+        return sender_name in receiver.texts_within("#" + receiver.id("reaction-1"))
+
+    sender.click(selector="#" + sender.id("hand"))
+    until("%s's raised hand at %s" % (sender_name, receiver.tag), lambda: hand() == [True], deadline, procs)
+    sender.click(selector="#" + sender.id("react"))
+    sender.click(selector="#" + sender.id("react-1"))
+    until("%s's heart in %s's window" % (sender_name, receiver.tag), flying, deadline, procs, 0.2)
+    sender.click(selector="#" + sender.id("hand"))
+    until("%s's hand down again" % sender_name, lambda: hand() == [False], deadline, procs)
+    log("%s saw %s's hand and heart" % (receiver.tag, sender_name))
 
 
 def check_announcements(db, ada, names):
@@ -1380,19 +1399,17 @@ def dial_phase(args, binary, logs, out, capped, procs):
         until("%s's debug server" % app.tag, lambda app=app: app.op("wait_frame") is not None, deadline, procs)
         app.must("resize", width=args.width, height=args.height)
         app.frame()
-    # Ada: the Home tab, "Direct call": nothing is bound at launch, the endpoint binds here and its address is what the screen
+    # Ada: "Direct call" on the start page: nothing is bound at launch, the endpoint binds here and its address is what the screen
     # shows. Then Back: the call comes in on the start screen.
-    ada.click_exact("Home")
-    ada.click_exact("Direct call")
+    ada.click(selector="#" + ada.id("direct-open"))
     until("Ada's direct call screen", lambda: ada.node_rect(ada.id("direct-field"))[0] is not None, deadline, procs)
     address = until("Ada's address (AZMEET_DIRECT_ADDRESS)",
                     lambda: (ada.printed("AZMEET_DIRECT_ADDRESS") or [None])[-1], deadline, procs)
     log("Ada's address: %s..." % address[:24])
     ada.click(selector="#" + ada.id("direct-back"))
 
-    # Ben: the Home tab, "Direct call", Ada's address, Call.
-    ben.click_exact("Home")
-    ben.click_exact("Direct call")
+    # Ben: "Direct call", Ada's address, Call.
+    ben.click(selector="#" + ben.id("direct-open"))
     until("Ben's direct call screen", lambda: ben.node_rect(ben.id("direct-field"))[0] is not None,
           deadline, procs)
     ben.text_input("#" + ben.id("direct-field"), address)
@@ -1424,6 +1441,7 @@ def dial_phase(args, binary, logs, out, capped, procs):
         if not got.endswith(" " + other) or " ".join(got.split()[:WORDS_SHOWN]) != ada_words:
             raise Failure("%s's call line %r does not name %s with the words %r" % (app.tag, got, other, ada_words))
     see_each_other(ada, ben, args, deadline, procs)
+    wave(ben, ada, "Ben", deadline, procs)
     for app in apps:
         app.screenshot(os.path.join(out, "azmeet-%s.png" % app.tag))
     if ada.printed("AZMEET_ROOM") or ben.printed("AZMEET_ROOM"):
