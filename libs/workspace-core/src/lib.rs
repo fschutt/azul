@@ -132,6 +132,7 @@ pub mod mesh_fake;
 pub mod networks;
 pub mod networks_sample;
 pub mod pages;
+pub mod pages_approve;
 pub mod pages_backend;
 pub mod pages_backend_fake;
 pub mod pages_net;

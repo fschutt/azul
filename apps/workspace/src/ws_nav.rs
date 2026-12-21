@@ -57,6 +57,8 @@ pub(crate) enum View {
     Pages,
     PagesVms,
     Links,
+    /// The pages that people send to the admin.
+    Requests,
     /// The databases a provider hosts and the workspace is connected to.
     Databases,
     /// The dashboards of the history (every section that has numbers has one).
@@ -131,7 +133,7 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-pages",
         icon: "public",
         id: "workspace-nav-pages",
-        views: &[View::Pages, View::PagesVms, View::Links],
+        views: &[View::Pages, View::PagesVms, View::Links, View::Requests],
     },
     SectionDef {
         section: Section::Databases,
@@ -235,6 +237,7 @@ impl View {
             View::Pages => "azworkspace-view-pages",
             View::PagesVms => "azworkspace-view-pages-vms",
             View::Links => "azworkspace-view-links",
+            View::Requests => "azworkspace-view-requests",
             View::Databases => "azworkspace-view-databases",
             View::Graphs => "azworkspace-view-graphs",
             View::Alerts => "azworkspace-view-alerts",

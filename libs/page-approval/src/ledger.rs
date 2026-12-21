@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use azlin_sdt::text::hex;
+use azlin_sdt::text::{hex, unhex};
 use azul_storage::Drive;
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +49,8 @@ pub struct Approved {
     pub statements: Vec<String>,
     /// It followed by the rule, without a person.
     pub by_rule: bool,
+    /// It is on the servers. `false`: approved while no server served the site.
+    pub placed: bool,
 }
 
 /// A request that is answered or was taken back.
@@ -57,6 +59,8 @@ pub struct Approved {
 struct Closed {
     id: String,
     until: u64,
+    /// The signed decision, until the drive took it.
+    answer: Option<String>,
 }
 
 /// The file.
@@ -66,6 +70,10 @@ pub struct Ledger {
     v: u32,
     /// The name on the admin's card, while requests are taken.
     pub name: String,
+    /// The folder of the shared drive on this computer. Empty: no requests are taken.
+    pub folder: String,
+    /// The fingerprint of the control key on that card: a look at the requests needs no key.
+    pub me: String,
     senders: Vec<Sender>,
     approved: Vec<Approved>,
     closed: Vec<Closed>,
@@ -174,6 +182,12 @@ impl Ledger {
         Ok(())
     }
 
+    /// The name of the person whose compared key is `key` (in digits).
+    #[must_use]
+    pub fn name_of(&self, key: &str) -> Option<&str> {
+        self.senders.iter().find(|sender| sender.key == key).map(|sender| sender.name.as_str())
+    }
+
     /// The people whose code was compared.
     #[must_use]
     pub fn senders(&self) -> &[Sender] {
@@ -181,12 +195,27 @@ impl Ledger {
     }
 
     /// Notes that a request is answered, until its end has passed (a request past its end is refused anyway).
-    pub fn close(&mut self, request: &Request, now: u64) {
+    /// `answer` is the signed decision: it is kept until the drive took it ([`Ledger::deliver`]).
+    pub fn close(&mut self, request: &Request, answer: Option<String>, now: u64) {
         self.closed.retain(|closed| closed.until.saturating_add(MAX_SKEW_SECONDS) >= now);
         let id = hex(&request.id);
         if !self.closed.iter().any(|closed| closed.id == id) {
-            self.closed.push(Closed { id, until: request.until });
+            self.closed.push(Closed { id, until: request.until, answer });
         }
+    }
+
+    /// Puts the decisions that wait on the drive. Returns how many it did not take.
+    pub fn deliver(&mut self, drive: &dyn Drive) -> usize {
+        let mut waiting = 0;
+        for closed in &mut self.closed {
+            let (Some(text), Some(id)) = (&closed.answer, unhex::<16>(&closed.id)) else { continue };
+            if place::put_text(drive, &id, Part::Decision, text).is_ok() {
+                closed.answer = None;
+            } else {
+                waiting += 1;
+            }
+        }
+        waiting
     }
 
     fn is_closed(&self, id: &Id) -> bool {
@@ -204,6 +233,19 @@ impl Ledger {
         let gone: Vec<String> = mine.into_iter().take(surplus).collect();
         self.approved.retain(|have| have.host != host || !gone.contains(&have.build));
         gone.into_iter().filter(|build| !self.approved.iter().any(|have| have.build == *build)).collect()
+    }
+
+    /// Notes that the servers took the approved `build`, on every site it is for.
+    pub fn mark_placed(&mut self, build: &str) {
+        for have in self.approved.iter_mut().filter(|have| have.build == build) {
+            have.placed = true;
+        }
+    }
+
+    /// The approvals, the oldest first.
+    #[must_use]
+    pub fn approvals(&self) -> &[Approved] {
+        &self.approved
     }
 
     /// The approval a new version of `host` is compared with: the one of the version that is live, else the newest.

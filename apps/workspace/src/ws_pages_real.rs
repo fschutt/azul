@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 
 use azworkspace_core::{
     networks::{NetworkKind, NetworkSync},
+    pages_approve::ApprovePlan,
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, ProxySite, SiteReport},
     pages_net::{DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, PreviewPlan, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
@@ -227,6 +228,20 @@ impl PagesBackend for AzproxyPages {
             DeploySource::Sdt(_) => self.keychain()?,
         };
         self.for_network(&plan.site.network, &plan.args(source), keychain).map(|(delivery, _)| delivery)
+    }
+
+    fn approve(&self, plan: &ApprovePlan) -> Result<Delivery, PagesError> {
+        let mut parts = Vec::with_capacity(plan.hosts.len() + 1);
+        for args in plan.approve_args() {
+            let ran = self.azproxy.run(self.keychain()?, &args, None);
+            // a server of an older azproxy does not know the record: the page must not go there without its approval
+            if String::from_utf8_lossy(&ran.out).contains("record-unsupported") {
+                return Err(PagesError::Refused(Words::new("azworkspace-requests-old-server")));
+            }
+            parts.push(delivery_of(&ran, &self.members(&plan.network)?)?);
+        }
+        parts.push(self.for_network(&plan.network, &plan.deploy_args(), self.keychain()?)?.0);
+        Ok(Delivery::merged(&parts))
     }
 
     fn set_mode(&self, plan: &ModePlan) -> Result<Delivery, PagesError> {

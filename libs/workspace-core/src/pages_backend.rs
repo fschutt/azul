@@ -24,6 +24,7 @@ use crate::{
     limits::Limits,
     networks::{NetworkKind, NetworkSync},
     pages::{Page, PageMode, PageVersion},
+    pages_approve::ApprovePlan,
     pages_net::{version_label, version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
     words::Words,
@@ -243,6 +244,15 @@ pub trait PagesBackend: Send + Sync {
     ///
     /// [`PagesError::Unreachable`] when no machine took it.
     fn remove_site(&self, site: &SitePlan) -> Result<Delivery, PagesError>;
+
+    /// Lets an approved build on its sites, and no other, then puts it on the machines ([`ApprovePlan`]).
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::NotBuilt`] when the backend has no approvals; [`PagesError::Unreachable`] when no machine took it.
+    fn approve(&self, _plan: &ApprovePlan) -> Result<Delivery, PagesError> {
+        Err(PagesError::NotBuilt("azproxy"))
+    }
 
     /// Pins or unpins a site in memory across the network.
     ///

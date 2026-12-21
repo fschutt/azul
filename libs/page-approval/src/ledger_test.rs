@@ -3,7 +3,7 @@ use super::*;
 const NOW: u64 = 1_800_000_000;
 
 fn approved(host: &str, version: u64) -> Approved {
-    Approved { host: host.to_string(), key: "k".to_string(), version, build: format!("{host}-{version}"), later: true, at: NOW, statements: Vec::new(), by_rule: false }
+    Approved { host: host.to_string(), key: "k".to_string(), version, build: format!("{host}-{version}"), later: true, at: NOW, statements: Vec::new(), by_rule: false, placed: true }
 }
 
 #[test]

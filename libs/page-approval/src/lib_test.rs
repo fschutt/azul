@@ -28,7 +28,7 @@ fn read(world: &World, signed: &SignedRequest) -> Package {
 }
 
 fn approved(signed: &SignedRequest, later: bool) -> Approved {
-    Approved { host: signed.request.host.clone(), key: hex(&signed.publisher), version: signed.request.version, build: hex(&signed.request.build), later, at: NOW, statements: Vec::new(), by_rule: false }
+    Approved { host: signed.request.host.clone(), key: hex(&signed.publisher), version: signed.request.version, build: hex(&signed.request.build), later, at: NOW, statements: Vec::new(), by_rule: false, placed: true }
 }
 
 #[test]
@@ -52,7 +52,8 @@ fn a_page_is_sent_read_approved_and_the_sender_sees_it() {
     assert!(sent.refresh(&world.drive, NOW + 70).unwrap());
     assert_eq!(sent.state, State::Approved { by: "Ada Admin".to_string(), at: NOW + 60, later: true });
     ledger.trust(&signed.publisher, &signed.request.name, NOW).unwrap();
-    ledger.close(&signed.request, NOW);
+    ledger.close(&signed.request, Some("the answer".to_string()), NOW);
+    assert_eq!(ledger.deliver(&world.drive), 0);
     let after = ledger.inbox(&world.drive, &world.card.id, NOW + 80).unwrap();
     assert_eq!((after.open().count(), after.items[0].standing), (0, Standing::Answered), "an answered request is not asked again");
 }
@@ -174,7 +175,7 @@ fn a_later_version_follows_by_the_rule_only_when_it_asks_for_nothing_new() {
     world.send(1, CLOSED);
     let one = ledger.inbox(&world.drive, &world.card.id, NOW + 10).unwrap().open().next().unwrap().clone();
     let base = read(&world, &one);
-    ledger.close(&one.request, NOW);
+    ledger.close(&one.request, None, NOW);
     ledger.approve(approved(&one, true));
     world.send(2, CLOSED);
     let two = ledger.inbox(&world.drive, &world.card.id, NOW + 10).unwrap().open().next().unwrap().clone();

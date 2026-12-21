@@ -50,6 +50,7 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::Deploy(sheet) => Some(crate::ws_host_deploy::sheet(ws, app, sheet)),
         Sheet::Mesh(sheet) => Some(crate::ws_host_mesh::sheet(ws, app, sheet)),
         Sheet::PageConnect(sheet) => Some(crate::ws_host_connect::sheet(ws, app, sheet)),
+        Sheet::Requests(_) => Some(crate::ws_host_requests::sheet(ws, app)),
     }
 }
 

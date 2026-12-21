@@ -253,6 +253,8 @@ pub(crate) enum Field {
     Ssh(crate::ws_sshagent::SshField),
     /// A text of "Connect" of a page (the host name, the Cloudflare token: in memory only, the source).
     PageConnect(crate::ws_connect::ConnectField),
+    /// A text of the requests (the folder, the name of the admin, the reason of a refusal).
+    Requests(crate::ws_requests::RequestField),
 }
 
 /// The drafts, one per field.
@@ -327,6 +329,8 @@ impl Drafts {
             Field::Deploy(_) => "",
             // the texts of "Connect" are kept by its screen (`Ws::draft`)
             Field::PageConnect(_) => "",
+            // the texts of the requests are kept by their screen (`Ws::draft`)
+            Field::Requests(_) => "",
             // the texts of the networks are kept by their screen (`Ws::draft`)
             Field::Networks(_) => "",
             // the texts of the databases are kept by their screen (`Ws::draft`)
@@ -379,6 +383,8 @@ impl Drafts {
             Field::Deploy(_) => return,
             // the texts of "Connect" are kept by its screen (`Ws::keep_draft`)
             Field::PageConnect(_) => return,
+            // the texts of the requests are kept by their screen (`Ws::keep_draft`)
+            Field::Requests(_) => return,
             // the texts of the networks are kept by their screen (`Ws::keep_draft`)
             Field::Networks(_) => return,
             // the texts of the databases are kept by their screen (`Ws::keep_draft`)
@@ -517,6 +523,8 @@ pub(crate) enum Sheet {
     Mesh(crate::ws_mesh::MeshSheet),
     /// "Connect" of a page: the host name, the way the records are written, the servers, the progress.
     PageConnect(crate::ws_connect::ConnectSheet),
+    /// "What this page asks for": the request that is open.
+    Requests(crate::ws_requests::RequestSheet),
 }
 
 /// The test mail sent to a mailbox that was just made: whom it went to, and what it found once that
@@ -685,6 +693,8 @@ pub(crate) struct Ws {
     pub(crate) ssh_ui: crate::ws_sshkeys::SshUi,
     /// "Connect" of a page while its sheets are open (the token in memory only).
     pub(crate) connect_ui: crate::ws_connect::ConnectUi,
+    /// The requests of the people who send a page.
+    pub(crate) requests_ui: crate::ws_requests::RequestsUi,
     /// The notifications of the system that an answer asked for; the window posts them and empties the list.
     pub(crate) outbox: Vec<crate::ws_notify::Outgoing>,
     /// The login screen: before the workspace in a real run, signed in from the start in a sample run.
@@ -704,6 +714,7 @@ impl Ws {
             Sheet::Programs(_) => crate::ws_host_programs::closed(self),
             Sheet::Deploy(_) => crate::ws_host_deploy::closed(self),
             Sheet::PageConnect(_) => crate::ws_host_connect::closed(self),
+            Sheet::Requests(_) => crate::ws_host_requests::closed(self),
             _ => {}
         }
     }
@@ -799,6 +810,7 @@ impl Ws {
             mesh_ui: crate::ws_mesh::MeshUi::default(),
             ssh_ui: crate::ws_sshkeys::SshUi::default(),
             connect_ui: crate::ws_connect::ConnectUi::default(),
+            requests_ui: crate::ws_requests::RequestsUi::default(),
             outbox: Vec::new(),
             login: crate::ws_login::LoginUi::default(),
             login_art: None,

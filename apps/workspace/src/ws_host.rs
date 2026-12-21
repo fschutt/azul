@@ -103,6 +103,7 @@ impl Ws {
             Field::Ssh(field) => self.ssh_ui.agent.drafts.set(*field, text),
             Field::Pages(field) => self.pages_ui.drafts.set(*field, text),
             Field::PageConnect(field) => self.connect_ui.drafts.set(*field, text),
+            Field::Requests(field) => self.requests_ui.drafts.set(*field, text),
             other => self.drafts.set(other, text),
         }
     }
@@ -118,6 +119,7 @@ impl Ws {
             Field::Ssh(field) => self.ssh_ui.agent.drafts.get(*field),
             Field::Pages(field) => self.pages_ui.drafts.get(*field),
             Field::PageConnect(field) => self.connect_ui.drafts.get(*field),
+            Field::Requests(field) => self.requests_ui.drafts.get(*field),
             other => self.drafts.get(other),
         }
     }
