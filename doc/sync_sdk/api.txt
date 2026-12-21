@@ -98,6 +98,13 @@ class StorageSpaceMember
   field name string
   field role StorageSpaceRole
 
+class StorageInvitation
+  field id string
+  field member string
+  field created_by string
+  field created i64
+  field expires i64
+
 class StorageLogLine
   field number u64
   field time i64
@@ -276,10 +283,13 @@ class SyncClient
   method list_spaces() -> strings!
   method invite() -> string!
   method invite_member(name: string) -> string!
-  method remove_member(name: string) -> unit!
+  method remove_member(name: string) -> strings!
+  method invitations() -> list StorageInvitation!
+  method withdraw_invitation(id: string) -> strings!
   method info() -> StorageAccountInfo!
-  method create_recovery_code(old_code: string?) -> string!
-  method lockdown() -> unit!
+  method create_recovery_code() -> string!
+  method confirm_recovery_code(code: string, old_code: string?) -> strings!
+  method lockdown() -> strings!
   method lockdown_cancel(recovery_code: string) -> unit!
   method open_link(url: string, password: string?, agree_to_log: bool) -> StorageSharedLink!
   method ask_for_link(url: string) -> unit!

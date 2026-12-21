@@ -70,9 +70,10 @@ A space is a named encrypted store with its own keys. One account can hold multi
 - `invite()`: Generate a single-use secret join code, valid for 7 days, for another device of this member.
 - `invite_member(name)`: Generate a join code for a new member of the account. The member sees a space once it has a role there.
 - `SyncClient.join(service, join_code)`: Enroll a new device using a join code.
-- `remove_member(name)`: Remove a member and its devices from the account, with new keys for every space it could read.
-- `create_recovery_code(old_code)`: Create the recovery code, shown once. Replacing it takes the old code.
-- `lockdown()`: Refuse all other devices until lifted via `lockdown_cancel(recovery_code)`. The account needs a recovery code first.
+- `invitations()`: List the join codes nobody has used yet. `withdraw_invitation(id)` takes one back.
+- `remove_member(name)`: Remove a member and its devices from the account, with new keys for every space it could read. Returns the names of the spaces that get their new key from another manager, the next time one opens them.
+- `create_recovery_code()`: Return a new recovery code, shown once. It counts after `confirm_recovery_code(code, old_code)`, with the code as the user typed it. Replacing a code takes the old one.
+- `lockdown()`: Refuse all other devices until lifted via `lockdown_cancel(recovery_code)`. The account needs a recovery code first. Returns the names of the spaces that wait for one of their managers.
 - `info()`: Return account metadata including `locked_down` status.
 
 Each space has its own members, with one of four roles:

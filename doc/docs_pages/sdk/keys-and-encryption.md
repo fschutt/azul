@@ -19,7 +19,7 @@ Two things identify you: the keys of your device (in the system keyring, or in t
 ## Set up
 
 1. Join each server as its own member with `invite_member`, so one leaked host can be removed alone.
-2. Call `create_recovery_code` once, write the code down, and keep it on paper, away from your devices. It is shown once.
+2. Call `create_recovery_code`, write the code down, and keep it on paper, away from your devices. It is shown once. Then type it into `confirm_recovery_code`: from then on it is the code of the account.
 3. Add devices with `invite` and `join` ([Spaces and teams](/sdk/docs/spaces-and-teams)).
 
 ## Use it
@@ -27,11 +27,14 @@ Two things identify you: the keys of your device (in the system keyring, or in t
 If a login leaks, lock the account down from a device you trust. Every other device is refused, and every space gets a new key, until you cancel the lockdown with the recovery code:
 
 ```c
-AzResultVoidSyncError r = AzSyncClient_lockdown(client);
-if (r.Err.tag == AzResultVoidSyncError_Tag_Err)
-    return 1;
-AzResultVoidSyncError_delete(&r);
+AzResultStringVecSyncError r = AzSyncClient_lockdown(client);
+const AzStringVec* waiting;
+AZ_LET_OK(AzResultStringVecSyncError, &r, waiting, return 1);
+printf("%zu spaces wait for a manager\n", waiting->len);
+AzResultStringVecSyncError_delete(&r);
 ```
+
+The answer names the spaces that other members manage. They take no files until one of their managers has opened them, and get the new key then. `remove_member` answers the same way.
 
 Cancel it with the recovery code:
 
@@ -47,8 +50,10 @@ AzResultVoidSyncError_delete(&c);
 ## Reference
 
 ```
-SyncClient.create_recovery_code(old_code: string?) -> string or SyncError
-SyncClient.lockdown() -> nothing or SyncError
+SyncClient.create_recovery_code() -> string or SyncError
+SyncClient.confirm_recovery_code(code: string, old_code: string?) -> strings or SyncError
+SyncClient.remove_member(name: string) -> strings or SyncError
+SyncClient.lockdown() -> strings or SyncError
 SyncClient.lockdown_cancel(recovery_code: string) -> nothing or SyncError
 SyncClient.info() -> StorageAccountInfo or SyncError
 ```
