@@ -1122,10 +1122,14 @@ azdrive cloud up ./report.pdf --key reports/2026.pdf
 Download a file, decrypted.
 
 ```text
-azdrive cloud down <key> <file>
+azdrive cloud down <key> <file> [--yes]
 ```
 
-Downloads the file of the drive that has the name <key> into <file>. It is decrypted a segment at a time.
+Downloads the file of the drive that has the name <key> into <file>. It is decrypted a segment at a time. A file that is there stays: only --yes replaces it.
+
+Flags:
+
+- `--yes`: replace the file that is there
 
 Examples:
 

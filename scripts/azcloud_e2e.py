@@ -515,7 +515,8 @@ def main():
         for prefix in ("azlin/config/", "azlin/data/"):
             for obj in a.az("ls", prefix)["objects"]:
                 path = os.path.join(a.work, "probe.bin")
-                a.az("down", obj["key"], path)
+                # The one probe file is used again for every object.
+                a.az("down", obj["key"], path, "--yes")
                 data = read_file(path) or b""
                 expect(b'"endpoints"' not in data and token_url.encode() not in data,
                        "%s holds an endpoints section" % obj["key"])
