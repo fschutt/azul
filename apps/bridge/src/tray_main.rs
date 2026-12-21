@@ -232,6 +232,10 @@ fn main() {
     });
     let german = system_language().is_some_and(|language| tray::is_german(&language));
     let entries = tray::menu(settings.as_ref(), serve, at_login, german);
+    // The tooltip says what the menu's first line says, in the same language.
+    let tooltip = entries
+        .first()
+        .map_or_else(|| String::from("Azlin Bridge"), |(status, _)| status.clone());
     let items: Vec<MenuItem> = entries
         .into_iter()
         .map(|(label, entry)| match entry {
@@ -250,11 +254,6 @@ fn main() {
             )),
         })
         .collect();
-    let tooltip = match serve {
-        Serve::Serving => String::from("Azlin Bridge"),
-        Serve::Idle => String::from("Azlin Bridge: idle until started"),
-        Serve::Stopped(why) => format!("Azlin Bridge: not serving ({why})"),
-    };
     let tray = TrayIconData::create(AzString::from("io.azlin.bridge"), AzString::from("Azlin Bridge"))
         .with_named_icon(AzString::from("cloud"))
         .with_tooltip(AzString::from(tooltip))
