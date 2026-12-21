@@ -17,6 +17,7 @@
 //! - [`identity`]: where a device's seed lives (a file for tests; the keyring is each app's).
 //! - [`roomlist`]: the rooms a device is in.
 //! - [`routing`]: which connections a record goes to.
+//! - [`watch`]: the one request for all rooms, held by the service until something changes.
 //! - [`rooms`]: AzMeet's room links, peers and relays (`azul-meet/src/rooms.rs`, compiled in by
 //!   path as azlin-calendar-core does).
 //!
@@ -37,6 +38,7 @@ pub mod limits;
 pub mod roomlist;
 pub mod routing;
 pub mod strong;
+pub mod watch;
 
 /// AzMeet's room links, peers, relays and server choice: AzMeet's own `rooms.rs`, compiled in
 /// here too, so both apps read links the same way.
