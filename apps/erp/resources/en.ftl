@@ -530,3 +530,4 @@ azerp-label-menu-settings-dunning-level-list = Dunning levels
 azerp-label-menu-settings-custom-field-definition-list = Custom fields
 azerp-label-menu-auth-mfa-setup-wizard = Two-step sign-in
 ## End of the sidebar
+azerp-form-unsaved = The form is not saved. The same step again drops it.

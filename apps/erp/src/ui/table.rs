@@ -357,7 +357,7 @@ pub(crate) fn apply_event(s: &mut Erp, event: &DataTableEvent, phone: bool) {
                 .cloned()
                 .unwrap_or_default();
             if !path.is_empty() {
-                s.state.open(&path);
+                s.state.leave_for(&path);
                 match &s.state.form {
                     Some(draft) => println!("AZERP_FORM {}", draft.view),
                     None => println!("AZERP_PAGE {}", s.state.page),

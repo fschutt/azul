@@ -124,7 +124,7 @@ extern "C" fn on_location(
     match event.kind {
         LocationEventKind::CrumbClicked => with_erp(&mut data, &mut info, |s, _| {
             if let Some(path) = crumb_path(s, event.tag) {
-                s.state.open(&path);
+                s.state.leave_for(&path);
                 println!("AZERP_PAGE {}", s.state.page);
             }
         }),

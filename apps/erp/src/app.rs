@@ -68,6 +68,8 @@ pub struct FormDraft {
     pub problems: Vec<(String, String)>,
     /// Something was typed since it opened.
     pub dirty: bool,
+    /// Leaving it was held once ([`State::leave_form`]) and nothing was typed since.
+    pub warned: bool,
 }
 
 /// A CSV file being imported: its rows, the mapping, what it would do.
@@ -361,6 +363,7 @@ impl State {
             values,
             problems: Vec::new(),
             dirty: false,
+            warned: false,
         });
     }
 
@@ -379,7 +382,34 @@ impl State {
         if let Some(draft) = self.form.as_mut() {
             draft.values.insert(name.to_string(), text.to_string());
             draft.dirty = true;
+            draft.warned = false;
         }
+    }
+
+    /// The form over the page is left on the way to something else (Escape, a phone's Back, a link,
+    /// another page): one with edits stays the first time and the status line says so, the same
+    /// step again drops them. `true` = no form is in the way.
+    pub fn leave_form(&mut self) -> bool {
+        match self.form.as_mut() {
+            Some(draft) if draft.dirty && !draft.warned => {
+                draft.warned = true;
+                self.notice = t("azerp-form-unsaved");
+                false
+            }
+            _ => {
+                self.form = None;
+                true
+            }
+        }
+    }
+
+    /// Goes to `path` unless a form with edits is in the way ([`Self::leave_form`]).
+    pub fn leave_for(&mut self, path: &str) -> bool {
+        let free = self.leave_form();
+        if free {
+            self.open(path);
+        }
+        free
     }
 
     /// Closes the open form without saving.
@@ -1466,3 +1496,7 @@ mod tests {
 #[cfg(test)]
 #[path = "app_select_test.rs"]
 mod app_select_test;
+
+#[cfg(test)]
+#[path = "form_leave_test.rs"]
+mod form_leave_test;

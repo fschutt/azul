@@ -63,7 +63,7 @@ use azul_appkit::{
     ui::{self as kit, Kit},
 };
 use azul_erp_core::ErpDb;
-use azul_pim::write_queue::Write;
+use azul_pim::write_queue::{CloseHold, MainClose, Write};
 
 use crate::{
     access::Access,
@@ -123,6 +123,8 @@ pub struct Erp {
     pub pending_import: Option<(String, String)>,
     /// The close guard asks "save the form?".
     pub asking: bool,
+    /// The window's close, held while files are written.
+    pub close_hold: CloseHold,
     /// What is typed in a record field of the open form (its ReferencePicker
     /// filters by it): `(field, text)`.
     pub reference_query: Option<(String, String)>,
@@ -197,6 +199,7 @@ impl Erp {
             sample,
             pending_import: None,
             asking: false,
+            close_hold: CloseHold::default(),
             reference_query: None,
             phone: false,
             form_seen: None,
@@ -350,9 +353,15 @@ pub extern "C" fn on_files(mut data: RefAny, mut msg: RefAny, mut info: Callback
     let Some(reply) = kit::take_reply(&mut msg) else {
         return Update::DoNothing;
     };
-    with_erp_quiet(&mut data, &mut info, |s, _info| match reply.tag {
+    with_erp_quiet(&mut data, &mut info, |s, info| match reply.tag {
         TAG_LOAD => loaded(s, &reply.outcomes),
-        TAG_WRITE => written(s, &reply.outcomes),
+        TAG_WRITE => {
+            written(s, &reply.outcomes);
+            let failures = s.state.queue.failures().len();
+            if let Some(MainClose::Close) = s.close_hold.landed(!s.state.queue.is_idle(), failures) {
+                info.close_window();
+            }
+        }
         TAG_IMPORT => import_read(s, &reply.outcomes),
         _ => {}
     })
@@ -641,7 +650,7 @@ pub(crate) fn apply_action(s: &mut Erp, kind: &ActionKind, params: &Params) -> O
     match kind {
         ActionKind::Link(pattern) => {
             let path = fill_path(pattern, params);
-            s.state.open(&path);
+            s.state.leave_for(&path);
             match &s.state.form {
                 Some(draft) => println!("AZERP_FORM {}", draft.view),
                 None => println!("AZERP_PAGE {}", s.state.page),
@@ -745,7 +754,7 @@ fn back_step(s: &mut Erp) -> bool {
         return true;
     }
     if s.state.form.is_some() {
-        s.state.cancel_form();
+        s.state.leave_form();
         return true;
     }
     if s.state.confirm_delete.is_some() {
@@ -799,14 +808,40 @@ extern "C" fn dirty_check(mut data: RefAny, _info: CallbackInfo) -> CloseGuardDo
     }
 }
 
+/// The window is asked to close: the files on their way (a record, an export) are written first;
+/// what could not be written is said once (the notice names it). A form with edits is the guard's.
+pub(crate) extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(mut s) = data.downcast_mut::<Erp>() else {
+        return Update::DoNothing;
+    };
+    if s.state.form.as_ref().is_some_and(|f| f.dirty) {
+        return Update::DoNothing;
+    }
+    let (waiting, failures) = (!s.state.queue.is_idle(), s.state.queue.failures().len());
+    match s.close_hold.request(waiting, failures) {
+        MainClose::Close => Update::DoNothing,
+        MainClose::Wait | MainClose::Tell => {
+            info.prevent_window_close();
+            Update::RefreshDom
+        }
+    }
+}
+
 /// The answer to "save the form?".
 extern "C" fn on_guard(mut data: RefAny, mut info: CallbackInfo, event: CloseGuardEvent) -> Update {
-    with_erp(&mut data, &mut info, |s, _| match event.kind {
+    with_erp(&mut data, &mut info, |s, info| match event.kind {
         CloseGuardEventKind::Ask => s.asking = true,
         CloseGuardEventKind::Save => {
             s.asking = false;
             let mut new_id = mint;
-            s.state.save_form(&mut new_id);
+            // Saved: the window closes, once the record's file is written. A form with a problem
+            // stays and names it.
+            if s.state.save_form(&mut new_id) {
+                let (waiting, failures) = (!s.state.queue.is_idle(), s.state.queue.failures().len());
+                if matches!(s.close_hold.request(waiting, failures), MainClose::Close) {
+                    info.close_window();
+                }
+            }
         }
         CloseGuardEventKind::Discard => {
             s.asking = false;

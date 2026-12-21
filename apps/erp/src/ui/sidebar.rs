@@ -315,7 +315,7 @@ pub(crate) fn open_page(s: &mut Erp, tag: usize) -> bool {
     else {
         return false;
     };
-    s.state.open(&path);
+    s.state.leave_for(&path);
     println!("AZERP_PAGE {}", s.state.page);
     true
 }

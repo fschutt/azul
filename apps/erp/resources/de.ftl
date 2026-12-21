@@ -530,3 +530,4 @@ azerp-label-menu-settings-dunning-level-list = Mahnstufen
 azerp-label-menu-settings-custom-field-definition-list = Eigene Felder
 azerp-label-menu-auth-mfa-setup-wizard = Zweistufige Anmeldung
 ## End of the sidebar
+azerp-form-unsaved = Das Formular ist nicht gespeichert. Derselbe Schritt noch einmal verwirft es.

@@ -226,7 +226,7 @@ fn money_input(app: &RefAny, f: &FieldSpec, value: &str) -> Dom {
     .with_locale(money::locale())
     .with_show_currency(false)
     .with_allow_negative(f.min.is_none_or(|min| min < 0))
-    .with_placeholder("0.00")
+    .with_placeholder(money::format_amount(0))
     .with_accessibility_name(f.label.as_str())
     .with_on_change(
         field_ref(app, f),
@@ -461,5 +461,7 @@ extern "C" fn on_modal_close(
     mut info: CallbackInfo,
     _state: ModalState,
 ) -> Update {
-    with_erp(&mut data, &mut info, |s, _info| s.state.cancel_form())
+    with_erp(&mut data, &mut info, |s, _info| {
+        s.state.leave_form();
+    })
 }

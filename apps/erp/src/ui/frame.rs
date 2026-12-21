@@ -49,7 +49,7 @@ use azul::{
 use azul_appkit::{l10n::t, shell, ui as kit};
 
 use super::{
-    delete_question, dirty_check, form, login, on_guard, on_key, page, preview, ribbon, sheet,
+    delete_question, dirty_check, form, login, on_close_requested, on_guard, on_key, page, preview, ribbon, sheet,
     sidebar, status_bar, Erp,
 };
 use crate::{access::Gate, ids, metrics};
@@ -129,6 +129,11 @@ pub(crate) fn window(s: &mut Erp, app: &RefAny, info: &LayoutCallbackInfo) -> Do
             EventFilter::Window(WindowEventFilter::VirtualKeyDown),
             app.clone(),
             on_key,
+        )
+        .with_callback(
+            EventFilter::Window(WindowEventFilter::CloseRequested),
+            app.clone(),
+            on_close_requested,
         )
 }
 
