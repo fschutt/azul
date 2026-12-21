@@ -257,6 +257,12 @@ it("a second rollback never goes forward to the version that was left", async ()
   await good();
   await back();
   assert.equal(liveOf(SIGNER), versions[0]);
+  // And after one to a version the notes do not know.
+  await good();
+  const left = liveOf(SIGNER);
+  await back("--to", versions[1]);
+  await back();
+  assert.notEqual(liveOf(SIGNER), left);
 });
 
 it("an environment of the shell does not change which Worker is deployed", async () => {
@@ -336,9 +342,45 @@ it("the check waits until the new version answers", async () => {
 it("Cloudflare may name the version before for a moment", async () => {
   await good();
   world.forgetCalls();
-  world.late = true;
+  world.late = 2;
   await good();
   assert.deepEqual(world.posts(), []);
+  // The same after a Wrangler that failed: one answer "nothing changed" is not believed at once.
+  const first = liveOf(SIGNER);
+  world.late = 1;
+  world.fault = "wrangler";
+  assert.match((await world.deploy("signer")).text, /is live again/);
+  assert.equal(liveOf(SIGNER), first);
+});
+
+it("Ctrl-C in the last moment of a check that passes also goes back", async () => {
+  await good();
+  const first = liveOf(SIGNER);
+  world.apiFault = () => (world.deploys().length > 1 && (world.interruptAt = "/logo.svg"), null);
+  const { code, text } = await world.deploy("signer");
+  assert.equal(code, 1);
+  assert.match(text, /stopped at the terminal[^]*is live again/);
+  assert.equal(liveOf(SIGNER), first);
+});
+
+it("when nobody can say what is live, the last words do not guess", async () => {
+  await good();
+  world.fault = "refused";
+  world.apiFault = () => (world.deploys().length > 1 ? 500 : null);
+  assert.match((await world.deploy("signer")).text, /It is NOT known which version is live/);
+});
+
+it("a first deploy that got no address says so", async () => {
+  world.fault = "no address";
+  assert.match((await world.deploy("signer")).text, /first deploy[^]*workspace\.azlin\.io does not lead to it/);
+});
+
+it("a rollback whose answer is lost names the same target again", async () => {
+  await good();
+  const first = liveOf(SIGNER);
+  await good();
+  world.apiFault = (method, path, all) => (all.some((c) => c.method === "POST") ? 500 : null);
+  assert.match((await world.deploy("signer", "--rollback")).text, new RegExp(`--rollback --to ${first}\\s*$`));
 });
 
 it("a network that hides the name servers stops the deploy before it", async () => {

@@ -463,8 +463,8 @@ async function goBack({ cloudflare, dns, worker, name, before, version, failure,
   }
   if (live === before) throw new Stop(before ? `the version before (${before}) is still live. Nothing changed for anybody` : "nothing is live");
   if (!before) {
-    const has = await insist(() => cloudflare.domains()).then((all) => all.get(worker.host) === worker.script, () => true);
-    const place = has ? `Version ${live} stays at https://${worker.host}` : `Version ${live} is at Cloudflare, and ${worker.host} does not lead to it`;
+    const has = await insist(() => cloudflare.domains()).then((all) => all.get(worker.host) === worker.script, () => null);
+    const place = has === null ? `Version ${live} is at Cloudflare, and it is not known whether ${worker.host} leads to it` : has ? `Version ${live} stays at https://${worker.host}` : `Version ${live} is at Cloudflare, and ${worker.host} does not lead to it`;
     throw new Stop(`this was the first deploy of ${worker.script}, so there is no version to go back to. ${place}. It did NOT pass the check, and nothing uses it yet.\nRun the command again, or look at it with: scripts/workers/deploy.sh ${name} --check`);
   }
   step(`Going back to ${before}`);
@@ -494,11 +494,17 @@ async function rollback(o) {
   try {
     await insist(() => cloudflare.goTo(worker.script, target, "deploy.sh --rollback"));
   } catch (error) {
-    throw new Stop(`${error.message}\nIt is NOT known which version is live: ${live} was, ${target} should be. As soon as Cloudflare answers, run the command again`);
+    throw new Stop(`${error.message}\nIt is NOT known which version is live: ${live} was, ${target} should be. As soon as Cloudflare answers, run:\n  scripts/workers/deploy.sh ${name} --rollback --to ${target}`);
   }
   // Whatever is newer than the target was left on purpose, and no later rollback goes there.
   const at = good.findIndex((g) => g.version === target);
-  for (const { version } of at > 0 ? good.slice(0, at) : []) notes.dropGood(name, version);
+  // A target the notes do not know is taken for older than the version that was live.
+  const left = at >= 0 ? good.slice(0, at).map((g) => g.version) : [live];
+  try {
+    for (const version of left) notes.dropGood(name, version);
+  } catch (error) {
+    throw new Stop(`${error.message}\nVersion ${target} is live now, and the notes do not know it. It was not checked: scripts/workers/deploy.sh ${name} --check`);
+  }
   await sleep(15_000);
   try {
     await check(o, cloudflare);

@@ -114,10 +114,12 @@ export async function openWorld() {
     known.before = known.live;
     known.live = id;
     world.scripts.set(script, known);
+    if (world.fault === "no address") return { code: 1, err: "Publishing to Custom Domain was skipped" };
     world.domains.set(HOSTS[script], script);
     world.dns.A[HOSTS[script]] = ["192.0.2.1"];
     if (world.fault === "hang") return { hang: true };
-    if (world.late) setTimeout(() => (known.live = id), 5, (known.live = before?.id ?? null));
+    // The next answers about what is live still name the version before.
+    known.late = world.late ?? 0;
     if (world.fault === "wrangler") return { code: 1, err: "Publishing to Custom Domain was skipped" };
     return { out: `Deployed ${script}`, files: { [env.WRANGLER_OUTPUT_FILE_PATH]: `${JSON.stringify({ type: "wrangler-session" })}\n${JSON.stringify({ type: "deploy", worker_name, version_id: id })}\n` } };
   }
@@ -176,6 +178,7 @@ export async function openWorld() {
     if (fault === "silent" || fault === "slow") return res.writeHead(502).end();
     const path = `/${rest.join("/")}`;
     if (fault === "code" && !path.startsWith("/health")) return res.writeHead(200, { "Content-Type": "application/json" }).end("{}");
+    if (path === world.interruptAt) world.child.kill("SIGINT");
     const site = { "/logo.svg": ["image/svg+xml", "logo.svg"], "/domainconnect/done": ["text/html", "domainconnect/done.html"] }[path];
     if (script === "azlin-workspace-signer" && site) {
       return res.writeHead(200, { "Content-Type": site[0], "Content-Security-Policy": "default-src 'none'" }).end(readFileSync(join(azul, "apps/workspace-signer/site", site[1])));
@@ -212,7 +215,8 @@ export async function openWorld() {
       if (!script.versions.has(version_id) || percentage !== 100 || !m[4]) return [400, null];
       script.live = version_id;
     }
-    return [200, { deployments: [{ versions: [{ version_id: script.live, percentage: 100 }] }] }];
+    const late = req.method === "GET" && script.late > 0 && (script.late -= 1, true);
+    return [200, { deployments: [{ versions: [{ version_id: late ? script.before : script.live, percentage: 100 }] }] }];
   }
 
   const server = http.createServer(async (req, res) => {
