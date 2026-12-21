@@ -3831,6 +3831,39 @@
         "expect": "ci_run",
         "mount_source": true
       }
+    },
+    {
+      "name": "wasix-actionlint",
+      "version": "1.7.12",
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE.txt": "03a26b06d224380a02bf100e05fff3b2dfc71b14d4e2fa685ec9963a87563c22"
+        }
+      },
+      "needed_by": "repositories that check their workflow files as a CI step: actionlint in the engine",
+      "why": "actionlint starts shellcheck and pyflakes for the scripts of a step when they are on PATH; without them it leaves those two checks out, as it does everywhere.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/rhysd/actionlint",
+        "ref": "v1.7.12",
+        "commit": "914e7df21a07ef503a81201c76d2b11c789d3fca"
+      },
+      "go": {
+        "package": "./cmd/actionlint",
+        "flags": [
+          "-ldflags=-s -w -X github.com/rhysd/actionlint.version=1.7.12"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "-verbose",
+          "/src/.github/workflows/ci-command.yml"
+        ],
+        "expect": "Found total 0 errors",
+        "mount_source": true
+      }
     }
   ]
 }
