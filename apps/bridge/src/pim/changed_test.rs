@@ -117,6 +117,14 @@ fn what_another_device_saved_meanwhile_is_neither_deleted_nor_written_over() {
     let mut theirs = rent.clone();
     theirs.title = String::from("Pay rent by Friday");
     let theirs = task::task_to_json(&theirs);
+    let originals = [
+        (rent.key(), task::task_to_json(&rent)),
+        (format!("contacts/{CARD}.vcf"), CARD_TEXT.to_string()),
+        (
+            event::object_key(EVENT),
+            event::to_json(&stored(&f.calendar, EVENT)),
+        ),
+    ];
     let card = CARD_TEXT.replace("END:VCARD", "NOTE:from the phone\r\nEND:VCARD");
     let mut event = stored(&f.calendar, EVENT);
     event.title = String::from("Standup in room 4");
@@ -154,6 +162,8 @@ fn what_another_device_saved_meanwhile_is_neither_deleted_nor_written_over() {
         } else {
             &f.calendar
         };
+        let before = originals.iter().find(|(name, _)| *name == key);
+        inner.put(&key, before.unwrap().1.as_bytes()).unwrap();
         let (at_key, bytes) = (key.clone(), saved.clone());
         let changing = Arc::new(ChangedAfterLook::new(inner.clone(), &key, move |d| {
             d.put(&at_key, bytes.as_bytes()).unwrap();
