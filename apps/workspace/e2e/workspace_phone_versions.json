@@ -75,6 +75,14 @@
       },
       {
         "op": "find_node_by_text",
+        "text": "Security update: 1.3.2 closes 21 known holes in 1.2.4."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
         "text": "Stalwart 1.2.4 installed. 1.3.2 is available."
       },
       {
