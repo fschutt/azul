@@ -42,7 +42,7 @@ impl Start {
             self.library = Some(facts.own_shims.iter().cloned().collect());
         }
         self.long_arrays = LONG_ARRAYS.iter().filter(|(old, _)| facts.long_arrays.contains(*old)).map(|(old, new)| ((*old).to_string(), (*new).to_string())).collect();
-        if facts.mysqli && self.library.is_none() {
+        if facts.mysqli && !facts.mysqli_throws && !facts.is_php_8 && self.library.is_none() {
             self.lines.push_str("// PHP 8.1 throws on an error of the database; the code of the site looks at the answer.\nextension_loaded('mysqli') && mysqli_report(MYSQLI_REPORT_OFF);\n");
         }
     }

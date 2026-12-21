@@ -10,3 +10,19 @@ fn the_start_file_is_valid_for_each_part() {
         assert!(text.contains(part), "{part} in {text}");
     }
 }
+
+#[test]
+fn the_errors_of_mysqli_are_answers_only_for_code_that_knows_no_exception() {
+    let lines = |code: &str| {
+        let mut facts = Facts::default();
+        facts.add(code.as_bytes());
+        let mut start = Start::default();
+        start.add_legacy(&facts, false);
+        start.lines
+    };
+    assert!(lines("<?php $l = mysqli_connect($h);").contains("mysqli_report(MYSQLI_REPORT_OFF)"));
+    assert!(lines("<?php $l = new mysqli($h);").contains("mysqli_report"));
+    for code in ["<?php try { new mysqli($h); } catch (mysqli_sql_exception $e) {}", "<?php mysqli_report(MYSQLI_REPORT_STRICT); new mysqli($h);", "<?php new mysqli($h); echo $a?->b;", "<?php echo 1;"] {
+        assert_eq!(lines(code), "", "{code}");
+    }
+}

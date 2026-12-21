@@ -111,6 +111,33 @@ fn autoload_the_session_array_and_casts() {
 }
 
 #[test]
+fn bytes_that_are_no_utf_8_stay_what_they_are() {
+    let mut facts = Facts::default();
+    // ISO 8859-1: `ö` is one byte.
+    let source = b"<?php class A { function A($x = '\xf6') {} } echo implode($a['gr\xf6\xdfe'], '\xe4'), $r[gr\xf6\xdfe], '\xfc';".to_vec();
+    facts.add(&source);
+    let plan = Plan { facts: &facts, made_static: &facts.made_static(), lenient: false };
+    let out = rewrite(&source, &plan, &mut Counts::new()).unwrap();
+    let wanted = b"<?php class A { function __construct($x = '\xf6') {} public function A($x = '\xf6') { self::__construct($x); } } echo implode('\xe4', $a['gr\xf6\xdfe']), $r['gr\xf6\xdfe'], '\xfc';";
+    assert_eq!(out.escape_ascii().to_string(), wanted.escape_ascii().to_string());
+}
+
+#[test]
+fn the_data_after_the_end_of_the_code_is_no_code() {
+    assert_eq!(one("echo $s{0}; __halt_compiler(); $s{0} (real) $r[name]"), "echo $s[0]; __halt_compiler(); $s{0} (real) $r[name]");
+}
+
+#[test]
+fn a_site_with_code_of_php_8_keeps_a_method_with_the_name_of_its_class() {
+    let class = "<?php class Filter { function filter($x) { return $x; } }";
+    assert!(built(&[class], false)[0].is_some());
+    for modern in ["<?php echo $a?->b;", "<?php echo match ($a) { 1 => 2 };", "<?php enum Suit: string { case A = 'a'; }"] {
+        assert_eq!(built(&[class, modern], false)[0], None, "{modern}");
+    }
+    assert!(built(&[class, "<?php $o->match($a); function f() { } if ($a ? $b->c : 1) {}"], false)[0].is_some());
+}
+
+#[test]
 fn lenient_calls_are_for_what_is_not_surely_a_list() {
     let out = built(&["<?php count($a); count(array()); $l = array(); \\count($l); strlen($a); strlen('x'); in_array(1, $l); in_array(1, $l, true); $o->count($a); implode($a, ','); sizeof($_POST); join($x);"], true);
     assert_eq!(

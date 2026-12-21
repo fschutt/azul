@@ -223,7 +223,9 @@ impl<'a> Lexer<'a> {
                         self.advance(1);
                     }
                     let name = String::from_utf8_lossy(&self.bytes[start..self.at]).into_owned();
-                    if !self.push(Tok::Ident(name), start, line) {
+                    // What comes after this word is data of the script and no PHP.
+                    let ends = self.full && name.eq_ignore_ascii_case("__halt_compiler");
+                    if !self.push(Tok::Ident(name), start, line) || ends {
                         return false;
                     }
                 }

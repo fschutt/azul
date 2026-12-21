@@ -117,8 +117,11 @@ pub struct Facts {
     pub static_calls: HashSet<(String, String)>,
     /// `self::callee()` in a method: the class, the method, the callee.
     self_calls: HashSet<(String, String, String)>,
-    /// The site calls mysqli itself.
+    /// The site calls mysqli itself, and names none of its exceptions.
     pub mysqli: bool,
+    pub mysqli_throws: bool,
+    /// The site has code that only PHP 8 reads, so it ran there: a method with the name of its class is no constructor.
+    pub is_php_8: bool,
 }
 
 fn uses_this(source: &[u8], tokens: &[Token], inner: &[(usize, usize)], body: Option<(usize, usize)>) -> bool {
@@ -189,6 +192,7 @@ impl Facts {
                 known.push(ClassFact { parents, is_class: class.kind == Kind::Class, methods, old_constructor });
             }
         }
+        self.is_php_8 |= has_php_8(source, tokens, &shape);
         let guarded: HashSet<String> = (0..tokens.len())
             .filter(|&at| word(tokens, at, "function_exists"))
             .filter_map(|at| if let Some(Tok::Str(Some(name))) = tokens.get(at + 2).map(|token| &token.tok) { Some(name.to_ascii_lowercase()) } else { None })
@@ -230,6 +234,7 @@ impl Facts {
 
     fn add_word(&mut self, tokens: &[Token], shape: &Outline, at: usize, name: &str) {
         let lower = name.to_ascii_lowercase();
+        self.mysqli_throws |= lower == "mysqli_sql_exception" || lower == "mysqli_report";
         if lower == "define" && is_call(tokens, at) {
             match tokens.get(at + 2).map(|token| &token.tok) {
                 Some(Tok::Str(Some(constant))) if op(tokens, at + 3, ",") && self.constants.len() < MAX_NAMES => {
@@ -298,7 +303,7 @@ impl Facts {
     }
 
     fn has_old_constructor(&self, class: &str) -> bool {
-        self.class(class).any(|class| class.old_constructor)
+        !self.is_php_8 && self.class(class).any(|class| class.old_constructor)
     }
 
     /// The methods with the names that a class above has too, for each class: built once, for the methods that become static.
@@ -356,6 +361,20 @@ impl Facts {
     }
 }
 
+/// `$a?->b`, `match (...) {` and `enum Name {`: a file with one of them does not load before PHP 8.
+fn has_php_8(source: &[u8], tokens: &[Token], shape: &Outline) -> bool {
+    (0..tokens.len()).any(|at| {
+        if op(tokens, at, "->") {
+            return source.get(tokens[at].start) == Some(&b'?');
+        }
+        let last = before(at, 1);
+        if word(tokens, at, "match") && op(tokens, at + 1, "(") && !op(tokens, last, "->") && !op(tokens, last, "::") && !word(tokens, last, "function") {
+            return shape.pair[at + 1].is_some_and(|close| op(tokens, close + 1, "{"));
+        }
+        word(tokens, at, "enum") && ident(tokens, at + 1).is_some() && (op(tokens, at + 2, "{") || op(tokens, at + 2, ":")) && !op(tokens, last, "->")
+    })
+}
+
 fn has_old_constructor(class: &str, methods: &[Method]) -> bool {
     !methods.iter().any(|method| method.name == "__construct") && methods.iter().any(|method| method.name == class && !method.is_static)
 }
@@ -374,22 +393,23 @@ pub type Counts = BTreeMap<&'static str, usize>;
 
 struct Edits<'a> {
     source: &'a [u8],
-    list: Vec<(usize, usize, String)>,
+    /// Bytes, not text: old sites are often in ISO 8859-1, and what moves has to stay what it is.
+    list: Vec<(usize, usize, Vec<u8>)>,
     counts: Counts,
 }
 
 impl Edits<'_> {
-    fn push(&mut self, what: &'static str, from: usize, to: usize, text: impl Into<String>) {
+    fn push(&mut self, what: &'static str, from: usize, to: usize, text: impl Into<Vec<u8>>) {
         self.list.push((from, to, text.into()));
         *self.counts.entry(what).or_default() += 1;
     }
 
-    fn part(&mut self, from: usize, to: usize, text: impl Into<String>) {
+    fn part(&mut self, from: usize, to: usize, text: impl Into<Vec<u8>>) {
         self.list.push((from, to, text.into()));
     }
 
-    fn slice(&self, from: usize, to: usize) -> String {
-        String::from_utf8_lossy(&self.source[from..to]).into_owned()
+    fn slice(&self, from: usize, to: usize) -> Vec<u8> {
+        self.source[from..to].to_vec()
     }
 }
 
@@ -431,7 +451,7 @@ pub fn rewrite(source: &[u8], plan: &Plan<'_>, counts: &mut Counts) -> Option<Ve
 }
 
 /// The source with the edits made; of two that overlap, the first one counts.
-fn apply(source: &[u8], mut list: Vec<(usize, usize, String)>) -> Vec<u8> {
+fn apply(source: &[u8], mut list: Vec<(usize, usize, Vec<u8>)>) -> Vec<u8> {
     list.sort_by_key(|(from, to, _)| (*from, *to));
     let mut out = Vec::with_capacity(source.len() + list.len() * 8);
     let mut at = 0;
@@ -440,7 +460,7 @@ fn apply(source: &[u8], mut list: Vec<(usize, usize, String)>) -> Vec<u8> {
             continue;
         }
         out.extend_from_slice(&source[at..from]);
-        out.extend_from_slice(text.as_bytes());
+        out.extend_from_slice(&text);
         at = to;
     }
     out.extend_from_slice(&source[at..]);
@@ -460,13 +480,14 @@ static CONSTANT_STARTS: [&str; 36] = [
 ];
 
 /// The text for a key without quotes; `None` when it is a constant (or may be one of PHP).
-fn quoted_key(name: &str, facts: &Facts) -> Option<String> {
+fn quoted_key(name: &str, raw: &[u8], facts: &Facts) -> Option<Vec<u8>> {
     let lower = name.to_ascii_lowercase();
-    if ["true", "false", "null"].contains(&lower.as_str()) || name.starts_with("__") || facts.constants.contains(name) || CONSTANT_STARTS.iter().any(|start| name.starts_with(start)) || !name.is_ascii() {
+    if ["true", "false", "null"].contains(&lower.as_str()) || name.starts_with("__") || facts.constants.contains(name) || CONSTANT_STARTS.iter().any(|start| name.starts_with(start)) {
         return None;
     }
     let small = name.bytes().any(|byte| byte.is_ascii_lowercase());
-    Some(if small && !facts.any_constant { format!("'{name}'") } else { format!("(defined('{name}') ? constant('{name}') : '{name}')") })
+    let quoted = [b"'", raw, b"'"].concat();
+    Some(if small && !facts.any_constant { quoted } else { [&b"(defined("[..], &quoted, b") ? constant(", &quoted, b") : ", &quoted, b")"].concat() })
 }
 
 /// The rewrites that need no order: each touches tokens of its own.
@@ -499,8 +520,9 @@ fn simple(tokens: &[Token], shape: &Outline, base: usize, plan: &Plan<'_>, edits
                 calls.push((shape.pair[at].unwrap_or(tokens.len()), None, false, 0));
                 let holder = var(tokens, last).is_some() || op(tokens, last, "]") || offsets.contains(&last) || ident(tokens, last).is_some() && op(tokens, before(at, 2), "->");
                 if let (true, Some(name), true) = (holder, ident(tokens, at + 1), op(tokens, at + 2, "]")) {
-                    if let Some(text) = quoted_key(name, plan.facts) {
-                        edits.push("a key without quotes", base + tokens[at + 1].start, base + tokens[at + 1].end, text);
+                    let (from, to) = (base + tokens[at + 1].start, base + tokens[at + 1].end);
+                    if let Some(text) = quoted_key(name, &edits.source[from..to], plan.facts) {
+                        edits.push("a key without quotes", from, to, text);
                     }
                 }
             }
@@ -575,7 +597,7 @@ fn methods(tokens: &[Token], shape: &Outline, plan: &Plan<'_>, edits: &mut Edits
             continue;
         }
         let (lower, owner) = (name.to_ascii_lowercase(), class.name.to_ascii_lowercase());
-        let old = class.kind == Kind::Class && lower == owner && !function.is_static && !function.class.is_some_and(|class| named.contains(&class));
+        let old = !plan.facts.is_php_8 && class.kind == Kind::Class && lower == owner && !function.is_static && !function.class.is_some_and(|class| named.contains(&class));
         if old {
             edits.push("a PHP 4 constructor", tokens[function.at].start, tokens[function.at].end, "__construct");
             if let Some(alias) = alias_of(tokens, function, name, plan.facts, edits) {
@@ -598,19 +620,20 @@ fn methods(tokens: &[Token], shape: &Outline, plan: &Plan<'_>, edits: &mut Edits
 
 /// The method with the old name, which calls the constructor of its own class. `None` when a class below or above has a method of that
 /// name (two signatures would have to fit), or a comment stands between the parameters.
-fn alias_of(tokens: &[Token], function: &Function, name: &str, facts: &Facts, edits: &Edits<'_>) -> Option<String> {
+fn alias_of(tokens: &[Token], function: &Function, name: &str, facts: &Facts, edits: &Edits<'_>) -> Option<Vec<u8>> {
     let lower = name.to_ascii_lowercase();
     function.body?;
     if facts.method_in.get(&lower).is_some_and(|class| class.as_deref() != Some(&lower)) {
         return None;
     }
     let params = edits.slice(tokens[function.open].end, tokens[function.close].start);
-    if params.contains("//") || params.contains('#') || params.contains("/*") {
+    if find(&params, b"//") || find(&params, b"#") || find(&params, b"/*") || !name.is_ascii() || function.params.iter().any(|param| !param.name.is_ascii()) {
         return None;
     }
-    let params = params.replace(['\r', '\n'], " ");
+    let params: Vec<u8> = params.into_iter().map(|byte| if matches!(byte, b'\r' | b'\n') { b' ' } else { byte }).collect();
     let given: Vec<String> = function.params.iter().map(|param| format!("{}${}", if param.variadic { "..." } else { "" }, param.name)).collect();
-    Some(format!(" {} function {name}({params}) {{ self::__construct({}); }}", function.visibility.as_deref().unwrap_or("public"), given.join(", ")))
+    let head = format!(" {} function {name}(", function.visibility.as_deref().unwrap_or("public"));
+    Some([head.as_bytes(), &params, format!(") {{ self::__construct({}); }}", given.join(", ")).as_bytes()].concat())
 }
 
 /// Makes the parameters of a method accept what the one above accepts.
