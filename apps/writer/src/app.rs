@@ -362,6 +362,17 @@ impl AppState {
         Some(self.queued_saves.remove(at))
     }
 
+    /// The write of `markdown` as document `id` failed. A document that was closed while it was written is open again: the text is in no file.
+    /// Not when a newer text waits (its own write answers for it) and not for a document that was deleted.
+    pub fn keep_unwritten(&mut self, id: &str, markdown: &str) {
+        let waits = self.queued_saves.iter().any(|(i, ..)| i == id);
+        if waits || self.index_of(id).is_some() || self.deleted.iter().any(|gone| gone == id) {
+            return;
+        }
+        let doc = azul::widgets::RichTextDoc::create_from_markdown(markdown);
+        self.open.push(DocumentModel::from_doc(id.to_string(), doc, String::new()));
+    }
+
     /// Some open document has changes that no file has and no write carries: what the close question is about. Changes that are being
     /// written only need the window to wait for them.
     #[must_use]

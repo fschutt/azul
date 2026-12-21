@@ -201,3 +201,18 @@ fn a_text_is_written_by_itself_when_it_rests_and_at_the_latest_after_half_a_minu
     assert!(!autosave_due(AUTOSAVE_TICKS, AUTOSAVE_REST_TICKS, true), "a full disk is not asked every ten seconds");
     assert!(autosave_due(AUTOSAVE_LATEST_TICKS, 500, true), "a write that failed is tried again, whether or not the text changed");
 }
+
+#[test]
+fn a_document_that_was_closed_on_a_full_disk_is_open_again() {
+    let mut st = state();
+    st.keep_unwritten("a", "# Alpha\n\nthe only copy\n");
+    assert_eq!(st.open.len(), 1);
+    assert!(st.open[0].is_dirty(), "its text is in no file");
+    st.keep_unwritten("a", "# Alpha\n");
+    assert_eq!(st.open.len(), 1, "a document that is open has its text");
+    st.queued_saves.push(("b".to_string(), "# Beta\n".to_string(), 3));
+    st.keep_unwritten("b", "older");
+    st.deleted.push("c".to_string());
+    st.keep_unwritten("c", "# Gone\n");
+    assert_eq!(st.open.len(), 1);
+}

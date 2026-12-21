@@ -493,7 +493,10 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                         commands::after_write(st, &mut info, &handle, &id);
                     }
                     (Some(id), Err(e)) => {
-                        st.pending_saves.retain(|(i, _)| *i != id);
+                        let unwritten = st.pending_saves.iter().position(|(i, _)| *i == id).map(|at| st.pending_saves.remove(at).1);
+                        if let Some(markdown) = unwritten {
+                            st.keep_unwritten(&id, &markdown);
+                        }
                         st.close_after_save = false;
                         if let Some(doc) = st.open.iter_mut().find(|d| d.id == id) {
                             doc.save_failed = true;
