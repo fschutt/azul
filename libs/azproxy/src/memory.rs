@@ -11,7 +11,7 @@
 //! 3. Unpinned sites' live body buffers (LRU site first, keeping the index in RAM so bodies serve from disk)
 //! 4. Last resort: pinned sites' `app_cache` (FIFO oldest first)
 //!
-//! Pinned sites' static bodies are never evicted.
+//! Pinned sites' static bodies are never evicted. A page of an app cache makes room among the app caches only (passes 1 and 4).
 //!
 //! Lock discipline: `MemoryPool`'s internal mutex is never held while calling into `Shared` or
 //! `appcache::Cache`, so eviction and cache reservation cannot deadlock.
@@ -571,13 +571,20 @@ impl MemoryPool {
         account.body_bytes = body_bytes;
     }
 
-    /// Records a cache hit timestamp for LRU eviction ordering.
+    /// Records a cache hit timestamp for LRU eviction ordering. A site that is not registered (it was removed a moment ago) is left alone.
     pub fn touch(&self, host: &str, now: u64) {
-        let mut inner = self.lock();
-        let account = inner.sites.entry(host.to_string()).or_default();
-        if now > account.last_hit {
-            account.last_hit = now;
+        if let Some(account) = self.lock().sites.get_mut(host) {
+            account.last_hit = account.last_hit.max(now);
         }
+    }
+
+    /// How many body bytes the site may load without taking any other site's: for a site whose bodies were evicted, once there is room again.
+    #[must_use]
+    pub fn free_room(&self, host: &str) -> u64 {
+        self.refresh_from_shared();
+        let inner = self.lock();
+        let bodies = inner.sites.get(host).map_or(0, |site| site.body_bytes);
+        inner.total_bytes.saturating_sub(inner.total_used().saturating_sub(bodies))
     }
 
     /// Refreshes accounting from every registered site's live `Shared` state without holding the pool lock across `Shared` locks.
@@ -617,19 +624,18 @@ impl MemoryPool {
         Ok(())
     }
 
-    /// Computes how many body bytes an unpinned site may load right now without exceeding `total_bytes`,
-    /// evicting lower-priority buffers if needed.
-    pub fn budget_for_site(&self, host: &str, pinned: bool, index_bytes: u64, limits: &Limits) -> u64 {
+    /// Computes how many body bytes a site may load right now without exceeding `total_bytes`, evicting lower-priority buffers if
+    /// needed. `sizes` is what [`measure_version_memory`] says of the version: no more is asked for (and evicted) than it holds.
+    pub fn budget_for_site(&self, host: &str, pinned: bool, sizes: (u64, u64), limits: &Limits) -> u64 {
+        let (index_bytes, body_bytes) = sizes;
         self.refresh_from_shared();
         if pinned {
             let other_pinned: u64 = self.lock().sites.iter().filter(|(name, s)| name.as_str() != host && s.pinned).map(|(_, s)| s.index_bytes.saturating_add(s.body_bytes)).sum();
             let remaining = limits.pin_budget_bytes().saturating_sub(other_pinned).saturating_sub(index_bytes);
-            if remaining > 0 {
-                let _ = self.evict_for(index_bytes.saturating_add(remaining), Some(host));
-            }
+            let _ = self.evict_for(index_bytes.saturating_add(remaining.min(body_bytes)), Some(host));
             return remaining;
         }
-        let share_cap = limits.pin_bytes(index_bytes);
+        let share_cap = limits.pin_bytes(index_bytes).min(body_bytes);
         let used_other: u64 = self.lock().sites.iter().filter(|(name, _)| name.as_str() != host).map(|(_, s)| s.index_bytes.saturating_add(s.body_bytes).saturating_add(s.app_cache_bytes)).sum();
         let needed = used_other.saturating_add(index_bytes).saturating_add(share_cap).saturating_sub(self.total_bytes());
         if needed > 0 {
@@ -649,6 +655,12 @@ impl MemoryPool {
     /// Pinned sites' static bodies are never evicted.
     /// Returns the total bytes reclaimed.
     pub fn evict_for(&self, needed: u64, exclude_host: Option<&str>) -> u64 {
+        self.evict(needed, exclude_host, true)
+    }
+
+    /// [`MemoryPool::evict_for`]; without `bodies` only the pages of the app caches go (passes 1 and 4): a page of an app is never worth
+    /// the files of a site.
+    fn evict(&self, needed: u64, exclude_host: Option<&str>, bodies: bool) -> u64 {
         if needed == 0 {
             return 0;
         }
@@ -698,7 +710,7 @@ impl MemoryPool {
         }
 
         // Pass 2: unpinned sites' previous body buffers.
-        for (host, shared) in &unpinned {
+        for (host, shared) in unpinned.iter().filter(|_| bodies) {
             if surplus() == 0 {
                 return reclaimed;
             }
@@ -716,7 +728,7 @@ impl MemoryPool {
         }
 
         // Pass 3: unpinned sites' live body buffers (LRU site first; index stays resident).
-        for (host, shared) in &unpinned {
+        for (host, shared) in unpinned.iter().filter(|_| bodies) {
             if surplus() == 0 {
                 return reclaimed;
             }
@@ -792,13 +804,14 @@ impl appcache::Budget for MemoryPool {
             inner.total_used().saturating_add(bytes) > inner.total_bytes
         };
         if over {
-            let _ = self.evict_for(bytes, None);
+            let _ = self.evict(bytes, None, false);
         }
         let mut inner = self.lock();
         if inner.total_used().saturating_add(bytes) > inner.total_bytes {
             return false;
         }
-        let account = inner.sites.entry(host.to_string()).or_default();
+        // A request that ends after its site was removed keeps nothing: an account with no owner would never be given back.
+        let Some(account) = inner.sites.get_mut(host) else { return false };
         account.app_cache_bytes = account.app_cache_bytes.saturating_add(bytes);
         true
     }

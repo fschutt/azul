@@ -61,6 +61,8 @@ pub struct Shared {
     pub last_hit: AtomicU64,
     /// Whether this site is pinned in memory (static bodies are never evicted).
     pinned: AtomicBool,
+    /// The name the runner knows the app of the site by, once the loop of the site has checked it ([`crate::app::name_for`]).
+    app_name: RwLock<Option<String>>,
 }
 
 impl Shared {
@@ -73,6 +75,7 @@ impl Shared {
             app_cache: Arc::default(),
             last_hit: AtomicU64::new(0),
             pinned: AtomicBool::new(false),
+            app_name: RwLock::new(None),
         }
     }
 
@@ -92,72 +95,106 @@ impl Shared {
         self.pinned.store(pinned, Ordering::Relaxed);
     }
 
+    /// The name the runner knows the app of the site by; `None` until the loop of the site has looked, or when the site may run no app.
+    #[must_use]
+    pub fn app_name(&self) -> Option<String> {
+        self.app_name.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    pub fn set_app_name(&self, name: Option<String>) {
+        *self.app_name.write().unwrap_or_else(std::sync::PoisonError::into_inner) = name;
+    }
+
     /// Whether this site is pinned in memory.
     #[must_use]
     pub fn is_pinned(&self) -> bool {
         self.pinned.load(Ordering::Relaxed)
     }
 
-    /// Returns `(index_bytes, body_bytes)` currently held across live, previous, split, and preview versions,
-    /// deduplicated by build root.
+    /// Every version that is held: the live one, the one before it, the two of a share and the previews.
+    fn held(&self) -> Vec<Arc<Site>> {
+        let picture = self.picture();
+        let mut all: Vec<Arc<Site>> = self.get().into_iter().collect();
+        all.extend(self.previous.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+        if let Some(split) = &picture.split {
+            all.extend([Arc::clone(&split.new), Arc::clone(&split.old)]);
+        }
+        all.extend(picture.previews.iter().map(|preview| Arc::clone(&preview.site)));
+        all
+    }
+
+    /// Returns `(index_bytes, body_bytes)` currently held across live, previous, split, and preview versions. A version that is held in
+    /// more than one place counts once, with its bodies when any of the places has them.
     #[must_use]
     pub fn memory_usage(&self) -> (u64, u64) {
-        let mut seen: Vec<[u8; 32]> = Vec::new();
-        let (mut index_bytes, mut body_bytes) = (0u64, 0u64);
-        let mut count = |site: &Site| {
-            if seen.contains(&site.root) {
-                return;
+        let mut seen: Vec<([u8; 32], u64, u64)> = Vec::new();
+        for site in self.held() {
+            match seen.iter_mut().find(|(root, _, _)| *root == site.root) {
+                Some((_, _, bodies)) => *bodies = (*bodies).max(site.pinned_bytes()),
+                None => seen.push((site.root, site.memory_bytes(), site.pinned_bytes())),
             }
-            seen.push(site.root);
-            index_bytes = index_bytes.saturating_add(site.memory_bytes());
-            body_bytes = body_bytes.saturating_add(site.pinned_bytes());
-        };
-        if let Some(live) = self.get() {
-            count(&live);
         }
-        if let Some(previous) = self.previous.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone() {
-            count(&previous);
-        }
-        let picture = self.picture();
-        if let Some(split) = &picture.split {
-            count(&split.new);
-            count(&split.old);
-        }
-        for preview in &picture.previews {
-            count(&preview.site);
-        }
-        (index_bytes, body_bytes)
+        seen.iter().fold((0, 0), |(index, bodies), one| (index.saturating_add(one.1), bodies.saturating_add(one.2)))
     }
 
     /// Drops cached body buffers from `previous` (keeping its index in RAM). Returns bytes reclaimed.
     pub fn drop_previous_bodies(&self) -> u64 {
-        if self.is_pinned() {
-            return 0;
-        }
-        let mut guard = self.previous.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(prev) = guard.as_ref() else { return 0 };
-        let freed = prev.pinned_bytes();
-        if freed == 0 {
-            return 0;
-        }
-        *guard = Some(Arc::new(prev.without_bodies()));
-        freed
+        let before = self.memory_usage().1;
+        swap_without_bodies(&self.previous);
+        before.saturating_sub(self.memory_usage().1)
     }
 
-    /// Drops cached body buffers from the live `Site` (swapping `Arc<Site>` to `without_bodies()` so the index stays
-    /// in RAM and bodies serve from disk with zero downtime). Refuses for pinned sites. Returns bytes reclaimed.
+    /// Drops cached body buffers of every version that is held (the index stays in RAM and bodies serve from disk with zero
+    /// downtime). Refuses for pinned sites. Returns bytes reclaimed.
     pub fn unpin_bodies(&self) -> u64 {
         if self.is_pinned() {
             return 0;
         }
-        let mut guard = self.site.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(live) = guard.as_ref() else { return 0 };
-        let freed = live.pinned_bytes();
-        if freed == 0 {
+        self.release_bodies()
+    }
+
+    /// [`Shared::unpin_bodies`] for any site: a pinned site makes room for its own next version with it.
+    pub fn release_bodies(&self) -> u64 {
+        let before = self.memory_usage().1;
+        if before == 0 {
             return 0;
         }
-        *guard = Some(Arc::new(live.without_bodies()));
-        freed
+        swap_without_bodies(&self.site);
+        swap_without_bodies(&self.previous);
+        let picture = self.picture();
+        if picture.split.is_some() || !picture.previews.is_empty() {
+            let mut lean = (*picture).clone();
+            // The version that is live is the same table for all: a table copied twice would cost what the bodies give back.
+            let live = self.get();
+            let strip = |site: &mut Arc<Site>| {
+                *site = match &live {
+                    Some(live) if live.root == site.root => Arc::clone(live),
+                    _ if site.pinned_bytes() == 0 => return,
+                    _ => Arc::new(site.without_bodies()),
+                }
+            };
+            if let Some(split) = &mut lean.split {
+                strip(&mut split.new);
+                strip(&mut split.old);
+            }
+            lean.previews.iter_mut().for_each(|preview| strip(&mut preview.site));
+            let mut now = self.picture.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // A picture that was made meanwhile stands.
+            if Arc::ptr_eq(&now, &picture) {
+                *now = Arc::new(lean);
+            }
+        }
+        before.saturating_sub(self.memory_usage().1)
+    }
+
+    /// Puts the same version with other bodies in memory in the place of the live one, when that version is live still. Returns whether.
+    pub fn refill(&self, site: Site) -> bool {
+        let mut live = self.site.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let same = live.as_ref().is_some_and(|live| live.root == site.root);
+        if same {
+            *live = Some(Arc::new(site));
+        }
+        same
     }
 
     #[must_use]
@@ -173,6 +210,8 @@ impl Shared {
     pub fn set_arc(&self, site: Arc<Site>) {
         let was = self.site.write().unwrap_or_else(std::sync::PoisonError::into_inner).replace(Arc::clone(&site));
         if let Some(was) = was.filter(|was| was.root != site.root) {
+            // The budget of a pinned site holds one version: the files of the one before are read from the disk.
+            let was = if self.is_pinned() && was.pinned_bytes() > 0 { Arc::new(was.without_bodies()) } else { was };
             *self.previous.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(was);
         }
     }
@@ -206,6 +245,17 @@ impl Shared {
             *self.previous.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         }
         *self.picture.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(picture);
+    }
+}
+
+/// Puts a copy without bodies in the place of a version. The copy of the table is made outside the lock, so no request waits for it, and
+/// it is taken only when the version is the same still.
+fn swap_without_bodies(place: &RwLock<Option<Arc<Site>>>) {
+    let Some(before) = place.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone().filter(|site| site.pinned_bytes() > 0) else { return };
+    let lean = Arc::new(before.without_bodies());
+    let mut now = place.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if now.as_ref().is_some_and(|site| Arc::ptr_eq(site, &before)) {
+        *now = Some(lean);
     }
 }
 

@@ -51,6 +51,31 @@ use crate::{
     tls::{self, Certificates, Policy},
 };
 
+/// Something that is tried again and again: its failure is said when it begins, and once more when it is over, so a full disk does not
+/// fill its own journal.
+#[derive(Debug)]
+pub struct Trouble {
+    what: &'static str,
+    failing: bool,
+}
+
+impl Trouble {
+    #[must_use]
+    pub fn new(what: &'static str) -> Trouble {
+        Trouble { what, failing: false }
+    }
+
+    /// The line for the log, when this result is another kind than the last one.
+    pub fn note(&mut self, result: Result<(), String>) -> Option<String> {
+        let was = std::mem::replace(&mut self.failing, result.is_err());
+        match result {
+            Err(why) if !was => Some(format!("{} cannot be written: {why} (said once, until it works again)", self.what)),
+            Ok(()) if was => Some(format!("{} are written again", self.what)),
+            _ => None,
+        }
+    }
+}
+
 /// One site that runs: its folder, the live version and the look at its certificate.
 pub struct SiteRun {
     pub host: String,
@@ -81,9 +106,15 @@ pub struct Fleet {
 }
 
 impl Fleet {
-    fn new(proxy: &Store, config: &Config, limits: &Limits, clock: &Clock, lazy: bool) -> Fleet {
+    fn new(proxy: &Store, config: &Config, limits: &Limits, clock: &Clock, lazy: bool, log: &mut dyn FnMut(&str)) -> Fleet {
         let memory = Arc::new(MemoryPool::new(limits));
-        let pinned = PinnedList::load(proxy).unwrap_or_default();
+        let pinned = match PinnedList::load(proxy) {
+            Ok(list) => list,
+            Err(failure) => {
+                log(&format!("no site is pinned in memory: {}", failure.message));
+                PinnedList::default()
+            }
+        };
         let pinned_mtime = pinned_modified(proxy);
         Fleet {
             proxy: proxy.clone(),
@@ -249,8 +280,7 @@ pub fn load_current(store: &Store, limits: &Limits, log: &mut dyn FnMut(&str)) -
 pub fn load_current_with_pool(store: &Store, limits: &Limits, host: &str, pinned: bool, pool: &MemoryPool, log: &mut dyn FnMut(&str)) -> Option<Site> {
     match store.current() {
         Ok(Some(dir)) => {
-            let (index_bytes, _) = crate::memory::measure_version_memory(&dir);
-            let budget = pool.budget_for_site(host, pinned, index_bytes, limits);
+            let budget = pool.budget_for_site(host, pinned, crate::memory::measure_version_memory(&dir), limits);
             match Site::load_with_budget(&dir, budget) {
                 Ok(site) => Some(site),
                 Err(failure) => {
@@ -298,7 +328,7 @@ pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock
     if let Some(done) = migrate::run(store)? {
         log(&format!("the files of the first version are now the site {}: moved {}{}", done.host, done.moved.join(", "), if done.left.is_empty() { String::new() } else { format!("; left where they were because the site has them already: {}", done.left.join(", ")) }));
     }
-    let mut fleet = Fleet::new(store, config, limits, clock, lazy);
+    let mut fleet = Fleet::new(store, config, limits, clock, lazy, log);
     let _ = fleet.scan(log);
     if fleet.runs.is_empty() {
         log("no site yet: run azproxy follow LINK --site HOST");
@@ -389,6 +419,7 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
         let mut flags: BTreeMap<String, Arc<AtomicBool>> = BTreeMap::new();
         let mut pending: Vec<Arc<SiteRun>> = started.fleet.runs.values().cloned().collect();
         let mut ticks = 0u32;
+        let mut telemetry = Trouble::new("the files for azproxy status");
         loop {
             for run in pending.drain(..) {
                 let flag = Arc::new(AtomicBool::new(false));
@@ -417,11 +448,9 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
             // What `azproxy status` shows of the connections and memory pool, every five seconds.
             if ticks.is_multiple_of(50) {
                 let now = clock();
-                if let Err(failure) = started.connections(now).save(store) {
-                    log(&format!("the count of the connections could not be written: {}", failure.message));
-                }
-                if let Err(failure) = started.fleet.sites.memory().snapshot(now).save(store) {
-                    log(&format!("the memory status could not be written: {}", failure.message));
+                let written = started.connections(now).save(store).and_then(|()| started.fleet.sites.memory().snapshot(now).save(store));
+                if let Some(line) = telemetry.note(written.map_err(|failure| failure.message)) {
+                    log(&line);
                 }
             }
             if ticks.is_multiple_of(10) {
