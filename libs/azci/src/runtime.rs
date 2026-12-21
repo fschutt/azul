@@ -217,11 +217,25 @@ pub fn find_wasmer(store: &Store) -> Result<PathBuf, String> {
     Ok(own)
 }
 
+/// What a job has to know when `manifest` still pins an engine from before for `target`: that engine takes every stdin for a terminal, so an
+/// interpreter that reads its program there goes on after an error and ends with 0.
+fn old_engine_line(manifest: &str, target: &str) -> Option<String> {
+    let stale = engine_in(manifest, target)?.get("stale").and_then(serde_json::Value::as_bool).unwrap_or(false);
+    stale.then(|| {
+        format!(
+            "warning: the engine for this machine ({target}) is older than this azci. A program that comes over stdin (`python3 - <<X`) can fail and end with 0, and exit codes above 79 arrive as 79. Put the program in a file, or run the job on x86-64 Linux."
+        )
+    })
+}
+
 /// [`find_wasmer`], and one line on stderr for each patch of a Wasmer that came from the
 /// tool store with patches. Patching is never silent.
 pub fn announced(store: &Store) -> Result<PathBuf, String> {
     let wasmer = find_wasmer(store)?;
     if wasmer == binary(store) {
+        if let Some(line) = target(std::env::consts::OS, std::env::consts::ARCH).and_then(|target| old_engine_line(MANIFEST, target)) {
+            eprintln!("{line}");
+        }
         if let Ok(patches) = fs::read_to_string(patches_file(store)) {
             eprint!("{patches}");
         }

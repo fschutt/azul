@@ -88,6 +88,13 @@ class StoreHeldTest(unittest.TestCase):
     def test_a_signed_tool_whose_digest_changed_needs_a_build_too(self):
         self.assertEqual(len(mod.untraced(OLD.replace("aaa", "eee"), OLD, {"objects": []})), 1)
 
+    def test_the_engine_is_found_by_the_version_it_says_of_itself(self):
+        ingest = json.dumps({"tools": [{"name": n, "version": "7.6.0", "ok": True, "sha256": "ee", "size": 10} for n in ("wasmer", "other")]}).encode()
+        put = lambda name: mod.add({"format": 1, "objects": []}, {"objects": [row(name, "7.6.0-p23", "sha384:ddd")]}, ingest, "ENG", "vps2", "c" * 40)
+        self.assertEqual(put("wasmer")["objects"][0]["build"]["file_sha256"], "ee")
+        with self.assertRaises(ValueError):
+            put("other")
+
     def test_the_record_of_another_build_is_refused(self):
         with self.assertRaisesRegex(ValueError, "another build"):
             mod.add({"format": 1, "objects": []}, {"objects": [{**row("dash", "2", "sha384:bbb"), "size": 11}]}, INGEST, "SH4", "vps2", "c" * 40)

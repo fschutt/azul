@@ -45,7 +45,9 @@ def add(held, listed, ingest_bytes, job, host, commit):
     new = []
     for o in listed["objects"]:
         if o["key"][0] == "tools":
-            tool = built.get((o["key"][1], o["key"][2]))
+            name, version = o["key"][1:3]
+            # the engine says 7.6.0 of itself and has a version for its patches in the store (7.6.0-p23)
+            tool = built.get((name, version)) or (built.get((name, version.split("-p")[0])) if name == "wasmer" else None)
             if tool is None:
                 raise ValueError(f"{o['key'][1]} {o['key'][2]}: ingest.json does not say that it was built and passed its smoke test")
             if tool["size"] != o["size"]:
