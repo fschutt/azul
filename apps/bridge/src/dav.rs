@@ -1220,7 +1220,10 @@ impl Dav {
                 // A file opened in a browser is only shown: a page another person put into a shared
                 // folder must not run at the address that has the user's sign-in and every file.
                 response_headers.push((String::from("X-Content-Type-Options"), String::from("nosniff")));
-                if content_type_of(key) != "application/pdf" {
+                // (A browser shows no PDF and plays no film in the sandbox; neither runs a script here.)
+                let kind = content_type_of(key);
+                let plays = kind == "application/pdf" || kind.starts_with("video/") || kind.starts_with("audio/");
+                if !plays {
                     response_headers.push((
                         String::from("Content-Security-Policy"),
                         String::from("sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"),

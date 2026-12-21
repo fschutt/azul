@@ -87,6 +87,7 @@ fn a_file_opened_in_a_browser_runs_no_script() {
         .put("docs/page.html", b"<script>fetch('/')</script>")
         .unwrap();
     drive.put("docs/drawing.svg", b"<svg/>").unwrap();
+    drive.put("docs/film.mp4", b"film").unwrap();
     let dav = dav_on(drive, 0);
     for path in ["/docs/page.html", "/docs/drawing.svg", "/docs/a.txt"] {
         let answer = dav.respond(&head("GET", path, &[]), b"");
@@ -102,4 +103,12 @@ fn a_file_opened_in_a_browser_runs_no_script() {
             "{path}: {policy}"
         );
     }
+    let film = head("GET", "/docs/film.mp4", &[]);
+    let answer = dav.respond(&film, b"");
+    assert_eq!(answer.header("X-Content-Type-Options"), Some("nosniff"));
+    assert_eq!(
+        answer.header("Content-Security-Policy"),
+        None,
+        "the browser may play it"
+    );
 }
