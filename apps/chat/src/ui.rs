@@ -56,7 +56,7 @@ use crate::{
     clock::Clock,
     ids,
     list_window::{ListWindow, Want},
-    nav::{self, SpaceRow},
+    nav::SpaceRow,
     net::Net,
     over::Over,
     pictures::Pictures,
@@ -374,7 +374,7 @@ impl Facts {
 impl ChatApp {
     pub(crate) fn new(kit_ref: RefAny, args: &AppArgs) -> ChatApp {
         let mut k = kit_ref.clone();
-        let setting = |key: &str, off: &str| k.downcast_ref::<kit::Kit>().is_none_or(|kit| kit.settings.get(key) != Some(off));
+        let mut setting = |key: &str, off: &str| k.downcast_ref::<kit::Kit>().is_none_or(|kit| kit.settings.get(key) != Some(off));
         let (people_open, mic_on, sound_on) = (setting("people", "off"), setting("mic", "off"), setting("sound", "off"));
         let (data_root, name, collapsed, notifications) = match k.downcast_ref::<kit::Kit>() {
             Some(kit) => (
