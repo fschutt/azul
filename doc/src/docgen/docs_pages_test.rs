@@ -36,7 +36,7 @@ fn every_family_names_a_product_and_a_page_of_the_site_map_and_has_pages() {
 #[test]
 fn every_sub_page_is_a_docs_page_and_is_written_under_its_entry_page() {
     let map = map();
-    let written = pages(&root(), &map).unwrap_or_else(|e| panic!("{e}"));
+    let written = pages(&root(), &map, false).unwrap_or_else(|e| panic!("{e}"));
     let read = read(&root()).unwrap();
     assert_eq!(written.len(), read.len());
     assert!(written.len() >= 40, "{} sub-pages", written.len());
@@ -46,6 +46,9 @@ fn every_sub_page_is_a_docs_page_and_is_written_under_its_entry_page() {
         assert!(!html.contains("<table"), "{path}: a table");
     }
     for want in ["ci/docs/install", "storage/docs/try-locally", "sdk/docs/quick-start", "pages/proxy/docs/connect-your-domain", "apps/workspace/docs/connect-your-domain", "docs/browsers", "de/docs/browsers"] {
+        assert!(written.iter().any(|(path, _)| path == want), "{want} is not written");
+    }
+    for want in ["legal/imprint", "de/legal/imprint", "legal/support", "de/legal/support", "legal/privacy", "de/legal/privacy"] {
         assert!(written.iter().any(|(path, _)| path == want), "{want} is not written");
     }
     let german = &written.iter().find(|(path, _)| path == "de/docs/browsers").unwrap().1;
@@ -105,4 +108,55 @@ fn a_link_to_a_sub_page_names_a_sub_page_that_exists() {
             assert!(site_links(entry).contains(&format!("/{base}/{}", page.slug)), "{file} does not link {}", page.slug);
         }
     }
+}
+
+#[test]
+fn a_page_with_a_translation_links_it_and_the_translation_links_the_german_pages() {
+    let written = pages(&root(), &map(), false).unwrap();
+    let page = |path: &str| written.iter().find(|(p, _)| p == path).map(|(_, html)| html.clone()).unwrap();
+    let english = page("legal/imprint");
+    let german = page("de/legal/imprint");
+    let line = |en: &str, de: &str| {
+        format!("<p class=\"site-lang\"><a href=\"/de/legal/imprint\" lang=\"de\" hreflang=\"de\" translate=\"no\"{de}</a> / <a href=\"/legal/imprint\" lang=\"en\" hreflang=\"en\" translate=\"no\"{en}</a></p>")
+    };
+    assert!(english.contains(&line(" aria-current=\"true\">[en]", ">de")), "the English page links the German one");
+    assert!(german.contains(&line(">en", " aria-current=\"true\">[de]")), "the German page links the English one");
+    for html in [&english, &german] {
+        assert!(html.contains(&format!("<link rel=\"alternate\" hreflang=\"de\" href=\"{SITE_ROOT}/de/legal/imprint\">")));
+    }
+    for (slug, _) in crate::docgen::FOOTER_LEGAL {
+        assert!(english.contains(&format!("<a href=\"/legal/{slug}\" data-lang-href=\"de\">")), "{slug}");
+        assert!(german.contains(&format!("<a href=\"/de/legal/{slug}\" data-lang-href=\"de\">")), "{slug}");
+    }
+    assert!(!page("legal/privacy").contains("{{"), "a field is left");
+    assert!(!page("ci/docs/install").contains("site-lang"), "a page with no translation has no line");
+}
+
+/// The footer promises a German page for each of its links (`data-lang-href="de"`), and `de` is all that is released.
+#[test]
+fn every_link_of_the_footer_has_its_page_in_every_released_language() {
+    let languages = crate::l10n::langs::Languages::parse(&crate::l10n::langs::languages_text()).unwrap();
+    let codes: Vec<String> = languages.released().iter().map(|l| l.code.clone()).collect();
+    assert_eq!(codes, ["de"], "a newly released language needs its legal pages, and its code in `data-lang-href` (docgen/mod.rs)");
+    let all = read(&root()).unwrap();
+    for (slug, _) in crate::docgen::FOOTER_LEGAL {
+        for lang in [None, Some("de".to_string())] {
+            assert!(all.iter().any(|p| p.folder == LEGAL && p.slug == *slug && p.lang == lang), "{slug} {lang:?}");
+        }
+    }
+}
+
+/// Each gap of `doc/imprint.toml` is marked on the pages, and a release with one is refused.
+#[test]
+fn the_gaps_of_the_imprint_are_marked_on_the_pages_and_refused_in_a_release() {
+    let facts = imprint::load(&root(), false).unwrap();
+    let gaps = facts.gaps();
+    let written = pages(&root(), &map(), false).unwrap();
+    for prefix in ["", "de/"] {
+        let text: String = written.iter().filter(|(p, _)| p.starts_with(&format!("{prefix}legal/"))).map(|(_, html)| html.as_str()).collect();
+        for gap in &gaps {
+            assert!(text.contains(&format!("data-imprint-gap=\"{gap}\"")), "{prefix}: {gap}");
+        }
+    }
+    assert_eq!(pages(&root(), &map(), true).is_err(), !gaps.is_empty());
 }

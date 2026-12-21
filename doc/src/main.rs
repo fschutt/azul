@@ -2173,6 +2173,9 @@ fn main() -> anyhow::Result<()> {
                 println!("Starting Azul Deploy (production - inline CSS)...");
             }
 
+            // A release with a gap in the imprint stops here, before the long part of the build.
+            docgen::imprint::load(&project_root, settings.require_imprint).map_err(anyhow::Error::msg)?;
+
             let api_data = load_api_json(&api_path)?;
             let config = Config::from_args();
             println!("CONFIG={}", config.print());

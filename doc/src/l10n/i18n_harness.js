@@ -264,6 +264,22 @@ check(!again.includes('has-dropcap'), 'and the paragraph loses the class');
 api.apply(doc, {}, 'en');
 same(html(root), before, 'English restores the page');
 
+// a link to a page that is written in the language leads there, and back in English to the English page
+{
+  const imprint = h('a', { href: '/legal/imprint', 'data-lang-href': 'de,fr' }, 'Imprint');
+  const plain = h('a', { href: '/ui' }, 'UI');
+  const links = fakeDocument(h('html', { 'data-i18n-areas': 'shell' }, imprint, plain));
+  api.apply(links, {}, 'de');
+  api.apply(links, {}, 'fr');
+  same(imprint.getAttribute('href'), '/fr/legal/imprint', 'a link follows the language');
+  same(plain.getAttribute('href'), '/ui', 'any other link stays');
+  api.apply(links, {}, 'it');
+  same(imprint.getAttribute('href'), '/legal/imprint', 'a language with no page of its own gets the English page');
+  api.apply(links, {}, 'de');
+  api.apply(links, {}, 'en');
+  same(imprint.getAttribute('href'), '/legal/imprint', 'English has its address back');
+}
+
 // ---- a whole start: the switcher, the dictionaries, the choice of the reader ----
 async function whole() {
   const root2 = page();

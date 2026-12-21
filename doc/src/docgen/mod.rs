@@ -20,6 +20,7 @@ pub mod guide;
 pub mod hero_devices;
 pub mod html_scan;
 pub mod img_dims;
+pub mod imprint;
 pub mod markdown;
 pub mod markdown_lines;
 pub mod product_docs;
@@ -1349,8 +1350,13 @@ fn orb_socket(home: &str, menu: &str) -> String {
     )
 }
 
-/// The privacy page that the footer links: `doc/docs_pages/legal/privacy.md`.
-pub const FOOTER_PRIVACY_HREF: &str = "/legal/privacy";
+/// The pages of `doc/docs_pages/legal/` that the footer links: the name of the file and the key of the label. Each has a translation
+/// in every released language ([`docs_pages`]).
+pub static FOOTER_LEGAL: &[(&str, &str)] = &[
+    ("support", "shell-footer-support"),
+    ("privacy", "shell-footer-privacy"),
+    ("imprint", "shell-footer-imprint"),
+];
 
 /// THE footer. Every page on the site gets this one - docs pages call it
 /// directly, the landing templates carry a `<!-- FOOTER -->` marker that the
@@ -1362,7 +1368,8 @@ pub const FOOTER_PRIVACY_HREF: &str = "/legal/privacy";
 /// the widgets page and the example blocks. It says "Copied!" on every button of the site.
 ///
 /// Above the credit the footer lists the main pages: the overview of every public product, in the order of the site map, and
-/// the privacy page.
+/// the support page, the privacy page and the imprint. In German these three links lead to the German pages: `data-lang-href` names the
+/// languages that have a page of their own, and `i18n.js` follows it.
 pub fn azlin_footer() -> String {
     let copy_button = crate::live_templates::template!("copy-button.js");
     let credit = l10n::rich(
@@ -1381,7 +1388,9 @@ pub fn azlin_footer() -> String {
             ));
         }
     }
-    links.push_str(&format!("<li><a href=\"{FOOTER_PRIVACY_HREF}\">{}</a></li>", l10n::en("shell-footer-privacy")));
+    for (slug, label) in FOOTER_LEGAL {
+        links.push_str(&format!("<li><a href=\"/legal/{slug}\" data-lang-href=\"de\">{}</a></li>", l10n::en(label)));
+    }
     let mut footer = String::from(
         r#"<footer role="contentinfo" class="docs-footer">
     <div class="container">

@@ -11,6 +11,8 @@
  *          data-i18n-attr="aria-label:key,title:key2"
  *          data-i18n-args='{"":{"n":"3"},"aria-label":{"n":"3"}}'   values of { $n }, by slot ("" is the text)
  *          data-i18n-en           the text stays English (the element gets lang="en" in another language)
+ *          data-lang-href="de"    a link to a page that has a page of its own in these languages (codes joined by commas):
+ *                                 /legal/imprint is /de/legal/imprint for a reader of German
  * Page:    <html data-i18n-areas="shell,front"> names the dictionaries the page needs.
  * Switcher: the links with data-site-lang, one line of codes in the footer; the code of the page's language is in square
  *          brackets. The choice is kept in localStorage 'azlin-site-lang'.
@@ -294,6 +296,19 @@
     }
   }
 
+  /* The links to the pages that are written in the language. The address is made from the one in the page, never from a
+     dictionary. */
+  function relink(doc, lang) {
+    var links = doc.querySelectorAll('[data-lang-href]');
+    for (var i = 0; i < links.length; i++) {
+      var link = links[i];
+      var memo = memory(link);
+      if (!('href' in memo)) memo.href = link.getAttribute('href');
+      var has = link.getAttribute('data-lang-href').split(',').indexOf(lang) >= 0;
+      link.setAttribute('href', has ? '/' + lang + memo.href : memo.href);
+    }
+  }
+
   var SELECTOR = '[data-i18n],[data-i18n-t],[data-i18n-dc],[data-i18n-attr],[data-i18n-en]';
 
   /* Sets the words of the page to `dict` (key to message) in `lang`. English restores the page. */
@@ -307,6 +322,7 @@
         applyElement(doc, elements[i], dict, lang);
       }
     }
+    relink(doc, lang);
     var html = doc.documentElement;
     html.setAttribute('lang', lang);
     html.setAttribute('dir', 'ltr');

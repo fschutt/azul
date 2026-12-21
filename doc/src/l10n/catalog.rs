@@ -246,6 +246,19 @@ impl Catalog {
         self.messages.values().map(|m| m.area.clone()).collect()
     }
 
+    /// This catalog, which is English, with the texts of `other` where it has them: the words of a page that is written in the
+    /// language of `other`.
+    pub fn in_language_of(&self, other: &Catalog) -> Catalog {
+        let mut out = self.clone();
+        out.lang = other.lang.clone();
+        for (key, message) in &other.messages {
+            if out.messages.contains_key(key) {
+                out.messages.insert(key.clone(), message.clone());
+            }
+        }
+        out
+    }
+
     pub fn message(&self, key: &str) -> Option<&Message> {
         self.messages.get(key)
     }

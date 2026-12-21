@@ -14,12 +14,12 @@ To ship a language, set `status = "released"` for it in `doc/l10n/languages.toml
 ## Names
 
 - `Azul` and `Azlin` are terms (`{ -azul }`, `{ -azlin }`) and stay as they are in every language.
-- The names of the products and the apps are translated per language. Where the language uses the English word, as German does
-  for Mail, Chat, Code, Review and Builder, the English word is the name.
+- The names of the products and the apps stay as they are too: Workspace, Storage Server, Writer, Sheets, Calendar. The thing itself is
+  translated: "der Kalender" is a calendar, "Calendar" is the app.
 - An acronym is kept or replaced as the language writes it. German keeps CI, SDK, API, UI, WASM and GUI and joins a word to them
-  with a hyphen: Sync-SDK, UI-Framework, WASM-CI.
+  with a hyphen: CI-Job, API-Referenz, GUI-Bibliothek. A product name keeps its own spelling (Sync SDK, UI Framework, WASM CI).
 - A message with a name must read well without the name changing its case. Put the name after a noun or in front of a
-  compound, never in a place where the grammar declines it: "der Speicherserver von { -azlin }", "das { -azlin }-Projekt".
+  compound, never in a place where the grammar declines it: "die Apps von { -azlin }", "das { -azlin }-Projekt".
 
 ## What stays English
 
@@ -46,21 +46,11 @@ A slot is the place a text has: a menu entry, a button, a headline. The translat
 
 This file is plain ASCII, so the umlauts are written ae, oe and ue here. The catalogs hold the real letters.
 
-- Workspace: Arbeitsbereich
 - Overview: Ueberblick
 - Guide: Anleitung
 - Documentation: Dokumentation
 - Reference: Referenz
 - Donate: Spenden
-- Storage Server: Speicherserver
-- Sync SDK: Sync-SDK
-- WASM CI: WASM-CI
-- ShareDot Pages: ShareDot Seiten
-- Page Proxy: Seiten-Proxy
-- Calendar, Notes, Tasks, Contacts: Kalender, Notizen, Aufgaben, Kontakte
-- Passwords: Passwoerter
-- Sheets, Writer, Present: Tabellen, Dokumente, Praesentationen
-- Review Companion: Review-Begleiter
 - run (of a job): Lauf
 - runner: Runner
 - machine, device: Rechner, Geraet
@@ -68,7 +58,7 @@ This file is plain ASCII, so the umlauts are written ae, oe and ue here. The cat
 - download: Download, herunterladen
 - beta: Beta
 
-Drive, Mail, Meet, Chat, Code, Review, Builder, Blog, Widgets, Reftests, FAQ and Releases stay as they are.
+Blog, Widgets, Reftests, FAQ and Releases stay as they are.
 
 ## German slots that run long
 

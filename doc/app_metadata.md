@@ -68,7 +68,7 @@ iOS and macOS show `purpose` in the system dialog. On Android and Windows it is 
 | `[apple]` | `min_ios`, `min_macos`, `ipad = true` (`UIDeviceFamily [1, 2]`), `encryption_declaration` |
 | `[limits]` | the numbers of section 4 |
 
-`privacy_url`, `support_url`, `publisher` and `encryption_declaration` are filled in at the first store upload. The apps ship their own end-to-end and post-quantum encryption, so the export question of App Store Connect and Google Play (`ITSAppUsesNonExemptEncryption`) is answered with yes.
+`privacy_url` and `support_url` are pages of the site (`/legal/privacy`, `/legal/support`); the mailbox on the support page comes from `doc/imprint.toml`, which the owner fills. `publisher` and `encryption_declaration` are filled in at the first store upload. The apps ship their own end-to-end and post-quantum encryption, so the export question of App Store Connect and Google Play (`ITSAppUsesNonExemptEncryption`) is answered with yes.
 
 ## 4. Limits
 

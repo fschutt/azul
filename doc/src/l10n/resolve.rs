@@ -268,9 +268,11 @@ pub fn render(
     Ok(())
 }
 
-/// The English of a token for a place.
+/// The text of a token for a place: the English, or on a page that is written in another language (`catalog` is of that language) the
+/// text of the language. A mirrored key carries its English, and the language gives its own text when it has one.
 pub fn token_html(token: &Token, catalog: &Catalog, ctx: Ctx) -> Result<String, String> {
-    if let Some(english) = &token.english {
+    let translated = catalog.lang != "en" && catalog.message(&token.key).is_some();
+    if let Some(english) = token.english.as_ref().filter(|_| !translated) {
         return Ok(match (token.quoted, ctx) {
             (true, Ctx::Text) => esc(english),
             _ => escape(english, ctx),

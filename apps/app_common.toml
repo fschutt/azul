@@ -5,8 +5,8 @@ schema = 1
 name = "Felix Schütt"   # decided by the owner 2026-12-19: the seller name of every store (a person); the product brand stays Azlin
 website = "https://azlin.io"   # from code: the site
 copyright = "Copyright \u00a9 2026 Felix Sch\u00fctt"   # new: NSHumanReadableCopyright, the About box; the seller is the person the owner named
-privacy_url = ""   # gap: no privacy page exists in doc/site_map.toml; both stores need one before the first upload
-support_url = ""   # gap: no support page exists; both stores need one
+privacy_url = "https://azlin.io/legal/privacy"   # from code: doc/docs_pages/legal/privacy.md; German at /de/legal/privacy
+support_url = "https://azlin.io/legal/support"   # from code: doc/docs_pages/legal/support.md; German at /de/legal/support. Its mailbox is `support_email` of doc/imprint.toml
 
 [ids]
 scheme = "io.azlin.<slug>"   # new: one id for CFBundleIdentifier, applicationId, the AppStream id, the Flatpak id and the desktop file name
