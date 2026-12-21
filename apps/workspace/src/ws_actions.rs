@@ -107,6 +107,12 @@ pub(crate) enum Act {
     /// Reads the versions on the servers and asks for the newest published one.
     LookVersions,
     RemoveServer(String),
+    /// Opens the form with the name and the address of a server.
+    ChangeServerSheet(String),
+    /// "Save" of that form.
+    ChangeServer,
+    /// Takes a domain out of the list, after its question.
+    RemoveDomain(String),
     /// A text on the clipboard (a public key, an address).
     CopyText(String),
     // ---- mail ----
@@ -527,6 +533,28 @@ fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
             ws.notice = added.notes.into_iter().next();
             out.push(Effect::Save);
             work(ws, "azworkspace-busy-server", WsJob::ScanHostKey { server: added.id, host, port, known_hosts, services }, out);
+        }
+        Err(words) => ws.notice = Some(words),
+    }
+}
+
+/// "Save" of the form of a server that is in the list. Another address is asked for its host key, like a new server.
+fn change_server(ws: &mut Ws, out: &mut Vec<Effect>) {
+    let Sheet::ChangeServer { id } = ws.sheet.clone() else { return };
+    let Ok(port) = ws.drafts.server_port.trim().parse::<u16>() else {
+        ws.notice = Some(Words::new("azworkspace-ssh-port-invalid"));
+        return;
+    };
+    let drafts = &ws.drafts;
+    match ws.workspace.change_server(&id, &drafts.server_name, &drafts.server_host, port, &drafts.server_user, &ws.limits) {
+        Ok(moved) => {
+            ws.drafts.server_name.clear();
+            ws.drafts.server_host.clear();
+            ws.sheet = Sheet::None;
+            out.push(Effect::Save);
+            if let (true, Some(job)) = (moved, crate::ws_jobs::check_job(ws, &id)) {
+                work(ws, "azworkspace-busy-server", job, out);
+            }
         }
         Err(words) => ws.notice = Some(words),
     }
@@ -1041,6 +1069,24 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             ws.close_sheet();
             return reduce(ws, *act);
         }
+        Act::ChangeServerSheet(id) => {
+            if let Some(server) = ws.workspace.server(&id) {
+                ws.drafts.server_name.clone_from(&server.name);
+                ws.drafts.server_host.clone_from(&server.host);
+                ws.drafts.server_port = server.port.to_string();
+                ws.drafts.server_user.clone_from(&server.user);
+                ws.sheet = Sheet::ChangeServer { id };
+            }
+        }
+        Act::ChangeServer => change_server(ws, &mut out),
+        Act::RemoveDomain(name) => match ws.workspace.remove_domain(&name) {
+            Ok(()) => {
+                ws.domains.retain(|view| view.name != name);
+                ws.domain_open = None;
+                out.push(Effect::Save);
+            }
+            Err(words) => ws.notice = Some(words),
+        },
         Act::RemoveServer(id) => {
             // a server that is set up again shows a new key: the old one goes with it
             if let Some((host, port)) = ws.workspace.server(&id).map(|s| (s.host.clone(), s.port)) {
@@ -1098,7 +1144,13 @@ pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field)
     let act = match field {
         Field::Domain => Some(if on_address_page(app) { Act::QuickAddress } else { Act::AddDomain }),
         Field::Idea => Some(Act::CheckName),
-        Field::ServerName | Field::ServerHost | Field::ServerPort | Field::ServerUser => Some(if in_first_setup(app) { Act::Next } else { Act::SubmitServer }),
+        Field::ServerName | Field::ServerHost | Field::ServerPort | Field::ServerUser => Some(if in_first_setup(app) {
+            Act::Next
+        } else if app.downcast_ref::<Manager>().is_some_and(|m| matches!(m.ws.sheet, Sheet::ChangeServer { .. })) {
+            Act::ChangeServer
+        } else {
+            Act::SubmitServer
+        }),
         Field::FirstAddress => Some(Act::Next),
         Field::PersonName | Field::PersonLocal => Some(Act::AddPerson),
         Field::GroupName => Some(Act::People(crate::ws_groups::PeopleAct::SaveGroup)),

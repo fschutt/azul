@@ -246,3 +246,19 @@ fn browse_asks_for_the_dialog_of_the_field_it_stands_beside() {
     let effects = reduce(&mut ws, Act::Browse(field.clone(), Pick::File));
     assert_eq!((effects, ws.browsing.clone()), (vec![Effect::Browse(Pick::File)], Some(field)));
 }
+
+/// Finding 20 of the usability review, in the window: a wrong address is corrected in the form of the server, and the new one is asked
+/// for its key.
+#[test]
+fn a_wrong_address_of_a_server_is_corrected_in_its_form() {
+    let mut ws = empty();
+    scene(&mut ws, "first-server");
+    let id = ws.workspace.servers[0].id.clone();
+    press(&mut ws, Act::ChangeServerSheet(id.clone()));
+    assert_eq!((ws.draft(&Field::ServerHost), ws.draft(&Field::ServerPort)), ("203.0.113.7", "22"));
+    type_in(&mut ws, Field::ServerHost, "203.0.113.8");
+    press(&mut ws, Act::ChangeServer);
+    confirm(&mut ws);
+    let server = &ws.workspace.servers[0];
+    assert_eq!((server.id.as_str(), server.host.as_str(), server.host_key.is_some(), ws.workspace.servers.len()), (id.as_str(), "203.0.113.8", true, 1));
+}

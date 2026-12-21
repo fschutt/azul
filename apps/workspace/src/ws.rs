@@ -500,6 +500,8 @@ pub(crate) enum Sheet {
     None,
     /// Add a server by key.
     AddServer,
+    /// The name and the address of a server that is in the list.
+    ChangeServer { id: String },
     /// The key of the server shown for the user to confirm (`changed`: another than before).
     HostKey { host: String, port: u16, key: HostKey, changed: bool },
     /// The pasted key (or the one the app makes).

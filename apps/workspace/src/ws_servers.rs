@@ -175,6 +175,7 @@ fn detail(ws: &Ws, app: &RefAny, server: &Server, lines: &[Line]) -> Dom {
                 } else {
                     button(app, check, "workspace-server-check", Act::CheckServer(server.id.clone()))
                 },
+                button(app, "azworkspace-server-change", "workspace-server-change", Act::ChangeServerSheet(server.id.clone())),
                 button(app, "azworkspace-server-remove", "workspace-server-remove", Act::Ask(Box::new(Act::RemoveServer(server.id.clone())))),
             ]),
             crate::ws_host_programs::card_of(ws, app, server),
@@ -269,6 +270,7 @@ fn activity(ws: &Ws) -> Dom {
 pub(crate) fn sheet(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
     match &ws.sheet {
         Sheet::AddServer => Some(("azworkspace-server-add-title", add_form(ws, app))),
+        Sheet::ChangeServer { .. } => Some(("azworkspace-server-change-title", change_form(ws, app))),
         Sheet::Key => Some(("azworkspace-key-title", key_form(ws, app))),
         Sheet::HostKey { host, key, changed, .. } => Some(("azworkspace-hostkey-title", host_key(app, host, &key.fingerprint, *changed))),
         Sheet::Password { address, password } => Some(("azworkspace-password-title", password_sheet(ws, app, address, password))),
@@ -334,17 +336,28 @@ fn role_choice(ws: &Ws, app: &RefAny) -> Dom {
     pieces::column("gap: 6px;", vec![heading(&t("azworkspace-server-role")), controls(chips)])
 }
 
-/// The form: what it is for, a name, the address, the user, and the key.
-fn add_form(ws: &Ws, app: &RefAny) -> Dom {
-    let inputs = vec![
-        role_choice(ws, app),
+/// The form of a server that is in the list.
+fn change_form(ws: &Ws, app: &RefAny) -> Dom {
+    let mut children: Vec<Dom> = said(ws).into_iter().collect();
+    children.extend(address_fields(ws, app));
+    children.push(controls(vec![primary(app, "azworkspace-databases-save", "workspace-server-save", Act::ChangeServer), button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet)]));
+    pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", children)
+}
+
+/// The name of a server, and where and as whom the app signs in.
+fn address_fields(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    vec![
         field(app, Field::ServerName, &ws.drafts.server_name, "azworkspace-server-name", "azworkspace-server-name-placeholder", "workspace-server-name", "gap: 3px;"),
         field(app, Field::ServerHost, &ws.drafts.server_host, "azworkspace-server-host", "azworkspace-server-host-placeholder", "workspace-server-host", "gap: 3px;"),
         controls(vec![
             field(app, Field::ServerUser, &ws.drafts.server_user, "azworkspace-server-user", "azworkspace-server-user-placeholder", "workspace-server-user", "gap: 3px; flex-grow: 1;"),
             field(app, Field::ServerPort, &ws.drafts.server_port, "azworkspace-server-port", "azworkspace-server-port-placeholder", "workspace-server-port", "gap: 3px; width: 90px;"),
         ]),
-    ];
+    ]
+}
+
+/// The form of a new server: what it is for, a name, the address, the user, and the key.
+fn add_form(ws: &Ws, app: &RefAny) -> Dom {
     let key_part = key_part(ws, app, false);
     let connect = if ws.pending_key.is_some() {
         primary(app, "azworkspace-server-connect", "workspace-server-connect", Act::SubmitServer)
@@ -352,7 +365,8 @@ fn add_form(ws: &Ws, app: &RefAny) -> Dom {
         idle_button(app, "azworkspace-server-connect", "workspace-server-connect", Act::SubmitServer, "azworkspace-server-needs-key")
     };
     let mut children: Vec<Dom> = said(ws).into_iter().collect();
-    children.extend(inputs);
+    children.push(role_choice(ws, app));
+    children.extend(address_fields(ws, app));
     children.push(key_part);
     children.push(controls(vec![connect, button(app, "azworkspace-cancel", "workspace-sheet-close", Act::CloseSheet)]));
     pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", children)
