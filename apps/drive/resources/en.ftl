@@ -2845,7 +2845,7 @@ azdrive-send-no-admin = No admin takes pages on your open drives. Open the drive
 azdrive-send-admin = Admin
 azdrive-send-admin-code = Code of the admin: { $code }
 azdrive-send-name = Your name
-azdrive-send-note = Note
+azdrive-send-message = Note
 azdrive-send-expires = Expires after
 azdrive-send-days = { $count ->
     [one] 1 day
@@ -2854,7 +2854,7 @@ azdrive-send-days = { $count ->
 azdrive-send-go = Send
 azdrive-send-sending = Sending ...
 azdrive-send-done = The page was sent to { $name }.
-azdrive-send-err-name = Enter your name.
+azdrive-send-err-name = Enter your name
 azdrive-send-err-other-key = Another computer packaged this page. Package the folder on this computer and send it again.
 azdrive-send-err-package = The page cannot be sent: { $detail }
 azdrive-send-err-statements = The database statements cannot be read: { $detail }

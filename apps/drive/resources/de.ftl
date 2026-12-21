@@ -2843,7 +2843,7 @@ azdrive-send-no-admin = Auf Ihren offenen Laufwerken nimmt kein Admin Seiten an.
 azdrive-send-admin = Admin
 azdrive-send-admin-code = Code des Admins: { $code }
 azdrive-send-name = Ihr Name
-azdrive-send-note = Notiz
+azdrive-send-message = Notiz
 azdrive-send-expires = Läuft ab nach
 azdrive-send-days = { $count ->
     [one] 1 Tag

@@ -534,7 +534,7 @@ fn form_parts(form: &Form, app: &RefAny) -> Dom {
                 rows.push(text_line(&Phrase::new("azdrive-send-admin-code").arg("code", at.card.code()).into()).with_css("font-size: 12px; opacity: 0.75;"));
             }
             rows.extend(field(app, Field::Name, "azdrive-send-name", &form.name, "__azdrive_send_name"));
-            rows.extend(field(app, Field::Note, "azdrive-send-note", &form.note, "__azdrive_send_note"));
+            rows.extend(field(app, Field::Note, "azdrive-send-message", &form.note, "__azdrive_send_note"));
             let days = request::DAYS.iter().map(|days| AzString::from(t_args("azdrive-send-days", &[("count", Arg::from(*days))]))).collect();
             rows.extend(choice(app, "azdrive-send-expires", days, form.days, "__azdrive_send_days", on_days as DropDownOnChoiceChangeCallbackType));
         }
