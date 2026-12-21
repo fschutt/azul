@@ -1044,3 +1044,6 @@ fn x_delta_apps4_9_one_damaged_list_file_is_shown_read_only_and_does_not_take_th
         "and still the damaged file is as it was"
     );
 }
+
+#[path = "changed_test.rs"]
+mod changed_test;

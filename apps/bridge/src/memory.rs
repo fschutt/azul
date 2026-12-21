@@ -13,7 +13,7 @@ use std::{
 
 use azul_storage::{
     sigv4::sha256_hex, time::now_unix, ByteRange, Drive, DriveError, ListPage, ListRequest,
-    ObjectInfo,
+    ObjectInfo, Precondition,
 };
 
 #[derive(Debug, Clone)]
@@ -166,6 +166,38 @@ impl Drive for MemoryDrive {
         Ok(())
     }
 
+    fn put_if(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        condition: &Precondition,
+    ) -> Result<Option<String>, DriveError> {
+        MemoryDrive::check(key)?;
+        let modified = self.now();
+        let mut objects = self.lock();
+        let there = objects.get(key).and_then(|o| MemoryDrive::info(key, o).etag);
+        let holds = match condition {
+            Precondition::Absent => there.is_none(),
+            Precondition::Matches(tag) => there.as_deref() == Some(tag.as_str()),
+        };
+        if !holds {
+            return Err(DriveError::Conflict {
+                key: key.to_string(),
+            });
+        }
+        let object = Object {
+            bytes: bytes.to_vec(),
+            modified,
+        };
+        let etag = MemoryDrive::info(key, &object).etag;
+        objects.insert(key.to_string(), object);
+        Ok(etag)
+    }
+
+    fn conditional_writes(&self) -> bool {
+        true
+    }
+
     fn delete(&self, key: &str) -> Result<(), DriveError> {
         self.lock().remove(key);
         Ok(())
@@ -180,6 +212,10 @@ impl Drive for MemoryDrive {
             })
     }
 }
+
+#[cfg(test)]
+#[path = "memory_test.rs"]
+pub(crate) mod memory_test;
 
 #[cfg(test)]
 mod tests {

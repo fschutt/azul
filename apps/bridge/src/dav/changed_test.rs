@@ -1,0 +1,105 @@
+//! What another device does to a file while a WebDAV client works on it, and what a file may do in a
+//! browser.
+
+use super::*;
+use crate::memory::memory_test::ChangedAfterLook;
+
+fn changed(
+    key: &str,
+    change: impl FnOnce(&MemoryDrive) + Send + 'static,
+) -> (Arc<MemoryDrive>, Dav) {
+    let inner = drive();
+    let dav = dav_over(Arc::new(ChangedAfterLook::new(inner.clone(), key, change)));
+    (inner, dav)
+}
+
+/// `If-Match` was compared before the body came, and the file was then written over whatever was
+/// there: a save another device made during the upload was gone, and the client heard 204.
+#[test]
+fn a_save_another_device_made_during_an_upload_is_not_written_over() {
+    let etag = format!("\"{}\"", drive().head("docs/a.txt").unwrap().etag.unwrap());
+    let (inner, dav) = changed("docs/a.txt", |d| {
+        d.put("docs/a.txt", b"the other device's").unwrap()
+    });
+    let answer = dav.respond(&head("PUT", "/docs/a.txt", &[("If-Match", &etag)]), b"mine");
+    assert_eq!(
+        answer.status,
+        Status::PRECONDITION_FAILED,
+        "{}",
+        text(&answer)
+    );
+    assert_eq!(inner.get("docs/a.txt").unwrap(), b"the other device's");
+
+    let (inner, dav) = changed("docs/new.txt", |d| {
+        d.put("docs/new.txt", b"theirs").unwrap()
+    });
+    let answer = dav.respond(
+        &head("PUT", "/docs/new.txt", &[("If-None-Match", "*")]),
+        b"mine",
+    );
+    assert_eq!(answer.status, Status::PRECONDITION_FAILED);
+    assert_eq!(inner.get("docs/new.txt").unwrap(), b"theirs");
+
+    let (inner, dav) = changed("docs/a.txt", |d| {
+        d.put("docs/a.txt", b"the other device's").unwrap()
+    });
+    let answer = dav.respond(&head("DELETE", "/docs/a.txt", &[("If-Match", &etag)]), b"");
+    assert_eq!(answer.status, Status::PRECONDITION_FAILED);
+    assert_eq!(inner.get("docs/a.txt").unwrap(), b"the other device's");
+
+    // A client that asks for nothing writes, as before.
+    let (inner, dav) = changed("docs/a.txt", |d| {
+        d.put("docs/a.txt", b"the other device's").unwrap()
+    });
+    let answer = dav.respond(&head("PUT", "/docs/a.txt", &[]), b"mine");
+    assert_eq!(answer.status, Status::NO_CONTENT);
+    assert_eq!(inner.get("docs/a.txt").unwrap(), b"mine");
+}
+
+/// A lock on a name nothing had made an empty file, over one another device made since the look.
+#[test]
+fn a_lock_never_empties_a_file_that_was_made_meanwhile() {
+    let (inner, dav) = changed("docs/new.txt", |d| {
+        d.put("docs/new.txt", b"theirs").unwrap()
+    });
+    let locked = dav.respond(&head("LOCK", "/docs/new.txt", &[]), &lock_body("exclusive"));
+    assert_eq!(locked.status, Status::OK, "it was there: {}", text(&locked));
+    assert_eq!(inner.get("docs/new.txt").unwrap(), b"theirs");
+}
+
+/// `curl -C -` sends the rest of a file with `Content-Range`: it took the whole file's place.
+#[test]
+fn a_part_of_a_file_never_takes_the_files_place() {
+    let drive = drive();
+    let dav = dav_on(drive.clone(), 0);
+    let part = [("Content-Range", "bytes 6-10/11")];
+    let answer = dav.respond(&head("PUT", "/docs/a.txt", &part), b"world");
+    assert_eq!(answer.status, Status::BAD_REQUEST);
+    assert_eq!(drive.get("docs/a.txt").unwrap(), b"hello world");
+}
+
+/// A page another person put into a shared folder ran its script at the address where the browser
+/// is signed in, and could read every file of the drive.
+#[test]
+fn a_file_opened_in_a_browser_runs_no_script() {
+    let drive = drive();
+    drive
+        .put("docs/page.html", b"<script>fetch('/')</script>")
+        .unwrap();
+    drive.put("docs/drawing.svg", b"<svg/>").unwrap();
+    let dav = dav_on(drive, 0);
+    for path in ["/docs/page.html", "/docs/drawing.svg", "/docs/a.txt"] {
+        let answer = dav.respond(&head("GET", path, &[]), b"");
+        assert_eq!(answer.status, Status::OK);
+        assert_eq!(
+            answer.header("X-Content-Type-Options"),
+            Some("nosniff"),
+            "{path}"
+        );
+        let policy = answer.header("Content-Security-Policy").unwrap_or_default();
+        assert!(
+            policy.starts_with("sandbox;") && policy.contains("default-src 'none'"),
+            "{path}: {policy}"
+        );
+    }
+}

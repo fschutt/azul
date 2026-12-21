@@ -32,7 +32,7 @@ use std::{
 use azul_storage::{
     ops,
     xfer::{overlap, Overlap},
-    ByteRange, Drive, DriveError, ObjectInfo,
+    ByteRange, Drive, DriveError, ObjectInfo, Precondition,
 };
 
 use crate::{
@@ -620,6 +620,13 @@ fn timeout_of(head: &Head) -> u64 {
         .map_or(DEFAULT_LOCK_SECS, |s| s.clamp(1, MAX_LOCK_SECS))
 }
 
+/// What a PUT saw of its file before its body came.
+struct Seen {
+    existed: bool,
+    /// What must still hold when the file is put in place; `None`: the client asked for nothing.
+    condition: Option<Precondition>,
+}
+
 impl Dav {
     /// The server over `drive`; `records` is where a replacing COPY or MOVE writes down its steps
     /// ([`SwapRecords`]: the bridge's state folder for a drive that outlives the process).
@@ -910,12 +917,12 @@ impl Dav {
         let allowed = match key_of(&head.target) {
             Err(status) => Err(Response::text(status, "Not a path of the drive.")),
             Ok((key, folder_syntax)) => match self.put_allowed(head, &key, folder_syntax) {
-                Ok(Ok(existed)) => Ok((key, existed)),
+                Ok(Ok(seen)) => Ok((key, seen)),
                 Ok(Err(answer)) => Err(answer),
                 Err(e) => Err(drive_answer(e)),
             },
         };
-        let (key, existed) = match allowed {
+        let (key, seen) = match allowed {
             Ok(allowed) => allowed,
             Err(answer) => return self.refuse_before_body(input, conn, head, framing, &answer, false),
         };
@@ -931,7 +938,7 @@ impl Dav {
             return false;
         }
         let mut body = http::BodyReader::new(input, conn, framing, self.limits.put_bytes);
-        let written = self.put_body(&key, existed, &mut body);
+        let written = self.put_body(&key, &seen, &mut body);
         let failure = body.take_failure();
         match (written, failure) {
             (_, Some(HttpError::Gone)) => false,
@@ -1210,6 +1217,15 @@ impl Dav {
                     (String::from("Accept-Ranges"), String::from("bytes")),
                     (String::from("Content-Type"), content_type_of(key).to_string()),
                 ];
+                // A file opened in a browser is only shown: a page another person put into a shared
+                // folder must not run at the address that has the user's sign-in and every file.
+                response_headers.push((String::from("X-Content-Type-Options"), String::from("nosniff")));
+                if content_type_of(key) != "application/pdf" {
+                    response_headers.push((
+                        String::from("Content-Security-Policy"),
+                        String::from("sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"),
+                    ));
+                }
                 if let Some(etag) = &info.etag {
                     response_headers.push((String::from("ETag"), format!("\"{etag}\"")));
                 }
@@ -1259,15 +1275,20 @@ impl Dav {
     fn put(&self, head: &Head, key: &str, folder_syntax: bool, body: &[u8]) -> Result<Response, DriveError> {
         match self.put_allowed(head, key, folder_syntax)? {
             Err(answer) => Ok(answer),
-            Ok(existed) => self.put_body(key, existed, &mut &body[..]),
+            Ok(seen) => self.put_body(key, &seen, &mut &body[..]),
         }
     }
 
-    /// A PUT's checks before its body: `Ok(existed)` - it may write (and a file was there) -
-    /// or the answer that refuses it.
-    fn put_allowed(&self, head: &Head, key: &str, folder_syntax: bool) -> Result<Result<bool, Response>, DriveError> {
+    /// A PUT's checks before its body: `Ok` - it may write, over what it says it saw - or the
+    /// answer that refuses it.
+    fn put_allowed(&self, head: &Head, key: &str, folder_syntax: bool) -> Result<Result<Seen, Response>, DriveError> {
         if key.is_empty() || folder_syntax {
             return Ok(Err(Response::text(Status::METHOD_NOT_ALLOWED, "A folder is made with MKCOL.")));
+        }
+        // A part of a file (an upload that goes on where it stopped) is not the file: written, it
+        // would take the whole one's place (RFC 9110 14.5).
+        if head.header("Content-Range").is_some() {
+            return Ok(Err(Response::text(Status::BAD_REQUEST, "A file is sent whole.")));
         }
         let current = match self.resource(key, false)? {
             Resource::Folder => {
@@ -1283,7 +1304,17 @@ impl Dav {
         if let Some(refusal) = crate::pim::precondition(head, version.as_deref()) {
             return Ok(Err(refusal));
         }
-        let existed = current.is_some();
+        // The body may take minutes: what the client asked about is asked again as the file is put in
+        // place. A client that asked nothing writes over whatever is there.
+        let asked = head.header("If-Match").is_some() || head.header("If-None-Match").is_some();
+        let seen = Seen {
+            existed: current.is_some(),
+            condition: match current {
+                Some(info) => info.etag.map(Precondition::Matches),
+                None => Some(Precondition::Absent),
+            }
+            .filter(|_| asked),
+        };
         if !self.parent_exists(key)? {
             return Ok(Err(Response::text(
                 Status::CONFLICT,
@@ -1293,13 +1324,20 @@ impl Dav {
         if self.locked_out(key, head) {
             return Ok(Err(Response::text(Status::LOCKED, "Locked.")));
         }
-        Ok(Ok(existed))
+        Ok(Ok(seen))
     }
 
     /// Writes the file `key` from `body` as it streams in; the answer to an allowed PUT.
-    fn put_body(&self, key: &str, existed: bool, body: &mut dyn std::io::Read) -> Result<Response, DriveError> {
-        self.drive.put_from(key, body)?;
-        let mut response = Response::new(if existed { Status::NO_CONTENT } else { Status::CREATED });
+    fn put_body(&self, key: &str, seen: &Seen, body: &mut dyn std::io::Read) -> Result<Response, DriveError> {
+        match &seen.condition {
+            Some(condition) => {
+                self.drive.put_from_if(key, body, condition)?;
+            }
+            None => {
+                self.drive.put_from(key, body)?;
+            }
+        }
+        let mut response = Response::new(if seen.existed { Status::NO_CONTENT } else { Status::CREATED });
         if let Ok(info) = self.drive.head(key) {
             if let Some(etag) = info.etag {
                 response = response.with_header("ETag", format!("\"{etag}\""));
@@ -1328,6 +1366,9 @@ impl Dav {
             return Ok(Response::text(Status::LOCKED, "Locked."));
         }
         match resource {
+            Resource::File(info) if head.header("If-Match").is_some() => {
+                crate::pim::delete_as_seen(&*self.drive, &info)?;
+            }
             Resource::File(_) => self.drive.delete(key)?,
             _ => self.drive.delete_folder(&format!("{key}/"))?,
         }
@@ -1941,8 +1982,13 @@ impl Dav {
             if key.is_empty() || folder_syntax || !self.parent_exists(key)? {
                 return Ok(Response::text(Status::CONFLICT, "The folder it would go into is not there."));
             }
-            self.drive.put(key, &[])?;
-            true
+            // Only while nothing has the name: the look above may be seconds old, and an empty file
+            // must never go over one that another device made since.
+            match crate::pim::write_as_seen(&*self.drive, key, &[], None) {
+                Ok(()) => true,
+                Err(DriveError::Conflict { .. }) => false,
+                Err(e) => return Err(e),
+            }
         } else {
             false
         };
@@ -2000,6 +2046,9 @@ pub(crate) fn drive_answer(e: DriveError) -> Response {
     match e {
         DriveError::NotFound { .. } => Response::text(Status::NOT_FOUND, "Not there."),
         DriveError::InvalidKey { reason, .. } => Response::text(Status::CONFLICT, reason),
+        DriveError::Conflict { .. } => {
+            Response::text(Status::PRECONDITION_FAILED, "It was changed meanwhile.")
+        }
         DriveError::Denied { .. } => Response::text(Status::FORBIDDEN, "The drive refused."),
         DriveError::Locked { .. } => Response::text(
             Status::FORBIDDEN,

@@ -2400,3 +2400,6 @@ fn x_delta_sync4_21_put_and_delete_ask_if_match_and_if_none_match_before_they_ch
     );
     assert!(drive.get("docs/a.txt").is_err());
 }
+
+#[path = "changed_test.rs"]
+mod changed_test;

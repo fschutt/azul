@@ -49,7 +49,7 @@ use std::{
 
 use azcal_core::{calendars::Calendar, event::Event};
 use azul_pim::task::{Task, TaskList};
-use azul_storage::{Drive, DriveError, ObjectInfo};
+use azul_storage::{BatchDelete, Drive, DriveError, ObjectInfo, Precondition};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -483,6 +483,44 @@ pub fn version_of(info: &ObjectInfo) -> String {
         Some(etag) => etag.trim_matches('"').to_string(),
         None => format!("{}-{}", info.modified.unwrap_or(0), info.size),
     }
+}
+
+/// Writes `key` while the drive still has what `seen` says (`None`: nothing). What is written was made
+/// from that version, or for that empty name: over another one it would take a change away.
+///
+/// # Errors
+///
+/// [`DriveError::Conflict`] when it was changed or made meanwhile (nothing is written), or the drive's.
+pub(crate) fn write_as_seen(
+    drive: &dyn Drive,
+    key: &str,
+    bytes: &[u8],
+    seen: Option<&ObjectInfo>,
+) -> Result<(), DriveError> {
+    let condition = match seen.map(|info| info.etag.clone()) {
+        None => Precondition::Absent,
+        Some(Some(tag)) => Precondition::Matches(tag),
+        // A drive that names no version cannot be asked about one.
+        Some(None) => return drive.put(key, bytes),
+    };
+    match drive.put_if(key, bytes, &condition) {
+        Ok(_) => Ok(()),
+        Err(DriveError::Unsupported(_)) => drive.put(key, bytes),
+        Err(e) => Err(e),
+    }
+}
+
+/// Deletes the file `seen` while it is still that version.
+///
+/// # Errors
+///
+/// As [`write_as_seen`].
+pub(crate) fn delete_as_seen(drive: &dyn Drive, seen: &ObjectInfo) -> Result<(), DriveError> {
+    let Some(tag) = &seen.etag else {
+        return drive.delete(&seen.key);
+    };
+    let item = BatchDelete::new(&seen.key).of_version(tag);
+    drive.delete_many(&[item]).into_iter().next().unwrap_or(Ok(()))
 }
 
 /// A collection's CTag: a hash of `text` (its members' names and versions, and whatever else
