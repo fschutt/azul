@@ -165,7 +165,7 @@ static ENGINE_WORDS: &[(&str, &str, &str)] = &[
     ("azul-tabs-overview-count", "Tabs ({count})", "Tabs ({count})"),
     ("azul-tabs-new", "New tab", "Neuer Tab"),
     // the question before a window with unsaved changes closes
-    ("azul-close-guard-question", "Save changes to \"{document}\"?", "\u{00C4}nderungen an \"{document}\" speichern?"),
+    ("azul-close-guard-question", "Save changes to \"{document}\"?", "\u{00C4}nderungen an \u{201E}{document}\u{201C} speichern?"),
     ("azul-close-guard-text", "Your changes will be lost if you don't save them.", "Nicht gespeicherte \u{00C4}nderungen gehen verloren."),
     // the standard dialogs
     ("azul-about-credits", "Credits", "Mitwirkende"),
