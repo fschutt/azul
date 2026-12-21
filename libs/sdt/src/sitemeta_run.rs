@@ -35,8 +35,11 @@ pub enum MountSource {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewMode {
+    /// The preview works on a copy of the live folder.
     Copy,
+    /// The preview has an empty folder of its own, and the static routes show what is in the live one behind it.
     ReadOnly,
+    /// The preview has an empty folder.
     Empty,
 }
 
