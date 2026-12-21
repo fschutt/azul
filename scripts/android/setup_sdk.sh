@@ -6,7 +6,7 @@
 #
 # What it installs (exact versions, exact bytes; a second run downloads nothing):
 #   JDK 17 (Eclipse Temurin), Android command line tools, platform-tools, build-tools 34.0.0, platforms 34 and 36,
-#   NDK 27.0.12077973 (the version .cargo/config.toml and demos.yml name), the Rust targets of the pinned toolchain.
+#   NDK 27.0.12077973 (the version .cargo/config.toml and demos.yml name), the Rust targets of the pinned toolchain, resvg.
 #
 # The sha256 of the Google archives were taken from files whose sha1 agreed with Google's own package index
 # (https://dl.google.com/android/repository/repository2-3.xml, 2026-12-21; the index has sha1 only). The JDK's is Adoptium's own.
@@ -27,6 +27,7 @@ GOOGLE=https://dl.google.com/android/repository
 TEMURIN=https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.21.1%2B2
 RUST_TARGETS="aarch64-linux-android x86_64-linux-android"
 NDK=27.0.12077973
+RESVG=0.50.0
 mkdir -p "$ROOT"
 ROOT="$(cd "$ROOT" && pwd)"
 WORK="$ROOT/.setup"
@@ -74,7 +75,7 @@ package "ndk/$NDK" "$GOOGLE/android-ndk-r27-linux.zip" \
 
 cat > "$ROOT/env.sh" <<EOF
 export ANDROID_HOME="$ROOT" ANDROID_SDK_ROOT="$ROOT" ANDROID_NDK_HOME="$ROOT/ndk/$NDK" JAVA_HOME="$ROOT/jdk"
-export PATH="$ROOT/jdk/bin:$ROOT/build-tools/34.0.0:$ROOT/platform-tools:$ROOT/cmdline-tools/latest/bin:\$PATH"
+export PATH="$ROOT/jdk/bin:$ROOT/resvg/bin:$ROOT/build-tools/34.0.0:$ROOT/platform-tools:$ROOT/cmdline-tools/latest/bin:\$PATH"
 EOF
 # shellcheck disable=SC1091
 . "$ROOT/env.sh"
@@ -85,6 +86,12 @@ channel="${RUSTUP_TOOLCHAIN:-$(sed -n 's/^channel *= *"\(.*\)"/\1/p' "$(dirname 
 [ -n "$channel" ] || { echo "setup_sdk: no rust-toolchain.toml next to the scripts: set RUSTUP_TOOLCHAIN" >&2; exit 4; }
 # shellcheck disable=SC2086
 rustup target add --toolchain "$channel" $RUST_TARGETS
+
+# resvg draws the app icons (scripts/app_icons.py). crates.io's index carries the sha256 of the crate, --locked those of its dependencies.
+if [ "$("$ROOT/resvg/bin/resvg" --version 2>/dev/null)" = "$RESVG" ]; then echo "have    resvg"; else
+  CARGO_TARGET_DIR="$WORK/resvg" cargo "+$channel" install --quiet --locked --root "$ROOT/resvg" "resvg@$RESVG"
+  echo "new     resvg"
+fi
 
 # Every tool the build calls starts.
 "$JAVA_HOME/bin/javac" -version
