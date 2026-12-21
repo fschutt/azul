@@ -34,7 +34,7 @@ extern "C" fn page_layout(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     }
     let dom = dom
         .with_child(Dom::create_div().with_class("save".into()).with_child(
-            Tooltip::create(Button::create("Save".into()).dom(), SAVE.into()).dom(),
+            Tooltip::new(Button::create("Save".into()).dom(), SAVE.into()).dom(),
         ))
         .with_child(Dom::create_div().with_class("gap".into()).with_css("height: 4px;"));
     let dom = if page.card {
