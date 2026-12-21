@@ -358,15 +358,21 @@ fn note_version(home: &Home, name: &str, remote: &Remote<'_>, instance: &Instanc
     Ok(seen)
 }
 
+/// Refuses a release that this program is too old for.
+fn usable(release: &Release) -> Result<(), Failure> {
+    if release.needs_newer() {
+        return Err(Failure::new(exit::REFUSED, "needs-newer", format!("the release {} needs a newer azproxy on this computer: update this program first", release.version)));
+    }
+    Ok(())
+}
+
 /// Brings the programs of the proxy `name` to `release`: azproxy, and azrun when the server has it.
 ///
 /// # Errors
 ///
 /// A failure of the connection, of the release, or of the copy. Once the programs are on the server the answer is an [`Outcome`].
 pub fn upgrade(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, release: &Release, name: &str, rng: &mut dyn Rng) -> Result<Outcome, Failure> {
-    if release.needs_newer() {
-        return Err(Failure::new(exit::REFUSED, "needs-newer", format!("the release {} needs a newer azproxy on this computer: update this program first", release.version)));
-    }
+    usable(release)?;
     let record = home.record(name)?;
     let instance = record.server()?;
     let remote = sign_in(ssh, home, &record)?;
@@ -638,6 +644,9 @@ pub fn command(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, netwo
         return Ok(worst);
     }
     let release = newest(source)?;
+    if !check {
+        usable(&release)?;
+    }
     if check {
         say(out, format!("the newest release is {} (serial {})\n", release.version, release.serial))?;
         for name in &members {
