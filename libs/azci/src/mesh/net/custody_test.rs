@@ -201,7 +201,7 @@ fn the_rule_says_where_the_keys_belong() {
     let ssh = |name: &str| (name == "SSH_CONNECTION").then(|| "10.0.0.1 1 10.0.0.2 22".to_string());
     let sudo = |name: &str| (name == "SUDO_UID").then(|| "501".to_string());
     let rule = |get: &dyn Fn(&str) -> Option<String>, choice: Option<KeysIn>, lingers: bool, not_by_itself: Option<&'static str>| {
-        file_rule(&dir, &Facts { get, choice, lingers, not_by_itself })
+        file_rule(&Facts { get, choice, lingers, not_by_itself })
     };
     // no word of the person: only where every azci finds them
     assert_eq!(rule(&nothing, None, false, None), None);
@@ -209,7 +209,7 @@ fn the_rule_says_where_the_keys_belong() {
     assert!(rule(&nothing, None, true, None).unwrap().contains("before anybody logs in"));
     // the word of the person
     assert_eq!(rule(&nothing, Some(KeysIn::Keyring), true, Some("no signature")), None);
-    assert_eq!(rule(&nothing, Some(KeysIn::File), false, None), Some("azci set keys file"));
+    assert_eq!(rule(&nothing, Some(KeysIn::File), false, None), Some("the setting keys of azci says so"));
     // over ssh and under sudo nothing moves, whatever was said
     for choice in [None, Some(KeysIn::Keyring)] {
         assert!(rule(&ssh, choice, false, None).unwrap().contains("ssh"));
@@ -223,16 +223,71 @@ fn the_rule_says_where_the_keys_belong() {
     assert_eq!(word, "file");
     assert!(sentence.contains("every program of this user can read"), "{sentence}");
 
-    // a key that is in the keyring is read there, whoever asks
+}
+
+/// The key of the machine is in the keyring and the owner key still in its file. A command under sudo or over ssh reads both, moves
+/// none, and a new key goes into a file: the keyring of that command is another one, or nobody opens it.
+#[test]
+fn under_a_rule_for_files_keys_are_read_everywhere_and_go_into_files() {
+    let keep = scratch("custody-mixed");
+    let old = Home::without_keyring(keep.to_path_buf());
+    let identity = keys::load_or_create(&old).unwrap();
     let ring = Arc::new(CountingKeyring::new());
     for _ in 0..2 {
-        keys::load_or_create(&Home::with_keys(dir.clone(), of_the_system(&ring))).unwrap();
-        time_passes(&home);
+        keys::load_or_create(&Home::by_rule(keep.to_path_buf(), of_the_system(&ring), None)).unwrap();
+        time_passes(&old);
     }
-    assert!(text(&home.key_file()).starts_with(key_file::REFERENCE_HEADER));
-    for get in [&ssh as &dyn Fn(&str) -> Option<String>, &sudo, &nothing] {
-        assert_eq!(rule(get, Some(KeysIn::File), true, Some("no signature")), None);
+    assert!(text(&old.key_file()).starts_with(key_file::REFERENCE_HEADER));
+    let owner = keys::create_owner(&old).unwrap();
+    let in_file = text(&old.owner_key_file());
+    for _ in 0..3 {
+        time_passes(&old);
+        let sudo = Home::by_rule(keep.to_path_buf(), of_the_system(&ring), Some("this command runs under sudo"));
+        assert_eq!(keys::load_or_create(&sudo).unwrap().id_hex(), identity.id_hex());
+        assert_eq!(keys::load_owner(&sudo).unwrap().unwrap().verify.to_bytes(), owner.verify.to_bytes());
     }
+    assert_eq!((ring.names().len(), text(&old.owner_key_file())), (1, in_file));
+    std::fs::rename(old.owner_key_file(), keep.join("owner-home-ab12.key")).unwrap();
+    let sudo = Home::by_rule(keep.to_path_buf(), of_the_system(&ring), Some("this command runs under sudo"));
+    keys::create_owner(&sudo).unwrap();
+    assert!(!text(&old.owner_key_file()).starts_with(key_file::REFERENCE_HEADER));
+    assert_eq!(ring.names().len(), 1);
+}
+
+/// `azci set keys file` is refused half way (the person says no to a dialog): the machine still says that its keys are in the keyring, and
+/// the next try brings all of them back.
+#[test]
+fn a_way_back_that_is_refused_half_way_goes_on_with_the_next_try() {
+    struct Refuses(OfTheSystem, &'static str);
+    impl KeyringStore for Refuses {
+        fn get(&self, key: &str) -> Result<Option<String>, KeyringError> {
+            if key.contains(self.1) { Err(KeyringError::Denied) } else { self.0.get(key) }
+        }
+        fn set(&self, key: &str, secret: &str) -> Result<(), KeyringError> {
+            self.0.set(key, secret)
+        }
+        fn delete(&self, key: &str) -> Result<(), KeyringError> {
+            self.0.delete(key)
+        }
+        fn protection(&self) -> Protection {
+            Protection::Os
+        }
+    }
+    let keep = scratch("custody-half-way");
+    let ring = Arc::new(CountingKeyring::new());
+    let home = Home::with_keys(keep.to_path_buf(), of_the_system(&ring));
+    keys::load_or_create(&home).unwrap();
+    keys::create_owner(&home).unwrap();
+    for refused in ["mesh/node/", "mesh/owner/"] {
+        let refusing = Home::by_rule(keep.to_path_buf(), Arc::new(Refuses(OfTheSystem(ring.clone()), refused)), Some("the setting keys of azci says so"));
+        assert!(keys::settle(&refusing, KeysIn::File).is_err());
+        assert!(has_reference(&keep) && text(&home.key_file()).starts_with(key_file::REFERENCE_HEADER), "{refused}");
+    }
+    let next = Home::by_rule(keep.to_path_buf(), of_the_system(&ring), Some("the setting keys of azci says so"));
+    keys::settle(&next, KeysIn::File).unwrap();
+    assert!(!has_reference(&keep));
+    keys::load_or_create(&Home::without_keyring(keep.to_path_buf())).unwrap();
+    assert!(keys::load_owner(&Home::without_keyring(keep.to_path_buf())).unwrap().is_some());
 }
 
 /// The owner key of a network that ended is kept under another name, and it is still found in the keyring.

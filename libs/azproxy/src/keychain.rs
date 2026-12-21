@@ -223,6 +223,12 @@ impl Keychain {
                 Ok(Held { keys, notes })
             }
             Ok(None) if is_in_keyring(&file) => Err(entry_gone("owner key", &file)),
+            // a debug build and a test: the key would be gone with the process
+            Ok(None) if create && store.protection() == Protection::Memory => {
+                notes.push(in_memory("owner key", &file));
+                let keys = file_keys(&file, create, &mut OsRng)?;
+                Ok(Held { keys, notes })
+            }
             Ok(None) => {
                 let keys = custody::owner_keys(&ring, create, &mut OsRng).map_err(failure)?;
                 note_in_keyring(&file, OWNER_ITEM)?;
@@ -308,7 +314,7 @@ impl Keychain {
                     let text = Zeroizing::new(text);
                     if !file.is_file() {
                         let _ = note_in_keyring(&file, CONTROL_ITEM);
-                    } else if read_text(&file).is_ok_and(|old| *old == *text) {
+                    } else if read_text(&file).is_ok_and(|old| same_control_key(&old, &text)) {
                         finish_move("control key", &file, CONTROL_ITEM, store.protection(), &mut notes)?;
                     }
                     // a file with another key, or one that cannot be read, stays: the keyring's key is the one in use
@@ -326,6 +332,10 @@ impl Keychain {
                     text
                 }
                 Ok(None) if is_in_keyring(&file) => return Err(entry_gone("control key", &file)),
+                Ok(None) if create && store.protection() == Protection::Memory => {
+                    notes.push(in_memory("control key", &file));
+                    control_file_text(&file, create)?
+                }
                 Ok(None) if create => {
                     let text = first_control_key(store.as_ref())?;
                     note_in_keyring(&file, CONTROL_ITEM)?;
@@ -380,6 +390,10 @@ fn note_again(file: &Path, item: &str) -> Result<(), Failure> {
 fn noted_long_ago(file: &Path) -> bool {
     let modified = fs::metadata(reference_of(file)).and_then(|meta| meta.modified());
     modified.is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= CONFIRM_AFTER))
+}
+
+fn in_memory(what: &str, file: &Path) -> String {
+    format!("this build keeps its keyring in memory: the {what} is kept in {} (readable by you only)", file.display())
 }
 
 fn copied(what: &str, file: &Path, item: &str) -> String {
@@ -508,10 +522,17 @@ fn read_file(path: &Path) -> Result<OwnerKeys, Failure> {
 /// The keyring holds the owner key and a file of the first version is still there. The same key is a move that is under way
 /// ([`finish_move`]); different keys mean two owners and stop.
 fn settle_old_file(file: &Path, in_keyring: &str, protection: Protection, notes: &mut Vec<String>) -> Result<(), Failure> {
-    if *read_text(file)? != in_keyring {
+    // the keys are compared, not the texts: a file that an editor saved with other line ends holds the same key
+    let kept = OwnerKeys::from_text(in_keyring).map_err(|error| failure(Custody::Damaged(error)))?;
+    if *read_file(file)?.to_text() != *kept.to_text() {
         return Err(Failure::config("owner-key-twice", format!("the keyring of this computer and {} both hold an owner key, and they are different keys. Nothing was changed. Move {} to a safe place if the keyring has the key you use, then run the command again", file.display(), file.display())));
     }
     finish_move("owner key", file, OWNER_ITEM, protection, notes)
+}
+
+fn same_control_key(one: &str, other: &str) -> bool {
+    let key = |text: &str| crate::records::secret_from_text(text).ok().map(|keys| crate::records::secret_text(&keys));
+    matches!((key(one), key(other)), (Some(one), Some(other)) if *one == *other)
 }
 
 /// The file and the keyring hold the same key, compared by the caller. The file goes when the key was put into the keyring

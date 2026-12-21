@@ -8,7 +8,7 @@
 //! to the program that made it, and takes any other azci for another program after each update; it would show a dialog
 //! then, and the listener, which never shows one, would stop. The azci of the install script reaches no keyring on Linux and Windows.
 //!
-//! Whatever the setting says, nothing moves in a session over ssh and under sudo: nobody opens a keyring there, or it is the keyring of
+//! Whatever the setting says, no key goes into a keyring in a session over ssh and under sudo: nobody opens a keyring there, or it is the keyring of
 //! another user. The listener and the followers of jobs move nothing at all; the commands of the person do.
 //!
 //! `azci set keys file` brings the keys back into their files.
@@ -42,14 +42,12 @@ pub struct Facts<'a> {
     pub not_by_itself: Option<&'static str>,
 }
 
-/// Why the keys of the machine at `dir` belong in files; `None`: they belong in the keyring.
-pub fn file_rule(dir: &Path, facts: &Facts) -> Option<&'static str> {
-    if matches!(key_file::peek(&dir.join("node.key")), Ok(Some(Peek::Reference(_)))) {
-        return None;
-    }
+/// Why keys go into files; `None`: they go into the keyring. It says where a key goes, not where one is: a key that is in the keyring
+/// is read there under every rule.
+pub fn file_rule(facts: &Facts) -> Option<&'static str> {
     let set = |name: &str| (facts.get)(name).is_some_and(|v| !v.is_empty());
     match facts.choice {
-        Some(KeysIn::File) => Some("azci set keys file"),
+        Some(KeysIn::File) => Some("the setting keys of azci says so"),
         _ if set("SUDO_UID") => Some("this command runs under sudo"),
         _ if set("SSH_CONNECTION") => Some("this is a session over ssh, where nobody opens a keyring"),
         Some(KeysIn::Keyring) => None,
@@ -66,18 +64,15 @@ fn lingers(get: &dyn Fn(&str) -> Option<String>) -> bool {
             .is_some_and(|user| Path::new("/var/lib/systemd/linger").join(user).exists())
 }
 
-/// The rule for the machine at `dir`, as this computer and the environment `get` are now.
-fn rule_here(dir: &Path, get: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
-    let choice = crate::job::store_root_in(get).ok().and_then(|root| settings::load(&crate::job::Store { root }).keys);
-    file_rule(dir, &Facts { get, choice, lingers: lingers(get), not_by_itself: crate::keychain::not_by_itself() })
+/// The rule as this computer and the environment `get` are now.
+pub fn rule_here(get: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
+    let choice = crate::job::store_root_in(get).ok().and_then(|root| settings::keys_choice(&crate::job::Store { root }));
+    file_rule(&Facts { get, choice, lingers: lingers(get), not_by_itself: crate::keychain::not_by_itself() })
 }
 
-/// The keyring of the machine at `dir`: `system`, or none when a rule keeps the keys in files.
-pub fn keyring_for(dir: &Path, get: &dyn Fn(&str) -> Option<String>, system: Arc<dyn KeyringStore>) -> Arc<dyn KeyringStore> {
-    match rule_here(dir, get) {
-        Some(_) => Arc::new(NoKeyring),
-        None => system,
-    }
+/// Whether a key of the machine at `dir` is in the keyring.
+pub fn has_reference(dir: &Path) -> bool {
+    crate::landlock::machine_keys_beside(&dir.join("node.key")).iter().any(|path| matches!(key_file::peek(path), Ok(Some(Peek::Reference(_)))))
 }
 
 /// Where the key of this machine is, for `azci status`: the word (`keyring` or `file`) and the sentence. The
@@ -87,7 +82,7 @@ pub fn state(home: &Home) -> Option<(&'static str, String)> {
         Ok(None) => None,
         Ok(Some(Peek::Reference(_))) => Some(("keyring", "in the keyring of this computer".to_string())),
         Ok(Some(Peek::Key)) => {
-            let why = match rule_here(&home.dir, &|name| std::env::var(name).ok()) {
+            let why = match rule_here(&|name| std::env::var(name).ok()) {
                 Some(why) => why,
                 None if crate::keychain::HAS_KEYRING => "the commands that need it move it into the keyring",
                 None => "this build of azci reaches no keyring",
@@ -113,7 +108,8 @@ pub fn create(home: &Home, path: &Path, text: &SecretText, check: key_file::Chec
     if !home.makes_keys() {
         return Err(format!("{}: azci makes the keys of this machine, no other program does", path.display()));
     }
-    match key_file::create(home.keyring(), path, text, check) {
+    let ring: &dyn KeyringStore = if home.stores_keys() { home.keyring() } else { &NoKeyring };
+    match key_file::create(ring, path, text, check) {
         Ok(Kept::Keyring | Kept::File(_)) => Ok(true),
         Err(KeyFileError::Exists { .. }) => Ok(false),
         Err(why) => Err(why.to_string()),

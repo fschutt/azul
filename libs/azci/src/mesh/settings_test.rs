@@ -207,3 +207,20 @@ fn the_place_of_the_keys_is_keyring_or_file() {
         assert_eq!(parse(bad, "ci.toml").keys, None, "{bad:?}");
     }
 }
+
+/// A `ci.toml` that cannot be read may say that the keys stay in files: nothing moves then.
+#[test]
+fn a_file_of_settings_that_cannot_be_read_keeps_the_keys_in_files() {
+    let folder = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-keys-choice-{}", std::process::id())));
+    fs::create_dir_all(&*folder).unwrap();
+    let store = Store { root: folder.to_path_buf() };
+    assert_eq!(keys_choice(&store), None, "no file, no word");
+    fs::write(file(&store), "[mesh]\nport = 7480\n").unwrap();
+    assert_eq!(keys_choice(&store), None);
+    fs::write(file(&store), "[mesh]\nkeys = \"keyring\"\n").unwrap();
+    assert_eq!(keys_choice(&store), Some(KeysIn::Keyring));
+    for broken in ["[mesh\nkeys = \"keyring\"\n".as_bytes(), &[0xFF, 0xFE, 0x00]] {
+        fs::write(file(&store), broken).unwrap();
+        assert_eq!(keys_choice(&store), Some(KeysIn::File));
+    }
+}

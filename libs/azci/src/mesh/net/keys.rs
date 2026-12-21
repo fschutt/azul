@@ -142,8 +142,11 @@ fn move_owner_keys_of_before(home: &Home) {
 }
 
 /// `azci set keys`: starts the move of the keys of this machine into the keyring, or puts them back into their files.
+///
+/// The key of the machine goes last (`node.key` is the first name of the list), so that a refusal on the way leaves a machine that still
+/// says its keys are in the keyring.
 pub fn settle(home: &Home, place: KeysIn) -> Result<(), String> {
-    for path in crate::landlock::machine_keys_beside(&home.key_file()) {
+    for path in crate::landlock::machine_keys_beside(&home.key_file()).into_iter().rev() {
         let check: key_file::Check<'_> = if path == home.key_file() { &identity_name } else { &owner_name };
         match place {
             KeysIn::Keyring => custody::load(home, &path, check).map(|_| ())?,

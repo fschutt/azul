@@ -637,3 +637,36 @@ fn another_control_key_in_a_file_is_left_alone() {
     }
     assert_eq!(std::fs::read(home.control_key_file()).unwrap(), before);
 }
+
+/// A debug build keeps its keyring in the memory of the process. A key that is made there would be gone with it, and a server may have its
+/// public half already: the key goes into the file.
+#[test]
+fn a_keyring_in_memory_gets_no_new_key() {
+    let dir = TempDir::new("azproxy-keychain-memory-new");
+    let home = home(&dir);
+    let memory = Arc::new(MemoryKeyring::new());
+    let keychain = Keychain::in_keyring(memory.clone());
+    let made = keychain.owner_keys(&home, true).unwrap();
+    assert!(made.notes.len() == 1 && made.notes[0].contains("in memory"), "{:?}", made.notes);
+    let control = crate::records::public_text(&keychain.control_keys(&home, true).unwrap().keys.verify_keys());
+    // the next run has an empty keyring
+    let next = Keychain::in_keyring(Arc::new(MemoryKeyring::new()));
+    assert_eq!(next.owner_keys(&home, true).unwrap().publisher(), made.publisher());
+    assert_eq!(crate::records::public_text(&next.control_keys(&home, true).unwrap().keys.verify_keys()), control);
+}
+
+/// The same owner key saved by an editor with other line ends is the same key and no second owner.
+#[test]
+fn a_key_file_with_other_line_ends_holds_the_same_key() {
+    let dir = TempDir::new("azproxy-keychain-line-ends");
+    let home = home(&dir);
+    let before = old_file(&home);
+    let (_, keychain) = ring();
+    keychain.owner_keys(&home, false).unwrap();
+    let text = std::fs::read_to_string(home.owner_key_file()).unwrap();
+    std::fs::write(home.owner_key_file(), text.trim_end()).unwrap();
+    assert_eq!(keychain.owner_keys(&home, false).unwrap().publisher(), before.publisher());
+    time_passes(&home.owner_key_file());
+    keychain.owner_keys(&home, false).unwrap();
+    assert!(!home.owner_key_file().exists());
+}

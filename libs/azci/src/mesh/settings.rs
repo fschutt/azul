@@ -410,6 +410,17 @@ pub fn load(store: &Store) -> Settings {
     }
 }
 
+/// Where the person wants the keys of this machine. A `ci.toml` that is there and cannot be read may say `file`, so it does.
+#[cfg_attr(not(feature = "mesh"), allow(dead_code))]
+pub fn keys_choice(store: &Store) -> Option<KeysIn> {
+    let path = file(store);
+    match fs::read_to_string(&path) {
+        Ok(text) if text.parse::<toml::Table>().is_ok() => parse(&text, &path.display().to_string()).keys,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Ok(_) | Err(_) => Some(KeysIn::File),
+    }
+}
+
 /// Whether `[jobs] third_party = true` is in the `ci.toml` of this machine. The file only: no variable of a job or of the environment.
 pub fn third_party_jobs_accepted() -> bool {
     Store::open_default().ok().is_some_and(|store| load(&store).jobs_third_party == Some(true))

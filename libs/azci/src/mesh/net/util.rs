@@ -41,8 +41,10 @@ pub struct Home {
     pub dir: PathBuf,
     /// Where the keys of this machine are ([`super::custody`]).
     keys: Arc<dyn KeyringStore>,
-    /// A key file moves into the keyring when it is read: a command of the person.
+    /// A key file moves into the keyring when it is read: a command of the person, where the rule says so.
     moves: bool,
+    /// A new key goes into the keyring: where the rule says so.
+    stores: bool,
     /// A key that is not there is made: azci, and no other program.
     makes: bool,
 }
@@ -67,9 +69,15 @@ impl Home {
     fn open_for(dialogs: Dialogs) -> Result<Home, String> {
         let get = |name: &str| std::env::var(name).ok();
         let dir = Home::dir_in(&get)?;
-        let keys = custody::keyring_for(&dir, &get, crate::keychain::machine_keys(dialogs));
-        let home = Home::with_keys(dir, keys);
+        let home = Home::by_rule(dir, crate::keychain::machine_keys(dialogs), custody::rule_here(&get));
         Ok(if dialogs == Dialogs::Allowed { home } else { home.quiet() })
+    }
+
+    /// The home in `dir` with the keyring `system`. `files`: why no key goes into it (`custody::file_rule`). The keys that are there already are
+    /// read there all the same.
+    pub fn by_rule(dir: PathBuf, system: Arc<dyn KeyringStore>, files: Option<&'static str>) -> Home {
+        let keys = if files.is_none() || custody::has_reference(&dir) { system } else { Arc::new(NoKeyring) };
+        Home { moves: files.is_none(), stores: files.is_none(), ..Home::with_keys(dir, keys) }
     }
 
     /// This home for work that no person watches: no key moves.
@@ -87,7 +95,7 @@ impl Home {
 
     /// The home in `dir` with its keys in the keyring `keys`. An entry is asked of the system once per home.
     pub fn with_keys(dir: PathBuf, keys: Arc<dyn KeyringStore>) -> Home {
-        Home { dir, keys: Arc::new(custody::Once::new(keys)), moves: true, makes: true }
+        Home { dir, keys: Arc::new(custody::Once::new(keys)), moves: true, stores: true, makes: true }
     }
 
     /// The home in `dir` for another program than azci (AzWorkspace): it reads the keys in the keyring `keys` and in the files,
@@ -98,6 +106,10 @@ impl Home {
 
     pub(super) fn moves_keys(&self) -> bool {
         self.moves
+    }
+
+    pub(super) fn stores_keys(&self) -> bool {
+        self.stores
     }
 
     pub(super) fn makes_keys(&self) -> bool {
