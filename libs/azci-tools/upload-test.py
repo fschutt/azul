@@ -497,6 +497,6 @@ put_list(10, rk_tool_one)  # the newest by number, not by text
 run("--dry-run", "--list", str(RK / "list.json"), str(RK), env={"AZCI_POLICY": str(identity)})
 code, said = result("--list", str(RK / "list.json"), str(RK), env=rk_env)
 check(code != 0 and "names other bytes for: t 1" in said and len(rk_chunks(rk_tool_one)) > 0 and rk_chunks(rk_tool_two) == [], "other bytes for a signed tool are refused and nothing is sent")
-said = rk_upload([("t", "1", rk_tool_one), ("t", "2", rk_tool_two)], [])
-check("have t 1" in said and "sent t 2" in said, "the same bytes and a new version go through")
+check("have t 1" in rk_upload([("t", "1", rk_tool_one)], []), "the same bytes as the signed ones go through")
+check("sent t 2" in rk_upload([("t", "2", rk_tool_two)], []), "a new version goes through")
 print("upload-test: all passed")
