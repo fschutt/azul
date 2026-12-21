@@ -189,7 +189,7 @@ text-decoration: underline;
 - `word-break` accepts `normal`, `break-all`, or `keep-all`. Type `StyleWordBreak`.
 - `overflow-wrap` accepts `normal`, `break-word`, or `anywhere`. Type `StyleOverflowWrap`.
 - `hyphens` accepts `none`, `manual`, or `auto`. Type `StyleHyphens`.
-- `hyphenation-language` (Azul) accepts a BCP 47 tag. Type `StyleHyphenationLanguage`.
+- `-azul-hyphenation-language` accepts a BCP 47 tag. Type `StyleHyphenationLanguage`.
 
 System font keywords resolve through `SystemFontType`. See [System Themes](themes.md).
 
@@ -211,8 +211,8 @@ The flexbox and grid syntax follows standard CSS. See [Layout](../layout.md) for
 - `flex-wrap` accepts `nowrap`, `wrap`, or `wrap-reverse`. Type `LayoutFlexWrap`.
 - `flex-grow`, `flex-shrink` accept a float. Types `LayoutFlexGrow` and `LayoutFlexShrink`.
 - `flex-basis` accepts a length, `auto`, or `content`. Type `LayoutFlexBasis`.
-- `align-items`, `align-self`, `align-content` accept `start`, `end`, `center`, `stretch`, `baseline`, `flex-start`, `flex-end`, `space-between`, `space-around`, or `space-evenly`. Types `LayoutAlignItems`, `LayoutAlignSelf`, `LayoutAlignContent`.
-- `justify-content`, `justify-items`, `justify-self` accept the same alignment keywords. Types `LayoutJustifyContent`, `LayoutJustifyItems`, `LayoutJustifySelf`.
+- `align-items`, `align-self` accept `start`, `end`, `center`, `stretch`, `baseline`, `flex-start`, or `flex-end`; `align-content` accepts `space-between` and `space-around` instead of `baseline`. Types `LayoutAlignItems`, `LayoutAlignSelf`, `LayoutAlignContent`.
+- `justify-content` accepts `start`, `end`, `center`, `flex-start`, `flex-end`, `space-between`, `space-around`, or `space-evenly`; `justify-items`, `justify-self` accept `start`, `end`, `center`, or `stretch`. Types `LayoutJustifyContent`, `LayoutJustifyItems`, `LayoutJustifySelf`.
 - `gap`, `row-gap`, `column-gap` accept length values. Type `LayoutGap`.
 - `grid-template-rows`, `grid-template-columns` accept a track list with `fr`, `auto`, or length values.
 - `grid-row`, `grid-column` accept `<start> / <end>`.
@@ -270,8 +270,8 @@ Property transitions and mount/unmount keyframe animations use `animation`, `-az
 
 ## Azul-specific properties
 
-- `exclusion-margin`, `exclusion-margin-top`, `exclusion-margin-bottom`, `exclusion-margin-left`, `exclusion-margin-right` accept a length. Type `StyleExclusionMargin`.
-- `hyphenation-language` accepts a BCP 47 tag. Type `StyleHyphenationLanguage`.
+- `-azul-exclusion-margin` accepts a number of pixels without a unit, for all four sides. Type `StyleExclusionMargin`.
+- `-azul-hyphenation-language` accepts a BCP 47 tag. Type `StyleHyphenationLanguage`.
 - `shape-inside`, `shape-outside`, `clip-path` accept `inset(...)`, `circle(...)`, `ellipse(...)`, `polygon(...)`, `path(...)`, `url(...)`, or `none`. Types `ShapeInside`, `ShapeOutside`, `ClipPath`.
 
-`exclusion-margin` configures text wrap clearance around floated or positioned exclusion boxes.
+`-azul-exclusion-margin` configures text wrap clearance around floated or positioned exclusion boxes.
