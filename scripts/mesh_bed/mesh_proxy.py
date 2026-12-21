@@ -289,7 +289,10 @@ def t_push(rows):
     say("status:\n" + said)
     about = [l.strip() for l in said.splitlines() if "two.mesh-bed" in l and "agree" in l]
     rows.add("status says that a site is on one server only", "a sentence that names the site", " / ".join(about)[-300:] or "no such sentence", any("do not agree about two.mesh-bed.test" in l for l in about))
-    az("site", "remove", host, "--proxy", "n1", "--yes", may_fail=True)
+    code, out = az("site", "remove", host, "--proxy", "n1", "--yes", may_fail=True)
+    time.sleep(3)
+    left = [n for n in NODES if host in must(n, f"ls ~/{ROOT}/sites").split()]
+    rows.add("the site is taken away again", "on no server, and status has nothing to say about it", f"exit {code}: {out.strip().splitlines()[0][:200] if out.strip() else ''}; on: {left or 'none'}; status: {'names it' if host in az('status', '--network', 'bed', may_fail=True)[1] else 'silent'}", code == 0 and not left)
 
 
 def t_cert(rows):
@@ -327,11 +330,11 @@ def t_kill(rows):
     fresh()
     base = loaded(15, ())
     rows.add("three servers, no fault, 10 visitors a second", "none lost", words(base.sum()) + f", by server {base.sum()['by']}", base.sum()["lost"] == 0)
-    load = loaded(25, [(8, lambda: on(VICTIM, f"systemctl --user kill -s KILL {UNIT}"))])
+    load = loaded(25, [(8, lambda: on(VICTIM, f"systemctl --user kill --kill-whom=main -s KILL {UNIT}"))])
     s = load.sum(8)
     rows.add("kill -9 of one server under load: visitors with three addresses", "none lost", words(s), s["lost"] == 0)
     one = Load(MAIN, tls(), 5, 2.0, [VICTIM])
-    asyncio.run(one.run(20, [(5, lambda: on(VICTIM, f"systemctl --user kill -s KILL {UNIT}"))]))
+    asyncio.run(one.run(20, [(5, lambda: on(VICTIM, f"systemctl --user kill --kill-whom=main -s KILL {UNIT}"))]))
     s = one.sum(5)
     rows.add("the same for visitors that know one address only", "lost while it is down", words(s), "NOTE")
 
@@ -356,7 +359,7 @@ def t_silent(rows):
     when, _ = when_each(MAIN, f"mesh v{v}", ["n1"], 60)
     rows.add("the server is reachable again", f"it has the new version within {POLL * 1.2 + 12:.0f} s", f"{when['n1']} s", when["n1"] is not None and when["n1"] <= POLL * 1.2 + 12)
     t0 = time.monotonic()
-    must(VICTIM, f"systemctl --user kill -s KILL {UNIT}")
+    must(VICTIM, f"systemctl --user kill --kill-whom=main -s KILL {UNIT}")
     t = tls()
     went = until(lambda: ask(VICTIM, MAIN, t) == "down", 5, 0.1)
     came = until(lambda: ask(VICTIM, MAIN, t) == f"mesh v{v}", 60, 0.1)
