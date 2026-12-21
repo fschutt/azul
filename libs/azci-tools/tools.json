@@ -4130,7 +4130,15 @@
           "BEGIN { n = split(\"a b c\", x); printf \"gawk %d %s\\n\", 6 * 7, toupper(x[n]) }"
         ],
         "expect": "gawk 42 C"
-      }
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/gawk-wasix/patches/0001-wasi-pipe-without-type.patch",
+          "sha384": "8a6792916789fa0a3cdfb3ce0b7a176834fb8550cdd4eab29f61629c763f2adc4effb47f38d0753057407f634dbb812d",
+          "upstream": "",
+          "why": "Wasmer 7.6.0 gives a pipe no file type in fstat, and gawk refused to read from it: cmd | getline and |& failed"
+        }
+      ]
     },
     {
       "name": "autotools",
