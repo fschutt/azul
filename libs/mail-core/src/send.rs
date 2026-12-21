@@ -1199,8 +1199,9 @@ fn turn_file(root: &DriveFolder, account_id: &str) -> Option<std::fs::File> {
         .ok()
 }
 
-/// The longest wait for another AzMail's turn. It is longer than any of its deliveries takes: one that still
-/// holds the turn is stopped or hangs, and must not keep this one from sending for ever.
+/// The longest wait for another AzMail's turn: one that is stopped or hangs must not keep this one from sending
+/// for ever. A healthy one can take longer over many mails whose servers do not answer, and reads each entry again
+/// before it tries it.
 const TURN_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Waits for the turn at the account's Outbox: of this process without a limit, of another one up to `limit`.
@@ -1708,6 +1709,15 @@ pub(crate) fn retry_outbox_with(
         if blocked.contains(&entry.id) {
             continue;
         }
+        // As it is now: another AzMail that did not wait for this one any longer may have sent it meanwhile.
+        let now_on_disk = outbox
+            .get(&format!("{}.json", entry.id))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<OutboxEntry>(&bytes).ok());
+        let Some(fresh) = now_on_disk else {
+            continue;
+        };
+        entry = fresh;
         if entry.state != OutboxState::Queued || (!force && entry.next_attempt > now) {
             continue;
         }

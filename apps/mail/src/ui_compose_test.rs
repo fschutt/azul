@@ -48,6 +48,9 @@ fn a_draft_the_server_renumbered_is_still_open_in_its_window() {
     assert!(open(&c, "d1@example.org"), "filed on the server as number 7");
     assert!(!open(&c, "d2@example.org"));
     assert!(!open(&c, ""), "a draft without an ID is only known by its number");
+    let same_number = |id: &str| is_being_written(std::slice::from_ref(&c), "ada", c.draft_uid, id);
+    assert!(same_number("d1@example.org") && same_number(""));
+    assert!(!same_number("d2@example.org"), "the next draft got the number");
 }
 
 #[test]
@@ -255,26 +258,63 @@ fn a_mail_that_waits_for_the_outbox_is_on_disk() {
     assert_eq!(drafts[0].subject, "Written in a hurry");
 }
 
+/// RED before: the local number of a draft that a Send/Receive has filed goes to the next draft, and Send, Save and
+/// Discard in the first one's window deleted that one, the only copy.
 #[test]
-fn a_draft_sent_while_a_send_receive_files_it_leaves_its_message_id_to_look_for() {
+fn a_window_whose_draft_was_filed_leaves_the_next_draft_alone() {
     use crate::testutil::MailFolder;
-    let dir = crate::testutil::TempDir::new("window-filed");
-    let root = dir.folder();
+    let _words = crate::l10n::in_english();
+    for step in [OutgoingStep::Send, OutgoingStep::Save, OutgoingStep::Discard] {
+        let dir = crate::testutil::TempDir::new("window-filed");
+        let root = dir.folder();
+        let store_root = account::account_dir(&root, "ada");
+        let store = MailStore::new(store_root.clone());
+        let file = |n: u32| {
+            let bytes = format!("Message-ID: <d{n}@example.org>\r\nSubject: Draft {n}\r\n\r\nHi\r\n");
+            send::file_message(&store_root, compose::DRAFTS_FOLDER, bytes.as_bytes(), &[], 1).unwrap()
+        };
+        let first = file(1);
+        crate::imap_actions::drop_local(&store, compose::DRAFTS_FOLDER, &[first.uid]).unwrap();
+        let second = file(2);
+        assert_eq!(second.uid, first.uid, "the premise");
+        // Every server refuses the connection at once: the mail waits in the Outbox, which is enough here.
+        let settings = send::SendSettings {
+            route: send::SendRoute::Smtp { host: String::from("127.0.0.1"), port: 9 },
+            tls: send::TlsPolicy::Off,
+            ..send::SendSettings::default()
+        };
+        settings.save(&root, "ada").unwrap();
+        let c = compose();
+        let done = run_outgoing(&OutgoingJob {
+            account_id: String::from("ada"),
+            store_root: store_root.clone(),
+            draft_uid: Some(first.uid),
+            draft_message_id: first.message_id.clone(),
+            ..job(&c, &root, step)
+        });
+        assert!(!matches!(done, OutgoingDone::Problem(_)), "{step:?}");
+        let left = crate::read_index(&store, compose::DRAFTS_FOLDER);
+        let second_left = left.iter().find(|entry| entry.message_id == second.message_id).expect("the next draft");
+        assert!(store.get(&second_left.path).is_ok(), "{step:?}: with its text");
+        assert_eq!(left.len(), if step == OutgoingStep::Save { 2 } else { 1 }, "{step:?}");
+        let noted = store.get("mail/drafts/server-deletes.json").expect("the server's copy is to go");
+        assert!(String::from_utf8(noted).unwrap().contains("d1@example.org"), "{step:?}");
+    }
+}
+
+#[test]
+fn the_servers_copy_of_a_draft_is_named_by_its_number_or_its_message_id() {
+    use crate::testutil::MailFolder;
+    let dir = crate::testutil::TempDir::new("window-server-draft");
     let mut c = compose();
-    c.draft_uid = Some(send::LOCAL_UID_FLOOR);
     c.draft_message_id = String::from("d1@example.org");
-    let mut job = job(&c, &root, OutgoingStep::Discard);
-    let store = MailStore::new(job.store_root.clone());
-    assert!(matches!(server_draft(&job, &store, send::LOCAL_UID_FLOOR), ServerDraft::None), "Local Folders");
+    let mut job = job(&c, &dir.folder(), OutgoingStep::Discard);
+    assert!(matches!(server_draft(&job, DraftNow::Here(7)), ServerDraft::None), "Local Folders have no server");
     job.account_id = String::from("ada");
-    assert!(matches!(server_draft(&job, &store, 7), ServerDraft::Uid(7)));
-    let gone = server_draft(&job, &store, send::LOCAL_UID_FLOOR);
-    assert!(matches!(&gone, ServerDraft::Filed(id) if id == "d1@example.org"));
-    send::file_message(&job.store_root, compose::DRAFTS_FOLDER, b"Subject: x\r\n\r\n", &[], 1).unwrap();
-    assert!(
-        matches!(server_draft(&job, &store, send::LOCAL_UID_FLOOR), ServerDraft::None),
-        "still here: never filed"
-    );
+    assert!(matches!(server_draft(&job, DraftNow::Here(7)), ServerDraft::Uid(7)));
+    assert!(matches!(server_draft(&job, DraftNow::Here(send::LOCAL_UID_FLOOR)), ServerDraft::None), "never filed");
+    assert!(matches!(server_draft(&job, DraftNow::Away), ServerDraft::Filed(id) if id == "d1@example.org"));
+    assert!(matches!(server_draft(&job, DraftNow::Never), ServerDraft::None));
 }
 
 /// RED before: a draft saved anew while the drive was away named the version before nowhere, and the next

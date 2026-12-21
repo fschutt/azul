@@ -655,23 +655,47 @@ pub fn save_draft(
     Ok(filed)
 }
 
+/// Where the draft of a message window is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftNow {
+    /// The message was never saved.
+    Never,
+    /// The entry with this number is it.
+    Here(u32),
+    /// It is not in the folder: a Send / Receive has filed it on the server and not fetched it yet, or
+    /// another program deleted it.
+    Away,
+}
+
+/// Whether `entry` is the draft that was saved as `uid` with the Message-ID `message_id`. The number alone does
+/// not say so: once a Send / Receive has filed a draft on the server, its local number goes to the next one.
+#[must_use]
+pub fn is_same_draft(entry: &IndexEntry, uid: u32, message_id: &str) -> bool {
+    entry.uid == uid && (message_id.is_empty() || entry.message_id.is_empty() || entry.message_id == message_id)
+}
+
 /// The draft a message window has open, as the Drafts folder names it now. Send / Receive files a draft
 /// written here on the server and takes the server's copy with ITS UID: the draft is then the entry with
 /// the same Message-ID. Without this the old UID named nothing, and a sent mail stayed a draft, ready to
-/// be sent twice. `uid` as it is while its entry is there (or nothing better is).
-#[must_use]
-pub fn current_draft(store: &MailStore, uid: Option<u32>, message_id: &str) -> Option<u32> {
-    let uid = uid?;
-    // collapse-ok: an index that cannot be read stops the save and the delete that follow.
-    let index = read_drafts_index(store).unwrap_or_default();
-    if index.iter().any(|entry| entry.uid == uid) {
-        return Some(uid);
-    }
-    index
+/// be sent twice - or it named the draft that was saved next, which went with it.
+///
+/// # Errors
+///
+/// The folder cannot be read.
+pub fn current_draft(store: &MailStore, uid: Option<u32>, message_id: &str) -> std::io::Result<DraftNow> {
+    let Some(uid) = uid else {
+        return Ok(DraftNow::Never);
+    };
+    let index = read_drafts_index(store)?;
+    Ok(index
         .iter()
-        .find(|entry| !message_id.is_empty() && entry.message_id == message_id)
-        .map(|entry| entry.uid)
-        .or(Some(uid))
+        .find(|entry| is_same_draft(entry, uid, message_id))
+        .or_else(|| {
+            index
+                .iter()
+                .find(|entry| !message_id.is_empty() && entry.message_id == message_id)
+        })
+        .map_or(DraftNow::Away, |entry| DraftNow::Here(entry.uid)))
 }
 
 /// Removes a draft (once it is sent): its file and its index line.
