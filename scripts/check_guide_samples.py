@@ -3,12 +3,13 @@
 
 A sample is a fenced block of doc/guide/en/**/*.md whose language is `rust` (with any tag: `rust,ignore`,
 `rust,no_run`). Each is compiled alone, inside a function that has `azul::prelude::*` in scope, with rustc and
-`--emit=metadata`: nothing is linked and nothing runs. There are four answers:
+`--emit=metadata`: nothing is linked and nothing runs. There are five answers:
 
     ok        it compiles
+    import    it compiles once the types of azul it uses are imported; the sample does not show the `use`
     listing   it is no Rust a compiler reads: signatures without a body, a list of variants, `...`
-    fragment  the only errors are names the sample leaves to the reader (`dom_id`, `MyModel`). rustc stops there, so
-              the calls of a fragment are NOT checked. Every listing and fragment is printed, none is skipped silently.
+    fragment  it uses names of the reader's program (`dom_id`, `MyModel`). rustc stops there, so the calls of a
+              fragment are NOT checked. Every listing and fragment is printed, none is skipped silently.
     broken    any other error: a method, a field, an import or an argument the API does not have
 
 A broken sample fails the run unless scripts/guide_samples.toml lists it with a reason. The key holds a hash of the
@@ -39,7 +40,7 @@ LIST = ROOT / "scripts" / "guide_samples.toml"
 FENCE = re.compile(r"^(?P<indent> *)```(?P<lang>[^\n`]*)$")
 # unresolved value, type, macro, trait, and "failed to resolve" of a path
 NAME_CODES = {"E0423", "E0425", "E0412", "E0405", "E0433", "E0422", "E0531", "E0574", "E0573"}
-PRELUDE = "#![allow(warnings)]\nuse azul::prelude::*;\nfn sample() {\n"
+PRELUDE = "#![allow(warnings)]\nuse azul::prelude::*;\n"
 
 
 def blocks(text):
@@ -86,10 +87,16 @@ def answer(errors):
     return ("listing", syntax[0]["message"]) if syntax else ("broken", wrong[0]["message"])
 
 
-def compile_block(code, crate, folder):
+def every_import(reexports):
+    """A `use` of every module of the crate. `str` is left out but for one name: its `String` would hide the one of Rust."""
+    modules = [m for m in re.findall(r"^pub mod (\w+) \{", reexports, re.M) if m not in ("prelude", "str")]
+    return "".join(f"use azul::{m}::*;\n" for m in modules) + "use azul::str::StringPair;\n"
+
+
+def compile_block(code, crate, folder, imports=""):
     """rustc's errors for one block."""
-    source = pathlib.Path(folder) / f"s{hashlib.sha256(code.encode()).hexdigest()[:16]}.rs"
-    source.write_text(PRELUDE + code + "\n;}\n", encoding="utf-8")
+    source = pathlib.Path(folder) / f"s{hashlib.sha256((imports + code).encode()).hexdigest()[:16]}.rs"
+    source.write_text(PRELUDE + imports + "fn sample() {\n" + code + "\n;}\n", encoding="utf-8")
     run = subprocess.run(
         ["rustc", "--edition", "2021", "--crate-type", "lib", "--emit=metadata", "--error-format=json",
          "--extern", f"azul={crate}", "-o", str(source.with_suffix(".rmeta")), str(source)],
@@ -98,6 +105,18 @@ def compile_block(code, crate, folder):
     if run.returncode and not any(e.get("level") == "error" for e in errors):
         raise RuntimeError(f"rustc failed without an error message: {run.stderr[:500]}")
     return errors
+
+
+def judge(code, crate, folder, imports):
+    """The answer for one block, the message that decided it, and the errors behind it."""
+    errors = compile_block(code, crate, folder)
+    verdict, first = answer(errors)
+    if verdict != "fragment":
+        return verdict, first, errors
+    # with all types of azul in scope only the reader's names are left, and what they hid shows
+    more = compile_block(code, crate, folder, imports)
+    verdict, message = answer(more)
+    return ("import", first, errors) if verdict == "ok" else (verdict, message, more)
 
 
 def published_crate(codegen, folder):
@@ -137,11 +156,12 @@ def main():
     codegen = pathlib.Path(os.environ.get("AZ_CODEGEN_DIR") or ROOT / "target" / "codegen").resolve()
     with tempfile.TemporaryDirectory() as folder, concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         crate = published_crate(codegen, folder)
-        results = list(pool.map(lambda item: compile_block(item[2], crate, folder), todo))
+        imports = every_import((codegen / "reexports.rs").read_text(encoding="utf-8"))
+        results = list(pool.map(lambda item: judge(item[2], crate, folder, imports), todo))
 
-    count, failures, seen = {"ok": 0, "listing": 0, "fragment": 0, "broken": 0}, [], set()
-    for (page, line, code), errors in zip(todo, results):
-        (verdict, first), name = answer(errors), key(page, code)
+    count, failures, seen = {"ok": 0, "import": 0, "listing": 0, "fragment": 0, "broken": 0}, [], set()
+    for (page, line, code), (verdict, first, errors) in zip(todo, results):
+        name = key(page, code)
         count[verdict] += 1
         if verdict == "broken":
             seen.add(name)
@@ -149,7 +169,7 @@ def main():
                 print(f'"{name}" = {json.dumps(first)}')
             elif name not in known:
                 failures.append(f"{page}:{line}: {first}")
-        if args.list or args.errors or (verdict in ("fragment", "listing") and not args.baseline):
+        if args.list or args.errors or (verdict in ("fragment", "listing", "import") and not args.baseline):
             print(f"{verdict:8} {page}:{line} {name.split('#')[1]} {first}")
         if args.errors and verdict == "broken":
             for error in errors:
@@ -158,7 +178,7 @@ def main():
     if args.baseline:
         return 0
     stale = [name for name in known if name.split("#")[0] in pages and name not in seen]
-    print(f"guide samples: {len(todo)} blocks, {count['ok']} ok, {count['listing']} listings, "
+    print(f"guide samples: {len(todo)} blocks, {count['ok']} ok, {count['import']} need an import, {count['listing']} listings, "
           f"{count['fragment']} fragments (names only), {count['broken']} broken, {len(known)} of them listed")
     for name in stale:
         print(f"note {name}: the sample is gone or compiles, its line in {LIST.name} can go")

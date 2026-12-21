@@ -26,6 +26,12 @@ def verdict(*errors):
     return c.answer(list(errors))[0]
 
 
+class Imports(unittest.TestCase):
+    def test_every_module_is_imported_but_the_string_of_azul(self):
+        text = "pub mod dom {\n}\npub mod str {\n}\npub mod prelude {\n}\n"
+        self.assertEqual(c.every_import(text), "use azul::dom::*;\nuse azul::str::StringPair;\n")
+
+
 class Answers(unittest.TestCase):
     def test_no_error_is_ok_and_warnings_do_not_count(self):
         self.assertEqual(verdict(), "ok")
