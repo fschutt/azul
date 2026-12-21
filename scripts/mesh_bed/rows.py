@@ -3,7 +3,7 @@ import json
 import os
 import sys
 
-for name in ("proxy", "azci", "mail"):
+for name in ("proxy", "app", "azci", "mail"):
     path = os.path.join(sys.argv[1], name + ".jsonl")
     if not os.path.exists(path):
         continue

@@ -4,7 +4,7 @@
 #
 #   bash bed.sh build SHA [azproxy|azci|all]   the programs, on the build host (build.sh)
 #   bash bed.sh up SHA10                       folders, keys, the wire (link.py) and an sshd of the bed on each server; the programs on n3
-#   bash bed.sh run SUITE [TEST...]            SUITE is proxy, azci or mail: mesh_SUITE.py on n3; results in ~/mesh-bed/results
+#   bash bed.sh run SUITE [TEST...]            SUITE is proxy, app, azci or mail: mesh_SUITE.py on n3; results in ~/mesh-bed/results
 #   bash bed.sh table FILE                     the result rows of all suites, fetched, as a table in FILE
 #   bash bed.sh down                           everything away: services, folders, ports; then it looks whether something is left
 #
@@ -91,7 +91,7 @@ REMOTE
 
 down() {
   local h
-  on "$CTL" "cd ~/$B 2>/dev/null && test -f mesh_proxy.py && python3 -B mesh_proxy.py clean" || true
+  on "$CTL" "cd ~/$B 2>/dev/null && test -f mesh_app.py && python3 -B mesh_app.py clean" || true
   on "$CTL" "cd ~/$B 2>/dev/null && test -f mesh_azci.py && python3 -B mesh_azci.py clean" || true
   mkdir -p "$HERE/../../target/mesh-bed"; scp -qr "$CTL:$B/results" "$HERE/../../target/mesh-bed/" 2>/dev/null || true
   for h in "${HOSTS[@]}"; do
