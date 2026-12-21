@@ -5559,6 +5559,32 @@
    "stdout": "none\nnone\n"
   },
   {
+   "id": "bash-wait-twice",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "(exit 3) & p=$!; wait $p; echo $?; env true; wait $p; echo $?; (exit 4) & q=$!; wait -n; echo $?; wait $q; echo $?",
+   "want": 0,
+   "programs": [],
+   "stdout": "3\n3\n4\n4\n"
+  },
+  {
+   "id": "bash-jobs-shows-a-pipeline-that-runs",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "set -o pipefail; fail=0; (sleep 0.4; exit 4) | true & (exit 0) & for j in $(jobs -p); do wait $j || fail=1; done; (sleep 0.6; exit 3) | true & echo $fail $(jobs -rp | wc -l); wait",
+   "want": 0,
+   "programs": [],
+   "stdout": "1 1\n"
+  },
+  {
    "id": "bash-two-heredocs",
    "judged": [
     "bash"

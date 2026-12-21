@@ -17,14 +17,14 @@
  
  /* Return values from find_status_by_pid */
  #define PROC_BAD	 -1
-@@ -158,8 +161,34 @@
+@@ -158,9 +161,36 @@
  static void pl_wait PARAMS((struct pipeline *));
  static int pl_finish PARAMS((struct pipeline *, int));
  static int pl_result PARAMS((struct pipeline *, int));
 +static struct pipeline *pl_in_background PARAMS((pid_t));
  static void pl_settle PARAMS((struct pipeline *));
  static struct pipeline *pl_ending_with PARAMS((pid_t));
-+
+ 
 +/* The commands in the background that nobody waited for yet, the newest first,
 +   for `jobs', `disown', `wait -n' and the words %1, %+ and so on. */
 +struct bgjob {
@@ -32,6 +32,7 @@
 +  pid_t first, last;	/* of the pipeline: one process is both */
 +  char *command;
 +  int inherited;	/* of the parent shell: for `jobs' in $(...) only */
++  int ran;		/* INHERITED: it ran when this shell was started */
 +  int wanted;		/* `wait -n' was given this one */
 +  int over;		/* another command ran after it had ended */
 +  struct bgjob *next;
@@ -49,10 +50,11 @@
 +static void bg_drop_ended PARAMS((pid_t));
 +static void bg_notified PARAMS((int));
 +static int bg_running PARAMS((struct bgjob *));
- 
++
  static void alloc_pid_list PARAMS((void));
  static int find_proc_slot PARAMS((pid_t));
-@@ -270,13 +299,14 @@
+ static int find_index_by_pid PARAMS((pid_t));
+@@ -270,13 +300,14 @@
  }
  
  /* When every process of a pipeline in the background has ended, PID_LIST gets
@@ -69,7 +71,7 @@
  
    if (pl->async == 0 || pl->stopped == 0 || pl->done)
      return;
-@@ -284,11 +314,31 @@
+@@ -284,11 +315,31 @@
      if (pl->procs[i].running)
        return;
    pl->done = 1;
@@ -104,7 +106,7 @@
  /* The completed pipeline whose last process is PID. */
  static struct pipeline *
  pl_ending_with (
-@@ -317,7 +367,7 @@
+@@ -317,7 +368,7 @@
      while (pl->procs[i].running)
        {
  	waiting_for_child = 1;
@@ -113,7 +115,7 @@
  	waiting_for_child = 0;
  	CHECK_TERMSIG;
  	if (pl->async)
-@@ -766,13 +816,21 @@
+@@ -766,13 +817,21 @@
  reap_zombie_children ()
  {
  #  if defined (WNOHANG)
@@ -139,7 +141,7 @@
  #  endif /* WNOHANG */
    CHECK_TERMSIG;
    CHECK_WAIT_INTR;
-@@ -815,14 +873,17 @@
+@@ -815,14 +874,17 @@
  )
  {
    pid_t pid;
@@ -160,19 +162,24 @@
    start_pipeline ();
  
  #if defined (BUFFERED_INPUT)
-@@ -902,6 +963,11 @@
+@@ -900,8 +962,16 @@
+       default_tty_job_signals ();
+ 
        /* The pipelines are the parent's. */
++      for (j = bg_jobs; j; j = j->next)
++	{
++	  j->ran = bg_running (j);	/* asks for its pipeline */
++	  j->inherited = 1;
++	}
        pl_current = pl_list = (struct pipeline *)NULL;
        making_async_pipeline = 0;
 +      /* The processes too.  Their list stays, `jobs' shows it. */
 +      for (i = 0; i < pid_list_size; i++)
 +	pid_list[i].flags |= PROC_INHERITED;
-+      for (j = bg_jobs; j; j = j->next)
-+	j->inherited = 1;
      }
    else
      {
-@@ -990,9 +1056,9 @@
+@@ -990,9 +1060,9 @@
    int pstatus;
    struct pipeline *pl;
  
@@ -185,7 +192,7 @@
      {
        siginterrupt (SIGINT, 1);
        pl_wait (pl);
-@@ -1001,6 +1067,8 @@
+@@ -1001,6 +1071,8 @@
      }
  
    pstatus = find_status_by_pid (pid);
@@ -194,7 +201,7 @@
  
    if (pstatus == PROC_BAD)
      {
-@@ -1012,6 +1080,7 @@
+@@ -1012,6 +1084,7 @@
      {
        if (pstatus > 128)
  	last_command_exit_signal = find_termsig_by_pid (pid);
@@ -202,7 +209,7 @@
        return (pstatus);
      }
  
-@@ -1020,9 +1089,11 @@
+@@ -1020,9 +1093,11 @@
      {
        CHECK_TERMSIG;
        CHECK_WAIT_INTR;
@@ -215,17 +222,18 @@
  	    {
  	      siginterrupt (SIGINT, 0);
  	      sys_error ("wait");
-@@ -1037,7 +1108,9 @@
+@@ -1036,8 +1111,9 @@
+   if (got_pid > 0)
      {
        set_pid_status (got_pid, status);
-       set_pid_flags (got_pid, PROC_NOTIFIED);
-+      bg_forget (got_pid);
+-      set_pid_flags (got_pid, PROC_NOTIFIED);
++      bg_forget (got_pid);	/* the status stays: `wait' may ask for it again */
      }
 +  end_with_child ();
  
    siginterrupt (SIGINT, 0);
    QUIT;
-@@ -1072,7 +1145,7 @@
+@@ -1072,7 +1148,7 @@
  
    reap_zombie_children ();
    for (i = 0; i < pid_list_size; i++)
@@ -234,7 +242,7 @@
        return (1);
    return (0);
  }
-@@ -1087,6 +1160,7 @@
+@@ -1087,6 +1163,7 @@
  {
    pid_t got_pid;
    WAIT status;
@@ -242,7 +250,7 @@
  
    /* If we aren't using job control, we let the kernel take care of the
       bookkeeping for us.  wait () will return -1 and set errno to ECHILD
-@@ -1095,34 +1169,36 @@
+@@ -1095,34 +1172,36 @@
  
    siginterrupt (SIGINT, 1);
  
@@ -300,7 +308,7 @@
  }
  
  void
-@@ -1218,9 +1294,12 @@
+@@ -1218,9 +1297,12 @@
      {
        /* It ended while the shell waited for another child. */
        pl_wait (pl);
@@ -314,7 +322,7 @@
      }
  
    if (pstatus == PROC_BAD)
-@@ -1241,24 +1320,20 @@
+@@ -1241,24 +1323,20 @@
  
    waiting_for_child = 1;  
    CHECK_WAIT_INTR;
@@ -346,7 +354,7 @@
        waiting_for_child = 1;
      }
    waiting_for_child = 0;
-@@ -1335,6 +1410,7 @@
+@@ -1335,6 +1413,7 @@
  
    if (pl)
      return_val = pl_finish (pl, return_val);
@@ -354,7 +362,7 @@
  
    return (return_val);
  }
-@@ -1348,14 +1424,541 @@
+@@ -1348,14 +1427,542 @@
       int group
  )
  {
@@ -440,7 +448,7 @@
 +  j->first = first;
 +  j->last = last;
 +  j->command = bg_command ? bg_command : savestring ("");
-+  j->wanted = j->inherited = j->over = 0;
++  j->wanted = j->inherited = j->ran = j->over = 0;
 +  bg_of_script = (startup_state == 0);
 +  j->next = bg_jobs;
 +  bg_jobs = j;
@@ -494,6 +502,8 @@
 +     struct bgjob *job
 +)
 +{
++  if (job->inherited)
++    return (job->ran);
 +  return (pl_in_background (job->last) || find_status_by_pid (job->last) == PROC_STILL_ALIVE);
 +}
 +
@@ -686,7 +696,6 @@
 +      ps->pid = found->last;
 +      ps->status = status;
 +    }
-+  set_pid_flags (found->last, PROC_NOTIFIED);
 +  bg_drop (found);
 +  return (status < 0 ? 127 : status);
 +}
@@ -897,7 +906,7 @@
    return (result);
  }
  
-@@ -1427,6 +2030,7 @@
+@@ -1427,6 +2034,7 @@
        if (making_async_pipeline == 0)
  	pl_dispose (pl_current);	/* PID_LIST says everything about it */
        making_async_pipeline = 0;
