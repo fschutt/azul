@@ -278,6 +278,12 @@ async function checkInstallFiles() {
     ["other-x86_64-linux", null],
   ];
   for (const [name, want] of names) assert.equal(rowTarget("azci", name), want, `the row of ${name}`);
+  for (const [name, want] of [
+    ["stalwart-server-x86_64-linux", "server-x86_64-unknown-linux-musl"],
+    ["stalwart-tool-aarch64-linux", "tool-aarch64-unknown-linux-musl"],
+    ["stalwart-source", "source"],
+    ["stalwart-source-x86-64-v2", null],
+  ]) assert.equal(rowTarget("stalwart", name), want, `the row of ${name}`);
   assert.equal(await status("/install/azci/azci-aarch64-linux-x86-64-v2"), 404, "a level on an arm64 name: status");
   const programs = new Set(index.tools.filter((row) => row.name.endsWith("-install")).map((row) => row.name.slice(0, -"-install".length)));
   for (const program of programs) {
@@ -292,6 +298,16 @@ async function checkInstallFiles() {
     assert.equal(manifest.status, 200, `${program}/manifest: status`);
     const text = (await whole(manifest)).toString("utf8");
     const lines = text.split("\n");
+    if (program === "stalwart") {
+      // the list of the mail server has a form of its own (libs/workspace-core/src/stalwart_approved.rs): every file of it that is
+      // in our store is the one the list names, and the source of our build is beside it
+      assert.equal(lines[0], "azlin-mail-server 1", "stalwart/manifest: first line");
+      const ours = lines.filter((l) => l.startsWith("file ")).flatMap((l) => l.split(" ").slice(5).filter((a) => a.startsWith("https://tools.azlin.io/")).map((address) => [new URL(address).pathname, l.split(" ")[3]]));
+      assert.ok(ours.length > 0, "stalwart/manifest names no file of our store");
+      for (const [path, sha256] of ours) assert.equal(digest(await whole(await get(path)), "sha256"), sha256, `${path}: sha256`);
+      assert.equal(await status("/install/stalwart/stalwart-source"), 200, "the source of our build is not there");
+      continue;
+    }
     assert.ok(["azlin-install-manifest 1", "azlin-install-manifest 2"].includes(lines[0]), `${program}/manifest: first line`);
     // Format 2 has a processor level as the last word of each x86_64 file line and of no other; format 1 has none.
     const fileLines = lines.filter((l) => l.startsWith("file ")).map((l) => l.split(" "));

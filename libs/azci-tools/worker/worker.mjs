@@ -99,7 +99,8 @@ const FOR_A_YEAR = `public, max-age=${YEAR_SECONDS}, immutable`;
 // The rows of the signed list of tools and modules: name, and the targets of the text and of its signature.
 const TOOLS_LIST = "azlin-tools-list";
 // The programs that have a signed install (install/hosts.json). The path of a request names one of them or is 404 with no read of the store.
-const PROGRAMS = new Set(Object.values(hosts.hosts));
+// The mail server that AzWorkspace installs has a signed list and files here, and no install script (libs/azci-tools/stalwart/README.md).
+const PROGRAMS = new Set([...Object.values(hosts.hosts), "stalwart"]);
 const NOT_FOUND = "No page of this name.";
 // The one privacy sentence of the pages of this Worker (the footer of the shared page shell). Only what the Worker does.
 const PRIVACY = "this Worker answers read requests. It uses the address of a caller to count the requests of one minute for the rate limit.";
