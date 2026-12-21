@@ -5,10 +5,12 @@ set -euo pipefail
 : "${AZCI_STAGE:?}"
 export WASIXCC_WASM_EXCEPTIONS=no
 export WASIXCC_AUTOCONF_WORKAROUNDS=yes
-export CFLAGS="-O2 -g0 -ffile-prefix-map=$PWD=."
+SHIM="$AZCI_TOOLS_DIR/cpio-wasix/sysmacros-shim.h"
+export CFLAGS="-O2 -g0 -ffile-prefix-map=$PWD=. -include $SHIM"
+# wasix-libc has no major/minor/makedev: sysmacros-shim.h (Linux encoding) is included in every file, and configure is told their types
 # gnulib's run tests with no cross answer, given as its own cross guesses read (as in diffutils-wasix)
 CC=wasixcc AR=wasixar RANLIB=wasixranlib ./configure --host=wasm32-wasmer-wasi --build="$(build-aux/config.guess)" \
-  --prefix=/cpio --disable-nls --disable-rpath gl_cv_func_strcasecmp_works="guessing yes" ac_cv_type_getgroups=gid_t > configure.log 2>&1 \
+  --prefix=/cpio --disable-nls --disable-rpath gl_cv_func_strcasecmp_works="guessing yes" ac_cv_type_getgroups=gid_t ac_cv_rettype_major=int ac_cv_rettype_minor=int ac_cv_rettype_makedev=long > configure.log 2>&1 \
   || { tail -n 30 configure.log >&2; echo "cpio-wasix: configure failed" >&2; exit 3; }
 make -k -j"${AZCI_JOBS:-2}" > make.log 2>&1 || true
 mkdir -p "$AZCI_STAGE/bin"
