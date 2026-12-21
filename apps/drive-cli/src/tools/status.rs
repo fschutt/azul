@@ -40,6 +40,8 @@ pub struct RunRecord {
     /// Backups removed by the retention, and backups kept.
     pub pruned: u64,
     pub kept: u64,
+    /// The database the set is of: two databases never share a set they did not name.
+    pub source: Option<String>,
 }
 
 impl RunRecord {
@@ -65,6 +67,7 @@ impl RunRecord {
             "error": self.error,
             "pruned": self.pruned,
             "kept": self.kept,
+            "source": self.source,
             "last_success": last_success,
         })
     }
@@ -93,6 +96,14 @@ pub fn last_success_in(path: &Path) -> Option<u64> {
     let bytes = std::fs::read(path).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     value.get("last_success").and_then(Value::as_u64)
+}
+
+/// The database the set in the status file at `path` is of, when it says one.
+#[must_use]
+pub fn source_in(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    value.get("source").and_then(Value::as_str).map(str::to_string)
 }
 
 /// Writes `<dir>/<set>.json`. The time of the last good run is this run's end when it went well,
