@@ -419,6 +419,8 @@ fn spawn_program(program: &Path, store: &Store, job: &Job, verb: &str, secrets: 
     job.beat();
     let mut supervisor = command.spawn().map_err(|e| format!("starting the job: {e}"))?;
     let pid = supervisor.id();
+    // the number of the process that watches or follows the job, for a person who looks for it
+    let _ = crate::private::write(&job.dir.join("watch.pid"), pid.to_string());
     let stdin = supervisor.stdin.take();
     reap(supervisor);
     // the supervisor reads to the end before it starts the job
