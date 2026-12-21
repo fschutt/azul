@@ -16,6 +16,7 @@
 
 use super::*;
 use crate::chatroom::{ChatHave, ChatRecord, Changes};
+use azul_room_core::delivery::ChatGot;
 
 // Which connections a record goes to, and which room a connection carries: pure, shared with
 // AzChat (`azlin-room-core`'s `routing.rs`).
@@ -38,6 +39,7 @@ fn as_refs(conns: &[(u64, String)]) -> Vec<(u64, &str)> {
 /// it; and this side's messages of the room, sealed for the peers, to every one. A room with
 /// nobody online keeps its messages until someone is.
 pub(crate) fn flush(s: &mut MeetState, endpoint: &IrohEndpoint) {
+    watch::tell_what_is_kept(s, endpoint);
     let (call_room, remotes, conns) = handles(s);
     let conn_refs = as_refs(&conns);
     let mut rooms: Vec<&str> = call_room.iter().map(String::as_str).collect();
@@ -103,6 +105,9 @@ pub(crate) fn on_record(s: &mut MeetState, endpoint: &IrohEndpoint, conn: u64, r
     for m in &changes.arrived {
         println!("AZMEET_PEER_CHAT {}: {}", member_name(&m.name), m.text);
     }
+    if s.chats.get(&room).is_some_and(|chat| chat.holds(&record.id)) {
+        watch::took_record(s, &room, &record.sender, &record.id);
+    }
     if new {
         let bytes = record.encode();
         for handle in targets_of(call_room.as_deref(), &remotes, &conn_refs, &room, Some(conn)) {
@@ -117,12 +122,14 @@ pub(crate) fn on_record(s: &mut MeetState, endpoint: &IrohEndpoint, conn: u64, r
 }
 
 /// A peer said which records of the room it carries it holds: it gets the ones this side holds
-/// and it lacks. Nothing in the window changes.
-pub(crate) fn on_have(s: &MeetState, endpoint: &IrohEndpoint, conn: u64, have: &ChatHave) -> bool {
+/// and it lacks. True when a message of this side counts as sent now.
+pub(crate) fn on_have(s: &mut MeetState, endpoint: &IrohEndpoint, conn: u64, have: &ChatHave) -> bool {
     let (call_room, remotes, conns) = handles(s);
     if room_of_conn(call_room.as_deref(), &remotes, &as_refs(&conns), conn) != Some(have.room.as_str()) {
         return false;
     }
+    // What of this side's messages it has already needs no other way to it.
+    let settled = watch::on_got(s, conn, &ChatGot { room: have.room.clone(), ids: have.ids.clone() });
     let lacking = s
         .chats
         .get(&have.room)
@@ -131,7 +138,7 @@ pub(crate) fn on_have(s: &MeetState, endpoint: &IrohEndpoint, conn: u64, have: &
     for record in lacking {
         endpoint.send_message(conn, record.encode());
     }
-    false
+    settled
 }
 
 /// What the peers' records changed since the last pump, by room, for `apply_chat_changes`.
