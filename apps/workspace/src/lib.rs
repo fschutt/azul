@@ -238,6 +238,7 @@ pub(crate) fn start_place(name: Option<&str>, applying: bool) -> (ws_nav::Sectio
     match name {
         Some("apps" | "updates") => (Section::Updates, 0),
         Some("settings") => (Section::Updates, 1),
+        Some("requests") => (Section::Pages, Section::Pages.views().iter().position(|view| *view == ws_nav::View::Requests).unwrap_or(0)),
         _ if applying => (Section::Updates, 0),
         _ => (Section::Overview, 0),
     }
