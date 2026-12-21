@@ -296,6 +296,7 @@ if ($azScript === null && preg_match('/\\.(php\\d?|phtml|inc)$/i', $azPath) && i
 }}
 if ($azScript === null) {{
     if ($azPath !== '/' && file_exists($_SERVER['DOCUMENT_ROOT'] . $azPath)) {{
+        unset($azPath, $azPages, $azFronts, $azDir, $azFront, $azParam, $azScripts, $azQuiet, $azRest, $azMatch, $azIndex, $azScript);
         return false;
     }}
     foreach ($azFronts as [$azDir, $azFront, $azParam]) {{
@@ -309,6 +310,7 @@ if ($azScript === null) {{
     }}
 }}
 if ($azScript === null) {{
+    unset($azPath, $azPages, $azFronts, $azDir, $azFront, $azParam, $azScripts, $azQuiet, $azRest, $azMatch, $azIndex, $azScript);
     return false;
 }}
 $_SERVER['SCRIPT_NAME'] = $azScript;
