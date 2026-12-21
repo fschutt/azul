@@ -576,7 +576,8 @@ impl Hub {
 
     /// Whether another server that is up has later files of the app than this one.
     fn is_behind(&self, name: &str, app: &LocalApp) -> bool {
-        app.files.digest().is_some() && self.peers().iter().any(|peer| peer.is_up() && app.files.is_behind(&peer.id, peer.files(name)))
+        // A server that has just started and did not look at its files yet is behind any other that has: it may miss some.
+        !app.state().shared_folders.is_empty() && self.peers().iter().any(|peer| peer.is_up() && app.files.is_behind(&peer.id, peer.files(name)))
     }
 
     /// Fetches the later files of the app from the servers that have them, in a thread of its own; one runs for an app at a time.
