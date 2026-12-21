@@ -220,16 +220,16 @@ fn restore_button(app: &RefAny, pull: &Pull, only: Option<&Held>, name: &str) ->
             on_restore as ButtonOnClickCallbackType,
         )
         .dom()
-        .with_css("flex-shrink: 0; margin-left: 8px;")
+        .with_css("flex-shrink: 0; margin-left: 8px; margin-top: 2px;")
 }
 
-/// A line of text with a Restore button at its right.
+/// A line of text with a Restore button at its right, or under it where the page is narrow.
 fn row(text: &str, css: &str, button: Dom) -> Dom {
     Dom::create_div()
-        .with_css("display: flex; flex-direction: row; align-items: center; padding: 4px 0px;")
+        .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 4px 0px;")
         .with_child(
             Dom::create_span_with_text(text)
-                .with_css(format!("flex-grow: 1; min-width: 0px; overflow-wrap: anywhere; {css}")),
+                .with_css(format!("flex-grow: 1; flex-shrink: 1; flex-basis: 200px; min-width: 0px; overflow-wrap: anywhere; {css}")),
         )
         .with_child(button)
 }
