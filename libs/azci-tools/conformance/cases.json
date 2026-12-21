@@ -6629,6 +6629,188 @@
     "Makefile.am": "bin_PROGRAMS = hello\nhello_SOURCES = hello.c\nif NOT_DEFINED\nendif\n",
     "hello.c": "int main(void){return 0;}\n"
    }
+  },
+  {
+   "id": "python-script-on-stdin",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "python3 - <<'X'\nassert 1 == 2\nprint('went on')\nX",
+   "want": 1,
+   "programs": [
+    "python3"
+   ]
+  },
+  {
+   "id": "python-script-from-a-pipe",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "echo 'import sys; sys.exit(3)' | python3 -",
+   "want": 3,
+   "programs": [
+    "python3"
+   ]
+  },
+  {
+   "id": "python-script-from-a-file-on-stdin",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "script": "printf 'assert 1 == 2\\nprint(5)\\n' > f.py; python3 < f.py",
+   "want": 1,
+   "programs": [
+    "python3"
+   ]
+  },
+  {
+   "id": "lua-script-on-stdin",
+   "judged": [
+    "lua"
+   ],
+   "tools": [
+    "lua"
+   ],
+   "script": "lua - <<'X'\nerror('no')\nX",
+   "want": 1,
+   "programs": [
+    "lua"
+   ]
+  },
+  {
+   "id": "lua5.4-script-on-stdin",
+   "judged": [
+    "lua5.4"
+   ],
+   "tools": [
+    "lua5.4"
+   ],
+   "script": "lua5.4 - <<'X'\nerror('no')\nX",
+   "want": 1,
+   "programs": [
+    "lua5.4"
+   ]
+  },
+  {
+   "id": "node-script-on-stdin",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "script": "node - <<'X'\nprocess.exit(3)\nX",
+   "want": 3,
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "php-script-on-stdin",
+   "judged": [
+    "php"
+   ],
+   "tools": [
+    "php"
+   ],
+   "script": "php <<'X'\n<?php exit(3);\nX",
+   "want": 3,
+   "programs": [
+    "php"
+   ]
+  },
+  {
+   "id": "wasix-php-script-on-stdin",
+   "judged": [
+    "wasix-php"
+   ],
+   "tools": [
+    "wasix-php"
+   ],
+   "script": "php <<'X'\n<?php exit(3);\nX",
+   "want": 3,
+   "programs": [
+    "php"
+   ]
+  },
+  {
+   "id": "perl-script-on-stdin",
+   "judged": [
+    "perl"
+   ],
+   "tools": [
+    "perl"
+   ],
+   "script": "perl - <<'X'\nexit 3;\nX",
+   "want": 3,
+   "programs": [
+    "perl"
+   ]
+  },
+  {
+   "id": "bash-script-on-stdin",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash <<'X'\nexit 3\nX",
+   "want": 3,
+   "programs": []
+  },
+  {
+   "id": "bash-script-on-stdin-errexit",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -s <<'X'\nset -e\nfalse\necho reached\nX",
+   "want": 1,
+   "programs": []
+  },
+  {
+   "id": "sqlite3-script-on-stdin",
+   "judged": [
+    "sqlite3"
+   ],
+   "tools": [
+    "sqlite3"
+   ],
+   "script": "sqlite3 -bail :memory: <<'X'\nselect * from none;\nselect 1;\nX",
+   "want": 1,
+   "programs": [
+    "sqlite3"
+   ]
+  },
+  {
+   "id": "bash-a-pipe-is-no-terminal",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "echo a | { [ ! -t 0 ] && echo pipe; }; [ ! -t 0 ] < /dev/null && echo null; { [ ! -t 1 ] && echo out >&2; } | cat",
+   "want": 0,
+   "programs": [],
+   "says": "pipe\nnull\nout",
+   "gap": "the engine calls every stdin and stdout a terminal (stdio-isatty.patch, fork PR #20)",
+   "today_code": [
+    0,
+    1
+   ]
   }
  ]
 }

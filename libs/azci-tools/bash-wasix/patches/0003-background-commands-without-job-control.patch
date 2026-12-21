@@ -357,7 +357,7 @@
  
    return (return_val);
  }
-@@ -1348,14 +1425,520 @@
+@@ -1348,17 +1425,526 @@
       int group
  )
  {
@@ -389,10 +389,13 @@
 +	  return (-1);
 +	}
 +    }
++  /* The engine delivers signal 0: a shell that waits ends with 27. */
++  if (group == 0 && pid > 0 && signal == 0)
++    return (0);
    result = group ? killpg (pid, signal) : kill (pid, signal);
-+  return (result);
-+}
-+
+   return (result);
+ }
+ 
 +/* **************************************************************** */
 +/*								    */
 +/*	The commands in the background, without job control	    */
@@ -876,10 +879,13 @@
 +	bg_bad (list->word->word);
 +	result = EXECUTION_FAILURE;
 +      }
-   return (result);
- }
++  return (result);
++}
++
+ static TTYSTRUCT shell_tty_info;
+ static int got_tty_state;
  
-@@ -1427,6 +2010,7 @@
+@@ -1427,6 +2013,7 @@
        if (making_async_pipeline == 0)
  	pl_dispose (pl_current);	/* PID_LIST says everything about it */
        making_async_pipeline = 0;
