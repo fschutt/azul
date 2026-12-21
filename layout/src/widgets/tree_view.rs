@@ -673,15 +673,16 @@ impl TreeView {
         if let Some(w) = &rows.window {
             // The rows above and below the window are spacers, and the box
             // hears a scroll that settles.
-            #[allow(clippy::cast_precision_loss)]
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)] // px of rows
             let spacer = |count: usize, which: &'static str| {
-                Dom::create_div()
-                    .with_css_props(CssPropertyWithConditionsVec::from_vec(vec![
-                        crate::widgets::themes::decl::px_height(count as f32 * w.row_px as f32),
-                        crate::widgets::themes::decl::no_shrink(),
-                        crate::widgets::themes::decl::grow(0),
-                    ]))
-                    .with_key((TREE_KEY, which))
+                use crate::widgets::themes::decl;
+                crate::widgets::window_spacer(
+                    vec![decl::no_shrink(), decl::grow(0)],
+                    count as f64 * w.row_px as f64,
+                    f64::from(azul_css::props::basic::pixel::MAX_LENGTH_PX),
+                    |piece| decl::px_height(piece as f32),
+                )
+                .with_key((TREE_KEY, which))
             };
             children.insert(0, spacer(w.first, "top"));
             children.push(spacer(w.total.saturating_sub(w.end), "bottom"));

@@ -21,7 +21,7 @@ use crate::{
                 FloatValue, PercentageParseError, PercentageParseErrorOwned, PercentageValue,
                 SizeMetric,
             },
-            pixel::{CssPixelValueParseError, CssPixelValueParseErrorOwned, PixelValue},
+            pixel::{capped_length_px, CssPixelValueParseError, CssPixelValueParseErrorOwned, PixelValue},
             ColorU, CssDuration,
         },
         formatter::PrintAsCssValue,
@@ -237,15 +237,18 @@ impl StyleLineHeight {
     ) -> Option<f32> {
         match self {
             Self::Normal => None,
-            Self::Number(n) => Some(n.get() * font_size_px),
-            Self::Percentage(p) => Some(p.normalized() * font_size_px),
-            Self::Length(l) => Some(match l.metric {
-                SizeMetric::Vw => l.number.get() * viewport_width / 100.0,
-                SizeMetric::Vh => l.number.get() * viewport_height / 100.0,
-                SizeMetric::Vmin => l.number.get() * viewport_width.min(viewport_height) / 100.0,
-                SizeMetric::Vmax => l.number.get() * viewport_width.max(viewport_height) / 100.0,
-                _ => l.to_pixels_internal(font_size_px, font_size_px, root_font_size_px),
-            }),
+            Self::Number(n) => Some(capped_length_px(n.get() * font_size_px, font_size_px)),
+            Self::Percentage(p) => Some(capped_length_px(p.normalized() * font_size_px, font_size_px)),
+            Self::Length(l) => {
+                let of = |viewport: f32| capped_length_px(l.number.get() * viewport / 100.0, viewport);
+                Some(match l.metric {
+                    SizeMetric::Vw => of(viewport_width),
+                    SizeMetric::Vh => of(viewport_height),
+                    SizeMetric::Vmin => of(viewport_width.min(viewport_height)),
+                    SizeMetric::Vmax => of(viewport_width.max(viewport_height)),
+                    _ => l.to_pixels_internal(font_size_px, font_size_px, root_font_size_px),
+                })
+            }
         }
     }
 

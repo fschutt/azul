@@ -1131,17 +1131,22 @@ fn window_box_extra(height: f32, width: Option<f32>) -> Vec<CssPropertyWithCondi
 }
 
 /// A spacer `px` tall: the rows above or below the window. In a grid it takes a whole line.
+#[allow(clippy::cast_possible_truncation)] // px, from an f32 and no larger
 fn strip_spacer(px: f32, grid: bool, which: &'static str) -> Dom {
     use crate::widgets::themes::decl;
-    let mut css = alloc::vec![decl::px_height(px), decl::no_shrink(), decl::grow(0)];
+    let mut css = alloc::vec![decl::no_shrink(), decl::grow(0)];
     if grid {
         css.push(CssPropertyWithConditions::simple(CssProperty::const_width(
             LayoutWidth::Px(azul_css::props::basic::pixel::PixelValue::const_percent(100)),
         )));
     }
-    Dom::create_div()
-        .with_css_props(CssPropertyWithConditionsVec::from_vec(css))
-        .with_key((STRIP_KEY, which))
+    crate::widgets::window_spacer(
+        css,
+        f64::from(px),
+        f64::from(azul_css::props::basic::pixel::MAX_LENGTH_PX),
+        |piece| decl::px_height(piece as f32),
+    )
+    .with_key((STRIP_KEY, which))
 }
 
 /// A scroll over a windowed strip stopped: the app hears the first item in view.

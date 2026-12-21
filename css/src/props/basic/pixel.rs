@@ -40,22 +40,32 @@ pub const MM_PER_IN: f32 = 25.4;
 /// Past it an `f32` no longer tells neighbouring pixels apart, and a page laid out with such
 /// numbers does not come to rest. The style sheet that wrote it is told once
 /// ([`crate::parser2::CssParseWarnMsgInner::LengthOverLimit`]).
+///
+/// It is the limit of ONE length: the content of a page may be longer, and a widget that stands in for more px than this builds
+/// several boxes. In flex and grid the percentage is held instead of its product, which taffy works out by itself
+/// (`solver3::taffy_bridge`).
 pub const MAX_LENGTH_PX: f32 = 33_554_432.0;
 
 /// [`MAX_LENGTH_PX`] as a [`FloatValue`] holds it.
 #[cfg(test)]
 pub(crate) const MAX_LENGTH_NUMBER: isize = 33_554_432_000;
 
+/// From here on a size is none: layout says "no size on this axis" with `f32::MAX` or infinity, and reads every size from
+/// here on that way (`solver3::cache`).
+const NO_SIZE_PX: f32 = 1.0e9;
+
 /// `px`, a product of `reference` (a font size, a containing block, a viewport), held within
-/// [`MAX_LENGTH_PX`].
+/// [`MAX_LENGTH_PX`] - or within the reference itself where that box is taller than one length may
+/// be (a long list, a box at the limit with its padding): all of it is still all of it.
 ///
-/// A reference past the limit is no length but an axis with no size (`f32::MAX`, infinity):
-/// what is resolved against it is the caller's to judge, and stays as it is.
+/// What is resolved against an axis with no size (`f32::MAX`, infinity) is the caller's to judge, and stays as it is.
 #[inline]
 #[must_use]
 pub fn capped_length_px(px: f32, reference: f32) -> f32 {
-    if reference.abs() <= MAX_LENGTH_PX {
-        px.clamp(-MAX_LENGTH_PX, MAX_LENGTH_PX)
+    let reference = reference.abs();
+    if reference < NO_SIZE_PX {
+        let limit = MAX_LENGTH_PX.max(reference);
+        px.clamp(-limit, limit)
     } else {
         px
     }

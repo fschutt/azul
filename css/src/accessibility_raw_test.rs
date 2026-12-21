@@ -277,6 +277,10 @@ fn windows_pointer_colour_filters_notifications_and_mono_audio() {
     assert_eq!(raw.action_timeout_ms, crate::OptionU32::Some(30_000));
     assert_eq!(raw.mono_audio, State::On);
 
+    // Windows says 5 seconds until the user chooses: that is no wish of theirs, and a toast of 3 seconds keeps its 3
+    let untouched = RawWindows { message_duration_s: Some(5), ..RawWindows::default() }.into_preferences();
+    assert_eq!(untouched.action_timeout_ms, crate::OptionU32::None);
+
     let both = RawWindows {
         color_filter_active: Some(true),
         color_filter_type: Some(2),

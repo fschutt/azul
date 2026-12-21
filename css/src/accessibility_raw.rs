@@ -261,6 +261,9 @@ impl RawAndroid {
 // Windows
 // ---------------------------------------------------------------------------------------------
 
+/// `SPI_GETMESSAGEDURATION` while the user has chosen nothing, in seconds.
+const WINDOWS_MESSAGE_SECONDS: u32 = 5;
+
 /// What Windows answered: the registry values and `SystemParametersInfo`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RawWindows {
@@ -331,7 +334,10 @@ impl RawWindows {
         preferences.screen_reader = state_of(either(self.screen_reader, self.narrator_running));
         preferences.magnifier = state_of(self.magnifier_running);
         preferences.action_timeout_ms = match self.message_duration_s {
-            Some(seconds) if seconds > 0 => OptionU32::Some(seconds.saturating_mul(1000)),
+            // 5 is what Windows answers until the user chooses a time ("Dismiss notifications after"): no wish
+            Some(seconds) if seconds > 0 && seconds != WINDOWS_MESSAGE_SECONDS => {
+                OptionU32::Some(seconds.saturating_mul(1000))
+            }
             _ => OptionU32::None,
         };
         preferences.mono_audio = state_of(self.mono_audio);

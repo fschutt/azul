@@ -64,6 +64,34 @@ fn an_axis_with_no_size_is_no_length_and_is_not_cut() {
 }
 
 #[test]
+fn a_box_a_little_above_the_limit_is_a_size_like_any_other() {
+    // a box held at the limit, with 10 px of padding: what is resolved against it is held at the box
+    let padded = MAX_LENGTH_PX + 20.0;
+    assert_eq!(NormalizedPercentage::new(335_544.3).resolve(padded), padded);
+    assert_eq!(NormalizedPercentage::new(1.0).resolve(padded), padded, "all of it is all of it");
+    // a list of 48 million px: a row as wide or tall as half of it is not cut at the limit of one length
+    assert_eq!(NormalizedPercentage::new(1.0).resolve(48_000_000.0), 48_000_000.0);
+    assert_eq!(capped_length_px(f32::MAX, 0.0), MAX_LENGTH_PX);
+}
+
+#[test]
+fn a_line_is_no_taller_than_one_length() {
+    use crate::props::style::StyleLineHeight;
+
+    for line in [
+        StyleLineHeight::Number(FloatValue::new(1e20)),
+        StyleLineHeight::Percentage(crate::props::basic::PercentageValue::new(1e20)),
+        StyleLineHeight::Length(PixelValue::from_metric(SizeMetric::Vh, 1e20)),
+        StyleLineHeight::Length(PixelValue::em(1e20)),
+    ] {
+        let px = line.resolve_px(16.0, 16.0, 400.0, 300.0).expect("a height");
+        assert!(px > 0.0 && px <= WITHIN, "{line:?} is {px} px");
+    }
+    let line = StyleLineHeight::Number(FloatValue::new(1.5));
+    assert_eq!(line.resolve_px(16.0, 16.0, 400.0, 300.0), Some(24.0));
+}
+
+#[test]
 fn a_length_past_the_limit_is_found_in_a_value() {
     for over in [
         "99999999999999999999%",

@@ -916,6 +916,45 @@ pub(crate) fn widget_p_chrome() -> azul_core::dom::Dom {
     azul_core::dom::Dom::create_p().with_component_css(widget_p_chrome_sheet())
 }
 
+/// The heights of the boxes that stand in for `total` px of the rows a long list does not draw: one, or as many as it takes to keep
+/// each within `longest` (one length of the engine is held at `MAX_LENGTH_PX`, and a list of two million rows is taller than that).
+/// At most 64: with the longest length that is two thousand million px, where an `f32` tells no rows apart any more.
+#[must_use]
+pub(crate) fn spacer_heights_within(total: f64, longest: f64) -> Vec<f64> {
+    const MOST: usize = 64;
+    let mut left = if total.is_finite() { total.max(0.0) } else { 0.0 };
+    let mut pieces = Vec::with_capacity(1);
+    while left > longest && pieces.len() + 1 < MOST {
+        pieces.push(longest);
+        left -= longest;
+    }
+    pieces.push(left.min(longest));
+    pieces
+}
+
+/// A spacer of a windowed list, `total` tall in the unit of `height`: one box of `style`, or one that holds several boxes under each
+/// other where a single one would be longer than `longest` ([`spacer_heights_within`]). Either way it is one child of the list.
+#[must_use]
+pub(crate) fn window_spacer(
+    mut style: Vec<azul_css::dynamic_selector::CssPropertyWithConditions>,
+    total: f64,
+    longest: f64,
+    height: impl Fn(f64) -> azul_css::dynamic_selector::CssPropertyWithConditions,
+) -> azul_core::dom::Dom {
+    use azul_core::dom::Dom;
+
+    let pieces = spacer_heights_within(total, longest);
+    if let [only] = pieces[..] {
+        style.push(height(only));
+        return Dom::create_div().with_css_props(style.into());
+    }
+    let boxes: Vec<Dom> = pieces
+        .into_iter()
+        .map(|piece| Dom::create_div().with_css_props(vec![height(piece)].into()))
+        .collect();
+    Dom::create_div().with_css_props(style.into()).with_children(boxes.into())
+}
+
 /// [`widget_p_chrome`] with a text child — the widget-owned twin of
 /// `Dom::create_p_with_text`.
 #[must_use]
