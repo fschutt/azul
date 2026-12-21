@@ -18,6 +18,7 @@ fn context() -> Context {
         version: "0.1.0".into(),
         platform: "android".into(),
         arch: "x86_64".into(),
+        device: "Pixel \"8\", Android 16".into(),
         unattended: true,
         total_ms: 1234,
     }
@@ -80,6 +81,7 @@ fn the_report_is_one_line_with_the_prefix() {
     assert!(!line.contains('\n') && !line.contains('\r'), "{line}");
     assert!(line.ends_with("]}"), "{line}");
     assert!(line.contains("\"platform\":\"android\""));
+    assert!(line.contains("\"device\":\"Pixel \\\"8\\\", Android 16\""), "{line}");
     assert!(line.contains("\"unattended\":true"));
     assert!(line.contains("\"pass\":1,\"unavailable\":0,\"denied\":0,\"fail\":1,\"needs_human\":0,\"pending\":0"));
     assert!(line.contains("{\"id\":\"sensors.accelerometer\",\"group\":\"g\",\"title\":\"T\",\"verdict\":\"PASS\",\"detail\":\"x=0.1\\ny=9.8\",\"ms\":5}"));
