@@ -82,9 +82,13 @@ fn containers_get_the_published_port_or_a_sidecar() {
     let text = detect(&mut w, &[]).out();
     assert!(text.contains("  container  docker shop-db: image postgres:16\n               azdrive backup db postgres DATABASE --host 127.0.0.1 --port 5433\n"), "{text}");
     assert!(
-        text.contains("  container  docker cache: image registry.example/lib/redis:7.2\n               no port is published. Put azdrive in a sidecar: azdrive hook print JOB --compose-sidecar -- backup db redis --host cache\n"),
+        text.contains("  container  docker cache: image registry.example/lib/redis:7.2\n               no port is published. Put azdrive in a sidecar: azdrive hook print JOB --compose-sidecar -- backup db redis --host cache --set NAME\n"),
         "{text}"
     );
+    let line = text.lines().find_map(|line| line.split_once("sidecar: azdrive ")).expect("the line for the sidecar").1;
+    let words: Vec<&str> = line.split(' ').collect();
+    let printed = w.run(&words, b"");
+    assert_eq!(printed.code, 0, "what it suggests is taken: {line}: {}", printed.stderr);
     assert!(!text.contains("nginx"), "{text}");
 
     let mut broken = World::bare("detect-docker-down");
