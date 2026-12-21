@@ -61,6 +61,8 @@ pub struct RecorderApp {
     ticks: u32,
     /// The recorder's window is open (it is made once, and again after it was closed).
     pub window_open: bool,
+    /// The recording whose Delete was pressed once: the second press deletes it, any other press takes the question back.
+    delete_asked: Option<String>,
     /// How steadily the window's timer has run since the last recording began (the demo says it at the end of a run).
     pub tick_stats: TickStats,
     /// Where the clock of [`Self::tick_stats`] starts.
@@ -73,7 +75,18 @@ impl RecorderApp {
     /// An app side with no window yet.
     #[must_use]
     pub fn new(host: RecorderHost) -> Self {
-        Self { host, display: None, timer: None, shown: Shown::default(), ticks: 0, window_open: false, tick_stats: TickStats::default(), origin: Instant::now(), tick_began_us: 0 }
+        Self { host, display: None, timer: None, shown: Shown::default(), ticks: 0, window_open: false, delete_asked: None, tick_stats: TickStats::default(), origin: Instant::now(), tick_began_us: 0 }
+    }
+
+    /// Whether `what` is done with the recording `name` now: the first press of Delete only asks (a recording is gone for good), and any
+    /// other press takes the question back.
+    fn confirms(&mut self, name: &str, what: RowDo) -> bool {
+        let asked = self.delete_asked.take();
+        if what != RowDo::Delete || asked.as_deref() == Some(name) {
+            return true;
+        }
+        self.delete_asked = Some(name.to_string());
+        false
     }
 
     /// Microseconds on the clock of [`Self::tick_stats`].
@@ -144,6 +157,8 @@ struct View {
     fps: u32,
     /// The size the camera's picture is cut to for the recording.
     camera: (u32, u32),
+    /// The recording whose Delete asks to be pressed again.
+    delete_asked: Option<String>,
 }
 
 impl View {
@@ -163,6 +178,7 @@ impl View {
                 let preset = app.host.settings().quality.camera();
                 (preset.width, preset.height)
             },
+            delete_asked: app.delete_asked.clone(),
         }
     }
 }
@@ -329,7 +345,7 @@ pub fn hud_dom(host: &Host, hotkey_note: Option<String>) -> Dom {
     if !view.rows.is_empty() {
         page.add_child(Dom::create_span_with_text(t("azreview-rec-list-title").as_str()).with_css("font-weight: bold; margin-top: 6px;"));
         for row in &view.rows {
-            page.add_child(row_dom(host, row));
+            page.add_child(row_dom(host, row, view.delete_asked.as_deref() == Some(row.name.as_str())));
         }
     }
 
@@ -379,7 +395,7 @@ fn label_of(key: &str) -> AzString {
 
 /// A recording of the list: when, how long, how big, how it stands, what is known of its video, and what can be done
 /// with it (the buttons are the row's own, as [`crate::recorder_panel`] decides them).
-fn row_dom(host: &Host, row: &Row) -> Dom {
+fn row_dom(host: &Host, row: &Row, delete_asked: bool) -> Dom {
     let facts = format!("{} · {} · {}", row.when, row.length, row.size);
     let mut line = Dom::create_div()
         .with_css("display: flex; flex-direction: column; gap: 2px; padding: 4px 0px; border-top: 1px solid system:separator;")
@@ -397,7 +413,8 @@ fn row_dom(host: &Host, row: &Row) -> Dom {
     let mut buttons = Dom::create_div().with_css("display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px;");
     for b in &row.actions {
         let press = RefAny::new(RowPress { host: host.clone(), name: row.name.clone(), what: b.what });
-        buttons.add_child(Button::create(label_of(&b.label.key)).with_on_click(press, on_row as ButtonOnClickCallbackType).dom());
+        let words = if delete_asked && b.what == RowDo::Delete { "azreview-rec-delete-sure" } else { b.label.key.as_str() };
+        buttons.add_child(Button::create(label_of(words)).with_on_click(press, on_row as ButtonOnClickCallbackType).dom());
     }
     line.with_child(buttons)
 }
@@ -505,6 +522,9 @@ extern "C" fn on_close(mut data: RefAny, _info: CallbackInfo) -> Update {
     drop(p);
     host.run(|app| {
         app.host.stop();
+        // the camera goes with the window: it is not on when the window is opened again
+        app.host.set_preview(false, Access::NotAsked);
+        app.delete_asked = None;
         app.window_open = false;
     });
     Update::DoNothing
@@ -533,22 +553,27 @@ extern "C" fn on_row(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some(p) = data.downcast_ref::<RowPress>() else { return Update::DoNothing };
     let (host, name, what) = (p.host.clone(), p.name.clone(), p.what);
     drop(p);
-    host.run(|app| match what {
-        RowDo::Reveal => {
-            if let Some(path) = app.host.path_of(&name) {
-                let _ = azul_appkit::files::open_external(&path.to_string_lossy());
+    host.run(|app| {
+        if !app.confirms(&name, what) {
+            return;
+        }
+        match what {
+            RowDo::Reveal => {
+                if let Some(path) = app.host.path_of(&name) {
+                    let _ = azul_appkit::files::open_external(&path.to_string_lossy());
+                }
             }
-        }
-        RowDo::Delete => {
-            app.host.delete(&name);
-        }
-        RowDo::Export => {
-            app.host.export(&name);
-        }
-        RowDo::CancelExport => app.host.cancel_export(&name),
-        RowDo::OpenVideo => {
-            if let Some(video) = app.host.video_of(&name) {
-                let _ = azul_appkit::files::open_external(&video.to_string_lossy());
+            RowDo::Delete => {
+                app.host.delete(&name);
+            }
+            RowDo::Export => {
+                app.host.export(&name);
+            }
+            RowDo::CancelExport => app.host.cancel_export(&name),
+            RowDo::OpenVideo => {
+                if let Some(video) = app.host.video_of(&name) {
+                    let _ = azul_appkit::files::open_external(&video.to_string_lossy());
+                }
             }
         }
     });

@@ -291,3 +291,14 @@ fn a_row_of_the_list_has_its_buttons_and_says_how_its_export_stands() {
     assert!(texts(&dom).iter().any(|t| t == "azreview-rec-export-note"), "what did not work as asked is under the video: {:?}", texts(&dom));
 }
 
+
+#[test]
+fn a_recording_is_deleted_by_the_second_press_and_not_by_the_first() {
+    let (mut app, _tmp) = app_rig(RecorderSettings::default());
+    assert!(!app.confirms("one", RowDo::Delete), "the first press asks");
+    assert!(!app.confirms("two", RowDo::Delete), "a press on another recording asks for that one");
+    assert!(app.confirms("two", RowDo::Reveal), "any other press is done and takes the question back");
+    assert!(!app.confirms("two", RowDo::Delete));
+    assert!(app.confirms("two", RowDo::Delete), "the second press deletes");
+    assert!(!app.confirms("two", RowDo::Delete), "and the question starts afresh");
+}
