@@ -1790,6 +1790,26 @@ fn the_share_of_sdt_toml_is_used_when_percent_is_not_given_and_the_flag_wins_ove
     assert!(out.contains("pages.test: v3 is live for everybody"), "{out}");
 }
 
+/// The words of a rollback are read in the middle of an incident: they say that everybody is back only when it is so.
+#[test]
+fn a_rollback_that_the_server_refuses_does_not_say_that_everybody_is_back() {
+    let dir = TempDir::new("azproxy-cli");
+    let env = env(&dir);
+    let (root, site) = local_proxy(&dir, &env);
+    assert_eq!(go(&env, &format!("deploy {} --root {}", site.display(), root.display())).0, 0);
+    std::fs::write(site.join("index.html"), b"<h1>two</h1>").unwrap();
+    assert_eq!(go(&env, &format!("deploy {} --root {} --percent 100", site.display(), root.display())).0, 0);
+    // In the mode auto a proxy takes no rollout record.
+    assert_eq!(go(&env, &format!("site mode pages.test auto --root {}", root.display())).0, 0);
+    let (code, out, err) = go(&env, &format!("rollback --site pages.test --root {}", root.display()));
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(out.contains("record-mode") && out.contains("pages.test: not done on every server"), "{out}");
+    assert!(!out.contains("everybody is back"), "{out}");
+    let (code, out, err) = go(&env, &format!("deploy --percent 100 --site pages.test --version 2 --root {}", root.display()));
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(!out.contains("is live for everybody"), "{out}");
+}
+
 #[test]
 fn a_share_without_numbers_finds_the_site_and_the_versions_on_the_servers_and_says_when_there_is_nothing() {
     let dir = TempDir::new("azproxy-cli");

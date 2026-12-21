@@ -664,6 +664,10 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
             let aims = aims_of("deploy", scoped, job.home)?;
             result = send_records_each(scoped, job.env, &aims, job.home, &[Body::Rollout { host: host.to_string(), new: job.build, old, percent: share }], false, out, err)?;
             let (new_name, old_name) = (format!("v{version}"), version_word(old_number));
+            if result != exit::OK {
+                remember(job, target, standing, err);
+                return not_everywhere(host, &scope, out).map(|()| result);
+            }
             say(
                 out,
                 &match share {
@@ -2217,6 +2221,9 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
     }
     let aims = aims_of("deploy", parsed, &home)?;
     let status = send_records_each(parsed, env, &aims, &home, &[Body::Rollout { host: host.clone(), new, old, percent }], false, out, err)?;
+    if status != exit::OK && parsed.value("out").is_none() {
+        return not_everywhere(&host, &scope_words(told), out).map(|()| status);
+    }
     if parsed.value("out").is_none() {
         let version = |number: Option<u64>| number.map_or_else(|| "the other version".to_string(), |number| format!("v{number}"));
         let (new_name, old_name) = (version(new_number), version(old_number));
@@ -2237,6 +2244,13 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
     Ok(status)
 }
 
+/// What is said when a rollout or a rollback did not reach every server. The sentence of one that did (`everybody is back on v3`) would be
+/// read in the middle of an incident, while the servers that refused still show the version that has to go.
+fn not_everywhere(host: &str, scope: &str, out: &mut dyn Write) -> Result<(), Failure> {
+    say(out, &format!("{host}: not done on every server. The ones named above show what they showed before\n"))?;
+    next_line(out, &format!("azproxy site list{scope}"))
+}
+
 fn rollback_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     let told = parsed;
@@ -2252,6 +2266,9 @@ fn rollback_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut d
     let old = azlin_sdt::text::unhex::<32>(&back.to_root).ok_or_else(|| Failure::new(exit::FAILED, "bad-root", "rollback: a server named a version with a root that is no hash"))?;
     let aims = aims_of("rollback", parsed, &home)?;
     let status = send_records_each(parsed, env, &aims, &home, &[Body::Rollout { host: host.clone(), new, old: Some(old), percent: 0 }], false, out, err)?;
+    if status != exit::OK && parsed.value("out").is_none() {
+        return not_everywhere(&host, &scope_words(told), out).map(|()| status);
+    }
     if parsed.value("out").is_none() {
         say(out, &format!("{}\n", back.words(&host)))?;
         let folder = folders::read(&home, &host)?.map_or_else(|| "FOLDER".to_string(), |binding| binding.folder.display().to_string());

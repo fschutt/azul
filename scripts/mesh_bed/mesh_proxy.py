@@ -466,6 +466,24 @@ def t_remove(rows):
             rows.add("azproxy network add bed n2 takes it in again", "it is in the list and catches up", f"exit {code}; lists {lists()['n1']}, n2 {lists()['n2']}; v{v} on n2 after {when['n2']} s", when["n2"] is not None and "n2" in lists()["n1"][1])
 
 
+def t_rollback(rows):
+    """A rollback that not every server takes."""
+    fresh("staged")
+    v = next_version(MAIN)
+    deploy(MAIN, v)
+    until(lambda: serves(MAIN, v), 20)
+    cut(("n2", "n3"), ssh=True, how="refuse")
+    code, out = az("rollback", "--site", MAIN, "--network", "bed", may_fail=True)
+    time.sleep(3)
+    faults()
+    got = state(MAIN)
+    last = next((l.strip() for l in out.splitlines() if l.startswith(MAIN)), "")
+    rows.add("a rollback while one server is not reached", "the others go back; the command does not say that everybody is back", f"exit {code}; {got}; it says: {last[:200]}", "everybody is back" not in out and code != 0 and got["n1"] == got["n3"] != f"mesh v{v}")
+    code, out = az("rollback", "--site", MAIN, "--network", "bed", may_fail=True)
+    same = until(lambda: len(set(state(MAIN).values())) == 1, 30)
+    rows.add("the same command again when the server is there", "all three on the old version", f"exit {code}: {state(MAIN)}: {next((l.strip() for l in out.splitlines() if l.startswith(MAIN) or 'rollback:' in l), '')[:200]}", same is not None and set(state(MAIN).values()) != {f"mesh v{v}"})
+
+
 def t_strangers(rows):
     """What the port of the peers says to somebody who is no member, and to a member's key from a wrong address."""
     fresh()
@@ -542,8 +560,10 @@ def t_clock(rows):
     crt, key = certificate(MAIN)
     code, out = az("cert", "--proxy", "n1", "--site", MAIN, "--cert", crt, "--key", key, may_fail=True)
     rows.add("a certificate made this minute, on a server five minutes behind", "taken, or a sentence that names the clock", f"exit {code}: {' / '.join(l.strip() for l in out.splitlines())[-300:]}", "NOTE")
+    mode(MAIN, "staged")
     code, out = az("rollback", "--site", MAIN, "--network", "bed", may_fail=True)
-    rows.add("a signed rollback with clocks apart", "all three roll back", f"exit {code}: {state(MAIN)}", len(set(state(MAIN).values())) == 1 and code == 0)
+    same = until(lambda: set(state(MAIN).values()) == {f"mesh v{v - 1}"}, 20)
+    rows.add("a signed rollback with clocks 10 minutes apart", "all three go back", f"exit {code}: v{v - 1} on all after {same} s; {state(MAIN)}", same is not None and code == 0)
     for n in ("n1", "n3"):
         must(n, f"rm -rf {DROPIN}; systemctl --user daemon-reload; systemctl --user restart {UNIT}")
 
@@ -584,7 +604,7 @@ def t_many(rows, count=200):
     rows.add(f"a member returns with all {count} sites one version behind", "all sites new in one round", f"n3 (never off) had all {n3} s after the last deploy; n2 had all {n2} s after its start; behind now: n2 {behind('n2')}, n3 {behind('n3')}", n2 is not None and n3 is not None)
 
 
-TESTS = {"join": t_join, "private": t_private, "push": t_push, "cert": t_cert, "kill": t_kill, "silent": t_silent, "stall": t_stall, "split": t_split, "return": t_return, "remove": t_remove, "strangers": t_strangers, "old": t_old, "clock": t_clock, "many": t_many}
+TESTS = {"join": t_join, "private": t_private, "push": t_push, "cert": t_cert, "kill": t_kill, "silent": t_silent, "stall": t_stall, "split": t_split, "return": t_return, "remove": t_remove, "rollback": t_rollback, "strangers": t_strangers, "old": t_old, "clock": t_clock, "many": t_many}
 
 if __name__ == "__main__":
     os.makedirs(SITES, exist_ok=True)
