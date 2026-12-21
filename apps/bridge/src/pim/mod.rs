@@ -486,7 +486,8 @@ pub fn version_of(info: &ObjectInfo) -> String {
 }
 
 /// Writes `key` while the drive still has what `seen` says (`None`: nothing). What is written was made
-/// from that version, or for that empty name: over another one it would take a change away.
+/// from that version, or for that empty name: over another one it would take a change away. The new
+/// version, when the drive tells it.
 ///
 /// # Errors
 ///
@@ -496,17 +497,16 @@ pub(crate) fn write_as_seen(
     key: &str,
     bytes: &[u8],
     seen: Option<&ObjectInfo>,
-) -> Result<(), DriveError> {
+) -> Result<Option<String>, DriveError> {
     let condition = match seen.map(|info| info.etag.clone()) {
         None => Precondition::Absent,
         Some(Some(tag)) => Precondition::Matches(tag),
         // A drive that names no version cannot be asked about one.
-        Some(None) => return drive.put(key, bytes),
+        Some(None) => return drive.put(key, bytes).map(|()| None),
     };
     match drive.put_if(key, bytes, &condition) {
-        Ok(_) => Ok(()),
-        Err(DriveError::Unsupported(_)) => drive.put(key, bytes),
-        Err(e) => Err(e),
+        Err(DriveError::Unsupported(_)) => drive.put(key, bytes).map(|()| None),
+        written => written,
     }
 }
 
@@ -829,6 +829,9 @@ pub struct Pim {
     /// The events read so far, by key, with the version they were read at: a listing reads a
     /// file again only when it changed.
     events: Mutex<HashMap<String, (String, Event)>>,
+    /// The occurrences programs moved ([`events::occurrence_id`]), by key, with the version this bridge
+    /// wrote: a program that sends its series again may replace that version and no other.
+    moved: Mutex<HashMap<String, String>>,
     /// The sync tokens given out, per collection href, with what they name.
     sync: Mutex<HashMap<String, Vec<(String, Snapshot)>>>,
     /// The tasks read so far, as the events are ([`todos`]).
@@ -854,6 +857,7 @@ impl Pim {
             names,
             address: address.trim().to_string(),
             events: Mutex::new(HashMap::new()),
+            moved: Mutex::new(HashMap::new()),
             sync: Mutex::new(HashMap::new()),
             tasks: Mutex::new(HashMap::new()),
         }
