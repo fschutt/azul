@@ -176,7 +176,7 @@ def t_join(rows):
     rows.add("a request that is refused", "n2 is in no network", f"{took} s; {said[:300]}", members("n1")[1] == ("n1",))
     took, said = join("n2", "n1", wrong=True)
     listener("n2")
-    rows.add("a request is accepted with the code of the other screen, not with a wrong one", "wrong code refused, right code joins", f"{took} s; {said[:400]}", "wrong code: exit 1" in said and members("n1")[1] == ("n1", "n2"))
+    rows.add("a request is accepted with the code of the other screen, not with a wrong one", "wrong code refused, right code joins", f"{took} s; {said[:400]}", "wrong code: exit" in said and "wrong code: exit 0" not in said and "code differs" in said and members("n1")[1] == ("n1", "n2"))
     time.sleep(3)
     took, said = join("n3", "n2", accept="ask")
     listener("n3")
