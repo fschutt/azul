@@ -6,16 +6,25 @@
 //! the top tables before it looks at `min_azproxy`, and at the names inside `[site]` after it. So such a proxy says "azproxy update" and
 //! not "the key pages is not known".
 //!
-//! For the other parts of the proxy: [`Web`] is `SiteMeta::web`. [`PagePlans`] answers for a path what the rules say, with the defaults.
-//! [`Web::listed`] is what a deploy renders by name. [`not_public`] is the test for an address that the line and the functions never reach.
+//! For the other parts of the proxy: [`Web`] is `SiteMeta::web`. [`PagePlans`] answers for a path what the entries of `pages` say, with the
+//! defaults. Two questions, two rules:
+//! - which entry shows an address, and so where its PHP runs: the matching of Azul's routes, the most literal pattern
+//!   ([`PagePlans::route_of`], `pageroutes.rs`);
+//! - how long its page is kept (`render`, `on_write`): the first entry of the file that covers it, so the order of the person decides
+//!   ([`PagePlans::of`]).
+//!
+//! A deploy goes through all entries ([`Web::entries`]); [`Web::listed`] is every page they name, each once. [`not_public`] is the test for an address that the line and the functions never reach.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::{
+    collections::HashSet,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+};
 
 use crate::{
     error::Result,
-    pattern::Pattern,
+    pageroutes::{best, RoutePattern},
     proxy::valid_host,
-    rd::{Known, Rd},
+    rd::{problem, Known, Rd},
     sitemeta::{duration, rate, Kind, SiteMeta},
     sitemeta_run::{Program, Rate},
     tomlite::Value,
@@ -104,7 +113,7 @@ pub enum Render {
 /// Which pages of a pattern a deploy renders. A rule without a star or a `:name` names its page itself and has none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
-    /// `paths`: these. Each one matches the rule, and no rule before it takes it.
+    /// `paths`: these. The pattern takes each one.
     Paths(Vec<String>),
     /// `from = "sitemap"`: the pages of `/sitemap.xml` that match.
     Sitemap,
@@ -268,12 +277,20 @@ impl Line {
 /// Everything of this file: `SiteMeta::web`. The default is a site that says nothing of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Web {
+    /// An app that runs in the browser (kind `app`): its pages are rendered when it is packed.
+    pub app: bool,
     /// `None`: no PHP site in the sense of these keys; nothing is rendered that no rule names.
     pub php: Option<Php>,
+    /// The title of the start page, when it is another one than the name of the site.
+    pub title: Option<String>,
+    /// The path of the icon among the files of the site.
+    pub icon: Option<String>,
+    /// The languages of the site (`en`, `de-AT`), the first one is the one to start with.
+    pub languages: Vec<String>,
     pub prerender: Prerender,
     /// The most pages a deploy renders.
     pub prerender_max: usize,
-    /// In the order of the file: the first one that matches counts.
+    /// In the order of the file. Ask [`PagePlans`] which one takes a path.
     pub pages: Vec<PageRule>,
     pub functions: Vec<ServerFunction>,
     pub line: Line,
@@ -281,7 +298,7 @@ pub struct Web {
 
 impl Default for Web {
     fn default() -> Web {
-        Web { php: None, prerender: Prerender::default(), prerender_max: PRERENDER_USUAL, pages: Vec::new(), functions: Vec::new(), line: Line::default() }
+        Web { app: false, php: None, title: None, icon: None, languages: Vec::new(), prerender: Prerender::default(), prerender_max: PRERENDER_USUAL, pages: Vec::new(), functions: Vec::new(), line: Line::default() }
     }
 }
 
@@ -292,97 +309,142 @@ impl Web {
         self.functions.iter().find(|function| function.name == name)
     }
 
-    /// The pages that the file names one by one and that a deploy renders, each once, in the order of the file: the rules that name one
-    /// page, and `paths`. Empty with `prerender = "off"`.
+    /// Every entry of `pages` with what a deploy renders for it, in the order of the file. None is left out because a closer one stands
+    /// beside it.
     #[must_use]
-    pub fn listed(&self) -> Vec<&str> {
+    pub fn entries(&self) -> Vec<Entry<'_>> {
+        self.pages
+            .iter()
+            .enumerate()
+            .map(|(at, rule)| {
+                let pages = match &rule.pick {
+                    Some(Pick::Paths(paths)) => paths.iter().map(String::as_str).collect(),
+                    None if names_one(&rule.pattern) => vec![rule.pattern.as_str()],
+                    _ => Vec::new(),
+                };
+                Entry { at, pattern: &rule.pattern, pages, pick: rule.pick.as_ref() }
+            })
+            .collect()
+    }
+
+    /// The pages that the entries name, each once, with the entry that shows it and the settings it is kept by. A page whose settings
+    /// say `never` is not among them, and none is with `prerender = "off"`.
+    #[must_use]
+    pub fn listed(&self) -> Vec<(&str, PagePlan)> {
         if self.prerender == Prerender::Off {
             return Vec::new();
         }
         let plans = PagePlans::new(self);
-        let mut out: Vec<&str> = Vec::new();
-        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        for (at, rule) in self.pages.iter().enumerate() {
-            let paths: &[String] = match &rule.pick {
-                Some(Pick::Paths(paths)) => paths,
-                None if names_one(&rule.pattern) => std::slice::from_ref(&rule.pattern),
-                _ => &[],
-            };
-            for path in paths {
-                let plan = plans.of(path);
-                if plan.rule == Some(at) && plan.render != Render::Never && seen.insert(path) {
-                    out.push(path);
-                }
+        let mut seen: HashSet<&str> = HashSet::new();
+        self.entries().into_iter().flat_map(|entry| entry.pages).filter(|path| seen.insert(path)).map(|path| (path, plans.of(path))).filter(|(_, plan)| plan.render != Render::Never).collect()
+    }
+
+    /// The entries whose `render` and `on_write` never count, because an entry before them covers every page they take and says something
+    /// else: one sentence each.
+    #[must_use]
+    pub fn warnings(&self) -> Vec<String> {
+        let plans = PagePlans::new(self);
+        let mut out = Vec::new();
+        for (at, pattern) in plans.patterns.iter().enumerate() {
+            let Some(first) = plans.patterns[..at].iter().position(|before| before.covers(pattern)) else { continue };
+            let (have, own) = (&plans.plans[first], &plans.plans[at]);
+            if (have.render, have.on_write) != (own.render, own.on_write) {
+                out.push(format!("pages[{at}] ({:?}) never says how long its pages are kept: pages[{first}] ({:?}) stands before it and covers them all. Put the closer one first", pattern.text(), plans.patterns[first].text()));
             }
         }
         out
     }
 }
 
-/// Whether a pattern is one path (no star, no `:name`).
-#[must_use]
-pub fn names_one(pattern: &str) -> bool {
-    Pattern::parse(pattern).is_ok_and(|pattern| !pattern.has_star() && pattern.param_names().is_empty())
+/// One entry of `pages` as a deploy goes through it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry<'a> {
+    /// The place in [`Web::pages`].
+    pub at: usize,
+    pub pattern: &'a str,
+    /// The pages it names: its own path when it is one page, or its `paths`. Empty for a pattern whose pages are found or are not known.
+    pub pages: Vec<&'a str>,
+    /// Where the other pages are found.
+    pub pick: Option<&'a Pick>,
 }
 
-/// What the rules say for one path, with every default filled in.
+/// Whether a pattern is one page (no star, no `:name`).
+#[must_use]
+pub fn names_one(pattern: &str) -> bool {
+    RoutePattern::parse(pattern).is_ok_and(|pattern| pattern.is_one_page())
+}
+
+/// What the entries say for one path, with every default filled in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PagePlan {
     pub render: Render,
     /// The page is made again when an approved statement wrote to a table that it reads.
     pub on_write: bool,
     pub runs: Runs,
-    /// The place in [`Web::pages`]; `None` when no rule matches.
-    pub rule: Option<usize>,
+    /// The first entry that covers the path: `render` and `on_write` are its. `None` when no entry does.
+    pub first: Option<usize>,
+    /// The entry that shows the path ([`PagePlans::route_of`]): `runs` is its.
+    pub route: Option<usize>,
 }
 
-/// The rules of `pages` with their patterns read, to ask for every request.
+/// The entries of `pages` with their patterns read, to ask for every request.
 #[derive(Clone, Debug)]
 pub struct PagePlans {
-    rules: Vec<(Pattern, PagePlan)>,
+    /// The two lists have the length and the order of [`Web::pages`]: the patterns were read when the file was.
+    patterns: Vec<RoutePattern>,
+    plans: Vec<PagePlan>,
     rest: PagePlan,
 }
 
 impl PagePlans {
     /// Reads the patterns once.
     ///
-    /// The defaults: a public page of a PHP site is good for one hour and is made again on a write. A rule that says `runs = "server"` and no
-    /// `render` is never kept (an admin area, a page behind a sign-in). A rule that names a `render` is made again on a write only when it
-    /// says so. A site that is no PHP site keeps only what a rule names.
+    /// The defaults: a public page of a PHP site is good for one hour and is made again on a write. An entry that says `runs = "server"` and
+    /// no `render` is never kept (an admin area, a page behind a sign-in). An entry that names a `render` is made again on a write only
+    /// when it says so. The pages of an app are made when it is packed. A site that is none of both keeps only what an entry names.
     #[must_use]
     pub fn new(web: &Web) -> PagePlans {
-        let runs = web.php.map_or(Runs::Server, |php| php.runs);
-        let usual = if web.php.is_some() { (Render::Every(RENDER_USUAL_SECONDS), true) } else { (Render::Never, false) };
-        let rest = PagePlan { render: usual.0, on_write: usual.1, runs, rule: None };
-        let rules = web
-            .pages
-            .iter()
-            .enumerate()
-            .filter_map(|(at, rule)| {
-                let (render, on_write) = match (rule.render, rule.runs) {
-                    (Some(render), _) => (render, false),
-                    (None, Some(Runs::Server)) => (Render::Never, false),
-                    (None, _) => usual,
-                };
-                let plan = PagePlan { render, on_write: rule.on_write.unwrap_or(on_write) && render != Render::Never, runs: rule.runs.unwrap_or(runs), rule: Some(at) };
-                Pattern::parse(&rule.pattern).ok().map(|pattern| (pattern, plan))
-            })
-            .collect();
-        PagePlans { rules, rest }
+        let runs = if web.app { Runs::Browser } else { web.php.map_or(Runs::Server, |php| php.runs) };
+        let rest = if web.php.is_some() { (Render::Every(RENDER_USUAL_SECONDS), true) } else { (Render::Never, false) };
+        let named = if web.app { (Render::Deploy, false) } else { rest };
+        let mut patterns = Vec::with_capacity(web.pages.len());
+        let mut plans = Vec::with_capacity(web.pages.len());
+        for (at, rule) in web.pages.iter().enumerate() {
+            let Ok(pattern) = RoutePattern::parse(&rule.pattern) else { continue };
+            let (render, on_write) = match (rule.render, rule.runs) {
+                (Some(render), _) => (render, false),
+                (None, Some(Runs::Server)) => (Render::Never, false),
+                (None, _) => named,
+            };
+            patterns.push(pattern);
+            plans.push(PagePlan { render, on_write: rule.on_write.unwrap_or(on_write) && render != Render::Never, runs: rule.runs.unwrap_or(runs), first: Some(at), route: Some(at) });
+        }
+        PagePlans { patterns, plans, rest: PagePlan { render: rest.0, on_write: rest.1, runs, first: None, route: None } }
     }
 
-    /// The plan of a path (without its query).
+    /// The entry that shows `path`: the most literal pattern, as Azul's routes do it. It allocates nothing.
+    #[must_use]
+    pub fn route_of(&self, path: &str) -> Option<usize> {
+        best(&self.patterns, path)
+    }
+
+    /// The plan of a path (without its query, as the proxy decoded it). It allocates nothing.
     #[must_use]
     pub fn of(&self, path: &str) -> PagePlan {
-        self.rules.iter().find(|(pattern, _)| pattern.matches(path).is_some()).map_or(self.rest, |(_, plan)| *plan)
+        let Some(first) = self.patterns.iter().position(|pattern| pattern.takes(path)) else { return self.rest };
+        let route = self.route_of(path).unwrap_or(first);
+        PagePlan { runs: self.plans[route].runs, route: Some(route), ..self.plans[first] }
     }
 }
 
 const KB: u64 = 1024;
 const MB: u64 = 1024 * 1024;
 
-pub(crate) static WEB_KEYS: [(&str, &str); 6] = [
+pub(crate) static WEB_KEYS: [(&str, &str); 9] = [
     ("php", "php = { runs = \"browser\" }"),
+    ("title", "title = \"Example\""),
+    ("icon", "icon = \"/icon.png\""),
+    ("languages", "languages = [\"en\", \"de\"]"),
     ("prerender", "prerender = \"auto\""),
     ("prerender_max", "prerender_max = 200"),
     ("pages", "pages = [{ match = \"/blog/*\", render = \"1h\", on_write = true }]"),
@@ -680,7 +742,7 @@ fn runs_key(rd: &Rd<'_>) -> Result<Option<Runs>> {
 
 fn parse_page(rd: &Rd<'_>) -> Result<PageRule> {
     let text = rd.str_req("match", "match = \"/blog/*\"")?;
-    let pattern = Pattern::parse(text).map_err(|why| rd.fail("sdt-toml-value", "match", why))?;
+    let pattern = RoutePattern::parse(text).map_err(|why| rd.fail("sdt-toml-value", "match", why))?;
     let render = match rd.str_opt("render")? {
         None => None,
         Some("deploy") => Some(Render::Deploy),
@@ -694,7 +756,7 @@ fn parse_page(rd: &Rd<'_>) -> Result<PageRule> {
     let runs = runs_key(rd)?;
     let paths = rd.strs_opt("paths", PRERENDER_MOST, 2048)?;
     let from = rd.str_opt("from")?;
-    let one = !pattern.has_star() && pattern.param_names().is_empty();
+    let one = pattern.is_one_page();
     for (key, there) in [("paths", paths.is_some()), ("from", from.is_some())] {
         if there && one {
             return Err(rd.fail("sdt-toml-value", key, format!("{key} is for a pattern with a star or a :name: {text:?} names its one page itself")));
@@ -711,8 +773,8 @@ fn parse_page(rd: &Rd<'_>) -> Result<PageRule> {
                 if !path.starts_with('/') || path.contains(['#', '?', ' ', '\\', '*']) {
                     return Err(rd.fail("sdt-toml-value", "paths", format!("{path:?} in paths is the path of one page: it starts with / and has no ?, # or star")));
                 }
-                if pattern.matches(path).is_none() {
-                    return Err(rd.fail("sdt-toml-value", "paths", format!("{path:?} in paths does not match {text:?} of the same rule")));
+                if !pattern.takes(path) {
+                    return Err(rd.fail("sdt-toml-value", "paths", format!("{path:?} in paths is no page of {text:?}, the pattern beside it")));
                 }
             }
             Some(Pick::Paths(paths))
@@ -891,6 +953,12 @@ fn parse_mail(rd: &Rd<'_>) -> Result<Mail> {
     Ok(Mail { to, per_visitor: rate_key(rd, "per_visitor", Rate { count: 3, per_seconds: 3600 })?, per_site: rate_key(rd, "per_site", Rate { count: 200, per_seconds: 86_400 })? })
 }
 
+/// `en`, `de-AT`, `zh-Hant-TW`: parts of 1 to 8 letters and digits, the first one 2 or 3 letters.
+fn language_tag(text: &str) -> bool {
+    let mut parts = text.split('-');
+    parts.next().is_some_and(|first| (2..=3).contains(&first.len()) && first.bytes().all(|b| b.is_ascii_alphabetic())) && parts.all(|part| (1..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 /// Reads `[site.web]` of the file whose root is `root`.
 ///
 /// # Errors
@@ -914,28 +982,21 @@ pub(crate) fn parse(root: &Rd<'_>) -> Result<Web> {
     let prerender_max = rd.int_opt("prerender_max", 1, PRERENDER_MOST as u64)?.and_then(|most| usize::try_from(most).ok()).unwrap_or(PRERENDER_USUAL);
     let rows = rd.rows("pages", &PAGE_KEYS)?;
     if rows.len() > MAX_PAGES {
-        return Err(rd.fail("sdt-toml-value", "pages", format!("{} rules are written in pages and the most is {MAX_PAGES}", rows.len())));
+        return Err(rd.fail("sdt-toml-value", "pages", format!("{} entries are written in pages and the most is {MAX_PAGES}", rows.len())));
     }
     let mut pages: Vec<PageRule> = Vec::with_capacity(rows.len());
-    let mut patterns: Vec<Pattern> = Vec::with_capacity(rows.len());
     let mut listed = 0usize;
-    for (at, row) in rows.iter().enumerate() {
+    for row in &rows {
         let rule = parse_page(row)?;
         if let Some(first) = pages.iter().position(|before| before.pattern == rule.pattern) {
-            return Err(row.fail("sdt-toml-value", "match", format!("{:?} is written twice (rule {} is the same): the first rule that matches counts, so this one is never read", rule.pattern, first + 1)));
+            return Err(row.fail("sdt-toml-value", "match", format!("{:?} is written twice (pages[{first}] is the same): remove one", rule.pattern)));
         }
         if let Some(Pick::Paths(paths)) = &rule.pick {
             listed += paths.len();
             if listed > prerender_max {
                 return Err(row.fail("sdt-toml-value", "paths", format!("{listed} pages are listed and prerender_max is {prerender_max}: raise prerender_max (at most {PRERENDER_MOST})")));
             }
-            for path in paths {
-                if let Some(first) = patterns.iter().position(|pattern| pattern.matches(path).is_some()) {
-                    return Err(row.fail("sdt-toml-value", "paths", format!("{path:?} in paths belongs to rule {} ({:?}) already, and the first rule that matches counts: move rule {} up", first + 1, pages[first].pattern, at + 1)));
-                }
-            }
         }
-        patterns.push(Pattern::parse(&rule.pattern).map_err(|why| row.fail("sdt-toml-value", "match", why))?);
         pages.push(rule);
     }
     let rows = rd.rows("server_functions", &FUNCTION_KEYS)?;
@@ -954,10 +1015,28 @@ pub(crate) fn parse(root: &Rd<'_>) -> Result<Web> {
         None => Line::default(),
         Some(line) => Line { tcp: parse_targets(&line, "tcp")?, udp: parse_targets(&line, "udp")?, mail: line.table_opt("mail", &MAIL_KEYS)?.map(|mail| parse_mail(&mail)).transpose()? },
     };
-    Ok(Web { php, prerender, prerender_max, pages, functions, line })
+    let title = rd.str_opt("title")?.map(str::to_string);
+    if title.as_ref().is_some_and(|title| title.is_empty() || title.len() > 256 || title.chars().any(char::is_control)) {
+        return Err(rd.fail("sdt-toml-value", "title", "title is 1 to 256 bytes of text without control characters"));
+    }
+    let icon = rd.str_opt("icon")?.map(str::to_string);
+    if let Some(icon) = icon.as_ref().filter(|icon| !icon.starts_with('/') || icon.ends_with('/') || icon.len() > 2048 || icon.contains(['?', '#', '\\', '*']) || icon.chars().any(char::is_control)) {
+        return Err(rd.fail("sdt-toml-value", "icon", format!("icon = {icon:?} is the path of a file of the site (example: icon = \"/icon.png\")")));
+    }
+    let languages = rd.strs_opt("languages", 64, 35)?.unwrap_or_default();
+    for (at, language) in languages.iter().enumerate() {
+        if !language_tag(language) {
+            return Err(rd.fail("sdt-toml-value", "languages", format!("{language:?} in languages is no language tag (example: languages = [\"en\", \"de-AT\"])")));
+        }
+        if languages[..at].contains(language) {
+            return Err(rd.fail("sdt-toml-value", "languages", format!("{language} is written twice in languages")));
+        }
+    }
+    let app = matches!(site.str_opt("kind")?, Some("client-run"));
+    Ok(Web { app, php, title, icon, languages, prerender, prerender_max, pages, functions, line })
 }
 
-/// What the keys of this file ask of the rest: rendered pages need an app, and PHP keys need a PHP site.
+/// What the keys of this file ask of the rest: rendered pages need a program, and PHP keys need a PHP site.
 ///
 /// # Errors
 ///
@@ -967,11 +1046,36 @@ pub(crate) fn check(meta: &SiteMeta, root: &Rd<'_>) -> Result<()> {
     let Some(Value::Table(site)) = root.table.get("site") else { return Ok(()) };
     let Some(Value::Table(table)) = site.get("web") else { return Ok(()) };
     let rd = Rd { table, label: "[site.web]".to_string() };
-    let word = meta.site.kind.word();
-    if meta.site.kind != Kind::Wasix {
-        for key in ["php", "prerender", "prerender_max", "pages", "server_functions"] {
-            if rd.has(key) {
-                return Err(rd.fail("sdt-toml-kind", key, format!("{key} is for a site with an app on the server, and this one is {word}: remove it, or set kind = \"php\"")));
+    let kind = meta.site.kind;
+    if kind != Kind::Wasix {
+        let keys: &[&str] = if kind == Kind::ClientRun { &["php", "server_functions"] } else { &["php", "prerender", "prerender_max", "pages", "server_functions"] };
+        if let Some(key) = keys.iter().find(|key| rd.has(key)) {
+            let word = if kind == Kind::ClientRun { "an app that runs in the browser" } else { "files only" };
+            return Err(rd.fail("sdt-toml-kind", key, format!("{key} is for a site with a program on the server, and this one is {word}: remove it, or set kind = \"php\"")));
+        }
+        for (at, rule) in web.pages.iter().enumerate() {
+            let here = |key: &str, why: &str| {
+                let row = match table.get("pages") {
+                    Some(Value::Arr(rows)) => rows.get(at),
+                    _ => None,
+                };
+                let line = match row {
+                    Some(Value::Table(row)) => row.entry(key).map_or(row.line, |entry| entry.line),
+                    _ => 0,
+                };
+                problem("sdt-toml-kind", &format!("[[site.web.pages]] {}", at + 1), line, why)
+            };
+            if matches!(rule.render, Some(Render::Every(_))) {
+                return Err(here("render", "the pages of an app are rendered when it is packed: write render = \"deploy\", or leave render out. A time needs the program on the server"));
+            }
+            if rule.on_write.is_some() {
+                return Err(here("on_write", "the pages of an app are rendered when it is packed, so on_write has no meaning here: remove it"));
+            }
+            if rule.runs.is_some() {
+                return Err(here("runs", "an app runs in the browser: runs is for a PHP site, remove it"));
+            }
+            if matches!(rule.pick, Some(Pick::Sitemap | Pick::Links)) {
+                return Err(here("from", "the pages of an app are rendered when it is packed: name them (example: paths = [\"/user/1\"])"));
             }
         }
         return Ok(());
@@ -984,7 +1088,7 @@ pub(crate) fn check(meta: &SiteMeta, root: &Rd<'_>) -> Result<()> {
         return Ok(());
     }
     if let Some(at) = web.pages.iter().position(|rule| rule.runs.is_some()) {
-        return Err(rd.fail("sdt-toml-kind", "pages", format!("rule {} of pages says where PHP runs, and this site is no PHP site: remove runs, or set kind = \"php\"", at + 1)));
+        return Err(rd.fail("sdt-toml-kind", "pages", format!("pages[{at}] says where PHP runs, and this site is no PHP site: remove runs, or set kind = \"php\"")));
     }
     if !web.functions.is_empty() {
         return Err(rd.fail("sdt-toml-kind", "server_functions", "server functions are PHP: set kind = \"php\""));
