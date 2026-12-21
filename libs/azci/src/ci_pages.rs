@@ -69,6 +69,11 @@ pub fn deploy_of(job: &Job) -> Option<Deploy> {
     })
 }
 
+/// The actions of GitHub's pages that a run with `--pages-to` does itself. Without it a job that has them is left to GitHub.
+pub fn serves(action: &str) -> bool {
+    ["actions/upload-pages-artifact", "actions/configure-pages", "actions/deploy-pages"].contains(&action)
+}
+
 /// The files that `actions/upload-pages-artifact` takes: the name of the artifact and the folder.
 pub fn upload_of(with: &std::collections::BTreeMap<String, String>) -> (String, Vec<String>) {
     let text = |key: &str, default: &str| with.get(key).map(|v| v.trim()).filter(|v| !v.is_empty()).unwrap_or(default).to_string();

@@ -1460,6 +1460,10 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, r
             let given = d.kind == crate::ready::Ask::Secret && options.wanted.names.contains(&d.what);
             !(given && workflow.jobs.iter().filter(|j| j.key == d.job).all(|j| ci_secrets::read_by(j).contains(&d.what)))
         });
+        // with a place for the pages, the actions that prepare them are served here
+        if options.pages_to.is_some() {
+            report.findings.retain(|f| !(f.kind == check::Need::Action && ci_pages::serves(&f.what)));
+        }
         let verdicts = verdict::judge(&workflow, &report, &table, &catalogue, None);
         entries.extend(entries_of(file, &workflow, &report, &verdicts, &catalogue, &listing));
         if let Some((cache, run_info)) = step_cache.as_mut() {
