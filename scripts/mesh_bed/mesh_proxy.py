@@ -10,7 +10,7 @@ import shutil
 import threading
 import time
 
-from common import BED, HTTPS, LO, NODES, OWNER, PEER, SSH_HOME, Load, ask, cut, faults, main, must, on, say, sh, ssh_args, until, visitor_tls, words
+from common import BED, HTTPS, LO, NODES, OWNER, PEER, SSH_HOME, Load, ask, cut, faults, main, calm, must, on, say, sh, ssh_args, until, visitor_tls, words
 
 AZ = os.path.join(BED, "bin", "azproxy-owner")
 NEW, OLD = os.path.join(BED, "bin", "azproxy"), os.path.join(BED, "bin", "azproxy-old")
@@ -71,6 +71,12 @@ def deploy(host, version, *where, extra=""):
     """Puts a version whose page says `mesh vN` on servers, live for everybody."""
     code, out = az("deploy", page(host, version, extra), "--site", host, "--version", str(version), "--percent", "100", *(where or ("--network", "bed")), may_fail=True)
     return code, out
+
+
+def cert_all(host, crt, key):
+    """The certificate on every server: `cert --network` is for ACME only, so a file goes to one after the other."""
+    for n in NODES:
+        az("cert", "--proxy", n, "--site", host, "--cert", crt, "--key", key)
 
 
 def tls():
@@ -151,7 +157,7 @@ def fresh():
     code, out = deploy(MAIN, v)
     assert code == 0, out[-500:]
     crt, key = certificate(MAIN)
-    az("cert", "--network", "bed", "--site", MAIN, "--cert", crt, "--key", key)
+    cert_all(MAIN, crt, key)
     assert until(lambda: serves(MAIN, v), 60) is not None, f"after the setup: {state(MAIN)}"
     return v
 
@@ -195,6 +201,7 @@ def t_join(rows):
                 assert code == 0, out[-400:]
                 crt, key = certificate(MAIN)
                 az("cert", "--proxy", n, "--site", MAIN, "--cert", crt, "--key", key)
+        hint = next((l.strip() for l in out.splitlines() if "cert" in l.lower()), "install says nothing about it")
         same = until(lambda: len(set(lists().values())) == 1, 90)
         held = lists()
         ends.append(held["n1"][1])
@@ -203,7 +210,7 @@ def t_join(rows):
         rows.add(f"the page of the network comes to a server that joins ({' '.join(order)})", f"version {v} on all", json.dumps(got), all(g == f"version {v}" for g in got.values()))
         t = tls()
         first = {n: ask(n, MAIN, t) for n in order}
-        rows.add(f"a server that joins answers HTTPS for the site ({' '.join(order)})", "the page, or a line that names the command for the certificate", json.dumps(first), "NOTE")
+        rows.add(f"a server that joins answers HTTPS for the site ({' '.join(order)})", "the page, or a line that names the command for the certificate", json.dumps(first) + f"; install says: {hint[:250]}", all(v.startswith("mesh v") for v in first.values()) or "azproxy cert" in hint)
     rows.add("the order does not matter", "the same members at the end", " / ".join(" ".join(e) for e in ends), len(set(ends)) == 1)
 
 
@@ -250,8 +257,11 @@ def t_cert(rows):
     want = sh(["openssl", "x509", "-noout", "-serial", "-in", crt])[1].strip()
     t0 = time.monotonic()
     code, out = az("cert", "--network", "bed", "--site", MAIN, "--cert", crt, "--key", key, may_fail=True)
+    rows.add("one command gives a certificate file to the network", "exit 0", f"exit {code}: {out.strip()[:200]}", code == 0)
+    if code != 0:
+        cert_all(MAIN, crt, key)
     when = until(lambda: all(shown(n) == want for n in NODES), 60)
-    rows.add("a certificate given to the network is served by all", "all, without a restart", f"exit {code}, all after {when} s (from the command: {time.monotonic() - t0:.1f} s)", when is not None)
+    rows.add("a certificate given to the network is served by all", "all, without a restart", f"all after {when} s (from the command: {time.monotonic() - t0:.1f} s)", when is not None)
     crt, key = certificate(MAIN)
     want = sh(["openssl", "x509", "-noout", "-serial", "-in", crt])[1].strip()
     az("cert", "--proxy", "n1", "--site", MAIN, "--cert", crt, "--key", key)
@@ -260,7 +270,8 @@ def t_cert(rows):
     rows.add("certificates by ACME across three servers", "one server orders, any answers", "not run: the proof needs port 80, and a user without root has none here (smoke-acme.sh does it with two addresses of one runner)", "NOT RUN")
 
 
-def loaded(seconds, steps, rate=40, patience=2.0, nodes=NODES):
+def loaded(seconds, steps, rate=10, patience=2.0, nodes=NODES):
+    calm()
     load = Load(MAIN, tls(), rate, patience, nodes)
     asyncio.run(load.run(seconds, steps))
     return load
@@ -270,16 +281,12 @@ def t_kill(rows):
     """kill -9 of a proxy under load."""
     fresh()
     base = loaded(15, ())
-    rows.add("three servers, no fault, 40 visitors a second", "none lost", words(base.sum()) + f", by server {base.sum()['by']}", base.sum()["lost"] == 0)
-    must("n2", "systemctl --user show -p MainPID --value " + UNIT)
-    since = must("n2", "date '+%F %T'").strip()
-    load = loaded(40, [(10, lambda: on("n2", f"kill -9 $(systemctl --user show -p MainPID --value {UNIT})"))])
-    s = load.sum(10)
-    back = [d for d in load.done if d[3] == "n2" and d[0] - load.t0 > 10.2]
+    rows.add("three servers, no fault, 10 visitors a second", "none lost", words(base.sum()) + f", by server {base.sum()['by']}", base.sum()["lost"] == 0)
+    load = loaded(25, [(8, lambda: on("n2", f"kill -9 $(systemctl --user show -p MainPID --value {UNIT})"))])
+    s = load.sum(8)
     rows.add("kill -9 of n2 under load: visitors with three addresses", "none lost", words(s), s["lost"] == 0)
-    rows.add("the killed server comes back by itself", "within 10 s", f"answers again {back[0][0] - load.t0 - 10:.1f} s after the kill" if back else "never in 30 s", bool(back) and back[0][0] - load.t0 - 10 < 10)
-    one = Load(MAIN, tls(), 20, 2.0, ["n2"])
-    asyncio.run(one.run(25, [(5, lambda: on("n2", f"kill -9 $(systemctl --user show -p MainPID --value {UNIT})"))]))
+    one = Load(MAIN, tls(), 5, 2.0, ["n2"])
+    asyncio.run(one.run(20, [(5, lambda: on("n2", f"kill -9 $(systemctl --user show -p MainPID --value {UNIT})"))]))
     s = one.sum(5)
     rows.add("the same for visitors that know one address only", "lost while it is down", words(s), "NOTE")
 
@@ -287,9 +294,14 @@ def t_kill(rows):
 def t_stall(rows):
     """The network of a server stops: its packets are dropped, connections stay open."""
     fresh()
-    load = loaded(50, [(10, lambda: cut(("n1", "n2"), ("n1", "n3"))), (30, lambda: faults())])
-    calm, broken, after = load.sum(0, 9), load.sum(10, 29), load.sum(33)
-    rows.add("n1 gets no packet for 20 s: visitors at n3 with three addresses", "none lost, the wait is one timeout of the visitor (2 s)", f"before {words(calm)}; during {words(broken)}; after {words(after)}", broken["lost"] == 0 and after["lost"] == 0)
+    load = loaded(35, [(5, lambda: cut(("n1", "n2"), ("n1", "n3"))), (20, lambda: faults())])
+    before, broken, after = load.sum(0, 4.5), load.sum(6, 19), load.sum(23)
+    rows.add("n1 gets no packet for 15 s: visitors at n3 with three addresses", "none lost, the wait is one timeout of the visitor (2 s)", f"before {words(before)}; during {words(broken)}; after {words(after)}", broken["lost"] == 0 and after["lost"] == 0)
+
+
+def t_silent(rows):
+    """A member that gets and gives no packet, and one that is killed, with no load."""
+    fresh()
     v = next_version(MAIN)
     cut(("n1", "n2"), ("n1", "n3"))
     code, out = deploy(MAIN, v, "--proxy", "n2")
@@ -298,6 +310,12 @@ def t_stall(rows):
     faults()
     when, _ = when_each(MAIN, f"mesh v{v}", ["n1"], 60)
     rows.add("the server is reachable again", f"it has the new version within {POLL * 1.2 + 12:.0f} s", f"{when['n1']} s", when["n1"] is not None and when["n1"] <= POLL * 1.2 + 12)
+    t0 = time.monotonic()
+    must("n2", f"kill -9 $(systemctl --user show -p MainPID --value {UNIT})")
+    t = tls()
+    went = until(lambda: ask("n2", MAIN, t) == "down", 5, 0.1)
+    came = until(lambda: ask("n2", MAIN, t) == f"mesh v{v}", 60, 0.1)
+    rows.add("a proxy ended with kill -9 comes back by itself", "within 10 s, same version", f"down seen after {went} s, serves again {round(time.monotonic() - t0, 1)} s after the kill" if came is not None else "not in 60 s", came is not None and time.monotonic() - t0 <= 10)
 
 
 def t_split(rows):
@@ -452,8 +470,8 @@ def t_clock(rows):
     ok = until(lambda: len(set(lists().values())) == 1 and lists()["n1"][0] > before, 60)
     rows.add("a new signed list with clocks 10 minutes apart", "all take it", f"serial {before} -> {lists()['n1'][0]}, all after {ok} s", ok is not None)
     crt, key = certificate(MAIN)
-    code, out = az("cert", "--network", "bed", "--site", MAIN, "--cert", crt, "--key", key, may_fail=True)
-    rows.add("a certificate made this minute, on a server five minutes behind", "taken, or a sentence that names the clock", f"exit {code}: {' / '.join(l.strip() for l in out.splitlines() if 'n1' in l)[:300]}", "NOTE")
+    code, out = az("cert", "--proxy", "n1", "--site", MAIN, "--cert", crt, "--key", key, may_fail=True)
+    rows.add("a certificate made this minute, on a server five minutes behind", "taken, or a sentence that names the clock", f"exit {code}: {' / '.join(l.strip() for l in out.splitlines())[-300:]}", "NOTE")
     code, out = az("rollback", "--site", MAIN, "--network", "bed", may_fail=True)
     rows.add("a signed rollback with clocks apart", "all three roll back", f"exit {code}: {state(MAIN)}", len(set(state(MAIN).values())) == 1 and code == 0)
     for n in ("n1", "n3"):
@@ -462,6 +480,7 @@ def t_clock(rows):
 
 def t_many(rows, count=200):
     """200 sites."""
+    calm()
     fresh()
     hosts = [f"s{i:03}.mesh-bed.test" for i in range(count)]
     t0 = time.monotonic()
@@ -495,7 +514,7 @@ def t_many(rows, count=200):
     rows.add(f"a member returns with all {count} sites one version behind", "all sites new in one round", f"n3 (never off) had all {n3} s after the last deploy; n2 had all {n2} s after its start; behind now: n2 {behind('n2')}, n3 {behind('n3')}", n2 is not None and n3 is not None)
 
 
-TESTS = {"join": t_join, "push": t_push, "cert": t_cert, "kill": t_kill, "stall": t_stall, "split": t_split, "return": t_return, "remove": t_remove, "strangers": t_strangers, "old": t_old, "clock": t_clock, "many": t_many}
+TESTS = {"join": t_join, "push": t_push, "cert": t_cert, "kill": t_kill, "silent": t_silent, "stall": t_stall, "split": t_split, "return": t_return, "remove": t_remove, "strangers": t_strangers, "old": t_old, "clock": t_clock, "many": t_many}
 
 if __name__ == "__main__":
     os.makedirs(SITES, exist_ok=True)

@@ -11,7 +11,7 @@ import ssl
 import time
 
 import mesh_proxy as proxy
-from common import BED, HTTPS, LO, NODES, OWNER, cut, faults, main, must, on, sh, ssh_args, until, visitor_tls
+from common import BED, HTTPS, LO, NODES, OWNER, calm, cut, faults, main, must, on, sh, ssh_args, until, visitor_tls
 
 HOST = "app.mesh-bed.test"
 RUNNER = "mesh-bed-azrun"
@@ -98,7 +98,7 @@ def fresh():
         code, out = proxy.az("deploy", site(v), "--site", HOST, "--version", str(v), "--percent", "100", "--network", "bed", may_fail=True)
         assert code == 0, out[-500:]
         crt, key = proxy.certificate(HOST)
-        proxy.az("cert", "--network", "bed", "--site", HOST, "--cert", crt, "--key", key)
+        proxy.cert_all(HOST, crt, key)
     took = until(lambda: all(ask(n, "/work?id=0&n=1")[0] == 200 for n in NODES), 90, 1)
     assert took is not None, str({n: ask(n, "/work?id=0&n=1") for n in NODES})
 
@@ -138,6 +138,7 @@ def ask(node, path, method="GET", body=b"", timeout=10.0):
 def visitors(seconds, rate, nodes, steps=(), rounds=60000, posts=0.3, retry=True):
     """Visitors at a steady rate, a share of them with a POST. A GET takes the next address when one does not answer; a POST never does
     (a browser asks the person first), so each POST is sent once. Returns the numbers, with what the servers wrote down."""
+    calm()
     mark = f"{int(time.time() * 1000)}"
     sent = []
 
@@ -210,16 +211,16 @@ def t_balance(rows):
     for n in ("n2", "n3"):
         runner(n, "stop")
     time.sleep(12)
-    alone = visitors(20, 25, ["n1"])
+    alone = visitors(15, 10, ["n1"])
     for n in ("n2", "n3"):
         runner(n)
     until(lambda: all(ask(n, "/work?id=0&n=1")[0] == 200 for n in NODES), 60, 1)
     time.sleep(12)
-    three = visitors(20, 25, ["n1"])
-    rows.add("25 requests a second to n1 alone, n1 the only one with a runner", "the measure to compare with", words(alone), "NOTE")
+    three = visitors(15, 10, ["n1"])
+    rows.add("10 requests a second to n1 alone, n1 the only one with a runner", "the measure to compare with", words(alone), "NOTE")
     others = three["ran_on"]["n2"] + three["ran_on"]["n3"]
     rows.add("the same with three runners: n1 passes a part on", "n2 and n3 run a part, p99 not worse, none lost, none twice", words(three), others > 0 and three["lost_get"] + three["lost_post"] + three["post_twice"] == 0)
-    s = visitors(20, 25, list(NODES))
+    s = visitors(15, 10, list(NODES))
     rows.add("visitors at all three", "none lost, none twice", words(s), s["lost_get"] + s["lost_post"] + s["post_twice"] == 0)
 
 
@@ -228,7 +229,7 @@ def t_runner(rows):
     fresh()
     runner("n1", "stop")
     took = until(lambda: ask("n1", "/work?id=0&n=1")[0] == 200, 30)
-    s = visitors(15, 15, ["n1"])
+    s = visitors(12, 8, ["n1"])
     static = ask("n1", "/static.txt")
     runner("n1")
     rows.add("n1 has no runner: app requests are passed on, files are its own", "none lost", f"answers again after {took} s; {words(s)}; static {static}", took is not None and s["lost_get"] + s["lost_post"] + s["post_twice"] == 0 and static[0] == 200)
@@ -237,12 +238,12 @@ def t_runner(rows):
 def t_kill(rows):
     """A server dies under load; then only its app runner."""
     fresh()
-    s = visitors(40, 20, list(NODES), [(10, lambda: on("n2", f"systemctl --user kill -s KILL {RUNNER} & kill -9 $(systemctl --user show -p MainPID --value {proxy.UNIT}); wait"))])
+    s = visitors(25, 8, list(NODES), [(10, lambda: on("n2", f"systemctl --user kill -s KILL {RUNNER} & kill -9 $(systemctl --user show -p MainPID --value {proxy.UNIT}); wait"))])
     rows.add("kill -9 of azproxy and azrun of n2, visitors at all three", "no GET lost, no POST twice; a POST that was under way may fail", words(s), s["lost_get"] == 0 and s["post_twice"] == 0)
     runner("n2")
     until(lambda: ask("n2", "/work?id=0&n=1")[0] == 200, 60)
     time.sleep(20)
-    s = visitors(40, 20, ["n1"], [(10, lambda: on("n2", f"systemctl --user kill -s KILL {RUNNER} & kill -9 $(systemctl --user show -p MainPID --value {proxy.UNIT}); wait"))], rounds=200000)
+    s = visitors(25, 8, ["n1"], [(10, lambda: on("n2", f"systemctl --user kill -s KILL {RUNNER} & kill -9 $(systemctl --user show -p MainPID --value {proxy.UNIT}); wait"))], rounds=200000)
     rows.add("the same, all visitors at n1, which passes requests on to n2", "the visitors of n1 lose no GET, no POST runs twice", words(s), s["lost_get"] == 0 and s["post_twice"] == 0)
     runner("n2")
 
@@ -250,7 +251,7 @@ def t_kill(rows):
 def t_stall(rows):
     """The network of a server stops while requests are passed to it."""
     fresh()
-    s = visitors(50, 20, ["n1"], [(10, lambda: cut(("n1", "n2"), ("n2", "n3"))), (30, lambda: faults())], rounds=200000)
+    s = visitors(45, 8, ["n1"], [(10, lambda: cut(("n1", "n2"), ("n2", "n3"))), (30, lambda: faults())], rounds=200000)
     rows.add("no packet passes to n2 for 20 s, visitors at n1", "no GET lost, no POST twice", words(s), s["lost_get"] == 0 and s["post_twice"] == 0)
 
 

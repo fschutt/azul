@@ -4,7 +4,9 @@
 #
 #   bash bed.sh build SHA [azproxy|azci|all]   the programs, on the build host (build.sh)
 #   bash bed.sh up SHA10                       folders, keys, the wire (link.py) and an sshd of the bed on each server; the programs on n3
-#   bash bed.sh run SUITE [TEST...]            SUITE is proxy, app, azci or mail: mesh_SUITE.py on n3; results in ~/mesh-bed/results
+#   bash bed.sh run SUITE [TEST...]            SUITE is proxy, app or azci: mesh_SUITE.py on n3, detached; results in ~/mesh-bed/results
+#   bash bed.sh wait [N]                       up to N times 10 seconds, until the suite has ended
+#   bash bed.sh announce MESH.md "WHAT"        before a test with load: the line in MESH.md, and the permission for an hour
 #   bash bed.sh table FILE                     the result rows of all suites, fetched, as a table in FILE
 #   bash bed.sh down                           everything away: services, folders, ports; then it looks whether something is left
 #
@@ -65,6 +67,7 @@ AllowAgentForwarding no
 AllowStreamLocalForwarding no
 X11Forwarding no
 PermitTunnel no
+Subsystem sftp internal-sftp
 MaxStartups 100
 MaxSessions 100
 C
@@ -94,20 +97,20 @@ down() {
   on "$CTL" "cd ~/$B 2>/dev/null && test -f mesh_app.py && python3 -B mesh_app.py clean" || true
   on "$CTL" "cd ~/$B 2>/dev/null && test -f mesh_azci.py && python3 -B mesh_azci.py clean" || true
   mkdir -p "$HERE/../../target/mesh-bed"; scp -qr "$CTL:$B/results" "$HERE/../../target/mesh-bed/" 2>/dev/null || true
-  for h in "${HOSTS[@]}"; do
-    on "$h" "export XDG_RUNTIME_DIR=/run/user/\$(id -u); systemctl --user stop 'mesh-bed-*' 2>/dev/null; sleep 1; systemctl --user reset-failed 'mesh-bed-*' 2>/dev/null; rm -rf ~/$B
-      printf '%s: ' \$(hostname); ss -Hltnu | grep -E ':28[0-9]{3} |127\.0\.1\.[123]' || echo 'no port of the bed is open'
-      ls -d ~/$B /run/user/\$(id -u)/systemd/user/azproxy-meshbed* 2>/dev/null || true
-      systemctl --user list-units --plain --no-legend 'mesh-bed-*' azproxy-meshbed.service"
-  done
+  for h in "${HOSTS[@]}"; do on "$h" bash -s < "$HERE/down_host.sh"; done
 }
 
 case ${1:-} in
   build) scp -q "$HERE/build.sh" "$CTL:warm/mesh/build.sh"; on "$CTL" "bash ~/warm/mesh/build.sh ${2:?SHA} ${3:-all} > ~/warm/mesh/build.out 2>&1; tail -n 12 ~/warm/mesh/build.out" ;;
   up) up "${2:-}" ;;
   push) scp -q "$HERE"/*.py "$HERE"/*.c "$CTL:$B/" ;;
-  run) scp -q "$HERE"/*.py "$CTL:$B/"; on "$CTL" "cd ~/$B && python3 -B mesh_${2:?suite}.py ${*:3}" ;;
+  run) # one suite at a time, detached on n3: a lost connection does not stop it, and nothing runs on this computer
+    scp -q "$HERE"/*.py "$HERE"/*.c "$CTL:$B/"
+    on "$CTL" "export XDG_RUNTIME_DIR=/run/user/\$(id -u); systemd-run --user --quiet --collect --unit=mesh-bed-suite -p RuntimeMaxSec=3h -p WorkingDirectory=/home/azbuild/$B -p StandardOutput=append:/home/azbuild/$B/results/${2:?suite}.log -p StandardError=append:/home/azbuild/$B/results/$2.log /usr/bin/python3 -B mesh_$2.py ${*:3}" ;;
+  wait) on "$CTL" "export XDG_RUNTIME_DIR=/run/user/\$(id -u); for i in \$(seq ${2:-10}); do systemctl --user is-active -q mesh-bed-suite || { echo ended; break; }; sleep 10; done" ;;
+  announce) # a load test says so before it starts: a line in MESH.md, and the permission for one hour
+    printf '%s load test announced: %s\n' "$(date '+%F %H:%M')" "${3:?what}" >> "${2:?MESH.md}"; on "$CTL" "date +%s > ~/$B/announced" ;;
   table) on "$CTL" "cd ~/$B && python3 -B rows.py results" > "${2:?file}" ;;
   down) down ;;
-  *) sed -n '2,11p' "$0"; exit 2 ;;
+  *) sed -n '2,13p' "$0"; exit 2 ;;
 esac

@@ -48,16 +48,16 @@ def network(node):
 
 
 def members(node):
-    d = network(node)
-    return (d.get("epoch"), tuple(sorted(m.get("name", "?") for m in d.get("machines", []))))
+    d = network(node).get("network") or {}
+    return (d.get("epoch"), tuple(sorted(m["name"] for m in d.get("machine_list", []))))
 
 
 def join(node, through, accept=True, wrong=False):
     """`node` asks `through`; the request is accepted with the code that the joining machine shows. (seconds, text)"""
     me = network(through)
-    ident = next(m["id"] for m in me["machines"] if m.get("this_machine") or m.get("name") == through)
+    ident = me["this_machine"]["id"]
     t0 = time.monotonic()
-    must(node, ENV + REPO + f"rm -f ~/join.log; (azci join bed --at {ident}@{IPS[through]}:{UDP} --id {me['id']} --name {node} < /dev/null > ~/join.log 2>&1; echo EXIT $? >> ~/join.log) > /dev/null 2>&1 &")
+    must(node, ENV + REPO + f"rm -f ~/join.log; (azci join bed --at {ident}@{IPS[through]}:{UDP} --id {me['network']['id']} --name {node} < /dev/null > ~/join.log 2>&1; echo EXIT $? >> ~/join.log) > /dev/null 2>&1 &")
     code = None
 
     def shown():
@@ -77,7 +77,7 @@ def join(node, through, accept=True, wrong=False):
         c, out = azci(through, "node " + verb, 60)
         said.append(f"{verb.split()[0]}: exit {c}: {out.strip().splitlines()[0][:150] if out.strip() else ''}")
     if accept == "ask":
-        founder = next(m["name"] for m in me["machines"] if m.get("role") == "founder")
+        founder = next(m["name"] for m in me["network"]["machine_list"] if m.get("role") == "founder")
         until(lambda: f'"{node}"' in azci(founder, "node requests", 60)[1], 30, 0.5)
         c, out = azci(founder, f"node accept {node} {code}", 60)
         said.append(f"accept on {founder}: exit {c}")
@@ -247,7 +247,7 @@ def t_leader(rows):
     clean_one = "n3"
     on(clean_one, ENV + "azci leave")
     took, said = join("n3", "n2", accept=True)
-    rows.add("a machine joins while the maker of the network is off", "a member accepts it", f"{took} s; {said[:350]}", "n3" in members("n2")[1] and network("n3").get("network") == "bed" or "Joined" in said)
+    rows.add("a machine joins while the maker of the network is off", "a member accepts it", f"{took} s; {said[:350]}", "n3" in members("n2")[1] or "Joined" in said)
     listener("n1")
 
 

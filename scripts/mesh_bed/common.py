@@ -66,6 +66,22 @@ def cut(*pairs):
     faults(**by)
 
 
+class NotNow(Exception):
+    """A test with load may not start now."""
+
+
+def calm():
+    """Load tests only when the servers are calm, and announced (`bed.sh announce`) less than an hour ago. The visitors of the bed go to
+    the proxies of the bed, never to a live site; n1 and n2 share their machines with live sites, so these must be calm too."""
+    path = os.path.join(BED, "announced")
+    if not os.path.exists(path) or time.time() - float(open(path).read()) > 3600:
+        raise NotNow("not announced: bed.sh announce MESH.md \"WHAT\"")
+    for node in NODES:
+        load, cores = must(node, "cut -d' ' -f1 /proc/loadavg; nproc").split()
+        if float(load) > int(cores) / 2:
+            raise NotNow(f"{node} is busy: load {load} on {cores} cores")
+
+
 class Rows:
     """The result rows of a suite: one JSON line each, in results/SUITE.jsonl. A test that runs again replaces its rows."""
 
@@ -106,6 +122,8 @@ def main(suite, tests, clean):
         say("==", name)
         try:
             tests[name](rows)
+        except NotNow as e:
+            rows.add("a test with load", "vps3 calm, announced", str(e), "NOT RUN")
         except Exception as e:  # a test that breaks is a row, and the next one still runs
             bad += 1
             rows.add("the test ran to its end", "yes", f"{type(e).__name__}: {str(e)[:500]}", "BROKEN")
