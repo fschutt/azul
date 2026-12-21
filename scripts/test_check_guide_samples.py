@@ -22,19 +22,27 @@ class Blocks(unittest.TestCase):
         self.assertNotEqual(c.key("p.md", "a"), c.key("p.md", "b"))
 
 
+def verdict(*errors):
+    return c.answer(list(errors))[0]
+
+
 class Answers(unittest.TestCase):
     def test_no_error_is_ok_and_warnings_do_not_count(self):
-        self.assertEqual(c.answer([]), "ok")
-        self.assertEqual(c.answer([{"level": "warning", "message": "x", "code": None, "spans": []}]), "ok")
+        self.assertEqual(verdict(), "ok")
+        self.assertEqual(verdict({"level": "warning", "message": "x", "code": None, "spans": []}), "ok")
 
-    def test_a_name_of_the_reader_is_a_fragment(self):
-        self.assertEqual(c.answer([error("E0425"), error(None, message="aborting due to 1 previous error")]), "fragment")
+    def test_a_name_or_a_file_of_the_reader_is_a_fragment(self):
+        self.assertEqual(verdict(error("E0425"), error(None, message="aborting due to 1 previous error")), "fragment")
+        self.assertEqual(verdict(error(None, message="couldn't read `en.ftl`")), "fragment")
+
+    def test_what_the_parser_refuses_is_a_listing(self):
+        self.assertEqual(verdict(error(None, message="free function without a body"), error("E0425")), "listing")
 
     def test_a_method_or_an_import_the_api_lacks_is_broken(self):
-        self.assertEqual(c.answer([error("E0599")]), "broken")
-        self.assertEqual(c.answer([error("E0432", "use azul::misc::Pdf;")]), "broken")
-        self.assertEqual(c.answer([error("E0433", "use azul::nothing::Pdf;")]), "broken")
-        self.assertEqual(c.answer([error("E0425"), error("E0063")]), "broken")
+        self.assertEqual(verdict(error("E0599")), "broken")
+        self.assertEqual(verdict(error("E0432", "use azul::misc::Pdf;")), "broken")
+        self.assertEqual(verdict(error("E0433", "use azul::nothing::Pdf;")), "broken")
+        self.assertEqual(c.answer([error("E0425"), error("E0063", message="missing field")]), ("broken", "missing field"))
 
 
 if __name__ == "__main__":
