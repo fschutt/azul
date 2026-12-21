@@ -1,8 +1,8 @@
 //! The facade of the Sync SDK.
 //!
-//! It is what libazul's storage module is made of: six handles (`SyncClient`, `StorageDrive`,
-//! `StorageSpace`, `SyncFolder`, `StorageCancel`, `StorageLog`) and plain data around them, all
-//! `repr(C)`. The engine (azlin-storage, azlin-cloud-kit) stays Rust behind the handles. This crate
+//! It is what libazul's storage module is made of: seven handles (`SyncClient`, `StorageDrive`,
+//! `StorageSpace`, `SyncFolder`, `StorageCancel`, `StorageLog`, `StorageSharedLink`) and plain data around them, all
+//! `repr(C)`. The engine (azlin-storage, azlin-cloud-kit, azlin-space-kit) stays Rust behind the handles. This crate
 //! converts at the edge: an engine type goes in, a type of `types` comes out.
 //!
 //! Rules the crate keeps:
@@ -46,6 +46,8 @@ pub mod handles;
 mod inner;
 pub mod limits;
 #[cfg(feature = "engine")]
+pub mod link;
+#[cfg(feature = "engine")]
 pub mod seams;
 #[cfg(feature = "engine")]
 pub mod space;
@@ -53,9 +55,12 @@ pub mod types;
 
 #[cfg(feature = "engine")]
 pub use folder::EventSink;
-pub use handles::{StorageCancel, StorageDrive, StorageLog, StorageSpace, SyncClient, SyncFolder};
+pub use handles::{StorageCancel, StorageDrive, StorageLog, StorageSharedLink, StorageSpace, SyncClient, SyncFolder};
 #[cfg(feature = "engine")]
 pub use seams::Seams;
+/// What a host writes a keyring of its own with ([`Seams::with_system_keyring`]).
+#[cfg(feature = "engine")]
+pub use azul_storage::keyring::{KeyringError, KeyringStore, Protection};
 pub use callbacks::*;
 pub use types::*;
 
@@ -66,7 +71,7 @@ mod stub {
     use azul_css::{corety::OptionString, AzString, StringVec, U8Vec};
 
     use crate::{
-        handles::{StorageCancel, StorageDrive, StorageLog, StorageSpace, SyncClient, SyncFolder},
+        handles::{StorageCancel, StorageDrive, StorageLog, StorageSharedLink, StorageSpace, SyncClient, SyncFolder},
         types::*,
     };
 
@@ -79,6 +84,11 @@ mod stub {
         pub fn create_space(&self, _name: AzString) -> Result<StorageSpace, SyncError> { no_engine() }
         pub fn list_spaces(&self) -> Result<StringVec, SyncError> { no_engine() }
         pub fn invite(&self) -> Result<AzString, SyncError> { no_engine() }
+        pub fn invite_member(&self, _name: AzString) -> Result<AzString, SyncError> { no_engine() }
+        pub fn remove_member(&self, _name: AzString) -> Result<(), SyncError> { no_engine() }
+        pub fn create_recovery_code(&self, _old_code: OptionString) -> Result<AzString, SyncError> { no_engine() }
+        pub fn open_link(&self, _url: AzString, _password: OptionString, _agree_to_log: bool) -> Result<StorageSharedLink, SyncError> { no_engine() }
+        pub fn ask_for_link(&self, _url: AzString) -> Result<(), SyncError> { no_engine() }
         pub fn info(&self) -> Result<StorageAccountInfo, SyncError> { no_engine() }
         pub fn lockdown(&self) -> Result<(), SyncError> { no_engine() }
         pub fn lockdown_cancel(&self, _recovery_code: AzString) -> Result<(), SyncError> { no_engine() }
@@ -92,6 +102,20 @@ mod stub {
 
     impl StorageLog {
         pub fn append(&self, _line: AzString) -> Result<(), SyncError> { no_engine() }
+        pub fn read(&self, _from: u64, _count: u32) -> Result<StorageLogLineVec, SyncError> { no_engine() }
+    }
+
+    impl StorageSharedLink {
+        pub fn title(&self) -> AzString { AzString::from(String::new()) }
+        pub fn message(&self) -> AzString { AzString::from(String::new()) }
+        pub fn watermark(&self) -> AzString { AzString::from(String::new()) }
+        pub fn preview_only(&self) -> bool { false }
+        pub fn allow_reshare(&self) -> bool { false }
+        pub fn takes_files(&self) -> bool { false }
+        pub fn files(&self) -> StorageObjectInfoVec { StorageObjectInfoVec::from_const_slice(&[]) }
+        pub fn get(&self, _name: AzString) -> Result<StorageBytes, SyncError> { no_engine() }
+        pub fn get_file(&self, _name: AzString, _local_path: AzString) -> Result<StorageGetReport, SyncError> { no_engine() }
+        pub fn put_file(&self, _local_path: AzString, _name: AzString) -> Result<(), SyncError> { no_engine() }
     }
 
     impl StorageSpace {
@@ -114,6 +138,9 @@ mod stub {
         pub fn restore_version(&self, _path: AzString, _version_id: AzString) -> Result<StorageObjectInfo, SyncError> { no_engine() }
         pub fn restore_as_of(&self, _path: AzString, _time: i64) -> Result<StorageObjectInfo, SyncError> { no_engine() }
         pub fn create_link(&self, _path: AzString, _access: StorageLinkAccess) -> Result<StorageLink, SyncError> { no_engine() }
+        pub fn create_link_with(&self, _path: AzString, _options: StorageLinkOptions) -> Result<StorageLink, SyncError> { no_engine() }
+        pub fn approve_link(&self, _id: AzString, _member: AzString) -> Result<(), SyncError> { no_engine() }
+        pub fn members(&self) -> Result<StorageSpaceMemberVec, SyncError> { no_engine() }
         pub fn links(&self) -> Result<StorageLinkVec, SyncError> { no_engine() }
         pub fn revoke_link(&self, _id: AzString) -> Result<(), SyncError> { no_engine() }
         pub fn open_log(&self, _name: AzString) -> Result<StorageLog, SyncError> { no_engine() }

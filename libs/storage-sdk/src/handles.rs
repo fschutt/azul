@@ -1,10 +1,10 @@
-//! The six handles: `{ ptr, run_destructor }` over a reference-counted engine value.
+//! The seven handles: `{ ptr, run_destructor }` over a reference-counted engine value.
 //!
 //! A clone shares the value. The last drop frees it. A default handle holds nothing and every
 //! call on it answers an error, so a handle that was not made is never a crash. This is the shape
 //! of `Db` in libazul. The structs and their `Clone`, `Default` and `Drop` are written out, one
 //! after the other, because the tool that reads this crate for the C API does not read the
-//! output of a macro. What the six share (the reference count, `wrap`, `inner`, `share`) is in
+//! output of a macro. What the seven share (the reference count, `wrap`, `inner`, `share`) is in
 //! `handle.rs`.
 //!
 //! The methods of each handle are in the module of its name (`client`, `drive`, `space`,
@@ -152,7 +152,8 @@ handle_helpers!(StorageSpace, SpaceInner);
 
 impl_result!(StorageSpace, SyncError, ResultStorageSpaceSyncError, copy = false, clone = false, [Debug, Clone]);
 
-/// An append-only log in a space. Planned: `open_log` answers `Unsupported` in version 1.
+/// A log of a space: lines that are only added, in one order for every member. Open it with
+/// `open_log`.
 #[repr(C)]
 #[derive(Debug)]
 pub struct StorageLog {
@@ -195,10 +196,51 @@ handle_helpers!(StorageLog, LogInner);
 
 impl_result!(StorageLog, SyncError, ResultStorageLogSyncError, copy = false, clone = false, [Debug, Clone]);
 
+/// A link that was opened: its files, to read and to download. Open it with `open_link`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct StorageSharedLink {
+    /// The engine value, as an `Arc` turned into a pointer. Null for a default handle.
+    pub ptr: *mut c_void,
+    /// Whether dropping this handle gives up its share of the value.
+    pub run_destructor: bool,
+}
+
+// The engine value is only used through `&self` and keeps its own locks.
+unsafe impl Send for StorageSharedLink {}
+unsafe impl Sync for StorageSharedLink {}
+
+impl Clone for StorageSharedLink {
+    fn clone(&self) -> Self {
+        // SAFETY: `ptr` is null or came from `Arc::into_raw` of a `SharedLinkInner`.
+        unsafe { clone_share::<SharedLinkInner>(self.ptr) };
+        StorageSharedLink { ptr: self.ptr, run_destructor: !self.ptr.is_null() }
+    }
+}
+
+impl Default for StorageSharedLink {
+    fn default() -> Self {
+        StorageSharedLink { ptr: core::ptr::null_mut(), run_destructor: false }
+    }
+}
+
+impl Drop for StorageSharedLink {
+    fn drop(&mut self) {
+        if self.run_destructor {
+            // SAFETY: balances the `into_raw` or the increment that made this share.
+            unsafe { drop_share::<SharedLinkInner>(self.ptr) };
+        }
+        self.ptr = core::ptr::null_mut();
+        self.run_destructor = false;
+    }
+}
+
+handle_helpers!(StorageSharedLink, SharedLinkInner);
+
+impl_result!(StorageSharedLink, SyncError, ResultStorageSharedLinkSyncError, copy = false, clone = false, [Debug, Clone]);
+
 /// A folder on this computer paired with a folder of a space. `sync_now` runs one pass and
-/// blocks until it is done. `start` runs passes in the background until `stop`. The files
-/// are kept in the space in the sync engine's layout: `list` and `get` do not show them by
-/// name; another synced folder of the same path does.
+/// blocks until it is done. `start` runs passes in the background until `stop`.
 #[repr(C)]
 #[derive(Debug)]
 pub struct SyncFolder {

@@ -1,41 +1,50 @@
-//! `SyncClient`: the connection to the storage service, and the spaces behind it.
+//! `SyncClient`: the connection to an account, its members and its spaces.
 
 use std::{path::PathBuf, sync::Arc};
 
-use azul_css::{AzString, StringVec};
+use azlin_space_kit::{Host, LinkDesk, Service, SharedLink, Visitor};
+use azul_core::json::OptionI64;
+use azul_css::{corety::OptionString, AzString, StringVec};
+use azul_storage::LocalDrive;
 
 use crate::{
-    backend::{check_space_name, Backend, FolderBackend},
+    backend::{self, check_space_name},
     convert::strings,
+    handles::{StorageSharedLink, StorageSpace, SyncClient},
     limits,
     seams::Seams,
-    handles::{StorageSpace, SyncClient},
     types::{StorageAccountInfo, SyncError, SyncErrorKind},
 };
 
 pub(crate) struct ClientInner {
     pub(crate) seams: Seams,
-    backend: Arc<dyn Backend>,
+    pub(crate) service: Service,
+    /// The folder that stands in for the service.
+    root: PathBuf,
 }
-
 
 /// The folder a `folder:` service names.
 fn folder_of(service: &str) -> Option<PathBuf> {
     service.strip_prefix("folder:").filter(|p| !p.is_empty()).map(PathBuf::from)
 }
 
+fn string(text: &str) -> AzString {
+    AzString::from(text.to_string())
+}
+
+/// An error of a call on an account. A device that was removed has to join again: `SignInAgain`.
+pub(crate) fn of_service(service: &Service, error: azul_storage::DriveError) -> SyncError {
+    let denied = matches!(error, azul_storage::DriveError::Denied { .. });
+    let mut out = SyncError::from(error);
+    if denied && service.info().is_ok_and(|info| !info.active && !info.locked_down) {
+        out.kind = SyncErrorKind::SignInAgain;
+    }
+    out
+}
+
 impl SyncClient {
-    /// Connects to `service` with `login`, with the host's `seams`.
-    ///
-    /// A service is a host name, or `folder:<path>` for a folder that stands in for it. A host
-    /// name needs the network seam, which this build does not have yet: the call answers
-    /// `Unsupported` and says so.
-    ///
-    /// # Errors
-    ///
-    /// `LimitExceeded` for a text over its cap, `InvalidConfig` for an empty service or login,
-    /// `Unsupported` for a service this build cannot reach.
-    pub fn connect_with(seams: Seams, service: &str, login: &str) -> Result<SyncClient, SyncError> {
+    /// The folder `service` stands for, or the error of a service this build cannot reach.
+    fn root_of(seams: &Seams, service: &str, login: &str) -> Result<PathBuf, SyncError> {
         limits::text("the service", service, limits::LOGIN_BYTES_MAX)?;
         limits::text("the login", login, limits::LOGIN_BYTES_MAX)?;
         if service.trim().is_empty() || login.trim().is_empty() {
@@ -44,74 +53,126 @@ impl SyncClient {
                 "a service and a login are needed",
             ));
         }
-        let root = folder_of(service).or_else(|| seams.service_folder.clone());
-        match root {
-            Some(root) => Ok(SyncClient::wrap(ClientInner {
-                seams,
-                backend: Arc::new(FolderBackend::new(root)),
-            })),
-            None => Err(SyncError::new(
+        folder_of(service).or_else(|| seams.service_folder.clone()).ok_or_else(|| {
+            SyncError::new(
                 SyncErrorKind::Unsupported,
                 format!("this build cannot reach {service} yet: the sign-in is not wired in"),
-            )),
-        }
+            )
+        })
     }
 
-    /// Joins an account with the code another device made with `invite`.
+    /// Connects to `service` with `login`, with the host's `seams`.
+    ///
+    /// A service is a host name, or `folder:<path>` for a folder that stands in for it. On a service
+    /// without an account the first connection makes one, with `login` as the name of its first
+    /// member. Another device joins with a code (`join_with`), and connects with any login from then on: its keys tell who it is.
     ///
     /// # Errors
     ///
-    /// As `connect_with`; and `InvalidConfig` for a code that is not a join code.
+    /// `LimitExceeded` for a text over its cap, `InvalidConfig` for an empty service or login,
+    /// `Unsupported` for a service this build cannot reach, `Locked` for an account this device has
+    /// not joined, `Corrupt` for a service that shows an older state than this device has seen.
+    pub fn connect_with(seams: Seams, service: &str, login: &str) -> Result<SyncClient, SyncError> {
+        let root = SyncClient::root_of(&seams, service, login)?;
+        let host = backend::folder_host(&seams, &root)?;
+        let service = Service::connect(host, login)?;
+        Ok(SyncClient::wrap(ClientInner { seams, service, root }))
+    }
+
+    /// Joins an account with the code another device made with `invite` or `invite_member`.
+    ///
+    /// # Errors
+    ///
+    /// As `connect_with`; `InvalidConfig` for a code that is not a join code, `Denied` for one that
+    /// was used or has expired.
     pub fn join_with(seams: Seams, service: &str, join_code: &str) -> Result<SyncClient, SyncError> {
         limits::text("the join code", join_code, limits::LOGIN_BYTES_MAX)?;
-        azcloud_kit::JoinCode::decode(join_code).map_err(|e| {
-            SyncError::new(SyncErrorKind::InvalidConfig, format!("this is not a join code: {e}"))
-        })?;
-        SyncClient::connect_with(seams, service, join_code)
+        if !Service::is_join_code(join_code) {
+            return Err(SyncError::new(SyncErrorKind::InvalidConfig, "this is not a join code"));
+        }
+        let root = SyncClient::root_of(&seams, service, "join")?;
+        let host: Host = backend::folder_host(&seams, &root)?;
+        let service = Service::join(host, join_code)?;
+        Ok(SyncClient::wrap(ClientInner { seams, service, root }))
     }
 
     fn parts(&self) -> Result<&ClientInner, SyncError> {
         self.inner().ok_or_else(|| SyncError::empty_handle("client"))
     }
 
+    fn space(&self, name: &AzString, create: bool) -> Result<StorageSpace, SyncError> {
+        let inner = self.parts()?;
+        check_space_name(name.as_str())?;
+        backend::refuse_plain_space(&inner.root, name.as_str())?;
+        let made = match inner.service.space(name.as_str(), create) {
+            // Another device made the space in this moment.
+            Err(azul_storage::DriveError::Conflict { .. }) if create => inner.service.space(name.as_str(), false),
+            other => other,
+        };
+        let space = made.map_err(|e| of_service(&inner.service, e))?;
+        Ok(StorageSpace::of_kit(Arc::new(space), inner.service.clone(), inner.seams.clone()))
+    }
+
     /// Opens the space `name`.
     ///
     /// # Errors
     ///
-    /// `NotFound` when there is no such space, `InvalidName` for a name that is not one word.
+    /// `NotFound` when there is no such space for this member, `InvalidName` for a name that is not
+    /// one word.
     pub fn open_space(&self, name: AzString) -> Result<StorageSpace, SyncError> {
-        let inner = self.parts()?;
-        let drive = inner.backend.space(name.as_str(), false)?;
-        Ok(StorageSpace::over(drive, name.as_str(), inner.seams.clone()))
+        self.space(&name, false)
     }
 
     /// Makes the space `name`, or opens it when it exists.
     ///
     /// # Errors
     ///
-    /// `InvalidName` for a name that is not one word, and what the service says.
+    /// `InvalidName` for a name that is not one word, `Denied` for a member that is no owner of the
+    /// account, and what the service says.
     pub fn create_space(&self, name: AzString) -> Result<StorageSpace, SyncError> {
-        let inner = self.parts()?;
-        let drive = inner.backend.space(name.as_str(), true)?;
-        Ok(StorageSpace::over(drive, name.as_str(), inner.seams.clone()))
+        self.space(&name, true)
     }
 
-    /// The names of the spaces.
+    /// The names of the spaces this member has a role in.
     ///
     /// # Errors
     ///
     /// What the service says.
     pub fn list_spaces(&self) -> Result<StringVec, SyncError> {
-        Ok(strings(self.parts()?.backend.spaces()?))
+        let inner = self.parts()?;
+        inner.service.space_names().map(strings).map_err(|e| of_service(&inner.service, e))
     }
 
-    /// A code that lets another device join this account.
+    /// A code that lets one more device of this member join. It works once, for seven days.
     ///
     /// # Errors
     ///
-    /// `Unsupported` for a service that does not invite.
+    /// What the service says.
     pub fn invite(&self) -> Result<AzString, SyncError> {
-        Ok(AzString::from(self.parts()?.backend.invite()?))
+        let inner = self.parts()?;
+        inner.service.invite_device().map(|code| string(&code)).map_err(|e| of_service(&inner.service, e))
+    }
+
+    /// A code for a new member of the account, called `name`. The member sees a space when it has a
+    /// role in it (`StorageSpace.grant`).
+    ///
+    /// # Errors
+    ///
+    /// `Conflict` for a name that is taken, `Denied` for a member that is no owner.
+    pub fn invite_member(&self, name: AzString) -> Result<AzString, SyncError> {
+        let inner = self.parts()?;
+        inner.service.invite_member(name.as_str()).map(|code| string(&code)).map_err(|e| of_service(&inner.service, e))
+    }
+
+    /// Takes the member called `name` out of the account. Its devices are refused, and every space
+    /// it could read gets a new key.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a name that is no member, `Denied` for a member that is no owner.
+    pub fn remove_member(&self, name: AzString) -> Result<(), SyncError> {
+        let inner = self.parts()?;
+        inner.service.remove_member(name.as_str()).map_err(|e| of_service(&inner.service, e))
     }
 
     /// What the account says of itself.
@@ -120,27 +181,80 @@ impl SyncClient {
     ///
     /// What the service says.
     pub fn info(&self) -> Result<StorageAccountInfo, SyncError> {
-        self.parts()?.backend.info()
+        let inner = self.parts()?;
+        let info = inner.service.info()?;
+        Ok(StorageAccountInfo {
+            drive_id: AzString::from(info.account),
+            name: AzString::from(inner.root.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())),
+            tier: string("folder"),
+            bytes_used: 0,
+            bytes_quota: 0,
+            member: AzString::from(info.member),
+            locked_down: info.locked_down,
+        })
+    }
+
+    /// Makes the recovery code of the account: the one thing that cancels a lockdown. It is shown
+    /// once and kept nowhere. `old_code` is the code the account has, to replace it.
+    ///
+    /// # Errors
+    ///
+    /// `Conflict` when the account has a code and `old_code` is none, `Denied` for a wrong one.
+    pub fn create_recovery_code(&self, old_code: OptionString) -> Result<AzString, SyncError> {
+        let inner = self.parts()?;
+        let old = match &old_code {
+            OptionString::Some(code) => {
+                limits::text("the recovery code", code.as_str(), limits::LOGIN_BYTES_MAX)?;
+                Some(code.as_str())
+            }
+            OptionString::None => None,
+        };
+        inner.service.new_recovery_code(old).map(|code| string(&code)).map_err(|e| of_service(&inner.service, e))
     }
 
     /// Locks the account down: every device but this one is refused until the lockdown is
-    /// cancelled with the recovery code.
+    /// cancelled with the recovery code, and every space gets a new key.
     ///
     /// # Errors
     ///
-    /// `Unsupported` for a service that does not lock down.
+    /// `Denied` for an account without a recovery code, `Conflict` while one is on.
     pub fn lockdown(&self) -> Result<(), SyncError> {
-        self.parts()?.backend.lockdown()
+        let inner = self.parts()?;
+        inner.service.lockdown().map_err(|e| of_service(&inner.service, e))
     }
 
-    /// Cancels a lockdown with the recovery code.
+    /// Cancels a lockdown with the recovery code. Works on a device the lockdown refuses.
     ///
     /// # Errors
     ///
-    /// `Unsupported` for a service that does not lock down.
+    /// `InvalidConfig` for a text that is no recovery code, `Denied` for another account's.
     pub fn lockdown_cancel(&self, recovery_code: AzString) -> Result<(), SyncError> {
         limits::text("the recovery code", recovery_code.as_str(), limits::LOGIN_BYTES_MAX)?;
-        self.parts()?.backend.lockdown_cancel(recovery_code.as_str())
+        Ok(self.parts()?.service.lockdown_cancel(recovery_code.as_str())?)
+    }
+
+    /// Opens a link as this member. `password` is the one the link asks for. `agree_to_log` says
+    /// that you know that the maker of the link may see that you opened it.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidConfig` for a text that is no link, `NotFound` for a link that is not there, `Denied`
+    /// with the reason for a link that does not open for this member.
+    pub fn open_link(&self, url: AzString, password: OptionString, agree_to_log: bool) -> Result<StorageSharedLink, SyncError> {
+        let inner = self.parts()?;
+        open_link(&inner.seams, Some(&inner.service), &url, &password, agree_to_log)
+    }
+
+    /// Asks the maker of a link with the audience `Approval` for access. When it approved,
+    /// `open_link` opens the link.
+    ///
+    /// # Errors
+    ///
+    /// `Conflict` for a link of another audience, `NotFound` for a link that is not there.
+    pub fn ask_for_link(&self, url: AzString) -> Result<(), SyncError> {
+        let inner = self.parts()?;
+        let desk = desk_of(&url)?;
+        SharedLink::ask(&desk, url.as_str(), &inner.service).map_err(|e| of_service(&inner.service, e))
     }
 
     /// Checks a space name without a client.
@@ -150,5 +264,47 @@ impl SyncClient {
     /// `InvalidName` for a name that is not one word.
     pub fn check_space_name(name: &str) -> Result<(), SyncError> {
         check_space_name(name)
+    }
+}
+
+/// The service that serves a link.
+fn desk_of(url: &AzString) -> Result<LinkDesk, SyncError> {
+    limits::text("the link", url.as_str(), limits::LINK_BYTES_MAX)?;
+    let address = url.as_str().trim().split('#').next().unwrap_or_default();
+    let base = address.rsplit_once("/l/").map_or("", |(base, _)| base);
+    match folder_of(base) {
+        Some(root) if root.is_dir() => Ok(LinkDesk::new(Arc::new(LocalDrive::new(root)))),
+        Some(_) => Err(SyncError::new(SyncErrorKind::NotFound, "the folder of this link is not there")),
+        None if base.is_empty() => Err(SyncError::new(SyncErrorKind::InvalidConfig, "this is not a link")),
+        None => Err(SyncError::unsupported(&format!("a link of {base}"))),
+    }
+}
+
+pub(crate) fn open_link(
+    seams: &Seams,
+    service: Option<&Service>,
+    url: &AzString,
+    password: &OptionString,
+    agree_to_log: bool,
+) -> Result<StorageSharedLink, SyncError> {
+    let desk = desk_of(url)?;
+    let password = match password {
+        OptionString::Some(text) => {
+            limits::text("the password", text.as_str(), limits::LOGIN_BYTES_MAX)?;
+            Some(text.as_str())
+        }
+        OptionString::None => None,
+    };
+    let visitor = Visitor { service, password, device: crate::link::device_token(seams)?, log_ok: agree_to_log };
+    Ok(StorageSharedLink::over(SharedLink::open(desk, url.as_str(), &visitor)?))
+}
+
+/// A time of the types as seconds since 1970. A time before that is a mistake.
+pub(crate) fn seconds(what: &str, time: &OptionI64) -> Result<Option<u64>, SyncError> {
+    match time {
+        OptionI64::None => Ok(None),
+        OptionI64::Some(t) => u64::try_from(*t)
+            .map(Some)
+            .map_err(|_| SyncError::new(SyncErrorKind::InvalidConfig, format!("{what} is before 1970"))),
     }
 }

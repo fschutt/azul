@@ -1,43 +1,209 @@
 //! `StorageSpace`: a drive and a prefix. Every storage verb of the command line `azdrive` is a
 //! method of it.
 //!
-//! In version 1 a space is the files below one folder of a drive. Members, roles and logs come
-//! with the service's space model; their methods answer `Unsupported` and say so.
+//! There are two kinds. A space of an account (`SyncClient.create_space`) is encrypted, has members
+//! with roles, keeps versions, and makes links and logs: it is a space of azlin-space-kit. A part of a
+//! drive (`StorageDrive.space`) is the files below one folder, as they are: the calls that need an
+//! account answer `Unsupported` there and say so.
 
 use std::{path::Path, sync::Arc};
 
+use azlin_space_kit::{Audience, LinkInfo, LinkSettings, Notify, Role, Service, Space};
 use azul_css::{corety::OptionString, AzString, U8Vec};
 use azul_storage::{
+    crypto::Zeroizing,
     verbs::{self, Control, GetOptions, PutOptions},
     ByteRange, Drive, ListRequest,
 };
 
 use crate::{
-    handles::{StorageCancel, StorageLog, StorageSpace, SyncFolder},
+    client::{of_service, seconds},
     convert::{objects, strings},
+    handles::{StorageCancel, StorageLog, StorageSpace, SyncFolder},
     limits,
     seams::Seams,
     types::*,
 };
 
+/// What holds the files of a space.
+#[derive(Clone)]
+pub(crate) enum Holder {
+    /// A folder of a drive.
+    Plain(Arc<dyn Drive>),
+    /// A space of an account.
+    Kit { space: Arc<Space>, service: Service },
+}
+
 pub(crate) struct SpaceInner {
-    pub(crate) drive: Arc<dyn Drive>,
+    pub(crate) holder: Holder,
     pub(crate) name: String,
     pub(crate) seams: Seams,
 }
 
+impl Holder {
+    /// The drive as this member may use it now.
+    pub(crate) fn drive(&self) -> Result<Arc<dyn Drive>, SyncError> {
+        match self {
+            Holder::Plain(drive) => Ok(Arc::clone(drive)),
+            Holder::Kit { space, service } => space.drive().map_err(|e| of_service(service, e)),
+        }
+    }
+}
 
-pub(crate) struct LogInner;
+impl SpaceInner {
+    fn drive(&self) -> Result<Arc<dyn Drive>, SyncError> {
+        self.holder.drive()
+    }
+
+    /// The space of an account, or `Unsupported` for a part of a drive.
+    fn kit(&self, what: &str) -> Result<(&Space, &Service), SyncError> {
+        match &self.holder {
+            Holder::Kit { space, service } => Ok((space, service)),
+            Holder::Plain(_) => Err(SyncError::new(
+                SyncErrorKind::Unsupported,
+                format!("{what} needs a space of an account: this one is a folder of a drive (open it with SyncClient)"),
+            )),
+        }
+    }
+
+    /// Runs a call of the kit on this space.
+    fn on_kit<T>(&self, what: &str, call: impl FnOnce(&Space) -> azlin_space_kit::Result<T>) -> Result<T, SyncError> {
+        let (space, service) = self.kit(what)?;
+        call(space).map_err(|e| of_service(service, e))
+    }
+}
+
+pub(crate) struct LogInner {
+    space: Arc<Space>,
+    service: Service,
+    name: String,
+}
 
 impl StorageLog {
-    /// Appends a line to the log.
+    fn parts(&self) -> Result<&LogInner, SyncError> {
+        self.inner().ok_or_else(|| SyncError::empty_handle("log"))
+    }
+
+    /// Adds a line to the end of the log. Lines of several devices have one order for everybody.
     ///
     /// # Errors
     ///
-    /// Always `Unsupported` in version 1.
+    /// `LimitExceeded` for a line of more than 64 KiB, `Denied` for a viewer and for the log
+    /// `audit`.
     pub fn append(&self, line: AzString) -> Result<(), SyncError> {
-        let _ = line;
-        Err(SyncError::unsupported("a log"))
+        let log = self.parts()?;
+        limits::text("a line of a log", line.as_str(), limits::LOG_LINE_BYTES_MAX)?;
+        log.space
+            .log(&log.name)
+            .and_then(|l| l.append(line.as_str()))
+            .map(|_| ())
+            .map_err(|e| of_service(&log.service, e))
+    }
+
+    /// The lines from the number `from` on (the first line is 1), at most `count` of them. An
+    /// empty list is the end of the log.
+    ///
+    /// # Errors
+    ///
+    /// `Corrupt` for a line that was changed after it was written, `LimitExceeded` for more than
+    /// 10,000 lines.
+    pub fn read(&self, from: u64, count: u32) -> Result<StorageLogLineVec, SyncError> {
+        let log = self.parts()?;
+        if count > limits::LOG_LINES_MAX {
+            return Err(SyncError::limit(format!("{count} lines is over the {} one call gives", limits::LOG_LINES_MAX)));
+        }
+        let lines = log
+            .space
+            .log(&log.name)
+            .and_then(|l| l.read(from, count as usize))
+            .map_err(|e| of_service(&log.service, e))?;
+        Ok(lines
+            .into_iter()
+            .map(|line| StorageLogLine {
+                number: line.number,
+                time: i64::try_from(line.at).unwrap_or(i64::MAX),
+                member: AzString::from(line.by),
+                text: AzString::from(line.text),
+            })
+            .collect::<Vec<_>>()
+            .into())
+    }
+}
+
+fn role_of(role: StorageSpaceRole) -> Role {
+    match role {
+        StorageSpaceRole::Viewer => Role::Viewer,
+        StorageSpaceRole::Editor => Role::Editor,
+        StorageSpaceRole::Manager => Role::Manager,
+        StorageSpaceRole::Uploader => Role::Uploader,
+    }
+}
+
+fn of_role(role: Role) -> StorageSpaceRole {
+    match role {
+        Role::Viewer => StorageSpaceRole::Viewer,
+        Role::Editor => StorageSpaceRole::Editor,
+        Role::Manager => StorageSpaceRole::Manager,
+        Role::Uploader => StorageSpaceRole::Uploader,
+    }
+}
+
+fn optional(text: &OptionString) -> Option<String> {
+    match text {
+        OptionString::Some(text) => Some(text.as_str().to_string()),
+        OptionString::None => None,
+    }
+}
+
+/// The options of a link in the words of the kit. 0 stands for "no limit".
+fn settings_of(options: &StorageLinkOptions) -> Result<LinkSettings, SyncError> {
+    let people = options.people.as_ref();
+    limits::count("the people of the link", people.len(), limits::PATHS_MAX)?;
+    let audience = match options.audience {
+        StorageLinkAudience::Anyone => Audience::Anyone,
+        StorageLinkAudience::SignedIn => Audience::SignedIn,
+        StorageLinkAudience::SpaceMembers => Audience::SpaceMembers,
+        StorageLinkAudience::People => Audience::People(people.iter().map(|p| p.as_str().to_string()).collect()),
+        StorageLinkAudience::Approval => Audience::Approval,
+    };
+    if !people.is_empty() && options.audience != StorageLinkAudience::People {
+        return Err(SyncError::new(SyncErrorKind::InvalidConfig, "the names of people go with the audience People"));
+    }
+    Ok(LinkSettings {
+        audience,
+        password: optional(&options.password).map(Zeroizing::new),
+        write: options.access == StorageLinkAccess::ReadWrite,
+        not_before: seconds("the beginning of the link", &options.not_before)?,
+        expires_at: seconds("the end of the link", &options.expires)?,
+        expires_after_open: (options.expires_after_open_seconds > 0).then_some(options.expires_after_open_seconds),
+        idle_expiry: (options.idle_seconds > 0).then_some(options.idle_seconds),
+        one_time: options.one_time,
+        max_downloads: (options.max_downloads > 0).then_some(options.max_downloads),
+        max_bytes: (options.max_bytes > 0).then_some(options.max_bytes),
+        max_devices: (options.max_devices > 0).then_some(options.max_devices),
+        preview_only: options.preview_only,
+        allow_reshare: options.allow_reshare,
+        watermark: options.watermark,
+        notify: match options.notify {
+            StorageLinkNotify::Never => Notify::Never,
+            StorageLinkNotify::FirstOpen => Notify::FirstOpen,
+            StorageLinkNotify::EveryOpen => Notify::EveryOpen,
+        },
+        open_log: options.open_log,
+        title: optional(&options.title),
+        message: optional(&options.message),
+    })
+}
+
+fn link_of(link: LinkInfo) -> StorageLink {
+    StorageLink {
+        id: AzString::from(link.id),
+        url: AzString::from(link.url.to_string()),
+        access: if link.write { StorageLinkAccess::ReadWrite } else { StorageLinkAccess::ReadOnly },
+        expires: crate::error::time(link.expires_at),
+        created_by: AzString::from(link.by),
+        downloads: link.downloads,
+        waiting: strings(link.waiting),
     }
 }
 
@@ -52,7 +218,13 @@ impl StorageSpace {
     /// A space over an engine drive. For the host's own glue and for `StorageDrive.space`.
     #[must_use]
     pub fn over(drive: Arc<dyn Drive>, name: &str, seams: Seams) -> StorageSpace {
-        StorageSpace::wrap(SpaceInner { drive, name: name.to_string(), seams })
+        StorageSpace::wrap(SpaceInner { holder: Holder::Plain(drive), name: name.to_string(), seams })
+    }
+
+    /// A space of an account.
+    pub(crate) fn of_kit(space: Arc<Space>, service: Service, seams: Seams) -> StorageSpace {
+        let name = space.name().to_string();
+        StorageSpace::wrap(SpaceInner { holder: Holder::Kit { space, service }, name, seams })
     }
 
     fn parts(&self) -> Result<&SpaceInner, SyncError> {
@@ -98,7 +270,7 @@ impl StorageSpace {
             },
         };
         let report = verbs::put_file(
-            parts.drive.as_ref(),
+            parts.drive()?.as_ref(),
             Path::new(local_path.as_str()),
             path.as_str(),
             &options,
@@ -121,7 +293,7 @@ impl StorageSpace {
     pub fn put(&self, path: AzString, data: U8Vec) -> Result<StorageObjectInfo, SyncError> {
         let parts = self.parts()?;
         limits::space_path("the path", path.as_str())?;
-        let report = verbs::put_bytes(parts.drive.as_ref(), path.as_str(), data.as_ref(), &PutOptions::default())?;
+        let report = verbs::put_bytes(parts.drive()?.as_ref(), path.as_str(), data.as_ref(), &PutOptions::default())?;
         Ok(StorageObjectInfo {
             path: AzString::from(report.path),
             size: report.bytes,
@@ -140,7 +312,7 @@ impl StorageSpace {
     pub fn get(&self, path: AzString) -> Result<StorageBytes, SyncError> {
         let parts = self.parts()?;
         limits::space_path("the path", path.as_str())?;
-        let bytes = verbs::get_bytes(parts.drive.as_ref(), path.as_str(), None)?;
+        let bytes = verbs::get_bytes(parts.drive()?.as_ref(), path.as_str(), None)?;
         Ok(StorageBytes { size: bytes.len() as u64, data: bytes.into() })
     }
 
@@ -155,7 +327,7 @@ impl StorageSpace {
         limits::space_path("the path", path.as_str())?;
         limits::local_path("the local path", local_path.as_str())?;
         let report = verbs::get_file(
-            parts.drive.as_ref(),
+            parts.drive()?.as_ref(),
             path.as_str(),
             Path::new(local_path.as_str()),
             &GetOptions::default(),
@@ -185,7 +357,7 @@ impl StorageSpace {
                 format!("\"{}\" is a folder: a range is read from a file", path.as_str()),
             ));
         }
-        let size = parts.drive.head(path.as_str())?.size;
+        let size = parts.drive()?.head(path.as_str())?.size;
         if offset > size || (offset == size && size > 0) {
             return Err(SyncError::new(
                 SyncErrorKind::InvalidRange,
@@ -203,7 +375,7 @@ impl StorageSpace {
         let bytes = if wanted == 0 {
             Vec::new()
         } else {
-            parts.drive.get_range(path.as_str(), ByteRange::new(offset, Some(end - 1)))?
+            parts.drive()?.get_range(path.as_str(), ByteRange::new(offset, Some(end - 1)))?
         };
         Ok(StorageBytes { size: bytes.len() as u64, data: bytes.into() })
     }
@@ -216,7 +388,7 @@ impl StorageSpace {
     pub fn head(&self, path: AzString) -> Result<StorageObjectInfo, SyncError> {
         let parts = self.parts()?;
         limits::space_path("the path", path.as_str())?;
-        Ok(verbs::head(parts.drive.as_ref(), path.as_str())?.into())
+        Ok(verbs::head(parts.drive()?.as_ref(), path.as_str())?.into())
     }
 
     /// Every file below `prefix`, at any depth. At most a million entries: a bigger listing
@@ -228,7 +400,7 @@ impl StorageSpace {
     pub fn list(&self, prefix: AzString) -> Result<StorageObjectInfoVec, SyncError> {
         let parts = self.parts()?;
         limits::space_path("the prefix", prefix.as_str())?;
-        let listing = verbs::list(parts.drive.as_ref(), prefix.as_str(), true, limits::LIST_ENTRIES_MAX)?;
+        let listing = verbs::list(parts.drive()?.as_ref(), prefix.as_str(), true, limits::LIST_ENTRIES_MAX)?;
         if listing.truncated {
             return Err(SyncError::limit(format!(
                 "there are more than {} files below \"{}\"; read them page by page with list_page",
@@ -236,7 +408,8 @@ impl StorageSpace {
                 prefix.as_str()
             )));
         }
-        Ok(objects(listing.entries))
+        // An encrypted space lists its folders as entries of their own: a list is of files.
+        Ok(objects(listing.entries.into_iter().filter(|entry| !entry.path.ends_with('/')).collect()))
     }
 
     /// One page of the folders and files directly below `prefix`. `continuation` is the `next` of
@@ -261,7 +434,7 @@ impl StorageSpace {
         if max_keys > 0 {
             request.max_keys = max_keys.min(10_000);
         }
-        Ok(parts.drive.list(&request)?.into())
+        Ok(parts.drive()?.list(&request)?.into())
     }
 
     /// Deletes the file at `path`.
@@ -278,7 +451,7 @@ impl StorageSpace {
                 format!("\"{}\" is a folder: use delete_folder", path.as_str()),
             ));
         }
-        verbs::remove(parts.drive.as_ref(), path.as_str(), false, &Control::none())?;
+        verbs::remove(parts.drive()?.as_ref(), path.as_str(), false, &Control::none())?;
         Ok(())
     }
 
@@ -298,7 +471,7 @@ impl StorageSpace {
             ));
         }
         let folder = if path.as_str().ends_with('/') { path.as_str().to_string() } else { format!("{}/", path.as_str()) };
-        let report = verbs::remove(parts.drive.as_ref(), &folder, true, &Control::none())?;
+        let report = verbs::remove(parts.drive()?.as_ref(), &folder, true, &Control::none())?;
         let failed = report.failed.into_iter().map(|f| format!("{}: {}", f.path, f.message)).collect();
         Ok(StorageRemoveReport { removed: report.removed, failed: strings(failed) })
     }
@@ -330,7 +503,7 @@ impl StorageSpace {
         let parts = self.parts()?;
         limits::space_path("the first path", from.as_str())?;
         limits::space_path("the second path", to.as_str())?;
-        Ok(call(parts.drive.as_ref(), from.as_str(), to.as_str())?)
+        Ok(call(parts.drive()?.as_ref(), from.as_str(), to.as_str())?)
     }
 
     /// Makes the folder `path`.
@@ -342,109 +515,195 @@ impl StorageSpace {
         let parts = self.parts()?;
         limits::space_path("the path", path.as_str())?;
         let folder = if path.as_str().ends_with('/') { path.as_str().to_string() } else { format!("{}/", path.as_str()) };
-        Ok(parts.drive.create_folder(&folder)?)
+        Ok(parts.drive()?.create_folder(&folder)?)
     }
 
-    /// The stored versions of the file at `path`, newest first.
+    /// The stored versions of the file at `path`, newest first, and its deletes. The file need not
+    /// exist now.
     ///
     /// # Errors
     ///
-    /// `Unsupported` for a space whose drive keeps no versions.
+    /// `NotFound` for a path that was never a file here, `Unsupported` for a space that is a folder
+    /// of a drive.
     pub fn versions(&self, path: AzString) -> Result<StorageFileVersionVec, SyncError> {
-        self.parts()?;
+        let parts = self.parts()?;
         limits::space_path("the path", path.as_str())?;
-        Err(SyncError::unsupported("the versions of a file on a drive that keeps none"))
+        let versions = parts.on_kit("a list of versions", |space| space.versions(path.as_str()))?;
+        Ok(versions
+            .into_iter()
+            .map(|v| StorageFileVersion {
+                version_id: AzString::from(v.id),
+                time: v.at,
+                size: v.size,
+                deleted: v.deleted,
+            })
+            .collect::<Vec<_>>()
+            .into())
     }
 
-    /// Puts the version `version_id` of the file at `path` back.
+    /// What a restored path is now.
+    fn restored(&self, path: AzString) -> Result<StorageObjectInfo, SyncError> {
+        if path.as_str().ends_with('/') {
+            return Ok(StorageObjectInfo {
+                path,
+                size: 0,
+                modified: crate::error::time(None),
+                etag: OptionString::None,
+                is_folder: true,
+            });
+        }
+        self.head(path)
+    }
+
+    /// Makes the version `version_id` of the file at `path` the current one. The version it
+    /// replaces stays in the history.
     ///
     /// # Errors
     ///
-    /// `Unsupported` for a space whose drive keeps no versions.
+    /// `NotFound` for an id that is no version of this file, `Denied` for a member that does not
+    /// write, `Unsupported` for a space that is a folder of a drive.
     pub fn restore_version(&self, path: AzString, version_id: AzString) -> Result<StorageObjectInfo, SyncError> {
-        self.parts()?;
+        let parts = self.parts()?;
         limits::space_path("the path", path.as_str())?;
         limits::text("the version id", version_id.as_str(), limits::PATH_BYTES_MAX)?;
-        Err(SyncError::unsupported("restoring a version on a drive that keeps none"))
+        parts.on_kit("restoring a version", |space| space.restore_version(path.as_str(), version_id.as_str()))?;
+        self.restored(path)
     }
 
-    /// Puts the file at `path` back as it was at `time`, Unix seconds.
+    /// Puts the file or the folder (ending in `/`) at `path` back as it was at `time`, Unix
+    /// seconds. In a folder, files made since go. What was there before stays in the history.
     ///
     /// # Errors
     ///
-    /// `Unsupported` for a space whose drive keeps no versions.
+    /// `NotFound` when nothing was there at that time, and as `restore_version`.
     pub fn restore_as_of(&self, path: AzString, time: i64) -> Result<StorageObjectInfo, SyncError> {
-        self.parts()?;
+        let parts = self.parts()?;
         limits::space_path("the path", path.as_str())?;
-        let _ = time;
-        Err(SyncError::unsupported("restoring a time on a drive that keeps no versions"))
+        parts.on_kit("restoring a time", |space| space.restore_as_of(path.as_str(), time))?;
+        self.restored(path)
     }
 
-    /// A link to the file at `path`.
+    /// A link to the file or the folder (ending in `/`) at `path`, for anyone who has it, without
+    /// an end. A folder's link has the files that are in it now.
     ///
     /// # Errors
     ///
-    /// `Unsupported` for a space without an account behind it, and for read-write links.
+    /// `NotFound` for a path that is not there, `Denied` for a member that does not write,
+    /// `Unsupported` for a space that is a folder of a drive.
     pub fn create_link(&self, path: AzString, access: StorageLinkAccess) -> Result<StorageLink, SyncError> {
-        self.parts()?;
+        self.create_link_with(path, StorageLinkOptions::default().with_access(access))
+    }
+
+    /// `create_link` with options: who may open it, a password, an end, limits.
+    ///
+    /// # Errors
+    ///
+    /// As `create_link`; `InvalidConfig` names the options that do not go together.
+    pub fn create_link_with(&self, path: AzString, options: StorageLinkOptions) -> Result<StorageLink, SyncError> {
+        let parts = self.parts()?;
         limits::space_path("the path", path.as_str())?;
-        let _ = access;
-        Err(SyncError::unsupported("a link on a space without an account"))
+        let settings = settings_of(&options)?;
+        parts.on_kit("a link", |space| space.create_link(path.as_str(), &settings)).map(link_of)
     }
 
-    /// The links made for this space.
+    /// The links of this space that have not ended.
     ///
     /// # Errors
     ///
-    /// `Unsupported` for a space without an account behind it.
+    /// As `create_link`.
     pub fn links(&self) -> Result<StorageLinkVec, SyncError> {
-        self.parts()?;
-        Err(SyncError::unsupported("the links of a space without an account"))
+        let links = self.parts()?.on_kit("a list of links", Space::links)?;
+        Ok(links.into_iter().map(link_of).collect::<Vec<_>>().into())
     }
 
-    /// Revokes the link `id`.
+    /// Ends the link `id` at once.
     ///
     /// # Errors
     ///
-    /// `Unsupported`: a link ends by itself when its time is over.
+    /// `NotFound` for an id that is no link of this space, `Denied` for a member that neither made it
+    /// nor manages the space.
     pub fn revoke_link(&self, id: AzString) -> Result<(), SyncError> {
-        let _ = id;
-        Err(SyncError::unsupported("revoking a link"))
+        let parts = self.parts()?;
+        limits::text("the link id", id.as_str(), limits::PATH_BYTES_MAX)?;
+        parts.on_kit("ending a link", |space| space.revoke_link(id.as_str()))
     }
 
-    /// Opens the log `name`. Planned.
+    /// Lets the member `member`, who waits for it, open the link `id`.
     ///
     /// # Errors
     ///
-    /// Always `Unsupported` in version 1.
+    /// `NotFound` for a member that does not wait for this link.
+    pub fn approve_link(&self, id: AzString, member: AzString) -> Result<(), SyncError> {
+        let parts = self.parts()?;
+        limits::text("the link id", id.as_str(), limits::PATH_BYTES_MAX)?;
+        limits::text("the member", member.as_str(), limits::PATH_BYTES_MAX)?;
+        parts.on_kit("approving a link", |space| space.approve(id.as_str(), member.as_str()))
+    }
+
+    /// Opens the log `name`. A log begins with its first line. The log `audit` is written by nobody:
+    /// it says who did what with the members, the keys and the links of the space, for its
+    /// managers.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidConfig` for an empty name, `Denied` for a member that does not read, `Unsupported`
+    /// for a space that is a folder of a drive.
     pub fn open_log(&self, name: AzString) -> Result<StorageLog, SyncError> {
-        let _ = name;
-        Err(SyncError::unsupported("a log"))
+        let parts = self.parts()?;
+        limits::text("the name of the log", name.as_str(), limits::PATH_BYTES_MAX)?;
+        parts.on_kit("a log", |space| space.log(name.as_str()).map(|_| ()))?;
+        let Holder::Kit { space, service } = &parts.holder else {
+            return Err(SyncError::empty_handle("space"));
+        };
+        Ok(StorageLog::wrap(LogInner {
+            space: Arc::clone(space),
+            service: service.clone(),
+            name: name.as_str().to_string(),
+        }))
     }
 
-    /// Gives `principal` the role `role` in this space. Planned.
+    /// The members of the space and their roles.
     ///
     /// # Errors
     ///
-    /// Always `Unsupported` in version 1.
+    /// `Unsupported` for a space that is a folder of a drive.
+    pub fn members(&self) -> Result<StorageSpaceMemberVec, SyncError> {
+        let members = self.parts()?.on_kit("a list of members", Space::members)?;
+        Ok(members
+            .into_iter()
+            .map(|m| StorageSpaceMember { name: AzString::from(m.name), role: of_role(m.role) })
+            .collect::<Vec<_>>()
+            .into())
+    }
+
+    /// Gives the member `principal` of the account the role `role` in this space, in place of the
+    /// one it has.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a name that is no member (`SyncClient.invite_member` makes one), `Denied` for a
+    /// member that does not manage the space and for its last manager.
     pub fn grant(&self, principal: AzString, role: StorageSpaceRole) -> Result<(), SyncError> {
-        let _ = (principal, role);
-        Err(SyncError::unsupported("a grant"))
+        let parts = self.parts()?;
+        limits::text("the member", principal.as_str(), limits::PATH_BYTES_MAX)?;
+        parts.on_kit("a role", |space| space.grant(principal.as_str(), role_of(role)))
     }
 
-    /// Takes the role of `principal` away. Planned.
+    /// Takes the role of the member `principal` away. The space gets a new key: the member reads
+    /// nothing that is written from now on. The links it made here end.
     ///
     /// # Errors
     ///
-    /// Always `Unsupported` in version 1.
+    /// `NotFound` for a member without a role here, and as `grant`.
     pub fn revoke(&self, principal: AzString) -> Result<(), SyncError> {
-        let _ = principal;
-        Err(SyncError::unsupported("a revoke"))
+        let parts = self.parts()?;
+        limits::text("the member", principal.as_str(), limits::PATH_BYTES_MAX)?;
+        parts.on_kit("ending a role", |space| space.revoke(principal.as_str()))
     }
 
-    /// Pairs the folder `local_path` of this device with `path` in the space. In version 1 the
-    /// files of the pairing are kept in the sync engine's own layout, so `list` and `get` do not
-    /// show them under their names.
+    /// Pairs the folder `local_path` of this device with `path` in the space. In a space of an
+    /// account `list` and `get` show the files under their names; in a folder of a drive they are
+    /// kept in the sync engine's own layout.
     ///
     /// # Errors
     ///

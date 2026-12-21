@@ -1,4 +1,4 @@
-//! What the six handles share: the reference count behind `ptr`, and the helper methods.
+//! What the seven handles share: the reference count behind `ptr`, and the helper methods.
 //!
 //! The handles themselves are in `handles.rs`.
 

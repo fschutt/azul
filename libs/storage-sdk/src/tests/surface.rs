@@ -8,8 +8,9 @@ use azul_css::{corety::OptionString, AzString, StringVec, U8Vec};
 use crate::{
     StorageAccountInfo, StorageBytes, StorageCancel, StorageDrive, StorageFileEntryVec,
     StorageFileVersionVec, StorageGetReport, StorageHeldConflictVec, StorageLink, StorageLinkAccess,
-    StorageLinkVec, StorageListPage, StorageLog, StorageObjectInfo, StorageObjectInfoVec,
-    StoragePutOptions, StorageRemoveReport, StorageRetryPolicy, StorageSpace, StorageSpaceRole,
+    StorageLinkOptions, StorageLinkVec, StorageListPage, StorageLog, StorageLogLineVec, StorageObjectInfo, StorageObjectInfoVec,
+    StoragePutOptions, StorageRemoveReport, StorageRetryPolicy, StorageSharedLink,
+    StorageSpace, StorageSpaceMemberVec, StorageSpaceRole,
     StorageSyncConfig, StorageSyncEventResult, StorageSyncReport, StorageVerifyReport, SyncClient,
     SyncError, SyncFolder, SyncMode, SyncProblemVec, SyncResolution, SyncStatus,
 };
@@ -21,6 +22,11 @@ fn every_method_of_the_c_surface_has_its_type() {
     let _: fn(&SyncClient, AzString) -> Result<StorageSpace, SyncError> = SyncClient::create_space;
     let _: fn(&SyncClient) -> Result<StringVec, SyncError> = SyncClient::list_spaces;
     let _: fn(&SyncClient) -> Result<AzString, SyncError> = SyncClient::invite;
+    let _: fn(&SyncClient, AzString) -> Result<AzString, SyncError> = SyncClient::invite_member;
+    let _: fn(&SyncClient, AzString) -> Result<(), SyncError> = SyncClient::remove_member;
+    let _: fn(&SyncClient, OptionString) -> Result<AzString, SyncError> = SyncClient::create_recovery_code;
+    let _: fn(&SyncClient, AzString, OptionString, bool) -> Result<StorageSharedLink, SyncError> = SyncClient::open_link;
+    let _: fn(&SyncClient, AzString) -> Result<(), SyncError> = SyncClient::ask_for_link;
     let _: fn(&SyncClient) -> Result<StorageAccountInfo, SyncError> = SyncClient::info;
     let _: fn(&SyncClient) -> Result<(), SyncError> = SyncClient::lockdown;
     let _: fn(&SyncClient, AzString) -> Result<(), SyncError> = SyncClient::lockdown_cancel;
@@ -28,6 +34,17 @@ fn every_method_of_the_c_surface_has_its_type() {
     let _: fn(&StorageDrive, StorageRetryPolicy) -> StorageDrive = StorageDrive::with_retries;
     let _: fn(&StorageDrive, AzString) -> Result<StorageSpace, SyncError> = StorageDrive::space;
     let _: fn(&StorageLog, AzString) -> Result<(), SyncError> = StorageLog::append;
+    let _: fn(&StorageLog, u64, u32) -> Result<StorageLogLineVec, SyncError> = StorageLog::read;
+    let _: fn(&StorageSharedLink) -> AzString = StorageSharedLink::title;
+    let _: fn(&StorageSharedLink) -> AzString = StorageSharedLink::message;
+    let _: fn(&StorageSharedLink) -> AzString = StorageSharedLink::watermark;
+    let _: fn(&StorageSharedLink) -> bool = StorageSharedLink::preview_only;
+    let _: fn(&StorageSharedLink) -> bool = StorageSharedLink::allow_reshare;
+    let _: fn(&StorageSharedLink) -> bool = StorageSharedLink::takes_files;
+    let _: fn(&StorageSharedLink) -> StorageObjectInfoVec = StorageSharedLink::files;
+    let _: fn(&StorageSharedLink, AzString) -> Result<StorageBytes, SyncError> = StorageSharedLink::get;
+    let _: fn(&StorageSharedLink, AzString, AzString) -> Result<StorageGetReport, SyncError> = StorageSharedLink::get_file;
+    let _: fn(&StorageSharedLink, AzString, AzString) -> Result<(), SyncError> = StorageSharedLink::put_file;
     let _: fn(&StorageSpace) -> AzString = StorageSpace::name;
     let _: fn(&StorageSpace, AzString, AzString) -> Result<StorageObjectInfo, SyncError> = StorageSpace::put_file;
     let _: fn(&StorageSpace, AzString, AzString, StoragePutOptions, StorageCancel) -> Result<StorageObjectInfo, SyncError> = StorageSpace::put_file_with;
@@ -47,6 +64,9 @@ fn every_method_of_the_c_surface_has_its_type() {
     let _: fn(&StorageSpace, AzString, AzString) -> Result<StorageObjectInfo, SyncError> = StorageSpace::restore_version;
     let _: fn(&StorageSpace, AzString, i64) -> Result<StorageObjectInfo, SyncError> = StorageSpace::restore_as_of;
     let _: fn(&StorageSpace, AzString, StorageLinkAccess) -> Result<StorageLink, SyncError> = StorageSpace::create_link;
+    let _: fn(&StorageSpace, AzString, StorageLinkOptions) -> Result<StorageLink, SyncError> = StorageSpace::create_link_with;
+    let _: fn(&StorageSpace, AzString, AzString) -> Result<(), SyncError> = StorageSpace::approve_link;
+    let _: fn(&StorageSpace) -> Result<StorageSpaceMemberVec, SyncError> = StorageSpace::members;
     let _: fn(&StorageSpace) -> Result<StorageLinkVec, SyncError> = StorageSpace::links;
     let _: fn(&StorageSpace, AzString) -> Result<(), SyncError> = StorageSpace::revoke_link;
     let _: fn(&StorageSpace, AzString) -> Result<StorageLog, SyncError> = StorageSpace::open_log;

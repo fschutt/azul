@@ -3,6 +3,8 @@
 //! `layout` and `surface` build with and without the engine. `behaviour` needs the engine.
 
 #[cfg(feature = "engine")]
+mod account;
+#[cfg(feature = "engine")]
 mod behaviour;
 #[cfg(feature = "engine")]
 mod custom;

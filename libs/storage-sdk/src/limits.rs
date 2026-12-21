@@ -11,6 +11,12 @@ pub const PATH_BYTES_MAX: usize = 1024;
 pub const LOCAL_PATH_BYTES_MAX: usize = 4096;
 /// The longest text of a login, a join code or a service name, in bytes.
 pub const LOGIN_BYTES_MAX: usize = 4096;
+/// The longest link, in bytes.
+pub const LINK_BYTES_MAX: usize = 8192;
+/// The longest line of a log, in bytes.
+pub const LOG_LINE_BYTES_MAX: usize = 64 * 1024;
+/// The most lines one read of a log gives.
+pub const LOG_LINES_MAX: u32 = 10_000;
 /// The most bytes one `put` or one `get` moves through memory: 256 MiB.
 pub const BYTES_MAX: usize = 256 << 20;
 /// The most paths one call takes in a list.

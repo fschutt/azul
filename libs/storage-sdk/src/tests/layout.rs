@@ -15,7 +15,7 @@ use azul_css::{
 
 use crate::callbacks::*;
 use crate::types::*;
-use crate::{StorageCancel, StorageDrive, StorageLog, StorageSpace, SyncClient, SyncFolder};
+use crate::{StorageCancel, StorageDrive, StorageLog, StorageSharedLink, StorageSpace, SyncClient, SyncFolder};
 
 /// The layout C gives a struct whose fields have these (size, alignment), in order: the size, the
 /// alignment and the offset of each field.
@@ -116,7 +116,10 @@ struct_layout!(storage_s3_config, StorageS3Config { endpoint: AzString, region: 
 struct_layout!(storage_retry_policy, StorageRetryPolicy { max_attempts: u32, base_delay_ms: u32, max_delay_ms: u32 });
 struct_layout!(storage_sync_config, StorageSyncConfig { exclude: StringVec, parallel: u32, dry_run: bool, paused: bool, transfer_limit_bytes: OptionU64 });
 struct_layout!(storage_file_version, StorageFileVersion { version_id: AzString, time: i64, size: u64, deleted: bool });
-struct_layout!(storage_link, StorageLink { id: AzString, url: AzString, access: StorageLinkAccess, expires: OptionI64 });
+struct_layout!(storage_link, StorageLink { id: AzString, url: AzString, access: StorageLinkAccess, expires: OptionI64, created_by: AzString, downloads: u64, waiting: StringVec });
+struct_layout!(storage_link_options, StorageLinkOptions { access: StorageLinkAccess, audience: StorageLinkAudience, people: StringVec, password: OptionString, not_before: OptionI64, expires: OptionI64, expires_after_open_seconds: u64, idle_seconds: u64, one_time: bool, max_downloads: u32, max_bytes: u64, max_devices: u16, preview_only: bool, allow_reshare: bool, watermark: bool, notify: StorageLinkNotify, open_log: bool, title: OptionString, message: OptionString });
+struct_layout!(storage_space_member, StorageSpaceMember { name: AzString, role: StorageSpaceRole });
+struct_layout!(storage_log_line, StorageLogLine { number: u64, time: i64, member: AzString, text: AzString });
 struct_layout!(storage_account_info, StorageAccountInfo { drive_id: AzString, name: AzString, tier: AzString, bytes_used: u64, bytes_quota: u64, member: AzString, locked_down: bool });
 struct_layout!(storage_sync_plan, StorageSyncPlan { up_files: u64, up_bytes: u64, down_files: u64, down_bytes: u64 });
 struct_layout!(storage_transfer_start, StorageTransferStart { path: AzString, upload: bool, bytes: u64 });
@@ -145,7 +148,9 @@ struct_layout!(storage_drive_callback, StorageDriveCallback { cb: StorageDriveCa
 
 enum_layout!(sync_error_kind_enum, SyncErrorKind { InvalidName, NotFound, InvalidRange, Denied, Locked, KeyRefused, Service, Transport, Io, Protocol, Unsupported, InvalidConfig, Conflict, Corrupt, Cancelled, LimitExceeded, SignInAgain, Other });
 enum_layout!(storage_link_access_enum, StorageLinkAccess { ReadOnly, ReadWrite });
-enum_layout!(storage_space_role_enum, StorageSpaceRole { Reader, Writer, Admin });
+enum_layout!(storage_link_audience_enum, StorageLinkAudience { Anyone, SignedIn, SpaceMembers, People, Approval });
+enum_layout!(storage_link_notify_enum, StorageLinkNotify { Never, FirstOpen, EveryOpen });
+enum_layout!(storage_space_role_enum, StorageSpaceRole { Viewer, Editor, Manager, Uploader });
 enum_layout!(sync_mode_enum, SyncMode { TwoWay, UploadOnly });
 enum_layout!(sync_folder_state_enum, SyncFolderState { Idle, Syncing, Paused, Stopped, NeedsAttention });
 enum_layout!(sync_resolution_enum, SyncResolution { KeepMine, TakeTheirs, KeepBoth });
@@ -191,6 +196,8 @@ tagged_layout!(result_list_page, ResultStorageListPageSyncError, [of!(StorageLis
 tagged_layout!(result_get_report, ResultStorageGetReportSyncError, [of!(StorageGetReport), of!(SyncError)]);
 tagged_layout!(result_remove_report, ResultStorageRemoveReportSyncError, [of!(StorageRemoveReport), of!(SyncError)]);
 tagged_layout!(result_link, ResultStorageLinkSyncError, [of!(StorageLink), of!(SyncError)]);
+tagged_layout!(result_space_member_vec, ResultStorageSpaceMemberVecSyncError, [of!(StorageSpaceMemberVec), of!(SyncError)]);
+tagged_layout!(result_log_line_vec, ResultStorageLogLineVecSyncError, [of!(StorageLogLineVec), of!(SyncError)]);
 tagged_layout!(result_account_info, ResultStorageAccountInfoSyncError, [of!(StorageAccountInfo), of!(SyncError)]);
 tagged_layout!(result_sync_report, ResultStorageSyncReportSyncError, [of!(StorageSyncReport), of!(SyncError)]);
 tagged_layout!(result_verify_report, ResultStorageVerifyReportSyncError, [of!(StorageVerifyReport), of!(SyncError)]);
@@ -202,10 +209,11 @@ tagged_layout!(option_mass_delete, OptionStorageMassDelete, [(0, 1), of!(Storage
 tagged_layout!(option_sync_report, OptionStorageSyncReport, [(0, 1), of!(StorageSyncReport)]);
 tagged_layout!(option_sync_event_result, OptionStorageSyncEventResult, [(0, 1), of!(StorageSyncEventResult)]);
 
-// The six handles are a pointer and a flag, the same two fields as `Db` and `IrohEndpoint`.
+// The seven handles are a pointer and a flag, the same two fields as `Db` and `IrohEndpoint`.
 struct_layout!(client_handle, SyncClient { ptr: *mut core::ffi::c_void, run_destructor: bool });
 struct_layout!(drive_handle, StorageDrive { ptr: *mut core::ffi::c_void, run_destructor: bool });
 struct_layout!(space_handle, StorageSpace { ptr: *mut core::ffi::c_void, run_destructor: bool });
 struct_layout!(log_handle, StorageLog { ptr: *mut core::ffi::c_void, run_destructor: bool });
+struct_layout!(shared_link_handle, StorageSharedLink { ptr: *mut core::ffi::c_void, run_destructor: bool });
 struct_layout!(folder_handle, SyncFolder { ptr: *mut core::ffi::c_void, run_destructor: bool });
 struct_layout!(cancel_handle, StorageCancel { ptr: *mut core::ffi::c_void, run_destructor: bool });

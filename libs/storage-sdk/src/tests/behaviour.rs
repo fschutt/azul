@@ -28,6 +28,7 @@ fn names(items: &[&str]) -> StringVec {
 
 fn seams(root: &Path) -> Seams {
     Seams::new(root.join("state"))
+        .with_key_file(root.join("laptop-keys.json"))
         .with_device("laptop")
         .with_service_folder(root.join("service"))
         .with_poll(Duration::from_millis(40))
@@ -101,7 +102,7 @@ fn a_clone_shares_the_value_and_the_last_drop_frees_it() {
 fn connect_checks_its_arguments_and_names_what_this_build_cannot_do() {
     let root = TempDir::new("sdk-connect");
     // No folder that stands in for the service: a host name has nowhere to go.
-    let seams = || Seams::new(root.path().join("state"));
+    let seams = || Seams::new(root.path().join("state")).with_key_file(root.path().join("keys.json"));
     assert_eq!(
         kind(SyncClient::connect_with(seams(), "storage.example.org", "me")),
         SyncErrorKind::Unsupported,
@@ -130,9 +131,6 @@ fn spaces_are_made_listed_and_opened_by_name() {
     assert_eq!(kind(client.create_space(az("a/b"))), SyncErrorKind::InvalidName);
     assert_eq!(kind(client.create_space(az(".."))), SyncErrorKind::InvalidName);
     assert_eq!(client.info().unwrap().tier.as_str(), "folder");
-    assert_eq!(kind(client.invite()), SyncErrorKind::Unsupported);
-    assert_eq!(kind(client.lockdown().map(|()| 0)), SyncErrorKind::Unsupported);
-    assert_eq!(kind(client.lockdown_cancel(az("code")).map(|()| 0)), SyncErrorKind::Unsupported);
 }
 
 // ---- a space ---------------------------------------------------------------------------------
@@ -259,19 +257,25 @@ fn an_argument_over_its_cap_is_refused_with_the_cap_in_the_message() {
 }
 
 #[test]
-fn what_version_one_does_not_have_says_unsupported() {
+fn a_folder_of_a_drive_has_no_account_and_says_so() {
     let root = TempDir::new("sdk-unsupported");
-    let space = space(root.path());
+    let drive = StorageDrive::local_with(seams(root.path()), root.path().join("bucket").to_str().unwrap()).unwrap();
+    let space = drive.space(az("docs")).unwrap();
     space.put(az("a"), b"a".to_vec().into()).unwrap();
-    assert_eq!(kind(space.versions(az("a"))), SyncErrorKind::Unsupported);
-    assert_eq!(kind(space.restore_version(az("a"), az("v1"))), SyncErrorKind::Unsupported);
-    assert_eq!(kind(space.restore_as_of(az("a"), 0)), SyncErrorKind::Unsupported);
-    assert_eq!(kind(space.create_link(az("a"), crate::StorageLinkAccess::ReadOnly)), SyncErrorKind::Unsupported);
-    assert_eq!(kind(space.links()), SyncErrorKind::Unsupported);
-    assert_eq!(kind(space.revoke_link(az("id")).map(|()| 0)), SyncErrorKind::Unsupported);
-    assert_eq!(kind(space.open_log(az("log"))), SyncErrorKind::Unsupported);
-    assert_eq!(kind(space.grant(az("x"), crate::StorageSpaceRole::Reader).map(|()| 0)), SyncErrorKind::Unsupported);
-    assert_eq!(kind(space.revoke(az("x")).map(|()| 0)), SyncErrorKind::Unsupported);
+    for kind in [
+        kind(space.versions(az("a"))),
+        kind(space.restore_version(az("a"), az("v1"))),
+        kind(space.restore_as_of(az("a"), 0)),
+        kind(space.create_link(az("a"), crate::StorageLinkAccess::ReadOnly)),
+        kind(space.links()),
+        kind(space.revoke_link(az("id"))),
+        kind(space.open_log(az("log"))),
+        kind(space.grant(az("x"), crate::StorageSpaceRole::Viewer)),
+        kind(space.revoke(az("x"))),
+        kind(space.members()),
+    ] {
+        assert_eq!(kind, SyncErrorKind::Unsupported);
+    }
 }
 
 // ---- drives ----------------------------------------------------------------------------------
@@ -318,11 +322,13 @@ fn pair(root: &Path) -> (StorageSpace, SyncFolder, std::path::PathBuf) {
 
 /// The same space seen from another device: its own state, its own device name, its own folder.
 fn other_device(root: &Path, prefix: &str) -> (SyncFolder, std::path::PathBuf) {
+    let code = client(root).invite().unwrap();
     let seams = Seams::new(root.join("state-phone"))
+        .with_key_file(root.join("phone-keys.json"))
         .with_device("phone")
         .with_poll(Duration::from_millis(40));
     let service = format!("folder:{}", root.join("service").display());
-    let space = SyncClient::connect_with(seams, &service, "me").unwrap().open_space(az("docs")).unwrap();
+    let space = SyncClient::join_with(seams, &service, code.as_str()).unwrap().open_space(az("docs")).unwrap();
     let local = root.join("phone");
     let folder = space.add_sync_folder(az(local.to_str().unwrap()), az(prefix), SyncMode::TwoWay).unwrap();
     (folder, local)
@@ -534,5 +540,7 @@ fn two_folders_keep_their_state_apart() {
     two.sync_now().unwrap();
     assert_eq!(one.files().as_ref().len(), 1);
     assert_eq!(two.files().as_ref().len(), 0);
-    assert_eq!(fs::read_dir(root.path().join("state")).unwrap().count(), 2, "one state folder each");
+    let states = fs::read_dir(root.path().join("state")).unwrap();
+    let states = states.filter(|e| !e.as_ref().unwrap().file_name().to_string_lossy().starts_with('.')).count();
+    assert_eq!(states, 2, "one state folder each");
 }

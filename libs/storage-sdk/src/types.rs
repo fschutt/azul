@@ -58,14 +58,42 @@ pub enum SyncErrorKind {
     Other,
 }
 
-/// Who may open a link.
+/// What a visitor of a link may do.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StorageLinkAccess {
-    /// Anyone with the link reads the file.
+    /// Reads the files.
     ReadOnly,
-    /// Anyone with the link reads and writes. Not in version 1.
+    /// Reads the files and adds some: to a folder, or a new version of a file.
     ReadWrite,
+}
+
+/// Who may open a link.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StorageLinkAudience {
+    /// Anyone who has the URL.
+    Anyone,
+    /// Anyone who is signed in to the service.
+    SignedIn,
+    /// The members of the space.
+    SpaceMembers,
+    /// The members the options name. The URL alone opens nothing.
+    People,
+    /// Whoever asks and is approved with `approve_link`. The URL alone opens nothing.
+    Approval,
+}
+
+/// When the maker of a link is told that it was opened.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StorageLinkNotify {
+    /// Never.
+    Never,
+    /// The first time.
+    FirstOpen,
+    /// Every time.
+    EveryOpen,
 }
 
 /// What a member may do in a space.
@@ -73,11 +101,13 @@ pub enum StorageLinkAccess {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StorageSpaceRole {
     /// Reads.
-    Reader,
+    Viewer,
     /// Reads and writes.
-    Writer,
-    /// Reads, writes and manages members.
-    Admin,
+    Editor,
+    /// Reads, writes and manages the members.
+    Manager,
+    /// Adds files and reads none.
+    Uploader,
 }
 
 /// How a folder and its path in a space follow each other.
@@ -487,18 +517,24 @@ impl_vec_clone!(StorageFileVersion, StorageFileVersionVec, StorageFileVersionVec
 impl_vec_partialeq!(StorageFileVersion, StorageFileVersionVec);
 impl_option!(StorageFileVersion, OptionStorageFileVersion, copy = false, [Debug, Clone, PartialEq]);
 
-/// A link to a file.
+/// A link to a file or a folder.
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct StorageLink {
     /// The id to give to `revoke_link`.
     pub id: AzString,
-    /// The URL.
+    /// The URL. It holds the key: treat it as a secret.
     pub url: AzString,
-    /// Who may open it.
+    /// What a visitor may do.
     pub access: StorageLinkAccess,
     /// When it ends, when it does.
     pub expires: OptionI64,
+    /// The member who made it.
+    pub created_by: AzString,
+    /// The complete downloads.
+    pub downloads: u64,
+    /// The members who wait for `approve_link`.
+    pub waiting: StringVec,
 }
 
 impl_vec!(StorageLink, StorageLinkVec, StorageLinkVecDestructor, StorageLinkVecDestructorType, StorageLinkVecSlice, OptionStorageLink);
@@ -506,6 +542,157 @@ impl_vec_debug!(StorageLink, StorageLinkVec);
 impl_vec_clone!(StorageLink, StorageLinkVec, StorageLinkVecDestructor);
 impl_vec_partialeq!(StorageLink, StorageLinkVec);
 impl_option!(StorageLink, OptionStorageLink, copy = false, [Debug, Clone, PartialEq]);
+
+/// The options of a new link. The default is a link for anyone, without an end.
+#[repr(C)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct StorageLinkOptions {
+    /// What a visitor may do.
+    pub access: StorageLinkAccess,
+    /// Who may open it.
+    pub audience: StorageLinkAudience,
+    /// The names of the members, for the audience `People`.
+    pub people: StringVec,
+    /// The password. The service never sees it.
+    pub password: OptionString,
+    /// When it begins, Unix seconds.
+    pub not_before: OptionI64,
+    /// When it ends, Unix seconds.
+    pub expires: OptionI64,
+    /// How many seconds after the first open it ends. 0 for no such end.
+    pub expires_after_open_seconds: u64,
+    /// After how many seconds without an open it ends. 0 for no such end.
+    pub idle_seconds: u64,
+    /// Whether the first complete download ends it.
+    pub one_time: bool,
+    /// How many downloads it serves. 0 for no limit.
+    pub max_downloads: u32,
+    /// How many bytes it serves. 0 for no limit.
+    pub max_bytes: u64,
+    /// On how many devices it opens. 0 for no limit.
+    pub max_devices: u16,
+    /// Shown by the visitor's program, not saved.
+    pub preview_only: bool,
+    /// Whether the visitor's program offers to pass it on.
+    pub allow_reshare: bool,
+    /// Whether previews carry the name of the visitor.
+    pub watermark: bool,
+    /// When you are told of an open. The audit of the space lists them.
+    pub notify: StorageLinkNotify,
+    /// Whether the audit says who opened it. Not for the audience `Anyone`.
+    pub open_log: bool,
+    /// A title for the visitor. The service never sees it.
+    pub title: OptionString,
+    /// A message for the visitor. The service never sees it.
+    pub message: OptionString,
+}
+
+impl Default for StorageLinkOptions {
+    fn default() -> Self {
+        StorageLinkOptions {
+            access: StorageLinkAccess::ReadOnly,
+            audience: StorageLinkAudience::Anyone,
+            people: StringVec::from_const_slice(&[]),
+            password: OptionString::None,
+            not_before: OptionI64::None,
+            expires: OptionI64::None,
+            expires_after_open_seconds: 0,
+            idle_seconds: 0,
+            one_time: false,
+            max_downloads: 0,
+            max_bytes: 0,
+            max_devices: 0,
+            preview_only: false,
+            allow_reshare: false,
+            watermark: false,
+            notify: StorageLinkNotify::Never,
+            open_log: false,
+            title: OptionString::None,
+            message: OptionString::None,
+        }
+    }
+}
+
+impl StorageLinkOptions {
+    /// The same options with a password.
+    #[must_use]
+    pub fn with_password(mut self, password: AzString) -> StorageLinkOptions {
+        self.password = OptionString::Some(password);
+        self
+    }
+
+    /// The same options with an end, Unix seconds.
+    #[must_use]
+    pub fn with_expires(mut self, expires: i64) -> StorageLinkOptions {
+        self.expires = OptionI64::Some(expires);
+        self
+    }
+
+    /// The same options for the members `people` only.
+    #[must_use]
+    pub fn with_people(mut self, people: StringVec) -> StorageLinkOptions {
+        self.audience = StorageLinkAudience::People;
+        self.people = people;
+        self
+    }
+
+    /// The same options with another audience.
+    #[must_use]
+    pub fn with_audience(mut self, audience: StorageLinkAudience) -> StorageLinkOptions {
+        self.audience = audience;
+        self
+    }
+
+    /// The same options with another access.
+    #[must_use]
+    pub fn with_access(mut self, access: StorageLinkAccess) -> StorageLinkOptions {
+        self.access = access;
+        self
+    }
+
+    /// The same options for one download.
+    #[must_use]
+    pub fn with_one_time(mut self, one_time: bool) -> StorageLinkOptions {
+        self.one_time = one_time;
+        self
+    }
+}
+
+/// A member of a space and its role.
+#[repr(C)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct StorageSpaceMember {
+    /// The name of the member.
+    pub name: AzString,
+    /// What it may do.
+    pub role: StorageSpaceRole,
+}
+
+impl_vec!(StorageSpaceMember, StorageSpaceMemberVec, StorageSpaceMemberVecDestructor, StorageSpaceMemberVecDestructorType, StorageSpaceMemberVecSlice, OptionStorageSpaceMember);
+impl_vec_debug!(StorageSpaceMember, StorageSpaceMemberVec);
+impl_vec_clone!(StorageSpaceMember, StorageSpaceMemberVec, StorageSpaceMemberVecDestructor);
+impl_vec_partialeq!(StorageSpaceMember, StorageSpaceMemberVec);
+impl_option!(StorageSpaceMember, OptionStorageSpaceMember, copy = false, [Debug, Clone, PartialEq]);
+
+/// A line of a log.
+#[repr(C)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct StorageLogLine {
+    /// Its number, from 1.
+    pub number: u64,
+    /// When it was written, Unix seconds, by the clock of the device that wrote it.
+    pub time: i64,
+    /// The member who wrote it.
+    pub member: AzString,
+    /// The text.
+    pub text: AzString,
+}
+
+impl_vec!(StorageLogLine, StorageLogLineVec, StorageLogLineVecDestructor, StorageLogLineVecDestructorType, StorageLogLineVecSlice, OptionStorageLogLine);
+impl_vec_debug!(StorageLogLine, StorageLogLineVec);
+impl_vec_clone!(StorageLogLine, StorageLogLineVec, StorageLogLineVecDestructor);
+impl_vec_partialeq!(StorageLogLine, StorageLogLineVec);
+impl_option!(StorageLogLine, OptionStorageLogLine, copy = false, [Debug, Clone, PartialEq]);
 
 /// What the account says of itself.
 #[repr(C)]
@@ -876,6 +1063,8 @@ impl_result!(StorageRemoveReport, SyncError, ResultStorageRemoveReportSyncError,
 impl_result!(StorageFileVersionVec, SyncError, ResultStorageFileVersionVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageLink, SyncError, ResultStorageLinkSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageLinkVec, SyncError, ResultStorageLinkVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StorageSpaceMemberVec, SyncError, ResultStorageSpaceMemberVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
+impl_result!(StorageLogLineVec, SyncError, ResultStorageLogLineVecSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageAccountInfo, SyncError, ResultStorageAccountInfoSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageSyncReport, SyncError, ResultStorageSyncReportSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);
 impl_result!(StorageVerifyReport, SyncError, ResultStorageVerifyReportSyncError, copy = false, clone = false, [Debug, Clone, PartialEq]);

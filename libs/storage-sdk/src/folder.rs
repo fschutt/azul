@@ -1,8 +1,12 @@
 //! `SyncFolder`: a folder on this computer paired with a folder of a space.
 //!
-//! In version 1 the files of a synced folder are kept in the space in the sync engine's own layout
-//! (an index and the contents), not under their names. `list` and `get` do not show them by name;
-//! another synced folder of the same path reads them. Names come with the Azlin drive's index.
+//! In a space of an account the files are kept under their names, and `list` and `get` show them. In
+//! a folder of a plain drive they are kept in the sync engine's own layout (an index and the
+//! contents): another synced folder of the same path reads them, `list` and `get` do not show them by
+//! name.
+//!
+//! The drive below a space of an account changes when the space gets a new key or this member
+//! another role. The next pass opens the session over the new one; its state is on disk.
 //!
 //! A pass runs on the thread that calls `sync_now`. `start` runs passes on a thread of its own,
 //! one after the other, until `stop`. The state of the pairing (the files, the problems, the
@@ -27,13 +31,16 @@ use azcloud_kit::{
         session::{FileState, Resolution, SyncSession, SyncSetup},
     },
 };
+use azlin_space_kit::Role;
 use azul_css::{AzString, StringVec};
+use azul_storage::Drive;
 
 use crate::{
+    client::of_service,
     handles::{StorageCancel, SyncFolder},
     convert::{file_entries, held, problems},
     limits,
-    space::SpaceInner,
+    space::{Holder, SpaceInner},
     types::*,
 };
 
@@ -43,8 +50,21 @@ pub const PARALLEL_MAX: u32 = 64;
 /// Where an event of a pass goes. It is called on the thread that runs the pass.
 pub type EventSink = Arc<dyn Fn(StorageSyncEvent) + Send + Sync>;
 
+type MakeSession = Box<dyn Fn(Arc<dyn Drive>) -> SyncSession + Send + Sync>;
+
+/// The session, and the key and role of the space it was opened for.
+#[derive(Clone)]
+struct Opened {
+    stamp: Option<(u32, Role)>,
+    session: Arc<SyncSession>,
+}
+
 pub(crate) struct FolderInner {
-    session: SyncSession,
+    /// The space or the drive on the other side.
+    holder: Holder,
+    /// Makes the session over a drive.
+    make: MakeSession,
+    session: Mutex<Opened>,
     dry_run: bool,
     poll: Duration,
     paused: AtomicBool,
@@ -100,6 +120,26 @@ fn prefix_of(path: &str) -> Result<String, SyncError> {
 }
 
 impl FolderInner {
+    /// The session as it was last opened. Asks nobody.
+    fn last(&self) -> Arc<SyncSession> {
+        Arc::clone(&locked(&self.session).session)
+    }
+
+    /// The session over the drive as this member may use it now.
+    fn session(&self) -> Result<Arc<SyncSession>, SyncError> {
+        let Holder::Kit { space, service } = &self.holder else {
+            return Ok(self.last());
+        };
+        // This takes uploads in and looks for what other devices wrote, too.
+        let drive = self.holder.drive()?;
+        let stamp = space.stamp().map_err(|e| of_service(service, e))?;
+        let mut opened = locked(&self.session);
+        if opened.stamp != Some(stamp) {
+            *opened = Opened { stamp: Some(stamp), session: Arc::new((self.make)(drive)) };
+        }
+        Ok(Arc::clone(&opened.session))
+    }
+
     fn clean_exclude(rules: &StringVec) -> Result<Vec<String>, SyncError> {
         let rules = rules.as_ref();
         limits::count("the exclude rules", rules.len(), limits::EXCLUDE_RULES_MAX)?;
@@ -140,16 +180,27 @@ impl SyncFolder {
         setup.exclude = FolderInner::clean_exclude(&config.exclude)?;
         let state_dir = setup.state_dir(&space.seams.state_root);
         fs::create_dir_all(&state_dir)?;
-        // A plain drive: the names are the drive's own, and the sync reads them from it. The
-        // `named` session is for an encrypted drive, whose names come from its index.
-        let store = Arc::new(DriveStore::new(Arc::clone(&space.drive)));
-        let mut session = SyncSession::plain(setup, state_dir, &space.seams.device, store);
-        if config.parallel > 0 {
-            session = session.with_parallel(config.parallel.min(PARALLEL_MAX) as usize);
-        }
-        session = session.with_transfer_limit(crate::convert::limit(&config.transfer_limit_bytes));
+        let named = matches!(space.holder, Holder::Kit { .. });
+        let device = space.seams.device.clone();
+        let parallel = (config.parallel > 0).then(|| config.parallel.min(PARALLEL_MAX) as usize);
+        let limit = crate::convert::limit(&config.transfer_limit_bytes);
+        let make: MakeSession = Box::new(move |drive| {
+            let (setup, dir) = (setup.clone(), state_dir.clone());
+            let mut session = if named {
+                SyncSession::named(setup, dir, &device, drive)
+            } else {
+                SyncSession::plain(setup, dir, &device, Arc::new(DriveStore::new(drive)))
+            };
+            if let Some(parallel) = parallel {
+                session = session.with_parallel(parallel);
+            }
+            session.with_transfer_limit(limit)
+        });
+        let first = Opened { stamp: None, session: Arc::new(make(space.holder.drive()?)) };
         Ok(SyncFolder::wrap(FolderInner {
-            session,
+            holder: space.holder.clone(),
+            make,
+            session: Mutex::new(first),
             dry_run: config.dry_run,
             poll: space.seams.poll,
             paused: AtomicBool::new(config.paused),
@@ -178,8 +229,8 @@ impl SyncFolder {
                 problems: 0,
             };
         };
-        let report = ops::sync_status(&inner.session);
-        let states = inner.session.states();
+        let report = ops::sync_status(&inner.last());
+        let states = inner.last().states();
         let pending = states
             .files
             .keys()
@@ -245,7 +296,7 @@ impl SyncFolder {
     pub fn estimate(&self) -> Result<StorageSyncReport, SyncError> {
         let inner = self.parts()?;
         let cancel = StorageCancel::create();
-        let report = ops::sync_estimate(&inner.session, cancel.flag().ok_or_else(|| SyncError::empty_handle("flag"))?)?;
+        let report = ops::sync_estimate(&*inner.session()?, cancel.flag().ok_or_else(|| SyncError::empty_handle("flag"))?)?;
         Ok(StorageSyncReport::from(&report))
     }
 
@@ -329,14 +380,14 @@ impl SyncFolder {
     /// What the engine reports as a problem now, the worst first.
     #[must_use]
     pub fn problems(&self) -> SyncProblemVec {
-        self.parts().map_or_else(|_| Vec::<SyncProblem>::new().into(), |inner| problems(&inner.session.problems().problems))
+        self.parts().map_or_else(|_| Vec::<SyncProblem>::new().into(), |inner| problems(&inner.last().problems().problems))
     }
 
     /// The files that changed on both sides and wait for an answer.
     #[must_use]
     pub fn conflicts(&self) -> StorageHeldConflictVec {
         let Ok(inner) = self.parts() else { return Vec::<StorageHeldConflict>::new().into() };
-        let states = inner.session.states();
+        let states = inner.last().states();
         let list: Vec<_> = states.conflicts().into_iter().cloned().collect();
         held(&list)
     }
@@ -346,7 +397,7 @@ impl SyncFolder {
     pub fn files(&self) -> StorageFileEntryVec {
         self.parts().map_or_else(
             |_| Vec::<StorageFileEntry>::new().into(),
-            |inner| file_entries(&inner.session.states()),
+            |inner| file_entries(&inner.last().states()),
         )
     }
 
@@ -358,7 +409,7 @@ impl SyncFolder {
     pub fn resolve(&self, path: AzString, choice: SyncResolution) -> Result<(), SyncError> {
         let inner = self.parts()?;
         limits::space_path("the path", path.as_str())?;
-        Ok(ops::sync_resolve(&inner.session, path.as_str(), Resolution::from(choice))?)
+        Ok(ops::sync_resolve(&inner.last(), path.as_str(), Resolution::from(choice))?)
     }
 
     /// Answers the question about deleting many files: delete them too, or keep them.
@@ -367,7 +418,7 @@ impl SyncFolder {
     ///
     /// `Conflict` when a pass runs and would save over the answer.
     pub fn answer_mass_delete(&self, delete_too: bool) -> Result<(), SyncError> {
-        Ok(self.parts()?.session.answer_mass_delete(delete_too)?)
+        Ok(self.parts()?.last().answer_mass_delete(delete_too)?)
     }
 
     /// Answers the pause after a burst of changes: these changes are the user's own.
@@ -376,7 +427,7 @@ impl SyncFolder {
     ///
     /// What the states say when they cannot be kept.
     pub fn answer_burst(&self) -> Result<(), SyncError> {
-        Ok(self.parts()?.session.answer_burst()?)
+        Ok(self.parts()?.last().answer_burst()?)
     }
 
     /// Keeps `paths` on this device (`on`) or lets them go (not `on`). A folder ends with `/`.
@@ -387,7 +438,7 @@ impl SyncFolder {
     pub fn pin(&self, paths: StringVec, on: bool) -> Result<(), SyncError> {
         let inner = self.parts()?;
         let keys = path_list(&paths)?;
-        inner.session.pin(&keys, on)?;
+        inner.last().pin(&keys, on)?;
         Ok(())
     }
 
@@ -400,7 +451,7 @@ impl SyncFolder {
     pub fn free_up(&self, paths: StringVec) -> Result<StringVec, SyncError> {
         let inner = self.parts()?;
         let keys = path_list(&paths)?;
-        let freed = inner.session.free_up(&keys)?;
+        let freed = inner.session()?.free_up(&keys)?;
         Ok(crate::convert::strings(freed.freed))
     }
 
@@ -412,7 +463,7 @@ impl SyncFolder {
     pub fn fetch(&self, path: AzString) -> Result<AzString, SyncError> {
         let inner = self.parts()?;
         limits::space_path("the path", path.as_str())?;
-        let local = inner.session.open(path.as_str())?;
+        let local = inner.session()?.open(path.as_str())?;
         Ok(AzString::from(local.to_string_lossy().into_owned()))
     }
 
@@ -422,7 +473,7 @@ impl SyncFolder {
     ///
     /// What the drive answers.
     pub fn verify(&self) -> Result<StorageVerifyReport, SyncError> {
-        let report = self.parts()?.session.verify()?;
+        let report = self.parts()?.session()?.verify()?;
         Ok(StorageVerifyReport::from(&report))
     }
 }
@@ -451,17 +502,18 @@ fn run_pass(inner: &FolderInner, cancel: StorageCancel) -> Result<StorageSyncRep
     let Some(_running) = PassGuard::enter(&inner.running_pass) else {
         return Err(SyncError::new(SyncErrorKind::Conflict, "a pass of this folder is already running"));
     };
+    let session = inner.session()?;
     *locked(&inner.current) = Some(cancel.clone());
     let sink = locked(&inner.sink).clone();
     let outcome = if inner.dry_run {
-        ops::sync_estimate(&inner.session, flag).map(|report| StorageSyncReport::from(&report))
+        ops::sync_estimate(&session, flag).map(|report| StorageSyncReport::from(&report))
     } else {
         let mut deliver = |event| {
             if let Some(sink) = sink.as_ref() {
                 sink(StorageSyncEvent::from(event));
             }
         };
-        ops::sync_pass(&inner.session, flag, &mut deliver).map(|pass| {
+        ops::sync_pass(&session, flag, &mut deliver).map(|pass| {
             pass.report
                 .as_ref()
                 .map_or_else(|| StorageSyncReport::from(&azcloud_kit::sync::SyncReport::default()), StorageSyncReport::from)

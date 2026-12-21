@@ -2,7 +2,6 @@
 //! has a side effect.
 
 use azcloud_kit::{
-    share::Link,
     sync::{
         guard::{Pause, PauseReason},
         problems::{Code, Problem, Severity},
@@ -327,17 +326,6 @@ impl From<&VerifyReport> for StorageVerifyReport {
             healed: strings(report.healed.clone()),
             unread: strings(report.unread.clone()),
             changed: strings(report.changed.clone()),
-        }
-    }
-}
-
-impl From<&Link> for StorageLink {
-    fn from(link: &Link) -> Self {
-        StorageLink {
-            id: AzString::from(link.key.clone()),
-            url: AzString::from(link.url.clone()),
-            access: StorageLinkAccess::ReadOnly,
-            expires: crate::error::time(u64::try_from(link.expires_at).ok()),
         }
     }
 }

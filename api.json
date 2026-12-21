@@ -245824,6 +245824,432 @@
                             "returns": null
                         },
                         "repr": "C"
+                    },
+                    "StorageLogLineVec": {
+                        "external": "azul_storage_sdk::types::StorageLogLineVec",
+                        "custom_impls": [
+                            "Clone",
+                            "Debug",
+                            "PartialEq"
+                        ],
+                        "derive": [
+                            "Debug"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "StorageLogLine",
+                                    "ref_kind": "constptr"
+                                },
+                                "len": {
+                                    "type": "usize"
+                                },
+                                "cap": {
+                                    "type": "usize"
+                                },
+                                "destructor": {
+                                    "type": "StorageLogLineVecDestructor"
+                                },
+                                "flags": {
+                                    "type": "u8"
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "create": {
+                                "doc": [
+                                    "Creates an empty `StorageLogLineVec`"
+                                ],
+                                "fn_args": [],
+                                "returns": {
+                                    "type": "StorageLogLineVec"
+                                },
+                                "fn_body": "Self::new()"
+                            },
+                            "with_capacity": {
+                                "doc": [
+                                    "Creates a `StorageLogLineVec` with a given capacity"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "cap": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageLogLineVec"
+                                },
+                                "fn_body": "Self::with_capacity(cap)"
+                            },
+                            "len": {
+                                "doc": [
+                                    "Returns the number of elements in the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "storage_log_line_vec.len()"
+                            },
+                            "capacity": {
+                                "doc": [
+                                    "Returns the capacity of the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "storage_log_line_vec.capacity()"
+                            },
+                            "is_empty": {
+                                "doc": [
+                                    "Returns whether the Vec is empty"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                "fn_body": "storage_log_line_vec.is_empty()"
+                            },
+                            "from_item": {
+                                "doc": [
+                                    "Creates a `StorageLogLineVec` containing a single element"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "item": "StorageLogLine"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageLogLineVec"
+                                },
+                                "fn_body": "Self::from_item(item)"
+                            },
+                            "copy_from_ptr": {
+                                "doc": [
+                                    "Copies elements from a C array into a `StorageLogLineVec`. The array must be valid for `len` elements."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "ptr": "*const StorageLogLine"
+                                    },
+                                    {
+                                        "len": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageLogLineVec"
+                                },
+                                "fn_body": "unsafe { Self::copy_from_ptr(ptr, len) }"
+                            },
+                            "c_get": {
+                                "doc": [
+                                    "Returns a copy of the element at the given index, or None if out of bounds. C-API compatible."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "index": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OptionStorageLogLine"
+                                },
+                                "fn_body": "storage_log_line_vec.c_get(index).into()"
+                            },
+                            "as_c_slice": {
+                                "doc": [
+                                    "Returns a C-compatible slice of the entire Vec as a `StorageLogLineVecSlice`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageLogLineVecSlice"
+                                },
+                                "fn_body": "storage_log_line_vec.as_c_slice()"
+                            },
+                            "as_c_slice_range": {
+                                "doc": [
+                                    "Returns a C-compatible slice of a range within the Vec. Range is clamped to valid bounds."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "start": "usize"
+                                    },
+                                    {
+                                        "end": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageLogLineVecSlice"
+                                },
+                                "fn_body": "storage_log_line_vec.as_c_slice_range(start, end)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "StorageLogLineVecDestructor": {
+                        "external": "azul_storage_sdk::types::StorageLogLineVecDestructor",
+                        "derive": [
+                            "Debug"
+                        ],
+                        "enum_fields": [
+                            {
+                                "DefaultRust": {},
+                                "NoDestructor": {},
+                                "External": {
+                                    "type": "StorageLogLineVecDestructorType"
+                                },
+                                "AlreadyDestroyed": {}
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "StorageLogLineVecDestructorType": {
+                        "external": "azul_storage_sdk::types::StorageLogLineVecDestructorType",
+                        "callback_typedef": {
+                            "fn_args": [
+                                {
+                                    "name": "ptr",
+                                    "type": "StorageLogLineVec",
+                                    "ref_kind": "mutptr"
+                                }
+                            ],
+                            "returns": null
+                        },
+                        "repr": "C"
+                    },
+                    "StorageSpaceMemberVec": {
+                        "external": "azul_storage_sdk::types::StorageSpaceMemberVec",
+                        "custom_impls": [
+                            "Clone",
+                            "Debug",
+                            "PartialEq"
+                        ],
+                        "derive": [
+                            "Debug"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "StorageSpaceMember",
+                                    "ref_kind": "constptr"
+                                },
+                                "len": {
+                                    "type": "usize"
+                                },
+                                "cap": {
+                                    "type": "usize"
+                                },
+                                "destructor": {
+                                    "type": "StorageSpaceMemberVecDestructor"
+                                },
+                                "flags": {
+                                    "type": "u8"
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "create": {
+                                "doc": [
+                                    "Creates an empty `StorageSpaceMemberVec`"
+                                ],
+                                "fn_args": [],
+                                "returns": {
+                                    "type": "StorageSpaceMemberVec"
+                                },
+                                "fn_body": "Self::new()"
+                            },
+                            "with_capacity": {
+                                "doc": [
+                                    "Creates a `StorageSpaceMemberVec` with a given capacity"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "cap": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageSpaceMemberVec"
+                                },
+                                "fn_body": "Self::with_capacity(cap)"
+                            },
+                            "len": {
+                                "doc": [
+                                    "Returns the number of elements in the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "storage_space_member_vec.len()"
+                            },
+                            "capacity": {
+                                "doc": [
+                                    "Returns the capacity of the Vec"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "usize"
+                                },
+                                "fn_body": "storage_space_member_vec.capacity()"
+                            },
+                            "is_empty": {
+                                "doc": [
+                                    "Returns whether the Vec is empty"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                "fn_body": "storage_space_member_vec.is_empty()"
+                            },
+                            "from_item": {
+                                "doc": [
+                                    "Creates a `StorageSpaceMemberVec` containing a single element"
+                                ],
+                                "fn_args": [
+                                    {
+                                        "item": "StorageSpaceMember"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageSpaceMemberVec"
+                                },
+                                "fn_body": "Self::from_item(item)"
+                            },
+                            "copy_from_ptr": {
+                                "doc": [
+                                    "Copies elements from a C array into a `StorageSpaceMemberVec`. The array must be valid for `len` elements."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "ptr": "*const StorageSpaceMember"
+                                    },
+                                    {
+                                        "len": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageSpaceMemberVec"
+                                },
+                                "fn_body": "unsafe { Self::copy_from_ptr(ptr, len) }"
+                            },
+                            "c_get": {
+                                "doc": [
+                                    "Returns a copy of the element at the given index, or None if out of bounds. C-API compatible."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "index": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "OptionStorageSpaceMember"
+                                },
+                                "fn_body": "storage_space_member_vec.c_get(index).into()"
+                            },
+                            "as_c_slice": {
+                                "doc": [
+                                    "Returns a C-compatible slice of the entire Vec as a `StorageSpaceMemberVecSlice`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageSpaceMemberVecSlice"
+                                },
+                                "fn_body": "storage_space_member_vec.as_c_slice()"
+                            },
+                            "as_c_slice_range": {
+                                "doc": [
+                                    "Returns a C-compatible slice of a range within the Vec. Range is clamped to valid bounds."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "start": "usize"
+                                    },
+                                    {
+                                        "end": "usize"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageSpaceMemberVecSlice"
+                                },
+                                "fn_body": "storage_space_member_vec.as_c_slice_range(start, end)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "StorageSpaceMemberVecDestructor": {
+                        "external": "azul_storage_sdk::types::StorageSpaceMemberVecDestructor",
+                        "derive": [
+                            "Debug"
+                        ],
+                        "enum_fields": [
+                            {
+                                "DefaultRust": {},
+                                "NoDestructor": {},
+                                "External": {
+                                    "type": "StorageSpaceMemberVecDestructorType"
+                                },
+                                "AlreadyDestroyed": {}
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "StorageSpaceMemberVecDestructorType": {
+                        "external": "azul_storage_sdk::types::StorageSpaceMemberVecDestructorType",
+                        "callback_typedef": {
+                            "fn_args": [
+                                {
+                                    "name": "ptr",
+                                    "type": "StorageSpaceMemberVec",
+                                    "ref_kind": "mutptr"
+                                }
+                            ],
+                            "returns": null
+                        },
+                        "repr": "C"
                     }
                 }
             },
@@ -258154,6 +258580,54 @@
                             }
                         ],
                         "repr": "C, u8"
+                    },
+                    "OptionStorageLogLine": {
+                        "external": "azul_storage_sdk::types::OptionStorageLogLine",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq"
+                        ],
+                        "enum_fields": [
+                            {
+                                "None": {
+                                    "doc": [
+                                        "No value"
+                                    ]
+                                },
+                                "Some": {
+                                    "type": "StorageLogLine",
+                                    "doc": [
+                                        "Some value of type StorageLogLine"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "OptionStorageSpaceMember": {
+                        "external": "azul_storage_sdk::types::OptionStorageSpaceMember",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq"
+                        ],
+                        "enum_fields": [
+                            {
+                                "None": {
+                                    "doc": [
+                                        "No value"
+                                    ]
+                                },
+                                "Some": {
+                                    "type": "StorageSpaceMember",
+                                    "doc": [
+                                        "Some value of type StorageSpaceMember"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
                     }
                 }
             },
@@ -262046,6 +262520,78 @@
                                     "doc": [
                                         "The call failed."
                                     ]
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "ResultStorageLogLineVecSyncError": {
+                        "external": "azul_storage_sdk::types::ResultStorageLogLineVecSyncError",
+                        "derive": [
+                            "Debug",
+                            "Clone"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Ok": {
+                                    "type": "StorageLogLineVec"
+                                },
+                                "Err": {
+                                    "type": "SyncError"
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "ResultStorageLogSyncError": {
+                        "external": "azul_storage_sdk::handles::ResultStorageLogSyncError",
+                        "derive": [
+                            "Debug",
+                            "Clone"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Ok": {
+                                    "type": "StorageLog"
+                                },
+                                "Err": {
+                                    "type": "SyncError"
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "ResultStorageSharedLinkSyncError": {
+                        "external": "azul_storage_sdk::handles::ResultStorageSharedLinkSyncError",
+                        "derive": [
+                            "Debug",
+                            "Clone"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Ok": {
+                                    "type": "StorageSharedLink"
+                                },
+                                "Err": {
+                                    "type": "SyncError"
+                                }
+                            }
+                        ],
+                        "repr": "C, u8"
+                    },
+                    "ResultStorageSpaceMemberVecSyncError": {
+                        "external": "azul_storage_sdk::types::ResultStorageSpaceMemberVecSyncError",
+                        "derive": [
+                            "Debug",
+                            "Clone"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Ok": {
+                                    "type": "StorageSpaceMemberVec"
+                                },
+                                "Err": {
+                                    "type": "SyncError"
                                 }
                             }
                         ],
@@ -301458,9 +302004,9 @@
                         "functions": {
                             "add_sync_folder": {
                                 "doc": [
-                                    "Pairs the folder `local_path` of this device with `path` in the space. In version 1 the",
-                                    "files of the pairing are kept in the sync engine's own layout, so `list` and `get` do not",
-                                    "show them under their names.",
+                                    "Pairs the folder `local_path` of this device with `path` in the space. In a space of an",
+                                    "account `list` and `get` show the files under their names; in a folder of a drive they are",
+                                    "kept in the sync engine's own layout.",
                                     "",
                                     "# Errors",
                                     "",
@@ -301562,11 +302108,13 @@
                             },
                             "create_link": {
                                 "doc": [
-                                    "A link to the file at `path`.",
+                                    "A link to the file or the folder (ending in `/`) at `path`, for anyone who has it, without",
+                                    "an end. A folder's link has the files that are in it now.",
                                     "",
                                     "# Errors",
                                     "",
-                                    "`Unsupported` for a space without an account behind it, and for read-write links."
+                                    "`NotFound` for a path that is not there, `Denied` for a member that does not write,",
+                                    "`Unsupported` for a space that is a folder of a drive."
                                 ],
                                 "fn_args": [
                                     {
@@ -301724,11 +302272,11 @@
                             },
                             "links": {
                                 "doc": [
-                                    "The links made for this space.",
+                                    "The links of this space that have not ended.",
                                     "",
                                     "# Errors",
                                     "",
-                                    "`Unsupported` for a space without an account behind it."
+                                    "As `create_link`."
                                 ],
                                 "fn_args": [
                                     {
@@ -301938,11 +302486,12 @@
                             },
                             "restore_as_of": {
                                 "doc": [
-                                    "Puts the file at `path` back as it was at `time`, Unix seconds.",
+                                    "Puts the file or the folder (ending in `/`) at `path` back as it was at `time`, Unix",
+                                    "seconds. In a folder, files made since go. What was there before stays in the history.",
                                     "",
                                     "# Errors",
                                     "",
-                                    "`Unsupported` for a space whose drive keeps no versions."
+                                    "`NotFound` when nothing was there at that time, and as `restore_version`."
                                 ],
                                 "fn_args": [
                                     {
@@ -301962,11 +302511,13 @@
                             },
                             "restore_version": {
                                 "doc": [
-                                    "Puts the version `version_id` of the file at `path` back.",
+                                    "Makes the version `version_id` of the file at `path` the current one. The version it",
+                                    "replaces stays in the history.",
                                     "",
                                     "# Errors",
                                     "",
-                                    "`Unsupported` for a space whose drive keeps no versions."
+                                    "`NotFound` for an id that is no version of this file, `Denied` for a member that does not",
+                                    "write, `Unsupported` for a space that is a folder of a drive."
                                 ],
                                 "fn_args": [
                                     {
@@ -301986,11 +302537,12 @@
                             },
                             "revoke_link": {
                                 "doc": [
-                                    "Revokes the link `id`.",
+                                    "Ends the link `id` at once.",
                                     "",
                                     "# Errors",
                                     "",
-                                    "`Unsupported`: a link ends by itself when its time is over."
+                                    "`NotFound` for an id that is no link of this space, `Denied` for a member that neither made it",
+                                    "nor manages the space."
                                 ],
                                 "fn_args": [
                                     {
@@ -302007,11 +302559,13 @@
                             },
                             "versions": {
                                 "doc": [
-                                    "The stored versions of the file at `path`, newest first.",
+                                    "The stored versions of the file at `path`, newest first, and its deletes. The file need not",
+                                    "exist now.",
                                     "",
                                     "# Errors",
                                     "",
-                                    "`Unsupported` for a space whose drive keeps no versions."
+                                    "`NotFound` for a path that was never a file here, `Unsupported` for a space that is a folder",
+                                    "of a drive."
                                 ],
                                 "fn_args": [
                                     {
@@ -302025,6 +302579,144 @@
                                     "type": "ResultStorageFileVersionVecSyncError"
                                 },
                                 "fn_body": "object.versions(path).into()"
+                            },
+                            "approve_link": {
+                                "doc": [
+                                    "Lets the member `member`, who waits for it, open the link `id`.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`NotFound` for a member that does not wait for this link."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "id": "String"
+                                    },
+                                    {
+                                        "member": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultVoidSyncError"
+                                },
+                                "fn_body": "object.approve_link(id, member).into()"
+                            },
+                            "create_link_with": {
+                                "doc": [
+                                    "`create_link` with options: who may open it, a password, an end, limits.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "As `create_link`; `InvalidConfig` names the options that do not go together."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "path": "String"
+                                    },
+                                    {
+                                        "options": "StorageLinkOptions"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStorageLinkSyncError"
+                                },
+                                "fn_body": "object.create_link_with(path, options).into()"
+                            },
+                            "grant": {
+                                "doc": [
+                                    "Gives the member `principal` of the account the role `role` in this space, in place of the",
+                                    "one it has.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`NotFound` for a name that is no member (`SyncClient.invite_member` makes one), `Denied` for a",
+                                    "member that does not manage the space and for its last manager."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "principal": "String"
+                                    },
+                                    {
+                                        "role": "StorageSpaceRole"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultVoidSyncError"
+                                },
+                                "fn_body": "object.grant(principal, role).into()"
+                            },
+                            "members": {
+                                "doc": [
+                                    "The members of the space and their roles.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`Unsupported` for a space that is a folder of a drive."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStorageSpaceMemberVecSyncError"
+                                },
+                                "fn_body": "object.members().into()"
+                            },
+                            "open_log": {
+                                "doc": [
+                                    "Opens the log `name`. A log begins with its first line. The log `audit` is written by nobody:",
+                                    "it says who did what with the members, the keys and the links of the space, for its",
+                                    "managers.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`InvalidConfig` for an empty name, `Denied` for a member that does not read, `Unsupported`",
+                                    "for a space that is a folder of a drive."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "name": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStorageLogSyncError"
+                                },
+                                "fn_body": "object.open_log(name).into()"
+                            },
+                            "revoke": {
+                                "doc": [
+                                    "Takes the role of the member `principal` away. The space gets a new key: the member reads",
+                                    "nothing that is written from now on. The links it made here end.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`NotFound` for a member without a role here, and as `grant`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "principal": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultVoidSyncError"
+                                },
+                                "fn_body": "object.revoke(principal).into()"
                             }
                         },
                         "repr": "C"
@@ -302166,7 +302858,7 @@
                     },
                     "StorageLink": {
                         "doc": [
-                            "A link to a file."
+                            "A link to a file or a folder."
                         ],
                         "external": "azul_storage_sdk::types::StorageLink",
                         "derive": [
@@ -302185,19 +302877,37 @@
                                 "url": {
                                     "type": "String",
                                     "doc": [
-                                        "The URL."
+                                        "The URL. It holds the key: treat it as a secret."
                                     ]
                                 },
                                 "access": {
                                     "type": "StorageLinkAccess",
                                     "doc": [
-                                        "Who may open it."
+                                        "What a visitor may do."
                                     ]
                                 },
                                 "expires": {
                                     "type": "OptionI64",
                                     "doc": [
                                         "When it ends, when it does."
+                                    ]
+                                },
+                                "created_by": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The member who made it."
+                                    ]
+                                },
+                                "downloads": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The complete downloads."
+                                    ]
+                                },
+                                "waiting": {
+                                    "type": "StringVec",
+                                    "doc": [
+                                        "The members who wait for `approve_link`."
                                     ]
                                 }
                             }
@@ -302206,7 +302916,7 @@
                     },
                     "StorageLinkAccess": {
                         "doc": [
-                            "Who may open a link."
+                            "What a visitor of a link may do."
                         ],
                         "external": "azul_storage_sdk::types::StorageLinkAccess",
                         "derive": [
@@ -302221,12 +302931,12 @@
                             {
                                 "ReadOnly": {
                                     "doc": [
-                                        "Anyone with the link reads the file."
+                                        "Reads the files."
                                     ]
                                 },
                                 "ReadWrite": {
                                     "doc": [
-                                        "Anyone with the link reads and writes. Not in version 1."
+                                        "Reads the files and adds some: to a folder, or a new version of a file."
                                     ]
                                 }
                             }
@@ -302572,9 +303282,7 @@
                     "SyncFolder": {
                         "doc": [
                             "A folder on this computer paired with a folder of a space. `sync_now` runs one pass and",
-                            "blocks until it is done. `start` runs passes in the background until `stop`. The files",
-                            "are kept in the space in the sync engine's layout: `list` and `get` do not show them by",
-                            "name; another synced folder of the same path does."
+                            "blocks until it is done. `start` runs passes in the background until `stop`."
                         ],
                         "external": "azul_storage_sdk::handles::SyncFolder",
                         "custom_impls": [
@@ -303278,7 +303986,8 @@
                                     "",
                                     "# Errors",
                                     "",
-                                    "`InvalidName` for a name that is not one word, and what the service says."
+                                    "`InvalidName` for a name that is not one word, `Denied` for a member that is no owner of the",
+                                    "account, and what the service says."
                                 ],
                                 "fn_args": [
                                     {
@@ -303313,11 +304022,11 @@
                             },
                             "invite": {
                                 "doc": [
-                                    "A code that lets another device join this account.",
+                                    "A code that lets one more device of this member join. It works once, for seven days.",
                                     "",
                                     "# Errors",
                                     "",
-                                    "`Unsupported` for a service that does not invite."
+                                    "What the service says."
                                 ],
                                 "fn_args": [
                                     {
@@ -303331,7 +304040,7 @@
                             },
                             "list_spaces": {
                                 "doc": [
-                                    "The names of the spaces.",
+                                    "The names of the spaces this member has a role in.",
                                     "",
                                     "# Errors",
                                     "",
@@ -303350,11 +304059,11 @@
                             "lockdown": {
                                 "doc": [
                                     "Locks the account down: every device but this one is refused until the lockdown is",
-                                    "cancelled with the recovery code.",
+                                    "cancelled with the recovery code, and every space gets a new key.",
                                     "",
                                     "# Errors",
                                     "",
-                                    "`Unsupported` for a service that does not lock down."
+                                    "`Denied` for an account without a recovery code, `Conflict` while one is on."
                                 ],
                                 "fn_args": [
                                     {
@@ -303368,11 +304077,11 @@
                             },
                             "lockdown_cancel": {
                                 "doc": [
-                                    "Cancels a lockdown with the recovery code.",
+                                    "Cancels a lockdown with the recovery code. Works on a device the lockdown refuses.",
                                     "",
                                     "# Errors",
                                     "",
-                                    "`Unsupported` for a service that does not lock down."
+                                    "`InvalidConfig` for a text that is no recovery code, `Denied` for another account's."
                                 ],
                                 "fn_args": [
                                     {
@@ -303393,7 +304102,8 @@
                                     "",
                                     "# Errors",
                                     "",
-                                    "`NotFound` when there is no such space, `InvalidName` for a name that is not one word."
+                                    "`NotFound` when there is no such space for this member, `InvalidName` for a name that is not",
+                                    "one word."
                                 ],
                                 "fn_args": [
                                     {
@@ -303411,13 +304121,14 @@
                             "connect": {
                                 "doc": [
                                     "Connects to the storage service `service` with `login`. `folder:<path>` names a folder that",
-                                    "stands in for the service.",
+                                    "stands in for the service. The first connection to a service without an account makes one, with",
+                                    "`login` as the name of its first member. Another device joins with a code first (`join`).",
                                     "",
                                     "# Errors",
                                     "",
-                                    "`InvalidName` or `LimitExceeded` for an argument the SDK refuses, `Unsupported` for a service",
-                                    "this version cannot sign in to or for a library built without the storage module, or the",
-                                    "engine's error."
+                                    "`InvalidConfig` or `LimitExceeded` for an argument the SDK refuses, `Locked` for an account this",
+                                    "device has not joined, `Unsupported` for a service this version cannot sign in to or for a",
+                                    "library built without the storage module, or the engine's error."
                                 ],
                                 "fn_args": [
                                     {
@@ -303434,11 +304145,13 @@
                             },
                             "join": {
                                 "doc": [
-                                    "Joins the service `service` with the join code of an invitation.",
+                                    "Joins the account of an invitation at the service `service`. A code works once. Afterwards this",
+                                    "device connects with `connect`.",
                                     "",
                                     "# Errors",
                                     "",
-                                    "As `connect`."
+                                    "As `connect`; `InvalidConfig` for a text that is no join code, `Denied` for one that was used or",
+                                    "has expired."
                                 ],
                                 "fn_args": [
                                     {
@@ -303452,6 +304165,123 @@
                                     "type": "ResultSyncClientSyncError"
                                 },
                                 "fn_body": "azul_dll::unified::storage::join(service, join_code).into()"
+                            },
+                            "ask_for_link": {
+                                "doc": [
+                                    "Asks the maker of a link with the audience `Approval` for access. When it approved,",
+                                    "`open_link` opens the link.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`Conflict` for a link of another audience, `NotFound` for a link that is not there."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "url": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultVoidSyncError"
+                                },
+                                "fn_body": "object.ask_for_link(url).into()"
+                            },
+                            "create_recovery_code": {
+                                "doc": [
+                                    "Makes the recovery code of the account: the one thing that cancels a lockdown. It is shown",
+                                    "once and kept nowhere. `old_code` is the code the account has, to replace it.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`Conflict` when the account has a code and `old_code` is none, `Denied` for a wrong one."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "old_code": "OptionString"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStringSyncError"
+                                },
+                                "fn_body": "object.create_recovery_code(old_code).into()"
+                            },
+                            "invite_member": {
+                                "doc": [
+                                    "A code for a new member of the account, called `name`. The member sees a space when it has a",
+                                    "role in it (`StorageSpace.grant`).",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`Conflict` for a name that is taken, `Denied` for a member that is no owner."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "name": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStringSyncError"
+                                },
+                                "fn_body": "object.invite_member(name).into()"
+                            },
+                            "open_link": {
+                                "doc": [
+                                    "Opens a link as this member. `password` is the one the link asks for. `agree_to_log` says",
+                                    "that you know that the maker of the link may see that you opened it.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`InvalidConfig` for a text that is no link, `NotFound` for a link that is not there, `Denied`",
+                                    "with the reason for a link that does not open for this member."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "url": "String"
+                                    },
+                                    {
+                                        "password": "OptionString"
+                                    },
+                                    {
+                                        "agree_to_log": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStorageSharedLinkSyncError"
+                                },
+                                "fn_body": "object.open_link(url, password, agree_to_log).into()"
+                            },
+                            "remove_member": {
+                                "doc": [
+                                    "Takes the member called `name` out of the account. Its devices are refused, and every space",
+                                    "it could read gets a new key.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`NotFound` for a name that is no member, `Denied` for a member that is no owner."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "name": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultVoidSyncError"
+                                },
+                                "fn_body": "object.remove_member(name).into()"
                             }
                         },
                         "repr": "C"
@@ -304962,6 +305792,799 @@
                             {
                                 "ptr": {
                                     "type": "SyncProblem",
+                                    "ref_kind": "constptr",
+                                    "doc": [
+                                        "Pointer to the slice data"
+                                    ]
+                                },
+                                "len": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "Number of elements in the slice"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "StorageLinkAudience": {
+                        "doc": [
+                            "Who may open a link."
+                        ],
+                        "external": "azul_storage_sdk::types::StorageLinkAudience",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Anyone": {
+                                    "doc": [
+                                        "Anyone who has the URL."
+                                    ]
+                                },
+                                "SignedIn": {
+                                    "doc": [
+                                        "Anyone who is signed in to the service."
+                                    ]
+                                },
+                                "SpaceMembers": {
+                                    "doc": [
+                                        "The members of the space."
+                                    ]
+                                },
+                                "People": {
+                                    "doc": [
+                                        "The members the options name. The URL alone opens nothing."
+                                    ]
+                                },
+                                "Approval": {
+                                    "doc": [
+                                        "Whoever asks and is approved with `approve_link`. The URL alone opens nothing."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "StorageLinkNotify": {
+                        "doc": [
+                            "When the maker of a link is told that it was opened."
+                        ],
+                        "external": "azul_storage_sdk::types::StorageLinkNotify",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Never": {
+                                    "doc": [
+                                        "Never."
+                                    ]
+                                },
+                                "FirstOpen": {
+                                    "doc": [
+                                        "The first time."
+                                    ]
+                                },
+                                "EveryOpen": {
+                                    "doc": [
+                                        "Every time."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "StorageLinkOptions": {
+                        "doc": [
+                            "The options of a new link. The default is a link for anyone, without an end."
+                        ],
+                        "external": "azul_storage_sdk::types::StorageLinkOptions",
+                        "custom_impls": [
+                            "Default"
+                        ],
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq"
+                        ],
+                        "struct_fields": [
+                            {
+                                "access": {
+                                    "type": "StorageLinkAccess",
+                                    "doc": [
+                                        "What a visitor may do."
+                                    ]
+                                },
+                                "audience": {
+                                    "type": "StorageLinkAudience",
+                                    "doc": [
+                                        "Who may open it."
+                                    ]
+                                },
+                                "people": {
+                                    "type": "StringVec",
+                                    "doc": [
+                                        "The names of the members, for the audience `People`."
+                                    ]
+                                },
+                                "password": {
+                                    "type": "OptionString",
+                                    "doc": [
+                                        "The password. The service never sees it."
+                                    ]
+                                },
+                                "not_before": {
+                                    "type": "OptionI64",
+                                    "doc": [
+                                        "When it begins, Unix seconds."
+                                    ]
+                                },
+                                "expires": {
+                                    "type": "OptionI64",
+                                    "doc": [
+                                        "When it ends, Unix seconds."
+                                    ]
+                                },
+                                "expires_after_open_seconds": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "How many seconds after the first open it ends. 0 for no such end."
+                                    ]
+                                },
+                                "idle_seconds": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "After how many seconds without an open it ends. 0 for no such end."
+                                    ]
+                                },
+                                "one_time": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether the first complete download ends it."
+                                    ]
+                                },
+                                "max_downloads": {
+                                    "type": "u32",
+                                    "doc": [
+                                        "How many downloads it serves. 0 for no limit."
+                                    ]
+                                },
+                                "max_bytes": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "How many bytes it serves. 0 for no limit."
+                                    ]
+                                },
+                                "max_devices": {
+                                    "type": "u16",
+                                    "doc": [
+                                        "On how many devices it opens. 0 for no limit."
+                                    ]
+                                },
+                                "preview_only": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Shown by the visitor's program, not saved."
+                                    ]
+                                },
+                                "allow_reshare": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether the visitor's program offers to pass it on."
+                                    ]
+                                },
+                                "watermark": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether previews carry the name of the visitor."
+                                    ]
+                                },
+                                "notify": {
+                                    "type": "StorageLinkNotify",
+                                    "doc": [
+                                        "When you are told of an open. The audit of the space lists them."
+                                    ]
+                                },
+                                "open_log": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether the audit says who opened it. Not for the audience `Anyone`."
+                                    ]
+                                },
+                                "title": {
+                                    "type": "OptionString",
+                                    "doc": [
+                                        "A title for the visitor. The service never sees it."
+                                    ]
+                                },
+                                "message": {
+                                    "type": "OptionString",
+                                    "doc": [
+                                        "A message for the visitor. The service never sees it."
+                                    ]
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "with_access": {
+                                "doc": [
+                                    "The same options with another access."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "access": "StorageLinkAccess"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageLinkOptions"
+                                },
+                                "fn_body": "object.with_access(access)"
+                            },
+                            "with_audience": {
+                                "doc": [
+                                    "The same options with another audience."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "audience": "StorageLinkAudience"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageLinkOptions"
+                                },
+                                "fn_body": "object.with_audience(audience)"
+                            },
+                            "with_expires": {
+                                "doc": [
+                                    "The same options with an end, Unix seconds."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "expires": "i64"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageLinkOptions"
+                                },
+                                "fn_body": "object.with_expires(expires)"
+                            },
+                            "with_one_time": {
+                                "doc": [
+                                    "The same options for one download."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "one_time": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageLinkOptions"
+                                },
+                                "fn_body": "object.with_one_time(one_time)"
+                            },
+                            "with_password": {
+                                "doc": [
+                                    "The same options with a password."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "password": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageLinkOptions"
+                                },
+                                "fn_body": "object.with_password(password)"
+                            },
+                            "with_people": {
+                                "doc": [
+                                    "The same options for the members `people` only."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "people": "StringVec"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageLinkOptions"
+                                },
+                                "fn_body": "object.with_people(people)"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "StorageLog": {
+                        "doc": [
+                            "A log of a space: lines that are only added, in one order for every member. Open it with",
+                            "`open_log`."
+                        ],
+                        "external": "azul_storage_sdk::handles::StorageLog",
+                        "custom_impls": [
+                            "Clone",
+                            "Default",
+                            "Drop",
+                            "Send",
+                            "Sync"
+                        ],
+                        "derive": [
+                            "Debug"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "c_void",
+                                    "ref_kind": "mutptr",
+                                    "doc": [
+                                        "The engine value, as an `Arc` turned into a pointer. Null for a default handle."
+                                    ]
+                                },
+                                "run_destructor": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether dropping this handle gives up its share of the value."
+                                    ]
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "append": {
+                                "doc": [
+                                    "Adds a line to the end of the log. Lines of several devices have one order for everybody.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`LimitExceeded` for a line of more than 64 KiB, `Denied` for a viewer and for the log",
+                                    "`audit`."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "line": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultVoidSyncError"
+                                },
+                                "fn_body": "object.append(line).into()"
+                            },
+                            "read": {
+                                "doc": [
+                                    "The lines from the number `from` on (the first line is 1), at most `count` of them. An",
+                                    "empty list is the end of the log.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`Corrupt` for a line that was changed after it was written, `LimitExceeded` for more than",
+                                    "10,000 lines."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "from": "u64"
+                                    },
+                                    {
+                                        "count": "u32"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStorageLogLineVecSyncError"
+                                },
+                                "fn_body": "object.read(from, count).into()"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "StorageSharedLink": {
+                        "doc": [
+                            "A link that was opened: its files, to read and to download. Open it with `open_link`."
+                        ],
+                        "external": "azul_storage_sdk::handles::StorageSharedLink",
+                        "custom_impls": [
+                            "Clone",
+                            "Default",
+                            "Drop",
+                            "Send",
+                            "Sync"
+                        ],
+                        "derive": [
+                            "Debug"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "c_void",
+                                    "ref_kind": "mutptr",
+                                    "doc": [
+                                        "The engine value, as an `Arc` turned into a pointer. Null for a default handle."
+                                    ]
+                                },
+                                "run_destructor": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "Whether dropping this handle gives up its share of the value."
+                                    ]
+                                }
+                            }
+                        ],
+                        "functions": {
+                            "allow_reshare": {
+                                "doc": [
+                                    "Whether your program may offer to pass the link on."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                "fn_body": "object.allow_reshare()"
+                            },
+                            "files": {
+                                "doc": [
+                                    "The files of the link."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "StorageObjectInfoVec"
+                                },
+                                "fn_body": "object.files()"
+                            },
+                            "get": {
+                                "doc": [
+                                    "Reads the file `name` of the link into memory, to show it. A link that is `preview_only`",
+                                    "allows this and not `get_file`.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`NotFound` for a name that is not in the link, `Denied` when the link has ended."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "name": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStorageBytesSyncError"
+                                },
+                                "fn_body": "object.get(name).into()"
+                            },
+                            "get_file": {
+                                "doc": [
+                                    "Downloads the file `name` of the link into `local_path`. A folder as `local_path` takes the",
+                                    "file under its name. An existing file is not replaced.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "As `get`; `Denied` for a link that is `preview_only`, `Conflict` for an existing file."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "name": "String"
+                                    },
+                                    {
+                                        "local_path": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStorageGetReportSyncError"
+                                },
+                                "fn_body": "object.get_file(name, local_path).into()"
+                            },
+                            "message": {
+                                "doc": [
+                                    "The message, empty when it has none."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "String"
+                                },
+                                "fn_body": "object.message().into()"
+                            },
+                            "preview_only": {
+                                "doc": [
+                                    "Whether the files may be shown and not saved."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                "fn_body": "object.preview_only()"
+                            },
+                            "put_file": {
+                                "doc": [
+                                    "Adds the file at `local_path` through a link that takes files: under `name` in the folder of",
+                                    "the link, or as the new version of its one file. At most 255 MiB. The space has it when a",
+                                    "device of a member has looked.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`Denied` for a link that takes no files or has ended, `LimitExceeded` for a bigger file."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "local_path": "String"
+                                    },
+                                    {
+                                        "name": "String"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultVoidSyncError"
+                                },
+                                "fn_body": "object.put_file(local_path, name).into()"
+                            },
+                            "takes_files": {
+                                "doc": [
+                                    "Whether `put_file` adds files."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "bool"
+                                },
+                                "fn_body": "object.takes_files()"
+                            },
+                            "title": {
+                                "doc": [
+                                    "The title, empty when it has none."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "String"
+                                },
+                                "fn_body": "object.title().into()"
+                            },
+                            "watermark": {
+                                "doc": [
+                                    "The text a preview must show, empty when the maker asked for none."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "String"
+                                },
+                                "fn_body": "object.watermark().into()"
+                            },
+                            "open": {
+                                "doc": [
+                                    "Opens a link without an account. `password` is the one the link asks for. `agree_to_log` says",
+                                    "that you know that the maker of the link may see that you opened it.",
+                                    "",
+                                    "# Errors",
+                                    "",
+                                    "`InvalidConfig` for a text that is no link, `NotFound` for a link that is not there, `Denied`",
+                                    "with the reason for a link that does not open for you, `Unsupported` for a library built",
+                                    "without the storage module."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "url": "String"
+                                    },
+                                    {
+                                        "password": "OptionString"
+                                    },
+                                    {
+                                        "agree_to_log": "bool"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ResultStorageSharedLinkSyncError"
+                                },
+                                "fn_body": "azul_dll::unified::storage::open(url, password, agree_to_log).into()"
+                            }
+                        },
+                        "repr": "C"
+                    },
+                    "StorageLogLine": {
+                        "doc": [
+                            "A line of a log."
+                        ],
+                        "external": "azul_storage_sdk::types::StorageLogLine",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq"
+                        ],
+                        "struct_fields": [
+                            {
+                                "number": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "Its number, from 1."
+                                    ]
+                                },
+                                "time": {
+                                    "type": "i64",
+                                    "doc": [
+                                        "When it was written, Unix seconds, by the clock of the device that wrote it."
+                                    ]
+                                },
+                                "member": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The member who wrote it."
+                                    ]
+                                },
+                                "text": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The text."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "StorageSpaceMember": {
+                        "doc": [
+                            "A member of a space and its role."
+                        ],
+                        "external": "azul_storage_sdk::types::StorageSpaceMember",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq"
+                        ],
+                        "struct_fields": [
+                            {
+                                "name": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The name of the member."
+                                    ]
+                                },
+                                "role": {
+                                    "type": "StorageSpaceRole",
+                                    "doc": [
+                                        "What it may do."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "StorageSpaceRole": {
+                        "doc": [
+                            "What a member may do in a space."
+                        ],
+                        "external": "azul_storage_sdk::types::StorageSpaceRole",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy",
+                            "PartialEq",
+                            "Eq",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Viewer": {
+                                    "doc": [
+                                        "Reads."
+                                    ]
+                                },
+                                "Editor": {
+                                    "doc": [
+                                        "Reads and writes."
+                                    ]
+                                },
+                                "Manager": {
+                                    "doc": [
+                                        "Reads, writes and manages the members."
+                                    ]
+                                },
+                                "Uploader": {
+                                    "doc": [
+                                        "Adds files and reads none."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "StorageLogLineVecSlice": {
+                        "external": "azul_storage_sdk::types::StorageLogLineVecSlice",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "StorageLogLine",
+                                    "ref_kind": "constptr",
+                                    "doc": [
+                                        "Pointer to the slice data"
+                                    ]
+                                },
+                                "len": {
+                                    "type": "usize",
+                                    "doc": [
+                                        "Number of elements in the slice"
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "StorageSpaceMemberVecSlice": {
+                        "external": "azul_storage_sdk::types::StorageSpaceMemberVecSlice",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "Copy"
+                        ],
+                        "struct_fields": [
+                            {
+                                "ptr": {
+                                    "type": "StorageSpaceMember",
                                     "ref_kind": "constptr",
                                     "doc": [
                                         "Pointer to the slice data"

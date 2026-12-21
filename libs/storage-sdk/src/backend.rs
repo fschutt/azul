@@ -1,46 +1,21 @@
-//! Where a client's spaces live. A backend gives a drive for the name of a space. The folder
-//! backend keeps each space as a folder, for tests, for a fake service and for programs that
-//! work offline.
+//! Where an account of the SDK lives: the drive below it, the keyring of this device, and the name the
+//! keys are kept under. Everything above it is azlin-space-kit.
 
-use std::{fs, path::PathBuf, sync::Arc};
+use std::{fs, path::Path, sync::Arc, time::Duration};
 
-use azul_css::AzString;
-use azul_storage::{Drive, LocalDrive};
+use azlin_space_kit::Host;
+use azul_storage::{keyring::KeyringStore, meta::RestoreSource, LocalDrive};
 
 use crate::{
-    types::{StorageAccountInfo, SyncError, SyncErrorKind},
     limits,
+    seams::Seams,
+    types::{SyncError, SyncErrorKind},
 };
 
 /// The most bytes of a space's name.
 const SPACE_NAME_BYTES_MAX: usize = 255;
-
-/// What a client asks of the service behind it.
-pub(crate) trait Backend: Send + Sync {
-    /// The drive of the space `name`. With `create`, a space that does not exist is made.
-    fn space(&self, name: &str, create: bool) -> Result<Arc<dyn Drive>, SyncError>;
-
-    /// The names of the spaces.
-    fn spaces(&self) -> Result<Vec<String>, SyncError>;
-
-    /// What the account says of itself.
-    fn info(&self) -> Result<StorageAccountInfo, SyncError>;
-
-    /// A code that lets another device join this account.
-    fn invite(&self) -> Result<String, SyncError> {
-        Err(SyncError::unsupported("inviting a device"))
-    }
-
-    /// Locks the account down.
-    fn lockdown(&self) -> Result<(), SyncError> {
-        Err(SyncError::unsupported("locking the account down"))
-    }
-
-    /// Cancels a lockdown with the recovery code.
-    fn lockdown_cancel(&self, _recovery_code: &str) -> Result<(), SyncError> {
-        Err(SyncError::unsupported("cancelling a lockdown"))
-    }
-}
+/// What the kit keeps at the top of a service folder.
+const OWN_FOLDERS: [&str; 3] = ["people", "s", "links"];
 
 /// The name of a space: one word, no slash, no dot name, within the cap.
 pub(crate) fn check_space_name(name: &str) -> Result<(), SyncError> {
@@ -54,66 +29,50 @@ pub(crate) fn check_space_name(name: &str) -> Result<(), SyncError> {
     azul_storage::key::check_key(name).map_err(SyncError::from)
 }
 
-/// Each space is a folder under `root`.
-pub(crate) struct FolderBackend {
-    root: PathBuf,
+/// The keyring of this device.
+pub(crate) fn keyring(seams: &Seams) -> Result<Arc<dyn KeyringStore>, SyncError> {
+    seams.keyring.clone().ok_or_else(|| {
+        SyncError::new(
+            SyncErrorKind::InvalidConfig,
+            "this computer has no keyring for the keys of an account; on a server, name a file for them with \
+             the variable AZLIN_KEY_FILE",
+        )
+    })
 }
 
-impl FolderBackend {
-    pub(crate) fn new(root: PathBuf) -> FolderBackend {
-        FolderBackend { root }
-    }
+/// An account in a folder that stands in for the service. The folder is made when it is not there.
+pub(crate) fn folder_host(seams: &Seams, root: &Path) -> Result<Host, SyncError> {
+    limits::text("the path of the service folder", &root.to_string_lossy(), limits::LOCAL_PATH_BYTES_MAX)?;
+    fs::create_dir_all(root)?;
+    // One name for the folder, whichever way it was written: the keys are kept under it.
+    let root = fs::canonicalize(root)?;
+    let service = format!("folder:{}", root.display());
+    Ok(Host {
+        drive: Arc::new(LocalDrive::new(&root)),
+        keyring: keyring(seams)?,
+        state: seams.own_dir(),
+        service: service.clone(),
+        device: seams.device.clone(),
+        cache: Some(seams.own_dir().join("index")),
+        // gate:restore-none allow: a folder has no token server that announces a restore [X-DELTA-AZDRIVE-SYNC-3]
+        restore: RestoreSource::none("a folder has no token server to ask"),
+        link_base: service,
+        recheck: Duration::ZERO,
+    })
 }
 
-impl Backend for FolderBackend {
-    fn space(&self, name: &str, create: bool) -> Result<Arc<dyn Drive>, SyncError> {
-        check_space_name(name)?;
-        let folder = self.root.join(name);
-        if !folder.is_dir() {
-            if !create {
-                return Err(SyncError::new(
-                    SyncErrorKind::NotFound,
-                    format!("there is no space \"{name}\""),
-                ));
-            }
-            fs::create_dir_all(&folder)?;
-        }
-        Ok(Arc::new(LocalDrive::new(folder)))
-    }
-
-    fn spaces(&self) -> Result<Vec<String>, SyncError> {
-        let mut names = Vec::new();
-        let read = match fs::read_dir(&self.root) {
-            Ok(read) => read,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(names),
-            Err(e) => return Err(e.into()),
-        };
-        for entry in read {
-            let entry = entry?;
-            if entry.file_type()?.is_dir() {
-                if let Some(name) = entry.file_name().to_str() {
-                    if check_space_name(name).is_ok() {
-                        names.push(name.to_string());
-                    }
-                }
-            }
-            limits::count("the list of spaces", names.len(), limits::PATHS_MAX)?;
-        }
-        names.sort();
-        Ok(names)
-    }
-
-    fn info(&self) -> Result<StorageAccountInfo, SyncError> {
-        Ok(StorageAccountInfo {
-            drive_id: AzString::from(self.root.display().to_string()),
-            name: AzString::from(
-                self.root.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+/// A service folder of an earlier version kept each space as a plain folder of its name. Such a
+/// folder is not taken for a space of this version, and it is not passed over in silence.
+pub(crate) fn refuse_plain_space(root: &Path, name: &str) -> Result<(), SyncError> {
+    if !OWN_FOLDERS.contains(&name) && root.join(name).is_dir() {
+        return Err(SyncError::new(
+            SyncErrorKind::InvalidConfig,
+            format!(
+                "the folder {} holds the space \"{name}\" of an earlier version, without encryption: move it \
+                 away and put its files into a new space",
+                root.display()
             ),
-            tier: AzString::from("folder".to_string()),
-            bytes_used: 0,
-            bytes_quota: 0,
-            member: AzString::from("owner".to_string()),
-            locked_down: false,
-        })
+        ));
     }
+    Ok(())
 }

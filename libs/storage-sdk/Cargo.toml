@@ -22,6 +22,8 @@ azul-core = { path = "../../core", default-features = false, features = ["std"] 
 # The engine behind the handles (feature `engine`).
 azlin-storage = { path = "../storage", features = ["encryption"], optional = true }
 azlin-cloud-kit = { path = "../cloud-kit", features = ["encryption"], optional = true }
+# Spaces with members, roles, versions, links and logs (feature `engine`).
+azlin-space-kit = { path = "../space-kit", optional = true }
 # Where the Azlin apps keep their data (`AZLIN_DATA`, the OS data folder): the default state root.
 azlin-appkit-config = { path = "../appkit-config", optional = true }
 
@@ -33,7 +35,7 @@ default = ["std", "engine"]
 # crate they expand in: with it a panic in a host callback is caught at the boundary. Always on in
 # libazul.
 std = []
-engine = ["dep:azlin-storage", "dep:azlin-cloud-kit", "dep:azlin-appkit-config"]
+engine = ["dep:azlin-storage", "dep:azlin-cloud-kit", "dep:azlin-space-kit", "dep:azlin-appkit-config"]
 
 [lib]
 name = "azul_storage_sdk"
