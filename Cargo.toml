@@ -282,6 +282,34 @@ opt-level = 2
 opt-level = 2
 [profile.dev.package.blake2]
 opt-level = 2
+# The keys and signatures of suite 3 (P-384 with ML-KEM-1024, Ed25519 with ML-DSA-87), and azlin-crypto,
+# where their generic code is compiled: a test of members and devices makes hundreds of them.
+[profile.dev.package.azlin-crypto]
+opt-level = 2
+[profile.dev.package.p384]
+opt-level = 2
+[profile.dev.package.primeorder]
+opt-level = 2
+[profile.dev.package.primefield]
+opt-level = 2
+[profile.dev.package.elliptic-curve]
+opt-level = 2
+[profile.dev.package.crypto-bigint]
+opt-level = 2
+[profile.dev.package.ml-dsa]
+opt-level = 2
+[profile.dev.package.ml-kem]
+opt-level = 2
+[profile.dev.package.module-lattice]
+opt-level = 2
+[profile.dev.package.hybrid-array]
+opt-level = 2
+[profile.dev.package.keccak]
+opt-level = 2
+[profile.dev.package.sha3]
+opt-level = 2
+[profile.dev.package.curve25519-dalek]
+opt-level = 2
 
 [profile.release]
 opt-level = 3
