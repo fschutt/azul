@@ -1,0 +1,9 @@
+{
+  "name": "azul-downloads-worker",
+  "private": true,
+  "type": "module",
+  "description": "Serves the files of our releases under azlin.io/dl.",
+  "scripts": {
+    "test": "node --test test/"
+  }
+}

@@ -237,7 +237,7 @@ class DesktopEnvTests(unittest.TestCase):
 
     def test_the_variable_is_the_one_the_kit_reads(self):
         root = Path(__file__).resolve().parents[2]
-        data = (root / "libs" / "appkit" / "src" / "data.rs").read_text(encoding="utf-8")
+        data = (root / "libs" / "appkit-config" / "src" / "data.rs").read_text(encoding="utf-8")
         self.assertIn(f'pub const DATA_VAR: &str = "{m.DATA_VAR}";', data)
 
 

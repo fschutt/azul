@@ -51,7 +51,23 @@ azworkspace-signer dns --key azlin-dc.key
 
 prints the TXT records for `_dcpubkeyv1.azlin.io`. Each is `p=N,a=RS256,d=<base64>` with at most 150 characters of key in a part. Publish them at the name the templates give as `syncPubKeyDomain`. Publish them before the first template is merged. A provider checks the signature against these records.
 
-## Run it
+## Where it runs
+
+At `https://workspace.azlin.io` it runs as a Cloudflare Worker (`worker/`). The Worker gives the answers of the program: the same routes, the same allow-list, the same bytes of a signature. Its key is a secret of the Worker, and WebCrypto signs with it. One command deploys it, from the Mac that holds the key:
+
+```text
+scripts/workers/deploy.sh signer --dry-run
+scripts/workers/deploy.sh signer
+scripts/workers/deploy.sh signer --check
+```
+
+The first run makes the key (RSA, 3072 bits) in the keychain of the Mac and shows the TXT records to publish. The key is not shown. `--check` verifies a signature of the live service with the records, as a provider does.
+
+The allow-list is written twice, in `src/policy.rs` and in `worker/policy.js`. Both read the same template files, and both must give the answers of `worker/test/policy_vectors.json`. A change of one is a change of the other and a new vector.
+
+The program below is the same service for a server of your own and for the tests.
+
+## Run it on a server
 
 ```text
 azworkspace-signer serve --key azlin-dc.key --listen 127.0.0.1:8787 --client-header Fly-Client-IP --plain-http-behind-proxy

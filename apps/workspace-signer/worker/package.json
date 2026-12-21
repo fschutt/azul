@@ -1,0 +1,9 @@
+{
+  "name": "azlin-workspace-signer-worker",
+  "private": true,
+  "type": "module",
+  "description": "The signing service of Azlin Workspace as a Cloudflare Worker: the allow-list of ../src/policy.rs, the key in WebCrypto.",
+  "scripts": {
+    "test": "node --test test/"
+  }
+}

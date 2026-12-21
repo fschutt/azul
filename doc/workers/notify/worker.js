@@ -3,6 +3,7 @@
 //   POST /subscribe   {"email", "product", "consent", "fill_ms", "website"} as JSON, or the same
 //                     fields as a plain HTML form. Stores the address for the product.
 //   OPTIONS /subscribe  the CORS preflight of the page.
+//   GET /health       {ok, service, release}: which deploy answers.
 //
 // Only the origins in ALLOWED_ORIGINS may call it. The Worker stores the address, the product,
 // the time and the version of the consent text. It stores no IP address and no user agent, and
@@ -36,6 +37,9 @@ export default {
 
 async function handle(request, env) {
   const url = new URL(request.url);
+  if (url.pathname === "/health" && (request.method === "GET" || request.method === "HEAD")) {
+    return json(200, { ok: true, service: "notify", release: env.RELEASE ?? "" });
+  }
   if (url.pathname !== "/subscribe") return json(404, { error: "not_found" });
   const origin = originOf(request, env);
 

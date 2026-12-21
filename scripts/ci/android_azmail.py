@@ -108,7 +108,7 @@ def main(argv):
     out.mkdir(parents=True, exist_ok=True)
     run = q.Run(args.out, "android", {"label": "AzMail"})
     pkg, act = package_and_activity(args.apk)
-    pkg = pkg or "com.azul.AzMail"
+    pkg = pkg or "io.azlin.mail"
     dev = q.Android(run, pkg, act, args.serial)
     steps = []
     shots = out / "shots"

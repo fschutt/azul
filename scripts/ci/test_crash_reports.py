@@ -38,10 +38,10 @@ Action taken:     none
 """
 APP_IPS = (
     '{"app_name":"AzMail","timestamp":"2026-11-28 07:31:02.00 +0000","app_version":"0.1","build_version":"1","platform":2,'
-    '"bundleID":"com.azul.AzMail","bug_type":"309","os_version":"iPhone OS 26.2 (23C54)","name":"AzMail","incident_id":"A1"}\n'
+    '"bundleID":"io.azlin.mail","bug_type":"309","os_version":"iPhone OS 26.2 (23C54)","name":"AzMail","incident_id":"A1"}\n'
     '{\n  "procRole" : "Foreground",\n  "procName" : "AzMail",\n'
     '  "procPath" : "/Users/runner/Library/Developer/CoreSimulator/Devices/7B7D/data/Containers/Bundle/Application/1234/AzMail.app/AzMail",\n'
-    '  "bundleInfo" : {"CFBundleShortVersionString":"0.1","CFBundleVersion":"1","CFBundleIdentifier":"com.azul.AzMail"}\n}\n'
+    '  "bundleInfo" : {"CFBundleShortVersionString":"0.1","CFBundleVersion":"1","CFBundleIdentifier":"io.azlin.mail"}\n}\n'
 )
 # a system process whose report mentions the app as a thread and as an image: not the app's
 SPRINGBOARD_IPS = (
@@ -50,7 +50,7 @@ SPRINGBOARD_IPS = (
     '  "bundleInfo" : {"CFBundleIdentifier":"com.apple.springboard"},\n'
     '  "threads" : [{"name":"AzMail"}], "usedImages" : [{"name":"AzMail"}]\n}\n'
 )
-EXE, BID = "AzMail", "com.azul.AzMail"
+EXE, BID = "AzMail", "io.azlin.mail"
 
 
 class Folder:
@@ -143,7 +143,7 @@ class WhoseReportTests(unittest.TestCase):
         f = Folder(self)
         f.add("a-2026-11-28-073100.crash", "Process:         AzMail [66813]\nPath:  /x/y\n")
         f.add("b-2026-11-28-073100.diag", "Command:          Other\nPath:             /x/Containers/Bundle/Application/U/AzMail.app/AzMail\n")
-        f.add("c-2026-11-28-073100.diag", "Command:          Other\nIdentifier:       com.azul.azmail\n")
+        f.add("c-2026-11-28-073100.diag", "Command:          Other\nIdentifier:       io.azlin.Mail\n")
         mine, other = f.classify()
         self.assertEqual(sorted(mine), ["a-2026-11-28-073100.crash", "b-2026-11-28-073100.diag", "c-2026-11-28-073100.diag"])
         self.assertEqual(other, [])
@@ -158,7 +158,7 @@ class WhoseReportTests(unittest.TestCase):
 
     def test_a_dump_of_several_processes_is_about_the_first_one(self):
         f = Folder(self)
-        text = "Process:  SpringBoard [50]\nIdentifier: com.apple.springboard\n\nProcess:  AzMail [66813]\nIdentifier: com.azul.AzMail\n"
+        text = "Process:  SpringBoard [50]\nIdentifier: com.apple.springboard\n\nProcess:  AzMail [66813]\nIdentifier: io.azlin.mail\n"
         f.add("hang-2026-11-28-073100.spin", text)
         self.assertEqual(f.classify(), ([], ["hang-2026-11-28-073100.spin"]))
 

@@ -1,0 +1,40 @@
+[package]
+name = "azlin-spell"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Spell checking for the Azlin apps, on the device: a reader of Hunspell dictionaries (.aff and
+    .dic, UTF-8 and Latin-1), a compact file they are compiled to once, the check of a word with
+    affixes and German compounds, suggestions with a time limit, the words of a paragraph (no
+    numbers, addresses or code), a personal word list two apps can change at once, and the session
+    an editor asks for the marks of its paragraphs. No azul types and no dictionary: the
+    dictionaries are data the app downloads.
+"""
+publish = false
+
+[dependencies]
+# The files: written whole or not at all (durable), the lock two apps share (lock), the HTTP seam
+# of the apps (Transport).
+azlin-storage = { path = "../storage" }
+# The digests of the dictionary files and of the compiled file, by role.
+azlin-crypto = { path = "../crypto" }
+# A text from macOS may hold decomposed letters (u + two dots). In the tree through azlin-storage.
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+# The one temporary folder for tests (azul_storage::testing::TempDir).
+azlin-storage = { path = "../storage", features = ["testing"] }
+
+[lib]
+name = "azul_spell"
+path = "src/lib.rs"
+
+# The numbers of STATE-spell.md: `cargo run --release -p azlin-spell --example bench`.
+[[example]]
+name = "bench"
+
+# One verdict for each word of the standard input, to compare with another program.
+[[example]]
+name = "words"

@@ -1,0 +1,88 @@
+# German affixes for the tests of azlin-spell (own work, MIT)
+SET UTF-8
+TRY enirstadhulgcmobkfzvwpüäößyjxq
+FORBIDDENWORD d
+NEEDAFFIX h
+CIRCUMFIX f
+KEEPCASE w
+NOSUGGEST n
+CHECKSHARPS
+COMPOUNDBEGIN x
+COMPOUNDMIDDLE y
+COMPOUNDEND z
+ONLYINCOMPOUND o
+COMPOUNDPERMITFLAG c
+COMPOUNDMIN 2
+BREAK 1
+BREAK -
+
+# genitive and plural
+SFX S Y 1
+SFX S 0 s .
+SFX E Y 1
+SFX E 0 es .
+SFX P Y 1
+SFX P 0 en .
+SFX N Y 1
+SFX N 0 n .
+SFX Q Y 1
+SFX Q 0 e .
+SFX R Y 1
+SFX R 0 er .
+
+# adjectives
+SFX A Y 5
+SFX A 0 e .
+SFX A 0 er .
+SFX A 0 en .
+SFX A 0 em .
+SFX A 0 es .
+PFX U Y 1
+PFX U 0 un .
+
+# weak verbs: spielen, spielt, gespielt
+SFX V Y 5
+SFX V en t en
+SFX V en e en
+SFX V en st en
+SFX V en te en
+SFX V en ten en
+PFX G Y 1
+PFX G 0 ge/f .
+SFX T Y 1
+SFX T en t/f en
+
+# the letters that link the parts: at the beginning (capital root), in the middle (small root)
+SFX 1 Y 1
+SFX 1 0 s/xoc .
+SFX 2 Y 1
+SFX 2 0 n/xoc .
+SFX 3 Y 1
+SFX 3 0 en/xoc .
+SFX 4 Y 1
+SFX 4 0 es/xoc .
+SFX 5 Y 1
+SFX 5 0 er/xoc .
+SFX 6 Y 1
+SFX 6 0 s/yoc .
+SFX 7 Y 1
+SFX 7 0 n/yoc .
+SFX 8 Y 1
+SFX 8 0 en/yoc .
+SFX 9 Y 1
+SFX 9 0 es/yoc .
+SFX 0 Y 1
+SFX 0 0 er/yoc .
+
+REP 6
+REP ss ß
+REP ß ss
+REP f ph
+REP ph f
+REP ei ie
+REP ie ei
+MAP 4
+MAP (ue)ü
+MAP (oe)ö
+MAP (ae)ä
+MAP (ss)ß
