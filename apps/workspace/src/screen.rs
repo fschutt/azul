@@ -47,7 +47,7 @@ pub(crate) struct Facts<'a> {
 impl Facts<'_> {
     /// The role of the person who acts.
     pub(crate) fn role(&self, model: &Workspace) -> Option<Role> {
-        model.person(self.actor).map(|p| p.role)
+        model.acting_role(self.actor)
     }
 
     /// Whether the person who acts may look after the servers and what runs on them (the pages, the networks, the runners).

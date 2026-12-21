@@ -23,8 +23,12 @@ use crate::{
 fn world(ws: &Ws) -> World {
     let keyring = ws.services.keyring_for_jobs();
     let held = ws.services.backends.connect.clone();
-    let backend: Arc<dyn ConnectBackend> =
-        if held.is_sample() { held } else { Arc::new(AzproxyConnect::of_this_computer().with_keyring(ws.services.owner_keyring_for_jobs())) };
+    let backend: Arc<dyn ConnectBackend> = if held.is_sample() {
+        held
+    } else {
+        let ssh = Arc::new(crate::ws_keyssh::KeySsh::new(keyring.clone()));
+        Arc::new(AzproxyConnect::of_this_computer().with_keyring(ws.services.owner_keyring_for_jobs()).with_ssh(ssh))
+    };
     World { http: ws.services.http.clone(), dns: ws.services.connect_dns.clone(), keyring, reach: ws.services.reach.clone(), backend, signer: ws.services.signer.clone(), limits: ws.limits.clone() }
 }
 
@@ -36,7 +40,7 @@ pub(crate) fn closed(ws: &mut Ws) {
 fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
     match asked {
         Out::Job { busy, work: what } => {
-            let job = Job { work: what, world: world(ws) };
+            let job = Job { work: what, world: world(ws), flow: ws.connect_ui.flow };
             work(ws, busy, WsJob::PageConnect(Box::new(job)), out);
         }
         Out::OpenUrl(url) => out.push(Effect::OpenUrl(url)),
@@ -58,8 +62,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: ConnectAct, out: &mut Vec<Effect>) {
     carry(ws, cmds, Sheet::PageConnect, carry_out, out);
 }
 
-/// Puts an answer into the window and starts the next step.
-pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
+/// Puts an answer into the window and starts the next step. The answer of a flow that was closed or started again goes nowhere.
+pub(crate) fn apply(ws: &mut Ws, flow: u64, answer: Answer) -> Next {
+    if flow != ws.connect_ui.flow {
+        return Next::nothing();
+    }
     let pre = Pre::of(ws);
     let cmds = {
         let f = facts!(ws, pre, false);

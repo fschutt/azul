@@ -1,0 +1,44 @@
+//! The question before something that one press cannot take back: a server leaves the list, a mailbox gets a new password, a
+//! page changes the way it is served, a share link goes, a database loses a site, the first setup starts again. A button that
+//! does such a thing asks with [`Act::Ask`]; the red button of the sheet does it ([`Act::Sure`]).
+
+use azul::prelude::*;
+use azul_appkit::pieces;
+use azworkspace_core::words::Words;
+
+use crate::{
+    ws::Ws,
+    ws_actions::Act,
+    ws_look::{self, button, controls, danger, plain},
+    ws_pages::PagesAct,
+};
+
+/// The title, what happens, and the red button of the question before `act`.
+pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
+    let page = |id: &str| crate::ws_pages::page_name(&ws.workspace, id);
+    match act {
+        Act::RemoveServer(id) => {
+            let name = ws.workspace.server(id).map_or_else(|| id.clone(), |s| s.name.clone());
+            ("azworkspace-ask-server-title", Words::new("azworkspace-ask-server").arg("name", name), "azworkspace-ask-server-go")
+        }
+        Act::MakeMailbox(address) => ("azworkspace-ask-password-title", Words::new("azworkspace-ask-password").arg("address", address), "azworkspace-ask-password-go"),
+        Act::Pages(PagesAct::Mode { page: id, .. }) => ("azworkspace-ask-mode-title", Words::new("azworkspace-ask-mode").arg("page", page(id)), "azworkspace-ask-mode-go"),
+        Act::Pages(PagesAct::ClearLink(id)) => ("azworkspace-ask-link-title", Words::new("azworkspace-ask-link").arg("page", page(id)), "azworkspace-ask-link-go"),
+        Act::StartAgain => ("azworkspace-ask-setup-title", Words::new("azworkspace-ask-setup"), "azworkspace-ask-setup-go"),
+        _ => ("azworkspace-ask-title", Words::new("azworkspace-ask-other"), "azworkspace-ask-go"),
+    }
+}
+
+/// The title (a key) and the content of the question.
+pub(crate) fn sheet(ws: &Ws, app: &RefAny, act: &Act) -> (&'static str, Dom) {
+    let (title, words, go) = words(ws, act);
+    let rows = vec![
+        plain(&ws_look::say(&words)),
+        controls(vec![button(app, "azworkspace-cancel", "workspace-sheet-cancel", Act::CloseSheet), danger(app, go, "workspace-question-go", Act::Sure(Box::new(act.clone())))]),
+    ];
+    (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows).with_id("workspace-question"))
+}
+
+#[cfg(test)]
+#[path = "ws_question_test.rs"]
+mod ws_question_test;

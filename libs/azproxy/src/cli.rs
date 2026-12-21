@@ -47,6 +47,18 @@ use crate::{
     unit::{Instance, Mode, CONFIG_PATH},
 };
 
+/// The transport of a program that has its own way to the servers ([`Env::ssh`]). It has the rule for the key exchange itself.
+#[cfg(feature = "install")]
+#[derive(Clone)]
+pub struct OwnSsh(pub std::sync::Arc<dyn azworkspace_core::ssh::SshTransport>);
+
+#[cfg(feature = "install")]
+impl std::fmt::Debug for OwnSsh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OwnSsh(..)")
+    }
+}
+
 /// What the command line is told about the computer.
 #[derive(Clone, Debug, Default)]
 pub struct Env {
@@ -71,6 +83,10 @@ pub struct Env {
     /// `--allow-classical-kex` was given: ssh may fall back to a classical key exchange with a server that offers no
     /// post-quantum one, and the connection that does says so in one line. Off unless the command line says so.
     pub allow_classical_kex: bool,
+    /// The way to the servers of a program that has its own (AzWorkspace reads keys from its key store, `store:NAME`); the
+    /// ssh of this computer when none.
+    #[cfg(feature = "install")]
+    pub ssh: Option<OwnSsh>,
     /// The base address of the Cloudflare API on the loopback (`http://127.0.0.1:PORT/client/v4`), for a program that runs the local
     /// stack of the testbeds; the real API when none. The command line never sets it.
     pub cloudflare_api: Option<String>,
@@ -1281,6 +1297,8 @@ fn help_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
 #[cfg(feature = "install")]
 #[derive(Default)]
 pub(crate) struct CliSsh {
+    /// The transport of the program that calls this library, when it has one.
+    own: Option<OwnSsh>,
     ssh: azworkspace_core::ssh::OpenSsh,
     allow_classical_kex: bool,
     /// The servers whose classical exchange was said already.
@@ -1291,7 +1309,7 @@ pub(crate) struct CliSsh {
 impl CliSsh {
     /// The ssh of a command: the rule of the key exchange comes from the command line ([`Env::allow_classical_kex`]).
     pub(crate) fn of(env: &Env) -> CliSsh {
-        CliSsh { allow_classical_kex: env.allow_classical_kex, ..CliSsh::default() }
+        CliSsh { own: env.ssh.clone(), allow_classical_kex: env.allow_classical_kex, ..CliSsh::default() }
     }
 
     fn refuse_store_key(target: &azworkspace_core::ssh::Target) -> azworkspace_core::words::Outcome<()> {
@@ -1323,10 +1341,16 @@ impl CliSsh {
 #[cfg(feature = "install")]
 impl azworkspace_core::ssh::SshTransport for CliSsh {
     fn scan_host_key(&self, host: &str, port: u16) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::HostKey> {
-        azworkspace_core::ssh::SshTransport::scan_host_key(&self.ssh, host, port)
+        match &self.own {
+            Some(own) => own.0.scan_host_key(host, port),
+            None => azworkspace_core::ssh::SshTransport::scan_host_key(&self.ssh, host, port),
+        }
     }
 
     fn run(&self, target: &azworkspace_core::ssh::Target, script: &str, timeout: std::time::Duration) -> azworkspace_core::words::Outcome<azworkspace_core::ssh::Output> {
+        if let Some(own) = &self.own {
+            return own.0.run(target, script, timeout);
+        }
         CliSsh::refuse_store_key(target)?;
         let output = azworkspace_core::ssh::SshTransport::run(&self.policy()?, target, script, timeout)?;
         if let Some(line) = self.classical_once(&target.host, output.kex.as_deref()) {
@@ -1337,6 +1361,9 @@ impl azworkspace_core::ssh::SshTransport for CliSsh {
     }
 
     fn copy_file(&self, target: &azworkspace_core::ssh::Target, local: &Path, remote: &str, timeout: std::time::Duration) -> azworkspace_core::words::Outcome<()> {
+        if let Some(own) = &self.own {
+            return own.0.copy_file(target, local, remote, timeout);
+        }
         CliSsh::refuse_store_key(target)?;
         azworkspace_core::ssh::SshTransport::copy_file(&self.policy()?, target, local, remote, timeout)
     }

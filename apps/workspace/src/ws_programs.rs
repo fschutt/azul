@@ -253,6 +253,9 @@ fn ended(st: &mut ProgramsUi, model: &mut Workspace, f: &Facts<'_>, plan: &Insta
                 InstallError::Unreachable | InstallError::HostKeyChanged => Some(1),
                 _ => Some(run.stage.max(1)),
             };
+            if let Some(why) = error.log_text() {
+                cmds.push(Cmd::Log(at, Words::new("azworkspace-log-why").arg("why", why)));
+            }
             cmds.push(Cmd::Log(at, words.clone()));
             run.ended = Some(Err(words));
             st.run = Some(run);

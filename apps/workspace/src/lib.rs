@@ -94,6 +94,7 @@ mod ws_host_pages;
 mod ws_host_programs;
 mod ws_host_runners;
 mod ws_jobs;
+mod ws_keyssh;
 mod ws_keystore;
 mod ws_lines;
 mod ws_login;
@@ -136,6 +137,7 @@ mod ws_people;
 mod ws_picker;
 mod ws_port25;
 mod ws_programs;
+mod ws_question;
 mod ws_programs_ui;
 mod ws_publish;
 mod ws_publish_ui;
@@ -722,7 +724,7 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             m.confirm_cancel = false;
             m.confirm_uninstall = None;
         }
-        Some(VirtualKeyCode::Escape) if m.ws.sheet != ws::Sheet::None => m.ws.sheet = ws::Sheet::None,
+        Some(VirtualKeyCode::Escape) if m.ws.sheet != ws::Sheet::None => m.ws.close_sheet(),
         // Escape asks before the install is left, as its Cancel does
         Some(VirtualKeyCode::Escape) if m.install_open => wizard::cancel(m),
         Some(VirtualKeyCode::F5) if m.ws.section == ws_nav::Section::Updates && !m.install_open => apps::check_all(m, &mut info, &app),

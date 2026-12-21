@@ -20,6 +20,7 @@ use azworkspace_core::{
     mesh::{Found, JoinRequest, MachineKind, Machines, MeshBackend, MeshError},
     mesh_fake::FakeMesh,
     networks::NetworkSync,
+    ssh::SshTransport,
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, SiteReport},
     pages_backend_fake::FakePages,
     pages_net::{DeployPlan, DeploySource, ModePlan, PreviewPlan, RolloutPlan, SitePlan},
@@ -28,7 +29,7 @@ use azworkspace_core::{
 
 use azul_storage::keyring::KeyringStore;
 
-use crate::{ws::Ws, ws_connect_real::AzproxyConnect, ws_databases_real::AzproxyDatabases, ws_install_real::AzproxyInstall, ws_mesh_real::AzciMesh, ws_pages_real::AzproxyPages};
+use crate::{ws::Ws, ws_connect_real::AzproxyConnect, ws_databases_real::AzproxyDatabases, ws_install_real::AzproxyInstall, ws_keyssh::KeySsh, ws_mesh_real::AzciMesh, ws_pages_real::AzproxyPages};
 
 /// The handles of a window.
 #[derive(Clone)]
@@ -49,16 +50,15 @@ impl Backends {
     /// keyring of the app's keys (`keyring`, the ssh keys the app keeps) and the one of azproxy's keys (`owner_keyring`), both
     /// behind the gate of the app: they are read only when a job runs.
     pub(crate) fn real(keyring: Arc<dyn KeyringStore>, timer_keyring: Arc<dyn KeyringStore>, owner_keyring: Arc<dyn KeyringStore>) -> Backends {
-        let azproxy = AzproxyConnect::of_this_computer().with_keyring(Some(owner_keyring.clone()));
-        let azproxy_site = AzproxyConnect::of_this_computer().with_keyring(Some(owner_keyring.clone()));
-        let azproxy_db = AzproxyConnect::of_this_computer().with_keyring(Some(owner_keyring.clone()));
+        let ssh: Arc<dyn SshTransport> = Arc::new(KeySsh::new(Some(keyring.clone())));
+        let azproxy = || AzproxyConnect::of_this_computer().with_keyring(Some(owner_keyring.clone())).with_ssh(ssh.clone());
         Backends {
-            pages: Arc::new(AzproxyPages::new(azproxy)),
+            pages: Arc::new(AzproxyPages::new(azproxy())),
             mesh: Arc::new(AzciMesh::of_this_computer(Some(keyring.clone()), Some(timer_keyring))),
-            install: Arc::new(AzproxyInstall::of_this_computer(Some(keyring), Some(owner_keyring))),
-            connect: Arc::new(AzproxyConnect::of_this_computer()),
-            databases: Arc::new(AzproxyDatabases::new(azproxy_db)),
-            site: Arc::new(crate::ws_site_backend::AzproxySite(azproxy_site)),
+            connect: Arc::new(azproxy()),
+            databases: Arc::new(AzproxyDatabases::new(azproxy())),
+            install: Arc::new(AzproxyInstall::of_this_computer(Some(keyring), Some(owner_keyring.clone()))),
+            site: Arc::new(crate::ws_site_backend::AzproxySite(azproxy())),
         }
     }
 

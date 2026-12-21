@@ -642,6 +642,26 @@ pub fn pin(known_hosts: &Path, key: &HostKey) -> Outcome<()> {
     fs::rename(&temporary, known_hosts).map_err(|_| failed())
 }
 
+/// Takes the lines of `host:port` out of `known_hosts`: the server was removed, and one that is set up again shows a new key.
+///
+/// # Errors
+///
+/// `azworkspace-ssh-key-write-failed` when the file cannot be written.
+pub fn unpin(known_hosts: &Path, host: &str, port: u16) -> Outcome<()> {
+    let name = known_host_name(host, port);
+    let Ok(text) = fs::read_to_string(known_hosts) else { return Ok(()) };
+    let of_host = |line: &str| line.split_whitespace().next().is_some_and(|hosts| hosts.split(',').any(|one| one == name));
+    if !text.lines().any(of_host) {
+        return Ok(());
+    }
+    let kept: String = text.lines().filter(|line| !of_host(line)).flat_map(|line| [line, "\n"]).collect();
+    let failed = || Words::new("azworkspace-ssh-key-write-failed").arg("folder", known_hosts.display());
+    let dir = known_hosts.parent().ok_or_else(failed)?;
+    let stem = known_hosts.file_stem().and_then(|s| s.to_str()).ok_or_else(failed)?;
+    let temporary = write_private_file(dir, &format!("{stem}-new"), "tmp", kept.as_bytes())?;
+    fs::rename(&temporary, known_hosts).map_err(|_| failed())
+}
+
 /// What the server's key says against what the user confirmed before.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HostTrust {

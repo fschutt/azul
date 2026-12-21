@@ -4005,3 +4005,31 @@ azworkspace-advdb-map-fixed = The rows of a sharded database do not move by them
 azworkspace-advdb-primary-stays = Make another server the primary first.
 azworkspace-advdb-save-first = Save the changes first.
 azworkspace-advdb-range = { $name } is a number from { $least } to { $most }.
+
+# ---- questions before something that cannot be taken back, and what was missing (21 December) ----
+
+azworkspace-ask-title = Go on?
+azworkspace-ask-other = This can't be undone.
+azworkspace-ask-go = Go on
+azworkspace-ask-server-title = Remove the server
+azworkspace-ask-server = Takes { $name } out of the list, with its key link and its pages, networks and mail assignments. The server itself keeps running.
+azworkspace-ask-server-go = Remove
+azworkspace-ask-password-title = New password
+azworkspace-ask-password = Every mail program of { $address } needs the new password.
+azworkspace-ask-password-go = Set a new password
+azworkspace-ask-mode-title = Change how it is served
+azworkspace-ask-mode = { $page } loses its address, its servers or its share link.
+azworkspace-ask-mode-go = Change
+azworkspace-ask-link-title = Remove the share link
+azworkspace-ask-link = The link to { $page } opens nothing any more.
+azworkspace-ask-link-go = Remove
+azworkspace-ask-setup-title = Start again
+azworkspace-ask-setup = The answers of the setup are cleared. Servers and domains stay.
+azworkspace-ask-setup-go = Start again
+azworkspace-server-confirm = Confirm the server
+azworkspace-key-other = Other key
+azworkspace-ob-again-scan = Try again
+azworkspace-hostkey-set-up-again = Was the server set up again? Remove it and add it again.
+azworkspace-mesh-host-key-changed = The host key of { $host } is not the one you confirmed. Nothing was sent.
+azworkspace-log-why = Reason: { $why }
+azworkspace-pageconnect-no-address = The address of { $name } is not known. Check the server first.

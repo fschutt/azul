@@ -32,7 +32,7 @@ fn carry_out(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
         }
         // close the keyring gate immediately and forget the signed session marker on disk
         Out::SignOut => {
-            ws.services.gate.close();
+            ws.lock();
             if let Err(words) = azworkspace_core::account::forget(&ws.dir) {
                 ws.notice = Some(words);
             }

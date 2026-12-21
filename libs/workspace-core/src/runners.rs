@@ -293,8 +293,8 @@ impl Workspace {
     }
 
     fn may_change_runners(&self, c: &RunnersCtx<'_>) -> Outcome<()> {
-        let person = self.person(c.actor).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", c.actor))?;
-        if person.role.allows(Action::ManageServers) {
+        let role = self.acting_role(c.actor).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", c.actor))?;
+        if role.allows(Action::ManageServers) {
             Ok(())
         } else {
             Err(Words::new("azworkspace-runners-not-allowed"))

@@ -271,6 +271,8 @@ pub(crate) struct Answer {
     pub(crate) percent: Option<u8>,
     /// What the machines took, or why a call was refused.
     pub(crate) result: Result<Delivery, Words>,
+    /// What azproxy said about a failure, for the activity list.
+    pub(crate) why: Option<String>,
     /// The rollout the machines took (for the history of the page).
     pub(crate) rolled: Option<RolloutPlan>,
     /// The mode the machines took (`true`: new versions wait).
@@ -289,7 +291,7 @@ pub(crate) struct Answer {
 
 impl Answer {
     fn new(what: What, page: Option<Id>, at: u64) -> Answer {
-        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::default()), rolled: None, mode: None, pinned: None, memory: None, links: Vec::new(), reads: Vec::new(), look: Ok(()), at }
+        Answer { what, page, network: None, label: None, percent: None, result: Ok(Delivery::default()), why: None, rolled: None, mode: None, pinned: None, memory: None, links: Vec::new(), reads: Vec::new(), look: Ok(()), at }
     }
 }
 
@@ -297,11 +299,13 @@ impl Answer {
 struct Collected {
     deliveries: Vec<Delivery>,
     failure: Option<Words>,
+    /// What azproxy said about the first failure.
+    why: Option<String>,
 }
 
 impl Collected {
     fn new() -> Collected {
-        Collected { deliveries: Vec::new(), failure: None }
+        Collected { deliveries: Vec::new(), failure: None, why: None }
     }
 
     /// Keeps the answer of a call; after a refusal the rest of the calls are not made.
@@ -312,9 +316,17 @@ impl Collected {
                 true
             }
             Err(error) => {
-                self.failure.get_or_insert_with(|| error.words());
+                self.refuse(&error);
                 false
             }
+        }
+    }
+
+    /// Keeps the first refusal: its words, and what azproxy said.
+    fn refuse(&mut self, error: &azworkspace_core::pages_backend::PagesError) {
+        if self.failure.is_none() {
+            self.failure = Some(error.words());
+            self.why = error.log_text().map(|text| text.chars().take(300).collect());
         }
     }
 
@@ -390,7 +402,7 @@ pub(crate) fn run(job: Job) -> Answer {
                         answer.links.push(ShownLink { network: plan.site.network.clone(), url: link.url.clone(), until: link.until });
                     }
                     Err(error) => {
-                        got.failure.get_or_insert_with(|| error.words());
+                        got.refuse(&error);
                         go = false;
                     }
                 }
@@ -434,6 +446,7 @@ pub(crate) fn run(job: Job) -> Answer {
         }
         Call::Look => Answer::new(What::Look, None, at),
     };
+    answer.why.clone_from(&got.why);
     answer.result = got.finish();
     let mut first_error: Option<Words> = None;
     for name in &job.looks {
@@ -896,6 +909,9 @@ pub(crate) fn apply(st: &mut DeployUi, model: &mut Workspace, f: &Facts<'_>, ans
     st.looked_at = answer.at;
     match &answer.result {
         Err(words) => {
+            if let Some(why) = &answer.why {
+                cmds.push(Cmd::Log(answer.at, Words::new("azworkspace-log-why").arg("why", why)));
+            }
             cmds.push(Cmd::Log(answer.at, words.clone()));
             cmds.push(Cmd::Notice(Some(words.clone())));
         }

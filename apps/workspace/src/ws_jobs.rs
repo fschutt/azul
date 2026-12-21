@@ -302,7 +302,7 @@ pub(crate) enum WsResult {
     Login(Box<crate::ws_login::Answer>),
     Ssh(Box<crate::ws_sshkeys::SshAnswer>),
     /// What one step of "Connect" of a page found.
-    PageConnect(Box<crate::ws_connect::Answer>),
+    PageConnect { flow: u64, answer: Box<crate::ws_connect::Answer> },
     /// What the SQL relay backend answered.
     Databases(Box<crate::ws_databases::Answer>),
     Site(Box<crate::ws_site::Answer>),
@@ -325,6 +325,8 @@ pub(crate) struct Next {
     pub(crate) jobs: Vec<WsJob>,
     /// Links to open in the system browser after the window state lock is dropped.
     pub(crate) open_urls: Vec<String>,
+    /// Texts for the clipboard.
+    pub(crate) copy: Vec<String>,
 }
 
 impl Next {
@@ -525,6 +527,10 @@ pub(crate) fn health_job(ws: &Ws, server: &str) -> Option<WsJob> {
 /// The look a press of "Check" on a server starts: the health of the mail server when the install
 /// is done, else the look at the host.
 pub(crate) fn check_job(ws: &Ws, server: &str) -> Option<WsJob> {
+    // nobody confirmed the key of the server yet: it is read again, and the question comes back
+    if let Some(entry) = ws.workspace.server(server).filter(|s| s.host_key.is_none()) {
+        return Some(WsJob::ScanHostKey { server: entry.id.clone(), host: entry.host.clone(), port: entry.port, known_hosts: ws.known_hosts(), services: ws.services.clone() });
+    }
     let installed = ws.workspace.server(server).is_some_and(|s| s.install.next_to_run().is_none());
     if installed {
         if let Some(job) = health_job(ws, server) {
@@ -738,8 +744,8 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Mesh(job) => WsResult::Mesh(Box::new(crate::ws_mesh::run(*job))),
         WsJob::Login(job) => WsResult::Login(Box::new(crate::ws_login::run(*job, limits))),
         WsJob::Ssh(job) => WsResult::Ssh(Box::new(crate::ws_sshkeys::run(*job, limits, &mut |a| emit(WsResult::Ssh(Box::new(a)))))),
-        WsJob::PageConnect(job) => WsResult::PageConnect(Box::new(crate::ws_connect::run(*job))),
         WsJob::Site(job) => WsResult::Site(Box::new(crate::ws_site::run(*job))),
+        WsJob::PageConnect(job) => WsResult::PageConnect { flow: job.flow, answer: Box::new(crate::ws_connect::run(*job)) },
         WsJob::Databases(job) => WsResult::Databases(Box::new(crate::ws_databases::run(*job))),
         WsJob::LookInstall { server, target, domain, services } => {
             let result = install_facts(&services, &target, &domain, limits).map(|(_host, spec, triple)| {
@@ -760,10 +766,12 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
 #[allow(clippy::too_many_lines)] // one match: an answer, its effect
 pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
     match result {
-        WsResult::Saved(Ok(())) => Next::nothing(),
-        WsResult::Saved(Err(words)) => {
-            ws.notice = Some(words);
-            Next::nothing()
+        WsResult::Saved(result) => {
+            ws.saving = false;
+            if let Err(words) = result {
+                ws.notice = Some(words);
+            }
+            Next { save: std::mem::take(&mut ws.save_again), ..Next::default() }
         }
         WsResult::Identified { typed, result } => {
             // the user typed on: the answer is for another name
@@ -885,7 +893,9 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
             match result {
                 Ok(key) => {
                     ws.pending_key = Some(key);
-                    ws.sheet = Sheet::AddServer;
+                    ws.notice = None;
+                    // the first setup shows the key on its own page
+                    ws.sheet = if ws.onboarding_open { Sheet::None } else { Sheet::AddServer };
                 }
                 Err(words) => ws.notice = Some(words),
             }
@@ -1023,8 +1033,8 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Mesh(answer) => crate::ws_host_mesh::apply(ws, *answer),
         WsResult::Login(answer) => crate::ws_host_login::apply(ws, *answer),
         WsResult::Ssh(answer) => crate::ws_sshkeys::apply(ws, *answer),
-        WsResult::PageConnect(answer) => crate::ws_host_connect::apply(ws, *answer),
         WsResult::Site(answer) => crate::ws_host_site::apply(ws, *answer),
+        WsResult::PageConnect { flow, answer } => crate::ws_host_connect::apply(ws, flow, *answer),
         WsResult::Databases(answer) => crate::ws_host_databases::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);
@@ -1254,12 +1264,18 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
     if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_)) {
         m.ws.running = m.ws.running.saturating_sub(1);
     }
-    let next = apply(&mut m.ws, result);
+    let mut next = apply(&mut m.ws, result);
+    // somebody signed out while it ran: what it found is kept, and nothing follows it
+    if m.ws.login.shown() {
+        next.jobs.clear();
+        next.open_urls.clear();
+        next.copy.clear();
+    }
     m.ws.running += next.jobs.len();
     if m.ws.running == 0 {
         m.ws.busy = None;
     }
-    let save = (next.save && m.ws.unreadable.is_none()).then(|| (m.ws.dir.clone(), m.ws.workspace.clone()));
+    let save = if next.save { m.ws.take_save() } else { None };
     let limits = m.ws.limits.clone();
     let alerts = std::mem::take(&mut m.ws.monitor.to_notify);
     let outgoing = std::mem::take(&mut m.ws.outbox);
@@ -1275,11 +1291,14 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
             let _opened = parsed.open();
         }
     }
+    for text in &next.copy {
+        crate::ws_look::copy_text(&mut info, text);
+    }
     for job in next.jobs {
         spawn(&mut info, &app, job, limits.clone());
     }
-    if let Some((dir, workspace)) = save {
-        spawn(&mut info, &app, WsJob::Save { dir, workspace: Box::new(workspace) }, limits);
+    if let Some(save) = save {
+        spawn(&mut info, &app, save, limits);
     }
     Update::RefreshDom
 }

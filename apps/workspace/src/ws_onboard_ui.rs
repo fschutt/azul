@@ -231,7 +231,14 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
         }
         Page::Fingerprint => match &ws.sheet {
             Sheet::HostKey { host, key, changed, .. } => vec![ws_servers::host_key(app, host, &key.fingerprint, *changed)],
-            _ => vec![muted(&t("azworkspace-ob-fingerprint-wait"))],
+            _ if ws.running > 0 => vec![muted(&t("azworkspace-ob-fingerprint-wait"))],
+            // the key could not be read, or the question was left: why, and the way to ask again
+            _ => {
+                let id = ws.workspace.onboarding.server.clone().unwrap_or_default();
+                let mut rows: Vec<Dom> = ws.workspace.server(&id).into_iter().flat_map(|s| &s.checks).map(|c| ws_look::line_row(&format!("workspace-ob-check-{}", c.id), c.level, "", &ws_look::say(&c.words), Vec::new())).collect();
+                rows.push(controls(vec![primary(app, "azworkspace-ob-again-scan", "workspace-ob-scan", Act::CheckServer(id))]));
+                rows
+            }
         },
         Page::HostCheck => {
             let server = ws.workspace.onboarding.server.as_deref().and_then(|id| ws.workspace.server(id));

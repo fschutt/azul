@@ -159,17 +159,13 @@ fn keep(app: &RefAny, info: &mut CallbackInfo, which: Field, text: &str) -> Upda
         server: answer.server.clone().unwrap_or_default(),
         drive: answer.team_drive.clone().unwrap_or_default(),
     };
-    let workspace_save = m
-        .ws
-        .unreadable
-        .is_none()
-        .then(|| (m.ws.dir.clone(), m.ws.workspace.clone(), m.ws.limits.clone()));
+    let workspace_save = m.ws.take_save().map(|save| (save, m.ws.limits.clone()));
     let fetching = m.fetching();
     drop(m);
     println!("{}", describe(&answer));
     jobs::spawn(info, app, Job::SaveStorage(answer), fetching);
-    if let Some((dir, workspace, limits)) = workspace_save {
-        crate::ws_jobs::spawn(info, app, crate::ws_jobs::WsJob::Save { dir, workspace: Box::new(workspace) }, limits);
+    if let Some((save, limits)) = workspace_save {
+        crate::ws_jobs::spawn(info, app, save, limits);
     }
     Update::RefreshDom
 }

@@ -4005,3 +4005,31 @@ azworkspace-advdb-map-fixed = Die Zeilen einer aufgeteilten Datenbank wandern ni
 azworkspace-advdb-primary-stays = Machen Sie zuerst einen anderen Server zum Primärserver.
 azworkspace-advdb-save-first = Speichern Sie zuerst die Änderungen.
 azworkspace-advdb-range = { $name } ist eine Zahl von { $least } bis { $most }.
+
+# ---- questions before something that cannot be taken back, and what was missing (21 December) ----
+
+azworkspace-ask-title = Fortfahren?
+azworkspace-ask-other = Das kann nicht rückgängig gemacht werden.
+azworkspace-ask-go = Fortfahren
+azworkspace-ask-server-title = Server entfernen
+azworkspace-ask-server = Nimmt { $name } aus der Liste, mit Schlüsselverweis und den Zuordnungen zu Seiten, Netzwerken und Mail. Der Server selbst läuft weiter.
+azworkspace-ask-server-go = Entfernen
+azworkspace-ask-password-title = Neues Passwort
+azworkspace-ask-password = Jedes Mailprogramm von { $address } braucht das neue Passwort.
+azworkspace-ask-password-go = Neues Passwort setzen
+azworkspace-ask-mode-title = Auslieferung ändern
+azworkspace-ask-mode = { $page } verliert die Adresse, die Server oder den Freigabelink.
+azworkspace-ask-mode-go = Ändern
+azworkspace-ask-link-title = Freigabelink entfernen
+azworkspace-ask-link = Der Link zu { $page } öffnet nichts mehr.
+azworkspace-ask-link-go = Entfernen
+azworkspace-ask-setup-title = Neu beginnen
+azworkspace-ask-setup = Die Antworten der Einrichtung werden gelöscht. Server und Domains bleiben.
+azworkspace-ask-setup-go = Neu beginnen
+azworkspace-server-confirm = Server bestätigen
+azworkspace-key-other = Anderer Schlüssel
+azworkspace-ob-again-scan = Erneut versuchen
+azworkspace-hostkey-set-up-again = Wurde der Server neu aufgesetzt? Entfernen Sie den Server und fügen Sie ihn neu hinzu.
+azworkspace-mesh-host-key-changed = Der Hostschlüssel von { $host } ist nicht der bestätigte. Es wurde nichts gesendet.
+azworkspace-log-why = Grund: { $why }
+azworkspace-pageconnect-no-address = Die Adresse von { $name } ist nicht bekannt. Zuerst den Server prüfen.

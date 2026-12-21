@@ -86,7 +86,8 @@ pub(crate) fn next_of(out: Vec<Effect>) -> Next {
             Effect::Save => next.save = true,
             Effect::Job(job) => next.jobs.push(*job),
             Effect::OpenUrl(url) => next.open_urls.push(url),
-            _ => {}
+            Effect::Copy(text) => next.copy.push(text),
+            Effect::Say(line) => println!("{line}"),
         }
     }
     next

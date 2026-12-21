@@ -196,6 +196,15 @@ pub enum InstallError {
 }
 
 impl InstallError {
+    /// What the program said, for the activity list.
+    #[must_use]
+    pub fn log_text(&self) -> Option<&str> {
+        match self {
+            InstallError::Failed { text, .. } => Some(text),
+            _ => None,
+        }
+    }
+
     /// The words for the person.
     #[must_use]
     pub fn words(&self) -> Words {

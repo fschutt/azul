@@ -39,6 +39,10 @@ pub(crate) enum Act {
     /// Looks at everything: the names of every domain (and the servers, once a server is added).
     CheckNow,
     CloseSheet,
+    /// Something that cannot be taken back: the question about it is opened first ([`crate::ws_question`]).
+    Ask(Box<Act>),
+    /// The person said yes to the question.
+    Sure(Box<Act>),
     /// "Read the saved keys": the person asks for the keys of the system's keyring. This opens the
     /// keyring's gate; the looks that waited for it start with the next step of the timer.
     ReadKeys,
@@ -94,6 +98,8 @@ pub(crate) enum Act {
     RefuseHostKey,
     OpenServer(String),
     BackToServers,
+    /// The key that was made or pasted for the form is let go: another one can be chosen.
+    DropKey,
     /// Looks at one server again.
     CheckServer(String),
     /// Reads the versions on the servers and asks for the newest published one.
@@ -292,12 +298,29 @@ fn next_page(ws: &mut Ws, out: &mut Vec<Effect>) {
             }
         }
         Page::Server => {
+            server_defaults(ws);
             if ws.drafts.server_host.trim().is_empty() {
                 ws.notice = Some(Words::new("azworkspace-ssh-host-invalid"));
                 return;
             }
+            if ws.drafts.server_port.trim().parse::<u16>().is_err() {
+                ws.notice = Some(Words::new("azworkspace-ssh-port-invalid"));
+                return;
+            }
         }
         Page::Key => {
+            // Back, another address, Next: the server that was added and never confirmed makes room for the corrected one
+            if let Some(id) = ws.workspace.onboarding.server.clone().filter(|id| ws.workspace.server(id).is_some_and(|s| s.host_key.is_none())) {
+                if ws.pending_key.is_none() {
+                    ws.pending_key = ws.workspace.server(&id).and_then(|s| s.key.clone());
+                }
+                if ws.drafts.server_host.trim().is_empty() {
+                    if let Some(server) = ws.workspace.server(&id).cloned() {
+                        (ws.drafts.server_name, ws.drafts.server_host, ws.drafts.server_port, ws.drafts.server_user) = (server.name, server.host, server.port.to_string(), server.user);
+                    }
+                }
+                let _removed = ws.workspace.remove_server(&id);
+            }
             if ws.workspace.onboarding.server.is_none() {
                 // the server is added with its key and the key it shows is read; the page after is its answer
                 submit_server(ws, out);
@@ -411,14 +434,20 @@ fn key_label(ws: &Ws) -> String {
     if base.is_empty() { "server".to_string() } else { base.to_string() }
 }
 
-/// Opens the form that adds a server, with the port and the user of most servers in it.
-pub(crate) fn open_server_form(ws: &mut Ws) {
+/// The port and the user of most servers, where nothing was typed.
+fn server_defaults(ws: &mut Ws) {
     if ws.drafts.server_port.is_empty() {
         ws.drafts.server_port = "22".to_string();
     }
     if ws.drafts.server_user.is_empty() {
         ws.drafts.server_user = "root".to_string();
     }
+}
+
+/// Opens the form that adds a server, with the port and the user of most servers in it.
+pub(crate) fn open_server_form(ws: &mut Ws) {
+    server_defaults(ws);
+    ws.notice = None;
     ws.sheet = Sheet::AddServer;
 }
 
@@ -452,8 +481,11 @@ fn submit_server(ws: &mut Ws, out: &mut Vec<Effect>) {
                 None => return,
             };
             ws.pending_key = None;
-            ws.drafts.server_name.clear();
-            ws.drafts.server_host.clear();
+            // the first setup keeps what was typed: a wrong address is corrected on the page before
+            if !ws.onboarding_open {
+                ws.drafts.server_name.clear();
+                ws.drafts.server_host.clear();
+            }
             ws.drafts.server_role = None;
             ws.sheet = Sheet::None;
             ws.server_open = Some(added.id.clone());
@@ -598,7 +630,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             let index = ws.views().iter().position(|v| *v == view).unwrap_or(0);
             show_view(ws, index);
             match step {
-                crate::ws_guide::Step::Key => ws.sheet = Sheet::Key,
+                // the form has both: a key that is made here and one of the person's own
+                crate::ws_guide::Step::Key => open_server_form(ws),
                 // a runner is a server: the form of a server, with the builds as its use
                 crate::ws_guide::Step::Runner => {
                     ws.drafts.server_role = Some(ServerRole::Runner);
@@ -625,9 +658,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             }
         }
         Act::CloseSheet => {
-            crate::ws_host_databases::closed(ws);
             ws.close_sheet();
-            ws.drafts.server_role = None;
         }
         Act::Fix(id) => fix(ws, &id, &mut out),
         Act::Dismiss => {}
@@ -791,6 +822,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             ws.server_open = Some(id);
             ws.tab = 0;
         }
+        Act::DropKey => ws.pending_key = None,
         Act::BackToServers => ws.server_open = None,
         Act::CopyText(text) => out.push(Effect::Copy(text)),
         Act::Next => next_page(ws, &mut out),
@@ -805,6 +837,11 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Resume => {
             ws.workspace.onboarding.stopped = false;
             ws.onboarding_open = true;
+            server_defaults(ws);
+            // the key the server shows is asked for in memory only: after a restart it is read again
+            if let Some(job) = ws.workspace.onboarding.server.clone().filter(|_| ws.workspace.onboarding.page == Page::Fingerprint).and_then(|id| crate::ws_jobs::check_job(ws, &id)) {
+                work(ws, "azworkspace-busy-server", job, &mut out);
+            }
         }
         Act::StartAgain => {
             ws.workspace.onboarding.restart();
@@ -971,7 +1008,18 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             let job = ws_jobs::releases_job(ws);
             work(ws, "azworkspace-busy-versions", job, &mut out);
         }
+        Act::Ask(act) => ws.sheet = Sheet::Question(act),
+        Act::Sure(act) => {
+            ws.close_sheet();
+            return reduce(ws, *act);
+        }
         Act::RemoveServer(id) => {
+            // a server that is set up again shows a new key: the old one goes with it
+            if let Some((host, port)) = ws.workspace.server(&id).map(|s| (s.host.clone(), s.port)) {
+                if let Err(words) = azworkspace_core::ssh::unpin(&ws.known_hosts(), &host, port) {
+                    ws.notice = Some(words);
+                }
+            }
             let _removed = ws.workspace.remove_server(&id);
             ws.server_open = None;
             out.push(Effect::Save);
@@ -1012,12 +1060,18 @@ fn on_address_page(app: &mut RefAny) -> bool {
     app.downcast_ref::<Manager>().is_some_and(|m| m.ws.onboarding_open && m.ws.workspace.onboarding.page == Page::WebAddress)
 }
 
+/// The first setup is on show: Enter is its Next.
+fn in_first_setup(app: &mut RefAny) -> bool {
+    app.downcast_ref::<Manager>().is_some_and(|m| m.ws.onboarding_open)
+}
+
 /// Enter in a field: the button the field belongs to is pressed.
 pub(crate) fn enter_in(app: &mut RefAny, info: &mut CallbackInfo, field: &Field) -> Update {
     let act = match field {
         Field::Domain => Some(if on_address_page(app) { Act::QuickAddress } else { Act::AddDomain }),
         Field::Idea => Some(Act::CheckName),
-        Field::ServerName | Field::ServerHost | Field::ServerPort | Field::ServerUser => Some(Act::SubmitServer),
+        Field::ServerName | Field::ServerHost | Field::ServerPort | Field::ServerUser => Some(if in_first_setup(app) { Act::Next } else { Act::SubmitServer }),
+        Field::FirstAddress => Some(Act::Next),
         Field::PersonName | Field::PersonLocal => Some(Act::AddPerson),
         Field::GroupName => Some(Act::People(crate::ws_groups::PeopleAct::SaveGroup)),
         Field::GroupQuery => Some(Act::People(crate::ws_groups::PeopleAct::Refresh)),
@@ -1067,7 +1121,7 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
     };
     let ws = &mut guard.ws;
     if ws.login.expire_if_due(&ws.dir, now()) {
-        ws.services.gate.close();
+        ws.lock();
         return Update::RefreshDom;
     }
     let effects = if by_timer {
@@ -1080,7 +1134,7 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
         reduce(&mut guard.ws, act)
     };
     let limits = guard.ws.limits.clone();
-    let save = effects.contains(&Effect::Save).then(|| (guard.ws.dir.clone(), guard.ws.workspace.clone()));
+    let save = if effects.contains(&Effect::Save) { guard.ws.take_save() } else { None };
     drop(guard);
     for effect in effects {
         match effect {
@@ -1095,8 +1149,8 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
             Effect::Say(line) => println!("{line}"),
         }
     }
-    if let Some((dir, workspace)) = save {
-        ws_jobs::spawn(info, &handle, WsJob::Save { dir, workspace: Box::new(workspace) }, limits);
+    if let Some(save) = save {
+        ws_jobs::spawn(info, &handle, save, limits);
     }
     Update::RefreshDom
 }

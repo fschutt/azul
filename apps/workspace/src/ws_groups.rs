@@ -153,7 +153,7 @@ impl Ws {
 
     /// The role of the actor in the workspace.
     pub(crate) fn actor_role(&self) -> Option<Role> {
-        self.workspace.person(&self.actor()).map(|p| p.role)
+        self.workspace.acting_role(&self.actor())
     }
 
     /// The actions on a group (`None`: the top level) the actor may do.

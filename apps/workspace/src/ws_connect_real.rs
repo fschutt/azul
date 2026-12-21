@@ -15,7 +15,7 @@ use std::{
 };
 
 use azproxy::{
-    cli::{self, Env, Input, Vars},
+    cli::{self, Env, Input, OwnSsh, Vars},
     home::{home_dir, Home},
     keychain::Keychain,
 };
@@ -23,6 +23,7 @@ use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     connect::{cert_args, deploy_args, ConnectBackend, Points, Proof, Serve, NO_OWNER_KEY},
     secret_stores::Zeroizing,
+    ssh::SshTransport,
     stalwart_plan::Secret,
     words::{redact, Words},
 };
@@ -30,8 +31,11 @@ use azworkspace_core::{
 /// The most characters of what azproxy said that the words of a failure carry.
 const MAX_WHY_CHARS: usize = 300;
 
-/// The most bytes of output of one call that are kept.
-const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+/// The most bytes of output of one call. A longer one is a failure, never a shorter answer.
+const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+/// The most bytes of the error output that are kept.
+const MAX_ERROR_BYTES: usize = 64 * 1024;
 
 /// azproxy in this process, with the folders of this computer and the keyring of azproxy's keys.
 pub(crate) struct AzproxyConnect {
@@ -39,6 +43,8 @@ pub(crate) struct AzproxyConnect {
     ssh_dir: Option<PathBuf>,
     exe_dir: Option<PathBuf>,
     keyring: Option<Arc<dyn KeyringStore>>,
+    /// The way to the servers: it reads the keys that the app keeps.
+    ssh: Option<Arc<dyn SshTransport>>,
 }
 
 fn variable(name: &str) -> Option<String> {
@@ -58,18 +64,24 @@ impl AzproxyConnect {
             ssh_dir: user_home.map(|home| PathBuf::from(home).join(".ssh")),
             exe_dir: std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)),
             keyring: None,
+            ssh: None,
         }
     }
 
     /// azproxy with its home and its ssh folder in the folders of a test.
     #[cfg(test)]
     pub(crate) fn at(home: PathBuf, ssh_dir: PathBuf, keyring: Option<Arc<dyn KeyringStore>>) -> AzproxyConnect {
-        AzproxyConnect { home: Some(home), ssh_dir: Some(ssh_dir), exe_dir: None, keyring }
+        AzproxyConnect { home: Some(home), ssh_dir: Some(ssh_dir), exe_dir: None, keyring, ssh: None }
     }
 
     /// The same, with the keyring of azproxy's keys of a job. Makes no keyring call itself.
     pub(crate) fn with_keyring(self, keyring: Option<Arc<dyn KeyringStore>>) -> AzproxyConnect {
         AzproxyConnect { keyring, ..self }
+    }
+
+    /// The same, reaching servers through `ssh`.
+    pub(crate) fn with_ssh(self, ssh: Arc<dyn SshTransport>) -> AzproxyConnect {
+        AzproxyConnect { ssh: Some(ssh), ..self }
     }
 
     /// The keychain azproxy gets for one command: the keyring, never a file.
@@ -126,13 +138,16 @@ impl AzproxyConnect {
             stdin,
             cloudflare_api: None,
             allow_classical_kex: false,
+            ssh: self.ssh.clone().map(OwnSsh),
         };
         let mut out: Zeroizing<Vec<u8>> = Zeroizing::new(Vec::new());
         let mut err: Vec<u8> = Vec::new();
         let status = cli::run(args, &env, &mut *out, &mut err);
         drop(env);
-        out.truncate(most);
-        err.truncate(MAX_OUTPUT_BYTES);
+        if out.len() > most {
+            return Ran { status: 1, out: Zeroizing::new(Vec::new()), why: format!("the answer is longer than {most} bytes") };
+        }
+        err.truncate(MAX_ERROR_BYTES);
         let text = String::from_utf8_lossy(&err).to_string();
         let last = text.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("").trim().to_string();
         let last = match token {
@@ -159,9 +174,15 @@ pub(crate) struct Ran {
     pub(crate) why: String,
 }
 
-/// Whether the JSON of `azproxy site list --json` (`{"sites": [{"host": ...}, ...], ...}`) names `host`.
+/// Whether every server of the JSON of `azproxy site list --json` serves `host`. The list of a network has a row for each server
+/// (`proxies`): one that does not answer or has not got the site is a server that still needs it. The list of one server has its
+/// `sites` only.
 pub(crate) fn lists_host(json: &[u8], host: &str) -> Result<bool, String> {
     let value: serde_json::Value = serde_json::from_slice(json).map_err(|error| error.to_string())?;
+    let names = |list: &serde_json::Value| list.get("sites").and_then(serde_json::Value::as_array).is_some_and(|sites| sites.iter().any(|site| site.get("host").and_then(serde_json::Value::as_str) == Some(host)));
+    if let Some(proxies) = value.get("proxies").and_then(serde_json::Value::as_array).filter(|proxies| !proxies.is_empty()) {
+        return Ok(proxies.iter().all(|proxy| proxy.get("reachable").and_then(serde_json::Value::as_bool) == Some(true) && names(proxy)));
+    }
     let Some(sites) = value.get("sites").and_then(serde_json::Value::as_array) else {
         return Err("no site list".to_string());
     };

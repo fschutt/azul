@@ -34,6 +34,7 @@ use azworkspace_core::{
 };
 
 use crate::{
+    ws_jobs::WsJob,
     ws_fakes,
     ws_keystore::StoreSsh,
     ws_lines::{self, Line},
@@ -79,6 +80,8 @@ pub(crate) struct Services {
     pub(crate) azlin: Option<Arc<dyn Transport>>,
     /// The version of the mail server that is installed and updated to, with its files and the known holes.
     pub(crate) approved: Arc<Approved>,
+    /// The same seams for a look that runs by itself: their keyrings never open the gate and never ask.
+    pub(crate) timer_backends: crate::ws_backends::Backends,
 }
 
 /// The client of the signing service of the Domain Connect links, at its own address. The private key is
@@ -91,14 +94,20 @@ pub(crate) fn production_signer(http: Arc<dyn Transport>) -> Arc<dyn UrlSigner> 
 impl Services {
     /// The real world.
     pub(crate) fn real() -> Services {
+        // The start reaches for no credential: the gate opens with the person's first action that does.
+        Services::real_behind(KeyringGate::closed())
+    }
+
+    /// The real world behind `gate`. The keyrings belong to the session of the gate as it is now: after it was closed they
+    /// read nothing any more, and the next sign-in makes new ones.
+    fn real_behind(gate: KeyringGate) -> Services {
         // a phone has no `ssh-keyscan`: it reads a host key with the pure-Rust client
         let ssh: Arc<dyn SshTransport> = if cfg!(any(target_os = "android", target_os = "ios")) { Arc::new(StoreSsh::scanner()) } else { Arc::new(OpenSsh::default()) };
         let http: Arc<dyn Transport> = Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace"));
-        // The start reaches for no credential: the gate opens with the person's first action that does.
-        let gate = KeyringGate::closed();
         let keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring(&gate, Asking::User).opening_for("a workspace action"));
         let owner_keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::User).opening_for("a workspace action"));
         let timer_keyring: Arc<dyn KeyringStore> = Arc::new(azlin_keyring(&gate, Asking::Never));
+        let timer_owner: Arc<dyn KeyringStore> = Arc::new(azlin_keyring_of(&gate, azproxy::keychain::OWNER_SERVICE, Asking::Never));
         Services {
             ssh,
             reach: Arc::new(TcpReach::default()),
@@ -109,6 +118,7 @@ impl Services {
             buy: crate::ws_buy_fakes::BuyServices::real(),
             keyring: keyring.clone(),
             timer_keyring: timer_keyring.clone(),
+            timer_backends: crate::ws_backends::Backends::real(timer_keyring.clone(), timer_keyring.clone(), timer_owner),
             owner_keyring: owner_keyring.clone(),
             gate,
             mover: crate::ws_move_fakes::MoveServices::real(),
@@ -133,7 +143,21 @@ impl Services {
     /// The services of work that starts by itself (a timer's look): the keyring of it never opens the
     /// gate and never asks the person.
     pub(crate) fn for_timer(&self) -> Services {
-        Services { keyring: self.timer_keyring.clone(), ..self.clone() }
+        Services { keyring: self.timer_keyring.clone(), backends: self.timer_backends.clone(), ..self.clone() }
+    }
+
+    /// Whether this is the real world (a sample run has no keyring and no servers).
+    pub(crate) fn is_real(&self) -> bool {
+        self.sample_dns.is_none()
+    }
+
+    /// The stores of secrets of the workspace in `dir`: they live in `<azlin folder>/ci`, where AzCI looks too.
+    fn with_secret_stores(mut self, dir: &std::path::Path) -> Services {
+        if self.is_real() {
+            let keyring = Arc::new(azlin_keyring_of(&self.gate, azworkspace_core::secret_stores_library::KEYRING_SERVICE, Asking::User).opening_for("a workspace action"));
+            self.secrets = crate::ws_secrets::SecretServices::real_in(dir.join("ci"), keyring);
+        }
+        self
     }
 
     /// The keyring a job that keeps a key is given: none in a sample run (it keeps the key in memory and
@@ -154,6 +178,7 @@ impl Services {
 
     /// The stand-ins: nothing leaves this computer.
     pub(crate) fn sample() -> Services {
+        let backends = crate::ws_backends::Backends::sample(azul_appkit::update::unix_now());
         let world = crate::ws_vm_fakes::VmWorld::new();
         let buy_world = crate::ws_buy_fakes::BuyWorld::new();
         let keyring: Arc<dyn KeyringStore> = Arc::new(ws_fakes::SampleKeyring::default());
@@ -171,7 +196,8 @@ impl Services {
             gate: KeyringGate::opened_for("a sample run"),
             mover: crate::ws_move_fakes::MoveServices::sample(crate::ws_move_fakes::MoveWorld::new()),
             secrets: crate::ws_secrets::SecretServices::sample(),
-            backends: crate::ws_backends::Backends::sample(azul_appkit::update::unix_now()),
+            timer_backends: backends.clone(),
+            backends,
             connect_dns: Arc::new(ws_fakes::connect_dns()),
             azlin: None,
             approved: Arc::new(Approved::default()),
@@ -493,6 +519,8 @@ pub(crate) enum Sheet {
     Text { title: &'static str, text: String, name: String },
     /// "Check now" on a phone: whom is asked, what each one said, what is not green yet.
     Check { domain: String },
+    /// The question before something that cannot be taken back.
+    Question(Box<crate::ws_actions::Act>),
     /// A mailbox password shown once.
     Password { address: String, password: String },
     /// A person or a group, or a form about one (the people sections).
@@ -683,6 +711,9 @@ pub(crate) struct Ws {
     pub(crate) secrets_ui: crate::ws_secrets::SecretsUi,
     /// The saved workspace could not be read: nothing was deleted, and nothing is saved over it.
     pub(crate) unreadable: Option<Words>,
+    /// A save runs on a worker, and the workspace changed since it started.
+    pub(crate) saving: bool,
+    pub(crate) save_again: bool,
     /// The history of the numbers, the alerts, and the work that keeps them.
     pub(crate) monitor: crate::ws_monitor::MonitorState,
     /// The install of a program on a server that runs or ran last.
@@ -720,7 +751,45 @@ impl Ws {
             Sheet::Programs(_) => crate::ws_host_programs::closed(self),
             Sheet::Deploy(_) => crate::ws_host_deploy::closed(self),
             Sheet::PageConnect(_) => crate::ws_host_connect::closed(self),
+            Sheet::Databases(_) => crate::ws_host_databases::closed(self),
             _ => {}
+        }
+        self.drafts.server_role = None;
+    }
+
+    /// The save to start now: one at a time, always of the newest state. `None` while one runs (the next one starts with its
+    /// answer), and when the file is not this program's to write (a newer version made it).
+    pub(crate) fn take_save(&mut self) -> Option<WsJob> {
+        if self.unreadable.is_some() {
+            return None;
+        }
+        if self.saving {
+            self.save_again = true;
+            return None;
+        }
+        self.saving = true;
+        self.save_again = false;
+        Some(WsJob::Save { dir: self.dir.clone(), workspace: Box::new(self.workspace.clone()) })
+    }
+
+    /// Nobody is signed in any more: the keyring is closed for everything that still runs, and what was typed or shown of a
+    /// secret is gone.
+    pub(crate) fn lock(&mut self) {
+        self.close_sheet();
+        self.drafts = Drafts::default();
+        self.field = Field::None;
+        self.pending_key = None;
+        self.connect_ui.forget();
+        self.databases_ui.clear_secret();
+        self.deploy_ui.forget_links();
+        self.vm.session = None;
+        self.buy.session = None;
+        self.ssh_ui.agent.drafts = crate::ws_sshagent::SshDrafts::default();
+        crate::ws_secrets::closed(self);
+        let gate = self.services.gate.clone();
+        gate.close();
+        if self.services.is_real() {
+            self.services = Services::real_behind(gate).with_secret_stores(&self.dir);
         }
     }
 
@@ -733,13 +802,8 @@ impl Ws {
         };
         let releases = Releases { cache: load_releases(&dir), last: None, asked_at: 0 };
         let real = services.sample_dns.is_none();
-        let mut services = services;
-        // the stores of secrets live in `<azlin folder>/ci`, where AzCI looks too
+        let mut services = services.with_secret_stores(&dir);
         if real {
-            let keyring = Arc::new(
-                azlin_keyring_of(&services.gate, azworkspace_core::secret_stores_library::KEYRING_SERVICE, Asking::User).opening_for("a workspace action"),
-            );
-            services.secrets = crate::ws_secrets::SecretServices::real_in(dir.join("ci"), keyring);
             let now = i64::try_from(azul_appkit::update::unix_now()).unwrap_or(i64::MAX);
             services.approved = Arc::new(Approved::default().with_list(crate::ws_mail_release::load(&dir, now)));
         }
@@ -809,6 +873,8 @@ impl Ws {
             buy: crate::ws_buy::BuyUi::default(),
             secrets_ui: crate::ws_secrets::SecretsUi::default(),
             unreadable,
+            saving: false,
+            save_again: false,
             monitor,
             programs_ui: crate::ws_programs::ProgramsUi::default(),
             networks_ui: crate::ws_networks::NetworksUi::default(),
