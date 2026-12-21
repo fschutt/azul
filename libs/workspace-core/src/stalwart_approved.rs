@@ -129,7 +129,7 @@ impl Approved {
         if whole(program)? != "stalwart" {
             return Err(bad(end));
         }
-        let serial: u64 = whole(serial)?.parse().ok().filter(|n| *n > 0).ok_or_else(|| bad(end))?;
+        let serial = whole(serial)?.parse::<u64>().ok().filter(|n| *n > 0).ok_or_else(|| bad(end))?;
         let issued: i64 = whole(issued)?.parse().map_err(|_| bad(end))?;
         if issued > now.saturating_add(AHEAD_SECONDS) || now.saturating_sub(issued) > MAX_AGE_DAYS * 86_400 {
             return Err(Words::new("azworkspace-upgrade-list-old"));

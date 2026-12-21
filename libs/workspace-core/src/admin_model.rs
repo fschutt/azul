@@ -941,7 +941,7 @@ pub fn sample() -> Workspace {
         for step in StepId::ALL {
             s.install.set(step, StepStatus::Done(StepState::Changed));
         }
-        s.install.version = Some("stalwart 1.2.4".to_string());
+        s.install.version = Some(format!("stalwart {}", s.install.release.stalwart.trim_start_matches('v')));
         s.checked_at = 1_800_000_000;
     }
     if let Some(d) = workspace.domain_mut(&domain) {

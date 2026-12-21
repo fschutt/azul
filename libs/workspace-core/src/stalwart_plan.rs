@@ -944,7 +944,7 @@ const NO_GUARD: &str = "may_replace() { return 0; }\n";
 fn download_script(spec: &Spec, triple: &str, prelude: &str, replace: Option<&str>) -> String {
     let texts = |program: Program, version: &str| {
         let builds = stalwart_files::find_all(&spec.files, program, version, triple);
-        let each = builds.iter().flat_map(|file| file.addresses.iter().map(|a| format!("{} {} {}", file.sha256, file.size, sh_quote(a))));
+        let each = builds.iter().flat_map(|file| file.addresses.iter().map(move |a| format!("{} {} {}", file.sha256, file.size, sh_quote(a))));
         (builds.len().to_string(), each.collect::<Vec<_>>().join(" "))
     };
     let (server_count, server_files) = texts(Program::Server, &spec.release.stalwart);
