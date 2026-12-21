@@ -1244,6 +1244,15 @@ fn server_source(home: &Home, env: &Env) -> crate::server_program::ServerSource 
 fn update_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let home = home_of(env)?;
     let ssh = CliSsh::of(env);
+    if let Some(network) = parsed.value("network") {
+        if !parsed.positionals.is_empty() || parsed.has("binary") || parsed.has("json") || (parsed.has("check") && parsed.has("rollback")) {
+            return Err(Failure::usage("update --network NAME goes with --check or --rollback and with nothing else"));
+        }
+        return crate::upgrade::command(&ssh, &home, &server_source(&home, env), network, parsed.has("check"), parsed.has("rollback"), out, err);
+    }
+    if parsed.has("check") || parsed.has("rollback") {
+        return Err(Failure::usage("update --check and --rollback need --network NAME"));
+    }
     let binary = parsed.value("binary").map(PathBuf::from);
     let json = parsed.has("json");
     let beside = env.exe_dir.as_deref();

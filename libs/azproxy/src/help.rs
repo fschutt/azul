@@ -310,7 +310,7 @@ static REMOVE_FLAGS: [Flag; 5] = [
     JSON_FLAG,
 ];
 
-static UPDATE_FLAGS: [Flag; 2] = [Flag { name: "binary", value: Some("FILE"), help: "the program for the servers (default: azproxy-<triple> beside this program, else the one of the signed release manifest)" }, JSON_FLAG];
+static UPDATE_FLAGS: [Flag; 5] = [Flag { name: "network", value: Some("NAME"), help: "the servers of this network: one first, a second look at its sites, then the others; a failure takes all of them back" }, Flag { name: "check", value: None, help: "with --network: say what each server runs and whether it is the newest release; change nothing" }, Flag { name: "rollback", value: None, help: "with --network: start the programs again that ran before the last update" }, Flag { name: "binary", value: Some("FILE"), help: "the program for the servers (default: azproxy-<triple> beside this program, else the one of the signed release manifest)" }, JSON_FLAG];
 
 static DISCOVER_FLAGS: [Flag; 2] = [Flag { name: "seconds", value: Some("N"), help: "how long to listen: from 1 to 30 seconds; default 3" }, JSON_FLAG];
 
@@ -552,11 +552,11 @@ pub static COMMANDS: [Command; 37] = [
     Command {
         name: "update",
         summary: "bring the program on your servers to the one on this computer (install again)",
-        usage: "update [NAME...] [--binary FILE] [--json]",
-        details: "Runs azproxy install again for each named proxy, or for every proxy of this computer when no name is given, with the login, the port, the key and the instance of its record. The program on the server is replaced when it differs (its SHA-256 is compared after the copy) and the service is restarted; the settings stay as they are. A proxy that fails does not stop the others; the last line says how many were done, and the exit status is the one of the first failure.",
+        usage: "update [NAME...] [--binary FILE] [--json] | update --network NAME [--check | --rollback]",
+        details: "Runs azproxy install again for each named proxy, or for every proxy of this computer when no name is given, with the login, the port, the key and the instance of its record. The program on the server is replaced when it differs (its SHA-256 is compared after the copy) and the service is restarted; the settings stay as they are. A proxy that fails does not stop the others; the last line says how many were done, and the exit status is the one of the first failure.\n\nWith --network the servers get the newest signed release (azproxy, and azrun where it is): the first server alone, 20 seconds and a second look with a request to each of its sites, then the others. The programs that ran are kept on each server. A service that does not stay up, or a site that answered before and does not any more, brings them back there and on every server of the run. --rollback does it by hand.",
         flags: &UPDATE_FLAGS,
         positionals: 40,
-        examples: &["azproxy update", "azproxy update pages --binary target/x86_64-unknown-linux-musl/release/azproxy"],
+        examples: &["azproxy update", "azproxy update --network main --check", "azproxy update pages --binary target/x86_64-unknown-linux-musl/release/azproxy"],
     },
     Command {
         name: "discover",

@@ -11,7 +11,7 @@
 //!
 //! [`roll_back`] starts the kept programs of a server again; what ran is kept in turn.
 
-use std::{path::PathBuf, time::Duration};
+use std::{io::Write, path::PathBuf, time::Duration};
 
 use azdrive_cli::tools::{
     exit::{self, Failure},
@@ -27,12 +27,12 @@ use azworkspace_core::{
 
 use crate::{
     app_install::ENGINE_PATH,
-    fleet::{look_at, query_of, sign_in, Seen, Standing, SITES_MOST},
+    fleet::{look, look_at, query_of, sign_in, Seen, Standing, SITES_MOST},
     home::Home,
     install::{elf_arch, elf_interpreter, BINARY_MAX},
     random::hex_token,
     remote::{pick, Remote},
-    server_program::{program, Part, Release, ServerSource},
+    server_program::{newest, program, Part, Release, ServerSource},
     unit::{Instance, Mode},
 };
 
@@ -455,6 +455,24 @@ pub enum Step {
     Skipped,
 }
 
+impl Step {
+    /// The step as a line of the command line.
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self {
+            Step::Updating => "updating".to_string(),
+            Step::Watching => "updated; its sites are asked again before the others follow".to_string(),
+            Step::Updated => "updated".to_string(),
+            Step::Current => "up to date already".to_string(),
+            Step::RolledBack(why) => format!("rolled back: {}", why.text()),
+            Step::TakenBack => "rolled back with the others".to_string(),
+            Step::Failed(why) => format!("not changed: {why}"),
+            Step::Broken(why) => format!("DOES NOT ANSWER after the rollback: {}", why.text()),
+            Step::Skipped => "not updated".to_string(),
+        }
+    }
+}
+
 /// The end of a rollout: each server with where it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rollout {
@@ -576,6 +594,69 @@ impl Hands for Fleet<'_> {
         std::thread::sleep(self.wait);
         watch(self.ssh, self.home, name)
     }
+}
+
+/// `azproxy update --network NAME [--check | --rollback]`.
+///
+/// # Errors
+///
+/// A network that is not there (2), a release that cannot be read or needs a newer program, the output (74).
+#[allow(clippy::too_many_arguments)]
+pub fn command(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, network: &str, check: bool, back: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let say = |out: &mut dyn Write, line: String| out.write_all(line.as_bytes()).map_err(|error| Failure::io("the output", &error));
+    let members = home.network(network)?.members;
+    if back {
+        let mut worst = exit::OK;
+        for name in &members {
+            let line = match roll_back_now(ssh, home, name) {
+                Ok(Outcome::Done(_) | Outcome::Unchanged) => format!("{name}: the programs of before run again\n"),
+                Ok(Outcome::RolledBack { why, .. } | Outcome::Broken { why }) => {
+                    worst = exit::FAILED;
+                    format!("{name}: {}\n", why.text())
+                }
+                Err(failure) => {
+                    worst = failure.exit;
+                    format!("{name}: {}\n", failure.message)
+                }
+            };
+            say(out, line)?;
+        }
+        return Ok(worst);
+    }
+    let release = newest(source)?;
+    if check {
+        say(out, format!("the newest release is {} (serial {})\n", release.version, release.serial))?;
+        for name in &members {
+            let line = match look(ssh, home, name) {
+                Err(failure) => failure.message,
+                Ok(seen) => [Part::Proxy, Part::Runner]
+                    .into_iter()
+                    .filter_map(|part| Some((seen.part(part)?, seen.standing(part, &release))))
+                    .map(|(running, standing)| {
+                        let word = match standing {
+                            Standing::Current => "up to date",
+                            Standing::Outdated => "out of date",
+                            Standing::Absent | Standing::Unknown => "not in the release",
+                        };
+                        format!("{} ({}) {word}", running.version, running.sha256.get(..8).unwrap_or("?"))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            };
+            say(out, format!("{name}: {line}\n"))?;
+        }
+        return Ok(exit::OK);
+    }
+    let mut hands = Fleet { ssh, home, source, release: &release, wait: CANARY_WAIT };
+    let done = rollout(&mut hands, &members, &mut |name, step| {
+        let _ = writeln!(err, "{name}: {}", step.text());
+    });
+    if done.complete() {
+        say(out, format!("{network} runs {}\n", release.version))?;
+        return Ok(exit::OK);
+    }
+    say(out, format!("the update of {network} was stopped; its servers run what they ran before, unless a line above says otherwise\n"))?;
+    Ok(exit::FAILED)
 }
 
 /// The script of the second look: the services are active, and each site is asked once more.
