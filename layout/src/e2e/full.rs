@@ -7221,6 +7221,11 @@ pub(super) fn e2e_input_released(
 #[cfg(feature = "std")]
 const E2E_PENDING_TIMEOUT_MS: u64 = 60_000;
 
+/// How far the engine's clock moves between two attempts of a command that is
+/// still pending: a frame.
+#[cfg(feature = "std")]
+const PENDING_STEP_MS: u64 = 16;
+
 /// How long a whole run of `tests` may take before the runner gives it up as
 /// hung: every step's own limit (its `timeout_ms`, else
 /// [`E2E_PENDING_TIMEOUT_MS`]) added up, never less than ten minutes. A run of
@@ -18168,7 +18173,12 @@ fn resume_e2e_continuation_inner(
                                 if (since.elapsed().as_millis() as u64) < timeout_ms {
                                     // Run this step again after one turn of the
                                     // event loop: the work it waits for lands
-                                    // on this thread meanwhile.
+                                    // on this thread meanwhile. A frame of engine
+                                    // time passes with it: the timer that hands a
+                                    // queued request to the platform (the keyring,
+                                    // a notification) and takes its answer runs on
+                                    // that clock, and stood still before.
+                                    advance_engine_time(callback_info, PENDING_STEP_MS);
                                     cont.step_attempt += 1;
                                     cont.app_data = app_data;
                                     session.pending = Some(cont);

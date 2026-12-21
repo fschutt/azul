@@ -5,12 +5,17 @@
 //! again, and `assert_response` reads one value of the answer by its path.
 
 use azul_core::{
+    callbacks::TimerCallbackReturn,
     events::{CustomE2eOpResult, E2eCommand},
     refany::RefAny,
     resources::AppConfig,
+    task::{Duration, SystemTimeDiff, TimerId},
 };
 use azul_css::AzString;
-use azul_layout::callbacks::{CallbackInfo, E2eCommandCallback, E2eCommandCallbackType};
+use azul_layout::{
+    callbacks::{CallbackInfo, E2eCommandCallback, E2eCommandCallbackType},
+    timer::{Timer, TimerCallbackInfo, TimerCallbackType},
+};
 
 use super::{
     full::{parse_debug_event, DebugEvent},
@@ -73,6 +78,30 @@ extern "C" fn forever(_data: RefAny, _info: CallbackInfo, _name: AzString, _args
     answer(serde_json::json!({ "success": true, "pending": true }))
 }
 
+/// The timer [`after_a_timer`] waits for.
+extern "C" fn timer_came(mut data: RefAny, _info: TimerCallbackInfo) -> TimerCallbackReturn {
+    if let Some(mut counter) = data.downcast_mut::<Counter>() {
+        counter.calls = TIMER_CAME;
+    }
+    TimerCallbackReturn::terminate_unchanged()
+}
+
+/// What [`timer_came`] leaves in the app data.
+const TIMER_CAME: u64 = 1_000;
+
+/// Starts a timer of 200 ms with its first call and is pending until that came.
+extern "C" fn after_a_timer(mut data: RefAny, mut info: CallbackInfo, _name: AzString, args: AzString) -> CustomE2eOpResult {
+    if data.downcast_ref::<Counter>().is_some_and(|counter| counter.calls == TIMER_CAME) {
+        return answer(serde_json::json!({ "success": true }));
+    }
+    if args_of(&args).get("_attempt").and_then(serde_json::Value::as_u64) == Some(0) {
+        let timer = Timer::create(data.clone(), timer_came as TimerCallbackType, info.get_system_time_fn())
+            .with_delay(Duration::System(SystemTimeDiff::from_millis(200)));
+        info.add_timer(TimerId::unique(), timer);
+    }
+    answer(serde_json::json!({ "success": true, "pending": true }))
+}
+
 /// The app's catch-all handler (`AppConfig::custom_e2e_op`).
 extern "C" fn catch_all(_data: RefAny, name: AzString, _args: AzString) -> CustomE2eOpResult {
     if name.as_str() == "anything_else" {
@@ -91,8 +120,13 @@ fn op_def(name: &str) -> azul_core::json::Json {
 
 fn config() -> AppConfig {
     let mut config = AppConfig::create();
-    let commands: [(&str, E2eCommandCallbackType); 4] =
-        [("echo", echo), ("refuse", refuse), ("slow", slow), ("forever", forever)];
+    let commands: [(&str, E2eCommandCallbackType); 5] = [
+        ("echo", echo),
+        ("refuse", refuse),
+        ("slow", slow),
+        ("forever", forever),
+        ("after_a_timer", after_a_timer),
+    ];
     for (name, cb) in commands {
         config.add_e2e_command(
             AzString::from(name.to_string()),
@@ -199,6 +233,14 @@ fn a_pending_answer_runs_the_step_again_until_the_command_is_done() {
             { "op": "assert_response", "path": "result.attempts", "equals": 4 },
         ]),
     );
+    assert_passes(&result);
+}
+
+/// The engine's clock moves while a command is pending: a timer the work needs (the one that hands a queued request to the platform
+/// and takes its answer) comes.
+#[test]
+fn the_timers_run_while_a_command_is_pending() {
+    let result = run("after a timer", false, serde_json::json!([{ "op": "after_a_timer", "timeout_ms": 20_000 }]));
     assert_passes(&result);
 }
 
