@@ -820,12 +820,7 @@ fn watched(d: &Device, service: &Service) -> Value {
 fn a_room_reads_from_the_one_request_what_it_reads_alone() {
     let (id, invite) = room();
     let mut service = Service::new(&id, &invite);
-    let mut ada = device(1, "Ada", &id, Some(invite.clone()));
-    let mut ben = device(2, "Ben", &id, Some(invite));
-    for d in [&mut ada, &mut ben] {
-        d.room.join();
-        settle(d, &mut service);
-    }
+    let (mut ada, mut ben) = ada_and_ben(&mut service, &id, &invite);
     ada.room.send(&ada.me, "first", service.now);
     settle(&mut ada, &mut service);
     assert!(ben.room.is_watchable());
@@ -927,6 +922,7 @@ fn a_connection_that_dies_in_the_middle_loses_nothing() {
     settle(&mut ada, &mut service);
     settle(&mut ben, &mut service);
     ada.room.set_linked(linked(&[&ben]));
+    ada.room.peer_records(&ada.me);
     // The record goes out, the connection looks alive (a phone that fell asleep), and no word comes back.
     let sent = ada.room.send(&ada.me, "are you there", service.now).unwrap();
     assert_eq!(ada.room.peer_records(&ada.me).len(), 1);
