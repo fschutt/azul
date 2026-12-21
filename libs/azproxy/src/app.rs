@@ -536,7 +536,8 @@ pub fn claims(head: &[u8], mode: &Mode, sites: &Sites, server_name: Option<&str>
     let Chosen::Serve { site: Some(site), cookies, between, .. } = rollout::choose(&shared, &probe, &visit, now) else { return None };
     site.meta.as_ref()?.run.as_ref()?;
     let file_method = matches!(request.method.as_str(), "GET" | "HEAD");
-    if !for_the_app(&site, &probe, file_method, || rollout::holds_preview(&shared, request.header("Cookie"), now)) {
+    // The cookies are read as `choose` reads them: all headers together.
+    if !for_the_app(&site, &probe, file_method, || rollout::holds_preview(&shared, extras.cookie.as_deref(), now)) {
         return None;
     }
     let socket = sites.runner().map_or_else(|| socket_for(Path::new(DEFAULT_ROOT)), Path::to_path_buf);
