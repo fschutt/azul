@@ -339,7 +339,7 @@ pub(crate) fn receive_args(spec: &Spec, secret_bytes: usize, variable_bytes: usi
     if spec.outputs {
         args.push("--outputs".to_string());
     }
-    args.extend(["--".to_string(), spec.command.clone()]);
+    args.extend(["--".to_string(), crate::tool_use::handed_command(&spec.command)]);
     args
 }
 

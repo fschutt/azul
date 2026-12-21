@@ -19,7 +19,7 @@ use crate::{
     node::Node,
     replicate::{self, Setup},
     secrets::Wanted,
-    tools_list::{self, Guard},
+    tools_list,
 };
 
 /// A file sent to a node that is larger than this is refused.
@@ -93,10 +93,11 @@ pub struct BasePackage {
 /// Wasmer's bash, and the coreutils that it depends on (`use: wasmer/coreutils@^1.0.19`).
 pub static BASE: [BasePackage; 2] = [
     BasePackage {
-        tool: "bash",
+        // its own name in the store: an azci from before takes the highest version of `bash` and refuses one that is not its pin
+        tool: "azci-bash",
         package: "wasmer/bash",
-        version: "1.0.25",
-        digest: "sha384:c25464c931e6557a1ecbcdb755076eb230029260a0c19faf6933b39036ffdce16ce02f6bdf2d427b2676651f1237b55a",
+        version: "1.0.26",
+        digest: "sha384:1737e12ab4c1b7b9fa070b61528337cb2ac9b9d18e4c95c467bb03455ff400c7516e991c9ad1ddf45ea53f746cd39bb5",
     },
     BasePackage {
         tool: "coreutils",
@@ -116,8 +117,8 @@ pub fn is_base(used: &Used) -> bool {
 }
 
 /// The base that the names do not have.
-fn base_besides(names: &[String]) -> Vec<String> {
-    BASE.iter().filter(|base| !names.iter().any(|named| named == base.tool)).map(|base| base.tool.to_string()).collect()
+fn base_besides(names: &[String]) -> Vec<&'static BasePackage> {
+    BASE.iter().filter(|base| !names.iter().any(|named| named == base.tool)).collect()
 }
 
 /// The variable that lets a job go on with the registry of Wasmer as the source of bash and coreutils.
@@ -126,22 +127,53 @@ pub const BASE_REGISTRY: &str = "AZCI_BASE_REGISTRY";
 /// [`fetch`] for the tools a job names, and after them the base the job runs from (what the job names of it is not
 /// fetched twice). A base that the store lacks, or that differs from the pinned file, ends the job with a named blocker,
 /// whether the store is the user's own or the master. `AZCI_BASE_REGISTRY=1` is the one way on: Wasmer asks its registry.
+/// The base is fetched by its exact version: a newer build in the store is for a newer azci.
 pub fn fetch_for_job(store: &Store, names: &[String], wanted: &mut Wanted) -> Result<Vec<Used>, String> {
-    let mut tools = fetch(store, names, wanted)?;
-    // the base is pinned by digest, and its files are taken from the store as the pins say
-    let brought = fetch_judged(store, &base_besides(names), &mut Wanted::default(), false).and_then(|brought| {
-        match brought.iter().find(|used| !is_base(used)) {
-            Some(other) => {
-                let pinned = BASE.iter().find(|base| base.tool == other.name).map_or("", |base| base.digest);
-                Err(format!("the tool store has {} as {}, and a job runs from the file {pinned}", other.name, other.digest))
-            }
-            None => Ok(brought),
-        }
-    });
-    let own = Setup::from_env()?.own.is_some();
-    let registry_ok = std::env::var_os(BASE_REGISTRY).is_some_and(|value| value == "1");
-    settle_base(brought, own, registry_ok, &mut tools)?;
+    // the shell of a job is the one of the base: `--tool bash` names what is there
+    let names: Vec<String> = names.iter().filter(|name| *name != "bash").cloned().collect();
+    let mut tools = fetch(store, &names, wanted)?;
+    let setup = Setup::from_env()?;
+    let brought = base_besides(&names).into_iter().map(|base| bring_base(store, &setup, base)).collect::<Result<Vec<Used>, String>>();
+    settle_base(brought, setup.own.is_some(), registry_allowed(), &mut tools)?;
     Ok(tools)
+}
+
+/// Whether the user lets a job run from the bash and coreutils that Wasmer asks its registry for.
+pub fn registry_allowed() -> bool {
+    std::env::var_os(BASE_REGISTRY).is_some_and(|value| value == "1")
+}
+
+/// The command of a job that came from another machine, without the line for machines of an older azci: this one starts a job from its own
+/// base only, and the command is shown and logged as the person wrote it.
+pub fn received_command(command: &str) -> String {
+    command.strip_prefix(SHELL_CHECK).unwrap_or(command).to_string()
+}
+
+/// One package of the base from the store: the build that the pin names, with the digest that the pin names.
+fn bring_base(store: &Store, setup: &Setup, base: &BasePackage) -> Result<Used, String> {
+    let build = (base.tool, base.version, "wasm32-wasix");
+    let found = replicate::bring_build(setup, &Bundled, build, &folder(store), &mut |line| eprintln!("tools: {line}"))?
+        .ok_or_else(|| format!("the tool store has no {} {}", base.tool, base.version))?;
+    let used = Used { package: found.file.ends_with(".webc"), name: found.tool.name, digest: found.digest };
+    if is_base(&used) {
+        Ok(used)
+    } else {
+        Err(format!("the tool store has {} {} as {}, and a job runs from the file {}", base.tool, base.version, used.digest, base.digest))
+    }
+}
+
+/// The first line of a job that another machine runs, and of one that runs from the registry of Wasmer: it ends the job when the shell there loses the
+/// failures of a pipeline (every bash of this base before azci-bash 1.0.26 did), because each result of such a shell may be a false pass.
+/// An azci from before does not know the base that comes with the job and starts its own.
+pub const SHELL_CHECK: &str = "( set -o pipefail; false | true ) && { echo 'AzCI: the shell of this machine loses the failures of a pipeline, so the job is not run. Update azci on this machine.' >&2; exit 125; } || :\n";
+
+/// The command of a job as it goes to another machine.
+pub fn handed_command(command: &str) -> String {
+    if crate::native_linux::is_step(command) {
+        command.to_string()
+    } else {
+        format!("{SHELL_CHECK}{command}")
+    }
 }
 
 /// What the fetch of the base means for the job: the files join the tools of the job, a failure ends the job with a blocker,
@@ -164,7 +196,7 @@ fn settle_base(brought: Result<Vec<Used>, String>, own: bool, registry_ok: bool,
 }
 
 /// The folder that is given to Wasmer as a registry with the packages of the base, laid out as it reads them
-/// (`<package>/<version>.webc`, for example `wasmer/bash/1.0.25.webc`). The files are links to those of the tool store,
+/// (`<package>/<version>.webc`, for example `wasmer/bash/1.0.26.webc`). The files are links to those of the tool store,
 /// or copies where a link is not possible. Made once for these two files.
 pub fn registry(store: &Store, files: &[(&BasePackage, &Used)]) -> Result<PathBuf, String> {
     let key: Vec<String> = files.iter().map(|(_, used)| used.digest.trim_start_matches("sha384:").chars().take(16).collect()).collect();
@@ -193,23 +225,14 @@ pub fn registry(store: &Store, files: &[(&BasePackage, &Used)]) -> Result<PathBu
 
 /// The tools behind the names, with their files on this machine. Says what is patched,
 /// before anything runs, and notes in `wanted` which variables they read.
+/// A tool of the master is taken when the signed list names it; the base of every job is pinned by digest and stands on its pins.
 pub fn fetch(store: &Store, names: &[String], wanted: &mut Wanted) -> Result<Vec<Used>, String> {
-    fetch_judged(store, names, wanted, true)
-}
-
-/// [`fetch`]. `judged`: a tool of the master is taken when the signed list names it (the base of every job is pinned by digest and
-/// stands on its pins).
-fn fetch_judged(store: &Store, names: &[String], wanted: &mut Wanted, judged: bool) -> Result<Vec<Used>, String> {
     if names.is_empty() {
         return Ok(Vec::new());
     }
     let setup = Setup::from_env()?;
-    let guard = if judged {
-        replicate::refresh_list(&setup, &mut |line| eprintln!("tools: {line}"));
-        replicate::guard_by(&setup, tools_list::Rules::of(&settings::load(store)))
-    } else {
-        Guard::off()
-    };
+    replicate::refresh_list(&setup, &mut |line| eprintln!("tools: {line}"));
+    let guard = replicate::guard_by(&setup, tools_list::Rules::of(&settings::load(store)));
     let brought = replicate::bring_with(&setup, &Bundled, names, &folder(store), &guard, &mut |line| {
         eprintln!("tools: {line}")
     })?;

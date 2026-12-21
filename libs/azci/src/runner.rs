@@ -75,7 +75,7 @@ pub fn run_engine(command: &mut Command) -> Result<Vec<u8>, String> {
     }
 }
 
-/// The packages every job runs from, as a folder that Wasmer reads like a registry: `wasmer/bash/1.0.25.webc` and
+/// The packages every job runs from, as a folder that Wasmer reads like a registry: `wasmer/bash/1.0.26.webc` and
 /// `wasmer/coreutils/1.0.27.webc`, the files of the tool store.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Base {
@@ -103,6 +103,11 @@ pub fn base_folder(store: &Store, tools: &[Used]) -> Result<Option<Base>, String
     Ok(Some(Base { folder: tool_use::registry(store, &found)? }))
 }
 
+/// Where the shell and the programs of a job look for a program. The shell of the guest has a list of its own, but it exports none, so
+/// a program that looks one up itself (CMake for Ninja) found nothing; and that list ends with the current folder, where a file of
+/// the repository could stand in for a program that is missing.
+pub static GUEST_PATH: &str = "/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin";
+
 /// `wasmer run wasmer/bash ...`: the work folder at /work, the network closed.
 ///
 /// With the base, Wasmer is given a folder with the files of bash and coreutils (`--include-webc`), so `wasmer/bash` and its
@@ -111,6 +116,10 @@ pub fn base_folder(store: &Store, tools: &[Used]) -> Result<Option<Base>, String
 pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec<String> {
     let wanted = profile::defaults(spec.tools.iter().map(|used| used.name.as_str()));
     let mut args = vec!["run".to_string(), spec.engine.wasmer_flag().to_string()];
+    // bash runs the functions of a script on the stack of the program: the 1 MiB of the engine ends at some 300 calls
+    if !wanted.flags.iter().any(|flag| flag == "--stack-size") {
+        args.extend(["--stack-size".to_string(), "33554432".to_string()]);
+    }
     args.extend(wanted.flags);
     args.push("wasmer/bash".to_string());
     if let Some(base) = base {
@@ -134,6 +143,9 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
             None => variables.push((name, value)),
         }
     }
+    if !variables.iter().any(|(name, _)| name == "PATH") {
+        variables.insert(0, ("PATH".to_string(), GUEST_PATH.to_string()));
+    }
     for (name, value) in variables {
         args.extend(["--env".to_string(), format!("{name}={value}")]);
     }
@@ -155,6 +167,9 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
     }
     if spec.variables.iter().any(|(name, _)| name == "GITHUB_ENV") {
         command = format!("{}\n{command}", github::CREATE_FILES);
+    }
+    if base.is_none() {
+        command = format!("{}{command}", tool_use::SHELL_CHECK);
     }
     // A traced job: Wasmer logs to stderr, so the command's own errors go to stdout.
     if spec.trace {
@@ -539,6 +554,10 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         }
         let base = base_folder(store, &spec.tools)?;
         match &base {
+            // the job came from an azci with another base: its shell is not the one that was tested with this program
+            None if !tool_use::registry_allowed() => {
+                return Err("blocker base-pin-unavailable: the job does not carry the bash and coreutils that this azci runs jobs from. The machine that sent it runs another version of azci: update the older one".to_string());
+            }
             None => eprintln!("tools: this job does not run from the bash and coreutils of the tool store: Wasmer asks the registry for them"),
             Some(_) => {
                 if let Some(package) = spec.packages.iter().find(|package| registry_name(package)) {

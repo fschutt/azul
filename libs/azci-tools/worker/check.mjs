@@ -144,7 +144,7 @@ export const TABLE = {
     "--manifest-path",
   ],
   provides: [
-    ["bash",["bash","sh"]],
+    ["azci-bash",["bash","sh"]],
     ["coreutils",["ls","cp","mv","rm","mkdir","rmdir","cat","head","tail","tee","sort","uniq","wc","tr","cut","date","env","basename","dirname","readlink","realpath","touch","chmod","chown","ln","du","df","sleep","seq","tac","nl","od","sha1sum","sha256sum","sha512sum","md5sum","b2sum","base64","expr","uname","id","whoami","hostname","mktemp","stat","split","paste","join","comm","fold","expand","tsort","yes","nproc","install","truncate","shuf","timeout","printenv","dd","sync","tty","nice","nohup","groups","link","unlink"]],
     ["grep",["grep","egrep","fgrep"]],
     ["sed",["sed"]],

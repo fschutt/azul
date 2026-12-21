@@ -1060,7 +1060,8 @@ impl Server {
                 return send_json(send, &reject(&why)).await;
             }
         };
-        let spec = Spec::parse(&body.spec);
+        let mut spec = Spec::parse(&body.spec);
+        spec.command = crate::tool_use::received_command(&spec.command);
         if spec.command.trim().is_empty() || spec.command.len() > MAX_COMMAND_BYTES || spec.tools.len() > MAX_TOOLS {
             return send_json(send, &reject("the job has no command, a command over the cap or too many tools")).await;
         }
