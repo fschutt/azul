@@ -47,6 +47,7 @@ impl AppSettings {
     /// Parses settings from `env`; an empty source yields defaults.
     #[must_use]
     pub fn from_lookup(env: &dyn EnvSource) -> Self {
+        let env: &dyn EnvSource = &super::shell_settings::WithAliases(env);
         Self {
             layout: LayoutSettings::from_lookup(env),
             shell: ShellSettings::from_lookup(env),
