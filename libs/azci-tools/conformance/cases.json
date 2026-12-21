@@ -221,7 +221,10 @@
    "want": 137,
    "programs": [],
    "gap": "a program that a signal ended gives 127 or 134 instead of 128+n (fork PR #31)",
-   "today_code": 127
+   "today_code": [
+    127,
+    134
+   ]
   },
   {
    "id": "bash-terminated",
@@ -235,7 +238,10 @@
    "want": 143,
    "programs": [],
    "gap": "a program that a signal ended gives 127 or 134 instead of 128+n (fork PR #31)",
-   "today_code": 127
+   "today_code": [
+    127,
+    134
+   ]
   },
   {
    "id": "bash-child-101",
@@ -463,7 +469,10 @@
     "dash"
    ],
    "gap": "a program that a signal ended gives 127 or 134 instead of 128+n (fork PR #31)",
-   "today_code": 127
+   "today_code": [
+    127,
+    134
+   ]
   },
   {
    "id": "dash-terminated",
@@ -479,7 +488,10 @@
     "dash"
    ],
    "gap": "a program that a signal ended gives 127 or 134 instead of 128+n (fork PR #31)",
-   "today_code": 127
+   "today_code": [
+    127,
+    134
+   ]
   },
   {
    "id": "dash-child-101",

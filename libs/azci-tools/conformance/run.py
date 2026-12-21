@@ -48,6 +48,10 @@ def sha384(path):
     return "sha384:" + h.hexdigest()
 
 
+def aslist(value):
+    return value if isinstance(value, list) else [value]
+
+
 def load(path):
     """The cases, and those of a tool once more for each tool that takes its place (same_as)."""
     data = json.loads(path.read_text())
@@ -135,13 +139,13 @@ class Suite:
         last = next((line for line in reversed(said.splitlines()) if line.strip() and line != STARTED), "")[:200]
         if code != "timeout" and (ABSENT in said or (STARTED not in said if marked else "failed to query package" in said or "Unable to" in said)):
             return "NOT RUN", code, last
-        want = case["want"] if isinstance(case["want"], list) else [case["want"]]
+        want = aslist(case["want"])
         good = code in want and all(line in said for line in case.get("says", "").split("\n")) and case.get("stdout") in (None, out)
         if good:
             return ("GAP CLOSED" if "gap" in case else "ok"), code, last
         if code == 0 and 0 not in want:  # whatever the case knows
             return "FALSE PASS", code, last
-        if "gap" in case and code == case.get("today_code", code) and all(line in said for line in case.get("today", "").split("\n")):
+        if "gap" in case and code in aslist(case.get("today_code", code)) and all(line in said for line in case.get("today", "").split("\n")):
             return "KNOWN GAP", code, case["gap"]
         if "gap" in case:
             return "GAP CHANGED", code, last
