@@ -787,3 +787,7 @@ pub(crate) fn add_state(state: &mut serde_json::Value, ws: &Ws) {
 #[cfg(test)]
 #[path = "ws_secrets_test.rs"]
 mod ws_secrets_test;
+
+#[cfg(test)]
+#[path = "ws_secrets_job_test.rs"]
+mod ws_secrets_job_test;
