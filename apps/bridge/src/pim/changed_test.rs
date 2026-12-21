@@ -87,3 +87,129 @@ fn a_drive_that_does_not_answer_costs_no_name_a_program_gave() {
     let back = ask(&pim, "GET", "/calendars/MY-WORK/REVIEW-UPPER.ics", &[], "");
     assert_eq!(back.status, Status::OK, "{}", text(&back));
 }
+
+/// A fixture with one to-do in one list, and that to-do.
+fn with_a_to_do() -> (Fixture, Task) {
+    let f = fixture();
+    let list = TaskList::new(LIST.to_string(), String::from("Home"), 1);
+    f.contacts
+        .put(&list.key(), task::list_to_json(&list).as_bytes())
+        .unwrap();
+    let made = day(2026, 10, 1).and_time(at(8, 0));
+    let rent = Task::new(
+        TASK.to_string(),
+        LIST.to_string(),
+        String::from("Pay rent"),
+        made,
+    );
+    f.contacts
+        .put(&rent.key(), task::task_to_json(&rent).as_bytes())
+        .unwrap();
+    (f, rent)
+}
+
+/// A program's delete, and its save of a to-do, of a file that another device saved a moment ago.
+#[test]
+fn what_another_device_saved_meanwhile_is_neither_deleted_nor_written_over() {
+    let (f, rent) = with_a_to_do();
+    let to_do = format!("/calendars/tasks-{LIST}/{TASK}.ics");
+    let save = vtodo(&format!("UID:{TASK}\r\nSUMMARY:Pay the rent\r\n"));
+    let mut theirs = rent.clone();
+    theirs.title = String::from("Pay rent by Friday");
+    let theirs = task::task_to_json(&theirs);
+    let card = CARD_TEXT.replace("END:VCARD", "NOTE:from the phone\r\nEND:VCARD");
+    let mut event = stored(&f.calendar, EVENT);
+    event.title = String::from("Standup in room 4");
+    let event = event::to_json(&event);
+    let cases = [
+        (
+            "PUT",
+            to_do.clone(),
+            save.as_str(),
+            rent.key(),
+            theirs.clone(),
+            true,
+        ),
+        ("DELETE", to_do, "", rent.key(), theirs, true),
+        (
+            "DELETE",
+            card_href(CARD),
+            "",
+            format!("contacts/{CARD}.vcf"),
+            card,
+            true,
+        ),
+        (
+            "DELETE",
+            format!("/calendars/default/{EVENT}.ics"),
+            "",
+            event::object_key(EVENT),
+            event,
+            false,
+        ),
+    ];
+    for (method, href, body, key, saved, in_contacts) in cases {
+        let inner = if in_contacts {
+            &f.contacts
+        } else {
+            &f.calendar
+        };
+        let (at_key, bytes) = (key.clone(), saved.clone());
+        let changing = Arc::new(ChangedAfterLook::new(inner.clone(), &key, move |d| {
+            d.put(&at_key, bytes.as_bytes()).unwrap();
+        }));
+        let (contacts, calendar): (Arc<dyn Drive>, Arc<dyn Drive>) = if in_contacts {
+            (changing, f.calendar.clone())
+        } else {
+            (f.contacts.clone(), changing)
+        };
+        let pim = Pim::new(contacts, calendar, Names::in_memory(), ADDRESS);
+        let answer = ask(&pim, method, &href, &[], body);
+        assert_eq!(
+            answer.status,
+            Status::PRECONDITION_FAILED,
+            "{method} {href}: {}",
+            text(&answer)
+        );
+        assert_eq!(
+            inner.get(&key).unwrap(),
+            saved.as_bytes(),
+            "{method} {href}"
+        );
+    }
+}
+
+#[test]
+fn a_drive_that_does_not_answer_costs_no_name_of_a_to_do() {
+    let (f, _) = with_a_to_do();
+    let drive = Unreadable::over(&f.contacts);
+    let pim = Pim::new(
+        drive.clone(),
+        f.calendar.clone(),
+        Names::in_memory(),
+        ADDRESS,
+    );
+    pim.names.set(Kind::Todo, "RENT-UPPER", TASK);
+    drive
+        .keys
+        .lock()
+        .unwrap()
+        .extend(f.contacts.keys().into_iter().filter(|k| k.contains(TASK)));
+    let listing = ask(
+        &pim,
+        "PROPFIND",
+        &format!("/calendars/tasks-{LIST}/"),
+        &[("Depth", "1")],
+        "",
+    );
+    assert_eq!(listing.status, Status::MULTI_STATUS);
+    drive.keys.lock().unwrap().clear();
+    let back = ask(
+        &pim,
+        "GET",
+        &format!("/calendars/tasks-{LIST}/RENT-UPPER.ics"),
+        &[],
+        "",
+    );
+    assert_eq!(back.status, Status::OK, "{}", text(&back));
+}
