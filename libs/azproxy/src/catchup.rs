@@ -73,6 +73,17 @@ pub fn live_of(site: &Store) -> Option<(u64, String)> {
     Some((name.split_once('-')?.0.parse().ok()?, name))
 }
 
+/// Whether this server keeps the signed file of `version` already, live or not: a version that waits for a rollout (the mode staged) or that
+/// was rolled back here is not asked for at every look.
+fn keeps(site: &Store, version: u64) -> bool {
+    let Ok(entries) = fs::read_dir(site.versions_dir()) else { return false };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let Some(name) = name.to_str().filter(|name| is_version_name(name)) else { return false };
+        name.split_once('-').and_then(|(number, _)| number.parse::<u64>().ok()) == Some(version) && entry.path().join(SIGNED_FILE).is_file()
+    })
+}
+
 /// The words that bind a seal to its network and question.
 fn info(network: &str, question: &str) -> Vec<u8> {
     format!("azproxy-peer-1|{network}|{question}").into_bytes()
@@ -282,7 +293,7 @@ impl CatchUp<'_> {
                         continue;
                     }
                     let Ok(site) = self.store.site(host) else { continue };
-                    if site.place().is_ok() || live_of(&site).is_some_and(|(have, _)| have >= version) {
+                    if site.place().is_ok() || live_of(&site).is_some_and(|(have, _)| have >= version) || keeps(&site, version) {
                         continue;
                     }
                     // A peer brings new versions of a site, never the first word on whose site it is.

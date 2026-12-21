@@ -155,3 +155,28 @@ fn a_site_that_no_publisher_is_pinned_to_takes_nothing_from_a_peer() {
     assert!(lines.len() == 1 && lines[0].contains("no publisher is pinned"), "{lines:?}");
     assert!(live_of(&b.site(HOST).unwrap()).is_none());
 }
+
+#[test]
+fn a_version_that_waits_for_a_rollout_is_fetched_once() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b) = two(&dir);
+    let keys = keyset();
+    deploy(&dir, &a, &keys, 1, b"<h1>one</h1>");
+    deploy(&dir, &b, &keys, 1, b"<h1>one</h1>");
+    deploy(&dir, &a, &keys, 2, b"<h1>two</h1>");
+    let site = b.site(HOST).unwrap();
+    crate::plan::Plan::update(&site, |plan| {
+        plan.mode = crate::plan::Mode::Staged;
+        Ok(())
+    })
+    .unwrap();
+    let net = Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let limits = Limits::default();
+    let look = || CatchUp { store: &b, limits: &limits, transport: &net }.look(NOW);
+    let first = look();
+    assert!(first.len() == 1 && first[0].contains("version 2 taken from a"), "{first:?}");
+    assert_eq!(live_of(&site).unwrap().0, 1, "the mode staged keeps the new version until a rollout names it");
+    assert!(look().is_empty() && look().is_empty(), "nothing more to say about a version that is kept");
+    let files = net.asked.lock().unwrap().iter().filter(|url| url.ends_with(&format!("/file/{HOST}/2"))).count();
+    assert_eq!(files, 1, "the file is fetched once, not at every look");
+}

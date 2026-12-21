@@ -133,6 +133,9 @@ def lists():
 
 
 def settings(**values):
+    """The settings of each proxy. The peers of the bed have loopback addresses, which azproxy asks only with link-private=1 (see t_private);
+    the servers of a network on public addresses need no such setting."""
+    values.setdefault("link_private", 1)
     for n in NODES:
         az("set", *[f"{k.replace('_', '-')}={v}" for k, v in values.items()], "--proxy", n)
 
@@ -212,6 +215,20 @@ def t_join(rows):
         first = {n: ask(n, MAIN, t) for n in order}
         rows.add(f"a server that joins answers HTTPS for the site ({' '.join(order)})", "the page, or a line that names the command for the certificate", json.dumps(first) + f"; install says: {hint[:250]}", all(v.startswith("mesh v") for v in first.values()) or "azproxy cert" in hint)
     rows.add("the order does not matter", "the same members at the end", " / ".join(" ".join(e) for e in ends), len(set(ends)) == 1)
+
+
+def t_private(rows):
+    """Servers whose addresses in the signed list are private ones, with the settings as they come."""
+    fresh()
+    settings(sites=256, memory_mb=4096, poll_seconds=POLL, link_private=0)
+    v = next_version(MAIN)
+    code, out = deploy(MAIN, v, "--proxy", "n1")
+    assert code == 0, out[-400:]
+    when, _ = when_each(MAIN, f"mesh v{v}", NODES, 45)
+    said = [l for n in ("n2", "n3") for l in log(n, "-60 sec", "list:|private|refused").splitlines()]
+    status = az("status", "--network", "bed", may_fail=True)[1]
+    rows.add("a network on private addresses (10.x, 192.168.x, here 127.0.1.x) with the default settings", "versions come from the peers, or a line says why not",
+             f"{when} in 45 s; log of n2 and n3: {said or 'nothing'}; status: {next((l.strip() for l in status.splitlines() if 'PROBLEM' in l), 'no problem named')[:200]}", all(w is not None for w in when.values()))
 
 
 def t_push(rows):
@@ -514,7 +531,7 @@ def t_many(rows, count=200):
     rows.add(f"a member returns with all {count} sites one version behind", "all sites new in one round", f"n3 (never off) had all {n3} s after the last deploy; n2 had all {n2} s after its start; behind now: n2 {behind('n2')}, n3 {behind('n3')}", n2 is not None and n3 is not None)
 
 
-TESTS = {"join": t_join, "push": t_push, "cert": t_cert, "kill": t_kill, "silent": t_silent, "stall": t_stall, "split": t_split, "return": t_return, "remove": t_remove, "strangers": t_strangers, "old": t_old, "clock": t_clock, "many": t_many}
+TESTS = {"join": t_join, "private": t_private, "push": t_push, "cert": t_cert, "kill": t_kill, "silent": t_silent, "stall": t_stall, "split": t_split, "return": t_return, "remove": t_remove, "strangers": t_strangers, "old": t_old, "clock": t_clock, "many": t_many}
 
 if __name__ == "__main__":
     os.makedirs(SITES, exist_ok=True)
