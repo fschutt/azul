@@ -177,3 +177,26 @@ fn a_german_export_parts_its_fields_with_semicolons() {
     e.set_cell_input(at(1, 2), "2,5").unwrap();
     assert_eq!(crate::ops::export_csv(&e, 0), "Tee;2,5\n");
 }
+
+/// The comma is the window's: the file has a decimal point and commas between the arguments, as every spreadsheet reads it, and it opens
+/// in either window with the same numbers.
+#[test]
+fn a_german_workbook_is_the_same_file_as_an_english_one() {
+    let mut german = IronCalcEngine::new_empty_in(true);
+    german.set_cell_input(at(1, 1), "1,5").unwrap();
+    german.set_cell_input(at(2, 1), "=ROUND(A1*1,5;1)").unwrap();
+    german.set_cell_input(at(3, 1), "03.04.2026").unwrap();
+    let file = german.save_xlsx().unwrap();
+
+    let mut english = IronCalcEngine::from_xlsx_bytes(&file, "Book1").unwrap();
+    assert_eq!(english.cell_value(at(1, 1)), crate::engine::CellValue::Number(1.5));
+    assert_eq!(english.cell_input(at(2, 1)), "=ROUND(A1*1.5,1)");
+    assert_eq!(english.cell_value(at(2, 1)), german.cell_value(at(2, 1)));
+    assert_eq!(english.cell_value(at(3, 1)), german.cell_value(at(3, 1)));
+
+    english.set_cell_input(at(4, 1), "=SUM(A1,2.25)").unwrap();
+    let back = IronCalcEngine::from_xlsx_bytes_with(&english.save_xlsx().unwrap(), "Book1", &azul_appkit::job::Token::free(), true).unwrap();
+    assert_eq!(back.cell_input(at(2, 1)), "=ROUND(A1*1,5;1)");
+    assert_eq!(back.cell_input(at(4, 1)), "=SUM(A1;2,25)");
+    assert_eq!(back.cell_value(at(4, 1)), crate::engine::CellValue::Number(3.75));
+}
