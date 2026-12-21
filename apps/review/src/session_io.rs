@@ -220,6 +220,17 @@ pub struct Found {
     pub damaged: Option<(String, Vec<u8>)>,
 }
 
+/// [`pick`] for a file whose plain archive is there and cannot be read (the disk refuses it): the file goes on under its own key, and
+/// what cannot be read is not written over.
+#[must_use]
+pub fn pick_beside(root: &Path, file: &str, own: Option<Vec<u8>>) -> Found {
+    let own_key = keys_of(root, file).1;
+    if own.is_some() {
+        return pick(root, file, None, own);
+    }
+    Found { key: own_key, loaded: None, damaged: None }
+}
+
 /// The archive of `file` of `root` out of what stands under its two keys (`plain`, `own`; [`keys_of`]).
 #[must_use]
 pub fn pick(root: &Path, file: &str, plain: Option<Vec<u8>>, own: Option<Vec<u8>>) -> Found {
@@ -273,7 +284,11 @@ impl AppState {
                 return now;
             }
             let (plain, own) = keys_of(&self.root, &file);
-            let found = pick(&self.root, &file, self.archive_now(&plain), self.archive_now(&own));
+            let own = self.archive_now(&own).unwrap_or_default();
+            let found = match self.archive_now(&plain) {
+                Ok(plain) => pick(&self.root, &file, plain, own),
+                Err(_) => pick_beside(&self.root, &file, own),
+            };
             self.shelf.read_at_once(&found.key);
             if let Some((why, bytes)) = found.damaged {
                 now.extend(self.keep_damaged(&found.key, why, bytes));
@@ -287,14 +302,15 @@ impl AppState {
         now
     }
 
-    /// The bytes under `key` now: the ones that wait to be written, else the disk's.
-    fn archive_now(&self, key: &str) -> Option<Vec<u8>> {
+    /// The bytes under `key` now: the ones that wait to be written, else the disk's (`Ok(None)`: there are none; `Err`: there are, and
+    /// the disk does not give them).
+    fn archive_now(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
         if let Some(bytes) = self.shelf.newest(key) {
-            return Some(bytes.to_vec());
+            return Ok(Some(bytes.to_vec()));
         }
         match run_job(&LocalDrive::new(self.data_root.clone()), FileJob::Get { key: key.to_string() }) {
-            FileOutcome::Got { result: Ok(bytes), .. } => bytes,
-            _ => None,
+            FileOutcome::Got { result, .. } => result,
+            _ => Ok(None),
         }
     }
 }
@@ -452,7 +468,7 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
             return Update::DoNothing;
         };
         let (plain_key, own_key) = keys_of(&s.root, &file);
-        let (mut plain, mut own, mut ours) = (None, None, false);
+        let (mut plain, mut own, mut ours, mut refused) = (None, None, false, false);
         let mut changed = false;
         for outcome in reply.outcomes {
             if let FileOutcome::Got { key, result } = outcome {
@@ -463,6 +479,7 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
                         println!("AZREVIEW_LOAD_ERROR {why}");
                         s.problem = Some(t_args("azreview-load-failed", &[("why", Arg::from(why))]));
                         changed = true;
+                        refused |= key == plain_key;
                         None
                     }
                 };
@@ -477,7 +494,7 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
         if !ours {
             return Update::DoNothing;
         }
-        let found = pick(&s.root, &file, plain, own);
+        let found = if refused { pick_beside(&s.root, &file, own) } else { pick(&s.root, &file, plain, own) };
         if !s.shelf.was_read(&file, &found.key) {
             return Update::DoNothing;
         }

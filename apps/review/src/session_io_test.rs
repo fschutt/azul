@@ -27,7 +27,7 @@ fn app(root: &Path, data: &Path) -> AppState {
 fn read(s: &mut AppState) -> usize {
     let file = s.file().expect("a file").display.clone();
     let (plain, own) = keys_of(&s.root, &file);
-    let found = pick(&s.root, &file, s.archive_now(&plain), s.archive_now(&own));
+    let found = pick(&s.root, &file, s.archive_now(&plain).expect("plain"), s.archive_now(&own).expect("own"));
     assert!(s.shelf.was_read(&file, &found.key));
     if let Some(loaded) = found.loaded {
         assert!(s.adopt(loaded));
@@ -167,4 +167,28 @@ fn a_window_that_closes_writes_the_clip_that_records() {
     assert!(again.shelf.opened("a.rs"));
     let _ = read(&mut again);
     assert_eq!(again.clips.len(), 1);
+}
+
+/// The disk refuses the archive (a permission, a bad block): the next stroke must not replace what may still be saved.
+#[test]
+fn an_archive_the_disk_does_not_give_is_not_written_over() {
+    let here = scratch_folder("session-io-refused", &[]);
+    let (plain, own) = keys_of(&here, "a.rs");
+    let found = pick_beside(&here, "a.rs", None);
+    assert_ne!(found.key, plain);
+    assert_eq!((found.key, found.loaded, found.damaged), (own, None, None));
+}
+
+/// A clip as the archive writes it: other chunks before the sound, a sound that is cut short, no sound at all.
+#[test]
+fn a_clip_in_an_archive_that_was_cut_does_not_take_the_strokes_with_it() {
+    let root = scratch_folder("session-io-clip", &[]);
+    let data = scratch_folder("session-io-clip-data", &[]);
+    let mut s = app(&root, &data);
+    s.keep(stroke(1));
+    s.clips.push(VoiceClip { samples: Vec::new(), sample_rate: 48_000, stroke_ids: Vec::new() });
+    let (_, bytes) = session::archive(&s);
+    let loaded = session::load(&bytes).expect("it reads");
+    assert_eq!((loaded.strokes.len(), loaded.clips.len()), (1, 1));
+    assert!(loaded.clips[0].samples.is_empty());
 }
