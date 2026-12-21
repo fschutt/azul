@@ -264,9 +264,12 @@ impl Switch<'_> {
         }
         for other in self.topology.nodes.iter().filter(|one| one.role == Role::Replica && one.shard == self.node.shard && one.name != name) {
             let seen = self.look_at(other).map_err(|error| error.to_string()).and_then(|(_, look)| self.drain(other, look.flavor).and_then(|()| self.look_at(other).map_err(|error| error.to_string())));
-            let Ok((_, state)) = seen else {
-                self.note(format!("{} could not be asked, so nobody knows whether it had more writes", other.name));
-                continue;
+            let (_, state) = match seen {
+                Ok(seen) => seen,
+                Err(why) => {
+                    self.note(format!("nobody knows whether {} had more writes ({})", other.name, why.trim_end_matches(". Nothing was switched")));
+                    continue;
+                }
             };
             if let (Some(theirs), Some(mine)) = (&state.position, &now.position) {
                 // Not "has more": a server that was the primary once can have writes of its own in its list that everybody has applied, and
@@ -295,9 +298,27 @@ impl Switch<'_> {
         let name = &node.name;
         let server = self.admin(node).or_else(|_| (self.hands.site)(node, Use::Probe)).map_err(|error| format!("{name} went away ({error})"))?;
         let deadline = Instant::now() + self.pace.wait;
+        // The place that a replica without GTIDs has reached, and since when it stands there.
+        let mut stood: Option<(String, Instant)> = None;
         loop {
             match probe::applied(&*server, flavor) {
                 Ok(Applied::All) => return Ok(()),
+                Ok(Applied::Unknown(place)) => {
+                    let since = match stood.take() {
+                        Some((before, since)) if before == place => since,
+                        _ => Instant::now(),
+                    };
+                    stood = Some((place, since));
+                    // As long as it may take: a thread that waits for a lock moves nothing.
+                    if since.elapsed() + self.pace.step >= self.pace.wait {
+                        self.note(format!("{name} has no GTIDs, so nobody could compare what it received with what it applied. It stood still for {} seconds", since.elapsed().as_secs()));
+                        return Ok(());
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(format!("{name} still applies writes that it received: promote again in a while. Nothing was switched"));
+                    }
+                    thread::sleep(self.pace.step);
+                }
                 Ok(Applied::NoSource) => {
                     self.note(format!("{name} followed nobody when it was asked, so nobody knows since when it lacks writes"));
                     return Ok(());

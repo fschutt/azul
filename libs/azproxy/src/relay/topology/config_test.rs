@@ -66,7 +66,7 @@ fn rows_that_would_stay_behind_are_noticed() {
     let one = Topology { nodes: vec![Node::new("db1", "libsql://a1.example.org:443", "DB_TOKEN")], ..Topology::default() };
     let several = sharded();
     // All rows are on a1, and the even map gives two thirds of the keys to others.
-    assert!(several.keeps_the_data_of(&one).unwrap_err().contains("one server"));
+    assert!(several.keeps_the_data_of(&one).unwrap_err().contains("another shard"));
     let mut first = several.clone();
     first.shard_map = vec![Range { shard: "a".to_string(), from: 0, to: BUCKETS - 1 }];
     assert_eq!(first.keeps_the_data_of(&one), Ok(()));
@@ -103,4 +103,24 @@ fn every_bucket_has_one_shard_and_the_keys_spread() {
         *count.entry(topology.shard_of(bucket_of(tenant.to_string().as_bytes())).unwrap().to_string()).or_insert(0u32) += 1;
     }
     assert!(count.values().all(|held| (800..1_200).contains(held)), "{count:?}");
+}
+
+#[test]
+fn a_server_is_the_same_without_its_usual_port() {
+    let node = Node::new("db1", "mysql://shop@DB1.example.org/shop", "DB");
+    assert!(node.is_at("mysql://shop@db1.example.org:3306/shop"));
+    for other in ["mysql://shop@db1.example.org:3307/shop", "mysql://shop@db1.example.org/Shop", "mysql://boss@db1.example.org/shop", "mysql://shop@db2.example.org/shop", ""] {
+        assert!(!node.is_at(other), "{other}");
+    }
+}
+
+#[test]
+fn a_cluster_that_becomes_shards_leaves_no_rows_behind() {
+    let member = |name: &str, at: u16| Node { role: Role::Member, ..Node::new(name, &format!("mysql://shop@{name}.example.org:{at}/shop"), "DB") };
+    let cluster = Topology { kind: Kind::MultiPrimary, nodes: vec![member("g1", 3306), member("g2", 3306)], ..Topology::default() };
+    let shard = |name: &str, shard: &str| Node { shard: shard.to_string(), ..Node::new(name, &format!("mysql://shop@{name}.example.org:3306/shop"), "DB") };
+    let shards = |nodes: Vec<Node>| Topology { kind: Kind::Sharded, nodes, shard_claim: Some("tenant".to_string()), shard_map: even_map(&["a".to_string(), "b".to_string()]), ..Topology::default() };
+    assert!(shards(vec![shard("g1", "a"), shard("new", "b")]).keeps_the_data_of(&cluster).unwrap_err().contains("another shard"));
+    assert_eq!(shards(vec![shard("g1", "a"), shard("g2", "b")]).keeps_the_data_of(&cluster), Ok(()), "both have every row");
+    assert!(shards(vec![shard("x", "a"), shard("y", "b")]).keeps_the_data_of(&cluster).unwrap_err().contains("no server of the cluster"));
 }

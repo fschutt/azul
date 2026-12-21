@@ -133,6 +133,15 @@ impl Node {
         Node { name: name.to_string(), role: Role::Primary, shard: String::new(), address: address.to_string(), secret_name: secret_name.to_string(), tls: TlsMode::VerifySystem }
     }
 
+    /// Whether `address` is the database of this server: the usual port can be left out, and a host is the same in capital letters.
+    #[must_use]
+    pub fn is_at(&self, address: &str) -> bool {
+        match (DbAddress::parse(self.engine(), &self.address), DbAddress::parse(self.engine(), address)) {
+            (Ok(mine), Ok(other)) => mine.host.eq_ignore_ascii_case(&other.host) && (mine.port, mine.user, mine.database) == (other.port, other.user, other.database),
+            _ => self.address == address,
+        }
+    }
+
     /// The kind of database, by the scheme of the address.
     #[must_use]
     pub fn engine(&self) -> BackendKind {
@@ -368,10 +377,19 @@ impl Topology {
     /// A sentence that says what would be left behind.
     pub fn keeps_the_data_of(&self, have: &Topology) -> Result<(), String> {
         let moved = |what: String| Err(format!("{what}. Use relay promote to switch the primary; if you moved the rows yourself, say so with --moved"));
-        let same = |one: &Node, other: &Node| one.address.eq_ignore_ascii_case(&other.address);
+        let same = |one: &Node, other: &Node| one.is_at(&other.address);
+        // The servers of before that go on as a primary.
+        let homes: Vec<&Node> = self.nodes.iter().filter(|new| new.role != Role::Replica && have.nodes.iter().any(|old| old.role != Role::Replica && same(old, new))).collect();
+        if have.kind == Kind::MultiPrimary && homes.is_empty() {
+            return moved("no server of the cluster is in the new topology".to_string());
+        }
+        if have.kind != Kind::Sharded && self.kind == Kind::Sharded && !homes.iter().any(|home| home.role == Role::Router) && self.shard_map.iter().any(|range| !homes.iter().any(|home| home.shard == range.shard)) {
+            // All rows are on the servers of before, so every key has to be with one of them. Other shards get theirs when the rows were moved.
+            return moved("the rows of every key are on the servers of before, and the map gives some of the keys to another shard".to_string());
+        }
         if have.kind == Kind::MultiPrimary {
             // Every member has every row: any of them can go on.
-            return if have.nodes.iter().any(|old| self.nodes.iter().any(|new| new.role != Role::Replica && same(old, new))) { Ok(()) } else { moved("no server of the cluster is in the new topology".to_string()) };
+            return Ok(());
         }
         for old in have.nodes.iter().filter(|node| node.role != Role::Replica) {
             let new = self.nodes.iter().find(|new| same(old, new));
@@ -379,13 +397,6 @@ impl Topology {
             let fits = new.is_some_and(|new| new.role != Role::Replica && (new.shard == old.shard || have.kind != Kind::Sharded));
             if !fits {
                 return moved(format!("{} has the rows of {} and would not be a primary any more", old.name, if old.shard.is_empty() { "the site".to_string() } else { format!("shard {}", old.shard) }));
-            }
-        }
-        if have.kind != Kind::Sharded && self.kind == Kind::Sharded {
-            // All rows are on the server of before, so every bucket has to be its. Other shards get theirs when the rows were moved.
-            let home = have.nodes.iter().filter(|node| node.role != Role::Replica).find_map(|old| self.nodes.iter().find(|new| same(old, new)));
-            if !home.is_some_and(|home| home.role == Role::Router || self.shard_map.iter().all(|range| range.shard == home.shard)) {
-                return moved("the rows of every key are on one server, and the map gives some of the keys to another shard".to_string());
             }
         }
         if have.kind == Kind::Sharded && (self.shard_map != have.shard_map || self.shard_claim != have.shard_claim || have.shard_args.iter().any(|(handle, slot)| self.shard_args.get(handle).is_some_and(|new| new != slot))) {

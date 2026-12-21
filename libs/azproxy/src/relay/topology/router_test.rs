@@ -19,6 +19,15 @@ fn begun(servers: &[Arc<FakeDb>], topology: &Topology) -> Router {
     router
 }
 
+/// What stands still has stood still for a minute.
+fn a_minute_later(router: &Router) {
+    for server in &router.fleet().servers {
+        if let Some((_, since)) = held(&server.stands).as_mut() {
+            *since = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        }
+    }
+}
+
 fn position(result: &QueryResult) -> u64 {
     let BindValue::Text(text) = &result.rows[0][0] else { panic!() };
     text.parse().unwrap()
@@ -97,11 +106,7 @@ fn a_proxy_that_was_not_told_of_a_switch_writes_nothing() {
     run(&router, b"ada", WRITE).unwrap();
     let wait_out = |router: &Router| {
         router.look_at_all();
-        for server in &router.fleet().servers {
-            if let Some((_, since)) = held(&server.stands).as_mut() {
-                *since = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
-            }
-        }
+        a_minute_later(router);
         router.look_at_all();
     };
     router.look_at_all();
@@ -131,13 +136,26 @@ fn an_open_replica_with_writes_of_its_own_does_not_stop_the_site() {
     for _ in 0..20 {
         servers[1].advance(1);
         router.look_at_all();
-        for server in &router.fleet().servers {
-            if let Some((_, since)) = held(&server.stands).as_mut() {
-                *since = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
-            }
-        }
+        a_minute_later(&router);
         run(&router, b"ada", WRITE).unwrap();
     }
+}
+
+/// The primary was filled from another server once, and nobody writes for a while: the replica has everything it can ever have.
+#[test]
+fn a_source_of_before_does_not_stop_a_quiet_site() {
+    let (servers, topology) = followers(2);
+    servers[0].former.lock().unwrap().push((9, 500));
+    let router = begun(&servers, &topology);
+    servers[1].read_only.store(false, SeqCst);
+    router.look_at_all();
+    servers[1].advance(1);
+    for _ in 0..3 {
+        router.look_at_all();
+        a_minute_later(&router);
+    }
+    assert!(router.report(0)["trouble"].is_null());
+    run(&router, b"ada", WRITE).unwrap();
 }
 
 #[test]

@@ -214,7 +214,8 @@ impl Fleet {
             let (Some(mine), Some(theirs)) = (position, theirs) else { continue };
             let shared = theirs.shared_with(mine);
             let mut stands = held(&one.stands);
-            if shared == mine.shared_with(mine) {
+            // The last write of each domain, and not the whole list: the primary may still list a source of before, which no replica ever gets.
+            if theirs.covers(mine) {
                 *stands = None;
                 continue;
             }
@@ -287,11 +288,11 @@ impl Fleet {
                 (seen.up, seen.writable, seen.member, seen.position, seen.lag_ms) = (true, look.writable, look.member, look.position, lag_ms);
             }
             Err(error) => {
+                server.lost(&error);
                 if server.node.role == Role::Primary {
                     // A primary that is away is not written to anyway, and a switch without it must not wait for this.
                     held(&self.overtaken).remove(&server.node.shard);
                 }
-                server.lost(&error);
             }
         }
     }

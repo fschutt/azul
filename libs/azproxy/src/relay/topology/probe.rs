@@ -134,7 +134,7 @@ pub fn is_bound(server: &dyn SqlBackend) -> Result<bool, RelayError> {
 }
 
 /// How the replication of a server stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Applied {
     /// It follows nobody.
     NoSource,
@@ -142,6 +142,8 @@ pub enum Applied {
     All,
     /// Some of what it received is not applied yet.
     NotYet,
+    /// It says that it has read everything, and without GTIDs nobody can tell whether the threads that apply are done. With the place it has reached.
+    Unknown(String),
     /// The part that applies has stopped, and something is left.
     Stopped,
 }
@@ -169,6 +171,10 @@ pub fn source_names(server: &dyn SqlBackend) -> Result<Vec<String>, RelayError> 
 
 /// Whether a replica has applied everything that it received, on every connection to a source.
 ///
+/// "Has read all relay log" does not say so: with several threads that apply, it is what the thread says that hands out the work, while
+/// the others still wait for a lock (tried on MariaDB 11.4 with `slave_parallel_threads = 4`). The GTIDs of what was received and of what
+/// was applied stand in the same row and do say it.
+///
 /// # Errors
 ///
 /// The error of the server; the user needs the right to see the replication.
@@ -178,15 +184,37 @@ pub fn applied(server: &dyn SqlBackend, flavor: Flavor) -> Result<Applied, Relay
         return Ok(Applied::NoSource);
     }
     let value = |row: usize, names: [&str; 2]| names.iter().find_map(|name| rows.columns.iter().position(|column| column.name.eq_ignore_ascii_case(name))).and_then(|at| cell(&rows, row, at)).unwrap_or_default();
+    let mut unknown = None;
     for row in 0..rows.rows.len() {
         let same = value(row, ["Master_Log_File", "Source_Log_File"]) == value(row, ["Relay_Master_Log_File", "Relay_Source_Log_File"]) && value(row, ["Read_Master_Log_Pos", "Read_Source_Log_Pos"]) == value(row, ["Exec_Master_Log_Pos", "Exec_Source_Log_Pos"]);
-        // A primary that died in the middle of sending a write leaves the two positions apart for good. What did not arrive whole is no write.
-        let has_read_all = value(row, ["Slave_SQL_Running_State", "Replica_SQL_Running_State"]).to_ascii_lowercase().contains("has read all relay log");
-        if !same && !has_read_all {
+        if same {
+            continue;
+        }
+        // A primary that died in the middle of sending a write leaves the two places apart for good. What did not arrive whole is no write and has no GTID here.
+        let (received, applied) = if flavor == Flavor::MySql {
+            (Position::mysql(&value(row, ["Retrieved_Gtid_Set"; 2])), Position::mysql(&value(row, ["Executed_Gtid_Set"; 2])))
+        } else {
+            let applied = value(row, ["Gtid_Slave_Pos"; 2]);
+            (Position::mariadb(&value(row, ["Gtid_IO_Pos"; 2]), "", ""), Position::mariadb(&applied, "", ""))
+        };
+        let left = match (received, applied) {
+            (Some(received), Some(applied)) => !applied.covers(&received),
+            (Some(_), None) => true,
+            (None, _) => {
+                if value(row, ["Slave_SQL_Running_State", "Replica_SQL_Running_State"]).to_ascii_lowercase().contains("has read all relay log") {
+                    let place = format!("{}:{}", value(row, ["Relay_Master_Log_File", "Relay_Source_Log_File"]), value(row, ["Exec_Master_Log_Pos", "Exec_Source_Log_Pos"]));
+                    unknown = Some(unknown.map_or_else(|| place.clone(), |before: String| format!("{before} {place}")));
+                    false
+                } else {
+                    true
+                }
+            }
+        };
+        if left {
             return Ok(if value(row, ["Slave_SQL_Running", "Replica_SQL_Running"]).eq_ignore_ascii_case("yes") { Applied::NotYet } else { Applied::Stopped });
         }
     }
-    Ok(Applied::All)
+    Ok(unknown.map_or(Applied::All, Applied::Unknown))
 }
 
 fn millis(since: Instant) -> u64 {

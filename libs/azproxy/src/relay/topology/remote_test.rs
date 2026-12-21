@@ -49,10 +49,11 @@ fn network(dir: &TempDir, code: i32) -> (LocalServer, Home) {
     for (name, folder) in &homes {
         let set = if name == "two" { code } else { 0 };
         let program = format!(
-            "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\ncase \"$2\" in\nnodes) echo '{}';;\npromote) cat <<'END'\n{switched}\nEND\n;;\ntopology) cat > \"$HOME/stdin\"; [ {set} = 0 ] || {{ echo 'the disk is full' >&2; exit {set}; }}; echo '{{\"ok\":true}}';;\nesac\n",
+            "#!/bin/sh\necho \"$*\" >> \"$HOME/calls\"\ncase \"$2\" in\nnodes) echo '{}';;\npromote) cat <<'END'\n{switched}\nEND\n;;\ntopology) [ \"$3\" = remove ] && {{ echo '{{\"ok\":true}}'; exit 0; }}; [ \"$3\" = set ] || {{ cat \"$HOME/topology.json\"; exit 0; }}; cat > \"$HOME/stdin\"; [ {set} = 0 ] || {{ echo 'the disk is full' >&2; exit {set}; }}; echo '{{\"ok\":true}}';;\nesac\n",
             json!({ "epoch": 3, "kind": "replicas", "nodes": [{ "name": "db0", "shard": "", "role": "primary", "up": true }, { "name": "db1", "shard": "", "role": "replica", "up": true }] })
         );
         fs::write(folder.join(".local/bin/azproxy"), program).unwrap();
+        fs::write(folder.join("topology.json"), json!({ "epoch": 3, "kind": "replicas", "nodes": [{ "name": "db0", "role": "primary" }] }).to_string()).unwrap();
     }
     (LocalServer { keys, homes, scripts: Mutex::new(Vec::new()) }, home)
 }
@@ -111,4 +112,42 @@ fn the_password_of_the_administrator_is_on_the_standard_input_only() {
     let scripts = ssh.scripts.lock().unwrap();
     let with: Vec<&String> = scripts.iter().filter(|script| script.contains("sehr-geheim")).collect();
     assert!(with.len() == 1 && with[0].contains("--admin"), "one script has it, behind the end mark of the input");
+}
+
+/// Each server goes back to the primary of its own file, so one that missed a switch would bring the old one back.
+#[test]
+fn a_network_goes_back_to_one_database_only_when_every_server_has_the_same_primary() {
+    let dir = TempDir::new("topology-remote-remove");
+    let (ssh, home) = network(&dir, 0);
+    let main = Servers::Network("main".to_string());
+    let removed = |at: usize| calls(&ssh, at).contains("topology remove");
+    assert!(remove(&ssh, &home, &Servers::Proxy("two".to_string()), SITE).unwrap_err().message.contains("--network main"));
+    let file = ssh.homes[1].1.join("topology.json");
+    let same = fs::read_to_string(&file).unwrap();
+    fs::write(&file, same.replace("\"epoch\":3", "\"epoch\":2").replace("db0", "db1")).unwrap();
+    let why = remove(&ssh, &home, &main, SITE).unwrap_err().message;
+    assert!(why.contains("two and one have another topology"), "{why}");
+    fs::write(&file, "").unwrap();
+    assert!(remove(&ssh, &home, &main, SITE).unwrap_err().message.contains("two does not answer"));
+    assert!(!removed(0) && !removed(1), "nothing was changed");
+    fs::write(&file, same).unwrap();
+    assert!(remove(&ssh, &home, &main, SITE).unwrap().iter().all(|one| one.result.is_ok()));
+    assert!(removed(0) && removed(1));
+}
+
+/// What a person is told to do for a server that was not told: the output of `topology` of another one goes into `topology set`.
+#[test]
+fn the_topology_of_one_server_is_the_file_for_another() {
+    let dir = TempDir::new("topology-remote-file");
+    let (ssh, home) = network(&dir, 0);
+    let topology = promote(&ssh, &home, &Servers::Network("main".to_string()), SITE, "db1", false, None).unwrap().topology;
+    fs::write(ssh.homes[0].1.join("topology.json"), super::super::command::to_json(&topology).to_string()).unwrap();
+    let line: Vec<String> = ["relay", "topology", "--site", SITE, "--proxy", "one"].map(str::to_string).to_vec();
+    let command = crate::help::COMMANDS.iter().find(|command| command.name == "relay").unwrap();
+    let parsed = crate::args::parse(command, &line[1..]).unwrap();
+    let env = Env { home: None, keychain: crate::keychain::Keychain::files(), exe_dir: None, ssh_dir: None, host_name: None, vars: crate::cli::Vars::default(), resolve: None, now: 1_800_000_000, stdin: None, allow_classical_kex: false, cloudflare_api: None };
+    let mut out = Vec::new();
+    super::command(&parsed, &env, &ssh, &home, &Servers::Proxy("one".to_string()), "topology", SITE, &mut out).unwrap();
+    assert_eq!(Topology::parse(&String::from_utf8(out).unwrap()), Ok(topology));
+    assert_eq!(as_file(&json!({ "kind": "single", "epoch": 0, "nodes": [] }), SITE).unwrap(), format!("{SITE} has one database\n"));
 }

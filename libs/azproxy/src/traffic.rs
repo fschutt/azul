@@ -56,7 +56,7 @@ fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
 /// How an answer was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Way {
-    /// A file of the version.
+    /// A file of the version, or an answer that the proxy made by itself.
     File,
     /// The app; `asked` says whether the cache was asked first and had nothing.
     App { asked: bool },

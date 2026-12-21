@@ -97,18 +97,47 @@ pub fn may_switch(seen: &[OnServer<Json>], name: &str, lost: bool) -> Result<(),
     Ok(())
 }
 
+/// The network of a proxy that has other servers in it: they would go on with the topology of before, and nobody would say so.
+fn network_with_others(home: &Home, to: &Servers) -> Option<(String, String)> {
+    let Servers::Proxy(proxy) = to else { return None };
+    home.network_names().into_iter().find(|network| crate::networks::members_of(home, network).is_ok_and(|net| net.members.len() > 1 && net.members.contains(proxy))).map(|network| (proxy.clone(), network))
+}
+
+/// Goes back to one database on every server. Each one takes the primary of its own file, so all of them must have the same: one that
+/// missed a switch would bring the old primary back.
+///
+/// # Errors
+///
+/// A refusal that names the server which has another topology or does not answer.
+pub fn remove(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str) -> Result<Vec<OnServer<Json>>, Failure> {
+    let refused = |why: String| Err(Failure::new(exit::REFUSED, "relay-topology", why));
+    if let Some((proxy, network)) = network_with_others(home, to) {
+        return refused(format!("{proxy} is in the network {network}, and every server of it needs the same topology: use --network {network}"));
+    }
+    let seen = call(ssh, home, to, site, &["topology"], None)?;
+    let mut first: Option<(&str, &Json)> = None;
+    for one in &seen {
+        let have = match &one.result {
+            Ok(have) => have,
+            Err(failure) => return refused(format!("{} does not answer ({}), so nobody knows which primary it has. Nothing was changed", one.proxy, failure.message)),
+        };
+        match first {
+            None => first = Some((one.proxy.as_str(), have)),
+            Some((_, same)) if same == have => {}
+            Some((other, _)) => return refused(format!("{} and {other} have another topology: set the right one on every server first. Nothing was changed", one.proxy)),
+        }
+    }
+    call(ssh, home, to, site, &["topology", "remove"], None)
+}
+
 /// Makes the replica `name` the primary for every proxy of the network.
 ///
 /// # Errors
 ///
 /// A refusal with the reason when nothing was switched. A proxy that could not be told afterwards is in [`Switched::missed`].
 pub fn promote(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str, name: &str, lost: bool, admin: Option<&Admin>) -> Result<Switched, Failure> {
-    // The other servers of its network would go on with the old primary, and nobody would say so.
-    if let Servers::Proxy(proxy) = to {
-        let with_others = home.network_names().into_iter().find(|network| crate::networks::members_of(home, network).is_ok_and(|net| net.members.len() > 1 && net.members.contains(proxy)));
-        if let Some(network) = with_others {
-            return Err(Failure::new(exit::REFUSED, "relay-topology", format!("{proxy} is in the network {network}, and every server of it has to know the new primary: use --network {network}")));
-        }
+    if let Some((proxy, network)) = network_with_others(home, to) {
+        return Err(Failure::new(exit::REFUSED, "relay-topology", format!("{proxy} is in the network {network}, and every server of it has to know the new primary: use --network {network}")));
     }
     let seen = nodes(ssh, home, to, site)?;
     may_switch(&seen, name, lost)?;
@@ -126,7 +155,9 @@ pub fn promote(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str, na
     let mut notes: Vec<String> = answer["notes"].as_array().into_iter().flatten().filter_map(Json::as_str).map(str::to_string).collect();
     let mut missed = Vec::new();
     for proxy in names_of(home, to)?.into_iter().filter(|proxy| *proxy != first) {
-        if let Err(failure) = ask(ssh, home, &proxy, &["relay", "topology", "set", "--moved", "--site", site, "--json"], Some(toml.as_bytes()), None) {
+        // Twice, because a proxy that was not told goes on with the old primary. The same topology again changes nothing.
+        let tell = || ask(ssh, home, &proxy, &["relay", "topology", "set", "--moved", "--site", site, "--json"], Some(toml.as_bytes()), None);
+        if let Err(failure) = tell().or_else(|_| tell()) {
             missed.push((proxy, failure));
         }
     }
@@ -134,6 +165,14 @@ pub fn promote(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str, na
         notes.push("a server that was not told writes to the old primary as soon as that one takes writes: keep it closed or switched off until every server is told".to_string());
     }
     Ok(Switched { topology, notes, missed })
+}
+
+/// The answer of `relay topology --json` as the file that `relay topology set` reads.
+fn as_file(have: &Json, site: &str) -> Result<String, Failure> {
+    if have["epoch"] == 0 {
+        return Ok(format!("{site} has one database\n"));
+    }
+    super::command::from_json(have).map(|topology| topology.to_toml()).map_err(|why| Failure::new(exit::FAILED, "relay-topology", why))
 }
 
 /// `azproxy relay topology | nodes | promote | settings` with `--proxy` or `--network`.
@@ -178,11 +217,16 @@ pub(in crate::relay) fn command(parsed: &Parsed, env: &Env, ssh: &dyn SshTranspo
     if parsed.has("moved") {
         words.push("--moved");
     }
-    let done = call(ssh, home, servers, site, &words, input.as_deref())?;
+    let done = if words == ["topology", "remove"] { remove(ssh, home, servers, site)? } else { call(ssh, home, servers, site, &words, input.as_deref())? };
     if parsed.has("json") {
         let rows: Vec<Json> = done.iter().map(|one| match &one.result { Ok(value) => json!({ "proxy": one.proxy, "ok": true, "answer": value }), Err(failure) => json!({ "proxy": one.proxy, "ok": false, "message": failure.message }) }).collect();
         say(out, &format!("{}\n", json!({ "proxies": rows, "fresh_seconds": NODES_FRESH_SECONDS })))?;
         return Ok(done.iter().find_map(|one| one.result.as_ref().err()).map_or(exit::OK, |failure| failure.exit));
+    }
+    // The topology of one server is a file: what this prints can be given to `topology set`.
+    if let ([OnServer { result: Ok(have), .. }], ["topology"]) = (done.as_slice(), &words[..]) {
+        say(out, &as_file(have, site)?)?;
+        return Ok(exit::OK);
     }
     report(&done, out, &mut |value| value["message"].as_str().map_or_else(|| value.to_string(), str::to_string))
 }
