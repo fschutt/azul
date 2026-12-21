@@ -707,7 +707,7 @@ fn the_pages_of_the_blog_have_the_orb_of_the_blog_and_no_product_icon() {
 fn the_page_of_a_product_has_the_icon_of_that_product_and_two_products_differ() {
     let storage = {
         let content = crate::docgen::storage_pages::server::Content::parse(&crate::docgen::storage_pages::server::content_text()).unwrap();
-        crate::docgen::storage_pages::server_page(SiteMap::embedded().product("storage").unwrap(), &content, "/storage/releases")
+        crate::docgen::storage_pages::server_page(SiteMap::embedded().product("storage").unwrap(), &content, "/storage/releases").unwrap()
     };
     let mut seen: Vec<Vec<String>> = Vec::new();
     for (html, product) in [(page("ci"), "ci"), (page("pages"), "pages"), (storage, "storage")] {

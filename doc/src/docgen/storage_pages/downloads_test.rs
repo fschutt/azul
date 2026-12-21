@@ -27,7 +27,7 @@ fn download(label: &str, files: &[(&str, &str)]) -> Download {
 /// The page of the content file, as the site builds it.
 fn page(content: &Content) -> String {
     let map = SiteMap::embedded();
-    server_page(map.product(SERVER_PRODUCT).unwrap(), content, "/storage/releases")
+    server_page(map.product(SERVER_PRODUCT).unwrap(), content, "/storage/releases").unwrap()
 }
 
 #[test]

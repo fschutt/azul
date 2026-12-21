@@ -91,8 +91,6 @@ const SDK_PRICE_UNIT: &str = "€ / mo";
 /// The name of the section of the use cases, for a reader of a screen.
 const SDK_USE_CASES_LABEL: &str = "Use cases";
 
-/// The heading of the prices on the Storage Server page.
-const SERVER_PRICES_TITLE: &str = "Prices";
 
 /// The words of the button of the Sync SDK page that leads to its docs page.
 const SDK_DOCS_BUTTON: &str = "Documentation";
@@ -121,7 +119,6 @@ pub fn mirror_entries() -> Vec<(String, String)> {
         }
         out.push((product_page::page_key(SERVER_PRODUCT, "btn-2"), ISO_RELEASES_LABEL.to_string()));
         out.push((product_page::page_key(SERVER_PRODUCT, "downloads"), downloads::DOWNLOADS_LABEL.to_string()));
-        out.push((product_page::page_key(SERVER_PRODUCT, "prices"), SERVER_PRICES_TITLE.to_string()));
         for (index, feature) in content.showcase_features(&|_| String::new()).iter().enumerate() {
             product_page::feature_entries(&product_page::feature_key(SERVER_PRODUCT, index), feature, &mut out);
         }
@@ -350,8 +347,14 @@ pub fn sdk_page_full(
 }
 
 /// The top of the Storage Server page: the title, a few plain sentences, the buttons (`Download`,
-/// which leads to the page of the tool, and `ISO Releases`) and, beside them, the hero picture (AzCtl on a desktop, AzDrive on a phone).
-fn server_hero_html(product: &Product, content: &server::Content, releases_path: &str) -> String {
+/// which leads to the page of the tool, and `ISO Releases`) and, beside them, the prices of `storage.azlin.io`: the same column
+/// as in the top band of `/sdk`.
+fn server_hero_html(
+    product: &Product,
+    content: &server::Content,
+    releases_path: &str,
+    links: &pay::Links,
+) -> String {
     let tool_path = super::tool_pages::path_of(&product.id).unwrap_or_default();
     let buttons = downloads::server_hero_buttons_html(
         &content.downloads,
@@ -365,43 +368,29 @@ fn server_hero_html(product: &Product, content: &server::Content, releases_path:
         Some(product_page::intro_token(&product.id, &content.hero.text).as_str()),
         &buttons,
         "",
-        &product_page::hero_picture_slot(&product.id),
+        &sdk_pricing_column_html(links),
     )
 }
 
-/// The prices of `storage.azlin.io` on the Storage Server page: the box of the plans of `/sdk`, under a heading.
-pub fn server_prices_html() -> String {
-    format!(
-        "<section class=\"pf-section storage-prices\" id=\"prices\" aria-labelledby=\"storage-prices-title\">\n\
-         <div class=\"container\">\n\
-         <h2 id=\"storage-prices-title\">{title}</h2>\n\
-         {plans}\
-         </div>\n</section>\n",
-        title = l10n::mirror(&product_page::page_key(SERVER_PRODUCT, "prices"), SERVER_PRICES_TITLE),
-        plans = sdk_pricing_box_html(),
-    )
-}
-
-/// The page of the Storage Server: the title with a few sentences and the download buttons, then
+/// The page of the Storage Server: the title with a few sentences, the download buttons and the prices, then
 /// the showcase of AzCtl. `releases_path` is the address of the releases page.
-pub fn server_page(product: &Product, content: &server::Content, releases_path: &str) -> String {
+pub fn server_page(product: &Product, content: &server::Content, releases_path: &str) -> Result<String, String> {
     let features = content.showcase_features_with_output(&|commands, output| {
         example_block::commands_output_column_html(commands, output)
     });
     let main = format!(
-        "{hero}{blocks}\n{prices}<script>\n{NUMBERS_SCRIPT}</script>\n{closing}",
-        hero = server_hero_html(product, content, releases_path),
+        "{hero}{blocks}\n<script>\n{NUMBERS_SCRIPT}</script>\n{closing}",
+        hero = server_hero_html(product, content, releases_path, &pay::links()?),
         closing = product_page::closing_band_slot(&product.id),
         blocks = product_page::feature_sections_html(&features, "AzCtl"),
-        prices = server_prices_html(),
     );
-    product_page::shell_with_head_html(
+    Ok(product_page::shell_with_head_html(
         &product_page::page_title_html(product),
         &product.accent,
         &product.id,
         &main,
         STORAGE_CSS_LINK,
-    )
+    ))
 }
 
 /// Puts the pages of this module into the list of pages that `product_page::pages` made: a page
@@ -446,7 +435,7 @@ pub fn extend(
                 product,
                 content,
                 &docs::href_of(product, docs::STORAGE_RELEASES_PAGE)?,
-            ),
+            )?,
         };
         mine.push((home.path().trim_matches('/').to_string(), html));
     }

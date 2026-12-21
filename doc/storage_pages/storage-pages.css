@@ -234,11 +234,6 @@
     color: #10298e;
 }
 
-/* ---- /storage: the plans of storage.azlin.io under the showcase ---- */
-.storage-prices .sdk-price-box {
-    margin: 16px 0 0;
-}
-
 /* ---- /ci: the prices and the estimator, the first section under the top band.
    Two columns: the card of the prices, and the estimator beside it. One column on a narrow window. ---- */
 .ci-prices .ci-price-lead,

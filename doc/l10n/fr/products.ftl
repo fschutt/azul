@@ -40,7 +40,6 @@ pp-storage-headline = Faites tourner votre propre centre de données. Ou louez l
 pp-sdk-headline = Du stockage bon marché, dans cette économie ?
 pp-ci-cta = Donnez à vos machines inactives quelque chose d’utile à compiler.
 hero-workspace-alt = AzWorkspace sur un ordinateur de bureau et sur un téléphone : la vue d’ensemble avec l’état des serveurs, des domaines et du courrier, et les points à surveiller.
-hero-storage-alt = AzCtl sur un ordinateur de bureau avec les serveurs d’un cluster et leur état, et AzDrive sur un téléphone avec les disques auxquels il est connecté.
 hero-ci-runs-alt = La page Actions d’un dépôt sur un ordinateur et sur un téléphone : les exécutions du workflow, les jobs de la dernière exécution et le journal d’un job.
 pp-storage-intro = Transformez vos serveurs en stockage chiffré que vous pouvez utiliser ou vendre, géré depuis AzCtl pendant que les clés restent sur les appareils des utilisateurs.
 pp-storage-btn-1 = Télécharger

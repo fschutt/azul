@@ -1265,7 +1265,7 @@ class HeroData(unittest.TestCase):
     def test_the_data_of_the_repository_has_the_top_band_heroes_and_the_picture_of_ci_runs(self):
         m = ss.load()
         # the top-band heroes come first; the picture for a block further down follows
-        self.assertEqual([ss.hero_name(h) for h in m["hero"]], ["workspace", "storage", "ci-runs"])
+        self.assertEqual([ss.hero_name(h) for h in m["hero"]], ["workspace", "ci-runs"])
         self.assertEqual([h["product"] for h in m["hero"] if "name" not in h], list(ss.HERO_PRODUCTS))
         self.assertEqual([h["product"] for h in m["hero"] if "name" in h], ["ci"])
         self.assertEqual(ss.check_data(m), [])
@@ -1586,12 +1586,14 @@ class HeroLayout(unittest.TestCase):
                     self.assertLessEqual(y + h, self.CANVAS[1])
 
     def test_a_product_moves_the_two_a_little_and_the_same_way_every_time(self):
-        first = [self.boxes(p) for p in ss.HERO_PRODUCTS]
-        self.assertEqual(first, [self.boxes(p) for p in ss.HERO_PRODUCTS])
+        # every product with a composed picture, the top-band ones and the ones of a block further down
+        products = ss.HERO_PRODUCTS + ss.HERO_BLOCK_PRODUCTS
+        first = [self.boxes(p) for p in products]
+        self.assertEqual(first, [self.boxes(p) for p in products])
         self.assertGreater(len(set(first)), 1)
         limit = round(self.CANVAS[0] * ss.HERO_JITTER)
         base = ss.hero_layout("none", self.CANVAS, (1280, 800), (412, 891))
-        for p in ss.HERO_PRODUCTS:
+        for p in products:
             d, ph = self.boxes(p)
             self.assertLessEqual(abs(d[0] - base[0][0]), 2 * limit)
             self.assertLessEqual(abs(ph[0] - base[1][0]), 2 * limit)

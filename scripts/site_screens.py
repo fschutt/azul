@@ -110,7 +110,7 @@ APP_KEYS = {"package", "bin", "features", "slug", "name", "platforms", "sample",
 BIN_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
 # The products whose top band has a composed hero picture. Other named pictures may illustrate a
 # feature block of these products (currently ci-runs), without putting a hero on that product page.
-HERO_PRODUCTS = ("workspace", "storage")
+HERO_PRODUCTS = ("workspace",)
 HERO_BLOCK_PRODUCTS = ("ci",)
 HERO_KEYS = {"product", "name", "alt", "desktop", "phone", "desktop_file", "phone_file"}
 HEROES_KEYS = {"width", "height", "max_bytes", "total_bytes"}

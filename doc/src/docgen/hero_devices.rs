@@ -42,7 +42,7 @@ pub const CTA_PRODUCTS: [&str; 6] = ["workspace", "ui", "storage", "sdk", "ci", 
 
 /// The products whose top band has a composed desktop-and-phone picture.
 /// The other product pages show a release box, prices, a terminal or a diagram instead.
-pub const HERO_PICTURE_PRODUCTS: [&str; 2] = ["workspace", "storage"];
+pub const HERO_PICTURE_PRODUCTS: [&str; 1] = ["workspace"];
 
 /// One hero picture, as `heroes.json` lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

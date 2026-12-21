@@ -134,7 +134,12 @@ fn the_sdk_page_shows_the_plans_of_storage_azlin_io_in_the_hero_two_big_sizes_an
     let storage_html = &pages.iter().find(|(p, _)| p == "storage").unwrap().1;
     let storage_head = &storage_html[..storage_html.find("</head>").expect("storage head")];
     assert!(storage_head.contains("<link rel=\"stylesheet\" href=\"/storage-pages.css\">"), "{storage_head}");
-    assert!(storage_html.contains("<!-- HERO_PICTURE storage -->"), "the storage hero is unchanged");
+    // /storage has the same price column in its top band as /sdk, and no picture.
+    let storage_from = storage_html.find("<section class=\"hero\"").expect("the storage hero");
+    let storage_hero = &storage_html[storage_from..storage_from + storage_html[storage_from..].find("</section>").unwrap()];
+    assert!(storage_hero.contains("<div class=\"sdk-price-col\">"), "{storage_hero}");
+    assert!(!storage_html.contains("<!-- HERO_PICTURE storage -->"), "{storage_html}");
+    assert_eq!(storage_html.matches("class=\"sdk-price-box\"").count(), 1, "the prices occur once on /storage");
 
     let from = html.find("<section class=\"hero\"").expect("the hero");
     let hero = &html[from..from + html[from..].find("</section>").unwrap()];
