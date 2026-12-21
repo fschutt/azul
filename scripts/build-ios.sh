@@ -30,7 +30,7 @@
 #                          prompt) and NSBonjourServices = [_irohv1._udp] (the service the system's
 #                          Bonjour is asked for on iOS). Without them the system refuses the lookup
 #                          (kDNSServiceErr_PolicyDenied) and local_discovery_status says so.
-#   AZ_DOCUMENTS=<file.json>  the files and links the app opens ([[app.documents]] / [app.links] of scripts/demo_apps.toml as JSON):
+#   AZ_DOCUMENTS=<file.json>  the files and links the app opens ([[document]] / [links] of its app.toml as JSON):
 #                          CFBundleDocumentTypes, UTImportedTypeDeclarations, LSSupportsOpeningDocumentsInPlace, CFBundleURLTypes
 #                          (scripts/documents_manifest.py); AZ_IOS_FILE_SHARING=1 adds UIFileSharingEnabled (the app's Documents
 #                          folder shows in the Files app)
@@ -263,7 +263,7 @@ if os.environ.get("AZ_APP_DIR", ""):
     for key in [k for k in plist if k.endswith("UsageDescription")]:
         del plist[key]
     plist.update(app_meta.apple_plist(app_meta.find(os.environ["AZ_APP_DIR"]), "ios"))
-# The files and links the app opens (AZ_DOCUMENTS names the JSON of its [[app.documents]] / [app.links] in scripts/demo_apps.toml):
+# The files and links the app opens (AZ_DOCUMENTS names the JSON of its [[document]] / [links] in its app.toml):
 # CFBundleDocumentTypes, the types it defines, in-place opening for an editor, CFBundleURLTypes; AZ_IOS_FILE_SHARING=1 shows the
 # app's Documents folder in the Files app. Nothing is written for an app that declares nothing.
 declared = os.environ.get("AZ_DOCUMENTS", "")

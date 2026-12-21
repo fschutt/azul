@@ -20,7 +20,7 @@
 #   AZ_ANDROID_PERMISSIONS=a,b  <uses-permission> entries on top of the template's normal ones
 #   AZ_ANDROID_LOCALAI_RUNTIME=...  the runtime library of the on-device AI for this ABI (scripts/ci/localai_runtime.sh): it goes into
 #                          lib/<abi>/ of the APK as libazul_localai_candle.so, where the app finds it by its name
-#   AZ_DOCUMENTS=<file.json>    the files and links the app opens ([[app.documents]] / [app.links] of scripts/demo_apps.toml as JSON):
+#   AZ_DOCUMENTS=<file.json>    the files and links the app opens ([[document]] / [links] of its app.toml as JSON):
 #                            <intent-filter>s for the app's activity, made by scripts/documents_manifest.py (none declared: none made)
 #   AZ_ANDROID_BUILD_JSON=...   where cargo's JSON log goes (default target/android-build-<crate>-<target>.json),
 #                            read by scripts/demo_gate.py (the engine crates must not appear in it)
@@ -321,7 +321,7 @@ fi
 AUTH_FILE="$BUILD_DIR/auth-redirect.xml"
 printf '%s' "$AUTH_REDIRECT_XML" > "$AUTH_FILE"
 
-# The files and links the app opens (what it declared in scripts/demo_apps.toml: AZ_DOCUMENTS names the JSON of it): the
+# The files and links the app opens (what it declared in its app.toml: AZ_DOCUMENTS names the JSON of it): the
 # intent filters of its activity, for "Open with", "Share" and the links of its schemes. An app that declares none gets none.
 OPEN_FILTERS_XML=""
 if [[ -n "${AZ_DOCUMENTS:-}" ]]; then

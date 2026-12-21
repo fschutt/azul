@@ -25,7 +25,7 @@ decided it, written to <out>/files-proof.md, files-proof.json and <out>/pictures
                it (no alert for a file): the request, its working copy, `launched_app` (best effort: a Simulator decides by itself
                which app opens a file; the outcome is recorded either way and is not a failure of the job).
   DECLARATIONS what the build wrote into the app's Info.plist (CFBundleDocumentTypes, CFBundleURLTypes, imported types, in-place
-               opening): `plutil` of the bundle, checked against the self-test's `[[app.documents]]` of scripts/demo_apps.toml.
+               opening): `plutil` of the bundle, checked against the self-test's `[[document]]` tables of its app.toml.
 
 The exit status is 0 when every expectation held, 1 when one did not, 2 when the Simulator or the app could not be used.
 """

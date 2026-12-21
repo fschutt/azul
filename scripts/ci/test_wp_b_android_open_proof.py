@@ -46,12 +46,9 @@ class PureParts(unittest.TestCase):
             self.assertTrue(case["cold"][0].endswith("-cold"), app)
 
     def test_the_types_sent_are_the_ones_the_manifest_declares(self):
-        try:
-            import tomllib
-        except ModuleNotFoundError:  # Python 3.10: the package the other scripts of the repository take
-            tomllib = __import__("tomli")
-        toml = tomllib.loads((Path(__file__).resolve().parents[1] / "demo_apps.toml").read_text(encoding="utf-8"))
-        declared = {a["package"]: {m for d in a.get("documents", []) for m in d.get("mime", [])} for a in toml["app"]}
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import app_meta
+        declared = {package: {m for d in meta.documents for m in d.get("mime", [])} for package, meta in app_meta.load().items()}
         for app, case in proof.CASES.items():
             for _name, _action, _doc, mime, _arrived in case["steps"] + [case["cold"]]:
                 self.assertIn(mime, declared[app], f"{app} must declare {mime}: the system offers it for nothing else")

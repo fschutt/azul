@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """documents_manifest.py: what an app says it opens, as the entries a phone's manifest needs (standard library only).
 
-The ONE place an app declares the files and links it opens is its entry in scripts/demo_apps.toml:
+The ONE place an app declares the files and links it opens is its app.toml (doc/app_metadata.md):
 
-    [[app.documents]]
+    [[document]]
     name = "Markdown document"            # what the system's "Open with" list shows (iOS: CFBundleTypeName)
     role = "editor"                       # "viewer" | "editor" (iOS CFBundleTypeRole; Android: an editor also takes ACTION_EDIT)
     extensions = ["md", "markdown"]       # the names it recognises, without the dot (matched by name where a provider gives no type)
@@ -14,7 +14,7 @@ The ONE place an app declares the files and links it opens is its entry in scrip
                                           # (public.*, com.apple.*, org.idpf.epub-container, net.daringfireball.markdown) has none
     send = true                           # also a target of "Share": ACTION_SEND / ACTION_SEND_MULTIPLE (default true)
 
-    [app.links]
+    [links]
     schemes = ["mailto", "geo"]           # links of these schemes open the app (Android intent filters; iOS CFBundleURLTypes)
     hosts = ["meet"]                      # optional: only the links of these hosts (azlin://meet/<room>) open the app, for a scheme that
                                           # several apps share. Android: `android:host` of the filter. iOS has no host filter for a custom
