@@ -40,9 +40,9 @@ pub(crate) fn name(sheet: &PageSheet) -> &'static str {
 }
 
 /// The title (a key) and the content of a sheet.
-pub(crate) fn sheet(st: &PagesUi, model: &Workspace, deploy: &DeployUi, f: &Facts<'_>, app: &RefAny, sheet: &PageSheet) -> (&'static str, Dom) {
+pub(crate) fn sheet(st: &PagesUi, model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::FileUi, f: &Facts<'_>, app: &RefAny, sheet: &PageSheet) -> (&'static str, Dom) {
     let (title, rows) = match sheet {
-        PageSheet::Page { id } => ("azworkspace-pages-sheet-page", one_page(model, deploy, f, app, id)),
+        PageSheet::Page { id } => ("azworkspace-pages-sheet-page", one_page(model, deploy, files, f, app, id)),
         PageSheet::Add => ("azworkspace-pages-sheet-add", add(st, model, f, app)),
         PageSheet::Rename { .. } => ("azworkspace-pages-sheet-rename", rename(st, model, f, app)),
         PageSheet::Address { id } => ("azworkspace-pages-sheet-address", address(st, model, f, app, id)),
@@ -61,9 +61,9 @@ fn foot(app: &RefAny, back: Option<&str>, ok: Dom) -> Dom {
 
 // ---- one page ----
 
-fn one_page(model: &Workspace, deploy: &DeployUi, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
+fn one_page(model: &Workspace, deploy: &DeployUi, files: &crate::ws_openfile::FileUi, f: &Facts<'_>, app: &RefAny, id: &str) -> Vec<Dom> {
     let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
-    rows.push(page_card(model, deploy, f, app, id));
+    rows.push(page_card(model, deploy, files, f, app, id));
     rows.push(controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)]));
     rows
 }
@@ -71,8 +71,7 @@ fn one_page(model: &Workspace, deploy: &DeployUi, f: &Facts<'_>, app: &RefAny, i
 // ---- adding a page ----
 
 fn add(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom> {
-    let mut rows = vec![muted(&t("azworkspace-pages-add-lead"))];
-    rows.extend(said_words(f.notice));
+    let mut rows: Vec<Dom> = said_words(f.notice).into_iter().collect();
     rows.push(field(app, key(PageField::File), st.drafts.get(PageField::File), "azworkspace-pages-file", "azworkspace-pages-file-placeholder", "workspace-page-file", "gap: 3px;"));
     rows.push(field(app, key(PageField::Name), st.drafts.get(PageField::Name), "azworkspace-pages-name", "azworkspace-pages-name-placeholder", "workspace-page-name", "gap: 3px;"));
     rows.push(muted(&t("azworkspace-pages-name-note")));

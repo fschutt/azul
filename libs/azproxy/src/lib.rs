@@ -85,6 +85,7 @@ pub mod networks;
 pub mod orderer;
 pub mod package;
 pub mod packager;
+pub mod pagefile;
 pub mod pages;
 pub mod plan;
 pub mod place;

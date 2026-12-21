@@ -114,6 +114,9 @@ pub struct Page {
     /// Whether this Proxy page is pinned in memory on its proxies.
     #[serde(default, skip_serializing_if = "is_false")]
     pub pin_in_memory: bool,
+    /// The `.sdt` file on this computer that the page comes from, when it was opened from one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::page_file::PageSource>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -496,6 +499,7 @@ impl Workspace {
             previews: Vec::new(),
             reports: Vec::new(),
             pin_in_memory: false,
+            source: None,
         });
         self.pages.rev += 1;
         Ok(Added { id, notes: cut.into_iter().collect() })

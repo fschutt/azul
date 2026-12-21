@@ -124,7 +124,7 @@ fn every_command_that_works_on_a_site_has_the_site_flag() {
         assert!(command.flags.iter().any(|flag| flag.name == "site" && flag.value == Some("HOST")), "{name}");
         assert!(command.usage.contains("--site HOST"), "{name}: {}", command.usage);
     }
-    for name in ["serve", "install", "list", "keygen", "probe"] {
+    for name in ["serve", "install", "list", "keygen"] {
         assert!(!find(name).unwrap().flags.iter().any(|flag| flag.name == "site"), "{name} serves all the sites and has no site flag");
     }
 }

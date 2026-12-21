@@ -23,6 +23,7 @@ use crate::{
     admin_model::{Id, Workspace},
     limits::Limits,
     networks::{NetworkKind, NetworkSync},
+    page_file::{PageFile, PushPlan, PushStep},
     pages::{Page, PageMode, PageVersion},
     pages_net::{version_label, version_number, DeployPlan, DeploySource, MemoryPlan, ModePlan, PinPlan, Preview, PreviewPlan, ProxyReport, Rollout, RolloutPlan, SitePlan},
     secret_stores::Zeroizing,
@@ -252,6 +253,30 @@ pub trait PagesBackend: Send + Sync {
     ///
     /// [`PagesError::Unreachable`] when no machine took it.
     fn remove_site(&self, site: &SitePlan) -> Result<Delivery, PagesError>;
+
+    /// What the `.sdt` file at `path` says of itself. The file is read where it is.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Refused`] with the words of what is wrong with it (it is gone, it is damaged, it is no page).
+    fn read_file(&self, _path: &str) -> Result<PageFile, PagesError> {
+        Err(PagesError::NotBuilt("azproxy"))
+    }
+
+    /// The size and the time of the last change of the file at `path`; `None` when it is not there.
+    fn stamp(&self, _path: &str) -> Option<(u64, u64)> {
+        None
+    }
+
+    /// Sends the file to every server of the network and makes it live there. `on` hears where each server is; it is called
+    /// from more than one thread.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Unreachable`] when no machine took it.
+    fn push_file(&self, _plan: &PushPlan, _on: &(dyn Fn(&str, PushStep) + Sync)) -> Result<Delivery, PagesError> {
+        Err(PagesError::NotBuilt("azproxy"))
+    }
 
     /// Pins or unpins a site in memory across the network.
     ///

@@ -49,6 +49,7 @@ fn content(ws: &Ws, app: &RefAny) -> Option<(&'static str, Dom)> {
         Sheet::Networks(sheet) => Some(crate::ws_host_networks::sheet(ws, app, sheet)),
         Sheet::Databases(sheet) => Some(crate::ws_host_databases::sheet(ws, app, sheet)),
         Sheet::Deploy(sheet) => Some(crate::ws_host_deploy::sheet(ws, app, sheet)),
+        Sheet::File(_) => Some(crate::ws_host_openfile::sheet(ws, app)),
         Sheet::Fleet(sheet) => Some(crate::ws_host_fleet::sheet(ws, app, sheet)),
         Sheet::Mesh(sheet) => Some(crate::ws_host_mesh::sheet(ws, app, sheet)),
         Sheet::PageConnect(sheet) => Some(crate::ws_host_connect::sheet(ws, app, sheet)),

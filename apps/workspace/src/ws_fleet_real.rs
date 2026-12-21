@@ -145,7 +145,7 @@ impl FleetBackend for AzproxyFleet {
 
     fn newest(&self) -> Result<Newest, FleetError> {
         let release = newest(&self.source(&self.home()?)).map_err(|failure| error_of(&failure))?;
-        Ok(Newest { version: release.version, serial: release.serial.to_string(), needs_newer: release.needs_newer(), workspace: release.workspace })
+        Ok(Newest { needs_newer: release.needs_newer(), serial: release.serial.to_string(), version: release.version, workspace: release.workspace })
     }
 
     fn look(&self, proxies: &[String]) -> Vec<(String, Result<ServerSeen, FleetError>)> {
