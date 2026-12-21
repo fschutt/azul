@@ -113,6 +113,7 @@ azreview-rec-preview = Camera preview
 azreview-rec-list-title = Recordings
 azreview-rec-reveal = Show folder
 azreview-rec-delete = Delete
+azreview-rec-delete-sure = Delete for good?
 azreview-rec-notice-display-missing = Configured display { $id } was not found; recording the display containing this window instead.
 azreview-menu-recorder = Recording...
 azreview-rec-who-unknown = the program that started AzReview

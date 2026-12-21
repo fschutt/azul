@@ -150,6 +150,8 @@ fn the_camera_preview_opens_the_camera_alone_and_only_where_it_is_allowed() {
     assert_eq!(r.host.wants(), Wants { camera: true, ..Wants::default() });
     r.host.set_preview(true, Access::Denied);
     assert_eq!(r.host.wants(), Wants::default(), "a refused camera is not opened");
+    assert!(!r.host.preview(), "the button does not say that the camera is shown");
+    assert_eq!(r.host.recent().last().map(|n| n.severity), Some(Severity::Warning), "the panel says why there is no picture");
     r.host.set_preview(false, Access::Allowed);
     assert!(!r.host.preview());
     assert_eq!(r.host.wants(), Wants::default());
