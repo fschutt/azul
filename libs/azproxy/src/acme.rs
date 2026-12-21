@@ -1,8 +1,8 @@
 //! A certificate from a certificate authority over ACME (RFC 8555): the client, and what the owner's computer keeps.
 //!
 //! **What is asked, in this order.** The directory of the authority (GET). A nonce (HEAD). The account (newAccount; the same key gets
-//! the same account again, so nothing but the key file is kept). The order for one host name (newOrder). The authorization, and in it
-//! the challenge: `http-01` (a server of the host answers `/.well-known/acme-challenge/TOKEN` with `TOKEN.THUMBPRINT`; see
+//! the same account again, so nothing but the key file is kept). The order for the names of the certificate (newOrder). The authorization
+//! of each name, and in it the challenge: `http-01` (a server of the host answers `/.well-known/acme-challenge/TOKEN` with `TOKEN.THUMBPRINT`; see
 //! `acme_site.rs`) or `dns-01` (the person's own command puts the text record `_acme-challenge.HOST` in the zone, [`CommandHook`]). The
 //! authority is told to look, and the authorization is read until it is valid. Then the certificate request is sent (finalize), the order
 //! is read until it is valid, and the chain is downloaded as PEM text. Every request after the first is signed as a JWS with the account
@@ -16,7 +16,10 @@
 //! logged. The owner's computer keeps one account key for each network and authority in `<home>/acme/`; every server of the network has
 //! the same key in `<state>/acme/account.key`, because the authority may ask any of them.
 //!
-//! **What it does not do.** No wildcard over `http-01`, no revocation, no account change.
+//! **What it does not do.** No wildcard over `http-01` (no authority offers it), no revocation, no account change, no `tls-alpn-01`: the
+//! handshake of that challenge names the host and not the token, so only the server that ordered can answer it, and the authority may
+//! ask any server of a network. It would need a look at the ALPN list of the first message in `tls.rs` (`first_message`, where the config
+//! is chosen by the groups) and a certificate of the challenge in a table beside [`crate::tls::Certificates`].
 //!
 //! **Where the answers are bounded.** Every answer is a document of at most 1 MiB (the chain: 256 KiB). A URL of the authority is
 //! `https`, at most 2048 bytes of printable ASCII. The authorization is read at most [`MAX_POLLS`] times, [`POLL_SECONDS`] apart (a
@@ -103,6 +106,50 @@ pub fn valid_name(host: &str) -> bool {
         && host.contains('.')
         && host.split('.').all(|label| label.len() <= 63)
         && !host.split('.').all(|label| label.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// The most names of one certificate. An authority takes more; the names are one line of a settings file and one certificate for a hundred
+/// hosts ends for all of them at once.
+pub const NAMES_MAX: usize = 16;
+
+/// A name of a certificate without the `*.` of a wildcard: the name whose zone proves it.
+#[must_use]
+pub fn base_name(name: &str) -> &str {
+    name.strip_prefix("*.").unwrap_or(name)
+}
+
+pub(crate) fn wildcard_needs_dns(name: &str) -> Failure {
+    Failure::usage(format!("cert: {name} is a wildcard name, and an authority gives one only for the proof over DNS: add --dns-01 cloudflare --token - (or --dns-hook COMMAND)"))
+}
+
+/// Whether `names` can be the names of one certificate: 1 to [`NAMES_MAX`], each a name as [`valid_name`] says, or `*.` and such a name.
+fn check_names(names: &[String]) -> Result<(), Failure> {
+    if names.is_empty() || names.len() > NAMES_MAX {
+        return Err(Failure::usage(format!("cert: a certificate has 1 to {NAMES_MAX} names here, and {} were given", names.len())));
+    }
+    match names.iter().find(|name| !valid_name(base_name(name))) {
+        Some(name) => Err(Failure::usage(format!("{:?} is not a host name for a certificate: lower case letters, digits, - and . with at least one dot", words(name)))),
+        None => Ok(()),
+    }
+}
+
+/// The names of the certificate of `host` with the further names `more`: each once, and none that a wildcard among them covers already (an
+/// authority refuses an order that names a host twice in that way).
+///
+/// # Errors
+///
+/// A usage failure (64) for a name that cannot be in a certificate, or more than [`NAMES_MAX`].
+pub fn names_of(host: &str, more: &[String]) -> Result<Vec<String>, Failure> {
+    let mut all: Vec<String> = Vec::new();
+    for name in std::iter::once(host).chain(more.iter().map(String::as_str)) {
+        if !all.iter().any(|have| have == name) {
+            all.push(name.to_string());
+        }
+    }
+    check_names(&all)?;
+    let wildcards: Vec<String> = all.iter().filter(|name| name.starts_with("*.")).cloned().collect();
+    all.retain(|name| name.starts_with("*.") || !crate::tls::names_host(&wildcards, name));
+    Ok(all)
 }
 
 fn url_ok(text: &str) -> bool {
@@ -299,15 +346,18 @@ pub(crate) fn spki(key: &Es256Key) -> Vec<u8> {
     sequence(&[sequence(&[der(0x06, &OID_EC_PUBLIC_KEY), der(0x06, &OID_P256)]), der(0x03, &[&[0u8][..], &key.public_sec1()[..]].concat())])
 }
 
-/// A certificate request (PKCS#10, RFC 2986) for `host`, signed with `key`: the subject is the common name when the host fits in one (64
-/// bytes), and the host is the one name in the extension `subjectAltName`, which is what an authority reads.
+/// A certificate request (PKCS#10, RFC 2986) for `names`, signed with `key`: the subject is the first name when it fits in a common name
+/// (64 bytes), and all names are in the extension `subjectAltName`, which is what an authority reads.
 ///
 /// # Errors
 ///
 /// A failure (1, `acme-sign`) when the key does not sign, which a valid key does not do.
-pub fn certificate_request(key: &Es256Key, host: &str) -> Result<Vec<u8>, Failure> {
-    let subject = if host.len() <= 64 { sequence(&[der(0x31, &sequence(&[der(0x06, &OID_COMMON_NAME), der(0x0C, host.as_bytes())]))]) } else { sequence(&[]) };
-    let names = sequence(&[der(0x82, host.as_bytes())]);
+pub fn certificate_request(key: &Es256Key, names: &[String]) -> Result<Vec<u8>, Failure> {
+    let subject = match names.first() {
+        Some(first) if first.len() <= 64 => sequence(&[der(0x31, &sequence(&[der(0x06, &OID_COMMON_NAME), der(0x0C, first.as_bytes())]))]),
+        _ => sequence(&[]),
+    };
+    let names = sequence(&names.iter().map(|name| der(0x82, name.as_bytes())).collect::<Vec<_>>());
     let extensions = sequence(&[sequence(&[der(0x06, &OID_SUBJECT_ALT_NAME), der(0x04, &names)])]);
     let attributes = der(0xA0, &sequence(&[der(0x06, &OID_EXTENSION_REQUEST), der(0x31, &extensions)]));
     let info = sequence(&[der(0x02, &[0]), subject, spki(key), attributes]);
@@ -534,6 +584,16 @@ pub struct Settings {
     pub agree_terms: bool,
     /// The seconds to wait after the record is published, before the authority is told to look.
     pub dns_wait: u64,
+}
+
+/// A name that the authority has not seen proven yet.
+struct Pending {
+    host: String,
+    /// The address of the challenge, and of the authorization it belongs to.
+    challenge: String,
+    authorization: String,
+    /// The text of the record for `dns-01`.
+    record: String,
 }
 
 /// One session with an authority: its directory, the nonce it gave last, the account.
@@ -785,41 +845,53 @@ impl<'a> Client<'a> {
         fail(exit::REFUSED, "acme-invalid", format!("{what} is {}{said}", if status.is_empty() { "in no status that this program knows".to_string() } else { format!("{:?}", words(status)) }))
     }
 
-    /// Asks for a certificate for `host` with the key `key` and returns the chain as PEM text (the certificate of the host first).
+    /// Asks for one certificate for `names` (see [`names_of`]) with the key `key` and returns the chain as PEM text (the certificate of the
+    /// names first).
     ///
-    /// `proof` says how the host is shown to be the person's: `http-01` needs nothing here (the servers of the host answer), `dns-01` has
-    /// the hook put the record in the zone, and it is asked to take it away again whether the proof worked or not. Progress goes to `err`,
-    /// a line for each step.
+    /// `proof` says how each name is shown to be the person's: `http-01` needs nothing here (the servers of the names answer), `dns-01`
+    /// has the hook put the records in the zone, all of them before the authority is told to look at the first, and it is asked to take
+    /// them away again whether the proof worked or not. Progress goes to `err`, a line for each step.
     ///
     /// # Errors
     ///
     /// A failure for each step that is refused (2) or cannot be reached or must be tried later (75), with the words of the authority.
-    pub fn issue(&mut self, host: &str, key: &Es256Key, mut proof: Proof<'_>, err: &mut dyn Write) -> Result<Vec<u8>, Failure> {
-        if !valid_name(host) {
-            return Err(Failure::usage(format!("{:?} is not a host name for a certificate: lower case letters, digits, - and . with at least one dot", words(host))));
+    pub fn issue(&mut self, names: &[String], key: &Es256Key, mut proof: Proof<'_>, err: &mut dyn Write) -> Result<Vec<u8>, Failure> {
+        check_names(names)?;
+        if matches!(proof, Proof::Http01) {
+            if let Some(name) = names.iter().find(|name| name.starts_with("*.")) {
+                return Err(wildcard_needs_dns(name));
+            }
         }
         let directory = self.directory()?;
         say(err, &format!("[1/5] asking {} for the account of the key", host_of(&self.settings.directory)));
         self.account_kid()?;
-        say(err, &format!("[2/5] ordering a certificate for {host}"));
-        let (order, reply) = self.post_json(&directory.new_order, Some(format!("{{\"identifiers\":[{{\"type\":\"dns\",\"value\":{}}}]}}", Value::String(host.to_string())).as_str()), &[201], "the order")?;
+        say(err, &format!("[2/5] ordering a certificate for {}", names.join(", ")));
+        let identifiers: Vec<Value> = names.iter().map(|name| serde_json::json!({ "type": "dns", "value": name })).collect();
+        let (order, reply) = self.post_json(&directory.new_order, Some(serde_json::json!({ "identifiers": identifiers }).to_string().as_str()), &[201], "the order")?;
         let order_url = reply.header("location").map(str::trim).filter(|url| url_ok(url)).ok_or_else(|| fail(exit::FAILED, "acme-answer", "the order has no Location that is an https address"))?.to_string();
         let finalize = order.get("finalize").and_then(Value::as_str).filter(|url| url_ok(url)).ok_or_else(|| fail(exit::FAILED, "acme-answer", "the order has no finalize that is an https address"))?.to_string();
         let authorizations: Vec<String> = order.get("authorizations").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).filter(|url| url_ok(url)).map(str::to_string).collect()).unwrap_or_default();
         if authorizations.is_empty() {
             return Err(fail(exit::FAILED, "acme-answer", "the order names no authorization that is an https address"));
         }
+        if authorizations.len() > names.len() {
+            return Err(fail(exit::FAILED, "acme-answer", format!("the order asks for {} proofs and the certificate has {} names", authorizations.len(), names.len())));
+        }
+        let mut pending = Vec::new();
         for (index, authorization) in authorizations.iter().enumerate() {
+            let Some(one) = self.challenge_of(names, authorization, proof.challenge())? else { continue };
+            let host = &one.host;
             let how = match &proof {
                 Proof::Http01 => format!("the authority asks {host} for its answer at /.well-known/acme-challenge/"),
-                Proof::Dns01(_) => format!("the record {} is put in the zone by your command", record_name(host)),
+                Proof::Dns01(_) => format!("the record {} is put in the zone", record_name(host)),
             };
             say(err, &format!("[3/5] proving that {host} is yours ({} of {}): {how}", index + 1, authorizations.len()));
-            self.prove(host, authorization, &mut proof, err)?;
+            pending.push(one);
         }
+        self.prove(&pending, &mut proof, err)?;
         say(err, "[4/5] sending the certificate request");
         self.poll(&order_url, "the order", &["ready", "valid"], &["pending", "processing"])?;
-        let request = certificate_request(key, host)?;
+        let request = certificate_request(key, names)?;
         let (finished, _) = self.post_json(&finalize, Some(format!("{{\"csr\":\"{}\"}}", base64url(&request)).as_str()), &[200], "the certificate request")?;
         let order = if finished.get("status").and_then(Value::as_str) == Some("valid") { finished } else { self.poll(&order_url, "the order", &["valid"], &["processing", "ready"])? };
         say(err, "[5/5] fetching the certificate");
@@ -836,18 +908,24 @@ impl<'a> Client<'a> {
         Ok(text.into_bytes())
     }
 
-    /// One authorization: the challenge of `proof`, the authority's look, the wait for `valid`. A record that a hook put in the zone is
-    /// taken away again in every case.
-    fn prove(&mut self, host: &str, authorization: &str, proof: &mut Proof<'_>, err: &mut dyn Write) -> Result<(), Failure> {
+    /// Reads one authorization: the name it is for (one of `names`; a wildcard is named without its `*.`) and its challenge of the kind
+    /// `wanted`. `None` for a name that the authority holds as proven already.
+    fn challenge_of(&mut self, names: &[String], authorization: &str, wanted: &str) -> Result<Option<Pending>, Failure> {
         let (value, _) = self.post_json(authorization, None, &[200], "the authorization")?;
+        let host = value
+            .get("identifier")
+            .and_then(|identifier| identifier.get("value"))
+            .and_then(Value::as_str)
+            .and_then(|host| names.iter().map(|name| base_name(name)).find(|name| *name == host))
+            .ok_or_else(|| fail(exit::FAILED, "acme-answer", "an authorization of the order is for a name that was not asked for"))?
+            .to_string();
         let status = value.get("status").and_then(Value::as_str).unwrap_or("");
         if status == "valid" {
-            return Ok(());
+            return Ok(None);
         }
         if status != "pending" {
             return Err(Self::why_not(&value, "the authorization", status));
         }
-        let wanted = proof.challenge();
         let challenges = value.get("challenges").and_then(Value::as_array).cloned().unwrap_or_default();
         let challenge = challenges.iter().find(|challenge| challenge.get("type").and_then(Value::as_str) == Some(wanted)).ok_or_else(|| {
             let offered: Vec<String> = challenges.iter().filter_map(|challenge| challenge.get("type").and_then(Value::as_str)).map(words).collect();
@@ -856,29 +934,46 @@ impl<'a> Client<'a> {
         let url = challenge.get("url").and_then(Value::as_str).filter(|url| url_ok(url)).ok_or_else(|| fail(exit::FAILED, "acme-answer", "the challenge has no url that is an https address"))?.to_string();
         let most = if wanted == "http-01" { TOKEN_MAX } else { 256 };
         let token = challenge.get("token").and_then(Value::as_str).filter(|token| !token.is_empty() && token.len() <= most && token.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')).ok_or_else(|| fail(exit::FAILED, "acme-answer", "the challenge has no token of base64url characters"))?;
-        match proof {
-            Proof::Http01 => self.look(host, &url, authorization, 0),
-            Proof::Dns01(dns) => {
-                let record = record_value(token, self.account);
-                dns.present(host, &record).inspect_err(|_| {
-                    let _ = dns.cleanup(host, &record);
-                })?;
-                let waited = self.settings.dns_wait.min(DNS_WAIT_MAX);
-                let outcome = self.look(host, &url, authorization, waited);
-                if let Err(failure) = dns.cleanup(host, &record) {
-                    say(err, &format!("azproxy: the record {} may still be in the zone: {}", record_name(host), failure.message));
-                }
-                outcome
-            }
-        }
+        Ok(Some(Pending { host, challenge: url, authorization: authorization.to_string(), record: record_value(token, self.account) }))
     }
 
-    fn look(&mut self, host: &str, challenge: &str, authorization: &str, wait: u64) -> Result<(), Failure> {
-        if wait > 0 {
-            (self.sleep)(wait);
+    /// Proves every name of `pending`. With `dns-01` all records are put in the zone first (the two of `HOST` and `*.HOST` stand at one
+    /// name, and a resolver that saw the first alone would keep it), then the wait, then the authority looks at each; the records are
+    /// taken away again in every case.
+    fn prove(&mut self, pending: &[Pending], proof: &mut Proof<'_>, err: &mut dyn Write) -> Result<(), Failure> {
+        let Proof::Dns01(dns) = proof else {
+            return pending.iter().try_for_each(|one| self.look(one));
+        };
+        if pending.is_empty() {
+            return Ok(());
         }
-        self.post_json(challenge, Some("{}"), &[200], &format!("the proof for {host}"))?;
-        self.poll(authorization, &format!("the authorization of {host}"), &["valid"], &["pending", "processing"]).map(|_| ())
+        let mut tried = 0;
+        let mut outcome = Ok(());
+        for one in pending {
+            tried += 1;
+            outcome = dns.present(&one.host, &one.record);
+            if outcome.is_err() {
+                break;
+            }
+        }
+        if outcome.is_ok() {
+            let waited = self.settings.dns_wait.min(DNS_WAIT_MAX);
+            if waited > 0 {
+                (self.sleep)(waited);
+            }
+            outcome = pending.iter().try_for_each(|one| self.look(one));
+        }
+        for one in &pending[..tried] {
+            if let Err(failure) = dns.cleanup(&one.host, &one.record) {
+                say(err, &format!("azproxy: the record {} may still be in the zone: {}", record_name(&one.host), failure.message));
+            }
+        }
+        outcome
+    }
+
+    fn look(&mut self, one: &Pending) -> Result<(), Failure> {
+        self.post_json(&one.challenge, Some("{}"), &[200], &format!("the proof for {}", one.host))?;
+        self.poll(&one.authorization, &format!("the authorization of {}", one.host), &["valid"], &["pending", "processing"]).map(|_| ())
     }
 
     /// The terms of service that the authority names, when it does: the address the person has to read before `--accept-terms`.
@@ -1006,6 +1101,8 @@ pub fn account_key(home: &Home, scope: &str, directory: &str, rng: &mut dyn Rng,
 /// What a request for a certificate over `dns-01` needs besides the home and the transport.
 pub struct Request<'a> {
     pub host: &'a str,
+    /// The names of the certificate, as [`names_of`] gives them for the host.
+    pub names: &'a [String],
     /// The network or proxy the certificate is for: it names the account key.
     pub scope: &'a str,
     pub settings: Settings,
@@ -1029,7 +1126,7 @@ pub struct Obtained {
 /// The certificate for `request.host` by the `dns-01` challenge: the saved one when it names the host and has at least [`RENEW_DAYS`]
 /// days left (and `renew` is not set), else a new one from the authority, which is checked as any pair is checked before it is saved
 /// (mode 0600) in [`bundle_file`]. A certificate that is asked for this way is put on the servers by the owner's computer and is not
-/// renewed by itself: only `http-01` renews without a person.
+/// renewed by itself: a server renews over `http-01`, and over `dns-01` when it writes the record itself ([`crate::acme_dns`]).
 ///
 /// # Errors
 ///
@@ -1046,7 +1143,7 @@ pub fn obtain(home: &Home, request: &Request<'_>, transport: &dyn Transport, dns
         perm::check_private(&saved, "it holds the private key of the certificate")?;
         let bytes = perm::read_capped(&saved, certs::bundle_cap(request.limits) as u64)?;
         if let Ok(loaded) = certs::check(&bytes, request.limits, Policy::Hybrid, request.now, Some(host)) {
-            if loaded.days_left(request.now) >= RENEW_DAYS {
+            if request.names.iter().all(|name| loaded.facts.names.contains(name)) && loaded.days_left(request.now) >= RENEW_DAYS {
                 say(err, &format!("the certificate for {host} that was asked for before has {} days left: it is used again (--renew asks the authority for a new one)", loaded.days_left(request.now)));
                 return Ok(Obtained { bundle: bytes, fresh: false });
             }
@@ -1059,7 +1156,7 @@ pub fn obtain(home: &Home, request: &Request<'_>, transport: &dyn Transport, dns
     }
     let certificate_key = Es256Key::generate(rng).map_err(|_| fail(exit::FAILED, "entropy", "the random source of this computer did not answer"))?;
     let mut client = Client::new(transport, &account, request.settings.clone(), sleep)?;
-    let chain = client.issue(host, &certificate_key, Proof::Dns01(dns), err)?;
+    let chain = client.issue(request.names, &certificate_key, Proof::Dns01(dns), err)?;
     let bundle = certs::join_bundle(&chain, key_pem(&certificate_key).as_bytes());
     certs::check(&bundle, request.limits, Policy::Hybrid, request.now, Some(host))?;
     {

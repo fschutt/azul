@@ -325,7 +325,7 @@ fn a_site_with_an_acme_file_is_listed_with_the_words_of_its_renewal() {
     crate::certs::CertStatus { checked: NOW, state: crate::certs::State::Serving, sha256: None, not_after: NOW + 40 * 86_400, names: vec!["a.test".to_string()], policy: crate::tls::Policy::Hybrid, hybrid: 0, classical: 0, note: String::new() }.save(&bench.store).unwrap();
     let plain = collect(&bench.proxy, NOW, None).unwrap();
     assert_eq!((plain[0].certificate.as_ref().unwrap().renewal.clone(), plain[0].certificate.as_ref().unwrap().failing), (None, false), "no acme.txt, no words");
-    let settings = crate::acme_site::Settings { directory: crate::acme::LETS_ENCRYPT.to_string(), contact: None, terms: None };
+    let settings = crate::acme_site::Settings { directory: crate::acme::LETS_ENCRYPT.to_string(), contact: None, terms: None, way: crate::acme_site::Way::Http, names: Vec::new() };
     azdrive_cli::tools::perm::write_file(&bench.store.acme_file(), settings.to_text().as_bytes(), 0o600, true).unwrap();
     let asking = collect(&bench.proxy, NOW, None).unwrap();
     let words = asking[0].certificate.as_ref().unwrap();
