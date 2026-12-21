@@ -1,13 +1,13 @@
 //! A small certificate chain for the tests of TLS, made at run time and never kept in a file: one authority and one
 //! server certificate, both with Ed25519 keys, so that no primitive crate is named here (the keys and the signatures
 //! are azlin-crypto's `compat::ed25519_*`). The authority is self-signed and may sign; the server certificate names its
-//! hosts and may be used for a TLS server.
+//! hosts (a host that is an IP address as an address) and may be used for a TLS server.
 //!
 //! Known deviations from a certificate of a real authority: Ed25519 (a public authority issues ECDSA or RSA), no key
 //! identifiers, no revocation address, and a serial that is a counter. A client that trusts the authority accepts the
 //! server certificate; a client that does not refuses it.
 
-use std::sync::Arc;
+use std::{net::IpAddr, sync::Arc};
 
 use azul_crypto::compat::{ed25519_from_seed, Ed25519Pair};
 use rustls::{pki_types::CertificateDer, ClientConfig, RootCertStore};
@@ -113,6 +113,18 @@ pub fn authority_key_of(ca_seed: u8) -> Vec<u8> {
     vec![ca_seed; 20]
 }
 
+/// The entries of the `subjectAltName` for `hosts`.
+fn alternative_names(hosts: &[&str]) -> Vec<Vec<u8>> {
+    hosts
+        .iter()
+        .map(|host| match host.parse::<IpAddr>() {
+            Ok(IpAddr::V4(address)) => element(0x87, &address.octets()),
+            Ok(IpAddr::V6(address)) => element(0x87, &address.octets()),
+            Err(_) => element(0x82, host.as_bytes()),
+        })
+        .collect()
+}
+
 /// The chain.
 pub struct Pki {
     /// The authority's certificate.
@@ -138,7 +150,7 @@ pub fn make_with(hosts: &[&str], valid: (u64, u64), ca_seed: u8, leaf_seed: u8) 
     let ca = ed25519_from_seed(&[ca_seed; 32]);
     let leaf = ed25519_from_seed(&[leaf_seed; 32]);
     let ca_der = certificate(&ca, "azproxy test authority", "azproxy test authority", &ca.public(), 1, valid, &[extension(&[0x55, 0x1D, 0x13], true, &sequence(&[element(0x01, &[0xFF])]))]);
-    let names: Vec<Vec<u8>> = hosts.iter().map(|host| element(0x82, host.as_bytes())).collect();
+    let names = alternative_names(hosts);
     let leaf_der = certificate(
         &ca,
         "azproxy test authority",
@@ -166,7 +178,7 @@ pub fn make_with(hosts: &[&str], valid: (u64, u64), ca_seed: u8, leaf_seed: u8) 
 pub fn chain_for_es256(hosts: &[&str], valid: (u64, u64), ca_seed: u8, public_sec1: &[u8]) -> Vec<u8> {
     let ca = ed25519_from_seed(&[ca_seed; 32]);
     let ca_der = certificate(&ca, "azproxy test authority", "azproxy test authority", &ca.public(), 1, valid, &[extension(&[0x55, 0x1D, 0x13], true, &sequence(&[element(0x01, &[0xFF])]))]);
-    let names: Vec<Vec<u8>> = hosts.iter().map(|host| element(0x82, host.as_bytes())).collect();
+    let names = alternative_names(hosts);
     let id_ec_public_key = element(0x06, &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01]);
     let prime256v1 = element(0x06, &[0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07]);
     let key_info = sequence(&[sequence(&[id_ec_public_key, prime256v1]), element(0x03, &[&[0u8][..], public_sec1].concat())]);

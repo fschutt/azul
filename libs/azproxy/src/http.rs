@@ -499,7 +499,7 @@ pub fn list_answer(text: &str, now: u64) -> Response {
 
 /// The seconds a browser is told to remember that this host speaks HTTPS only: 180 days. It is sent on every answer of
 /// the HTTPS listener and on no other.
-pub const HSTS_SECONDS: u64 = 15_552_000;
+pub use crate::tls::HSTS_SECONDS;
 
 /// The answer of the plain listener to a request when HTTPS is on: where the same address is on HTTPS (308, so the
 /// method stays). `host` must be a name of the certificate; the caller checks that.

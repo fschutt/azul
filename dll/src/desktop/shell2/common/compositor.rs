@@ -106,6 +106,13 @@ impl AzBackend {
                     match crate::web::config::parse_web_config(val) {
                         Ok(cfg) => return AzBackend::Web(cfg),
                         Err(e) => {
+                            // A server has no window to look at: the reason goes to stderr too.
+                            if val.to_lowercase().starts_with("web") {
+                                eprintln!(
+                                    "[azul] AZ_BACKEND={val} is not a web address ({e:?}): no web \
+                                     server starts, the desktop shell does"
+                                );
+                            }
                             log_warn!(
                                 LogCategory::Rendering,
                                 "AZ_BACKEND={:?} rejected: {:?}",

@@ -1,16 +1,23 @@
-//! Dependency-free HTTP server for the web backend using `std::net::TcpListener`.
+//! HTTP and HTTPS server for the web backend using `std::net::TcpListener`: a thread for each
+//! connection, HTTP/1.1 with keep-alive. The TLS is in `tls`, the reading of requests in `http1`.
 //!
 //! Serves pre-rendered HTML routes (`/` and `/{route}`), lifted wasm modules (`/az/mini.*.wasm`,
 //! `/az/cb/...`, `/az/layout/...`, `/az/fn/...`), `/az/loader.js`, `/az/manifest.json`, collected
 //! images/fonts (`/az/img/{id}`, `/az/font/{id}`), and `POST /az/exec/{node_id}` callback dispatch.
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
-    io::{BufRead, BufReader, Read, Write},
+    io::{self, Write},
     net::{SocketAddr, TcpListener, TcpStream},
-    sync::{Arc, Mutex},
-    time::Duration,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
+    time::{Duration, Instant},
 };
+
+use azlin_tls_server::Wire;
 
 use azul_core::{
     callbacks::{CoreCallback, LayoutCallback},
@@ -23,7 +30,10 @@ use rust_fontconfig::{registry::FcFontRegistry, FcFontCache};
 use super::{
     config::WebConfig,
     html_render::{CollectedFont, CollectedImage},
-    loader_js, BoundaryWasm, CallbackWasm, LayoutWasm,
+    http1::{self, Method, Refusal, Request, Response, MAX_HEAD_BYTES},
+    loader_js,
+    tls::{self, WebTls},
+    BoundaryWasm, CallbackWasm, LayoutWasm,
 };
 
 /// Pre-rendered route data.
@@ -47,6 +57,8 @@ pub struct WebServerState {
     /// Web-backend specific configuration (body cap, auth token, etc.)
     /// parsed from the `AZ_BACKEND` URL.
     pub web_config: WebConfig,
+    /// The certificate, when `web_config` names one: the server then speaks HTTPS and nothing else.
+    pub tls: Option<Arc<WebTls>>,
     /// Font cache used for layout and text shaping.
     pub fc_cache: Arc<FcFontCache>,
     /// Optional font registry for system font lookup.
@@ -75,152 +87,335 @@ pub struct WebServerState {
     pub fonts: Vec<CollectedFont>,
 }
 
-/// Start the HTTP server and block forever.
+/// The time a client has to send its first request (the TLS handshake included), and any later one from its first byte.
+static HEAD_TIME: Duration = Duration::from_secs(30);
+/// The time a connection stays open between two requests.
+static KEEP_ALIVE_TIME: Duration = Duration::from_secs(5);
+/// The time a client has to take the next piece of an answer.
+static WRITE_TIME: Duration = Duration::from_secs(30);
+/// Each added second of the time of a body stands for this many bytes.
+static BYTES_PER_SECOND: u64 = 64 * 1024;
+/// The requests one connection carries at most; the answer to the last one closes it.
+static MOST_REQUESTS: usize = 1000;
+/// The open connections at most when `max_connections` is not set: a thread for each.
+pub static DEFAULT_MAX_CONNECTIONS: usize = 1024;
+
+/// Counts one connection while it lives.
+struct Slot(Arc<AtomicUsize>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Start the HTTP or HTTPS server and block forever.
 pub fn run_server(bind_addr: SocketAddr, state: WebServerState) -> Result<(), String> {
     let listener = TcpListener::bind(bind_addr)
         .map_err(|e| format!("Failed to bind to {}: {}", bind_addr, e))?;
+    serve(&listener, state)
+}
 
-    let state = Arc::new(state);
-
-    // Generate loader JS once
-    let loader_js = loader_js::generate_loader_js();
-    let loader_js = Arc::new(loader_js);
-
-    // Bounded worker pool over a shared mpsc channel; the Mutex is held only across `recv()`.
-    let worker_count = std::thread::available_parallelism()
-        .map(|n| (n.get() * 2).clamp(4, 64))
-        .unwrap_or(8);
-    let (tx, rx) = std::sync::mpsc::channel::<TcpStream>();
-    let rx = Arc::new(Mutex::new(rx));
-
-    for _ in 0..worker_count {
-        let rx = Arc::clone(&rx);
-        let state = Arc::clone(&state);
-        let loader_js = Arc::clone(&loader_js);
-        std::thread::spawn(move || loop {
-            // Grab one stream, releasing the lock before handling it.
-            let stream = {
-                let lock = match rx.lock() {
-                    Ok(l) => l,
-                    Err(_) => return, // poisoned -> retire this worker
-                };
-                match lock.recv() {
-                    Ok(s) => s,
-                    Err(_) => return, // channel closed -> server shutting down
-                }
-            };
-            if let Err(e) = handle_connection(stream, &state, &loader_js) {
-                eprintln!("[azul-web] Connection error: {}", e);
-            }
-        });
+/// Serves on a bound listener and blocks forever. With a certificate in the configuration it serves
+/// HTTPS and nothing else.
+pub fn serve(listener: &TcpListener, state: WebServerState) -> Result<(), String> {
+    let wants_tls = state.web_config.tls_cert.is_some() || state.web_config.tls_key.is_some();
+    if wants_tls != state.tls.is_some() {
+        return Err(
+            "The configuration names a certificate and none is loaded: the server does not start"
+                .to_string(),
+        );
     }
+    if let Some(tls) = &state.tls {
+        WebTls::watch(tls, tls::REFRESH_EVERY)
+            .map_err(|e| format!("No thread for the certificate: {e}"))?;
+    }
+    let most = state
+        .web_config
+        .max_connections
+        .unwrap_or(DEFAULT_MAX_CONNECTIONS);
+    let state = Arc::new(state);
+    let loader_js: Arc<str> = loader_js::generate_loader_js().into();
+    let active = Arc::new(AtomicUsize::new(0));
 
     for stream in listener.incoming() {
-        match stream {
-            Ok(stream) => {
-                // All workers gone (channel closed) -> stop accepting.
-                if tx.send(stream).is_err() {
-                    break;
-                }
-            }
+        let stream = match stream {
+            Ok(stream) => stream,
             Err(e) => {
                 eprintln!("[azul-web] Accept error: {}", e);
+                // Out of file descriptors: the next accept fails too until a connection ends.
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
             }
+        };
+        if active.fetch_add(1, Ordering::SeqCst) >= most {
+            active.fetch_sub(1, Ordering::SeqCst);
+            refuse_busy(stream, state.tls.is_some());
+            continue;
+        }
+        let slot = Slot(Arc::clone(&active));
+        let state = Arc::clone(&state);
+        let loader_js = Arc::clone(&loader_js);
+        let spawned = std::thread::Builder::new()
+            .name("azul-web".to_string())
+            .spawn(move || {
+                let _slot = slot;
+                // A client that goes away or is too slow is no event for the log.
+                let _ = handle_connection(stream, &state, &loader_js);
+            });
+        if let Err(e) = spawned {
+            eprintln!("[azul-web] No thread for a connection: {}", e);
         }
     }
 
     Ok(())
 }
 
-/// Handle a single HTTP connection.
-fn handle_connection(
-    mut stream: TcpStream,
-    state: &WebServerState,
-    loader_js: &str,
-) -> Result<(), String> {
-    stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
-        .map_err(|e| format!("set_read_timeout: {}", e))?;
-    let mut reader = BufReader::new(&stream);
+/// Closes a connection over the limit. A clear one gets a 503; a TLS one would need the work of a
+/// handshake for it.
+fn refuse_busy(mut stream: TcpStream, tls: bool) {
+    if !tls {
+        let response = Response::text(503, "Too many connections");
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+        let _ = stream.write_all(response.head(false, None).as_bytes());
+        let _ = stream.write_all(&response.body);
+    }
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+}
 
-    // Read the request line
-    let mut request_line = String::new();
-    reader
-        .read_line(&mut request_line)
-        .map_err(|e| format!("read error: {}", e))?;
+/// The time of a body or an answer of `bytes`: [`WRITE_TIME`] and a second for each 64 KiB.
+fn time_for(bytes: u64) -> Duration {
+    WRITE_TIME + Duration::from_secs(bytes / BYTES_PER_SECOND)
+}
 
-    // Read headers (we need Content-Length for POST, Referer for callback dispatch,
-    // Authorization for `/az/exec/*` auth check)
-    let mut content_length: usize = 0;
-    let mut referer: Option<String> = None;
-    let mut authorization: Option<String> = None;
-    let mut accept_encoding: Option<String> = None;
+/// Reads one request head. `rest` holds what came after the request before; what comes after this
+/// head stays in it. `Ok(None)` is the end of the connection between two requests.
+fn read_head(
+    wire: &mut Wire,
+    rest: &mut Vec<u8>,
+    first: Duration,
+) -> io::Result<Option<Result<Vec<u8>, Refusal>>> {
+    let mut deadline = Instant::now() + if rest.is_empty() { first } else { HEAD_TIME };
+    let mut looked = 0;
+    let mut piece = [0u8; 4096];
     loop {
-        let mut header_line = String::new();
-        reader
-            .read_line(&mut header_line)
-            .map_err(|e| format!("header read error: {}", e))?;
-        let trimmed = header_line.trim();
-        if trimmed.is_empty() {
+        if let Some(end) = http1::head_end(rest, looked) {
+            if end > MAX_HEAD_BYTES {
+                break;
+            }
+            let after = rest.split_off(end);
+            return Ok(Some(Ok(std::mem::replace(rest, after))));
+        }
+        looked = rest.len();
+        if looked > MAX_HEAD_BYTES {
             break;
         }
-        let lower = trimmed.to_ascii_lowercase();
-        if let Some(val) = lower.strip_prefix("content-length:") {
-            content_length = val.trim().parse().unwrap_or(0);
-        } else if lower.starts_with("referer:") {
-            // Preserve case of the URL value by splitting the original line.
-            if let Some((_, value)) = trimmed.split_once(':') {
-                referer = Some(value.trim().to_string());
+        let count = match wire.read_by(&mut piece, deadline) {
+            Ok(count) => count,
+            // Nothing was asked: the connection was idle.
+            Err(_) if rest.is_empty() => return Ok(None),
+            Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock) => {
+                return Ok(Some(Err(Refusal {
+                    status: 408,
+                    message: "The request took too long",
+                })))
             }
-        } else if lower.starts_with("authorization:") {
-            if let Some((_, value)) = trimmed.split_once(':') {
-                authorization = Some(value.trim().to_string());
-            }
-        } else if let Some(val) = lower.strip_prefix("accept-encoding:") {
-            // Lowercased is fine -- encoding tokens (br, gzip) are case-insensitive.
-            accept_encoding = Some(val.trim().to_string());
+            Err(e) => return Err(e),
+        };
+        if count == 0 {
+            return Ok(None);
+        }
+        if rest.is_empty() {
+            deadline = Instant::now() + HEAD_TIME;
+        }
+        rest.extend_from_slice(&piece[..count]);
+    }
+    Ok(Some(Err(Refusal {
+        status: 431,
+        message: "The request headers are too big",
+    })))
+}
+
+/// Reads a body of `length` bytes and drops it. The callbacks take no payload today.
+fn skip_body(wire: &mut Wire, rest: &mut Vec<u8>, length: u64) -> io::Result<()> {
+    let here = usize::try_from(length).unwrap_or(usize::MAX).min(rest.len());
+    rest.drain(..here);
+    let mut left = length - here as u64;
+    let deadline = Instant::now() + time_for(length);
+    let mut piece = [0u8; 16 * 1024];
+    while left > 0 {
+        let most = usize::try_from(left).unwrap_or(usize::MAX).min(piece.len());
+        let count = wire.read_by(&mut piece[..most], deadline)?;
+        if count == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        left -= count as u64;
+    }
+    Ok(())
+}
+
+fn send(
+    wire: &mut Wire,
+    response: &Response<'_>,
+    without_body: bool,
+    keep_alive: bool,
+    hsts: Option<u64>,
+) -> io::Result<()> {
+    let deadline = Instant::now() + time_for(response.body.len() as u64);
+    tls::write_paced(
+        wire,
+        response.head(keep_alive, hsts).as_bytes(),
+        WRITE_TIME,
+        deadline,
+    )?;
+    if !without_body && response.status != 204 {
+        tls::write_paced(wire, &response.body, WRITE_TIME, deadline)?;
+    }
+    wire.flush()
+}
+
+/// Ends a connection. What the client still sends is read for a moment, because closing a socket
+/// with unread bytes can take the answer away from the client.
+fn end(wire: &mut Wire) {
+    wire.finish();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut piece = [0u8; 4096];
+    for _ in 0..16 {
+        if !matches!(wire.read_by(&mut piece, deadline), Ok(count) if count > 0) {
+            return;
         }
     }
+}
 
+/// Serves one connection: the handshake when there is a certificate, then one request after the other.
+fn handle_connection(
+    stream: TcpStream,
+    state: &WebServerState,
+    loader_js: &str,
+) -> io::Result<()> {
+    let _ = stream.set_nodelay(true);
+    let deadline = Instant::now() + HEAD_TIME;
+    let mut wire = match &state.tls {
+        None => Wire::Plain(stream),
+        Some(tls) => match tls::speaks_tls(&stream, deadline)? {
+            Some(true) => Wire::Tls(Box::new(tls.accept(stream, deadline)?)),
+            Some(false) => return answer_clear_http(Wire::Plain(stream), tls),
+            None => return Ok(()),
+        },
+    };
+    let mut rest = Vec::new();
+    for served in 1..=MOST_REQUESTS {
+        let first = if served == 1 {
+            deadline.saturating_duration_since(Instant::now())
+        } else {
+            KEEP_ALIVE_TIME
+        };
+        let Some(head) = read_head(&mut wire, &mut rest, first)? else {
+            wire.finish();
+            return Ok(());
+        };
+        let request = match head.and_then(|head| http1::parse_head(&head)) {
+            Ok(request) => request,
+            Err(refusal) => {
+                let response = Response::text(refusal.status, refusal.message);
+                send(&mut wire, &response, false, false, None)?;
+                end(&mut wire);
+                return Ok(());
+            }
+        };
+        let hsts = state
+            .tls
+            .as_ref()
+            .and_then(|tls| tls.hsts(request.host.as_deref()));
+        let mut keep_alive = request.keep_alive && served < MOST_REQUESTS;
+        let response = match refusal_before_body(state, &request) {
+            // The body stays unread, so nothing after it can be the next request.
+            Some(refused) => {
+                keep_alive &= request.content_length == 0;
+                refused
+            }
+            None => {
+                skip_body(&mut wire, &mut rest, request.content_length)?;
+                answer(state, loader_js, &request)
+            }
+        };
+        let without_body = request.method == Method::Head;
+        send(&mut wire, &response, without_body, keep_alive, hsts)?;
+        if !keep_alive {
+            end(&mut wire);
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+/// Answers a client that speaks clear HTTP to the HTTPS port: a redirect or a refusal, never the app.
+fn answer_clear_http(mut wire: Wire, tls: &WebTls) -> io::Result<()> {
+    let mut rest = Vec::new();
+    let Some(head) = read_head(&mut wire, &mut rest, HEAD_TIME)? else {
+        return Ok(());
+    };
+    let request = head.and_then(|head| http1::parse_head(&head)).ok();
+    let without_body = request
+        .as_ref()
+        .is_some_and(|request| request.method == Method::Head);
+    let response = tls.answer_to_clear_http(request.as_ref());
+    send(&mut wire, &response, without_body, false, None)?;
+    end(&mut wire);
+    Ok(())
+}
+
+/// What is refused before the body of a request is read.
+fn refusal_before_body(state: &WebServerState, request: &Request) -> Option<Response<'static>> {
     // Reject oversized payloads using the configured cap (default 16 MiB).
-    if content_length > state.web_config.max_body_bytes {
-        return send_response(&mut stream, 413, "text/plain", b"Payload Too Large");
+    if request.content_length > state.web_config.max_body_bytes as u64 {
+        return Some(Response::text(413, "Payload Too Large"));
     }
-
-    // Parse method and path
-    let parts: Vec<&str> = request_line.trim().split_whitespace().collect();
-    if parts.len() < 2 {
-        return send_response(&mut stream, 400, "text/plain", b"Bad Request");
+    if request.method == Method::Post && request.path.starts_with("/az/exec/") {
+        // Enforce Bearer auth_token using constant_time_eq when configured.
+        if !auth_check(
+            state.web_config.auth_token.as_deref(),
+            request.authorization.as_deref(),
+        ) {
+            return Some(Response::text(401, "Unauthorized"));
+        }
+        // Reject empty / non-digit node IDs with 400 rather than falling through to re-render.
+        if parse_node_id(&request.path).is_none() {
+            return Some(Response::text(400, "Bad Request"));
+        }
+        return None;
     }
+    // No other address takes a body.
+    (request.content_length > 0).then(|| Response::text(404, "Not Found"))
+}
 
-    let method = parts[0];
-    let path = parts[1];
+/// The answer to a request whose body, if any, was read.
+fn answer<'a>(state: &'a WebServerState, loader_js: &'a str, request: &Request) -> Response<'a> {
+    let accept_encoding = request.accept_encoding.as_deref();
+    let method = match request.method {
+        Method::Get | Method::Head => "GET",
+        Method::Post => "POST",
+        Method::Other => "",
+    };
 
-    match (method, path) {
+    match (method, request.path.as_str()) {
         // Static assets under /az/
-        ("GET", "/az/loader.js") => send_response(
-            &mut stream,
-            200,
-            "application/javascript",
-            loader_js.as_bytes(),
-        ),
+        ("GET", "/az/loader.js") => {
+            Response::new(200, "application/javascript", loader_js.as_bytes())
+        }
         // Embedded fallback TTF fetched by the loader for wasm-side text shaping via
         // AzStartup_setFallbackFont.
-        ("GET", "/az/fallback.ttf") => send_response_cached(
-            &mut stream,
-            200,
-            "font/ttf",
-            super::eventloop::AZ_WEB_FALLBACK_FONT_BYTES,
-        ),
+        ("GET", "/az/fallback.ttf") => {
+            Response::cached("font/ttf", super::eventloop::AZ_WEB_FALLBACK_FONT_BYTES)
+        }
         ("GET", p) if p.starts_with("/az/mini.") && p.ends_with(".wasm") => {
             // The big, hot module: served with the brotli computed once at
             // startup (state.mini_wasm_br) so we never re-compress 5-25 MB
             // per request.
-            send_wasm(
-                &mut stream,
+            wasm(
                 &state.mini_wasm,
                 state.mini_wasm_br.as_deref(),
-                accept_encoding.as_deref(),
+                accept_encoding,
             )
         }
         ("GET", p) if p.starts_with("/az/cb/") && p.ends_with(".wasm") => {
@@ -231,14 +426,9 @@ fn handle_connection(
                 .next()
                 .unwrap_or("");
             if let Some(cb) = state.cb_wasms.iter().find(|c| c.name == name) {
-                send_wasm(
-                    &mut stream,
-                    &cb.wasm_bytes,
-                    None,
-                    accept_encoding.as_deref(),
-                )
+                wasm(&cb.wasm_bytes, None, accept_encoding)
             } else {
-                send_response(&mut stream, 404, "text/plain", b"Callback not found")
+                Response::text(404, "Callback not found")
             }
         }
         ("GET", p) if p.starts_with("/az/layout/") && p.ends_with(".wasm") => {
@@ -250,14 +440,9 @@ fn handle_connection(
                 .next()
                 .unwrap_or("");
             if let Some(lw) = state.layout_wasms.iter().find(|l| l.name == name) {
-                send_wasm(
-                    &mut stream,
-                    &lw.wasm_bytes,
-                    None,
-                    accept_encoding.as_deref(),
-                )
+                wasm(&lw.wasm_bytes, None, accept_encoding)
             } else {
-                send_response(&mut stream, 404, "text/plain", b"Layout callback not found")
+                Response::text(404, "Layout callback not found")
             }
         }
         ("GET", p) if p.starts_with("/az/fn/") && p.ends_with(".wasm") => {
@@ -273,14 +458,9 @@ fn handle_connection(
                 .iter()
                 .find(|b| b.canonical_name == name)
             {
-                send_wasm(
-                    &mut stream,
-                    &bw.wasm_bytes,
-                    None,
-                    accept_encoding.as_deref(),
-                )
+                wasm(&bw.wasm_bytes, None, accept_encoding)
             } else {
-                send_response(&mut stream, 404, "text/plain", b"Boundary shard not found")
+                Response::text(404, "Boundary shard not found")
             }
         }
         ("GET", p)
@@ -292,7 +472,7 @@ fn handle_connection(
             // No-cache for manifest.json: small payload + always wins
             // on changes; the wasms it references have their own
             // hashed URLs for cache busting.
-            send_response(&mut stream, 200, "application/json", manifest.as_bytes())
+            Response::new(200, "application/json", manifest.into_bytes())
         }
 
         // Image serving
@@ -300,9 +480,9 @@ fn handle_connection(
             let id_str = p.strip_prefix("/az/img/").unwrap_or("0");
             let id: usize = id_str.parse().unwrap_or(usize::MAX);
             if let Some(img) = state.images.iter().find(|i| i.id == id) {
-                send_response_cached(&mut stream, 200, img.content_type, &img.data)
+                Response::cached(img.content_type, img.data.as_slice())
             } else {
-                send_response(&mut stream, 404, "text/plain", b"Image not found")
+                Response::text(404, "Image not found")
             }
         }
 
@@ -311,40 +491,20 @@ fn handle_connection(
             let id_str = p.strip_prefix("/az/font/").unwrap_or("0");
             let id: usize = id_str.parse().unwrap_or(usize::MAX);
             if let Some(font) = state.fonts.iter().find(|f| f.id == id) {
-                send_response_cached(&mut stream, 200, font.content_type, &font.data)
+                Response::cached(font.content_type, font.data.as_slice())
             } else {
-                send_response(&mut stream, 404, "text/plain", b"Font not found")
+                Response::text(404, "Font not found")
             }
         }
 
         // Server-side callback dispatch: parse node_id, locate route via Referer,
         // invoke callback, and return re-rendered HTML.
         ("POST", p) if p.starts_with("/az/exec/") => {
-            // Enforce Bearer auth_token using constant_time_eq when configured.
-            if !auth_check(
-                state.web_config.auth_token.as_deref(),
-                authorization.as_deref(),
-            ) {
-                return send_response(&mut stream, 401, "text/plain", b"Unauthorized");
-            }
-
-            // Reject empty / non-digit node IDs with 400 rather than falling through to re-render.
-            let node_idx = match parse_node_id(p) {
-                Some(idx) => idx,
-                None => {
-                    return send_response(&mut stream, 400, "text/plain", b"Bad Request");
-                }
+            // The token and the node ID were checked before the body was read (`refusal_before_body`).
+            let Some(node_idx) = parse_node_id(p) else {
+                return Response::text(400, "Bad Request");
             };
-
-            // Drain POST body before responding; JSON payload fields are currently ignored.
-            if content_length > 0 {
-                let mut body = vec![0u8; content_length];
-                reader
-                    .read_exact(&mut body)
-                    .map_err(|e| format!("body read error: {}", e))?;
-            }
-
-            let route_pattern = referer_route(state, referer.as_deref());
+            let route_pattern = referer_route(state, request.referer.as_deref());
             if let Some(route) = state.rendered_routes.get(&route_pattern) {
                 if let Some(core_cb) = route.callback_index.get(&node_idx) {
                     // Best-effort invocation: on failure, still re-render with any surviving app_data changes.
@@ -353,62 +513,37 @@ fn handle_connection(
             }
 
             let html = re_render_body(state);
-            send_response(
-                &mut stream,
-                200,
-                "text/html; charset=utf-8",
-                html.as_bytes(),
-            )
+            page(html.into_bytes())
         }
 
-        ("GET", "/favicon.ico") => send_response(&mut stream, 204, "text/plain", b""),
+        ("GET", "/favicon.ico") => Response::text(204, ""),
 
         // Route matching
         ("GET", path) => {
             // Try to match against registered routes
             if let Some(route) = state.rendered_routes.get(path) {
-                send_response(
-                    &mut stream,
-                    200,
-                    "text/html; charset=utf-8",
-                    route.html.as_bytes(),
-                )
+                page(route.html.as_bytes())
             } else {
                 // Try parameterized route matching
                 for route in state.rendered_routes.values() {
                     if azul_core::resources::match_route(&route.pattern, path).is_some() {
                         // For parameterized routes, we'd need to re-render with params.
                         // For now, serve the template HTML (Phase 0 limitation).
-                        return send_response(
-                            &mut stream,
-                            200,
-                            "text/html; charset=utf-8",
-                            route.html.as_bytes(),
-                        );
+                        return page(route.html.as_bytes());
                     }
                 }
                 // Fall back to root route
                 if let Some(root) = state.rendered_routes.get("/") {
-                    send_response(
-                        &mut stream,
-                        200,
-                        "text/html; charset=utf-8",
-                        root.html.as_bytes(),
-                    )
+                    page(root.html.as_bytes())
                 } else if let Some(first) = state.rendered_routes.values().next() {
-                    send_response(
-                        &mut stream,
-                        200,
-                        "text/html; charset=utf-8",
-                        first.html.as_bytes(),
-                    )
+                    page(first.html.as_bytes())
                 } else {
-                    send_response(&mut stream, 404, "text/plain", b"No routes configured")
+                    Response::text(404, "No routes configured")
                 }
             }
         }
 
-        _ => send_response(&mut stream, 404, "text/plain", b"Not Found"),
+        _ => Response::text(404, "Not Found"),
     }
 }
 
@@ -593,67 +728,9 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// Send an HTTP response, optionally with immutable cache headers.
-fn send_response_inner(
-    stream: &mut TcpStream,
-    status: u16,
-    content_type: &str,
-    body: &[u8],
-    cache_immutable: bool,
-) -> Result<(), String> {
-    let status_text = match status {
-        200 => "OK",
-        204 => "No Content",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        404 => "Not Found",
-        413 => "Payload Too Large",
-        500 => "Internal Server Error",
-        _ => "Unknown",
-    };
-
-    let cache_header = if cache_immutable {
-        "Cache-Control: public, max-age=31536000, immutable\r\n"
-    } else {
-        ""
-    };
-
-    let response = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n",
-        status,
-        status_text,
-        content_type,
-        body.len(),
-        cache_header
-    );
-
-    stream
-        .write_all(response.as_bytes())
-        .map_err(|e| format!("write error: {}", e))?;
-    stream
-        .write_all(body)
-        .map_err(|e| format!("write body error: {}", e))?;
-    stream.flush().map_err(|e| format!("flush error: {}", e))?;
-
-    Ok(())
-}
-
-fn send_response(
-    stream: &mut TcpStream,
-    status: u16,
-    content_type: &str,
-    body: &[u8],
-) -> Result<(), String> {
-    send_response_inner(stream, status, content_type, body, false)
-}
-
-fn send_response_cached(
-    stream: &mut TcpStream,
-    status: u16,
-    content_type: &str,
-    body: &[u8],
-) -> Result<(), String> {
-    send_response_inner(stream, status, content_type, body, true)
+/// A page of the app.
+fn page<'a>(html: impl Into<Cow<'a, [u8]>>) -> Response<'a> {
+    Response::new(200, "text/html; charset=utf-8", html)
 }
 
 /// Brotli-encode `data` at `quality` (0-11). Returns `None` on any error
@@ -679,69 +756,31 @@ fn accepts_br(accept_encoding: Option<&str>) -> bool {
         .unwrap_or(false)
 }
 
-/// Serves an immutable wasm module, using brotli (~4-6x on lifted wasm) when accepted;
+/// An immutable wasm module, using brotli (~4-6x on lifted wasm) when accepted;
 /// uses `precompressed_br` if supplied or compresses payloads >= 4 KiB on the fly (q=5).
-fn send_wasm(
-    stream: &mut TcpStream,
-    body: &[u8],
-    precompressed_br: Option<&[u8]>,
+fn wasm<'a>(
+    body: &'a [u8],
+    precompressed_br: Option<&'a [u8]>,
     accept_encoding: Option<&str>,
-) -> Result<(), String> {
-    if accepts_br(accept_encoding) {
+) -> Response<'a> {
+    let br: Option<Cow<'a, [u8]>> = if accepts_br(accept_encoding) {
         // Prefer the startup-precompressed bytes; otherwise compress the
         // shard now (q=5 = fast, still ~3-4x on lifted wasm). Skip tiny
         // bodies where framing overhead dominates.
-        let owned;
-        let br: Option<&[u8]> = match precompressed_br {
-            Some(b) => Some(b),
-            None if body.len() >= 4096 => {
-                owned = brotli_compress(body, 5);
-                owned.as_deref()
-            }
+        match precompressed_br {
+            Some(br) => Some(Cow::Borrowed(br)),
+            None if body.len() >= 4096 => brotli_compress(body, 5).map(Cow::Owned),
             None => None,
-        };
-        if let Some(br) = br {
-            return send_response_encoded(stream, 200, "application/wasm", br, Some("br"));
         }
+    } else {
+        None
+    };
+    let encoding = br.is_some().then_some("br");
+    Response {
+        encoding,
+        varies: true,
+        ..Response::cached("application/wasm", br.unwrap_or(Cow::Borrowed(body)))
     }
-    send_response_cached(stream, 200, "application/wasm", body)
-}
-
-/// Like [`send_response_cached`] but with an explicit `Content-Encoding`
-/// (+ `Vary: Accept-Encoding` so caches key on it). `body` is already
-/// encoded; `Content-Length` is its encoded length.
-fn send_response_encoded(
-    stream: &mut TcpStream,
-    status: u16,
-    content_type: &str,
-    body: &[u8],
-    encoding: Option<&str>,
-) -> Result<(), String> {
-    let status_text = match status {
-        200 => "OK",
-        _ => "Unknown",
-    };
-    let enc_header = match encoding {
-        Some(e) => format!("Content-Encoding: {}\r\nVary: Accept-Encoding\r\n", e),
-        None => String::new(),
-    };
-    let response = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: public, \
-         max-age=31536000, immutable\r\n{}Connection: close\r\n\r\n",
-        status,
-        status_text,
-        content_type,
-        body.len(),
-        enc_header
-    );
-    stream
-        .write_all(response.as_bytes())
-        .map_err(|e| format!("write error: {}", e))?;
-    stream
-        .write_all(body)
-        .map_err(|e| format!("write body error: {}", e))?;
-    stream.flush().map_err(|e| format!("flush error: {}", e))?;
-    Ok(())
 }
 
 /// Builds the v1 JSON shard manifest (`version`, `mini`, `layout`, `callbacks`, `boundaries`)

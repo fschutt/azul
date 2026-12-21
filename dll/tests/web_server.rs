@@ -1,0 +1,462 @@
+//! The web server on a real loopback port with a real TLS client: HTTPS with checked certificate
+//! files, their renewal while it runs, clear HTTP on the HTTPS port, keep-alive and the limits.
+//! Also runs `src/web/http1_test.rs`: the library's own test target does not compile with `web` yet.
+//!
+//! `cargo test -p azul-dll --features web --test web_server`
+
+use std::{
+    collections::HashMap,
+    io::{Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use azlin_tls_server::pki::{self, Pki};
+use azul::web::{
+    config::{parse_web_config, WebConfig},
+    http1::*,
+    server::{serve, RenderedRoute, WebServerState},
+    tls::{unix_now, Refresh, WebTls},
+};
+use azul_core::{
+    callbacks::{LayoutCallback, LayoutCallbackInfo},
+    dom::Dom,
+    refany::RefAny,
+    resources::AppConfig,
+};
+use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, StreamOwned};
+
+#[path = "../src/web/http1_test.rs"]
+mod http1_cases;
+
+static PAGE: &str = "<html><body>the page of the app</body></html>";
+const DAY: u64 = 86_400;
+
+extern "C" fn layout(_: RefAny, _: LayoutCallbackInfo) -> Dom {
+    Dom::create_body()
+}
+
+/// A folder of this test, gone at the end.
+struct Files(PathBuf);
+
+impl Files {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("azul-web-server-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+    fn cert(&self) -> PathBuf {
+        self.0.join("cert.pem")
+    }
+    fn key(&self) -> PathBuf {
+        self.0.join("key.pem")
+    }
+    fn put(&self, pki: &Pki) {
+        std::fs::write(self.cert(), &pki.chain_pem).unwrap();
+        std::fs::write(self.key(), &pki.key_pem).unwrap();
+    }
+    fn open(&self) -> Result<WebTls, String> {
+        WebTls::open(&self.cert(), &self.key(), unix_now())
+    }
+    fn config(&self, more: &str) -> WebConfig {
+        parse_web_config(&format!(
+            "web://127.0.0.1:0?tls_cert={}&tls_key={}{more}",
+            self.cert().display(),
+            self.key().display()
+        ))
+        .unwrap()
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn state(web_config: WebConfig, tls: Option<Arc<WebTls>>) -> WebServerState {
+    let layout_callback = LayoutCallback::create(layout as azul_core::callbacks::LayoutCallbackType);
+    let route = RenderedRoute {
+        pattern: "/".to_string(),
+        html: PAGE.to_string(),
+        layout_callback: layout_callback.clone(),
+        callback_index: HashMap::new(),
+    };
+    WebServerState {
+        app_data: Arc::new(Mutex::new(RefAny::new(0u32))),
+        config: AppConfig::create(),
+        web_config,
+        tls,
+        fc_cache: Arc::default(),
+        font_registry: None,
+        window_state: Default::default(),
+        mini_wasm: vec![7; 5000],
+        mini_wasm_br: None,
+        cb_wasms: Vec::new(),
+        layout_wasms: Vec::new(),
+        boundary_wasms: Vec::new(),
+        layout_callback,
+        rendered_routes: HashMap::from([("/".to_string(), route)]),
+        images: Vec::new(),
+        fonts: Vec::new(),
+    }
+}
+
+fn start(web_config: WebConfig, tls: Option<Arc<WebTls>>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || serve(&listener, state(web_config, tls)).unwrap());
+    address
+}
+
+fn start_clear(more: &str) -> SocketAddr {
+    start(parse_web_config(&format!("web://127.0.0.1:0{more}")).unwrap(), None)
+}
+
+fn start_tls(files: &Files, more: &str) -> (SocketAddr, Arc<WebTls>) {
+    let tls = Arc::new(files.open().unwrap());
+    (start(files.config(more), Some(Arc::clone(&tls))), tls)
+}
+
+fn connect(address: SocketAddr) -> TcpStream {
+    let sock = TcpStream::connect(address).unwrap();
+    sock.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    sock
+}
+
+type Secure = StreamOwned<ClientConnection, TcpStream>;
+
+fn client(pki: &Pki) -> Arc<ClientConfig> {
+    pki::client_config(pki, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13])
+}
+
+/// A TLS connection of a client that trusts the authority of `pki` and nothing else.
+fn secure(address: SocketAddr, pki: &Pki, name: &str) -> std::io::Result<Secure> {
+    let mut sock = connect(address);
+    let name = ServerName::try_from(name.to_string()).unwrap();
+    let mut conn = ClientConnection::new(client(pki), name).unwrap();
+    while conn.is_handshaking() {
+        conn.complete_io(&mut sock)?;
+    }
+    Ok(StreamOwned::new(conn, sock))
+}
+
+/// One answer: its head and its body.
+fn read_answer(stream: &mut impl Read, has_body: bool) -> (String, Vec<u8>) {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        assert_eq!(stream.read(&mut byte).unwrap(), 1, "the answer ended in its head: {head:?}");
+        head.push(byte[0]);
+    }
+    let head = String::from_utf8(head).unwrap();
+    let length = head
+        .lines()
+        .find_map(|line| line.strip_prefix("Content-Length: "))
+        .map_or(0, |length| length.parse().unwrap());
+    let mut body = vec![0u8; if has_body { length } else { 0 }];
+    stream.read_exact(&mut body).unwrap();
+    (head, body)
+}
+
+fn ask(stream: &mut (impl Read + Write), request: &str) -> (String, Vec<u8>) {
+    stream.write_all(request.as_bytes()).unwrap();
+    read_answer(stream, !request.starts_with("HEAD"))
+}
+
+/// Whether the server has closed the connection (after everything it sent was read).
+fn is_closed(stream: &mut impl Read) -> bool {
+    matches!(stream.read(&mut [0u8; 1]), Ok(0) | Err(_))
+}
+
+fn get(host: &str) -> String {
+    format!("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n")
+}
+
+fn long(hosts: &[&str], seed: u8) -> Pki {
+    pki::make(hosts, pki::LONG, seed)
+}
+
+#[test]
+fn a_configured_certificate_serves_https_and_keeps_the_connection() {
+    let files = Files::new("https");
+    let pki = long(&["example.test"], 1);
+    files.put(&pki);
+    let (address, _tls) = start_tls(&files, "");
+    let mut stream = secure(address, &pki, "example.test").unwrap();
+    for _ in 0..3 {
+        let (head, body) = ask(&mut stream, &get("example.test:8443"));
+        assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+        assert!(head.contains("Strict-Transport-Security: max-age=15552000\r\n"), "{head}");
+        assert_eq!(body, PAGE.as_bytes());
+    }
+    let group = stream.conn.negotiated_key_exchange_group().unwrap().name();
+    assert_eq!(u16::from(group), 0x11ED, "P-384 with ML-KEM-1024");
+    // A client without a post-quantum group is served too.
+    let mut sock = connect(address);
+    let config = pki::client_config(&pki, rustls_rustcrypto::provider(), &[&rustls::version::TLS13]);
+    let mut conn = ClientConnection::new(config, ServerName::try_from("example.test").unwrap()).unwrap();
+    while conn.is_handshaking() {
+        conn.complete_io(&mut sock).unwrap();
+    }
+}
+
+#[test]
+fn a_client_that_does_not_trust_the_certificate_gets_nothing() {
+    let files = Files::new("trust");
+    let pki = long(&["example.test"], 1);
+    files.put(&pki);
+    let (address, _tls) = start_tls(&files, "");
+    assert!(secure(address, &long(&["example.test"], 40), "example.test").is_err(), "another authority");
+    assert!(secure(address, &pki, "other.test").is_err(), "another name");
+}
+
+#[test]
+fn an_address_in_the_certificate_is_served_without_hsts() {
+    let files = Files::new("address");
+    let pki = long(&["127.0.0.1", "localhost"], 1);
+    files.put(&pki);
+    let (address, _tls) = start_tls(&files, "");
+    for host in ["127.0.0.1", "localhost"] {
+        let mut stream = secure(address, &pki, host).unwrap();
+        let (head, body) = ask(&mut stream, &get(host));
+        assert_eq!(body, PAGE.as_bytes());
+        assert!(!head.contains("Strict-Transport-Security"), "{host}: {head}");
+    }
+}
+
+#[test]
+fn clear_http_on_the_https_port_never_gets_the_app() {
+    let files = Files::new("clear");
+    files.put(&long(&["example.test"], 1));
+    let (address, _tls) = start_tls(&files, "");
+    let (head, body) = ask(&mut connect(address), "GET /a?b=c HTTP/1.1\r\nHost: Example.test:8443\r\n\r\n");
+    assert!(head.starts_with("HTTP/1.1 308 "), "{head}");
+    assert!(head.contains("Location: https://example.test:8443/a?b=c\r\n"), "{head}");
+    assert!(head.contains("Connection: close"), "{head}");
+    assert_ne!(body, PAGE.as_bytes());
+    for request in [
+        get("other.test"),
+        "GET / HTTP/1.1\r\n\r\n".to_string(),
+        "POST /az/exec/1 HTTP/1.1\r\nHost: example.test\r\nContent-Length: 0\r\n\r\n".to_string(),
+        "nonsense\r\n\r\n".to_string(),
+    ] {
+        let mut stream = connect(address);
+        let (head, body) = ask(&mut stream, &request);
+        assert!(head.starts_with("HTTP/1.1 400 "), "{request}: {head}");
+        assert!(!head.contains("Location"), "{head}");
+        assert_eq!(body, b"This address speaks HTTPS only");
+        assert!(is_closed(&mut stream));
+    }
+}
+
+#[test]
+fn a_certificate_that_cannot_be_used_stops_the_start() {
+    let files = Files::new("refused");
+    let good = long(&["example.test"], 1);
+    let refused = |what: &str| {
+        let config = files.config("");
+        let problem = WebTls::of(&config, unix_now()).err().unwrap_or_else(|| panic!("{what}: taken"));
+        assert!(problem.contains("tls_cert=") || problem.contains("tls_key="), "{what}: {problem}");
+        problem
+    };
+    assert!(refused("no files").contains("cert.pem"));
+    files.put(&good);
+    WebTls::of(&files.config(""), unix_now()).unwrap().unwrap();
+    // the key of another certificate
+    std::fs::write(files.key(), &long(&["example.test"], 9).key_pem).unwrap();
+    assert!(refused("a wrong key").contains("not the key of the certificate"));
+    // a certificate that has run out, and one that has not begun
+    let now = unix_now();
+    files.put(&pki::make(&["example.test"], (now - 9 * DAY, now - DAY), 1));
+    assert!(refused("an old certificate").contains("ran out"));
+    files.put(&pki::make(&["example.test"], (now + 9 * DAY, now + 99 * DAY), 1));
+    assert!(refused("a future certificate").contains("not valid before"));
+    files.put(&pki::make(&[], pki::LONG, 1));
+    assert!(refused("no name").contains("names no host"));
+    std::fs::write(files.cert(), "hello").unwrap();
+    refused("no certificate");
+    files.put(&good);
+    std::fs::write(files.key(), vec![b'x'; 1 << 20]).unwrap();
+    assert!(refused("a big key file").contains("the most is"));
+    std::fs::remove_file(files.key()).unwrap();
+    std::fs::create_dir(files.key()).unwrap();
+    refused("a folder");
+}
+
+#[test]
+fn a_server_without_its_certificate_does_not_listen_in_the_clear() {
+    let files = Files::new("none");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let problem = serve(&listener, state(files.config(""), None)).unwrap_err();
+    assert!(problem.contains("does not start"), "{problem}");
+}
+
+#[test]
+fn a_renewed_certificate_is_served_without_a_restart() {
+    let files = Files::new("renew");
+    let first = long(&["example.test"], 1);
+    let second = long(&["example.test"], 50);
+    files.put(&first);
+    let (address, tls) = start_tls(&files, "");
+    assert_eq!(tls.refresh(unix_now()), Refresh::Same);
+    let mut open = secure(address, &first, "example.test").unwrap();
+    ask(&mut open, &get("example.test"));
+    // Half of the renewal: the new certificate with the old key.
+    std::fs::write(files.cert(), &second.chain_pem).unwrap();
+    let Refresh::Kept(problem) = tls.refresh(unix_now()) else { panic!("half a renewal was taken") };
+    assert!(problem.contains("not the key"), "{problem}");
+    secure(address, &first, "example.test").expect("the certificate from before is served");
+    // The other half.
+    std::fs::write(files.key(), &second.key_pem).unwrap();
+    assert!(matches!(tls.refresh(unix_now()), Refresh::New(_)));
+    secure(address, &second, "example.test").expect("the new certificate is served");
+    assert!(secure(address, &first, "example.test").is_err(), "the old one is not");
+    let (_, body) = ask(&mut open, &get("example.test"));
+    assert_eq!(body, PAGE.as_bytes(), "the open connection goes on");
+    // The files are gone: still HTTPS with what was loaded.
+    std::fs::remove_file(files.cert()).unwrap();
+    assert!(matches!(tls.refresh(unix_now()), Refresh::Kept(_)));
+    secure(address, &second, "example.test").unwrap();
+}
+
+#[test]
+fn the_files_are_looked_at_by_the_thread() {
+    let files = Files::new("watch");
+    files.put(&long(&["example.test"], 1));
+    let second = long(&["example.test"], 50);
+    let (address, tls) = start_tls(&files, "");
+    WebTls::watch(&tls, Duration::from_millis(20)).unwrap();
+    files.put(&second);
+    for _ in 0..500 {
+        if secure(address, &second, "example.test").is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("the new certificate was not served");
+}
+
+#[test]
+fn the_log_says_a_problem_once_and_the_end_once_a_day() {
+    let files = Files::new("log");
+    let now = unix_now();
+    files.put(&pki::make(&["example.test"], (now - DAY, now + 20 * DAY), 1));
+    let tls = files.open().unwrap();
+    assert!(tls.look(now).is_empty());
+    std::fs::remove_file(files.key()).unwrap();
+    assert_eq!(tls.look(now).len(), 1);
+    assert!(tls.look(now).is_empty(), "the same problem again");
+    let near = now + 15 * DAY;
+    let lines = tls.look(near);
+    assert!(lines.len() == 1 && lines[0].contains("runs out"), "{lines:?}");
+    assert!(tls.look(near).is_empty());
+    let after = now + 21 * DAY;
+    let lines = tls.look(after);
+    assert!(lines.iter().any(|line| line.contains("ran out")), "{lines:?}");
+}
+
+#[test]
+fn a_token_is_asked_for_over_https_before_the_body_is_read() {
+    let files = Files::new("token");
+    let pki = long(&["example.test"], 1);
+    files.put(&pki);
+    let (address, _tls) = start_tls(&files, "&auth_token=s3cr3t");
+    let mut stream = secure(address, &pki, "example.test").unwrap();
+    let (head, _) = ask(
+        &mut stream,
+        "POST /az/exec/1 HTTP/1.1\r\nHost: example.test\r\nContent-Length: 9000000\r\n\r\n",
+    );
+    assert!(head.starts_with("HTTP/1.1 401 ") && head.contains("Connection: close"), "{head}");
+}
+
+#[test]
+fn a_clear_server_stays_one_and_keeps_connections() {
+    let address = start_clear("");
+    let mut stream = connect(address);
+    // Two requests in one write are two answers, in order.
+    let two = format!("{}{}", get("a.test"), "HEAD / HTTP/1.1\r\nHost: a.test\r\n\r\n");
+    stream.write_all(two.as_bytes()).unwrap();
+    let (head, body) = read_answer(&mut stream, true);
+    assert_eq!(body, PAGE.as_bytes());
+    assert!(!head.contains("Strict-Transport-Security"), "{head}");
+    let (head, _) = read_answer(&mut stream, false);
+    assert!(head.starts_with("HTTP/1.1 200") && head.contains(&format!("Content-Length: {}", PAGE.len())), "{head}");
+    // A HEAD has no body, so the next answer begins right after the head.
+    let (head, _) = ask(&mut stream, "GET /favicon.ico HTTP/1.1\r\n\r\n");
+    assert!(head.starts_with("HTTP/1.1 204"), "{head}");
+    let (head, body) = ask(&mut stream, "GET /az/mini.0.wasm HTTP/1.1\r\nAccept-Encoding: br\r\n\r\n");
+    assert!(head.contains("Content-Encoding: br") && head.contains("Vary: Accept-Encoding"), "{head}");
+    assert!(body.len() < 5000);
+    let (head, _) = ask(&mut stream, "GET / HTTP/1.1\r\nConnection: close\r\n\r\n");
+    assert!(head.contains("Connection: close"), "{head}");
+    assert!(is_closed(&mut stream));
+}
+
+#[test]
+fn a_body_is_never_read_as_the_next_request() {
+    let address = start_clear("?max_body=1000");
+    let inner = get("a.test");
+    let sent = |first: &str| {
+        let mut stream = connect(address);
+        stream.write_all(format!("{first}\r\n\r\n{inner}").as_bytes()).unwrap();
+        let (head, _) = read_answer(&mut stream, true);
+        (head, stream)
+    };
+    // The callback route reads its body, and the connection goes on after it.
+    let (head, mut stream) =
+        sent(&format!("POST /az/exec/1 HTTP/1.1\r\nContent-Length: {}", inner.len()));
+    assert!(head.starts_with("HTTP/1.1 200") && head.contains("keep-alive"), "{head}");
+    let (_, body) = ask(&mut stream, &get("a.test"));
+    assert_eq!(body, PAGE.as_bytes());
+    for (first, status) in [
+        (format!("GET / HTTP/1.1\r\nContent-Length: {}", inner.len()), 404),
+        ("POST /az/exec/1 HTTP/1.1\r\nContent-Length: 1001".to_string(), 413),
+        ("POST /az/exec/x HTTP/1.1\r\nContent-Length: 5".to_string(), 400),
+        ("POST /az/exec/1 HTTP/1.1\r\nTransfer-Encoding: chunked".to_string(), 501),
+        ("POST /az/exec/1 HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2".to_string(), 400),
+    ] {
+        let (head, mut stream) = sent(&first);
+        assert!(head.starts_with(&format!("HTTP/1.1 {status} ")), "{first}: {head}");
+        assert!(head.contains("Connection: close"), "{first}: {head}");
+        assert!(is_closed(&mut stream), "{first}: a second answer");
+    }
+}
+
+#[test]
+fn a_head_over_the_cap_is_refused() {
+    let address = start_clear("");
+    let mut stream = connect(address);
+    let big = format!("GET / HTTP/1.1\r\nX: {}\r\n\r\n", "x".repeat(MAX_HEAD_BYTES));
+    let (head, _) = ask(&mut stream, &big);
+    assert!(head.starts_with("HTTP/1.1 431 "), "{head}");
+}
+
+#[test]
+fn one_connection_over_the_limit_is_told_so() {
+    let address = start_clear("?max_connections=1");
+    let mut first = connect(address);
+    ask(&mut first, &get("a.test"));
+    let (head, _) = ask(&mut connect(address), &get("a.test"));
+    assert!(head.starts_with("HTTP/1.1 503 "), "{head}");
+    drop(first);
+    for _ in 0..200 {
+        std::thread::sleep(Duration::from_millis(20));
+        if ask(&mut connect(address), &get("a.test")).0.starts_with("HTTP/1.1 200") {
+            return;
+        }
+    }
+    panic!("the place of the closed connection was not given back");
+}
+
+#[test]
+fn the_paths_of_the_config_are_the_files_that_are_read() {
+    let config = parse_web_config("web://127.0.0.1:0?tls_cert=/a/c.pem&tls_key=/a/k.pem").unwrap();
+    assert_eq!(config.tls_cert.as_deref(), Some(Path::new("/a/c.pem")));
+    assert!(WebTls::of(&config, 0).is_err());
+    let config = parse_web_config("web://127.0.0.1:0").unwrap();
+    assert!(WebTls::of(&config, 0).unwrap().is_none());
+}

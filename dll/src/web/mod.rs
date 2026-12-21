@@ -9,6 +9,7 @@ pub mod config;
 pub mod eventloop;
 pub mod headless;
 pub mod html_render;
+pub mod http1;
 pub mod hydration;
 #[cfg(feature = "web-transpiler")]
 pub mod lift_audit;
@@ -19,6 +20,7 @@ pub mod native_remill;
 pub mod server;
 #[cfg(feature = "web-transpiler")]
 pub mod symbol_table;
+pub mod tls;
 pub mod transpiler;
 #[cfg(feature = "web-transpiler")]
 pub mod transpiler_remill;
@@ -817,6 +819,21 @@ pub fn run_web(
         }
     }
 
+    // The certificate is checked before the lift, which can take minutes. A server that was asked for
+    // HTTPS and cannot give it ends here: it never serves clear HTTP in its place. A prelift serves nothing.
+    let tls = if web_config.prelift {
+        None
+    } else {
+        match tls::WebTls::of(&web_config, tls::unix_now()) {
+            Ok(tls) => tls.map(Arc::new),
+            Err(problem) => {
+                eprintln!("[azul-web] FATAL: the TLS certificate cannot be used: {problem}");
+                eprintln!("[azul-web] The server does not start.");
+                std::process::exit(1);
+            }
+        }
+    };
+
     // Phase A: Classify API functions (stubbed for now)
     let classification = classify::classify_api_functions();
     eprintln!(
@@ -1162,7 +1179,14 @@ pub fn run_web(
 
     // Phase E: Start HTTP server
     let bind_addr = web_config.bind;
-    eprintln!("[azul-web] Listening on http://{}", bind_addr);
+    match &tls {
+        Some(tls) => eprintln!(
+            "[azul-web] Listening on https://{} (certificate: {})",
+            bind_addr,
+            tls.describe()
+        ),
+        None => eprintln!("[azul-web] Listening on http://{}", bind_addr),
+    }
 
     // Pre-compress `mini.wasm` with brotli (quality 11 normally, or 9 if >8 MiB to keep startup fast).
     let mini_wasm_br = {
@@ -1188,6 +1212,7 @@ pub fn run_web(
         app_data: Arc::new(Mutex::new(app_data)),
         config,
         web_config,
+        tls,
         fc_cache,
         font_registry,
         window_state,

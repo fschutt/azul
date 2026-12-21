@@ -585,64 +585,7 @@ enum HeadError {
     Early(http::Response),
 }
 
-/// One connection, plain or TLS.
-pub(crate) enum Wire {
-    Plain(TcpStream),
-    Tls(Box<TlsStream>),
-}
-
-impl Wire {
-    /// Reads some bytes, at the latest until `deadline`. `Ok(0)` is the end.
-    pub(crate) fn read_by(&mut self, buf: &mut [u8], deadline: Instant) -> io::Result<usize> {
-        match self {
-            Wire::Plain(stream) => {
-                let left = deadline.checked_duration_since(Instant::now()).filter(|left| !left.is_zero()).ok_or_else(|| io::Error::from(io::ErrorKind::TimedOut))?;
-                stream.set_read_timeout(Some(left))?;
-                loop {
-                    match io::Read::read(stream, buf) {
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                        other => return other,
-                    }
-                }
-            }
-            Wire::Tls(stream) => stream.read_by(buf, deadline),
-        }
-    }
-
-    /// The time one write may take.
-    fn set_write_timeout(&mut self, time: Duration) -> io::Result<()> {
-        match self {
-            Wire::Plain(stream) => stream.set_write_timeout(Some(time)),
-            Wire::Tls(stream) => stream.socket().set_write_timeout(Some(time)),
-        }
-    }
-
-    /// The end of what is sent: the closing message of TLS, then the end of the stream.
-    fn finish(&mut self) {
-        match self {
-            Wire::Plain(stream) => {
-                let _ = stream.shutdown(Shutdown::Write);
-            }
-            Wire::Tls(stream) => stream.finish(),
-        }
-    }
-}
-
-impl Write for Wire {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Wire::Plain(stream) => stream.write(buf),
-            Wire::Tls(stream) => stream.write(buf),
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Wire::Plain(stream) => stream.flush(),
-            Wire::Tls(stream) => stream.flush(),
-        }
-    }
-}
+pub(crate) use crate::tls::Wire;
 
 /// The seconds a kept connection waits for the start of its next request.
 pub const KEEP_ALIVE_SECONDS: u64 = 5;

@@ -121,8 +121,7 @@ mod ca;
 #[path = "fixtures_test.rs"]
 mod fixtures;
 #[cfg(test)]
-#[path = "pki_test.rs"]
-mod pki;
+use azlin_tls_server::pki;
 #[cfg(all(test, feature = "install"))]
 #[path = "scripted_test.rs"]
 mod scripted;

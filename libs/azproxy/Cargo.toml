@@ -71,9 +71,11 @@ azlin-idtoken = { path = "../idtoken" }
 azlin-workspace-core = { path = "../workspace-core", optional = true }
 # HTTPS for the pages. The provider is the pure-Rust one the other programs use (apps/drive-cli, libs/mail-core), with
 # the post-quantum hybrid key exchange groups of TLS 1.3 first. It is not audited (its README says so), and ring, the other
-# provider of the tree, has classical groups only: ring is not part of this program. Only tls.rs names the provider.
+# provider of the tree, has classical groups only: ring is not part of this program. Only `azlin-tls-server` names the provider: the
+# server side of TLS, shared with the web backend of azul.
+azlin-tls-server = { path = "../tls-server" }
+# The client side of TLS (the database of a site, the mail of its visitors): the types only, the policy comes from `azlin-tls`.
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
-rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
 # The TLS policy of a client, the same for every program: which key exchange groups the relay offers to the database of a site.
 azlin-tls = { path = "../tls" }
 serde_json = "1"
@@ -84,6 +86,9 @@ zeroize = { version = "1.8", features = ["alloc"] }
 mimalloc = { version = "0.1", default-features = false }
 
 [dev-dependencies]
+# The throwaway certificates of the tests, and the TLS client that they ask with.
+azlin-tls-server = { path = "../tls-server", features = ["testing"] }
+rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
 azlin-storage = { path = "../storage", features = ["testing"] }
 
 [lib]

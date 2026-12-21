@@ -36,6 +36,8 @@ azul-layout = { path = "../layout", version = "0.0.24", default-features = false
 # feature turns on the engine (`azlin-storage-sdk/engine`). Not in `link-dynamic`, which has no
 # azul-core either. A path dependency while the DLL is not published (SDK plan, question 4).
 azlin-storage-sdk = { path = "../libs/storage-sdk", default-features = false, features = ["std"], optional = true }
+# HTTPS of the web backend (feature `web`): the certificate files, the TLS 1.3 server, the same code azproxy serves with.
+azlin-tls-server = { path = "../libs/tls-server", optional = true }
 
 # Logging
 log = { version = "0.4.17", default-features = false, optional = true }
@@ -706,6 +708,10 @@ objc2-core-video = { version = "0.3.0", default-features = false, optional = tru
 # loopback TLS server (azul-layout's `tls-testing`), TESTS ONLY.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 azul-layout = { path = "../layout", version = "0.0.24", default-features = false, features = ["tls-testing"] }
+# The throwaway certificates and the TLS client of the test of the web server (`tests/web_server.rs`).
+azlin-tls-server = { path = "../libs/tls-server", features = ["testing"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
 
 [build-dependencies]
 brotli = "8"
@@ -1119,7 +1125,7 @@ allocator_jemalloc = ["dep:tikv-jemallocator"]
 alloc-stats = []
 
 # Web backend: serve the app as HTML over HTTP (AZ_BACKEND=web://ip:port)
-# Phase 0: no external dependencies (uses std::net::TcpListener).
+# The server is std::net::TcpListener; HTTPS (`tls_cert`, `tls_key`) is the TLS server of azproxy.
 # Phase 1+: will add remill-rs, wasm-encoder as optional deps.
 # Can be combined with link-static (Rust app) or used standalone (C binary).
 web = [
@@ -1133,6 +1139,7 @@ web = [
     "postcard",
     "dep:brotli-decompressor",
     "dep:brotli",
+    "dep:azlin-tls-server",
 ]
 
 # x86-64 → WASM transpiler backend for the web feature.
@@ -1430,6 +1437,12 @@ required-features = ["build-dll"]
 # `src/web/lift_settings_test.rs`, which this file includes, so they run without the lib's test
 # build (that one does not compile with `web` today: the tests of `web/loader_js.rs` name
 # pointer-lock items `web/eventloop.rs` does not have yet). Only with the `web` feature.
+# HTTPS, keep-alive and the limits of the web server: a real server on a loopback port and a real TLS client.
+[[test]]
+name = "web_server"
+path = "tests/web_server.rs"
+required-features = ["web"]
+
 [[test]]
 name = "web_lift_settings"
 path = "tests/web_lift_settings.rs"
