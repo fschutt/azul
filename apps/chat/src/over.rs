@@ -44,6 +44,8 @@ pub(crate) enum Over {
     Delete(String),
     /// Is the conversation (or the team whose home it is) left?
     Leave(String),
+    /// Is the channel (its room) taken from the team that is shown?
+    RemoveChannel(String),
 }
 
 impl Over {

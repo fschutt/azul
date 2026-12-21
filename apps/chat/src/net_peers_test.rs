@@ -273,6 +273,43 @@ fn a_connection_that_goes_is_dialed_again_when_its_device_is_still_listed() {
 }
 
 #[test]
+fn a_device_that_is_no_longer_listed_is_not_expected_and_a_connected_one_stays() {
+    let mut links = Links::default();
+    links.bound("n1");
+    links.ready("t");
+    links.next("a", NOW, true, false);
+    links.next("b", NOW, true, false);
+    links.listed("a", &[verified("n2", "d2"), verified("n3", "d3")], NOW);
+    links.listed("b", &[verified("n3", "d3")], NOW);
+    links.connected(1, "n2", NOW);
+    links.listed("a", &[], NOW + 1);
+    assert_eq!(links.devices_of("a").into_iter().collect::<Vec<_>>(), vec!["d2"], "the service forgot it, the connection is there");
+    assert_eq!(links.connected(2, "n3", NOW + 2), Arrived::Chat(String::from("b")), "still listed for b, and only for b");
+    assert_eq!(links.devices_of("a").len(), 1);
+    links.listed("b", &[], NOW + SEEN_FOR_MS);
+    assert!(links.seen.is_empty());
+}
+
+#[test]
+fn the_connection_of_a_device_that_is_no_member_no_longer_carries_the_conversation() {
+    let mut links = Links::default();
+    links.bound("n1");
+    links.ready("t");
+    for room in ["a", "b"] {
+        links.next(room, NOW, true, false);
+        links.listed(room, &[verified("n2", "d2"), verified("n3", "d3")], NOW);
+    }
+    links.connected(1, "n2", NOW);
+    links.connected(2, "n3", NOW);
+    links.only_members("a", &BTreeSet::from(["d1", "d2"]));
+    assert_eq!(links.devices_of("a").into_iter().collect::<Vec<_>>(), vec!["d2"]);
+    assert!(links.take_hangups().is_empty(), "it still carries b");
+    links.only_members("b", &BTreeSet::from(["d1", "d2"]));
+    assert_eq!(links.take_hangups(), vec![2]);
+    assert_eq!(links.connected(3, "n3", NOW), Arrived::Waiting, "not expected before a member signs for it again");
+}
+
+#[test]
 fn a_conversation_let_go_ends_its_connections_and_nobody_connects_for_it() {
     let mut links = Links::default();
     links.bound("n1");

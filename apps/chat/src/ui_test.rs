@@ -187,6 +187,46 @@ fn a_new_team_has_a_first_channel_and_a_channel_and_a_voice_channel_join_it() {
     assert!(app.current.is_some(), "another conversation is open");
 }
 
+/// "Delete the channel" of one member erased what every other member kept of it.
+#[test]
+fn a_channel_somebody_else_deletes_leaves_the_team_and_keeps_its_messages() {
+    use azul_room_core::entry::place;
+
+    let mut app = sample_app();
+    let make = |app: &mut ChatApp, kind: NewKind, name: &str| {
+        app.reading = Reading::New(NewForm { name: name.to_string(), ..NewForm::of(kind) });
+        actions::create(app);
+        app.current.clone().expect("it is open")
+    };
+    let home = make(&mut app, NewKind::Team, "Garden");
+    let empty = make(&mut app, NewKind::Channel, "empty");
+    let seeds = make(&mut app, NewKind::Channel, "seeds");
+    app.write(Entry::message("Peas are in", None, 0)).expect("written");
+    let taken_away = |app: &mut ChatApp, room: &str| {
+        let link = app.index.find(room).map(|sp| sp.link.clone()).expect("a channel");
+        let mut entry = Entry::place(place::TEXT, "", "", Some(&link), false, 0);
+        entry.ts = app.last_stamp + 1;
+        app.last_stamp = entry.ts;
+        let record = Record { id: format!("off-{room}"), sender: String::from("dev-bernd"), entry };
+        app.logs.get_mut(&home).expect("the home").apply(&record);
+        crate::engine::take_places(app, &home);
+    };
+    taken_away(&mut app, &empty);
+    assert!(app.index.find(&empty).is_none(), "nothing was said in it");
+    assert_eq!((app.current.as_deref(), app.notice.as_str()), (Some(seeds.as_str()), ""));
+    taken_away(&mut app, &seeds);
+    assert_eq!(app.index.find(&seeds).map(|sp| (sp.team.as_str(), sp.title.as_str())), Some(("", "seeds")));
+    assert_eq!(app.logs.get(&seeds).map(Log::len), Some(1));
+    assert_eq!(app.current.as_deref(), Some(home.as_str()), "the team goes on");
+    assert!(app.notice.contains("seeds"));
+    // the one who deletes it asked for it
+    let own = make(&mut app, NewKind::Channel, "own");
+    app.write(Entry::message("Beans too", None, 0)).expect("written");
+    actions::remove_channel(&mut app, &own);
+    assert!(app.index.find(&own).is_none() && !app.logs.contains_key(&own));
+    assert_eq!(app.current.as_deref(), Some(home.as_str()));
+}
+
 #[test]
 fn a_blocked_person_is_not_heard_in_a_channel_and_is_again_when_unblocked() {
     let mut app = sample_app();

@@ -215,6 +215,7 @@ pub(crate) fn snapshot_of(s: &ChatApp) -> Snapshot {
             Over::Jump { .. } => "jump",
             Over::Delete(_) => "delete",
             Over::Leave(_) => "leave",
+            Over::RemoveChannel(_) => "remove-channel",
         },
         side: if !s.query.trim().is_empty() {
             "search"

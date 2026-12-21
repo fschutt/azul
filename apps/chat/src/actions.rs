@@ -73,8 +73,9 @@ pub(crate) enum Action {
     Call(bool),
     /// A voice channel (its room) is entered in AzMeet.
     JoinVoice(String),
-    /// The team no longer has this channel (a text or a voice channel, its room).
+    /// Is this channel (a text or a voice channel, its room) taken from the team?
     RemoveChannel(String),
+    RemoveChannelNow,
     ToggleMute,
     /// The same for a conversation of the column.
     MuteRow(String),
@@ -395,7 +396,12 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
                 None => {}
             }
         }
-        Action::RemoveChannel(room) => remove_channel(s, &room),
+        Action::RemoveChannel(room) => s.over = Over::RemoveChannel(room),
+        Action::RemoveChannelNow => {
+            if let Over::RemoveChannel(room) = std::mem::take(&mut s.over) {
+                remove_channel(s, &room);
+            }
+        }
         Action::ToggleMute => {
             if let Some(id) = s.current.clone() {
                 mute(s, &id);
@@ -882,8 +888,7 @@ fn create_message(s: &mut ChatApp, form: &NewForm) {
 }
 
 /// The team that is shown no longer has the channel of `room`: everybody in the team is told, and it goes from here.
-fn remove_channel(s: &mut ChatApp, room: &str) {
-    s.over = Over::Nothing;
+pub(crate) fn remove_channel(s: &mut ChatApp, room: &str) {
     let Some(team) = s.team.clone() else { return };
     let voice = s.index.team(&team).and_then(|t| t.voice.iter().find(|v| v.id == room)).map(|v| v.link.clone());
     let (what, link) = match voice {
@@ -893,8 +898,17 @@ fn remove_channel(s: &mut ChatApp, room: &str) {
             None => return,
         },
     };
-    s.write_in(&team, Entry::place(what, "", "", Some(&link), false, 0));
+    if s.write_in(&team, Entry::place(what, "", "", Some(&link), false, 0)).is_none() {
+        return;
+    }
+    let was_open = s.current.as_deref() == Some(room);
+    if what == place::TEXT {
+        let_go(s, room);
+    }
     crate::engine::take_places(s, &team);
+    if was_open {
+        s.open(&team);
+    }
 }
 
 /// The link that lets another person in: the team's for a channel of a team, the conversation's own otherwise.

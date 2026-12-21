@@ -232,6 +232,12 @@ pub(crate) fn over(s: &ChatApp, app: &RefAny, facts: &Facts) -> Vec<Dom> {
             let yes = button(app, ask, "stop", ids::LEAVE_NOW, Action::LeaveNow);
             vec![catcher(app, true), question(s, app, "azchat-leave-ask", &name, ids::LEAVE_KEEP, yes).with_id(ids::DIALOG)]
         }
+        Over::RemoveChannel(room) => {
+            let voice = s.current_team().and_then(|team| team.voice.iter().find(|v| v.id == *room)).map(|v| v.name.clone());
+            let name = voice.or_else(|| s.index.find(room).map(|sp| s.title_of(sp))).unwrap_or_default();
+            let yes = button(app, "azchat-remove-channel", "stop", ids::REMOVE_NOW, Action::RemoveChannelNow);
+            vec![catcher(app, true), question(s, app, "azchat-remove-channel-ask", &name, ids::REMOVE_KEEP, yes).with_id(ids::DIALOG)]
+        }
     }
 }
 

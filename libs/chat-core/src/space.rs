@@ -157,6 +157,8 @@ impl Index {
     /// What the home `home` says about its team is taken in: the team's name, its voice channels, and a space for each text channel
     /// that is not here yet. The ids of the new spaces (the caller keeps them up to date). A conversation of this device that is no
     /// loose channel (a direct message, a channel of another team) is never drawn into a team by a link somebody lists.
+    /// A channel somebody took away is no longer the team's; the conversation itself stays (the caller decides), so nobody can erase what
+    /// other people keep.
     pub fn take_places(&mut self, home: &str, places: &Places) -> Vec<String> {
         let mut made = Vec::new();
         if let Some((title, topic)) = places.topic() {
@@ -210,8 +212,8 @@ impl Index {
         }
         for gone in places.gone() {
             if let Some((id, _)) = read_chat_link(gone) {
-                if id != home {
-                    self.spaces.retain(|s| s.id != id || s.team != home);
+                if let Some(sp) = self.find_mut(&id).filter(|sp| sp.team == home && id != home) {
+                    sp.team.clear();
                 }
             }
         }

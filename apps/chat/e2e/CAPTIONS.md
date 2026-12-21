@@ -45,12 +45,13 @@ The menu of one's own message holds Edit and Delete. Delete asks; Cancel keeps t
 
 ## chat_desktop_teams
 
-A click on a team lists its channels and opens the one that was open there last; the first sign of the rail lists the direct messages and the requests. Ctrl+K jumps anywhere.
+A click on a team lists its channels and opens the one that was open there last; the first sign of the rail lists the direct messages and the requests. Ctrl+K jumps anywhere. A channel is deleted from its menu, after a question.
 
 1. The Kite Club: its channels, its voice channel, its people
 2. The direct messages; Mika's request waits for an answer
 3. A direct message
 4. Ctrl+K: what is typed finds a channel of any team
+5. Deleting a channel asks once
 
 ## chat_desktop_request
 

@@ -40,6 +40,8 @@ pub(crate) const REDIAL_MS: u64 = 15_000;
 pub(crate) const PENDING_MS: u64 = 30_000;
 /// The most connections that wait for an announcement at one time.
 const MAX_PENDING: usize = 16;
+/// How long it is remembered when a device was last listed (ms).
+const SEEN_FOR_MS: u64 = 600_000;
 /// The most devices one answer of the service lists that are looked at.
 const MAX_LISTED: usize = 200;
 
@@ -344,11 +346,20 @@ impl Links {
     }
 
     /// The rendezvous was read (`verified`: the devices a member of the conversation signed): they may connect for it, the connections
-    /// that waited for them are taken, and the ones this device dials are dialed.
+    /// that waited for them are taken, and the ones this device dials are dialed. A device that is no longer listed and not connected
+    /// is not expected any more.
     pub(crate) fn listed(&mut self, room: &str, verified: &[Verified], now: u64) {
         if let Some(link) = self.rooms.get_mut(room) {
             link.busy = false;
         }
+        let conns = &self.conns;
+        self.known.retain(|node, rooms| {
+            if !verified.iter().any(|p| p.node_id == *node) && !conns.iter().any(|c| c.node_id == *node && c.room == room) {
+                rooms.remove(room);
+            }
+            !rooms.is_empty()
+        });
+        self.seen.retain(|_, at| now.saturating_sub(*at) < SEEN_FOR_MS);
         for p in verified.iter().filter(|p| p.node_id != self.node) {
             self.known.entry(p.node_id.clone()).or_default().insert(room.to_string(), p.device.clone());
             self.seen.insert(p.device.clone(), now);
@@ -451,6 +462,24 @@ impl Links {
             rooms.remove(room);
         }
         self.known.retain(|_, rooms| !rooms.is_empty());
+    }
+
+    /// Only `members` (device keys) take part in the conversation: the connection of any other device no longer carries it, and ends when
+    /// it carried nothing else.
+    pub(crate) fn only_members(&mut self, room: &str, members: &BTreeSet<&str>) {
+        let out: Vec<u64> =
+            self.conns.iter().filter(|c| c.room == room && !members.contains(c.device.as_str())).map(|c| c.handle).collect();
+        if out.is_empty() {
+            return;
+        }
+        self.conns.retain(|c| c.room != room || !out.contains(&c.handle));
+        self.known.retain(|_, rooms| {
+            if rooms.get(room).is_some_and(|device| !members.contains(device.as_str())) {
+                rooms.remove(room);
+            }
+            !rooms.is_empty()
+        });
+        self.hangups.extend(out.into_iter().filter(|handle| !self.conns.iter().any(|c| c.handle == *handle)));
     }
 
     /// The announcement of the conversation is to be taken off its rendezvous (signed at `ts`).
@@ -640,6 +669,7 @@ impl Net {
                     return;
                 }
                 let verified = verified_peers(&slot.chat, parse_peers(body), self.links.node());
+                self.links.only_members(room, &slot.chat.members().map(|m| m.device.as_str()).collect());
                 self.links.listed(room, &verified, now);
             }
             _ => {}

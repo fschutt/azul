@@ -9,6 +9,7 @@ use azul_appkit::{
 };
 use azul_chat_core::{
     limits,
+    log::Log,
     space::{Space, SpaceState},
 };
 use azul_room_core::{chatroom::Changes, entry::Kind};
@@ -191,8 +192,9 @@ fn notify(s: &ChatApp, info: &mut CallbackInfo, room: &str, fresh: &[net::Fresh]
     );
 }
 
-/// What conversation `home` says about its team becomes the team and the channels of this device: the new channels are kept up to date,
-/// the ones that were taken away are let go.
+/// What conversation `home` says about its team becomes the team and the channels of this device: the new channels are kept up to date.
+/// One that somebody took away leaves the team: what was said in it stays with this device as a conversation of its own, an empty one
+/// goes.
 pub(crate) fn take_places(s: &mut ChatApp, home: &str) {
     let before: Vec<String> = s.index.spaces.iter().filter(|sp| sp.team == home).map(|sp| sp.id.clone()).collect();
     let made = match s.logs.get(home) {
@@ -207,8 +209,16 @@ pub(crate) fn take_places(s: &mut ChatApp, home: &str) {
         crate::face::tell(s, room);
     }
     let was_open = s.current.clone();
-    for room in before.iter().filter(|room| s.index.find(room).is_none()).cloned().collect::<Vec<_>>() {
-        crate::actions::let_go(s, &room);
+    for room in before.iter().filter(|room| s.index.find(room).is_none_or(|sp| sp.team != home)) {
+        if s.logs.get(room).is_none_or(Log::is_empty) {
+            crate::actions::let_go(s, room);
+            continue;
+        }
+        let name = s.index.find(room).map(|sp| s.title_of(sp)).unwrap_or_default();
+        s.notice = t_args("azchat-channel-out", &[("name", Arg::from(name))]);
+        if was_open.as_deref() == Some(room.as_str()) {
+            s.open(home);
+        }
     }
     if was_open.is_some() && s.current.is_none() {
         s.open(home);

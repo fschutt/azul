@@ -66,6 +66,8 @@ names! {
     DIALOG_NOTICE = "dialog-notice";
     LEAVE_NOW = "leave-now";
     LEAVE_KEEP = "leave-keep";
+    REMOVE_NOW = "remove-now";
+    REMOVE_KEEP = "remove-keep";
     // ---- the conversation ----
     CONVERSATION = "conversation";
     MESSAGES = "messages";

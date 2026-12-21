@@ -163,7 +163,7 @@ fn a_home_gives_its_members_the_team_and_a_space_for_every_channel() {
 }
 
 #[test]
-fn a_channel_taken_away_goes_and_a_listed_link_never_takes_another_conversation() {
+fn a_channel_taken_away_leaves_the_team_and_a_listed_link_never_takes_another_conversation() {
     let home = crate::sample::room_id(1);
     let mut index = Index::default();
     index.put(Space::new(&home, SpaceKind::Channel, "general"));
@@ -178,5 +178,6 @@ fn a_channel_taken_away_goes_and_a_listed_link_never_takes_another_conversation(
     assert_eq!(index.find(&crate::sample::room_id(4)).map(|s| s.title.as_str()), Some("theirs"));
     let log = places(&[team, listed(2, "design", true), listed(2, "", false)]);
     index.take_places(&home, log.places());
-    assert!(index.find(&crate::sample::room_id(2)).is_none(), "the channel was taken away");
+    assert_eq!(index.find(&crate::sample::room_id(2)).map(|s| s.team.as_str()), Some(""), "no longer the team's, still here");
+    assert_eq!(index.channels_of(&home).len(), 1);
 }
