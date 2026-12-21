@@ -579,7 +579,7 @@ pub(crate) extern "C" fn on_progress(
                 wizard::finished(&mut m.wizard);
                 // the Overview's card goes and Updates lists the new apps
                 m.busy = true;
-                jobs::spawn(&mut info, &data_ref, Job::Load, m.fetching());
+                m.load_apps(&mut info, &data_ref);
             }
             if m.checking {
                 apps::check_finished(m);
@@ -827,7 +827,8 @@ pub fn start() {
     let apps = model::installed(&AzulEngine, &places, &updates);
     // The screenshots of the website: `--sample --screen apps` shows invented installed apps in
     // the table, so a picture does not depend on the machine it is taken on.
-    let apps = if args.sample && matches!(args.screen.as_deref(), Some("apps" | "updates")) && apply.is_none() {
+    let sample_apps = args.sample && matches!(args.screen.as_deref(), Some("apps" | "updates")) && apply.is_none();
+    let apps = if sample_apps {
         model::sample_installed(update::unix_now())
     } else {
         apps
@@ -859,7 +860,7 @@ pub fn start() {
         keys: azul_appkit::anchors::UPDATE_ROOT_KEYS,
         cohort,
         install_open: false,
-        sample_apps: false,
+        sample_apps,
         apps,
         busy: false,
         polling: false,
