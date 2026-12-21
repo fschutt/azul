@@ -130,6 +130,10 @@ pub fn name(kind: &str, id: String) -> KeyName {
     KeyName { item: format!("mesh/{kind}/{id}"), id }
 }
 
+/// How long an entry that was read is known without asking the system again. It is shorter than the wait of a move
+/// (`key_file::CONFIRM_AFTER`), so that a move is always confirmed by the system and not from here.
+const KNOWN_FOR: Duration = Duration::from_secs(20);
+
 /// A keyring that asks the system for an entry once in [`KNOWN_FOR`]: one command of azci reads the key of the machine in several
 /// places, and a person who allows a read once is not asked again for the same one.
 pub struct Once {
