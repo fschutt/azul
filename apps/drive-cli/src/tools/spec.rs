@@ -248,7 +248,6 @@ that holds plain data.",
             },
         ],
         examples: &[
-            "pg_dump mydb | azdrive put - backups/mydb/$(date +%F).dump",
             "azdrive put report.pdf reports/",
             "tar -C /srv/www -c . | azdrive put - backups/www.tar --kind tar",
         ],

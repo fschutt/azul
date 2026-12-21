@@ -94,9 +94,26 @@ pub fn put(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let mut options = StreamOptions::new(meta);
     options.deflate = deflate;
     options.create_only = cx.parsed.has("create-only");
+    let mut first = Vec::new();
+    let mut piped;
     let input: &mut dyn Read = match file.as_mut() {
         Some(file) => file,
-        None => &mut *cx.io.stdin,
+        None => {
+            // A program that failed before it wrote a byte looks like this: its empty output must not
+            // take the place of the object that is there.
+            Read::take(&mut *cx.io.stdin, 1)
+                .read_to_end(&mut first)
+                .map_err(|e| Failure::io("standard input", &e))?;
+            if first.is_empty() {
+                return Err(Failure::new(
+                    exit::TOOL_FAILED,
+                    "empty-input",
+                    "put: standard input is empty, so nothing was stored. The program before the pipe failed, or it had nothing to say",
+                ));
+            }
+            piped = first.as_slice().chain(&mut *cx.io.stdin);
+            &mut piped
+        }
     };
     let report = put_stream(
         session.handle.drive(),
@@ -334,3 +351,7 @@ pub fn rm(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "files_test.rs"]
+mod files_test;
