@@ -2,8 +2,9 @@
 //! phones that were paired with it. Pure: the text of the file and what it makes, no window and no network.
 //!
 //! The file is `<data root>/.azlin/companion/<app folder>.json`: the data root's own bookkeeping folder, which belongs to this
-//! computer and which a drive never lists, so the key (a secret) and the trust records (who may command this computer) never travel
+//! computer and which a drive never lists, so the trust records (who may command this computer) never travel
 //! with the user's files to another computer or a bucket. It is written for the user only (`companion_io::write_private`).
+//! The key is in the text this module makes and reads; on the way to the disk it goes to the keyring (`companion_key`).
 //!
 //! Reading never fails: a file that is not there is the default (the companion is OFF), one that is damaged is the default and says
 //! what was wrong, a key that is no key is dropped (a new one is made at the next start, and the phones pair again), phones past
@@ -119,6 +120,12 @@ impl Stored {
     #[must_use]
     pub fn key(&self) -> Option<[u8; KEY_BYTES]> {
         self.key
+    }
+
+    /// The same without the key: what the file holds.
+    #[must_use]
+    pub fn without_key(&self) -> Stored {
+        Stored { key: None, ..self.clone() }
     }
 
     /// Keeps the key the endpoint made.
