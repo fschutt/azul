@@ -1,9 +1,10 @@
 # App metadata: one file per app
 
-Every app keeps two files next to its crate, in the `dir` that `scripts/demo_apps.toml` names for it:
+Every app keeps three files next to its crate, in the `dir` that `scripts/demo_apps.toml` names for it:
 
 * `<dir>/app.toml`: the names, id, store texts, categories, permissions and store pictures of the app.
 * `<dir>/icon.svg`: the app icon (1024 x 1024, the macOS 11 grid with an 824 body).
+* `<dir>/icon.png`: the same at 256 x 256, compiled into the program (`libs/app-identity`): a program that was started without a package shows it in the Dock and in its windows. `scripts/app_icons.py window` draws it again when `icon.svg` changed.
 
 `apps/app_common.toml` holds what all apps share. `scripts/demo_apps.toml` keeps what is about building (`cargo_package`, `platforms`, `e2e`, `mobile_lib`, `needs`, the smoke tests). Every build reads the two files through `scripts/app_meta.py`; an id, a permission, a file type or a link in `scripts/demo_apps.toml` is an error of `demo_apps.py check`.
 
@@ -104,7 +105,7 @@ A slot is listed when the app has the platform. Phone slots take the phone scene
 * `python3 -I scripts/app_meta.py` prints one value of an app or writes `strings.xml`, `InfoPlist.strings`, `PrivacyInfo.xcprivacy`, the desktop file and the metainfo.
 * `python3 -I scripts/app_icons.py svg` draws every icon and writes `<dir>/icon.svg`. The drawing code in the script is the source of the icons.
 * `python3 -I scripts/app_icons.py png <out dir> [sizes]` renders each `<dir>/icon.svg` to `<out>/<slug>-<size>.png` and writes a preview page `<out>/index.html`.
-* `python3 -I scripts/app_icons.py build <out dir>` draws every picture the packages need. `AZ_APP_ICONS` names that folder for a computer without a renderer; without it each build draws its own. `files <system> <app> <out dir>` packs them: `.icns`, `.ico`, the Android mipmaps, the iOS pictures, the hicolor folders. It uses resvg, rsvg-convert, Chrome, Brave, Edge or Inkscape, whichever runs first. An icon that is missing or comes out empty ends the build. The PNGs are build output and stay out of the tree.
+* `python3 -I scripts/app_icons.py build <out dir>` draws every picture the packages need. `AZ_APP_ICONS` names that folder for a computer without a renderer; without it each build draws its own. `files <system> <app> <out dir>` packs them: `.icns`, `.ico`, the Android mipmaps, the iOS pictures, the hicolor folders. It uses resvg, rsvg-convert, Chrome, Brave, Edge or Inkscape, whichever runs first. An icon that is missing or comes out empty ends the build. These pictures are build output and stay out of the tree.
 * `python3 -I scripts/app_bundle.py macos <app> <program> <out dir>` makes the signed `.app` of a program on a Mac; `linux` and `windows` write what those systems read.
 
 ## 7. What a build puts into an app
