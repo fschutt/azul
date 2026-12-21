@@ -172,6 +172,9 @@ pub(crate) fn stop_culled(s: &mut MeetState) {
 
 /// The participant pinned to the stage: the one `AZMEET_STAGE` names, while connected.
 pub(crate) fn pinned_key(s: &MeetState) -> Option<u64> {
+    if let Some(key) = s.call.pinned.filter(|key| s.remotes.iter().any(|r| r.key == *key)) {
+        return Some(key);
+    }
     if s.stage_name.is_empty() {
         return None;
     }
@@ -193,7 +196,10 @@ pub(crate) fn arrangement(s: &MeetState) -> tiles::Arrangement {
             sharing: r.sync.as_ref().is_some_and(|sync| sync.sends_screen),
         })
         .collect();
+    let pinned = s.call.pinned.is_some_and(|key| s.remotes.iter().any(|r| r.key == key));
     let view = match s.view {
+        // a person pinned in the gallery is on the stage as in the speaker view
+        ViewMode::Grid if pinned => tiles::View::Speaker,
         ViewMode::Grid => tiles::View::Gallery,
         ViewMode::Speaker => tiles::View::Speaker,
     };
@@ -397,9 +403,11 @@ pub(crate) fn measure_tiles(s: &mut MeetState, info: &mut CallbackInfo) {
                 .get_node_id_by_marker(AzString::from(marker.as_str()))
                 .into_option();
             // A tile not laid out yet counts as visible (its box's height asks).
+            let kind = if slot == 0 { tiles::TileKind::Camera } else { tiles::TileKind::Screen };
             r.tile_visible[slot] = match &node {
                 Some(node) => info.is_node_visible(*node),
-                None => true,
+                // a tile there was no room for asks for nothing
+                None => !s.call.hidden.contains(&tiles::Tile { key: r.key, kind }),
             };
             let size = node.and_then(|node| info.get_node_size(node).into_option());
             r.tile_height[slot] = size.map(|size| size.height);
@@ -474,8 +482,9 @@ pub(crate) fn configure_network(s: &mut MeetState) {
         Some("statistics") => SidePanel::Statistics,
         Some("closed") => SidePanel::Closed,
         Some("people") => SidePanel::People,
-        // the call's chat is what the Preview shows unless asked otherwise
-        _ => SidePanel::Chat,
+        Some("tools") => SidePanel::Tools,
+        // the tiles have the window unless asked otherwise
+        _ => SidePanel::Closed,
     };
     if let Some(endpoint) = s.endpoint.as_ref() {
         s.me = routes::peer_key(endpoint.endpoint_id().as_str());

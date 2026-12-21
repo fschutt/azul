@@ -362,8 +362,9 @@ export async function forwarded(debugPort) {
   return { line, packets, frames, requests };
 }
 
-/** Clicks the first node whose text contains `text` (the debug server's click op). */
+/** Clicks the node of the selector `text` ("#__azmeet_mic"), or the first node whose text contains it (the debug server's click op). */
 export async function click(run, debugPort, text) {
-  const answer = await debugOp(debugPort, { op: 'click', text });
+  const what = text.startsWith('#') ? { selector: text } : { text };
+  const answer = await debugOp(debugPort, { op: 'click', ...what });
   run.log(`click "${text}" on :${debugPort}: ${JSON.stringify(answer).slice(0, 120)}`);
 }

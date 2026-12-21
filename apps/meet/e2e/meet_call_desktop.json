@@ -1,0 +1,3470 @@
+[
+ {
+  "name": "azmeet_call_desktop_alone_with_a_device_refused",
+  "description": "One person: the round picture on a soft ground, the bar of round buttons, the marks of refused devices.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_form",
+    "form": "desktop"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_call",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 0,
+    "denied": [
+     "microphone",
+     "camera"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_call"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_bar"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_mic"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_cam"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_mic_menu"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_cam_menu"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_react"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_transcribe"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_hand"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_more"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_leave"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_chat_button"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_people_button"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_tools_button"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_clock"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_details"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_people_count"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_tile_me_camera"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_ribbon"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_sidebar"
+   },
+   {
+    "op": "print",
+    "text": "picture: alone, no camera, devices refused"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_mic_menu"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_menu"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_permission_settings"
+   },
+   {
+    "op": "print",
+    "text": "picture: the microphone's menu"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_menu"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_call_desktop_two_people",
+  "description": "The other fills the stage, this side stands small in the corner.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flat"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_form",
+    "form": "desktop"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_call",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 1,
+    "cameras": [
+     "Anna",
+     "me"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_transcribe_decline"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_tile_anna_camera"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_tile_me_camera"
+   },
+   {
+    "op": "print",
+    "text": "picture: two people with cameras"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_stage",
+    "cameras": [],
+    "muted": [
+     "Anna"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: two people without cameras, Anna muted"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_call_desktop_the_own_picture_goes_where_the_person_wants_it",
+  "description": "In the corner beside one other person, in the grid with more; More has the choice.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flat"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_form",
+    "form": "desktop"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_call",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 1,
+    "cameras": [
+     "Anna",
+     "me"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_transcribe_decline"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_more"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_own"
+   },
+   {
+    "op": "print",
+    "text": "picture: More beside one other person"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_own"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_menu"
+   },
+   {
+    "op": "print",
+    "text": "picture: side by side, as chosen"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 4,
+    "cameras": [
+     "Anna",
+     "Bernd",
+     "me"
+    ],
+    "hands": [
+     "Dario"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_more"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_own"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: five people, the own picture in the corner, as chosen"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_stage",
+    "screen": "Bernd"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_more"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_own"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_call_desktop_three_and_four_people",
+  "description": "Two and three others side by side.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_form",
+    "form": "desktop"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_call",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 2,
+    "cameras": [
+     "Anna"
+    ],
+    "speaking": [
+     "Anna"
+    ],
+    "muted": [
+     "Bernd"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_transcribe_decline"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: three people, one speaks"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 3,
+    "cameras": [
+     "Anna",
+     "Carla"
+    ],
+    "hands": [
+     "Bernd"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: four people, a raised hand"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_call_desktop_five_to_nine_people",
+  "description": "The grid of 5 to 9.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "dark"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_form",
+    "form": "desktop"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_call",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 4,
+    "cameras": [
+     "Anna",
+     "Dario"
+    ],
+    "muted": [
+     "Carla"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_transcribe_decline"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: five people, dark system"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 8,
+    "cameras": [
+     "Anna",
+     "Bernd",
+     "Elif",
+     "Hugo"
+    ],
+    "speaking": [
+     "Elif"
+    ],
+    "muted": [
+     "Carla",
+     "Greta"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: nine people, dark system"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_call_desktop_ten_and_more_people",
+  "description": "The grid of many, and the tile that counts the rest.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flat"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_form",
+    "form": "desktop"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_call",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 13,
+    "cameras": [
+     "Anna",
+     "Bernd",
+     "Elif",
+     "Hugo",
+     "Kira"
+    ],
+    "muted": [
+     "Carla",
+     "Greta",
+     "Nils"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_transcribe_decline"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: 14 people"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 60,
+    "cameras": "all"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_more_people"
+   },
+   {
+    "op": "print",
+    "text": "picture: 61 people"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_more_people"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_people"
+   },
+   {
+    "op": "print",
+    "text": "picture: the people of a large call"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_call_desktop_a_shared_screen_and_a_pinned_person",
+  "description": "The stage with the filmstrip; a pin and the speaker view.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_form",
+    "form": "desktop"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_call",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 5,
+    "cameras": [
+     "Anna",
+     "Carla"
+    ],
+    "screen": "Bernd",
+    "speaking": [
+     "Bernd"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_transcribe_decline"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_tile_bernd_screen"
+   },
+   {
+    "op": "print",
+    "text": "picture: a shared screen with the filmstrip"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 14,
+    "cameras": [
+     "Anna",
+     "Carla",
+     "Greta"
+    ],
+    "screen": "Bernd"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_more_people"
+   },
+   {
+    "op": "print",
+    "text": "picture: a shared screen in a large call"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 4,
+    "screen": "",
+    "cameras": [
+     "Carla",
+     "Anna"
+    ],
+    "pinned": "Carla"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: Carla pinned"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "azmeet_stage",
+    "pinned": "",
+    "view": "speaker"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the speaker view"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_call_desktop_the_panels",
+  "description": "The chat, the people and the tools slide in at the right, the stage shrinks.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_form",
+    "form": "desktop"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_call",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 4,
+    "cameras": [
+     "Anna",
+     "Bernd"
+    ],
+    "hands": [
+     "Dario"
+    ],
+    "muted": [
+     "Carla"
+    ],
+    "pinned": ""
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_transcribe_decline"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_chat_button"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_panel"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_chat_field"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_chat_send"
+   },
+   {
+    "op": "print",
+    "text": "picture: the chat"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_people_button"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_people"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_codes"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_pin_anna"
+   },
+   {
+    "op": "print",
+    "text": "picture: the people"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_codes"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the people with their safety codes"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_tools_button"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_tools"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_transcribe_preview"
+   },
+   {
+    "op": "print",
+    "text": "picture: the tools"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_statistics_button"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_statistics"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_panel_shut"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_panel"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_call_desktop_the_panels_dark",
+  "description": "The panels with a dark system, flat theme.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "dark"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flat"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_form",
+    "form": "desktop"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_call",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 2,
+    "cameras": [
+     "Anna"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_transcribe_decline"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_chat_button"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the chat, dark system"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_people_button"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the people, dark system"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_call_desktop_the_menus",
+  "description": "The menus of the devices, the screens, the reactions, More and the details; Escape and a click beside them shut them.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flat"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_form",
+    "form": "desktop"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_call",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 3,
+    "cameras": [
+     "Anna",
+     "Bernd",
+     "Carla"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_transcribe_decline"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_cam_menu"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_menu"
+   },
+   {
+    "op": "print",
+    "text": "picture: the camera's menu"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_menu"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_more"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_view"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_deafen"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_fullscreen"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_statistics_button"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_settings"
+   },
+   {
+    "op": "print",
+    "text": "picture: More"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_scrim"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_menu"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_details"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_link"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_copy_link"
+   },
+   {
+    "op": "print",
+    "text": "picture: the details"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "menu": "share"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: which screen to share"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_react"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_react_0"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_react_6"
+   },
+   {
+    "op": "print",
+    "text": "picture: the reactions"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_call_desktop_reactions_captions_and_a_hand",
+  "description": "A reaction flies by, the captions stand over the bar, this side's hand is up, someone asks to join.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_form",
+    "form": "desktop"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_call",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 4,
+    "cameras": [
+     "Anna",
+     "Bernd",
+     "Dario"
+    ],
+    "speaking": [
+     "Anna"
+    ],
+    "hands": [
+     "me",
+     "Carla"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_transcribe_decline"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_react"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_react_1"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_menu"
+   },
+   {
+    "op": "azmeet_stage",
+    "react": [
+     "Bernd",
+     0
+    ],
+    "captions": [
+     [
+      "Bernd",
+      "Is the gate green?"
+     ],
+     [
+      "Anna",
+      "Yes, all four platforms are green. We can publish on Thursday."
+     ]
+    ],
+    "knock": "Cleo"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_captions"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_knocks"
+   },
+   {
+    "op": "print",
+    "text": "picture: reactions, captions, hands, a knock"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_refuse_sample-knock"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_knocks"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_hand"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the hand is down again"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_call_desktop_the_keys",
+  "description": "The shortcuts of the call.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_form",
+    "form": "desktop"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_call",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 2
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_transcribe_decline"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "c",
+    "modifiers": {
+     "shift": true,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "c",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_chat_messages"
+   },
+   {
+    "op": "key_down",
+    "key": "p",
+    "modifiers": {
+     "shift": true,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "p",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_people"
+   },
+   {
+    "op": "key_down",
+    "key": "o",
+    "modifiers": {
+     "shift": true,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "o",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_tools"
+   },
+   {
+    "op": "key_down",
+    "key": "o",
+    "modifiers": {
+     "shift": true,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "o",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_panel"
+   },
+   {
+    "op": "key_down",
+    "key": "i",
+    "modifiers": {
+     "shift": true,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "i",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_link"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "r",
+    "modifiers": {
+     "shift": true,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "r",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_react_0"
+   },
+   {
+    "op": "key_down",
+    "key": "Escape"
+   },
+   {
+    "op": "key_up",
+    "key": "Escape"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_menu"
+   },
+   {
+    "op": "key_down",
+    "key": "h",
+    "modifiers": {
+     "shift": true,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "h",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "key_down",
+    "key": "d",
+    "modifiers": {
+     "shift": false,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "d",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the keys: the microphone on, the hand up"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "key_down",
+    "key": "q",
+    "modifiers": {
+     "shift": true,
+     "ctrl": true,
+     "alt": false,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "q",
+    "modifiers": {
+     "shift": false,
+     "ctrl": false,
+     "alt": false,
+     "meta": false
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#__azmeet_start"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#__azmeet_call"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_call_desktop_the_controls_fade",
+  "description": "Nobody moves: only the pictures stay; a move brings the controls back.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flat"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_form",
+    "form": "desktop"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_call",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 1,
+    "cameras": [
+     "Anna",
+     "me"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_transcribe_decline"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "idle": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 600,
+    "real": true
+   },
+   {
+    "op": "print",
+    "text": "picture: the controls are faded"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "mouse_move",
+    "x": 500,
+    "y": 300
+   },
+   {
+    "op": "wait",
+    "ms": 600,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: the controls are back"
+   },
+   {
+    "op": "take_screenshot"
+   }
+  ]
+ },
+ {
+  "name": "azmeet_call_desktop_small_and_large_windows",
+  "description": "A narrow window has a phone's bar, a large one larger tiles.",
+  "only_on": [
+   "linux",
+   "macos",
+   "windows"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 900,
+    "height": 600
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_reset"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_load_sample"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_form",
+    "form": "desktop"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_demo_call",
+    "room": "release-night"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "azmeet_stage",
+    "people": 3,
+    "cameras": [
+     "Anna",
+     "Bernd"
+    ]
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "click",
+    "selector": "#__azmeet_transcribe_decline"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "wait",
+    "ms": 300
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: 900 x 600"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "resize",
+    "width": 640,
+    "height": 560
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: 640 x 560"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "resize",
+    "width": 1920,
+    "height": 1080
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
+    "op": "print",
+    "text": "picture: 1920 x 1080"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   }
+  ]
+ }
+]

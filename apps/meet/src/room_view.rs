@@ -59,6 +59,7 @@ pub(crate) extern "C" fn on_room_leave(mut data: RefAny, _info: CallbackInfo) ->
     let Some(id) = s.open_room.clone() else {
         return Update::DoNothing;
     };
+    s.call.leaving = false;
     // Its announcement goes while the device is still a member to sign the leave.
     chat_link::close(s);
     if let Some(chat) = s.chats.get_mut(&id) {
@@ -296,6 +297,27 @@ pub(crate) extern "C" fn deafen_toggle(mut data: RefAny, _info: CallbackInfo) ->
     Update::RefreshDom
 }
 
+/// The devices close with the call or the waiting room, and nothing of it goes on in the next one: no screen share, nobody deafened.
+/// The test tone and the test pattern keep the state their switches gave them, as in [`apply_join_defaults`].
+pub(crate) fn close_devices(s: &mut MeetState) {
+    s.screen_on = false;
+    s.deafened = false;
+    if s.sound_check.records() {
+        s.sound_check.cancel();
+        stop_check_playback(s);
+    }
+    if !devices_allowed() {
+        return;
+    }
+    if !setting_on("AZMEET_TEST_TONE") {
+        s.mic_on = false;
+        sync_mic(s);
+    }
+    if !setting_on("AZMEET_TEST_PATTERN") {
+        s.cam_on = false;
+    }
+}
+
 /// Leaves the call: disconnects every peer, stops announcing and polling, and returns to the
 /// start screen, where the room stays in "Your rooms" (its chat goes on; "Leave room" in its view
 /// leaves the room itself). Returns the signed request that takes this endpoint off the room's
@@ -319,6 +341,7 @@ pub(crate) fn leave_meeting(s: &mut MeetState) -> Option<HttpJob> {
         out.stop();
     }
     s.drop_video.clear();
+    close_devices(s);
     s.plan = routes::Plan::default();
     s.relay = Relaying::default();
     s.record = None;
@@ -328,6 +351,9 @@ pub(crate) fn leave_meeting(s: &mut MeetState) -> Option<HttpJob> {
     if let Some(id) = call_room_id(s) {
         chat_link::forget_room(s, &id);
     }
+    s.call.leave();
+    s.share_display = None;
+    s.panel = SidePanel::Closed;
     s.link_status = String::from("not in a meeting");
     s.notice = Text::key("azmeet-left-meeting");
     let ts = call_signer_ts(s).unwrap_or_else(wall_ms);
@@ -350,6 +376,7 @@ pub(crate) extern "C" fn on_leave(mut data: RefAny, mut info: CallbackInfo) -> U
         Some(mut guard) => {
             // The chat as it stands goes into the meeting's folder before it is cleared.
             flush_files(&mut guard, &mut info);
+            call_ui::leave_fullscreen(&mut guard, &mut info);
             leave_meeting(&mut guard)
         }
         None => return Update::DoNothing,
@@ -387,12 +414,9 @@ pub(crate) extern "C" fn view_toggle(mut data: RefAny, _info: CallbackInfo) -> U
             ViewMode::Grid => ViewMode::Speaker,
             ViewMode::Speaker => ViewMode::Grid,
         };
-        // Until the tiles are laid out again, the new boxes' heights count.
-        for r in s.remotes.iter_mut() {
-            r.tile_height = [None; 2];
-            r.tile_px = [None; 2];
-        }
-        network_changed(s, false);
+        s.call.popup = None;
+        s.call.pinned = None;
+        call_ui::tiles_moved(s);
     }
     Update::RefreshDom
 }

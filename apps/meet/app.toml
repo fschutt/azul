@@ -63,14 +63,14 @@ freedesktop = ["Network", "VideoConference"]   # new (the AzWorkspace table apps
 [[permission]]
 kind = "camera"
 used = true
-used_in = "apps/meet/src/ui.rs:858"   # from code: the first use in the sources
+used_in = "apps/meet/src/ui_call.rs:730"   # from code: the first use in the sources
 # effect: Info.plist NSCameraUsageDescription; CAMERA; Appx capability webcam
 purpose = { en = "Your camera picture is shown to the other people in the meeting while your camera is on.", de = "Ihr Kamerabild wird den anderen Teilnehmern gezeigt, solange Ihre Kamera eingeschaltet ist." }   # new
 
 [[permission]]
 kind = "microphone"
 used = true
-used_in = "apps/meet/src/ui.rs:1271"   # from code: the first use in the sources
+used_in = "apps/meet/src/ui.rs:1056"   # from code: the first use in the sources
 # effect: Info.plist NSMicrophoneUsageDescription; RECORD_AUDIO; Appx capability microphone
 purpose = { en = "Your voice is sent to the other people in the meeting while your microphone is on.", de = "Ihre Stimme wird an die anderen Teilnehmer gesendet, solange Ihr Mikrofon eingeschaltet ist." }   # new
 
@@ -84,9 +84,16 @@ purpose = { en = "The other people of a meeting are found on your Wi-Fi, so that
 [[permission]]
 kind = "screen_capture"
 used = true
-used_in = "apps/meet/src/ui.rs:898"   # from code: the first use in the sources
+used_in = "apps/meet/src/ui_call.rs:756"   # from code: the first use in the sources
 # effect: no manifest entry (the system asks at the first use)
-purpose = { en = "The screen or window you choose is shown to the other people in the meeting while you share it.", de = "Der gewählte Bildschirm oder das gewählte Fenster wird den anderen Teilnehmern gezeigt, solange Sie ihn freigeben." }   # new
+purpose = { en = "The screen you choose is shown to the other people in the meeting while you share it.", de = "Der gewählte Bildschirm wird den anderen Teilnehmern gezeigt, solange Sie ihn freigeben." }   # new
+
+[[permission]]
+kind = "notifications"
+used = true
+used_in = "apps/meet/src/alerts.rs:120"   # from code: the first use in the sources
+# effect: POST_NOTIFICATIONS
+purpose = { en = "Calls, people asking to join and new messages appear as notifications.", de = "Anrufe, Beitrittsanfragen und neue Nachrichten erscheinen als Benachrichtigungen." }   # new
 
 # What AzMeet opens: the links of a room (azlin://meet/<room>#<secret>) in a mail, a message or an invitation of AzCalendar. The scheme is
 # shared with the other Azlin apps (azlin://drive/...): `hosts` narrows Android's filter to the `meet` host, and on iOS (no host filter for a

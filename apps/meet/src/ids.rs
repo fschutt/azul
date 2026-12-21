@@ -14,7 +14,7 @@ pub const VIEW: AzString = AzString::from_const_str("__azmeet_view");
 /// "Drop a video packet" (`AZMEET_TEST_PATTERN=1`).
 pub const DROP: AzString = AzString::from_const_str("__azmeet_drop");
 pub const LEAVE: AzString = AzString::from_const_str("__azmeet_leave");
-/// The button that starts and stops the transcript of the call (the controls bar, the Preview).
+/// The button that starts and stops the transcript of the call (the bar, the tools panel).
 pub const TRANSCRIBE: AzString = AzString::from_const_str("__azmeet_transcribe");
 /// The one-line question of a room, "Let the others transcribe your voice?", and its answers.
 pub const TRANSCRIBE_ASK: AzString = AzString::from_const_str("__azmeet_transcribe_ask");
@@ -29,23 +29,62 @@ pub const NOTES_STATUS: AzString = AzString::from_const_str("__azmeet_notes_stat
 pub const NOTES_SENT: AzString = AzString::from_const_str("__azmeet_notes_sent");
 pub const NOTES_PROBLEM: AzString = AzString::from_const_str("__azmeet_notes_problem");
 pub const NOTES_EXCERPT: AzString = AzString::from_const_str("__azmeet_notes_excerpt");
-/// The Preview's own button for the transcript, and the lines under the banner: no recognizer, the file is full.
+/// The tools panel's own button for the transcript, and the cards of it: no recognizer, the file is full.
 pub const TRANSCRIBE_PREVIEW: AzString = AzString::from_const_str("__azmeet_transcribe_preview");
 pub const TRANSCRIBE_PROBLEM: AzString = AzString::from_const_str("__azmeet_transcribe_problem");
 pub const TRANSCRIBE_FULL: AzString = AzString::from_const_str("__azmeet_transcribe_full");
 
-// ==== The frame (azul's AppFrame: sidebar, tab strip, Preview) ====
+// ==== The call's window ====
 
-/// The window's frame, its ribbon (the tab strip), its sidebar and its Preview.
+/// The window's content, whatever page it shows; the stage of a call; the bar at its bottom; the menu that is open, and what lies
+/// between it and the stage.
 pub const FRAME: AzString = AzString::from_const_str("__azmeet_frame");
-pub const RIBBON: AzString = AzString::from_const_str("__azmeet_ribbon");
-/// The band of the Home tab: the room's name as the title, the four buttons, the search bar.
-pub const BAND: AzString = AzString::from_const_str("__azmeet_band");
-pub const SIDEBAR: AzString = AzString::from_const_str("__azmeet_sidebar");
-/// The Preview: the room itself, or the call's chat (the waiting room's own camera preview is `PREVIEW`).
-pub const PREVIEW_PANE: AzString = AzString::from_const_str("__azmeet_preview_pane");
+pub const CALL: AzString = AzString::from_const_str("__azmeet_call");
+pub const BAR: AzString = AzString::from_const_str("__azmeet_bar");
+pub const MENU: AzString = AzString::from_const_str("__azmeet_menu");
+pub const SCRIM: AzString = AzString::from_const_str("__azmeet_scrim");
+/// The bar's other buttons: the arrows of the devices, the reactions, the hand, More.
+pub const MIC_MENU: AzString = AzString::from_const_str("__azmeet_mic_menu");
+pub const SPEAKER_MENU: AzString = AzString::from_const_str("__azmeet_speaker_menu");
+pub const CAM_MENU: AzString = AzString::from_const_str("__azmeet_cam_menu");
+pub const REACT: AzString = AzString::from_const_str("__azmeet_react");
+pub const HAND: AzString = AzString::from_const_str("__azmeet_hand");
+pub const MORE: AzString = AzString::from_const_str("__azmeet_more");
+/// The rows of More.
+pub const OWN: AzString = AzString::from_const_str("__azmeet_own");
+pub const FULLSCREEN: AzString = AzString::from_const_str("__azmeet_fullscreen");
+pub const STATISTICS_BUTTON: AzString = AzString::from_const_str("__azmeet_statistics_button");
+/// The settings: a row of More, the gear of the other pages.
+pub const SETTINGS_BUTTON: AzString = AzString::from_const_str("__azmeet_settings");
+/// The group beside the bar, and the panel it opens with its close button.
+pub const CHAT_BUTTON: AzString = AzString::from_const_str("__azmeet_chat_button");
+pub const PEOPLE_BUTTON: AzString = AzString::from_const_str("__azmeet_people_button");
+pub const TOOLS_BUTTON: AzString = AzString::from_const_str("__azmeet_tools_button");
+pub const PANEL: AzString = AzString::from_const_str("__azmeet_panel");
+pub const PANEL_SHUT: AzString = AzString::from_const_str("__azmeet_panel_shut");
+pub const TOOLS: AzString = AzString::from_const_str("__azmeet_tools");
+/// "Show safety codes" in the people panel; the pin of a person there is this prefix and their name.
+pub const CODES: AzString = AzString::from_const_str("__azmeet_codes");
+pub const PIN_PREFIX: &str = "__azmeet_pin_";
+/// The top row: the time, the details' button, the number of people; the link in the details.
+pub const CLOCK: AzString = AzString::from_const_str("__azmeet_clock");
+pub const DETAILS_BUTTON: AzString = AzString::from_const_str("__azmeet_details");
+pub const LINK: AzString = AzString::from_const_str("__azmeet_link");
+pub const PEOPLE_COUNT: AzString = AzString::from_const_str("__azmeet_people_count");
+/// What the call says or asks, a card under the other.
+pub const CARDS: AzString = AzString::from_const_str("__azmeet_cards");
+/// The captions, a reaction in the menu (its place in the list) and one on its way (its number).
+pub const CAPTIONS: AzString = AzString::from_const_str("__azmeet_captions");
+pub const REACT_PREFIX: &str = "__azmeet_react_";
+pub const REACTION_PREFIX: &str = "__azmeet_reaction_";
+/// The tile that counts the people there is no room for; the pin on the tile under the pointer.
+pub const MORE_PEOPLE: AzString = AzString::from_const_str("__azmeet_more_people");
+pub const PIN: AzString = AzString::from_const_str("__azmeet_pin");
 /// The line over the screen: what the meeting server said, "Open settings" for a refused device.
 pub const NOTICE_BAR: AzString = AzString::from_const_str("__azmeet_notice");
+
+/// Closes that line in a call.
+pub const NOTICE_SHUT: AzString = AzString::from_const_str("__azmeet_notice_shut");
 
 // ==== The top bar (every screen) ====
 
@@ -68,6 +107,13 @@ pub const COPY_LINK: AzString = AzString::from_const_str("__azmeet_copy_link");
 pub const CONNECTION_SETTINGS: AzString = AzString::from_const_str("__azmeet_connection_settings");
 /// The start screen's "Unlock this device's key".
 pub const UNLOCK_KEY: AzString = AzString::from_const_str("__azmeet_unlock_key");
+/// The start page, its rooms, a room of it (this and its id), the row that opens the form of a meeting at a set time.
+pub const START: AzString = AzString::from_const_str("__azmeet_start");
+pub const ROOMS: AzString = AzString::from_const_str("__azmeet_rooms");
+pub const ROOM_PREFIX: &str = "__azmeet_room_";
+pub const SCHEDULING: AzString = AzString::from_const_str("__azmeet_scheduling");
+/// Back, at the top of a page.
+pub const BACK: AzString = AzString::from_const_str("__azmeet_back");
 pub const JOIN_FIELD: AzString = AzString::from_const_str("__azmeet_join_field");
 pub const NEW_MEETING: AzString = AzString::from_const_str("__azmeet_new");
 pub const NEW_CHAT_ROOM: AzString = AzString::from_const_str("__azmeet_new_chat_room");
@@ -84,6 +130,11 @@ pub const ROOM_VIEW: AzString = AzString::from_const_str("__azmeet_room_view");
 /// The room's facts: "Join call" and "Leave room" (in red), beside "Copy link".
 pub const ROOM_CALL: AzString = AzString::from_const_str("__azmeet_room_call");
 pub const ROOM_LEAVE: AzString = AzString::from_const_str("__azmeet_room_leave");
+/// "Leave room" once it asked.
+pub const ROOM_LEAVE_NOW: AzString = AzString::from_const_str("__azmeet_room_leave_now");
+/// The button that shows and hides the room's facts, and the facts.
+pub const FACTS: AzString = AzString::from_const_str("__azmeet_facts");
+pub const ROOM_FACTS: AzString = AzString::from_const_str("__azmeet_room_facts");
 pub const ROOM_COPY: AzString = AzString::from_const_str("__azmeet_room_copy");
 /// This device's safety code.
 pub const MY_CODE: AzString = AzString::from_const_str("__azmeet_my_code");
@@ -92,6 +143,8 @@ pub const MEMBERS: AzString = AzString::from_const_str("__azmeet_members");
 pub const KNOCKS: AzString = AzString::from_const_str("__azmeet_knocks");
 /// "Admit" / "Verified" beside a device are this, then the device id's first 16 characters.
 pub const ADMIT_PREFIX: &str = "__azmeet_admit_";
+/// "Dismiss" beside a device asking to join.
+pub const REFUSE_PREFIX: &str = "__azmeet_refuse_";
 pub const VERIFY_PREFIX: &str = "__azmeet_verify_";
 
 // ==== The waiting room ====
@@ -121,6 +174,7 @@ pub const SERVICE_RETRY: AzString = AzString::from_const_str("__azmeet_service_r
 pub const MIRROR: AzString = AzString::from_const_str("__azmeet_mirror");
 pub const JOIN_MUTED: AzString = AzString::from_const_str("__azmeet_join_muted");
 pub const JOIN_CAMERA_OFF: AzString = AzString::from_const_str("__azmeet_join_camera_off");
+pub const NOTIFICATIONS: AzString = AzString::from_const_str("__azmeet_notifications");
 /// "Let others transcribe my voice" (Settings > On-device AI).
 pub const TRANSCRIBE_ME: AzString = AzString::from_const_str("__azmeet_transcribe_me");
 

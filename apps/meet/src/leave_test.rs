@@ -1,0 +1,129 @@
+//! What a call leaves behind when it ends, and what a room keeps while it is not on the screen: no device goes on, no text goes to
+//! another room, no message that had not left is lost.
+
+use super::*;
+
+const BEN: &str = "a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7a0b1c2d3e4f5a6b7";
+
+fn state() -> MeetState {
+    let mut s = MeetState::new("Ada", make_kit());
+    s.room = Some(RoomSession::new(String::new(), rooms::Relay::Default));
+    s
+}
+
+/// `s` in a meeting with every switch on.
+fn everything_on(s: &mut MeetState) {
+    if let Some(room) = s.room.as_mut() {
+        room.stage = Stage::InRoom;
+        room.room_id = String::from("the-room");
+    }
+    s.mic_on = true;
+    s.cam_on = true;
+    s.screen_on = true;
+    s.deafened = true;
+}
+
+fn all_off(s: &MeetState) -> bool {
+    !s.mic_on && !s.cam_on && !s.screen_on && !s.deafened
+}
+
+#[test]
+fn leaving_a_call_closes_the_devices_and_ends_the_screen_share() {
+    let mut s = state();
+    everything_on(&mut s);
+    let _ = leave_meeting(&mut s);
+    assert!(all_off(&s), "the next meeting does not start with this one's screen share");
+    assert_eq!(s.room.as_ref().map(|room| room.stage), Some(Stage::Start));
+}
+
+#[test]
+fn a_meeting_that_is_gone_closes_the_devices_when_nobody_is_connected() {
+    let mut s = state();
+    everything_on(&mut s);
+    meeting_gone(&mut s);
+    assert!(all_off(&s));
+    assert_eq!(s.notice, Text::key("azmeet-meeting-ended"));
+}
+
+#[test]
+fn a_meeting_that_is_gone_goes_on_with_who_is_connected() {
+    let mut s = state();
+    everything_on(&mut s);
+    s.remotes.push(Remote::new(3, String::from(BEN)));
+    meeting_gone(&mut s);
+    assert!(s.mic_on && s.screen_on);
+    assert_eq!(s.room.as_ref().map(|room| room.stage), Some(Stage::Ended));
+}
+
+#[test]
+fn a_refused_microphone_is_told_to_the_others_as_muted() {
+    let mut s = state();
+    s.mic_on = true;
+    assert!(!my_state(&s).muted);
+    s.mic_denied = true;
+    assert!(my_state(&s).muted, "nobody hears this side");
+    s.tone_mic = true;
+    assert!(!my_state(&s).muted, "the test tone needs no permission");
+}
+
+#[test]
+fn a_half_typed_message_stays_with_its_room() {
+    let mut s = state();
+    s.open_room = Some(String::from("a"));
+    assert_eq!(chat_field_change(&mut s).as_deref(), Some(""));
+    keep_chat_draft(&mut s, "for room a");
+    assert_eq!(chat_field_change(&mut s), None, "the same room: the field is left alone");
+    s.open_room = Some(String::from("b"));
+    assert_eq!(chat_draft(&s), "");
+    assert_eq!(chat_field_change(&mut s).as_deref(), Some(""), "the field is emptied for room b");
+    s.open_room = Some(String::from("a"));
+    assert_eq!(chat_field_change(&mut s).as_deref(), Some("for room a"));
+    s.open_room = None;
+    keep_chat_draft(&mut s, "nowhere");
+    assert_eq!(s.chat_drafts.len(), 1);
+}
+
+#[test]
+fn a_message_that_had_not_left_goes_out_after_a_restart_and_a_sent_one_does_not_go_twice() {
+    let message = |id: &str| chatroom::RoomMessage {
+        id: id.to_string(),
+        seq: None,
+        sender: String::from("me"),
+        name: String::from("Ada"),
+        text: format!("text of {id}"),
+        ts: 1,
+        mine: true,
+    };
+    let mut room = chatroom::ChatRoom::new("", "the-room", "", chatroom::RoomKind::Chat, None, "Ada");
+    room.state = chatroom::Membership::Member;
+    let unsent: BTreeSet<String> = [String::from("waiting")].into();
+    restore_chat(&mut room, vec![message("sent"), message("waiting")], &unsent);
+    assert_eq!(room.messages().len(), 2);
+    assert!(room.is_waiting("waiting"));
+    assert!(!room.is_waiting("sent"));
+}
+
+#[test]
+fn a_meeting_in_the_past_is_not_scheduled() {
+    let _words = crate::l10n::in_english();
+    assert_eq!(schedule_times("2001-01-01 10:00", "60"), Err(t("azmeet-schedule-past")));
+    assert!(schedule_times("2090-01-01 10:00", "60").is_ok());
+}
+
+#[test]
+fn the_settings_over_a_call_keep_its_devices_and_open_none_outside_one() {
+    let _words = crate::l10n::in_english();
+    let mut s = state();
+    kit::open_settings(&s.kit, None);
+    s.mic_on = true;
+    s.cam_on = true;
+    let app = RefAny::new(());
+    assert!(ui::media_behind(&snapshot(&s), &app).is_empty(), "no call: the settings open no device");
+    everything_on(&mut s);
+    assert_eq!(ui::media_behind(&snapshot(&s), &app).len(), 3, "the microphone, the camera, the screen share");
+    s.mic_on = false;
+    s.screen_on = false;
+    assert_eq!(ui::media_behind(&snapshot(&s), &app).len(), 1);
+    kit::close_settings(&s.kit);
+    assert!(ui::media_behind(&snapshot(&s), &app).is_empty(), "the call's own screen has them");
+}

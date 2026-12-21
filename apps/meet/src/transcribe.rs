@@ -133,7 +133,14 @@ pub(crate) struct Transcription {
     told: bool,
     /// When the streams were looked at last (`now_ms` of the call).
     polled_at: u64,
+    /// The last lines, for the captions over the tiles: who, what, when they came.
+    captions: std::collections::VecDeque<(String, String, std::time::Instant)>,
 }
+
+/// How many lines the captions show, how long a line stays, and its length at most (the end is kept).
+const CAPTIONS: usize = 3;
+const CAPTION_SECS: u64 = 9;
+const CAPTION_CHARS: usize = 240;
 
 impl Default for Transcription {
     fn default() -> Self {
@@ -165,7 +172,27 @@ impl Transcription {
             left: false,
             told: false,
             polled_at: 0,
+            captions: std::collections::VecDeque::new(),
         }
+    }
+
+    /// The last lines that are still worth reading: who, what.
+    #[must_use]
+    pub(crate) fn captions(&self) -> Vec<(String, String)> {
+        self.captions
+            .iter()
+            .filter(|(_, _, at)| at.elapsed().as_secs() < CAPTION_SECS)
+            .map(|(who, said, _)| (who.clone(), said.clone()))
+            .collect()
+    }
+
+    /// `who` said `text`: a line of the captions.
+    pub(crate) fn caption(&mut self, who: &str, text: &str) {
+        while self.captions.len() >= CAPTIONS {
+            self.captions.pop_front();
+        }
+        let skip = text.chars().count().saturating_sub(CAPTION_CHARS);
+        self.captions.push_back((who.to_string(), text.chars().skip(skip).collect(), std::time::Instant::now()));
     }
 
     #[must_use]
@@ -490,6 +517,7 @@ impl Transcription {
 
     /// One utterance becomes a line of the file, when there is room. True when a line was added.
     pub(crate) fn take_said(&mut self, said: &Said) -> bool {
+        self.caption(&said.source, &said.text);
         let began_us = said.started_unix_ms.saturating_sub(self.zero_unix_ms).saturating_mul(1000);
         let t0_us = self.offset_us + began_us + u64::from(said.first_ms) * 1000;
         let t1_us = if said.last_ms > said.first_ms {
@@ -832,7 +860,7 @@ pub(crate) fn earlier_read(s: &mut MeetState, meeting: &str, transcript: Option<
 
 // ==== The window's callbacks ====
 
-/// The button of the call bar and of the Preview: this device starts writing the transcript of the call, or stops.
+/// The button of the bar and of the tools panel: this device starts writing the transcript of the call, or stops.
 pub(crate) extern "C" fn on_toggle(mut data: RefAny, _info: CallbackInfo) -> Update {
     let Some(mut guard) = data.downcast_mut::<MeetState>() else {
         return Update::DoNothing;

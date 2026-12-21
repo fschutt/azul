@@ -103,7 +103,6 @@ had to cover.
 | AzChat | Requests, channels, direct messages (folding), unread counts | 2 | Backup badge, unread badge | Help |
 | AzContacts | 2 folding sections with counts | 4, with state | Duplicates badge | |
 | AzCalendar | Calendars with a check box and a colour | yes | | Header slot: the date navigator. A wider column. Long press. |
-| AzMeet | Rooms and people with presence pies and tooltips | with state | Link and battery pies | Help opens the settings |
 | AzNotes | Notebook tree, tags, pages | yes | Save pie | Row toggled, menu, long press |
 | AzTasks | Smart lists, lists, tags; tints; a quiet "New list" row | with state | | Rows accept drops |
 | AzWriter, AzSheets, AzShow | Open documents (`docs_ui::documents_plan`), then outline, sheets or slides | Formatting, in groups, with swatches | Save state on the document's row | Tools zone and rail |

@@ -25,32 +25,14 @@ fn a_window_is_a_phones_on_a_touch_platform_under_600_dp_or_when_asked() {
 }
 
 #[test]
-fn the_sidebar_starts_as_the_rail_on_a_phone_and_open_on_a_desktop() {
-    assert_eq!(initial_sidebar(FormFactor::Phone, true), SidebarState::Rail);
-    assert_eq!(initial_sidebar(FormFactor::Desktop, false), SidebarState::Expanded);
-    assert_eq!(initial_sidebar(FormFactor::Auto, false), SidebarState::Expanded);
-    // a touch platform whose width is not known yet starts as a phone does
-    assert_eq!(initial_sidebar(FormFactor::Auto, true), SidebarState::Rail);
-}
-
-#[test]
-fn choosing_a_room_closes_a_phones_drawer_and_leaves_a_desktops_sidebar_open() {
-    assert_eq!(after_choice(SidebarState::Expanded, true), SidebarState::Rail);
-    assert_eq!(after_choice(SidebarState::Expanded, false), SidebarState::Expanded);
-    assert_eq!(after_choice(SidebarState::Rail, true), SidebarState::Rail);
-}
-
-#[test]
-fn back_folds_the_drawer_first_then_leads_one_screen_back_and_only_on_a_phone() {
-    // a desktop's Escape is the text field's
-    for screen in [UiScreen::Room, UiScreen::Waiting, UiScreen::Direct, UiScreen::Lobby] {
+fn back_shuts_what_lies_over_the_call_first_then_leads_one_screen_back_and_only_on_a_phone() {
+    // a desktop's Escape is the text field's, but for an open menu
+    for screen in [UiScreen::Room, UiScreen::Waiting, UiScreen::Direct, UiScreen::Lobby, UiScreen::Call] {
         assert_eq!(back_step_of(false, false, screen), None);
-        assert_eq!(back_step_of(false, true, screen), None);
     }
-    // the drawer goes before any screen
-    assert_eq!(back_step_of(true, true, UiScreen::Room), Some(BackStep::Drawer));
-    assert_eq!(back_step_of(true, true, UiScreen::Call), Some(BackStep::Drawer));
-    // then a room's view, the waiting room and the direct-call page lead back
+    assert_eq!(back_step_of(false, true, UiScreen::Call), Some(BackStep::Sheet));
+    assert_eq!(back_step_of(true, true, UiScreen::Call), Some(BackStep::Sheet));
+    // a room's page, the lobby and the direct-call page lead back
     assert_eq!(back_step_of(true, false, UiScreen::Room), Some(BackStep::Room));
     assert_eq!(back_step_of(true, false, UiScreen::Waiting), Some(BackStep::Waiting));
     assert_eq!(back_step_of(true, false, UiScreen::Direct), Some(BackStep::Direct));

@@ -186,6 +186,7 @@ pub(crate) fn report(s: &MeetState) -> serde_json::Value {
             "frames_received": link.as_ref().map(|l| l.frames_received),
             "muted": r.state.map(|st| st.muted),
             "deafened": r.state.map(|st| st.deafened),
+            "hand": r.state.map(|st| st.hand),
             "sends_audio": r.sync.as_ref().map(|y| y.sends_audio),
             "sends_camera": r.sync.as_ref().map(|y| y.sends_camera),
             "audio_frames": proof.map(|p| p.audio_frames),

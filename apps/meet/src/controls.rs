@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// What the Preview shows in a call (the View tab's buttons): the chat, the people or the statistics.
+/// What the panel at the side of a call shows.
 /// Opening the chat reads it; opening the statistics shows them as they are now.
 pub(crate) fn set_panel(s: &mut MeetState, panel: SidePanel) {
     s.panel = panel;
@@ -19,6 +19,33 @@ pub(crate) fn set_panel(s: &mut MeetState, panel: SidePanel) {
     }
 }
 
+/// What is typed for the room on the screen and not sent yet.
+pub(crate) fn chat_draft(s: &MeetState) -> String {
+    active_room_id(s).and_then(|id| s.chat_drafts.get(&id).cloned()).unwrap_or_default()
+}
+
+/// Keeps what is typed with the room on the screen: another room's field never holds it.
+pub(crate) fn keep_chat_draft(s: &mut MeetState, text: &str) {
+    let Some(id) = active_room_id(s) else {
+        return;
+    };
+    if text.is_empty() {
+        s.chat_drafts.remove(&id);
+    } else {
+        s.chat_drafts.insert(id, text.to_string());
+    }
+}
+
+/// Another room is on the screen than the one whose draft the live field holds: the draft to set the field to.
+pub(crate) fn chat_field_change(s: &mut MeetState) -> Option<String> {
+    let room = active_room_id(s);
+    if room == s.chat_field_room {
+        return None;
+    }
+    s.chat_field_room = room;
+    Some(chat_draft(s))
+}
+
 /// The chat field as typed.
 pub(crate) extern "C" fn on_chat_text(
     mut data: RefAny,
@@ -26,7 +53,7 @@ pub(crate) extern "C" fn on_chat_text(
     state: TextInputState,
 ) -> OnTextInputReturn {
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
-        s.chat_draft = state.get_text().as_str().to_string();
+        keep_chat_draft(&mut s, state.get_text().as_str());
     }
     OnTextInputReturn {
         update: Update::DoNothing,
@@ -63,7 +90,7 @@ pub(crate) extern "C" fn on_chat_key(
 pub(crate) extern "C" fn on_chat_send(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let text = data
         .downcast_ref::<MeetState>()
-        .map(|s| s.chat_draft.clone())
+        .map(|s| chat_draft(&s))
         .unwrap_or_default();
     let field = info.get_previous_sibling(info.get_hit_node()).into_option();
     send_draft(&mut data, &mut info, field, &text)
@@ -72,7 +99,7 @@ pub(crate) extern "C" fn on_chat_send(mut data: RefAny, mut info: CallbackInfo) 
 /// The chat field lost the focus: the draft as the field holds it (deletions included).
 pub(crate) extern "C" fn on_chat_blur(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> Update {
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
-        s.chat_draft = state.get_text().as_str().to_string();
+        keep_chat_draft(&mut s, state.get_text().as_str());
     }
     Update::DoNothing
 }
@@ -92,7 +119,7 @@ pub(crate) fn send_draft(
     if !send_chat(s, text) {
         return Update::DoNothing;
     }
-    s.chat_draft.clear();
+    keep_chat_draft(s, "");
     flush_files(s, info);
     // Re-rendering the field with an empty draft is not enough: what the user typed outranks
     // the DOM until the app SETS the text.
@@ -250,6 +277,20 @@ pub(crate) extern "C" fn on_join_muted(
     Update::DoNothing
 }
 
+/// "Notifications": calls, people asking to join and messages while the window is behind another; remembered.
+pub(crate) extern "C" fn on_notifications(mut data: RefAny, mut info: CallbackInfo, state: CheckBoxState) -> Update {
+    if let Some(mut guard) = data.downcast_mut::<MeetState>() {
+        let s = &mut *guard;
+        s.notifications = state.checked;
+        remember(s, |prefs| prefs.notifications = state.checked);
+        save_prefs(s, &mut info);
+        if state.checked {
+            info.request_notification_permission();
+        }
+    }
+    Update::DoNothing
+}
+
 /// "Join with the camera off": how the waiting room's switch starts; remembered.
 pub(crate) extern "C" fn on_join_camera_off(
     mut data: RefAny,
@@ -274,9 +315,27 @@ pub(crate) fn mode_option(index: usize) -> OptionDarkLightMode {
     }
 }
 
+/// The letter of the keys the table of the shortcuts names.
+fn letter_of(key: VirtualKeyCode) -> Option<char> {
+    Some(match key {
+        VirtualKeyCode::C => 'C',
+        VirtualKeyCode::D => 'D',
+        VirtualKeyCode::E => 'E',
+        VirtualKeyCode::G => 'G',
+        VirtualKeyCode::H => 'H',
+        VirtualKeyCode::I => 'I',
+        VirtualKeyCode::O => 'O',
+        VirtualKeyCode::P => 'P',
+        VirtualKeyCode::Q => 'Q',
+        VirtualKeyCode::R => 'R',
+        VirtualKeyCode::S => 'S',
+        VirtualKeyCode::T => 'T',
+        _ => return None,
+    })
+}
+
 /// The window's keys: the kit's first (Mod+, the settings, F1 the shortcuts, Escape closes
-/// them), then AzMeet's (`keys::SHORTCUTS`, the rule in `keys::command_for`): Ctrl / Cmd + D the
-/// microphone, Ctrl / Cmd + E the camera.
+/// them), then AzMeet's (`keys::SHORTCUTS`, the rule in `keys::command_for`).
 pub(crate) extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let kit_ref = data.downcast_ref::<MeetState>().map(|s| s.kit.clone());
     if let Some(update) = kit_ref.and_then(|k| kit::handle_key(&k, &mut info)) {
@@ -291,11 +350,13 @@ pub(crate) extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Upd
         if let Some(step) = crate::ui_frame::back_step(&mut data) {
             info.prevent_default();
             return match step {
-                crate::ui_frame::BackStep::Drawer => {
-                    if let Some(mut s) = data.downcast_mut::<MeetState>() {
-                        s.sidebar = azul::widgets::SidebarState::Rail;
+                crate::ui_frame::BackStep::Sheet => {
+                    let menu = data.downcast_ref::<MeetState>().is_some_and(|s| s.call.popup.is_some());
+                    if menu {
+                        call_ui::on_shut_menu(data, info)
+                    } else {
+                        call_ui::on_shut_panel(data, info)
                     }
-                    Update::RefreshDom
                 }
                 crate::ui_frame::BackStep::Room => on_room_back(data, info),
                 crate::ui_frame::BackStep::Waiting => on_waiting_back(data, info),
@@ -303,14 +364,27 @@ pub(crate) extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Upd
             };
         }
     }
-    let key = match pressed {
-        Some(VirtualKeyCode::D) => keys::Key::D,
-        Some(VirtualKeyCode::E) => keys::Key::E,
-        _ => keys::Key::Other,
+    let modifiers = info.get_key_modifiers();
+    let Some(command) = pressed
+        .and_then(letter_of)
+        .and_then(|letter| keys::command_for(letter, modifiers.primary_down(), modifiers.shift))
+    else {
+        return Update::DoNothing;
     };
-    match keys::command_for(key, info.get_key_modifiers().primary_down()) {
-        Some(keys::Command::ToggleMic) => mic_toggle(data, info),
-        Some(keys::Command::ToggleCamera) => cam_toggle(data, info),
-        None => Update::DoNothing,
+    let in_call = data.downcast_ref::<MeetState>().is_some_and(|s| ui_screen(&s) == ui::UiScreen::Call);
+    match command {
+        keys::Command::ToggleMic => mic_toggle(data, info),
+        keys::Command::ToggleCamera => cam_toggle(data, info),
+        _ if !in_call => Update::DoNothing,
+        keys::Command::ToggleShare => call_ui::on_share(data, info),
+        keys::Command::Reactions => call_ui::on_react_menu(data, info),
+        keys::Command::ToggleCaptions => transcribe::on_toggle(data, info),
+        keys::Command::ToggleHand => call_ui::on_hand(data, info),
+        keys::Command::ToggleView => view_toggle(data, info),
+        keys::Command::Chat => call_ui::on_chat_panel(data, info),
+        keys::Command::People => call_ui::on_people_panel(data, info),
+        keys::Command::Tools => call_ui::on_tools_panel(data, info),
+        keys::Command::Details => call_ui::on_details(data, info),
+        keys::Command::Leave => on_leave(data, info),
     }
 }

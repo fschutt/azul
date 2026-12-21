@@ -224,7 +224,8 @@ try {
   for (let attempt = 1; attempt <= 3 && !recovered; attempt++) {
     const before = await until("Ada's video line before the drop", () => videoFrom(debugA, 'Ben'));
     const sentBefore = await until("Ben's sending line before the drop", () => sending(debugB));
-    await click(run, debugB, 'Drop a video packet');
+    await click(run, debugB, '#__azmeet_more');
+    await click(run, debugB, '#__azmeet_drop');
     const gap = await within(15000, async () => {
       const v = await videoFrom(debugA, 'Ben', 'camera', before.height);
       return v && v.gaps > before.gaps ? v : null;
@@ -270,7 +271,7 @@ try {
   }
 
   // Mute: Ben's state reaches Ada as a control message.
-  await click(run, debugB, 'Mute');
+  await click(run, debugB, '#__azmeet_mic');
   await until("Ada's window to show Ben as muted", async () => {
     const row = await personRow(debugA, 'Ben');
     return row?.trim() === 'Ben · connected · muted';
@@ -278,7 +279,7 @@ try {
   log("Ada's window shows Ben · connected · muted");
 
   // Leave: Ben is back on the start screen and gone from the room at once.
-  await click(run, debugB, 'Leave');
+  await click(run, debugB, '#__azmeet_leave');
   await until("Ben's window to return to the start screen", async () => {
     const shown = await texts(debugB);
     return shown.some((t) => t.includes('New meeting')) && shown.some((t) => t.includes('You left the meeting'));

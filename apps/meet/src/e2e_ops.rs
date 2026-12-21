@@ -13,15 +13,16 @@
 //! - `azmeet_demo_call` `{"room": "release-night"}`: the call screen of that room with Anna and Bernd
 //!   as participants (their tiles show their initials: no stream arrives), their connections direct
 //!   (the status slot's link pie), nothing announced, no endpoint bound.
-//! - `azmeet_sheet` `{"for": "file" | "room" | "none"}`: the phone's action sheet (File's items, or the
-//!   open room's).
-//! - `azmeet_panel` `{"panel": "chat" | "people" | "statistics" | "closed"}`: what the Preview shows in
-//!   a call (the View tab's buttons, which sit under the sidebar's own "People" for a text search).
+//! - `azmeet_form` `{"form": "phone" | "desktop" | "auto"}`: the layout the window has, so that one computer shows both.
+//! - `azmeet_panel` `{"panel": "chat" | "people" | "tools" | "statistics" | "closed"}`: the panel at the side of a call.
+//! - `azmeet_stage`: what goes on in the demo call, every field optional: `people` (that many others), `cameras` (names, or "all":
+//!   made-up pictures), `screen` (who shares), `speaking`, `muted`, `hands` (names; "me" is this side), `pinned` (a name, or ""),
+//!   `view` ("speaker" | "gallery"), `menu` ("mic" | "camera" | "share" | "react" | "more" | "details" | "none"), `react` (`[name,
+//!   kind]`), `captions` (`[[name, text]]`), `knock` (a name), `denied` (devices the system refuses), `idle` (the controls faded),
+//!   `scheduling` and `facts` (the start page's form, a room's facts).
 //! - `azmeet_reset`: back to the state of a start for the next scenario test, one process running a
-//!   whole file: the call left, no room open, no settings, no direct-call page, no sheet, the first
-//!   tab, the chat in the Preview, the sidebar as a start has it (the sample rooms stay).
-//! - `azmeet_tab` `{"index": 0..3}`: shows a tab of the ribbon (File, Home, Call, View): the tab
-//!   strip's words are icons on a phone, and a scenario names a tab by its place, not by its looks.
+//!   whole file: the call left, no room open, no settings, no direct-call page, no panel
+//!   and no menu (the sample rooms and the form stay).
 //! - `azmeet_call_report`: what this participant saw of the call, as JSON (`call_proof.rs`): who is
 //!   connected and over which path, the pictures and the audio of each origin (count, size, pitch,
 //!   level), mute and camera state, the bytes of each connection, and when each first happened. A
@@ -42,25 +43,29 @@ use azul::error::CustomE2eOpResult;
 pub const OP_LOAD_SAMPLE: &str = "azmeet_load_sample";
 pub const OP_OPEN_ROOM: &str = "azmeet_open_room";
 pub const OP_DEMO_CALL: &str = "azmeet_demo_call";
-pub const OP_SHEET: &str = "azmeet_sheet";
-pub const OP_TAB: &str = "azmeet_tab";
+pub const OP_FORM: &str = "azmeet_form";
+pub const OP_STAGE: &str = "azmeet_stage";
 pub const OP_PANEL: &str = "azmeet_panel";
 pub const OP_RESET: &str = "azmeet_reset";
 pub const OP_CALL_REPORT: &str = "azmeet_call_report";
 pub const OP_TRANSCRIPT: &str = "azmeet_transcript";
 pub const OP_WRITE_NOTES: &str = "azmeet_write_notes";
 
-/// How many tabs the ribbon has: File, Home, Call, View.
-pub(crate) const TAB_COUNT: u64 = 4;
+/// The most others `azmeet_stage` puts into the demo call.
+const MAX_PEOPLE: usize = 60;
+
+/// The names of the others in the demo call: the sample room's own, then more.
+static NAMES: [&str; 16] =
+    ["Anna", "Bernd", "Carla", "Dario", "Elif", "Farid", "Greta", "Hugo", "Ines", "Jonas", "Kira", "Luis", "Mona", "Nils", "Olga", "Paul"];
 
 /// The ops and what `list_app_ops` says of them.
 static OPS: [(&str, &str); 10] = [
     (OP_LOAD_SAMPLE, "put five sample rooms (two meetings and three chat rooms, with made-up people and messages) into the rooms of this device"),
     (OP_OPEN_ROOM, "open a room's view: {\"room\": \"release-night|design|support|none\", \"live\": false}"),
     (OP_DEMO_CALL, "show the call screen of a sample room with its people as participants: {\"room\": \"release-night\"}"),
-    (OP_SHEET, "open the phone's action sheet: {\"for\": \"file|room|none\"}"),
-    (OP_TAB, "show a tab of the ribbon: {\"index\": 0|1|2|3} (File, Home, Call, View)"),
-    (OP_PANEL, "what the Preview shows in a call: {\"panel\": \"chat|people|statistics|closed\"}"),
+    (OP_FORM, "the layout the window has: {\"form\": \"phone|desktop|auto\"}"),
+    (OP_STAGE, "what goes on in the demo call: {\"people\": 6, \"cameras\": [\"Anna\"], \"screen\": \"Bernd\", \"speaking\": [], \"muted\": [], \"hands\": [], \"pinned\": \"\", \"menu\": \"more\", \"react\": [\"Anna\", 0], \"captions\": [[\"Anna\", \"Hello\"]], \"knock\": \"Cleo\", \"denied\": [\"microphone\"], \"idle\": false}"),
+    (OP_PANEL, "the panel at the side of a call: {\"panel\": \"chat|people|tools|statistics|closed\"}"),
     (OP_RESET, "leave the call, the room, the settings and the sheet: the state of a start (the sample rooms stay)"),
     (OP_CALL_REPORT, "what this participant saw of the call: the peers, their pictures and audio, mute and camera state, bytes and times (read only)"),
     (OP_TRANSCRIPT, "the transcript of the demo call as the window shows it: {\"agreed\": [\"Anna\"], \"me\": false, \"writing\": true, \"problem\": false}"),
@@ -210,9 +215,8 @@ fn failed(why: &str) -> CustomE2eOpResult {
     answer(&serde_json::json!({ "success": false, "error": why }))
 }
 
-/// The state of a start, for the next test of a scenario file (they run in one process): no call, no
-/// room open, no settings, no direct-call page, no sheet, the first tab, the chat in the Preview, the
-/// sidebar and the Preview as a start has them. The rooms stay.
+/// The state of a start, for the next test of a scenario file (they run in one process): no call, no room open, no settings, no
+/// direct-call page, no panel, no menu. The rooms and the form stay.
 fn reset(s: &mut MeetState) {
     if let Some(room) = s.room.as_mut() {
         room.stage = Stage::Start;
@@ -224,13 +228,26 @@ fn reset(s: &mut MeetState) {
         room.peers.clear();
     }
     s.remotes.clear();
+    for chat in s.chats.values_mut() {
+        chat.sample_knock("sample-knock", "");
+    }
     s.open_room = None;
     s.direct.open = false;
     azul_appkit::ui::close_settings(&s.kit);
-    s.sheet = None;
-    s.panel = SidePanel::Chat;
-    s.ribbon_tab = 0;
-    s.show_preview = true;
+    s.call.leave();
+    s.call.corner = None;
+    s.call.scheduling = false;
+    s.call.facts = None;
+    s.call.codes = false;
+    s.call.leaving = false;
+    s.call.refused.clear();
+    s.panel = SidePanel::Closed;
+    s.view = ViewMode::Grid;
+    s.mic_on = false;
+    s.cam_on = false;
+    s.deafened = false;
+    s.camera_denied = false;
+    s.mic_denied = false;
     s.room_copied = false;
     s.notice = Text::default();
     s.asked_link = None;
@@ -238,7 +255,6 @@ fn reset(s: &mut MeetState) {
     s.transcribe_me = false;
     s.transcribe_answers = transcribe::Answers::default();
     s.notes.clear();
-    s.sidebar = ui_frame::initial_sidebar(s.form, ui_frame::touch_platform());
 }
 
 /// The transcript of the demo call as the window shows it: the people called `agreed` let the others transcribe their voice, this
@@ -268,6 +284,7 @@ fn panel_of(name: &str) -> Option<SidePanel> {
     match name {
         "chat" => Some(SidePanel::Chat),
         "people" => Some(SidePanel::People),
+        "tools" => Some(SidePanel::Tools),
         "statistics" => Some(SidePanel::Statistics),
         "closed" => Some(SidePanel::Closed),
         _ => None,
@@ -290,14 +307,23 @@ fn load_sample(s: &mut MeetState) -> Option<usize> {
         }
         let mut members: Vec<(&str, &str)> = vec![(me.as_str(), s.name.as_str())];
         members.extend(sample.people.iter().copied());
-        let chat = chatroom::ChatRoom::sample(sample.id, sample.code, sample.kind, &me, &members, sample.lines, sample.unread);
+        let next = (sample.kind == chatroom::RoomKind::Meeting).then(|| {
+            let quarter = (wall_ms() / 900_000 + 2) * 900;
+            let starts = quarter + if order == 0 { 0 } else { 86_400 };
+            (starts, starts + 2_700)
+        });
+        let mut chat = chatroom::ChatRoom::sample(sample.id, sample.code, sample.kind, &me, &members, sample.lines, sample.unread);
+        // the talk of the last hour: a message every four minutes, the newest a moment ago
+        let (now, count) = (wall_ms(), sample.lines.len() as u64);
+        chat.sample_times((0..count).map(|n| now.saturating_sub((count - n) * 240_000)));
         s.index.upsert(roomlist::RoomEntry {
             room: sample.id.to_string(),
             code: sample.code.to_string(),
             kind: sample.kind.as_str().to_string(),
             server: String::new(),
-            starts_at: None,
-            ends_at: None,
+            // the first meeting is in a while, the other tomorrow: what the start page lists first
+            starts_at: next.map(|(starts, _)| starts),
+            ends_at: next.map(|(_, ends)| ends),
             device: me.clone(),
             invite: None,
             member: true,
@@ -366,6 +392,163 @@ fn demo_call(s: &mut MeetState, sample: &SampleRoom) -> bool {
     true
 }
 
+/// The names an argument lists; "all" is everyone in the call.
+fn names_in(s: &MeetState, args: &serde_json::Value, key: &str) -> Option<Vec<String>> {
+    let value = args.get(key)?;
+    if value.as_str() == Some("all") {
+        return Some(s.remotes.iter().map(|r| remote_name(s, &r.node_id)).collect());
+    }
+    Some(value.as_array()?.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+}
+
+/// Fills the demo call up to `count` others.
+fn fill(s: &mut MeetState, count: usize) {
+    let count = count.min(MAX_PEOPLE);
+    let Some(room) = s.room.as_mut() else {
+        return;
+    };
+    room.peers.truncate(count);
+    while room.peers.len() < count {
+        let i = room.peers.len();
+        let round = i / NAMES.len();
+        let name = NAMES[i % NAMES.len()];
+        room.peers.push(rooms::PeerRecord {
+            node_id: format!("node-more-{i}"),
+            ticket: String::new(),
+            name: if round == 0 { name.to_string() } else { format!("{name} {}", round + 1) },
+            device: Some(format!("sample-more-{i}")),
+            sig: None,
+            chat_only: false,
+        });
+    }
+    let nodes: Vec<String> = room.peers.iter().map(|p| p.node_id.clone()).collect();
+    s.remotes.truncate(count);
+    for (i, node) in nodes.into_iter().enumerate().skip(s.remotes.len()) {
+        let mut remote = Remote::new(i as u64 + 1, node);
+        remote.path = Some((true, 24.0));
+        s.remotes.push(remote);
+    }
+}
+
+/// What goes on in the demo call, as `args` has it (the module's words name the fields); how many others are in it.
+fn stage(s: &mut MeetState, args: &serde_json::Value) -> Result<usize, &'static str> {
+    let word = |key: &str| args.get(key).and_then(serde_json::Value::as_str);
+    if let Some(count) = args.get("people").and_then(serde_json::Value::as_u64) {
+        fill(s, usize::try_from(count).unwrap_or(MAX_PEOPLE));
+    }
+    let of = |s: &MeetState, name: &str| {
+        if name == "me" {
+            return Some(s.me);
+        }
+        s.remotes.iter().find(|r| remote_name(s, &r.node_id) == name).map(|r| r.key)
+    };
+    let key_of = |s: &MeetState, name: &str| of(s, name).ok_or("nobody of that name is in the call");
+    if let Some(names) = names_in(s, args, "cameras") {
+        s.call.staged.pictures.retain(|tile, _| tile.kind == tiles::TileKind::Screen);
+        for (i, name) in names.iter().enumerate() {
+            let key = key_of(s, name)?;
+            if let Some(picture) = sample_picture::camera(i) {
+                s.call.staged.pictures.insert(call_ui::camera_of(key), picture);
+            }
+        }
+    }
+    if let Some(name) = word("screen") {
+        s.call.staged.pictures.retain(|tile, _| tile.kind == tiles::TileKind::Camera);
+        for r in &mut s.remotes {
+            r.sync = None;
+        }
+        if !name.is_empty() {
+            let key = key_of(s, name)?;
+            if let Some(r) = s.remotes.iter_mut().find(|r| r.key == key) {
+                r.sync = Some(routes::Sync { sends_screen: true, ..routes::Sync::default() });
+            }
+            if let Some(picture) = sample_picture::screen() {
+                s.call.staged.pictures.insert(tiles::Tile { key, kind: tiles::TileKind::Screen }, picture);
+            }
+        }
+    }
+    if let Some(names) = names_in(s, args, "speaking") {
+        let keys = names.iter().map(|n| key_of(s, n)).collect::<Result<BTreeSet<u64>, _>>()?;
+        s.call.staged.speaking = keys;
+    }
+    let (muted, hands) = (names_in(s, args, "muted"), names_in(s, args, "hands"));
+    if muted.is_some() || hands.is_some() {
+        let names: Vec<String> = s.remotes.iter().map(|r| remote_name(s, &r.node_id)).collect();
+        for (r, name) in s.remotes.iter_mut().zip(&names) {
+            let mut state = r.state.unwrap_or_default();
+            if let Some(muted) = &muted {
+                state.muted = muted.contains(name);
+            }
+            if let Some(hands) = &hands {
+                state.hand = hands.contains(name);
+            }
+            r.state = Some(state);
+        }
+        if let Some(hands) = &hands {
+            s.call.hand = hands.iter().any(|n| n == "me");
+        }
+    }
+    if let Some(name) = word("pinned") {
+        s.call.pinned = if name.is_empty() { None } else { Some(key_of(s, name)?) };
+    }
+    match word("view") {
+        Some("speaker") => s.view = ViewMode::Speaker,
+        Some("gallery") => s.view = ViewMode::Grid,
+        Some(_) => return Err("a view is speaker or gallery"),
+        None => {}
+    }
+    if let Some(menu) = word("menu") {
+        s.call.popup = match menu {
+            "none" => None,
+            "mic" => Some(call_ui::Popup::Mic),
+            "camera" => Some(call_ui::Popup::Camera),
+            "share" => {
+                s.call.displays = vec![(1, String::from("Screen 1 (2560 \u{d7} 1440)")), (2, String::from("Screen 2 (1920 \u{d7} 1080)"))];
+                Some(call_ui::Popup::Share)
+            }
+            "react" => Some(call_ui::Popup::React),
+            "more" => Some(call_ui::Popup::More),
+            "details" => Some(call_ui::Popup::Details),
+            _ => return Err("a menu is mic, camera, share, react, more, details or none"),
+        };
+    }
+    if let Some(list) = args.get("react").and_then(serde_json::Value::as_array) {
+        let who = list.first().and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
+        let kind = list.get(1).and_then(serde_json::Value::as_u64).and_then(|k| u8::try_from(k).ok()).unwrap_or(0);
+        let now = now_ms(s);
+        if !s.call.react(who, kind, now) {
+            return Err("there is no such reaction");
+        }
+    }
+    if let Some(lines) = args.get("captions").and_then(serde_json::Value::as_array) {
+        s.transcription.show(true, false);
+        for line in lines {
+            let part = |i: usize| line.get(i).and_then(serde_json::Value::as_str).unwrap_or_default();
+            s.transcription.caption(part(0), part(1));
+        }
+    }
+    if let Some(name) = word("knock") {
+        let id = call_room_id(s).or_else(|| s.open_room.clone()).ok_or("no room is open")?;
+        if let Some(chat) = s.chats.get_mut(&id) {
+            chat.sample_knock("sample-knock", name);
+        }
+    }
+    if let Some(list) = names_in(s, args, "denied") {
+        s.mic_denied = list.iter().any(|n| n == "microphone");
+        s.camera_denied = list.iter().any(|n| n == "camera");
+    }
+    if let Some(idle) = args.get("idle").and_then(serde_json::Value::as_bool) {
+        s.call.stage_idle(idle);
+    }
+    if let Some(open) = args.get("scheduling").and_then(serde_json::Value::as_bool) {
+        s.call.scheduling = open;
+    }
+    if let Some(open) = args.get("facts").and_then(serde_json::Value::as_bool) {
+        s.call.facts = Some(open);
+    }
+    Ok(s.remotes.len())
+}
+
 extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, args: AzString) -> CustomE2eOpResult {
     let args: serde_json::Value = serde_json::from_str(args.as_str()).unwrap_or(serde_json::Value::Null);
     let text = |key: &str| args.get(key).and_then(|v| v.as_str()).unwrap_or_default().to_string();
@@ -381,7 +564,9 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             // keyring for nothing, so this op is the person's Unlock for a scenario.
             None => {
                 crate::device_identity::load_identity_with(&mut s, &mut info, true);
-                answer(&serde_json::json!({ "success": true, "pending": true }))
+                // Nothing on the screen changed: no rebuild. One with every attempt kept the window without a page to hear the
+                // keyring's answer, and the op waited for it in vain.
+                return answer(&serde_json::json!({ "success": true, "pending": true }));
             }
         },
         OP_OPEN_ROOM => {
@@ -412,23 +597,16 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
                 _ => failed("there is no such sample room: load the sample first"),
             }
         }
-        OP_SHEET => match text("for").as_str() {
-            "none" => {
-                s.sheet = None;
-                answer(&serde_json::json!({ "success": true }))
+        OP_FORM => match text("form").as_str() {
+            form @ ("phone" | "desktop" | "auto") => {
+                s.form = ui_frame::form_of(Some(form));
+                answer(&serde_json::json!({ "success": true, "form": form }))
             }
-            "file" => {
-                s.sheet = Some(ui::SheetView::File);
-                answer(&serde_json::json!({ "success": true }))
-            }
-            "room" => match s.open_room.clone().or_else(|| sample_of("release-night").map(|r| r.id.to_string())) {
-                Some(id) => {
-                    s.sheet = Some(ui::SheetView::Room(id));
-                    answer(&serde_json::json!({ "success": true }))
-                }
-                None => failed("no room is open"),
-            },
-            _ => failed("a sheet is for file, room or none"),
+            _ => failed("a form is phone, desktop or auto"),
+        },
+        OP_STAGE => match stage(&mut s, &args) {
+            Ok(shown) => answer(&serde_json::json!({ "success": true, "people": shown })),
+            Err(why) => failed(why),
         },
         OP_RESET => {
             reset(&mut s);
@@ -466,14 +644,7 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
                 set_panel(&mut s, panel);
                 answer(&serde_json::json!({ "success": true }))
             }
-            None => failed("a panel is chat, people, statistics or closed"),
-        },
-        OP_TAB => match args.get("index").and_then(serde_json::Value::as_u64) {
-            Some(index) if index < TAB_COUNT => {
-                s.ribbon_tab = index as usize;
-                answer(&serde_json::json!({ "success": true, "index": index }))
-            }
-            _ => failed("a tab is 0 (File), 1 (Home), 2 (Call) or 3 (View)"),
+            None => failed("a panel is chat, people, tools, statistics or closed"),
         },
         _ => {
             return CustomE2eOpResult {

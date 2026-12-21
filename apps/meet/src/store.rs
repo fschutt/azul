@@ -5,7 +5,7 @@
 //! - `meet/settings.json`: azlin-appkit's settings file, which the kit (`azul_appkit::ui::Kit`)
 //!   reads at start and writes - the app theme and mode, and AzMeet's values ([`Prefs`]): the
 //!   meeting server (`server`), the name others see (`name`), the video quality (`quality`), the
-//!   devices (`microphone`, `speaker`, `camera`), `mirror`, `join_muted`, `join_camera_off`;
+//!   devices (`microphone`, `speaker`, `camera`), `mirror`, `join_muted`, `join_camera_off`, `notifications`;
 //! - `meet/rooms.json`: the rooms this device is in (`roomlist.rs`);
 //! - `meet/<meeting>/meeting.json`: the meeting - its key, link, meeting server, when this side
 //!   joined, who was there;
@@ -57,6 +57,8 @@ pub const TRANSCRIBE_ASKED: &str = "transcribe_asked";
 /// The most rooms the list remembers (the newest); a room that fell off is asked again.
 pub const MAX_ASKED: usize = 200;
 pub const JOIN_CAMERA_OFF: &str = "join_camera_off";
+/// The system is told of a direct call, of who asks to join and of messages while the window is behind another.
+pub const NOTIFICATIONS: &str = "notifications";
 /// The recent direct calls, as JSON (`direct.rs`): kept on this device's data, never sent.
 pub const DIRECT_CALLS: &str = "direct_calls";
 /// The longest meeting folder name.
@@ -92,6 +94,8 @@ pub struct Prefs {
     pub join_muted: bool,
     /// A meeting is joined with the camera off: the waiting room's switch starts off.
     pub join_camera_off: bool,
+    /// Calls, people asking to join and messages are system notifications while the window is behind another.
+    pub notifications: bool,
     /// The recent direct calls, as `direct::recents_to_text` writes them; `None`: none yet.
     pub direct_calls: Option<String>,
     /// The others may transcribe this side's voice (the setting "Let others transcribe my voice").
@@ -115,6 +119,7 @@ impl Default for Prefs {
             mirror: true,
             join_muted: false,
             join_camera_off: false,
+            notifications: true,
             direct_calls: None,
             transcribe_me: false,
             transcribe_asked: Vec::new(),
@@ -153,6 +158,7 @@ impl Prefs {
             mirror: settings.get_bool(MIRROR, defaults.mirror),
             join_muted: settings.get_bool(JOIN_MUTED, defaults.join_muted),
             join_camera_off: settings.get_bool(JOIN_CAMERA_OFF, defaults.join_camera_off),
+            notifications: settings.get_bool(NOTIFICATIONS, defaults.notifications),
             direct_calls: text(DIRECT_CALLS),
             transcribe_me: settings.get_bool(TRANSCRIBE_ME, defaults.transcribe_me),
             transcribe_asked: asked_rooms(settings.get(TRANSCRIBE_ASKED).unwrap_or("")),
@@ -181,6 +187,7 @@ impl Prefs {
         settings.set_bool(MIRROR, self.mirror);
         settings.set_bool(JOIN_MUTED, self.join_muted);
         settings.set_bool(JOIN_CAMERA_OFF, self.join_camera_off);
+        settings.set_bool(NOTIFICATIONS, self.notifications);
         settings.set_bool(TRANSCRIBE_ME, self.transcribe_me);
         let asked: Vec<&String> = self.transcribe_asked.iter().rev().take(MAX_ASKED).collect::<Vec<_>>().into_iter().rev().collect();
         if asked.is_empty() {
@@ -262,6 +269,9 @@ struct ChatLine<'a> {
     text: &'a str,
     mine: bool,
     ts: u64,
+    /// This device's message that had not left it: a later visit sends it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    unsent: bool,
 }
 
 /// The chat as `chat.jsonl`: one `{"id", "seq", "name", "text", "mine", "ts"}` object per message,
@@ -269,6 +279,12 @@ struct ChatLine<'a> {
 /// meeting server still has once.
 #[must_use]
 pub fn chat_lines(messages: &[RoomMessage]) -> String {
+    chat_file(messages, |_| false)
+}
+
+/// [`chat_lines`] with the messages that have not left this device marked (`"unsent": true`).
+#[must_use]
+pub fn chat_file(messages: &[RoomMessage], is_unsent: impl Fn(&RoomMessage) -> bool) -> String {
     let mut out = String::new();
     for m in messages {
         let line = ChatLine {
@@ -278,6 +294,7 @@ pub fn chat_lines(messages: &[RoomMessage]) -> String {
             text: &m.text,
             mine: m.mine,
             ts: m.ts,
+            unsent: is_unsent(m),
         };
         if let Ok(json) = serde_json::to_string(&line) {
             out.push_str(&json);
@@ -321,6 +338,23 @@ pub fn parse_chat(text: &str, me: &str) -> Vec<RoomMessage> {
             ts: l.ts,
             mine: l.mine,
         })
+        .collect()
+}
+
+/// The ids of the messages of a `chat.jsonl` that had not left this device when it was written.
+#[must_use]
+pub fn unsent_ids(text: &str) -> std::collections::BTreeSet<String> {
+    #[derive(Deserialize)]
+    struct Line {
+        #[serde(default)]
+        id: String,
+        #[serde(default)]
+        unsent: bool,
+    }
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Line>(line.trim()).ok())
+        .filter(|l| l.unsent && !l.id.is_empty())
+        .map(|l| l.id)
         .collect()
 }
 
@@ -652,6 +686,18 @@ mod tests {
     }
 
     #[test]
+    fn a_message_that_had_not_left_is_marked_in_the_file_and_known_again() {
+        let messages = [message("Ada", "sent", true), message("Ada", "waiting", true)];
+        let text = chat_file(&messages, |m| m.text == "waiting");
+        assert_eq!(text.matches("\"unsent\":true").count(), 1, "{text}");
+        assert!(!chat_lines(&messages).contains("unsent"));
+        assert_eq!(parse_chat(&text, "device-a").len(), 2, "both are listed");
+        let waiting: Vec<String> = unsent_ids(&text).into_iter().collect();
+        assert_eq!(waiting, vec![messages[1].id.clone()]);
+        assert!(unsent_ids("{\"name\":\"Ada\",\"text\":\"hi\",\"mine\":true}\n").is_empty(), "a file from before");
+    }
+
+    #[test]
     fn an_earlier_record_says_who_was_there() {
         let mut record = MeetingRecord {
             meeting: String::from("abc"),
@@ -721,6 +767,7 @@ mod tests {
             mirror: false,
             join_muted: true,
             join_camera_off: true,
+            notifications: false,
             ..Prefs::default()
         };
         let mut settings = AppSettings::default();
