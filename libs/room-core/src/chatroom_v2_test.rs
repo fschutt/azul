@@ -873,12 +873,16 @@ fn a_record_without_a_key_is_given_up_after_three_quiet_answers() {
     // Ben's app has nothing of it on its disk, so the service must keep it.
     ben.room.mark_stored();
     assert_eq!(ben.room.stored(), service.messages[0]["seq"].as_u64().unwrap() - 1);
+    ben.room.mark_stored_to(ben.room.given());
+    assert_eq!(ben.room.stored(), service.messages[0]["seq"].as_u64().unwrap() - 1, "a write on another thread says the same");
     let shown: Vec<bool> = (0..3).map(|_| ben.room.on_watched(&ben.me, 200, None, service.now).shown).collect();
     assert_eq!(shown.iter().filter(|s| **s).count(), 1, "{shown:?}");
     assert!(!ben.room.reads_again());
     assert_eq!(ben.room.before_join(), 1);
     ben.room.mark_stored();
     assert_eq!(ben.room.stored(), ben.room.seen().after);
+    ben.room.mark_stored_to(u64::MAX);
+    assert_eq!(ben.room.stored(), ben.room.seen().after, "never more than it has read");
 }
 
 /// Hands what `from` wrote over a connection to `to`, and the word that it arrived back.
