@@ -1160,6 +1160,10 @@ pub(crate) enum Popup {
         id: u64,
         apply_all: bool,
     },
+    /// Another app saves under the name of a file that is there (`picker`): replace it?
+    PickReplace {
+        key: String,
+    },
     Properties(PropertiesState),
     /// "Move to / Copy to > Choose location": a typed path.
     ChooseLocation {
