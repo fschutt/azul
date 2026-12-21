@@ -6,8 +6,9 @@
 use azul::{
     app::AppLogLevel,
     callbacks::{TextAreaOnTextInputCallbackType, TextInputOnTextInputCallbackType},
-    dom::DomNodeId,
+    dom::{DomNodeId, VirtualKeyCode},
     gesture::{HapticPattern, HapticTarget},
+    misc::Capability,
     option::OptionPixelValue,
     prelude::*,
     str::String as AzString,
@@ -54,6 +55,11 @@ pub extern "C" fn on_act(mut data: RefAny, mut info: CallbackInfo) -> Update {
         Action::PairPaste(_) => Action::PairPaste(clipboard_text(&info)),
         other => other,
     };
+    // the system's page of the local network's permission (a system with no such page: the screen says where to look)
+    if action == Action::OpenSystemSettings {
+        let _opened = info.open_app_settings(Capability::LocalNetwork);
+        return Update::DoNothing;
+    }
     let Some(mut root) = root_ref.downcast_mut::<Root>() else {
         return Update::DoNothing;
     };
@@ -61,6 +67,26 @@ pub extern "C" fn on_act(mut data: RefAny, mut info: CallbackInfo) -> Update {
     if root.wants_connection_for(&action) {
         connect_now(&mut root, &mut info);
     }
+    let now = root.now();
+    if root.perform(now, action) {
+        Update::RefreshDom
+    } else {
+        Update::DoNothing
+    }
+}
+
+/// The phone's Back button (and Escape in the simulator): one step back, where there is one.
+pub extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    if info.get_current_keyboard_state().current_virtual_keycode.into_option() != Some(VirtualKeyCode::Escape) {
+        return Update::DoNothing;
+    }
+    let Some(mut root) = data.downcast_mut::<Root>() else {
+        return Update::DoNothing;
+    };
+    let Some(action) = root.back_action() else {
+        return Update::DoNothing;
+    };
+    info.prevent_default();
     let now = root.now();
     if root.perform(now, action) {
         Update::RefreshDom

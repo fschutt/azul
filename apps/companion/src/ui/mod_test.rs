@@ -714,3 +714,54 @@ fn a_real_connection_that_comes_while_the_demo_is_on_waits_behind_the_pretend_ma
     root.perform(10, Action::LeaveDemo);
     assert_eq!(root.view().session, Session::Searching { attempt: 1 }, "and leaving the demo brings the real connection that came meanwhile");
 }
+
+// ---- the Mac cannot be reached, and the phone's Back
+
+fn lost() -> PhoneView {
+    let mut view = connected();
+    view.session = Session::Lost { mac_name: "Studio Mac".into(), attempt: 1 };
+    view
+}
+
+#[test]
+fn what_needs_the_mac_is_not_said_to_have_worked_while_it_cannot_be_reached() {
+    let (mut root, calls) = root_with(lost());
+    for action in [Action::Button(0), Action::OpenFile("src/lib.rs".into())] {
+        root.ui.toast = None;
+        assert!(root.perform(10, action));
+        assert_eq!(root.ui.toast.as_ref().map(|t| t.0.as_str()), Some("remote-lost"));
+    }
+    assert!(root.ui.opened.is_none());
+    assert!(taken(&calls).is_empty());
+}
+
+#[test]
+fn a_draft_is_not_lost_when_it_cannot_be_saved_or_the_editor_is_left() {
+    let (mut root, calls) = root_with(lost());
+    root.perform(0, Action::EditButtons(None));
+    root.ui.drafts[0] = ("Nicer".into(), "Say this in a friendlier tone.".into());
+    root.ui.editor_dirty = true;
+    assert!(root.perform(10, Action::EditorSave));
+    assert!(taken(&calls).is_empty());
+    assert_eq!(root.ui.screen, Screen::Editor, "the editor stays open");
+    assert!(root.ui.editor_dirty);
+    root.perform(20, Action::Back);
+    root.perform(2_000, Action::EditButtons(None));
+    assert_eq!(root.ui.drafts[0].0, "Nicer", "what was typed is there again");
+}
+
+#[test]
+fn the_phones_back_goes_one_step_back_and_leaves_the_app_only_from_the_first_screen() {
+    let (mut root, _) = root_with(connected());
+    assert_eq!(root.back_action(), None);
+    root.perform(0, Action::Tab(Screen::Files));
+    assert_eq!(root.back_action(), Some(Action::Tab(Screen::Remote)));
+    root.perform(1, Action::OpenSettings);
+    assert_eq!(root.back_action(), Some(Action::Back));
+    root.perform(2, Action::ForgetAsk);
+    assert_eq!(root.back_action(), Some(Action::ForgetNo), "Back never answers Yes");
+    let (mut searching, _) = root_with(PhoneView::new());
+    assert_eq!(searching.back_action(), None);
+    searching.ui.pair_again = true;
+    assert_eq!(searching.back_action(), Some(Action::PairBack));
+}
