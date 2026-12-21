@@ -122,3 +122,27 @@ fn the_data_root_and_the_model_folder_are_0700_under_umask_002() {
         },
     );
 }
+
+/// A folder of an earlier version is open to other users: the start closes it. A root that the user named
+/// is not touched.
+#[cfg(all(unix, feature = "azul"))]
+#[test]
+fn the_folders_of_an_earlier_version_are_closed_and_a_named_root_is_left_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = azul_storage::testing::TempDir::new("kit-own-folders");
+    let mode = |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let (os, home, named) = (dir.path().join("os"), dir.path().join("home"), dir.path().join("named"));
+    for folder in [os.join("Azlin"), home.join(".azlin"), named.clone()] {
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let world = crate::ui::KitWorld { os_data_dir: Some(os.clone()), home: Some(home.clone()), ..Default::default() };
+    assert_eq!(crate::ui::own_folders(&named, &world), [home.join(".azlin")]);
+    for folder in crate::ui::own_folders(&os.join("Azlin"), &world) {
+        azul_storage::durable::close_own_dir(&folder).unwrap();
+        assert_eq!(mode(&folder), 0o700, "{}", folder.display());
+    }
+    assert_eq!(mode(&named), 0o755);
+    assert_eq!(mode(&home), mode(&dir.path().join("os")), "the folder above is not touched");
+    azul_storage::durable::close_own_dir(&dir.path().join("missing")).unwrap();
+}

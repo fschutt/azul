@@ -1045,7 +1045,14 @@ extern "C" fn on_attachment_open(mut data: RefAny, mut info: CallbackInfo) -> Up
         let Some(key) = model::attachment_key(&t.list, &t.id, &a.name) else {
             return;
         };
-        let dir = std::env::temp_dir().join("AzTasks-open").join(&t.id);
+        // the copy waits in a folder of this user alone, not in the temporary folder that every user reads
+        let dir = match azul_storage::scratch::Scratch::new("tasks-open").checked_dir() {
+            Ok(dir) => dir.join(&t.id),
+            Err(e) => {
+                eprintln!("[aztasks] the attachment cannot be opened: {e}");
+                return;
+            }
+        };
         crate::jobs::spawn(info, app, s, crate::jobs::Job::Open { key, dir });
     })
 }
