@@ -1,15 +1,19 @@
-"""Tests of release_key_custody.py. They make keys of their own and never touch the release key or the login keychain.
+"""Tests of release_key_custody.py with keys of their own.
 
-    /usr/bin/python3 -I -B scripts/release_custody/test_release_key_custody.py [--bin FOLDER] [test names]
+    python3 -I -B scripts/release_custody/test_release_key_custody.py --bin FOLDER [test names]
 
-FOLDER holds azlin_sign and azlin_verify (default: where the program looks for them). Needs macOS: the tests run the real
-`security` on a keychain file made here, the real RAM disk, a virtual printer (ippeveprinter) and a pseudo terminal.
+FOLDER holds azlin_sign and azlin_verify (cargo build --release -p azlin-crypto --features os-rng --example azlin_sign --example azlin_verify).
+No test calls `security` or opens a keychain: the four keychain functions, the RAM disk and the check of the place are replaced
+(see `stand_ins`), so the tests run on Linux too. They end programs by signals: run them on a server, not on somebody's desk.
+What only macOS has (the QR code in a picture, the RAM disk, diskutil) runs with --mac; that makes no window and no question.
 """
 
 import contextlib
 import fcntl
 import hashlib
+import http.server
 import importlib.util
+import inspect
 import io
 import os
 import pty
@@ -35,6 +39,7 @@ rk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(rk)
 
 BIN = None
+only_mac = unittest.skipUnless("--mac" in sys.argv, "needs --mac on a Mac")
 ID = "439c71e6e2f854e1f4354a41a7560f9a"
 DATE = "2026-12-21"
 
@@ -55,9 +60,57 @@ def stream(seed):
 
 def made(seed="a", key_id=ID, secret=None):
     draw = stream(seed)
-    secret = bytearray(secret or draw(64))
-    set_id = draw(4)
-    return secret, [rk.Part(n, key_id, set_id, y) for n, y in enumerate(rk.split_secret(secret, draw), 1)]
+    own = draw(64)
+    secret = bytearray(secret or own)
+    return secret, rk.make_parts(secret, key_id, draw)
+
+
+def stand_ins(state):
+    """Puts files in the folder `state` in the place of the keychain, the RAM disk and the USB sticks. `state/how` changes what they do."""
+    keychain, sticks, ram = (os.path.join(state, name) for name in ("keychain", "sticks", "ram"))
+    for folder in (keychain, sticks, ram):
+        os.makedirs(folder, exist_ok=True)
+
+    def how(word):
+        with contextlib.suppress(OSError), open(os.path.join(state, "how")) as file:
+            return word in file.read().split()
+        return False
+
+    def has(name):
+        return os.path.exists(os.path.join(keychain, name))
+
+    def get(name):
+        if not has(name) or how("locked"):
+            return None
+        with open(os.path.join(keychain, name), "rb") as file:
+            return file.read()
+
+    def add(name, value):
+        if has(name) or how("full"):
+            return
+        with open(os.path.join(keychain, name), "wb") as file:
+            file.write(value[:-1] if how("damaging") else value)
+        if how("interrupted"):  # Ctrl-C while the first item is written
+            os.kill(os.getpid(), signal.SIGINT)
+
+    class Ram:
+        def __enter__(self):
+            self.folder = tempfile.mkdtemp(dir=ram)
+            return self.folder
+
+        def __exit__(self, *_):
+            shutil.rmtree(self.folder)
+
+    rk.keychain_has, rk.keychain_get, rk.keychain_add = has, get, add
+    rk.keychain_delete = lambda name: os.unlink(os.path.join(keychain, name))
+    rk.RamDisk = Ram
+    rk.check_place = lambda: None
+    rk.file_vault_is_off = lambda: how("filevault-off")
+    rk.volumes = lambda: sorted(os.path.join(sticks, name) for name in os.listdir(sticks))
+    rk.volume_facts = lambda folder: {"MountPoint": folder, "Internal": False, "BusProtocol": "USB", "FilesystemType": "exfat", "WritableVolume": True}
+    rk.eject = lambda disk: True
+    rk.find_printers = lambda: []
+    os.path.ismount = lambda folder: True
 
 
 def joined(a, b):
@@ -136,6 +189,13 @@ class Sharing(unittest.TestCase):
         wanted = bytes(range(64))
         coefficient = bytes(rk.gf_mul(y ^ w, rk.gf_inv(2)) for y, w in zip(parts[1].share, wanted))
         self.assertEqual(rk.split_secret(wanted, lambda n: coefficient)[1], parts[1].share)
+
+    def test_the_random_bytes_are_those_of_the_system(self):
+        for function in (rk.make_parts, rk.split_secret):
+            self.assertIs(inspect.signature(function).parameters["draw"].default, os.urandom)
+        asked, secret = [], bytes(64)
+        rk.make_parts(secret, ID, lambda n: asked.append(n) or os.urandom(n))
+        self.assertEqual(asked, [4, 64], "the set id and one coefficient for each byte, each a draw of its own")
 
     def test_a_short_draw_makes_nothing(self):
         with self.assertRaises(rk.Stop):
@@ -221,6 +281,7 @@ class Text(unittest.TestCase):
                 rk.part_from_text(rk.to_base32(bytes(body) + rk.part_checksum(bytes(body))))
 
 
+@only_mac
 class Paper(unittest.TestCase):
     def test_the_qr_code_of_the_page_is_read_from_its_picture(self):
         for seed in "pqrstu":
@@ -252,34 +313,55 @@ class Stick(unittest.TestCase):
         self.folder = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.folder)
         self.part = made()[1][1]
+        self.changed, self.sent = {}, []
+        self.real = rk.volume_facts, rk.eject
+        rk.volume_facts = lambda folder: dict({"MountPoint": folder, "Internal": False, "BusProtocol": "USB", "FilesystemType": "exfat", "WritableVolume": True, "ParentWholeDisk": "disk999"}, **self.changed)
+        rk.eject = lambda disk: disk == "disk999"
+        self.addCleanup(self.put_back)
 
-    def facts(self, folder, **changed):
-        about = {"MountPoint": folder, "Internal": False, "BusProtocol": "USB", "FilesystemType": "exfat", "WritableVolume": True, "ParentWholeDisk": "disk999"}
-        about.update(changed)
-        return about
+    def put_back(self):
+        rk.volume_facts, rk.eject = self.real
+
+    def write(self, part):
+        return rk.write_to_stick(self.folder, part, DATE, lambda: self.sent.append(part.number))
 
     def test_a_part_goes_to_the_stick_and_back_and_no_second_one_does(self):
-        rk.write_to_stick(self.folder, self.part, DATE, self.facts)
+        self.assertTrue(self.write(self.part))
         self.assertEqual(rk.read_from_stick(self.folder).share, self.part.share)
         for number in (0, 1):
             with self.assertRaisesRegex(rk.PartError, "already"):
-                rk.write_to_stick(self.folder, made()[1][number], DATE, self.facts)
+                self.write(made()[1][number])
         os.mkdir(os.path.join(self.folder, "old"))
         os.rename(rk.part_files(self.folder)[0], os.path.join(self.folder, "old", "x" + rk.STICK_SUFFIX))
         with self.assertRaisesRegex(rk.PartError, "already"):
-            rk.write_to_stick(self.folder, self.part, DATE, self.facts)
+            self.write(self.part)
+        self.assertEqual(self.sent, [2])
 
     def test_what_is_no_stick_is_refused(self):
         for changed in ({"Internal": True}, {"Internal": None}, {"BusProtocol": "Disk Image"}, {"BusProtocol": "Apple Fabric"}, {"FilesystemType": "apfs"},
                         {"WritableVolume": False}, {"MountPoint": "/"}):
+            self.changed = changed
             with self.assertRaises(rk.PartError):
-                rk.write_to_stick(self.folder, self.part, DATE, lambda f: self.facts(f, **changed))
+                self.write(self.part)
+        self.changed = {}
         os.mkdir(os.path.join(self.folder, "Backups.backupdb"))
         with self.assertRaises(rk.PartError):
-            rk.write_to_stick(self.folder, self.part, DATE, self.facts)
-        self.assertEqual(rk.part_files(self.folder), [])
+            self.write(self.part)
+        self.assertEqual((rk.part_files(self.folder), self.sent), ([], []))
 
+    def test_a_stick_that_gives_back_something_else_keeps_no_part(self):
+        real = os.read
+        os.read = lambda file, most: real(file, most)[:-1]
+        try:
+            with self.assertRaisesRegex(rk.PartError, "destroy"):
+                self.write(self.part)
+        finally:
+            os.read = real
+        self.assertEqual((rk.part_files(self.folder), self.sent), ([], [2]), "it counts as given out all the same")
+
+    @only_mac
     def test_the_disk_of_the_mac_a_cloud_folder_and_a_disk_image_are_refused_for_real(self):
+        self.put_back()
         home = os.path.expanduser("~")
         for folder in ("/", home, os.path.join(home, "Library/Mobile Documents"), "/Volumes/Macintosh HD", self.folder, "/Volumes/not there"):
             with self.assertRaises(rk.PartError):
@@ -290,74 +372,110 @@ class Stick(unittest.TestCase):
             self.assertEqual(rk.part_files(folder), [])
 
 
-class Printing(unittest.TestCase):
-    def printer(self, formats):
+class FakePrinter(http.server.BaseHTTPRequestHandler):
+    """A printer on this machine: `server.kinds` is what it takes, `server.states` the states of the job, one for each question."""
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        operation, server = struct.unpack(">H", body[2:4])[0], self.server
+        server.operations.append(operation)
+        out = b"\x02\x00\x00\x00\x00\x00\x00\x01\x01" + rk.ipp_attribute(0x47, "attributes-charset", "utf-8")
+        if operation == 0x0B:
+            out += b"\x04" + b"".join(rk.ipp_attribute(0x49, "" if i else "document-format-supported", kind) for i, kind in enumerate(server.kinds))
+        elif operation == 0x02:
+            assert rk.ipp_attribute(0x21, "copies", 1) in body and rk.ipp_attribute(0x44, "sides", "one-sided") in body
+            server.pages.append(body[body.index(b"%PDF"):])
+            out += b"\x02" + rk.ipp_attribute(0x21, "job-id", 77)
+        elif operation == 0x09:
+            assert rk.ipp_attribute(0x21, "job-id", 77) in body
+            state = server.states.pop(0) if len(server.states) > 1 else server.states[0]
+            out += b"\x02" + rk.ipp_attribute(0x23, "job-state", state)
+        elif operation == 0x08:
+            assert rk.ipp_attribute(0x21, "job-id", 77) in body
+            server.pages.clear()
+        out += b"\x03"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+    def log_message(self, *_):
+        pass
+
+
+def fake_printer(test, states=(5, 9), kinds=("image/urf", "application/pdf"), tls=False):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakePrinter)
+    server.kinds, server.states, server.operations, server.pages = kinds, list(states), [], []
+    if tls:
         folder = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, folder)
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
-        process = subprocess.Popen(["/usr/bin/ippeveprinter", "-r", "off", "-k", "-n", "localhost", "-d", folder, "-p", str(port), "-f", formats, "custody test"],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(process.wait)
-        self.addCleanup(process.terminate)
-        for _ in range(50):
-            with contextlib.suppress(OSError):
-                socket.create_connection(("127.0.0.1", port), 1).close()
-                break
-            time.sleep(0.1)
-        return port, folder
-
-    def one_file(self, folder):
-        files = [os.path.join(where, name) for where, _, names in os.walk(folder) for name in names]
-        self.assertEqual(len(files), 1, files)
-        with open(files[0], "rb") as file:
-            return file.read()
-
-    def test_a_printer_that_takes_pdf_gets_the_page(self):
-        port, folder = self.printer("application/pdf,image/jpeg")
-        pdf = rk.page_pdf(made()[1][0], DATE)
-        rk.Printer("ipp://127.0.0.1:%d/ipp/print" % port).print_page(pdf)
-        self.assertEqual(self.one_file(folder), pdf)
-
-    def test_a_printer_that_takes_jpeg_only_gets_a_picture(self):
-        port, folder = self.printer("image/jpeg")
-        part = made()[1][2]
-        rk.Printer("ipp://127.0.0.1:%d/ipp/print" % port).print_page(rk.page_pdf(part, DATE))
-        self.assertEqual(rk.part_from_qr(rk.helper("read", self.one_file(folder))[1].decode()).share, part.share)
-
-    def test_the_page_goes_over_tls(self):
-        port, folder = self.printer("application/pdf")
-        pem = os.path.join(folder, "..", os.path.basename(folder) + ".pem")
-        subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=printer", "-keyout", pem, "-out", pem + ".crt"],
-                       check=True, stderr=subprocess.DEVNULL)
-        self.addCleanup(os.unlink, pem)
-        self.addCleanup(os.unlink, pem + ".crt")
+        test.addCleanup(shutil.rmtree, folder)
+        pem = os.path.join(folder, "pem")
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=printer", "-keyout", pem, "-out", pem + ".crt"], check=True, stderr=subprocess.DEVNULL)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(pem + ".crt", pem)
-        server = socket.create_server(("127.0.0.1", 0))
-        self.addCleanup(server.close)
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    test.addCleanup(server.server_close)
+    test.addCleanup(server.shutdown)
+    server.uri = "%s://127.0.0.1:%d/ipp/print" % ("ipps" if tls else "ipp", server.server_address[1])
+    return server
 
-        def pump(a, b):
-            with contextlib.suppress(OSError, ValueError):
-                for data in iter(lambda: a.recv(65536), b""):
-                    b.sendall(data)
-            with contextlib.suppress(OSError):
-                b.shutdown(socket.SHUT_WR)
-            a.close()
 
-        def serve():
-            with contextlib.suppress(OSError):
-                while True:
-                    outside = context.wrap_socket(server.accept()[0], server_side=True)
-                    inside = socket.create_connection(("127.0.0.1", port))
-                    for pair in ((outside, inside), (inside, outside)):
-                        threading.Thread(target=pump, args=pair, daemon=True).start()
+class Printing(unittest.TestCase):
+    def test_the_page_is_printed_once_over_tls(self):
+        server, pdf, sent = fake_printer(self, tls=True), rk.page_pdf(made()[1][1], DATE), []
+        rk.Printer(server.uri).print_page(pdf, lambda: sent.append(1))
+        self.assertEqual((server.pages, server.operations, sent), ([pdf], [0x0B, 0x02, 0x09, 0x09], [1]))
 
-        threading.Thread(target=serve, daemon=True).start()
-        pdf = rk.page_pdf(made()[1][1], DATE)
-        rk.Printer("ipps://127.0.0.1:%d/ipp/print" % server.getsockname()[1]).print_page(pdf)
-        self.assertEqual(self.one_file(folder), pdf)
+    def test_a_page_that_does_not_come_out_is_cancelled(self):
+        for states, wait in (((5,), 2), ((6,), 2), ((5, 8), 9), ((7,), 9)):
+            server = fake_printer(self, states)
+            with self.assertRaises(rk.PartError):
+                rk.Printer(server.uri).print_page(rk.page_pdf(made()[1][1], DATE), wait=wait)
+            self.assertEqual((server.operations[-1], server.pages), (0x08, []))
+
+    def test_a_stop_while_it_prints_cancels_the_page(self):
+        server = fake_printer(self, (5,))
+        real, rk.time.sleep = rk.time.sleep, lambda seconds: (_ for _ in ()).throw(KeyboardInterrupt())
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                rk.Printer(server.uri).print_page(rk.page_pdf(made()[1][1], DATE))
+        finally:
+            rk.time.sleep = real
+        self.assertEqual((server.operations[-1], server.pages), (0x08, []))
+
+    def test_a_printer_that_takes_no_page_of_ours_gets_none(self):
+        server, sent = fake_printer(self, kinds=("image/urf",)), []
+        with self.assertRaises(rk.PartError):
+            rk.Printer(server.uri).print_page(b"", lambda: sent.append(1))
+        self.assertEqual((server.operations, sent), ([0x0B], []))
+
+    @only_mac
+    def test_the_virtual_printer_of_cups_gets_the_page(self):
+        part = made()[1][2]
+        for kinds in ("application/pdf,image/jpeg", "image/jpeg"):
+            folder = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, folder)
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                port = probe.getsockname()[1]
+            process = subprocess.Popen(["/usr/bin/ippeveprinter", "-r", "off", "-k", "-n", "localhost", "-d", folder, "-p", str(port), "-f", kinds, "custody test"],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.addCleanup(process.wait)
+            self.addCleanup(process.terminate)
+            for _ in range(50):
+                with contextlib.suppress(OSError):
+                    socket.create_connection(("127.0.0.1", port), 1).close()
+                    break
+                time.sleep(0.1)
+            pdf = rk.page_pdf(part, DATE)
+            rk.Printer("ipp://127.0.0.1:%d/ipp/print" % port).print_page(pdf)
+            files = [os.path.join(where, name) for where, _, names in os.walk(folder) for name in names]
+            self.assertEqual(len(files), 1, files)
+            with open(files[0], "rb") as file:
+                got = file.read()
+            if got != pdf:
+                self.assertEqual(rk.part_from_qr(rk.helper("read", got)[1].decode()).share, part.share)
 
     def test_a_print_queue_and_an_open_line_are_refused(self):
         for address in ("ipp://printer.local/ipp/print", "ipps://mac.local:631/printers/Office", "ipps://mac.local/classes/All", "http://x/", "lp0", "", "ipps://h:99999/", "/tmp/x"):
@@ -372,24 +490,25 @@ class Printing(unittest.TestCase):
 
 
 class Place(unittest.TestCase):
-    def check(self, names, environment, account=rk.ACCOUNT, key_id=ID):
-        kept = os.isatty
-        os.isatty = lambda _: True
+    def check(self, names, environment, kept=False, left=()):
+        real = os.isatty, rk.windows_are_kept, os.listdir
+        os.isatty, rk.windows_are_kept, os.listdir = lambda _: True, lambda: kept, lambda _: list(left)
         try:
-            rk.check_place(types.SimpleNamespace(account=account, key_id=key_id), lambda: names, environment)
+            REAL_CHECK_PLACE(lambda: names, environment)
         finally:
-            os.isatty = kept
+            os.isatty, rk.windows_are_kept, os.listdir = real
 
-    def test_the_release_key_needs_a_window_of_terminal_with_nothing_in_between(self):
+    def test_the_parts_need_a_window_of_terminal_with_nothing_in_between(self):
         good = {"TERM_PROGRAM": "Apple_Terminal"}
-        self.check(["zsh", "login", "Terminal"], good)
-        self.check(["bash", "zsh", "login", "Terminal"], good)
+        self.check(["bash", "zsh", "login", "Terminal"], good, left=["Macintosh HD", "STICK"])
         for names, environment in ((["zsh", "claude", "zsh", "login", "Terminal"], good), (["zsh", "tmux"], good), (["zsh", "script", "zsh", "login", "Terminal"], good),
                                    (["zsh", "login"], good), ([], good), (["zsh", "login", "Terminal"], {}), (["zsh", "sshd"], good)):
-            for account, key_id in ((rk.ACCOUNT, ID), ("custody-test", rk.KEY_ID), (rk.ACCOUNT, rk.KEY_ID)):
-                with self.assertRaises(rk.Stop):
-                    self.check(names, environment, account, key_id)
-        self.check([], {}, "custody-test", ID)
+            with self.assertRaises(rk.Stop):
+                self.check(names, environment)
+        with self.assertRaisesRegex(rk.Stop, "content of this window"):
+            self.check(["zsh", "login", "Terminal"], good, kept=True)
+        with self.assertRaisesRegex(rk.Stop, "AZKEY0123ABCD"):
+            self.check(["zsh", "login", "Terminal"], good, left=["AZKEY0123ABCD"])
 
     def test_the_programs_above_are_found(self):
         self.assertTrue(rk.ancestors())
@@ -402,8 +521,8 @@ class Terminal:
         self.main, self.second, self.on_second, self.ever = [""], [""] * 25, False, set()
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
-            os.execv("/usr/bin/python3", ["/usr/bin/python3", "-I", "-B", os.path.join(HERE, "release_key_custody.py")] + arguments)
-        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+            os.execv(sys.executable, [sys.executable, "-I", "-B"] + arguments)
         self.status = None
 
     def feed(self, text):
@@ -435,6 +554,7 @@ class Terminal:
                 data = b""
             if not data:
                 self.status = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
+                os.close(self.fd)
                 return
             self.feed(data.decode())
 
@@ -458,17 +578,14 @@ class Terminal:
 
 
 class WithKey(unittest.TestCase):
-    """A key made by azlin_sign and two keychain files, one with the key, one empty."""
+    """The commands in a terminal, with two keys that azlin_sign made and the stand-ins for macOS."""
 
     @classmethod
     def setUpClass(cls):
         cls.folder = os.path.realpath(tempfile.mkdtemp())
         cls.addClassCleanup(shutil.rmtree, cls.folder)
-        cls.signer = rk.find_signer(BIN)[0]
+        cls.signer = os.path.join(BIN, "azlin_sign")
         cls.keys = [cls.new_key(name) for name in ("one", "two")]
-        cls.full, cls.empty = (cls.new_keychain(name) for name in ("full", "empty"))
-        cls.options = cls.make_options(cls.keys[0], cls.full)
-        rk.keychain_store(cls.options, bytearray(cls.keys[0][0]))
 
     @classmethod
     def new_key(cls, name):
@@ -477,123 +594,264 @@ class WithKey(unittest.TestCase):
         with open(secret, "rb") as file:
             return file.read(), public, said.split()[-1]
 
-    @classmethod
-    def new_keychain(cls, name):
-        path = os.path.join(cls.folder, name + ".keychain-db")
-        subprocess.run([rk.SECURITY, "create-keychain", "-p", "test", path], check=True)
-        subprocess.run([rk.SECURITY, "set-keychain-settings", path], check=True)
-        cls.addClassCleanup(subprocess.run, [rk.SECURITY, "delete-keychain", path])
-        return path
+    def setUp(self):
+        self.state = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.state)
+        self.screens = []
+        self.secret, self.public, self.key_id = self.keys[0]
+        for name in ("keychain", "sticks"):
+            os.mkdir(os.path.join(self.state, name))
 
-    @classmethod
-    def make_options(cls, key, keychain):
-        return types.SimpleNamespace(bin=BIN, public=key[1], key_id=key[2], account="custody-test", service="custody-test-key", keychain=keychain, printer=None)
+    def tearDown(self):
+        ram = os.path.join(self.state, "ram")
+        self.assertEqual(os.listdir(ram) if os.path.isdir(ram) else [], [], "the RAM disk is still there")
+        for screen in self.screens:
+            self.assertFalse([row for row in screen.ever if self.secret.hex()[:12] in row.lower().replace(" ", "")])
 
-    def arguments(self, command, keychain=None):
-        options = self.options
-        given = ["--public", options.public, "--key-id", options.key_id, "--account", options.account, "--service", options.service]
-        return [command] + given + (["--bin", BIN] if BIN else []) + ["--keychain", keychain or self.full]
+    def how(self, words):
+        with open(os.path.join(self.state, "how"), "w") as file:
+            file.write(words)
 
-    def test_the_keychain_gives_the_key_back(self):
-        self.assertEqual(rk.keychain_read(self.options), self.keys[0][0])
+    def items(self):
+        found = {}
+        for name in os.listdir(os.path.join(self.state, "keychain")):
+            with open(os.path.join(self.state, "keychain", name), "rb") as file:
+                found[name] = file.read()
+        return found
 
-    def test_a_damaged_keychain_item_is_refused(self):
-        keychain = self.new_keychain("damaged")
-        options = self.make_options(self.keys[0], keychain)
-        rk.keychain_store(options, bytearray(self.keys[0][0]))
-        subprocess.run([rk.SECURITY, "add-generic-password", "-U", "-a", options.account, "-s", options.service + "-part1", "-w", "00" * 64, keychain], check=True)
-        with self.assertRaisesRegex(rk.Stop, "damaged"):
-            rk.keychain_read(options)
+    def store(self, secret=None):
+        digits = (secret or self.secret).hex()
+        for name, text in ((rk.SERVICE + "-part1", digits), (rk.SERVICE, "parts-1_digits-128_sha256-" + hashlib.sha256(digits.encode()).hexdigest())):
+            with open(os.path.join(self.state, "keychain", name), "w") as file:
+                file.write(text)
+        return self.items()
 
-    def test_the_proof_takes_the_right_key_only(self):
-        disks = lambda: subprocess.run([rk.HDIUTIL, "info"], stdout=subprocess.PIPE).stdout.count(b"ram://")
-        before = disks()
-        self.assertTrue(rk.prove(bytearray(self.keys[0][0]), self.options))
-        self.assertFalse(rk.prove(bytearray(self.keys[1][0]), self.options))
-        self.assertFalse(rk.prove(bytearray(63), self.options))
-        swapped = self.make_options(self.keys[1], self.full)
-        swapped.key_id = self.keys[0][2]
-        self.assertFalse(rk.prove(bytearray(self.keys[1][0]), swapped), "another public key under the id of the first")
-        self.assertEqual(disks(), before, "a RAM disk stayed behind")
+    def start(self, command, *more, folder=None):
+        screen = Terminal([os.path.abspath(__file__), "--as-program", self.state, command, "--public", self.public, "--key-id", self.key_id, "--bin", folder or BIN] + list(more))
+        self.screens.append(screen)
+        return screen
 
-    def test_no_program_gets_the_secret_in_its_arguments_or_environment(self):
-        seen, kept = [], subprocess.run
-
-        def spy(arguments, **more):
-            seen.append(" ".join(arguments) + str(more["env"]))
-            return kept(arguments, **more)
-
-        keychain = self.new_keychain("spy")
-        subprocess.run = spy
-        try:
-            options = self.make_options(self.keys[0], keychain)
-            rk.keychain_store(options, bytearray(self.keys[0][0]))
-            self.assertTrue(rk.prove(rk.keychain_read(options), options))
-        finally:
-            subprocess.run = kept
-        self.assertGreater(len(seen), 8)
-        digits = self.keys[0][0].hex()
-        for call in seen:
-            self.assertNotIn(digits[:16], call)
-            self.assertNotIn(hashlib.sha256(digits.encode()).hexdigest()[:16], call)
-
-    def type_part(self, screen, lines):
-        screen.wait("1, 2 or 3").type("1\r")
+    def type_lines(self, screen, lines):
         for n, line in enumerate(lines, 1):
             screen.wait("%d  " % n).type(line)
             screen.wait(line[-4:]).type("\r")
 
+    def type_part(self, screen, lines):
+        screen.wait("1, 2 or 3").type("1\r")
+        self.type_lines(screen, lines)
+
+    def write_down(self, screen, number):
+        """Takes the choice `by hand` and copies the sheet from the screen."""
+        screen.wait("PART %d OF 3" % number).wait("1, 2 or 3").type("1\r")
+        screen.wait("part %d of 3, set " % number).wait("Enter when it is written")
+        lines = [re.sub(r"\s", "", row)[1:] for row in screen.second if re.match(r"^  [1-9]   ", row)]
+        self.assertEqual(len(lines), 9)
+        screen.type("\r").wait("PART %d: TYPE IT BACK" % number)
+        return lines
+
     def test_split_by_hand_then_check_then_restore(self):
-        screen = Terminal(self.arguments("split"))
+        before = self.store()
+        screen = self.start("split")
         screen.wait("Enter to read the key").type("\r")
-        written = []
+        sheets = []
         for number in (1, 2, 3):
-            screen.wait("PART %d OF 3" % number).wait("1, 2 or 3").type("2\r")
-            screen.wait("part %d of 3" % number).wait("Enter when it is written")
-            written.append([re.sub(r"\s", "", row)[1:] for row in screen.second if re.match(r"^     [1-9]   ", row)])
-            self.assertEqual(len(written[-1]), 9)
-            screen.type("\r").wait("Done. Put it into its envelope: part %d" % number).wait("next part").type("\r")
-        # the test at the end of the split: parts 3 and 1, a wrong line, the same part twice, then the third part
-        screen.wait("Enter to test").type("\r")
+            sheets.append(self.write_down(screen, number))
+            if number == 1:  # a mistake, a line of nothing, back to the menu, and the same sheet again
+                screen.type("0" * 20 + "\r").wait("It has to be:   " + " ".join(re.findall("....", sheets[0][0])))
+                screen.type("b\r").wait("does not count yet")
+                self.assertEqual(self.write_down(screen, 1), sheets[0])
+            self.type_lines(screen, [line.lower() for line in sheets[-1]] if number == 2 else sheets[-1])
+            screen.wait("Part %d is read back and right" % number)
+            screen.type("\r").type("n\r")
+        status, said = screen.end()
+        self.assertEqual(status, 0, said)
+        self.assertIn("GOOD: all three parts are right", said)
+        self.assertNotIn("NOT FINISHED", said)
+        self.assertEqual(self.items(), before, "the keychain was changed")
+
+        screen = self.start("check")
         screen.wait("FIRST PART").wait("1, 2 or 3").type("1\r")
-        screen.wait("1  ").type("0" * 20 + "\r").wait("line 1 is not right")
-        for n, line in enumerate(written[2], 1):
-            screen.wait("%d  " % n).type(line.lower())
-            screen.wait(line[-4:]).type("\r")
+        screen.wait("1  ").type("0" * 20 + "\r").wait("line 1 is not right".capitalize()).type("b\r")
+        self.type_part(screen, sheets[2])
         screen.wait("SECOND PART (part 3 is read)")
-        self.type_part(screen, written[2])
+        self.type_part(screen, sheets[2])
         screen.wait("part 3 again")
-        self.type_part(screen, written[0])
-        screen.wait("GIVE THE RELEASE KEY", 90)
-        self.type_part(screen, written[1])
+        self.type_part(screen, sheets[0])
+        screen.wait("PARTS 3 AND 1 GIVE THE RELEASE KEY")
+        self.type_part(screen, sheets[1])
         status, said = screen.end()
         self.assertEqual(status, 0, said)
         self.assertIn("GOOD: parts 1 and 2 and 3", said)
-        self.assertEqual(said.count("\n"), 1)
 
         for pair in ((0, 1), (0, 2), (2, 1)):
-            keychain = self.new_keychain("restore%d%d" % pair)
-            screen = Terminal(self.arguments("restore", keychain))
-            for number in pair:
-                self.type_part(screen, written[number])
-                screen.wait("SECOND PART") if number == pair[0] else None
-            status, said = screen.end(90)
+            for name in self.items():
+                os.unlink(os.path.join(self.state, "keychain", name))
+            screen = self.start("restore")
+            self.type_part(screen, sheets[pair[0]])
+            screen.wait("SECOND PART")
+            self.type_part(screen, sheets[pair[1]])
+            status, said = screen.end()
             self.assertEqual(status, 0, said)
-            self.assertIn("is in the keychain again", said)
-            self.assertEqual(rk.keychain_read(self.make_options(self.keys[0], keychain)), self.keys[0][0])
+            self.assertIn("GOOD: the release key %s is in the keychain" % self.key_id, said)
+            self.assertEqual(self.items(), before)
 
-        secret = self.keys[0][0].hex()
-        self.assertFalse([row for row in screen.ever if secret[:12] in row.lower().replace(" ", "")])
+    def test_split_on_a_printer_a_stick_and_by_hand(self):
+        self.store()
+        server = fake_printer(self)
+        for name in ("RED", "BLUE"):
+            os.mkdir(os.path.join(self.state, "sticks", name))
+        screen = self.start("split", "--printer", server.uri)
+        screen.wait("Enter to read the key").type("\r")
+        screen.wait("PART 1 OF 3").wait("1, 2 or 3").type("2\r").wait("easy to read").type("n\r").wait("destroy this page")
+        screen.type("2\r").wait("easy to read").type("y\r").wait("READ IT BACK FROM THE PAGE").wait("1 or 2").type("1\r")
+        self.assertEqual(len(server.pages), 2)
+        page = [re.sub(rb"\s", b"", row)[1:].decode() for row in re.findall(rb"/C 17 Tf [^(]*\((.*?)\) Tj", server.pages[1])]
+        self.type_lines(screen, page)
+        screen.wait("Part 1 is read back").type("n\r")
+        screen.wait("PART 2 OF 3").wait("1, 2 or 3").type("2\r").wait("a printer gets one part only")
+        screen.type("3\r").wait("1  BLUE").wait("Number, name").type("RED\r").wait("was read back").wait("Enter when it is out").type("\r")
+        screen.wait("Part 2 is read back").type("n\r")
+        screen.wait("PART 3 OF 3").wait("1, 2 or 3").type("3\r").wait("2  RED").type("2\r").wait("already")
+        screen.type("3\r").wait("Number, name").type("BLUE\r").wait("Enter when it is out").type("\r").wait("Part 3 is read back").type("n\r")
+        status, said = screen.end()
+        self.assertEqual(status, 0, said)
+        self.assertEqual(len(server.pages), 2, "a second part went to the printer")
+        first = rk.part_from_page("\n".join("%d %s" % (n, " ".join(re.findall("....", line))) for n, line in enumerate(page, 1)))
+        other = [rk.read_from_stick(os.path.join(self.state, "sticks", name)) for name in ("RED", "BLUE")]
+        for a, b in ((first, other[0]), (first, other[1]), other):
+            self.assertEqual(joined(a, b), self.secret)
 
-    def test_restore_leaves_a_keychain_with_the_key_alone(self):
-        status, said = Terminal(self.arguments("restore")).end()
-        self.assertEqual(status, 1)
-        self.assertIn("already", said)
+    def test_the_test_after_a_split_takes_no_older_set(self):
+        self.store()
+        _, old = made("old", self.key_id, self.secret)
+        screen = self.start("split")
+        screen.wait("Enter to read the key").type("\r")
+        self.write_down(screen, 1)
+        screen.type(old[0].lines()[0] + "\r").wait("It has to be")
+        screen.type("\x03")
+        self.assertEqual(screen.end()[0], 130)
+
+    def test_what_ends_the_program_clears_the_screen_and_says_what_to_destroy(self):
+        self.store()
+        for ending in ("\x03", signal.SIGQUIT, signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            screen = self.start("split")
+            screen.wait("Enter to read the key").type("\r")
+            sheet = self.write_down(screen, 1)
+            self.type_lines(screen, sheet)
+            screen.wait("Part 1 is read back").type("n\r").wait("PART 2 OF 3").wait("1, 2 or 3").type("1\r").wait("Enter when it is written")
+            screen.type(ending) if isinstance(ending, str) else os.kill(screen.pid, ending)
+            status, said = screen.end()
+            self.assertIn(status, (1, 130), ending)
+            self.assertIn("Copies of part 1, 2 of today may exist", said)
+            self.assertFalse(screen.on_second)
+
+    def test_ctrl_backslash_and_ctrl_z_do_nothing(self):
+        self.store()
+        screen = self.start("split")
+        screen.wait("Enter to read the key").type("\x1c\x1a\x1c").type("\r")
+        self.write_down(screen, 1)
+        screen.type("\x1c\x1a").type("\x1b[A").type("77").wait("1  77")
+        os.kill(screen.pid, signal.SIGTSTP)
+        screen.type("88").wait("1  7788").type("\x03")
+        self.assertEqual(screen.end()[0], 130)
+
+    def test_a_closed_window_ends_the_program(self):
+        self.store()
+        screen = self.start("split")
+        screen.wait("Enter to read the key").type("\r")
+        self.write_down(screen, 1)
+        os.close(screen.fd)
+        for _ in range(100):
+            pid, status = os.waitpid(screen.pid, os.WNOHANG)
+            if pid:
+                break
+            time.sleep(0.1)
+        self.assertEqual(pid, screen.pid)
+        self.assertTrue(os.WIFEXITED(status), "ended by a signal: %d" % status)
+
+    def slow_signer(self, body):
+        folder = os.path.join(self.state, "bin")
+        os.makedirs(folder, exist_ok=True)
+        for name, text in (("azlin_sign", body), ("azlin_verify", 'exec "%s/azlin_verify" "$@"' % BIN)):
+            with open(os.path.join(folder, name), "w") as file:
+                file.write("#!/bin/bash\n%s\n" % text)
+            os.chmod(os.path.join(folder, name), 0o755)
+        return folder
+
+    def test_the_key_has_no_file_name_while_it_is_used(self):
+        self.store()
+        for ending in (signal.SIGQUIT, signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            screen = self.start("split", folder=self.slow_signer('stat -L -c "%%h %%s %%a" "$2" > %s/seen; exec sleep 30' % self.state))
+            screen.wait("Enter to read the key").type("\r")
+            seen = os.path.join(self.state, "seen")
+            for _ in range(100):
+                if os.path.exists(seen) and os.path.getsize(seen):
+                    break
+                screen.read(0.1)
+            with open(seen) as file:
+                self.assertEqual(file.read().split(), ["0", "64", "600"], "links, bytes, mode")
+            os.unlink(seen)
+            names = [name for _, _, files in os.walk(os.path.join(self.state, "ram")) for name in files]
+            self.assertEqual(names, ["text"])
+            os.kill(screen.pid, ending)
+            status, said = screen.end(10)
+            self.assertIn(status, (1, 130))
+            self.assertNotIn("Destroy", said)
+            self.assertEqual(os.listdir(os.path.join(self.state, "ram")), [])
+
+    def test_a_signer_that_fails_does_not_blame_the_parts(self):
+        _, parts = made("x", self.key_id, self.secret)
+        for body in ("exit 9", "exit 2", "kill -9 $$"):
+            screen = self.start("check", folder=self.slow_signer(body))
+            self.type_part(screen, parts[0].lines())
+            screen.wait("SECOND PART")
+            self.type_part(screen, parts[1].lines())
+            status, said = screen.end()
+            self.assertEqual(status, 1)
+            self.assertIn("keep them", said)
+            self.assertNotIn("do not give", said)
+
+    def test_a_changed_signer_is_not_started(self):
+        kept, folder = (rk.SIGNER_FOLDER, dict(rk.SIGNER_SHA256)), self.slow_signer("touch %s/started" % self.state)
+        rk.SIGNER_FOLDER = folder
+        try:
+            with self.assertRaisesRegex(rk.Stop, "was changed"):
+                rk.prove(bytearray(self.secret), types.SimpleNamespace(bin=None, public=self.public, key_id=self.key_id))
+            for name in rk.SIGNER_SHA256:
+                with open(os.path.join(folder, name), "rb") as file:
+                    rk.SIGNER_SHA256[name] = hashlib.sha256(file.read()).hexdigest()
+            self.assertEqual(rk.find_signer(None), [os.path.join(folder, name) for name in ("azlin_sign", "azlin_verify")])
+        finally:
+            rk.SIGNER_FOLDER = kept[0]
+            rk.SIGNER_SHA256.update(kept[1])
+        self.assertFalse(os.path.exists(os.path.join(self.state, "started")))
+
+    def test_the_proof_takes_the_right_key_only(self):
+        class Ram:
+            __enter__ = lambda _: self.state
+            __exit__ = lambda *_: None
+
+        kept, rk.RamDisk = rk.RamDisk, Ram
+        options = types.SimpleNamespace(bin=BIN, public=self.public, key_id=self.key_id)
+        try:
+            for secret, right in ((self.secret, True), (self.keys[1][0], False), (self.secret[:32] + self.keys[1][0][32:], False), (self.keys[1][0][:32] + self.secret[32:], False)):
+                self.assertEqual(rk.prove(bytearray(secret), options), right)
+                os.unlink(os.path.join(self.state, "text.sig"))
+            with self.assertRaisesRegex(rk.Stop, "Keep the parts"):  # another public key under the id of the first
+                rk.prove(bytearray(self.keys[1][0]), types.SimpleNamespace(bin=BIN, public=self.keys[1][1], key_id=self.key_id))
+        finally:
+            rk.RamDisk = kept
+
+    @only_mac
+    def test_the_proof_runs_on_the_real_ram_disk_and_leaves_none(self):
+        disks = lambda: subprocess.run([rk.HDIUTIL, "info"], stdout=subprocess.PIPE).stdout.count(b"ram://")
+        before = disks()
+        self.assertTrue(rk.prove(bytearray(self.secret), types.SimpleNamespace(bin=BIN, public=self.public, key_id=self.key_id)))
+        self.assertEqual(disks(), before)
 
     def test_parts_of_another_key_do_not_pass_the_proof(self):
-        # intact parts, the right key id written on them, but the secret of another key
-        _, parts = made("forged", key_id=self.options.key_id, secret=self.keys[1][0])
-        screen = Terminal(self.arguments("check"))
+        _, parts = made("forged", self.key_id, self.keys[1][0])  # intact, with the right key id written on them
+        screen = self.start("check")
         self.type_part(screen, parts[0].lines())
         screen.wait("SECOND PART")
         self.type_part(screen, parts[1].lines())
@@ -601,28 +859,121 @@ class WithKey(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("do not give the release key", said)
 
-    def test_a_stop_in_the_middle_clears_the_screen_and_says_what_to_destroy(self):
-        for ending in ("\x03", signal.SIGTERM, signal.SIGHUP):
-            screen = Terminal(self.arguments("split"))
-            screen.wait("Enter to read the key").type("\r")
-            screen.wait("PART 1 OF 3").wait("1, 2 or 3").type("2\r").wait("Enter when it is written").type("\r")
-            screen.wait("next part").type("\r").wait("PART 2 OF 3").wait("1, 2 or 3").type("2\r").wait("Enter when it is written")
-            screen.type(ending) if isinstance(ending, str) else os.kill(screen.pid, ending)
+    def test_check_with_two_parts_names_the_one_that_was_not_tested(self):
+        _, parts = made("x", self.key_id, self.secret)
+        for third, expected in ((None, "Part 3 was NOT tested"), (rk.Part(3, self.key_id, parts[0].set_id, bytearray(64)), "part 3 is not")):
+            screen = self.start("check")
+            self.type_part(screen, parts[0].lines())
+            screen.wait("SECOND PART")
+            self.type_part(screen, parts[1].lines())
+            screen.wait("GIVE THE RELEASE KEY")
+            self.type_part(screen, third.lines()) if third else screen.wait("Enter to end").type("\r")
             status, said = screen.end()
-            self.assertIn(status, (1, 130))
-            self.assertIn("Destroy what was made in this run (part 1)", said)
-            self.assertFalse(screen.on_second)
+            self.assertEqual(status, 1 if third else 0)
+            self.assertIn(expected, said)
+        self.assertEqual(self.items(), {})
 
-    def test_the_real_key_id_is_refused_here(self):
-        status, said = Terminal(["check"]).end()
+    def restore(self):
+        _, parts = made("x", self.key_id, self.secret)
+        screen = self.start("restore")
+        self.type_part(screen, parts[1].lines())
+        screen.wait("SECOND PART")
+        self.type_part(screen, parts[2].lines())
+        return screen.end()
+
+    def test_restore_leaves_a_key_that_is_there_alone(self):
+        before = self.store(self.keys[1][0])
+        status, said = self.start("restore").end()
+        self.assertEqual((status, self.items()), (1, before))
+        self.assertIn("already", said)
+
+    def test_restore_stores_all_or_nothing(self):
+        for words in ("full", "damaging"):
+            self.how(words)
+            status, said = self.restore()
+            self.assertEqual(status, 1)
+            self.assertIn("did not take the key", said)
+            left = self.items()
+            if words == "damaging":  # an item that is not what was written is never deleted, and it is named
+                self.assertIn("entry %s-part1 is in it" % rk.SERVICE, said)
+                os.unlink(os.path.join(self.state, "keychain", rk.SERVICE + "-part1"))
+            else:
+                self.assertEqual(left, {})
+        self.how("interrupted")
+        status, said = self.restore()
+        self.assertEqual(status, 0)
+        self.assertIn("is in the keychain", said)
+        self.assertEqual(self.items(), self.store())
+
+    def test_a_locked_or_damaged_keychain_gives_no_part(self):
+        self.store()
+        self.how("locked")
+        screen = self.start("split")
+        screen.wait("Enter to read the key").type("\r")
+        status, said = screen.end()
         self.assertEqual(status, 1)
-        self.assertIn("start this yourself in a new window of the app Terminal", said)
+        self.assertIn("login password", said)
+        self.how("")
+        with open(os.path.join(self.state, "keychain", rk.SERVICE + "-part1"), "w") as file:
+            file.write("00" * 64)
+        screen = self.start("split")
+        screen.wait("Enter to read the key").type("\r")
+        status, said = screen.end()
+        self.assertEqual(status, 1)
+        self.assertIn("damaged", said)
+
+    def test_split_of_another_key_makes_nothing(self):
+        self.store(self.keys[1][0])
+        screen = self.start("split")
+        screen.wait("Enter to read the key").type("\r")
+        status, said = screen.end()
+        self.assertEqual(status, 1)
+        self.assertIn("nothing was made", said)
+
+    def test_file_vault_is_asked_for(self):
+        self.how("filevault-off")
+        screen = self.start("split")
+        screen.wait("Enter to read the key").wait("FileVault is off").type("\x03")
+        self.assertEqual(screen.end()[0], 130)
+
+    def test_no_program_gets_the_secret_in_its_arguments_or_environment(self):
+        seen, kept = [], subprocess.run
+
+        def spy(arguments, **more):
+            seen.append((" ".join(arguments) + str(more["env"]), more["input"]))
+            return types.SimpleNamespace(returncode=1, stdout=b"")
+
+        subprocess.run = spy
+        try:
+            for name in ("one", "two"):
+                REAL_KEYCHAIN["keychain_add"](name, self.secret.hex().encode())
+                REAL_KEYCHAIN["keychain_get"](name)
+                REAL_KEYCHAIN["keychain_has"](name)
+        finally:
+            subprocess.run = kept
+        self.assertEqual(len(seen), 6)
+        self.assertEqual([call for call, _ in seen if self.secret.hex()[:16] in call], [])
+        self.assertEqual(seen[0][1], b'add-generic-password -a "azlin-release" -s "one" -w "%s"\n' % self.secret.hex().encode())
+
+    def test_a_long_pause_and_a_sleep_of_the_mac_clear_the_screen(self):
+        for idle, clock, expected in ((0, 0, "no key for"), (3600, 3600, "asleep")):
+            main, second = pty.openpty()
+            screen, kept, real = rk.Screen(), rk.IDLE_SECONDS, time.time
+            screen.tty, rk.IDLE_SECONDS, start = second, idle, real()
+            jumps = iter([start])
+            rk.time.time = lambda: next(jumps, start + clock + 2)
+            try:
+                with self.assertRaisesRegex(rk.Stop, expected):
+                    screen.key()
+            finally:
+                rk.IDLE_SECONDS, rk.time.time = kept, real
+                os.close(main)
+                os.close(second)
 
     def test_an_error_in_the_program_shows_no_traceback(self):
-        kept, rk.command_check = rk.command_check, lambda options: {}[b"secret"]
-        said, place = io.StringIO(), rk.check_place
-        rk.check_place = lambda options: None
-        handlers = [(s, signal.getsignal(s)) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGTSTP)]
+        kept, place = rk.command_check, rk.check_place
+        rk.command_check, rk.check_place, said = lambda options: {}[b"secret"], lambda: None, io.StringIO()
+        handlers = [(s, signal.getsignal(s)) for s in rk.ENDINGS + (signal.SIGTSTP,)]
         try:
             with contextlib.redirect_stdout(said):
                 self.assertEqual(rk.main(["check"]), 1)
@@ -634,7 +985,21 @@ class WithKey(unittest.TestCase):
         self.assertIn("KeyError", said.getvalue())
 
 
+REAL_CHECK_PLACE = rk.check_place
+REAL_KEYCHAIN = {name: getattr(rk, name) for name in ("keychain_has", "keychain_get", "keychain_add")}
+
+
+def refuse_the_keychain(*_):
+    raise AssertionError("a test reached for the keychain")
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--as-program"]:
+        stand_ins(sys.argv[2])
+        sys.exit(rk.main(sys.argv[3:]))
+    rk.keychain_has = rk.keychain_get = rk.keychain_add = rk.keychain_delete = refuse_the_keychain
+    if "--mac" in sys.argv:
+        sys.argv.remove("--mac")
     if "--bin" in sys.argv:
         at = sys.argv.index("--bin")
         BIN = os.path.abspath(sys.argv[at + 1])

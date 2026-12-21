@@ -12,10 +12,12 @@ characters and 4 check characters. The check of a line covers the lines above it
 
 The secret and the parts stay in the memory of this process. Python cannot promise to erase every copy in memory; the
 process is short, writes no core dump, and macOS encrypts its swap. A program receives them on its standard input, never in its
-arguments or its environment. azlin_sign reads its key from a file only: for that one call the key is on a RAM disk.
+arguments or its environment. azlin_sign reads its key from a file only: for that one call the key is in a file without a name
+on a RAM disk. A part that was given out is read back from its sheet or stick before it counts.
 """
 
 import argparse
+import contextlib
 import datetime
 import fcntl
 import hashlib
@@ -34,6 +36,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+import textwrap
 import time
 import tty
 import urllib.parse
@@ -44,10 +47,11 @@ KEY_ID = "1a9e268c5af935350ebc53b30fe02efd"
 ACCOUNT = "azlin-release"
 SERVICE = "azlin-release-signing-key-suite3"
 PUBLIC_FILE = os.path.join(HERE, "release_public_key_suite3.hex")
-BIN_FOLDERS = (
-    os.path.join(HERE, "..", "scratch-2026-12-12", "relkey-build2-0615", "remote-macOS", "target", "release", "examples"),
-    os.path.join(HERE, "..", "..", "target", "release", "examples"),
-)
+SIGNER_FOLDER = os.path.join(HERE, "..", "scratch-2026-12-12", "relkey-build2-0615", "remote-macOS", "target", "release", "examples")
+SIGNER_SHA256 = {  # of the programs in SIGNER_FOLDER, the ones that made the key
+    "azlin_sign": "8cfc646fb5e043ecfca7d93137fea125cb6aadcdccd28011516bb4e2533a8d35",
+    "azlin_verify": "cd0cea11ea2dd3da30775cc4907fc9cb25eb47e79bc826663240f60f15f7aedf",
+}
 
 SECRET_BYTES = 64
 PARTS = 3
@@ -66,6 +70,12 @@ HDIUTIL = "/usr/bin/hdiutil"
 IPPFIND = "/usr/bin/ippfind"
 CLANG = "/usr/bin/clang"
 PS = "/bin/ps"
+CAFFEINATE = "/usr/bin/caffeinate"
+FDESETUP = "/usr/bin/fdesetup"
+DEFAULTS = "/usr/bin/defaults"
+
+IDLE_SECONDS = 20 * 60
+ENDINGS = (signal.SIGINT, signal.SIGQUIT, signal.SIGTERM, signal.SIGHUP)
 
 
 class Stop(Exception):
@@ -73,7 +83,11 @@ class Stop(Exception):
 
 
 class PartError(Exception):
-    """A part or a pair of parts is refused; the owner can try again."""
+    """Something is refused; the owner can try again."""
+
+
+class Back(Exception):
+    """The owner wants the menu again."""
 
 
 def wipe(buffer):
@@ -153,7 +167,7 @@ def plain(text):
         if c in " -\t\r\n":
             continue
         if c not in DIGIT:
-            raise PartError("the character %s does not occur in a part" % (c if c.isprintable() else "you typed"))
+            raise PartError("the character %s does not occur in a part%s" % (c if c.isprintable() else "you typed", ": it is probably a V" if c == "U" else ""))
         out.append(ALPHABET[DIGIT[c]])
     return "".join(out)
 
@@ -182,6 +196,17 @@ class Part:
         return self.set_id.hex().upper()
 
 
+def make_parts(secret, key_id, draw=os.urandom):
+    """The three parts of `secret`; the set id is a draw of its own."""
+    set_id = draw(4)
+    parts = [Part(n, key_id, set_id, share) for n, share in enumerate(split_secret(secret, draw), 1)]
+    for a, b in ((0, 1), (0, 2), (1, 2)):  # as they are read from paper
+        a, b = (part_from_text(parts[i].text()) for i in (a, b))
+        if not hmac.compare_digest(join_shares(a.number, a.share, b.number, b.share), secret):
+            raise Stop("the parts do not give the key back: nothing was given out")
+    return parts
+
+
 def part_checksum(body):
     return hashlib.sha256(b"azlin key part 1\0" + body).digest()[:4]
 
@@ -208,7 +233,7 @@ def line_data(number, typed, data_so_far):
         raise PartError("a line has 5 groups of 4 characters, this one has %d characters" % len(line))
     data, check = line[:LINE_DATA], line[LINE_DATA:]
     if line_check(number, data_so_far + data) != check:
-        raise PartError("line %d is not right. Compare 8 and B, 5 and S, 2 and Z, and the order." % number)
+        raise PartError("line %d is not right. Compare 8 and B, 5 and S, 2 and Z. Is it line %d, and still the same sheet?" % (number, number))
     return data
 
 
@@ -260,7 +285,7 @@ def check_member(part, others, key_id):
         raise PartError("this part belongs to the key %s, the release key is %s" % (part.key_id, key_id))
     for other in others:
         if other.set_id != part.set_id:
-            raise PartError("set %s and set %s: the parts are of two different runs and do not fit together" % (other.set_name(), part.set_name()))
+            raise PartError("this part is of another run (set %s). A part of set %s is needed" % (part.set_name(), other.set_name()))
         if other.number == part.number:
             raise PartError("this is part %d again: a different part is needed" % part.number)
 
@@ -486,14 +511,22 @@ def page_pdf(part, date):
 # --- programs -------------------------------------------------------------------------------------------------------
 
 
-def run(arguments, given=b"", timeout=120):
+def run(arguments, given=b"", timeout=120, keep=()):
     """Runs a program with `given` on its standard input and its output in memory. Returns (exit status, output)."""
     environment = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": os.path.expanduser("~"), "LC_ALL": "C"}
     try:
-        done = subprocess.run(arguments, input=given, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=environment, timeout=timeout)
+        done = subprocess.run(arguments, input=given, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=environment, timeout=timeout, pass_fds=keep)
     except (OSError, subprocess.TimeoutExpired):
         raise Stop("%s did not run" % os.path.basename(arguments[0])) from None
     return done.returncode, done.stdout
+
+
+def try_run(arguments, given=b"", timeout=120):
+    """The same for a program that may be missing: then the status is 127."""
+    try:
+        return run(arguments, given, timeout)
+    except Stop:
+        return 127, b""
 
 
 def helper(mode, given=b"", timeout=180):
@@ -501,14 +534,24 @@ def helper(mode, given=b"", timeout=180):
     frameworks = [word for name in ("AppKit", "AVFoundation", "Vision", "CoreMedia", "CoreVideo", "ImageIO") for word in ("-framework", name)]
     with tempfile.TemporaryDirectory(prefix="release-key-helper-") as folder:  # holds the program only
         program = os.path.join(folder, "helper")
-        if run([CLANG, "-fobjc-arc", "-O1", "-o", program, os.path.join(HERE, "release_key_helper.m")] + frameworks)[0]:
+        if try_run([CLANG, "-fobjc-arc", "-O1", "-o", program, os.path.join(HERE, "release_key_helper.m")] + frameworks)[0]:
             raise PartError("the helper for the camera and for pictures could not be built (xcode-select --install)")
-        return run([program, mode], given, timeout)
+        return try_run([program, mode], given, timeout)
+
+
+@contextlib.contextmanager
+def undisturbed():
+    """Ctrl-C, a closed window and the like wait until the end of the block."""
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, ENDINGS)
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
 
 # --- printing: straight to the printer, never through the print queue of macOS --------------------------------------
 # The queue (CUPS) keeps the page in clear in /private/var/spool/cups while it prints, and for a day after it. Here the page goes
-# from memory over TLS to the printer itself.
+# from memory over TLS to the printer itself. A printer cannot prove who it is, so one run gives it one part at most.
 
 
 def ipp_attribute(tag, name, value):
@@ -523,7 +566,7 @@ def ipp_attribute(tag, name, value):
 def ipp_parse(data):
     """The status and the attributes (name to list of raw values) of a reply."""
     if len(data) < 9:
-        raise Stop("the printer gave no IPP reply")
+        raise PartError("the printer gave no IPP reply")
     status, attributes, name, at = struct.unpack(">H", data[2:4])[0], {}, None, 8
     while at < len(data) and data[at] != 3:
         if data[at] < 0x10:
@@ -588,8 +631,8 @@ class Printer:
             raise PartError("the printer refused the call (HTTP %d)" % reply.status)
         return ipp_parse(data)
 
-    def print_page(self, pdf, wait=120):
-        """Prints one page and waits for the end of the job."""
+    def print_page(self, pdf, sending=lambda: None, wait=120):
+        """Prints one page and waits for the end of the job; a job that does not end is cancelled. `sending` is called just before the page leaves."""
         status, about = self.call(0x000B)
         formats = about.get("document-format-supported", [])
         if status >= 0x0400:
@@ -603,28 +646,35 @@ class Printer:
             kind = "image/jpeg"
         else:
             raise PartError("this printer takes neither PDF nor JPEG")
+        owner = (0x42, "requesting-user-name", "owner")
+        sending()
         status, job = self.call(
             0x0002,
-            [(0x42, "requesting-user-name", "owner"), (0x42, "job-name", "page"), (0x49, "document-format", kind)],
+            [owner, (0x42, "job-name", "page"), (0x49, "document-format", kind)],
             [(0x21, "copies", 1), (0x44, "sides", "one-sided"), (0x44, "print-scaling", "fit")],
             document,
         )
         if status >= 0x0400 or not job.get("job-id"):
             raise PartError("the printer refused the page (%04x)" % status)
-        number, end = int.from_bytes(job["job-id"][0], "big"), time.monotonic() + wait
-        while time.monotonic() < end:
-            time.sleep(1)
-            status, job = self.call(0x0009, [(0x21, "job-id", number)])
-            state = int.from_bytes((job.get("job-state") or [b"\x09"])[0], "big")
-            if status >= 0x0400 or state == 9:
-                return
-            if state in (7, 8):
-                raise PartError("the printer cancelled the page")
-        raise PartError("the printer is not ready after %d seconds: look at its display" % wait)
+        number, end = (0x21, "job-id", int.from_bytes(job["job-id"][0], "big")), time.monotonic() + wait
+        try:
+            while time.monotonic() < end:
+                time.sleep(1)
+                status, job = self.call(0x0009, [number])
+                state = int.from_bytes((job.get("job-state") or [b"\x09"])[0], "big")
+                if status >= 0x0400 or state == 9:
+                    return
+                if state in (7, 8):
+                    raise PartError("the printer gave the page up")
+            raise PartError("the printer did not print within %d seconds: look at its display" % wait)
+        except BaseException:
+            with contextlib.suppress(PartError):
+                self.call(0x0008, [number, owner])  # Cancel-Job: the page must not come out later
+            raise
 
 
 def find_printers():
-    _, found = run([IPPFIND, "-T", "6", "_ipps._tcp", "--print"], timeout=30)
+    _, found = try_run([IPPFIND, "-T", "6", "_ipps._tcp", "--print"], timeout=30)
     addresses = []
     for line in found.decode("utf-8", "replace").splitlines():
         try:
@@ -638,18 +688,31 @@ def find_printers():
 # --- USB sticks -----------------------------------------------------------------------------------------------------
 
 
+def volumes():
+    return sorted(os.path.join("/Volumes", name) for name in os.listdir("/Volumes") if not name.startswith("."))
+
+
 def volume_facts(folder):
-    code, out = run([DISKUTIL, "info", "-plist", folder])
+    code, out = try_run([DISKUTIL, "info", "-plist", folder])
     try:
         return plistlib.loads(out) if code == 0 else {}
     except Exception:
         return {}
 
 
+def eject(disk):
+    return try_run([DISKUTIL, "eject", disk])[0] == 0
+
+
 def part_files(folder):
     """The part files on a volume, in any folder of it."""
+
+    def refused(error):
+        if error.filename == folder:
+            raise PartError("macOS does not let Terminal read the stick: System Settings, Privacy & Security, Files and Folders, Terminal, Removable Volumes")
+
     found, seen = [], 0
-    for where, _, names in os.walk(folder):
+    for where, _, names in os.walk(folder, onerror=refused):
         found += [os.path.join(where, name) for name in names if name.endswith(STICK_SUFFIX) and not name.startswith("._")]
         seen += len(names) + 1
         if seen > 50000:
@@ -672,13 +735,9 @@ def stick_problem(folder, facts):
     return None
 
 
-def volumes():
-    return sorted(os.path.join("/Volumes", name) for name in os.listdir("/Volumes") if not name.startswith("."))
-
-
-def write_to_stick(folder, part, date, facts=volume_facts):
-    """Writes the part to a stick that holds no other part, reads it back and ejects the stick."""
-    about = facts(folder)
+def write_to_stick(folder, part, date, sending=lambda: None):
+    """Writes the part to a stick that holds no other part, reads it back and ejects the stick. True when it was ejected."""
+    about = volume_facts(folder)
     problem = stick_problem(folder, about)
     if problem:
         raise PartError(problem)
@@ -686,25 +745,30 @@ def write_to_stick(folder, part, date, facts=volume_facts):
         raise PartError("a part is on this stick already: every part needs its own stick")
     path = os.path.join(folder, "azlin-release-key-part-%d%s" % (part.number, STICK_SUFFIX))
     page = page_text(part, date).encode("ascii")
+    sending()
     try:
         file = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             os.write(file, page)
             os.fsync(file)
-            fcntl.fcntl(file, 51)  # F_FULLFSYNC: out of the cache of the stick
+            if sys.platform == "darwin":
+                fcntl.fcntl(file, 51)  # F_FULLFSYNC: out of the cache of the stick
         finally:
             os.close(file)
         file = os.open(path, os.O_RDONLY)
         try:
-            fcntl.fcntl(file, 48, 1)  # F_NOCACHE: from the stick, not from memory
+            if sys.platform == "darwin":
+                fcntl.fcntl(file, 48, 1)  # F_NOCACHE: from the stick, not from memory
             back = os.read(file, MOST_FILE_BYTES)
         finally:
             os.close(file)
+        if back != page:
+            raise OSError(0, "it gave back something else than was written")
     except OSError as error:
-        raise PartError("the stick could not be written: %s" % error.strerror) from None
-    if back != page:
-        raise PartError("the stick gave back something else than was written: take another stick")
-    return run([DISKUTIL, "eject", about.get("ParentWholeDisk") or folder])[0] == 0
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        raise PartError("the stick did not take the part (%s): take another stick and destroy this one" % error.strerror) from None
+    return eject(about.get("ParentWholeDisk") or folder)
 
 
 def read_from_stick(folder):
@@ -719,7 +783,7 @@ def read_from_stick(folder):
 
 
 class RamDisk:
-    """A small disk in memory; its folder is the value of `with`. Everything in it is gone at the end."""
+    """A small disk in memory; its folder is the value of `with`."""
 
     def __enter__(self):
         code, out = run([HDIUTIL, "attach", "-nomount", "ram://8192"])
@@ -740,28 +804,28 @@ class RamDisk:
         return self.folder
 
     def __exit__(self, *_):
-        before = signal.signal(signal.SIGINT, signal.SIG_IGN)
-        try:
+        with undisturbed():
             for _ in range(5):
                 if run([HDIUTIL, "detach", "-force", self.device])[0] == 0:
                     return
                 time.sleep(1)
-        finally:
-            signal.signal(signal.SIGINT, before)
-        raise Stop("the RAM disk %s is still there and may hold the key: restart the Mac now" % self.device)
 
 
 def find_signer(folder):
-    folders = [folder] if folder else ([os.environ["AZLIN_SIGN_BIN"]] if os.environ.get("AZLIN_SIGN_BIN") else BIN_FOLDERS)
-    for candidate in folders:
-        pair = [os.path.join(os.path.abspath(candidate), name) for name in ("azlin_sign", "azlin_verify")]
-        if all(os.access(path, os.X_OK) for path in pair):
-            return pair
-    raise Stop(
-        "azlin_sign and azlin_verify are missing. Build them in the Azlin source code:\n"
-        "  cargo build --release --locked -p azlin-crypto --features os-rng --example azlin_sign --example azlin_verify\n"
-        "and start again with --bin target/release/examples"
-    )
+    """The paths of azlin_sign and azlin_verify. The ones that are taken by default must be the known programs, before one is started."""
+    pair = [os.path.join(os.path.abspath(folder or SIGNER_FOLDER), name) for name in SIGNER_SHA256]
+    if not all(os.access(path, os.X_OK) for path in pair):
+        raise Stop(
+            "azlin_sign and azlin_verify are missing. Build them in the Azlin source code (github.com/fschutt/azul):\n"
+            "  cargo build --release --locked -p azlin-crypto --features os-rng --example azlin_sign --example azlin_verify\n"
+            "and start again with --bin and the full path of the folder target/release/examples"
+        )
+    if not folder:
+        for path in pair:
+            with open(path, "rb") as file:
+                if hashlib.sha256(file.read()).hexdigest() != SIGNER_SHA256[os.path.basename(path)]:
+                    raise Stop("%s was changed: it is not the program that made the key. It was not started." % path)
+    return pair
 
 
 def public_key(path):
@@ -776,79 +840,94 @@ def public_key(path):
 
 
 def prove(secret, options):
-    """True when a signature made with `secret` verifies with the public key, and that key has the expected id."""
+    """Whether a signature made with `secret` verifies with the public key. A program that fails is a Stop: it says nothing about the secret."""
     signer, verifier = find_signer(options.bin)
     public = public_key(options.public)
     with RamDisk() as folder:
         key, text, signature = (os.path.join(folder, name) for name in ("secret.key", "text", "text.sig"))
         with open(text, "wb") as file:
             file.write(os.urandom(32).hex().encode("ascii"))
-        file = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        file = os.open(key, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
         try:
+            os.unlink(key)  # before the key is in it: the file has no name while it holds the key
             os.write(file, secret)
-            os.fsync(file)
-            code, _ = run([signer, "sign", key, text, signature])
+            os.lseek(file, 0, os.SEEK_SET)
+            code, _ = run([signer, "sign", "/dev/fd/%d" % file, text, signature], keep=(file,))
         finally:
             os.lseek(file, 0, os.SEEK_SET)
             os.write(file, bytes(len(secret)))
-            os.fsync(file)
             os.close(file)
-            os.unlink(key)
         if code:
-            return False
+            raise Stop("azlin_sign did not work (status %d). This says nothing about the key or the parts: keep them." % code)
         code, said = run([verifier, public, text, signature])
-    return code == 0 and said.decode("ascii", "replace").strip() == "verified: suite 3, key " + options.key_id
+    if code == 1:
+        return False
+    if code or said.decode("ascii", "replace").strip() != "verified: suite 3, key " + options.key_id:
+        raise Stop("azlin_verify did not work (status %d), or %s is not the key %s. Keep the parts." % (code, options.public, options.key_id))
+    return True
 
 
 # --- the keychain ---------------------------------------------------------------------------------------------------
+# These four functions are the only ones that touch it. Only the owner runs them; the tests put files in their place.
 
 
-def keychain_arguments(options):
-    return [options.keychain] if options.keychain else []
-
-
-def keychain_has(options, name):
+def keychain_has(name):
     """Whether the item is there; its content is not read."""
-    return run([SECURITY, "find-generic-password", "-a", options.account, "-s", name] + keychain_arguments(options))[0] == 0
+    return run([SECURITY, "find-generic-password", "-a", ACCOUNT, "-s", name], timeout=300)[0] == 0
 
 
-def keychain_value(options, name):
-    code, out = run([SECURITY, "find-generic-password", "-a", options.account, "-s", name, "-w"] + keychain_arguments(options))
-    if code:
-        raise Stop("the keychain gives no item %s for the account %s" % (name, options.account))
-    return out.strip()
+def keychain_get(name):
+    """The content of an item, or None."""
+    code, out = run([SECURITY, "find-generic-password", "-a", ACCOUNT, "-s", name, "-w"], timeout=300)
+    return None if code else out.strip()
 
 
-def keychain_read(options):
+def keychain_add(name, value):
+    """A new item; an item that is there stays as it is. The value goes in on the standard input: the arguments of a program are public."""
+    run([SECURITY, "-i"], b'add-generic-password -a "%s" -s "%s" -w "%s"\n' % (ACCOUNT.encode("ascii"), name.encode("ascii"), value), timeout=300)
+
+
+def keychain_delete(name):
+    run([SECURITY, "delete-generic-password", "-a", ACCOUNT, "-s", name], timeout=300)
+
+
+REPLACE = (
+    "To put a good key there: prove two parts with release_key_check.sh. Then delete the entries %s and %s-part1 "
+    "in the app Keychain Access (Schlüsselbundverwaltung) and start release_key_restore.sh." % (SERVICE, SERVICE)
+)
+
+
+def keychain_read():
     """The secret: an index item `parts-N_digits-D_sha256-H` and the hex digits in the items SERVICE-part1 to N."""
-    index = re.match(rb"^parts-([1-9])_digits-([0-9]{1,5})_sha256-([0-9a-f]{64})$", keychain_value(options, options.service))
+    index = re.match(rb"^parts-([1-9])_digits-([0-9]{1,5})_sha256-([0-9a-f]{64})$", keychain_get(SERVICE) or b"")
     if not index:
-        raise Stop("the index item of the key is not in the expected form")
-    digits = b"".join(keychain_value(options, "%s-part%d" % (options.service, n)) for n in range(1, int(index.group(1)) + 1))
+        raise Stop("the keychain did not give the release key. Did macOS ask for a password? Then start again and enter the login password of this Mac.")
+    digits = b"".join(keychain_get("%s-part%d" % (SERVICE, n)) or b"" for n in range(1, int(index.group(1)) + 1))
     right = hmac.compare_digest(hashlib.sha256(digits).hexdigest().encode("ascii"), index.group(3))
     if not right or len(digits) != 2 * SECRET_BYTES or int(index.group(2)) != len(digits):
-        raise Stop("the key in the keychain is damaged: it does not match its own checksum")
+        raise Stop("the key in the keychain is damaged or was not given out completely. Nothing was made. " + REPLACE)
     return bytearray.fromhex(digits.decode("ascii"))
 
 
-def keychain_store(options, secret):
-    """Stores the secret in the form that release_sign.sh reads, and reads it back."""
-    digits = secret.hex()
-    index = "parts-1_digits-%d_sha256-%s" % (len(digits), hashlib.sha256(digits.encode("ascii")).hexdigest())
-    where = "".join(' "%s"' % path for path in keychain_arguments(options))
-    items = ((options.service + "-part1", digits), (options.service, index))
-    made = []
-    try:
-        for name, value in items:
-            command = 'add-generic-password -a "%s" -s "%s" -w "%s"%s\n' % (options.account, name, value, where)
-            run([SECURITY, "-i"], command.encode("utf-8"))  # on its standard input: the arguments of a program are public
-            if not hmac.compare_digest(keychain_value(options, name), value.encode("ascii")):
-                raise Stop("the keychain did not take the key")
-            made.append(name)
-    except Stop:
-        for name in made:
-            run([SECURITY, "delete-generic-password", "-a", options.account, "-s", name] + keychain_arguments(options))
-        raise
+def keychain_store(secret):
+    """Stores the secret in the form that release_sign.sh reads, and reads it back. All of it or nothing."""
+    digits = secret.hex().encode("ascii")
+    index = b"parts-1_digits-%d_sha256-%s" % (len(digits), hashlib.sha256(digits).hexdigest().encode("ascii"))
+    items = ((SERVICE + "-part1", digits), (SERVICE, index))
+    with undisturbed():
+        try:
+            for name, value in items:
+                keychain_add(name, value)
+                if not hmac.compare_digest(keychain_get(name) or b"", value):
+                    raise Stop("the keychain did not take the key")
+        except BaseException:
+            for name, value in items:
+                if keychain_get(name) == value:  # only what this run wrote
+                    keychain_delete(name)
+            left = [name for name, _ in items if keychain_has(name)]
+            if left:
+                raise Stop("the keychain did not take the key, and the entry %s is in it. %s" % (left[0], REPLACE)) from None
+            raise Stop("the keychain did not take the key. Nothing of it was stored. Start the restore again.") from None
 
 
 # --- the terminal ---------------------------------------------------------------------------------------------------
@@ -867,13 +946,20 @@ class Screen:
             raise Stop("make the window larger: at least %d columns and %d rows" % (self.WIDTH, self.HEIGHT))
         self.saved = termios.tcgetattr(self.tty)
         tty.setcbreak(self.tty)
+        mode = termios.tcgetattr(self.tty)
+        for key in (termios.VQUIT, termios.VSUSP):  # Ctrl-\ and Ctrl-Z are keys like any other here
+            mode[6][key] = bytes([os.fpathconf(self.tty, "PC_VDISABLE") & 0xFF])
+        termios.tcsetattr(self.tty, termios.TCSAFLUSH, mode)
+        with contextlib.suppress(OSError):  # the Mac and its display stay awake as long as this process lives
+            subprocess.Popen([CAFFEINATE, "-di", "-w", str(os.getpid())], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.send("\x1b[?1049h\x1b[2J\x1b[H")
         return self
 
     def __exit__(self, *_):
-        self.send("\x1b[2J\x1b[H\x1b[?1049l")
-        termios.tcsetattr(self.tty, termios.TCSAFLUSH, self.saved)
-        os.close(self.tty)
+        with undisturbed(), contextlib.suppress(OSError, termios.error):  # the window may be gone
+            self.send("\x1b[2J\x1b[H\x1b[?1049l")
+            termios.tcsetattr(self.tty, termios.TCSAFLUSH, self.saved)
+            os.close(self.tty)
 
     def send(self, text):
         data = text.encode("utf-8")
@@ -881,15 +967,32 @@ class Screen:
             data = data[os.write(self.tty, data):]
 
     def show(self, rows):
-        """A new page: every row is placed, so that the screen never scrolls."""
-        self.send("\x1b[2J" + "".join("\x1b[%d;1H%s" % (n, row[: self.WIDTH - 1]) for n, row in enumerate(rows[: self.HEIGHT], 1)))
+        """A new page, long rows wrapped; every row is placed, so that the screen never scrolls. Returns the number of the row below."""
+        lines = []
+        for row in rows:
+            indent = " " * (len(row) - len(row.lstrip()))
+            lines += textwrap.wrap(row, self.WIDTH - 1, subsequent_indent=indent) if len(row) >= self.WIDTH else [row]
+        while lines and not lines[-1]:
+            lines.pop()
+        self.send("\x1b[2J" + "".join("\x1b[%d;1H%s" % (n, line) for n, line in enumerate(lines[: self.HEIGHT], 1)))
+        return min(len(lines) + 2, self.HEIGHT)
 
     def key(self):
-        """One typed character; the arrow keys and the like are dropped."""
+        """One typed character; the arrow keys and the like are dropped. Ends the program after a sleep of the Mac or a long pause."""
         while True:
-            byte = os.read(self.tty, 1)
+            running, clock = time.monotonic(), time.time()
+            while not select.select([self.tty], [], [], 1)[0]:
+                waited = time.monotonic() - running  # stands still while the Mac sleeps
+                if time.time() - clock - waited > 30:
+                    raise Stop("the Mac was asleep: the screen was cleared")
+                if waited > IDLE_SECONDS:
+                    raise Stop("no key for %d minutes: the screen was cleared" % (IDLE_SECONDS // 60))
+            try:
+                byte = os.read(self.tty, 1)
+            except OSError:
+                byte = b""
             if not byte:
-                raise Stop("the terminal was closed")
+                raise Stop("the window was closed")
             if byte == b"\x1b":
                 while select.select([self.tty], [], [], 0.05)[0]:
                     if os.read(self.tty, 1).isalpha():
@@ -901,12 +1004,8 @@ class Screen:
     def ask(self, row, question, groups=False):
         """A typed line, shown while it is typed (in groups of four for a part)."""
         typed = ""
-        termios.tcflush(self.tty, termios.TCIFLUSH) if not groups else None
         while True:
-            shown = typed
-            if groups:
-                pure = typed.replace(" ", "").upper()
-                shown = " ".join(pure[i:i + 4] for i in range(0, len(pure), 4))
+            shown = in_fours(typed) if groups else typed
             self.send("\x1b[%d;1H\x1b[K%s%s" % (row, question, shown[-(self.WIDTH - len(question) - 1):]))
             key = self.key()
             if key in "\r\n":
@@ -925,39 +1024,43 @@ class Screen:
                 return answer
 
 
-# --- asking for parts and giving them out -----------------------------------------------------------------------------
+def in_fours(typed):
+    pure = typed.replace(" ", "").upper()
+    return " ".join(pure[i:i + 4] for i in range(0, len(pure), 4))
 
 
-def ask_typed(screen, title):
-    data, note = "", ""
+# --- reading parts ----------------------------------------------------------------------------------------------------
+
+
+def ask_typed(screen, title, right=None):
+    """The part from the keyboard. With `right`, the part that the sheet must hold, a wrong line is shown as it has to be."""
+    data, notes = "", []
     while len(data) < LINE_DATA * LINES:
         number = len(data) // LINE_DATA + 1
-        rows = [title, "", "Type the 9 lines of the page. Small letters are fine, spaces do not matter.", ""]
-        rows += ["%d  right" % n for n in range(1, number)]
-        screen.show(rows + [""] * (15 - len(rows)) + [note])
-        typed = screen.ask(4 + number, "%d  " % number, groups=True)
-        note = ""
+        head = [title, "", "Type the 9 lines from the sheet. Small letters are fine. b goes back.", ""]
+        screen.show(head + ["%d  right" % n for n in range(1, number)] + [""] * (LINES - number + 2) + notes)
+        typed = screen.ask(len(head) + number, "%d  " % number, groups=True)
+        notes = []
+        if typed.lower() == "b":
+            raise Back
         try:
             if typed.upper().startswith(QR_PREFIX):  # a hand scanner types the whole QR code
                 return part_from_qr(typed)
             if typed:
-                data += line_data(number, typed, data)
+                line = line_data(number, typed, data)
+                if right and not right.text().startswith(data + line):
+                    raise PartError("line %d is of another sheet" % number)
+                data += line
         except PartError as error:
-            note = str(error)
+            notes = ["You typed:      " + in_fours(typed)[:60]]
+            if right:
+                notes += ["It has to be:   " + in_fours(right.lines()[number - 1]), "Correct the sheet if the mistake is there, then type line %d again." % number]
+            else:
+                notes += [str(error)[0].upper() + str(error)[1:]]
     return part_from_text(data)
 
 
-def ask_stick(screen, title):
-    while True:
-        there = [folder for folder in volumes() if os.path.ismount(folder)]
-        rows = [title, "", "Put in the stick with the part."] + ["  %d  %s" % (n, os.path.basename(v)) for n, v in enumerate(there[:9], 1)]
-        screen.show(rows)
-        answer = screen.ask(len(rows) + 2, "Number of the stick, or Enter to look again: ")
-        if answer.isdigit() and 1 <= int(answer) <= len(there[:9]):
-            return read_from_stick(there[int(answer) - 1])
-
-
-def ask_camera(screen, title):
+def ask_camera(screen, title, right=None):
     screen.show([title, "", "A camera window opens in a few seconds. Hold the QR code of the page into the picture.", "", "Closing the window stops it."])
     code, out = helper("scan")
     if code:
@@ -965,22 +1068,38 @@ def ask_camera(screen, title):
     return part_from_qr(out.decode("ascii", "replace"))
 
 
+def ask_stick(screen, title, right=None):
+    while True:
+        there = [folder for folder in volumes() if os.path.ismount(folder)][:9]
+        rows = [title, "", "Put in the stick with the part."] + ["  %d  %s" % (n, os.path.basename(v)) for n, v in enumerate(there, 1)]
+        answer = screen.ask(screen.show(rows), "Number of the stick, Enter to look again, b to go back: ").lower()
+        if answer == "b":
+            raise Back
+        if answer.isdigit() and 1 <= int(answer) <= len(there):
+            return read_from_stick(there[int(answer) - 1])
+
+
+READERS = {"1": ask_typed, "2": ask_camera, "3": ask_stick}
+
+
 def ask_part(screen, others, key_id, title, optional=False):
     """Asks until a part is right and fits to `others`. None when it is optional and Enter came."""
     note = ""
     while True:
-        rows = [title, "", "  1  type it", "  2  read the QR code with the camera", "  3  read it from a USB stick", "", note]
-        screen.show(rows)
+        row = screen.show([title, "", "  1  type it", "  2  hold the QR code of a printed page into the camera", "  3  read it from a USB stick", "", note])
         end = ", or Enter to end: " if optional else ": "
-        answer = screen.choose(9, "1, 2 or 3" + end, ("1", "2", "3", "") if optional else ("1", "2", "3"))
+        answer = screen.choose(row, "1, 2 or 3" + end, ("1", "2", "3", "") if optional else ("1", "2", "3"))
         if not answer:
             return None
+        note = ""
         try:
-            part = (ask_typed, ask_camera, ask_stick)[int(answer) - 1](screen, title)
+            part = READERS[answer](screen, title)
             check_member(part, others, key_id)
             return part
         except PartError as error:
             note = "Not taken: %s." % error
+        except Back:
+            pass
 
 
 def ask_pair(screen, options):
@@ -994,161 +1113,215 @@ def ask_pair(screen, options):
     return first, second, secret
 
 
-def give_by_hand(screen, part, date):
-    rows = ["Take a new sheet of paper. Write down all of this:", ""]
-    rows += ["     Azlin release key, part %d of %d     set %s     %s" % (part.number, PARTS, part.set_name(), date), ""]
-    rows += ["     %d   %s" % (n, grouped(line)) for n, line in enumerate(part.lines(), 1)]
+# --- giving parts out -------------------------------------------------------------------------------------------------
+
+
+class Given:
+    """What left the program in this run: the parts that are out in any form, and the part that went to a printer."""
+
+    def __init__(self):
+        self.out, self.printed = set(), None
+
+
+def read_back(screen, part, title, ways):
+    """Reads the part from what the owner made of it; only then it counts."""
+    note = ""
+    while True:
+        answer = ways[0]
+        if len(ways) > 1:
+            row = screen.show([title, "", "  1  type it", "  2  hold the QR code into the camera", "", note])
+            answer = screen.choose(row, "1 or 2, b to go back: ", ways + ("b",))
+        if answer == "b":
+            raise Back
+        try:
+            back = READERS[answer](screen, title, part)
+            if back.text() == part.text():
+                return
+            note = "Not taken: this is not the part that was just made."
+        except PartError as error:
+            note = "Not taken: %s." % error
+
+
+def give_by_hand(screen, part, date, given):
+    given.out.add(part.number)
+    rows = ["Take a new sheet of paper and write down all of this:", ""]
+    rows += ["  Azlin release key, part %d of %d, set %s, %s" % (part.number, PARTS, part.set_name(), date)]
+    rows += ["  Any 2 of 3 parts restore it: github.com/fschutt/azul scripts/release_custody"]
+    rows += ["  Belongs to: (your name and phone, and who knows where the other parts are)", ""]
+    rows += ["  %d   %s" % (n, grouped(line)) for n, line in enumerate(part.lines(), 1)]
     rows += ["", "The letters I, L, O and U do not occur: 0 is zero, 1 is one.", "No photo: a phone sends photos to the cloud."]
-    screen.show(rows)
-    screen.ask(len(rows) + 2, "Enter when it is written: ")
+    screen.ask(screen.show(rows), "Enter when it is written, then you type it back: ")
+    read_back(screen, part, "PART %d: TYPE IT BACK FROM YOUR SHEET" % part.number, ("1",))
 
 
-def give_to_printer(screen, part, date, memory):
-    if not memory.get("printer"):
+def give_to_printer(screen, part, date, given, address=None):
+    if given.printed not in (None, part.number):
+        raise PartError("part %d went to a printer, and a printer gets one part only. Write this one by hand or take a stick" % given.printed)
+    if not address:
         screen.show(["Looking for printers in this network ..."])
         found = find_printers()
         rows = ["The page goes straight to the printer; the print queue of the Mac gets no copy.", ""]
-        rows += ["  %d  %s" % (n, address) for n, address in enumerate(found, 1)] or ["  no printer found that takes encrypted pages (ipps)"]
-        screen.show(rows)
-        answer = screen.ask(len(rows) + 2, "Number or address (ipps://...), Enter to go back: ")
+        rows += ["  %d  %s" % (n, uri) for n, uri in enumerate(found, 1)] or ["  No printer found that takes encrypted pages (ipps). Go back and write it by hand."]
+        answer = screen.ask(screen.show(rows), "Number or address (ipps://...), Enter to go back: ")
         if not answer:
-            return False
+            raise Back
         if answer.isdigit() and not 1 <= int(answer) <= len(found):
             raise PartError("there is no printer %s" % answer)
-        memory["printer"] = found[int(answer) - 1] if answer.isdigit() else answer
+        address = found[int(answer) - 1] if answer.isdigit() else answer
+    printer = Printer(address)
+    screen.show(["Part %d goes to %s ..." % (part.number, printer.host)])
+
+    def sending():
+        given.out.add(part.number)
+        given.printed = part.number
+
     try:
-        printer = Printer(memory["printer"])
-        screen.show(["Part %d goes to %s ..." % (part.number, printer.host)])
-        printer.print_page(page_pdf(part, date))
-    except (PartError, Stop) as error:
-        memory["printer"] = None
-        raise PartError(str(error)) from None
-    screen.show(["Take the page out of the printer now."])
-    return screen.choose(3, "Is it complete and easy to read? y or n: ", ("y", "n")) == "y"
+        printer.print_page(page_pdf(part, date), sending)
+    except PartError as error:
+        raise PartError("%s%s" % (error, ". If the page still comes out, destroy it" if given.printed else "")) from None
+    title = "PART %d: READ IT BACK FROM THE PAGE" % part.number
+    row = screen.show(["Take the page out of the printer now."])
+    if screen.choose(row, "Is it complete and easy to read? y or n: ", ("y", "n")) == "n":
+        raise PartError("destroy this page")
+    read_back(screen, part, title, ("1", "2"))
 
 
-def give_to_stick(screen, part, date):
+def give_to_stick(screen, part, date, given):
     while True:
-        rows = ["Put in an empty USB stick, one that holds no other part.", ""]
         good = [v for v in volumes() if not stick_problem(v, volume_facts(v))][:9]
+        rows = ["Put in an empty USB stick, one that holds no other part.", ""]
         rows += ["  %d  %s" % (n, os.path.basename(v)) for n, v in enumerate(good, 1)] or ["  no stick found"]
-        screen.show(rows)
-        answer = screen.ask(len(rows) + 2, "Number, name, Enter to look again, or b to go back: ")
-        if answer == "b":
-            return False
+        answer = screen.ask(screen.show(rows), "Number, name, Enter to look again, or b to go back: ")
+        if answer.lower() == "b":
+            raise Back
         if answer:
             break
     folder = good[int(answer) - 1] if answer.isdigit() and 1 <= int(answer) <= len(good) else os.path.join("/Volumes", answer.replace("/Volumes/", "", 1))
     screen.show(["Writing part %d to %s ..." % (part.number, os.path.basename(folder))])
-    ejected = write_to_stick(folder, part, date)
-    screen.show(["Part %d is on the stick and was read back." % part.number, "", "Take the stick out%s and label it: part %d." % ("" if ejected else " (eject it in the Finder first)", part.number)])
-    screen.ask(5, "Enter when it is out: ")
-    return True
+    ejected = write_to_stick(folder, part, date, lambda: given.out.add(part.number))
+    row = screen.show(["Part %d is on the stick and was read back." % part.number, "", "Take the stick out%s and label it: part %d." % ("" if ejected else " (eject it in the Finder first)", part.number)])
+    screen.ask(row, "Enter when it is out: ")
 
 
-def give_part(screen, part, date, memory):
-    """Offers the ways to give the part out until the owner has it on one medium or more."""
-    note, given = "", 0
+def give_part(screen, part, date, given, address):
+    """Offers the ways to give the part out until it was read back from one medium or more."""
+    note, done = "", False
     while True:
-        rows = ["PART %d OF %d" % (part.number, PARTS), "", "  1  print it", "  2  write it down by hand from the screen", "  3  put it on a USB stick", "", note]
-        screen.show(rows)
-        end = ", or Enter for the next part: " if given else ": "
-        answer = screen.choose(9, "1, 2 or 3" + end, ("1", "2", "3", "") if given else ("1", "2", "3"))
-        if not answer:
+        rows = ["PART %d OF %d" % (part.number, PARTS), "", "  1  write it down by hand", "  2  print it (one part in a run)", "  3  put it on a USB stick", "", note]
+        row = screen.show(rows)
+        last = "n to finish" if part.number == PARTS else "n for the next part"
+        question = "%s, or 1, 2, 3 for one more copy of part %d: " % (last, part.number) if done else "1, 2 or 3: "
+        answer = screen.choose(row, question, ("1", "2", "3", "n") if done else ("1", "2", "3"))
+        if answer == "n":
             return
+        note = "Part %d is read back and right. Put it into envelope %d." % (part.number, part.number) if done else ""
         try:
             if answer == "1":
-                done = give_to_printer(screen, part, date, memory)
+                give_by_hand(screen, part, date, given)
             elif answer == "2":
-                done = give_by_hand(screen, part, date) or True
+                give_to_printer(screen, part, date, given, address)
             else:
-                done = give_to_stick(screen, part, date)
-            given += bool(done)
-            memory["given"].add(part.number) if done else None
-            note = "Done. Put it into its envelope: part %d. The same part can go on one more medium." % part.number if done else ""
+                give_to_stick(screen, part, date, given)
+            done, note = True, "Part %d is read back and right. Put it into envelope %d." % (part.number, part.number)
         except PartError as error:
             note = "Not done: %s." % error
+        except Back:
+            if part.number in given.out and not done:
+                note = "Part %d does not count yet: a copy counts when it was read back." % part.number
 
 
 # --- the three commands -----------------------------------------------------------------------------------------------
 
 
+def file_vault_is_off():
+    return b"FileVault is Off" in try_run([FDESETUP, "status"])[1]
+
+
 def command_split(options):
     find_signer(options.bin)
     public_key(options.public)
-    memory = {"given": set(), "printer": options.printer}
+    given, finished = Given(), False
     try:
         with Screen() as screen:
-            screen.show([
+            rows = [
                 "RELEASE KEY IN THREE PARTS",
                 "",
                 "Any two parts restore the key. One part alone reveals nothing.",
                 "",
                 "Before you start:",
                 "  - you are alone, no call, no shared or recorded screen",
-                "  - three envelopes, marked 1, 2 and 3",
+                "  - three envelopes, marked 1, 2 and 3 and with the date of today",
                 "  - the phone stays away: no photo of a part",
                 "",
                 "Ctrl-C stops at any time.",
-            ])
-            screen.ask(12, "Enter to read the key from the keychain: ")
-            screen.show(["Making a signature to prove the key ..."])
-            secret = keychain_read(options)
+            ]
+            if file_vault_is_off():
+                rows += ["", "FileVault is off on this Mac. Turn it on first: System Settings, Privacy & Security, FileVault. A thief of the Mac then cannot read its disk."]
+            screen.ask(screen.show(rows), "Enter to read the key from the keychain: ")
+            screen.show(["Reading the key and making a signature to prove it ...", "", "If macOS asks for the password of the keychain: it is your login password of this Mac."])
+            secret = keychain_read()
             if not prove(secret, options):
                 raise Stop("the key in the keychain is not the release key %s: nothing was made" % options.key_id)
-            set_id = os.urandom(4)
-            parts = [Part(n, options.key_id, set_id, share) for n, share in enumerate(split_secret(secret), 1)]
-            for a, b in ((0, 1), (0, 2), (1, 2)):
-                pair = [part_from_text(parts[i].text()) for i in (a, b)]
-                if not hmac.compare_digest(join_shares(pair[0].number, pair[0].share, pair[1].number, pair[1].share), secret):
-                    raise Stop("the parts do not give the key back: nothing was given out")
+            parts = make_parts(secret, options.key_id)
             wipe(secret)
             date = datetime.date.today().isoformat()
             for part in parts:
-                give_part(screen, part, date, memory)
+                give_part(screen, part, date, given, options.printer)
                 wipe(part.share)
-            screen.show([
-                "All three parts are made. The program has forgotten them.",
-                "",
-                "Now the test: it reads the parts back and proves that they give the key.",
-            ])
-            screen.ask(5, "Enter to test: ")
-    except BaseException:
-        if memory["given"]:
-            print("Destroy what was made in this run (part %s): two parts of it would give the key.\n" % ", ".join(map(str, sorted(memory["given"]))))
-        raise
-    return command_check(options)
+            finished = True
+    finally:
+        if given.out and not finished:
+            say("NOT FINISHED. Copies of part %s of today may exist (sheets, sticks, printed pages)." % ", ".join(map(str, sorted(given.out))))
+            say("Destroy them all: two of them give the key. Then start again. The key in the keychain is unchanged.")
+    say("GOOD: all three parts are right, each was read back. Set %s, key %s." % (parts[0].set_name(), options.key_id))
+    say("Close the envelopes now: 1 at home, 2 in a bank box or safe, 3 with a person you trust.")
+    say("Once a year: bash %s" % os.path.join(HERE, "release_key_check.sh"))
+    return 0
 
 
 def command_check(options):
     with Screen() as screen:
         first, second, secret = ask_pair(screen, options)
         tested = [first, second]
-        third = ask_part(screen, tested, options.key_id, "Parts %d and %d GIVE THE RELEASE KEY. Now the third part, if it is here" % (first.number, second.number), optional=True)
+        title = "PARTS %d AND %d GIVE THE RELEASE KEY. The third part, if it is here:" % (first.number, second.number)
+        third = ask_part(screen, tested, options.key_id, title, optional=True)
         if third:
             again = join_shares(first.number, first.share, third.number, third.share)
             if not hmac.compare_digest(again, secret):
-                raise Stop("parts %d and %d are good, part %d is not: make three new parts" % (first.number, second.number, third.number))
+                raise Stop("parts %d and %d are good, part %d is not. Make three new parts, and destroy these when the new ones are finished" % (first.number, second.number, third.number))
             tested.append(third)
         wipe(secret)
-    print("GOOD: parts %s of set %s give the release key %s. Nothing was stored." % (" and ".join(str(p.number) for p in sorted(tested, key=lambda p: p.number)), first.set_name(), options.key_id))
+    numbers = sorted(part.number for part in tested)
+    say("GOOD: parts %s of set %s give the release key %s." % (" and ".join(map(str, numbers)), first.set_name(), options.key_id))
+    say("Bring the parts back to their places." if third else "Part %d was NOT tested. Bring the parts back to their places." % (6 - sum(numbers)))
     return 0
 
 
 def command_restore(options):
-    for name in (options.service, options.service + "-part1"):
-        if keychain_has(options, name):
-            raise Stop("this Mac has the item %s in its keychain already. Nothing was changed. To test parts: release_key_check.sh" % name)
+    for name in (SERVICE, SERVICE + "-part1"):
+        if keychain_has(name):
+            raise Stop("this Mac has the entry %s in its keychain already. Nothing was changed. %s" % (name, REPLACE))
     with Screen() as screen:
         first, second, secret = ask_pair(screen, options)
-        screen.show(["The parts give the release key. Storing it in the keychain ..."])
-        keychain_store(options, secret)
-        wipe(secret)
-    print("GOOD: the release key %s is in the keychain again (from parts %d and %d)." % (options.key_id, first.number, second.number))
+        screen.show(["The parts give the release key. Storing it in the keychain ...", "", "If macOS asks for the password of the keychain: it is your login password of this Mac."])
+        stored = False
+        try:
+            with undisturbed():
+                keychain_store(secret)
+                stored = True
+        finally:
+            wipe(secret)
+            if stored:  # a Ctrl-C while it was stored comes after this
+                options.after.append("GOOD: the release key %s is in the keychain (from parts %d and %d). Bring the parts back to their places." % (options.key_id, first.number, second.number))
     return 0
 
 
 # --- the start ---------------------------------------------------------------------------------------------------------
+
+
+def say(text):
+    with contextlib.suppress(OSError):  # the window may be gone
+        print(text, flush=True)
 
 
 def ancestors():
@@ -1166,60 +1339,65 @@ def ancestors():
     return names
 
 
-def check_place(options, above=ancestors, environment=os.environ):
-    """The release key is touched only in a window of the app Terminal, with nothing in between that records the screen."""
+def windows_are_kept():
+    """Whether macOS writes the content of the windows to the disk when an app is quit."""
+    return try_run([DEFAULTS, "read", "-g", "NSQuitAlwaysKeepsWindows"])[1].strip() == b"1"
+
+
+def check_place(above=ancestors, environment=os.environ):
+    """The parts are touched only in a window of the app Terminal, with nothing in between that records the screen."""
     if not os.isatty(0) or not os.isatty(1):
         raise Stop("start this in a window of the app Terminal")
-    if options.account != ACCOUNT and options.key_id != KEY_ID:
-        return  # a test with a key of its own
     names = above()
     others = [name for name in names if name not in ("zsh", "bash", "sh", "fish", "login", "Terminal")]
     if others or "Terminal" not in names or environment.get("TERM_PROGRAM") != "Apple_Terminal" or os.getuid() == 0:
         raise Stop("start this yourself in a new window of the app Terminal, without %s in between" % (others[0] if others else "sudo or another terminal"))
+    if windows_are_kept():
+        raise Stop("macOS would write the content of this window to the disk. First: System Settings, Desktop & Dock, turn on 'Close windows when quitting an application'")
+    left = [name for name in os.listdir("/Volumes") if re.match(r"^AZKEY[0-9A-F]{8}$", name)]
+    if left:
+        raise Stop("the RAM disk %s of a run that was killed is still there. Eject it in the Finder first" % left[0])
+
+
+def leave(number, _):
+    """The first of the signals that end a program: clean up, and let no second one disturb that."""
+    for ending in ENDINGS:
+        signal.signal(ending, signal.SIG_IGN)
+    raise KeyboardInterrupt if number == signal.SIGINT else Stop("the program was ended from outside, or its window was closed")
 
 
 def main(arguments):
     parser = argparse.ArgumentParser(prog="release_key", description="The release key in three parts, any two restore it. Guide: KEY_CUSTODY.md")
     parser.add_argument("command", choices=("split", "check", "restore"))
-    parser.add_argument("--bin", help="folder with azlin_sign and azlin_verify")
+    parser.add_argument("--bin", help="folder with your own build of azlin_sign and azlin_verify")
     parser.add_argument("--printer", help="address of the printer: ipps://...")
     parser.add_argument("--public", default=PUBLIC_FILE, help="file with the public key (hex)")
     parser.add_argument("--key-id", default=KEY_ID, help="id of the public key")
-    parser.add_argument("--account", default=ACCOUNT, help="account of the keychain items")
-    parser.add_argument("--service", default=SERVICE, help="name of the keychain items")
-    parser.add_argument("--keychain", help="keychain file (default: the login keychain)")
     options = parser.parse_args(arguments)
-    for value in (options.account, options.service, options.keychain or ""):
-        if not re.match(r"^[A-Za-z0-9 ./_-]*$", value):
-            parser.error("a name holds letters, digits, dots, hyphens and slashes")
-
-    def leave(*_):
-        raise Stop("stopped from outside")
-
+    options.after = []  # what is said when the screen is closed, however the command ends
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    signal.signal(signal.SIGTERM, leave)
-    signal.signal(signal.SIGHUP, leave)
+    for ending in ENDINGS:
+        signal.signal(ending, leave)
     signal.signal(signal.SIGTSTP, signal.SIG_IGN)
     try:
-        check_place(options)
+        check_place()
         return {"split": command_split, "check": command_check, "restore": command_restore}[options.command](options)
     except KeyboardInterrupt:
-        print("Stopped. Nothing was stored.")
-        return 130
+        say("Stopped.")
+        return 0 if options.after else 130
     except Stop as why:
-        print("STOP: %s" % why)
+        say("STOP: %s" % (str(why)[0].upper() + str(why)[1:]))
         return 1
     except Exception as error:  # a traceback could show what the program held
-        print("STOP: an error in the program (%s, line %s). Nothing was stored." % (type(error).__name__, error.__traceback__ and last_line(error)))
+        trace = error.__traceback__
+        while trace.tb_next:
+            trace = trace.tb_next
+        say("STOP: an error in the program (%s, line %d)" % (type(error).__name__, trace.tb_lineno))
         return 1
-
-
-def last_line(error):
-    trace = error.__traceback__
-    while trace.tb_next:
-        trace = trace.tb_next
-    return trace.tb_lineno
+    finally:
+        for text in options.after:
+            say(text)
 
 
 if __name__ == "__main__":
