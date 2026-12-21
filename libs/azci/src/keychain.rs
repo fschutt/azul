@@ -158,6 +158,51 @@ mod absent {
     }
 }
 
+/// Whether this build of azci reaches a keyring of the system for the keys of the machine.
+#[cfg(feature = "mesh")]
+pub const HAS_KEYRING: bool = cfg!(any(feature = "gui", target_os = "macos"));
+
+/// Why the keys of the machine do not go into the keyring by themselves; `None`: they do (`mesh/net/custody.rs`).
+#[cfg(feature = "mesh")]
+pub fn not_by_itself() -> Option<&'static str> {
+    (!cfg!(target_os = "macos")).then_some("the azci of the install script reaches no keyring on this system")
+}
+
+/// Where the keys of this machine in its network are kept, for a command the person typed ([`Dialogs::Allowed`]) or for the
+/// listener and the followers of jobs ([`Dialogs::Never`]). They are entries of the keyring that the Azlin apps share, because
+/// AzWorkspace takes machines out of the network with the owner key. On macOS every build of azci reaches the login keychain the same way
+/// (`login_keychain.rs`), without a dialog for either. A build without the window has no keyring on another system.
+#[cfg(all(feature = "mesh", target_os = "macos"))]
+pub fn machine_keys(_dialogs: Dialogs) -> std::sync::Arc<dyn azul_storage::keyring::KeyringStore> {
+    crate::login_keychain::machine_keys(azul_storage::keyring::KeyringNamespace::AZLIN_SHARED)
+}
+
+#[cfg(all(feature = "gui", feature = "mesh", not(target_os = "macos")))]
+pub fn machine_keys(dialogs: Dialogs) -> std::sync::Arc<dyn azul_storage::keyring::KeyringStore> {
+    #[cfg(feature = "test-hooks")]
+    read_test_switches();
+    let app = azul_storage_azul::azul_keyring::AppKeyrings::opened_for("an AzCI command");
+    match dialogs {
+        Dialogs::Allowed => app.user(),
+        Dialogs::Never => app.background(),
+    }
+}
+
+#[cfg(all(not(feature = "gui"), feature = "mesh", not(target_os = "macos")))]
+pub fn machine_keys(_dialogs: Dialogs) -> std::sync::Arc<dyn azul_storage::keyring::KeyringStore> {
+    std::sync::Arc::new(azul_storage::key_file::NoKeyring)
+}
+
+/// The keyring `own` of another program of ours (AzWorkspace) for reading the keys of this machine. On macOS the entries are not its own, so
+/// they come the way azci gets them. The gate of `own` decides for both: a closed one asks nothing.
+#[cfg(feature = "mesh")]
+pub fn keys_for_another_program(own: std::sync::Arc<dyn azul_storage::keyring::KeyringStore>) -> std::sync::Arc<dyn azul_storage::keyring::KeyringStore> {
+    #[cfg(target_os = "macos")]
+    return std::sync::Arc::new(crate::login_keychain::OwnThenTool { own, tool: machine_keys(Dialogs::Never) });
+    #[cfg(not(target_os = "macos"))]
+    own
+}
+
 /// A test build reads its `AZ_*` switches, among them the keyring kept in a file, when
 /// azul creates an app. The command line has no other reason to create one.
 #[cfg(all(feature = "gui", feature = "test-hooks"))]
