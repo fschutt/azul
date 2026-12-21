@@ -52,7 +52,6 @@ mod ui_typography;
 mod ui_words;
 
 use azul::{
-    app::App,
     callbacks::{
         CallbackInfo, CloseGuardDirtyCheckCallbackType, LayoutCallbackInfo, RefAny, StandardDialogOnEventCallbackType,
         TimerCallbackInfo, TimerCallbackReturn, Update,
@@ -185,7 +184,7 @@ pub fn start() {
         )),
         azul_appkit::form::touch_platform(),
     );
-    App::create(RefAny::new(st), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(st), config).run(window);
 }
 
 // ==== The window ====

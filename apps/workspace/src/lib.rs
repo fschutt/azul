@@ -900,5 +900,5 @@ pub fn start() {
     };
     let mut window = azul_appkit::shell::for_the_phone(kit::window_options(&kit_ref, layout, size, min, on_window_created));
     window.window_state.title = AzString::from(t("azworkspace-title"));
-    App::create(RefAny::new(state), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(state), config).run(window);
 }

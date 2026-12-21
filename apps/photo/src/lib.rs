@@ -528,7 +528,7 @@ pub fn start() {
     app.announce();
 
     let window = kit::window_options(&kit_ref, ui::layout, (1440.0, 900.0), (900.0, 600.0), on_window_created);
-    App::create(RefAny::new(app), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(app), config).run(window);
 }
 
 #[cfg(test)]

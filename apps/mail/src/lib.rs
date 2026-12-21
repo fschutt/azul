@@ -3741,7 +3741,7 @@ pub fn start() {
     let app = RefAny::new(state);
     // A click on a notification of an earlier run starts AzMail and comes here.
     config.set_notification_handler(app.clone(), announce::on_notification as azul::callbacks::CallbackType);
-    App::create(app, config).run(window);
+    azlin_app_identity::this_app!().create_app(app, config).run(window);
 }
 
 /// The Android entry: the activity loads this library and the library starts the app, as the other phone apps do.

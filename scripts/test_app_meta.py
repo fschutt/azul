@@ -140,6 +140,16 @@ class CheckTest(unittest.TestCase):
             (root / "scripts/ci/test_x.py").write_text("com.azul.AzNotes\n")
         self.assertEqual(self.check(edit), ["scripts/ci/x.sh: line 1: com.azul.AzNotes (app_meta.py has the id of today)"])
 
+    def test_a_program_that_types_its_id_or_names_none_is_a_problem(self):
+        def source(text):
+            def edit(root):
+                (root / "apps/notes/src").mkdir()
+                (root / "apps/notes/src/lib.rs").write_text(text)
+            return self.check(edit)
+        self.assertEqual(source("fn f() { azlin_app_identity::this_app!().create_app(d, c) }"), [])
+        self.assertIn("does not start through", source("fn f() { App::create(d, c) }")[0])
+        self.assertIn("src/lib.rs types an app id", source('fn f() { c.with_app_id("io.azlin.notes") }')[0])
+
     def test_an_old_id_in_the_build_list_is_a_problem(self):
         def edit(root):
             (root / "scripts").mkdir()

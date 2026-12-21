@@ -22,6 +22,8 @@ description = """
 publish = false
 
 [dependencies]
+# The id, the names and the icon of the app at run time, from its app.toml and icon.png.
+azlin-app-identity = { path = "../../libs/app-identity" }
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

@@ -262,7 +262,7 @@ pub fn scoped_key(scope: &str, key: &str) -> String {
 /// Runs `git` in `folder` with `args`, its output when it succeeded; `Err(None)` when there is no
 /// `git` to run, `Err(Some(words))` when it ran and failed.
 fn run_git(folder: &Path, args: &[&str]) -> Result<String, Option<String>> {
-    let output = std::process::Command::new("git")
+    let output = azlin_start_mode::no_console_window(&mut std::process::Command::new("git"))
         .arg("-C")
         .arg(folder)
         .args(args)

@@ -76,7 +76,6 @@ use std::{
 };
 
 use azul::{
-    app::App,
     callbacks::{CallbackInfo, RefAny, Update},
     image::ImageRef,
     widgets::{FormFactor, SidebarState},
@@ -429,7 +428,7 @@ pub fn start(args: Args) {
         args::Screen::History | args::Screen::Notes => {}
     }
     let overlay = Overlay::None;
-    let mut config = kit::app_config(&kit_ref).with_app_id("org.azul.AzNotes");
+    let mut config = kit::app_config(&kit_ref);
     let _words = crate::l10n::register(&mut config);
     e2e_ops::register_ops(&mut config);
     let form = azul_appkit::form::form_from_env(FORM_VAR);
@@ -484,7 +483,7 @@ pub fn start(args: Args) {
         running: 0,
         moving: 0,
     };
-    App::create(RefAny::new(state), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(state), config).run(window);
 }
 
 /// The entry point of the Android build: the activity loads the library and this constructor starts the app (a phone has

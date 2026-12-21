@@ -260,7 +260,7 @@ pub fn start() {
         (800.0, 520.0),
         on_window_created,
     ));
-    App::create(azul_appkit::app_state_ref_any::state_ref_any(erp), config).run(window);
+    azlin_app_identity::this_app!().create_app(azul_appkit::app_state_ref_any::state_ref_any(erp), config).run(window);
 }
 
 /// The Android entry: the loaded library's constructor starts the app (the other phone apps do the same).

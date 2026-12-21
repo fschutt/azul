@@ -52,7 +52,7 @@ pub fn start() {
     // Calmet UI, the typeface of every Azlin app.
     azul_fonts_calmet::use_as_default(&mut config);
     config.set_mode(azul::option::OptionDarkLightMode::Some(azul::css::DarkLightMode::Dark));
-    let app = App::create(RefAny::new(phone_root()), config);
+    let app = azlin_app_identity::this_app!().create_app(RefAny::new(phone_root()), config);
     app.run(glue::phone_window_options("AzReview Companion"));
 }
 
@@ -153,7 +153,7 @@ pub fn run_sim(args: Vec<String>) {
     let mut config = AppConfig::create();
     azul_fonts_calmet::use_as_default(&mut config);
     config.set_mode(azul::option::OptionDarkLightMode::Some(azul::css::DarkLightMode::Dark));
-    let app = App::create(data.clone(), config);
+    let app = azlin_app_identity::this_app!().create_app(data.clone(), config);
     // the screen the window opens on: the phone is drawn as big as it has room for
     if let Some(mut root) = data.downcast_mut::<Root>() {
         if let Some(extras) = root.sim.as_mut().filter(|e| e.chrome && e.player.is_none()) {

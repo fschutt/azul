@@ -85,7 +85,6 @@ pub mod views;
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use azul::{
-    app::App,
     callbacks::{
         CallbackInfo, CloseGuardDirtyCheckCallbackType, CloseGuardOnEventCallbackType, LayoutCallbackInfo,
         RefAny, TimerCallbackInfo,
@@ -941,7 +940,7 @@ pub fn start(args: Args) {
         (800.0, 520.0),
         on_window_created,
     ));
-    App::create(RefAny::new(st), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(st), config).run(window);
 }
 
 #[cfg(target_os = "android")]

@@ -643,7 +643,7 @@ pub fn run() {
             .unwrap_or_default()
     };
     let state = AppState::new(kit_ref.clone(), data_root, open_on_start, sample);
-    let app = App::create(RefAny::new(state), config);
+    let app = azlin_app_identity::this_app!().create_app(RefAny::new(state), config);
     let window = kit::window_options(
         &kit_ref,
         ui::layout,

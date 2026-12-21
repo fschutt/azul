@@ -758,7 +758,7 @@ pub fn start() {
         (720.0, 460.0),
         on_window_created,
     );
-    App::create(RefAny::new(app), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(app), config).run(window);
 }
 
 // ==== Small pieces ====

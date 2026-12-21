@@ -4884,7 +4884,7 @@ pub fn start(args: Args) {
     state.args = Some(args);
     // A phone's window draws under the system bars: the ribbon's strip takes the status bar's band, as in the other apps.
     let window = shell::for_the_phone(kit::window_options(&kit_ref, layout, (1280.0, 800.0), (720.0, 480.0), startup));
-    App::create(RefAny::new(state), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(state), config).run(window);
 }
 
 /// The Android entry: the activity loads the library, which starts the app (a phone has no command line).

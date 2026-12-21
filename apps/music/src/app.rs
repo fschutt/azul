@@ -372,7 +372,7 @@ pub fn start() {
         (960.0, 560.0),
         on_window_created,
     );
-    App::create(RefAny::new(app), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(app), config).run(window);
 }
 
 /// AzMusic is dark until the user picks a mode (like Spotify): with no `--mode` and no settings

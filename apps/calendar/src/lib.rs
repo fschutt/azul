@@ -1745,7 +1745,7 @@ pub fn start() {
     // The data a phone cannot be started with (it has no command line for `--sample`): the scenario
     // files and the debug server load it through an op.
     e2e_ops::register_ops(&mut config);
-    let app = App::create(RefAny::new(state), config);
+    let app = azlin_app_identity::this_app!().create_app(RefAny::new(state), config);
     let mut window = WindowCreateOptions::create(layout);
     let size = if form == azul::widgets::FormFactor::Phone {
         ui_frame::PHONE_WINDOW

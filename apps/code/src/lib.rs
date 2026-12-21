@@ -112,7 +112,6 @@ pub mod ui;
 pub mod workspace;
 
 use azul::{
-    app::App,
     callbacks::{CallbackInfo, LayoutCallbackInfo, RefAny, Update},
     css::EventFilter,
     dom::Dom,
@@ -262,7 +261,7 @@ pub fn start() {
     }
     // A desktop window never gets short enough to flip to the phone's composition (a window under COMPACT_HEIGHT px tall).
     let window = kit::window_options(&kit_ref, layout, (phone::DESKTOP_WIDTH, phone::DESKTOP_HEIGHT), (720.0, phone::COMPACT_HEIGHT), on_window_created);
-    App::create(RefAny::new(st), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(st), config).run(window);
 }
 
 /// VSCode's default: dark until the user picks a mode - a `--mode` switch,

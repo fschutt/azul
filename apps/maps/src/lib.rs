@@ -2798,7 +2798,7 @@ pub fn start() {
             args.import.clone(),
         ),
     };
-    let app = App::create(RefAny::new(state), config);
+    let app = azlin_app_identity::this_app!().create_app(RefAny::new(state), config);
     let window =
         kit::window_options(&kit_ref, layout, (1100.0, 720.0), (640.0, 420.0), on_window_created);
     app.run(window);

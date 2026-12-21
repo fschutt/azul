@@ -1653,7 +1653,7 @@ pub fn start() {
     // The page's words (the chrome of the page, the "Language" block) in English and German: the window speaks the
     // system's language and follows it when it changes.
     config.fluent_locales = words::resources();
-    let app = App::create(data, config);
+    let app = azlin_app_identity::this_app!().create_app(data, config);
     let mut window = WindowCreateOptions::create(layout);
     window.window_state.title = "Azul Widget Showcase".into();
     window.window_state.flags.decorations = WindowDecorations::NoTitle;

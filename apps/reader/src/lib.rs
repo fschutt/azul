@@ -50,7 +50,6 @@ mod ui_settings;
 pub mod xmltree;
 
 use azul::{
-    app::App,
     callbacks::{
         CallbackInfo, LayoutCallbackInfo, ModalOnCloseCallbackType, RefAny, StandardDialogOnEventCallbackType,
         TimerCallbackInfo, TimerCallbackReturn, Update,
@@ -186,7 +185,7 @@ pub fn start() {
         (640.0, 480.0),
         on_window_created,
     );
-    App::create(RefAny::new(st), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(st), config).run(window);
 }
 
 // ==== The window ====

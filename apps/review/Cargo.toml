@@ -8,6 +8,8 @@ description = "AzReview - ink-first code review"
 publish = false
 
 [dependencies]
+# The id, the names and the icon of the app at run time, from its app.toml and icon.png.
+azlin-app-identity = { path = "../../libs/app-identity" }
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 # The shared app skeleton: switches, data root, settings.json, About, file jobs on a Thread.
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }

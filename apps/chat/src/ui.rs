@@ -1036,7 +1036,7 @@ pub fn start() {
     };
     // a phone's window draws under the system bars: the tab strip takes the status bar's place (`azul_appkit::shell`)
     let window = azul_appkit::shell::for_the_phone(kit::window_options(&kit_ref, layout, size, minimum, on_window_created));
-    App::create(RefAny::new(app), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(app), config).run(window);
 }
 
 extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {

@@ -8,6 +8,7 @@
 //! `<azlin>/apps/<key>/` (azlin-appkit's `update` module). Nothing here asks for administrator
 //! rights: a folder the user cannot write to is an error that names the package manager instead.
 
+use azlin_app_identity::AppIdentity;
 use std::path::{Path, PathBuf};
 
 use azul_appkit::{
@@ -104,6 +105,48 @@ const fn app(
     }
 }
 
+/// The `app.toml` and `icon.png` of an app of this repository.
+macro_rules! identity {
+    ($dir:literal) => {
+        AppIdentity::new(
+            include_str!(concat!("../../", $dir, "/app.toml")),
+            include_bytes!(concat!("../../", $dir, "/icon.png")),
+        )
+    };
+}
+
+/// Who the apps this manager knows ([`entry`]) are to the system: the id, the names and the icon, from the files of each app.
+static IDENTITIES: [AppIdentity; 28] = [
+    identity!("writer"),
+    identity!("sheets"),
+    identity!("show"),
+    identity!("notes"),
+    identity!("pdf"),
+    identity!("reader"),
+    identity!("review"),
+    identity!("mail"),
+    identity!("calendar"),
+    identity!("contacts"),
+    identity!("tasks"),
+    identity!("meet"),
+    identity!("news"),
+    identity!("photo"),
+    identity!("paint"),
+    identity!("music"),
+    identity!("player"),
+    identity!("videocut"),
+    identity!("drive"),
+    identity!("maps"),
+    identity!("clock"),
+    identity!("calculator"),
+    identity!("term"),
+    identity!("monitor"),
+    identity!("dashboard"),
+    identity!("erp"),
+    identity!("password-manager"),
+    identity!("code"),
+];
+
 /// Every app the manager offers (the Azlin apps in production), in the wizard's order.
 pub static APPS: [AppEntry; 28] = [
     app("azwriter", "AzWriter", "description", "azworkspace-app-azwriter", 15, "Office;WordProcessor;", 0),
@@ -179,16 +222,25 @@ impl AppEntry {
         format!("azlin-{}", self.short_name().to_ascii_lowercase())
     }
 
-    /// The Flatpak application id (`app.azlin.Writer`).
+    /// The id, the names and the icon of the app; `None` for the runtime.
     #[must_use]
-    pub fn flatpak_id(&self) -> String {
-        format!("app.azlin.{}", self.short_name())
+    pub fn identity(&self) -> Option<&'static AppIdentity> {
+        IDENTITIES.iter().find(|i| i.package() == self.name)
     }
 
-    /// The winget package id (`Azlin.AzWriter`).
+    /// The Flatpak application id: the one id of the app on every system (`io.azlin.docs`).
+    #[must_use]
+    pub fn flatpak_id(&self) -> String {
+        self.identity().map(|i| i.id().to_string()).unwrap_or_default()
+    }
+
+    /// The winget package id, `Azlin.<Slug>` (`Azlin.Docs`): `[ids] windows_identity` of apps/app_common.toml.
     #[must_use]
     pub fn winget_id(&self) -> String {
-        format!("Azlin.{}", self.name)
+        let id = self.flatpak_id();
+        let slug = id.rsplit('.').next().unwrap_or_default();
+        let (first, rest) = slug.split_at(slug.len().min(1));
+        format!("Azlin.{}{rest}", first.to_ascii_uppercase())
     }
 }
 
@@ -516,7 +568,7 @@ pub fn run_command(run: &[String]) -> Result<Vec<String>, String> {
     let Some((program, args)) = run.split_first() else {
         return Ok(Vec::new());
     };
-    let out = std::process::Command::new(program)
+    let out = azlin_start_mode::no_console_window(&mut std::process::Command::new(program))
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()
@@ -1132,8 +1184,13 @@ fn has_control_character(text: &str) -> bool {
 /// One thing that makes an installed app easy to start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Shortcut {
+    /// What an earlier version made under another name (Linux: `azlin-<key>.desktop`): making the shortcuts takes it away, so the
+    /// menu shows the app once, and so does removing them.
+    Gone { path: PathBuf },
     /// A file with `text` (Linux: the `.desktop` file).
     File { path: PathBuf, text: String },
+    /// The icon the `.desktop` file names (Linux: `icons/hicolor/256x256/apps/<id>.png`).
+    Icon { path: PathBuf, png: &'static [u8] },
     /// A symbolic link `link` to `target` (macOS: `~/.azlin/bin/<key>`).
     Link { link: PathBuf, target: PathBuf },
     /// `line` once at the end of the shell's rc file `path`, after [`RC_MARKER`] (macOS: the
@@ -1144,8 +1201,8 @@ pub enum Shortcut {
     StartMenu { path: PathBuf, target: PathBuf },
 }
 
-/// The shortcuts of the app `entry` whose program is `program`: on Linux a `.desktop` file in
-/// `~/.local/share/applications`, on macOS a link in `~/.azlin/bin` and that folder in the PATH
+/// The shortcuts of the app `entry` whose program is `program`: on Linux `<id>.desktop` in
+/// `~/.local/share/applications` (a shell finds the icon and the name of a window by the id) and its icon, on macOS a link in `~/.azlin/bin` and that folder in the PATH
 /// of zsh (and bash when it has a profile), on Windows a Start Menu entry. None for the runtime.
 #[must_use]
 pub fn shortcuts(places: &Places, entry: &AppEntry, program: &Path) -> Vec<Shortcut> {
@@ -1153,13 +1210,30 @@ pub fn shortcuts(places: &Places, entry: &AppEntry, program: &Path) -> Vec<Short
         return Vec::new();
     }
     match places.os {
-        Os::Linux => vec![Shortcut::File {
-            path: places
-                .data_home
-                .join("applications")
-                .join(format!("azlin-{}.desktop", entry.key)),
-            text: desktop_file(entry, program),
-        }],
+        Os::Linux => entry.identity().map_or_else(Vec::new, |identity| {
+            vec![
+                Shortcut::Gone {
+                    path: places
+                        .data_home
+                        .join("applications")
+                        .join(format!("azlin-{}.desktop", entry.key)),
+                },
+                Shortcut::File {
+                    path: places
+                        .data_home
+                        .join("applications")
+                        .join(format!("{}.desktop", identity.id())),
+                    text: desktop_file(entry, identity, program),
+                },
+                Shortcut::Icon {
+                    path: places
+                        .data_home
+                        .join("icons/hicolor/256x256/apps")
+                        .join(format!("{}.png", identity.id())),
+                    png: identity.icon_png(),
+                },
+            ]
+        }),
         Os::MacOs => {
             // The folder goes LAST in the PATH and in single quotes: first, a folder that an
             // environment variable moved (AZLIN_CONFIG=/tmp/x/config.json) would shadow the
@@ -1193,16 +1267,18 @@ pub fn shortcuts(places: &Places, entry: &AppEntry, program: &Path) -> Vec<Short
     }
 }
 
-/// The XDG `.desktop` file of an app.
+/// The XDG `.desktop` file of an app: its names in both languages, its icon and the class of its windows by its id.
 #[must_use]
-pub fn desktop_file(entry: &AppEntry, program: &Path) -> String {
+pub fn desktop_file(entry: &AppEntry, identity: &AppIdentity, program: &Path) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName={}\nExec={} %F\nTerminal=false\n\
-         Categories={}\nX-Azlin-Key={}\n",
-        entry.name,
+        "[Desktop Entry]\nType=Application\nName={}\nName[de]={}\nExec={} %F\nIcon={id}\nTerminal=false\n\
+         StartupWMClass={id}\nCategories={}\nX-Azlin-Key={}\n",
+        identity.name("en"),
+        identity.name("de"),
         desktop_exec_quote(&program.to_string_lossy()),
         entry.category,
-        entry.key
+        entry.key,
+        id = identity.id()
     )
 }
 
@@ -1220,9 +1296,17 @@ impl Shortcut {
                 .map_err(|e| format!("{}: {e}", path.display()))
         };
         match self {
+            Shortcut::Gone { path } => match std::fs::remove_file(path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+                _ => Ok(()),
+            },
             Shortcut::File { path, text } => {
                 mkdir(path)?;
                 std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+            }
+            Shortcut::Icon { path, png } => {
+                mkdir(path)?;
+                std::fs::write(path, png).map_err(|e| format!("{}: {e}", path.display()))
             }
             Shortcut::Link { link, target } => {
                 mkdir(link)?;
@@ -1276,7 +1360,7 @@ impl Shortcut {
                     quote(path),
                     quote(target)
                 );
-                let status = std::process::Command::new("powershell")
+                let status = azlin_start_mode::no_console_window(&mut std::process::Command::new("powershell"))
                     .args(["-NoProfile", "-NonInteractive", "-Command", &script])
                     .status()
                     .map_err(|e| format!("powershell: {e}"))?;
@@ -1292,7 +1376,10 @@ impl Shortcut {
     /// Removes the shortcut (an rc line stays: other apps use it).
     pub fn remove(&self) {
         match self {
-            Shortcut::File { path, .. } | Shortcut::StartMenu { path, .. } => {
+            Shortcut::Gone { path }
+            | Shortcut::File { path, .. }
+            | Shortcut::Icon { path, .. }
+            | Shortcut::StartMenu { path, .. } => {
                 let _ = std::fs::remove_file(path);
             }
             Shortcut::Link { link, .. } => {
@@ -1805,7 +1892,7 @@ pub fn process_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        std::process::Command::new("tasklist")
+        azlin_start_mode::no_console_window(&mut std::process::Command::new("tasklist"))
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output()
             .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
@@ -2354,7 +2441,17 @@ mod model_tests {
         assert_eq!(writer().file_name(Os::Windows), "AzWriter.exe");
         assert_eq!(RUNTIME.file_name(Os::MacOs), "libazul.dylib");
         assert_eq!(writer().package(), "azlin-writer");
-        assert_eq!(entry("azvideocut").unwrap().flatpak_id(), "app.azlin.VideoCut");
+        assert_eq!(entry("azvideocut").unwrap().flatpak_id(), "io.azlin.videocut");
+        assert_eq!(writer().flatpak_id(), "io.azlin.docs");
+        // every app of the catalog has its files, and the runtime none
+        for app in &APPS {
+            assert!(app.flatpak_id().starts_with("io.azlin."), "{}", app.name);
+        }
+        for identity in &IDENTITIES {
+            let known = entry(&identity.package().to_ascii_lowercase()).expect(identity.package());
+            assert_eq!(known.identity().map(AppIdentity::id), Some(identity.id()));
+        }
+        assert!(RUNTIME.identity().is_none());
         assert_eq!(
             PackageManager::Homebrew.install_command(&[&RUNTIME, writer(), entry("azmail").unwrap()]),
             "brew install --cask azlin-writer azlin-mail"
@@ -2365,7 +2462,7 @@ mod model_tests {
         );
         assert_eq!(
             PackageManager::Flatpak.install_command(&[writer()]),
-            "flatpak install --user -y azlin app.azlin.Writer"
+            "flatpak install --user -y azlin io.azlin.docs"
         );
     }
 
@@ -2430,11 +2527,11 @@ mod model_tests {
         );
         assert_eq!(
             runs(PackageManager::Flatpak),
-            vec![words(&["flatpak", "install", "--user", "-y", "azlin", "app.azlin.Writer"])]
+            vec![words(&["flatpak", "install", "--user", "-y", "azlin", "io.azlin.docs"])]
         );
         let two = PackageManager::Winget.install_runs(&[writer(), entry("azmail").unwrap()]);
         assert_eq!(two.len(), 2, "winget installs one package per call");
-        assert_eq!(&two[0][..4], &words(&["winget", "install", "--id", "Azlin.AzWriter"])[..]);
+        assert_eq!(&two[0][..4], &words(&["winget", "install", "--id", "Azlin.Docs"])[..]);
         assert_eq!(
             PackageManager::Homebrew.install_command(&apps),
             "brew install --cask azlin-writer",
@@ -2478,7 +2575,7 @@ mod model_tests {
         assert_eq!(Owner::of(InstallKind::UserWritable, home, true), Owner::Manager);
         assert_eq!(Owner::of(InstallKind::UserWritable, home, false), Owner::Elsewhere);
         assert_eq!(Owner::Homebrew.update_command(writer()), "brew upgrade --cask azlin-writer");
-        assert_eq!(Owner::Flatpak.update_command(writer()), "flatpak update app.azlin.Writer");
+        assert_eq!(Owner::Flatpak.update_command(writer()), "flatpak update io.azlin.docs");
         assert_eq!(Owner::Manager.update_command(writer()), "");
         assert_eq!(Owner::Homebrew.name(), "Homebrew");
     }
@@ -2507,9 +2604,11 @@ mod model_tests {
             vec![Audience::Gated, Audience::Tester],
             "a first install is not held back by a rollout that has not reached this machine"
         );
-        let desktop = dir.path().join(".local/share/applications/azlin-azwriter.desktop");
+        let desktop = dir.path().join(".local/share/applications/io.azlin.docs.desktop");
         let text = std::fs::read_to_string(desktop).unwrap();
-        assert!(text.contains("Name=AzWriter") && text.contains(&reg.binary), "{text}");
+        assert!(text.contains("Name=Azlin Docs\nName[de]=Azlin Dokumente\n") && text.contains(&reg.binary), "{text}");
+        assert!(text.contains("\nIcon=io.azlin.docs\n") && text.contains("\nStartupWMClass=io.azlin.docs\n"), "{text}");
+        assert!(dir.path().join(".local/share/icons/hicolor/256x256/apps/io.azlin.docs.png").is_file());
         assert!(!paths.staging().join("2.0.0.bin").exists(), "the download is used up");
     }
 
@@ -2924,11 +3023,40 @@ mod model_tests {
         };
         let f = fetching(dir.path());
         install_new(&engine, &f, writer(), Channel::Stable, 1).unwrap();
-        let desktop = dir.path().join(".local/share/applications/azlin-azwriter.desktop");
+        let desktop = dir.path().join(".local/share/applications/io.azlin.docs.desktop");
         assert!(desktop.exists());
         uninstall(&f.places, writer()).unwrap();
         let paths = f.places.app("azwriter");
         assert!(!paths.install.exists() && !paths.registry.exists() && !desktop.exists());
+        assert!(!dir.path().join(".local/share/icons/hicolor/256x256/apps/io.azlin.docs.png").exists());
+    }
+
+    /// The menu entry of a version before the ids: `azlin-azwriter.desktop`.
+    #[test]
+    fn an_update_and_a_removal_take_the_menu_entry_of_an_earlier_version_away() {
+        let dir = TempDir::new("installmgr-old-entry");
+        let f = fetching(dir.path());
+        let menu = dir.path().join(".local/share/applications");
+        let (old, new) = (menu.join("azlin-azwriter.desktop"), menu.join("io.azlin.docs.desktop"));
+        let foreign = menu.join("azlin-other.desktop");
+        std::fs::create_dir_all(&menu).unwrap();
+        for file in [&old, &foreign] {
+            std::fs::write(file, "[Desktop Entry]\n").unwrap();
+        }
+        let made = shortcuts(&f.places, writer(), Path::new("/home/a/AzWriter"));
+        for shortcut in &made {
+            shortcut.make().unwrap();
+        }
+        assert!(!old.exists() && new.exists(), "one entry of the app in the menu");
+        for shortcut in &made {
+            shortcut.make().unwrap(); // the old one is gone already: no error
+        }
+        std::fs::write(&old, "[Desktop Entry]\n").unwrap();
+        for shortcut in &made {
+            shortcut.remove();
+        }
+        assert!(!old.exists() && !new.exists());
+        assert!(foreign.exists(), "only the entry of this app");
     }
 
     // ---- REVIEW Y7: what an update, a revert and an uninstall keep --------------------------
@@ -3321,7 +3449,7 @@ mod model_tests {
         // The specification's own rule: a literal backslash takes four.
         assert_eq!(desktop_exec_quote("a\\b"), "\"a\\\\\\\\b\"");
         assert_eq!(desktop_exec_quote("a$b"), "\"a\\\\$b\"");
-        let text = desktop_file(writer(), Path::new("/home/a b/AzWriter"));
+        let text = desktop_file(writer(), writer().identity().unwrap(), Path::new("/home/a b/AzWriter"));
         assert!(
             text.contains("\nExec=\"/home/a b/AzWriter\" %F\n"),
             "{text}"

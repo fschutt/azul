@@ -147,3 +147,69 @@ fn a_reader_that_is_gone_does_not_make_the_help_fail() {
     }
     write_help(&mut Gone, "text");
 }
+
+/// The program starts of the apps that open no console on Windows by themselves: another window program, a terminal FOR the person, or
+/// a tool of another system. (file, how many, why)
+static WITHOUT_THE_FLAG: [(&str, usize, &str); 6] = [
+    ("apps/drive/src/actions.rs", 6, "a second AzDrive, AzTerm, `open`, the terminal the person asks for, `lp`"),
+    ("apps/review/src/recorder_app.rs", 1, "`date`, on macOS and Linux"),
+    ("apps/workspace/src/model.rs", 2, "`kill` on Unix, and the installed app itself"),
+    ("apps/workspace/src/ws_sshagent.rs", 1, "AzWorkspace itself, as the key agent"),
+    ("libs/appkit/src/files.rs", 4, "`open`, `rundll32` and `explorer` (window programs), `xdg-open`"),
+    ("libs/appkit/src/update/app.rs", 1, "the app itself, after its update"),
+];
+
+/// Every other start in an app goes through [`no_console_window`]: a window program that starts `git` without it puts a console
+/// window on the screen of the person for as long as `git` runs.
+#[test]
+fn every_program_an_app_starts_for_its_output_opens_no_console_window() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut folders: Vec<std::path::PathBuf> = std::fs::read_dir(root.join("apps"))
+        .expect("apps/")
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|dir| dir.join("app.toml").is_file() && !dir.ends_with("selftest"))
+        .map(|dir| dir.join("src")) // a build.rs runs on the computer that builds
+        .collect();
+    folders.extend(["libs/appkit/src", "libs/workspace-core/src", "libs/forge/src"].map(|lib| root.join(lib)));
+    let (mut files, mut wrong) = (0, Vec::new());
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if !matches!(name.as_str(), "tests" | "e2e") {
+                    folders.push(path);
+                }
+                continue;
+            }
+            if !name.ends_with(".rs") || name.ends_with("_test.rs") || name.ends_with("_tests.rs") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("a source file");
+            let code = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+            if !code.contains("std::process") {
+                continue;
+            }
+            files += 1;
+            let lines = || code.lines().filter(|line| !line.trim_start().starts_with("//"));
+            let starts = lines().filter(|line| line.contains("Command::new(") && !line.contains("BarCommand::new(")).count();
+            let flagged = lines().filter(|line| line.contains("no_console_window(")).count();
+            let rel = path.strip_prefix(&root).expect("below the root").to_string_lossy().replace('\\', "/");
+            let allowed = WITHOUT_THE_FLAG.iter().find(|(file, ..)| *file == rel).map_or(0, |(_, count, _)| *count);
+            if starts != flagged + allowed {
+                wrong.push(format!("{rel}: {starts} program starts, {flagged} with no_console_window, {allowed} allowed without"));
+            }
+        }
+    }
+    assert!(files > 8, "the sources were not found: {files}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn the_mark_changes_neither_the_program_nor_its_arguments() {
+    let mut command = std::process::Command::new("git");
+    no_console_window(command.arg("status"));
+    assert_eq!(command.get_program(), "git");
+    assert_eq!(command.get_args().collect::<Vec<_>>(), ["status"]);
+}

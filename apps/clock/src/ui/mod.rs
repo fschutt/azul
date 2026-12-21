@@ -499,7 +499,7 @@ pub fn start() {
     // A small tool: its window is laid out for its own size, never maximized.
     kit::keep_default_size(&kit_ref);
     let window = kit::window_options(&kit_ref, layout, (720.0, 560.0), (360.0, 480.0), on_window_created);
-    App::create(app_ref, config).run(window);
+    azlin_app_identity::this_app!().create_app(app_ref, config).run(window);
 }
 
 /// Runs `f` on the app's state; afterwards the writes and the OS schedule

@@ -69,7 +69,6 @@ use alacritty_terminal::{
     term::viewport_to_point,
 };
 use azul::{
-    app::App,
     callbacks::{
         ButtonOnClickCallbackType, CallbackInfo, CallbackType, LayoutCallbackInfo, RefAny,
         TerminalViewDataSourceCallbackType, TerminalViewOnEventCallbackType,
@@ -706,7 +705,7 @@ pub fn start() {
         (480.0, 320.0),
         on_window_created,
     );
-    App::create(RefAny::new(st), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(st), config).run(window);
 }
 
 // ==== The window ====

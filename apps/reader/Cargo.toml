@@ -18,6 +18,8 @@ description = """
 publish = false
 
 [dependencies]
+# The id, the names and the icon of the app at run time, from its app.toml and icon.png.
+azlin-app-identity = { path = "../../libs/app-identity" }
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"] }
 # The skeleton the Azlin apps share: args, data root, settings, About, file jobs on a Thread.
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }

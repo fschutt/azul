@@ -2097,7 +2097,7 @@ pub fn start() {
     // once, whatever the picture's size.
     state.picture_to_open = picture;
     let window = kit::window_options(&kit_ref, layout, (1024.0, 720.0), (480.0, 360.0), on_window_created);
-    App::create(RefAny::new(state), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(state), config).run(window);
 }
 
 #[cfg(target_os = "android")]

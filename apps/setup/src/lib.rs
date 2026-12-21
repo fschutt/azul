@@ -1259,7 +1259,7 @@ pub fn start() {
         kit: kit_ref.clone(),
     };
     announce(state.step);
-    let app = App::create(RefAny::new(state), config);
+    let app = azlin_app_identity::this_app!().create_app(RefAny::new(state), config);
     let window = if screen == Screen::Settings {
         println!("AZSETUP_SCREEN settings");
         first_settings_window(&kit_ref)

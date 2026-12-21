@@ -1002,6 +1002,7 @@ dependencies = [
 name = "azlin-builder"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-fonts-calmet",
  "azul-dll",
  "ctor",
@@ -1011,6 +1012,7 @@ dependencies = [
 name = "azlin-calculator"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azul-dll",
  "bigdecimal",
@@ -1023,6 +1025,7 @@ dependencies = [
 name = "azlin-calendar"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-calendar-core",
  "azlin-crypto",
@@ -1068,6 +1071,7 @@ dependencies = [
 name = "azlin-chat"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-chat-core",
  "azlin-directory",
@@ -1097,6 +1101,7 @@ dependencies = [
 name = "azlin-clock"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-pim",
  "azlin-storage",
@@ -1138,11 +1143,13 @@ dependencies = [
 name = "azlin-code"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-codeindex",
  "azlin-forge",
  "azlin-forge-ui",
  "azlin-search",
+ "azlin-start-mode",
  "azlin-storage",
  "azlin-storage-azul",
  "azlin-termkit",
@@ -1164,6 +1171,7 @@ dependencies = [
 name = "azlin-companion"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-fonts-calmet",
  "azlin-review-link",
  "azul-dll",
@@ -1188,6 +1196,7 @@ dependencies = [
 name = "azlin-contacts"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-contacts-core",
  "azlin-pim",
@@ -1282,6 +1291,7 @@ dependencies = [
 name = "azlin-dashboard"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azul-dll",
  "chrono",
@@ -1313,6 +1323,7 @@ dependencies = [
 name = "azlin-drive"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-cloud-kit",
  "azlin-forge",
@@ -1388,6 +1399,7 @@ dependencies = [
 name = "azlin-erp"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-crypto",
  "azlin-erp-core",
@@ -1629,6 +1641,7 @@ dependencies = [
 name = "azlin-mail"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-cloud-kit",
  "azlin-contacts-core",
@@ -1683,6 +1696,7 @@ dependencies = [
 name = "azlin-maps"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-routing",
  "azlin-storage",
@@ -1699,6 +1713,7 @@ dependencies = [
 name = "azlin-meet"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-localai",
  "azlin-pim",
@@ -1738,6 +1753,7 @@ dependencies = [
 name = "azlin-monitor"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azul-dll",
  "chrono",
@@ -1748,6 +1764,7 @@ dependencies = [
 name = "azlin-music"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-storage",
  "azlin-storage-azul",
@@ -1760,6 +1777,7 @@ dependencies = [
 name = "azlin-news"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-pim",
  "azlin-storage",
@@ -1777,6 +1795,7 @@ dependencies = [
 name = "azlin-notes"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-pim",
  "azlin-storage",
@@ -1804,6 +1823,7 @@ dependencies = [
 name = "azlin-paint"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azul-dll",
  "ctor",
@@ -1828,6 +1848,7 @@ dependencies = [
 name = "azlin-password-manager"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-crypto",
  "azlin-password-core",
@@ -1880,6 +1901,7 @@ dependencies = [
 name = "azlin-pdf"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-start-mode",
  "azul-dll",
@@ -1891,6 +1913,7 @@ dependencies = [
 name = "azlin-photo"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-storage",
  "azul-dll",
@@ -1912,6 +1935,7 @@ dependencies = [
 name = "azlin-player"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-storage",
  "azlin-storage-azul",
@@ -1947,6 +1971,7 @@ version = "0.1.0"
 name = "azlin-reader"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-storage",
  "azul-dll",
@@ -1988,6 +2013,7 @@ dependencies = [
 name = "azlin-review"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-crypto",
  "azlin-review-link",
@@ -2101,6 +2127,7 @@ dependencies = [
 name = "azlin-selftest"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-fonts-calmet",
  "azul-dll",
  "ctor",
@@ -2123,6 +2150,7 @@ dependencies = [
 name = "azlin-setup"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-start-mode",
  "azul-dll",
@@ -2132,6 +2160,7 @@ dependencies = [
 name = "azlin-sheets"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-office-core",
  "azlin-storage",
@@ -2147,6 +2176,7 @@ dependencies = [
 name = "azlin-show"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-office-core",
  "azlin-storage",
@@ -2289,6 +2319,7 @@ dependencies = [
 name = "azlin-tasks"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-pim",
  "azlin-storage",
@@ -2317,6 +2348,7 @@ name = "azlin-term"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-storage",
  "azlin-termkit",
@@ -2366,6 +2398,7 @@ dependencies = [
 name = "azlin-videocut"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-pim",
  "azlin-storage",
@@ -2391,6 +2424,7 @@ dependencies = [
 name = "azlin-widgets"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azul-dll",
  "ctor",
 ]
@@ -2399,6 +2433,7 @@ dependencies = [
 name = "azlin-workspace"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-azci",
  "azlin-azproxy",
@@ -2477,6 +2512,7 @@ dependencies = [
 name = "azlin-writer"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-office-core",
  "azlin-storage",

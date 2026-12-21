@@ -4980,7 +4980,7 @@ pub fn start() {
     let _ = azul::sensor::NetworkState::query();
     let _ = azul::sensor::BatteryState::query();
     // The root carries the state's JSON hooks: a scenario of the e2e runner sets a whole state (`setup.app_state`).
-    let app = App::create(azul_appkit::app_state_ref_any::state_ref_any(state), config);
+    let app = azlin_app_identity::this_app!().create_app(azul_appkit::app_state_ref_any::state_ref_any(state), config);
     app.run(window);
 }
 

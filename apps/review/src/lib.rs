@@ -1573,7 +1573,7 @@ pub fn run() {
     // What the review tells a recorder reaches the recording that is going (and nobody when none is).
     state.recorder = std::sync::Arc::new(recorder.hook());
     state.session_recorder = Some(recorder_ui::RecorderApp::new(recorder));
-    let app = App::create(RefAny::new(state), config);
+    let app = azlin_app_identity::this_app!().create_app(RefAny::new(state), config);
     startup::phase("app_created");
     let mut window =
         kit::window_options(&kit_ref, ui::layout, WINDOW_DEFAULT, WINDOW_MIN, on_window_created);

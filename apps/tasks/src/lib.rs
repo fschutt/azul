@@ -598,7 +598,7 @@ pub fn start() {
     // rail), a desktop with the sidebar open.
     s.form = azul_appkit::form::form_from_env(FORM_VAR);
     s.sidebar = azul_appkit::form::initial_sidebar(s.form, azul_appkit::form::touch_platform(), false);
-    let app = App::create(RefAny::new(s), config);
+    let app = azlin_app_identity::this_app!().create_app(RefAny::new(s), config);
     let mut window = WindowCreateOptions::create(layout);
     let (w, h) = args.size.unwrap_or((1280.0, 800.0));
     window.window_state.size.dimensions = LogicalSize::create(w, h);

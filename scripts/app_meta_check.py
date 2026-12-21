@@ -77,6 +77,19 @@ def old_ids(path):
     return [f"line {n}: {m.group(0)} (an app of ours is io.azlin.<slug>)" for n, line in enumerate(lines, 1) for m in OLD_ID.finditer(line)]
 
 
+def source_problems(folder):
+    """A program says the id and shows the icon of its app.toml (libs/app-identity), and none types an id of its own."""
+    found, named = [], False
+    for path in sorted((folder / "src").rglob("*.rs")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        named = named or "azlin_app_identity::this_app!()" in text
+        if re.search(r"\.with_app_id\(\s*\"", text):
+            found.append(f"{path.relative_to(folder).as_posix()} types an app id: azlin_app_identity::this_app!() takes it from app.toml")
+    if (folder / "src").is_dir() and not named:
+        found.append("the program does not start through azlin_app_identity::this_app!().create_app(..)")
+    return found
+
+
 def problems(root=app_meta.ROOT):
     """[(file, text)]"""
     root, found, slugs = pathlib.Path(root), [], {}
@@ -103,6 +116,8 @@ def problems(root=app_meta.ROOT):
         if meta.ships:
             texts += store_problems(meta)
         texts += icon_problems(path.parent, bool(meta.id)) + old_ids(path)
+        if meta.id:
+            texts += source_problems(path.parent)
         found += [(rel, text) for text in texts]
     for name in LISTS:
         if (root / name).is_file():

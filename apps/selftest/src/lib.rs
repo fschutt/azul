@@ -645,7 +645,7 @@ pub fn start() -> i32 {
     let mut config = AppConfig::create().with_theme("flora");
     // Calmet UI, the typeface of every Azlin app.
     azul_fonts_calmet::use_as_default(&mut config);
-    let app = App::create(data.clone(), config);
+    let app = azlin_app_identity::this_app!().create_app(data.clone(), config);
     let mut window = WindowCreateOptions::create(layout);
     window.window_state.title = "AzSelfTest".into();
     window.create_callback = Some(Callback::create(on_created)).into();

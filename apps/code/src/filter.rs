@@ -70,7 +70,7 @@ pub fn run(filter: Filter) -> (FilterEnd, Vec<u8>, String) {
     if let Some(path) = &filter.path {
         command.env("PATH", path);
     }
-    let mut child = match command.spawn() {
+    let mut child = match azlin_start_mode::no_console_window(&mut command).spawn() {
         Ok(child) => child,
         Err(e) => return (FilterEnd::NotStarted(format!("{}: {e}", filter.program)), Vec::new(), String::new()),
     };

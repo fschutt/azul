@@ -144,7 +144,7 @@ extern "C" fn run_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: 
     if let Some(path) = &path {
         command.env("PATH", path);
     }
-    let mut child = match command.spawn() {
+    let mut child = match azlin_start_mode::no_console_window(&mut command).spawn() {
         Ok(child) => child,
         Err(e) => {
             send(Chunk::Ended { code: None, failure: Some(format!("{}: {e}", spec.program)) });

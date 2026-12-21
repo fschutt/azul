@@ -224,7 +224,7 @@ pub fn start() {
         (640.0, 420.0),
         on_window_created,
     );
-    App::create(RefAny::new(app), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(app), config).run(window);
 }
 
 // ==== The orders, generated on a Thread ====

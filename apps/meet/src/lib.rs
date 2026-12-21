@@ -3191,7 +3191,7 @@ fn run(me: MeetState) {
     // The rooms and the call a phone cannot be started with (no meeting server in a scenario): the
     // scenario files and the debug server load them through ops.
     e2e_ops::register_ops(&mut config);
-    let app = App::create(RefAny::new(me), config);
+    let app = azlin_app_identity::this_app!().create_app(RefAny::new(me), config);
     let mut window = WindowCreateOptions::create(layout);
     window.window_state.flags.decorations = WindowDecorations::NoTitle;
     window.create_callback = Some(Callback::create(startup)).into();

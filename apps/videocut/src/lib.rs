@@ -3553,7 +3553,7 @@ pub fn start() {
         args: args.clone(),
     };
     let window = kit::window_options(&kit_ref, layout, (1280.0, 800.0), (960.0, 600.0), startup);
-    App::create(RefAny::new(state), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(state), config).run(window);
 }
 
 /// A fresh project id (the project's folder in the drive): random, so no

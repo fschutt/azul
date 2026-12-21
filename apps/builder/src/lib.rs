@@ -179,7 +179,7 @@ pub fn run_app() {
         config.remote_control.debug_port = azul::option::OptionU16::Some(0);
         config.remote_control.require_key = !headless();
     }
-    let app = App::create(RefAny::new(Builder::default()), config);
+    let app = azlin_app_identity::this_app!().create_app(RefAny::new(Builder::default()), config);
     let mut options = WindowCreateOptions::create(layout);
     options.window_state.flags.is_always_on_top = true;
     options.create_callback = Some(Callback::create(on_start)).into();

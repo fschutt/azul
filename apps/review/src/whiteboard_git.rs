@@ -524,7 +524,7 @@ pub fn run_remote_v(program: &Path, root: &Path, timeout: Duration) -> Option<St
 /// could not be run, did not end in time, or failed.
 #[must_use]
 pub fn run_git(program: &Path, root: &Path, args: &[&str], timeout: Duration) -> Option<String> {
-    let mut child = Command::new(program)
+    let mut child = azlin_start_mode::no_console_window(&mut Command::new(program))
         .arg("--no-pager")
         .args(args)
         .current_dir(root)

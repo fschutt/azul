@@ -204,7 +204,7 @@ pub fn run(spec: &Spec, ctl: &mut Control<'_>) -> Result<Output, Failure> {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = command.spawn().map_err(|e| match e.kind() {
+    let mut child = azlin_start_mode::no_console_window(&mut command).spawn().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => Failure::NotFound,
         std::io::ErrorKind::PermissionDenied => Failure::PermissionDenied,
         _ => Failure::Spawn(e.to_string()),

@@ -1173,6 +1173,7 @@ pub(crate) fn windows_print_command(path: &Path) -> std::process::Command {
             "Start-Process -Verb Print -FilePath $env:AZDRIVE_PRINT_FILE",
         ])
         .env(PRINT_FILE_VAR, path);
+    azlin_start_mode::no_console_window(&mut command);
     command
 }
 

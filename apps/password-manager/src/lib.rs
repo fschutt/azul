@@ -50,7 +50,7 @@ pub mod ui_item;
 pub mod vault;
 pub mod words;
 
-use azul::{app::App, callbacks::RefAny};
+use azul::callbacks::RefAny;
 use azul_appkit::{args::AppArgs, ui as kit};
 
 use crate::app::{now, KeysApp, Settings, ABOUT, APP_CATEGORIES, SHORTCUTS, SPEC};
@@ -68,7 +68,7 @@ pub fn start() {
     let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &APP_CATEGORIES, args.clone());
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
-    let mut config = kit::app_config(&kit_ref).with_app_id("org.azul.AzPasswordManager");
+    let mut config = kit::app_config(&kit_ref);
     let _words = crate::l10n::register(&mut config);
     let mut kit_now = kit_ref.clone();
     let language = kit_now.downcast_ref::<kit::Kit>().map(|k| k.language());
@@ -133,5 +133,5 @@ pub fn start() {
         (720.0, 480.0),
         jobs::on_window_created,
     );
-    App::create(RefAny::new(state), config).run(window);
+    azlin_app_identity::this_app!().create_app(RefAny::new(state), config).run(window);
 }
