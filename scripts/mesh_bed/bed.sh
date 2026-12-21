@@ -104,7 +104,7 @@ case ${1:-} in
     for h in "${HOSTS[@]}"; do scp -q "$HERE/link.py" "$h:$B/link.py"; on "$h" bash -s < "$HERE/units.sh"; done ;;
   push) scp -q "$HERE"/*.py "$HERE"/*.c "$CTL:$B/" ;;
   run) # one suite at a time, detached on n3: a lost connection does not stop it, and nothing runs on this computer
-    scp -q "$HERE"/*.py "$HERE"/*.c "$CTL:$B/"
+    scp -q "$HERE"/*.py "$HERE"/*.c "$HERE/units.sh" "$CTL:$B/"
     on "$CTL" "export XDG_RUNTIME_DIR=/run/user/\$(id -u); systemd-run --user --quiet --collect --unit=mesh-bed-suite -p RuntimeMaxSec=3h -p WorkingDirectory=/home/azbuild/$B -p StandardOutput=append:/home/azbuild/$B/results/${2:?suite}.log -p StandardError=append:/home/azbuild/$B/results/$2.log /usr/bin/python3 -B mesh_$2.py ${*:3}" ;;
   wait) on "$CTL" "export XDG_RUNTIME_DIR=/run/user/\$(id -u); for i in \$(seq ${2:-10}); do systemctl --user is-active -q mesh-bed-suite || { echo ended; break; }; sleep 10; done" ;;
   announce) # a load test says so before it starts: a line in MESH.md, and the permission for one hour

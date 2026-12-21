@@ -24,6 +24,11 @@ PROGRAM = "~/" + BEDHOME + "/.local/bin/azproxy"
 DROPIN = f"$XDG_RUNTIME_DIR/systemd/user/{UNIT}.d"
 MAIN = "one.mesh-bed.test"
 POLL = 5
+# The server whose processes a test ends or stops. It is the one that has no live site beside it (vps3); the wire may be cut anywhere, since
+# that only makes our own link.py hold bytes back.
+VICTIM = "n3"
+SSHD = "mesh-bed-sshd-home"
+OTHERS = [n for n in NODES if n != VICTIM]
 
 
 def az(*args, timeout=600, may_fail=False, home=None):
@@ -144,6 +149,16 @@ def service(node, verb):
     must(node, f"systemctl --user {verb} {UNIT}")
 
 
+def unreachable(how):
+    """The victim is off for the owner too: its sshd (the one that azproxy uses) is silent (`STOP`), refuses (`stop`), or is there (`CONT`)."""
+    if how == "stop":
+        must(VICTIM, f"systemctl --user kill --kill-whom=main -s CONT {SSHD} 2>/dev/null; systemctl --user stop {SSHD}; true")
+    elif how == "STOP":
+        must(VICTIM, f"systemctl --user kill --kill-whom=main -s STOP {SSHD}")
+    else:
+        must(VICTIM, "bash units.sh sshd")
+
+
 def log(node, since, pattern):
     return on(node, f"journalctl --user -u {UNIT} --since '{since}' --no-pager -o cat | grep -E '{pattern}' | tail -n 5")[1].strip()
 
@@ -157,6 +172,7 @@ def mode(host, word):
 def fresh(how="auto"):
     """Three proxies in the network bed with one site at some version, no fault. What most tests start from. The mode auto is not the one a
     site has by itself: with `staged` a version from a peer waits for a rollout (t_push, t_return), and nothing else could be measured."""
+    on(VICTIM, f"systemctl --user kill --kill-whom=main -s CONT {SSHD} 2>/dev/null; systemctl --user is-active -q {SSHD} || bash units.sh sshd")
     if not all((lists()[n][1] == ("n1", "n2", "n3")) for n in NODES):
         clean()
         for n in NODES:
@@ -312,11 +328,11 @@ def t_kill(rows):
     fresh()
     base = loaded(15, ())
     rows.add("three servers, no fault, 10 visitors a second", "none lost", words(base.sum()) + f", by server {base.sum()['by']}", base.sum()["lost"] == 0)
-    load = loaded(25, [(8, lambda: on("n2", f"systemctl --user kill -s KILL {UNIT}"))])
+    load = loaded(25, [(8, lambda: on(VICTIM, f"systemctl --user kill -s KILL {UNIT}"))])
     s = load.sum(8)
-    rows.add("kill -9 of n2 under load: visitors with three addresses", "none lost", words(s), s["lost"] == 0)
-    one = Load(MAIN, tls(), 5, 2.0, ["n2"])
-    asyncio.run(one.run(20, [(5, lambda: on("n2", f"systemctl --user kill -s KILL {UNIT}"))]))
+    rows.add("kill -9 of one server under load: visitors with three addresses", "none lost", words(s), s["lost"] == 0)
+    one = Load(MAIN, tls(), 5, 2.0, [VICTIM])
+    asyncio.run(one.run(20, [(5, lambda: on(VICTIM, f"systemctl --user kill -s KILL {UNIT}"))]))
     s = one.sum(5)
     rows.add("the same for visitors that know one address only", "lost while it is down", words(s), "NOTE")
 
@@ -341,10 +357,10 @@ def t_silent(rows):
     when, _ = when_each(MAIN, f"mesh v{v}", ["n1"], 60)
     rows.add("the server is reachable again", f"it has the new version within {POLL * 1.2 + 12:.0f} s", f"{when['n1']} s", when["n1"] is not None and when["n1"] <= POLL * 1.2 + 12)
     t0 = time.monotonic()
-    must("n2", f"systemctl --user kill -s KILL {UNIT}")
+    must(VICTIM, f"systemctl --user kill -s KILL {UNIT}")
     t = tls()
-    went = until(lambda: ask("n2", MAIN, t) == "down", 5, 0.1)
-    came = until(lambda: ask("n2", MAIN, t) == f"mesh v{v}", 60, 0.1)
+    went = until(lambda: ask(VICTIM, MAIN, t) == "down", 5, 0.1)
+    came = until(lambda: ask(VICTIM, MAIN, t) == f"mesh v{v}", 60, 0.1)
     rows.add("a proxy ended with kill -9 comes back by itself", "within 10 s, same version", f"down seen after {went} s, serves again {round(time.monotonic() - t0, 1)} s after the kill" if came is not None else "not in 60 s", came is not None and time.monotonic() - t0 <= 10)
 
 
@@ -392,37 +408,48 @@ def t_return(rows):
         come_back(rows, how)
 
 
+def local(host, nodes):
+    """The live version on servers that the wire does not reach now, read on them: the number in state/current."""
+    out = {}
+    for n in nodes:
+        text = on(n, f"cat ~/{ROOT}/sites/{host}/state/status.txt")[1]
+        out[n] = next((int(l.split()[1]) for l in text.splitlines() if l.startswith("version ")), 0)
+    return out
+
+
 def come_back(rows, how):
     v0 = fresh(how)
     default = ", the default" if how == "staged" else ""
     # the machine is off: its proxy does not run and nobody reaches it, the owner's ssh included. First silent, then refused.
-    service("n2", "stop")
-    cut(("n1", "n2"), ("n2", "n3"), ssh=True)
+    service(VICTIM, "stop")
+    cut(("n1", VICTIM), ("n2", VICTIM))
+    unreachable("STOP")
     v = next_version(MAIN)
     t0 = time.monotonic()
     code, out = deploy(MAIN, v)
     silent = time.monotonic() - t0
-    cut(("n1", "n2"), ("n2", "n3"), ssh=True, how="refuse")
+    unreachable("stop")
     for _ in range(3):
         v = next_version(MAIN)
         code, out = deploy(MAIN, v)
-    there = state(MAIN, ["n1", "n3"])
-    line = next((l.strip() for l in reversed(out.splitlines()) if "n2" in l), out.strip()[-200:])
+    there = local(MAIN, OTHERS)
+    line = next((l.strip() for l in reversed(out.splitlines()) if VICTIM in l), out.strip()[-200:])
     rows.add(f"a deploy while a member is off (mode {how}{default})", "the others take it, the command names the one that did not and does not say 0",
-             f"n1 and n3 {there}; exit {code}: {line[:260]}; with a machine that is silent the command took {silent:.0f} s", there == {"n1": f"mesh v{v}", "n3": f"mesh v{v}"} and code != 0 and "n2" in line)
-    held = must("n2", f"ls ~/{ROOT}/sites/{MAIN}/versions")
-    assert f"{v:020}" not in held, "n2 has the version already: it was not off"
+             f"the others {there}; exit {code}: {line[:260]}; with a machine that is silent the command took {silent:.0f} s", all(x == v for x in there.values()) and code != 0 and VICTIM in line)
+    held = must(VICTIM, f"ls ~/{ROOT}/sites/{MAIN}/versions")
+    assert f"{v:020}" not in held, "it has the version already: it was not off"
     faults()
+    unreachable("CONT")
     pages, t, stop = [], tls(), threading.Event()
 
     def look():
         while not stop.is_set():
-            pages.append((time.monotonic(), ask("n2", MAIN, t)))
+            pages.append((time.monotonic(), ask(VICTIM, MAIN, t)))
             time.sleep(0.1)
     th = threading.Thread(target=look)
     th.start()
     t0 = time.monotonic()
-    service("n2", "start")
+    service(VICTIM, "start")
     took = until(lambda: pages and pages[-1][1] == f"mesh v{v}", 45)
     stop.set()
     th.join()
@@ -441,29 +468,29 @@ def peer_code(node, source, key, what="live", to="127.0.1.1"):
 
 def t_remove(rows):
     """A member is taken out, by each of the two commands."""
-    for how in (("network", "remove", "bed", "n2"), ("remove", "n2", "--forget", "--yes")):
+    for how in (("network", "remove", "bed", VICTIM), ("remove", VICTIM, "--forget", "--yes")):
         word = "azproxy " + " ".join(how)
         fresh()
-        key, before = peer_key("n2"), lists()["n1"][0]
-        service("n2", "stop")
+        key, before = peer_key(VICTIM), lists()["n1"][0]
+        service(VICTIM, "stop")
         t0 = time.monotonic()
         code, out = az(*how, may_fail=True)
-        have = until(lambda: all("n2" not in lists()[n][1] for n in ("n1", "n3")), 30)
-        rows.add(f"{word}, n2 is off: the others get a signed list without it", "n1 and n3 hold a higher serial",
-                 f"exit {code} in {time.monotonic() - t0:.0f} s; serial {before} -> {lists()['n1'][0]}, {'after ' + str(have) + ' s' if have is not None else 'not in 30 s'}: n1 has {' '.join(lists()['n1'][1])}, n3 has {' '.join(lists()['n3'][1])}", have is not None)
+        have = until(lambda: all(VICTIM not in lists()[n][1] for n in OTHERS), 30)
+        rows.add(f"{word}, the server is off: the others get a signed list without it", "the others hold a higher serial",
+                 f"exit {code} in {time.monotonic() - t0:.0f} s; serial {before} -> {lists()['n1'][0]}, {'after ' + str(have) + ' s' if have is not None else 'not in 30 s'}: the others have {' / '.join(' '.join(lists()[n][1]) for n in OTHERS)}", have is not None)
         v = next_version(MAIN)
         deploy(MAIN, v, "--proxy", "n1")
-        service("n2", "start")
+        service(VICTIM, "start")
         time.sleep(4 * POLL)
         got = state(MAIN)
-        rows.add(f"{word}: n2 is on again and gets nothing new", f"n1 and n3 at v{v}, n2 not", f"{got}", got["n1"] == got["n3"] == f"mesh v{v}" and got["n2"] != f"mesh v{v}")
-        asked = peer_code("n2", "127.0.1.2", key)
-        rows.add(f"{word}: n2 asks n1 for the versions with its key", "403", asked, asked == "403")
-        rows.add(f"{word}: n2 knows that it is out", "its list says so", f"serial {lists()['n2'][0]}: {' '.join(lists()['n2'][1])}", "NOTE")
+        rows.add(f"{word}: it is on again and gets nothing new", f"the others at v{v}, {VICTIM} not", f"{got}", all(got[n] == f"mesh v{v}" for n in OTHERS) and got[VICTIM] != f"mesh v{v}")
+        asked = peer_code(VICTIM, LO[VICTIM], key)
+        rows.add(f"{word}: it asks n1 for the versions with its key", "403", asked, asked == "403")
+        rows.add(f"{word}: it knows that it is out", "its list says so", f"serial {lists()[VICTIM][0]}: {' '.join(lists()[VICTIM][1])}", "NOTE")
         if how[0] == "network":
-            code, out = az("network", "add", "bed", "n2", may_fail=True)
-            when, _ = when_each(MAIN, f"mesh v{v}", ["n2"], 60)
-            rows.add("azproxy network add bed n2 takes it in again", "it is in the list and catches up", f"exit {code}; lists {lists()['n1']}, n2 {lists()['n2']}; v{v} on n2 after {when['n2']} s", when["n2"] is not None and "n2" in lists()["n1"][1])
+            code, out = az("network", "add", "bed", VICTIM, may_fail=True)
+            when, _ = when_each(MAIN, f"mesh v{v}", [VICTIM], 60)
+            rows.add("azproxy network add takes it in again", "it is in the list and catches up", f"exit {code}; lists {lists()['n1']}, {VICTIM} {lists()[VICTIM]}; v{v} there after {when[VICTIM]} s", when[VICTIM] is not None and VICTIM in lists()["n1"][1])
 
 
 def t_rollback(rows):
@@ -472,16 +499,16 @@ def t_rollback(rows):
     v = next_version(MAIN)
     deploy(MAIN, v)
     until(lambda: serves(MAIN, v), 20)
-    cut(("n2", "n3"), ssh=True, how="refuse")
+    unreachable("stop")
     code, out = az("rollback", "--site", MAIN, "--network", "bed", may_fail=True)
     time.sleep(3)
-    faults()
+    unreachable("CONT")
     got = state(MAIN)
     last = next((l.strip() for l in out.splitlines() if l.startswith(MAIN)), "")
-    rows.add("a rollback while one server is not reached", "the others go back; the command does not say that everybody is back", f"exit {code}; {got}; it says: {last[:200]}", "everybody is back" not in out and code != 0 and got["n1"] == got["n3"] != f"mesh v{v}")
-    code, out = az("rollback", "--site", MAIN, "--proxy", "n2", may_fail=True)
+    rows.add("a rollback while one server is not reached", "the others go back; the command does not say that everybody is back", f"exit {code}; {got}; it says: {last[:200]}", "everybody is back" not in out and code != 0 and got["n1"] == got["n2"] != f"mesh v{v}")
+    code, out = az("rollback", "--site", MAIN, "--proxy", VICTIM, may_fail=True)
     same = until(lambda: len(set(state(MAIN).values())) == 1, 20)
-    rows.add("rollback --proxy n2 when it is there again", "all three on the old version", f"exit {code}: {state(MAIN)}", same is not None and set(state(MAIN).values()) != {f"mesh v{v}"})
+    rows.add("rollback --proxy for that server when it is there again", "all three on the old version", f"exit {code}: {state(MAIN)}", same is not None and set(state(MAIN).values()) != {f"mesh v{v}"})
 
 
 def t_strangers(rows):
@@ -587,8 +614,8 @@ def t_many(rows, count=200):
     time.sleep(30)
     cpu = {n: f"{(float(must(n, f'awk {chr(39)}{{print ($14+$15)/100}}{chr(39)} /proc/$(systemctl --user show -p MainPID --value {UNIT})/stat')) - cpu0[n]) / 30 * 100:.1f} %" for n in NODES}
     rows.add(f"{count} sites at rest, poll-seconds {POLL}", "a small share of one core", f"sites {held}; {use}; processor {cpu}", "NOTE")
-    # n2 is off while every site changes
-    service("n2", "stop")
+    # one is off while every site changes
+    service(VICTIM, "stop")
     for h in hosts:
         deploy(h, next_version(h), "--proxy", "n1")
     v = {h: json.load(open(os.path.join(OWNER, "versions.json")))[h] for h in hosts}
@@ -597,11 +624,11 @@ def t_many(rows, count=200):
         text = must(n, f"grep -H ^version ~/{ROOT}/sites/s*/state/status*")
         have = {l.split("/sites/")[1].split("/")[0]: int(l.split()[-1]) for l in text.splitlines()}
         return sum(1 for h in hosts if have.get(h) != v[h])
-    n3 = until(lambda: behind("n3") == 0, 120, 1)
+    stayed = until(lambda: behind("n2") == 0, 120, 1)
     t1 = time.monotonic()
-    service("n2", "start")
-    n2 = until(lambda: behind("n2") == 0, 300, 1)
-    rows.add(f"a member returns with all {count} sites one version behind", "all sites new in one round", f"n3 (never off) had all {n3} s after the last deploy; n2 had all {n2} s after its start; behind now: n2 {behind('n2')}, n3 {behind('n3')}", n2 is not None and n3 is not None)
+    service(VICTIM, "start")
+    back = until(lambda: behind(VICTIM) == 0, 300, 1)
+    rows.add(f"a member returns with all {count} sites one version behind", "all sites new in one round", f"n2 (never off) had all {stayed} s after the last deploy; {VICTIM} had all {back} s after its start; behind now: {behind(VICTIM)} and {behind('n2')}", back is not None and stayed is not None)
 
 
 TESTS = {"join": t_join, "private": t_private, "push": t_push, "cert": t_cert, "kill": t_kill, "silent": t_silent, "stall": t_stall, "split": t_split, "return": t_return, "remove": t_remove, "rollback": t_rollback, "strangers": t_strangers, "old": t_old, "clock": t_clock, "many": t_many}

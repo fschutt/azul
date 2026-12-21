@@ -217,56 +217,61 @@ def t_spread(rows):
 
 
 def ssh_nodes(node):
-    """n1 and n2 as the ssh nodes s1 and s2 of `node` (the files that `node add` writes; the program is there already)."""
-    must(node, ENV + "mkdir -p ~/azci/nodes; umask 077; cat > ~/bed_key; " .replace("cat > ~/bed_key; ", "") + "".join(f"printf 'login=%s@{LO[n]}\\nport={SSH_HOME}\\nkey=%s/bed_key\\n' $(id -un) $HOME > ~/azci/nodes/{name}; " for n, name in (("n1", "s1"), ("n2", "s2"))))
+    """The three servers as the ssh nodes s1, s2 and s3 of `node` (the files that `node add` writes; the program is there already)."""
+    must(node, ENV + "mkdir -p ~/azci/nodes; umask 077; cat > ~/bed_key; " .replace("cat > ~/bed_key; ", "") + "".join(f"printf 'login=%s@{LO[n]}\\nport={SSH_HOME}\\nkey=%s/bed_key\\n' $(id -un) $HOME > ~/azci/nodes/{name}; " for n, name in (("n1", "s1"), ("n2", "s2"), ("n3", "s3"))))
     assert node == "n3"
     sh(["bash", "-c", f"umask 077; cp {OWNER}/ssh_key {BED}/home/bed_key"])
 
 
 def t_dies(rows):
+    """A machine is lost in the middle of a job. The one whose processes end is n3 (no live site beside it); for the network that stops the
+    wire between n2 and n3 holds the bytes back, and nothing ends anywhere."""
     fresh()
-    # a job on a member of the mesh, followed by its code
-    code, out = azci("n3", "run --node n2 -- 'echo start; sleep 60; echo end > late.txt'")
+    # a job of n1 on a member of the mesh, followed by its code
+    code, out = azci("n1", "run --node n3 -- 'echo start; sleep 60; echo end > late.txt'")
     job = codes(out)[-1]
-    if until(lambda: "start" in azci("n3", f"logs {job}", 30)[1], 60, 0.5) is None:
-        raise RuntimeError("the job never said start: " + azci("n3", f"logs {job}", 30)[1][-300:])
-    must("n2", GONE)
+    if until(lambda: "start" in azci("n1", f"logs {job}", 30)[1], 60, 0.5) is None:
+        raise RuntimeError("the job never said start: " + azci("n1", f"logs {job}", 30)[1][-300:])
+    must("n3", GONE)
     t0 = time.monotonic()
-    end, said = azci("n3", f"wait --timeout 150s {job}", 170)
+    end, said = azci("n1", f"wait --timeout 150s {job}", 170)
     waited = round(time.monotonic() - t0)
-    again = [n for n in ("n1", "n3") if "sleep 60" in on(n, ENV + "cat ~/azci/jobs/*/spec ~/azci/jobs/*/command 2>/dev/null")[1] and n != "n3"]
-    rows.add("a mesh member dies in the middle of a job", "the job runs once more, on another node", f"150 s after the kill: exit {end} after {waited} s: {' / '.join(l.strip() for l in said.strip().splitlines()[-3:])[:350]}; ran again on: {again or 'no node'}", end == 0)
-    back("n2")
-    end, said = azci("n3", f"wait --timeout 120s {job}", 140)
+    again = "sleep 60" in on("n2", ENV + "cat ~/azci/jobs/*/spec 2>/dev/null")[1]
+    rows.add("a mesh member dies in the middle of a job", "the job runs once more, on another node", f"150 s after the kill: exit {end} after {waited} s: {' / '.join(l.strip() for l in said.strip().splitlines()[-3:])[:350]}; ran again on n2: {'yes' if again else 'no'}", end == 0)
+    back("n3")
+    end, said = azci("n1", f"wait --timeout 120s {job}", 140)
     rows.add("the member is there again: what the sender learns", "how the job ended, or that it was lost", f"exit {end}: {' / '.join(l.strip() for l in said.strip().splitlines()[-3:])[:350]}", end not in (0, 10, 124))
-    # a step of a split, over ssh; its programs die
+    # a step of a split over ssh; the split itself runs on n3, in the unit of the suite
     ssh_nodes("n3")
     must("n3", ENV + REPO + "for i in 1 2 3 4; do echo \"date +%s.%N > began-$i.txt; sleep 25; echo $i > out-$i.txt\"; done > steps.txt; git add steps.txt")
-    for how, hit, heal in (("the machine is gone", lambda: must("n2", GONE), lambda: back("n2")),
-                           ("its network stops", lambda: cut(("n2", "n3"), ssh=True), lambda: faults())):
-        for n in ("n1", "n2"):
+    for how, lost, other, hit, heal in (("the machine is gone", "n3", "n1", lambda: must("n3", GONE), lambda: back("n3")),
+                                        ("its network stops", "n2", "n1", lambda: cut(("n2", "n3"), ssh=True), lambda: faults())):
+        for n in (lost, other):
             on(n, ENV + "rm -rf ~/azci/jobs/*")
-        must("n3", ENV + REPO + "rm -f ~/split.log; (azci split steps.txt --node s1 --node s2 < /dev/null > ~/split.log 2>&1; echo EXIT $? >> ~/split.log) > /dev/null 2>&1 &")
-        if until(lambda: on("n2", ENV + "ls ~/azci/jobs/*/work/began-*.txt")[0] == 0, 120, 0.5) is None or "EXIT" in on("n3", ENV + "cat ~/split.log")[1]:
-            raise RuntimeError("no step ran on n2 when the fault was due: " + on("n3", ENV + "tail -5 ~/split.log")[1])
+        must("n3", ENV + REPO + f"rm -f ~/split.log; (azci split steps.txt --node s{other[1]} --node s{lost[1]} < /dev/null > ~/split.log 2>&1; echo EXIT $? >> ~/split.log) > /dev/null 2>&1 &")
+        if until(lambda: on(lost, ENV + "ls ~/azci/jobs/*/work/began-*.txt")[0] == 0, 120, 0.5) is None or "EXIT" in on("n3", ENV + "cat ~/split.log")[1]:
+            raise RuntimeError(f"no step ran on {lost} when the fault was due: " + on("n3", ENV + "tail -5 ~/split.log")[1])
         time.sleep(3)
         t0 = time.monotonic()
         hit()
-        ended = until(lambda: "EXIT" in on("n3", ENV + "cat ~/split.log")[1], 420, 1)
-        lost = on("n3", ENV + "cat ~/split.log")[1].strip()
+        done = until(lambda: "[4/4]" in on("n3", ENV + "cat ~/split.log")[1], 400, 1)
+        ended = until(lambda: "EXIT" in on("n3", ENV + "cat ~/split.log")[1], 300, 1)
+        text = on("n3", ENV + "cat ~/split.log")[1].strip()
         heal()
-        time.sleep(2)
+        time.sleep(30)
         # what ran where, by the files each step wrote
         runs = {}
-        for n in ("n1", "n2"):
+        for n in (lost, other):
             for line in on(n, ENV + "for f in ~/azci/jobs/*/work/began-*.txt; do j=${f%/work/*}; i=${f##*began-}; i=${i%.txt}; echo $i $(cat $f) $(test -f $j/work/out-$i.txt && stat -c %.Y $j/work/out-$i.txt || echo -); done")[1].splitlines():
                 i, a, b = (line.split() + ["-", "-"])[:3]
-                runs.setdefault(i, []).append((n, a, b))
+                if a != "-" and a[0].isdigit():
+                    runs.setdefault(i, []).append((n, a, b))
         twice = {i: r for i, r in runs.items() if len(r) > 1}
-        both = [i for i, r in twice.items() if all(x[2] != "-" for x in r)]
-        overlap = [i for i, r in twice.items() if len(r) == 2 and r[0][2] != "-" and r[1][2] != "-" and max(float(r[0][1]), float(r[1][1])) < min(float(r[0][2]), float(r[1][2]))]
-        rows.add(f"split over ssh, a node is lost in a step ({how}): the step runs once more", "exit 0, every step has its file", f"ended {ended} s after the fault: {' / '.join(l for l in lost.splitlines() if 'lost' in l or 'gone' in l or 'EXIT' in l)[:300]}; steps started twice: {sorted(twice)}", "EXIT 0" in lost)
-        rows.add(f"never twice at the same time ({how})", "no step finished on two nodes", f"finished on both nodes: {both or 'none'}; at the same time: {overlap or 'none'}", not both)
+        both = sorted(i for i, r in twice.items() if all(x[2] != "-" for x in r))
+        overlap = sorted(i for i, r in twice.items() if len(r) == 2 and r[0][2] != "-" and r[1][2] != "-" and max(float(r[0][1]), float(r[1][1])) < min(float(r[0][2]), float(r[1][2])))
+        rows.add(f"split over ssh, a node is lost in a step ({how}): the step runs once more on the other", "all four steps pass", f"all passed {done} s after the fault; started on both nodes: {sorted(twice) or 'none'}; {' / '.join(l.strip()[:120] for l in text.splitlines() if 'lost' in l or 'is gone' in l)[:300]}", done is not None and len(twice) == 1)
+        rows.add(f"the split ends when its steps have passed ({how})", "within a minute", f"{'exit line ' + str(ended) + ' s after the last step' if ended is not None else 'not ended 300 s after the last step'}", ended is not None and ended <= 60)
+        rows.add(f"no step runs on two nodes at once ({how})", "none finished twice", f"finished on both: {both or 'none'}; at the same time: {overlap or 'none'}", not both)
 
 
 def t_remove(rows):
