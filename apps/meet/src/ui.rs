@@ -828,7 +828,13 @@ pub(crate) fn member_row(m: &MemberRow, data: &RefAny, actions: &Actions) -> Dom
 /// name and one time.
 pub(crate) fn chat(g: &Ground, view: &CallView, data: &RefAny, actions: &Actions) -> Dom {
     let mut messages = Dom::create_div()
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 4px 18px 12px 18px;")
+        .with_css(
+            format!(
+                "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 4px 18px 12px 18px; {}",
+                g.bars
+            )
+            .as_str(),
+        )
         .with_id(ids::CHAT_MESSAGES);
     let newest = view.chat.len().saturating_sub(1);
     if !view.chat_note.is_empty() {
@@ -889,7 +895,7 @@ pub(crate) fn chat(g: &Ground, view: &CallView, data: &RefAny, actions: &Actions
 /// The statistics: one titled section per subject, every line wrapping inside the panel.
 pub(crate) fn statistics(g: &Ground, view: &CallView) -> Dom {
     let mut panel = Dom::create_div()
-        .with_css(PANEL_SCROLL)
+        .with_css(format!("{PANEL_SCROLL} {}", g.bars).as_str())
         .with_id(ids::STATISTICS);
     for section in &view.stats {
         panel = panel.with_child(text(&section.title, &g.heading()));

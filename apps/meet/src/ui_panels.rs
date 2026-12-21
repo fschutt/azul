@@ -16,7 +16,8 @@ use crate::{
 };
 
 /// A column that scrolls.
-const SCROLL: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 4px 16px 16px 16px;";
+const SCROLL: &str = "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; overflow-y: auto; padding: 4px 16px 16px 16px; \
+                      scrollbar-color: #5c6167 #1f2226;";
 
 /// The panel that is open, in its box: a card beside the tiles, a sheet (`sheet`) over a small window.
 #[must_use]

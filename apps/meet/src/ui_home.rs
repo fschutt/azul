@@ -354,7 +354,9 @@ pub(crate) fn lobby(view: &CallView, data: &RefAny, actions: &Actions, window: &
     let words = view.room_title.clone().unwrap_or_default();
     let head = head(window, vec![back(data, ids::WAITING_BACK, actions.waiting_back), title(&words)], vec![gear(data, actions)]);
     // the picture leaves room for the switches of the devices under it and for the column beside it
-    let free_h = (window.h - HEAD - 150.0).max(120.0);
+    // (a computer's narrow window has that column under it, down to Join)
+    let under = if phone && !window.phone { 260.0 } else { 0.0 };
+    let free_h = (window.h - HEAD - 150.0 - under).max(120.0);
     let free_w = if phone { window.w - 32.0 } else { (window.w - 64.0 - 56.0 - 340.0).max(280.0) };
     let w = free_w.min(780.0).min(free_h * 16.0 / 9.0);
     let picture = Rect::new(0.0, 0.0, w, if phone { (w * 0.95).min(free_h) } else { w * 9.0 / 16.0 });
