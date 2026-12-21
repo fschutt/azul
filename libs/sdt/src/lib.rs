@@ -45,6 +45,7 @@ pub mod sdtfile;
 pub mod sig;
 pub mod sitemeta;
 pub mod sitemeta_run;
+pub mod sitemeta_web;
 pub mod source;
 pub mod suite;
 pub mod templates;

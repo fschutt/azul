@@ -14,6 +14,7 @@ use crate::{
     proxy::valid_host,
     rd::{problem, Known, Rd},
     sitemeta_run::{self as run, AppCache, Health, LimitRule, Relay, Run, APP_CACHE_KEYS, HEALTH_KEYS, LIMIT_KEYS, RELAY_KEYS, RUN_KEYS},
+    sitemeta_web::{self as web, Web},
     tomlite::{self, Table, Value},
     zip::Variant,
 };
@@ -230,6 +231,8 @@ pub struct SiteMeta {
     pub relay: Option<Relay>,
     pub deploy: Deploy,
     pub client: Option<Declared>,
+    /// Where PHP runs, what is rendered, the server functions and the line (`[site.web]`).
+    pub web: Web,
     pub generated: Option<Generated>,
 }
 
@@ -264,7 +267,7 @@ static ROOT_KEYS: [(&str, &str); 20] = [
     ("sign", "[sign] (written by azproxy package)"),
 ];
 static FILES_KEY: (&str, &str) = ("files", "[files] (written by azproxy package)");
-static SITE_KEYS: [(&str, &str); 3] = [("name", "name = \"Example Docs\""), ("hosts", "hosts = [\"docs.example.org\"]"), ("kind", "kind = \"static\"")];
+static SITE_KEYS: [(&str, &str); 4] = [("name", "name = \"Example Docs\""), ("hosts", "hosts = [\"docs.example.org\"]"), ("kind", "kind = \"static\""), ("web", "[site.web] (written by azproxy package)")];
 static PACKAGE_KEYS: [(&str, &str); 3] = [("root", "root = \"dist\""), ("exclude", "exclude = [\"*.map\"]"), ("allow", "allow = [\"/.env.example\"]")];
 /// The keys of `[package]` in the folder's `sdt.toml`: [`PACKAGE_KEYS`] and the two of the browser check.
 static PACKAGE_AUTHOR_KEYS: [(&str, &str); 6] = [
@@ -852,8 +855,10 @@ pub fn parse(text: &str, options: &Options, limits: &Limits) -> Result<SiteMeta>
         (Mode::Built, _) => return Err(problem("sdt-toml-missing", "", 0, "the table [files] is missing: a .sdt file lists the digest of every entry")),
         (Mode::Author, _) => None,
     };
-    let meta = SiteMeta { min_azproxy, site, package, routes, redirects, rewrites, headers, caches, limits: limit_rules, optimize, types, run, health, app_cache, relay, deploy, client, generated };
+    let web = web::parse(&root)?;
+    let meta = SiteMeta { min_azproxy, site, package, routes, redirects, rewrites, headers, caches, limits: limit_rules, optimize, types, run, health, app_cache, relay, deploy, client, web, generated };
     check_kind(&meta, &root)?;
+    web::check(&meta, &root)?;
     Ok(meta)
 }
 
