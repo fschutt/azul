@@ -55,8 +55,11 @@ brew install fschutt/azul/azul
 echo "deb [trusted=yes] https://azul.rs/ui/apt stable main" | sudo tee /etc/apt/sources.list.d/azul.list
 sudo apt update && sudo apt install azul
 
-# Fedora / RHEL / openSUSE
-sudo dnf config-manager --add-repo https://azul.rs/ui/rpm/azul.repo && sudo dnf install azul
+# Fedora / RHEL
+sudo curl -o /etc/yum.repos.d/azul.repo https://azul.rs/ui/rpm/azul.repo && sudo dnf install azul
+
+# openSUSE
+sudo zypper addrepo https://azul.rs/ui/rpm/azul.repo && sudo zypper install azul
 
 # Arch Linux
 echo '
