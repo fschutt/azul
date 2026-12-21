@@ -1,0 +1,34 @@
+--- a/eval.c
++++ b/eval.c
+@@ -58,6 +58,16 @@
+ {
+   int our_indirection_level;
+   COMMAND * volatile current_command;
++#if defined (__wasm__)
++  /* The engine keeps the point of a setjmp () as a copy of the stack, and
++     drops it, with all that came after it, when every byte of a part of the
++     stack is another one than before.  The part of this function was 16
++     bytes, which did happen: the next longjmp () (a `return') ended the
++     shell with 79.  Bytes that never change prevent that. */
++  volatile char same[64];
++
++  memset ((char *)same, 's', sizeof (same));
++#endif
+ 
+   USE_VAR(current_command);
+ 
+--- a/shell.c
++++ b/shell.c
+@@ -1431,7 +1431,12 @@
+ )
+ {
+   int code;
++#if defined (__wasm__)
++  volatile char same[64];	/* as in reader_loop (), eval.c */
+ 
++  memset ((char *)same, 's', sizeof (same));
++#endif
++
+   code = setjmp_nosigs (top_level);
+ 
+   if (code != NOT_JUMPED)

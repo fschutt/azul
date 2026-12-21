@@ -283,6 +283,12 @@
           "sha384": "7fd585ae1fbb8985d49bc9873e1e1699e88cec9f45bfdf6a6a29a01426cc8c8b429b13dcd7d0022cd5d7ba0ef367808a",
           "upstream": null,
           "why": "The engine refuses dup2 onto the descriptors 3 to 5 (fschutt/wasmer#13). `exec 3< file` was an error the script went on after, and the loop that reads from 3 was skipped. The script ends with an error instead."
+        },
+        {
+          "file": "libs/azci-tools/bash-wasix/patches/0005-bytes-that-keep-a-return-point-alive.patch",
+          "sha384": "4dddb803d276b9a49974959441b70804e3be67540281097a5e5c45df8a099b41e641e5f99fc88b30d00edfcb13e89afb",
+          "upstream": null,
+          "why": "The engine drops a stored setjmp point when every byte of a short part of the stack has changed (thread.rs add_snapshot). The frame of the main loop was 16 bytes, so a `return` in some scripts ended the shell with 79. The patch puts bytes that never change into the two small frames."
         }
       ],
       "build": [
