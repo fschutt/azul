@@ -104,6 +104,7 @@ impl AzproxyConnect {
             now: azproxy::clock::now(),
             stdin,
             cloudflare_api: None,
+            allow_classical_kex: false,
         };
         let mut out: Vec<u8> = Vec::new();
         let mut err: Vec<u8> = Vec::new();
