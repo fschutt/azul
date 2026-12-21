@@ -1,5 +1,8 @@
 //! Android network state via JNI polling of `ConnectivityManager` every [`POLL`].
 //!
+//! The first question is answered by the system on the thread that asks: until there is a reading, `NetworkState::query` says
+//! "connected, not metered", and an app that starts on mobile data would begin a large transfer on that word.
+//!
 //! - `connected`: requires both `NET_CAPABILITY_INTERNET` and `NET_CAPABILITY_VALIDATED` (API 23+)
 //!   to filter out captive portals and unrouted Wi-Fi.
 //! - `metered`: `isActiveNetworkMetered()`.
@@ -21,6 +24,8 @@ use crate::desktop::extra::sensors::{system_service, with_activity};
 
 /// How often the thread reads the service.
 const POLL: Duration = Duration::from_secs(10);
+/// How soon it tries again while it has no reading (the activity is not there yet).
+const FIRST_POLL: Duration = Duration::from_millis(250);
 
 /// `NetworkCapabilities` constants.
 const NET_CAPABILITY_INTERNET: i32 = 12;
@@ -120,7 +125,7 @@ fn start() {
                 if let Some(state) = reading() {
                     seen(state);
                 }
-                std::thread::sleep(POLL);
+                std::thread::sleep(if last_seen().is_some() { POLL } else { FIRST_POLL });
             });
         if let Err(e) = spawned {
             crate::plog_warn!("[network] no monitor thread ({e}): no network readings");
@@ -128,9 +133,12 @@ fn start() {
     });
 }
 
-/// The monitor's last reading; `None` before its first one and where the service cannot be
-/// asked.
+/// The last reading, the first one made here; `None` before the activity exists and where the service cannot be asked.
 pub(super) fn read() -> Option<NetworkState> {
     start();
-    last_seen()
+    last_seen().or_else(|| {
+        let state = reading()?;
+        seen(state);
+        Some(state)
+    })
 }
