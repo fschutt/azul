@@ -354,7 +354,8 @@ key, 397 days, made new 30 days before its end). The proxy makes it at its first
 name of the site is in DNS: behind a CDN that takes any certificate of the origin (Cloudflare in the mode Full) the site works at once; a
 browser that comes directly warns. `azproxy status` says `self-signed` where it says `serving` for a certificate, `site list` says
 `self-signed, no certificate yet`, and `deploy --acme` still orders. The first certificate that is put in place (`tls/bundle.pem`) takes
-over at the next look, without a restart.
+over at the next look, without a restart. While a site answers with a certificate that is its own issuer (this pair, or a file that was made
+by hand) its answers have no `Strict-Transport-Security`: a CDN would hand that promise on to visitors for months.
 
 ### A certificate from a certificate authority (ACME)
 

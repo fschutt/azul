@@ -733,3 +733,54 @@ fn the_rules_of_the_version_that_answers_hold_and_not_only_those_of_the_live_one
         assert!(ask(&format!("GET /page HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n")).starts_with("HTTP/1.1 200"));
     });
 }
+
+/// Strict-Transport-Security on the answers of the app: with a certificate of an authority, and not while the site is marked as one whose
+/// certificate is its own issuer ([`crate::certs::vouched`]); the answers that are kept (`kept_headers`) are like the ones that are not.
+#[test]
+fn the_answers_of_an_app_have_hsts_only_with_a_certificate_that_somebody_vouches_for() {
+    use rustls::{pki_types::ServerName, ClientConnection, StreamOwned};
+
+    use crate::{
+        pki,
+        server::Mode,
+        tls::{self, Certificates, Policy},
+    };
+
+    let dir = TempDir::new("app");
+    let site = version(&dir, 1);
+    let mark = store_of(&dir).state_dir().join("self-issued");
+    let kept = |site: &Site| kept_headers(site, true).iter().any(|(name, _)| name == "Strict-Transport-Security");
+    assert!(kept(&site) && !kept_headers(&site, false).iter().any(|(name, _)| name == "Strict-Transport-Security"));
+    std::fs::write(&mark, "").unwrap();
+    assert!(!kept(&site));
+
+    let socket = socket_for(proxy_of(&dir).root());
+    let _fake = fake_runner(&socket);
+    let sites = Arc::new(Sites::with_runner(socket));
+    sites.add(HOST, Arc::new(Shared::new(Some(site))));
+    let pki = pki::make(&[HOST], pki::LONG, 1);
+    let certificates = Arc::new(Certificates::new());
+    certificates.set(HOST, tls::load(&pki.chain_pem, &pki.key_pem, &Limits::default(), Policy::Hybrid, 1_800_000_000).unwrap());
+    let config = tls::server_config(Arc::clone(&certificates), Policy::Hybrid).unwrap();
+    let clock: Clock = Arc::new(|| 784_111_777);
+    let server = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config, certificates }, sites, Limits::default(), clock).unwrap();
+    let (addr, stop) = (server.addr(), server.stop_handle());
+    let handle = thread::spawn(move || server.run());
+    let ask = || {
+        let client = pki::client_config(&pki, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13]);
+        let sock = TcpStream::connect(addr).unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut stream = StreamOwned::new(ClientConnection::new(client, ServerName::try_from(HOST.to_string()).unwrap()).unwrap(), sock);
+        stream.write_all(format!("GET /?p=3 HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
+        let mut text = Vec::new();
+        let _ = stream.read_to_end(&mut text);
+        String::from_utf8_lossy(&text).to_string()
+    };
+    let marked = ask();
+    assert!(marked.ends_with("app says hi") && !marked.contains("Strict-Transport-Security"), "{marked}");
+    std::fs::remove_file(&mark).unwrap();
+    let good = ask();
+    assert!(good.ends_with("app says hi") && good.contains("Strict-Transport-Security: max-age=15552000"), "{good}");
+    stop.stop();
+    handle.join().unwrap();
+}

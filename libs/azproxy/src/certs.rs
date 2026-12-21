@@ -18,6 +18,7 @@
 //! HTTPS answers from the first minute. The state `self-signed` of the status says so, and the first good bundle takes its place.
 
 use std::{
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::SystemTime,
 };
@@ -31,6 +32,7 @@ use azlin_sdt::text::{hex, unhex};
 use crate::{
     limits::Limits,
     selfsigned,
+    server::Mode,
     store::Store,
     strict::Lines,
     tls::{self, Certificates, Loaded, Policy},
@@ -298,6 +300,29 @@ pub fn check_report(bundle: &[u8], limits: &Limits, now: u64, host: Option<&str>
     out.write_all(text.as_bytes()).map_err(|error| Failure::io("the output", &error))
 }
 
+/// The file of a site that is there while the certificate in use is its own issuer: the self-signed pair of the server, or a file that was
+/// made by hand. Written and taken away by [`Keeper::look`], for the parts that know the folder of a version and not the table.
+fn unvouched_file(state_dir: &Path) -> PathBuf {
+    state_dir.join("self-issued")
+}
+
+/// Whether the certificate of the site that `version` (the folder of one of its versions, `sites/HOST/versions/N`) belongs to is vouched for
+/// by another than itself. Strict-Transport-Security is a promise for months that a visitor meets a good certificate: a CDN that takes any
+/// certificate of the origin would hand it on, and a visitor who comes directly later could not get past the warning.
+#[must_use]
+pub fn vouched(version: &Path) -> bool {
+    version.ancestors().nth(2).is_none_or(|site| !unvouched_file(&site.join("state")).exists())
+}
+
+/// The same for a connection: the certificate that this listener shows for the name of the handshake. False without TLS.
+#[must_use]
+pub fn vouched_over(mode: &Mode, server_name: Option<&str>) -> bool {
+    match mode {
+        Mode::Tls { certificates, .. } => !server_name.and_then(|name| certificates.get(name)).is_some_and(|loaded| loaded.facts.self_issued),
+        _ => false,
+    }
+}
+
 /// What the loop that follows the place of one site needs to look at its certificate again.
 pub struct Keeper {
     pub certificates: Arc<Certificates>,
@@ -381,6 +406,10 @@ impl Keeper {
         }
         let in_use = self.certificates.get(&self.host);
         let own = self.serves_own();
+        let (unvouched, marked) = (in_use.as_ref().is_some_and(|loaded| loaded.facts.self_issued), unvouched_file(&store.state_dir()));
+        if unvouched != marked.exists() {
+            let _ = if unvouched { perm::write_file(&marked, b"", 0o600, true) } else { std::fs::remove_file(&marked).map_err(|error| Failure::io("state/self-issued", &error)) };
+        }
         let (hybrid, classical) = self.certificates.handshakes(&self.host);
         let state = match (&in_use, refused) {
             (None, _) => State::None,
