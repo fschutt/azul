@@ -755,6 +755,18 @@ impl Ledger {
         self.available() == Micros::ZERO || self.owed > Micros::ZERO
     }
 
+    /// Whether metered storage was ever charged.
+    #[must_use]
+    pub fn stores(&self) -> bool {
+        self.stores
+    }
+
+    /// The last day that was counted as one of storage without credit.
+    #[must_use]
+    pub fn unpaid_day(&self) -> Option<Day> {
+        self.unpaid_day
+    }
+
     /// The days storage was kept without credit so far.
     #[must_use]
     pub fn unpaid_days(&self) -> u32 {

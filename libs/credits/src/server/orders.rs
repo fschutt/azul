@@ -32,7 +32,9 @@ pub struct Order {
     pub keep_method: bool,
 }
 
-fn word(text: &str) -> bool {
+/// Whether `text` is a name: 1 to 128 printable ASCII characters.
+#[must_use]
+pub fn word(text: &str) -> bool {
     !text.is_empty() && text.len() <= MAX_NAME && text.bytes().all(|b| b.is_ascii_graphic())
 }
 
