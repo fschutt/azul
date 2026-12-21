@@ -54,7 +54,7 @@
     "patches": [
       {
         "file": "libs/azci-tools/go-wasip1/0001-wasix-std.patch",
-        "sha384": "31087c23254a4e95eb945fcb55bbb29985b0e0f02f5e3074ffdfe2b21b4a99b133f654e41498aebcfba3e299d0c4b725",
+        "sha384": "fbf2983ba314d0ee7b51be66e04f0d324ee1e839148f926ba77c9237fddf894184f027fb9a0949fe35ec04fc20d7fdd6",
         "upstream": null,
         "why": "The standard library of Go has no child processes, no pipes and no outgoing sockets on wasip1. The patch adds them on the calls of WASIX. It started from the sources in the package icedcoffee/go 1.25.8 (BSD-3-Clause) and corrects them: the exit status of a child was always 0, cmd.Dir was ignored, an argument with a newline became two, a wait for a child stopped every goroutine, a program that waits for signals read no pipe, sockets were blocking and had no address, and debug text went to stdout."
       }
@@ -3959,6 +3959,12 @@
           "sha384": "48df67e827df617d7c73dd49a5e850fb2b003e1431762c8b2c479bbe2360ddd3080ba8cd3d0d7ee6e5e6ef0c3ffe50f2",
           "upstream": null,
           "why": "cmd/go refuses to read go.mod where the system has no file locks (RLock: unsupported operation). On wasip1 a lock is taken as given."
+        },
+        {
+          "file": "libs/azci-tools/go-wasip1/0003-cmd-go-default-path.patch",
+          "sha384": "caae4cb0018065441c9abc3b72f20be190aad82dadc2eacecbc1857a75e70141ead71632c5e8f363a623ec60d5a4351e",
+          "upstream": null,
+          "why": "The engine gives a program no PATH unless the step sets one. cmd/go then gave its children a PATH with only its own folder, and go generate did not find sh. It adds the folders where the engine looks for a program."
         }
       ],
       "added": [

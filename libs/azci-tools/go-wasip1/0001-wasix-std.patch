@@ -224,7 +224,7 @@ diff --git a/src/os/exec/lp_wasip1.go b/src/os/exec/lp_wasip1.go
 new file mode 100644
 --- /dev/null
 +++ b/src/os/exec/lp_wasip1.go
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,82 @@
 +// Copyright 2010 The Go Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style
 +// license that can be found in the LICENSE file.
@@ -279,7 +279,10 @@ new file mode 100644
 +		}
 +		return "", &Error{file, err}
 +	}
-+	path := os.Getenv("PATH")
++	path, ok := os.LookupEnv("PATH")
++	if !ok {
++		path = "/usr/local/bin:/bin:/usr/bin" // where the host looks for a program
++	}
 +	for _, dir := range filepath.SplitList(path) {
 +		if dir == "" {
 +			// Unix shell semantics: path element "" means "."
