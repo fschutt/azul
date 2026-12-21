@@ -1,0 +1,22 @@
+[package]
+name = "azlin-doc-sync"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Working together on a document, a workbook or a deck: the merge core, in plain Rust (no azul types, no I/O).
+    Text and lists as a sequence with stable ids, formats as ranges, cells and objects field by field with both
+    values kept, comments, cursors, undo of one's own steps, rights by the signed order of a log, snapshots, and
+    the merge of a file that was changed outside. The log, the peers, the files and the clock are traits.
+"""
+publish = false
+
+[dependencies]
+# The hash role that names a snapshot. No primitive crate is named, no random bytes are drawn here.
+azlin-crypto = { path = "../crypto", default-features = false }
+
+[lib]
+name = "azlin_doc_sync"
+path = "src/lib.rs"
