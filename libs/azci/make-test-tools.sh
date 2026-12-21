@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A small tool store for the smoke tests, as a folder: grep as a package, the same program
 # as a single .wasm file under the name mygrep, recorded as patched, the bash and the coreutils
-# of tools.json that every job runs from, and the given Wasmer as the build for this machine,
+# that every job runs from (the pins of tool_use.rs), and the given Wasmer as the build for this machine,
 # recorded as patched too.
 #   bash libs/azci/make-test-tools.sh <folder> <wasmer>
 set -euo pipefail
@@ -15,19 +15,29 @@ if command -v sha256sum > /dev/null; then
 else
   echo "$digest  $folder/grep.webc" | shasum -a 256 -c -
 fi
-# the packages every job runs from, as tools.json pins them
+# the packages every job runs from: the files of the tool store that tool_use.rs pins by digest
+python3 -I - "$folder" "$(cd "$(dirname "$0")" && pwd)/src/tool_use.rs" <<'PY'
+import hashlib, json, re, subprocess, sys, urllib.request
+
+folder, pins = sys.argv[1:]
+MASTER, PART = "https://tools.azlin.io/v1/", 1 << 20
+def get(path, **more):
+    with urllib.request.urlopen(urllib.request.Request(MASTER + path, headers={"User-Agent": "azci-make-test-tools", **more}), timeout=60) as answer:
+        return answer.read()
+rows = {row["digest"]: row for row in json.loads(get("index.json"))["tools"]}
+base = re.findall(r'tool: "([^"]+)",\s*package: "[^"]+",\s*version: "[^"]+",\s*digest: "([^"]+)"', open(pins).read())
+assert len(base) == 2, base
+for name, digest in base:
+    row = rows[digest]
+    size = row["stored_size"]
+    data = b"".join(get("blobs/" + digest.replace(":", "-"), Range=f"bytes={at}-{min(at + PART, size) - 1}") for at in range(0, size, PART))
+    if row["encoding"] == "zstd":
+        data = subprocess.run(["zstd", "-dc"], input=data, stdout=subprocess.PIPE, check=True).stdout
+    if "sha384:" + hashlib.sha384(data).hexdigest() != digest:
+        sys.exit(f"{name}: the file of the store is not the pinned one")
+    open(f"{folder}/{name}.webc", "wb").write(data)
+PY
 tools_json="$(cd "$(dirname "$0")" && pwd)/../azci-tools/tools.json"
-for name in bash coreutils; do
-  pinned=$(python3 -c 'import json, sys; t = next(t for t in json.load(open(sys.argv[1]))["tools"] if t["name"] == sys.argv[2]); print(t["url"], t["sha256"])' "$tools_json" "$name")
-  url=${pinned% *}
-  digest=${pinned#* }
-  curl -sSfL -o "$folder/$name.webc" "$url"
-  if command -v sha256sum > /dev/null; then
-    echo "$digest  $folder/$name.webc" | sha256sum -c -
-  else
-    echo "$digest  $folder/$name.webc" | shasum -a 256 -c -
-  fi
-done
 "$wasmer" package unpack "$folder/grep.webc" --out-dir "$folder/unpacked"
 module=""
 while IFS= read -r file; do
@@ -51,7 +61,7 @@ for name, path, file, record in [
     # grep under the name cargo: the settings for cargo apply to a job that uses it
     ("cargo", os.path.join(folder, "grep.webc"), "grep.webc", None),
     ("mygrep", module, "grep.wasm", json.dumps({"base": {}, "patches": [patch]})),
-    ("bash", os.path.join(folder, "bash.webc"), "bash.webc", None),
+    ("azci-bash", os.path.join(folder, "azci-bash.webc"), "azci-bash.webc", None),
     ("coreutils", os.path.join(folder, "coreutils.webc"), "coreutils.webc", None),
 ]:
     with open(path, "rb") as source:

@@ -152,7 +152,8 @@ async fn run(setup: &Setup, store: &Store, job: &Job, record: &mut Record) -> Re
 /// Sends the files and the job to the box and writes its code into the record. Returns true when the job ended here (it could
 /// not be sent, or it was cancelled first): the state says how.
 async fn send(setup: &Setup, store: &Store, job: &Job, record: &mut Record, bound: &Bound, target: &Target, blob_store: &BlobStore) -> bool {
-    let spec = job.spec();
+    let mut spec = job.spec();
+    spec.command = crate::tool_use::handed_command(&spec.command);
     let (manifest, paths) = match blobs::build_manifest(&job.work(), &remote::sent(job)) {
         Ok(pair) => pair,
         Err(why) => {
