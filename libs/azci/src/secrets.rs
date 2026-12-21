@@ -85,7 +85,8 @@ fn words(error: SecretsError) -> String {
             "there is no system keyring here, and AzCI keeps no keys in files"
         }
         SecretsError::NoKeyring => {
-            "this AzCI was built without a system keyring (the headless build): use the desktop one"
+            "this AzCI has no system keyring: manage the secrets in AzWorkspace (Runners, Stores). \
+             `azci run --secret NAME` gets them from there"
         }
         SecretsError::KeyringDenied => {
             "the keyring did not hand over the key. A new build of AzCI has to be allowed once: \
@@ -244,10 +245,22 @@ pub fn for_job(wanted: &Wanted, runner: &str) -> Result<Values, String> {
     if wanted.names.is_empty() && wanted.store.is_none() {
         return Ok(Values::new());
     }
-    // an agent gets a secret only when the person at the terminal types yes
-    person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
+    // a build without the window has no keyring: AzWorkspace has one and makes the same checks
+    #[cfg(not(any(feature = "gui", test)))]
+    {
+        crate::keeper::ask(&root()?, wanted, runner)
+    }
     // a job's keyring never opens the gate and never shows a dialog
-    for_job_in(&root()?, keychain::keyring(Dialogs::Never), wanted, runner)
+    #[cfg(any(feature = "gui", test))]
+    {
+        for_job_with(&root()?, keychain::keyring(Dialogs::Never), wanted, runner)
+    }
+}
+
+/// [`for_job_in`] after the check of who asks: an agent gets a secret only when the person at the terminal types yes.
+pub fn for_job_with(root: &Path, keyring: Box<dyn Keyring>, wanted: &Wanted, runner: &str) -> Result<Values, String> {
+    person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
+    for_job_in(root, keyring, wanted, runner)
 }
 
 /// The check before a job takes secrets from the keyring: a person starts it, or one types yes

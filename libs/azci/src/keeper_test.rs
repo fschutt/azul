@@ -1,0 +1,94 @@
+use std::sync::Arc;
+
+use azlin_secrets::{MemoryKeyring, Scope, Secrets, LOCAL_STORE};
+
+use super::*;
+use crate::scratch::Scratch;
+
+fn folder(name: &str) -> Scratch {
+    let dir = Scratch::new(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/azci-tests").join(format!("keeper-{name}-{}-{}", std::process::id(), crate::clock::now_ns())),
+    );
+    private::make_folder(&dir).expect("a folder");
+    dir
+}
+
+fn wanted(names: &[&str]) -> Wanted {
+    Wanted { names: names.iter().map(|n| n.to_string()).collect(), repository: Some("me/ci".to_string()), ..Wanted::default() }
+}
+
+#[test]
+fn a_question_goes_over_and_comes_back_whole() {
+    let mut asked = wanted(&["GH_TOKEN"]);
+    asked.store = Some("team".to_string());
+    asked.read_by_tools = vec![("NPM_TOKEN".to_string(), "npm".to_string())];
+    let (back, runner) = wanted_of(&request_of(&asked, "build-1")).unwrap();
+    assert_eq!((back, runner.as_str()), (asked, "build-1"));
+    assert!(wanted_of(&json!({"v": 2})).is_err());
+    let many: Vec<String> = (0..=MOST_NAMES).map(|i| format!("N{i}")).collect();
+    assert!(wanted_of(&json!({"v": 1, "names": many})).is_err());
+}
+
+#[test]
+fn the_values_are_the_ones_of_the_narrowest_scope_and_what_is_missing_gives_none() {
+    if crate::agent::strict_caller().is_agent() {
+        return; // the test of the question to a person is `an_agent_...` in secrets_test.rs
+    }
+    let dir = folder("serve");
+    let keyring = Arc::new(MemoryKeyring::default());
+    let store = Secrets::open(&dir, Box::new(keyring.clone())).unwrap();
+    store.put(LOCAL_STORE, &Scope::Org, "GH_TOKEN", "for all").unwrap();
+    store.put(LOCAL_STORE, &Scope::Repo("me/ci".to_string()), "GH_TOKEN", "for the repository").unwrap();
+    let mut out = Vec::new();
+    let question = request_of(&wanted(&["GH_TOKEN"]), "local").to_string();
+    serve(&dir, Box::new(keyring.clone()), question.as_bytes(), &mut out).unwrap();
+    let values = secrets::unpack(&out).unwrap();
+    assert_eq!(values["GH_TOKEN"].as_str(), "for the repository");
+    let mut none = Vec::new();
+    let question = request_of(&wanted(&["NOT_THERE"]), "local").to_string();
+    let why = serve(&dir, Box::new(keyring.clone()), question.as_bytes(), &mut none).unwrap_err();
+    assert!(why.contains("NOT_THERE") && none.is_empty(), "{why}");
+    assert!(serve(&dir, Box::new(keyring), &b"no question"[..], &mut none).is_err());
+}
+
+#[cfg(unix)]
+mod on_unix {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    fn program(dir: &Path, script: &str, mode: u32) -> PathBuf {
+        let path = dir.canonicalize().unwrap().join("AzWorkspace");
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_noted_program_is_asked_and_its_answer_is_the_secrets() {
+        let dir = folder("ask");
+        let answer = "#!/bin/sh\n[ \"$1\" = ci-secrets ] || exit 9\ncat > \"$(dirname \"$0\")/question\"\nprintf 'GH_TOKEN\\0from the keyring\\0'\n";
+        let program = program(&dir, answer, 0o755);
+        assert!(ask(&dir, &wanted(&["GH_TOKEN"]), "local").unwrap_err().contains("AzWorkspace"), "nothing is noted yet");
+        note(&dir, &program).unwrap();
+        let values = ask(&dir, &wanted(&["GH_TOKEN"]), "local").unwrap();
+        assert_eq!(values["GH_TOKEN"].as_str(), "from the keyring");
+        let question: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("question")).unwrap()).unwrap();
+        assert_eq!((question["names"][0].as_str(), question["repository"].as_str(), question["runner"].as_str()), (Some("GH_TOKEN"), Some("me/ci"), Some("local")));
+    }
+
+    #[test]
+    fn a_program_that_refuses_and_one_that_others_can_change_give_nothing() {
+        let dir = folder("refuse");
+        let refuses = program(&dir, "#!/bin/sh\ncat > /dev/null\nexit 1\n", 0o755);
+        note(&dir, &refuses).unwrap();
+        assert!(ask(&dir, &wanted(&["X"]), "local").is_err());
+        std::fs::set_permissions(&refuses, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(ask(&dir, &wanted(&["X"]), "local").unwrap_err().contains("another account"));
+        std::fs::remove_file(&refuses).unwrap();
+        assert!(ask(&dir, &wanted(&["X"]), "local").is_err());
+        assert!(note(&dir, Path::new("AzWorkspace")).is_err(), "a path that is not absolute is no note");
+        std::fs::set_permissions(dir.join(NOTE_FILE), std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(ask(&dir, &wanted(&["X"]), "local").unwrap_err().contains("chmod 600"));
+    }
+}

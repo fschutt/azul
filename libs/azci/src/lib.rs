@@ -75,6 +75,7 @@ mod ci_files;
 mod ci_run;
 mod ci_watch;
 mod https;
+pub mod keeper;
 mod keychain;
 mod location;
 mod loopback;

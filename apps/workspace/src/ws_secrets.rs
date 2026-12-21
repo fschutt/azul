@@ -11,14 +11,19 @@
 //! `SecretsUi::shown` until its sheet is closed, and the typed texts are wiped when a sheet closes
 //! or its work is done. A token or a value is in a job and nowhere else.
 
-use std::{fmt, path::PathBuf, sync::Arc};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use azul_storage::keyring::KeyringStore;
+use azul_storage_azul::azul_keyring::AppKeyrings;
 use azworkspace_core::{
     runners::RunnersCtx,
     secret_stores::{Access, Caps, CheckFor, ScopeKind, SecretKey, SecretStores, StoreError, StoreKind, UserCheck, Zeroizing},
     secret_stores_fake::{FakeCheck, FakeStores, NoCheck, NoStores},
-    secret_stores_library::LibraryStores,
+    secret_stores_library::{LibraryStores, StorageKeyring},
     secrets_flow::{self, ConnectInput, DeletePlan, DeleteTicket, Deleted, Edited, Overview, PutInput, Saved, Shown},
     words::{Outcome, Words},
 };
@@ -37,25 +42,27 @@ use crate::{
 pub(crate) struct SecretServices {
     pub(crate) stores: Arc<dyn SecretStores>,
     pub(crate) check: Arc<dyn UserCheck>,
+    /// The folder where AzCI looks for the program that holds the keyring; none in a sample run.
+    pub(crate) keeper: Option<PathBuf>,
 }
 
 impl SecretServices {
     /// The real world before the folder is known: the stores say that this build has none. The
     /// window replaces it at its start ([`SecretServices::real_in`]).
     pub(crate) fn real() -> SecretServices {
-        SecretServices { stores: Arc::new(NoStores), check: Arc::new(NoCheck) }
+        SecretServices { stores: Arc::new(NoStores), check: Arc::new(NoCheck), keeper: None }
     }
 
     /// The real world: the stores of the shared library in `root` (`~/.azlin/ci`), opened by the
     /// first call on a worker, and the keyring of the system. The question to the person has no
     /// production implementation yet: `Show` is off and `Edit` replaces without showing.
     pub(crate) fn real_in(root: PathBuf, keyring: Arc<dyn KeyringStore>) -> SecretServices {
-        SecretServices { stores: Arc::new(LibraryStores::lazy(root, keyring)), check: Arc::new(NoCheck) }
+        SecretServices { stores: Arc::new(LibraryStores::lazy(root.clone(), keyring)), check: Arc::new(NoCheck), keeper: Some(root) }
     }
 
     /// The stand-ins: two stores with a few secrets, and a person who says yes.
     pub(crate) fn sample() -> SecretServices {
-        SecretServices { stores: Arc::new(FakeStores::sample()), check: Arc::new(FakeCheck::allow()) }
+        SecretServices { stores: Arc::new(FakeStores::sample()), check: Arc::new(FakeCheck::allow()), keeper: None }
     }
 }
 
@@ -317,6 +324,7 @@ pub(crate) fn closed(ws: &mut Ws) {
 pub(crate) struct Job {
     stores: Arc<dyn SecretStores>,
     check: Arc<dyn UserCheck>,
+    keeper: Option<PathBuf>,
     call: Call,
 }
 
@@ -361,6 +369,29 @@ enum Done {
     SecretDeleted(Result<u64, StoreError>),
 }
 
+/// Tells the AzCI of this computer that this program holds the keyring with the secrets of its jobs ([`azci::keeper`]).
+fn note_keeper(root: Option<&Path>) {
+    let (Some(root), Ok(program)) = (root, std::env::current_exe()) else { return };
+    if let Err(why) = azci::keeper::note(root, &program) {
+        eprintln!("[workspace] the note for azci: {why}");
+    }
+}
+
+/// `AzWorkspace ci-secrets`: the secrets of a job for the AzCI that asks on stdin, without a window. The keyring is opened by the
+/// person's own command (`azci run --secret`) and never shows a dialog, as in AzCI.
+pub(crate) fn answer_azci() -> i32 {
+    let keyring = AppKeyrings::opened_in(azworkspace_core::secret_stores_library::KEYRING_SERVICE, "a job of AzCI").background();
+    let answered = azci::nodehome::node_dir()
+        .and_then(|root| azci::keeper::serve(&root, Box::new(StorageKeyring::new(keyring)), std::io::stdin().lock(), std::io::stdout().lock()));
+    match answered {
+        Ok(()) => 0,
+        Err(why) => {
+            eprintln!("AzWorkspace: {why}");
+            1
+        }
+    }
+}
+
 /// Runs `job`. Blocking: a worker calls it.
 pub(crate) fn run(job: Job, limits: &azworkspace_core::limits::Limits) -> Answer {
     let (stores, check) = (job.stores.as_ref(), job.check.as_ref());
@@ -392,11 +423,14 @@ pub(crate) fn run(job: Job, limits: &azworkspace_core::limits::Limits) -> Answer
         }
         Call::DeleteSecret(key) => (Done::SecretDeleted(stores.delete_secret(&key)), true),
     };
+    if changed {
+        note_keeper(job.keeper.as_deref());
+    }
     Answer { done, overview: changed.then(|| secrets_flow::overview(stores)) }
 }
 
 fn start(ws: &mut Ws, busy: &str, call: Call, out: &mut Vec<Effect>) {
-    let job = Job { stores: ws.services.secrets.stores.clone(), check: ws.services.secrets.check.clone(), call };
+    let job = Job { stores: ws.services.secrets.stores.clone(), check: ws.services.secrets.check.clone(), keeper: ws.services.secrets.keeper.clone(), call };
     work(ws, busy, WsJob::Secrets(Box::new(job)), out);
 }
 

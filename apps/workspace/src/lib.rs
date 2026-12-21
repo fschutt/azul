@@ -760,6 +760,10 @@ fn azul_android_init() {
 
 pub fn start() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    // `AzWorkspace ci-secrets`: the azci of this computer asks for the secrets of a job, without a window.
+    if argv.first().is_some_and(|a| a == azci::keeper::VERB) {
+        std::process::exit(ws_secrets::answer_azci());
+    }
     // `AzWorkspace agent`: the key agent of the login item, without a window (`ws_sshagent::headless`).
     let agent_mode = argv.first().is_some_and(|a| a == "agent");
     let argv: Vec<String> = if agent_mode { argv.into_iter().skip(1).collect() } else { argv };

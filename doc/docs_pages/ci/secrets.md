@@ -54,6 +54,10 @@ azci secret set --store libsql URL TOKEN --name team
 azci secret store use team
 ```
 
+### In AzWorkspace
+
+Open Runners, then Stores, and choose New secret. Enter the name and the value, and pick what the secret applies to: the whole organization, a repository, an environment or a runner. AzWorkspace and `azci` use the same stores on this computer, so the next job can name the secret. Each secret in the list shows the `azci run` line for it. Edit replaces the value, Rotate makes a new random one, and Delete removes the secret.
+
 ## Reference
 
 - `azci secret set NAME [--repo R | --env E | --runner R]`: with none of them, the secret belongs to the organization.

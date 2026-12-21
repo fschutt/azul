@@ -22,7 +22,7 @@ fn bench() -> Bench {
     let fake = Arc::new(FakeStores::sample());
     let check = Arc::new(FakeCheck::allow());
     let mut ws = Ws::with(std::path::PathBuf::from("/azworkspace-test-nothing-is-written-here"), sample_with_runners(), Limits::default(), Services::sample(), None);
-    ws.services.secrets = SecretServices { stores: fake.clone(), check: check.clone() };
+    ws.services.secrets = SecretServices { stores: fake.clone(), check: check.clone(), keeper: None };
     Bench { ws, fake, check }
 }
 

@@ -7,7 +7,7 @@ Every app keeps two files next to its crate, in the `dir` that `scripts/demo_app
 
 `apps/app_common.toml` holds what all apps share. `scripts/demo_apps.toml` keeps what is about building (`cargo_package`, `platforms`, `e2e`, `mobile_lib`, `needs`, the smoke tests).
 
-There are 27 shipping apps. `apps/code` and `apps/password-manager` have `ships = false`: they are cut from the release (`cut = true` in `scripts/demo_apps.toml`). `libs/forge-ui/app.toml` belongs to the preview window of the Actions page in AzCode; it has `ships = false` and carries only `[app]` and the two pictures of `/ci`.
+There are 27 shipping apps. `apps/code` and `apps/password-manager` have `ships = false`: they are cut from the release (`cut = true` in `scripts/demo_apps.toml`). `libs/forge-ui/app.toml` belongs to the preview window of the forge views; it has `ships = false` and carries only `[app]`.
 
 Each value has a comment. `from code:` names the path where the tree held the value before these files; `new:` marks a value these files introduced. The loader ignores comments.
 
