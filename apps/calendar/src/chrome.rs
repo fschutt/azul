@@ -852,6 +852,7 @@ pub(crate) fn delete_event(s: &mut CalState, id: &str) {
     s.events.retain(|e| e.id != id);
     s.selected = None;
     s.notice = crate::ui_sheet::deleted_text(&previous.title);
+    s.undo_says = s.notice.clone();
     s.undo = Some(previous);
 }
 
@@ -876,6 +877,7 @@ pub(crate) fn skip_occurrence(s: &mut CalState, id: &str, day: NaiveDate) {
                     Arg::from(crate::day_text(azul_appkit::l10n::DateStyle::WeekdayDayMonth, day)),
                 )],
             );
+            s.undo_says = s.notice.clone();
             s.undo = Some(previous);
         }
         Err(message) => s.notice = azul_appkit::l10n::Text::plain(message),

@@ -1057,20 +1057,12 @@ extern "C" fn on_delete(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     let s = &mut *guard;
-    let Some((id, title, existing)) = s
-        .editor
-        .as_ref()
-        .map(|f| (f.id.clone(), f.title.clone(), f.existing))
-    else {
+    let Some((id, existing)) = s.editor.as_ref().map(|f| (f.id.clone(), f.existing)) else {
         return Update::DoNothing;
     };
     if existing {
-        // The file goes on the file thread; `AZCAL_DELETED` once it is gone.
-        s.remove_event_file(&id);
-        s.announce_on_landing(&event::object_key(&id), format!("AZCAL_DELETED {id}"));
-        s.events.retain(|e| e.id != id);
-        s.selected = None;
-        s.notice = crate::l10n::say("azcalendar-deleted-event", &[("title", Arg::from(&title))]);
+        // As from the calendar: the notice offers Undo.
+        crate::chrome::delete_event(s, &id);
     }
     closed(s);
     info.close_window();
@@ -1090,6 +1082,7 @@ extern "C" fn on_delete_occurrence(mut data: RefAny, mut info: CallbackInfo) -> 
     let Some(mut event) = s.events.iter().find(|e| e.id == id).cloned() else {
         return Update::DoNothing;
     };
+    let previous = event.clone();
     event.except.push(day);
     let stored = event
         .check()
@@ -1105,6 +1098,8 @@ extern "C" fn on_delete_occurrence(mut data: RefAny, mut info: CallbackInfo) -> 
                     Arg::from(crate::day_text(DateStyle::WeekdayDayMonth, day)),
                 )],
             );
+            s.undo_says = s.notice.clone();
+            s.undo = Some(previous);
             closed(s);
             info.close_window();
             Update::RefreshDomAllWindows
@@ -1183,7 +1178,8 @@ extern "C" fn on_editor_answer(
     }
 }
 
-/// Ctrl / Cmd + S (or + Enter) saves and closes.
+/// Ctrl / Cmd + S (or + Enter) saves and closes; Escape (a phone's BACK) closes, and an edited
+/// appointment asks first (the close guard).
 extern "C" fn on_editor_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let key = info
         .get_current_keyboard_state()
@@ -1198,6 +1194,11 @@ extern "C" fn on_editor_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
     {
         info.prevent_default();
         return save(&mut data, &mut info);
+    }
+    let asking = data.downcast_ref::<CalState>().is_none_or(|s| s.editor_asking);
+    if key == Some(VirtualKeyCode::Escape) && !m.primary_down() && !m.alt && !asking {
+        info.prevent_default();
+        return on_cancel(data, info);
     }
     Update::DoNothing
 }
