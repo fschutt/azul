@@ -155,6 +155,14 @@ pub struct AppState {
     pub sample_done: bool,
     /// Files named on the command line, imported once the window is up.
     pub import_on_start: Vec<PathBuf>,
+    /// The books added and removed since the start: a reading of the library that was on its way meanwhile does not know of them.
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+    /// The book the "Remove?" question is about.
+    pub removing: Option<String>,
+    /// The books whose `state.json` is being written, each with the newer one that waits for it. Two writes of one file at the same time
+    /// could land in the wrong order, and the older place in the book would stay.
+    pub state_writes: BTreeMap<String, Option<Vec<u8>>>,
 }
 
 impl AppState {
@@ -206,6 +214,47 @@ impl AppState {
             sample,
             sample_done: false,
             import_on_start: Vec::new(),
+            added: Vec::new(),
+            removed: Vec::new(),
+            removing: None,
+            state_writes: BTreeMap::new(),
+        }
+    }
+
+    /// The state `bytes` of book `id` is to be written: the bytes when they are written now, `None` when they wait for the write of the same
+    /// file that is on its way (in place of older ones that waited).
+    pub fn state_to_write(&mut self, id: &str, bytes: Vec<u8>) -> Option<Vec<u8>> {
+        if let Some(waiting) = self.state_writes.get_mut(id) {
+            *waiting = Some(bytes);
+            return None;
+        }
+        self.state_writes.insert(id.to_string(), None);
+        Some(bytes)
+    }
+
+    /// The write of book `id`'s state was answered: the newer state to write now, when one waited.
+    pub fn state_written(&mut self, id: &str) -> Option<Vec<u8>> {
+        let next = self.state_writes.remove(id).flatten()?;
+        self.state_writes.insert(id.to_string(), None);
+        Some(next)
+    }
+
+    /// The library as a worker read it (`read`): with the books that were added while it read, without the ones removed since, and with the
+    /// open book where the reader is in it.
+    pub fn take_entries(&mut self, read: Vec<LibraryEntry>) {
+        let before = std::mem::replace(&mut self.entries, read);
+        for entry in before {
+            let id = entry.info.id.as_str();
+            if self.added.iter().any(|added| added == id) && !self.entries.iter().any(|e| e.info.id == id) {
+                self.entries.push(entry);
+            }
+        }
+        let removed = &self.removed;
+        self.entries.retain(|e| !removed.contains(&e.info.id));
+        if let Some(open) = &self.open {
+            if let Some(entry) = self.entries.iter_mut().find(|e| e.info.id == open.info.id) {
+                entry.state = open.state.clone();
+            }
         }
     }
 
@@ -334,7 +383,10 @@ pub enum Command {
     Sort(Sort),
     Select(String),
     OpenBook(String),
+    /// Asks whether to remove the book.
     RemoveBook(String),
+    /// Removes the book of the question.
+    RemoveConfirmed,
     /// Asks for files to add (the file dialog).
     AddBooks,
     NextPage,

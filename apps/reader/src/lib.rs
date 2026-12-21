@@ -52,19 +52,24 @@ pub mod xmltree;
 use azul::{
     app::App,
     callbacks::{
-        CallbackInfo, LayoutCallbackInfo, RefAny, TimerCallbackInfo, TimerCallbackReturn, Update,
+        CallbackInfo, LayoutCallbackInfo, ModalOnCloseCallbackType, RefAny, StandardDialogOnEventCallbackType,
+        TimerCallbackInfo, TimerCallbackReturn, Update,
     },
     css::{DarkLightMode, EventFilter, SettingState},
     dom::{Dom, VirtualKeyCode},
     font::FontCacheSnapshot,
     shells::{ShellThemeAccent, ShellThemeScope},
+    str::String as AzString,
     task::{Timer, TimerId},
     time::{Duration, SystemTimeDiff},
+    vec::StringVec,
+    widgets::{MessageBox, MessageBoxKind, Modal, ModalState, StandardDialogEvent, StandardDialogEventKind},
     window::WindowEventFilter,
 };
 use azul_appkit::{
     about::AboutInfo,
     args::{AppArgs, AppSpec, LanguagePref},
+    l10n::{label, t_args, Arg},
     phone::phone_window,
     share,
     shortcuts::Shortcut,
@@ -250,7 +255,10 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     if let Some(strip) = kit::drag_strip(&info) {
         root.add_child(strip);
     }
-    let root = root.with_child(content);
+    let mut root = root.with_child(content);
+    if let Some(entry) = st.removing.as_ref().and_then(|id| st.entries.iter().find(|e| e.info.id == *id)) {
+        root.add_child(remove_question(&app, &entry.info.title));
+    }
     Dom::create_body()
         .with_css("display: flex; flex-direction: column; margin: 0px; padding: 0px; height: 100%;")
         .with_child(
@@ -263,6 +271,37 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             app,
             on_key,
         )
+}
+
+/// "Remove the book?": its bookmarks and the place in it go with it, so it is asked.
+fn remove_question(app: &RefAny, title: &str) -> Dom {
+    let title = t_args("azreader-remove-question", &[("title", Arg::from(title))]);
+    let question = MessageBox::create(MessageBoxKind::Warning, AzString::from(title), label("azreader-remove-what"))
+        .with_buttons(StringVec::from_vec(vec![label("azreader-remove"), label("kit-button-cancel")]), 1)
+        .with_destructive_button(0, label("azreader-remove-what"))
+        .with_on_event(app.clone(), on_remove_answer as StandardDialogOnEventCallbackType);
+    Modal::create(question.dom())
+        .with_title("AzReader")
+        .with_open(true)
+        .with_on_close(app.clone(), on_remove_closed as ModalOnCloseCallbackType)
+        .dom()
+}
+
+extern "C" fn on_remove_answer(mut data: RefAny, mut info: CallbackInfo, event: StandardDialogEvent) -> Update {
+    if matches!((event.kind, event.index), (StandardDialogEventKind::Button, 0)) {
+        return commands::run(&mut data, Command::RemoveConfirmed, &mut info);
+    }
+    if let Some(mut st) = data.downcast_mut::<AppState>() {
+        st.removing = None;
+    }
+    Update::RefreshDom
+}
+
+extern "C" fn on_remove_closed(mut data: RefAny, _info: CallbackInfo, _state: ModalState) -> Update {
+    if let Some(mut st) = data.downcast_mut::<AppState>() {
+        st.removing = None;
+    }
+    Update::RefreshDom
 }
 
 // ==== Callbacks ====
@@ -386,9 +425,12 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     else {
         return Update::DoNothing;
     };
-    let primary = info.get_key_modifiers().primary_down();
+    let modifiers = info.get_key_modifiers();
+    let primary = modifiers.primary_down();
     let reading = screen == Screen::Reader;
     let cmd = match (key, primary) {
+        // Shift+Space goes back, as in every browser
+        (VirtualKeyCode::Space, false) if reading && modifiers.shift => Command::PrevPage,
         (VirtualKeyCode::O, true) => Command::AddBooks,
         (VirtualKeyCode::L, true) => Command::ShowLibrary,
         (

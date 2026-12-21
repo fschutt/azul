@@ -108,7 +108,12 @@ pub fn run(app: &mut RefAny, cmd: Command, info: &mut CallbackInfo) -> Update {
         Command::Sort(sort) => st.sort = sort,
         Command::Select(id) => st.selected = Some(id),
         Command::OpenBook(id) => open_book(st, info, &handle, &id),
-        Command::RemoveBook(id) => {
+        Command::RemoveBook(id) => st.removing = Some(id),
+        Command::RemoveConfirmed => {
+            let Some(id) = st.removing.take() else {
+                return Update::DoNothing;
+            };
+            st.removed.push(id.clone());
             if st.open.as_ref().is_some_and(|o| o.info.id == id) {
                 close_book(st, info);
             }
@@ -281,7 +286,7 @@ fn print_chapter(st: &mut AppState, info: &mut CallbackInfo) {
     let name = format!(
         "{} - {}.pdf",
         library::safe_file_stem(&open.info.title),
-        open.book.chapter_title(chapter.chapter)
+        library::safe_file_stem(&open.book.chapter_title(chapter.chapter))
     );
     let page = Dom::create_body()
         .with_css(format!(
@@ -375,7 +380,7 @@ pub fn import_files(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, pa
         }
         st.notice = t_args(
             "azreader-adding",
-            &[("file", Arg::from(path.display().to_string()))],
+            &[("file", Arg::from(path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())))],
         );
         jobs::spawn(info, app, &st.data_root, Job::Import { path }, on_job_done);
     }
@@ -596,10 +601,14 @@ pub fn save_state(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     if let Some(entry) = st.entries.iter_mut().find(|e| e.info.id == id) {
         entry.state = state.clone();
     }
-    let job = FileJob::Put {
-        key: library::state_key(&id),
-        bytes: jobs::state_json(&state).into_bytes(),
-    };
+    if let Some(bytes) = st.state_to_write(&id, jobs::state_json(&state).into_bytes()) {
+        write_state(st, info, app, &id, bytes);
+    }
+}
+
+/// Writes the `state.json` of book `id` on a Thread; [`on_state_saved`] hears of it.
+fn write_state(st: &AppState, info: &mut CallbackInfo, app: &RefAny, id: &str, bytes: Vec<u8>) {
+    let job = FileJob::Put { key: library::state_key(id), bytes };
     kit::spawn_file_jobs(
         info,
         &st.data_root,
@@ -610,13 +619,25 @@ pub fn save_state(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     );
 }
 
-extern "C" fn on_state_saved(mut app: RefAny, mut msg: RefAny, _info: CallbackInfo) -> Update {
+extern "C" fn on_state_saved(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let Some(reply) = kit::take_reply(&mut msg) else {
         return Update::DoNothing;
     };
+    let handle = app.clone();
     let Some(mut st) = app.downcast_mut::<AppState>() else {
         return Update::DoNothing;
     };
+    for outcome in &reply.outcomes {
+        let azul_appkit::FileOutcome::Put { key, .. } = outcome else {
+            continue;
+        };
+        let Some(id) = library::id_of_key(key) else {
+            continue;
+        };
+        if let Some(bytes) = st.state_written(id) {
+            write_state(&st, &mut info, &handle, id, bytes);
+        }
+    }
     match reply
         .outcomes
         .iter()
@@ -842,6 +863,15 @@ pub extern "C" fn on_chapter_ready(
     Update::RefreshDom
 }
 
+/// The reason a worker gives, for a sentence: a key of the app's words (`EpubError::key`), or the system's own words.
+fn why(reason: &str) -> String {
+    if azul_appkit::l10n::is_key(reason) {
+        t(reason)
+    } else {
+        reason.to_string()
+    }
+}
+
 /// The answers of the library jobs.
 pub extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let Some(done) = jobs::take_done(&mut msg) else {
@@ -858,7 +888,7 @@ pub extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
             covers,
             errors,
         } => {
-            st.entries = entries;
+            st.take_entries(entries);
             for (id, cover) in covers {
                 st.covers.insert(id, cover);
             }
@@ -886,13 +916,19 @@ pub extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
                 }
                 st.entries.retain(|e| e.info.id != id);
                 st.entries.push(entry);
+                st.added.push(id.clone());
+                // a file that was in the library already may be the book that is open: the place on screen is the newest
+                let place = st.open.as_ref().filter(|open| open.info.id == id).map(|open| open.state.clone());
+                if let (Some(state), Some(entry)) = (place, st.entries.last_mut()) {
+                    entry.state = state;
+                }
                 st.selected = Some(id.clone());
                 if st.open.is_none() && (st.sample_done || !st.import_on_start.is_empty()) {
                     st.import_on_start.clear();
                     open_book(st, &mut info, &handle, &id);
                 }
             }
-            Err(e) => st.notice = t_args("azreader-not-added", &[("why", Arg::from(e))]),
+            Err(e) => st.notice = t_args("azreader-not-added", &[("why", Arg::from(why(&e)))]),
         },
         Done::Opened { id, result } => {
             if st.opening.as_deref() != Some(id.as_str()) {
@@ -935,7 +971,7 @@ pub extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
                         Target::Fraction(position.fraction),
                     );
                 }
-                Err(e) => st.notice = t_args("azreader-not-opened", &[("why", Arg::from(e))]),
+                Err(e) => st.notice = t_args("azreader-not-opened", &[("why", Arg::from(why(&e)))]),
             }
         }
         Done::File { name, format, result } => match result {
@@ -950,6 +986,7 @@ pub extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
                 st.notice = t("azreader-removed");
             }
             Err(e) => {
+                st.removed.retain(|gone| *gone != id);
                 st.notice = t_args("azreader-not-removed", &[("why", Arg::from(e))]);
                 scan_library(st, &mut info, &handle);
             }

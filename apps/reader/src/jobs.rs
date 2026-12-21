@@ -151,8 +151,8 @@ pub fn cover_image(bytes: &[u8]) -> Option<ImageRef> {
 pub fn read_book(bytes: &[u8], format: Format, title: &str) -> Result<(Container, Book), String> {
     match format {
         Format::Epub => {
-            let container = Container::from_zip_bytes(bytes).map_err(|e| e.to_string())?;
-            let book = epub::parse_book(&container).map_err(|e| e.to_string())?;
+            let container = Container::from_zip_bytes(bytes).map_err(|e| e.key().to_string())?;
+            let book = epub::parse_book(&container).map_err(|e| e.key().to_string())?;
             Ok((container, book))
         }
         Format::Text => Ok(plainbook::text_book(&epub::decode_text(bytes), title)),
@@ -171,7 +171,7 @@ pub fn import(
 ) -> Result<(LibraryEntry, Option<Vec<u8>>), String> {
     let format = Format::of_name(name)
         .or_else(|| Format::sniff(bytes))
-        .ok_or_else(|| format!("{name} is not a book AzReader can open (EPUB, text or HTML)"))?;
+        .ok_or_else(|| "azreader-why-no-book".to_string())?;
     let file_title = library::title_from_file_name(name);
     let (container, book) = read_book(bytes, format, &file_title)?;
     let cover = book
@@ -213,6 +213,19 @@ pub fn import(
         .put(&library::info_key(id), info_json.as_bytes())
         .map_err(|e| e.to_string())?;
     Ok((LibraryEntry { info, state }, cover))
+}
+
+/// The book of the library that is this very file: opening a file a second time goes on where the first left off, and does not put the book
+/// on the shelf again. The files are compared byte by byte, those of the same size only.
+#[must_use]
+pub fn same_book(drive: &dyn Drive, bytes: &[u8]) -> Option<(LibraryEntry, Option<Vec<u8>>)> {
+    let (entries, covers, _) = scan(drive);
+    let entry = entries
+        .into_iter()
+        .filter(|e| e.info.size == bytes.len() as u64)
+        .find(|e| read_file(drive, &e.info.id, e.info.format).is_ok_and(|held| held == bytes))?;
+    let cover = covers.into_iter().find(|(id, _)| *id == entry.info.id).map(|(_, png)| png);
+    Some((entry, cover))
 }
 
 /// The state file of a book as written (`state.json`).
@@ -300,6 +313,9 @@ fn run(root: PathBuf, job: Job) -> Done {
                 .unwrap_or("book")
                 .to_string();
             let result = azul_appkit::files::read_outside(&path).and_then(|bytes| {
+                if let Some(known) = same_book(&drive, &bytes) {
+                    return Ok(known);
+                }
                 import(
                     &drive,
                     &azul_storage::ids::new_uuid(),

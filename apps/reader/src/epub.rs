@@ -25,6 +25,21 @@ pub enum EpubError {
     NoPackage,
     /// The package document names no chapter that is in the archive.
     NoChapters,
+    /// The chapters are encrypted: a book of a shop with copy protection.
+    Protected,
+}
+
+impl EpubError {
+    /// The key of the sentence for the person (a worker has no language; the window says it).
+    #[must_use]
+    pub const fn key(&self) -> &'static str {
+        match self {
+            EpubError::NotAZip => "azreader-why-not-a-zip",
+            EpubError::NoPackage => "azreader-why-no-package",
+            EpubError::NoChapters => "azreader-why-no-chapters",
+            EpubError::Protected => "azreader-why-protected",
+        }
+    }
 }
 
 impl std::fmt::Display for EpubError {
@@ -33,6 +48,7 @@ impl std::fmt::Display for EpubError {
             EpubError::NotAZip => "the file is not an EPUB book (not a zip archive)",
             EpubError::NoPackage => "the book has no package document (content.opf)",
             EpubError::NoChapters => "the book names no chapter that is in it",
+            EpubError::Protected => "the book is copy-protected",
         })
     }
 }
@@ -350,8 +366,20 @@ pub fn package_path(container: &Container) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Whether the book's chapters are encrypted (`META-INF/encryption.xml` names pages under AES). Many books name their fonts there, scrambled in
+/// a way every reader may undo: those open.
+fn chapters_are_encrypted(container: &Container) -> bool {
+    container.text("META-INF/encryption.xml").is_some_and(|xml| {
+        let xml = xml.to_ascii_lowercase();
+        xml.contains("xmlenc#aes") && [".xhtml", ".html", ".htm\""].iter().any(|page| xml.contains(page))
+    })
+}
+
 /// Reads the book in `container`.
 pub fn parse_book(container: &Container) -> Result<Book, EpubError> {
+    if chapters_are_encrypted(container) {
+        return Err(EpubError::Protected);
+    }
     let package_path = package_path(container).ok_or(EpubError::NoPackage)?;
     let package_text = container.text(&package_path).ok_or(EpubError::NoPackage)?;
     let (xml, _) = xmltree::parse_document(&package_text, false);
