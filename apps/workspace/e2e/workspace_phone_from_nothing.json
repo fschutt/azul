@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_from_nothing",
-    "description": "The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers come first, Updates brings them to the newest release, and Connect replaces the certificate that a person made with one that the server renews. Every step is a press or a typed text.",
+    "description": "The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers come first, Updates brings them to the newest release, and Connect replaces the certificate that a person made with one that the server renews, and the app of the page gets its database. Every step is a press or a typed text.",
     "only_on": [
       "linux",
       "windows",
@@ -1166,6 +1166,262 @@
       {
         "op": "print",
         "text": "SHOT All green: a certificate of Let's Encrypt, renewed by the server"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "connect-new"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-database-add"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-page-database-add",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-page-database-add"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "database-add"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-database-name"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "WordPress"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-database-address"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "db.example.net:3306"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-database-database"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "wordpress"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-database-user"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "wordpress"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-database-password"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": "sample-password"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-site-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-save"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The app of the page needs a database: the form has the website already"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-database-save",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-database-save"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 5000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "none"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-row-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-binding-0-0"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Both servers signed in to the database"
       },
       {
         "op": "take_screenshot"

@@ -10,13 +10,14 @@ use crate::{
     ws::{Field, Sheet, Ws},
     ws_actions::{reduce, Act, Effect},
     ws_connect::{ConnectAct, ConnectField, ConnectSheet},
+    ws_databases::{DatabaseField, DatabasesAct},
     ws_e2e::reset,
     ws_fleet::FleetAct,
     ws_openfile::FileAct,
 };
 
 /// The scenes this file makes.
-static SCENES: [&str; 21] = [
+static SCENES: [&str; 23] = [
     "first-start",
     "fleet-empty",
     "fleet",
@@ -38,6 +39,8 @@ static SCENES: [&str; 21] = [
     "first-key",
     "first-code",
     "first-server",
+    "page-database-form",
+    "page-database-done",
 ];
 
 /// Whether `name` is one of them.
@@ -175,6 +178,17 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) {
             press(ws, Act::PageConnect(ConnectAct::Start));
             if name == "connect-done" {
                 press(ws, Act::PageConnect(ConnectAct::ReplaceCertificate));
+            }
+        }
+        // the database of that page: the form its button opens, and the page after "Save and test"
+        "page-database-form" | "page-database-done" => {
+            scene(ws, "connect-new");
+            press(ws, Act::PageDatabase("wp.example.org".to_string()));
+            for (field, text) in [(DatabaseField::Name, "WordPress"), (DatabaseField::Address, "db.example.net:3306"), (DatabaseField::Database, "wordpress"), (DatabaseField::User, "wordpress"), (DatabaseField::Password, "sample-password")] {
+                ws.keep_draft(&Field::Databases(field), text);
+            }
+            if name == "page-database-done" {
+                press(ws, Act::Databases(DatabasesAct::Submit));
             }
         }
         // the page of a file, on servers whose certificate a person made: old ones, and the same after the update

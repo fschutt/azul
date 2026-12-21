@@ -43,6 +43,8 @@ fn every_scene_is_in_the_list_and_has_its_sheet() {
     assert!(matches!(&ws.connect_ui.rows[4], Row::Failed(stop) if stop.fix == ConnectFix::ReplaceCertificate));
     scene(&mut ws, "connect-done");
     assert!(ws.connect_ui.rows.iter().all(|row| matches!(row, Row::Done | Row::Skipped)), "{:?}", ws.connect_ui.rows);
+    scene(&mut ws, "page-database-done");
+    assert_eq!((ws.workspace.databases.list.len(), ws.sheet == Sheet::None), (1, true), "{:?}", ws.notice);
     scene(&mut ws, "first-code");
     assert!(matches!(ws.sheet, Sheet::HostKey { .. }));
     scene(&mut ws, "first-server");
@@ -240,7 +242,7 @@ fn a_server_that_refuses_the_key_offers_the_sign_in_with_its_password() {
 /// Finding 16 of the usability review: a path is picked in the dialog of the system, and typed only by who wants to.
 #[test]
 fn browse_asks_for_the_dialog_of_the_field_it_stands_beside() {
-    use crate::{ws_actions::Pick, ws_databases::DatabaseField};
+    use crate::ws_actions::Pick;
     let mut ws = empty();
     let field = Field::Databases(DatabaseField::CaFile);
     let effects = reduce(&mut ws, Act::Browse(field.clone(), Pick::File));
@@ -292,7 +294,6 @@ fn the_page_of_an_app_leads_to_its_database() {
     press(&mut ws, Act::PageDatabase("wp.example.org".to_string()));
     assert!(matches!(ws.sheet, Sheet::Databases(crate::ws_databases::DatabaseSheet::Add)));
     assert_eq!((ws.databases_ui.site.as_deref(), ws.databases_ui.access), (Some("wp.example.org"), DbAccess::ReadWrite));
-    use crate::ws_databases::{DatabaseField, DatabasesAct};
     for (field, text) in [(DatabaseField::Name, "WordPress"), (DatabaseField::Address, "db.example.net"), (DatabaseField::Database, "wp"), (DatabaseField::User, "wp"), (DatabaseField::Password, "sample")] {
         type_in(&mut ws, Field::Databases(field), text);
     }

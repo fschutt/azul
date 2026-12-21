@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_from_nothing",
-    "description": "The first minutes of a new owner on a desktop window (1280 x 800, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers come first, Updates brings them to the newest release, and Connect replaces the certificate that a person made with one that the server renews. A desktop shows each form as a dialog, a window of its own that a script cannot press: the scenario goes on from it to what its button leaves.",
+    "description": "The first minutes of a new owner on a desktop window (1280 x 800, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers come first, Updates brings them to the newest release, and Connect replaces the certificate that a person made with one that the server renews, and the app of the page gets its database. A desktop shows each form as a dialog, a window of its own that a script cannot press: the scenario goes on from it to what its button leaves.",
     "only_on": [
       "linux",
       "windows",
@@ -664,6 +664,78 @@
       {
         "op": "print",
         "text": "SHOT All green: a certificate of Let's Encrypt, renewed by the server"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "page-database-form"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-site-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-save"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The app of the page needs a database: the form has the website already"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "page-database-done"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "none"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-row-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-database-binding-0-0"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Both servers signed in to the database"
       },
       {
         "op": "take_screenshot"

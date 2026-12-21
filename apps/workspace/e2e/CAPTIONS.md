@@ -1219,7 +1219,7 @@ Open .sdt file on a desktop window (1280 x 800, flora): the sheet says the name,
 
 ## workspace_desktop_from_nothing
 
-The first minutes of a new owner on a desktop window (1280 x 800, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers come first, Updates brings them to the newest release, and Connect replaces the certificate that a person made with one that the server renews. A desktop shows each form as a dialog, a window of its own that a script cannot press: the scenario goes on from it to what its button leaves.
+The first minutes of a new owner on a desktop window (1280 x 800, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers come first, Updates brings them to the newest release, and Connect replaces the certificate that a person made with one that the server renews, and the app of the page gets its database. A desktop shows each form as a dialog, a window of its own that a script cannot press: the scenario goes on from it to what its button leaves.
 
 1. A new account: nothing is set up, and the guide has every first step
 2. Add a server: a key was made
@@ -1232,6 +1232,8 @@ The first minutes of a new owner on a desktop window (1280 x 800, flora): the wo
 9. Updates: both servers run the newest release now
 10. The certificate that was made by hand stops the last step; Replace orders one that the server renews
 11. All green: a certificate of Let's Encrypt, renewed by the server
+12. The app of the page needs a database: the form has the website already
+13. Both servers signed in to the database
 
 ## workspace_phone_fleet
 
@@ -1257,7 +1259,7 @@ Open .sdt file on the phone's layout (Pixel 8, 412 x 915, flora): the sheet says
 
 ## workspace_phone_from_nothing
 
-The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers come first, Updates brings them to the newest release, and Connect replaces the certificate that a person made with one that the server renews. Every step is a press or a typed text.
+The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flora): the workspace is empty and nothing is filled in; a server is added with a key made here and its code confirmed, and the first page and the first database can be started. Then the first site: Connect says that the servers come first, Updates brings them to the newest release, and Connect replaces the certificate that a person made with one that the server renews, and the app of the page gets its database. Every step is a press or a typed text.
 
 1. A new account: nothing is set up, and the guide has every first step
 2. Add a server: a key was made
@@ -1270,3 +1272,5 @@ The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flor
 9. Updates: both servers run the newest release now
 10. The certificate that was made by hand stops the last step; Replace orders one that the server renews
 11. All green: a certificate of Let's Encrypt, renewed by the server
+12. The app of the page needs a database: the form has the website already
+13. Both servers signed in to the database

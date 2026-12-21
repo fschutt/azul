@@ -356,6 +356,8 @@ pub(crate) static SCENES: [&str; 310] = [
     "first-key",
     "first-code",
     "first-server",
+    "page-database-form",
+    "page-database-done",
 ];
 
 /// What the state op answers for the `view` and the `sheet`.
