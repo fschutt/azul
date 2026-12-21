@@ -723,8 +723,9 @@ fn no_script_of_an_upgrade_holds_a_secret_and_every_one_names_the_state_file_it_
     let scripts = server.read(|s| s.scripts.clone());
     assert!(scripts.len() > 8);
     for script in &scripts {
-        // the shape of a secret the server makes is 48 hexadecimal digits
-        assert_eq!(redact_hex_runs(script), *script);
+        // the shape of a secret the server makes is 48 hexadecimal digits; the only long runs are the public hashes of the files
+        let text = crate::stalwart_files::pinned().iter().fold(script.clone(), |text, file| text.replace(&file.sha256, "the hash of a file"));
+        assert_eq!(redact_hex_runs(&text), text);
         assert!(!script.contains("STALWART_PASSWORD="), "a script names the secret");
     }
 }
