@@ -202,8 +202,12 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
         Action::Sort(key) => {
             s.query.sort = key;
             s.query.descending = key != SortKey::Title;
+            jobs::keep_sort(info, s);
         }
-        Action::SortDirection => s.query.descending = !s.query.descending,
+        Action::SortDirection => {
+            s.query.descending = !s.query.descending;
+            jobs::keep_sort(info, s);
+        }
         Action::TextSize(size) => {
             s.settings.text_size = size;
             ui::save_settings(info, app, s);
@@ -227,7 +231,7 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
         Action::About => s.about_open = true,
         Action::CloseWindow => {
             jobs::save_all(info, app, s, true);
-            if s.saving.is_empty() {
+            if s.saving.is_empty() || s.close_refused {
                 info.close_window();
             } else {
                 // the last save's answer closes the window

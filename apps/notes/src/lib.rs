@@ -327,6 +327,15 @@ pub struct AppState {
     pub last_version: BTreeMap<String, u64>,
     /// The window waits for its saves to close.
     pub closing: bool,
+    /// A close was held because a save failed, and the status says so: the next close goes ahead.
+    pub close_refused: bool,
+    /// When the pages a failed save left unsaved are tried again (`None`: no save failed).
+    pub retry_at: Option<Instant>,
+    /// Reads of the drive ([`store::Job::Rescan`]) on the way.
+    pub scanning: usize,
+    /// The notes written or deleted since the oldest of those reads started: what it read of them may
+    /// be older than what the window has.
+    pub touched_since_scan: BTreeSet<String>,
     pub status: Status,
     /// Desktop or phone: `AZNOTES_FORM`, else the window decides.
     pub form: FormFactor,
@@ -397,6 +406,15 @@ pub fn start(args: Args) {
         });
         found.unwrap_or_default()
     };
+    // The page that is open is no setting: Cancel on the settings page leaves it alone.
+    kit::keep_on_cancel(&kit_ref, jobs::LAST_PAGE);
+    let query = {
+        let mut k = kit_ref.clone();
+        let kept = k.downcast_ref::<kit::Kit>().map(|k| {
+            Query::sorted_as(k.settings.get(jobs::SORT_BY), k.settings.get(jobs::SORT_DOWN))
+        });
+        kept.unwrap_or_default()
+    };
     let drive: Arc<dyn Drive> = Arc::new(LocalDrive::new(&root));
     println!("AZNOTES_DATA {}", root.display());
 
@@ -429,7 +447,7 @@ pub fn start(args: Args) {
         loaded: false,
         pending_open: Vec::new(),
         notice: String::new(),
-        query: Query::default(),
+        query,
         open: None,
         nav: NavState {
             groups_open: nav::groups_at_start(phone_at_start),
@@ -447,6 +465,10 @@ pub fn start(args: Args) {
         last_edit: None,
         last_version: BTreeMap::new(),
         closing: false,
+        close_refused: false,
+        retry_at: None,
+        scanning: 0,
+        touched_since_scan: BTreeSet::new(),
         status: Status::Idle,
         form,
         phone: false,

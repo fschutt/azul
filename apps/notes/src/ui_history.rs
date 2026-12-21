@@ -176,9 +176,9 @@ pub(crate) fn body(s: &AppState, look: &Look) -> Option<Dom> {
         return Some(detail);
     };
     let (meta, doc) = crate::markdown::parse_note(text, 0);
-    let title = if meta.title.trim().is_empty() { model::UNTITLED } else { meta.title.as_str() };
+    let title = if meta.title.trim().is_empty() { label(model::UNTITLED_KEY).as_str().to_string() } else { meta.title.clone() };
     detail.add_child(
-        editor::print_dom(s, note, &doc, title, s.settings.text_size.px_for(look.flora), look.flora).with_id(ids::HISTORY_VERSION),
+        editor::print_dom(s, note, &doc, &title, s.settings.text_size.px_for(look.flora), look.flora).with_id(ids::HISTORY_VERSION),
     );
     // what changed from the version to now
     let then = doc.to_markdown();
@@ -264,10 +264,12 @@ extern "C" fn on_restore(mut data: RefAny, mut info: CallbackInfo) -> Update {
             return Update::DoNothing;
         };
         let now = azul_storage::time::now_unix();
+        // what was typed since the drawer opened is part of the page that is kept
+        let _ = editor::sync(s, info);
         if let Some(current) = s.library.get(&id).filter(|n| !n.saved.is_empty()) {
             let job = Job::PutText {
                 key: model::history_key(&id, now),
-                text: current.saved.clone(),
+                text: current.to_file(),
             };
             jobs::spawn(info, app, s, job);
         }

@@ -181,6 +181,23 @@ pub fn link(s: &mut AppState, info: &mut CallbackInfo, spans: &[(usize, usize, u
     update
 }
 
+/// The address as it was typed into the link sheet, with the scheme people leave out: `example.org`
+/// is a web page and `me@example.org` a mail address; anything else stays as it is.
+#[must_use]
+pub fn web_address(typed: &str) -> String {
+    let typed = typed.trim();
+    let host = typed.split(['/', '?', '#']).next().unwrap_or_default();
+    let plain = !typed.is_empty() && !typed.contains(char::is_whitespace) && !typed.contains("://");
+    let named = host.contains('.') && !host.starts_with('.') && !host.ends_with('.');
+    if !plain || !named || typed.starts_with("mailto:") || typed.starts_with("tel:") {
+        typed.to_string()
+    } else if host.contains('@') && host == typed {
+        format!("mailto:{typed}")
+    } else {
+        format!("https://{typed}")
+    }
+}
+
 /// Opens `url` with the system's handler (the browser, for a web address).
 pub fn open_url(url: &str) -> bool {
     match azul::url::Url::parse(url).into_result() {
@@ -212,3 +229,7 @@ pub fn host_node(info: &CallbackInfo, dom: DomId) -> Option<DomNodeId> {
 pub const fn root_dom() -> DomId {
     DomId { inner: 0 }
 }
+
+#[cfg(test)]
+#[path = "editor_test.rs"]
+mod editor_test;

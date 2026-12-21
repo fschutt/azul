@@ -16,7 +16,7 @@ use azul::{
     },
     css::{DarkLightMode, EventFilter},
     dialog::{FileDialog, FileOpenResult},
-    dom::{Dom, VirtualKeyCode},
+    dom::{AttributeType, Dom, VirtualKeyCode},
     option::{OptionDarkLightMode, OptionFileTypeList, OptionString},
     shells::{ShellThemeAccent, ShellThemeScope},
     str::String as AzString,
@@ -468,6 +468,7 @@ pub fn delete_forever(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, i
         open_next(info, app, s, id);
     }
     s.library.notes.retain(|n| n.id != id);
+    s.touched_since_scan.insert(id.to_string());
     if saved {
         jobs::spawn(info, app, s, job);
     }
@@ -671,7 +672,8 @@ fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
                         .with_on_text_input(app.clone(), on_sheet_text as TextInputOnTextInputCallbackType)
                         .with_on_virtual_key_down(app.clone(), on_sheet_key as TextInputOnVirtualKeyDownCallbackType)
                         .dom()
-                        .with_id(ids::SHEET_FIELD),
+                        .with_id(ids::SHEET_FIELD)
+                        .with_attribute(AttributeType::Autofocus),
                 );
             if !error.is_empty() {
                 body.add_child(text_line(error, &format!("font-size: 12px; color: {}; margin-top: 6px;", look.error)));
@@ -698,7 +700,8 @@ fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
                         .with_on_text_input(app.clone(), on_sheet_text as TextInputOnTextInputCallbackType)
                         .with_on_virtual_key_down(app.clone(), on_sheet_key as TextInputOnVirtualKeyDownCallbackType)
                         .dom()
-                        .with_id(ids::SHEET_FIELD),
+                        .with_id(ids::SHEET_FIELD)
+                        .with_attribute(AttributeType::Autofocus),
                 );
             let mut buttons = Dom::create_div();
             if !url.trim().is_empty() {
@@ -711,7 +714,7 @@ fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
             sheet(look, ids::SHEET_LINK, "aznotes-link", body, buttons)
         }
         Overlay::ConfirmDelete { id } => {
-            let title = s.library.get(id).map_or(model::UNTITLED, |n| n.display_title());
+            let title = s.library.get(id).map(model::Note::shown_title).unwrap_or_default();
             let body = text_line(
                 &t_args("aznotes-delete-forever-what", &[("title", Arg::from(title))]),
                 "font-size: 13px;",
@@ -735,7 +738,8 @@ fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
                         .with_on_text_input(app.clone(), on_sheet_text as TextInputOnTextInputCallbackType)
                         .with_on_virtual_key_down(app.clone(), on_sheet_key as TextInputOnVirtualKeyDownCallbackType)
                         .dom()
-                        .with_id(ids::SHEET_FIELD),
+                        .with_id(ids::SHEET_FIELD)
+                        .with_attribute(AttributeType::Autofocus),
                 );
             if !error.is_empty() {
                 body.add_child(text_line(error, &format!("font-size: 12px; color: {}; margin-top: 6px;", look.error)));
@@ -841,7 +845,7 @@ extern "C" fn on_sheet_ok(mut data: RefAny, mut info: CallbackInfo) -> Update {
 extern "C" fn on_link_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |s, _, _| {
         if let Overlay::Link { url, .. } = &s.overlay {
-            let url = url.trim().to_string();
+            let url = editor::web_address(url);
             if editor::open_url(&url) {
                 println!("AZNOTES_OPENED_LINK {url}");
             }
@@ -904,7 +908,7 @@ fn sheet_ok(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) -> Update {
             }
         },
         Overlay::Link { url, .. } => {
-            let url = url.trim().to_string();
+            let url = editor::web_address(&url);
             apply_link(s, info, if url.is_empty() { None } else { Some(url) });
             s.overlay = Overlay::None;
             editor::focus_editor(info);
@@ -1151,14 +1155,7 @@ extern "C" fn on_setting(mut data: RefAny, mut info: CallbackInfo, control: Segm
 
 extern "C" fn on_reload(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |s, info, app| {
-        let known = s
-            .library
-            .notes
-            .iter()
-            .filter(|n| !n.saved.is_empty())
-            .map(|n| (n.key(), n.file_modified))
-            .collect();
-        jobs::spawn(info, app, s, Job::Rescan { known });
+        jobs::rescan(info, app, s);
         Update::DoNothing
     })
 }

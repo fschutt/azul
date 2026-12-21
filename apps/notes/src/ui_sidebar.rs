@@ -125,7 +125,7 @@ pub(crate) fn sections_of(s: &AppState) -> Vec<nav::NavSection> {
         .map(|&i| {
             let note = &s.library.notes[i];
             nav::PageRow {
-                title: note.display_title().to_string(),
+                title: note.shown_title(),
                 pinned: note.meta.pinned,
             }
         })
