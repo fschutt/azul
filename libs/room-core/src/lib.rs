@@ -13,6 +13,7 @@
 //! - [`chatroom`]: the room as one device sees it, and what it sends: its record, a new room key
 //!   when the members changed, messages, an admission, its leave; the records and history lists
 //!   the peers exchange; an in-memory copy of the meeting service for the tests.
+//! - [`delivery`]: which members have a record, and when the service gets it.
 //! - [`chat`]: what a message text may hold.
 //! - [`identity`]: where a device's seed lives (a file for tests; the keyring is each app's).
 //! - [`roomlist`]: the rooms a device is in.
@@ -31,6 +32,7 @@
 pub mod chat;
 pub mod chatroom;
 pub mod crypto;
+pub mod delivery;
 pub mod entry;
 pub mod identity;
 pub mod invite;

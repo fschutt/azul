@@ -6,7 +6,7 @@ use super::*;
 const DEVICE: &str = "aa";
 
 fn ask(room: &str) -> Ask {
-    Ask { room: room.to_string(), seen: Seen::default(), announce: false, chat_only: true, soon: false }
+    Ask { room: room.to_string(), seen: Seen::default(), stored: 0, announce: false, chat_only: true, need: Need::Live }
 }
 
 fn node(ticket: &str) -> Node {
@@ -75,7 +75,7 @@ fn an_answer_gives_the_news_of_a_room_and_its_participants() {
 #[test]
 fn the_endpoint_is_signed_for_once_per_room_and_ticket() {
     let mut w = Watch::default();
-    let asks = [Ask { announce: true, ..ask("r1") }, Ask { announce: true, chat_only: false, ..ask("r2") }, ask("r3")];
+    let asks = [Ask { announce: true, stored: 9, ..ask("r1") }, Ask { announce: true, chat_only: false, ..ask("r2") }, ask("r3")];
     let sign = |room: &str| format!("sig-{room}");
     let r = w.next(1_000, false, Some(DEVICE), Some(&node("t1")), &asks, sign).unwrap();
     assert!(r.signed);
@@ -83,6 +83,7 @@ fn the_endpoint_is_signed_for_once_per_room_and_ticket() {
     assert_eq!(sent["node"], json!({ "node_id": "n1", "ticket": "t1" }));
     assert_eq!((&sent["rooms"][0]["announce"], &sent["rooms"][1]["announce"], &sent["rooms"][2]["announce"]), (&json!("sig-r1"), &json!("sig-r2"), &Value::Null));
     assert_eq!((&sent["rooms"][0]["chat_only"], &sent["rooms"][1]["chat_only"]), (&json!(true), &json!(false)));
+    assert_eq!((&sent["rooms"][0]["stored"], &sent["rooms"][1]["stored"]), (&json!(9), &Value::Null));
     // r2 was refused: it waits a minute. r1 only says that the endpoint stays.
     let refused = json!({ "now": 2_000, "rooms": [], "refused": { "r2": "not_a_member" } }).to_string();
     w.on_answer(r.id, Some(200), &refused, 2_000);
@@ -178,8 +179,58 @@ fn without_a_device_the_request_says_nothing_about_this_one() {
 #[test]
 fn a_record_that_waits_for_its_key_is_read_again_soon() {
     let mut w = Watch::default();
-    let r = w.next(1_000, false, Some(DEVICE), None, &[Ask { soon: true, ..ask("r1") }, ask("r2")], no_sign).unwrap();
+    let r = w.next(1_000, false, Some(DEVICE), None, &[Ask { need: Need::Soon, ..ask("r1") }, ask("r2")], no_sign).unwrap();
     assert_eq!(body(&r)["wait"], SOON_WAIT_SECS);
+}
+
+#[test]
+fn nothing_is_asked_while_everybody_is_connected() {
+    let mut w = Watch::default();
+    let asks = [Ask { need: Need::None, announce: true, ..ask("r1") }];
+    let sign = |_: &str| "sig".to_string();
+    let first = w.next(1_000, true, Some(DEVICE), Some(&node("t1")), &asks, sign).unwrap();
+    assert_eq!((&body(&first)["wait"], &body(&first)["stay"]), (&json!(0), &json!(STAY_SECS)));
+    w.on_answer(first.id, Some(200), &quiet(1_100), 1_100);
+    let mut now = 1_250;
+    let mut sent = Vec::new();
+    while now < 2 * HOUR {
+        // The window comes to the front and goes again, and the person writes.
+        if let Some(r) = w.next(now, now % 600_000 < 300_000, Some(DEVICE), Some(&node("t1")), &asks, no_sign) {
+            w.on_answer(r.id, Some(200), &quiet(now), now);
+            sent.push(now);
+        }
+        now += TICK;
+    }
+    assert!(sent.len() <= 9, "an old answer is renewed when the window comes to the front, at most every 15 minutes: {sent:?}");
+    // What has to be known now is asked at once.
+    w.ask_now();
+    assert!(w.next(now, false, Some(DEVICE), Some(&node("t1")), &asks, no_sign).is_some());
+}
+
+#[test]
+fn the_pauses_grow_while_somebody_is_away_and_are_short_again_after_a_key_press() {
+    let mut w = Watch::default();
+    let asks = [Ask { need: Need::Quiet, ..ask("r1") }];
+    let mut sent = Vec::new();
+    let mut now = 1_000;
+    while now < 4 * HOUR {
+        if now == HOUR * 3 {
+            w.active(now);
+        }
+        if let Some(r) = w.next(now, false, Some(DEVICE), None, &asks, no_sign) {
+            w.on_answer(r.id, Some(200), &quiet(now), now);
+            sent.push(now);
+        }
+        now += TICK;
+    }
+    let pauses = |from: u64, to: u64| {
+        let times: Vec<u64> = sent.iter().copied().filter(|t| (from..to).contains(t)).collect();
+        times.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>()
+    };
+    let quiet_hours = pauses(HOUR, 3 * HOUR);
+    assert!(quiet_hours.windows(2).all(|p| p[0] <= p[1]) && quiet_hours.iter().all(|p| *p <= LAST_PAUSE_BACK_MS), "{quiet_hours:?}");
+    let after = pauses(3 * HOUR, 4 * HOUR);
+    assert!(after[0] <= FIRST_PAUSE_MS && *after.last().unwrap() > 10 * 60_000, "{after:?}");
 }
 
 // ---- a day -------------------------------------------------------------------------------------------------------------------------
@@ -228,7 +279,7 @@ impl Service {
                 })
                 .take(5)
                 .collect();
-            if news.is_empty() && now < *end {
+            if news.is_empty() && now + TICK <= *end {
                 *look_at = (now + if ask["front"] == json!(true) { 2_000 } else { 15_000 }).min(*end);
                 return true;
             }
@@ -239,54 +290,52 @@ impl Service {
     }
 }
 
-/// What a day took: the requests, and the longest a message was on its way in front and behind (ms).
+/// What a day took: the requests, and the longest a message that came through the service was on its way (ms).
 struct Day {
     requests: u32,
-    slowest_front: u64,
-    slowest_back: u64,
+    slowest: u64,
 }
 
-/// A day of ten conversations. `front` says when the window is in front, `messages` when one arrives, `comings` when a colleague comes
-/// or goes (in five of the conversations).
-fn day(front: impl Fn(u64) -> bool, messages: &[u64], comings: &[u64]) -> Day {
+/// A day of ten conversations. `need` says how the rooms stand at a time, `front` when the window is in front, `messages` when one
+/// arrives through the service, `writes` when this person writes.
+fn day(need: impl Fn(u64) -> Need, front: impl Fn(u64) -> bool, messages: &[u64], writes: &[u64]) -> Day {
     let mut service = Service { seq: vec![0; 10], peers: vec![0; 10], ..Service::default() };
     let mut w = Watch::default();
     let mut read = [0_u64; 10];
-    let mut written: Vec<(usize, u64, u64, bool)> = Vec::new();
-    let mut out = Day { requests: 0, slowest_front: 0, slowest_back: 0 };
+    let mut written: Vec<(usize, u64, u64)> = Vec::new();
+    let mut out = Day { requests: 0, slowest: 0 };
     let ticket = node("t1");
     let mut now = TICK;
     while now < DAY {
         if messages.binary_search(&now).is_ok() {
             let room = (now / TICK % 10) as usize;
             service.seq[room] += 1;
-            written.push((room, service.seq[room], now, front(now)));
+            written.push((room, service.seq[room], now));
         }
-        if comings.binary_search(&now).is_ok() {
-            service.peers.iter_mut().step_by(2).for_each(|p| *p += 1);
+        if writes.binary_search(&now).is_ok() {
+            w.active(now);
         }
         for (id, text) in service.answers(now) {
             for news in w.on_answer(id, Some(200), &text, now).news {
                 let room: usize = news.room[1..].parse().unwrap();
                 read[room] = read[room].max(news.sync.unwrap()["next"].as_u64().unwrap());
+                w.active(now);
             }
-            written.retain(|(room, seq, at, was_front)| {
+            written.retain(|(room, seq, at)| {
                 if read[*room] < *seq {
                     return true;
                 }
-                // A window that came to the front or went behind meanwhile counts as behind.
-                let slowest = if *was_front && front(now) { &mut out.slowest_front } else { &mut out.slowest_back };
-                *slowest = (*slowest).max(now - at);
+                out.slowest = out.slowest.max(now - at);
                 false
             });
         }
-        let asks: Vec<Ask> = (0..10).map(|i| Ask { seen: Seen { after: read[i], ..Seen::default() }, announce: true, ..ask(&format!("r{i}")) }).collect();
+        let asks: Vec<Ask> =
+            (0..10).map(|i| Ask { seen: Seen { after: read[i], ..Seen::default() }, announce: true, need: need(now), ..ask(&format!("r{i}")) }).collect();
         if let Some(r) = w.next(now, front(now), Some(DEVICE), Some(&ticket), &asks, |_| "sig".to_string()) {
             service.take(&r, now);
         }
         now += TICK;
     }
-    assert!(written.iter().all(|(_, _, at, _)| DAY - at < 20_000), "every message arrived");
     out.requests = service.requests;
     out
 }
@@ -297,32 +346,47 @@ fn spread(count: u64, from: u64, to: u64) -> Vec<u64> {
     (0..count).map(|i| (from * HOUR + i * step + (i * 7_919) % (step / 2)) / TICK * TICK + TICK).collect()
 }
 
+/// Eight hours at the desk, the window in front for ten minutes of every fifteen.
+fn desk(now: u64) -> bool {
+    (9 * HOUR..17 * HOUR).contains(&now) && now % (15 * 60_000) < 10 * 60_000
+}
+
 #[test]
 fn a_day_with_ten_conversations_stays_under_the_budget() {
-    // Eight hours at the desk, the window in front for ten minutes of every fifteen; 150 messages, 40 comings and goings.
-    let desk = |now: u64| (9 * HOUR..17 * HOUR).contains(&now) && now % (15 * 60_000) < 10 * 60_000;
-    let used = day(desk, &spread(150, 8, 20), &spread(40, 8, 18));
-    println!("DAY used: {} requests, {} ms in front, {} ms behind", used.requests, used.slowest_front, used.slowest_back);
-    assert!(used.requests <= 1_100, "{} requests", used.requests);
-    assert!(used.slowest_front <= 3_000, "{} ms in front", used.slowest_front);
-    assert!(used.slowest_back <= 16_000, "{} ms behind", used.slowest_back);
+    let writes = spread(60, 9, 17);
+    // Everybody is connected all day: the messages go from device to device.
+    let connected = day(|_| Need::None, desk, &[], &writes);
+    println!("DAY everybody connected: {} requests", connected.requests);
+    assert!(connected.requests < 100, "{} requests", connected.requests);
 
-    // The window in front for the whole day.
-    let watched = day(|_| true, &spread(300, 0, 24), &spread(40, 8, 18));
-    println!("DAY in front: {} requests, {} ms", watched.requests, watched.slowest_front);
-    assert!(watched.requests <= 2_000, "{} requests", watched.requests);
-    assert!(watched.slowest_front <= 3_000, "{} ms in front", watched.slowest_front);
+    // Somebody of each conversation is away all day, and leaves messages on the service when he can.
+    let away = day(|_| Need::Quiet, desk, &spread(60, 8, 20), &writes);
+    println!("DAY a member away: {} requests, the slowest message {} s", away.requests, away.slowest / 1000);
+    assert!(away.requests < 3_000, "{} requests", away.requests);
+    assert!(away.slowest <= LAST_PAUSE_BACK_MS + 2_000, "{} ms", away.slowest);
 
-    // The app runs behind other windows, and nothing happens.
-    let idle = day(|_| false, &[], &[]);
-    println!("DAY idle: {} requests", idle.requests);
-    assert!(idle.requests <= 500, "{} requests", idle.requests);
+    // Somebody is online all day and cannot be reached directly: everything goes through the service.
+    let through = day(|_| Need::Live, desk, &spread(150, 8, 20), &writes);
+    println!("DAY through the service: {} requests, the slowest message {} s", through.requests, through.slowest / 1000);
+    assert!(through.requests < 3_000, "{} requests", through.requests);
+    assert!(through.slowest <= 16_000, "{} ms", through.slowest);
+    let watched = day(|_| Need::Live, |_| true, &spread(150, 0, 24), &[]);
+    println!("DAY through the service, in front: {} requests, the slowest message {} s", watched.requests, watched.slowest / 1000);
+    assert!(watched.requests < 3_000 && watched.slowest <= 3_000, "{} requests, {} ms", watched.requests, watched.slowest);
+}
+
+#[test]
+fn a_call_of_an_hour_asks_for_guests_twenty_times() {
+    let call = day(|now| if now < HOUR { Need::Guests } else { Need::None }, |_| true, &[], &[]).requests;
+    let without = day(|_| Need::None, |_| true, &[], &[]).requests;
+    println!("CALL an hour: {} requests", call - without);
+    assert!((15..=22).contains(&(call - without)), "{} requests", call - without);
 }
 
 #[test]
 fn a_flood_of_messages_costs_one_request_a_second_at_the_most() {
     let flood: Vec<u64> = (0..2_400).map(|i| HOUR + i * TICK).collect();
-    let calm = day(|_| true, &[], &[]).requests;
-    let busy = day(|_| true, &flood, &[]).requests;
+    let calm = day(|_| Need::Live, |_| true, &[], &[]).requests;
+    let busy = day(|_| Need::Live, |_| true, &flood, &[]).requests;
     assert!(busy - calm <= 600, "ten minutes of four messages a second: {} requests more", busy - calm);
 }

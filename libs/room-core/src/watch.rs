@@ -1,18 +1,27 @@
-//! One request for all rooms of a device, held by the service until something changes (`POST /sync`, `src/watch.js` of the meet
-//! service): when it is sent, what it asks, and what its answer says. Plain bookkeeping: no socket, no clock, no window.
+//! What the service is asked, and when: one request for all rooms of a device (`POST /sync`, `src/watch.js` of the meet service). Plain
+//! bookkeeping: no socket, no clock, no window.
 //!
-//! An app that asked for each room alone, every few seconds, sent some two hundred requests a minute. This one sends one a minute
-//! while its window is in front ([`FRONT_WAIT_SECS`]) and one in three minutes behind it ([`BACK_WAIT_SECS`]), and hears of a change
-//! as soon as the service sees it: within two seconds in front, within fifteen behind.
+//! Devices that are connected talk to each other. The service introduces them and keeps what a member who was away has not read. So
+//! the request goes out:
 //!
-//! The same request keeps this device's endpoint listed in the rooms ([`Node`]), so nothing else has to be sent for that. A signature
-//! (6 KB) goes out once per room and ticket: afterwards the room only says that the endpoint is to stay.
+//! - once when the app starts, for a new room, a new ticket, a device that slept, and when the app wants to know something now
+//!   ([`Watch::ask_now`]: somebody it does not know connected to it);
+//! - about once an hour as a sign of life: the list of a room keeps this device's ticket for [`STAY_SECS`];
+//! - at a growing interval while a member of some room is away ([`Need::Quiet`]), short again after a key press, a message, or a window
+//!   that comes to the front ([`Watch::active`]). Who comes back connects to the others by itself, so nobody has to ask often;
+//! - held by the service until something changes while a member is online and cannot be reached ([`Need::Live`]), or while guests may
+//!   come to a call ([`Need::Guests`]).
+//!
+//! While every member of every room is connected nothing is asked on a timer but the sign of life.
+//!
+//! A signature that lists this device's endpoint ([`Node`]) has 6 KB. It goes out once per room and ticket: afterwards the room only
+//! says that the endpoint is to stay.
 //!
 //! A service that does not know the request (404) is asked room by room as before: [`Watch::covers`] says which it is.
 //!
-//! What the service learns is what it knew: each room's own request names the device too (`for=`), and the device's key is in the
-//! member list of every room. It no longer sees which conversation is open. A request without a device ([`Watch::next`] with
-//! `device: None`) is for meetings this device only looks at: they are not asked for together with its rooms.
+//! What the service learns is less than before: each room's own request names the device too (`for=`), and the device's key is in the
+//! member list of every room. It no longer sees which conversation is open, nor each message. A request without a device
+//! ([`Watch::next`] with `device: None`) is for meetings this device only looks at: they are not asked for together with its rooms.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,8 +31,19 @@ use serde_json::{json, Value};
 /// How long the service may hold the request (seconds): with the window in front, and behind.
 pub const FRONT_WAIT_SECS: u64 = 60;
 pub const BACK_WAIT_SECS: u64 = 180;
-/// The same while a room has to be read again soon ([`Ask::soon`]).
+/// The same while guests may come to a call: whoever comes is there within two seconds all the same.
+pub const GUESTS_WAIT_SECS: u64 = 180;
+/// The same while a record waits for its key.
 const SOON_WAIT_SECS: u64 = 2;
+/// How long the service lists this device's ticket after its last request (seconds), and how often one is sent for that alone (ms).
+pub const STAY_SECS: u64 = 9_000;
+const LIFE_MS: u64 = 55 * 60_000;
+/// While a member is away: the first pause after something happened, and the longest, in front and behind (ms).
+const FIRST_PAUSE_MS: u64 = 15_000;
+const LAST_PAUSE_FRONT_MS: u64 = 5 * 60_000;
+const LAST_PAUSE_BACK_MS: u64 = 15 * 60_000;
+/// How old the last answer may be when the person starts to do something (ms): then the service is asked once, whoever is connected.
+const STALE_MS: u64 = 15 * 60_000;
 /// How long after its time an answer may still come (seconds): then the request is given up.
 const LATE_SECS: u64 = 15;
 /// The least time between two requests (ms), however much is going on.
@@ -48,17 +68,33 @@ pub struct Seen {
     pub members_rev: Option<u64>,
 }
 
+/// Why a room is asked for. The strongest need of all rooms sets the pace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Need {
+    /// Every other member is connected: nothing.
+    None,
+    /// A member is away: now and then.
+    Quiet,
+    /// Guests may come to the call: hear of them at once.
+    Guests,
+    /// A member is online and not connected, or this device waits to be let in: hear of everything at once.
+    Live,
+    /// A record waits for its key: a few times in a row.
+    Soon,
+}
+
 /// One room of the request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
     pub room: String,
     pub seen: Seen,
+    /// Up to which message this device has the room on its own disk ([`crate::chatroom::ChatRoom::stored`]; 0: nothing).
+    pub stored: u64,
     /// This device's endpoint is to be listed in the room.
     pub announce: bool,
     /// It keeps the chat only, it is not in the call.
     pub chat_only: bool,
-    /// The room is to be read again in a moment (records that wait for their key).
-    pub soon: bool,
+    pub need: Need,
 }
 
 /// This device's endpoint: its id and its ticket.
@@ -143,6 +179,16 @@ pub struct Watch {
     called_at: u64,
     /// The last answer said that there is more.
     more: bool,
+    /// Something is to be known now.
+    asked: bool,
+    front: bool,
+    /// When the person or a message last did something, and when the service last answered.
+    active_at: u64,
+    answered_at: Option<u64>,
+    /// When the last request that listed this device was sent.
+    life_at: u64,
+    /// The rooms the service answered for.
+    known: BTreeSet<String>,
     failures: u32,
     retry_at: u64,
     absent_until: u64,
@@ -173,30 +219,63 @@ impl Watch {
         self.peers.get(room).map(|(_, peers)| json!({ "peers": peers }).to_string())
     }
 
+    /// The service is asked with the next call, whoever is connected.
+    pub fn ask_now(&mut self) {
+        self.asked = true;
+    }
+
+    /// The person typed, a message was written or came, a connection came or went: the pauses are short again.
+    pub fn active(&mut self, now_ms: u64) {
+        self.active_at = now_ms;
+        if self.answered_at.is_some_and(|at| now_ms.saturating_sub(at) >= STALE_MS) {
+            self.asked = true;
+        }
+    }
+
+    /// The pause between two requests while a member is away: a third of the time since something happened.
+    fn pause(&self, now_ms: u64) -> u64 {
+        let last = if self.front { LAST_PAUSE_FRONT_MS } else { LAST_PAUSE_BACK_MS };
+        (now_ms.saturating_sub(self.active_at) / 3).clamp(FIRST_PAUSE_MS, last)
+    }
+
     /// The request to send now, if one is due. `front`: the window is in front. `device`: this device, or none to ask only who is in
     /// some meetings. `sign` makes the signature that lists `node` in a room.
     pub fn next(&mut self, now_ms: u64, front: bool, device: Option<&str>, node: Option<&Node>, asks: &[Ask], mut sign: impl FnMut(&str) -> String) -> Option<Request> {
         let slept = self.called_at != 0 && now_ms.saturating_sub(self.called_at) >= SLEPT_MS;
         self.called_at = now_ms;
+        if slept || (front && !self.front) {
+            self.active(now_ms);
+        }
+        self.asked |= slept;
+        self.front = front;
         self.old.retain(|f| now_ms < f.until);
         if asks.is_empty() || !self.covers(now_ms) || now_ms < self.retry_at {
             return None;
         }
         let node = node.filter(|_| device.is_some());
         let ticket = node.map(|n| n.ticket.clone());
+        let need = asks.iter().map(|a| a.need).max().unwrap_or(Need::None);
+        let to_list = |a: &Ask, w: &Watch| {
+            node.is_some_and(|n| a.announce && w.announced.get(&a.room) != Some(&n.ticket)) && !w.refused_until.get(&a.room).is_some_and(|until| now_ms < *until)
+        };
         if self.flight.as_ref().is_some_and(|f| now_ms >= f.until) {
             // Never answered: given up.
             self.flight = None;
         }
-        if let Some(flight) = &self.flight {
-            let new_room = asks.iter().any(|a| !flight.rooms.contains(&a.room));
-            let moved = ticket.is_some() && flight.ticket != ticket;
-            let came_to_front = front && !flight.front;
-            if !(new_room || moved || came_to_front || slept) {
-                return None;
-            }
-        }
-        if !self.more && self.sent_at.is_some_and(|at| now_ms.saturating_sub(at) < GAP_MS) {
+        let due = if let Some(flight) = &self.flight {
+            self.asked
+                || (front && need >= Need::Live && !flight.front)
+                || asks.iter().any(|a| !flight.rooms.contains(&a.room) || (to_list(a, self) && !(flight.ticket == ticket && flight.signed_for.contains(&a.room))))
+        } else {
+            let since = self.sent_at.map_or(u64::MAX, |at| now_ms.saturating_sub(at));
+            self.asked
+                || self.more
+                || need >= Need::Guests
+                || (need == Need::Quiet && since >= self.pause(now_ms))
+                || (node.is_some() && now_ms.saturating_sub(self.life_at) >= LIFE_MS)
+                || asks.iter().any(|a| !self.known.contains(&a.room) || to_list(a, self))
+        };
+        if !due || (!self.more && self.sent_at.is_some_and(|at| now_ms.saturating_sub(at) < GAP_MS)) {
             return None;
         }
 
@@ -209,6 +288,10 @@ impl Watch {
                     one["after"] = json!(ask.seen.after);
                     one["keys_after"] = json!(ask.seen.keys_after);
                     one["members_rev"] = json!(ask.seen.members_rev);
+                }
+                // The service believes only a signed request.
+                if node.is_some() && ask.stored > 0 {
+                    one["stored"] = json!(ask.stored);
                 }
                 if let Some((tag, _)) = self.peers.get(&ask.room) {
                     one["peers"] = json!(tag);
@@ -226,29 +309,31 @@ impl Watch {
                 one
             })
             .collect();
-        let wait = if asks.iter().any(|a| a.soon) {
-            SOON_WAIT_SECS
-        } else if front {
-            FRONT_WAIT_SECS
-        } else {
-            BACK_WAIT_SECS
+        let (wait, in_front) = match need {
+            Need::Soon => (SOON_WAIT_SECS, true),
+            Need::Live if front => (FRONT_WAIT_SECS, true),
+            Need::Live => (BACK_WAIT_SECS, false),
+            Need::Guests => (GUESTS_WAIT_SECS, true),
+            Need::Quiet | Need::None => (0, front),
         };
-        let mut body = json!({ "wait": wait, "front": front, "rooms": rooms });
+        let mut body = json!({ "wait": wait, "front": in_front, "rooms": rooms });
         if let Some(device) = device {
             body["device"] = json!(device);
         }
         if let Some(node) = node {
             body["node"] = json!({ "node_id": node.id, "ticket": node.ticket });
+            body["stay"] = json!(STAY_SECS);
         }
 
         self.next_id += 1;
         self.sent_at = Some(now_ms);
         self.more = false;
+        self.asked = false;
         let flight = Flight {
             id: self.next_id,
             sent_at: now_ms,
             until: now_ms + (wait + LATE_SECS) * 1000,
-            front,
+            front: in_front,
             rooms: asks.iter().map(|a| a.room.clone()).collect(),
             ticket,
             signed_for,
@@ -274,8 +359,9 @@ impl Watch {
                 Some(400 | 404 | 405 | 413) => self.absent_until = now_ms + ABSENT_MS,
                 // The answer to a request that was replaced says nothing about the next one.
                 _ if newest => {
+                    self.asked = true;
                     self.failures = self.failures.saturating_add(1);
-                    let most = if flight.front { BACKOFF_FRONT_MS } else { BACKOFF_BACK_MS };
+                    let most = if self.front { BACKOFF_FRONT_MS } else { BACKOFF_BACK_MS };
                     self.retry_at = now_ms + (500_u64 << self.failures.min(8)).min(most);
                 }
                 _ => {}
@@ -284,6 +370,11 @@ impl Watch {
         };
         self.failures = 0;
         self.retry_at = 0;
+        self.answered_at = Some(now_ms);
+        if flight.ticket.is_some() {
+            self.life_at = flight.sent_at;
+        }
+        self.known.extend(flight.rooms.iter().cloned());
         self.more |= more;
         for room in flight.signed_for.iter().filter(|room| !refused.contains_key(*room)) {
             if let Some(ticket) = &flight.ticket {
@@ -309,6 +400,7 @@ impl Watch {
 
     /// The room is let go: what was known of it is forgotten.
     pub fn forget(&mut self, room: &str) {
+        self.known.remove(room);
         self.peers.remove(room);
         self.announced.remove(room);
         self.refused_until.remove(room);
