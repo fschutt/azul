@@ -1422,6 +1422,12 @@
           "sha384": "a8a16d6526d09f6bd7085d169422c4f2b9bf969748f04537237171ccc537837ddedaadddc88e614fb18c07d7e50f7322",
           "upstream": "",
           "why": "sched.h declares CPU_COUNT and the WASIX libc has no sched_getaffinity: the count of processors comes from sysconf"
+        },
+        {
+          "file": "libs/azci-tools/ninja/patches/0003-wasi-spawn-dev-null-by-dup2.patch",
+          "sha384": "a2e5d51502b155a30c75e5abb4526df5a4fa401bb8e5e45a0b191beb10e991012e7fb51428b8400e19998081b625362b",
+          "upstream": "",
+          "why": "Wasmer 7.6.0 refuses a posix_spawn that opens /dev/null onto fd 0 while fd 0 is in use (EEXIST), so no command started: ninja opens it and hands it over with dup2"
         }
       ],
       "build": [
