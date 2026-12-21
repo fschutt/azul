@@ -11,19 +11,31 @@
 //! * A database this command made is left as it is when the restore tool fails, and the message
 //!   says so, because what a half restore leaves is the owner's to look at.
 
-use std::fs;
+use std::{fs, io::Write};
 
-use azul_storage::verbs::{stream::get_stream, verify::verify as verify_backup, Control};
+use azlin_drop::DropSecret;
+use azul_storage::{
+    verbs::{
+        stream::{get_stream, StreamGetReport},
+        verify::verify as verify_backup,
+        Control, OpsErrorKind,
+    },
+    Drive,
+};
 use serde_json::json;
 
 use super::{
     backup::{self, find_backup, read_password, tool_missing, tool_version, WorkDir},
     engines,
     exit::{self, from_ops, Failure},
-    keys, perm,
+    keys,
+    mongo_archive::{databases, Collection, HeadReader},
+    perm,
     proc::{ChildReader, ExitInfo, ProcSpec},
     restore_plan::{self, RestoreOptions, RestorePlan, Sink, Target},
-    session, timefmt, Ctx,
+    session,
+    sql_dump::{Mode, SqlLines},
+    timefmt, Ctx,
 };
 
 fn restore_failed(program: &str, exit_info: &ExitInfo, state: &str) -> Failure {
@@ -47,7 +59,7 @@ fn steps_of(plan: &RestorePlan, exists: Option<bool>) -> Vec<String> {
     match &plan.target {
         Target::Database { exists: probe, create, .. } => {
             steps.push(argv_text(probe));
-            if exists != Some(true) {
+            if let Some(create) = create.as_ref().filter(|_| exists != Some(true)) {
                 steps.push(argv_text(create));
             }
         }
@@ -66,7 +78,7 @@ fn word_of(plan: &RestorePlan, target: &str) -> String {
     }
 }
 
-fn run_probe(cx: &Ctx<'_, '_>, spec: &ProcSpec, state: &str) -> Result<Vec<u8>, Failure> {
+pub(super) fn run_probe(cx: &Ctx<'_, '_>, spec: &ProcSpec, state: &str) -> Result<Vec<u8>, Failure> {
     let captured = cx.parts.runner.capture(spec).map_err(|e| tool_missing(&spec.program, &e))?;
     if !captured.exit.success() {
         return Err(restore_failed(&spec.program, &captured.exit, state));
@@ -134,7 +146,7 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     if !report.ok {
         if !cx.settings.json {
             for problem in &report.problems {
-                let _ = writeln!(cx.io.stderr, "azdrive: restore db: {problem}");
+                let _ = writeln!(cx.io.stderr, "azdrive: restore db: {}", super::plain(problem));
             }
         }
         return Err(Failure::new(exit::INTEGRITY, exit::REPORTED, ""));
@@ -171,8 +183,13 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         port: backup::port_of(cx.parsed)?,
         user: cx.parsed.value("user").map(str::to_string),
         password,
+        renames: Vec::new(),
         work_dir: work.path.clone(),
     };
+    if engine == "mongodb" && options.kind == "archive" {
+        let found = archive_head(drive, &key, &secret, "restore db")?;
+        options.renames = vec![(archive_source(&found, &target)?, target.clone())];
+    }
     let mut plan = restore_plan::plan(&options, &*cx.parts.runner)?;
     if cx.parsed.has("dry-run") {
         return dry_run(cx, &plan, &key, &target, confirm.is_some());
@@ -221,7 +238,9 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         (target_kind, Sink::Tool(spec)) => {
             if let Target::Database { create, .. } = target_kind {
                 if !there {
-                    run_probe(cx, create, "Nothing was restored")?;
+                    if let Some(create) = create {
+                        run_probe(cx, create, "Nothing was restored")?;
+                    }
                     created = true;
                 }
             }
@@ -233,7 +252,20 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             if let Target::Path(path) = target_kind {
                 remove_empty(path)?;
             }
-            feed(cx, drive, &key, &secret, spec, &left)?
+            let sql = matches!(plan.engine.as_str(), "mysql" | "mariadb");
+            let fed = feed(cx, spec, "restore db", &left, &mut |mut stdin| {
+                if sql {
+                    return give_sql(drive, &key, &secret, &target, stdin);
+                }
+                get_stream(drive, &key, &mut *stdin, Some(&secret), false, &[], &Control::none()).map_err(|e| from_ops(&e, "restore db"))
+            });
+            if let (true, Err(failure), Target::Database { drop, .. }) = (created, &fed, target_kind) {
+                if failure.code == NOT_IN_DUMP {
+                    // This command made the database a moment ago, and nothing went into it.
+                    let _ = run_probe(cx, drop, "");
+                }
+            }
+            fed?
         }
         (Target::Database { .. }, Sink::File) => {
             return Err(Failure::new(exit::FAILED, "bad-plan", "a database is not restored by writing a file".to_string()));
@@ -351,35 +383,97 @@ fn dry_run(cx: &mut Ctx<'_, '_>, plan: &RestorePlan, key: &str, target: &str, co
     cx.print(&text)
 }
 
-/// Gives the backup to a tool on its standard input.
-fn feed(
-    cx: &Ctx<'_, '_>,
-    drive: &dyn azul_storage::Drive,
-    key: &str,
-    secret: &azlin_drop::DropSecret,
-    spec: &ProcSpec,
-    left: &str,
-) -> Result<azul_storage::verbs::stream::StreamGetReport, Failure> {
+/// The code of a dump that is not given to its tool because of what is in it.
+pub(super) static DUMP_REFUSED: &str = "dump-refused";
+/// The code of a dump of several databases without the one that was asked for: nothing of it went on.
+static NOT_IN_DUMP: &str = "not-in-dump";
+
+/// What writes a backup into the standard input of a tool.
+type Give<'a> = &'a mut dyn FnMut(Box<dyn Write + Send>) -> Result<StreamGetReport, Failure>;
+
+/// Starts a tool and has `give` write its standard input.
+pub(super) fn feed(cx: &Ctx<'_, '_>, spec: &ProcSpec, what: &str, left: &str, give: Give<'_>) -> Result<StreamGetReport, Failure> {
     let program = spec.program.clone();
     let mut child = cx.parts.runner.start_feeding(spec).map_err(|e| tool_missing(&program, &e))?;
-    let mut stdin = child.take_stdin();
-    let result = get_stream(drive, key, &mut *stdin, Some(secret), false, &[], &Control::none());
-    // The input ends here, so a tool that reads to its end can end.
-    drop(stdin);
+    // The input ends when `give` is done with it, so a tool that reads to its end can end.
+    let result = give(child.take_stdin());
     let exit_info = child.wait().map_err(|e| Failure::io(&program, &e))?;
+    if result.as_ref().is_err_and(|f| f.code == DUMP_REFUSED || f.code == NOT_IN_DUMP) {
+        return result;
+    }
     if !exit_info.success() {
         // A tool that ended early makes the write fail: its own words say why, the write's do not.
         return Err(restore_failed(&program, &exit_info, left));
     }
-    result.map_err(|e| {
-        let mut failure = from_ops(&e, "restore db");
+    result.map_err(|mut failure| {
+        if !failure.message.starts_with(what) {
+            failure.message = format!("{what}: {}", failure.message);
+        }
         failure.message = format!("{}. {left}", failure.message);
         failure
     })
 }
 
+/// Gives an SQL dump of mysql to the client for one database. Of a dump of several databases only the
+/// statements of that one go on. One without the database that was asked for restores nothing.
+fn give_sql(drive: &dyn Drive, key: &str, secret: &DropSecret, target: &str, stdin: Box<dyn Write + Send>) -> Result<StreamGetReport, Failure> {
+    let mut lines = SqlLines::new(stdin, Mode::Pick(target.to_string()));
+    let got = get_stream(drive, key, &mut lines, Some(secret), false, &[], &Control::none());
+    let end = lines.finish();
+    if let Some(why) = lines.refused {
+        return Err(Failure::new(exit::REFUSED, DUMP_REFUSED, format!("restore db: {why}")));
+    }
+    let got = got.map_err(|e| from_ops(&e, "restore db"))?;
+    end.map_err(|e| Failure::io("restore db", &e))?;
+    let names: Vec<&str> = lines.databases.iter().map(|(name, _)| name.as_str()).collect();
+    if !names.is_empty() && !names.contains(&target) {
+        let mut names = names;
+        names.sort_unstable();
+        names.dedup();
+        names.truncate(20);
+        return Err(Failure::new(
+            exit::REFUSED,
+            NOT_IN_DUMP,
+            format!(
+                "restore db: this is a dump of the databases {}, and none of them is {target}. Nothing was restored into {target}. Give one of these names with --to",
+                names.join(", ")
+            ),
+        ));
+    }
+    Ok(got)
+}
+
+/// Which collections an archive of mongodump holds.
+///
+/// # Errors
+///
+/// 65 for bytes that are no such archive, and what the drive answers.
+pub(super) fn archive_head(drive: &dyn Drive, key: &str, secret: &DropSecret, what: &str) -> Result<Vec<Collection>, Failure> {
+    let mut head = HeadReader::default();
+    let read = get_stream(drive, key, &mut head, Some(secret), false, &[], &Control::none());
+    match (head.found, read) {
+        (Some(found), _) => Ok(found),
+        (None, Err(e)) if !matches!(e.kind, OpsErrorKind::Usage | OpsErrorKind::Io) => Err(from_ops(&e, what)),
+        (None, _) => Err(Failure::new(exit::INTEGRITY, "integrity", format!("{what}: the backup is no archive of mongodump"))),
+    }
+}
+
+/// The database of the archive that goes into `target`: the only one, or the one of that name.
+fn archive_source(found: &[Collection], target: &str) -> Result<String, Failure> {
+    let names = databases(found);
+    match names.as_slice() {
+        [] => Err(Failure::new(exit::INTEGRITY, "restore-empty", "restore db mongodb: the archive holds no database")),
+        [one] => Ok(one.clone()),
+        many if many.iter().any(|n| n == target) => Ok(target.to_string()),
+        many => Err(Failure::usage(format!(
+            "restore db mongodb: the archive holds the databases {}. Give one of these names with --to",
+            many.iter().take(20).cloned().collect::<Vec<_>>().join(", ")
+        ))),
+    }
+}
+
 /// A restored sqlite file is asked whether it is whole, when `sqlite3` is installed.
-fn integrity_check(cx: &Ctx<'_, '_>, plan: &RestorePlan, target: &str) -> Result<Option<String>, Failure> {
+pub(super) fn integrity_check(cx: &Ctx<'_, '_>, plan: &RestorePlan, target: &str) -> Result<Option<String>, Failure> {
     if plan.engine != "sqlite" || cx.parts.runner.find("sqlite3").is_none() {
         return Ok(None);
     }

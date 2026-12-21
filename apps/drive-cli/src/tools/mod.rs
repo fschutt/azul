@@ -14,6 +14,9 @@
 //! | [`keys`] | the key files and `keygen` |
 //! | [`files`] | `put`, `get`, `ls`, `rm` |
 //! | [`backup`] | `backup db`, `backup command`, `backup list`, `backup prune`, `backup verify`, `backup run` |
+//! | [`dir_backup`], [`dir_scan`], [`dir_pack`], [`dir_list`] | `backup dir`: the walk of the folder, the packs with the content of its files, the sealed list |
+//! | [`dir_restore`] | `restore dir` |
+//! | [`proof`], [`sql_dump`], [`mongo_archive`] | `backup verify --restore-test`: a scratch copy that is counted and removed; what a dump says about the databases in it |
 //! | [`detect`], [`net`] | `backup detect`: what database tools, services and containers this computer has |
 //! | [`engines`] | the database engines: the dump tool of each and how it is started |
 //! | [`restore`], [`restore_plan`] | `restore db`: the restore tool of each engine, and the rule that nothing is overwritten |
@@ -46,6 +49,11 @@ pub mod backup;
 pub mod completions;
 pub mod config;
 pub mod detect;
+pub mod dir_backup;
+pub mod dir_list;
+pub mod dir_pack;
+pub mod dir_restore;
+pub mod dir_scan;
 pub mod engines;
 pub mod exit;
 pub mod files;
@@ -54,11 +62,13 @@ pub mod hook;
 pub mod keys;
 pub mod login;
 pub mod man;
+pub mod mongo_archive;
 pub mod net;
 pub mod perm;
 pub mod ping;
 pub mod platform;
 pub mod proc;
+pub mod proof;
 pub mod reference;
 pub mod restore;
 pub mod restore_plan;
@@ -68,6 +78,7 @@ pub mod session;
 pub mod sets;
 pub mod snippets;
 pub mod spec;
+pub mod sql_dump;
 #[cfg(feature = "cloud")]
 pub mod spec_cloud;
 pub mod status;
@@ -149,12 +160,25 @@ pub struct Ctx<'a, 'io> {
     pub io: &'a mut Io<'io>,
 }
 
+/// A text for the terminal: a control character in a name or in the words of a tool becomes `?`, so it
+/// cannot move the cursor or change what is shown. Line breaks stay.
+#[must_use]
+pub fn plain(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() && c != '\n' && c != '\t' { '?' } else { c }).collect()
+}
+
+/// A path for a message: on one line, whatever is in it.
+#[must_use]
+pub fn shown_path(path: &std::path::Path) -> String {
+    plain(&path.display().to_string()).replace(['\n', '\t'], "?")
+}
+
 impl Ctx<'_, '_> {
     /// A line on standard error, unless `--quiet`. A broken stream is not an error here: the
     /// answer of the command is its exit status.
     pub fn note(&mut self, line: &str) {
         if !self.settings.quiet && !self.settings.json {
-            let _ = writeln!(self.io.stderr, "{line}");
+            let _ = writeln!(self.io.stderr, "{}", plain(line));
         }
     }
 
@@ -192,6 +216,7 @@ pub static HANDLERS: &[(&str, Handler)] = &[
     ("ls", files::ls),
     ("rm", files::rm),
     ("backup db", backup::db),
+    ("backup dir", dir_backup::dir),
     ("backup command", backup::command),
     ("backup status", sets::status),
     ("backup list", backup::list),
@@ -199,6 +224,7 @@ pub static HANDLERS: &[(&str, Handler)] = &[
     ("backup verify", backup::verify),
     ("backup detect", detect::run),
     ("restore db", restore::db),
+    ("restore dir", dir_restore::dir),
     ("backup run", backup::run_job),
     ("hook install", hook::install),
     ("hook status", hook::status),
@@ -291,7 +317,7 @@ fn fail(io: &mut Io<'_>, failure: &Failure, json: bool, data_on_stdout: bool) ->
             io.stdout.write_all(line.as_bytes())
         };
     } else {
-        let _ = writeln!(io.stderr, "azdrive: {}", failure.message);
+        let _ = writeln!(io.stderr, "azdrive: {}", plain(&failure.message));
     }
     failure.exit
 }

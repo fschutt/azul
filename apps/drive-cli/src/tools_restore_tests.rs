@@ -302,7 +302,7 @@ fn mysql_restores_into_one_database_and_ignores_the_statements_of_the_others() {
         [
             "mysql --host=db --user=root --batch --skip-column-names --execute=SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'shop'",
             "mysql --host=db --user=root --execute=CREATE DATABASE `shop`",
-            "mysql --host=db --user=root --batch --one-database shop",
+            "mysql --host=db --user=root --batch --binary-mode --comments shop",
         ]
     );
     assert_eq!(w.fed().len(), 1);
@@ -400,7 +400,7 @@ fn sql_text_goes_into_a_new_sqlite_file_only() {
     assert_eq!(out.code, 0, "{}", out.stderr);
     let fed = w.fed();
     assert_eq!(fed.len(), 1);
-    assert_eq!(fed[0].0.args, ["-bail".to_string(), to.clone()]);
+    assert_eq!(fed[0].0.args, ["-safe".to_string(), "-bail".to_string(), to.clone()]);
     assert_eq!(fed[0].1, b"BEGIN TRANSACTION;\nCREATE TABLE t(a);\nCOMMIT;\n");
 
     fs::write(&to, b"exists").unwrap();
@@ -413,7 +413,7 @@ fn sql_text_goes_into_a_new_sqlite_file_only() {
 }
 
 #[test]
-fn a_redis_dump_is_written_as_a_file_and_mongodb_says_what_to_do() {
+fn a_redis_dump_is_written_as_a_file() {
     let mut w = world("restore-redis");
     backup(&mut w, &["redis", "--set", "redis-server"]);
     let to = w.path("dump.rdb").display().to_string();
@@ -421,10 +421,100 @@ fn a_redis_dump_is_written_as_a_file_and_mongodb_says_what_to_do() {
     assert_eq!(out.code, 0, "{}", out.stderr);
     assert_eq!(fs::read(&to).unwrap(), b"REDIS0011 pretend snapshot");
     assert_eq!(restore(&mut w, &["redis", "redis-server", "--to", &to]).code, 73);
+}
 
-    w.program("mongodump", tool(b"mongo archive bytes", "mongodump 100.9.4"));
+/// The head of an archive of mongodump with one collection in each of these databases.
+fn mongo_archive(databases: &[&str]) -> Vec<u8> {
+    let doc = |pairs: &[(&str, &str)]| {
+        let mut body: Vec<u8> = Vec::new();
+        for (key, value) in pairs {
+            body.push(2);
+            body.extend_from_slice(format!("{key}\0").as_bytes());
+            body.extend_from_slice(&(u32::try_from(value.len()).unwrap() + 1).to_le_bytes());
+            body.extend_from_slice(format!("{value}\0").as_bytes());
+        }
+        body.push(0);
+        [&(u32::try_from(body.len()).unwrap() + 4).to_le_bytes()[..], &body].concat()
+    };
+    let mut bytes = 0x8199_e26d_u32.to_le_bytes().to_vec();
+    bytes.extend(doc(&[("version", "0.1")]));
+    for name in databases {
+        bytes.extend(doc(&[("db", name), ("collection", "orders"), ("type", "collection")]));
+    }
+    bytes.extend([0xff; 4]);
+    bytes
+}
+
+#[test]
+fn mongodb_restores_one_database_under_a_new_name() {
+    let mut w = world("restore-mongo");
+    w.program("mongodump", tool(&mongo_archive(&["admin", "shop"]), "mongodump 100.9.4"));
     backup(&mut w, &["mongodb", "shop", "--set", "mongodb-shop"]);
-    let mongo = restore(&mut w, &["mongodb", "mongodb-shop", "--to", "shop"]);
-    assert_eq!(mongo.code, 64, "{}", mongo.stderr);
-    assert!(mongo.stderr.contains("azdrive get BACKUP - --secret-file FILE"), "{}", mongo.stderr);
+    let script: Arc<Mutex<Vec<(String, u32)>>> = Arc::default();
+    let sink = Arc::clone(&script);
+    let read: Effect = Arc::new(move |spec| {
+        let path = Path::new(spec.args.last().unwrap());
+        sink.lock().unwrap().push((fs::read_to_string(path).unwrap(), mode_of(path)));
+    });
+    w.program("mongosh", Program { effect: Some(read.clone()), ..tool(b"", "2.3.4") });
+    w.program("mongorestore", tool(b"", "mongorestore 100.9.4"));
+    let pw = w.write("db.pw", b"p@ss/w\n");
+    private(&pw);
+    let pw = pw.display().to_string();
+    let args = ["mongodb", "mongodb-shop", "--to", "copy", "--host", "db", "--user", "root", "--password-file", &pw];
+    let out = restore(&mut w, &args);
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    let fed = w.fed();
+    assert_eq!(fed.len(), 1);
+    let args_of = fed[0].0.args.join(" ");
+    assert!(args_of.starts_with("--archive --stopOnError --host=db --username=root --config="), "{args_of}");
+    assert!(args_of.ends_with("--nsInclude=shop.* --nsFrom=shop.* --nsTo=copy.*"), "{args_of}");
+    let (text, mode) = script.lock().unwrap()[0].clone();
+    assert!(text.contains("mongodb://root:p%40ss%2Fw@db:27017/?authSource=admin") && text.contains("[\"copy\"]"), "{text}");
+    assert_eq!(mode, 0o600);
+    for start in w.starts() {
+        assert!(start.args.iter().all(|a| !a.contains("p@ss") && !a.contains("p%40ss")), "{start:?}");
+    }
+
+    w.program("mongosh", Program { effect: Some(read), ..tool(b"copy\n", "2.3.4") });
+    assert_eq!(restore(&mut w, &args).code, 73);
+    assert_eq!(w.fed().len(), 1, "nothing more was fed");
+}
+
+#[test]
+fn an_archive_of_several_mongodb_databases_gives_the_one_that_is_named() {
+    let mut w = world("restore-mongo-all");
+    w.program("mongodump", tool(&mongo_archive(&["a", "b"]), "mongodump 100.9.4"));
+    backup(&mut w, &["mongodb", "--all", "--set", "mongodb-all"]);
+    w.program("mongosh", tool(b"", "2.3.4"));
+    w.program("mongorestore", tool(b"", "mongorestore 100.9.4"));
+    let out = restore(&mut w, &["mongodb", "mongodb-all", "--to", "c"]);
+    assert_eq!(out.code, 64, "{}", out.stderr);
+    assert!(out.stderr.contains("holds the databases a, b"), "{}", out.stderr);
+    assert_eq!(restore(&mut w, &["mongodb", "mongodb-all", "--to", "b"]).code, 0);
+    assert!(w.fed()[0].0.args.contains(&"--nsInclude=b.*".to_string()));
+
+    w.program("mongodump", tool(b"no archive", "mongodump 100.9.4"));
+    backup(&mut w, &["mongodb", "x", "--set", "mongodb-x"]);
+    assert_eq!(restore(&mut w, &["mongodb", "mongodb-x", "--to", "x"]).code, 65);
+}
+
+#[test]
+fn a_mysql_dump_of_several_databases_restores_the_named_one_or_says_it_is_not_there() {
+    let mut w = world("restore-mysql-several");
+    w.program("mysqldump", tool(b"CREATE DATABASE `a`;\nUSE `a`;\nCREATE DATABASE `b`;\nUSE `b`;\n", "mysqldump 8"));
+    backup(&mut w, &["mysql", "--all", "--set", "mysql-all"]);
+    w.program("mysql", tool(b"", "mysql 8"));
+    let out = restore(&mut w, &["mysql", "mysql-all", "--to", "new"]);
+    assert_eq!(out.code, 2, "{}", out.stderr);
+    assert!(out.stderr.contains("a dump of the databases a, b, and none of them is new"), "{}", out.stderr);
+    assert_eq!(restore(&mut w, &["mysql", "mysql-all", "--to", "b"]).code, 0);
+
+    let drops = w.starts().into_iter().filter(|s| s.args.iter().any(|a| a.contains("DROP DATABASE"))).count();
+    assert_eq!(drops, 1, "the empty database that was made for the name that is not in the dump");
+
+    w.program("mysqldump", tool(b"/*!40000 DROP DATABASE IF EXISTS `a`*/;\nCREATE DATABASE `a`;\nUSE `a`;\nCREATE TABLE `t` (a int);\n", "mysqldump 8"));
+    backup(&mut w, &["mysql", "--all", "--set", "drops"]);
+    assert_eq!(restore(&mut w, &["mysql", "drops", "--to", "a"]).code, 0);
+    assert_eq!(w.fed().last().unwrap().1, b"CREATE TABLE `t` (a int);\n", "no database is named");
 }

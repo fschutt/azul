@@ -14,10 +14,10 @@ Restoring needs the secret key. The secret key stays on the owner's computer, or
 
 This protects you when a backup host is stolen or broken into. Every backup on the drive stays sealed for the thief. The thief can still use the storage credential of the host. So make that credential as weak as you can:
 
-- Give the host a write-only credential. In S3 terms it may call `PutObject` and `AbortMultipartUpload`. Reading and deleting stay with another credential: `GetObject` and `DeleteObject` are left out. The `--keep-*` rules on the host need `ListBucket` and `DeleteObject`, so leave them out and prune from another computer. The gaps of the test beds, a policy like this one among them, are in `testbeds/README.md`.
+- Give the host a write-only credential. In S3 terms it may call `PutObject` and `AbortMultipartUpload`. Reading and deleting stay with another credential: `GetObject` and `DeleteObject` are left out. The `--keep-*` rules on the host need `ListBucket` and `DeleteObject`, so leave them out and prune from another computer. `backup dir` uploads every file in every run with such a credential, because it may not ask what is there. With `ListBucket` it uploads only what changed. The gaps of the test beds, a policy like this one among them, are in `testbeds/README.md`.
 - Turn on versions in the bucket. An overwritten or deleted backup is then still there.
 - Prune from the owner's computer or another trusted computer, with a credential that may delete. `azdrive backup prune SET --all-servers` applies the keep rules to the backups of each server by itself. A server that prunes removes only its own backups.
-- Run `azdrive backup verify` from time to time, on the computer that holds the secret key. It opens every chunk of the newest backup. It also finds an old backup that someone put under a new name.
+- Run `azdrive backup verify` from time to time, on the computer that holds the secret key. It opens every chunk of the newest backup. It also finds an old backup that someone put under a new name. With `--restore-test` it puts the backup back into a scratch database and counts what came back.
 
 If you lose the secret key, nobody can read the backups. The secret key is the only key, and a lost key stays lost. Keep a copy of it in a safe place away from the backup host.
 
@@ -72,13 +72,12 @@ The data is sealed in chunks of 1 MiB and uploaded in parts. A part that fails i
 | `postgres` | `pg_dump` | custom format, `pgdump` | `azdrive restore db postgres` with `pg_restore` |
 | `mysql`, `mariadb` | `mysqldump`, `mariadb-dump` | SQL text, `sql` | `azdrive restore db mysql` |
 | `sqlite` | `sqlite3` | a consistent copy of the file, `sqlite`, or SQL text with `--method dump` | `azdrive restore db sqlite` |
-| `mongodb` | `mongodump` | an archive, `archive` | `azdrive get BACKUP - --secret-file KEY \| mongorestore --archive` |
+| `mongodb` | `mongodump` | an archive, `archive` | `azdrive restore db mongodb` with `mongorestore` and `mongosh` |
 | `redis` | `redis-cli` | the RDB file, `rdb` | `azdrive restore db redis` writes the file |
 
 Anything else goes through `azdrive backup command`. It runs a command directly as a program and uploads what the command prints:
 
 ```bash
-azdrive backup command --set www --kind tar -- tar -C /srv/www -c .
 azdrive backup command --set ldap --kind ldif -- slapcat
 ```
 
@@ -107,9 +106,82 @@ azdrive restore db postgres web1-3f9a2c-postgres-shop --to shop_restored --secre
 
 The backup is read and checked first, chunk by chunk. Only a backup that checks out reaches a database. An existing target stays as it is: a database or file that is there is refused with exit code 73. To restore into it anyway, type its name in full: `--overwrite-confirm shop_restored`. A restore that fails half-way leaves the database it made as it is, and the message says so.
 
+A dump of several MySQL or MongoDB databases gives back the one that `--to` names. A name that is not in the dump is refused.
+
+### Prove that a backup restores
+
+```bash
+azdrive backup verify web1-3f9a2c-postgres-shop --restore-test --host 127.0.0.1 --user tester --password-file pg.pw --secret-file backups.key
+```
+
+The backup goes back into a scratch copy. Every table of it is read, what came back is counted, and the copy is removed, also when the test fails.
+
+| Backup | Scratch copy | Needs |
+| --- | --- | --- |
+| `postgres` | a new database `azdrive_test_<time>_<random>` on the server of `--host` | `pg_restore`, `psql`, `createdb`, `dropdb` |
+| `mysql`, `mariadb` | the same, one for each database of the dump | `mysql` or `mariadb` |
+| `mongodb` | the same | `mongorestore`, `mongosh` |
+| `sqlite` | a file in the state folder | `sqlite3`, 3.37 or later for an SQL dump |
+| `redis` | a server of its own on a socket in the state folder, without a port | `redis-server`, `redis-cli` (or the ones of Valkey) |
+| a folder | a folder in the state folder | room for the folder |
+
+The SQL of a backup runs with the rights of the database user, and everyone who has the public key can make a backup. So the test refuses a user that reaches more than scratch databases. Make one for it:
+
+```sql
+-- PostgreSQL
+CREATE ROLE tester LOGIN CREATEDB PASSWORD '...';
+-- MySQL, MariaDB
+CREATE USER tester@'127.0.0.1' IDENTIFIED BY '...';
+GRANT ALL ON `azdrive\_test\_%`.* TO tester@'127.0.0.1';
+```
+
+`--trust-backup` runs the test as any user. Use it only for a backup from a computer you trust.
+
+The scratch copy of a MySQL dump goes without its events (they would run), its views, its foreign keys into other databases, and the statements for the whole server, such as the position of the replication. On a server with a binary log, which lets only a powerful user make triggers and functions, these stay out too, unless `log_bin_trust_function_creators` is on. The command says how many it left out. The test shows that the tables, their rows, and the triggers and routines that went in come back. For PostgreSQL the rights, publications and subscriptions are left out.
+
+A copy with nothing in it fails the test with code 65. A test that was killed leaves its database behind: its name starts with `azdrive_test_`. Dumps of a whole PostgreSQL server (`--all`) and of `backup command` have no restore test.
+
+`restore db` runs the SQL of a dump too, with the rights of `--user`. Everyone who has the public key can make a backup, and SQL can name any database. So when the computer that made the backup may be in strange hands, restore with a user that has rights on the new database only. As an administrator you restore everything that the maker of the backup wrote into it.
+
+## Folders
+
+```bash
+azdrive backup dir /srv/www --exclude 'cache/' --keep-daily 7 --keep-weekly 4
+azdrive restore dir web1-3f9a2c-dir-www --to /srv/www-restored --secret-file backups.key
+```
+
+`backup dir` keeps files, folders, symbolic links, second names of one file, modes, owners and times. Extended attributes, access control lists and the times of links are not kept. Sockets, pipes and devices are left out.
+
+When `--set` is left out, the set is named after the server and the folder, `web1-3f9a2c-dir-www`, so two servers with the same folder have a set each. `azdrive backup status` shows the sets. Give each folder a set of its own: the keep rules count the folder backups of one server in a set together, whatever folder they are of.
+
+Each backup is whole. Only new and changed files are uploaded: a file whose size, times and inode are the same as in the last run is not read, and one with new times and old content is read and not uploaded. A big file with a small change is uploaded again.
+
+| Object | What it is |
+| --- | --- |
+| `<set>/<UTC time>.dir.azb` | the sealed list of all files. The backup counts when this one is there |
+| `<set>/<UTC time>.dir.<mark>.<whole or part>.refs` | the names of the packs the backup needs, so that a prune works without the secret key. It holds no names of files. `part` means that something could not be read. The mark is the one of the server, as in the records of the other backups |
+| `<set>/data/<UTC time>-<number>-<random>.azb` | a sealed pack, 256 MiB of content |
+
+A run that is stopped goes on after its last whole pack. A pack that no backup needs is removed by the keep rules a week after it was made. Delete a set as a whole, and never its packs by hand: `backup verify` finds a pack that is missing, and the next backup uploads the files in it again.
+
+| What happens | What the run does |
+| --- | --- |
+| A file cannot be read | it is named, the backup of the rest is stored, the command ends with code 3, and the keep rules wait for a whole backup. A prune counts such backups apart, so they never take the place of a whole one. `backup verify` names what is missing and ends with code 3 |
+| A file changes while it is read | it is kept as it was read, and named |
+| Something is moved or deleted before it is read | the folder is looked at a second time. What was moved is found under its new name. A file that is gone then is named and not in the backup. When its folder is gone too, the backup counts as one that lacks files (code 3) |
+| Another run of the same set is going on | the command ends with code 75 |
+
+`restore dir` makes the folder beside the target, compares the SHA-256 of every file, sets modes, owners and times, and then renames it. A restore that fails removes its half and leaves the target as it was. An existing target is refused with code 73. With `--force` it is renamed to `<name>.before-<time>` and kept.
+
+`--to` is needed. The path in the backup was written by the computer that made it, so the command shows it and leaves the choice to you. Owners and groups come back when root restores, by their names: a user that has another number on this computer gets the files under that number. A name this computer does not have is said, and the files keep the old number. Set-user-id and set-group-id bits of programs come back with `--setuid` only.
+
+For a folder that changes all the time, back up a snapshot of the file system: make it with `--pre`, back it up, and remove it with `--post`.
+
+The files of a running database belong in `backup db`. In a folder backup they are read one after the other while the database writes.
+
 ## Retention
 
-`--keep-last`, `--keep-daily`, `--keep-weekly`, `--keep-monthly` and `--keep-yearly` work on `backup db`, `backup command` and `backup prune`. The newest backup always stays. Only objects that are named like a backup and start with the backup magic are removed. A file that somebody else put in the folder stays.
+`--keep-last`, `--keep-daily`, `--keep-weekly`, `--keep-monthly` and `--keep-yearly` work on `backup db`, `backup dir`, `backup command` and `backup prune`. The rules count each kind of backup in a set by itself, and a run removes only backups of its own kind. The newest backup of each kind always stays. Only objects that are named like a backup and start with the backup magic are removed. A file that somebody else put in the folder stays.
 
 A server removes only the backups that it made, and it counts only those. Beside each backup is a small record (`.by`) with a mark: a hash of the random id that the server drew at its first run and keeps in its state folder (`server.json`). Each job of the system has a state folder and an id of its own, so two jobs never remove each other's backups; `azdrive backup prune SET` on that computer knows all of them. The state folder also keeps the names of the backups that were made from it (`made`), and only those are removed: so the clone of a machine and its original keep theirs. Two jobs of a user share one state folder: give a second rhythm for the same database a set of its own. Several servers can share a set, and each keeps its own backups. A backup that lacks a record, for example one of an older version, stays until you remove it.
 
@@ -122,6 +194,7 @@ Use `azdrive backup prune SET --keep-daily 7 --dry-run` to see what would go. Ad
 ```bash
 azdrive hook install nightly --at 03:15 -- backup db postgres shop --keep-daily 7
 sudo azdrive hook install nightly --run-as postgres --yes -- backup db postgres shop
+sudo azdrive hook install www --at 04:00 --yes -- backup dir /srv/www --keep-daily 7
 azdrive hook status
 ```
 
@@ -156,12 +229,9 @@ A container job of an older version goes on in the set it had, and keeps every b
 ## Not in this version
 
 - Windows Task Scheduler.
-- Backup and restore of a folder (`backup dir`).
 - `login --pairing`, `login --device-code` and `link`.
 - WAL and binlog hooks for PostgreSQL and MySQL.
 - ClickHouse, Elasticsearch and etcd as engines. Use `backup command` for them.
-- `restore db mongodb`. Use the `get | mongorestore` line above.
-- `backup verify --restore-test`, which restores into a scratch database and checks it. `backup verify` itself works for every engine: it opens every chunk and compares the SHA-256. A test restore by hand is `azdrive restore db ENGINE SET --to NEWNAME`.
 
 ## Test beds
 
@@ -310,7 +380,7 @@ Flags:
 - `--password-file FILE`: a file that holds only the password (mode 0600)
 - `--all`: every database of the server
 - `--method backup|dump`: sqlite only: backup (a copy of the file, default) or dump (SQL text)
-- `--set NAME`: the name of the backup set (letters, digits, . _ -); default: this server, the engine and the database
+- `--set NAME`: the name of the backup set (letters, digits, . _ -); default: this server, then the engine and the database, or dir and the name of the folder
 - `--folder DIR`: the remote folder of all backups; default backups
 - `-r, --recipient FILE`: the public key to seal to; default: the one of the login
 - `--keep-last N`: after the backup, keep the newest N backups of the set
@@ -330,6 +400,49 @@ azdrive backup db sqlite /var/lib/app/app.db --set app
 azdrive backup db mysql --all --password-file /etc/azdrive/mysql.pw
 ```
 
+### `azdrive backup dir`
+
+Back up a folder: new and changed files only, sealed to the public key.
+
+```text
+azdrive backup dir <path> [--exclude PATTERN ...] [flags]
+```
+
+Backs up a folder with everything below it. Every backup is whole: restore dir makes the folder of that day from it. Only the content of new and changed files is uploaded, sealed on this computer to the public key. A symbolic link stays a link. The mode, the owner, the group and the time of each file and folder are kept, and a file with two names stays one file. Sockets, pipes and devices are left out.
+
+The objects are <folder>/<set>/<UTC time>.dir.azb for each backup, a list of the packs beside it (.refs), and the packs with the content in <folder>/<set>/data/. The backup counts from the moment its last object is stored. A run that stops half way goes on later after its last whole pack. The keep rules count each kind of backup in a set by itself. They and azdrive backup prune remove the packs that the last backup using them leaves behind, a week after they were made.
+
+A file that this user is refused to read is named, and the command ends with code 3: the backup of the rest is stored, the monitoring hears of a failure, and the keep rules wait for a whole backup. A file that changes while it is read is kept as it was read, and named. When something is moved or deleted during the run, the folder is looked at a second time, and what was moved is found under its new name. For a database use azdrive backup db: the files of a running database belong together in one moment.
+
+--exclude takes a pattern and can be given many times. '*.tmp' is for a name at any depth, '/cache' and 'var/log' are for a path from the folder, '**' stands for any folders, and a / at the end means folders only.
+
+What is on the drive already is known from an index in the state folder of this computer, and the names of the packs are asked from the drive in every run. With a credential that may only write, and when the index is gone, every file is uploaded again.
+
+Flags:
+
+- `--exclude PATTERN`: leave out the files and folders of this pattern; can be given many times
+- `--one-file-system`: stay on the disk of the folder: a disk mounted below it is kept as an empty folder
+- `--pack-mib N`: the size of one pack in MiB, 1 to 4096; default 256. A stopped run goes on after its last whole pack
+- `--set NAME`: the name of the backup set (letters, digits, . _ -); default: this server, then the engine and the database, or dir and the name of the folder
+- `--folder DIR`: the remote folder of all backups; default backups
+- `-r, --recipient FILE`: the public key to seal to; default: the one of the login
+- `--keep-last N`: after the backup, keep the newest N backups of the set
+- `--keep-daily N`: keep the newest backup of each of the last N days
+- `--keep-weekly N`: keep the newest backup of each of the last N weeks
+- `--keep-monthly N`: keep the newest backup of each of the last N months
+- `--keep-yearly N`: keep the newest backup of each of the last N years
+- `--pre COMMAND`: run this shell command first; a failure stops the backup
+- `--post COMMAND`: run this shell command at the end, with AZDRIVE_BACKUP_STATUS (ok or failed) and AZDRIVE_BACKUP_KEY set
+- `--prom-dir DIR`: write a Prometheus textfile azdrive-<set>.prom here, for the node exporter
+
+Examples:
+
+```bash
+azdrive backup dir /srv/www --keep-daily 7 --keep-weekly 4
+azdrive backup dir /home --set homes --exclude '.cache/' --exclude '*.tmp'
+azdrive hook install www --yes -- backup dir /srv/www --keep-daily 7
+```
+
 ### `azdrive backup command`
 
 Back up what any command prints on standard output.
@@ -338,14 +451,14 @@ Back up what any command prints on standard output.
 azdrive backup command --set NAME [--kind WORD] [flags] -- <command> [args]
 ```
 
-Runs the command after -- and uploads what it prints on standard output, sealed to the public key. Use it for any other tool: etcdctl snapshot save -, clickhouse-backup, a tar of a folder. A command that exits with an error ends this command with code 10, and the upload is dropped.
+Runs the command after -- and uploads what it prints on standard output, sealed to the public key. Use it for any other tool: etcdctl snapshot save -, clickhouse-backup. A command that exits with an error ends this command with code 10, and the upload is dropped.
 
 The command is started directly as a program, with the arguments as written. Keep a password out of its arguments.
 
 Flags:
 
 - `--kind WORD`: what the bytes are: tar, sql, dump, ...; default raw
-- `--set NAME`: the name of the backup set (letters, digits, . _ -); default: this server, the engine and the database
+- `--set NAME`: the name of the backup set (letters, digits, . _ -); default: this server, then the engine and the database, or dir and the name of the folder
 - `--folder DIR`: the remote folder of all backups; default backups
 - `-r, --recipient FILE`: the public key to seal to; default: the one of the login
 - `--keep-last N`: after the backup, keep the newest N backups of the set
@@ -441,15 +554,27 @@ azdrive backup prune app --keep-daily 7 --keep-monthly 12 --all-servers --dry-ru
 Read a backup to its end and check it.
 
 ```text
-azdrive backup verify <set|object> [--secret-file FILE] [--folder DIR]
+azdrive backup verify <set|object> [--restore-test] [--secret-file FILE] [--folder DIR]
 ```
 
 Reads the backup, opens every chunk, and compares the size and the SHA-256 with the sealed trailer. It also checks that the time in the name is the time in the sealed record, which catches an old backup that was put under a new name. With a set name it takes the newest backup of the set.
 
-Opening needs the secret key, so run it on the computer that holds it. The run leaves the disk as it was.
+For a backup of a folder every pack is read and every file is compared with its SHA-256. When files were unreadable at the time of the backup, they are named and the command ends with code 3.
+
+With --restore-test the backup really goes back, into a scratch copy that is counted and removed: for postgres, mysql, mariadb and mongodb into a new database azdrive_test_<time> on the server of --host and --user, for sqlite into a file, for redis into a server of its own on a socket, for a folder into a folder. The files and the redis server are in the state folder of this computer. Every table is read to its end. A backup that goes back empty is a failure too (code 65).
+
+The SQL of a backup runs with the rights of the database user, so the test wants a user that reaches scratch databases only, and refuses one that reaches more: for postgres CREATE ROLE tester LOGIN CREATEDB, for mysql and mariadb GRANT ALL ON `azdrive\_test\_%`.* TO tester. --trust-backup lifts this. Events, views, foreign keys into other databases and statements for the whole server (its replication, its settings) are left out of the scratch copy of a mysql dump, and the command says how many.
+
+Opening needs the secret key, so run it on the computer that holds it.
 
 Flags:
 
+- `--restore-test`: put the backup back into a scratch copy, count what came back, and remove the copy
+- `--trust-backup`: restore test: run it as a user that reaches other databases too; the SQL in the backup then has all rights of that user
+- `--host HOST`: restore test: the database server; default what the tool and its environment say
+- `--port PORT`: restore test: the port of the database server
+- `--user USER`: restore test: the database user
+- `--password-file FILE`: restore test: a file (mode 0600) with the password of the user
 - `--secret-file FILE`: the secret key that opens the backup (a file written by azdrive keygen)
 - `--folder DIR`: the remote folder of all backups; default backups
 
@@ -457,6 +582,7 @@ Examples:
 
 ```bash
 azdrive backup verify web1-3f9a2c-postgres-shop --secret-file backups.key
+azdrive backup verify web1-3f9a2c-postgres-shop --restore-test --host 127.0.0.1 --user tester --password-file pg.pw --secret-file backups.key
 ```
 
 ### `azdrive backup run`
@@ -467,7 +593,7 @@ Run a saved backup job.
 azdrive backup run <job>
 ```
 
-Runs the job file <config folder>/jobs/<job>.job. The file holds one argument per line, starting with backup db or backup command, for example the lines backup, db, postgres, shop. A line that starts with # is a comment. Only the owner may write the file, because it says what runs. This is what the scheduler entries of azdrive hook run.
+Runs the job file <config folder>/jobs/<job>.job. The file holds one argument per line, starting with backup db, backup dir or backup command, for example the lines backup, db, postgres, shop. A line that starts with # is a comment. Only the owner may write the file, because it says what runs. This is what the scheduler entries of azdrive hook run.
 
 Examples:
 
@@ -506,17 +632,17 @@ Put a database backup into a new database or file.
 azdrive restore db <engine> <backup> --to <name|path> [--secret-file FILE] [--overwrite-confirm NAME]
 ```
 
-Opens the backup with the owner's secret key and gives it to the restore tool of the engine: pg_restore for postgres, mysql for mysql and mariadb, sqlite3 for an SQL dump of sqlite. A sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or a set name for its newest backup.
+Opens the backup with the owner's secret key and gives it to the restore tool of the engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb, sqlite3 for an SQL dump of sqlite. A sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or a set name for its newest backup.
 
 The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that checks out reaches a database.
 
 An existing target stays as it is: a database or file that is there is refused with exit 73. To restore into it anyway, give its name in full: --overwrite-confirm NAME, the same text as --to. A dump of SQL goes into a new database or new file only. A log beside a sqlite target that holds something (-wal, -journal) is refused with 73 as well: stop the program and move the log away, or sqlite plays it into the restored file. A database this command made is left as it is when the tool fails, and the message says so.
 
-Restoring needs the secret key, which belongs on the owner's computer and stays off the backup host. A mysql dump of every database is restored with --one-database, so only the statements of the database named by --to are applied. For mongodb, read the backup with azdrive get BACKUP - --secret-file FILE and pipe it to mongorestore --archive.
+Restoring needs the secret key, which belongs on the owner's computer and stays off the backup host. From a mysql dump of several databases only the statements of the database named by --to are applied, and statements for the whole server (its replication, its settings) are left out. The SQL of a dump runs with the rights of --user: a forged one reaches every database that this user reaches, so after a break-in restore with a user that has the new database only. A mongodb backup goes back with mongorestore, and mongosh answers whether the database is there; a backup of one database takes the name of --to, and from one of several databases the one with that name is taken.
 
 Flags:
 
-- `--to NAME|PATH`: where it goes: a new database (postgres, mysql), or the path of a new file (sqlite, redis)
+- `--to NAME|PATH`: where it goes: a new database (postgres, mysql, mongodb), or the path of a new file (sqlite, redis)
 - `--overwrite-confirm NAME`: restore into a target that is there. Must be the --to text, typed in full
 - `--secret-file FILE`: the secret key that opens the backup (a file written by azdrive keygen)
 - `--host HOST`: the database server; default what the tool and its environment say
@@ -532,6 +658,39 @@ Examples:
 azdrive restore db postgres web1-3f9a2c-postgres-shop --to shop_restored --secret-file backups.key
 azdrive restore db sqlite backups/app/20261209T031500Z.sqlite.azb --to /var/lib/app/app.db --secret-file backups.key
 azdrive restore db mysql mysql-shop --to shop --overwrite-confirm shop --secret-file backups.key
+```
+
+### `azdrive restore dir`
+
+Make a folder again from a folder backup.
+
+```text
+azdrive restore dir <set|object> --to PATH [--at TIME] [--force] [--setuid] [--secret-file FILE]
+```
+
+Makes the folder of a backup of azdrive backup dir. With the name of a set it takes the newest backup, and with --at the newest one made at or before that time. --to says where the folder goes. When it is missing, the command says where the folder was and stops: everyone who holds the public key can make a backup, so that path is yours to confirm.
+
+The folder is made beside the target under another name. Every file is compared with its SHA-256, and then the finished folder is renamed. A restore that fails (a damaged backup, a full disk) removes its own half and leaves the target as it was.
+
+A target that is there is refused with exit 73. With --force the old folder is renamed to <name>.before-<time> and stays beside the new one until you remove it.
+
+Links, modes and times come back. The owners and groups come back by their names when root restores; for every other user the files belong to that user, and the command says how many. A program loses its set-user-id and set-group-id bits, and keeps them with --setuid. Restoring needs the secret key, which belongs on the owner's computer.
+
+Flags:
+
+- `--at TIME`: the newest backup made at or before this time, in UTC: 2026-12-21 (the end of the day) or 2026-12-21T14:30
+- `--to PATH`: the folder to make
+- `--force`: take the place of a folder that is there; the old one is renamed and kept
+- `--setuid`: keep the set-user-id and set-group-id bits of programs, for a backup you trust
+- `--secret-file FILE`: the secret key that opens the backup (a file written by azdrive keygen)
+- `--folder DIR`: the remote folder of all backups; default backups
+- `--dry-run`: say which backup would go where, and leave everything as it is
+
+Examples:
+
+```bash
+azdrive restore dir web1-3f9a2c-dir-www --to /srv/www-restored --secret-file backups.key
+azdrive restore dir web1-3f9a2c-dir-www --at 2026-12-20 --to /srv/www --force --secret-file backups.key
 ```
 
 ## Schedules
@@ -569,7 +728,7 @@ Examples:
 ```bash
 azdrive hook install nightly --at 03:15 -- backup db postgres shop --keep-daily 7 --keep-weekly 4
 sudo azdrive hook install nightly --run-as postgres --yes -- backup db postgres shop
-azdrive hook install www --every week --on sun --user --yes -- backup command --set www -- tar -C /srv/www -c .
+azdrive hook install www --every week --on sun --user --yes -- backup dir /srv/www --exclude '*.log'
 ```
 
 ### `azdrive hook status`
@@ -1355,6 +1514,7 @@ The exit code is the same on every command. A script can act on it. With `--json
 | 0 | `ok` | done |
 | 1 | `failed` | failed while running |
 | 2 | `refused` | a local file is missing or refused, and the command leaves everything as it is |
+| 3 | `incomplete` | the folder backup is stored, and some files of the folder were unreadable: their names are printed |
 | 10 | `tool-failed` | a dump or restore tool exited with an error, and the upload is dropped |
 | 11 | `storage-full` | the drive is full or the object is too large |
 | 12 | `exists` | the object is there already and the command was told to create only |

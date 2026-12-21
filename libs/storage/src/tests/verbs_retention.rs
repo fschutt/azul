@@ -25,6 +25,7 @@ fn cand(set: &str, created: u64) -> Candidate {
         by: None,
         disputed: false,
         size: 0,
+        whole: true,
     }
 }
 
@@ -331,4 +332,35 @@ fn a_backup_that_several_servers_claim_is_never_removed() {
         let undisputed_and_old = index % 3 == 2 && index < 6;
         assert_eq!(drive.head(key).is_ok(), !undisputed_and_old, "{key}");
     }
+}
+
+/// `part` in the name of a list of packs says that a folder backup lacks something. The keep rules
+/// count such backups by themselves.
+#[test]
+fn an_incomplete_folder_backup_never_takes_the_place_of_a_whole_one() {
+    let dir = crate::testing::TempDir::new("retention-part");
+    let drive = LocalDrive::new(dir.path().to_path_buf());
+    let mark = "0123456789abcdef";
+    let days: Vec<u64> = (0..5).map(|n| 1_796_810_400 + n * 86_400).collect();
+    for (n, at) in days.iter().enumerate() {
+        let key = object_key("backups/www", *at, "dir");
+        drive.put(&key, b"AZBK and more").unwrap();
+        let state = if n < 2 { "whole" } else { "part" };
+        let refs = key.replace(".azb", &format!(".{mark}.{state}.refs"));
+        drive.put(&refs, b"{}").unwrap();
+    }
+    let whole: Vec<bool> = list_backups(&drive, "backups/www").unwrap().iter().map(|c| c.whole).collect();
+    assert_eq!(whole.iter().filter(|w| **w).count(), 2);
+    let policy = KeepPolicy {
+        last: 1,
+        ..KeepPolicy::default()
+    };
+    let own = Own {
+        mark: mark.to_string(),
+        made: None,
+    };
+    let report = prune(&drive, "backups/www", &policy, Whose::Run { own: &own, kind: "dir" }, false, &Control::none()).unwrap();
+    let mut kept: Vec<u64> = report.kept.iter().map(|d| d.created).collect();
+    kept.sort_unstable();
+    assert_eq!(kept, [days[1], days[4]], "the newest whole one and the newest of the others");
 }

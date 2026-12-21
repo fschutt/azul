@@ -76,6 +76,28 @@ pub fn parse_stamp(text: &str) -> Option<u64> {
     u64::try_from(total).ok()
 }
 
+/// A moment as a person writes it, in UTC: `2026-12-21` (the end of that day), `2026-12-21T14:30`,
+/// `2026-12-21 14:30:05`, with or without a `Z`, or a stamp as in the name of a backup.
+#[must_use]
+pub fn parse_moment(text: &str) -> Option<u64> {
+    if let Some(at) = parse_stamp(text) {
+        return Some(at);
+    }
+    let text = text.strip_suffix('Z').unwrap_or(text);
+    let (date, time) = match text.split_once(['T', ' ']) {
+        Some((date, time)) => (date, time),
+        None => (text, "23:59:59"),
+    };
+    let time = if time.len() == 5 { format!("{time}:00") } else { time.to_string() };
+    let (d, t) = (date.as_bytes(), time.as_bytes());
+    if d.len() != 10 || t.len() != 8 || d.get(4) != Some(&b'-') || d.get(7) != Some(&b'-') || t.get(2) != Some(&b':') || t.get(5) != Some(&b':') {
+        return None;
+    }
+    let at = parse_stamp(&format!("{}T{}Z", date.replace('-', ""), time.replace(':', "")))?;
+    // A day that does not exist (February 30) does not come back the same.
+    utc(at).starts_with(date).then_some(at)
+}
+
 /// `1.5 MiB`, `812 B`: bytes for people.
 #[must_use]
 pub fn size(bytes: u64) -> String {

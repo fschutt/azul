@@ -24,13 +24,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use azlin_drop::stream::StreamMeta;
-use azul_storage::verbs::{
-    self,
-    retention::{self, KeepPolicy, PruneReport, Whose},
-    stream::{put_stream, StreamOptions, StreamPutReport},
-    verify::verify as verify_backup,
-    Control,
+use azlin_drop::{stream::StreamMeta, DropPublic, Entropy};
+use azul_storage::{
+    verbs::{
+        self,
+        retention::{self, KeepPolicy, PruneReport, Whose},
+        stream::{put_stream, StreamOptions, StreamPutReport},
+        verify::verify as verify_backup,
+        Control, OpsError, OpsErrorKind,
+    },
+    Drive,
 };
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -38,12 +41,14 @@ use zeroize::Zeroizing;
 use super::{
     args::Parsed,
     config::{self, Settings},
+    dir_backup, dir_restore,
     engines::{self, DbOptions, DumpPlan, Method},
     exit::{self, from_ops, Failure},
     files::LS_MAX,
     keys, perm,
     ping::{self, Kind},
     proc::{ChildReader, ExitInfo, ProcSpec},
+    proof,
     server::{self, Server},
     session,
     status::{self, RunRecord},
@@ -101,19 +106,19 @@ pub fn keep_policy(parsed: &Parsed) -> Result<KeepPolicy, Failure> {
 }
 
 /// What the commands that make a backup share.
-struct Common {
-    name: &'static str,
-    set: String,
-    folder: String,
-    keep: KeepPolicy,
-    pre: Option<String>,
-    post: Option<String>,
-    /// The database, in words; `None` for a command.
-    source: Option<String>,
+pub(super) struct Common {
+    pub(super) name: &'static str,
+    pub(super) set: String,
+    pub(super) folder: String,
+    pub(super) keep: KeepPolicy,
+    pub(super) pre: Option<String>,
+    pub(super) post: Option<String>,
+    /// The database or the folder, in words; `None` for a command.
+    pub(super) source: Option<String>,
     /// Where the set is: the login and the folder. Two sets of one name in two places are two sets.
-    place: String,
+    pub(super) place: String,
     /// The set got its name from the database: another database may get the same name.
-    set_is_default: bool,
+    pub(super) set_is_default: bool,
 }
 
 pub(super) fn folder_of(parsed: &Parsed) -> Result<String, Failure> {
@@ -124,7 +129,7 @@ pub(super) fn folder_of(parsed: &Parsed) -> Result<String, Failure> {
     Ok(folder)
 }
 
-fn common(cx: &Ctx<'_, '_>, name: &'static str, set: String) -> Result<Common, Failure> {
+pub(super) fn common(cx: &Ctx<'_, '_>, name: &'static str, set: String) -> Result<Common, Failure> {
     if !status::valid_set(&set) {
         return Err(Failure::usage(format!(
             "\"{set}\" is not a name for a set. Use letters, digits, . _ - (at most 64, no leading dot). Give --set NAME"
@@ -185,7 +190,7 @@ fn shell_spec(command: &str, env: &[(&str, &str)]) -> ProcSpec {
 }
 
 /// Runs a hook through the shell. Its command is never printed, only that it failed.
-fn run_hook(cx: &mut Ctx<'_, '_>, which: &str, command: &str, env: &[(&str, &str)]) -> Result<(), Failure> {
+pub(super) fn run_hook(cx: &mut Ctx<'_, '_>, which: &str, command: &str, env: &[(&str, &str)]) -> Result<(), Failure> {
     let captured = cx
         .parts
         .runner
@@ -359,12 +364,12 @@ fn check_written(cx: &mut Ctx<'_, '_>, spec: &ProcSpec) -> Result<Option<String>
 
 /// What a run learned, for the status file when it fails half way.
 #[derive(Default)]
-struct Track {
+pub(super) struct Track {
     engine: String,
     kind: String,
     tool: String,
     /// What the user should change, although the backup is good.
-    warning: Option<String>,
+    pub(super) warning: Option<String>,
 }
 
 struct Outcome {
@@ -417,7 +422,7 @@ pub(super) fn remember(cx: &mut Ctx<'_, '_>, set: &str, key: &str, server: Optio
 }
 
 /// The keep rules after a run: what they removed, and what went wrong.
-fn keep_rules(
+pub(super) fn keep_rules(
     cx: &Ctx<'_, '_>,
     common: &Common,
     drive: &dyn azul_storage::Drive,
@@ -491,6 +496,31 @@ pub(super) fn free_second(
     second
 }
 
+/// Seals what `source` gives and uploads it under a new name, then asks the drive how big the object
+/// is. A credential that may only write is refused that question, and the upload counts without it.
+pub(super) fn put_sealed(
+    drive: &dyn Drive,
+    source: &mut dyn Read,
+    key: &str,
+    public: &DropPublic,
+    meta: StreamMeta,
+    entropy: &mut dyn Entropy,
+) -> Result<StreamPutReport, OpsError> {
+    let mut options = StreamOptions::new(meta);
+    options.create_only = true;
+    options.check_size = false;
+    let report = put_stream(drive, source, key, Some(public), &options, entropy, &Control::none())?;
+    match drive.head(key).map_err(OpsError::from) {
+        Ok(info) if info.size == report.stored => Ok(report),
+        Ok(info) => Err(OpsError::new(
+            OpsErrorKind::Integrity,
+            format!("\"{key}\" is {} bytes on the drive and {} bytes were sent", info.size, report.stored),
+        )),
+        Err(e) if e.kind == OpsErrorKind::Denied => Ok(report),
+        Err(e) => Err(e),
+    }
+}
+
 fn pipeline(
     cx: &mut Ctx<'_, '_>,
     common: &Common,
@@ -523,8 +553,6 @@ fn pipeline(
     let created = free_second(cx, session.handle.drive(), &base, &common.set, started, &plan.kind, server);
     let key = retention::object_key(&base, created, &plan.kind);
     let meta = StreamMeta::new(&common.set, created, &plan.engine, &plan.kind, &track.tool, &cx.parts.host);
-    let mut options = StreamOptions::new(meta);
-    options.create_only = true;
     let mut damaged = None;
     let mut source = match &plan.output_file {
         Some(out) => {
@@ -548,15 +576,7 @@ fn pipeline(
         tail: Vec::new(),
         cut: false,
     };
-    let result = put_stream(
-        session.handle.drive(),
-        &mut whole,
-        &key,
-        Some(&public),
-        &options,
-        &mut *cx.parts.entropy,
-        &Control::none(),
-    );
+    let result = put_sealed(session.handle.drive(), &mut whole, &key, &public, meta, &mut *cx.parts.entropy);
     let cut = whole.cut;
     if let Source::Child(child) = &source {
         if let Some(exit_info) = child.failure() {
@@ -639,6 +659,13 @@ fn ping_base(cx: &mut Ctx<'_, '_>) -> Option<String> {
     }
 }
 
+/// Pings the start of a run. The URL for the end of it.
+pub(super) fn start_ping(cx: &mut Ctx<'_, '_>) -> Option<String> {
+    let base = ping_base(cx);
+    send_ping(cx, base.as_deref(), Kind::Start, "");
+    base
+}
+
 fn send_ping(cx: &mut Ctx<'_, '_>, base: Option<&str>, kind: Kind, body: &str) {
     let Some(base) = base else {
         return;
@@ -650,7 +677,7 @@ fn send_ping(cx: &mut Ctx<'_, '_>, base: Option<&str>, kind: Kind, body: &str) {
     }
 }
 
-fn finish(cx: &mut Ctx<'_, '_>, common: &Common, record: &RunRecord, base: Option<&str>) {
+pub(super) fn finish(cx: &mut Ctx<'_, '_>, common: &Common, record: &RunRecord, base: Option<&str>) {
     let status_dir = cx.settings.state_dir.join("status");
     let last = match status::write_status(&status_dir, record) {
         Ok(last) => last,
@@ -685,7 +712,7 @@ fn finish(cx: &mut Ctx<'_, '_>, common: &Common, record: &RunRecord, base: Optio
 
 /// This server. One that cannot keep an id makes its backup all the same and removes none, and every run
 /// says so with what to add: a backup that stops is worse than one that grows.
-fn known_server(cx: &mut Ctx<'_, '_>, common: &Common, track: &mut Track) -> Option<Server> {
+pub(super) fn known_server(cx: &mut Ctx<'_, '_>, common: &Common, track: &mut Track) -> Option<Server> {
     let why = match server::this(cx) {
         Ok(Some(server)) => return Some(server),
         // A set of its own name and no keep rules: nothing is missing.
@@ -709,19 +736,12 @@ fn run_backup(
 ) -> Result<(), Failure> {
     server::given_id(cx.settings)?;
     let started = cx.parts.clock.now();
-    let base = ping_base(cx);
-    send_ping(cx, base.as_deref(), Kind::Start, "");
+    let base = start_ping(cx);
     let mut track = Track {
         engine: engine.to_string(),
         ..Track::default()
     };
-    let before = status::source_in(&status_file(cx, common), &common.place);
-    let other = before.filter(|b| common.set_is_default && common.source.as_ref() != Some(b));
-    if let Some(other) = other {
-        // The status and the metrics of the set are the other database's: they stay as they are.
-        send_ping(cx, base.as_deref(), Kind::Fail, &format!("{}: shared-set", common.set));
-        return Err(shared_set(common, &other));
-    }
+    refuse_other_source(cx, common, base.as_deref())?;
     let server = known_server(cx, common, &mut track);
     let result = pipeline(cx, common, server.as_ref(), started, &mut track, build);
     let finished = cx.parts.clock.now();
@@ -838,11 +858,37 @@ pub(super) fn port_of(parsed: &Parsed) -> Result<Option<u16>, Failure> {
     }
 }
 
+/// What the last run of the set backed up, when that was something else.
+pub(super) fn source_before(cx: &Ctx<'_, '_>, common: &Common) -> Option<String> {
+    status::source_in(&status_file(cx, common), &common.place).filter(|before| common.source.as_ref() != Some(before))
+}
+
+/// Refuses a set that holds the backups of something else, when nobody gave the set its name. The
+/// status and the metrics of the set are the other one's: they stay as they are.
+pub(super) fn refuse_other_source(cx: &mut Ctx<'_, '_>, common: &Common, ping: Option<&str>) -> Result<(), Failure> {
+    match source_before(cx, common).filter(|_| common.set_is_default) {
+        None => Ok(()),
+        Some(other) => {
+            send_ping(cx, ping, Kind::Fail, &format!("{}: shared-set", common.set));
+            Err(shared_set(common, &other))
+        }
+    }
+}
+
+/// The set of a backup: the one that was named, else one with the name of this server in it.
+pub(super) fn set_for(cx: &mut Ctx<'_, '_>, what: &str, settled: bool) -> Result<String, Failure> {
+    server::given_id(cx.settings)?;
+    Ok(match cx.parsed.value("set") {
+        Some(set) => set.to_string(),
+        None => server::default_set(cx, what, settled),
+    })
+}
+
 /// Two databases with one file name would share a set, and the keep rules of one would remove the
 /// backups of the other.
 fn shared_set(common: &Common, other: &str) -> Failure {
     Failure::usage(format!(
-        "{}: the set {} holds the backups of {other}. Nothing was stored. Give this database a set of its own with --set NAME",
+        "{}: the set {} holds the backups of {other}. Nothing was stored. Give this one a set of its own with --set NAME",
         common.name, common.set
     ))
 }
@@ -951,18 +997,13 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let password_file = cx.parsed.value("password-file").map(PathBuf::from);
     let extra = cx.parsed.rest.clone();
     let source = source_of(cx, engine, database.as_deref());
-    let given = cx.parsed.value("set").map(str::to_string);
-    let set_is_default = given.is_none();
-    let set = match given {
-        Some(set) => set,
-        None => {
-            keep_policy(cx.parsed)?;
-            let what = set_of(engine, database.as_deref(), all);
-            server::given_id(cx.settings)?;
-            let settled = settled(cx, &what, &source)?;
-            server::default_set(cx, &what, settled)
-        }
-    };
+    let set_is_default = cx.parsed.value("set").is_none();
+    if set_is_default {
+        keep_policy(cx.parsed)?;
+    }
+    let what = set_of(engine, database.as_deref(), all);
+    let settled = set_is_default && settled(cx, &what, &source)?;
+    let set = set_for(cx, &what, settled)?;
     let mut common = common(cx, "backup db", set)?;
     common.source = Some(source);
     common.set_is_default = set_is_default;
@@ -1128,13 +1169,21 @@ pub fn prune(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let dry = cx.parsed.has("dry-run");
     let base = set_base(cx.settings, &folder_of(cx.parsed)?, &set)?;
     let session = session::open(cx.settings, cx.parts)?;
+    let drive = session.handle.drive();
+    // A run of `backup dir` on this computer keeps the prune out. Without a state folder there is none.
+    let _lock = match dir_backup::lock(&cx.settings.state_dir, &set) {
+        Err(failure) if failure.code == dir_backup::BUSY => return Err(failure),
+        lock => lock.ok(),
+    };
     let owners = server::owners(cx, &set)?;
     let everyone = cx.parsed.has("all-servers");
     let whose = if everyone { Whose::Everyone } else { Whose::These(&owners) };
-    let report = retention::prune(session.handle.drive(), &base, &policy, whose, dry, &Control::none())
-        .map_err(|e| from_ops(&e, "backup prune"))?;
+    let mut report = retention::prune(drive, &base, &policy, whose, dry, &Control::none()).map_err(|e| from_ops(&e, "backup prune"))?;
+    let now = cx.parts.clock.now();
+    let packs = dir_backup::prune_packs(drive, &base, &dir_backup::left_by(&report), now, dry).map_err(|e| from_ops(&e, "backup prune"))?;
+    report.failed.extend(packs.failed);
     if cx.settings.json {
-        return cx.print_json(&json!({ "ok": report.failed.is_empty(), "command": "backup prune", "report": report }));
+        return cx.print_json(&json!({ "ok": report.failed.is_empty(), "command": "backup prune", "report": report, "packs_removed": packs.removed }));
     }
     let verb = if dry { "would remove" } else { "removed" };
     for decision in &report.pruned {
@@ -1144,6 +1193,9 @@ pub fn prune(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         cx.note(&format!("left {}: it is not a backup this program made", session::shown(cx.settings, key)));
     }
     cx.note(&format!("kept {}, {verb} {}{}", report.kept.len(), report.pruned.len(), left_text(&report)));
+    if packs.removed > 0 {
+        cx.note(&format!("{verb} {} object(s) with the content of files that no backup needs any more", packs.removed));
+    }
     if !report.left_alone.is_empty() && everyone {
         cx.note("the ones left alone have the records of several servers, and nobody can say whose they are. azdrive rm takes them by name");
     } else if !report.left_alone.is_empty() {
@@ -1162,7 +1214,7 @@ pub fn prune(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         return Err(Failure::new(
             exit::FAILED,
             "partial",
-            format!("backup prune: {} backup(s) could not be removed. The first: {}: {}", report.failed.len(), first.path, first.message),
+            format!("backup prune: {} object(s) could not be removed. The first: {}: {}", report.failed.len(), first.path, first.message),
         ));
     }
     Ok(())
@@ -1252,9 +1304,40 @@ pub fn verify(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     let session = session::open(cx.settings, cx.parts)?;
     let drive = session.handle.drive();
     let key = find_backup(cx, drive, &target, "backup verify")?;
-    let report = verify_backup(drive, &key, &secret, &Control::none()).map_err(|e| from_ops(&e, "backup verify"))?;
+    let mut report = verify_backup(drive, &key, &secret, &Control::none()).map_err(|e| from_ops(&e, "backup verify"))?;
+    let mut files = None;
+    // What was unreadable when a folder was backed up. The backup is sound and lacks it.
+    let mut missing: Vec<String> = Vec::new();
+    if report.ok && report.meta.kind == dir_backup::KIND {
+        let (opened, content) = dir_restore::verify_content(drive, &key, &secret, "backup verify")?;
+        let more = content.bad_count - content.bad.len() as u64;
+        report.problems.extend(content.bad);
+        if more > 0 {
+            report.problems.push(format!("and {more} more"));
+        }
+        report.ok = report.problems.is_empty();
+        files = Some((content.files, content.bytes, opened.list.packs.len()));
+        missing = opened.list.entries.iter().filter(|e| !e.error.is_empty()).map(|e| e.path.shown()).collect();
+    }
+    let proof = if report.ok && cx.parsed.has("restore-test") {
+        let meta = report.meta.clone();
+        Some(proof::run(cx, drive, &key, &secret, &meta)?)
+    } else {
+        None
+    };
     if cx.settings.json {
-        cx.print_json(&json!({ "ok": report.ok, "command": "backup verify", "report": report }))?;
+        let mut value = json!({ "ok": report.ok && missing.is_empty(), "command": "backup verify", "report": report });
+        if !missing.is_empty() {
+            value["code"] = json!("incomplete");
+            value["missing"] = json!(missing);
+        }
+        if let Some((files, bytes, packs)) = files {
+            value["content"] = json!({ "files": files, "bytes": bytes, "packs": packs });
+        }
+        if let Some(proof) = &proof {
+            value["restore_test"] = json!({ "things": proof.things, "count": proof.count, "in_them": proof.in_them, "rows": proof.rows, "tool": proof.tool, "left_out": proof.left_out });
+        }
+        cx.print_json(&value)?;
     } else {
         cx.note(&format!(
             "backup verify {}: {} read, sha256 {}, sealed to key {}, made {} UTC by {} on {}",
@@ -1266,13 +1349,38 @@ pub fn verify(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             report.meta.tool,
             report.meta.host,
         ));
+        if let Some((files, bytes, packs)) = files {
+            cx.note(&format!("content: {files} files, {} in {packs} pack(s), every SHA-256 compared", timefmt::size(bytes)));
+        }
+        if let Some(proof) = &proof {
+            let rows = if proof.in_them.is_empty() { String::new() } else { format!(" with {} {}", proof.rows, proof.in_them) };
+            cx.note(&format!("restore test: {} {}{rows} came back with {}, and the scratch copy is removed", proof.count, proof.things, proof.tool));
+            if proof.left_out > 0 {
+                cx.note(&format!("restore test: {} event(s), view(s), trigger(s) or foreign key(s) into other databases were left out of the scratch copy", proof.left_out));
+            }
+        }
+    }
+    if report.ok && missing.is_empty() {
+        return Ok(());
     }
     if report.ok {
-        return Ok(());
+        if cx.settings.json {
+            return Err(Failure::new(exit::INCOMPLETE, exit::REPORTED, ""));
+        }
+        let more = if missing.len() > 20 { format!(" and {} more", missing.len() - 20) } else { String::new() };
+        return Err(Failure::new(
+            exit::INCOMPLETE,
+            "incomplete",
+            format!(
+                "backup verify: what is in the backup is sound. {} thing(s) could not be read when it was made and are missing from it: {}{more}",
+                missing.len(),
+                missing.iter().take(20).cloned().collect::<Vec<_>>().join(", ")
+            ),
+        ));
     }
     if !cx.settings.json {
         for problem in &report.problems {
-            let _ = writeln!(cx.io.stderr, "azdrive: backup verify: {problem}");
+            let _ = writeln!(cx.io.stderr, "azdrive: backup verify: {}", super::plain(problem));
         }
     }
     Err(Failure::new(exit::INTEGRITY, exit::REPORTED, ""))
@@ -1282,8 +1390,8 @@ pub fn verify(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
 ///
 /// # Errors
 ///
-/// A failure (78) for a job that does not start with `backup db`, `backup command`, `backup prune`
-/// or `backup verify`. A job that runs a job is refused.
+/// A failure (78) for a job that does not start with `backup db`, `backup dir`, `backup command`,
+/// `backup prune` or `backup verify`. A job that runs a job is refused.
 pub fn job_args(text: &str, path: &Path) -> Result<Vec<String>, Failure> {
     let args: Vec<String> = text
         .lines()
@@ -1292,11 +1400,11 @@ pub fn job_args(text: &str, path: &Path) -> Result<Vec<String>, Failure> {
         .map(str::to_string)
         .collect();
     let ok = args.first().map(String::as_str) == Some("backup")
-        && matches!(args.get(1).map(String::as_str), Some("db" | "command" | "prune" | "verify"));
+        && matches!(args.get(1).map(String::as_str), Some("db" | "dir" | "command" | "prune" | "verify"));
     if !ok {
         return Err(Failure::config(
             "job-bad",
-            format!("the job {} starts with backup db, backup command, backup prune or backup verify, one argument per line", path.display()),
+            format!("the job {} starts with backup db, backup dir, backup command, backup prune or backup verify, one argument per line", path.display()),
         ));
     }
     Ok(args)

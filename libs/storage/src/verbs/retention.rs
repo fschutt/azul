@@ -146,6 +146,15 @@ pub fn parse_record(key: &str) -> Option<(String, String)> {
     (parse_name(&backup).is_some() && is_mark(mark)).then(|| (backup, (*mark).to_string()))
 }
 
+/// The folder backup that a list of packs with `part` in its name is of: `<stamp>.dir.<mark>.part.refs`.
+fn lacks_something(key: &str) -> Option<String> {
+    let (set, file) = key.rsplit_once('/')?;
+    match file.split('.').collect::<Vec<&str>>().as_slice() {
+        [stamp, kind, _, "part", "refs"] => Some(format!("{set}/{stamp}.{kind}.{EXTENSION}")),
+        _ => None,
+    }
+}
+
 /// How many of each kind to keep. A rule of 0 is off.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct KeepPolicy {
@@ -177,6 +186,9 @@ pub struct Candidate {
     pub disputed: bool,
     /// The bytes on the drive.
     pub size: u64,
+    /// `false` for a folder backup that lacks something that could not be read: a list of its packs
+    /// says `part`.
+    pub whole: bool,
 }
 
 /// What the plan says about one backup.
@@ -280,7 +292,11 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
     let mut found = Vec::new();
     // `None`: records with several marks.
     let mut marks: HashMap<String, Option<String>> = HashMap::new();
+    let mut incomplete: HashSet<String> = HashSet::new();
     for info in ops::list_all(drive, &folder)? {
+        if let Some(backup) = lacks_something(&info.key) {
+            incomplete.insert(backup);
+        }
         if let Some((backup, mark)) = parse_record(&info.key) {
             marks
                 .entry(backup)
@@ -298,6 +314,7 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
                 by: None,
                 disputed: false,
                 size: info.size,
+                whole: true,
             });
         }
     }
@@ -306,6 +323,7 @@ pub fn list_backups(drive: &dyn Drive, set: &str) -> Result<Vec<Candidate>, OpsE
             item.disputed = mark.is_none();
             item.by = mark;
         }
+        item.whole = !incomplete.contains(&item.key);
     }
     Ok(found)
 }
@@ -425,8 +443,10 @@ impl Whose<'_> {
     }
 }
 
-/// The backups in groups that the rules are applied to one by one: a server's backups of one kind.
-type Groups = BTreeMap<(Option<String>, String), Vec<Candidate>>;
+/// The backups in groups that the rules are applied to one by one: a server's backups of one kind, the
+/// whole ones and the ones that lack something apart. So an incomplete backup never takes the place of
+/// a whole one.
+type Groups = BTreeMap<(Option<String>, String, bool), Vec<Candidate>>;
 
 /// Removes the backups of `set` that `whose` holds and no rule of `policy` keeps. The rules count the
 /// backups of each server and of each kind apart. Only objects that are named like a backup and start
@@ -450,7 +470,7 @@ pub fn prune(
         let kind = parse_name(&item.key).map(|n| n.kind).unwrap_or_default();
         if whose.holds(&item, &kind) {
             without_server += u64::from(item.by.as_deref().is_none_or(|by| by == NOBODY));
-            groups.entry((item.by.clone(), kind)).or_default().push(item);
+            groups.entry((item.by.clone(), kind, item.whole)).or_default().push(item);
         } else {
             left_bytes = left_bytes.saturating_add(item.size);
             left_alone.push(item.key);
@@ -459,7 +479,7 @@ pub fn prune(
     let (mut kept, mut doomed) = (Vec::new(), Vec::new());
     // The rules are checked also when there is nothing to remove.
     plan_prune(&[], policy)?;
-    for ((by, _), group) in &groups {
+    for ((by, _, _), group) in &groups {
         for decision in plan_prune(group, policy)? {
             if decision.keep {
                 kept.push(decision);

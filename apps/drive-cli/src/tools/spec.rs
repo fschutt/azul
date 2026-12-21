@@ -41,7 +41,7 @@ macro_rules! backup_flags {
                 long: "set",
                 short: None,
                 value: Some("NAME"),
-                help: "the name of the backup set (letters, digits, . _ -); default: this server, the engine and the database",
+                help: "the name of the backup set (letters, digits, . _ -); default: this server, then the engine and the database, or dir and the name of the folder",
             },
             FlagSpec {
                 long: "folder",
@@ -413,12 +413,60 @@ copy is stored, every older backup is kept, and the command ends with code 1.",
         ],
     },
     CommandSpec {
+        name: "backup dir",
+        summary: "back up a folder: new and changed files only, sealed to the public key",
+        usage: "backup dir <path> [--exclude PATTERN ...] [flags]",
+        details: "Backs up a folder with everything below it. Every backup is whole: restore dir makes the \
+folder of that day from it. Only the content of new and changed files is uploaded, sealed on this \
+computer to the public key. A symbolic link stays a link. The mode, the owner, the group and the time of each file and \
+folder are kept, and a file with two names stays one file. Sockets, pipes and devices are left out.\n\n\
+The objects are <folder>/<set>/<UTC time>.dir.azb for each backup, a list of the packs beside it \
+(.refs), and the packs with the content in <folder>/<set>/data/. The backup counts from \
+the moment its last object is stored. A run that stops half way goes on later after its last whole pack. The keep rules count each kind of backup in a set by itself. They and \
+azdrive backup prune remove the packs that the last backup using them leaves behind, a week after they were made.\n\n\
+A file that this user is refused to read is named, and the command ends with code 3: the backup of the \
+rest is stored, the monitoring hears of a failure, and the keep rules wait for a whole backup. A file that changes while it \
+is read is kept as it was read, and named. When something is moved or deleted during the run, the folder is looked at a second time, \
+and what was moved is found under its new name. For a database use azdrive backup db: the files of a \
+running database belong together in one moment.\n\n\
+--exclude takes a pattern and can be given many times. '*.tmp' is for a name at any depth, '/cache' \
+and 'var/log' are for a path from the folder, '**' stands for any folders, and a / at the end means \
+folders only.\n\n\
+What is on the drive already is known from an index in the state folder of this computer, and the names \
+of the packs are asked from the drive in every run. With a credential that may only write, and when the index is gone, every \
+file is uploaded again.",
+        flags: backup_flags![
+            FlagSpec {
+                long: "exclude",
+                short: None,
+                value: Some("PATTERN"),
+                help: "leave out the files and folders of this pattern; can be given many times",
+            },
+            FlagSpec {
+                long: "one-file-system",
+                short: None,
+                value: None,
+                help: "stay on the disk of the folder: a disk mounted below it is kept as an empty folder",
+            },
+            FlagSpec {
+                long: "pack-mib",
+                short: None,
+                value: Some("N"),
+                help: "the size of one pack in MiB, 1 to 4096; default 256. A stopped run goes on after its last whole pack",
+            },
+        ],
+        examples: &[
+            "azdrive backup dir /srv/www --keep-daily 7 --keep-weekly 4",
+            "azdrive backup dir /home --set homes --exclude '.cache/' --exclude '*.tmp'",
+            "azdrive hook install www --yes -- backup dir /srv/www --keep-daily 7",
+        ],
+    },
+    CommandSpec {
         name: "backup command",
         summary: "back up what any command prints on standard output",
         usage: "backup command --set NAME [--kind WORD] [flags] -- <command> [args]",
         details: "Runs the command after -- and uploads what it prints on standard output, sealed \
-to the public key. Use it for any other tool: etcdctl snapshot save -, clickhouse-backup, a tar \
-of a folder. A command that exits with an error ends this command with code 10, and the upload is \
+to the public key. Use it for any other tool: etcdctl snapshot save -, clickhouse-backup. A command that exits with an error ends this command with code 10, and the upload is \
 dropped.\n\n\
 The command is started directly as a program, with the arguments as written. Keep a password out \
 of its arguments.",
@@ -526,14 +574,60 @@ With --dry-run the command says what it would remove and leaves every object in 
     CommandSpec {
         name: "backup verify",
         summary: "read a backup to its end and check it",
-        usage: "backup verify <set|object> [--secret-file FILE] [--folder DIR]",
+        usage: "backup verify <set|object> [--restore-test] [--secret-file FILE] [--folder DIR]",
         details: "Reads the backup, opens every chunk, and compares the size and the SHA-256 with \
 the sealed trailer. It also checks that the time in the name is the time in the sealed record, \
 which catches an old backup that was put under a new name. With a set name it takes the newest \
 backup of the set.\n\n\
-Opening needs the secret key, so run it on the computer that holds it. The run leaves the disk \
-as it was.",
+For a backup of a folder every pack is read and every file is compared with its SHA-256. When files were unreadable at the time \
+of the backup, they are named and the command ends with code 3.\n\n\
+With --restore-test the backup really goes back, into a scratch copy that is counted and removed: for \
+postgres, mysql, mariadb and mongodb into a new database azdrive_test_<time> on the server of --host \
+and --user, for sqlite into a file, for redis into a server of its own on a socket, for a folder into \
+a folder. The files and the redis server are in the state folder of this computer. Every table is read \
+to its end. A backup that goes back empty is a failure too (code 65).\n\n\
+The SQL of a backup runs with the rights of the database user, so the test wants a user that reaches scratch databases only, and refuses \
+one that reaches more: for postgres CREATE ROLE tester LOGIN CREATEDB, for mysql and mariadb GRANT ALL ON `azdrive\\_test\\_%`.* TO tester. \
+--trust-backup lifts this. Events, views, foreign keys into other databases and statements for the whole server (its replication, \
+its settings) are left out of the scratch copy of a mysql dump, and the command says how many.\n\n\
+Opening needs the secret key, so run it on the computer that holds it.",
         flags: &[
+            FlagSpec {
+                long: "restore-test",
+                short: None,
+                value: None,
+                help: "put the backup back into a scratch copy, count what came back, and remove the copy",
+            },
+            FlagSpec {
+                long: "trust-backup",
+                short: None,
+                value: None,
+                help: "restore test: run it as a user that reaches other databases too; the SQL in the backup then has all rights of that user",
+            },
+            FlagSpec {
+                long: "host",
+                short: None,
+                value: Some("HOST"),
+                help: "restore test: the database server; default what the tool and its environment say",
+            },
+            FlagSpec {
+                long: "port",
+                short: None,
+                value: Some("PORT"),
+                help: "restore test: the port of the database server",
+            },
+            FlagSpec {
+                long: "user",
+                short: None,
+                value: Some("USER"),
+                help: "restore test: the database user",
+            },
+            FlagSpec {
+                long: "password-file",
+                short: None,
+                value: Some("FILE"),
+                help: "restore test: a file (mode 0600) with the password of the user",
+            },
             FlagSpec {
                 long: "secret-file",
                 short: None,
@@ -547,14 +641,17 @@ as it was.",
                 help: "the remote folder of all backups; default backups",
             },
         ],
-        examples: &["azdrive backup verify web1-3f9a2c-postgres-shop --secret-file backups.key"],
+        examples: &[
+            "azdrive backup verify web1-3f9a2c-postgres-shop --secret-file backups.key",
+            "azdrive backup verify web1-3f9a2c-postgres-shop --restore-test --host 127.0.0.1 --user tester --password-file pg.pw --secret-file backups.key",
+        ],
     },
     CommandSpec {
         name: "restore db",
         summary: "put a database backup into a new database or file",
         usage: "restore db <engine> <backup> --to <name|path> [--secret-file FILE] [--overwrite-confirm NAME]",
         details: "Opens the backup with the owner's secret key and gives it to the restore tool of the \
-engine: pg_restore for postgres, mysql for mysql and mariadb, sqlite3 for an SQL dump of sqlite. A \
+engine: pg_restore for postgres, mysql for mysql and mariadb, mongorestore for mongodb, sqlite3 for an SQL dump of sqlite. A \
 sqlite file and a redis dump.rdb are written as files. <backup> is an object name ending in .azb, or \
 a set name for its newest backup.\n\n\
 The backup is read and checked first (every chunk opened, the SHA-256 compared). Only a backup that \
@@ -565,15 +662,17 @@ into a new database or new file only. A log beside a sqlite target that holds so
 stop the program and move the log away, or sqlite plays it into the restored file. A database this command made is left as it is when the tool \
 fails, and the message says so.\n\n\
 Restoring needs the secret key, which belongs on the owner's computer and stays off the backup \
-host. A mysql dump of every database is restored with --one-database, so only the statements of \
-the database named by --to are applied. For mongodb, read the backup with azdrive get BACKUP - \
---secret-file FILE and pipe it to mongorestore --archive.",
+host. From a mysql dump of several databases only the statements of the database named by --to are applied, and statements \
+for the whole server (its replication, its settings) are left out. The SQL of a dump runs with the rights of --user: \
+a forged one reaches every database that this user reaches, so after a break-in restore with a user that has the new database only. A mongodb backup goes back with mongorestore, and mongosh \
+answers whether the database is there; a backup of one database takes the name of --to, and from one \
+of several databases the one with that name is taken.",
         flags: &[
             FlagSpec {
                 long: "to",
                 short: None,
                 value: Some("NAME|PATH"),
-                help: "where it goes: a new database (postgres, mysql), or the path of a new file (sqlite, redis)",
+                help: "where it goes: a new database (postgres, mysql, mongodb), or the path of a new file (sqlite, redis)",
             },
             FlagSpec {
                 long: "overwrite-confirm",
@@ -631,6 +730,70 @@ the database named by --to are applied. For mongodb, read the backup with azdriv
         ],
     },
     CommandSpec {
+        name: "restore dir",
+        summary: "make a folder again from a folder backup",
+        usage: "restore dir <set|object> --to PATH [--at TIME] [--force] [--setuid] [--secret-file FILE]",
+        details: "Makes the folder of a backup of azdrive backup dir. With the name of a set it takes the \
+newest backup, and with --at the newest one made at or before that time. --to says where the folder goes. When it is missing, the command \
+says where the folder was and stops: everyone who holds the public key can make a backup, so that path is yours to confirm.\n\n\
+The folder is made beside the target under another name. Every file is compared with its SHA-256, and \
+then the finished folder is renamed. A restore that fails (a damaged backup, a full disk) removes its \
+own half and leaves the target as it was.\n\n\
+A target that is there is refused with exit 73. With --force the old folder is renamed to \
+<name>.before-<time> and stays beside the new one until you remove it.\n\n\
+Links, modes and times come back. The owners and groups come back by their names when root restores; for every other user the \
+files belong to that user, and the command says how many. A program loses its set-user-id and set-group-id bits, and keeps them with --setuid. Restoring needs the secret key, which \
+belongs on the owner's computer.",
+        flags: &[
+            FlagSpec {
+                long: "at",
+                short: None,
+                value: Some("TIME"),
+                help: "the newest backup made at or before this time, in UTC: 2026-12-21 (the end of the day) or 2026-12-21T14:30",
+            },
+            FlagSpec {
+                long: "to",
+                short: None,
+                value: Some("PATH"),
+                help: "the folder to make",
+            },
+            FlagSpec {
+                long: "force",
+                short: None,
+                value: None,
+                help: "take the place of a folder that is there; the old one is renamed and kept",
+            },
+            FlagSpec {
+                long: "setuid",
+                short: None,
+                value: None,
+                help: "keep the set-user-id and set-group-id bits of programs, for a backup you trust",
+            },
+            FlagSpec {
+                long: "secret-file",
+                short: None,
+                value: Some("FILE"),
+                help: "the secret key that opens the backup (a file written by azdrive keygen)",
+            },
+            FlagSpec {
+                long: "folder",
+                short: None,
+                value: Some("DIR"),
+                help: "the remote folder of all backups; default backups",
+            },
+            FlagSpec {
+                long: "dry-run",
+                short: None,
+                value: None,
+                help: "say which backup would go where, and leave everything as it is",
+            },
+        ],
+        examples: &[
+            "azdrive restore dir web1-3f9a2c-dir-www --to /srv/www-restored --secret-file backups.key",
+            "azdrive restore dir web1-3f9a2c-dir-www --at 2026-12-20 --to /srv/www --force --secret-file backups.key",
+        ],
+    },
+    CommandSpec {
         name: "backup detect",
         summary: "show the databases of this computer and the lines that back them up",
         usage: "backup detect [--scan DIR]",
@@ -655,7 +818,7 @@ links and stops after 200000 files.",
         summary: "run a saved backup job",
         usage: "backup run <job>",
         details: "Runs the job file <config folder>/jobs/<job>.job. The file holds one argument \
-per line, starting with backup db or backup command, for example the lines backup, db, postgres, \
+per line, starting with backup db, backup dir or backup command, for example the lines backup, db, postgres, \
 shop. A line that starts with # is a comment. Only the owner may write the file, because it \
 says what runs. This is what the scheduler entries of azdrive hook run.",
         flags: &[],
@@ -688,7 +851,7 @@ loginctl enable-linger USER.",
         examples: &[
             "azdrive hook install nightly --at 03:15 -- backup db postgres shop --keep-daily 7 --keep-weekly 4",
             "sudo azdrive hook install nightly --run-as postgres --yes -- backup db postgres shop",
-            "azdrive hook install www --every week --on sun --user --yes -- backup command --set www -- tar -C /srv/www -c .",
+            "azdrive hook install www --every week --on sun --user --yes -- backup dir /srv/www --exclude '*.log'",
         ],
     },
     CommandSpec {
@@ -1035,7 +1198,10 @@ pub static GROUPS: &[(&str, &[&str])] = &[
     ("Files and streams", &["put", "get", "ls", "rm"]),
     (
         "Backups",
-        &["backup db", "backup command", "backup status", "backup list", "backup prune", "backup verify", "backup run", "backup detect", "restore db"],
+        &[
+            "backup db", "backup dir", "backup command", "backup status", "backup list", "backup prune", "backup verify", "backup run", "backup detect", "restore db",
+            "restore dir",
+        ],
     ),
     ("Schedules", &["hook install", "hook status", "hook uninstall", "hook print"]),
     ("Login and keys", &["login", "logout", "whoami", "keygen"]),

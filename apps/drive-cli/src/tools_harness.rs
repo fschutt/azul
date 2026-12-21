@@ -62,6 +62,9 @@ pub type Effect = Arc<dyn Fn(&ProcSpec) + Send + Sync>;
 /// The exit status of a start, from its arguments.
 pub type CodeWhen = Arc<dyn Fn(&ProcSpec) -> i32 + Send + Sync>;
 
+/// What a start prints, from its arguments.
+pub type StdoutWhen = Arc<dyn Fn(&ProcSpec) -> Option<Vec<u8>> + Send + Sync>;
+
 /// What a pretend program does when it is started.
 #[derive(Clone, Default)]
 pub struct Program {
@@ -73,6 +76,8 @@ pub struct Program {
     pub version: String,
     /// Runs when the program is started, with what it was started with: a tool that writes a file.
     pub effect: Option<Effect>,
+    /// What it prints for a start, when it depends on the arguments; `None` prints `stdout`.
+    pub stdout_when: Option<StdoutWhen>,
     /// The exit status for a start, when it depends on the arguments (`crontab -l` and `crontab FILE`).
     pub code_when: Option<CodeWhen>,
 }
@@ -188,7 +193,10 @@ impl Runner for FakeRunner {
     }
 
     fn capture(&self, spec: &ProcSpec) -> io::Result<Captured> {
-        let program = self.program(spec)?;
+        let mut program = self.program(spec)?;
+        if let Some(text) = program.stdout_when.as_ref().and_then(|f| f(spec)) {
+            program.stdout = text;
+        }
         if spec.args == ["--version"] {
             return Ok(Captured {
                 exit: ExitInfo {

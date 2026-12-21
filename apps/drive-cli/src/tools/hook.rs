@@ -788,10 +788,10 @@ fn is_file_flag(arg: &str) -> Option<(&str, Option<&str>)> {
 /// The arguments after `--` of an install: a backup command, with absolute paths for files.
 fn check_job_args(words_of_job: &[String]) -> Result<(), Failure> {
     let ok = words_of_job.first().map(String::as_str) == Some("backup")
-        && matches!(words_of_job.get(1).map(String::as_str), Some("db" | "command" | "prune" | "verify"));
+        && matches!(words_of_job.get(1).map(String::as_str), Some("db" | "dir" | "command" | "prune" | "verify"));
     if !ok {
         return Err(Failure::usage(
-            "the job after -- starts with backup db, backup command, backup prune or backup verify, for example: -- backup db postgres shop --keep-daily 7",
+            "the job after -- starts with backup db, backup dir, backup command, backup prune or backup verify, for example: -- backup db postgres shop --keep-daily 7",
         ));
     }
     let absolute = |flag: &str, value: &str| -> Result<(), Failure> {
@@ -824,12 +824,19 @@ fn check_job_args(words_of_job: &[String]) -> Result<(), Failure> {
     let command = match what {
         Some("db") => spec::find("backup db"),
         Some("command") => spec::find("backup command"),
+        Some("dir") => spec::find("backup dir"),
         _ => None,
     };
     let Some(command) = command else {
         return Ok(());
     };
     let parsed = args::parse(command, words_of_job.get(2..).unwrap_or(&[]))?;
+    if what == Some("dir") {
+        return match parsed.positionals.as_slice() {
+            [path] => absolute("backup dir", path),
+            _ => Err(Failure::usage("backup dir takes one folder, for example: -- backup dir /srv/www --keep-daily 7")),
+        };
+    }
     if what == Some("command") {
         return engines::check_command(&parsed.rest);
     }

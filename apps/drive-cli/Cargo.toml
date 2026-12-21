@@ -42,6 +42,10 @@ anyhow = { version = "1", optional = true }
 # The OS folders azul's own FilePath returns (the data root here is the one the apps write).
 dirs = { version = "6", optional = true }
 
+# The flags of `open` for `azdrive backup dir` (O_NOFOLLOW, O_NONBLOCK): constants only. It is in Cargo.lock already.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # The tests of the cloud verbs are a TEST build: their transport reaches the servers on this computer
 # (`azul_storage::trust::test_build`); a shipped `azdrive` sends to Azlin hosts only. `testing::TempDir` too.

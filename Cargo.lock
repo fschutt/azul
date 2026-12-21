@@ -1345,6 +1345,7 @@ dependencies = [
  "azlin-tls",
  "azul-core",
  "dirs 6.0.0",
+ "libc",
  "serde",
  "serde_json",
  "ureq",
