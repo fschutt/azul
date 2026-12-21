@@ -324,7 +324,7 @@ git clone azlin::drive://d_1234 my-index
 git clone azlin::folder:///srv/bucket my-index
 ```
 
-To fetch history into an existing repository, add the drive as a remote:
+To fetch history into an existing SHA-256 repository (`git init --object-format=sha256`), add the drive as a remote:
 
 ```bash
 git remote add drive azlin::drive://d_1234
