@@ -621,7 +621,16 @@ fn first_contact(node: &Node) -> Result<String, String> {
         .map_err(|e| format!("ssh: {e}"))?;
     let stderr = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {
-        return Err(ssh_kex::failure(&node.login, &stderr));
+        let mut why = ssh_kex::failure(&node.login, &stderr);
+        if let (Some(pins), true) = (&node.pins, stderr.contains("Host key verification failed")) {
+            why.push_str(&format!(
+                "\nThe key that was confirmed for this machine is in {0}. When the machine was set up again, take the old one out: ssh-keygen -f '{0}' -R '[{1}]:{2}'",
+                pins.display(),
+                node.login.rsplit('@').next().unwrap_or_default(),
+                node.port
+            ));
+        }
+        return Err(why);
     }
     if let Some(line) = ssh_kex::classical_line(&node.name, ssh_kex::negotiated(&stderr).as_deref()) {
         eprintln!("AzCI: {line}");
@@ -739,22 +748,23 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     crate::update_record::check(&program)?;
 
     eprintln!("[2/4] copying {} to ~/.local/bin/azci ({os} {cpu})", binary.display());
-    let file = fs::File::open(&binary).map_err(|e| format!("{}: {e}", binary.display()))?;
-    // written beside it and renamed: a running AzCI can be replaced
-    let script = format!(
-        "set -e; mkdir -p ~/.local/bin; cat > ~/.local/bin/azci.new; {}; mv ~/.local/bin/azci.new ~/.local/bin/azci",
-        crate::update::mode_like_script("~/.local/bin/azci", "~/.local/bin/azci.new")
-    );
-    output(node.ssh(&script).stdin(file))?;
+    // written beside it, checked and renamed: a running AzCI can be replaced, and a copy that was cut off never is the program
+    let kept = crate::update::place(&node, &program)?;
+    let undo = |why: String| if kept { crate::update::put_back(&node, why) } else { why };
 
     eprintln!("[3/4] Wasmer on the node");
     // from the tool store of this machine; else the node fetches one itself
-    if !runtime::give(&node, store, os, cpu)? && forward_to_stderr(&node, &["__setup".to_string()])? != 0 {
-        return Err("the start of Wasmer failed on the node".to_string());
-    }
+    let wasmer = || -> Result<(), String> {
+        if !runtime::give(&node, store, os, cpu)? && forward_to_stderr(&node, &["__setup".to_string()])? != 0 {
+            return Err("the start of Wasmer failed on the node".to_string());
+        }
+        Ok(())
+    };
+    wasmer().map_err(undo)?;
 
     eprintln!("[4/4] a smoke job");
-    smoke(store, &node)?;
+    smoke(store, &node).map_err(undo)?;
+    crate::update::prove(&node);
     eprintln!("{}", kvm_line(&node.name, facts(&node).as_deref()));
 
     let nodes = store.root.join("nodes");

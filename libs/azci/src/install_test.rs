@@ -382,9 +382,24 @@ fn transport_fleet_covers_current_updated_busy_bad_sha_and_smoke_rollback() {
         Ok(ok(facts)),
         Ok(ok("0\n")),
         Ok(ok(format!("{}  azci\n", program.sha384))),
+        Ok(fail(1, "")), // no unfinished install
     ]);
     let fleet = TransportFleet::new(&ssh, &store, known_hosts.clone());
     assert!(matches!(update::update_node(&fleet, "box1", &programs, false), UpdateOutcome::Current(_)));
+
+    // 1b. the program is there and never passed its smoke job, which fails: the kept one goes back
+    let (ssh, state) = ScriptedSsh::new(vec![
+        Ok(ok(facts)),
+        Ok(ok("0\n")),
+        Ok(ok(format!("{}  azci\n", program.sha384))),
+        Ok(ok("")),
+        Ok(fail(1, "boom")), // smoke
+        Ok(ok("")), // restore
+    ]);
+    let fleet = TransportFleet::new(&ssh, &store, known_hosts.clone());
+    let outcome = update::update_node(&fleet, "box1", &programs, false);
+    assert!(matches!(outcome, UpdateOutcome::Failed(ref msg) if msg.contains("old program is back")), "{outcome:?}");
+    assert!(state.lock().unwrap().runs.last().unwrap().contains("mv -f azci.prev azci"));
 
     // 2. Updated
     let (ssh, state) = ScriptedSsh::new(vec![
@@ -398,6 +413,7 @@ fn transport_fleet_covers_current_updated_busy_bad_sha_and_smoke_rollback() {
         Ok(ok("")), // swap
         Ok(ok(format!("{}  azci\n", program.sha384))),
         Ok(ok("hello from AzCI\n")), // smoke
+        Ok(ok("")), // the mark of the install goes
         Ok(ok(facts_after)),
     ]);
     let fleet = TransportFleet::new(&ssh, &store, known_hosts.clone());
@@ -595,6 +611,60 @@ fn an_install_over_a_working_node_puts_the_old_program_back_when_the_new_one_fai
     assert_eq!(failed.code, "store-check");
     assert!(failed.message.contains("chmod 700 ~/.azlin") && failed.message.contains("stays in place"), "{}", failed.message);
     assert!(!store_root.join("nodes/box1").exists());
+}
+
+/// The real script in a home of its own, with small shell scripts as the programs.
+#[cfg(unix)]
+#[test]
+fn an_install_that_lost_its_answer_keeps_the_program_that_worked() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = scratch("script-home");
+    let bin = home.join(".local/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let program = |text: &str| format!("#!/bin/sh\n# {text}\nexit 0\n");
+    let run = |script: &str| {
+        let out = std::process::Command::new("sh").arg("-c").arg(script).env("HOME", &*home).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let install = |text: &str| {
+        let stage = home.join("stage");
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("azci"), program(text)).unwrap();
+        let sha = replicate::sha384_of(&stage.join("azci")).unwrap();
+        run(&install_binary_script(stage.to_str().unwrap(), sha.trim_start_matches("sha384:")))
+    };
+    let there = |name: &str| fs::read_to_string(bin.join(name)).unwrap_or_default();
+
+    // the first install has nothing to keep
+    let (good, said) = install("one");
+    assert!(good && said.contains("AZ-STATE=changed") && !said.contains("AZ-PREV"), "{said}");
+    assert!(run(&update::proven_script()).0 && !bin.join("azci.unproven").exists());
+    // the second one keeps the first; its answer is lost, so nobody ends it
+    let (good, said) = install("two");
+    assert!(good && said.contains("AZ-PREV=yes"), "{said}");
+    assert_eq!((there("azci"), there("azci.prev")), (program("two"), program("one")));
+    // the same again says that there is something to go back to, and so does a third program: it does not take the place of the first
+    let (good, said) = install("two");
+    assert!(good && said.contains("AZ-PREV=yes") && said.contains("AZ-STATE=unchanged"), "{said}");
+    let (good, said) = install("three");
+    assert!(good && said.contains("AZ-PREV=yes"), "{said}");
+    assert_eq!((there("azci"), there("azci.prev")), (program("three"), program("one")));
+    assert!(run(&update::restore_script()).0);
+    assert_eq!((there("azci"), bin.join("azci.unproven").exists()), (program("one"), false));
+    // a program that passed its smoke job is the one to keep
+    install("four");
+    assert!(run(&update::proven_script()).0);
+    install("five");
+    assert_eq!((there("azci"), there("azci.prev")), (program("five"), program("four")));
+    assert_eq!(fs::metadata(bin.join("azci")).unwrap().permissions().mode() & 0o111, 0o111);
+    // a new program that refuses the folders replaces nothing
+    let stage = home.join("stage");
+    fs::create_dir_all(&stage).unwrap();
+    fs::write(stage.join("azci"), "#!/bin/sh\necho chmod 700 x\nexit 1\n").unwrap();
+    let sha = replicate::sha384_of(&stage.join("azci")).unwrap();
+    let (good, said) = run(&install_binary_script(stage.to_str().unwrap(), sha.trim_start_matches("sha384:")));
+    assert!(!good && said.contains("chmod 700 x") && said.contains("AZ-ERROR=store-check"), "{said}");
+    assert_eq!((there("azci"), bin.join("azci.new").exists()), (program("five"), false));
 }
 
 #[test]

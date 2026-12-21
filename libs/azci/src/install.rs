@@ -368,7 +368,9 @@ fn stage_dir(ssh: &dyn SshTransport, target: &Target) -> Result<String, Failure>
     if !ssh::valid_remote_path(&stage) {
         return Err(Failure::failed("stage", "generated stage path is invalid"));
     }
-    let out = ssh.run(target, &format!("set -eu\nmkdir -m 0700 {}\n", sh_quote(&stage)), SCRIPT_TIMEOUT).map_err(|w| failure_of_ssh(&w))?;
+    // a connection that dropped before may have left one: those older than a day go
+    let old = "find /tmp -maxdepth 1 -type d -name 'azlin-stage.azci-*' -user \"$(id -un)\" -mtime +0 -exec rm -rf {} + 2>/dev/null || :";
+    let out = ssh.run(target, &format!("set -eu\n{old}\nmkdir -m 0700 {}\n", sh_quote(&stage)), SCRIPT_TIMEOUT).map_err(|w| failure_of_ssh(&w))?;
     if out.code != 0 {
         return Err(script_failure(&out, "creating stage folder"));
     }
@@ -392,6 +394,7 @@ fn install_binary_script(stage: &str, want_sha384: &str) -> String {
          if [ \"$GOT\" != \"$WANT\" ]; then echo 'AZ-ERROR=checksum' >&2; exit 41; fi\n\
          mkdir -p {THERE_DIR}\n\
          if [ -f {THERE_BIN} ] && cmp -s \"$STAGE/azci\" {THERE_BIN}; then\n\
+           if ( {unproven} ); then echo 'AZ-PREV=yes'; fi\n\
            echo 'AZ-STATE=unchanged'\n\
          else\n\
            cp \"$STAGE/azci\" {THERE_BIN}.new\n\
@@ -403,20 +406,21 @@ fn install_binary_script(stage: &str, want_sha384: &str) -> String {
                echo 'AZ-ERROR=store-check' >&2\n\
                exit 42\n\
              fi\n\
-             ln -f {THERE_BIN} {THERE_BIN}.prev\n\
-             echo 'AZ-PREV=yes'\n\
            fi\n\
-           mv -f {THERE_BIN}.new {THERE_BIN}\n\
+           ( {swap} )\n\
+           if ( {unproven} ); then echo 'AZ-PREV=yes'; fi\n\
            echo 'AZ-STATE=changed'\n\
          fi\n",
         stage_q = sh_quote(stage),
         want_q = sh_quote(want_sha384),
+        swap = update::swap_script(),
+        unproven = update::unproven_script(),
     )
 }
 
 /// Puts the program back that was there before this install, and says in the failure whether that worked.
 fn put_back(ssh: &dyn SshTransport, target: &Target, mut why: Failure) -> Failure {
-    let restored = match ssh.run(target, &format!("set -e; cd {THERE_DIR}; mv -f azci.prev azci\n"), SCRIPT_TIMEOUT) {
+    let restored = match ssh.run(target, &format!("{}\n", update::restore_script()), SCRIPT_TIMEOUT) {
         Ok(out) if out.code == 0 => Ok(()),
         Ok(out) => Err(format!("exit {}: {}", out.code, out.stderr.trim().chars().take(200).collect::<String>())),
         Err(words) => Err(describe_ssh(&words)),
@@ -573,7 +577,9 @@ pub fn run_in_process(
     }
     let installed = ssh.run(&target, &install_binary_script(&stage, &program.sha384), SCRIPT_TIMEOUT).map_err(|w| {
         cleanup_stage(ssh, &target, &stage);
-        failure_of_ssh(&w)
+        let mut why = failure_of_ssh(&w);
+        why.message = format!("{}. The machine may run the new program already: install again, the old one goes back when the new one does not work", why.message);
+        why
     })?;
     if installed.code != 0 {
         return Err(script_failure(&installed, "installing the program"));
@@ -589,7 +595,7 @@ pub fn run_in_process(
     on(&Event::step(4, "a smoke job".to_string()));
     run_smoke(ssh, &target).map_err(&undo)?;
     let facts = ssh
-        .run(&target, &format!("{THERE_BIN} __facts\n"), SCRIPT_TIMEOUT)
+        .run(&target, &format!("{}\n{THERE_BIN} __facts\n", update::proven_script()), SCRIPT_TIMEOUT)
         .ok()
         .filter(|out| out.code == 0)
         .map(|out| out.stdout);
@@ -733,11 +739,19 @@ impl update::Fleet for TransportFleet<'_> {
     }
 
     fn swap(&self, name: &str) -> Result<(), String> {
-        self.run_ok(name, &format!("set -e; cd {THERE_DIR}; ln -f azci azci.prev; mv -f azci.new azci\n"), "replacing the program").map(|_| ())
+        self.run_ok(name, &format!("{}\n", update::swap_script()), "replacing the program").map(|_| ())
+    }
+
+    fn unproven(&self, name: &str) -> bool {
+        self.run_ok(name, &format!("{}\n", update::unproven_script()), "looking for an unfinished install").is_ok()
+    }
+
+    fn proven(&self, name: &str) {
+        let _ = self.run_ok(name, &format!("{}\n", update::proven_script()), "ending the install");
     }
 
     fn restore(&self, name: &str) -> Result<(), String> {
-        self.run_ok(name, &format!("set -e; cd {THERE_DIR}; mv -f azci.prev azci\n"), "putting the old program back").map(|_| ())
+        self.run_ok(name, &format!("{}\n", update::restore_script()), "putting the old program back").map(|_| ())
     }
 
     fn discard(&self, name: &str) {

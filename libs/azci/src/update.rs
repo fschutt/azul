@@ -679,6 +679,12 @@ pub trait Fleet {
     fn sent(&self, name: &str, sha384: &str);
     /// The job of `node add` that prints a line, with the program there.
     fn smoke(&self, name: &str) -> Result<(), String>;
+    /// Whether the program there never passed its smoke job ([`UNPROVEN`]): the answer to its install was lost, or the old one could not go back.
+    fn unproven(&self, _name: &str) -> bool {
+        false
+    }
+    /// The program there passed its smoke job.
+    fn proven(&self, _name: &str) {}
     /// The check of the folders that the new program makes at its start (`azci.new __store-check`), before the rename: the lines of its
     /// refusals, each with its chmod command, as the error.
     fn store_check(&self, name: &str) -> Result<(), String>;
@@ -752,7 +758,22 @@ pub fn update_node(
         Some(busy) => return refused(busy, name),
         None => return Outcome::Failed("cannot tell whether a job runs there".to_string()),
     }
+    let put_back = |why: String| match fleet.restore(name) {
+        Ok(()) => format!("{why}; the old program is back"),
+        Err(e) => format!("{why}; and the old program could not be put back: {e}"),
+    };
+    // the node's own text already begins with it: say it once
+    let smoke_failed = |why: String| if why.starts_with("the smoke job failed") { why } else { format!("the smoke job failed: {why}") };
     if fleet.digest(name).as_deref() == Some(program.sha384.as_str()) {
+        if fleet.unproven(name) {
+            if dry_run {
+                return Outcome::Planned(vec!["the program there is this one, and no smoke job passed with it yet: run one; the old program goes back if it fails".to_string()]);
+            }
+            if let Err(why) = fleet.smoke(name) {
+                return Outcome::Failed(put_back(smoke_failed(why)));
+            }
+            fleet.proven(name);
+        }
         fleet.sent(name, &program.sha384);
         return Outcome::Current(format!(
             "the program there is {} already (sha384 {})",
@@ -803,18 +824,13 @@ pub fn update_node(
         fleet.discard(name);
         return Outcome::Failed(why);
     }
-    let put_back = |why: String| match fleet.restore(name) {
-        Ok(()) => format!("{why}; the old program is back"),
-        Err(e) => format!("{why}; and the old program could not be put back: {e}"),
-    };
     if fleet.digest(name).as_deref() != Some(program.sha384.as_str()) {
         return Outcome::Failed(put_back("the program there is not the one that was sent".to_string()));
     }
     if let Err(why) = fleet.smoke(name) {
-        // the node's own text already begins with it: say it once
-        let why = if why.starts_with("the smoke job failed") { why } else { format!("the smoke job failed: {why}") };
-        return Outcome::Failed(put_back(why));
+        return Outcome::Failed(put_back(smoke_failed(why)));
     }
+    fleet.proven(name);
     fleet.sent(name, &program.sha384);
     let after = fleet.facts(name).map(|text| parse_reported(&text)).unwrap_or_default();
     let now_runs = if after.azci.is_empty() { format!("sha384 {}", id12(&program.sha384)) } else { after.azci.clone() };
@@ -849,6 +865,88 @@ pub fn mode_like_script(old: &str, new: &str) -> String {
         "m=$(stat -c %a {old} 2>/dev/null || stat -f %Lp {old} 2>/dev/null || echo 755); m=$(printf %s \"$m\" | tail -c 3); \
          n=$((0$m)); n=$((n | ((n & 0444) >> 2) | 0100)); chmod \"$(printf %o \"$n\")\" {new}"
     )
+}
+
+/// The mark beside the program on a node from the moment it is replaced until its smoke job passed. An install whose answer was lost leaves it, and
+/// the next one knows that `azci.prev` is the program that worked.
+const UNPROVEN: &str = "azci.unproven";
+
+/// The script that puts `azci.new` in the place of the program, in the folder of both. The program that worked last is kept as `azci.prev`: one that
+/// never passed its smoke job does not take that place.
+pub(crate) fn swap_script() -> String {
+    format!(
+        "set -e; cd {THERE_DIR}; if [ -f azci ] && ! {{ [ -f {UNPROVEN} ] && [ -f azci.prev ]; }}; then ln -f azci azci.prev; fi; : > {UNPROVEN}; mv -f azci.new azci"
+    )
+}
+
+/// The script that puts the kept program back.
+pub(crate) fn restore_script() -> String {
+    format!("set -e; cd {THERE_DIR}; mv -f azci.prev azci; rm -f {UNPROVEN}")
+}
+
+/// The script that says that the program there passed its smoke job.
+pub(crate) fn proven_script() -> String {
+    format!("rm -f {THERE_DIR}/{UNPROVEN}")
+}
+
+/// The script that ends with 0 when the program there never passed its smoke job and an older one is kept.
+pub(crate) fn unproven_script() -> String {
+    format!("cd {THERE_DIR} && [ -f {UNPROVEN} ] && [ -f azci.prev ]")
+}
+
+/// Copies the program to the node as `azci.new` and answers the sha384 that the node made of it.
+pub(crate) fn receive(node: &Node, file: &Path) -> Result<String, String> {
+    let input = fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let out = node
+        .ssh(&receive_script())
+        .stdin(input)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| format!("ssh: {e}"))?;
+    if !out.status.success() {
+        let said: String = String::from_utf8_lossy(&out.stderr).trim().chars().take(200).collect();
+        return Err(format!("copying the program failed ({}): {said}", out.status));
+    }
+    hex_of(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| "the node answered no sha384".to_string())
+}
+
+/// `azci node add` and `azci install --ssh`: the program goes to the node, which checks its digest, and the new program checks the folders there.
+/// Then it takes the place of the old one. Answers whether an old one is kept.
+pub(crate) fn place(node: &Node, program: &Program) -> Result<bool, String> {
+    let discard = |why: String| {
+        let _ = must(&mut node.ssh(&format!("rm -f {THERE_DIR}/azci.new")), "deleting azci.new");
+        why
+    };
+    let sent = receive(node, &program.file).map_err(discard)?;
+    if sent != program.sha384 {
+        return Err(discard(format!(
+            "the copy on the node has the sha384 {}, the file here {}: nothing was replaced",
+            id12(&sent),
+            id12(&program.sha384)
+        )));
+    }
+    let there = node.ssh(&format!("[ ! -f {THERE_DIR}/azci ] || {THERE_DIR}/azci.new __store-check")).stdin(Stdio::null()).output().map_err(|e| format!("ssh: {e}"))?;
+    if !there.status.success() {
+        let said = [&there.stdout, &there.stderr].map(|text| String::from_utf8_lossy(text).trim().to_string()).join("\n");
+        return Err(discard(format!("the folders of the node are refused by the new program, and nothing was replaced:\n{}", said.trim())));
+    }
+    must(&mut node.ssh(&swap_script()), "replacing the program")
+        .map_err(|why| format!("{why}. The node may run the new program already: run the same command again, it takes the old one back when the new one does not work"))?;
+    Ok(node.ssh(&unproven_script()).stdin(Stdio::null()).output().is_ok_and(|out| out.status.success()))
+}
+
+/// Puts the kept program back after a failure, and says in the reason whether that worked.
+pub(crate) fn put_back(node: &Node, why: String) -> String {
+    match must(&mut node.ssh(&restore_script()), "putting the old program back") {
+        Ok(()) => format!("{why}; the old program is back"),
+        Err(e) => format!("{why}; and the old program could not be put back: {e}"),
+    }
+}
+
+/// The smoke job passed.
+pub(crate) fn prove(node: &Node) {
+    let _ = must(&mut node.ssh(&proven_script()), "ending the install");
 }
 
 /// The script that takes the new program from its input into `azci.new` on a node, gives it the mode of the program there, and prints
@@ -898,35 +996,33 @@ impl Fleet for SshFleet<'_> {
     fn send(&self, name: &str, file: &Path) -> Result<String, String> {
         let node = Node::load(self.store, name)?;
         node.check_cli_key()?;
-        let input = fs::File::open(file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let script = receive_script();
-        let out = node
-            .ssh(&script)
-            .stdin(input)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|e| format!("ssh: {e}"))?;
-        if !out.status.success() {
-            let said: String = String::from_utf8_lossy(&out.stderr).trim().chars().take(200).collect();
-            return Err(format!("copying the program failed ({}): {said}", out.status));
+        receive(&node, file)
+    }
+
+    fn unproven(&self, name: &str) -> bool {
+        Node::load(self.store, name).is_ok_and(|node| {
+            node.check_cli_key().is_ok() && node.ssh(&unproven_script()).stdin(Stdio::null()).output().is_ok_and(|out| out.status.success())
+        })
+    }
+
+    fn proven(&self, name: &str) {
+        if let Ok(node) = Node::load(self.store, name) {
+            if node.check_cli_key().is_ok() {
+                prove(&node);
+            }
         }
-        hex_of(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| "the node answered no sha384".to_string())
     }
 
     fn swap(&self, name: &str) -> Result<(), String> {
         let node = Node::load(self.store, name)?;
         node.check_cli_key()?;
-        must(
-            &mut node.ssh(&format!("set -e; cd {THERE_DIR}; ln -f azci azci.prev; mv -f azci.new azci")),
-            "replacing the program",
-        )
+        must(&mut node.ssh(&swap_script()), "replacing the program")
     }
 
     fn restore(&self, name: &str) -> Result<(), String> {
         let node = Node::load(self.store, name)?;
         node.check_cli_key()?;
-        must(&mut node.ssh(&format!("set -e; cd {THERE_DIR}; mv -f azci.prev azci")), "putting the old program back")
+        must(&mut node.ssh(&restore_script()), "putting the old program back")
     }
 
     fn discard(&self, name: &str) {

@@ -14,7 +14,7 @@ import store_held as mod
 HEAD = "azlin-tools-list 1\nnamespace azlin-tools\nserial 1\nissued 1\n"
 OLD = HEAD + "tool awk 1 wasm32-wasix sha384:aaa -\n"
 NEW = OLD + "tool dash 2 wasm32-wasix sha384:bbb -\n"
-INGEST = json.dumps({"tools": [{"name": "dash", "version": "2", "ok": True, "sha256": "ff"}, {"name": "bad", "version": "1", "ok": False}]}).encode()
+INGEST = json.dumps({"tools": [{"name": "dash", "version": "2", "ok": True, "sha256": "ff", "size": 10}, {"name": "bad", "version": "1", "ok": False}]}).encode()
 
 
 def row(name, version, digest):
@@ -87,6 +87,10 @@ class StoreHeldTest(unittest.TestCase):
 
     def test_a_signed_tool_whose_digest_changed_needs_a_build_too(self):
         self.assertEqual(len(mod.untraced(OLD.replace("aaa", "eee"), OLD, {"objects": []})), 1)
+
+    def test_the_record_of_another_build_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "another build"):
+            mod.add({"format": 1, "objects": []}, {"objects": [{**row("dash", "2", "sha384:bbb"), "size": 11}]}, INGEST, "SH4", "vps2", "c" * 40)
 
     def test_a_tool_that_did_not_pass_or_a_bad_commit_is_refused(self):
         for bad in ({"name": "bad", "version": "1"}, {"name": "other"}, {"commit": "abc"}):

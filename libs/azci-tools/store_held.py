@@ -48,6 +48,8 @@ def add(held, listed, ingest_bytes, job, host, commit):
             tool = built.get((o["key"][1], o["key"][2]))
             if tool is None:
                 raise ValueError(f"{o['key'][1]} {o['key'][2]}: ingest.json does not say that it was built and passed its smoke test")
+            if tool["size"] != o["size"]:
+                raise ValueError(f"{o['key'][1]} {o['key'][2]}: ingest.json is of another build, its file has {tool['size']} bytes and the uploaded one {o['size']}")
             o = {**o, "build": {"job": job, "host": host, "commit": commit, "ingest_sha256": ingest, "file_sha256": tool["sha256"]}}
         new.append(o)
     keys = {tuple(o["key"]) for o in new}

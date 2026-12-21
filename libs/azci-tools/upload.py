@@ -404,7 +404,7 @@ def provenance(t, label):
         if not patch["why"] or "\n" in patch["why"]:
             refuse(f"{patch['file']}: why must be one line")
         file = REPO / patch["file"]
-        if not file.is_file():
+        if not file.resolve().is_relative_to(REPO.resolve()) or not file.is_file():
             refuse(f"{patch['file']} is not in this repository")
         if hashlib.sha384(file.read_bytes()).hexdigest() != patch["sha384"]:
             refuse(f"{patch['file']} is not the patch that was applied (its sha384 differs)")
@@ -417,7 +417,7 @@ def provenance(t, label):
         if any(not entry[k] or "\n" in entry[k] for k in ("to", "why")):
             refuse(f"{entry['file']}: to and why must be one line")
         file = REPO / entry["file"]
-        if not file.is_file():
+        if not file.resolve().is_relative_to(REPO.resolve()) or not file.is_file():
             refuse(f"{entry['file']} is not in this repository")
         if hashlib.sha384(file.read_bytes()).hexdigest() != entry["sha384"]:
             refuse(f"{entry['file']} is not the file that was added (its sha384 differs)")
@@ -670,8 +670,9 @@ def export_folder(out, folder):
 
 
 def signed_digests(db):
-    """{object key: digest} of the newest signed tools list that the store holds; empty when it holds none."""
-    held = [r for r in db.run("SELECT version, digest, encoding, chunks FROM tools WHERE name = 'azlin-tools-list' AND target = 'list'") if r[0].isdigit()]
+    """{object key: digest} of the tools list that the Worker serves: the highest serial that has a text and a signature. Empty when there is none."""
+    signatures = {r[0] for r in db.run("SELECT version FROM tools WHERE name = 'azlin-tools-list' AND target = 'list.sig'")}
+    held = [r for r in db.run("SELECT version, digest, encoding, chunks FROM tools WHERE name = 'azlin-tools-list' AND target = 'list'") if r[0].isdigit() and r[0] in signatures]
     if not held:
         return {}
     _, digest, encoding, chunks = max(held, key=lambda r: int(r[0]))

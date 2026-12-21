@@ -562,6 +562,7 @@ struct FakeFleet {
     restore: Result<(), String>,
     smoke: Result<(), String>,
     store_check: Result<(), String>,
+    unproven: bool,
     kept: RefCell<Vec<String>>,
 }
 
@@ -594,6 +595,7 @@ fn fleet() -> FakeFleet {
         restore: Ok(()),
         smoke: Ok(()),
         store_check: Ok(()),
+        unproven: false,
         kept: RefCell::new(Vec::new()),
     }
 }
@@ -639,6 +641,12 @@ impl Fleet for FakeFleet {
         self.log.borrow_mut().push("smoke".to_string());
         self.smoke.clone()
     }
+    fn unproven(&self, _: &str) -> bool {
+        self.unproven
+    }
+    fn proven(&self, _: &str) {
+        self.log.borrow_mut().push("proven".to_string());
+    }
     fn store_check(&self, _: &str) -> Result<(), String> {
         self.log.borrow_mut().push("store_check".to_string());
         self.store_check.clone()
@@ -654,12 +662,27 @@ fn programs(os: &str, arch: &str) -> Result<Program, String> {
 }
 
 #[test]
+fn a_program_that_never_passed_its_smoke_job_runs_it_before_it_is_called_current() {
+    let there = || FakeFleet { digests: RefCell::new(VecDeque::from([Some(new())])), unproven: true, ..fleet() };
+    let node = there();
+    assert!(matches!(update_node(&node, "box", &programs, false), Outcome::Current(_)));
+    assert_eq!(node.said(), ["facts", "running", "digest", "smoke", "proven"]);
+    let node = FakeFleet { smoke: Err("no Wasmer".to_string()), ..there() };
+    let outcome = update_node(&node, "box", &programs, false);
+    assert!(matches!(&outcome, Outcome::Failed(why) if why == "the smoke job failed: no Wasmer; the old program is back"), "{outcome:?}");
+    assert_eq!(node.said().last().unwrap(), "restore");
+    let node = there();
+    assert!(matches!(update_node(&node, "box", &programs, true), Outcome::Planned(_)));
+    assert!(!node.said().contains(&"smoke".to_string()));
+}
+
+#[test]
 fn a_node_is_updated_in_the_order_that_keeps_the_old_program_until_the_end() {
     let fleet = fleet();
     let outcome = update_node(&fleet, "box", &programs, false);
     assert_eq!(
         fleet.said(),
-        ["facts", "running", "digest", "send azci-x86_64-unknown-linux-musl", "running", "store_check", "swap", "digest", "smoke", "facts"]
+        ["facts", "running", "digest", "send azci-x86_64-unknown-linux-musl", "running", "store_check", "swap", "digest", "smoke", "proven", "facts"]
     );
     let Outcome::Updated(line) = &outcome else { panic!("{outcome:?}") };
     assert!(line.starts_with(&format!("{BOX} -> {HERE} (x86_64-unknown-linux-musl, x86-64-v3, sha384 checked before and after")), "{line}");

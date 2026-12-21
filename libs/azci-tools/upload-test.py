@@ -443,6 +443,8 @@ code, said = added_run([good_added])
 check(code == 0, "a tool with an added file of this repository is listed")
 code, said = added_run([{**good_added, "sha384": "ab" * 48}])
 check(code != 0 and "is not the file that was added" in said, "an added file with another sha384 is refused")
+code, said = added_run([{**good_added, "file": "/etc/hosts", "sha384": hashlib.sha384(pathlib.Path("/etc/hosts").read_bytes()).hexdigest()}])
+check(code != 0 and "is not in this repository" in said, "an added file outside the repository is refused")
 code, said = added_run([])
 check(code != 0 and "non-empty list" in said, "an empty list of added files is refused")
 
@@ -483,17 +485,21 @@ sl_store = WORK / "signed.sqlite"
 sl_store.unlink(missing_ok=True)
 rk_store, rk_env = sl_store, {"AZCI_SQLITE": str(sl_store), "AZCI_POLICY": str(identity)}
 rk_upload([("t", "1", rk_tool_one)], [])
-def put_list(serial, digest_of):
+def put_list(serial, digest_of, signed=True):
     text = f"azlin-tools-list 1\nserial {serial}\ntool t 1 wasm32-wasix sha384:{hashlib.sha384(digest_of).hexdigest()} -\n".encode()
     digest = "sha384:" + hashlib.sha384(text).hexdigest()
     db = sqlite3.connect(sl_store)
     db.execute("INSERT INTO tools (name, version, target, digest, size, chunks, file, source, smoke, provenance, env, encoding, stored_size)"
                " VALUES ('azlin-tools-list', ?, 'list', ?, ?, 1, 'l', '', '', '{}', NULL, 'identity', ?)", (str(serial), digest, len(text), len(text)))
     db.execute("INSERT INTO chunks VALUES (?, 0, ?)", (digest, text))
+    if signed:
+        db.execute("INSERT INTO tools (name, version, target, digest, size, chunks, file, source, smoke, provenance, env, encoding, stored_size)"
+                   " VALUES ('azlin-tools-list', ?, 'list.sig', 'sha384:00', 1, 1, 'l', '', '', '{}', NULL, 'identity', 1)", (str(serial),))
     db.commit()
     db.close()
 put_list(9, rk_tool_two)
 put_list(10, rk_tool_one)  # the newest by number, not by text
+put_list(11, rk_tool_two, signed=False)  # an upload that stopped before the signature: no node is served this list
 (RK / "files" / "t-1.wasm").write_bytes(rk_tool_two)
 (RK / "ingest.json").write_text(json.dumps({"tools": [{**tool, "name": "t", "version": "1", "file": "files/t-1.wasm", "sha256": hashlib.sha256(rk_tool_two).hexdigest()}]}))
 run("--dry-run", "--list", str(RK / "list.json"), str(RK), env={"AZCI_POLICY": str(identity)})
