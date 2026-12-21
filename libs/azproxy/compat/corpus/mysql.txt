@@ -4,7 +4,7 @@
 2Ada
 bool(false)
 Ada 80.5 1
-same
+O'Neil same
 bool(false)
 int(1146)
 bool(true)

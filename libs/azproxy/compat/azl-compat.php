@@ -163,9 +163,9 @@ function azl_ereg_match(string $pattern, $string, &$regs, bool $wanted)
 function azl_ereg_replace(string $pattern, $replacement, $string)
 {
     $replacement = is_string($replacement) ? $replacement : chr((int) $replacement & 255);
-    // \0 to \9 are the groups, and nothing else in the text is special: $1 is $1.
-    $fill = static fn (array $match) => preg_replace_callback('/\\\\([0-9])/', static fn (array $ref) => $match[(int) $ref[1]] ?? ((int) $ref[1] < count($match) ? '' : $ref[0]), $replacement);
-    $out = @preg_replace_callback($pattern, $fill, (string) $string);
+    // \0 to \9 are the groups that the pattern has (an empty text for one without a part), and nothing else is special: $1 is $1.
+    $fill = static fn (array $match) => preg_replace_callback('/\\\\([0-9])/', static fn (array $ref) => array_key_exists($ref[1], $match) ? (string) $match[$ref[1]] : $ref[0], $replacement);
+    $out = @preg_replace_callback($pattern, $fill, (string) $string, -1, $count, PREG_UNMATCHED_AS_NULL);
     if ($out === null) {
         trigger_error('ereg_replace(): ' . preg_last_error_msg(), E_USER_WARNING);
         return false;
