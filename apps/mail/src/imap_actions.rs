@@ -472,10 +472,17 @@ fn upload_local_copies(
 /// draft that was sent or saved anew while it was on its way is gone here already, and whoever took it out
 /// could not know of the server's copy: that one goes as soon as it can be named.
 fn let_go_of_filed(store: &MailStore, role: Role, folder: &str, entry: &store::IndexEntry) -> Result<(), SyncError> {
-    if role == Role::Drafts && !entry.message_id.is_empty() && !has_draft(store, entry.uid) {
-        return note_filed_draft(store, &entry.message_id).map_err(|e| SyncError::Storage(e.to_string()));
+    // The number may be a new draft's by now: that one is on no server.
+    let here = sync::read_index(store, folder)?
+        .get(&entry.uid)
+        .is_some_and(|line| line.message_id == entry.message_id);
+    if here {
+        return drop_local(store, folder, &[entry.uid]);
     }
-    drop_local(store, folder, &[entry.uid])
+    if role == Role::Drafts && !entry.message_id.is_empty() {
+        note_filed_draft(store, &entry.message_id).map_err(|e| SyncError::Storage(e.to_string()))?;
+    }
+    Ok(())
 }
 
 /// The file in the local Drafts folder that lists the server's drafts to delete at the next Send/Receive.
@@ -528,11 +535,6 @@ pub fn note_server_delete(store: &MailStore, uid: u32) -> std::io::Result<()> {
     }
     let text = serde_json::to_string(&deletes).map_err(std::io::Error::other)?;
     store.put(&draft_deletes_key(), text.as_bytes())
-}
-
-/// Whether the Drafts folder here has the draft `uid`. One that cannot be read has it: nothing is noted then.
-pub fn has_draft(store: &MailStore, uid: u32) -> bool {
-    sync::read_index(store, Role::Drafts.key().unwrap_or("drafts")).map_or(true, |index| index.contains_key(&uid))
 }
 
 /// A draft that a Send/Receive has filed on the server and not fetched yet was replaced or sent: nothing here
@@ -596,23 +598,24 @@ pub fn apply_draft_deletes(source: &mut dyn MailSource, store: &MailStore) -> Re
         return Ok(0);
     };
     let selected = source.select_rw(&drafts.server_name)?;
-    // What was noted while the server was asked stays.
-    let clear = |store: &MailStore| {
-        let mut left = read_draft_deletes(store)?;
-        left.uids.retain(|uid| !deletes.uids.contains(uid));
-        if left.uids.is_empty() {
-            left.uidvalidity = 0;
-        }
-        let text = serde_json::to_string(&left).map_err(std::io::Error::other)?;
-        store.put(&draft_deletes_key(), text.as_bytes())
-    };
     if deletes.uidvalidity != 0 && deletes.uidvalidity != selected.uidvalidity {
-        clear(store).map_err(storage)?;
+        clear_deleted(store, &deletes).map_err(storage)?;
         return Ok(0);
     }
     source.delete_messages(&deletes.uids)?;
-    clear(store).map_err(storage)?;
+    clear_deleted(store, &deletes).map_err(storage)?;
     Ok(deletes.uids.len() as u64)
+}
+
+/// Takes the drafts of `done` off the list. What was noted while the server was asked stays.
+fn clear_deleted(store: &MailStore, done: &DraftDeletes) -> std::io::Result<()> {
+    let mut left = read_draft_deletes(store)?;
+    left.uids.retain(|uid| !done.uids.contains(uid));
+    if left.uids.is_empty() {
+        left.uidvalidity = 0;
+    }
+    let text = serde_json::to_string(&left).map_err(std::io::Error::other)?;
+    store.put(&draft_deletes_key(), text.as_bytes())
 }
 
 /// Takes the mail written here out of `folder` when the server has the same message (its

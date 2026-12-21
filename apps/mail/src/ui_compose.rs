@@ -59,7 +59,7 @@ use azul_appkit::l10n::{label, t, t_args, t_label, t_phrase, t_text, Arg, Phrase
 
 use crate::{
     account::{self, Account},
-    compose::{self, ComposeFields, ComposeKind, SendDoubt, StartFields},
+    compose::{self, ComposeFields, ComposeKind, DraftNow, SendDoubt, StartFields},
     ids, message,
     recovery::{self, Recovery},
     send,
@@ -586,7 +586,12 @@ pub(crate) fn resend_of(entry: &send::OutboxEntry) -> Option<Resend> {
 fn is_being_written(composes: &[Compose], account_id: &str, uid: Option<u32>, message_id: &str) -> bool {
     uid.is_some()
         && composes.iter().filter(|c| c.account_id == account_id && c.draft_uid.is_some()).any(|c| {
-            c.draft_uid == uid || (!message_id.is_empty() && c.draft_message_id == message_id)
+            // With both IDs known they decide: a local number is used again (`compose::is_same_draft`).
+            if message_id.is_empty() || c.draft_message_id.is_empty() {
+                c.draft_uid == uid
+            } else {
+                c.draft_message_id == message_id
+            }
         })
 }
 
@@ -1294,16 +1299,16 @@ enum ServerDraft {
     Filed(String),
 }
 
-/// The server's copy of the draft `uid`, asked while the draft is still here.
-fn server_draft(job: &OutgoingJob, store: &MailStore, uid: u32) -> ServerDraft {
+/// The server's copy of the draft, asked before the draft is taken out here.
+fn server_draft(job: &OutgoingJob, draft: DraftNow) -> ServerDraft {
     if job.azlin.is_some() || job.account_id == crate::account::LOCAL_ID {
-        ServerDraft::None
-    } else if uid < send::LOCAL_UID_FLOOR {
-        ServerDraft::Uid(uid)
-    } else if job.draft_message_id.is_empty() || crate::imap_actions::has_draft(store, uid) {
-        ServerDraft::None
-    } else {
-        ServerDraft::Filed(job.draft_message_id.clone())
+        return ServerDraft::None;
+    }
+    match draft {
+        DraftNow::Here(uid) if uid < send::LOCAL_UID_FLOOR => ServerDraft::Uid(uid),
+        DraftNow::Away if !job.draft_message_id.is_empty() => ServerDraft::Filed(job.draft_message_id.clone()),
+        // Never saved, or written here and not filed yet.
+        _ => ServerDraft::None,
     }
 }
 
@@ -2098,16 +2103,18 @@ fn read_attachment(file: &AttachedFile) -> Result<send::Attachment, Text> {
     }
 }
 
-/// Takes the draft `uid` out of Drafts: here, on an IMAP account's server with the next Send/Receive,
+/// Takes the draft out of Drafts: here, on an IMAP account's server with the next Send/Receive,
 /// and in an Azlin account's drive, where its key is `on_drive`. What is to go elsewhere is noted first: a
 /// stop in between must not bring the draft back.
-fn remove_draft(job: &OutgoingJob, store: &MailStore, uid: u32, on_drive: Option<&str>) -> std::io::Result<()> {
+fn remove_draft(job: &OutgoingJob, store: &MailStore, draft: DraftNow, on_drive: Option<&str>) -> std::io::Result<()> {
     let on_drive = on_drive.filter(|_| job.azlin.is_some());
     if let Some(key) = on_drive {
         crate::azlin_gone::note(store, key)?;
     }
-    note_server_draft(store, &server_draft(job, store, uid));
-    compose::delete_draft(store, uid)?;
+    note_server_draft(store, &server_draft(job, draft));
+    if let DraftNow::Here(uid) = draft {
+        compose::delete_draft(store, uid)?;
+    }
     if let (Some(context), Some(key)) = (job.azlin.as_ref(), on_drive) {
         use azul_storage::Drive;
         match context.open_drive().and_then(|drive| drive.delete(key).map_err(|e| e.to_string())) {
@@ -2144,7 +2151,28 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
     // An Azlin account's local copy is one Thread's at a time (Send/Receive writes it too).
     let _cache = job.azlin.as_ref().map(|_| crate::azlin_sync::lock_cache());
     // The draft as it is now: Send / Receive may have filed it on the server meanwhile.
-    let draft_uid = compose::current_draft(&store, job.draft_uid, &job.draft_message_id);
+    let draft = match (compose::current_draft(&store, job.draft_uid, &job.draft_message_id), job.step) {
+        (Ok(draft), _) => draft,
+        // The mail goes all the same; its draft stays.
+        (Err(e), OutgoingStep::Send) => {
+            eprintln!("[azmail] the Drafts folder cannot be read: {e}");
+            DraftNow::Never
+        }
+        (Err(e), OutgoingStep::Save) => {
+            return OutgoingDone::Problem(
+                Phrase::new("azmail-compose-draft-not-saved").arg("why", e.to_string()).into(),
+            );
+        }
+        (Err(e), OutgoingStep::Discard) => {
+            return OutgoingDone::Problem(
+                Phrase::new("azmail-compose-draft-not-deleted").arg("why", e.to_string()).into(),
+            );
+        }
+    };
+    let draft_uid = match draft {
+        DraftNow::Here(uid) => Some(uid),
+        DraftNow::Never | DraftNow::Away => None,
+    };
     // The draft this one replaces, in the drive.
     let replaced = job
         .azlin
@@ -2152,8 +2180,7 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
         .and(draft_uid)
         .and_then(|uid| crate::azlin_sync::remote_of(&store, compose::DRAFTS_FOLDER, uid));
     if job.step == OutgoingStep::Discard {
-        let removed = draft_uid.map_or(Ok(()), |uid| remove_draft(job, &store, uid, replaced.as_deref()));
-        return match removed {
+        return match remove_draft(job, &store, draft, replaced.as_deref()) {
             Ok(()) => OutgoingDone::Discarded,
             Err(e) => OutgoingDone::Problem(
                 Phrase::new("azmail-compose-draft-not-deleted").arg("why", e.to_string()).into(),
@@ -2163,7 +2190,7 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
     if job.step == OutgoingStep::Save {
         let mail = compose::draft_mail(&job.fields, attachments);
         let bytes = compose::draft_bytes(&mail, now);
-        let on_server = draft_uid.map_or(ServerDraft::None, |uid| server_draft(job, &store, uid));
+        let on_server = server_draft(job, draft);
         return match compose::save_draft(&job.store_root, draft_uid, &bytes, now) {
             Ok(entry) => {
                 // An IMAP account's draft the server has: its copy goes at the next Send/Receive.
@@ -2231,10 +2258,8 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
     // leaves goes: a stop during the sending must not leave a draft of a mail that goes out by itself.
     let mut kept = || {
         job.recovery.clear();
-        if let Some(uid) = draft_uid {
-            if let Err(e) = remove_draft(job, &store, uid, replaced.as_deref()) {
-                eprintln!("[azmail] the draft of a mail that is sent could not be removed: {e}");
-            }
+        if let Err(e) = remove_draft(job, &store, draft, replaced.as_deref()) {
+            eprintln!("[azmail] the draft of a mail that is sent could not be removed: {e}");
         }
     };
     let status = send::send_again(

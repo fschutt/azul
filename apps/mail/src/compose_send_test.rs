@@ -54,8 +54,10 @@ fn a_draft_the_server_filed_under_its_own_number_is_still_the_same_draft() {
     let bytes = draft_bytes(&draft_mail(&fields("Plan", "See you."), Vec::new()), 1_790_757_720);
     let saved = save_draft(&dir.folder(), None, &bytes, 1_790_757_720).unwrap();
     assert!(!saved.message_id.is_empty());
-    assert_eq!(current_draft(&store, None, &saved.message_id), None, "never saved");
-    assert_eq!(current_draft(&store, Some(saved.uid), &saved.message_id), Some(saved.uid));
+    let now = |uid: Option<u32>, id: &str| current_draft(&store, uid, id).unwrap();
+    assert_eq!(now(None, &saved.message_id), DraftNow::Never);
+    assert_eq!(now(Some(saved.uid), &saved.message_id), DraftNow::Here(saved.uid));
+    assert_eq!(now(Some(saved.uid), "another@example.org"), DraftNow::Away, "the number went to another draft");
     // Send / Receive filed it on the server and took the server's copy, UID 7.
     let on_server = IndexEntry {
         uid: 7,
@@ -64,8 +66,8 @@ fn a_draft_the_server_filed_under_its_own_number_is_still_the_same_draft() {
     store
         .put(&store::index_key(DRAFTS_FOLDER), store::index_to_jsonl(&[on_server]).as_bytes())
         .unwrap();
-    assert_eq!(current_draft(&store, Some(saved.uid), &saved.message_id), Some(7));
-    assert_eq!(current_draft(&store, Some(saved.uid), ""), Some(saved.uid), "nothing to find it by");
+    assert_eq!(now(Some(saved.uid), &saved.message_id), DraftNow::Here(7));
+    assert_eq!(now(Some(saved.uid), ""), DraftNow::Away, "nothing to find it by");
 }
 
 fn recipient(address: &str, state: crate::send::RecipientProgress, reason: &str) -> RecipientState {
