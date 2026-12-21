@@ -8,7 +8,7 @@ The local test cluster runs Storage Server on one computer: storage servers, the
 
 The test cluster is the environment named `dev`. Every `azctl` command works against it with `--env dev`, and AzCtl shows it in the environment switch at the top of the sidebar. A light in the sidebar shows whether it runs. Start brings it up with the shape last chosen on the Local environment page, and Stop ends it.
 
-A start has a shape:
+`dev up` without a shape starts three servers with two disks each. A start can have a shape:
 
 - `single`: one server on the block store, three small disks.
 - `stage0`: one server with twelve disks. Every file splits 4+2 across them, as on the first real server.
@@ -69,7 +69,7 @@ azctl dev stack open-azdrive --profile a
 azctl dev stack open-azdrive --profile b
 ```
 
-Try failures on purpose. Stop a server, add a disk, add a server and watch the data move:
+Add a server and a disk to a cluster of the shape `stage0` or `cluster`, and watch the data move:
 
 ```bash
 azctl dev node add
@@ -83,7 +83,7 @@ Read the log of one server:
 azctl dev logs --node n1
 ```
 
-Stop the cluster and keep its data, or delete everything:
+Stop the cluster, or stop it and delete its data. `dev down` keeps the data until the next start:
 
 ```bash
 azctl dev down

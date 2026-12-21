@@ -26,6 +26,12 @@ export AZCI_TOOLS=./my-tools
 
 ## Use it
 
+Keep the logs of every job on your Drive:
+
+```bash
+azci set storage-location drive:ci-logs
+```
+
 Send the logs and the files of a run to a folder or a drive:
 
 ```bash
@@ -70,9 +76,8 @@ Then put the files on your Drive with `azdrive`.
 
 ## Limits
 
-- Logs stream to this machine by default.
-- A failed run keeps its logs, up to 1 GB for each place.
-- Files over 100 MB in all stay on their node until they are asked for. Fetch them with `azci artifacts` or `azci get`.
+- A log goes to your Drive every 30 seconds while the job runs and once at its end.
+- The log of a passed job stays 10 minutes on this machine, the log of a failed job 7 days.
 
 ## Works with
 

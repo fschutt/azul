@@ -3,7 +3,7 @@
 
 t-1dec27aac1 = Der Befehl heißt <code>azci</code>. Ein Auftrag startet im Hintergrund und gibt seinen Code aus:
 t-42a1b37edb = Dokumentation zu WASM CI - { -azlin }
-t-548614c25c = { -azlin } CI ist die Kommandozeile von <a n="a1">WASM CI</a>. Diese Seite zeigt, wie sich ein Lauf auf Ihre Rechner verteilt und wo Ihre Zugangsdaten bleiben.
+t-f9c97f5ea2 = { -azlin } CI ist die Kommandozeile von <a n="a1">WASM CI</a>. Diese Seite zeigt, wie sich ein Lauf auf Ihre Rechner verteilt.
 t-5854fca0be = Mit einem Befehl installieren
 t-b068142532 = { -azlin } CI ist das Kommandozeilenwerkzeug von WASM CI. Sie starten einen Build oder Testlauf im Terminal, und er läuft auf Ihren eigenen Rechnern.
 t-c37e3b4439 = Ein Auftrag, der mit denselben Dateien, Werkzeugen und derselben Engine bestanden hat, läuft nicht erneut, und seine Zeile sagt <code>unchanged since run CODE</code>. Um Ihre Rechner aufzulisten, geben Sie ein:

@@ -10,7 +10,7 @@ Storage Server turns servers and disks into an encrypted storage cluster managed
 
 Two binaries operate the stack: AzCtl manages the cluster (servers, disks, drives, pricing), while `azdrive` provides the server CLI for file transfers, database backups, schedules, devices, and restores.
 
-Quick start on a backup host using a drive link and credentials generated in AzCtl:
+Quick start on a backup host with the link file and the credentials file of a drive:
 
 ```bash
 azdrive keygen backups
@@ -37,7 +37,8 @@ On macOS, run `shasum -a 256 -c SHA256SUMS`. Kernel configs and ISO package mani
 
 ```bash
 tar -xzf AzCtl-linux-x86_64.tar.gz
-./AzCtl
+sudo install AzCtl /usr/local/bin/azctl
+azctl
 ```
 
 On first launch, AzCtl presents a Setup checklist linking to each configuration screen.
@@ -106,11 +107,9 @@ azctl disks
 Example output (sample data):
 
 ```text
-3 disks, worst first
-NODE  DISK  WAITING  REPLACED  TEMP   HOURS  ERRORS
-n2    sdd   12       31        47 C   30412  4
-n2    sdb   0        2         41 C   30410  0
-n1    sda   0        0         38 C   8760   0
+n2    azlin-data4    UNHEALTHY pending 12     realloc 31     temp 47   hours 30412   io errors 4     at 2026-12-10T08:00:00Z
+n2    azlin-data2    ok       pending 0      realloc 2      temp 41   hours 30410   io errors 0     at 2026-12-10T08:00:00Z
+n1    azlin-data1    ok       pending 0      realloc 0      temp 38   hours 8760    io errors 0     at 2026-12-10T08:00:00Z
 ```
 
 **Capacity.** Pool utilization against alert thresholds, plus a Plan preview for cluster expansion.
@@ -190,8 +189,10 @@ azctl prices show
 Global flags accepted by every subcommand:
 
 - `--env`: Target environment (such as `trial` or `live`).
-- `--dry-run`: Preview paid or destructive operations without applying changes.
 - `--json`: Output machine-readable JSON.
+- `--yes`: Answer confirmations.
+
+Paid and destructive commands also take `--dry-run`, which shows the plan and changes nothing.
 
 ## Data protection
 
@@ -296,7 +297,7 @@ azdrive rm backups/old/ --yes
 
 Object keys starting with `.azlin/` are reserved and rejected.
 
-**Keep rules.** `backup db`, `backup command`, and `backup prune` require at least one retention flag: `--keep-last N`, `--keep-daily N`, `--keep-weekly N`, `--keep-monthly N`, or `--keep-yearly N`. The newest backup is always preserved. Non-backup objects in the prefix are untouched, and `--dry-run` previews deletions.
+**Keep rules.** `backup db`, `backup command`, and `backup prune` take retention flags, and `backup prune` needs at least one: `--keep-last N`, `--keep-daily N`, `--keep-weekly N`, `--keep-monthly N`, or `--keep-yearly N`. The newest backup is always preserved. Non-backup objects in the prefix are untouched, and `--dry-run` previews deletions.
 
 **On the drive.** Deleted files remain in trash for 30 days. Plain drive history is retained for 14 days; encrypted drive file versions are retained for 90 days without counting against quota.
 

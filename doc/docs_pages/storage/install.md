@@ -24,13 +24,14 @@ AzCtl keeps a Setup checklist for each environment. Every line reads its state f
    - Certificates issued, cloud services deployed, DNS records correct.
    - Prices active, payments set up.
    - Alerts reach you, database backups scheduled, restore drill passed.
-   - Optional: vouchers, providers.
+   - Everything encrypted.
+   - Optional: vouchers.
 
    Each line has a short explanation and a button to the screen that does the step. Keep the recovery key of the secrets store in a safe place. AzCtl asks about it before you close the window.
 
 2. Make a system image active. Import it, sign it on this computer and activate it with the approval of a paired phone. See [Updates](/storage/docs/updates).
 
-3. Add the server on the Servers screen with Add a server. The four steps are Details, Costs, Register and start, Check and confirm. In the terminal:
+3. Add the server on the Servers & disks screen with Add a server. The four steps are Details, Costs, Register and start, Check and confirm. In the terminal:
 
    ```bash
    azctl server add --name s1 --dc ams1 --profile <profile> --public-ip <ip> --boot virtual-media

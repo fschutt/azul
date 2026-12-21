@@ -13,17 +13,17 @@ Every run and every refusal goes into the [audit log](/pages/proxy/docs/audit-lo
 ## Set up
 
 1. Start from the Vite app template with the Azlin client, which has a database and sign-in. See [Start a site from a template](/pages/proxy/docs/templates).
-2. In AzWorkspace open the page and choose Backends. Choose Connect and pick the secret that holds the address and password. Choose Check to test it.
+2. In AzWorkspace open Databases, choose Add database, and enter the address without the password. Choose Bind site and enter the host of the page. Choose Rotate secret and enter the password. Choose Check to test it.
 3. Choose Statements. Approve the statements the page uses.
 4. In the app, type the placeholder address `libsql://localhost`.
 
 ```text
-Backends                       shop
+Databases                      shop
 
   alias   kind     secret                   access      last check
   main    libsql   shop-db (team store)      read-only   2 min ago
 
-  [ Connect ]   [ Check ]   [ Rotate ]
+  [ Bind site ]   [ Check ]   [ Rotate secret ]
 ```
 
 ```text
@@ -42,18 +42,18 @@ Statements                     shop
 
 - Approve a new statement before a page version that uses it goes out. A page that sends the admin an [approval](/pages/proxy/docs/approval) lists new and changed statements.
 - Disable a statement with Disable. The page gets a refusal at once.
-- Change the password of the database with Rotate. The page needs no change.
+- Change the password of the database with Rotate secret. The page needs no change.
 - Cap a write statement with Edit limits, for example 20 a minute.
 
 ## Reference
 
-- Backends: alias, kind (`libsql`), secret, access (`read-only` or read and write), last check. Buttons: Connect, Check, Rotate.
+- Databases: alias, kind (`libsql` or `mysql`), secret, access (`read-only` or read and write), last check. Buttons: Bind site, Check, Rotate secret.
 - Statements: name, backend alias, kind (`read` or `write`), table, state (`enabled` or `disabled`), limits. Buttons: Approve, Disable, Edit limits.
 - The rows a statement returns are capped by the site limit in [Limits](/pages/proxy/docs/limits) (Rows a statement returns, at most 500 in the example).
 
 ## Limits
 
-- Only approved statements run. Everything else is refused with the reason `not on the list`.
+- Only approved statements run. Everything else is refused with the reason `AZ_DENIED_UNREGISTERED`.
 - A write statement needs a backend with write access.
 
 ## Works with
@@ -61,7 +61,7 @@ Statements                     shop
 - [Who may visit](/pages/proxy/docs/access): the sign-in mode decides who may call a write statement.
 - [A log that can be checked](/pages/proxy/docs/audit-log): every statement run.
 - [Send a page for approval](/pages/proxy/docs/approval): the admin sees the statements.
-- [AzWorkspace](/pages/proxy/docs/workspace): the Backends and Statements screens.
+- [AzWorkspace](/pages/proxy/docs/workspace): the Databases section with its statements.
 
 ## More
 

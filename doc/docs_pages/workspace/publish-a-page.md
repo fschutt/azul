@@ -8,7 +8,7 @@ Copy the `.sdt` file into the folder `~/.azlin/pages`. Workspace lists the file 
 
 ## Set up
 1. Add a Pages VM. Open Pages, sub-page Pages VMs, press "Add a Pages VM". The form of a server opens with Pages VM chosen. Name it `pages1` and give its address, for example `198.51.100.20`. Confirm its host key as in [Add a server](/apps/workspace/docs/add-a-server).
-2. Install the program: press Install next to AzPageProxy. The sub-page shows the version it runs and how many pages it serves.
+2. Install the program: press Install next to azproxy. The sub-page shows the version it runs and how many pages it serves.
 3. Copy `Site.sdt` into `~/.azlin/pages`.
 4. Open the sub-page Pages and press "Add a page". Type File `Site.sdt` and Name `Company site`. The name is optional; the file name is used when it is empty.
 5. Choose how it is served. For a Proxy page type the Address, for example `www.example.com`, and tick the Pages VMs that serve it. For a Link page paste the share link; it must start with https.
