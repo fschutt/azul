@@ -13,7 +13,7 @@ use std::{
     fmt,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc, OnceLock,
+        Arc, Mutex,
     },
 };
 
@@ -161,7 +161,7 @@ pub struct KeyringGate {
 #[derive(Debug, Default)]
 struct GateState {
     opened: AtomicBool,
-    why: OnceLock<&'static str>,
+    why: Mutex<Option<&'static str>>,
     refused: AtomicUsize,
     admitted: AtomicUsize,
 }
@@ -196,8 +196,17 @@ impl KeyringGate {
         {
             return false;
         }
-        let _ = self.state.why.set(why);
+        *self.state.why.lock().unwrap_or_else(|e| e.into_inner()) = Some(why);
         true
+    }
+
+    /// Closes the gate (on sign-out or session expiry), refusing later keyring operations until
+    /// another explicit action calls [`KeyringGate::open`]. Answers `true` when this call closed
+    /// an open gate and `false` when it was already closed.
+    pub fn close(&self) -> bool {
+        let was_open = self.state.opened.swap(false, Ordering::SeqCst);
+        *self.state.why.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        was_open
     }
 
     /// Whether the gate is open.
@@ -209,7 +218,10 @@ impl KeyringGate {
     /// The action that opened the gate (`None` while it is closed).
     #[must_use]
     pub fn opened_by(&self) -> Option<&'static str> {
-        self.state.why.get().copied()
+        if !self.is_open() {
+            return None;
+        }
+        *self.state.why.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// How many operations the closed gate turned away.
@@ -530,5 +542,32 @@ impl<T: KeyringStore + ?Sized> KeyringStore for Arc<T> {
 
     fn hold(&self, key: &str) -> Result<crate::lock::HeldLock, KeyringError> {
         (**self).hold(key)
+    }
+}
+
+#[cfg(test)]
+mod keyring_gate_tests {
+    use super::*;
+
+    #[test]
+    fn closing_an_open_gate_refuses_operations_and_allows_reopening() {
+        let gate = KeyringGate::closed();
+        assert!(!gate.close(), "already closed");
+        assert!(gate.open("sign in"));
+        assert!(gate.is_open());
+        assert_eq!(gate.opened_by(), Some("sign in"));
+        assert!(gate.admit("get").is_ok());
+        assert_eq!(gate.admitted(), 1);
+
+        assert!(gate.close(), "was open");
+        assert!(!gate.is_open());
+        assert_eq!(gate.opened_by(), None);
+        assert_eq!(gate.admit("get"), Err(KeyringError::Deferred));
+        assert_eq!(gate.refused(), 1);
+
+        assert!(gate.open("sign in again"));
+        assert!(gate.is_open());
+        assert_eq!(gate.opened_by(), Some("sign in again"));
+        assert!(gate.admit("get").is_ok());
     }
 }

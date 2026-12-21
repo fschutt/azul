@@ -236,12 +236,12 @@ fn list(m: &Manager, app: &RefAny) -> Vec<Dom> {
 fn tile(app: &RefAny, preset: &Preset, on: bool) -> Dom {
     let mut inside = vec![pieces::block("font-weight: bold;", pieces::text(preset.name))];
     if preset.api == Api::Native {
-        inside.push(pieces::block("font-size: 11px; color: #2e7d32;", pieces::text(t("azworkspace-choice-native-reason"))));
+        inside.push(pieces::block("font-size: 11px; color: system:success;", pieces::text(t("azworkspace-choice-native-reason"))));
     }
     let boxed = pieces::column(
         &format!(
-            "gap: 2px; padding: 10px 12px; border-radius: 8px; flex: 1 1 150px; min-width: 150px; box-sizing: border-box; border: {};",
-            if on { "2px solid #3a5aaa" } else { "1px solid rgba(127, 127, 127, 0.4)" }
+            "gap: 2px; padding: 10px 12px; border-radius: 8px; flex: 1 1 150px; min-width: 150px; box-sizing: border-box; background: system:control-background; border: {}; @theme(flora) {{ border-radius: 3px; background: system:window-background; }}",
+            if on { "2px solid system:accent" } else { "1px solid system:separator" }
         ),
         inside,
     );
@@ -294,8 +294,8 @@ fn no_domain(m: &Manager, app: &RefAny) -> Vec<Dom> {
         let on = picker.chosen_name.as_deref() == Some(found.name.as_str());
         let row = pieces::flex_row(
             &format!(
-                "gap: 10px; align-items: center; padding: 8px 10px; border-radius: 6px; border: {};",
-                if on { "2px solid #3a5aaa" } else { "1px solid rgba(127, 127, 127, 0.35)" }
+                "gap: 10px; align-items: center; padding: 8px 10px; border-radius: 6px; border: {}; @theme(flora) {{ border-radius: 3px; background: system:window-background; }}",
+                if on { "2px solid system:accent" } else { "1px solid system:separator" }
             ),
             vec![mark, pieces::block("flex-grow: 1; min-width: 0px;", code(&found.name)), muted(&t(word))],
         );

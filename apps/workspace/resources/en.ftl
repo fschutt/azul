@@ -3392,6 +3392,7 @@ azworkspace-login-save-failed = Could not write the account file in { $path }.
 azworkspace-login-art-caption = { $month } · Limbourg brothers
 azworkspace-busy-login = Signing in
 azworkspace-login-signed-out = Signed out
+azworkspace-login-session-expired = Your session expired. Sign in again.
 azworkspace-login-sign-out-failed = Could not sign out: the file in { $path } could not be deleted.
 azworkspace-account-title = Account
 azworkspace-account-sign-out = Sign out

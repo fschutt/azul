@@ -13,10 +13,14 @@
 //! [`ACCOUNT_FILE`] in the folder of the workspace: it holds no secret, and it is how the window knows
 //! at its start that an account exists without asking the key store anything.
 //!
-//! A sign-in is remembered by the device: the file [`SIGNED_IN_FILE`] beside the account file names the
-//! id of the key that signed in, and nothing secret. The next start of the window reads it (a file, no
-//! key store) and opens signed in; the key store is asked again only by an action that needs the key's
-//! signature. "Sign out" deletes the file.
+//! A sign-in is remembered by the device for up to [`SESSION_MAX_SECONDS`]: the file
+//! [`SIGNED_IN_FILE`] beside the account file names the id of the key that signed in, when it
+//! signed in, when the session expires, and the account key's signature over those fields under
+//! [`SESSION_DOMAIN`]. Nothing secret is stored. The next start of the window reads it and
+//! verifies the signature against the public key in `account.json` (a file, no key store); only a
+//! valid, unexpired v2 marker opens signed in, and the key store is asked again only by an action
+//! that needs the key's signature. Missing, unsigned (v1), tampered, expired, or stretched markers
+//! are deleted and the login screen is shown. "Sign out" deletes the file.
 //!
 //! The account lives on the device. Nothing here talks to a server.
 
@@ -29,8 +33,9 @@ use std::{
 use azul_crypto::{
     policy::Policy,
     rng::{OsRng, Rng},
-    sig::{self, SigningKeys},
+    sig::{self, SigSet, SigningKeys},
 };
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -47,12 +52,18 @@ pub const ACCOUNT_KEY_NAME: &str = "azlin-workspace-account";
 pub const ACCOUNT_FILE: &str = "account.json";
 /// The layout version of [`ACCOUNT_FILE`].
 pub const ACCOUNT_FILE_FMT: u8 = 1;
-/// The file that remembers a sign-in, in the folder of the workspace: the id of the key, no secret.
+/// The file that remembers a sign-in, in the folder of the workspace: signed, expiring, no secret.
 pub const SIGNED_IN_FILE: &str = "signed-in.json";
-/// The layout version of [`SIGNED_IN_FILE`].
-pub const SIGNED_IN_FILE_FMT: u8 = 1;
+/// The layout version of [`SIGNED_IN_FILE`] (v2 adds `expires_at` and `signature`).
+pub const SIGNED_IN_FILE_FMT: u8 = 2;
 /// The signature domain of the proof that the key is there: it signs nothing else.
 pub const LOGIN_DOMAIN: &str = "azlin-workspace-login-v1";
+/// The signature domain of a remembered session marker: it signs nothing else.
+pub const SESSION_DOMAIN: &str = "azlin-workspace-session-v1";
+/// Maximum lifetime of a remembered session: 8 hours.
+pub const SESSION_MAX_SECONDS: u64 = 8 * 3600;
+/// Maximum allowed forward clock skew on `since` when verifying a session marker.
+const MAX_CLOCK_SKEW_SECONDS: u64 = 60;
 /// The bytes of the challenge a proof signs.
 const CHALLENGE_BYTES: usize = 32;
 /// The largest account file that is read: one public key bundle of the largest suite and a header.
@@ -81,7 +92,8 @@ impl AccountFile {
     }
 }
 
-/// The file that remembers a sign-in: which key signed in, and when.
+/// The file that remembers a sign-in: which key signed in, when, when it expires, and the
+/// account key's signature over those fields under [`SESSION_DOMAIN`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedInFile {
     /// The header every record starts with.
@@ -90,6 +102,10 @@ pub struct SignedInFile {
     pub key_id: String,
     /// When it signed in, in seconds since 1970.
     pub since: u64,
+    /// When the remembered session expires, in seconds since 1970.
+    pub expires_at: u64,
+    /// Standard base64 of [`SigSet::to_bytes`] over [`session_message`].
+    pub signature: String,
 }
 
 /// An account whose key was proven now.
@@ -186,43 +202,136 @@ pub fn save_file(dir: &Path, file: &AccountFile, limits: &Limits) -> Outcome<()>
     write_json(dir, ACCOUNT_FILE, file, limits)
 }
 
-/// Writes `value` as the file `name` of `dir`: a new file next to the old one, then the rename.
+/// Writes `value` as the file `name` of `dir`: a new private file (`0o600` on Unix) next to the
+/// old one, then the rename.
 fn write_json<T: Serialize>(dir: &Path, name: &str, value: &T, limits: &Limits) -> Outcome<()> {
     let failed = || Words::new("azworkspace-login-save-failed").arg("path", dir.display());
     let json = serde_json::to_vec_pretty(value).map_err(|_| failed())?;
     if json.len() > MAX_FILE_BYTES.min(limits.saved_file_bytes) {
         return Err(failed());
     }
-    azul_storage::durable::create_private_dirs(dir).map_err(|_| failed())?;
     let temporary = dir.join(format!("{name}.new"));
-    let mut out = fs::File::create(&temporary).map_err(|_| failed())?;
+    let _ = fs::remove_file(&temporary);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    let mut out = azul_storage::durable::open_private(&temporary, &options).map_err(|_| failed())?;
     out.write_all(&json).map_err(|_| failed())?;
     out.sync_all().map_err(|_| failed())?;
     drop(out);
     fs::rename(&temporary, dir.join(name)).map_err(|_| failed())
 }
 
-/// Remembers in `dir` that the key `key_id` signed in at `now`.
+/// The canonical bytes signed for a [`SignedInFile`].
+#[must_use]
+pub fn session_message(key_id: &str, since: u64, expires_at: u64) -> Vec<u8> {
+    format!("{SESSION_DOMAIN}\n{key_id}\n{since}\n{expires_at}").into_bytes()
+}
+
+/// Signs a session marker with `keys` for `ttl_seconds` (between 1 and [`SESSION_MAX_SECONDS`]).
+///
+/// # Errors
+///
+/// `azworkspace-login-failed` when `ttl_seconds` is out of range or signing fails.
+pub fn sign_session(
+    keys: &SigningKeys,
+    key_id: &str,
+    policy: &Policy,
+    rng: &mut dyn Rng,
+    since: u64,
+    ttl_seconds: u64,
+) -> Outcome<SignedInFile> {
+    if ttl_seconds == 0 || ttl_seconds > SESSION_MAX_SECONDS {
+        return Err(failed("session-ttl"));
+    }
+    let expires_at = since.checked_add(ttl_seconds).ok_or_else(|| failed("session-ttl"))?;
+    let msg = session_message(key_id, since, expires_at);
+    let set = sig::sign(policy, keys, SESSION_DOMAIN, &msg, rng).map_err(|e| failed(e.code()))?;
+    Ok(SignedInFile {
+        header: Header::plain(Kind::File, SIGNED_IN_FILE_FMT),
+        key_id: key_id.to_string(),
+        since,
+        expires_at,
+        signature: STANDARD.encode(set.to_bytes()),
+    })
+}
+
+/// Writes a signed session marker to [`SIGNED_IN_FILE`] in `dir` with private permissions.
 ///
 /// # Errors
 ///
 /// `azworkspace-login-save-failed` when the file cannot be written.
-pub fn remember(dir: &Path, key_id: &str, now: u64, limits: &Limits) -> Outcome<()> {
-    let file = SignedInFile { header: Header::plain(Kind::File, SIGNED_IN_FILE_FMT), key_id: key_id.to_string(), since: now };
-    write_json(dir, SIGNED_IN_FILE, &file, limits)
+pub fn save_session(dir: &Path, signed: &SignedInFile, limits: &Limits) -> Outcome<()> {
+    write_json(dir, SIGNED_IN_FILE, signed, limits)
 }
 
-/// Whether `dir` remembers a sign-in of the account `file`. A missing, unreadable or newer file, or one
-/// that names another key, remembers nothing: the window shows the login. Reads a file only.
+/// Checks layout version, key id, lifetime bounds, expiry, and cryptographic signature of `signed`
+/// against the public key in `file` at timestamp `now`.
 #[must_use]
-pub fn remembered(dir: &Path, file: Option<&AccountFile>) -> bool {
-    let Some(file) = file else { return false };
-    let Ok(bytes) = fs::read(dir.join(SIGNED_IN_FILE)) else { return false };
-    if bytes.len() > MAX_FILE_BYTES {
+pub fn verify_session(signed: &SignedInFile, file: &AccountFile, policy: &Policy, now: u64) -> bool {
+    if signed.header.accepted(Kind::File, SIGNED_IN_FILE_FMT, &[SUITE_PLAIN]).is_err() {
         return false;
     }
-    let Ok(signed) = serde_json::from_slice::<SignedInFile>(&bytes) else { return false };
-    signed.header.accepted(Kind::File, SIGNED_IN_FILE_FMT, &[SUITE_PLAIN]).is_ok() && signed.key_id == file.key_id()
+    if signed.key_id != file.key_id() {
+        return false;
+    }
+    if signed.since > now.saturating_add(MAX_CLOCK_SKEW_SECONDS) {
+        return false;
+    }
+    if signed.expires_at <= signed.since || signed.expires_at.saturating_sub(signed.since) > SESSION_MAX_SECONDS {
+        return false;
+    }
+    if now >= signed.expires_at {
+        return false;
+    }
+    let Ok(bytes) = STANDARD.decode(&signed.signature) else { return false };
+    let Ok(set) = SigSet::from_bytes(&bytes, &azul_crypto::limits::Limits::default()) else { return false };
+    let Ok(public) = file.public.keys() else { return false };
+    let msg = session_message(&signed.key_id, signed.since, signed.expires_at);
+    sig::verify(policy, &public, SESSION_DOMAIN, &msg, &set).is_verified()
+}
+
+/// Returns the verified session's `expires_at` when `dir` holds a valid, unexpired, signed v2
+/// [`SIGNED_IN_FILE`] for `file` at timestamp `now`. Missing files return `None`. Unsigned (v1),
+/// broken, tampered, expired, or stretched markers are deleted and return `None`. Newer-version
+/// files (`fmt_ver > SIGNED_IN_FILE_FMT`) are left untouched and return `None`.
+#[must_use]
+pub fn remembered_at(dir: &Path, file: Option<&AccountFile>, policy: &Policy, now: u64) -> Option<u64> {
+    let Some(file) = file else { return None };
+    let bytes = match fs::read(dir.join(SIGNED_IN_FILE)) {
+        Ok(bytes) => bytes,
+        Err(_) => return None,
+    };
+    if bytes.len() > MAX_FILE_BYTES {
+        let _ = forget(dir);
+        return None;
+    }
+    // Preserve markers written by a newer version of the app while refusing to trust them.
+    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+        if let Some(ver) = value.get("header").and_then(|h| h.get("fmt_ver")).and_then(serde_json::Value::as_u64) {
+            if ver > u64::from(SIGNED_IN_FILE_FMT) {
+                return None;
+            }
+        }
+    }
+    let Ok(signed) = serde_json::from_slice::<SignedInFile>(&bytes) else {
+        let _ = forget(dir);
+        return None;
+    };
+    if signed.header.fmt_ver > SIGNED_IN_FILE_FMT {
+        return None;
+    }
+    if verify_session(&signed, file, policy, now) {
+        Some(signed.expires_at)
+    } else {
+        let _ = forget(dir);
+        None
+    }
+}
+
+/// [`remembered_at`] under the default policy.
+#[must_use]
+pub fn remembered_now(dir: &Path, file: Option<&AccountFile>, now: u64) -> Option<u64> {
+    remembered_at(dir, file, &Policy::default(), now)
 }
 
 /// "Sign out": `dir` forgets the sign-in. No file is fine.
@@ -260,15 +369,10 @@ fn account_of(file: AccountFile, made: bool) -> Account {
     Account { key_id: file.public.key_id.clone(), suite: file.public.suite, file, made }
 }
 
-/// "Create Account": a new key pair in the key store, read back and proven. The caller writes the
-/// file of the returned account.
-///
-/// # Errors
-///
-/// `azworkspace-login-exists` when the store already holds an account key (it is never replaced);
-/// `azworkspace-key-store-failed` when the store refuses; `azworkspace-login-failed` with a reason
-/// when no key can be made or what was put does not come back.
-pub fn create(store: &dyn KeyStore, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Outcome<Account> {
+/// "Create Account": a new key pair in the key store, read back and proven. Returns the account
+/// and the unlocked [`SigningKeys`] so the caller can sign a session marker without re-reading the
+/// keyring.
+fn create_keys(store: &dyn KeyStore, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Outcome<(Account, SigningKeys)> {
     if store.get(ACCOUNT_KEY_NAME)?.is_some() {
         return Err(Words::new("azworkspace-login-exists"));
     }
@@ -282,18 +386,11 @@ pub fn create(store: &dyn KeyStore, policy: &Policy, rng: &mut dyn Rng, now: u64
     }
     let file = file_of(&keys, now);
     prove(&keys, &file, policy, rng)?;
-    Ok(account_of(file, true))
+    Ok((account_of(file, true), keys))
 }
 
-/// "Sign in": the key of the store, checked against the account file this device knows (when there is
-/// one) and proven. Without a file the key is the account, and the returned file is written again.
-///
-/// # Errors
-///
-/// `azworkspace-login-no-key` when the store holds no account key; `azworkspace-login-other-key` when
-/// the key is not the one of the file; `azworkspace-login-failed` with the reason `key-bad` when what
-/// the store holds is not a key; `azworkspace-key-store-failed` when the store refuses.
-pub fn log_in(store: &dyn KeyStore, file: Option<&AccountFile>, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Outcome<Account> {
+/// "Sign in": reads and proves the key of the store, returning the account and unlocked keys.
+fn log_in_keys(store: &dyn KeyStore, file: Option<&AccountFile>, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Outcome<(Account, SigningKeys)> {
     let text = store.get(ACCOUNT_KEY_NAME)?.ok_or_else(|| Words::new("azworkspace-login-no-key"))?;
     let keys = keys_of_text(&text).map_err(|_| failed("key-bad"))?;
     let file = match file {
@@ -306,7 +403,68 @@ pub fn log_in(store: &dyn KeyStore, file: Option<&AccountFile>, policy: &Policy,
         None => file_of(&keys, now),
     };
     prove(&keys, &file, policy, rng)?;
-    Ok(account_of(file, false))
+    Ok((account_of(file, false), keys))
+}
+
+/// "Create Account": a new key pair in the key store, read back and proven. The caller writes the
+/// file of the returned account.
+///
+/// # Errors
+///
+/// `azworkspace-login-exists` when the store already holds an account key (it is never replaced);
+/// `azworkspace-key-store-failed` when the store refuses; `azworkspace-login-failed` with a reason
+/// when no key can be made or what was put does not come back.
+pub fn create(store: &dyn KeyStore, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Outcome<Account> {
+    create_keys(store, policy, rng, now).map(|(account, _)| account)
+}
+
+/// [`create`] that also signs a remembered session marker for `ttl_seconds` using the unlocked
+/// keys directly.
+///
+/// # Errors
+///
+/// As [`create`], plus `azworkspace-login-failed` (`session-ttl`) when `ttl_seconds` is invalid.
+pub fn create_with_session(
+    store: &dyn KeyStore,
+    policy: &Policy,
+    rng: &mut dyn Rng,
+    now: u64,
+    ttl_seconds: u64,
+) -> Outcome<(Account, SignedInFile)> {
+    let (account, keys) = create_keys(store, policy, rng, now)?;
+    let session = sign_session(&keys, &account.key_id, policy, rng, now, ttl_seconds)?;
+    Ok((account, session))
+}
+
+/// "Sign in": the key of the store, checked against the account file this device knows (when there is
+/// one) and proven. Without a file the key is the account, and the returned file is written again.
+///
+/// # Errors
+///
+/// `azworkspace-login-no-key` when the store holds no account key; `azworkspace-login-other-key` when
+/// the key is not the one of the file; `azworkspace-login-failed` with the reason `key-bad` when what
+/// the store holds is not a key; `azworkspace-key-store-failed` when the store refuses.
+pub fn log_in(store: &dyn KeyStore, file: Option<&AccountFile>, policy: &Policy, rng: &mut dyn Rng, now: u64) -> Outcome<Account> {
+    log_in_keys(store, file, policy, rng, now).map(|(account, _)| account)
+}
+
+/// [`log_in`] that also signs a remembered session marker for `ttl_seconds` using the unlocked
+/// keys directly.
+///
+/// # Errors
+///
+/// As [`log_in`], plus `azworkspace-login-failed` (`session-ttl`) when `ttl_seconds` is invalid.
+pub fn log_in_with_session(
+    store: &dyn KeyStore,
+    file: Option<&AccountFile>,
+    policy: &Policy,
+    rng: &mut dyn Rng,
+    now: u64,
+    ttl_seconds: u64,
+) -> Outcome<(Account, SignedInFile)> {
+    let (account, keys) = log_in_keys(store, file, policy, rng, now)?;
+    let session = sign_session(&keys, &account.key_id, policy, rng, now, ttl_seconds)?;
+    Ok((account, session))
 }
 
 /// [`create`] under the default policy and with the random source of the system: what the window calls.
@@ -318,6 +476,15 @@ pub fn create_now(store: &dyn KeyStore, now: u64) -> Outcome<Account> {
     create(store, &Policy::default(), &mut OsRng, now)
 }
 
+/// [`create_with_session`] under the default policy and with the system random source.
+///
+/// # Errors
+///
+/// As [`create_with_session`].
+pub fn create_with_session_now(store: &dyn KeyStore, now: u64, ttl_seconds: u64) -> Outcome<(Account, SignedInFile)> {
+    create_with_session(store, &Policy::default(), &mut OsRng, now, ttl_seconds)
+}
+
 /// [`log_in`] under the default policy and with the random source of the system: what the window calls.
 ///
 /// # Errors
@@ -325,6 +492,20 @@ pub fn create_now(store: &dyn KeyStore, now: u64) -> Outcome<Account> {
 /// As [`log_in`].
 pub fn log_in_now(store: &dyn KeyStore, file: Option<&AccountFile>, now: u64) -> Outcome<Account> {
     log_in(store, file, &Policy::default(), &mut OsRng, now)
+}
+
+/// [`log_in_with_session`] under the default policy and with the system random source.
+///
+/// # Errors
+///
+/// As [`log_in_with_session`].
+pub fn log_in_with_session_now(
+    store: &dyn KeyStore,
+    file: Option<&AccountFile>,
+    now: u64,
+    ttl_seconds: u64,
+) -> Outcome<(Account, SignedInFile)> {
+    log_in_with_session(store, file, &Policy::default(), &mut OsRng, now, ttl_seconds)
 }
 
 #[cfg(test)]

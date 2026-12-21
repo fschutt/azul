@@ -2,7 +2,7 @@
 
 use azul_storage::testing::TempDir;
 use azworkspace_core::{
-    account::{create_now, load_file, remember, remembered, ACCOUNT_KEY_NAME},
+    account::{create_with_session_now, load_file, remembered_now, save_session, ACCOUNT_KEY_NAME, SESSION_MAX_SECONDS},
     key_store::MemoryKeyStore,
 };
 
@@ -35,7 +35,7 @@ fn a_sample_run_starts_signed_in_and_a_real_start_on_the_screen() {
 fn a_start_with_an_account_file_leads_with_log_in() {
     let dir = TempDir::new("login-returning");
     let store = MemoryKeyStore::new();
-    let made = create_now(&store, NOW).expect("an account");
+    let made = azworkspace_core::account::create_now(&store, NOW).expect("an account");
     account::save_file(dir.path(), &made.file, &Limits::default()).expect("saved");
     let st = LoginUi::at_start(dir.path(), false);
     assert_eq!(st.file.as_ref().map(AccountFile::key_id), Some(made.key_id.as_str()));
@@ -110,33 +110,58 @@ fn the_route_follows_the_form_of_the_window() {
 }
 
 #[test]
-fn a_sign_in_is_remembered_and_the_next_start_opens_signed_in() {
+fn a_sign_in_is_remembered_and_the_next_start_opens_signed_in_until_expiry() {
     let dir = TempDir::new("login-remember");
     let store: Arc<dyn KeyStore> = Arc::new(MemoryKeyStore::new());
     let answer = run(job(Doing::Create, None, store, &dir), &Limits::default());
-    let account = answer.result.expect("signed in");
+    let (account, expires_at) = answer.result.expect("signed in");
+    assert_eq!(expires_at, NOW + SESSION_MAX_SECONDS);
     let file = load_file(dir.path()).expect("read");
-    assert!(remembered(dir.path(), file.as_ref()), "the sign-in is remembered");
-    let next = LoginUi::at_start(dir.path(), false);
+    assert_eq!(remembered_now(dir.path(), file.as_ref(), NOW), Some(expires_at), "the sign-in is remembered");
+    let next = LoginUi::at_start_at(dir.path(), false, NOW);
     assert_eq!(next.step, Step::Remembered);
+    assert_eq!(next.session_expires_at, Some(expires_at));
     assert!(!next.shown(), "the next start opens signed in");
     assert_eq!(next.signed_in_id(), Some(account.key_id.as_str()));
     assert!(next.account().is_none(), "no key was proven in this run");
+    // Once expired, a fresh start rejects and deletes the marker and shows the login screen.
+    let expired = LoginUi::at_start_at(dir.path(), false, expires_at);
+    assert!(expired.shown());
+    assert_eq!(expired.step, Step::Idle);
+    assert_eq!(expired.session_expires_at, None);
+    assert!(!dir.path().join(account::SIGNED_IN_FILE).exists());
+}
+
+#[test]
+fn expire_if_due_forgets_the_marker_and_shows_the_login_screen() {
+    let dir = TempDir::new("login-expire");
+    let store: Arc<dyn KeyStore> = Arc::new(MemoryKeyStore::new());
+    let answer = run(job(Doing::Create, None, store, &dir), &Limits::default());
+    let (_account, expires_at) = answer.result.expect("signed in");
+    let mut st = LoginUi::at_start_at(dir.path(), false, NOW);
+    assert!(!st.expire_if_due(dir.path(), expires_at - 1));
+    assert!(!st.shown());
+    assert!(st.expire_if_due(dir.path(), expires_at));
+    assert!(st.shown());
+    assert_eq!(st.session_expires_at, None);
+    assert_eq!(st.step, Step::Refused(Words::new("azworkspace-login-session-expired")));
+    assert!(!dir.path().join(account::SIGNED_IN_FILE).exists());
 }
 
 #[test]
 fn sign_out_shows_the_screen_again_and_asks_the_host_to_forget() {
     let dir = TempDir::new("login-sign-out");
     let store = MemoryKeyStore::new();
-    let made = create_now(&store, NOW).expect("an account");
+    let (made, session) = create_with_session_now(&store, NOW, SESSION_MAX_SECONDS).expect("an account");
     azworkspace_core::account::save_file(dir.path(), &made.file, &Limits::default()).expect("saved");
-    remember(dir.path(), &made.key_id, NOW, &Limits::default()).expect("remembered");
-    let mut st = LoginUi::at_start(dir.path(), false);
+    save_session(dir.path(), &session, &Limits::default()).expect("remembered");
+    let mut st = LoginUi::at_start_at(dir.path(), false, NOW);
     let stage = Stage::new("anna@example.org");
     let cmds = update(&mut st, &stage.facts(), LoginAct::SignOut);
     assert!(cmds.iter().any(|c| matches!(c, Cmd::Out(Out::SignOut))));
     assert!(st.shown());
     assert_eq!(st.step, Step::Idle);
+    assert_eq!(st.session_expires_at, None);
     assert_eq!(st.leads(), Doing::LogIn, "the account is still known: Sign in leads");
     assert!(update(&mut st, &stage.facts(), LoginAct::SignOut).is_empty(), "signed out already: nothing to do");
     let mut sample = LoginUi::default();

@@ -44,7 +44,7 @@ pub(crate) fn screen(m: &Manager, app: &RefAny, info: &LayoutCallbackInfo) -> Do
     }
     row.push(body);
     let mut root = Dom::create_div()
-        .with_css("position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px;")
+        .with_css("position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0px; background: system:window-background; color: system:text;")
         .with_child(pieces::flex_row("align-items: stretch; flex-grow: 1; min-height: 0px;", row));
     if ws.phone && !matches!(ws.sheet, Sheet::None | Sheet::HostKey { .. }) {
         if let Some(sheet) = ws_sheet::phone(ws, app, info) {
@@ -63,9 +63,13 @@ fn rail(m: &Manager, app: &RefAny) -> Dom {
         .map(|chapter| {
             let reached = Page::ALL.iter().any(|p| p.chapter() == *chapter && *p <= onboarding.furthest);
             let first = Page::ALL.iter().copied().find(|p| p.chapter() == *chapter).unwrap_or(Page::Welcome);
-            let weight = if *chapter == here { "font-weight: bold;" } else { "opacity: 0.7;" };
+            let style = if *chapter == here {
+                "font-weight: bold; color: system:accent; @theme(flora) { border-radius: 3px; background: system:selection-background-inactive; }"
+            } else {
+                "color: system:secondary-text;"
+            };
             let name = t(ws_onboard::chapter_name(*chapter));
-            let row = pieces::block(&format!("padding: 8px 14px; font-size: 13px; {weight}"), pieces::text(name.as_str()));
+            let row = pieces::block(&format!("padding: 8px 14px; font-size: 13px; {style}"), pieces::text(name.as_str()));
             if reached {
                 pressable(app, row, &name, Act::GoTo(first))
             } else {
@@ -74,7 +78,7 @@ fn rail(m: &Manager, app: &RefAny) -> Dom {
         })
         .collect();
     pieces::column(
-        "width: 190px; min-width: 190px; padding: 24px 6px; gap: 2px; border-right: 1px solid rgba(127, 127, 127, 0.25); box-sizing: border-box;",
+        "width: 190px; min-width: 190px; padding: 24px 6px; gap: 2px; background: system:under-page-background; color: system:text; border-right: 1px solid system:separator; box-sizing: border-box;",
         items,
     )
     .with_id("workspace-ob-rail")
@@ -121,9 +125,9 @@ fn question_card(ws: &Ws, app: &RefAny, page: Page) -> Dom {
     let Some(question) = ws_onboard::question_of(page) else { return pieces::column("", Vec::new()) };
     let answer = |which: usize| {
         let on = ws.onboard.picked == Some(which);
-        let ring = if on { "2px solid #3a5aaa" } else { "2px solid rgba(127, 127, 127, 0.7)" };
+        let ring = if on { "2px solid system:accent" } else { "2px solid system:separator" };
         let dot_css = format!("width: 16px; height: 16px; border-radius: 8px; border: {ring}; padding: 3px; flex-shrink: 0;");
-        let inner = if on { "width: 10px; height: 10px; border-radius: 5px; background: #3a5aaa;" } else { "width: 10px; height: 10px;" };
+        let inner = if on { "width: 10px; height: 10px; border-radius: 5px; background: system:accent;" } else { "width: 10px; height: 10px;" };
         let text = t(question.answers[which]);
         let row = pieces::flex_row(
             "gap: 10px; align-items: center; padding: 4px 0px;",
@@ -132,7 +136,10 @@ fn question_card(ws: &Ws, app: &RefAny, page: Page) -> Dom {
         pressable(app, row, &text, Act::PickAnswer(which)).with_id(format!("workspace-ob-answer-{which}").as_str())
     };
     let mut rows = vec![
-        pieces::block("font-size: 12px; font-weight: bold; color: #3a5aaa;", pieces::text(t("azworkspace-ob-question-label"))),
+        pieces::block(
+            "font-size: 12px; font-weight: bold; color: system:accent; @theme(flora) { font-size: 11px; text-transform: uppercase; letter-spacing: 0.12em; color: system:secondary-text; }",
+            pieces::text(t("azworkspace-ob-question-label")),
+        ),
         pieces::block("font-weight: bold;", pieces::text(t(question.question))),
         answer(0),
         answer(1),
@@ -142,7 +149,7 @@ fn question_card(ws: &Ws, app: &RefAny, page: Page) -> Dom {
         rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![mark, plain(&t(question.lines[which]))]).with_id("workspace-ob-answer-line"));
     }
     pieces::column(
-        "gap: 4px; padding: 12px 16px; border-radius: 9px; border: 1px solid rgba(58, 90, 170, 0.4); background: rgba(58, 90, 170, 0.08); flex-shrink: 0;",
+        "gap: 4px; padding: 12px 16px; border-radius: 8px; border: 1px solid system:separator; background: system:under-page-background; flex-shrink: 0; @theme(flora) { border-radius: 3px; border-left: 3px solid system:accent; background: system:window-background; }",
         rows,
     )
     .with_id("workspace-ob-question")
@@ -183,8 +190,8 @@ fn content(m: &Manager, app: &RefAny, page: Page) -> Vec<Dom> {
                 let on = chosen == Some(goal);
                 let inside = pieces::column(
                     &format!(
-                        "gap: 4px; padding: 12px 14px; border-radius: 8px; border: {};",
-                        if on { "2px solid #3a5aaa" } else { "1px solid rgba(127, 127, 127, 0.4)" }
+                        "gap: 4px; padding: 12px 14px; border-radius: 8px; background: system:control-background; border: {}; @theme(flora) {{ border-radius: 3px; background: system:window-background; }}",
+                        if on { "2px solid system:accent" } else { "1px solid system:separator" }
                     ),
                     vec![pieces::block("font-weight: bold;", pieces::text(t(title)))],
                 );

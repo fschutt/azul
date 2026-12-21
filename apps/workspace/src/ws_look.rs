@@ -133,7 +133,7 @@ pub(crate) fn plain(text: &str) -> Dom {
 #[must_use]
 pub(crate) fn card(id: &str, children: Vec<Dom>) -> Dom {
     pieces::column(
-        "gap: 8px; padding: 12px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 8px; flex-shrink: 0; min-width: 0px;",
+        "gap: 8px; padding: 12px; border: 1px solid system:separator; border-radius: 8px; background: system:control-background; flex-shrink: 0; min-width: 0px; @theme(flora) { border-radius: 3px; background: system:window-background; }",
         children,
     )
     .with_id(s(id))
@@ -161,7 +161,7 @@ pub(crate) fn line_row(id: &str, level: Level, source: &str, text: &str, end: Ve
     ];
     children.extend(end);
     pieces::flex_row(
-        "gap: 10px; padding: 8px 10px; border: 1px solid rgba(127, 127, 127, 0.3); border-radius: 6px; min-width: 0px;",
+        "gap: 10px; padding: 8px 10px; border: 1px solid system:separator; border-radius: 6px; min-width: 0px; @theme(flora) { border-radius: 3px; background: system:window-background; }",
         children,
     )
     .with_id(s(id))
@@ -375,7 +375,7 @@ pub(crate) fn code(text: &str) -> Dom {
 pub(crate) fn code_block(id: &str, text: &str) -> Dom {
     let lines: Vec<Dom> = text.lines().map(|line| pieces::block("white-space: pre; min-height: 15px;", pieces::text(line))).collect();
     pieces::column(
-        "font-family: monospace; font-size: 12px; padding: 10px; border: 1px solid rgba(127, 127, 127, 0.35); border-radius: 6px; overflow: auto; max-height: 320px; min-width: 0px;",
+        "font-family: monospace; font-size: 12px; padding: 10px; border: 1px solid system:separator; border-radius: 6px; background: system:control-background; overflow: auto; max-height: 320px; min-width: 0px; @theme(flora) { border-radius: 3px; background: system:under-page-background; }",
         lines,
     )
     .with_id(s(id))

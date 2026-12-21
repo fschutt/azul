@@ -3392,6 +3392,7 @@ azworkspace-login-save-failed = Die Kontodatei in { $path } ließ sich nicht sch
 azworkspace-login-art-caption = { $month } · Brüder von Limburg
 azworkspace-busy-login = Anmeldung läuft
 azworkspace-login-signed-out = Abgemeldet
+azworkspace-login-session-expired = Ihre Sitzung ist abgelaufen. Bitte melden Sie sich erneut an.
 azworkspace-login-sign-out-failed = Abmelden fehlgeschlagen: Die Datei in { $path } ließ sich nicht löschen.
 azworkspace-account-title = Konto
 azworkspace-account-sign-out = Abmelden

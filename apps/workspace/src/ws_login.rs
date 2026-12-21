@@ -10,9 +10,12 @@
 //! browser. The buttons say the same on every route. A run of the samples and every scene of the pictures
 //! start signed in.
 //!
-//! A sign-in is remembered (`account::remember`, a file with the key's id and nothing secret): the next
-//! start reads that file and opens signed in, still asking the keyring nothing ([`Step::Remembered`]).
-//! The keyring is read again only by an action that needs the key's signature. "Sign out" forgets it.
+//! A sign-in is remembered (`account::save_session`, a signed, expiring file with the key's id and
+//! nothing secret): the next start verifies its signature against `account.json` and opens signed
+//! in while unexpired, still asking the keyring nothing ([`Step::Remembered`]). The keyring is read
+//! again only by an action that needs the key's signature. When the session expires (checked on
+//! start, every timer tick, and every action), the marker is deleted, the keyring gate is closed,
+//! and the login screen returns. "Sign out" does the same immediately.
 //!
 //! The screen is the one gate of the window: while it is shown, the layout of the window shows it and no
 //! other screen (the workspace, the install wizard, the apps, the settings), whatever `--screen` chose.
@@ -62,12 +65,14 @@ pub(crate) struct LoginUi {
     pub(crate) route: Route,
     /// The month and the day the screen was opened on, by the local date: they pick the figure of the art.
     pub(crate) day: (u32, u32),
+    /// Unix timestamp when the current session expires (only tracked for real runs with a login).
+    pub(crate) session_expires_at: Option<u64>,
 }
 
 impl Default for LoginUi {
     /// Signed in already: what a sample run and a test start with.
     fn default() -> LoginUi {
-        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, day: (1, 1) }
+        LoginUi { required: false, file: None, step: Step::Idle, route: Route::Keyring, day: (1, 1), session_expires_at: None }
     }
 }
 
@@ -75,12 +80,39 @@ impl LoginUi {
     /// The screen of a real start on the workspace folder `dir`: the account file is read (a file; no
     /// keyring is asked), and the screen comes first.
     pub(crate) fn at_start(dir: &std::path::Path, phone: bool) -> LoginUi {
-        let (file, step) = match account::load_file(dir) {
-            Ok(file) if account::remembered(dir, file.as_ref()) => (file, Step::Remembered),
-            Ok(file) => (file, Step::Idle),
-            Err(words) => (None, Step::Refused(words)),
+        Self::at_start_at(dir, phone, azul_appkit::update::unix_now())
+    }
+
+    /// [`at_start`] at timestamp `now`: verifies any remembered signed v2 session marker against
+    /// `account.json` without touching the keyring.
+    pub(crate) fn at_start_at(dir: &std::path::Path, phone: bool, now: u64) -> LoginUi {
+        let (file, step, session_expires_at) = match account::load_file(dir) {
+            Ok(file) => match account::remembered_now(dir, file.as_ref(), now) {
+                Some(expires_at) => (file, Step::Remembered, Some(expires_at)),
+                None => (file, Step::Idle, None),
+            },
+            Err(words) => (None, Step::Refused(words), None),
         };
-        LoginUi { required: true, file, step, route: Route::of(phone, false), day: crate::ws_login_art::today() }
+        LoginUi { required: true, file, step, route: Route::of(phone, false), day: crate::ws_login_art::today(), session_expires_at }
+    }
+
+    /// Expires a live or remembered session when `now >= session_expires_at`: removes
+    /// `signed-in.json`, clears `session_expires_at`, and shows the login screen with an expiry
+    /// message. Returns `true` when the session expired now.
+    pub(crate) fn expire_if_due(&mut self, dir: &std::path::Path, now: u64) -> bool {
+        if !self.required || !self.signed_in() {
+            return false;
+        }
+        let Some(expires_at) = self.session_expires_at else {
+            return false;
+        };
+        if now < expires_at {
+            return false;
+        }
+        let _ = account::forget(dir);
+        self.session_expires_at = None;
+        self.step = Step::Refused(Words::new("azworkspace-login-session-expired"));
+        true
     }
 
     /// Whether the screen is on show: it is asked for and nobody signed in yet.
@@ -164,6 +196,7 @@ pub(crate) fn update(st: &mut LoginUi, _f: &Facts<'_>, act: LoginAct) -> Vec<Log
         if !st.required || !st.signed_in() {
             return Vec::new();
         }
+        st.session_expires_at = None;
         st.step = Step::Idle;
         return vec![Cmd::Notice(Some(Words::new("azworkspace-login-signed-out"))), Cmd::Out(Out::SignOut)];
     }
@@ -195,24 +228,25 @@ pub(crate) struct Job {
 #[derive(Clone, Debug)]
 pub(crate) struct Answer {
     pub(crate) doing: Doing,
-    pub(crate) result: Result<Account, Words>,
+    pub(crate) result: Result<(Account, u64), Words>,
 }
 
 /// Runs `job`. Blocking: a worker calls it (the system may ask the person for the key on the way).
 pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
     let store = job.store.as_ref();
     let result = match job.doing {
-        Doing::Create => account::create_now(store, job.now),
-        Doing::LogIn => account::log_in_now(store, job.file.as_ref(), job.now),
+        Doing::Create => account::create_with_session_now(store, job.now, account::SESSION_MAX_SECONDS),
+        Doing::LogIn => account::log_in_with_session_now(store, job.file.as_ref(), job.now, account::SESSION_MAX_SECONDS),
     };
     // the public half is written when it is new, or when the file of the device was lost
-    let result = result.and_then(|signed| {
+    let result = result.and_then(|(signed, session)| {
         if signed.made || job.file.as_ref() != Some(&signed.file) {
             account::save_file(&job.dir, &signed.file, limits)?;
         }
-        // the next start opens signed in; a marker that cannot be written only means the login is shown again
-        let _ = account::remember(&job.dir, &signed.key_id, job.now, limits);
-        Ok(signed)
+        let expires_at = session.expires_at;
+        // the next start opens signed in until expiry; a marker that cannot be written only means the login is shown again
+        let _ = account::save_session(&job.dir, &session, limits);
+        Ok((signed, expires_at))
     });
     Answer { doing: job.doing, result }
 }
@@ -220,13 +254,15 @@ pub(crate) fn run(job: Job, limits: &Limits) -> Answer {
 /// Puts an answer into the screen.
 pub(crate) fn apply(st: &mut LoginUi, answer: Answer) -> Vec<LoginCmd> {
     match answer.result {
-        Ok(signed) => {
+        Ok((signed, expires_at)) => {
             // no sentence says so: the workspace opens, and the place that names the user shows `account_label`
             st.file = Some(signed.file.clone());
+            st.session_expires_at = Some(expires_at);
             st.step = Step::SignedIn(signed);
             Vec::new()
         }
         Err(words) => {
+            st.session_expires_at = None;
             st.step = Step::Refused(words);
             Vec::new()
         }

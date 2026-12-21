@@ -1042,6 +1042,11 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
     let Some(mut guard) = app.downcast_mut::<Manager>() else {
         return Update::DoNothing;
     };
+    let ws = &mut guard.ws;
+    if ws.login.expire_if_due(&ws.dir, now()) {
+        ws.services.gate.close();
+        return Update::RefreshDom;
+    }
     let effects = if by_timer {
         let person = guard.ws.services.clone();
         guard.ws.services = person.for_timer();
@@ -1131,6 +1136,18 @@ pub(crate) fn versions_due(ws: &Ws, now: u64) -> bool {
 
 /// The timer of the window: the lines of the open names page are read again every half minute.
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
+    if let Some(mut guard) = app.downcast_mut::<Manager>() {
+        let ws = &mut guard.ws;
+        if ws.login.expire_if_due(&ws.dir, now()) {
+            ws.services.gate.close();
+            return TimerCallbackReturn::continue_and_refresh_dom();
+        }
+        if ws.login.shown() {
+            return TimerCallbackReturn::continue_unchanged();
+        }
+    } else {
+        return TimerCallbackReturn::terminate_unchanged();
+    }
     // the monitor looks at its sources once a step on a worker, whatever page is open
     let redraw = crate::ws_monitor::tick(app, &mut info.callback_info);
     let (due, health, waiting, versions, sync, mail, vm, mover, buy, secrets, deploy, mesh, connect) = match app.downcast_ref::<Manager>() {

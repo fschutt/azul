@@ -115,13 +115,20 @@ fn a_sample_window_is_signed_in_from_the_start() {
 #[test]
 fn a_remembered_start_opens_signed_in_and_asks_the_keyring_nothing() {
     let dir = TempDir::new("login-start-remembered");
-    let made = account::create_now(&azworkspace_core::key_store::MemoryKeyStore::new(), 1_800_000_000).expect("an account");
+    let now = azul_appkit::update::unix_now();
+    let (made, session) = account::create_with_session_now(
+        &azworkspace_core::key_store::MemoryKeyStore::new(),
+        now,
+        account::SESSION_MAX_SECONDS,
+    )
+    .expect("an account");
     account::save_file(dir.path(), &made.file, &Limits::default()).expect("saved");
-    account::remember(dir.path(), &made.key_id, 1_800_000_000, &Limits::default()).expect("remembered");
+    account::save_session(dir.path(), &session, &Limits::default()).expect("remembered");
     let (services, gate, person, timer) = counted();
     let ws = Ws::open(dir.path().to_path_buf(), services);
     assert!(!ws.login.shown(), "the device remembers the sign-in: the workspace opens");
     assert_eq!(ws.login.step, Step::Remembered);
+    assert_eq!(ws.login.session_expires_at, Some(session.expires_at));
     assert_eq!(ws.login.signed_in_id(), Some(made.key_id.as_str()));
     assert_eq!(person.inner().operations(), 0, "the keyring of the person was not asked");
     assert_eq!(timer.inner().operations(), 0, "the keyring of the timer was not asked");
@@ -130,16 +137,19 @@ fn a_remembered_start_opens_signed_in_and_asks_the_keyring_nothing() {
 }
 
 #[test]
-fn sign_out_forgets_the_sign_in_and_the_next_start_shows_the_login() {
+fn sign_out_closes_the_gate_forgets_the_sign_in_and_the_next_start_shows_the_login() {
     let dir = TempDir::new("login-sign-out-window");
-    let (services, _gate, _person, _timer) = counted();
+    let now = azul_appkit::update::unix_now();
+    let (services, gate, _person, _timer) = counted();
     let mut ws = Ws::open(dir.path().to_path_buf(), services);
     press(&mut ws, Act::Login(LoginAct::Create));
+    assert!(gate.is_open(), "sign-in opened the keyring gate");
     let file = account::load_file(dir.path()).expect("read");
-    assert!(account::remembered(dir.path(), file.as_ref()), "a sign-in is remembered");
+    assert!(account::remembered_now(dir.path(), file.as_ref(), now).is_some(), "a sign-in is remembered");
     press(&mut ws, Act::Login(LoginAct::SignOut));
+    assert!(!gate.is_open(), "sign-out closed the keyring gate");
     assert!(ws.login.shown(), "the screen is back");
-    assert!(!account::remembered(dir.path(), file.as_ref()), "the device forgot the sign-in");
+    assert!(account::remembered_now(dir.path(), file.as_ref(), now).is_none(), "the device forgot the sign-in");
     assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-login-signed-out"));
     assert!(account::path_in(dir.path()).exists(), "the account stays: only the sign-in is forgotten");
     let (services, _gate, _person, _timer) = counted();
