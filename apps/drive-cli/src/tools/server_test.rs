@@ -36,7 +36,7 @@ fn a_name_fits_a_set_and_differs_for_each_id_and_each_database() {
 #[test]
 fn a_state_folder_lasts_where_something_keeps_it() {
     let dir = TestDir::new("server-state");
-    let state = fs::canonicalize(dir.path()).unwrap().join("state");
+    let state = fs::canonicalize(dir.join("")).unwrap().join("state");
     let at = state.display();
     let root = "570 540 0:52 / / rw - overlay overlay rw";
     let host = "25 1 8:1 / / rw - ext4 /dev/sda1 rw";

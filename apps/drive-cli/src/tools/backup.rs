@@ -396,7 +396,7 @@ fn a_copy_of_this_server(
     Ok(found
         .into_iter()
         .find(|backup| backup.by.as_deref() == Some(mark) && backup.key != made && backup.created > last)
-        .map(|backup| session::shown(cx.settings, &backup.key)))
+        .map(|backup| session::shown(cx.settings, &backup.key).to_string()))
 }
 
 /// Leaves the record beside the backup at `key` that says which server made it, or that none can tell
