@@ -88,6 +88,15 @@ pub(super) fn cmd_config(settings: &Settings) -> Result<Output> {
             r.id, r.bucket, r.token_url
         ));
     }
+    // The command line reaches no keyring: say where the drive token and the credentials are.
+    let secrets = settings.state_dir.path.as_deref().map(|dir| dir.join(azcloud_kit::state::SECRETS_FILE));
+    if let Some(file) = secrets.filter(|file| file.is_file()) {
+        value["secrets"] = json!({"in": "file", "path": file.display().to_string()});
+        text.push_str(&format!(
+            "secrets    in a file that every program of this user can read: {}\n",
+            file.display()
+        ));
+    }
     Ok((value, text))
 }
 
