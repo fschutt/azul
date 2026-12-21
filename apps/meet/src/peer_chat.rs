@@ -70,6 +70,10 @@ pub(crate) fn flush(s: &mut MeetState, endpoint: &IrohEndpoint) {
             };
             chat.peer_records(me)
         };
+        // what the peers have is no longer waiting: the room's file says so
+        if !records.is_empty() {
+            s.unsaved.chats.insert(room.to_string());
+        }
         for record in records {
             let bytes = record.encode();
             for handle in &targets {

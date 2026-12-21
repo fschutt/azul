@@ -19,6 +19,33 @@ pub(crate) fn set_panel(s: &mut MeetState, panel: SidePanel) {
     }
 }
 
+/// What is typed for the room on the screen and not sent yet.
+pub(crate) fn chat_draft(s: &MeetState) -> String {
+    active_room_id(s).and_then(|id| s.chat_drafts.get(&id).cloned()).unwrap_or_default()
+}
+
+/// Keeps what is typed with the room on the screen: another room's field never holds it.
+pub(crate) fn keep_chat_draft(s: &mut MeetState, text: &str) {
+    let Some(id) = active_room_id(s) else {
+        return;
+    };
+    if text.is_empty() {
+        s.chat_drafts.remove(&id);
+    } else {
+        s.chat_drafts.insert(id, text.to_string());
+    }
+}
+
+/// Another room is on the screen than the one whose draft the live field holds: the draft to set the field to.
+pub(crate) fn chat_field_change(s: &mut MeetState) -> Option<String> {
+    let room = active_room_id(s);
+    if room == s.chat_field_room {
+        return None;
+    }
+    s.chat_field_room = room;
+    Some(chat_draft(s))
+}
+
 /// The chat field as typed.
 pub(crate) extern "C" fn on_chat_text(
     mut data: RefAny,
@@ -26,7 +53,7 @@ pub(crate) extern "C" fn on_chat_text(
     state: TextInputState,
 ) -> OnTextInputReturn {
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
-        s.chat_draft = state.get_text().as_str().to_string();
+        keep_chat_draft(&mut s, state.get_text().as_str());
     }
     OnTextInputReturn {
         update: Update::DoNothing,
@@ -63,7 +90,7 @@ pub(crate) extern "C" fn on_chat_key(
 pub(crate) extern "C" fn on_chat_send(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let text = data
         .downcast_ref::<MeetState>()
-        .map(|s| s.chat_draft.clone())
+        .map(|s| chat_draft(&s))
         .unwrap_or_default();
     let field = info.get_previous_sibling(info.get_hit_node()).into_option();
     send_draft(&mut data, &mut info, field, &text)
@@ -72,7 +99,7 @@ pub(crate) extern "C" fn on_chat_send(mut data: RefAny, mut info: CallbackInfo) 
 /// The chat field lost the focus: the draft as the field holds it (deletions included).
 pub(crate) extern "C" fn on_chat_blur(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> Update {
     if let Some(mut s) = data.downcast_mut::<MeetState>() {
-        s.chat_draft = state.get_text().as_str().to_string();
+        keep_chat_draft(&mut s, state.get_text().as_str());
     }
     Update::DoNothing
 }
@@ -92,7 +119,7 @@ pub(crate) fn send_draft(
     if !send_chat(s, text) {
         return Update::DoNothing;
     }
-    s.chat_draft.clear();
+    keep_chat_draft(s, "");
     flush_files(s, info);
     // Re-rendering the field with an empty draft is not enough: what the user typed outranks
     // the DOM until the app SETS the text.

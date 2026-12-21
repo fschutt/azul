@@ -121,6 +121,19 @@ fn callback_of(action: usize) -> Option<ButtonOnClickCallbackType> {
     Some(callback)
 }
 
+/// The callback of `action` where the window is: with a room's view open its own link is the one that is copied, the call has none.
+pub(crate) fn callback_in(action: usize, room_view: bool) -> Option<ButtonOnClickCallbackType> {
+    if room_view && action == action::COPY_LINK {
+        return Some(room_view::on_room_copy);
+    }
+    callback_of(action)
+}
+
+/// Whether a room's view is open (outside a call).
+fn room_view_open(data: &mut RefAny) -> bool {
+    data.downcast_ref::<MeetState>().is_some_and(|s| s.open_room.is_some())
+}
+
 /// Queues the command and arms the timer that runs it.
 fn queue(s: &mut MeetState, info: &mut CallbackInfo, app: &RefAny, action: usize, args: &str) {
     s.queued_commands.push(Queued { action, args: args.trim().to_string() });
@@ -144,7 +157,7 @@ extern "C" fn on_queued(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallb
         let mut callback_info = info.callback_info;
         let update = if command.action == action::JOIN {
             data_tree::begin_join(&mut data, &mut callback_info, &command.args, false)
-        } else if let Some(callback) = callback_of(command.action) {
+        } else if let Some(callback) = callback_in(command.action, room_view_open(&mut data)) {
             callback(data.clone(), callback_info)
         } else {
             Update::DoNothing
@@ -218,6 +231,10 @@ impl MeetState {
 
     /// Shows the hit `at` of the last search: the room's view opens.
     fn show_hit(&mut self, at: usize) {
+        // hits found before a call was entered: a call is not left for a room
+        if self.room.as_ref().is_some_and(|room| room.stage != Stage::Start) {
+            return;
+        }
         let Some(id) = self.search_hits.get(at).cloned() else {
             return;
         };

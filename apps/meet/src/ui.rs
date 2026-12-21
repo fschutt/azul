@@ -326,6 +326,8 @@ pub(crate) struct CallView {
     pub cam: bool,
     pub screen_on: bool,
     pub deafened: bool,
+    /// A call goes on, whatever screen shows (the settings stand over it).
+    pub in_call: bool,
     /// The camera is on, but nobody shows it, so nothing is encoded or sent.
     pub cam_culled: bool,
     pub speaker_view: bool,
@@ -1275,6 +1277,34 @@ fn microphone(data: &RefAny) -> Dom {
     .with_on_frame(data.clone(), crate::mic_on_frame)
     .dom()
     .with_css("width: 1px; height: 1px; overflow: hidden;")
+}
+
+/// The capture widgets of the call that goes on behind the settings, 1 px and unseen: the widgets of the call's own screen are not
+/// there then, and without these the others heard and saw nothing while this side was shown as unmuted. Nothing outside a call, and
+/// no second microphone while the settings' sound check has its own.
+pub(crate) fn media_behind(view: &CallView, data: &RefAny) -> Vec<Dom> {
+    if !view.in_call || view.screen != UiScreen::Settings {
+        return Vec::new();
+    }
+    let mut media = Vec::new();
+    if view.mic && !view.tone_mic && !view.sound_check.records() {
+        media.push(microphone(data));
+    }
+    let mut hidden = |kind: TileKind| {
+        let tile = TileView { kind, me: true, name: view.name.clone(), marker: None, muted: !view.mic, speaking: false };
+        media.push(
+            Dom::create_div()
+                .with_css("position: absolute; top: 0px; left: 0px; width: 1px; height: 1px; overflow: hidden;")
+                .with_child(own_picture(view, &tile, data, false)),
+        );
+    };
+    if view.cam && !view.pattern_video && !camera_refused(view) {
+        hidden(TileKind::Camera);
+    }
+    if view.screen_on && !view.pattern_video {
+        hidden(TileKind::Screen);
+    }
+    media
 }
 
 /// "Mic level" and the bar that moves with it (ten times a second at most); a refused microphone

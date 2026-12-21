@@ -890,6 +890,8 @@ struct MeetState {
     /// A link the system asked this app to open (`share::on_open`) before the identity was loaded:
     /// the start's steps open it first, once the identity is here.
     asked_link: Option<String>,
+    /// "New meeting" (or a chat room) was asked for before the identity was loaded: it is made once the identity is here.
+    asked_new: Option<AskedNew>,
     /// Every room this device is in, and the one being looked at, by room id (`chatroom.rs`):
     /// its members, keys and the chat, ciphertext on the meeting server.
     chats: BTreeMap<String, chatroom::ChatRoom>,
@@ -922,8 +924,10 @@ struct MeetState {
     speaker: speaker::ActiveSpeaker,
     /// What the call's side panel shows.
     panel: SidePanel,
-    /// The chat field as typed.
-    chat_draft: String,
+    /// What is typed in the chat field and not sent, by room.
+    chat_drafts: BTreeMap<String, String>,
+    /// The room whose draft the live chat field holds (`chat_tick` sets the field when another room is on the screen).
+    chat_field_room: Option<String>,
     // ---- the frame (azul's sidebar family) ----
     /// Desktop or phone: `AZMEET_FORM`, else asked of the window.
     form: azul::widgets::FormFactor,
@@ -996,6 +1000,13 @@ enum KeyringStep {
     Get,
     /// A new seed, kept.
     Store,
+}
+
+/// A room asked for while the device's key was not there yet (`begin_new_room`'s arguments).
+struct AskedNew {
+    straight_in: bool,
+    kind: chatroom::RoomKind,
+    times: Option<(String, String)>,
 }
 
 /// The files of the data tree that changed since the last [`flush_files`] (the settings file is
@@ -1094,6 +1105,7 @@ impl MeetState {
             keyrings,
             autostart_due: true,
             asked_link: None,
+            asked_new: None,
             chats: BTreeMap::new(),
             index: roomlist::RoomIndex::default(),
             open_room: None,
@@ -1108,7 +1120,8 @@ impl MeetState {
             room_copied: false,
             speaker: speaker::ActiveSpeaker::new(),
             panel: SidePanel::Chat,
-            chat_draft: String::new(),
+            chat_drafts: BTreeMap::new(),
+            chat_field_room: None,
             form: ui_frame::form_of(std::env::var(ui_frame::FORM_VAR).ok().as_deref()),
             sidebar: ui_frame::initial_sidebar(
                 ui_frame::form_of(std::env::var(ui_frame::FORM_VAR).ok().as_deref()),
@@ -1436,7 +1449,7 @@ fn tile_view(s: &MeetState, tile: tiles::Tile, now: u64) -> ui::TileView {
             me: true,
             name: s.name.clone(),
             marker: None,
-            muted: !s.mic_on,
+            muted: !is_heard(s),
             speaking: false,
         };
     }
@@ -1727,7 +1740,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         people: people(s),
         chat: chat_lines(s, active_chat),
         chat_unread: call_chat.map_or(0, chatroom::ChatRoom::unread) as u32,
-        chat_draft: s.chat_draft.clone(),
+        chat_draft: chat_draft(s),
         stats: if s.panel == SidePanel::Statistics {
             stats_sections(s)
         } else {
@@ -1739,6 +1752,7 @@ fn snapshot(s: &MeetState) -> ui::CallView {
         cam: s.cam_on,
         screen_on: s.screen_on,
         deafened: s.deafened,
+        in_call: accepts_peers(s),
         cam_culled: s.cam_on && !s.remotes.is_empty() && camera_renditions.is_empty(),
         speaker_view: s.view == ViewMode::Speaker,
         in_room: s.room.is_some(),
@@ -1901,6 +1915,8 @@ extern "C" fn on_permission_changed(mut data: RefAny, info: CallbackInfo) -> Upd
     }
     s.camera_denied = camera;
     s.mic_denied = microphone;
+    // the others see a refused microphone as muted
+    send_state_to_all(&s);
     Update::RefreshDom
 }
 
@@ -3114,6 +3130,8 @@ fn azul_android_init() {
 
 #[cfg(test)]
 mod header_tests;
+#[cfg(test)]
+mod leave_test;
 #[cfg(test)]
 mod room_title_tests;
 #[cfg(test)]
