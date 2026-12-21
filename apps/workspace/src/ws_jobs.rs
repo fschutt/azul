@@ -1092,6 +1092,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                     // the line of the sign-in key, and the move to the hybrid key where the server takes it
                     let mut next = Next::save();
                     next.jobs.extend(crate::ws_sshkeys::after_look(ws, &server, &found.report.openssh));
+                    next.jobs.extend(crate::ws_host_fleet::find_job(ws, &server));
                     return next;
                 }
                 Err(words) => entry.checks = vec![Check::new("connect", Level::Fail, words)],

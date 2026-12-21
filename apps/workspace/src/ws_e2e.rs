@@ -29,7 +29,7 @@ use crate::{
     ws_fakes::{self, CASE_CONNECT, CASE_NO_TEMPLATE, CASE_OWN_NS, CASE_UNKNOWN, SAMPLE_CF_TOKEN, SAMPLE_FINGERPRINT},
     ws_actions::{self, Act, Effect},
     ws_jobs::{self, WsJob},
-    ws_nav::Section,
+    ws_nav::{Section, View},
     ws_onboard::Transient,
     Manager,
 };
@@ -1166,17 +1166,16 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         "updates-apps" => {
             reset(ws, admin_model::sample());
-            ws.open_section(Section::Updates);
+            crate::ws_host_fleet::open_view(ws, View::Apps);
         }
         "updates-channel" => {
             reset(ws, admin_model::sample());
-            ws.open_section(Section::Updates);
-            ws.tab = 1;
+            crate::ws_host_fleet::open_view(ws, View::Channel);
         }
         // the installed apps and the install are the manager's: `manager_scene` puts them in after this
         "updates-installed" => {
             reset(ws, admin_model::sample());
-            ws.open_section(Section::Updates);
+            crate::ws_host_fleet::open_view(ws, View::Apps);
         }
         "install-card" | "install-open" => {
             reset(ws, admin_model::sample());

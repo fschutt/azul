@@ -7,7 +7,7 @@
 //! (`ws_mesh`), updated by it one after the other. This file decides who acts and what is open, and asks its host to start
 //! the calls on a worker. It reaches nothing but what [`Facts`] and the model give it (`screen`).
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use azworkspace_core::{
     admin_model::{Id, Workspace},
@@ -89,6 +89,8 @@ pub(crate) struct FleetUi {
     pub(crate) machines: Vec<String>,
     /// The servers that a server list named and this workspace has no login for.
     pub(crate) others: Vec<(String, String)>,
+    /// The servers that were looked at and run neither azproxy nor azci.
+    pub(crate) bare: BTreeSet<Id>,
 }
 
 impl FleetUi {
@@ -167,6 +169,8 @@ enum Call {
     Update { network: Id, proxies: Vec<String> },
     Back { network: Id, proxies: Vec<String> },
     Adopt { reach: Reach },
+    /// The look of the window itself, after a sign-in that worked: nobody asked, so nothing found is no news.
+    Find { reach: Reach },
     Import { folder: String },
     DeleteKeys { files: Vec<String> },
     Publish { network: Id, name: String, proxies: Vec<String> },
@@ -183,6 +187,7 @@ pub(crate) enum Answer {
     Step { network: Id, proxy: String, step: Step },
     Ended { network: Id, back: bool, result: Result<Vec<(String, Step)>, FleetError>, seen: Looks, at: u64 },
     Taken { server: Option<Id>, result: Result<TakeOver, FleetError>, at: u64 },
+    Found { server: Id, result: Result<TakeOver, FleetError>, at: u64 },
     KeysDeleted(Result<(), FleetError>),
     Listed { network: String, result: Result<(u64, Vec<String>), FleetError>, seen: Looks, at: u64 },
 }
@@ -210,6 +215,7 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
             Answer::Ended { back: true, result: Ok(done), seen: backend.look(&proxies), at: now(), network }
         }
         Call::Adopt { reach } => Answer::Taken { result: backend.adopt(&reach), server: Some(reach.server), at: now() },
+        Call::Find { reach } => Answer::Found { result: backend.find(&reach), server: reach.server, at: now() },
         Call::Import { folder } => Answer::Taken { server: None, result: backend.import(&folder), at: now() },
         Call::DeleteKeys { files } => Answer::KeysDeleted(backend.delete_key_files(&files)),
         Call::Publish { network: _, name, proxies } => Answer::Listed { result: backend.publish_list(&name), network: name, seen: backend.look(&proxies), at: now() },
@@ -443,6 +449,43 @@ fn end_words(name: &str, back: bool, steps: &[(String, Step)]) -> Words {
     }
 }
 
+/// Whether nothing was found.
+fn nothing_in(taken: &TakeOver) -> bool {
+    taken.proxies.is_empty() && taken.azci.is_none()
+}
+
+/// Puts what was taken over into the workspace, and asks what it runs.
+fn take_over(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, server: Option<&str>, taken: TakeOver, at: u64, cmds: &mut Vec<Cmd>) {
+    let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
+    match model.take_over(&c, server, &taken, at) {
+        Ok((servers, networks)) => {
+            if let Some(server) = server {
+                st.bare.remove(server);
+            }
+            let words = if taken.other_owner { Words::new("azworkspace-fleet-other-owner") } else { Words::new("azworkspace-fleet-taken").arg("servers", servers).arg("networks", networks) };
+            cmds.push(Cmd::Notice(Some(words)));
+            cmds.push(Cmd::Save);
+            let known = |address: &str| model.servers.iter().any(|s| s.host == address || s.ipv4.as_deref() == Some(address));
+            st.others = taken.others.into_iter().filter(|(_, address)| !known(address)).collect();
+            if !taken.key_files.is_empty() {
+                cmds.push(Cmd::Open(FleetSheet::Keys { files: taken.key_files }));
+            }
+            // what they run is the next question
+            cmds.push(work(f, "azworkspace-busy-fleet-look", Call::Look { proxies: all_proxies(model) }));
+        }
+        Err(words) => cmds.push(Cmd::Notice(Some(words))),
+    }
+}
+
+/// The look for the programs of a server that nobody looked at: none when one is known there, or when this person may not add it.
+pub(crate) fn find(model: &Workspace, f: &Facts<'_>, server: &str) -> Option<Job> {
+    let known = azworkspace_core::installs::Program::ALL.iter().any(|program| model.has_program(server, *program));
+    if known || !f.may_manage_servers(model) {
+        return None;
+    }
+    Some(Job { backend: f.backends.fleet.clone(), call: Call::Find { reach: model.reach_of(server)? } })
+}
+
 /// Puts an answer into the screen.
 pub(crate) fn apply(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, answer: Answer) -> Vec<Cmd> {
     let mut cmds = Vec::new();
@@ -498,26 +541,20 @@ pub(crate) fn apply(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, answ
             cmds.push(Cmd::Save);
         }
         Answer::Taken { server, result, at } => match result {
-            Ok(taken) if taken.proxies.is_empty() && taken.azci.is_none() => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-fleet-nothing-there")))),
-            Ok(taken) => {
-                let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
-                match model.take_over(&c, server.as_deref(), &taken, at) {
-                    Ok((servers, networks)) => {
-                        let words = if taken.other_owner { Words::new("azworkspace-fleet-other-owner") } else { Words::new("azworkspace-fleet-taken").arg("servers", servers).arg("networks", networks) };
-                        cmds.push(Cmd::Notice(Some(words)));
-                        cmds.push(Cmd::Save);
-                        let known = |address: &str| model.servers.iter().any(|s| s.host == address || s.ipv4.as_deref() == Some(address));
-                        st.others = taken.others.into_iter().filter(|(_, address)| !known(address)).collect();
-                        if !taken.key_files.is_empty() {
-                            cmds.push(Cmd::Open(FleetSheet::Keys { files: taken.key_files }));
-                        }
-                        // what they run is the next question
-                        cmds.push(work(f, "azworkspace-busy-fleet-look", Call::Look { proxies: all_proxies(model) }));
-                    }
-                    Err(words) => cmds.push(Cmd::Notice(Some(words))),
-                }
+            Ok(taken) if nothing_in(&taken) => {
+                st.bare.extend(server);
+                cmds.push(Cmd::Notice(Some(Words::new("azworkspace-fleet-nothing-there"))));
             }
+            Ok(taken) => take_over(st, model, f, server.as_deref(), taken, at, &mut cmds),
             Err(error) => failed(&error, at, &mut cmds),
+        },
+        Answer::Found { server, result, at } => match result {
+            Ok(taken) if nothing_in(&taken) => {
+                st.bare.insert(server);
+            }
+            Ok(taken) => take_over(st, model, f, Some(&server), taken, at, &mut cmds),
+            // the card goes on saying that nobody looked, and its button asks aloud
+            Err(error) => cmds.extend(error.log_text().map(|why| Cmd::Log(at, Words::new("azworkspace-log-why").arg("why", why)))),
         },
         Answer::KeysDeleted(result) => match result {
             Ok(()) => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-fleet-keys-deleted")))),

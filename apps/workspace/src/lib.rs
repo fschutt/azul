@@ -247,11 +247,12 @@ const CHECK_EVERY_SECS: u64 = 6 * 3600;
 /// the Overview's card starts it. `--screen` names a section (the names of the old screens open the one that took
 /// their place); an app that asked for its update opens Updates.
 pub(crate) fn start_place(name: Option<&str>, applying: bool) -> (ws_nav::Section, usize) {
-    use ws_nav::Section;
+    use ws_nav::{Section, View};
+    let updates = |view| (Section::Updates, ws_monitor::tab_of(Section::Updates, view).unwrap_or(0));
     match name {
-        Some("apps" | "updates") => (Section::Updates, 0),
-        Some("settings") => (Section::Updates, 1),
-        _ if applying => (Section::Updates, 0),
+        Some("apps" | "updates") => updates(View::Apps),
+        Some("settings") => updates(View::Channel),
+        _ if applying => updates(View::Apps),
         _ => (Section::Overview, 0),
     }
 }
@@ -291,7 +292,7 @@ pub(crate) fn place_name(m: &Manager) -> &'static str {
     }
     match (m.ws.section, m.ws.view()) {
         (ws_nav::Section::Updates, ws_nav::View::Channel) => "settings",
-        (ws_nav::Section::Updates, _) => "apps",
+        (ws_nav::Section::Updates, ws_nav::View::Apps) => "apps",
         _ => "workspace",
     }
 }
@@ -738,6 +739,10 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         Some(VirtualKeyCode::Escape) if m.ws.sheet != ws::Sheet::None => m.ws.close_sheet(),
         // Escape asks before the install is left, as its Cancel does
         Some(VirtualKeyCode::Escape) if m.install_open => wizard::cancel(m),
+        Some(VirtualKeyCode::F5) if m.ws.view() == ws_nav::View::Fleet && !m.install_open => {
+            drop(guard);
+            return ws_actions::run(&mut data, &mut info, ws_actions::Act::Fleet(ws_fleet::FleetAct::Look));
+        }
         Some(VirtualKeyCode::F5) if m.ws.section == ws_nav::Section::Updates && !m.install_open => apps::check_all(m, &mut info, &app),
         Some(VirtualKeyCode::F5) => {
             drop(guard);

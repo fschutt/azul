@@ -131,12 +131,12 @@ fn server_row(app: &RefAny, server: &Server, open: bool) -> Dom {
 /// The open server: what was installed, and what its health lines say.
 fn detail(ws: &Ws, app: &RefAny, server: &Server, lines: &[Line]) -> Dom {
     let _ = lines;
-    let steps: Vec<Dom> = server
-        .install
-        .steps
-        .iter()
-        .map(|(step, status)| step_row(*step, status))
-        .collect();
+    // the steps are the mail server's: a server for pages or builds has none
+    let steps = if azworkspace_core::fleet::no_mail_install(server) {
+        Vec::new()
+    } else {
+        vec![heading(&t("azworkspace-server-installed")), pieces::column("gap: 4px;", server.install.steps.iter().map(|(step, status)| step_row(*step, status)).collect())]
+    };
     let health: Vec<Dom> = if server.checks.is_empty() {
         vec![muted(&t("azworkspace-server-not-looked"))]
     } else {
@@ -157,29 +157,32 @@ fn detail(ws: &Ws, app: &RefAny, server: &Server, lines: &[Line]) -> Dom {
     };
     // a server whose key nobody confirmed yet: "Check now" reads it and asks
     let check = if server.host_key.is_some() { "azworkspace-check-now" } else { "azworkspace-server-confirm" };
-    let sign_in = format!("{} - {}", server.user, server.host_key.as_deref().unwrap_or(""));
+    let sign_in = server.host_key.as_ref().map_or_else(|| server.user.clone(), |code| format!("{} - {code}", server.user));
     card(
         &format!("workspace-server-detail-{}", server.id),
         vec![
-            pieces::flex_row(
-                "gap: 10px;",
+            pieces::column(
+                "gap: 2px; min-width: 0px;",
                 vec![
                     pieces::block("font-weight: bold; font-size: 16px;", pieces::text(server.name.as_str())),
-                    pieces::block("flex-grow: 1;", muted(&sign_in)),
-                    if ws.running > 0 {
-                        idle_button(app, check, "workspace-server-check", Act::CheckServer(server.id.clone()), "azworkspace-busy")
-                    } else {
-                        button(app, check, "workspace-server-check", Act::CheckServer(server.id.clone()))
-                    },
-                    button(app, "azworkspace-server-remove", "workspace-server-remove", Act::Ask(Box::new(Act::RemoveServer(server.id.clone())))),
+                    // the code of a server is longer than a phone is wide
+                    pieces::block("font-family: monospace; font-size: 11px; opacity: 0.7; word-break: break-all; min-width: 0px;", pieces::text(sign_in.as_str())),
                 ],
             ),
+            controls(vec![
+                if ws.running > 0 {
+                    idle_button(app, check, "workspace-server-check", Act::CheckServer(server.id.clone()), "azworkspace-busy")
+                } else {
+                    button(app, check, "workspace-server-check", Act::CheckServer(server.id.clone()))
+                },
+                button(app, "azworkspace-server-remove", "workspace-server-remove", Act::Ask(Box::new(Act::RemoveServer(server.id.clone())))),
+            ]),
             crate::ws_host_programs::card_of(ws, app, server),
-            heading(&t("azworkspace-server-installed")),
-            pieces::column("gap: 4px;", steps),
-            heading(&t("azworkspace-server-health")),
-            pieces::column("gap: 6px;", health),
-        ],
+        ]
+        .into_iter()
+        .chain(steps)
+        .chain([heading(&t("azworkspace-server-health")), pieces::column("gap: 6px;", health)])
+        .collect(),
     )
 }
 

@@ -586,7 +586,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
             show_view(ws, at);
         }
         crate::ws_lines::Place::Mail => ws.open_section(Section::Mail),
-        crate::ws_lines::Place::Updates => ws.open_section(Section::Updates),
+        crate::ws_lines::Place::Updates => crate::ws_host_fleet::open_view(ws, crate::ws_nav::View::Apps),
         crate::ws_lines::Place::Page(id) => {
             ws.open_section(Section::Pages);
             ws.pages_ui.page = Some(id.clone());

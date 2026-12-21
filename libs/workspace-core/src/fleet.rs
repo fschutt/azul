@@ -287,6 +287,15 @@ pub trait FleetBackend: Send + Sync {
     /// A [`FleetError`].
     fn adopt(&self, server: &Reach) -> Result<TakeOver, FleetError>;
 
+    /// The same, when nobody asked: the look at a server that was just added.
+    ///
+    /// # Errors
+    ///
+    /// A [`FleetError`].
+    fn find(&self, server: &Reach) -> Result<TakeOver, FleetError> {
+        self.adopt(server)
+    }
+
     /// Takes the folder of an azproxy command line over: its proxies, networks and keys.
     ///
     /// # Errors

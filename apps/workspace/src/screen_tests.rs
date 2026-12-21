@@ -51,19 +51,31 @@ fn every_start_opens_the_frame_and_never_the_install_by_itself() {
 #[test]
 fn the_names_of_the_old_screens_open_the_sections_that_took_their_place() {
     for applying in [false, true] {
-        assert_eq!(start_place(Some("apps"), applying), (Section::Updates, 0));
-        assert_eq!(start_place(Some("updates"), applying), (Section::Updates, 0));
-        assert_eq!(start_place(Some("settings"), applying), (Section::Updates, 1));
+        assert_eq!(start_place(Some("apps"), applying), (Section::Updates, 1));
+        assert_eq!(start_place(Some("updates"), applying), (Section::Updates, 1));
+        assert_eq!(start_place(Some("settings"), applying), (Section::Updates, 2));
     }
     assert_eq!(start_place(Some("wizard"), false), (Section::Overview, 0), "the install is never opened at the start");
     assert_eq!(start_place(Some("auto"), false), (Section::Overview, 0));
     assert_eq!(start_place(Some("workspace"), false), (Section::Overview, 0));
     assert_eq!(start_place(None, false), (Section::Overview, 0));
-    assert_eq!(start_place(None, true), (Section::Updates, 0), "an app that asked for its update");
+    assert_eq!(start_place(None, true), (Section::Updates, 1), "an app that asked for its update");
     for name in SCREENS {
         let (section, _) = start_place(Some(name), false);
         assert!(matches!(section, Section::Overview | Section::Updates), "{name}");
     }
+}
+
+/// On a phone the views of a section are folded away, so Updates shows the servers first; what is about the apps still opens them.
+#[test]
+fn updates_shows_the_servers_first_and_an_apps_line_opens_the_apps() {
+    let mut m = manager();
+    m.ws.open_section(Section::Updates);
+    assert_eq!((m.ws.view(), place_name(&m)), (ws_nav::View::Fleet, "workspace"));
+    begin(&mut m, Some("apps"), false);
+    assert_eq!((m.ws.view(), place_name(&m)), (ws_nav::View::Apps, "apps"));
+    begin(&mut m, Some("settings"), false);
+    assert_eq!((m.ws.view(), place_name(&m)), (ws_nav::View::Channel, "settings"));
 }
 
 #[test]

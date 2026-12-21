@@ -56,11 +56,12 @@ pub(crate) fn why_off(st: &ProgramsUi, model: &Workspace, f: &Facts<'_>, server:
 }
 
 /// One program: its name, what it is for, what is on the server, and the button.
-fn program_row(st: &ProgramsUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, server: &Server, program: Program) -> Dom {
+fn program_row(st: &ProgramsUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, server: &Server, program: Program, looked: bool) -> Dom {
     let record = model.program_record(&server.id, program);
     let state = match record {
         Some(record) => t_args("azworkspace-program-installed", &[("version", Arg::from(record.version.as_str()))]),
-        None => t("azworkspace-program-absent"),
+        None if looked => t("azworkspace-program-absent"),
+        None => t("azworkspace-server-not-looked"),
     };
     let off = why_off(st, model, f, server);
     let id = format!("workspace-program-{}-{}", server.id, program.bin());
@@ -68,6 +69,8 @@ fn program_row(st: &ProgramsUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, 
     let go = match (off, record.is_some()) {
         (Some(reason), _) => gbutton(app, label, &id, press, false, reason),
         (None, true) => button(app, label, &id, press),
+        // what may be there already is not offered as the next step
+        (None, false) if !looked => button(app, label, &id, press),
         (None, false) => primary(app, label, &id, press),
     };
     pieces::flex_row(
@@ -83,13 +86,13 @@ fn program_row(st: &ProgramsUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, 
     .with_id(format!("{id}-row").as_str())
 }
 
-/// The card of the programs on the open server.
-pub(crate) fn card_of(st: &ProgramsUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, server: &Server) -> Dom {
+/// The card of the programs on the open server. `bare`: it was looked at, and neither program runs there.
+pub(crate) fn card_of(st: &ProgramsUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, server: &Server, bare: bool) -> Dom {
     let mut rows = vec![heading(&t("azworkspace-programs-title"))];
-    for program in Program::ALL {
-        rows.push(program_row(st, model, f, app, server, program));
-    }
     let neither = Program::ALL.iter().all(|p| !model.has_program(&server.id, *p));
+    for program in Program::ALL {
+        rows.push(program_row(st, model, f, app, server, program, bare || !neither));
+    }
     if neither {
         let id = format!("workspace-program-{}-both", server.id);
         let press = act(ProgramsAct::InstallBoth { server: server.id.clone() });

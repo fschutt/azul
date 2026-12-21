@@ -24,6 +24,8 @@ struct State {
     needs_newer: bool,
     /// Every proxy runs the newest release from the start.
     all_new: bool,
+    /// The hosts that ran azproxy before this workspace knew them.
+    runs: Vec<String>,
     calls: Vec<String>,
     serial: u64,
 }
@@ -56,6 +58,13 @@ impl FakeFleet {
     #[must_use]
     pub fn breaking(self, proxy: &str) -> FakeFleet {
         self.state().breaks = Some(proxy.to_string());
+        self
+    }
+
+    /// The server at `host` runs azproxy already.
+    #[must_use]
+    pub fn running_on(self, host: &str) -> FakeFleet {
+        self.state().runs.push(host.to_string());
         self
     }
 
@@ -199,6 +208,15 @@ impl FleetBackend for FakeFleet {
             others: vec![("vps2".to_string(), "203.0.113.11".to_string())],
             ..TakeOver::default()
         })
+    }
+
+    fn find(&self, server: &Reach) -> Result<TakeOver, FleetError> {
+        let runs = self.state().runs.iter().any(|host| server.login.ends_with(&format!("@{host}")));
+        if runs {
+            return self.adopt(server);
+        }
+        self.state().calls.push(format!("find {}", server.login));
+        Ok(TakeOver::default())
     }
 
     fn import(&self, folder: &str) -> Result<TakeOver, FleetError> {

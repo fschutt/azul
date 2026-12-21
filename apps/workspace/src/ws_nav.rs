@@ -153,7 +153,7 @@ pub(crate) static SECTIONS: [SectionDef; SECTION_COUNT] = [
         name: "azworkspace-section-updates",
         icon: "system_update_alt",
         id: "workspace-nav-updates",
-        views: &[View::Apps, View::Channel, View::Fleet],
+        views: &[View::Fleet, View::Apps, View::Channel],
     },
     SectionDef {
         section: Section::Settings,
