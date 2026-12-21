@@ -4008,7 +4008,6 @@ azworkspace-databases-tls-plain-warning = Jeder auf dem Weg zur Datenbank kann d
 azworkspace-databases-ca = Zertifikatsdatei
 azworkspace-databases-ca-ph = ~/Downloads/ca.pem
 azworkspace-databases-ca-keep-ph = Leer lassen, um das gespeicherte zu behalten
-azworkspace-databases-ca-pick = Datei wählen
 azworkspace-databases-ca-empty = Wählen Sie die Zertifikatsdatei des Anbieters.
 azworkspace-databases-ca-invalid = Diese Datei enthält kein Zertifikat.
 azworkspace-databases-ca-unread = { $path } kann nicht gelesen werden: { $why }

@@ -55,7 +55,7 @@ impl Bench {
                     let next = apply(&mut self.st, &mut self.model, &self.stage.facts(), answer);
                     self.carry(next);
                 }
-                Cmd::Out(Out::PickCa) | Cmd::Log(..) | Cmd::Notify(_) | Cmd::Unfocus => {}
+                Cmd::Log(..) | Cmd::Notify(_) | Cmd::Unfocus => {}
             }
         }
     }

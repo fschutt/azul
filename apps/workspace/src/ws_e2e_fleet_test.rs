@@ -236,3 +236,13 @@ fn a_server_that_refuses_the_key_offers_the_sign_in_with_its_password() {
     press(&mut ws, Act::Fix(format!("server:{id}:connect")));
     assert!(matches!(&ws.sheet, Sheet::Ssh(_)), "{:?}", ws.sheet);
 }
+
+/// Finding 16 of the usability review: a path is picked in the dialog of the system, and typed only by who wants to.
+#[test]
+fn browse_asks_for_the_dialog_of_the_field_it_stands_beside() {
+    use crate::{ws_actions::Pick, ws_databases::DatabaseField};
+    let mut ws = empty();
+    let field = Field::Databases(DatabaseField::CaFile);
+    let effects = reduce(&mut ws, Act::Browse(field.clone(), Pick::File));
+    assert_eq!((effects, ws.browsing.clone()), (vec![Effect::Browse(Pick::File)], Some(field)));
+}

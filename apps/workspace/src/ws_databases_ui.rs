@@ -20,12 +20,12 @@ use azworkspace_core::{
 use crate::{
     screen::Facts,
     ws::Field,
-    ws_actions::Act,
+    ws_actions::{Act, Pick},
     ws_databases::{DatabaseField, DatabaseSheet, DatabasesAct, DatabasesUi, TlsPick},
     ws_group_sheets::said_words,
     ws_groups_ui::{chip, gbutton, tag, GREEN, GREY, YELLOW},
     ws_guide::Step,
-    ws_look::{self, button, controls, danger, dot, field, frame_page, grey_dot, heading, idle_button, muted, plain, primary, secret_field},
+    ws_look::{self, button, controls, danger, dot, field, frame_page, grey_dot, heading, idle_button, muted, path_field, plain, primary, secret_field},
     ws_overview::{cards, CARD},
 };
 
@@ -203,8 +203,7 @@ fn form(st: &DatabasesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, saved:
         TlsPick::Ca => {
             let kept = saved.is_some_and(|db| matches!(db.tls, DbTls::Ca(_)));
             let hint = if kept { "azworkspace-databases-ca-keep-ph" } else { "azworkspace-databases-ca-ph" };
-            rows.push(text(DatabaseField::CaFile, &st.drafts.ca_file, "azworkspace-databases-ca", hint, "workspace-database-ca"));
-            rows.push(controls(vec![button(app, "azworkspace-databases-ca-pick", "workspace-database-ca-pick", act(DatabasesAct::PickCa))]));
+            rows.push(path_field(app, key(DatabaseField::CaFile), &st.drafts.ca_file, "azworkspace-databases-ca", hint, "workspace-database-ca", Pick::File));
         }
         TlsPick::Plain => rows.push(plain(&t("azworkspace-databases-tls-plain-warning")).with_id("workspace-database-tls-warning")),
     }

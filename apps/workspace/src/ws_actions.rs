@@ -39,6 +39,8 @@ pub(crate) enum Act {
     /// Looks at everything: the names of every domain (and the servers, once a server is added).
     CheckNow,
     CloseSheet,
+    /// "Browse" of a path field: the dialog of the system fills it.
+    Browse(Field, Pick),
     /// Something that cannot be taken back: the question about it is opened first ([`crate::ws_question`]).
     Ask(Box<Act>),
     /// The person said yes to the question.
@@ -212,6 +214,26 @@ pub(crate) enum Act {
     KeepStep(String, StepId),
 }
 
+/// What the dialog of a path field looks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pick {
+    File,
+    Folder,
+}
+
+/// The answer of the dialog of a path field: the path is typed into the field.
+extern "C" fn on_browsed(mut data: RefAny, _info: CallbackInfo, result: RefAny) -> Update {
+    let picked = azul::dialog::FileOpenResult::downcast(result).into_option().and_then(|picked| picked.path.into_option());
+    let Some(mut m) = data.downcast_mut::<Manager>() else { return Update::DoNothing };
+    match (m.ws.browsing.take(), picked) {
+        (Some(field), Some(path)) => {
+            m.ws.keep_draft(&field, path.inner.as_str());
+            Update::RefreshDom
+        }
+        _ => Update::DoNothing,
+    }
+}
+
 /// What has to happen outside the state.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Effect {
@@ -225,8 +247,8 @@ pub(crate) enum Effect {
     PickFolder,
     /// The file dialog of the system, for a `.sdt` file.
     PickSdt,
-    /// Opens the file dialog of the system for the certificate of an authority.
-    PickCa,
+    /// The file or the folder dialog of the system, for the field in [`Ws::browsing`].
+    Browse(Pick),
     /// A line for scripts on stdout.
     Say(String),
 }
@@ -662,6 +684,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                     work(ws, "azworkspace-busy-server", job, &mut out);
                 }
             }
+        }
+        Act::Browse(field, pick) => {
+            ws.browsing = Some(field);
+            out.push(Effect::Browse(pick));
         }
         Act::CloseSheet => {
             ws.close_sheet();
@@ -1171,9 +1197,13 @@ fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool
                 let kinds = azul::file::FileTypeList { document_types: vec![azul::str::String::from("*.sdt")].into(), document_descriptor: azul::str::String::from(".sdt") };
                 let _request = azul::dialog::FileDialog::open_file(title, azul::option::OptionString::None, azul::option::OptionFileTypeList::Some(kinds), handle.clone(), crate::ws_host_openfile::on_picked);
             }
-            Effect::PickCa => {
-                let title = azul_appkit::l10n::label("azworkspace-databases-ca");
-                let _request = azul::dialog::FileDialog::open_file(title, azul::option::OptionString::None, azul::option::OptionFileTypeList::None, handle.clone(), crate::ws_host_databases::on_ca);
+            Effect::Browse(pick) => {
+                let title = azul_appkit::l10n::label("azworkspace-browse");
+                let none = azul::option::OptionString::None;
+                let _request = match pick {
+                    Pick::File => azul::dialog::FileDialog::open_file(title, none, azul::option::OptionFileTypeList::None, handle.clone(), on_browsed),
+                    Pick::Folder => azul::dialog::FileDialog::open_directory(title, none, handle.clone(), on_browsed),
+                };
             }
             Effect::PickFolder => {
                 let title = azul_appkit::l10n::label("azworkspace-fleet-import");

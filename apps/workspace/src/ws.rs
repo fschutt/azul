@@ -718,6 +718,8 @@ pub(crate) struct Ws {
     pub(crate) networks_ui: crate::ws_networks::NetworksUi,
     /// What the databases screen holds: the form of the one being added.
     pub(crate) databases_ui: crate::ws_databases::DatabasesUi,
+    /// The path field that waits for the dialog of the system.
+    pub(crate) browsing: Option<Field>,
     /// What the window holds of the calls to the machines that serve the pages.
     pub(crate) deploy_ui: crate::ws_deploy::DeployUi,
     /// The machines of the mesh and the requests to join.
@@ -886,6 +888,7 @@ impl Ws {
             programs_ui: crate::ws_programs::ProgramsUi::default(),
             networks_ui: crate::ws_networks::NetworksUi::default(),
             databases_ui: crate::ws_databases::DatabasesUi::default(),
+            browsing: None,
             deploy_ui: crate::ws_deploy::DeployUi::default(),
             mesh_ui: crate::ws_mesh::MeshUi::default(),
             fleet_ui: crate::ws_fleet::FleetUi::default(),

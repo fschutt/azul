@@ -58,8 +58,6 @@ pub(crate) enum DatabasesAct {
     Back,
     Engine(Engine),
     Tls(TlsPick),
-    /// Opens the file dialog for the certificate of the authority.
-    PickCa,
     /// The website of the form; the one that is picked already is let go.
     Site(String),
     Access(DbAccess),
@@ -332,8 +330,6 @@ pub(crate) fn run(job: Job) -> Answer {
 #[derive(Clone)]
 pub(crate) enum Out {
     Job { busy: &'static str, job: Job },
-    /// Opens the file dialog of the system for a certificate.
-    PickCa,
 }
 
 /// What the databases screen asks of its host.
@@ -531,7 +527,6 @@ pub(crate) fn update(st: &mut DatabasesUi, model: &mut Workspace, f: &Facts<'_>,
         }
         DatabasesAct::Engine(engine) => st.engine = engine,
         DatabasesAct::Tls(tls) => st.tls = tls,
-        DatabasesAct::PickCa => cmds.push(Cmd::Out(Out::PickCa)),
         DatabasesAct::Site(host) => {
             let picked = st.site.as_deref() != Some(host.as_str());
             // an app with a database writes to it

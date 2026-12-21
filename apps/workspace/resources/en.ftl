@@ -4008,7 +4008,6 @@ azworkspace-databases-tls-plain-warning = Everybody on the way to the database c
 azworkspace-databases-ca = Certificate file
 azworkspace-databases-ca-ph = ~/Downloads/ca.pem
 azworkspace-databases-ca-keep-ph = Leave empty to keep the saved one
-azworkspace-databases-ca-pick = Choose file
 azworkspace-databases-ca-empty = Choose the certificate file of the provider.
 azworkspace-databases-ca-invalid = This file holds no certificate.
 azworkspace-databases-ca-unread = { $path } can't be read: { $why }

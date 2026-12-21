@@ -47,7 +47,7 @@ fn the_form_asks_for_what_the_engine_and_the_encryption_need() {
     st.tls = TlsPick::Ca;
     st.site = Some("docs.example.org".to_string());
     let dom = show(&st, &DatabaseSheet::Add);
-    assert!(!has_id(&dom, "workspace-database-user") && has_id(&dom, "workspace-database-ca") && has_id(&dom, "workspace-database-ca-pick") && has_id(&dom, "workspace-database-access-ro"));
+    assert!(!has_id(&dom, "workspace-database-user") && has_id(&dom, "workspace-database-ca") && has_id(&dom, "workspace-database-ca-browse") && has_id(&dom, "workspace-database-access-ro"));
     st.tls = TlsPick::Plain;
     assert!(has_id(&show(&st, &DatabaseSheet::Add), "workspace-database-tls-warning"));
     let remove = show(&st, &DatabaseSheet::Remove { id: "db-0".to_string() });
