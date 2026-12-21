@@ -31,6 +31,8 @@ pub mod ids;
 mod l10n;
 #[cfg(test)]
 mod l10n_tests;
+/// The decimal and the grouping mark of the window's language.
+pub mod marks;
 pub mod num;
 pub mod programmer;
 pub mod typing;

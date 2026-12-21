@@ -331,7 +331,13 @@ pub fn key_dom(app: &RefAny, k: &KeyDef, enabled: bool, on: bool, hooks: &KeyHoo
     if k.action == Action::Blank {
         return Dom::create_div();
     }
-    let mut dom = look::text_div(AzString::from(k.label))
+    // The decimal key is the language's: a comma in German.
+    let face = if k.action == Action::Calc(Cmd::Point) {
+        crate::marks::Marks::now().decimal.to_string()
+    } else {
+        k.label.to_string()
+    };
+    let mut dom = look::text_div(AzString::from(face))
         .with_id(ids::named(k.id))
         .with_css(key_css(k, enabled, on))
         .with_accessibility_info(AccessibilityInfo::named(

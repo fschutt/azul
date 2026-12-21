@@ -196,7 +196,7 @@ pub fn layout(e: &Expr, grouping: bool) -> M {
             } else if let Some(word) = t.strip_prefix(WORD_MARK) {
                 M::Word(word.to_string())
             } else {
-                M::Num(format_typed(t, grouping).replacen('-', "\u{2212}", 1))
+                M::Num(crate::marks::shown(&format_typed(t, grouping)).replacen('-', "\u{2212}", 1))
             }
         }
         Expr::Var => M::Var("x".to_string()),

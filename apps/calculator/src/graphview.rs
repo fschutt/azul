@@ -293,7 +293,7 @@ fn plot(s: &CalcApp, app: &RefAny, look: Look) -> Dom {
 }
 
 fn tick(text: &str, x: f64, y: f64) -> Dom {
-    look::text_div(AzString::from(text))
+    look::text_div(AzString::from(crate::marks::shown(text)))
         .with_class(ids::TICK)
         .with_css(format!("{} left: {x:.0}px; top: {y:.0}px;", look::TICK))
 }

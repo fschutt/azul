@@ -93,6 +93,7 @@ use crate::history::{self, HistoryEntry};
 use crate::ids;
 use crate::keypad::{self, Action, KeyHooks, KeyRef};
 use crate::look::{self, Look};
+use crate::marks;
 use crate::mathview::{self, M};
 use crate::num::Num;
 use crate::programmer::{self, Base, WordSize};
@@ -490,6 +491,8 @@ pub struct CalcApp {
     pub history_loaded: bool,
     pub saving: bool,
     pub save_pending: bool,
+    /// The window closes once the history is written.
+    pub close_after_save: bool,
     /// The last notice (a failed save, a paste that could not be read).
     pub notice: String,
 }
@@ -551,7 +554,7 @@ impl CalcApp {
             category: 0,
             from: length.default_pair.0,
             to: length.default_pair.1,
-            from_text: "42.195".to_string(),
+            from_text: marks::shown("42.195"),
             to_text: String::new(),
             source: Side::From,
             recent: Vec::new(),
@@ -588,6 +591,7 @@ impl CalcApp {
             history_loaded: false,
             saving: false,
             save_pending: false,
+            close_after_save: false,
             notice: String::new(),
         }
     }
@@ -728,14 +732,25 @@ fn typeset(c: &Calculator) -> Option<M> {
     Some(if c.defining { y_equals(m) } else { m })
 }
 
+/// The result line in the language's marks; an error and the graph's words are said as they are.
+fn result_shown(c: &Calculator) -> String {
+    let line = c.result_line();
+    if c.error.is_some() || c.plotted.is_some() {
+        line
+    } else {
+        marks::shown(&line)
+    }
+}
+
 fn display(s: &CalcApp, view: View) -> Dom {
     let c = &s.calc;
-    let result = c.result_line();
+    let result = result_shown(c);
+    let expression_line = marks::shown(&c.expression_line());
     let mut column = Dom::create_div()
         .with_id(ids::DISPLAY)
         .with_css(look::DISPLAY)
         .with_accessibility_info(AccessibilityInfo::named(
-            format!("{} {}", c.expression_line(), result),
+            format!("{expression_line} {result}"),
             AccessibilityRole::StatusBar,
         ));
     if view == View::Graph {
@@ -745,7 +760,7 @@ fn display(s: &CalcApp, view: View) -> Dom {
         };
         column.add_child(Dom::create_div().with_id(ids::MATH).with_css(look::MATH).with_child(math));
     } else {
-        let mut expression = c.expression_line();
+        let mut expression = expression_line;
         let open = c.open_parens();
         if open > 0 && !c.just_evaluated {
             expression.push_str("   ");
@@ -815,6 +830,7 @@ fn programmer_panel(s: &CalcApp, app: &RefAny) -> Dom {
         .with_id(ids::BASES)
         .with_css("display: flex; flex-direction: column; padding: 2px 0px 4px 0px; flex-shrink: 0;");
     for (base, text) in s.calc.programmer_lines() {
+        let text = marks::shown(&text);
         let selected = base == s.calc.base;
         rows.add_child(
             Dom::create_div()
@@ -938,16 +954,17 @@ fn history_list(s: &CalcApp, app: &RefAny) -> Dom {
         list.add_child(look::text_div(label("azcalculator-no-history")).with_css(look::EMPTY_NOTE));
     }
     for (index, e) in s.calc.history.iter().enumerate().rev() {
+        let (expr, result) = (marks::shown(&e.expr), marks::shown(&e.result));
         list.add_child(
             Dom::create_div()
                 .with_class(ids::HISTORY_ENTRY)
                 .with_css(tape_entry_css(s.phone))
                 .with_accessibility_info(AccessibilityInfo::named(
-                    format!("{} = {}", e.expr, e.result),
+                    format!("{expr} = {result}"),
                     AccessibilityRole::ListItem,
                 ))
-                .with_child(look::text_div(AzString::from(format!("{} =", e.expr))).with_css(look::TAPE_EXPR))
-                .with_child(look::text_div(AzString::from(e.result.as_str())).with_css(look::TAPE_RESULT))
+                .with_child(look::text_div(AzString::from(format!("{expr} ="))).with_css(look::TAPE_EXPR))
+                .with_child(look::text_div(AzString::from(result)).with_css(look::TAPE_RESULT))
                 .with_callback(
                     EventFilter::Hover(HoverEventFilter::Click),
                     RefAny::new(HistoryRef { app: app.clone(), index }),
@@ -989,7 +1006,7 @@ fn memory_list(s: &CalcApp, app: &RefAny) -> Dom {
             Dom::create_div()
                 .with_class(ids::MEMORY_ENTRY)
                 .with_css(tape_entry_css(s.phone))
-                .with_child(look::text_div(AzString::from(shown)).with_css(look::TAPE_RESULT))
+                .with_child(look::text_div(AzString::from(marks::shown(&shown))).with_css(look::TAPE_RESULT))
                 .with_callback(
                     EventFilter::Hover(HoverEventFilter::Click),
                     RefAny::new(HistoryRef { app: app.clone(), index }),
@@ -1330,7 +1347,8 @@ fn date_view(s: &CalcApp, app: &RefAny) -> Dom {
     column.with_child(result)
 }
 
-/// The converter's two values: the source field as typed, the other computed.
+/// The converter's two values: the source field as typed, the other computed (both in the
+/// language's marks).
 pub fn convert_values(c: &ConvertState) -> (String, String) {
     let category = &CATEGORIES[c.category.min(CATEGORIES.len() - 1)];
     let (from, to) = (&category.units[c.from], &category.units[c.to]);
@@ -1338,8 +1356,8 @@ pub fn convert_values(c: &ConvertState) -> (String, String) {
         if text.trim().is_empty() {
             return String::new();
         }
-        match Num::parse(text).and_then(|v| units::convert(&v, a, b)) {
-            Ok(v) => units::show(&v, 10),
+        match Num::parse(&marks::read(text)).and_then(|v| units::convert(&v, a, b)) {
+            Ok(v) => marks::shown(&units::show(&v, 10)),
             Err(_) => "\u{2014}".to_string(),
         }
     };
@@ -1369,7 +1387,7 @@ fn convert_view(s: &CalcApp, app: &RefAny) -> Dom {
             .dom()
             .with_id(id)
     };
-    let rate = units::rate_line(&category.units[c.from], &category.units[c.to]).unwrap_or_default();
+    let rate = marks::shown(&units::rate_line(&category.units[c.from], &category.units[c.to]).unwrap_or_default());
     let mut recent = Dom::create_div()
         .with_id(ids::CONV_RECENT)
         .with_css("display: flex; flex-direction: column; padding-top: 12px; font-size: 13px;");
@@ -1381,7 +1399,7 @@ fn convert_view(s: &CalcApp, app: &RefAny) -> Dom {
         );
     }
     for r in &c.recent {
-        recent.add_child(Dom::create_div().with_child(Dom::create_span_with_text(r.as_str())));
+        recent.add_child(Dom::create_div().with_child(Dom::create_span_with_text(marks::shown(r))));
     }
     Dom::create_div()
         .with_id(ids::CONVERT_VIEW)
@@ -1640,6 +1658,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
         .with_component_css(Css::from_string(look::KEYFRAMES))
         .with_callback(EventFilter::Window(WindowEventFilter::VirtualKeyDown), app.clone(), on_key)
         .with_callback(EventFilter::Window(WindowEventFilter::TextInput), app.clone(), on_text)
+        .with_callback(EventFilter::Window(WindowEventFilter::CloseRequested), app.clone(), on_close_requested)
         .with_callback(EventFilter::Focus(FocusEventFilter::Paste), app.clone(), on_paste)
         .with_callback(EventFilter::Focus(FocusEventFilter::Copy), app, on_copy)
 }
@@ -1686,13 +1705,16 @@ fn keep_history(s: &CalcApp) -> bool {
 
 /// Writes the history file (one write at a time; a newer state waits).
 fn save_history(s: &mut CalcApp, info: &mut CallbackInfo, app: &RefAny) {
-    if !s.calc.history_dirty {
+    // Not before the file was read: what it holds would be written over (the load saves then).
+    if !s.calc.history_dirty || !s.history_loaded {
         return;
     }
-    if !keep_history(s) {
-        s.calc.history_dirty = false;
-        return;
-    }
+    // Not kept (the setting): the file is written empty, so that what it held does not come back.
+    let bytes = if keep_history(s) {
+        history::to_jsonl(&s.calc.history).into_bytes()
+    } else {
+        Vec::new()
+    };
     if s.saving {
         s.save_pending = true;
         return;
@@ -1704,7 +1726,7 @@ fn save_history(s: &mut CalcApp, info: &mut CallbackInfo, app: &RefAny) {
         &s.data_root,
         vec![FileJob::Put {
             key: history_key(),
-            bytes: history::to_jsonl(&s.calc.history).into_bytes(),
+            bytes,
         }],
         app.clone(),
         TAG_SAVE,
@@ -1717,7 +1739,11 @@ fn save_history(s: &mut CalcApp, info: &mut CallbackInfo, app: &RefAny) {
 pub(crate) fn after_calc(s: &mut CalcApp, info: &mut CallbackInfo, app: &RefAny) {
     s.announce_display();
     s.announce_plots();
-    save_history(s, info, app);
+    if keep_history(s) {
+        save_history(s, info, app);
+    } else {
+        s.calc.history_dirty = false;
+    }
 }
 
 fn run_action(s: &mut CalcApp, action: Action) {
@@ -1728,6 +1754,17 @@ fn run_action(s: &mut CalcApp, action: Action) {
         Action::FlipFe => s.calc.fe = !s.calc.fe,
         Action::Blank => {}
     }
+}
+
+/// A close waits for the history that is being written (once: a second close goes ahead).
+extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    if let Some(mut s) = data.downcast_mut::<CalcApp>() {
+        if s.saving && !s.close_after_save {
+            s.close_after_save = true;
+            info.prevent_window_close();
+        }
+    }
+    Update::DoNothing
 }
 
 /// The View menu's choice (the next layout builds the view).
@@ -1743,8 +1780,10 @@ fn set_pin(s: &mut CalcApp, info: &mut CallbackInfo, pin: Pin) {
 
 fn copy_result(s: &CalcApp, info: &mut CallbackInfo) {
     let text = s.calc.copy_text();
+    // In the language's marks, as a German spreadsheet reads it (`243,2`).
+    let written = marks::shown(&text);
     info.set_clipboard_content(ClipboardContent {
-        plain_text: AzString::from(text.as_str()),
+        plain_text: AzString::from(written.as_str()),
         styled_runs: StyledTextRunVec::create(),
         html: OptionString::None,
         files: azul::vec::StringVec::create(),
@@ -1847,6 +1886,9 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
                 s.save_pending = false;
                 s.calc.history_dirty = true;
                 save_history(s, info, handle);
+            }
+            if s.close_after_save && !s.saving {
+                info.close_window();
             }
         }
     })
@@ -1981,10 +2023,9 @@ extern "C" fn on_grouping(mut data: RefAny, mut info: CallbackInfo, state: Switc
 extern "C" fn on_keep_history(mut data: RefAny, mut info: CallbackInfo, state: SwitchState) -> Update {
     with_app(&mut data, &mut info, |s, info, handle| {
         kit::set_value(&s.kit, info, "history", if state.checked { "true" } else { "false" });
-        if state.checked {
-            s.calc.history_dirty = true;
-            save_history(s, info, handle);
-        }
+        // On: what is here goes into the file. Off: the file is emptied.
+        s.calc.history_dirty = true;
+        save_history(s, info, handle);
     })
 }
 
@@ -2011,7 +2052,7 @@ fn remember_conversion(s: &mut CalcApp) {
     let c = &s.convert;
     let category = &CATEGORIES[c.category.min(CATEGORIES.len() - 1)];
     let (from_text, _) = convert_values(c);
-    let Ok(value) = Num::parse(&from_text) else {
+    let Ok(value) = Num::parse(&marks::read(&from_text)) else {
         return;
     };
     let Ok(line) = units::recent_line(&value, &category.units[c.from], &category.units[c.to]) else {
@@ -2128,7 +2169,7 @@ extern "C" fn on_convert_swap(mut data: RefAny, mut info: CallbackInfo) -> Updat
         let (_, to) = convert_values(&s.convert);
         let c = &mut s.convert;
         std::mem::swap(&mut c.from, &mut c.to);
-        c.from_text = to.replace(',', "");
+        c.from_text = marks::shown(&marks::read(&to));
         c.source = Side::From;
         announce_conversion(s);
     })
@@ -2272,9 +2313,10 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     };
     if let Some((angle, base)) = setting {
         info.prevent_default();
-        return with_app(&mut data, &mut info, |s, _info, _| {
+        return with_app(&mut data, &mut info, |s, info, _| {
             if let Some(a) = angle {
                 s.calc.angle = a;
+                kit::set_value(&s.kit, info, "angle", &a.label().to_lowercase());
             }
             if let Some(b) = base {
                 s.calc.set_base(b);
@@ -2381,7 +2423,9 @@ extern "C" fn on_paste(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let text = content.plain_text.as_str().to_string();
     info.prevent_default();
     with_app(&mut data, &mut info, |s, info, handle| {
-        match s.calc.paste(&text) {
+        // `3,5` from a German text is three and a half; the integers of Programmer mode have no marks.
+        let plain = if s.calc.mode.is_programmer() { text.clone() } else { marks::read(&text) };
+        match s.calc.paste(&plain) {
             Ok(()) => {
                 println!("AZCALC_PASTED {text}");
                 s.notice.clear();
