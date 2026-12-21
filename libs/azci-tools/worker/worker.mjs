@@ -73,6 +73,7 @@ import { Buffer } from "node:buffer";
 import scripts from "./install-scripts.json" with { type: "json" };
 import pins from "../install/check-tools.json" with { type: "json" };
 import hosts from "../install/hosts.json" with { type: "json" };
+import record from "../tools-withdrawn.json" with { type: "json" };
 import checkScript from "./check-script.json" with { type: "json" };
 import { checkPage } from "./check-page.mjs";
 import { rowTarget } from "./install-names.mjs";
@@ -215,15 +216,20 @@ function front(request, host, entry) {
 }
 
 // The list of the store as the page and tools.txt show it: the rows of /v1/index.json, sorted.
+// The tools that are withdrawn (tools-withdrawn.json): the index keeps their rows, the page and tools.txt do not offer them.
+const withdrawn = new Map(record.withdrawn.map((entry) => [entry.digest, entry.reason]));
+
 function summary({ tools, tables }) {
   const order = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  const gone = tools.filter((row) => withdrawn.has(row.digest)).map((row) => ({ name: row.name, version: row.version, reason: withdrawn.get(row.digest) }));
   const rows = tools
+    .filter((row) => !withdrawn.has(row.digest))
     .map((row) => ({ name: row.name, version: row.version, target: row.target || "-", size: row.size, digest: row.digest }))
     .sort((a, b) => order(a.name, b.name) || order(a.version, b.version) || order(a.target, b.target));
   // The bytes of the whole store as it keeps them: every digest once, rows of tools and of artifacts.
   const kept = new Map();
   for (const row of [...tools, ...tables.artifacts.rows]) kept.set(row.digest, row.stored_size ?? row.size);
-  return { rows, artifacts: tables.artifacts.rows.length, bytes: [...kept.values()].reduce((sum, size) => sum + size, 0) };
+  return { rows, gone, artifacts: tables.artifacts.rows.length, bytes: [...kept.values()].reduce((sum, size) => sum + size, 0) };
 }
 
 // The text of a field of the list on one line: a name from the database never breaks a line or a page.
@@ -301,7 +307,7 @@ function storePage(found, keyId) {
 ${rows.join("\n")}
 </pre>
 <p>The same list as plain text: <a href="/tools.txt">/tools.txt</a>.</p>
-<p>The store also holds ${found.artifacts} compiled artifacts. An artifact is the machine code that the Wasmer engine made from a WebAssembly module, for one engine, one compiler and one kind of CPU. A program takes it to skip that compile step. The list of the artifacts is in <code>/v1/index.json</code>, under <code>tables</code>.</p>`;
+${found.gone.length ? `<p>Withdrawn:</p>\n<ul>\n${found.gone.map((row) => `<li>${escape(row.name)} ${escape(row.version)}: ${escape(row.reason)}</li>`).join("\n")}\n</ul>\n` : ""}<p>The store also holds ${found.artifacts} compiled artifacts. An artifact is the machine code that the Wasmer engine made from a WebAssembly module, for one engine, one compiler and one kind of CPU. A program takes it to skip that compile step. The list of the artifacts is in <code>/v1/index.json</code>, under <code>tables</code>.</p>`;
   } else {
     list = `<p>The list cannot be loaded right now. Try again in a minute. The text above is still right.</p>`;
   }
