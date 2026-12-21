@@ -11,7 +11,7 @@ use azul_core::{
     styled_dom::StyledDom,
     window::CursorPosition,
 };
-use azul_css::dynamic_selector::DarkLightMode;
+use azul_css::system::DarkLightMode;
 use rust_fontconfig::FcFontCache;
 
 use super::*;
