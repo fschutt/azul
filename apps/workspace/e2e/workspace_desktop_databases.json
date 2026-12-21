@@ -201,7 +201,8 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-database-add-go"
+        "selector": "#workspace-database-add-go",
+        "window_id": "azul-transient"
       },
       {
         "op": "wait_frame"
@@ -341,7 +342,8 @@
       },
       {
         "op": "click",
-        "selector": "#workspace-database-remove-go"
+        "selector": "#workspace-database-remove-go",
+        "window_id": "azul-transient"
       },
       {
         "op": "wait_frame"
