@@ -165,6 +165,9 @@ fn what_the_files_of_a_site_say() {
     assert_eq!(facts.own_shims.iter().map(String::as_str).collect::<Vec<_>>(), ["ereg"], "split looks first");
     assert_eq!(facts.shims.iter().map(String::as_str).collect::<Vec<_>>(), ["mysql_escape_string", "mysql_query", "spliti"]);
     assert!(facts.long_arrays.contains("HTTP_GET_VARS") && facts.mysqli);
+    let mut asked = Facts::default();
+    asked.add(b"<?php if (function_exists('get_magic_quotes_gpc') && get_magic_quotes_gpc()) {} if (!function_exists('mysql_connect')) die(); mysql_connect();");
+    assert_eq!(asked.shims.iter().map(String::as_str).collect::<Vec<_>>(), ["mysql_connect"], "code that asks first runs without the function");
 }
 
 #[test]

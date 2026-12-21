@@ -227,7 +227,7 @@ impl Facts {
             }
             match &token.tok {
                 Tok::Op("(") => calls.push((shape.pair[at].unwrap_or(tokens.len()), ident(tokens, before(at, 1)).is_some_and(|name| TAKE_NAMES.iter().any(|known| name.eq_ignore_ascii_case(known))))),
-                Tok::Ident(name) => self.add_word(tokens, &shape, at, name),
+                Tok::Ident(name) => self.add_word(tokens, &shape, at, name, &guarded),
                 Tok::Var(name) if LONG_ARRAYS.iter().any(|(old, _)| old == name) => {
                     self.long_arrays.insert(name.clone());
                 }
@@ -243,7 +243,7 @@ impl Facts {
         }
     }
 
-    fn add_word(&mut self, tokens: &[Token], shape: &Outline, at: usize, name: &str) {
+    fn add_word(&mut self, tokens: &[Token], shape: &Outline, at: usize, name: &str, guarded: &HashSet<String>) {
         let lower = name.to_ascii_lowercase();
         self.mysqli_throws |= lower == "mysqli_sql_exception" || lower == "mysqli_report";
         if lower == "define" && is_call(tokens, at) {
@@ -278,7 +278,10 @@ impl Facts {
             }
         } else if is_call(tokens, at) {
             if SHIMS.contains(&lower.as_str()) {
-                self.shims.insert(lower);
+                // Code that asks whether the function is there runs without it; but without mysql_* it says that the server is wrong.
+                if !guarded.contains(&lower) || lower.starts_with("mysql") {
+                    self.shims.insert(lower);
+                }
             } else if lower.starts_with("mysqli_") {
                 self.mysqli = true;
             }
