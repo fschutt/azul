@@ -359,7 +359,12 @@ fn a_second_azmail_waits_for_its_turn_at_the_outbox() {
     });
     let early = rx.recv_timeout(std::time::Duration::from_millis(300));
     assert!(early.is_err(), "sent while the other AzMail had the turn");
+    // One that is stopped for good holds up nobody for ever.
+    let copy = turn_file(&root, "another").unwrap();
+    copy.lock().unwrap();
     drop(other);
     assert!(rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap() > 0);
     thread.join().unwrap();
+    let turn = take_turn_within(&root, "another", std::time::Duration::from_millis(200));
+    assert!(turn._file.is_none(), "it goes on without the file");
 }

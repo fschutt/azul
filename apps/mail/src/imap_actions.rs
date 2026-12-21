@@ -463,10 +463,19 @@ fn upload_local_copies(
             .map(|date| date.timestamp());
         source.append(&sent.server_name, &bytes, flags, date)?;
         sent_uids.push(entry.uid);
-        // The copy is on the server: this one goes at once, so that a stop here never files it twice.
-        drop_local(store, &sent.key, &[entry.uid])?;
+        let_go_of_filed(store, role, &sent.key, entry)?;
     }
     Ok(sent_uids.len() as u64)
+}
+
+/// The copy of `entry` is on the server: this one goes at once, so that a stop here never files it twice. A
+/// draft that was sent or saved anew while it was on its way is gone here already, and whoever took it out
+/// could not know of the server's copy: that one goes as soon as it can be named.
+fn let_go_of_filed(store: &MailStore, role: Role, folder: &str, entry: &store::IndexEntry) -> Result<(), SyncError> {
+    if role == Role::Drafts && !entry.message_id.is_empty() && !has_draft(store, entry.uid) {
+        return note_filed_draft(store, &entry.message_id).map_err(|e| SyncError::Storage(e.to_string()));
+    }
+    drop_local(store, folder, &[entry.uid])
 }
 
 /// The file in the local Drafts folder that lists the server's drafts to delete at the next Send/Receive.
@@ -587,12 +596,14 @@ pub fn apply_draft_deletes(source: &mut dyn MailSource, store: &MailStore) -> Re
         return Ok(0);
     };
     let selected = source.select_rw(&drafts.server_name)?;
-    let cleared = DraftDeletes {
-        message_ids: deletes.message_ids.clone(),
-        ..DraftDeletes::default()
-    };
+    // What was noted while the server was asked stays.
     let clear = |store: &MailStore| {
-        let text = serde_json::to_string(&cleared).map_err(std::io::Error::other)?;
+        let mut left = read_draft_deletes(store)?;
+        left.uids.retain(|uid| !deletes.uids.contains(uid));
+        if left.uids.is_empty() {
+            left.uidvalidity = 0;
+        }
+        let text = serde_json::to_string(&left).map_err(std::io::Error::other)?;
         store.put(&draft_deletes_key(), text.as_bytes())
     };
     if deletes.uidvalidity != 0 && deletes.uidvalidity != selected.uidvalidity {

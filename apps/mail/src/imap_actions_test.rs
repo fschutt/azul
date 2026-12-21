@@ -875,6 +875,22 @@ fn a_draft_sent_between_its_filing_and_its_fetch_goes_once_it_is_here() {
 }
 
 #[test]
+fn a_draft_sent_while_it_is_being_filed_leaves_its_message_id_to_look_for() {
+    let mut server = Server::new().with("INBOX", &[], &[1]).with("Drafts", &["\\Drafts"], &[]);
+    let (dir, store) = synced("imap-draft-midway", &mut server);
+    let file = |n: u32| crate::send::file_message(&dir.folder(), "drafts", &message(n), &[], SEP_30).unwrap();
+    let here = file(8);
+    let_go_of_filed(&store, Role::Drafts, "drafts", &here).unwrap();
+    assert!(!has_draft(&store, here.uid), "filed on the server: gone here");
+    assert!(read_draft_deletes(&store).unwrap().message_ids.is_empty());
+    // This one was sent between the reading of the folder and the server's answer.
+    let sent = file(9);
+    drop_local(&store, "drafts", &[sent.uid]).unwrap();
+    let_go_of_filed(&store, Role::Drafts, "drafts", &sent).unwrap();
+    assert_eq!(read_draft_deletes(&store).unwrap().message_ids, [sent.message_id]);
+}
+
+#[test]
 fn a_renumbered_drafts_folder_or_a_server_without_one_deletes_nothing() {
     let mut server = Server::new().with("INBOX", &[], &[1]).with("Drafts", &["\\Drafts"], &[1, 2]);
     let (_dir, store) = synced("imap-draft-delete-renumbered", &mut server);

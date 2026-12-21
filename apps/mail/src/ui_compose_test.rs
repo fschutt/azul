@@ -276,3 +276,58 @@ fn a_draft_sent_while_a_send_receive_files_it_leaves_its_message_id_to_look_for(
         "still here: never filed"
     );
 }
+
+/// RED before: a draft saved anew while the drive was away named the version before nowhere, and the next
+/// Send/Receive fetched that one as a draft of its own - after the mail had been sent.
+#[test]
+fn the_old_version_of_a_draft_waits_to_go_when_the_drive_is_away() {
+    use crate::testutil::MailFolder;
+    let _words = crate::l10n::in_english();
+    let dir = crate::testutil::TempDir::new("window-drive-away");
+    let root = dir.folder();
+    let account = Account {
+        id: String::from("ada"),
+        azlin: Some(account::AzlinLink { token_url: String::new(), drive_id: String::from("d_1") }),
+        ..crate::sample::sample_account()
+    };
+    let store_root = account::account_dir(&root, "ada");
+    let store = MailStore::new(store_root.clone());
+    // A draft of the drive.
+    let in_drive = |key: &str| {
+        let mut entry = send::file_message(&store_root, compose::DRAFTS_FOLDER, b"Message-ID: <d1@x>\r\n\r\nHi\r\n", &[], 1).unwrap();
+        entry.remote = String::from(key);
+        let index = crate::store::index_key(compose::DRAFTS_FOLDER);
+        store.put(&index, crate::store::index_to_jsonl(&[entry.clone()]).as_bytes()).unwrap();
+        entry.uid
+    };
+    let context = crate::AzlinContext {
+        account,
+        // No credentials: the drive cannot be opened, and nothing is asked on the network.
+        session: crate::account::Secret::new(String::new()),
+        endpoints: crate::azlin::Endpoints::default(),
+        store_root: store_root.clone(),
+        keyring: std::sync::Arc::new(azul_storage::keyring::MemoryKeyring::new()),
+    };
+    let c = compose();
+    let away = |uid: u32, step: OutgoingStep| OutgoingJob {
+        account_id: String::from("ada"),
+        store_root: store_root.clone(),
+        draft_uid: Some(uid),
+        azlin: Some(context.clone()),
+        ..job(&c, &root, step)
+    };
+    let waiting = || crate::azlin_gone::waiting(&store).unwrap().into_iter().collect::<Vec<_>>();
+
+    let saved = run_outgoing(&away(in_drive("mail/Drafts/one.eml"), OutgoingStep::Save));
+    let OutgoingDone::DraftSaved { uid, uploaded: Some(Err(_)), .. } = saved else {
+        panic!("saved here, not in the drive");
+    };
+    assert_eq!(waiting(), ["mail/Drafts/one.eml"]);
+    assert!(matches!(run_outgoing(&away(uid, OutgoingStep::Discard)), OutgoingDone::Discarded));
+    assert_eq!(waiting(), ["mail/Drafts/one.eml"], "the new version was never in the drive");
+
+    let uid = in_drive("mail/Drafts/two.eml");
+    assert!(matches!(run_outgoing(&away(uid, OutgoingStep::Discard)), OutgoingDone::Discarded));
+    assert_eq!(waiting(), ["mail/Drafts/one.eml", "mail/Drafts/two.eml"]);
+    assert!(crate::read_index(&store, compose::DRAFTS_FOLDER).is_empty());
+}

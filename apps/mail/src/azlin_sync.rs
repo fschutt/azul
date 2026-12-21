@@ -1884,8 +1884,8 @@ mod tests {
         }
     }
 
-    /// RED before: the version of a draft that was saved anew, or sent, while the drive was away was fetched as a
-    /// new draft, ready to be sent a second time.
+    /// The version of a draft that was saved anew, or sent, while the drive was away: it waits in the list, is not
+    /// fetched as a new draft, and goes.
     #[test]
     fn a_draft_that_is_to_go_from_the_drive_does_not_come_back_from_it() {
         let f = fixture();
