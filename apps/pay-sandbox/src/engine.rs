@@ -600,6 +600,7 @@ impl Core {
         for i in 0..self.providers.len() {
             self.with(i, now, |p, cx| p.steps(cx));
         }
+        self.credits.tick(u64::try_from(now).unwrap_or(0));
         let queue = std::mem::take(&mut self.queue);
         let (due, later): (Vec<Queued>, Vec<Queued>) = queue.into_iter().partition(|q| q.due <= now);
         self.queue = later;

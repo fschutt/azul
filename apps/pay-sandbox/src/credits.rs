@@ -5,8 +5,10 @@
 //!
 //! Under `/credits`: the routes of [`azlin_contract::credits`]; the payer's TEST page
 //! `GET /pay/{id}` and its button `POST /pay/{id}`; dev switches `POST /_dev/owner`
-//! (`{"device"}`: that device signs as an owner) and `POST /_dev/charge` (`{"account","project",
-//! "job","cost_micros"}`: a hold and its settle, as a cloud run).
+//! (`{"device"}`: that device signs as an owner), `POST /_dev/charge` (`{"account","project",
+//! "job","cost_micros"}`: a hold and its settle, as a cloud run) and `POST /_dev/charges`
+//! (`{"succeed"}`: what becomes of the automatic top-ups); `GET /_dev/ticket-key` is what a node
+//! checks the hold tickets with.
 //!
 //! The sandbox's own instance is [`Trust::Header`]: it takes the device header as given and only
 //! checks that a signature is there, and an account exists once somebody asks for it. The list
@@ -98,7 +100,8 @@ struct Held {
 pub struct FakeCredits {
     trust: Trust,
     config: Config,
-    ticket: TicketKey,
+    /// None when the system gave no randomness: then no hold gets a ticket.
+    ticket: Option<TicketKey>,
     accounts: BTreeMap<String, Account>,
     topups: BTreeMap<String, Topup>,
     holds: BTreeMap<String, Held>,
@@ -137,14 +140,12 @@ fn body<T: DeserializeOwned>(req: &Request<'_>) -> Result<T, Refused> {
 }
 
 impl FakeCredits {
-    /// # Panics
-    /// When the system gives no randomness for the ticket key.
     #[must_use]
     pub fn new(config: Config, trust: Trust) -> FakeCredits {
         FakeCredits {
             trust,
             config,
-            ticket: TicketKey::generate().expect("randomness for the TEST ticket key"),
+            ticket: TicketKey::generate().ok(),
             accounts: BTreeMap::new(),
             topups: BTreeMap::new(),
             holds: BTreeMap::new(),
@@ -230,6 +231,15 @@ impl FakeCredits {
                 _ => Err(refused(400, "bad_request", "The device is missing.")),
             },
             ("POST", "/_dev/charge") if self.trust == Trust::Header => self.charge(req, today),
+            ("POST", "/_dev/charges") => {
+                let yes = req.json().get("succeed").and_then(serde_json::Value::as_bool).unwrap_or(true);
+                self.charges_succeed(yes);
+                ok(&json!({"succeed": yes}))
+            }
+            ("GET", "/_dev/ticket-key") => {
+                let (suite, keys) = self.ticket_public();
+                ok(&json!({"suite": suite, "keys": keys}))
+            }
             ("GET", p) if p.starts_with("/v1/credits/topup/") => {
                 let id = p["/v1/credits/topup/".len()..].to_string();
                 let unknown = || refused(404, "no_such_topup", "This top-up is unknown.");
@@ -269,10 +279,10 @@ impl FakeCredits {
         self.charges_fail = !yes;
     }
 
-    /// The public half of the ticket key.
+    /// The public half of the ticket key: suite and hex.
     #[must_use]
     pub fn ticket_public(&self) -> (u16, String) {
-        self.ticket.public()
+        self.ticket.as_ref().map(TicketKey::public).unwrap_or_default()
     }
 
     /// The periodic work: paid top-ups nobody asked about, holds without a receipt, the storage
@@ -510,7 +520,8 @@ impl FakeCredits {
             cpu_s: prices.cpu_s_for(&b.class, *amount).unwrap_or(0),
             expires_at: now + b.lease_s,
         };
-        let (text, signature) = ticket.sign(&self.ticket, now).map_err(|e| refused(500, "internal", e))?;
+        let key = self.ticket.as_ref().ok_or_else(|| refused(500, "internal", "no ticket key"))?;
+        let (text, signature) = ticket.sign(key, now).map_err(|e| refused(500, "internal", e))?;
         let answer = HoldAnswer { hold: ticket.hold, cap_micros: ticket.cap_micros, cpu_s: ticket.cpu_s, expires_at: ticket.expires_at, ticket: text, signature };
         self.holds.insert(answer.hold.clone(), Held { account: b.account, id: *hold, class: b.class, answer: answer.clone(), closed: None });
         ok(&answer)
