@@ -509,6 +509,12 @@ pub(crate) fn options_page(s: &CalState, app: &RefAny) -> Dom {
             ids::SETTINGS_NAVIGATION,
             on_navigation_checked,
         ))
+        .with_child(check(
+            s.keep_running,
+            "azcalendar-keep-running",
+            ids::SETTINGS_KEEP_RUNNING,
+            on_keep_running_checked,
+        ))
         // The language of the words: the system's, English, Deutsch (appkit's words).
         .with_child(Dom::create_span_with_text(label("kit-general-language")).with_css(LABEL))
         .with_child(line(vec![
@@ -692,7 +698,7 @@ pub(crate) extern "C" fn on_next_seven_days(mut data: RefAny, _info: CallbackInf
 /// view's print style, a page of it around the view's day.
 pub(crate) fn open_backstage(s: &mut CalState, page: BackstagePage) {
     if page == BackstagePage::Print && s.backstage != Some(BackstagePage::Print) {
-        s.print = print::Settings::for_view(s.view, s.anchor);
+        s.print = print::Settings::for_view(s.view, s.anchor, s.week_first);
         s.print_message.clear();
         s.print_failed = false;
     }
@@ -774,6 +780,18 @@ extern "C" fn on_toggle_preview(mut data: RefAny, _info: CallbackInfo) -> Update
     })
 }
 
+/// Options > Keep running.
+extern "C" fn on_keep_running_checked(
+    mut data: RefAny,
+    _info: CallbackInfo,
+    state: CheckBoxState,
+) -> Update {
+    with_state(&mut data, |s| {
+        crate::ringing::set_keep_running(s, state.checked);
+        Update::RefreshDom
+    })
+}
+
 extern "C" fn on_navigation_checked(
     mut data: RefAny,
     _info: CallbackInfo,
@@ -805,6 +823,8 @@ pub(crate) fn toggle_calendar(s: &mut CalState, index: usize) -> bool {
         return false;
     };
     crate::nav::toggle_hidden(&mut s.hidden, &id);
+    // A calendar that is hidden reminds of nothing.
+    s.ringer.dirty = true;
     let value = calendars::hidden_value(&s.hidden);
     s.save_setting(&settings::line(settings::HIDDEN_CALENDARS_KEY, &value));
     true
@@ -1314,6 +1334,7 @@ extern "C" fn on_calendar_remove(mut data: RefAny, _info: CallbackInfo) -> Updat
         s.remove_calendar_file(&id);
         s.calendars.retain(|c| c.id != id);
         s.hidden.remove(&id);
+        s.ringer.dirty = true;
         s.import_calendar = 0;
         s.export_calendar = 0;
         s.calendar_error.clear();

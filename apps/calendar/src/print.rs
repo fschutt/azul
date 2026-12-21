@@ -9,7 +9,7 @@
 //! day), so how many events a day of a page shows is counted, not guessed: a day with more
 //! than fit says "+N more", as the month view does.
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Timelike};
+use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Timelike, Weekday};
 
 use crate::{
     calendars::{self, Calendar, Colour},
@@ -147,15 +147,15 @@ pub fn lines_in(box_px: f32, head_px: f32, line_px: f32) -> usize {
     (((box_px - head_px - 4.0) / line_px).floor().max(1.0)) as usize
 }
 
-/// The days one page of `style` holds around `day`: the day, its week (Monday to Sunday), its
-/// month.
+/// The days one page of `style` holds around `day`: the day, its week (starting on `week_first`),
+/// its month.
 #[must_use]
-pub fn unit(style: Style, day: NaiveDate) -> (NaiveDate, NaiveDate) {
+pub fn unit(style: Style, day: NaiveDate, week_first: Weekday) -> (NaiveDate, NaiveDate) {
     match style {
         Style::Daily => (day, day),
         Style::Weekly => {
-            let monday = week::week_start(day);
-            (monday, monday + Duration::days(6))
+            let start = week::week_start(day, week_first);
+            (start, start + Duration::days(6))
         }
         Style::Monthly => (views::month_start(day), views::month_end(day)),
     }
@@ -163,9 +163,15 @@ pub fn unit(style: Style, day: NaiveDate) -> (NaiveDate, NaiveDate) {
 
 /// The first day of each page from the page of `from` to the page of `to`, `limit` at most.
 #[must_use]
-pub fn page_starts(style: Style, from: NaiveDate, to: NaiveDate, limit: usize) -> Vec<NaiveDate> {
+pub fn page_starts(
+    style: Style,
+    from: NaiveDate,
+    to: NaiveDate,
+    limit: usize,
+    week_first: Weekday,
+) -> Vec<NaiveDate> {
     let mut starts = Vec::new();
-    let mut page = unit(style, from).0;
+    let mut page = unit(style, from, week_first).0;
     while page <= to && starts.len() < limit {
         starts.push(page);
         let next = match style {
@@ -188,6 +194,8 @@ pub struct Settings {
     pub style: Style,
     pub from: NaiveDate,
     pub to: NaiveDate,
+    /// The day its weeks start on.
+    pub week_first: Weekday,
 }
 
 impl Settings {
@@ -195,49 +203,50 @@ impl Settings {
     /// (the end comes back to the last page that fits). An end before the start is the start's
     /// page.
     #[must_use]
-    pub fn new(style: Style, from: NaiveDate, to: NaiveDate) -> Settings {
-        let first = unit(style, from).0;
-        let mut last = unit(style, to.max(from)).1;
-        let starts = page_starts(style, first, last, style.max_pages());
+    pub fn new(style: Style, from: NaiveDate, to: NaiveDate, week_first: Weekday) -> Settings {
+        let first = unit(style, from, week_first).0;
+        let mut last = unit(style, to.max(from), week_first).1;
+        let starts = page_starts(style, first, last, style.max_pages(), week_first);
         if let Some(&final_page) = starts.last() {
-            last = last.min(unit(style, final_page).1);
+            last = last.min(unit(style, final_page, week_first).1);
         }
         Settings {
             style,
             from: first,
             to: last,
+            week_first,
         }
     }
 
     /// What the window shows: the view's style, one page of it around `anchor`.
     #[must_use]
-    pub fn for_view(view: ViewKind, anchor: NaiveDate) -> Settings {
+    pub fn for_view(view: ViewKind, anchor: NaiveDate, week_first: Weekday) -> Settings {
         let style = Style::for_view(view);
-        Settings::new(style, anchor, anchor)
+        Settings::new(style, anchor, anchor, week_first)
     }
 
     /// Another style: one page of it, at the start of the range.
     #[must_use]
     pub fn with_style(self, style: Style) -> Settings {
-        Settings::new(style, self.from, self.from)
+        Settings::new(style, self.from, self.from, self.week_first)
     }
 
     /// A new start: the end moves along when it was before it.
     #[must_use]
     pub fn with_start(self, day: NaiveDate) -> Settings {
-        Settings::new(self.style, day, self.to.max(day))
+        Settings::new(self.style, day, self.to.max(day), self.week_first)
     }
 
     /// A new end: the start moves back when it was after it.
     #[must_use]
     pub fn with_end(self, day: NaiveDate) -> Settings {
-        Settings::new(self.style, self.from.min(day), day)
+        Settings::new(self.style, self.from.min(day), day, self.week_first)
     }
 
     /// How many pages the printout has.
     #[must_use]
     pub fn pages(self) -> usize {
-        page_starts(self.style, self.from, self.to, self.style.max_pages()).len()
+        page_starts(self.style, self.from, self.to, self.style.max_pages(), self.week_first).len()
     }
 
     /// The file a printout is saved as: `AzCalendar 2026-10.pdf`, `AzCalendar 2026-10-05 -
@@ -330,6 +339,8 @@ pub struct Page {
     pub last: NaiveDate,
     /// One day (Daily), seven (Weekly), the month's weeks of seven (Monthly).
     pub days: Vec<Day>,
+    /// The day the small months' weeks start on.
+    pub week_first: Weekday,
 }
 
 /// A printout: everything its pages show, in plain data (made on the UI thread, laid out on
@@ -346,11 +357,11 @@ pub struct Job {
     pub voice: azul_appkit::l10n::Voice,
 }
 
-/// The days of the month of `first` a Monthly page shows: the weeks (Monday first) that hold a
-/// day of the month.
+/// The days of the month of `first` a Monthly page shows: the weeks (starting on `week_first`)
+/// that hold a day of the month.
 #[must_use]
-pub fn month_days(first: NaiveDate) -> Vec<NaiveDate> {
-    let grid = azul_pim::dates::month_grid(first, chrono::Weekday::Mon);
+pub fn month_days(first: NaiveDate, week_first: Weekday) -> Vec<NaiveDate> {
+    let grid = azul_pim::dates::month_grid(first, week_first);
     grid.chunks(7)
         .filter(|week| week.iter().any(|d| d.month() == first.month()))
         .flat_map(|week| week.iter().copied())
@@ -370,13 +381,13 @@ pub fn job(
     let mut legend: Vec<(String, Colour)> = Vec::new();
     let mut legend_ids: Vec<String> = Vec::new();
     let mut pages = Vec::new();
-    let style = settings.style;
-    for first in page_starts(style, settings.from, settings.to, style.max_pages()) {
-        let (page_first, page_last) = unit(style, first);
+    let (style, week_first) = (settings.style, settings.week_first);
+    for first in page_starts(style, settings.from, settings.to, style.max_pages(), week_first) {
+        let (page_first, page_last) = unit(style, first, week_first);
         let dates: Vec<NaiveDate> = match style {
             Style::Daily => vec![first],
-            Style::Weekly => week::week_days(first).to_vec(),
-            Style::Monthly => month_days(first),
+            Style::Weekly => week::week_days(first, week_first).to_vec(),
+            Style::Monthly => month_days(first, week_first),
         };
         let (Some(&from), Some(&to)) = (dates.first(), dates.last()) else {
             continue;
@@ -419,12 +430,18 @@ pub fn job(
                     .collect(),
             })
             .collect();
+        // The ISO week, Monday to Sunday: a week from a Sunday on is named by its Monday.
+        let monday = if style == Style::Weekly {
+            week::work_week_start(first, week_first)
+        } else {
+            page_first
+        };
         let week_number = azul_appkit::l10n::t_args(
             "azcalendar-print-week",
-            &[("week", azul_appkit::l10n::Arg::from(page_first.iso_week().week()))],
+            &[("week", azul_appkit::l10n::Arg::from(monday.iso_week().week()))],
         );
         let (title, subtitle) = match style {
-            Style::Daily => (views::title(ViewKind::Day, first), week_number),
+            Style::Daily => (views::title(ViewKind::Day, first, week_first), week_number),
             Style::Weekly => (views::range_title(page_first, page_last), week_number),
             Style::Monthly => (
                 crate::day_text(azul_appkit::l10n::DateStyle::MonthYear, first),
@@ -437,6 +454,7 @@ pub fn job(
             first: page_first,
             last: page_last,
             days,
+            week_first,
         });
     }
     Job {
@@ -476,6 +494,8 @@ pub fn in_hour(items: &[Item], hour: u32) -> Vec<&Item> {
 mod tests {
     use super::*;
 
+    const MON: Weekday = Weekday::Mon;
+
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
     }
@@ -512,16 +532,16 @@ mod tests {
         assert_eq!(Style::for_view(ViewKind::Week), Style::Weekly);
         assert_eq!(Style::for_view(ViewKind::WorkWeek), Style::Weekly);
         assert_eq!(Style::for_view(ViewKind::Month), Style::Monthly);
-        let s = Settings::for_view(ViewKind::Month, wed());
+        let s = Settings::for_view(ViewKind::Month, wed(), MON);
         assert_eq!((s.style, s.from, s.to), (Style::Monthly, d(2026, 10, 1), d(2026, 10, 31)));
-        let s = Settings::for_view(ViewKind::Week, wed());
+        let s = Settings::for_view(ViewKind::Week, wed(), MON);
         assert_eq!((s.from, s.to), (d(2026, 10, 5), d(2026, 10, 11)));
         assert_eq!(s.pages(), 1);
     }
 
     #[test]
     fn a_range_is_whole_pages_and_its_end_follows_its_start() {
-        let s = Settings::new(Style::Weekly, d(2026, 10, 7), d(2026, 10, 20));
+        let s = Settings::new(Style::Weekly, d(2026, 10, 7), d(2026, 10, 20), MON);
         assert_eq!((s.from, s.to), (d(2026, 10, 5), d(2026, 10, 25)));
         assert_eq!(s.pages(), 3);
         // A start after the end takes the end along; an end before the start the start.
@@ -538,14 +558,14 @@ mod tests {
 
     #[test]
     fn a_printout_has_at_most_the_styles_pages() {
-        let s = Settings::new(Style::Daily, d(2026, 1, 1), d(2026, 12, 31));
+        let s = Settings::new(Style::Daily, d(2026, 1, 1), d(2026, 12, 31), MON);
         assert_eq!(s.pages(), 31);
         assert_eq!(s.to, d(2026, 1, 31));
-        let s = Settings::new(Style::Monthly, d(2026, 1, 15), d(2030, 1, 1));
+        let s = Settings::new(Style::Monthly, d(2026, 1, 15), d(2030, 1, 1), MON);
         assert_eq!((s.from, s.to, s.pages()), (d(2026, 1, 1), d(2026, 12, 31), 12));
-        let s = Settings::new(Style::Monthly, d(2026, 11, 15), d(2027, 2, 3));
+        let s = Settings::new(Style::Monthly, d(2026, 11, 15), d(2027, 2, 3), MON);
         assert_eq!(
-            page_starts(s.style, s.from, s.to, 99),
+            page_starts(s.style, s.from, s.to, 99, MON),
             vec![d(2026, 11, 1), d(2026, 12, 1), d(2027, 1, 1), d(2027, 2, 1)]
         );
     }
@@ -553,15 +573,15 @@ mod tests {
     #[test]
     fn a_printout_is_named_after_its_range() {
         let _words = crate::l10n::in_english();
-        let month = Settings::for_view(ViewKind::Month, wed());
+        let month = Settings::for_view(ViewKind::Month, wed(), MON);
         assert_eq!(month.file_name(), "AzCalendar 2026-10.pdf");
-        let week = Settings::for_view(ViewKind::Week, wed());
+        let week = Settings::for_view(ViewKind::Week, wed(), MON);
         assert_eq!(week.file_name(), "AzCalendar 2026-10-05 - 2026-10-11.pdf");
-        let day = Settings::for_view(ViewKind::Day, wed());
+        let day = Settings::for_view(ViewKind::Day, wed(), MON);
         assert_eq!(day.file_name(), "AzCalendar 2026-10-07.pdf");
         assert_eq!(month.describe(), "1 page, A4 landscape");
         assert_eq!(
-            Settings::new(Style::Daily, wed(), wed() + Duration::days(2)).describe(),
+            Settings::new(Style::Daily, wed(), wed() + Duration::days(2), MON).describe(),
             "3 pages, A4 portrait"
         );
     }
@@ -570,17 +590,17 @@ mod tests {
     fn a_monthly_page_has_the_weeks_of_its_month_and_dims_the_other_days() {
         let _words = crate::l10n::in_english();
         // October 2026 starts on a Thursday and ends on a Saturday: five weeks.
-        let days = month_days(d(2026, 10, 1));
+        let days = month_days(d(2026, 10, 1), MON);
         assert_eq!((days.len(), days[0], days[34]), (35, d(2026, 9, 28), d(2026, 11, 1)));
         // February 2027 starts on a Monday: four weeks.
-        assert_eq!(month_days(d(2027, 2, 1)).len(), 28);
+        assert_eq!(month_days(d(2027, 2, 1), MON).len(), 28);
         // A title can be empty in a file made elsewhere (`Event::create` wants one).
         let mut untitled = event(2, "x", d(2026, 9, 29), at(12, 0), at(13, 0));
         untitled.title = String::new();
         let events = vec![event(1, "Standup", wed(), at(9, 30), at(10, 0)), untitled];
         let calendars = vec![Calendar::default_calendar()];
         let job = job(
-            Settings::for_view(ViewKind::Month, wed()),
+            Settings::for_view(ViewKind::Month, wed(), MON),
             wed(),
             &events,
             &calendars,
@@ -599,6 +619,17 @@ mod tests {
     }
 
     #[test]
+    fn an_american_page_runs_from_sunday_and_names_the_same_week() {
+        let _words = crate::l10n::in_english();
+        let week = Settings::for_view(ViewKind::Week, wed(), Weekday::Sun);
+        assert_eq!((week.from, week.to), (d(2026, 10, 4), d(2026, 10, 10)));
+        let german = Settings::for_view(ViewKind::Week, wed(), MON);
+        let subtitle = |s: Settings| job(s, wed(), &[], &[], |_| true).pages[0].subtitle.clone();
+        assert_eq!(subtitle(week), subtitle(german));
+        assert_eq!(month_days(d(2026, 10, 1), Weekday::Sun)[0], d(2026, 9, 27));
+    }
+
+    #[test]
     fn a_weekly_page_is_monday_to_sunday_and_hidden_calendars_are_left_out() {
         let _words = crate::l10n::in_english();
         let events = vec![
@@ -606,7 +637,7 @@ mod tests {
             event(2, "Hidden", wed(), at(11, 0), at(12, 0)),
         ];
         let job = job(
-            Settings::for_view(ViewKind::Week, wed()),
+            Settings::for_view(ViewKind::Week, wed(), MON),
             wed(),
             &events,
             &[Calendar::default_calendar()],

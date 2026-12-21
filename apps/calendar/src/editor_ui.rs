@@ -28,7 +28,7 @@ use azul::{
     widgets::{
         ButtonType, CheckBoxState, CloseGuardDocumentState, CloseGuardEvent,
         CloseGuardEventKind, DatePicker,
-        DatePickerState, DatePickerWeekStart,
+        DatePickerState,
         OnTextInputReturn, DateRepeatPicker, DateRepeatRule, Ribbon, RibbonGroup,
         RibbonItem, RibbonTab, Segmented, SegmentedState, TextArea, TextAreaState,
         TextInputState, TimePicker, TimePickerState, Titlebar, TokenInput, TokenInputEvent,
@@ -43,7 +43,7 @@ use azul_appkit::{
 use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
 
 use crate::{
-    editor::{self, EditorForm, Repeat, REMINDERS},
+    editor::{self, EditorForm, Repeat},
     event, ids, timegrid, week, CalState, BODY, EDITOR_WINDOW_ID, ERROR, LABEL, PAGE, SECONDARY,
 };
 
@@ -350,6 +350,7 @@ fn row(phone: bool, text: &str, controls: Vec<Dom>) -> Dom {
 }
 
 fn date_picker(
+    s: &CalState,
     date: NaiveDate,
     name: &str,
     id: AzString,
@@ -357,8 +358,7 @@ fn date_picker(
     cb: DatePickerOnChangeCallbackType,
 ) -> Dom {
     DatePicker::create(date.year().max(1) as u32, date.month(), date.day())
-        // The calendar's weeks run Monday to Sunday: so do its date pickers' rows.
-        .with_week_start(DatePickerWeekStart::Monday)
+        .with_week_start(crate::week::picker_week_start(s.week_first))
         .with_accessibility_name(label(name))
         .with_on_change(app.clone(), cb)
         .dom()
@@ -413,7 +413,7 @@ fn picker_day(date: NaiveDate) -> DatePickerState {
 /// The repeat row's controls: the date repeat picker (`ids::EDITOR_REPEAT`) on the form's rule, or -
 /// for a rule of the event's own it cannot show - what the rule says and "Replace", which
 /// starts a rule the editor can show.
-fn repeat_rows(form: &EditorForm, app: &RefAny) -> Vec<Dom> {
+fn repeat_rows(s: &CalState, form: &EditorForm, app: &RefAny) -> Vec<Dom> {
     // One occurrence does not repeat by itself: the series' rule is edited with the series.
     if form.edits_one_occurrence() {
         return vec![
@@ -428,8 +428,7 @@ fn repeat_rows(form: &EditorForm, app: &RefAny) -> Vec<Dom> {
         .unwrap_or_default();
     match DateRepeatRule::from_rrule(text, picker_day(form.date)).into_option() {
         Some(rule) => vec![DateRepeatPicker::create(rule)
-            // The calendar's weeks run Monday to Sunday (`week::week_start`).
-            .with_week_start(DatePickerWeekStart::Monday)
+            .with_week_start(crate::week::picker_week_start(s.week_first))
             .with_accessibility_name(label("azcalendar-editor-repeat"))
             .with_on_change(app.clone(), on_repeat_rule as DateRepeatPickerOnChangeCallbackType)
             .dom()
@@ -514,6 +513,7 @@ fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
         page.add_child(attendees());
     }
     let mut start = vec![date_picker(
+        s,
         form.date,
         "azcalendar-start-date",
         ids::EDITOR_START_DATE,
@@ -540,6 +540,7 @@ fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
     let mut end = Vec::new();
     if form.all_day {
         end.push(date_picker(
+            s,
             form.last_day,
             "azcalendar-end-date",
             ids::EDITOR_END_DATE,
@@ -558,15 +559,18 @@ fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
     page.add_child(row(phone, "azcalendar-editor-end", end));
     // Repeat: the date repeat picker (daily / weekly on days / monthly / yearly, every N, the
     // end), or the event's own rule when it is one the editor cannot show.
-    page.add_child(row(phone, "azcalendar-editor-repeat", repeat_rows(form, app)));
+    page.add_child(row(phone, "azcalendar-editor-repeat", repeat_rows(s, form, app)));
 
-    let reminders: Vec<String> = REMINDERS.iter().map(|(_, l)| l.to_string()).collect();
+    let reminders: Vec<String> = editor::reminder_choices(form.all_day)
+        .iter()
+        .map(|(_, l)| l.to_string())
+        .collect();
     page.add_child(row(
         phone,
         "azcalendar-editor-reminder",
         vec![crate::drop_down(
             reminders,
-            editor::reminder_index(form.reminder),
+            editor::reminder_index(form.reminder, form.all_day),
             "azcalendar-editor-reminder",
             ids::EDITOR_REMINDER,
             app.clone(),
@@ -935,7 +939,7 @@ extern "C" fn on_repeat_replace(mut data: RefAny, _info: CallbackInfo) -> Update
 
 extern "C" fn on_reminder(mut data: RefAny, _info: CallbackInfo, index: usize) -> Update {
     with_form(&mut data, |f| {
-        if let Some((minutes, _)) = REMINDERS.get(index) {
+        if let Some((minutes, _)) = editor::reminder_choices(f.all_day).get(index) {
             f.reminder = *minutes;
         }
         false

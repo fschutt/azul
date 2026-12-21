@@ -181,7 +181,7 @@ fn view_header(app: &RefAny) -> Dom {
 /// events as lines (time and title, in its calendar's colour) and "+N more" when they do not
 /// fit (it opens that day). A day of another month is dimmer; today's number is ringed.
 fn month_view(s: &CalState, app: &RefAny, phone: bool, window_height: f32) -> Dom {
-    let days = views::days_shown(ViewKind::Month, s.anchor);
+    let days = views::days_shown(ViewKind::Month, s.anchor, s.week_first);
     let (first, last) = (days[0], days[days.len() - 1]);
     let occurrences = s.occurrences(first, last);
     let cell_px = (window_height - MONTH_CHROME_PX) / views::MONTH_WEEKS as f32;
@@ -548,7 +548,7 @@ fn schedule_view(s: &CalState, app: &RefAny) -> Dom {
 /// The coming days (`#agenda`): each day with events, its events as rows - time, the
 /// calendar's swatch, title, place, and how it repeats.
 fn agenda_view(s: &CalState, app: &RefAny) -> Dom {
-    let days = views::days_shown(ViewKind::Agenda, s.anchor);
+    let days = views::days_shown(ViewKind::Agenda, s.anchor, s.week_first);
     let (first, last) = (days[0], days[days.len() - 1]);
     let occurrences = s.occurrences(first, last);
     let list = views::agenda(&occurrences, first, last);

@@ -169,7 +169,7 @@ fn select_event(s: &mut CalState, title: &str) -> bool {
     else {
         return false;
     };
-    let (from, to) = views::visible_range(s.view, s.anchor);
+    let (from, to) = s.visible_range();
     let day = s
         .occurrences(from, to)
         .into_iter()

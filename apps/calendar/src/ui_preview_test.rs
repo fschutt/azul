@@ -43,11 +43,12 @@ fn an_event_says_when_it_is_in_the_windows_language() {
 #[test]
 fn a_reminder_is_said_as_the_list_of_the_editor_says_it() {
     let _words = crate::l10n::in_english();
-    assert_eq!(reminder_text(Some(15)), "15 minutes before");
-    assert_eq!(reminder_text(Some(0)), "At the start");
-    assert_eq!(reminder_text(Some(1440)), "1 day before");
+    assert_eq!(reminder_text(Some(15), false), "15 minutes before");
+    assert_eq!(reminder_text(Some(0), false), "At the start");
+    assert_eq!(reminder_text(Some(1440), false), "1 day before");
+    assert_eq!(reminder_text(Some(900), true), "1 day before at 9:00");
     // a reminder that is no choice of the list is its nearest earlier one
-    assert_eq!(reminder_text(Some(20)), "15 minutes before");
+    assert_eq!(reminder_text(Some(20), false), "15 minutes before");
 }
 
 #[test]

@@ -16,6 +16,7 @@ use azul_pim::dates::{nth_weekday_of_month, WORK_DAYS};
 
 use crate::{
     event::{Event, EventError, Meeting},
+    reminders::{default_minutes, minutes_of, ALL_DAY_DEFAULT},
     rrule::{ByDay, Freq, RepeatEnd, Rule},
 };
 
@@ -59,7 +60,8 @@ impl Ends {
     pub const CHOICES: [Ends; 3] = [Ends::Never, Ends::After, Ends::On];
 }
 
-/// The reminder choices: minutes before the start, and what the list says (its key).
+/// The reminder choices of an event with times: minutes before the start, and what the list says
+/// (its key).
 pub const REMINDERS: [(Option<u32>, &str); 8] = [
     (None, "azcalendar-reminder-none"),
     (Some(0), "azcalendar-reminder-at-start"),
@@ -70,6 +72,25 @@ pub const REMINDERS: [(Option<u32>, &str); 8] = [
     (Some(60), "azcalendar-reminder-1-hour"),
     (Some(1440), "azcalendar-reminder-1-day"),
 ];
+
+/// The reminder choices of an all-day event: 9:00 on a day before it, as minutes before its
+/// midnight.
+pub const ALL_DAY_REMINDERS: [(Option<u32>, &str); 4] = [
+    (None, "azcalendar-reminder-none"),
+    (Some(ALL_DAY_DEFAULT), "azcalendar-reminder-1-day-at-nine"),
+    (Some(ALL_DAY_DEFAULT + 1440), "azcalendar-reminder-2-days-at-nine"),
+    (Some(ALL_DAY_DEFAULT + 6 * 1440), "azcalendar-reminder-1-week-at-nine"),
+];
+
+/// The reminder choices the editor offers.
+#[must_use]
+pub fn reminder_choices(all_day: bool) -> &'static [(Option<u32>, &'static str)] {
+    if all_day {
+        &ALL_DAY_REMINDERS
+    } else {
+        &REMINDERS
+    }
+}
 
 /// How many times a repeat ends after when "After a number of times" is first picked.
 pub const DEFAULT_COUNT: u32 = 10;
@@ -159,7 +180,7 @@ impl EditorForm {
             count: DEFAULT_COUNT,
             until: date + Duration::days(28),
             custom: None,
-            reminder: Some(15),
+            reminder: Some(default_minutes(false)),
             calendar: calendar.to_string(),
             notes: String::new(),
             attendees: String::new(),
@@ -216,7 +237,7 @@ impl EditorForm {
             form.until = shown.until;
             form.custom = (shown.repeat == Repeat::Custom).then(|| rule.clone());
         }
-        form.reminder = event.reminder;
+        form.reminder = minutes_of(event);
         form.notes = event.notes.clone();
         form.attendees = event.attendees.join(", ");
         form.meeting_request = !event.attendees.is_empty();
@@ -308,8 +329,12 @@ impl EditorForm {
         self.last_day = day;
     }
 
-    /// Ticks or clears "All day". An event with times ends on its first day.
+    /// Ticks or clears "All day". An event with times ends on its first day. A reminder becomes the
+    /// default of the other kind: "15 minutes before" says nothing of a day.
     pub fn set_all_day(&mut self, all_day: bool) {
+        if self.all_day != all_day && self.reminder.is_some() {
+            self.reminder = Some(default_minutes(all_day));
+        }
         self.all_day = all_day;
         if !all_day {
             self.last_day = self.date;
@@ -616,11 +641,11 @@ pub fn repeat_choices(date: NaiveDate, custom: Option<&Rule>) -> Vec<(Repeat, St
 /// The reminder list's index of `minutes` (an imported reminder that is no choice: the nearest
 /// earlier one).
 #[must_use]
-pub fn reminder_index(minutes: Option<u32>) -> usize {
+pub fn reminder_index(minutes: Option<u32>, all_day: bool) -> usize {
     let Some(minutes) = minutes else {
         return 0;
     };
-    REMINDERS
+    reminder_choices(all_day)
         .iter()
         .enumerate()
         .filter(|(_, (m, _))| m.is_some_and(|m| m <= minutes))
@@ -878,12 +903,32 @@ mod tests {
     }
 
     #[test]
+    fn an_all_day_event_reminds_at_nine_the_day_before_until_changed() {
+        let mut f = form();
+        f.set_all_day(true);
+        assert_eq!(f.reminder, Some(ALL_DAY_DEFAULT));
+        assert_eq!(reminder_index(f.reminder, true), 1);
+        f.set_all_day(true);
+        f.reminder = ALL_DAY_REMINDERS[3].0;
+        f.set_all_day(true);
+        assert_eq!(f.reminder, ALL_DAY_REMINDERS[3].0, "a choice is kept");
+        f.set_all_day(false);
+        assert_eq!(f.reminder, Some(15));
+        f.reminder = None;
+        f.set_all_day(true);
+        assert_eq!(f.reminder, None, "no reminder stays none");
+        for (i, (minutes, _)) in ALL_DAY_REMINDERS.iter().enumerate() {
+            assert_eq!(reminder_index(*minutes, true), i);
+        }
+    }
+
+    #[test]
     fn a_reminder_that_is_no_choice_takes_the_nearest_earlier_one() {
-        assert_eq!(reminder_index(None), 0);
-        assert_eq!(reminder_index(Some(0)), 1);
-        assert_eq!(reminder_index(Some(15)), 4);
-        assert_eq!(reminder_index(Some(20)), 4);
-        assert_eq!(reminder_index(Some(100_000)), REMINDERS.len() - 1);
+        assert_eq!(reminder_index(None, false), 0);
+        assert_eq!(reminder_index(Some(0), false), 1);
+        assert_eq!(reminder_index(Some(15), false), 4);
+        assert_eq!(reminder_index(Some(20), false), 4);
+        assert_eq!(reminder_index(Some(100_000), false), REMINDERS.len() - 1);
     }
 
     #[test]

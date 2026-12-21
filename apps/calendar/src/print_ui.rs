@@ -30,7 +30,7 @@ use azul::{
     str::String as AzString,
     svg::{ParsedSvg, SvgFitTo, SvgParseOptions, SvgRenderOptions},
     vec::U8VecRef,
-    widgets::{ButtonType, DatePicker, DatePickerState, DatePickerWeekStart},
+    widgets::{ButtonType, DatePicker, DatePickerState},
 };
 use azul_appkit::l10n::{label, t, t_args, t_label, Arg, DateStyle};
 use chrono::{Datelike, NaiveDate};
@@ -114,8 +114,8 @@ pub(crate) fn print_page(s: &CalState, app: &RefAny) -> Dom {
         );
     }
     left.add_child(Dom::create_span_with_text(label("azcalendar-print-range")).with_css(LABEL));
-    left.add_child(date_line("azcalendar-print-start", settings.from, ids::PRINT_START, app, on_start));
-    left.add_child(date_line("azcalendar-print-end", settings.to, ids::PRINT_END, app, on_end));
+    left.add_child(date_line("azcalendar-print-start", settings.from, settings.week_first, ids::PRINT_START, app, on_start));
+    left.add_child(date_line("azcalendar-print-end", settings.to, settings.week_first, ids::PRINT_END, app, on_end));
     left.add_child(
         Dom::create_span_with_text(settings.describe())
             .with_id(ids::PRINT_PAGES)
@@ -168,6 +168,7 @@ pub(crate) fn print_page(s: &CalState, app: &RefAny) -> Dom {
 fn date_line(
     what: &str,
     date: NaiveDate,
+    week_first: Weekday,
     id: AzString,
     app: &RefAny,
     cb: DatePickerOnChangeCallbackType,
@@ -180,8 +181,7 @@ fn date_line(
         )
         .with_child(
             DatePicker::create(date.year().max(1) as u32, date.month(), date.day())
-                // The calendar's weeks run Monday to Sunday: so do its date pickers' rows.
-                .with_week_start(DatePickerWeekStart::Monday)
+                .with_week_start(crate::week::picker_week_start(week_first))
                 .with_accessibility_name(t_args(
                     "azcalendar-print-date-of",
                     &[("what", Arg::from(t(what)))],
@@ -634,13 +634,17 @@ fn header(style: Style, page: &Page) -> Dom {
              solid {INK}; margin-bottom: {HEADER_GAP_PX}px;"
         ))
         .with_child(titles)
-        .with_child(small_month(left, marked))
-        .with_child(small_month(right, marked))
+        .with_child(small_month(left, marked, page.week_first))
+        .with_child(small_month(right, marked, page.week_first))
 }
 
 /// A small month for the header: its name, the weekdays' letters and its days, the days of
 /// `marked` (the page's) shaded.
-fn small_month(first: NaiveDate, marked: Option<(NaiveDate, NaiveDate)>) -> Dom {
+fn small_month(
+    first: NaiveDate,
+    marked: Option<(NaiveDate, NaiveDate)>,
+    week_first: Weekday,
+) -> Dom {
     const CELL: &str = "width: 16px; height: 10px; flex-shrink: 0; text-align: center;";
     let mut month = Dom::create_div()
         .with_css(
@@ -648,16 +652,18 @@ fn small_month(first: NaiveDate, marked: Option<(NaiveDate, NaiveDate)>) -> Dom 
              18px; font-size: 8px;",
         )
         .with_child(text(
-            &first.format("%B %Y").to_string(),
+            &crate::day_text(azul_appkit::l10n::DateStyle::MonthYear, first),
             "height: 12px; flex-shrink: 0; font-size: 9px; font-weight: bold; text-align: center;",
         ));
     let mut letters = Dom::create_div()
         .with_css(format!("display: flex; flex-direction: row; color: {MUTED};"));
-    for letter in ["M", "T", "W", "T", "F", "S", "S"] {
-        letters.add_child(text(letter, CELL));
+    let days = print::month_days(first, week_first);
+    for day in days.iter().take(7) {
+        let name = crate::day_text(azul_appkit::l10n::DateStyle::Weekday, *day);
+        letters.add_child(text(&name.chars().take(1).collect::<String>(), CELL));
     }
     month.add_child(letters);
-    for days in print::month_days(first).chunks(7) {
+    for days in days.chunks(7) {
         let mut row = Dom::create_div().with_css("display: flex; flex-direction: row;");
         for day in days {
             if day.month() != first.month() {
@@ -831,7 +837,7 @@ fn day_page(page: &Page) -> Dom {
     column
 }
 
-/// Weekly: Monday to Thursday down the left, Friday to Sunday and a box for notes down the
+/// Weekly: the week's first four days down the left, the other three and a box for notes down the
 /// right, each day with its events and their times.
 fn week_page(page: &Page) -> Dom {
     let (_, h) = content_px(Style::Weekly);

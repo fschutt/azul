@@ -99,6 +99,10 @@ pub(crate) extern "C" fn on_write_tick(
 ) -> TimerCallbackReturn {
     let app = data.clone();
     if let Some(mut s) = data.downcast_mut::<CalState>() {
+        // A saved, moved or deleted event rings at its new time at once.
+        if s.ringer.dirty {
+            crate::ringing::hand_over(&mut s, &mut info.callback_info);
+        }
         pump(&mut s, &mut info.callback_info, &app);
         crate::print_ui::pump(&mut s, &mut info.callback_info, &app);
     }

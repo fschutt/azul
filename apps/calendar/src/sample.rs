@@ -62,7 +62,7 @@ pub const MANY_EVENTS_MAX: usize = 5_000;
 /// The sample events around `today`, their ids drawn from `ids`, the work ones in the calendar
 /// `work`.
 pub fn sample_events(today: NaiveDate, work: &str, mut ids: impl FnMut() -> String) -> Vec<Event> {
-    let monday = week::week_start(today);
+    let monday = week::week_start(today, Weekday::Mon);
     let day = |weekday: Weekday| monday + Duration::days(i64::from(weekday.num_days_from_monday()));
     let mut out = Vec::new();
     let mut add = |mut e: Event, calendar: &str, f: &dyn Fn(&mut Event)| {
@@ -193,7 +193,7 @@ pub fn showcase_calendars(mut ids: impl FnMut() -> String) -> Vec<Calendar> {
 /// events, a reminder. Every name and address is made up (`example.org` is reserved for that).
 #[must_use]
 pub fn showcase(today: NaiveDate, calendars: &[Calendar], mut ids: impl FnMut() -> String) -> Vec<Event> {
-    let monday = week::week_start(today);
+    let monday = week::week_start(today, Weekday::Mon);
     let day = |weekday: Weekday| monday + Duration::days(i64::from(weekday.num_days_from_monday()));
     let calendar = |n: usize| calendars.get(n).map(|c| c.id.clone()).unwrap_or_default();
     let people = |who: &[&str]| -> Vec<String> { who.iter().map(|n| format!("{n}@example.org")).collect() };
@@ -321,7 +321,7 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 9, 30).unwrap();
         let events = sample_events(today, WORK, counter());
         assert_eq!(events.len(), 7);
-        let (from, to) = views::visible_range(views::ViewKind::Week, today);
+        let (from, to) = views::visible_range(views::ViewKind::Week, today, Weekday::Mon);
         let week = views::occurrences(&events, from, to, |_| true);
         // five standups, the review, lunch, the dentist, yoga, and the rent on 1 October
         assert_eq!(week.len(), 10, "{week:?}");

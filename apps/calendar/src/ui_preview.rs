@@ -27,7 +27,7 @@ use chrono::Duration;
 
 use crate::{
     calendars::Colour,
-    editor::{reminder_index, REMINDERS},
+    editor::{reminder_choices, reminder_index},
     event::Event,
     ids, ui_sheet, week, CalState,
 };
@@ -237,15 +237,15 @@ fn notes_dom(event: &Event) -> Dom {
 /// What the reminder says: "15 minutes before" (a reminder that is none of the list's is said as
 /// the nearest one before it).
 #[must_use]
-pub(crate) fn reminder_text(minutes: Option<u32>) -> String {
-    t(REMINDERS[reminder_index(minutes)].1)
+pub(crate) fn reminder_text(minutes: Option<u32>, all_day: bool) -> String {
+    t(reminder_choices(all_day)[reminder_index(minutes, all_day)].1)
 }
 
 /// Behind the reminder's (?): when it rings.
 fn reminder_dom(event: &Event, _day: chrono::NaiveDate) -> Dom {
     Dom::create_div()
         .with_css("display: flex; flex-direction: column; max-width: 320px;")
-        .with_child(row(&reminder_text(event.reminder)))
+        .with_child(row(&reminder_text(crate::reminders::minutes_of(event), event.all_day)))
 }
 
 /// Behind the meeting link's (?): the link, and a button that copies it; a link that is not

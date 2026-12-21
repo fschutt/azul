@@ -12,7 +12,7 @@ use azul::{
     callbacks::SidebarOnEventCallbackType,
     prelude::*,
     widgets::{
-        DatePicker, DatePickerState, DatePickerWeekStart, Sidebar, SidebarEvent, SidebarEventKind, SidebarState,
+        DatePicker, DatePickerState, Sidebar, SidebarEvent, SidebarEventKind, SidebarState,
         SidebarSurface,
     },
 };
@@ -115,11 +115,10 @@ fn date_navigator(s: &CalState, app: &RefAny) -> Dom {
         month: d.month(),
         day: d.day(),
     };
-    let (first, last) = views::visible_range(s.view, s.anchor);
+    let (first, last) = s.visible_range();
     DatePicker::create(year.max(1) as u32, month, day)
         .with_inline(true)
-        // The calendar's weeks run Monday to Sunday: so do the navigator's rows.
-        .with_week_start(DatePickerWeekStart::Monday)
+        .with_week_start(crate::week::picker_week_start(s.week_first))
         .with_today(s.today.year().max(1) as u32, s.today.month(), s.today.day())
         .with_range(state(first), state(last))
         .with_accessibility_name(label("azcalendar-date-navigator"))

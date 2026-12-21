@@ -1,9 +1,10 @@
 //! Week math for the week view: which events fall in a week, where each one sits in its day's
 //! column, and the view's own geometry - the time at a y, the event a press lands on, the event a
-//! click or a drag makes, and the zoom. Weeks start on Monday; the view holds the whole day,
+//! click or a drag makes, and the zoom. Weeks start on the locale's day ([`first_weekday`]); the
+//! view holds the whole day,
 //! 00:00 to 24:00, and scrolls.
 
-use chrono::{Duration, NaiveDate, NaiveTime, Timelike};
+use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Timelike, Weekday};
 
 use crate::event::Event;
 
@@ -49,30 +50,79 @@ const MIN_WHEEL_STEP: f32 = 0.8;
 /// How much a y read back from pixels may fall short of the line it was on, in minutes.
 const LINE_TOLERANCE: f32 = 1e-3;
 
-/// The Monday on or before `day` (`azul_pim::dates::start_of_week`; the calendar's weeks start
-/// on Monday).
-pub fn week_start(day: NaiveDate) -> NaiveDate {
-    azul_pim::dates::start_of_week(day, chrono::Weekday::Mon)
+/// The regions whose weeks start on Sunday (CLDR's `weekData`), with the ones that start on
+/// Saturday: the date pickers know Sunday and Monday.
+const SUNDAY_REGIONS: &str = "AG AS BD BR BS BT BW BZ CA CO DM DO ET GT GU HK HN ID IL IN IS JM JP KE KH KR \
+                              LA MH MM MO MT MX MZ NI NP PA PE PH PK PR PT PY SA SG SV TH TT TW UM US VE VI \
+                              WS YE ZA ZW AF BH DJ DZ EG IQ IR JO KW LY OM QA SD SY";
+/// The languages whose main region is one of them: a locale without a region.
+const SUNDAY_LANGUAGES: &str = "en ja ko he hi th ar fa pt id zu am ne km lo";
+
+/// The day a week starts on where `locale` (`de-DE`, `en_US.UTF-8`, `pt`) is spoken: its region
+/// says, else its language; Monday (ISO 8601) for everybody else.
+#[must_use]
+pub fn first_weekday(locale: &str) -> Weekday {
+    let mut parts = locale
+        .split(['.', '@'])
+        .next()
+        .unwrap_or_default()
+        .split(['-', '_']);
+    let language = parts.next().unwrap_or_default().to_ascii_lowercase();
+    // The region is the part of two letters or three digits (`zh-Hant-TW`, `es-419`).
+    let region = parts
+        .find(|p| p.len() == 2 || (p.len() == 3 && p.bytes().all(|b| b.is_ascii_digit())))
+        .map(str::to_ascii_uppercase);
+    let sunday = match region {
+        Some(region) => SUNDAY_REGIONS.split(' ').any(|r| r == region),
+        None => SUNDAY_LANGUAGES.split(' ').any(|l| l == language),
+    };
+    if sunday {
+        Weekday::Sun
+    } else {
+        Weekday::Mon
+    }
 }
 
-/// The Monday `weeks` weeks after (or, negative, before) the week of `day`.
-pub fn shift_weeks(day: NaiveDate, weeks: i64) -> NaiveDate {
-    week_start(day) + Duration::days(7 * weeks)
+/// The day pickers' word for a week's first day.
+#[must_use]
+pub fn picker_week_start(first: Weekday) -> azul::widgets::DatePickerWeekStart {
+    if first == Weekday::Mon {
+        azul::widgets::DatePickerWeekStart::Monday
+    } else {
+        azul::widgets::DatePickerWeekStart::Sunday
+    }
 }
 
-/// The seven days of the week of `day`, Monday first.
-pub fn week_days(day: NaiveDate) -> [NaiveDate; 7] {
-    let monday = week_start(day);
-    std::array::from_fn(|i| monday + Duration::days(i as i64))
+/// The first day of the week of `day`, weeks starting on `first`.
+pub fn week_start(day: NaiveDate, first: Weekday) -> NaiveDate {
+    azul_pim::dates::start_of_week(day, first)
 }
 
-/// The events of the week of `day`, one list per day (Monday first), each in order of start,
+/// The Monday of the work week shown for `day`: of the week `day` is in, weeks starting on `first`.
+pub fn work_week_start(day: NaiveDate, first: Weekday) -> NaiveDate {
+    let start = week_start(day, first);
+    let to_monday = (7 - start.weekday().num_days_from_monday()) % 7;
+    start + Duration::days(i64::from(to_monday))
+}
+
+/// The first day of the week `weeks` weeks after (or, negative, before) the week of `day`.
+pub fn shift_weeks(day: NaiveDate, weeks: i64, first: Weekday) -> NaiveDate {
+    week_start(day, first) + Duration::days(7 * weeks)
+}
+
+/// The seven days of the week of `day`, in order.
+pub fn week_days(day: NaiveDate, first: Weekday) -> [NaiveDate; 7] {
+    let start = week_start(day, first);
+    std::array::from_fn(|i| start + Duration::days(i as i64))
+}
+
+/// The events of the week of `day`, one list per day, each in order of start,
 /// end and title.
-pub fn events_in_week(events: &[Event], day: NaiveDate) -> [Vec<&Event>; 7] {
-    let monday = week_start(day);
+pub fn events_in_week(events: &[Event], day: NaiveDate, first: Weekday) -> [Vec<&Event>; 7] {
+    let start = week_start(day, first);
     let mut days: [Vec<&Event>; 7] = Default::default();
     for event in events {
-        let offset = (event.date - monday).num_days();
+        let offset = (event.date - start).num_days();
         if (0..7).contains(&offset) {
             days[offset as usize].push(event);
         }
@@ -337,9 +387,9 @@ pub fn day_label(day: NaiveDate) -> String {
 }
 
 /// "28 September - 4 October 2026", "5 - 11 October 2026" or "28 December 2026 - 3 January 2027".
-pub fn week_title(day: NaiveDate) -> String {
-    let monday = week_start(day);
-    crate::views::range_title(monday, monday + Duration::days(6))
+pub fn week_title(day: NaiveDate, first: Weekday) -> String {
+    let start = week_start(day, first);
+    crate::views::range_title(start, start + Duration::days(6))
 }
 
 /// "09:00 - 10:00"
@@ -363,12 +413,11 @@ pub fn draft_label(date: NaiveDate, start: NaiveTime, end: NaiveTime) -> String 
 
 /// The day a new event starts on: today when today is in the shown week, else the shown week's
 /// Monday.
-pub fn default_day(today: NaiveDate, shown: NaiveDate) -> NaiveDate {
-    let monday = week_start(shown);
-    if week_start(today) == monday {
+pub fn default_day(today: NaiveDate, shown: NaiveDate, first: Weekday) -> NaiveDate {
+    if week_start(today, first) == week_start(shown, first) {
         today
     } else {
-        monday
+        work_week_start(shown, first)
     }
 }
 
@@ -379,9 +428,10 @@ pub fn new_event_slot(
     today: NaiveDate,
     shown: NaiveDate,
     now: NaiveTime,
+    first: Weekday,
 ) -> (NaiveDate, NaiveTime, NaiveTime) {
     let at = |h: u32| NaiveTime::from_hms_opt(h, 0, 0).unwrap_or(NaiveTime::MIN);
-    let date = default_day(today, shown);
+    let date = default_day(today, shown, first);
     if date != today {
         return (date, at(9), at(10));
     }
@@ -404,6 +454,8 @@ pub fn picked_date(year: i32, month: u32, day: u32) -> Option<NaiveDate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MON: Weekday = Weekday::Mon;
 
     /// LOOK 2026-10-03: a 15-minute event's title and time were squeezed into 6 px each.
     #[test]
@@ -465,25 +517,59 @@ mod tests {
     #[test]
     fn a_week_starts_on_monday() {
         let monday = day(2026, 9, 28);
-        assert_eq!(week_start(day(2026, 9, 30)), monday);
-        assert_eq!(week_start(monday), monday);
-        assert_eq!(week_start(day(2026, 10, 4)), monday);
-        assert_eq!(week_start(day(2026, 10, 5)), day(2026, 10, 5));
-        assert_eq!(week_start(day(2027, 1, 1)), day(2026, 12, 28));
+        assert_eq!(week_start(day(2026, 9, 30), MON), monday);
+        assert_eq!(week_start(monday, MON), monday);
+        assert_eq!(week_start(day(2026, 10, 4), MON), monday);
+        assert_eq!(week_start(day(2026, 10, 5), MON), day(2026, 10, 5));
+        assert_eq!(week_start(day(2027, 1, 1), MON), day(2026, 12, 28));
     }
 
     #[test]
     fn the_week_view_steps_a_week_at_a_time_across_months_and_years() {
-        assert_eq!(shift_weeks(day(2026, 9, 30), 1), day(2026, 10, 5));
-        assert_eq!(shift_weeks(day(2026, 9, 30), -1), day(2026, 9, 21));
-        assert_eq!(shift_weeks(day(2026, 9, 30), 0), day(2026, 9, 28));
-        assert_eq!(shift_weeks(day(2026, 12, 30), 1), day(2027, 1, 4));
-        assert_eq!(shift_weeks(day(2027, 1, 4), -1), day(2026, 12, 28));
+        assert_eq!(shift_weeks(day(2026, 9, 30), 1, MON), day(2026, 10, 5));
+        assert_eq!(shift_weeks(day(2026, 9, 30), -1, MON), day(2026, 9, 21));
+        assert_eq!(shift_weeks(day(2026, 9, 30), 0, MON), day(2026, 9, 28));
+        assert_eq!(shift_weeks(day(2026, 12, 30), 1, MON), day(2027, 1, 4));
+        assert_eq!(shift_weeks(day(2027, 1, 4), -1, MON), day(2026, 12, 28));
+    }
+
+    #[test]
+    fn a_week_starts_on_the_locales_day() {
+        for (locale, first) in [
+            ("de-DE", Weekday::Mon),
+            ("de", Weekday::Mon),
+            ("de_AT.UTF-8", Weekday::Mon),
+            ("en-US", Weekday::Sun),
+            ("en_US.UTF-8", Weekday::Sun),
+            ("en", Weekday::Sun),
+            ("en-GB", Weekday::Mon),
+            ("fr-CA", Weekday::Sun),
+            ("zh-Hant-TW", Weekday::Sun),
+            ("zh-Hans-CN", Weekday::Mon),
+            ("es-419", Weekday::Mon),
+            ("C.UTF-8", Weekday::Mon),
+            ("", Weekday::Mon),
+        ] {
+            assert_eq!(first_weekday(locale), first, "{locale:?}");
+        }
+    }
+
+    /// Sunday 4 October 2026 is the first day of an American week and the last of a German one.
+    #[test]
+    fn a_sunday_opens_an_american_week_and_ends_a_german_one() {
+        let sunday = day(2026, 10, 4);
+        assert_eq!(week_start(sunday, Weekday::Sun), sunday);
+        assert_eq!(week_start(sunday, MON), day(2026, 9, 28));
+        assert_eq!(week_days(day(2026, 10, 1), Weekday::Sun)[0], day(2026, 9, 27));
+        // The work week is Monday to Friday of the week that is shown.
+        assert_eq!(work_week_start(sunday, Weekday::Sun), day(2026, 10, 5));
+        assert_eq!(work_week_start(sunday, MON), day(2026, 9, 28));
+        assert_eq!(work_week_start(day(2026, 10, 10), Weekday::Sun), day(2026, 10, 5));
     }
 
     #[test]
     fn a_week_is_seven_days_from_monday() {
-        let days = week_days(day(2026, 10, 1));
+        let days = week_days(day(2026, 10, 1), MON);
         assert_eq!(days[0], day(2026, 9, 28));
         assert_eq!(days[3], day(2026, 10, 1));
         assert_eq!(days[6], day(2026, 10, 4));
@@ -506,7 +592,7 @@ mod tests {
                 at(8, 30),
             ),
         ];
-        let week = events_in_week(&events, day(2026, 10, 1));
+        let week = events_in_week(&events, day(2026, 10, 1), MON);
         let titles: Vec<Vec<&str>> = week
             .iter()
             .map(|d| d.iter().map(|e| e.title.as_str()).collect())
@@ -544,7 +630,7 @@ mod tests {
         let c = event(3, "C", d, at(10, 15), at(12, 0));
         let alone = event(4, "Alone", d, at(14, 0), at(15, 0));
         let week = [a, b, c, alone];
-        let listed = events_in_week(&week, d);
+        let listed = events_in_week(&week, d, MON);
         assert_eq!(
             lanes(&listed[2]),
             vec![
@@ -623,12 +709,12 @@ mod tests {
         assert_eq!(day_label(day(2026, 9, 30)), "Wed 30");
         assert_eq!(day_label(day(2026, 10, 4)), "Sun 4");
         assert_eq!(
-            week_title(day(2026, 9, 30)),
+            week_title(day(2026, 9, 30), MON),
             "28 September - 4 October 2026"
         );
-        assert_eq!(week_title(day(2026, 10, 7)), "5 - 11 October 2026");
+        assert_eq!(week_title(day(2026, 10, 7), MON), "5 - 11 October 2026");
         assert_eq!(
-            week_title(day(2026, 12, 31)),
+            week_title(day(2026, 12, 31), MON),
             "28 December 2026 - 3 January 2027"
         );
         assert_eq!(time_range(at(9, 0), at(10, 30)), "09:00 - 10:30");
@@ -652,10 +738,10 @@ mod tests {
     #[test]
     fn a_new_event_starts_today_in_this_week_else_on_the_shown_monday() {
         let today = day(2026, 9, 30);
-        assert_eq!(default_day(today, day(2026, 9, 28)), today);
-        assert_eq!(default_day(today, day(2026, 10, 3)), today);
-        assert_eq!(default_day(today, day(2026, 10, 7)), day(2026, 10, 5));
-        assert_eq!(default_day(today, day(2026, 9, 21)), day(2026, 9, 21));
+        assert_eq!(default_day(today, day(2026, 9, 28), MON), today);
+        assert_eq!(default_day(today, day(2026, 10, 3), MON), today);
+        assert_eq!(default_day(today, day(2026, 10, 7), MON), day(2026, 10, 5));
+        assert_eq!(default_day(today, day(2026, 9, 21), MON), day(2026, 9, 21));
     }
 
     #[test]
@@ -663,21 +749,21 @@ mod tests {
         let today = day(2026, 9, 30);
         // Today's week: the next full hour after now, an hour long.
         assert_eq!(
-            new_event_slot(today, today, at(15, 20)),
+            new_event_slot(today, today, at(15, 20), MON),
             (today, at(16, 0), at(17, 0))
         );
         assert_eq!(
-            new_event_slot(today, day(2026, 10, 2), at(8, 0)),
+            new_event_slot(today, day(2026, 10, 2), at(8, 0), MON),
             (today, at(9, 0), at(10, 0))
         );
         // Late at night: tomorrow at 09:00 (an event cannot cross midnight).
         assert_eq!(
-            new_event_slot(today, today, at(22, 10)),
+            new_event_slot(today, today, at(22, 10), MON),
             (day(2026, 10, 1), at(9, 0), at(10, 0))
         );
         // Another week: its Monday at 09:00, as before.
         assert_eq!(
-            new_event_slot(today, day(2026, 10, 7), at(15, 20)),
+            new_event_slot(today, day(2026, 10, 7), at(15, 20), MON),
             (day(2026, 10, 5), at(9, 0), at(10, 0))
         );
     }

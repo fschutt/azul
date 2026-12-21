@@ -55,7 +55,9 @@
 //! `AZMEET_WORKER`, else `endpoints.meet` of the shared Azlin config (`~/.azlin/config.json`, or
 //! the file `AZLIN_CONFIG` names), else the built-in one, else AzMeet's local development server:
 //! there always is one. The same file keeps the zoom, the view, the hidden calendars and the
-//! panes shown (`settings.rs`).
+//! panes shown (`settings.rs`). The coming reminders are handed to the system (`reminders.rs`), which
+//! rings them while AzCalendar is closed; where it cannot, a closed window leaves AzCalendar running,
+//! minimized (`ringing.rs`, Options > Keep running).
 //!
 //! Environment:
 //! - `AZCAL_FORM`: `phone` or `desktop` asks for that layout whatever the window is (the phone
@@ -73,7 +75,8 @@
 //! On stdout, for scripts: `AZCAL_VIEW <view> <first day> <last day>` when the view changes,
 //! `AZCAL_SAVED <file>` and `AZCAL_LINK <link>` when an event is saved, `AZCAL_DELETED <id>`,
 //! `AZCAL_SYNCED <link>` when a link's room is registered, `AZCAL_EDITOR <open|closed>`,
-//! `AZCAL_IMPORTED <count> <file>`, `AZCAL_EXPORTED <count> <file>`, `AZCAL_REMINDER <title>`,
+//! `AZCAL_IMPORTED <count> <file>`, `AZCAL_EXPORTED <count> <file>`, `AZCAL_REMINDER <title>`
+//! (and what `ringing.rs` says),
 //! `AZCAL_SHEET <chosen|dismissed> <row tag>` when a phone's action sheet answered,
 //! `AZCAL_JOIN_PID <pid>` when "Join meeting" started AzMeet, `AZCAL_PRINT_PREVIEW <style>
 //! <pages>` when FILE > Print's preview was made, `AZCAL_PRINTED <style> <bytes>` when a
@@ -87,6 +90,7 @@ pub mod args;
 pub mod editor;
 pub mod meeting;
 pub mod print;
+pub mod reminders;
 pub use azul_pim::rrule;
 pub mod sample;
 pub mod settings;
@@ -104,6 +108,7 @@ mod editor_ui;
 mod ids;
 mod nav;
 mod print_ui;
+mod ringing;
 mod share;
 mod timegrid;
 mod ui_dialogs;
@@ -279,6 +284,8 @@ pub(crate) struct CalState {
     pub(crate) view: ViewKind,
     /// The day the view is around (`views::days_shown`).
     pub(crate) anchor: NaiveDate,
+    /// The day a week starts on, by the window's locale (`week::first_weekday`, read in `layout`).
+    pub(crate) week_first: chrono::Weekday,
     /// The month the date navigator shows (its arrows turn it without moving the view).
     pub(crate) nav_month: (i32, u32),
     /// The selected occurrence: the event's id and the day.
@@ -410,8 +417,11 @@ pub(crate) struct CalState {
     pub(crate) print_message: String,
     pub(crate) print_failed: bool,
     // ---- reminders ----
-    /// Reminders shown already, by event id and day.
-    pub(crate) reminded: BTreeSet<(String, NaiveDate)>,
+    /// What rang, and what the system was told to ring (`ringing.rs`).
+    pub(crate) ringer: ringing::Ringer,
+    /// Options > Keep running: a closed window leaves AzCalendar running where only the running
+    /// app can ring.
+    pub(crate) keep_running: bool,
     /// The reminder shown now.
     pub(crate) reminder: Option<(String, NaiveDate)>,
     /// Reminders that came due while another one was shown: each is shown once that one is dismissed.
@@ -488,9 +498,14 @@ impl CalState {
         self.announce_view();
     }
 
+    /// The first and last day of what the view is about.
+    pub(crate) fn visible_range(&self) -> (NaiveDate, NaiveDate) {
+        views::visible_range(self.view, self.anchor, self.week_first)
+    }
+
     /// `AZCAL_VIEW <view> <first day> <last day>` on stdout, for scripts.
     pub(crate) fn announce_view(&self) {
-        let (first, last) = views::visible_range(self.view, self.anchor);
+        let (first, last) = self.visible_range();
         println!("AZCAL_VIEW {} {first} {last}", self.view.name());
     }
 
@@ -517,6 +532,7 @@ impl CalState {
             println!("AZCAL_LINK {}", m.link);
         }
         eprintln!("[azcalendar] \"{}\" goes to {key}", event.title);
+        self.ringer.dirty = true;
         match self.event_index(&event.id) {
             Some(i) => self.events[i] = event,
             None => self.events.push(event),
@@ -555,6 +571,7 @@ impl CalState {
     pub(crate) fn remove_event_file(&mut self, id: &str) {
         let key = event::object_key(id);
         self.on_landing.retain(|(k, _)| *k != key);
+        self.ringer.dirty = true;
         self.data_writes.delete(key);
     }
 
@@ -603,7 +620,7 @@ impl CalState {
 /// day views) at 09:00.
 pub(crate) fn new_slot(s: &CalState, now: NaiveTime) -> (NaiveDate, NaiveTime, NaiveTime) {
     let at = |h: u32| NaiveTime::from_hms_opt(h, 0, 0).unwrap_or(NaiveTime::MIN);
-    let (first, last) = views::visible_range(s.view, s.anchor);
+    let (first, last) = s.visible_range();
     if s.today < first || s.today > last {
         let day = match s.view {
             ViewKind::Day | ViewKind::Schedule => s.anchor,
@@ -730,6 +747,11 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // The width the window is laid out in: what an event handler asks whether it is a phone's.
     if let Some(mut s) = data.downcast_mut::<CalState>() {
         s.window_width = info.get_window_width();
+        let week_first = week::first_weekday(&azul_appkit::l10n::locale());
+        if s.week_first != week_first {
+            s.week_first = week_first;
+            s.print = print::Settings::for_view(s.view, s.anchor, week_first);
+        }
     }
     let Some(guard) = data.downcast_ref::<CalState>() else {
         return Dom::create_body();
@@ -776,9 +798,17 @@ extern "C" fn on_main_close_requested(mut data: RefAny, mut info: CallbackInfo) 
         return Update::DoNothing;
     };
     let s = &mut *guard;
+    // What was changed a moment ago rings too.
+    if s.ringer.dirty {
+        ringing::look(s, &mut info);
+    }
     let failures = s.write_failures();
     let waiting = !s.writes_idle();
     match s.close_hold.request(waiting, failures) {
+        MainClose::Close if ringing::stays(s, &mut info) => {
+            info.prevent_window_close();
+            Update::RefreshDom
+        }
         MainClose::Close => Update::DoNothing,
         MainClose::Wait => {
             eprintln!("[azcalendar] the window closes once the waiting writes landed");
@@ -840,7 +870,7 @@ fn menu_bar(data: &RefAny) -> Menu {
 }
 
 /// The window's keys, Outlook's: Ctrl (Cmd) + Alt + 1 .. 6 the views, Ctrl + N a new
-/// appointment, Ctrl + Shift + Q a new meeting, Ctrl + T today, Ctrl + P Print, Alt + Left /
+/// appointment, Ctrl + Shift + Q a new meeting, Ctrl + Q quit, Ctrl + T today, Ctrl + P Print, Alt + Left /
 /// Right the previous / next days. Keys without Ctrl, Cmd or Alt are the focused control's.
 extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let key = info
@@ -890,6 +920,15 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
             VirtualKeyCode::Q if m.shift => {
                 info.prevent_default();
                 editor_ui::open_new(&mut data, &mut info, true)
+            }
+            // Closes for good, also where a closed window leaves AzCalendar running.
+            VirtualKeyCode::Q => {
+                if let Some(mut s) = data.downcast_mut::<CalState>() {
+                    s.ringer.quitting = true;
+                }
+                info.prevent_default();
+                info.close_window();
+                Update::DoNothing
             }
             VirtualKeyCode::T => {
                 let Some(mut s) = data.downcast_mut::<CalState>() else {
@@ -968,33 +1007,18 @@ fn next_reminder(
     None
 }
 
-/// Looks for due reminders: one at a time is shown (an info bar over the view), the others due wait
-/// until it is dismissed. Midnight moves the mark of today.
-extern "C" fn on_reminder_tick(mut data: RefAny, _info: TimerCallbackInfo) -> TimerCallbackReturn {
+/// Looks for due reminders (`ringing::look`): one at a time is shown in the window (an info bar
+/// over the view), the others due wait until it is dismissed. Midnight moves the mark of today.
+extern "C" fn on_reminder_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let Some(mut guard) = data.downcast_mut::<CalState>() else {
         return TimerCallbackReturn::continue_unchanged();
     };
     let s = &mut *guard;
-    let now = chrono::Local::now().naive_local();
-    let new_day = s.today != now.date();
-    s.today = now.date();
-    let due = views::due_reminders(&s.events, now, &s.reminded, |e| s.shows(e));
-    for (index, day) in due {
-        let event = &s.events[index];
-        println!("AZCAL_REMINDER {}", event.title);
-        let reminder = (event.id.clone(), day);
-        s.reminded.insert(reminder.clone());
-        s.reminders_waiting.push_back(reminder);
-    }
-    // An event deleted meanwhile reminds of nothing.
-    let before = s.reminder.clone();
-    if s.reminder.as_ref().is_some_and(|(id, _)| s.event_index(id).is_none()) {
-        s.reminder = None;
-    }
-    if s.reminder.is_none() {
-        s.reminder = next_reminder(&mut s.reminders_waiting, |id| s.events.iter().any(|e| e.id == id));
-    }
-    if new_day || s.reminder != before {
+    let today = chrono::Local::now().date_naive();
+    let new_day = s.today != today;
+    s.today = today;
+    let shown = ringing::look(s, &mut info.callback_info);
+    if new_day || shown {
         TimerCallbackReturn::continue_and_refresh_dom()
     } else {
         TimerCallbackReturn::continue_unchanged()
@@ -1029,13 +1053,21 @@ pub(crate) fn reminder_text(s: &CalState) -> Option<String> {
     Some(t_args(key, &args))
 }
 
-pub(crate) extern "C" fn on_dismiss_reminder(mut data: RefAny, _info: CallbackInfo) -> Update {
-    let Some(mut guard) = data.downcast_mut::<CalState>() else {
+pub(crate) extern "C" fn on_dismiss_reminder(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some(mut s) = data.downcast_mut::<CalState>() else {
         return Update::DoNothing;
     };
-    let s = &mut *guard;
-    s.reminder = next_reminder(&mut s.reminders_waiting, |id| s.events.iter().any(|e| e.id == id));
+    // Seen in the window: the system's notification has nothing more to say.
+    if let Some((id, day)) = &s.reminder {
+        info.withdraw_notification(reminders::ring_id(id, *day).as_str());
+    }
+    dismiss_reminder(&mut s);
     Update::RefreshDom
+}
+
+/// The next waiting reminder takes the shown one's place.
+pub(crate) fn dismiss_reminder(s: &mut CalState) {
+    s.reminder = next_reminder(&mut s.reminders_waiting, |id| s.events.iter().any(|e| e.id == id));
 }
 
 #[cfg(test)]
@@ -1309,6 +1341,8 @@ fn start_syncing(data: &mut RefAny, info: &mut CallbackInfo) {
             ),
         );
     }
+    // What was missed while AzCalendar was not running rings now, not at the first tick.
+    ringing::look(s, info);
     sync_links(s, info, &app);
     writes::pump(s, info, &app);
 }
@@ -1622,6 +1656,12 @@ pub fn start() {
     let show_preview = settings::flag(text, settings::PREVIEW_KEY).unwrap_or(true);
     let nav_folded = settings::flag(text, settings::NAVIGATION_FOLDED_KEY).unwrap_or(false);
     let language = args.language.unwrap_or_else(|| settings::language(text));
+    let keep_running = settings::flag(text, settings::KEEP_RUNNING_KEY).unwrap_or(true);
+    let memory = azul_storage::Drive::get(&drive, reminders::FILE_NAME)
+        .map(|bytes| reminders::Memory::read(&bytes))
+        .unwrap_or_default();
+    // The window's locale decides once it is laid out.
+    let week_first = week::first_weekday(language.tag());
     let mut backstage = None;
     let mut editor_at_start = false;
     match args.screen {
@@ -1655,6 +1695,7 @@ pub fn start() {
         today,
         view,
         anchor,
+        week_first,
         nav_month: (anchor.year(), anchor.month()),
         selected: None,
         form,
@@ -1716,11 +1757,12 @@ pub fn start() {
         io_failed: false,
         calendar_name: String::new(),
         calendar_error: String::new(),
-        print: print::Settings::for_view(view, anchor),
+        print: print::Settings::for_view(view, anchor, week_first),
         print_preview: print_ui::Preview::default(),
         print_message: String::new(),
         print_failed: false,
-        reminded: BTreeSet::new(),
+        ringer: ringing::Ringer::new(memory),
+        keep_running,
         reminder: None,
         reminders_waiting: VecDeque::new(),
     };
@@ -1745,7 +1787,10 @@ pub fn start() {
     // The data a phone cannot be started with (it has no command line for `--sample`): the scenario
     // files and the debug server load it through an op.
     e2e_ops::register_ops(&mut config);
-    let app = azlin_app_identity::this_app!().create_app(RefAny::new(state), config);
+    let state = RefAny::new(state);
+    // A click on a reminder, also the one that starts AzCalendar.
+    config.set_notification_handler(state.clone(), ringing::on_notification as CallbackType);
+    let app = azlin_app_identity::this_app!().create_app(state, config);
     let mut window = WindowCreateOptions::create(layout);
     let size = if form == azul::widgets::FormFactor::Phone {
         ui_frame::PHONE_WINDOW

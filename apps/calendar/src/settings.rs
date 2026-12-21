@@ -73,6 +73,8 @@ pub const HIDDEN_CALENDARS_KEY: &str = "hidden_calendars=";
 pub const PREVIEW_KEY: &str = "preview=";
 /// Whether the sidebar is folded to its rail (`1` / `0`).
 pub const NAVIGATION_FOLDED_KEY: &str = "navigation_folded=";
+/// Whether a closed window leaves AzCalendar running to ring (`1` / `0`).
+pub const KEEP_RUNNING_KEY: &str = "keep_running=";
 /// The language of the words (`system`, `en`, `de`: appkit's `LanguagePref::name`).
 pub const LANGUAGE_KEY: &str = "language=";
 

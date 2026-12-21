@@ -82,7 +82,7 @@ impl Say for Words {
 /// The place the window shows now.
 #[must_use]
 pub(crate) fn place(s: &CalState) -> Place {
-    nav::place_of(s.view, s.anchor, views::visible_range(s.view, s.anchor), &Words)
+    nav::place_of(s.view, s.anchor, s.visible_range(), &Words)
 }
 
 /// The band of the Home tab. On a phone it is the whole tab, on a desktop the groups follow it.

@@ -92,7 +92,7 @@ pub(crate) struct Draft {
 
 /// The view's days: one for Day, Monday to Friday for Work Week, the week for Week.
 pub(crate) fn days(s: &CalState) -> Vec<NaiveDate> {
-    views::days_shown(s.view, s.anchor)
+    views::days_shown(s.view, s.anchor, s.week_first)
 }
 
 /// The timed events of the shown calendars on `day`, in the order `views::occurrences` gives.
@@ -745,7 +745,7 @@ extern "C" fn on_week_mounted(mut data: RefAny, mut info: CallbackInfo) -> Updat
 /// Scrolls the view to an event on `date` at `start` that was just saved: another range of
 /// days when the view does not show `date`, else the hours when it is out of sight.
 pub(crate) fn reveal(s: &mut CalState, info: &mut CallbackInfo, date: NaiveDate, start: NaiveTime) {
-    let (first, last) = views::visible_range(s.view, s.anchor);
+    let (first, last) = s.visible_range();
     if date < first || date > last {
         s.set_anchor(date);
         return;

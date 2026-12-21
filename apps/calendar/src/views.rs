@@ -2,11 +2,9 @@
 //! and the List (an agenda of the coming days). What each one shows (its days, around an anchor
 //! day the navigation moves), its title, how Previous / Next move it, which events fall in it
 //! (a repeating event once per date its rule makes), the month view's "+N more", and the
-//! agenda's days. Weeks start on Monday, as the week view always did.
+//! agenda's days. Weeks start on the locale's day (`week::first_weekday`).
 
-use std::collections::BTreeSet;
-
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime};
+use chrono::{Datelike, Duration, NaiveDate, Weekday};
 
 use crate::{event::Event, week};
 
@@ -91,17 +89,18 @@ impl ViewKind {
     }
 }
 
-/// The days the view shows around `anchor`, in order: the day; Monday to Friday or to Sunday of
-/// its week; the six weeks of the month grid (Monday first); the list's days from the anchor.
+/// The days the view shows around `anchor`, in order: the day; Monday to Friday or all seven days
+/// of its week (weeks start on `week_first`); the six weeks of the month grid; the list's days
+/// from the anchor.
 #[must_use]
-pub fn days_shown(kind: ViewKind, anchor: NaiveDate) -> Vec<NaiveDate> {
+pub fn days_shown(kind: ViewKind, anchor: NaiveDate, week_first: Weekday) -> Vec<NaiveDate> {
     let run = |first: NaiveDate, n: i64| (0..n).map(|i| first + Duration::days(i)).collect();
     match kind {
         ViewKind::Day | ViewKind::Schedule => vec![anchor],
-        ViewKind::WorkWeek => run(week::week_start(anchor), 5),
-        ViewKind::Week => run(week::week_start(anchor), 7),
-        // The one month grid of the PIM apps (AzTasks' planned month too), Monday first.
-        ViewKind::Month => azul_pim::dates::month_grid(anchor, chrono::Weekday::Mon),
+        ViewKind::WorkWeek => run(week::work_week_start(anchor, week_first), 5),
+        ViewKind::Week => run(week::week_start(anchor, week_first), 7),
+        // The one month grid of the PIM apps (AzTasks' planned month too).
+        ViewKind::Month => azul_pim::dates::month_grid(anchor, week_first),
         ViewKind::Agenda => run(anchor, AGENDA_DAYS),
     }
 }
@@ -127,11 +126,11 @@ pub fn month_end(day: NaiveDate) -> NaiveDate {
 /// The days the view is ABOUT, for the date navigator to light: the shown days, except that the
 /// month view is its month (not the ends of the weeks around it).
 #[must_use]
-pub fn visible_range(kind: ViewKind, anchor: NaiveDate) -> (NaiveDate, NaiveDate) {
+pub fn visible_range(kind: ViewKind, anchor: NaiveDate, week_first: Weekday) -> (NaiveDate, NaiveDate) {
     if kind == ViewKind::Month {
         return (month_start(anchor), month_end(anchor));
     }
-    let days = days_shown(kind, anchor);
+    let days = days_shown(kind, anchor, week_first);
     (
         days.first().copied().unwrap_or(anchor),
         days.last().copied().unwrap_or(anchor),
@@ -163,12 +162,12 @@ pub fn step(kind: ViewKind, anchor: NaiveDate, by: i32) -> NaiveDate {
 /// The view's title: "Wednesday, 30 September 2026", "28 September - 2 October 2026",
 /// "October 2026", "30 September - 6 October 2026".
 #[must_use]
-pub fn title(kind: ViewKind, anchor: NaiveDate) -> String {
+pub fn title(kind: ViewKind, anchor: NaiveDate, week_first: Weekday) -> String {
     match kind {
         ViewKind::Day | ViewKind::Schedule => crate::day_text(azul_appkit::l10n::DateStyle::DayLong, anchor),
         ViewKind::Month => crate::day_text(azul_appkit::l10n::DateStyle::MonthYear, anchor),
         _ => {
-            let days = days_shown(kind, anchor);
+            let days = days_shown(kind, anchor, week_first);
             let (first, last) = (days[0], days[days.len() - 1]);
             range_title(first, last)
         }
@@ -325,44 +324,11 @@ pub fn default_view() -> ViewKind {
     ViewKind::Week
 }
 
-/// How long after an event's start its reminder still shows, in minutes (AzCalendar was not
-/// running at the reminder's time, or the machine slept).
-pub const REMINDER_GRACE_MINUTES: i64 = 5;
-
-/// The reminders due at `now`: the `shown` events' occurrences whose reminder time (the start
-/// less the reminder) has come, that have not started more than `REMINDER_GRACE_MINUTES` ago,
-/// and are not in `done` (shown already, by event id and day). `(event index, occurrence day)`,
-/// in order.
-pub fn due_reminders(
-    events: &[Event],
-    now: NaiveDateTime,
-    done: &BTreeSet<(String, NaiveDate)>,
-    shown: impl Fn(&Event) -> bool,
-) -> Vec<(usize, NaiveDate)> {
-    let today = now.date();
-    // A reminder a day before is the longest there is: the days around today hold every due one.
-    occurrences(
-        events,
-        today - Duration::days(1),
-        today + Duration::days(2),
-        shown,
-    )
-    .into_iter()
-    .filter_map(|o| {
-        let e = &events[o.index];
-        let minutes = e.reminder?;
-        let start = o.first.and_time(e.start);
-        let fire = start - Duration::minutes(i64::from(minutes));
-        let late = start + Duration::minutes(REMINDER_GRACE_MINUTES);
-        let shown_already = done.contains(&(e.id.clone(), o.first));
-        (fire <= now && now <= late && !shown_already).then_some((o.index, o.first))
-    })
-    .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MON: Weekday = Weekday::Mon;
     use crate::event::Event;
     use chrono::NaiveTime;
 
@@ -386,9 +352,9 @@ mod tests {
 
     #[test]
     fn each_view_shows_its_days() {
-        assert_eq!(days_shown(ViewKind::Day, wed()), vec![wed()]);
+        assert_eq!(days_shown(ViewKind::Day, wed(), MON), vec![wed()]);
         assert_eq!(
-            days_shown(ViewKind::WorkWeek, wed()),
+            days_shown(ViewKind::WorkWeek, wed(), MON),
             vec![
                 d(2026, 9, 28),
                 d(2026, 9, 29),
@@ -397,30 +363,30 @@ mod tests {
                 d(2026, 10, 2)
             ]
         );
-        let week = days_shown(ViewKind::Week, wed());
+        let week = days_shown(ViewKind::Week, wed(), MON);
         assert_eq!(
             (week[0], week[6], week.len()),
             (d(2026, 9, 28), d(2026, 10, 4), 7)
         );
-        let month = days_shown(ViewKind::Month, d(2026, 10, 15));
+        let month = days_shown(ViewKind::Month, d(2026, 10, 15), MON);
         // October 2026 starts on a Thursday: the grid starts on Monday 28 September.
         assert_eq!((month[0], month.len()), (d(2026, 9, 28), 42));
         assert_eq!(month[41], d(2026, 11, 8));
-        let list = days_shown(ViewKind::Agenda, wed());
+        let list = days_shown(ViewKind::Agenda, wed(), MON);
         assert_eq!((list[0], list[6], list.len()), (wed(), d(2026, 10, 6), 7));
     }
 
     #[test]
     fn the_month_view_lights_its_month_and_the_others_their_days() {
         assert_eq!(
-            visible_range(ViewKind::Month, d(2026, 10, 15)),
+            visible_range(ViewKind::Month, d(2026, 10, 15), MON),
             (d(2026, 10, 1), d(2026, 10, 31))
         );
         assert_eq!(
-            visible_range(ViewKind::WorkWeek, wed()),
+            visible_range(ViewKind::WorkWeek, wed(), MON),
             (d(2026, 9, 28), d(2026, 10, 2))
         );
-        assert_eq!(visible_range(ViewKind::Day, wed()), (wed(), wed()));
+        assert_eq!(visible_range(ViewKind::Day, wed(), MON), (wed(), wed()));
     }
 
     #[test]
@@ -437,16 +403,16 @@ mod tests {
     #[test]
     fn each_view_has_its_title() {
         let _words = crate::l10n::in_english();
-        assert_eq!(title(ViewKind::Day, wed()), "Wednesday, 30 September 2026");
+        assert_eq!(title(ViewKind::Day, wed(), MON), "Wednesday, 30 September 2026");
         assert_eq!(
-            title(ViewKind::Week, wed()),
+            title(ViewKind::Week, wed(), MON),
             "28 September - 4 October 2026"
         );
         assert_eq!(
-            title(ViewKind::WorkWeek, d(2026, 10, 7)),
+            title(ViewKind::WorkWeek, d(2026, 10, 7), MON),
             "5 - 9 October 2026"
         );
-        assert_eq!(title(ViewKind::Month, wed()), "September 2026");
+        assert_eq!(title(ViewKind::Month, wed(), MON), "September 2026");
         assert_eq!(
             range_title(d(2026, 12, 28), d(2027, 1, 3)),
             "28 December 2026 - 3 January 2027"
@@ -537,32 +503,5 @@ mod tests {
         }
         assert_eq!(ViewKind::from_name("fortnight"), None);
         assert!(ViewKind::Week.is_time_grid() && !ViewKind::Month.is_time_grid());
-    }
-
-    #[test]
-    fn a_reminder_is_due_from_its_time_until_just_after_the_start_and_once() {
-        let mut standup = event(1, "Standup", wed(), 9);
-        standup.reminder = Some(15);
-        let mut tomorrow = event(2, "Review", d(2026, 10, 1), 8);
-        tomorrow.reminder = Some(1440);
-        let events = vec![standup, tomorrow, event(3, "Quiet", wed(), 9)];
-        let when = |h: u32, m: u32| wed().and_hms_opt(h, m, 0).unwrap();
-        let none = BTreeSet::new();
-        let due = |now| due_reminders(&events, now, &none, |_| true);
-        assert_eq!(due(when(7, 59)), Vec::<(usize, NaiveDate)>::new());
-        assert_eq!(due(when(8, 44)), vec![(1, d(2026, 10, 1))]);
-        assert_eq!(due(when(8, 45)), vec![(0, wed()), (1, d(2026, 10, 1))]);
-        assert_eq!(due(when(9, 5)), vec![(0, wed()), (1, d(2026, 10, 1))]);
-        assert_eq!(due(when(9, 6)), vec![(1, d(2026, 10, 1))]);
-        let done: BTreeSet<(String, NaiveDate)> =
-            [(events[0].id.clone(), wed())].into_iter().collect();
-        assert_eq!(
-            due_reminders(&events, when(8, 50), &done, |_| true),
-            vec![(1, d(2026, 10, 1))]
-        );
-        assert_eq!(
-            due_reminders(&events, when(8, 50), &none, |e| e.title != "Review"),
-            vec![(0, wed())]
-        );
     }
 }

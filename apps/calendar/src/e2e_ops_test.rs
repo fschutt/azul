@@ -80,7 +80,7 @@ fn the_showcase_week_is_valid_has_people_a_room_link_and_events_that_overlap() {
     assert!(events.iter().any(|e| e.meeting.is_some()), "a room link");
     assert!(events.iter().any(|e| e.all_day && e.span_days() > 1), "a several-day event");
     // two events overlap on Monday afternoon
-    let monday = crate::week::week_start(today);
+    let monday = crate::week::week_start(today, chrono::Weekday::Mon);
     let on_monday: Vec<&Event> = events.iter().filter(|e| e.date == monday && !e.all_day).collect();
     assert!(on_monday.iter().any(|a| on_monday.iter().any(|b| a.id != b.id && a.start < b.end && b.start < a.end)));
     // a second load adds nothing

@@ -71,6 +71,7 @@ names! {
     SETTINGS_DARK = "settings-dark";
     SETTINGS_PREVIEW = "settings-preview";
     SETTINGS_NAVIGATION = "settings-navigation";
+    SETTINGS_KEEP_RUNNING = "settings-keep-running";
     SETTINGS_LANGUAGE_SYSTEM = "settings-language-system";
     SETTINGS_LANGUAGE_ENGLISH = "settings-language-english";
     SETTINGS_LANGUAGE_GERMAN = "settings-language-german";
