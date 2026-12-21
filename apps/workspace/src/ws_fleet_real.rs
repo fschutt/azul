@@ -208,8 +208,18 @@ impl FleetBackend for AzproxyFleet {
         let failed = |failure: &Failure| error_of(failure);
         let found = fleet::find(self.ssh.as_ref(), &home, &address).map_err(|failure| failed(&failure))?;
         let mut over = TakeOver { azci: found.azci, ..TakeOver::default() };
+        // a proxy that this user may not read is no reason to leave the others out
+        let mut unreadable = false;
         for instance in &found.proxies {
-            let adopted = fleet::adopt(self.ssh.as_ref(), &home, &address, instance, Some(&server.name)).map_err(|failure| failed(&failure))?;
+            let adopted = match fleet::adopt(self.ssh.as_ref(), &home, &address, instance, Some(&server.name)) {
+                Ok(adopted) => adopted,
+                // its service is there and its files are not: they belong to root
+                Err(failure) if failure.code == "not-installed" => {
+                    unreadable = true;
+                    continue;
+                }
+                Err(failure) => return Err(failed(&failure)),
+            };
             over.other_owner |= adopted.owner == Owner::Other;
             over.proxies.push(self.taken(&home, &adopted.record));
             for list in &adopted.networks {
@@ -224,6 +234,9 @@ impl FleetBackend for AzproxyFleet {
         }
         over.others.sort();
         over.others.dedup();
+        if unreadable && over.proxies.is_empty() {
+            return Err(FleetError::Refused(Words::new("azworkspace-fleet-unreadable")));
+        }
         Ok(over)
     }
 

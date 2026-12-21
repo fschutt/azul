@@ -4061,6 +4061,7 @@ azworkspace-fleet-other-key = This computer already has another owner key. Nothi
 azworkspace-fleet-no-home = This folder holds no azproxy servers.
 azworkspace-fleet-name-taken = Another server has this name already. Nothing was imported.
 azworkspace-fleet-nothing-there = No azproxy or azci on this server.
+azworkspace-fleet-unreadable = azproxy runs here. Reading it needs root or sudo.
 azworkspace-fleet-taken = Added { $servers ->
     [one] one server
    *[other] { $servers } servers
