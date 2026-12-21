@@ -194,6 +194,10 @@ mod lifecycle_tests;
 mod unlock;
 #[cfg(test)]
 mod unlock_tests;
+/// The encrypted drives lock while their user is away; their transfers pause.
+mod suspend;
+#[cfg(test)]
+mod suspend_test;
 /// Touch ID or the password before an action that reveals or changes a drive's keys.
 mod presence;
 #[cfg(test)]
@@ -1109,8 +1113,9 @@ pub(crate) struct TransferJob {
     pub kind: TransferKind,
     pub source_id: String,
     pub target_id: String,
-    pub source: Arc<dyn Drive>,
-    pub target: Arc<dyn Drive>,
+    /// The drives, `None` while one of them is locked: a handle holds the drive's keys.
+    pub source: Option<Arc<dyn Drive>>,
+    pub target: Option<Arc<dyn Drive>>,
     pub items: Vec<SourceItem>,
     pub target_prefix: String,
     /// Planned (`None` until the plan is back).
@@ -1120,6 +1125,10 @@ pub(crate) struct TransferJob {
     pub auto: Option<ConflictChoice>,
     /// The user action it is part of (`transfer_actions`): its end updates that action's notice.
     pub action: u64,
+    /// A drive of it was locked while the user was away (`suspend.rs`).
+    pub paused: bool,
+    /// What it did before it was paused.
+    pub before: suspend::Before,
 }
 
 /// The preview pane's file and what it shows (`None` while it is fetched).
@@ -1419,6 +1428,8 @@ pub(crate) struct DriveState {
     /// A close was held while work ran (`closing`): the window closes once it ended, and a
     /// second close stops it.
     pub closing: bool,
+    /// The user went away while a drive was being encrypted: the drives lock when that ended.
+    pub lock_when_encrypted: bool,
     pub queue: TransferQueue,
     pub transfers: HashMap<u64, TransferJob>,
     /// The user actions with transfers still open: each has one notice in `toasts`.
@@ -4099,6 +4110,7 @@ pub(crate) extern "C" fn on_job_done(
     let shown = s.popup.show_waiting();
     // The answer is handled: this job no longer holds a close back.
     drop(claim);
+    suspend::after_job(s);
     closing::after_job(&mut info, s);
     if refresh || shown {
         Update::RefreshDom
@@ -4240,6 +4252,7 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
             app.clone(),
             closing::on_close_requested,
         );
+    body = azul_appkit::suspend::after(body, suspend::AWAY_SECONDS, app.clone(), suspend::on_away);
     if s.column_drag.is_some() {
         body = body
             .with_callback(
@@ -4561,6 +4574,7 @@ impl DriveState {
             bridge,
             clipboard: None,
             closing: false,
+            lock_when_encrypted: false,
             queue: TransferQueue::default(),
             transfers: HashMap::new(),
             actions: transfer_actions::TransferActions::default(),

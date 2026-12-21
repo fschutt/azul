@@ -75,7 +75,7 @@ impl Drop for Inflight {
 /// The pieces of work a close would cut off, by kind.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Work {
-    /// Transfers running or waiting.
+    /// Transfers running, waiting or paused.
     pub transfers: usize,
     /// Sync passes.
     pub syncs: usize,
@@ -110,7 +110,7 @@ pub(crate) fn work_of(s: &DriveState) -> Work {
         .queue
         .jobs()
         .iter()
-        .filter(|job| matches!(job.state, JobState::Waiting | JobState::Running))
+        .filter(|job| matches!(job.state, JobState::Waiting | JobState::Running | JobState::Paused))
         .count();
     let syncs = s
         .sync_view

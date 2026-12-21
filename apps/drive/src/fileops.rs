@@ -592,6 +592,9 @@ pub fn restore_items(drive: &dyn Drive, gone: &[(String, String)]) -> Result<(),
 pub enum JobState {
     Waiting,
     Running,
+    /// Stopped because a drive of it was locked while the user was away; it goes on after Unlock
+    /// (`suspend.rs`).
+    Paused,
     Done,
     Failed(Text),
     Cancelled,
@@ -684,11 +687,40 @@ impl TransferQueue {
     pub fn cancel(&mut self, id: u64) {
         if let Some(job) = self.job_mut(id) {
             match job.state {
-                JobState::Waiting => job.state = JobState::Cancelled,
+                JobState::Waiting | JobState::Paused => job.state = JobState::Cancelled,
                 JobState::Running => job.cancelling = true,
                 _ => {}
             }
         }
+    }
+
+    /// No thread runs for transfer `id` any more, and it waits for its drives to be unlocked.
+    pub fn pause(&mut self, id: u64) {
+        if let Some(job) = self.job_mut(id) {
+            if matches!(job.state, JobState::Waiting | JobState::Running) {
+                job.state = JobState::Paused;
+                job.cancelling = false;
+            }
+        }
+    }
+
+    /// Paused transfer `id` waits for its turn again.
+    pub fn go_on(&mut self, id: u64) {
+        if let Some(job) = self.job_mut(id) {
+            if job.state == JobState::Paused {
+                job.state = JobState::Waiting;
+            }
+        }
+    }
+
+    /// The paused transfers, in the order they were queued.
+    #[must_use]
+    pub fn paused(&self) -> Vec<u64> {
+        self.jobs
+            .iter()
+            .filter(|j| j.state == JobState::Paused)
+            .map(|j| j.id)
+            .collect()
     }
 
     /// The thread of transfer `id` stopped because it was told to: it is cancelled now.
@@ -725,7 +757,7 @@ impl TransferQueue {
     /// Nothing runs and nothing waits.
     #[must_use]
     pub fn is_idle(&self) -> bool {
-        self.running().is_none() && self.waiting() == 0
+        self.running().is_none() && self.waiting() == 0 && self.paused().is_empty()
     }
 
     /// The running transfer's progress, 0..=100.
@@ -770,7 +802,7 @@ impl TransferQueue {
     /// Forgets the transfers that ended.
     pub fn clear_finished(&mut self) {
         self.jobs
-            .retain(|j| matches!(j.state, JobState::Waiting | JobState::Running));
+            .retain(|j| matches!(j.state, JobState::Waiting | JobState::Running | JobState::Paused));
     }
 
     #[must_use]

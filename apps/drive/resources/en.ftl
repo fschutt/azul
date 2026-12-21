@@ -484,6 +484,7 @@ azdrive-transfers-items = { $done } of { $total ->
     }
 azdrive-transfers-bytes = { $done } of { $total }
 azdrive-transfers-waiting = waiting
+azdrive-transfers-paused = paused
 azdrive-transfers-done = done
 azdrive-transfers-failed = failed:
 azdrive-transfers-cancelled = canceled

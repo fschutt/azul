@@ -223,6 +223,15 @@ pub(crate) enum Job {
         /// The window's language's word of a copy's name ("a - Copy.txt").
         copy: String,
     },
+    /// What is left of transfer `id`'s plan after it was paused (`suspend.rs`).
+    WhatIsLeft {
+        id: u64,
+        plan: Plan,
+        /// The items its earlier runs renamed.
+        moved: Vec<(String, String)>,
+        source: Arc<dyn Drive>,
+        target: Arc<dyn Drive>,
+    },
     /// Runs transfer `id`, sending its progress while it copies.
     Run {
         id: u64,
@@ -642,6 +651,7 @@ impl Job {
             | Job::Count { .. }
             | Job::Folders { .. }
             | Job::Plan { .. }
+            | Job::WhatIsLeft { .. }
             | Job::Run { .. }
             | Job::Preview { .. }
             | Job::Measure { .. }
@@ -720,6 +730,7 @@ impl Job {
             | Job::Count { .. }
             | Job::Folders { .. }
             | Job::Plan { .. }
+            | Job::WhatIsLeft { .. }
             | Job::Run { .. }
             | Job::Delete { .. }
             | Job::RestoreTrash { .. }
@@ -4138,6 +4149,16 @@ fn run_job(job: Job, sender: &mut ThreadSender, keyrings: &crate::keyrings::Keyr
                 kind,
                 &copy,
             ),
+        },
+        Job::WhatIsLeft {
+            id,
+            plan,
+            moved,
+            source,
+            target,
+        } => Outcome::Planned {
+            id,
+            result: crate::suspend::what_is_left(plan, &moved, &*source, &*target),
         },
         Job::Run {
             id,
