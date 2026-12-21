@@ -417,6 +417,8 @@ pub(crate) struct MailApp {
     pub(crate) next_compose: u64,
     /// This run's name in the copies a crash leaves of what was being written ([`recovery`]).
     pub(crate) run_id: String,
+    /// Held while AzMail runs: a second AzMail leaves those copies alone ([`recovery::claim`]).
+    _running: Option<std::fs::File>,
     /// File > Exit was chosen while message windows were open: each closes through its own
     /// guard ("Save changes?", a send's answer), then the main window
     /// (`ui_compose::quit_after_messages`). A Cancel on one of the questions clears it.
@@ -624,7 +626,9 @@ impl MailApp {
                 .map_or_else(std::path::PathBuf::new, |k| azul_appkit::ai_page::models_root(&k));
             azul_appkit::ai_page::AiPanel::create(&kit, models, keyrings.clone())
         };
+        let run_id = new_id();
         let mut app = MailApp {
+            _running: recovery::claim(&root, &run_id),
             root,
             kit,
             ai,
@@ -713,7 +717,7 @@ impl MailApp {
             composes: Vec::new(),
             quitting: false,
             next_compose: 1,
-            run_id: new_id(),
+            run_id,
             data_root,
             tasks: todo.tasks,
             task_list: todo.new_task_list,
@@ -2125,7 +2129,7 @@ fn sync_drive(
             &provider.file(),
         );
         let kept = read.and_then(|file| {
-            migrate::mirror_app(folder.path(), provider, file.as_deref()).map_err(|e| e.to_string())
+            migrate::mirror_app(&folder.path(), provider, file.as_deref()).map_err(|e| e.to_string())
         });
         if let Err(why) = kept {
             eprintln!("[azmail] the app ID of {} was not read: {why}", provider.word());
@@ -3699,7 +3703,7 @@ pub fn start() {
     let window = azul_appkit::shell::for_the_phone(window);
     let app = RefAny::new(state);
     // A click on a notification of an earlier run starts AzMail and comes here.
-    config.set_notification_handler(app.clone(), announce::on_notification as CallbackType);
+    config.set_notification_handler(app.clone(), announce::on_notification as azul::callbacks::CallbackType);
     App::create(app, config).run(window);
 }
 

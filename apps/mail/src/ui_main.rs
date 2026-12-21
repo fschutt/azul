@@ -3208,6 +3208,8 @@ mod tests {
             next_attempt: 0,
             state,
             recipients: Vec::new(),
+            reported: false,
+            replaces: None,
         };
         let rows = [
             ("a-failed-and-gone", OutboxState::Failed, false),
@@ -3317,6 +3319,8 @@ mod tests {
             next_attempt: 0,
             state: OutboxState::Failed,
             recipients: Vec::new(),
+            reported: false,
+            replaces: None,
         };
         outbox
             .put(
@@ -3375,6 +3379,8 @@ mod tests {
             next_attempt: 0,
             state: OutboxState::Failed,
             recipients: Vec::new(),
+            reported: false,
+            replaces: None,
         };
         outbox
             .put(
