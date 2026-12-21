@@ -28,7 +28,7 @@ use crate::{
     calendars::Colour,
     chrome, editor_ui, ids,
     nav::{self, LinkTone, NavRow, NavTarget, Quick},
-    ui_frame, views, CalState,
+    ui_frame, CalState,
 };
 
 /// The sidebar of the window now. `dark`: the window is in the dark mode, so a calendar's box
