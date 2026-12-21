@@ -10,19 +10,25 @@
 //!
 //! The files of the repository are read and never run, and never changed: everything goes into `.azproxy/`.
 
+pub mod charset;
 pub mod cleanup;
 pub mod compat;
 pub mod detect;
+pub mod facts;
 pub mod frameworks;
 pub mod history;
 pub mod htaccess;
+pub mod legacy;
+pub mod outline;
 pub mod phpscan;
 pub mod report;
+pub mod review;
 pub mod rewrite;
 pub mod sdtwrite;
 pub mod secrets;
 pub mod serverside;
 pub mod serverside_sets;
+pub mod values;
 pub mod walk;
 
 use std::{
@@ -49,8 +55,10 @@ use crate::{
 use self::{
     compat::Start,
     detect::{Detection, Framework, Refusal},
+    facts::Facts,
     htaccess::{Front, Rules},
     phpscan::{Class, Site},
+    review::Review,
     rewrite::Planner,
     secrets::{Class as SecretClass, Finding, ScanLimits},
     walk::{Tree, WalkLimits, OUT_DIR},
@@ -97,6 +105,8 @@ pub struct Request<'a> {
     pub filter_repo: bool,
     /// `--allow`: files that go into the build although their name is one that stays here (`/wp-content/plugins/x/install.sql`).
     pub allow: &'a [String],
+    /// `--lenient`: a few built-ins answer as in PHP 7 where PHP 8 stops with a TypeError.
+    pub lenient: bool,
     /// `--fix-history`: write the clean-up commands into `.azproxy/fix-history.sh` for review.
     pub fix_history: bool,
 }
@@ -106,6 +116,8 @@ pub struct Request<'a> {
 pub struct Outcome {
     pub detection: Detection,
     pub rules: Rules,
+    /// What was found of old PHP, and what the build changed.
+    pub old_php: OldPhp,
     pub secrets: Vec<Finding>,
     pub secret_ok: Vec<String>,
     /// Each SQL site, with its place.
@@ -126,6 +138,22 @@ pub struct Outcome {
     pub cleanup: cleanup::Plan,
     /// `.azproxy/fix-history.sh`, when `--fix-history` wrote it.
     pub fix_script: Option<PathBuf>,
+}
+
+/// The old code of a site: what its files say of each other, the places to look at, and how often each rewrite was made.
+#[derive(Debug, Default)]
+pub struct OldPhp {
+    /// `false`: the framework or `composer.json` asks for PHP 8, so the code was written for it, and nothing was looked at.
+    pub looked_at: bool,
+    pub facts: Facts,
+    pub review: Review,
+    pub counts: legacy::Counts,
+    /// From [`Facts::made_static`].
+    pub made_static: std::collections::HashSet<(String, String)>,
+    /// The old server escaped what visitors send, and the build does it.
+    pub escapes: bool,
+    /// The files that the build changed.
+    pub changed: usize,
 }
 
 /// The marker of a build folder that this program wrote; a build folder without it is never removed.
@@ -424,11 +452,40 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
             fix: "start from a template (azproxy template list), and package that folder".to_string(),
         });
     }
+    let mut old_php = OldPhp { looked_at: detection.framework.is_php() && !detect::is_for_php_8(&tree, &detection), ..OldPhp::default() };
+    if old_php.looked_at {
+        // The code of the packages (vendor/) is changed as well, so its classes count; only the site's own code is reviewed.
+        let sources = || std::iter::once(&tree).chain(overlay.as_ref()).flat_map(|source| source.files.iter().filter(|file| file.path.starts_with(&app_prefix) && detect::is_php_code(&file.path)).filter_map(|file| Some((file.path.as_str(), source.read(&file.path)?))));
+        let own = |path: &str| {
+            let inside = path.strip_prefix(&served).unwrap_or(path);
+            !inside.starts_with("vendor/") && !inside.contains("/vendor/") && !frameworks::is_own_file(&detection.framework, inside)
+        };
+        let mut charsets = charset::Charsets::default();
+        for (path, bytes) in sources() {
+            old_php.facts.add(&bytes, own(path));
+            if own(path) {
+                charsets.add(path, &bytes);
+            }
+        }
+        if let Some(set) = charsets.old_set().filter(|_| rules.ini.iter().all(|(key, _)| !key.eq_ignore_ascii_case("default_charset"))) {
+            warnings.push(format!("the letters of the site are in {set}, not in UTF-8: default_charset = {set} in the settings of PHP"));
+            rules.ini.push(("default_charset".to_string(), set));
+        }
+        if let (true, Some(path)) = (charsets.is_mixed(), &charsets.first_other) {
+            old_php.review.mixed_charsets(path);
+        }
+        old_php.made_static = old_php.facts.made_static();
+        for (path, bytes) in sources().filter(|(path, _)| own(path)) {
+            old_php.review.file(path, &bytes, &old_php.facts, &old_php.made_static, request.lenient);
+        }
+    }
+    old_php.escapes = old_php.review.settings(&mut rules);
     let out_dir = request.repo.join(OUT_DIR);
     let build_dir = out_dir.join("build");
     let mut outcome = Outcome {
         detection,
         rules,
+        old_php,
         secrets: secrets_found,
         secret_ok: request.secret_ok.to_vec(),
         sites,
@@ -526,10 +583,26 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         if !left.is_empty() {
             outcome.warnings.push(format!("{} files are not in the build (.env files, copies, dumps, version control, how a person signs in; --allow /PATH takes one in that the site needs): {}{}", left.len(), left.iter().take(8).copied().collect::<Vec<_>>().join(", "), if left.len() > 8 { ", ..." } else { "" }));
         }
+        let (mut counts, mut changed) = (legacy::Counts::new(), 0usize);
+        let plan = legacy::Plan { facts: &outcome.old_php.facts, made_static: &outcome.old_php.made_static, lenient: request.lenient };
+        // The bytes of a PHP file as the build has them; `None` when it is copied as it is.
+        let mut modern = |path: &str, bytes: Option<Vec<u8>>, source: &Tree| -> Option<Vec<u8>> {
+            if !outcome.old_php.looked_at || !detect::is_php_code(path) {
+                return bytes;
+            }
+            let read = match bytes {
+                Some(bytes) => bytes,
+                None => source.read(path)?,
+            };
+            let made = legacy::rewrite(&read, &plan, &mut counts);
+            changed += usize::from(made.is_some());
+            made
+        };
         for file in tree.files.iter().filter(|file| file.path.starts_with(&app_tree_prefix) && !left_out(&file.path)) {
             let relative = &file.path[app_tree_prefix.len()..];
             let target = app_dir.join(relative);
-            let rewritten = if rewrite && file.path.ends_with(".php") { tree.read(&file.path).and_then(|bytes| outcome.planner.rewrite(&file.path, &bytes)) } else { None };
+            let handles = if rewrite && file.path.ends_with(".php") { tree.read(&file.path).and_then(|bytes| outcome.planner.rewrite(&file.path, &bytes)) } else { None };
+            let rewritten = modern(&file.path, handles.clone(), tree).or(handles);
             match rewritten {
                 Some(bytes) => write(&target, &bytes)?,
                 None => {
@@ -549,18 +622,31 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
                         if let Some(parent) = target.parent() {
                             fs::create_dir_all(parent).map_err(|error| io(parent, &error))?;
                         }
-                        fs::copy(overlay.root.join(&file.path), &target).map_err(|error| io(&target, &error))?;
+                        match modern(&file.path, None, overlay) {
+                            Some(bytes) => write(&target, &bytes)?,
+                            None => {
+                                fs::copy(overlay.root.join(&file.path), &target).map_err(|error| io(&target, &error))?;
+                            }
+                        }
                         written += 1;
                     }
                     None => outcome.warnings.push(format!("overlay {}: outside the app folder {}, not used", file.path, app_tree_prefix)),
                 }
             }
         }
+        let used_lenient = counts.contains_key("--lenient");
+        (outcome.old_php.counts, outcome.old_php.changed) = (counts, changed);
         if let Some(platform) = platform {
             settle(&app_dir, tree, overlay, &outcome.detection, platform, &mut outcome.warnings)?;
         }
         let mut ini = sdtwrite::ini_text(&outcome.detection, &outcome.rules);
         let mut start = Start::of(platform);
+        if outcome.old_php.looked_at {
+            start.add_legacy(&outcome.old_php.facts, used_lenient, outcome.old_php.escapes);
+        }
+        if start.library.is_some() {
+            write(&app_dir.join(compat::LIBRARY_NAME), compat::LIBRARY.as_bytes())?;
+        }
         if start.is_needed() {
             start.then = take_prepend(&mut ini);
             write(&app_dir.join("azrun-start.php"), compat::start_php(&start).as_bytes())?;
@@ -584,6 +670,9 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         outcome.warnings.push(format!("the build has {written} files of the app in {}", app_dir.display()));
     }
     write(&out_dir.join("relay/migration.md"), report::migration(outcome).as_bytes())?;
+    if outcome.old_php.looked_at {
+        write(&out_dir.join("php-review.md"), review::text(&outcome.old_php.review).as_bytes())?;
+    }
     write(&out_dir.join("report.txt"), report::text(outcome).as_bytes())?;
     Ok(())
 }
@@ -776,6 +865,7 @@ pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (f
         private_dir: Some(&private_dir),
         filter_repo: filter_repo_installed(),
         allow: &allow,
+        lenient: parsed.has("lenient"),
         fix_history: parsed.has("fix-history"),
     };
     let outcome = prepare(&request)?;
