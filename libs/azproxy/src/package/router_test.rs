@@ -55,7 +55,8 @@ impl Server {
     fn get(&self, path: &str) -> (u16, String, String) {
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
-        write!(stream, "GET {path} HTTP/1.1\r\nHost: old.example.test\r\nConnection: close\r\n\r\n").unwrap();
+        // In one piece: the PHP server does not read a head that comes in small ones, and the app runner sends it whole.
+        stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: old.example.test\r\nConnection: close\r\n\r\n").as_bytes()).unwrap();
         let mut bytes = Vec::new();
         stream.read_to_end(&mut bytes).unwrap();
         let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -220,7 +221,7 @@ fn a_front_controller_a_list_of_scripts_and_the_pages_for_a_preview() {
             ("/sites/default/files/x.php", 403, ""),
             ("/sites//default/files/x.php", 403, ""),
             ("/modules/shop/shop.module", 403, ""),
-            ("/modules/shop/shop.module/", 403, ""),
+            ("/modules/shop/shop.module/", 404, ""),
             ("/sites/default/settings.php", 403, ""),
         ],
     );

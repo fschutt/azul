@@ -117,6 +117,10 @@ foreach ([false, true] as $azByName) {
 foreach ($azSite['forbid'] as [$azDir, $azName]) {
     $azDenied = $azDenied || strncmp($azClean, $azDir, strlen($azDir)) === 0 && $azRegex($azName, substr($azClean, strlen($azDir)), true);
 }
+// `/install.php/x`: the proxy did not see the page for the holder of a preview link in it.
+if ($azFile !== null && $azMatches($azSite['preview'], $azFile) && !$azMatches($azSite['preview'], $azClean)) {
+    $azDenied = true;
+}
 if ($azFile !== null) {
     $azDenied = $azDenied || $azMatches($azSite['deny'], $azFile)
         // The source of a script under another name: the server would send it as text.
@@ -137,9 +141,6 @@ if ($azScript === null && $azIsScript($azFile)) {
         return false;
     }
     $azScript = $azFile;
-    if ($azRest !== '') {
-        $_SERVER['PATH_INFO'] = $azRest;
-    }
 } elseif ($azScript === null && $azFile === null && !($azFolder && $azClean !== '/')) {
     foreach ($azSite['fronts'] as [$azDir, $azName, $azWhat]) {
         if (strncmp($azClean, $azDir, strlen($azDir)) === 0 || $azClean . '/' === $azDir) {
@@ -163,6 +164,11 @@ if ($azScript === null) {
 $_SERVER['SCRIPT_NAME'] = $azScript;
 $_SERVER['PHP_SELF'] = $azScript . $azRest;
 $_SERVER['SCRIPT_FILENAME'] = $azRoot . $azScript;
+// The PHP server gives the whole path to a script that it did not find itself; Apache gives only what comes after the script.
+unset($_SERVER['PATH_INFO']);
+if ($azRest !== '') {
+    $_SERVER['PATH_INFO'] = $azRest;
+}
 chdir(dirname($_SERVER['SCRIPT_FILENAME']));
 unset($azSay, $azTarget, $azPath, $azParts, $azPart, $azClean, $azMatches, $azRegex, $azRoot, $azFile, $azRest, $azAt, $azIndex, $azIsScript, $azFolder, $azAsked, $azDenied, $azRuns, $azByName, $azDir, $azName, $azWhat, $azScript, $azSite);
 require $_SERVER['SCRIPT_FILENAME'];

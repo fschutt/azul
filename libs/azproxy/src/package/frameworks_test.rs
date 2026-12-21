@@ -63,7 +63,7 @@ const FRONT: &str = "RewriteEngine on\nRewriteRule ^ - [E=protossl]\nRewriteRule
 
 #[test]
 fn drupal_7_with_its_code_in_other_endings() {
-    let htaccess = format!("<FilesMatch \"\\.(engine|inc|module)$|^(\\..*)$\">\n  Require all denied\n</FilesMatch>\n{FRONT}RewriteCond %{{REQUEST_FILENAME}}\\.gz -s\nRewriteRule ^(.*)\\.css $1\\.css\\.gz [QSA]\nRequestHeader unset Proxy\n");
+    let htaccess = format!("<FilesMatch \"{}\">\n  Require all denied\n</FilesMatch>\n{FRONT}RewriteCond %{{REQUEST_FILENAME}}\\.gz -s\nRewriteRule ^(.*)\\.css $1\\.css\\.gz [QSA]\nRequestHeader unset Proxy\n", DRUPAL_7.htaccess_known[0]);
     let (outcome, meta, _repo) = package(
         "pkg-drupal7",
         &[

@@ -184,7 +184,7 @@ fn env_files_copies_dumps_and_repositories_are_in_no_build_and_a_secret_in_them_
     for (folder, neighbour) in [("assets", ("assets/site.css", "a{}")), ("lib/shop", ("lib/shop/cart.php", "<?php\n"))] {
         for name in LEFT_BEHIND {
             let path = format!("{folder}/{name}");
-            let base = [("index.php", "<?php echo 1;"), neighbour, (".gitignore", ".env*\n"), ("wp-config.php", "<?php\n")];
+            let base = [("index.php", "<?php echo 1;"), neighbour, (".gitignore", ".env*\n")];
             let git = crate::package::history::tests::git;
 
             // With a secret in it: refused, and the finding is live, not only listed.
