@@ -74,6 +74,8 @@ pub mod erase;
 pub mod footprint;
 pub mod ids;
 pub mod key;
+/// A private key that was a file: in the keyring, with a reference in its place.
+pub mod key_file;
 pub mod keyring;
 /// Named maximums for numbers somebody else wrote: what an object may weigh before it is read.
 pub mod limits;
@@ -99,6 +101,10 @@ pub mod quarantine;
 /// what a device does with its memory of the drive after a restore. Pure.
 pub mod restore;
 pub mod s3;
+/// A secret text that cannot be printed or serialized.
+pub mod secret;
+/// The login keychain of macOS through Apple's own tool.
+pub mod security_tool;
 /// A drive over a tree of documents the platform keeps for the person (a folder the system granted to the app).
 pub mod saf;
 pub mod scoped;

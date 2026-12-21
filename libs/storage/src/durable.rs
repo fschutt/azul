@@ -978,6 +978,34 @@ pub fn create_private_dirs(dir: &Path) -> io::Result<()> {
     make_dirs(dir, true)
 }
 
+/// Closes `dir`, a folder of our own that an earlier version made with the default mode, to the other
+/// users of the computer: the bits of the group and of the others go (`rwx------`). Everything below it
+/// is then out of their reach, whatever its own bits are. A link and a missing folder are left alone.
+/// On Windows the folder of the user decides and nothing is done.
+///
+/// # Errors
+///
+/// The folder belongs to another user, or the file system refused.
+pub fn close_own_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::symlink_metadata(dir) {
+            Ok(meta) if meta.is_dir() && meta.permissions().mode() & 0o077 != 0 => {
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            }
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
 /// A file just made with [`Mode::Private`] given the Windows access list before it is written to
 /// (on Unix it was made `rw-------`).
 fn keep_new_file_private(dir: &Dir, name: &str) -> io::Result<()> {
