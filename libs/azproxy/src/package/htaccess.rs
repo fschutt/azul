@@ -46,6 +46,12 @@ pub struct Rules {
     pub not_found: Option<String>,
     /// PHP settings.
     pub ini: Vec<(String, String)>,
+    /// A rule refuses hidden files (`/\.git/config`): the router does it.
+    pub hidden: bool,
+    /// Folders whose scripts are not run (`/sites/default/files/`): the router answers 403.
+    pub quiet: Vec<String>,
+    /// The starts of the arguments that the framework of the site covers itself (`frameworks.rs`).
+    pub known: &'static [&'static str],
     pub dropped: Vec<Note>,
     pub refused: Vec<Note>,
 }
@@ -53,8 +59,12 @@ pub struct Rules {
 #[derive(Clone, Debug)]
 enum Container {
     IfModule,
+    /// `<IfModule !mod_rewrite.c>` and the like: the old server had the module, so the lines inside did nothing.
+    Off,
     /// The patterns of the files of a `<Files>` or `<FilesMatch>`.
     Files(Vec<String>),
+    /// A `<FilesMatch>` that is not translated, with its place: refused when a line inside does more than allow the files.
+    Unread { place: String, regex: String },
 }
 
 /// The words of a line, with double or single quotes holding spaces.
@@ -229,6 +239,16 @@ fn redirect_status(flags: &[String]) -> Option<u16> {
     })
 }
 
+/// The patterns that stand for hidden files at any depth, with or without `/.well-known/`.
+static HIDDEN_FILES: [&str; 5] = ["/\\.|^\\.(?!well-known/)", "(^|/)\\.(?!well-known)", "(^|/)\\.(?!well-known/)", "(^|/)\\.", "(^\\.|/\\.)"];
+
+/// Whether a target or a pattern is about files that are compressed beside the original (`$1\.css\.gz`).
+fn is_compressed(text: &str) -> bool {
+    let plain = text.replace('\\', "");
+    let plain = plain.trim_end_matches(['$', ')']);
+    plain.ends_with(".gz") || plain.ends_with(".br")
+}
+
 impl Rules {
     fn drop(&mut self, place: &str, text: impl Into<String>) {
         self.dropped.push(Note { place: place.to_string(), text: text.into() });
@@ -236,6 +256,10 @@ impl Rules {
 
     fn refuse(&mut self, place: &str, text: impl Into<String>) {
         self.refused.push(Note { place: place.to_string(), text: text.into() });
+    }
+
+    fn is_known(&self, argument: &str) -> bool {
+        self.known.iter().any(|start| argument.starts_with(start))
     }
 
     fn add_cache(&mut self, pattern: String, seconds: u64) {
@@ -247,6 +271,8 @@ impl Rules {
     pub fn read(&mut self, path: &str, dir: &str, text: &str) {
         let mut stack: Vec<Container> = Vec::new();
         let mut conds: Vec<Vec<String>> = Vec::new();
+        // Whether some files of a folder that is denied are allowed again.
+        let mut excepted = false;
         for (at, raw) in text.lines().enumerate() {
             let place = format!("{path}:{}", at + 1);
             let line = raw.trim();
@@ -259,9 +285,30 @@ impl Rules {
             let args = &words[1..];
             let files: Option<Vec<String>> = stack.iter().rev().find_map(|container| match container {
                 Container::Files(patterns) => Some(patterns.clone()),
-                Container::IfModule => None,
+                Container::Unread { .. } => Some(Vec::new()),
+                Container::IfModule | Container::Off => None,
             });
+            let off = stack.iter().any(|container| matches!(container, Container::Off));
+            if off && !name.starts_with('<') {
+                continue;
+            }
+            let grants = args.iter().any(|word| word.eq_ignore_ascii_case("granted") || word.eq_ignore_ascii_case("all")) && !args.iter().any(|word| word.eq_ignore_ascii_case("denied"));
+            if let (false, Some(at)) = (name.starts_with('<'), stack.iter().position(|container| matches!(container, Container::Unread { .. }))) {
+                match name.as_str() {
+                    "order" | "satisfy" | "expiresactive" => {}
+                    "allow" | "require" if grants => excepted = true,
+                    _ => {
+                        if let Container::Unread { place, regex } = std::mem::replace(&mut stack[at], Container::Files(Vec::new())) {
+                            self.refuse(&place, format!("<FilesMatch {regex}> is not translated: write the files as \\.(ext|ext)$ or ^(name|name)$"));
+                        }
+                    }
+                }
+                continue;
+            }
             match name.as_str() {
+                "<ifmodule" if args.first().is_some_and(|word| ["!mod_rewrite", "!mod_headers", "!mod_alias", "!mod_expires"].iter().any(|module| word.to_ascii_lowercase().starts_with(module))) => {
+                    stack.push(Container::Off);
+                }
                 "<ifmodule" | "<ifdefine" | "<ifversion" => stack.push(Container::IfModule),
                 "</ifmodule>" | "</ifdefine>" | "</ifversion>" | "</files>" | "</filesmatch>" => {
                     stack.pop();
@@ -274,19 +321,30 @@ impl Rules {
                     let regex = args.first().map(|word| word.trim_end_matches('>').to_string()).unwrap_or_default();
                     match files_match(&regex, dir) {
                         Some(patterns) => stack.push(Container::Files(patterns)),
-                        None => {
-                            self.refuse(&place, format!("<FilesMatch {regex}> is not translated: write the files as \\.(ext|ext)$ or ^(name|name)$"));
+                        None if self.is_known(&regex) => {
+                            self.drop(&place, "<FilesMatch>: the files of the framework that are never served are in [routes] deny");
                             stack.push(Container::Files(Vec::new()));
                         }
+                        None if is_compressed(&regex) => {
+                            self.drop(&place, "<FilesMatch>: the proxy compresses the files itself");
+                            stack.push(Container::Files(Vec::new()));
+                        }
+                        None => stack.push(Container::Unread { place: place.clone(), regex }),
                     }
                 }
                 "rewriteengine" | "options" | "expiresactive" | "order" | "satisfy" | "fileetag" | "addtype" | "adddefaultcharset" | "addcharset" | "defaultlanguage"
-                | "serversignature" | "addoutputfilterbytype" | "setoutputfilter" | "browsermatch" | "setenvifnocase" | "setenvif" | "addencoding" => {
+                | "serversignature" | "addoutputfilterbytype" | "setoutputfilter" | "browsermatch" | "setenvifnocase" | "setenvif" | "addencoding" | "indexignore" => {
                     if !matches!(name.as_str(), "rewriteengine" | "order" | "expiresactive") {
                         self.drop(&place, format!("{first}: the proxy sets the types, the compression and the listing itself"));
                     }
                 }
-                "allow" | "require" if args.iter().any(|word| word.eq_ignore_ascii_case("granted") || word.eq_ignore_ascii_case("all")) && !args.iter().any(|word| word.eq_ignore_ascii_case("denied")) => {}
+                "allow" | "require" if grants => {}
+                // Drupal writes a handler that does not exist into its upload folder, so that no script there is run.
+                "sethandler" if args.first().is_some_and(|word| ["none", "default-handler"].contains(&word.to_ascii_lowercase().as_str()) || word.starts_with("Drupal_Security")) => {
+                    if files.is_none() && !self.quiet.iter().any(|known| known == dir) {
+                        self.quiet.push(dir.to_string());
+                    }
+                }
                 "allow" => self.drop(&place, format!("{first}: the proxy has no exceptions by address; the folder stays denied")),
                 "deny" | "require" => {
                     let denied = name == "deny" || args.iter().any(|word| ["denied", "local", "ip", "host"].contains(&word.to_ascii_lowercase().as_str()));
@@ -306,6 +364,11 @@ impl Rules {
                         self.refuse(&place, format!("{first} is not translated: the rules are read from the folder {dir}"));
                     }
                 }
+                "requestheader" if args.first().is_some_and(|word| word.eq_ignore_ascii_case("unset")) => self.drop(&place, format!("{line}: PHP gives a request header no name that a program reads as its proxy")),
+                "fallbackresource" => match args {
+                    [script] if script.ends_with(".php") => self.fronts.push(Front { dir: dir.to_string(), script: resolve(dir, script), param: None }),
+                    _ => self.refuse(&place, format!("{first} is not translated: name one script")),
+                },
                 "rewritecond" => conds.push(args.to_vec()),
                 "rewriterule" => {
                     let taken = std::mem::take(&mut conds);
@@ -358,11 +421,22 @@ impl Rules {
                 "header" => self.header(&place, dir, args, files.as_deref()),
                 "php_value" | "php_flag" | "php_admin_value" | "php_admin_flag" => match args {
                     [key, _] if secret_setting(key) => self.refuse(&place, format!("{first} {key}: a secret is not taken into the settings file (the build is public); give it with azproxy secret set")),
+                    [key, value] if key.eq_ignore_ascii_case("engine") => {
+                        if value.eq_ignore_ascii_case("off") || value == "0" {
+                            self.quiet.push(dir.to_string());
+                        }
+                    }
                     [key, value] => self.ini.push((key.clone(), value.clone())),
                     _ => self.refuse(&place, format!("{first} is not translated: one setting and one value")),
                 },
                 _ => self.refuse(&place, format!("{first} is not translated: write the rule in sdt.toml, or remove it")),
             }
+        }
+        let folder = format!("{dir}*");
+        if excepted && self.deny.contains(&folder) {
+            self.deny.retain(|pattern| *pattern != folder);
+            self.quiet.push(dir.to_string());
+            self.drop(path, "the folder is denied but for some files: the build denies its scripts and serves the other files");
         }
         if !conds.is_empty() {
             self.refuse(&format!("{path}:{}", text.lines().count()), "a RewriteCond without a RewriteRule after it");
@@ -370,13 +444,13 @@ impl Rules {
     }
 
     fn header(&mut self, place: &str, dir: &str, args: &[String], files: Option<&[String]>) {
-        let args: Vec<&String> = args.iter().filter(|word| !word.eq_ignore_ascii_case("always")).collect();
+        let args: Vec<&String> = args.iter().filter(|word| !word.eq_ignore_ascii_case("always") && !word.eq_ignore_ascii_case("onsuccess")).collect();
         let action = args.first().map(|word| word.to_ascii_lowercase()).unwrap_or_default();
         let Some(header) = args.get(1) else {
             self.refuse(place, "Header without a name is not translated");
             return;
         };
-        if action == "unset" || header.eq_ignore_ascii_case("ETag") || header.eq_ignore_ascii_case("Vary") || action == "append" && header.eq_ignore_ascii_case("Cache-Control") {
+        if action == "unset" || header.eq_ignore_ascii_case("ETag") || header.eq_ignore_ascii_case("Content-Encoding") || header.eq_ignore_ascii_case("Vary") || action == "append" && header.eq_ignore_ascii_case("Cache-Control") {
             self.drop(place, format!("Header {action} {header}: the proxy sets it"));
             return;
         }
@@ -413,6 +487,41 @@ impl Rules {
             return;
         };
         let flags = flags(args.get(2));
+        if self.is_known(pattern) || conds.iter().any(|cond| cond.get(1).is_some_and(|tested| self.is_known(tested))) {
+            self.drop(place, "a rule of the framework that the build has in its router, or that guards against an old attack in the query text");
+            return;
+        }
+        let forbids = flags.iter().any(|flag| flag == "F" || flag == "FORBIDDEN");
+        if target == "-" && !forbids && !flags.is_empty() && flags.iter().all(|flag| ["E=", "T=", "ENV=", "TYPE="].iter().any(|start| flag.starts_with(start))) {
+            self.drop(place, "a variable or a type for the old server; the Authorization header reaches PHP without it");
+            return;
+        }
+        if is_compressed(target) || is_compressed(pattern) {
+            self.drop(place, "a copy of a file that is compressed already: the proxy compresses the files itself");
+            return;
+        }
+        if forbids && conds.is_empty() {
+            if HIDDEN_FILES.contains(&pattern.as_str()) {
+                self.hidden = true;
+                return;
+            }
+            if let Some(path) = fixed_path(pattern) {
+                self.deny.push(format!("{dir}{path}"));
+                return;
+            }
+        }
+        // `!=/favicon.ico` and `!^/index\.php` change nothing here: a missing icon and the script itself end at the same script.
+        let harmless = |cond: &&Vec<String>| {
+            cond.first().map(String::as_str) == Some("%{REQUEST_URI}")
+                && cond.get(1).is_some_and(|tested| tested == "!=/favicon.ico" || tested.strip_prefix("!^").is_some_and(|script| script.trim_end_matches('$').replace("\\.", ".") == resolve(dir, target)))
+        };
+        let conds: Vec<Vec<String>> = conds.iter().filter(|cond| !harmless(cond)).cloned().collect();
+        // `^/api/` before the tests for a missing file: the front controller of a folder.
+        let folder = conds.first().filter(|cond| conds.len() > 1 && cond.first().map(String::as_str) == Some("%{REQUEST_URI}")).and_then(|cond| {
+            let path = cond.get(1)?.strip_prefix('^')?;
+            (path.starts_with(dir) && path.ends_with('/') && path.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_'))).then(|| path.to_string())
+        });
+        let conds = if folder.is_some() { conds[1..].to_vec() } else { conds };
         let missing_only = !conds.is_empty()
             && conds.iter().all(|cond| cond.first().map(String::as_str) == Some("%{REQUEST_FILENAME}") && ["!-f", "!-d", "!-l"].contains(&cond.get(1).map_or("", String::as_str)));
         let cond_is = |test: &str| conds.len() == 1 && conds[0].first().is_some_and(|word| word.eq_ignore_ascii_case(test));
@@ -424,7 +533,8 @@ impl Rules {
             self.drop(place, "the proxy sends plain HTTP to HTTPS itself");
             return;
         }
-        if pattern == "^(.*)/$" && target == "/$1" && redirect_status(&flags).is_some() {
+        let slash_tested = target == "%1" && conds.iter().any(|cond| cond.first().map(String::as_str) == Some("%{REQUEST_URI}") && cond.get(1).is_some_and(|tested| tested == "(.+)/$"));
+        if (pattern == "^(.*)/$" && target == "/$1" || slash_tested) && redirect_status(&flags).is_some() {
             self.drop(place, "the redirect of a trailing slash: the app gets the path as the visitor wrote it");
             return;
         }
@@ -466,11 +576,11 @@ impl Rules {
                     }
                 },
             };
-            self.fronts.push(Front { dir: dir.to_string(), script: resolve(dir, script), param });
+            self.fronts.push(Front { dir: folder.unwrap_or_else(|| dir.to_string()), script: resolve(dir, script), param });
             return;
         }
         match (fixed_path(pattern), query) {
-            (Some(path), None) => self.pages.push((format!("{dir}{path}"), resolve(dir, script))),
+            (Some(path), None) if folder.is_none() => self.pages.push((format!("{dir}{path}"), resolve(dir, script))),
             _ => self.refuse(place, format!("RewriteRule {pattern} {target} is not translated: write the rule in sdt.toml, or remove it")),
         }
     }

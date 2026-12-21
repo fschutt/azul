@@ -1,7 +1,7 @@
 //! What a repository is (DESIGN 2.2): the detector chain, first match wins, and the facts that every PHP site is checked for.
 //!
-//! The chain: already packaged (`sdt.toml`), WordPress, Laravel, Symfony, another composer app, raw PHP, static files, a JS
-//! project. A detector says where the app is (`app_root`), the folder the web server served (`docroot`), and the router of the
+//! The chain: already packaged (`sdt.toml`), WordPress, the frameworks that are known by their files (Drupal, Joomla, phpBB, see
+//! `frameworks.rs`), Laravel, Symfony, another composer app, raw PHP, static files, a JS project. A detector says where the app is (`app_root`), the folder the web server served (`docroot`), and the router of the
 //! PHP built-in server when the framework has one (Laravel's `server.php`).
 //!
 //! The facts of PHP code: short open tags, functions that PHP 8 removed or deprecated, the extensions the code calls (and whether
@@ -11,6 +11,7 @@
 use serde_json::Value as Json;
 
 use super::{
+    frameworks::{self, under},
     phpscan::{self, Base},
     walk::{self, Tree},
 };
@@ -22,6 +23,10 @@ pub enum Framework {
     WordPress,
     Laravel { version: Option<String> },
     Symfony,
+    /// `old`: version 7, whose code is `.inc`, `.module` and `.tpl.php` files.
+    Drupal { version: Option<String>, old: bool },
+    Joomla { version: Option<String> },
+    PhpBb { version: Option<String> },
     ComposerApp,
     RawPhp,
     Static,
@@ -32,12 +37,15 @@ pub enum Framework {
 impl Framework {
     #[must_use]
     pub fn name(&self) -> String {
+        let with = |name: &str, version: &Option<String>| version.as_ref().map_or_else(|| name.to_string(), |version| format!("{name} {version}"));
         match self {
             Framework::Packaged => "a folder with sdt.toml".to_string(),
             Framework::WordPress => "WordPress".to_string(),
-            Framework::Laravel { version: Some(version) } => format!("Laravel {version}"),
-            Framework::Laravel { version: None } => "Laravel".to_string(),
+            Framework::Laravel { version } => with("Laravel", version),
             Framework::Symfony => "Symfony".to_string(),
+            Framework::Drupal { version, .. } => with("Drupal", version),
+            Framework::Joomla { version } => with("Joomla", version),
+            Framework::PhpBb { version } => with("phpBB", version),
             Framework::ComposerApp => "a composer app".to_string(),
             Framework::RawPhp => "PHP files without a framework".to_string(),
             Framework::Static => "static files".to_string(),
@@ -48,7 +56,7 @@ impl Framework {
 
     #[must_use]
     pub fn is_php(&self) -> bool {
-        matches!(self, Framework::WordPress | Framework::Laravel { .. } | Framework::Symfony | Framework::ComposerApp | Framework::RawPhp)
+        !matches!(self, Framework::Packaged | Framework::Static | Framework::Js { .. } | Framework::Unknown)
     }
 }
 
@@ -89,8 +97,20 @@ pub struct Detection {
     pub missing_includes: Vec<(String, Vec<String>)>,
 }
 
-/// The extensions that the PHP of the app runner (php 8.3.2102 of the tools store) has besides the core ones.
-pub static RUNNER_EXTENSIONS: [&str; 11] = ["mysqli", "pdo_mysql", "pdo_sqlite", "pdo_pgsql", "gd", "intl", "mbstring", "zip", "xml", "json", "ctype"];
+/// The extensions that the PHP of the app runner (php 8.3.2102 of the tools store) has besides the core ones, as it lists them.
+pub static RUNNER_EXTENSIONS: [&str; 24] = [
+    "mysqli", "pdo", "pdo_mysql", "pdo_sqlite", "pdo_pgsql", "pgsql", "sqlite3", "gd", "imagick", "exif", "intl", "mbstring", "iconv", "zip", "zlib", "xml", "json", "ctype", "curl", "ftp", "openssl", "sodium", "bcmath",
+    "fileinfo",
+];
+
+/// Whether a file is PHP by its name: `.php` and the endings that old sites and Drupal give to included code.
+#[must_use]
+pub fn is_php_path(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.rsplit_once('.').is_some_and(|(_, ending)| PHP_ENDINGS.iter().any(|known| ending.eq_ignore_ascii_case(known)))
+}
+
+static PHP_ENDINGS: [&str; 11] = ["php", "php3", "php4", "php5", "phtml", "inc", "module", "install", "theme", "profile", "engine"];
 
 /// Functions that PHP 8 removed, and what replaces them.
 static REMOVED: [(&str, &str); 14] = [
@@ -154,14 +174,6 @@ fn shallowest(tree: &Tree, name: &str) -> Option<String> {
         .filter(|file| file.path.rsplit('/').next() == Some(name) && file.path.matches('/').count() <= 2 && !file.path.contains("vendor/") && !file.path.contains("node_modules/"))
         .map(|file| walk::parent(&file.path).to_string())
         .min_by_key(|dir| (dir.matches('/').count(), dir.len()))
-}
-
-fn under(dir: &str, path: &str) -> String {
-    if dir.is_empty() {
-        path.to_string()
-    } else {
-        format!("{dir}/{path}")
-    }
 }
 
 /// A version `8.3.0` as numbers.
@@ -251,9 +263,17 @@ pub fn detect(tree: &Tree, overlay: &[String]) -> Detection {
         found.framework = Framework::Packaged;
         return found;
     }
-    if let Some(dir) = shallowest(tree, "wp-config-sample.php").filter(|dir| tree.has(&under(dir, "wp-includes/version.php"))) {
+    if let Some(dir) = shallowest(tree, "wp-config-sample.php").or_else(|| shallowest(tree, "wp-load.php")).filter(|dir| tree.has(&under(dir, "wp-includes/version.php"))) {
         found.framework = Framework::WordPress;
         found.app_root = dir;
+    } else if let Some((framework, app_root, docroot)) = frameworks::by_marks(tree) {
+        found.framework = framework;
+        found.app_root = app_root;
+        found.docroot = docroot;
+    } else if let Some((dir, web)) = drupal_project(tree) {
+        found.framework = Framework::Drupal { version: None, old: false };
+        found.app_root = dir;
+        found.docroot = web;
     } else if let Some(dir) = shallowest(tree, "artisan").filter(|dir| json_of(tree, &under(dir, "composer.json")).is_some_and(|composer| requires(&composer, "laravel/framework"))) {
         let version = json_of(tree, &under(&dir, "composer.lock")).and_then(|lock| package_version(&lock, "laravel/framework"));
         found.framework = Framework::Laravel { version };
@@ -262,7 +282,7 @@ pub fn detect(tree: &Tree, overlay: &[String]) -> Detection {
         found.app_root = dir;
     } else if let Some(dir) = shallowest(tree, "console").filter(|dir| dir.ends_with("bin")).map(|dir| walk::parent(&dir).to_string()).filter(|dir| json_of(tree, &under(dir, "composer.json")).is_some_and(|composer| requires(&composer, "symfony/framework-bundle"))) {
         found.framework = Framework::Symfony;
-        found.docroot = "public".to_string();
+        found.docroot = frameworks::docroot_in(tree, &dir, &frameworks::SYMFONY);
         found.app_root = dir;
     } else if let Some(dir) = shallowest(tree, "composer.json").filter(|dir| tree.has(&under(dir, "public/index.php")) || tree.has(&under(dir, "index.php"))) {
         found.docroot = if tree.has(&under(&dir, "public/index.php")) { "public".to_string() } else { String::new() };
@@ -289,6 +309,18 @@ pub fn detect(tree: &Tree, overlay: &[String]) -> Detection {
         composer_facts(tree, &mut found);
     }
     found
+}
+
+/// A composer project of Drupal whose core is not installed: its folder, and the folder it serves.
+fn drupal_project(tree: &Tree) -> Option<(String, String)> {
+    let dir = shallowest(tree, "composer.json")?;
+    let composer = json_of(tree, &under(&dir, "composer.json"))?;
+    if !["drupal/core", "drupal/core-recommended"].iter().any(|package| requires(&composer, package)) {
+        return None;
+    }
+    let web = composer.pointer("/extra/drupal-scaffold/locations/web-root").and_then(Json::as_str).unwrap_or("web");
+    let web = walk::join("", web)?;
+    Some((dir, web))
 }
 
 /// The version of a package in `composer.lock`.
@@ -322,7 +354,11 @@ fn composer_facts(tree: &Tree, found: &mut Detection) {
             }
         }
     }
-    if !blocked.is_empty() {
+    // A release that comes with its packages was tested with them, whatever each package says of itself.
+    let released = matches!(found.framework, Framework::Drupal { .. } | Framework::Joomla { .. } | Framework::PhpBb { .. }) && tree.has_dir(&under(&app, "vendor"));
+    if !blocked.is_empty() && released {
+        found.facts.push(Fact { code: "php-composer-platform", text: format!("the release comes with {} packages that do not name PHP 8.3 as tested: {}", blocked.len(), blocked.join(", ")) });
+    } else if !blocked.is_empty() {
         found.refusals.push(Refusal {
             code: "pkg-composer-platform",
             text: format!("{} of the locked packages do not allow PHP 8.3: {}", blocked.len(), blocked.join(", ")),
@@ -341,7 +377,7 @@ fn php_facts(tree: &Tree, overlay: &[String], found: &mut Detection) {
     let mut server: Vec<(&'static str, String)> = Vec::new();
     let mut missing: Vec<(String, Vec<String>)> = Vec::new();
     let exists = |path: &str| tree.has(path) || overlay.iter().any(|laid| laid == path);
-    for file in tree.files.iter().filter(|file| file.path.starts_with(&prefix) && file.path.ends_with(".php") && !file.path.starts_with(&vendor)) {
+    for file in tree.files.iter().filter(|file| file.path.starts_with(&prefix) && is_php_path(&file.path) && !file.path.starts_with(&vendor)) {
         let Some(bytes) = tree.read(&file.path) else { continue };
         let relative = file.path[prefix.len()..].to_string();
         found.php_files.push(relative);
@@ -412,14 +448,20 @@ fn php_facts(tree: &Tree, overlay: &[String], found: &mut Detection) {
         found.facts.push(Fact { code: "php-deprecated", text: format!("{} calls of functions deprecated in PHP 8.2 (they still run): {}", deprecated.len(), shown.join(", ")) });
     }
     for extension in &extensions {
-        let known = RUNNER_EXTENSIONS.contains(extension) || *extension == "pdo";
+        let known = RUNNER_EXTENSIONS.contains(extension);
         found.facts.push(Fact { code: "php-extension", text: format!("uses {extension}{}", if known { "" } else { ": not in the PHP of the app runner; check it on the test mesh" }) });
     }
     for (need, place) in &server {
         found.facts.push(Fact { code: "php-server-need", text: format!("{need} (first at {place}): in the browser mode this is a trusted function on the server") });
     }
+    // A framework names files of modules that are not installed and of tools for its developers: only a fact there.
+    let optional = found.framework == Framework::WordPress || found.framework.platform().is_some();
     for (target, places) in &missing {
         let shown: Vec<&str> = places.iter().take(3).map(String::as_str).collect();
+        if optional {
+            found.facts.push(Fact { code: "php-missing-include", text: format!("{target} is not in the repository; it is included at {}", shown.join(", ")) });
+            continue;
+        }
         found.refusals.push(Refusal {
             code: "pkg-missing-include",
             text: format!("{target} is included by {} files ({}{}) and is not in the repository", places.len(), shown.join(", "), if places.len() > 3 { ", ..." } else { "" }),

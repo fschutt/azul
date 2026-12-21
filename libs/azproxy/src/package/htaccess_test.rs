@@ -114,3 +114,26 @@ fn durations_and_ttl_texts() {
     assert_eq!(ttl_text(7200), "2h");
     assert_eq!(ttl_text(90), "90s");
 }
+
+#[test]
+fn a_folder_that_allows_some_files_of_a_denied_folder_denies_its_scripts() {
+    let mut rules = Rules::default();
+    rules.read("plugins/a/.htaccess", "/plugins/a/", "Order Deny,Allow\nDeny from all\n<FilesMatch \"^(form(-x)?\\.js|a\\.css)$\">\n<IfModule !mod_authz_core.c>\nAllow from all\n</IfModule>\n<IfModule mod_authz_core.c>\nRequire all granted\n</IfModule>\n</FilesMatch>\n");
+    assert_eq!((rules.refused.len(), rules.deny.len(), rules.quiet.as_slice()), (0, 0, &["/plugins/a/".to_string()][..]), "{rules:?}");
+    let mut rules = Rules::default();
+    rules.read(".htaccess", "/", "<FilesMatch \"(a|b)+c\">\nRequire all denied\nRequire all denied\n</FilesMatch>\n");
+    assert_eq!(rules.refused.len(), 1, "a pattern that denies files and is not read is refused once");
+    assert!(rules.deny.is_empty() && rules.refused[0].place == ".htaccess:1");
+}
+
+#[test]
+fn a_folder_without_scripts_and_lines_that_do_nothing() {
+    let mut rules = Rules::default();
+    rules.read("files/.htaccess", "/files/", "SetHandler Drupal_Security_Do_Not_Remove_See_SA_2006_006\nOptions None\nphp_flag engine off\n<IfModule !mod_rewrite.c>\nRedirectMatch 302 ^/$ /index.php/\n</IfModule>\nRequestHeader unset Proxy\nHeader onsuccess unset X-Content-Type-Options\n");
+    assert_eq!(rules.refused, [], "{rules:?}");
+    assert!(rules.quiet.iter().all(|dir| dir == "/files/") && !rules.quiet.is_empty() && rules.ini.is_empty(), "engine = off for one folder is no setting of the whole site");
+    let mut rules = Rules::default();
+    rules.read(".htaccess", "/", "RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteCond %{REQUEST_URI} (.+)/$\nRewriteRule ^ %1 [L,R=301]\nRewriteRule ^secret\\.txt$ - [F]\nRewriteRule (^\\.|/\\.) - [F]\nRewriteCond %{QUERY_STRING} evil\nRewriteRule .* - [F]\n");
+    assert_eq!(rules.refused.len(), 1, "a check of the query text of the owner is not lost without a word: {rules:?}");
+    assert!(rules.hidden && rules.deny == ["/secret.txt"]);
+}
