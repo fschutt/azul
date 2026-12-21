@@ -40,6 +40,7 @@ configure)
   # two bundled gems have C code that others build on (bigdecimal: activesupport; racc: parser): they are linked in like the extensions of ext/
   cp -R .bundle/gems/bigdecimal-*/ext/bigdecimal ext/bigdecimal
   mkdir -p ext/racc; cp -R .bundle/gems/racc-*/ext/racc/cparse ext/racc/cparse
+  sed -i "s#^require_relative .*#require '$(cd "$(ls -d .bundle/gems/racc-*)" && pwd)/lib/racc/info'#" ext/racc/cparse/extconf.rb
   # the triple names linux-musl because configure takes every wasi* target for one without threads; the C code sees __wasi__, never __linux__
   # fork and vfork are named, because vfork is a macro (wasix_compat.h) and fork only an error: Process.spawn, system and backticks need vfork
   # rb_cv_binary_elf: linux must have ELF files ("no" stops configure, "yes" brings a backtrace that reads them), so it is neither
