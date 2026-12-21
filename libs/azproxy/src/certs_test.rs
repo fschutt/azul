@@ -571,3 +571,21 @@ fn a_certificate_that_has_run_out_is_looked_at_again_whatever_the_date_of_the_fi
     assert_eq!(keeper.look(&store, &limits(), 1_800_100_000 + 20).0.state, State::Serving);
 }
 
+#[test]
+fn a_site_is_marked_while_its_certificate_is_its_own_issuer_and_not_when_an_authority_gave_it() {
+    let dir = TempDir::new("azproxy-certs");
+    let store = site(&dir);
+    let keeper = keeper();
+    let version = store.versions_dir().join("1-x");
+    assert!(vouched(&version), "nothing was looked at yet");
+    keeper.look(&store, &limits(), NOW);
+    assert!(!vouched(&version), "the self-signed pair of the server");
+    let real = pki_of(&["a.test"]);
+    put(&store, &bundle_of(&real));
+    keeper.look(&store, &limits(), NOW + 30);
+    assert!(vouched(&version));
+    let hand_made = crate::selfsigned::make("a.test", NOW, &mut azul_crypto::rng::testing::SeqRng::counting(3, 256)).unwrap();
+    put(&store, &hand_made);
+    assert_eq!(keeper.look(&store, &limits(), NOW + 60).0.state, State::Serving);
+    assert!(!vouched(&version), "a file that was made by hand is no better");
+}
