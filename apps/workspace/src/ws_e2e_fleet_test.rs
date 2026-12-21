@@ -262,3 +262,20 @@ fn a_wrong_address_of_a_server_is_corrected_in_its_form() {
     let server = &ws.workspace.servers[0];
     assert_eq!((server.id.as_str(), server.host.as_str(), server.host_key.is_some(), ws.workspace.servers.len()), (id.as_str(), "203.0.113.8", true, 1));
 }
+
+/// Finding 31 of the usability review: with two domains the person says which one, and without one the way there is a button.
+#[test]
+fn a_new_person_gets_the_picked_domain() {
+    let mut ws = empty();
+    assert_eq!(crate::ws_actions::person_domain(&ws), None);
+    for name in ["example.org", "example.net"] {
+        ws.workspace.add_domain(name, &Limits::default()).expect("a domain");
+    }
+    assert_eq!(crate::ws_actions::person_domain(&ws).as_deref(), Some("example.org"));
+    press(&mut ws, Act::PickPersonDomain("example.net".to_string()));
+    type_in(&mut ws, Field::PersonLocal, "anna");
+    press(&mut ws, Act::AddPerson);
+    assert_eq!(ws.workspace.people.first().map(|p| p.address()).as_deref(), Some("anna@example.net"));
+    ws.drafts.person_domain = Some("gone.example".to_string());
+    assert_eq!(crate::ws_actions::person_domain(&ws).as_deref(), Some("example.org"), "a domain that left the list is none");
+}

@@ -336,6 +336,8 @@ pub(crate) struct Manager {
     /// Why the storage server or the team drive ID last typed was not kept, shown under the
     /// fields; empty: nothing to say.
     pub(crate) storage_problem: String,
+    /// The last answer is written: the line under the fields says so.
+    pub(crate) storage_saved: bool,
     pub(crate) about_open: bool,
     /// The wizard's "Exit Setup?" question is open.
     pub(crate) confirm_cancel: bool,
@@ -392,6 +394,7 @@ impl Manager {
             source_problem: String::new(),
             storage: model::StorageAnswer::default(),
             storage_problem: String::new(),
+            storage_saved: false,
             about_open: false,
             confirm_cancel: false,
             confirm_uninstall: None,
@@ -919,6 +922,7 @@ pub fn start() {
         source_problem: String::new(),
         storage,
         storage_problem: String::new(),
+        storage_saved: false,
         about_open: false,
         confirm_cancel: false,
         closing: ws_close::Closing::default(),

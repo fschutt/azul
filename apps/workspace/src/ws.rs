@@ -303,6 +303,8 @@ pub(crate) struct Drafts {
     pub(crate) first_address: String,
     pub(crate) person_name: String,
     pub(crate) person_local: String,
+    /// The domain that was picked for the new person; none: the one whose mail works, else the first.
+    pub(crate) person_domain: Option<String>,
     pub(crate) group_query: String,
     pub(crate) group_name: String,
     /// The texts typed on the Sending tab of Mail (the secrets among them print as `***`).

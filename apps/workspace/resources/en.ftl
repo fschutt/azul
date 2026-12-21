@@ -4052,3 +4052,4 @@ azworkspace-close-after = Close when it is done
 azworkspace-close-now = Close now
 azworkspace-close-stay = Stay
 azworkspace-install-ended = { $count } apps installed, { $failed } failed.
+azworkspace-storage-saved = Saved

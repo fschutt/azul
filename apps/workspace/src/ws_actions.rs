@@ -118,6 +118,8 @@ pub(crate) enum Act {
     // ---- mail ----
     /// Adds the person typed in the fields, with a mailbox to make.
     AddPerson,
+    /// The domain of the new person.
+    PickPersonDomain(String),
     /// Makes the mailbox of this address on the server (again: it gets a new password).
     MakeMailbox(String),
     /// Runs a fix on this server.
@@ -558,6 +560,13 @@ fn change_server(ws: &mut Ws, out: &mut Vec<Effect>) {
         }
         Err(words) => ws.notice = Some(words),
     }
+}
+
+/// The domain a new person gets the address at: the picked one, else the first whose mail works, else the first.
+pub(crate) fn person_domain(ws: &Ws) -> Option<String> {
+    let domains = &ws.workspace.domains;
+    let picked = ws.drafts.person_domain.as_ref().filter(|name| domains.iter().any(|d| d.name == **name)).cloned();
+    picked.or_else(|| domains.iter().find(|d| d.mail_server.is_some()).or_else(|| domains.first()).map(|d| d.name.clone()))
 }
 
 /// Starts the reading of the lines of `domain` from DNS.
@@ -1024,15 +1033,9 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                 }
             }
         }
+        Act::PickPersonDomain(name) => ws.drafts.person_domain = Some(name),
         Act::AddPerson => {
-            let domain = ws
-                .workspace
-                .domains
-                .iter()
-                .find(|d| d.mail_server.is_some())
-                .or_else(|| ws.workspace.domains.first())
-                .map(|d| d.name.clone())
-                .unwrap_or_default();
+            let domain = person_domain(ws).unwrap_or_default();
             let (name, local) = (ws.drafts.person_name.clone(), ws.drafts.person_local.clone());
             let role = if ws.workspace.people.is_empty() {
                 azworkspace_core::admin_model::Role::Owner
