@@ -1050,7 +1050,6 @@ pub static COMMANDS: &[Cmd] = &[
             ("azci secret store", "the stores; * marks the active one"),
             ("azci secret store use NAME", "make a store the active one"),
             ("azci secret store delete NAME", "forget a store and its token; its secrets stay"),
-            ("azci secret to-password-manager", "copy the secrets into a new AzPasswordManager vault"),
         ],
         sentence: "Stores the secrets that jobs get as environment variables.",
         usages: &[
@@ -1069,7 +1068,6 @@ pub static COMMANDS: &[Cmd] = &[
             "azci secret set --store libsql URL TOKEN --name N",
             "azci secret set --store vault ADDR TOKEN --name N",
             "azci secret set --store azlin KEYRING-ID FILE --name N",
-            "azci secret to-password-manager",
         ],
         examples: &[("a secret of this repository, its value from stdin", "azci secret set GH_TOKEN --repo me/ci"), ("the names", "azci secret ls"), ("hand a secret to a job", "azci run --secret GH_TOKEN -- 'gh run list'")],
         flags: &[
@@ -1083,7 +1081,6 @@ pub static COMMANDS: &[Cmd] = &[
         notes: &[
             "The scope of a secret is --repo, --env or --runner; with none of them it belongs to the organization. The narrowest scope wins: runner,",
             "environment, repository, organization. A job on this machine is the runner local; a job on a node is the runner with the name of the node.",
-            "to-password-manager reads the master password of the new vault from stdin.",
         ],
     },
     Cmd {

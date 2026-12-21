@@ -6,9 +6,10 @@
     demo_publish.py list      --out <dir>      what the assembled publication carries, and which files of the manifest it does not
 
 `assemble` writes into --out exactly the files the release page links (doc/src/dllgen/demo_apps.rs builds the
-same names from scripts/demo_apps.toml): a desktop binary as <Name>-<os>[.exe].tar.gz (the macOS ones with the
-unquarantine.sh and README the page's "developer cannot be verified" note refers to; an app that offers on-device AI (`local_ai` in
-the manifest) with the runtime library of its platform next to the program, taken from --runtime), a phone file as it is,
+same names from scripts/demo_apps.toml): a desktop program as <Name>-<os>[.exe].tar.gz (Linux: with the desktop file, the metainfo and the
+icons in share/; macOS: the .app the build job made, with the unquarantine.sh and README the page's "developer cannot be verified" note
+refers to; an app that offers on-device AI (`local_ai` in the manifest) with the runtime library of its platform next to the program,
+taken from --runtime, and on macOS inside the .app already), a phone file as it is,
 plus companion.json when AzCompanion's files are there, and release-assets.json listing everything with its
 sha256 and size. Nothing is uploaded here: the publish job of demos.yml runs `gh release upload` on --out, and
 only when the run was asked to publish.
@@ -37,17 +38,19 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE / "ci"))
+import app_bundle  # noqa: E402  (the desktop file and the icons of a Linux app)
+import app_icons  # noqa: E402
+import app_meta  # noqa: E402
 import check_localai_bundle  # noqa: E402  (where the runtime library of the on-device AI lives in a bundle)
 import demo_apps  # noqa: E402
 
 UNQUARANTINE = """#!/bin/bash
-# Double-click me - I live next to {bin}. I clear the macOS
-# download quarantine on that azul demo, then launch it.
+# Double-click me - I live next to "{app}". I clear the macOS
+# download quarantine on that app, then open it.
 cd "$(dirname "$0")" || exit 1
 xattr -dr com.apple.quarantine . 2>/dev/null || true
-chmod +x "./{bin}" 2>/dev/null || true
-echo "Unquarantined ./{bin} - launching..."
-exec "./{bin}"
+echo "Unquarantined {app} - opening..."
+exec open "./{app}"
 """
 
 README_MACOS = """## How to run the demos on macOS ("developer cannot be verified" error)
@@ -93,13 +96,30 @@ def add_bytes(tar, name, data, mode):
 
 
 def tar_desktop(app, col, src, dst, runtime=None):
-    """<Name>-<os>[.exe] -> <same>.tar.gz; a macOS binary travels with the script that clears its quarantine. `runtime`: the runtime
-    library of the on-device AI (a path), for an app that offers it: it goes next to the program, where the app looks first."""
+    """<Name>-<os>[.exe] -> <same>.tar.gz with what makes it an app of its system: on Linux the desktop file, the metainfo and the icons in
+    share/, on macOS the .app that the build job packed beside the program (<src>.app.tar.gz) and the script that clears its quarantine; a
+    Windows program carries its icon and names itself. `runtime`: the runtime library of the on-device AI (a path), for an app that offers
+    it: it goes next to the program, where the app looks first."""
     name = src.name
+    beside = {}
+    if col == "linux":
+        beside = app_bundle.linux_files(app["meta"], name, app_bundle.release_version())
+    elif col.startswith("macos"):
+        packed = src.with_name(demo_apps.macos_app_name(app, col))
+        if not packed.is_file():
+            raise app_meta.MetaError(f"{app['package']}: no {packed.name}: the macOS job packs the .app of every program")
+        runtime = None      # inside the .app, under its signature
     # the gzip header holds a time stamp: a fixed one makes the same binary the same bytes, so that a publication that is run again (the
     # publish job re-run, demos-publish.yml) finds its assets on the release unchanged and uploads only what is missing
     with open(dst, "wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, compresslevel=6, mtime=0) as zipped, \
             tarfile.open(fileobj=zipped, mode="w", format=tarfile.GNU_FORMAT) as tar:
+        if col.startswith("macos"):
+            with tarfile.open(packed, mode="r:gz") as made:
+                for info in made:
+                    tar.addfile(info, made.extractfile(info) if info.isreg() else None)
+            add_bytes(tar, "unquarantine.sh", UNQUARANTINE.format(app=app["meta"].name() + ".app").encode(), 0o755)
+            add_bytes(tar, "README-macOS.txt", README_MACOS.encode(), 0o644)
+            return
         info = tar.gettarinfo(str(src), arcname=name)
         info.mode = 0o755
         info.mtime = 0
@@ -107,18 +127,17 @@ def tar_desktop(app, col, src, dst, runtime=None):
         info.uname = info.gname = ""
         with open(src, "rb") as fh:
             tar.addfile(info, fh)
+        for path, data in sorted(beside.items()):
+            add_bytes(tar, path, data, 0o644)
         if runtime is not None:
             add_bytes(tar, check_localai_bundle.path_in_bundle(col, app["package"]), pathlib.Path(runtime).read_bytes(), 0o755)
-        if col.startswith("macos"):
-            add_bytes(tar, "unquarantine.sh", UNQUARANTINE.format(bin=name).encode(), 0o755)
-            add_bytes(tar, "README-macOS.txt", README_MACOS.encode(), 0o644)
 
 
 def runtime_for(app, col, runtime_dir):
     """The runtime library to pack with the desktop build of `app` for `col`: None for an app that does not offer on-device AI. An app
     that does and finds no library in `runtime_dir` is an error: the publication stops, a person would download a program whose
     on-device AI says the runtime was not found."""
-    if not app["local_ai"]:
+    if not app["local_ai"] or col.startswith("macos"):       # a macOS app has it inside its .app
         return None
     path = pathlib.Path(runtime_dir) / check_localai_bundle.staged_name(col) if runtime_dir else None
     if path is None or not path.is_file():
@@ -194,6 +213,7 @@ def assemble(in_dir, out_dir, version, sha, consume=False, runtime_dir=None):
             tar_desktop(app, col, path, dst, runtime_for(app, col, runtime_dir))
             if consume:
                 path.unlink()
+                path.with_name(demo_apps.macos_app_name(app, col)).unlink(missing_ok=True)
         elif consume:
             dst = out / name
             shutil.move(str(path), str(dst))
@@ -266,7 +286,10 @@ def main(argv):
     if not args.in_dir:
         ap.error(f"{args.command} needs --in")
     if args.command == "assemble":
-        listing = assemble(args.in_dir, args.out, args.version, args.sha, consume=args.consume, runtime_dir=args.runtime or None)
+        try:
+            listing = assemble(args.in_dir, args.out, args.version, args.sha, consume=args.consume, runtime_dir=args.runtime or None)
+        except (app_meta.MetaError, app_icons.IconError) as e:
+            raise SystemExit(f"demo_publish: {e}") from e
         total = sum(x["size"] for x in listing)
         print(f"{len(listing)} release assets, {total} bytes, in {args.out}")
         for x in listing:

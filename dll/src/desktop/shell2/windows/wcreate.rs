@@ -66,7 +66,9 @@ pub fn register_window_class(
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: hinstance,
-            hIcon: ptr::null_mut(),
+            // The program's own icon: resource 1, the id a resource compiler gives the first one. Null (the system's stock
+            // icon) for a program without one. A shared icon, never destroyed.
+            hIcon: winapi::um::winuser::LoadIconW(hinstance.cast(), 1usize as *const u16).cast(),
             hCursor: ptr::null_mut(),
             hbrBackground,
             lpszMenuName: ptr::null(),

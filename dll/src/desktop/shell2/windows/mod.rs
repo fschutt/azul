@@ -7446,4 +7446,35 @@ unsafe fn apply_window_icons(
     if let Some(t) = options.taskbar_icon.as_ref() {
         set(ICON_BIG, t.rgba_bytes.as_ref(), 256, 256);
     }
+    // A window that names no icon has the one of `App::set_app_icon`. Without that one the window class gives it the
+    // program's own (`register_window_class`).
+    if options.window_icon.is_none() && options.taskbar_icon.is_none() {
+        for (w, h, rgba) in crate::desktop::app_icon::default_window_icons().iter().flat_map(|icons| icons.iter()) {
+            set(if *w <= 16 { ICON_SMALL } else { ICON_BIG }, rgba, *w, *h);
+        }
+    }
+}
+
+/// Gives every open window the icon of `App::set_app_icon`: `(width, height, RGBA8)`, 16 px for the title bar and one for the
+/// taskbar. A window that named its own icon got it when it was made and takes this one now, as an X11 window does.
+pub(crate) fn set_icons_of_live_windows(icons: &[(u32, u32, Vec<u8>)]) {
+    const WM_SETICON: u32 = 0x0080;
+    for hwnd in registry::get_all_window_handles() {
+        // SAFETY: the registry holds the windows of this thread that are alive, as the event loop reads them; the handles are ours.
+        unsafe {
+            let Some(window) = registry::get_window(hwnd) else {
+                continue;
+            };
+            let win32 = &(*window).win32;
+            for (w, h, rgba) in icons {
+                if let Some(icon) = hicon_from_rgba(win32, rgba, *w, *h) {
+                    let slot = usize::from(*w > 16);
+                    let previous = (win32.user32.SendMessageW)(hwnd, WM_SETICON, slot, icon as isize);
+                    if previous != 0 {
+                        (win32.user32.DestroyIcon)(previous as dlopen::HICON);
+                    }
+                }
+            }
+        }
+    }
 }

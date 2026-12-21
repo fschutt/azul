@@ -44,8 +44,6 @@ pub const USAGE: &str = "\
                                      connect a store and make it the active one;
                                      `-` reads the token from stdin, and a token
                                      on the command line shows in the process list
-  azci secret to-password-manager    copy the secrets into a new AzPasswordManager vault,
-                                     its master password read from stdin
 SCOPE is --repo R, --env E or --runner R; without one, the organization.";
 
 /// The secrets of a job, by name.

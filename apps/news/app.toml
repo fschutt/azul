@@ -1,0 +1,27 @@
+# apps/news/app.toml: the platform metadata of AzNews (doc/app_metadata.md).
+
+schema = 1
+
+[app]
+slug = "news"
+package = "AzNews"
+dir = "apps/news"
+ships = false   # in no group of doc/site_map.toml: built, not in a store
+platforms = ["linux", "macos", "windows"]
+bundle_id = "io.azlin.news"
+
+[name]
+en = "Azlin News"
+de = "Azlin News"
+
+[short_description]
+en = "A reader for RSS, Atom and JSON feeds with folders and podcasts."
+de = "Ein Leser für RSS-, Atom- und JSON-Feeds mit Ordnern und Podcasts."
+
+[keywords]
+en = "news,rss,atom,feeds,podcasts,reader"
+de = "News,RSS,Atom,Feeds,Podcasts,Leser"
+
+[category]
+apple_macos = "public.app-category.news"
+freedesktop = ["Network", "Feed"]

@@ -34,7 +34,8 @@ except ImportError:  # pragma: no cover  (Python 3.10: a runner's default; the b
         sys.exit("demo_apps.py needs Python 3.11 or later (tomllib), or the tomli package (python3 -m pip install --user tomli)")
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import documents_manifest  # noqa: E402  (the rules of an app's [[app.documents]] and [app.links])
+import app_meta  # noqa: E402  (the one reader of app.toml: the id, the names and the permissions of an app)
+import documents_manifest  # noqa: E402  (the rules of an app's [[document]] and [links])
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "scripts" / "demo_apps.toml"
@@ -70,13 +71,8 @@ DEFAULT_DESKTOP_LIB = "desktop"
 DEBUG_SERVER_APPS = ("AzBuilder",)
 # What an app's sources say when it uses the engine's iroh API (azul.iroh: the endpoint of a meeting, the link to AzReview).
 IROH_USE = re.compile(r"\bIroh(?:Endpoint|Config|Connection|Event|RelayMode)\b|\bazul::iroh\b")
-# The Info.plist text iOS wants for what an Android permission stands for (the engine refuses the feature without it, naming the key).
-IOS_KEY_OF_PERMISSION = {
-    "android.permission.CAMERA": "NSCameraUsageDescription",
-    "android.permission.RECORD_AUDIO": "NSMicrophoneUsageDescription",
-    "android.permission.ACCESS_FINE_LOCATION": "NSLocationWhenInUseUsageDescription",
-    "android.permission.ACCESS_COARSE_LOCATION": "NSLocationWhenInUseUsageDescription",
-}
+# What app.toml says of an app (doc/app_metadata.md): a second value in scripts/demo_apps.toml would be a second truth.
+IDENTITY_KEYS = ("bundle_id", "android", "ios", "documents", "links")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -91,13 +87,18 @@ def load(path=MANIFEST):
         m = tomllib.load(fh)
     for app in m.get("app", []):
         app.setdefault("qa_only", False)
+        app.setdefault("cut", False)
         if app["qa_only"] is True:
             # an app that exists only as a QA build (AzSelfTest): the library it links IS its QA library, and it asks for QA builds
             app["e2e"] = True
             app.setdefault("e2e_lib", app.get("mobile_lib", DEFAULT_E2E_LIB))
-        app.setdefault("name", app["package"])
+        app["second_truth"] = [k for k in IDENTITY_KEYS if k in app]
         app.setdefault("cargo_package", app["package"])
-        app.setdefault("bundle_id", "com.azul." + app["package"])
+        app["meta"] = meta = app_meta.load(ROOT).get(app["package"])     # None: `check` says that the app has no app.toml
+        app["label"] = app.pop("name", None)                             # what the website calls the app, when that is not its package
+        app["name"] = meta.name() if meta else app["package"]
+        app["bundle_id"] = meta.id if meta else ""
+        app["documents"], app["links"] = (meta.documents, meta.links) if meta else ([], {})
         app.setdefault("weight", 1)
         app.setdefault("docker", False)
         app.setdefault("features", [])
@@ -116,7 +117,10 @@ def load(path=MANIFEST):
     # m["qa_app"], so that everything that reads m["app"] (the page, the asset list, the status table, the shipped plan, the publish step)
     # cannot ship it by forgetting to skip it. What builds the QA variants and what checks the manifest read both lists.
     m["qa_app"] = [a for a in m.get("app", []) if a["qa_only"] is True]
-    m["app"] = [a for a in m.get("app", []) if a["qa_only"] is not True]
+    # An app that says `cut = true` was taken out of the release: its code stays in the workspace and its tests run, and no run builds,
+    # publishes or lists it. It is kept apart in m["cut_app"] for the same reason. `plan --only` may still name it, for a build by hand.
+    m["cut_app"] = [a for a in m.get("app", []) if a["cut"] is True and a["qa_only"] is not True]
+    m["app"] = [a for a in m.get("app", []) if a["qa_only"] is not True and a["cut"] is not True]
     return m
 
 
@@ -144,6 +148,11 @@ def staged_name(app, column, e2e=False):
         "ios-device": f"{p}-ios-device.app.zip",
         "ios-sim": f"{p}-ios-sim.app.zip",
     }[column]
+
+
+def macos_app_name(app, column):
+    """The file a macOS job stages beside the bare program: its .app, packed. The publish job ships the .app of it."""
+    return staged_name(app, column) + ".app.tar.gz"
 
 
 def local_ai_use(app):
@@ -217,12 +226,13 @@ def select(m, only):
     """`m` with only the apps named in `only` (a list of packages; empty or None: all of them). A name that is no app is an error."""
     if not only:
         return m
-    known = {a["package"] for a in m["app"]}
+    listed = list(m["app"]) + list(m.get("cut_app", []))
+    known = {a["package"] for a in listed}
     unknown = sorted(set(only) - known)
     if unknown:
         raise ValueError(f"demo_apps: --only names {unknown}, which are no apps of the release in scripts/demo_apps.toml ({sorted(known)})")
     chosen = dict(m)
-    chosen["app"] = [a for a in m["app"] if a["package"] in only]
+    chosen["app"] = [a for a in listed if a["package"] in only]
     return chosen
 
 
@@ -285,7 +295,7 @@ def check(m=None):
     m = m or load()
     errors = []
     err = errors.append
-    apps = list(m["app"]) + list(m.get("qa_app", []))
+    apps = list(m["app"]) + list(m.get("qa_app", [])) + list(m.get("cut_app", []))
     names = [a["package"] for a in apps]
     for dup in sorted({n for n in names if names.count(n) > 1}):
         err(f"{dup} is listed twice")
@@ -381,6 +391,10 @@ def check(m=None):
         qa_only = a.get("qa_only") is True
         if not isinstance(a.get("qa_only", False), bool):
             err(f"{where} qa_only must be true or false, not {a['qa_only']!r}: anything but true leaves the app in the list of the release")
+        if not isinstance(a.get("cut", False), bool):
+            err(f"{where} cut must be true or false, not {a['cut']!r}: anything but true leaves the app in the list of the release")
+        elif a.get("cut") and qa_only:
+            err(f"{where} is qa_only and cut: a QA-only app is no app of the release already")
         if qa_only and any(x not in MOBILE for x in a.get("platforms", [])):
             err(f"{where} is qa_only (built only as a QA build, for the phones) and lists platforms {a['platforms']}: android and ios only")
         if any(x in MOBILE for x in a["platforms"]):
@@ -421,27 +435,29 @@ def check(m=None):
                 err(f"{where} [app.smoke] probe_tap is a press before the `tap` one and the app names no `tap`")
             elif not smoke.get("probe_after"):
                 err(f"{where} [app.smoke] probe_tap needs probe_after, the texts that must be on the screen 1 s after it")
-        # the purpose strings of iOS: a usage key is `NS...UsageDescription` with a text, and an app that asks for a sensor on
-        # Android has its key for iOS (the permissions are the list of what the app is allowed to use on a phone)
-        usage = (a.get("ios") or {}).get("usage") or {}
-        for key, text in usage.items():
-            if not re.fullmatch(r"NS[A-Za-z]+UsageDescription", key):
-                err(f"{where} [app.ios.usage] {key!r} is no NS...UsageDescription key")
-            elif not str(text).strip():
-                err(f"{where} [app.ios.usage] {key} has no text: the prompt of the system shows it")
+        # the id, the names and the permissions come from the app.toml next to the crate, and from nowhere else
+        meta = a["meta"]
+        if meta is None:
+            err(f"{where} {a.get('dir')}/app.toml is missing: it gives the app its id, its names and its permissions (doc/app_metadata.md)")
+        else:
+            for problem in app_meta.build_problems(meta):
+                err(f"{where} {a.get('dir')}/app.toml: {problem}")
+            if a["label"] is not None and a["label"].removeprefix("Az") != meta.name().removeprefix("Azlin "):
+                err(f"{where} the label {a['label']!r} in scripts/demo_apps.toml is not the name {meta.name()!r} of its app.toml")
+            if meta.dir != a.get("dir"):
+                err(f"{where} app.toml says dir {meta.dir!r}, scripts/demo_apps.toml {a.get('dir')!r}")
+            if set(meta.data["app"].get("platforms") or []) != {"macos" if x.startswith("macos") else x for x in a.get("platforms", [])}:
+                err(f"{where} app.toml lists platforms {meta.data['app'].get('platforms')}, scripts/demo_apps.toml {a.get('platforms')}")
+        for key in a["second_truth"]:
+            err(f"{where} `{key}` in scripts/demo_apps.toml: {a.get('dir')}/app.toml has it, delete it here")
         # the files and links the app opens: scripts/documents_manifest.py holds every rule (names, types, schemes); the phone builds are
         # what reads them
         docs, links = a.get("documents") or [], a.get("links") or {}
         if docs or links:
             if not any(x in MOBILE for x in a["platforms"]):
-                err(f"{where} declares [[app.documents]] / [app.links], which only the phone builds read, and is built for no phone")
+                err(f"{where} declares [[document]] / [links], which only the phone builds read, and is built for no phone")
             for problem in documents_manifest.validate(docs, links):
                 err(f"{where} {problem}")
-        if "ios" in a["platforms"]:
-            for perm in (a.get("android") or {}).get("permissions") or []:
-                key = IOS_KEY_OF_PERMISSION.get(perm)
-                if key and key not in usage:
-                    err(f"{where} asks for {perm} on Android but has no {key} in [app.ios.usage]: iOS refuses it without the text")
         if a.get("e2e"):
             # a QA build is linked against an artifact_only lib of the family of the column: `e2e_lib` for the phone columns of the app,
             # `e2e_desktop_lib` for its desktop ones (a shipped lib would put the debug server into what ships: never)
@@ -479,8 +495,8 @@ def check(m=None):
                     qa_iroh = sorted(k for k, v in artifact_only_libs(m).items() if has_iroh(v))
                     err(f"{where} uses the engine's iroh API ({used}) and has e2e = true, but its QA lib {a['e2e_lib']!r} has no `iroh` "
                         f"feature: name e2e_lib = one of {qa_iroh}")
-                if "ios" in a["platforms"] and not str((a.get("ios") or {}).get("local_network") or "").strip():
-                    err(f"{where} uses the engine's iroh API ({used}) but [app.ios] has no local_network: iOS drops the local-network "
+                if meta is not None and not any(kind == "local_network" for kind, _ in meta.permissions):
+                    err(f"{where} uses the engine's iroh API ({used}) but its app.toml has no permission local_network: iOS drops the local-network "
                         f"traffic of an app without NSLocalNetworkUsageDescription and NSBonjourServices _irohv1._udp")
         # An app that opens the runtime library of the on-device AI says so (`local_ai = true`) and its bundles carry the library; an app that
         # says so and does not open it would carry ten megabytes it never loads (scripts/ci/check_localai_bundle.py holds the bundles to this).
@@ -543,13 +559,16 @@ def check(m=None):
 # plan
 # ---------------------------------------------------------------------------------------------
 def pack(apps, groups):
-    """Greedy balance of `apps` (weight descending) into at most `groups` bins -> [[package, ...], ...]."""
-    groups = max(1, min(groups, len(apps)))
+    """Greedy balance of `apps` (weight descending) into at most `groups` bins -> [[package, ...], ...]. The apps with on-device AI stay in
+    one bin: its job builds the runtime library they carry, once."""
+    ai = [a for a in apps if a.get("local_ai")]
+    units = [[a] for a in apps if not a.get("local_ai")] + ([ai] if ai else [])
+    groups = max(1, min(groups, len(units)))
     bins = [[0, []] for _ in range(groups)]
-    for a in sorted(apps, key=lambda a: (-a["weight"], a["package"])):
+    for unit in sorted(units, key=lambda u: (-sum(a["weight"] for a in u), u[0]["package"])):
         lightest = min(bins, key=lambda b: (b[0], len(b[1])))
-        lightest[0] += a["weight"]
-        lightest[1].append(a["package"])
+        lightest[0] += sum(a["weight"] for a in unit)
+        lightest[1] += [a["package"] for a in unit]
     return [sorted(b[1]) for b in bins if b[1]]
 
 
@@ -1187,6 +1206,7 @@ def main(argv):
         if not errors:
             m = load()
             qa = f" (+ {len(m['qa_app'])} QA-only)" if m["qa_app"] else ""
+            qa += f" (+ {len(m['cut_app'])} cut)" if m["cut_app"] else ""
             print(f"demo_apps: ok - {len(m['app'])} apps{qa}, "
                   f"{sum(len(columns_of(a)) for a in m['app'])} built files")
         return 1 if errors else 0
@@ -1211,7 +1231,8 @@ def main(argv):
         if len(rest) != 1:
             print("usage: demo_apps.py cargo-package <name>", file=sys.stderr)
             return 2
-        for a in load()["app"]:
+        m = load()
+        for a in m["app"] + m["cut_app"]:
             if a["package"] == rest[0]:
                 print(a["cargo_package"])
                 return 0
@@ -1222,7 +1243,8 @@ def main(argv):
         if len(rest) != 1:
             print("usage: demo_apps.py desktop-lib <package>", file=sys.stderr)
             return 2
-        for a in load()["app"]:
+        m = load()
+        for a in m["app"] + m["cut_app"]:
             if a["package"] == rest[0] and any(p in DESKTOP for p in a["platforms"]):
                 print(a["desktop_lib"])
                 return 0
@@ -1248,7 +1270,7 @@ def main(argv):
             print("usage: demo_apps.py mobile-lib <package>", file=sys.stderr)
             return 2
         m = load()
-        for a in list(m["app"]) + list(m["qa_app"]):
+        for a in m["app"] + m["qa_app"] + m["cut_app"]:
             if a["package"] == rest[0] and any(p in MOBILE for p in a["platforms"]):
                 print(a["mobile_lib"])
                 return 0
@@ -1260,7 +1282,7 @@ def main(argv):
             print("usage: demo_apps.py e2e-lib <package>", file=sys.stderr)
             return 2
         m = load()
-        for a in list(m["app"]) + list(m["qa_app"]):
+        for a in m["app"] + m["qa_app"] + m["cut_app"]:
             if a["package"] == rest[0] and a.get("e2e"):
                 print(a["e2e_lib"])
                 return 0

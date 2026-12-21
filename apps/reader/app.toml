@@ -10,12 +10,12 @@ package = "AzReader"   # from code: scripts/demo_apps.toml
 dir = "apps/reader"   # from code: scripts/demo_apps.toml
 ships = true
 platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
-bundle_id = "io.azlin.reader"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzReader (scripts/demo_apps.py:100)
+bundle_id = "io.azlin.reader"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux
 homepage = "https://reader.azlin.io"   # from code: api.json apps.AzReader.web
 
 [version]
 marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
-build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+build = "ci-run"   # new: the run number of the build job (GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
 
 # new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
 [name]
@@ -56,21 +56,23 @@ play = "BOOKS_AND_REFERENCE"   # new: the Google Play category
 microsoft = "Books & reference"   # new: the Microsoft Store category
 freedesktop = ["Office", "Viewer"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+# What AzReader opens (the books `library::Format` reads; a viewer: it never writes a book back): the system's "Open with" and "Share to" lists
+# offer it for these files, and its open handler (`set_open_handler`, apps/reader/src/lib.rs) puts them in the library.
+[[document]]
 name = "EPUB book"
 role = "viewer"
 extensions = ["epub"]
 mime = ["application/epub+zip"]
 uti = "org.idpf.epub-container"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "Text book"
 role = "viewer"
 extensions = ["txt", "text"]
 mime = ["text/plain"]
 uti = "public.plain-text"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "HTML book"
 role = "viewer"
 extensions = ["html", "htm"]

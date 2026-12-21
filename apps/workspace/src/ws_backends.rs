@@ -22,13 +22,15 @@ use azworkspace_core::{
     networks::NetworkSync,
     pages_backend::{Delivery, PagesBackend, PagesError, PreviewLink, SiteReport},
     pages_backend_fake::FakePages,
+    runs::{Run, RunStep, RunsBackend, RunsError},
+    runs_fake::FakeRuns,
     pages_net::{DeployPlan, DeploySource, ModePlan, PreviewPlan, RolloutPlan, SitePlan},
     stalwart_plan::Secret,
 };
 
 use azul_storage::keyring::KeyringStore;
 
-use crate::{ws::Ws, ws_connect_real::AzproxyConnect, ws_databases_real::AzproxyDatabases, ws_install_real::AzproxyInstall, ws_mesh_real::AzciMesh, ws_pages_real::AzproxyPages};
+use crate::{ws::Ws, ws_connect_real::AzproxyConnect, ws_databases_real::AzproxyDatabases, ws_install_real::AzproxyInstall, ws_mesh_real::AzciMesh, ws_pages_real::AzproxyPages, ws_runs_real::AzciRuns};
 
 /// The handles of a window.
 #[derive(Clone)]
@@ -40,6 +42,8 @@ pub(crate) struct Backends {
     pub(crate) connect: Arc<dyn ConnectBackend>,
     /// SQL relay of databases: bind, secret rotation, health check, statements, audit log.
     pub(crate) databases: Arc<dyn DatabasesBackend>,
+    /// The runs of AzCI that this computer started.
+    pub(crate) runs: Arc<dyn RunsBackend>,
 }
 
 impl Backends {
@@ -55,18 +59,19 @@ impl Backends {
             install: Arc::new(AzproxyInstall::of_this_computer(Some(keyring), Some(owner_keyring))),
             connect: Arc::new(AzproxyConnect::of_this_computer()),
             databases: Arc::new(AzproxyDatabases::new(azproxy_db)),
+            runs: Arc::new(AzciRuns::of_this_computer()),
         }
     }
 
     /// A run whose programs are all missing: every call answers `NotBuilt` (the tests of the words of the screens).
     #[cfg(test)]
     pub(crate) fn unbuilt() -> Backends {
-        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(AzproxyConnect::of_this_computer()), databases: Arc::new(Unbuilt) }
+        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(AzproxyConnect::of_this_computer()), databases: Arc::new(Unbuilt), runs: Arc::new(Unbuilt) }
     }
 
     /// The stand-ins: empty machines at the time `now`, a mesh with a few machines and one request, an install that works.
     pub(crate) fn sample(now: u64) -> Backends {
-        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()), databases: Arc::new(FakeDatabases::sample(now)) }
+        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()), databases: Arc::new(FakeDatabases::sample(now)), runs: Arc::new(FakeRuns::sample(now)) }
     }
 }
 
@@ -163,6 +168,24 @@ impl MeshBackend for Unbuilt {
 
     fn remove(&self, _name: &str) -> Result<(), MeshError> {
         Err(MeshError::NotBuilt(MESH))
+    }
+}
+
+impl RunsBackend for Unbuilt {
+    fn runs(&self, _most: usize) -> Result<Vec<Run>, RunsError> {
+        Err(RunsError::NotBuilt(MESH))
+    }
+
+    fn steps(&self, _code: &str) -> Result<Vec<RunStep>, RunsError> {
+        Err(RunsError::NotBuilt(MESH))
+    }
+
+    fn log(&self, _code: &str, _most: u64) -> Result<String, RunsError> {
+        Err(RunsError::NotBuilt(MESH))
+    }
+
+    fn stop(&self, _code: &str) -> Result<(), RunsError> {
+        Err(RunsError::NotBuilt(MESH))
     }
 }
 

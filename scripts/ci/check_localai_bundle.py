@@ -70,6 +70,10 @@ def kind_of(column):
 
 def path_in_bundle(column, package):
     """Where the library is inside the bundle of `package` for `column`."""
+    if column.startswith("macos"):
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import app_meta  # noqa: E402  (needs tomllib: Python 3.11)
+        return f"{app_meta.of(package).name()}.app/Contents/MacOS/{SHIPPED_NAME[column]}"      # next to the program, inside the .app
     if column in DESKTOP:
         return SHIPPED_NAME[column]                                      # next to the program, in the .tar.gz
     if column in ANDROID_ABI:

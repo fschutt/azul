@@ -120,6 +120,7 @@ azworkspace-app-available = { $installed } → { $available }
 azworkspace-app-staged = { $installed } → { $available }, ready
 azworkspace-app-skipped = { $installed }, { $available } skipped
 azworkspace-app-failed = { $installed }, check failed
+azworkspace-app-retired = { $installed }, no longer updated
 azworkspace-check = Check for updates
 azworkspace-update-all = { $count ->
     [0] Update all
@@ -151,6 +152,7 @@ azworkspace-uninstall-text = Removes the app and its previous version from this 
 azworkspace-owner-elsewhere = Not installed by Azlin Workspace
 azworkspace-owner-readonly = Installed for every user of this computer
 azworkspace-update-through = Update through { $manager }
+azworkspace-uninstall-through = Uninstall it through { $manager }
 azworkspace-copied-command = Copied: { $command }
 azworkspace-updated = { $app } is now { $version }.
 azworkspace-update-failed = { $app } was not updated: { $reason }
@@ -1839,6 +1841,7 @@ azworkspace-runners-job-secret = This runner may not see the secret { $name }.
 ## The Runners section (the runners, the secret names, the agents, and the compute choice)
 azworkspace-section-runners = Runners
 azworkspace-view-runners = Runners
+azworkspace-view-runs = Runs
 azworkspace-view-secrets = Secrets
 azworkspace-view-agents = Agents
 azworkspace-view-compute = Compute
@@ -3100,6 +3103,7 @@ azworkspace-kept-name-rule = Letters, digits and underscores, not starting with 
 azworkspace-kept-scope = Applies to
 azworkspace-kept-target = Name
 azworkspace-kept-target-ph = Name
+azworkspace-kept-runner-here = This computer
 azworkspace-kept-target-hint-org = The whole organization needs no name.
 azworkspace-kept-target-hint-repo = The repository: a name or owner/name, at most { $max } characters.
 azworkspace-kept-target-hint-env = The environment: one word, for example production, at most { $max } characters.
@@ -3855,3 +3859,24 @@ azworkspace-databases-stmt-disabled-done = Statement disabled.
 azworkspace-databases-stmt-meta = { $alias } · { $kind } · { $hits } hits
 azworkspace-databases-stmt-pending = Pending
 azworkspace-databases-unbind = Unbind
+
+## Runs of AzCI (runs.rs, ws_runs.rs)
+
+azworkspace-runs-state-waiting = Waiting
+azworkspace-runs-state-running = Running
+azworkspace-runs-state-passed = Passed
+azworkspace-runs-state-unchanged = Unchanged
+azworkspace-runs-state-failed = Failed
+azworkspace-runs-state-cancelled = Stopped
+azworkspace-runs-state-skipped = Left out
+azworkspace-runs-state-blocked = Cannot run here
+azworkspace-runs-state-lost = No answer
+# $state: the state of the run; $time: how long it took, as a clock; $code: the code of the run
+azworkspace-runs-line = { $state } · { $time } · { $code }
+azworkspace-runs-stop = Stop
+azworkspace-runs-stopped = Run { $code } was stopped.
+azworkspace-runs-back = All runs
+azworkspace-runs-looking = Reading the runs…
+azworkspace-runs-empty = No runs yet.
+azworkspace-runs-log-empty = No output.
+azworkspace-runs-failed = The runs cannot be read: { $why }

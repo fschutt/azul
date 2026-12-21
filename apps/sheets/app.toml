@@ -10,12 +10,12 @@ package = "AzSheets"   # from code: scripts/demo_apps.toml
 dir = "apps/sheets"   # from code: scripts/demo_apps.toml
 ships = true
 platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
-bundle_id = "io.azlin.sheets"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux; today com.azul.AzSheets (scripts/demo_apps.py:100)
+bundle_id = "io.azlin.sheets"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux
 homepage = "https://sheets.azlin.io"   # from code: api.json apps.AzSheets.web
 
 [version]
 marketing = "release"   # new: the version of the release (api.json 0.2.0), written as major.minor.patch to CFBundleShortVersionString, versionName, the Appx Version and the AppStream release
-build = "ci-run"   # new: the run number of the build job (today scripts/demo_build.py:442, GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
+build = "ci-run"   # new: the run number of the build job (GITHUB_RUN_NUMBER): CFBundleVersion, versionCode, the fourth part of the Appx Version
 
 # new (owner 2026-12-19: Azlin <Name>; AzX is only the binary name): the store title (at most 30), the window title, the About line and the label under the icon (CFBundleDisplayName, android:label, Windows DisplayName, desktop Name)
 [name]
@@ -60,61 +60,64 @@ play = "PRODUCTIVITY"   # new: the Google Play category
 microsoft = "Productivity"   # new: the Microsoft Store category
 freedesktop = ["Office", "Spreadsheet"]   # new (the AzWorkspace table apps/workspace/src/model.rs has no row for this app)
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+# What AzSheets opens ("Open with", "Share to"): an Excel workbook. A viewer type: the app reads a COPY of the file and saves the workbook
+# into its own folder (sheets/<id>.xlsx). A file the system hands over is never written back, so the app does not claim to edit it; only a file the
+# person picks in the Open dialog of a desktop (or names on the command line) is also written back by Save.
+[[document]]
 name = "Excel workbook"
 role = "viewer"
 extensions = ["xlsx"]
 mime = ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]
 uti = "org.openxmlformats.spreadsheetml.sheet"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "Excel 97 workbook"
 role = "viewer"
 extensions = ["xls", "xlt"]
 mime = ["application/vnd.ms-excel"]
 uti = "com.microsoft.excel.xls"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "Excel workbook with macros"
 role = "viewer"
 extensions = ["xlsm"]
 mime = ["application/vnd.ms-excel.sheet.macroEnabled.12"]
 uti = "org.openxmlformats.spreadsheetml.sheet.macroenabled"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "Excel template"
 role = "viewer"
 extensions = ["xltx"]
 mime = ["application/vnd.openxmlformats-officedocument.spreadsheetml.template"]
 uti = "org.openxmlformats.spreadsheetml.template"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "Excel template with macros"
 role = "viewer"
 extensions = ["xltm"]
 mime = ["application/vnd.ms-excel.template.macroEnabled.12"]
 uti = "org.openxmlformats.spreadsheetml.template.macroenabled"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "Excel binary workbook"
 role = "viewer"
 extensions = ["xlsb"]
 mime = ["application/vnd.ms-excel.sheet.binary.macroEnabled.12"]
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "OpenDocument spreadsheet"
 role = "viewer"
 extensions = ["ods"]
 mime = ["application/vnd.oasis.opendocument.spreadsheet"]
 uti = "org.oasis-open.opendocument.spreadsheet"
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "OpenDocument spreadsheet template"
 role = "viewer"
 extensions = ["ots"]
 mime = ["application/vnd.oasis.opendocument.spreadsheet-template"]
 
-[[document]]   # from code: scripts/demo_apps.toml [[app.documents]]
+[[document]]
 name = "CSV table"
 role = "viewer"
 extensions = ["csv", "tsv"]

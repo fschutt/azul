@@ -25,6 +25,10 @@
 #   AZ_ANDROID_BUILD_JSON=...   where cargo's JSON log goes (default target/android-build-<crate>-<target>.json),
 #                            read by scripts/demo_gate.py (the engine crates must not appear in it)
 #   VERSION_NAME, VERSION_CODE, LABEL   the manifest's version and the name under the icon
+#   AZ_APP_DIR=apps/notes    the folder of an app.toml (doc/app_metadata.md): the package id, the names in every language, EXACTLY the
+#                            permissions of the app and its icon come from there (PACKAGE, LABEL and the template's permissions do not
+#                            count). Without it the APK has the template's permissions and an icon drawn from its name
+#   AZ_APP_SUFFIX=e2e        a mark behind the names of a QA build
 
 set -euo pipefail
 
@@ -138,6 +142,17 @@ WORKSPACE_ROOT="${AZ_WORKSPACE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 # Where the templates + helper scripts live (android/*.java, cargo_bin_path.py).
 # Same directory as this script when in-tree; the cache dir when materialized.
 ASSET_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# The app's own identity, read before anything is built: a wrong app.toml or a missing icon stops here.
+APP_RES=""
+if [[ -n "${AZ_APP_DIR:-}" ]]; then
+    PACKAGE="$(python3 "$ASSET_ROOT/scripts/app_meta.py" get "$AZ_APP_DIR" id)" || exit 10
+    AZ_ANDROID_PERMISSIONS="$(python3 "$ASSET_ROOT/scripts/app_meta.py" android-permissions "$AZ_APP_DIR")" || exit 10
+    APP_RES="$WORKSPACE_ROOT/target/android-bundle/${APP_NAME}-${ABI}-identity"
+    rm -rf "$APP_RES"
+    python3 "$ASSET_ROOT/scripts/app_meta.py" android-res "$AZ_APP_DIR" "$APP_RES" ${AZ_APP_SUFFIX:+"$AZ_APP_SUFFIX"} || exit 10
+    python3 "$ASSET_ROOT/scripts/app_icons.py" files android "$AZ_APP_DIR" "$APP_RES" || exit 10
+    LABEL="@string/app_name"
+fi
 BUILD_DIR="$WORKSPACE_ROOT/target/android-bundle/${APP_NAME}-${ABI}"
 mkdir -p "$BUILD_DIR/lib/$ABI"
 
@@ -250,8 +265,8 @@ if [[ -n "${AZ_ANDROID_PERMISSIONS:-}" ]]; then
         p="$(echo "$p" | tr -d '[:space:]')"
         [[ -z "$p" ]] && continue
         # Already declared by the template (notifications); a second
-        # <uses-permission> for it is a duplicate declaration.
-        [[ "$p" == "android.permission.POST_NOTIFICATIONS" ]] && continue
+        # <uses-permission> for it is a duplicate declaration. (An app.toml's list replaces the template's.)
+        [[ -z "$APP_RES" && "$p" == "android.permission.POST_NOTIFICATIONS" ]] && continue
         EXTRA_PERMISSIONS_XML+="    <uses-permission android:name=\"$p\" />"$'\n'
     done
     # A FINE location request is made together with the COARSE one (Android 12+: the user may grant the approximate
@@ -316,7 +331,7 @@ fi
 OPEN_FILE="$BUILD_DIR/open-filters.xml"
 printf '%s' "${OPEN_FILTERS_XML:+$OPEN_FILTERS_XML$'\n'}" > "$OPEN_FILE"
 
-# A launcher icon (scripts/demo_icon.py draws one from the app's name; an app of its own would bring its own). Without
+# A launcher icon: the app's own (AZ_APP_DIR), else scripts/demo_icon.py draws one from the app's name. Without
 # the script, or with AZ_ANDROID_NO_ICON=1, the manifest names none and Android shows its default.
 ICON_ATTR=""
 rm -rf "$BUILD_DIR/res" "$BUILD_DIR/compiled-res.zip"
@@ -324,13 +339,21 @@ rm -rf "$BUILD_DIR/res" "$BUILD_DIR/compiled-res.zip"
 # window and the first frame are one colour instead of the platform's default dark window between them), always.
 mkdir -p "$BUILD_DIR/res"
 cp -R "$ASSET_ROOT/scripts/android/res/." "$BUILD_DIR/res/"
-if [[ -f "$ASSET_ROOT/scripts/demo_icon.py" && "${AZ_ANDROID_NO_ICON:-}" != "1" ]]; then
+if [[ -n "$APP_RES" ]]; then
+    cp -R "$APP_RES/." "$BUILD_DIR/res/"
+    ICON_ATTR='android:icon="@mipmap/ic_launcher"'
+fi
+if [[ -f "$ASSET_ROOT/scripts/demo_icon.py" && -z "$ICON_ATTR" && "${AZ_ANDROID_NO_ICON:-}" != "1" ]]; then
     python3 "$ASSET_ROOT/scripts/demo_icon.py" android "$APP_NAME" "$BUILD_DIR/res"
     ICON_ATTR='android:icon="@mipmap/ic_launcher"'
 fi
 "$BT/aapt2" compile --dir "$BUILD_DIR/res" -o "$BUILD_DIR/compiled-res.zip"
 
+# An app.toml's permissions are the whole list: the lines of the template go (sed leaves what `r` reads in alone).
+TEMPLATE_PERMISSIONS=()
+[[ -n "$APP_RES" ]] && TEMPLATE_PERMISSIONS=(-e "/<uses-permission /d")
 sed \
+    ${TEMPLATE_PERMISSIONS[@]+"${TEMPLATE_PERMISSIONS[@]}"} \
     -e "s|@ICON_ATTR@|$ICON_ATTR|g" \
     -e "/@EXTRA_PERMISSIONS@/r $PERM_FILE" \
     -e "/@EXTRA_PERMISSIONS@/d" \

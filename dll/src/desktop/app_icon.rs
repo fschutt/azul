@@ -4,7 +4,7 @@
 //! emoji icons. Operations return [`IconOutcome`] because platforms differ in what is settable:
 //!
 //! - Windows: EXE resources cannot be updated at runtime without invalidating Authenticode; only
-//!   live/unpinned window icons are settable.
+//!   live/unpinned window icons are settable. A window without an icon shows the program's own (resource 1).
 //! - macOS: windows have no runtime icon (only document proxy icons), so window icons are no-ops;
 //!   `NSApplication.applicationIconImage` is process-local and temporary across launches.
 //! - Wayland: without `xdg-toplevel-icon-v1` (unsupported by Mutter/GNOME), window icons come
@@ -38,8 +38,13 @@ pub fn set_app_icon(
     {
         linux::set_app_icon(spec, provider, font_manager)
     }
+    #[cfg(target_os = "windows")]
+    {
+        windows::set_app_icon(spec, provider, font_manager)
+    }
     #[cfg(not(any(
         target_os = "macos",
+        target_os = "windows",
         all(target_os = "linux", not(target_arch = "wasm32"))
     )))]
     {
@@ -65,6 +70,55 @@ pub fn set_badge(label: Option<&str>) -> IconOutcome {
 
 #[cfg(all(target_os = "linux", not(target_arch = "wasm32")))]
 pub(crate) use linux::default_window_icons;
+#[cfg(target_os = "windows")]
+pub(crate) use windows::default_window_icons;
+
+/// `spec` at each of `sizes`, as `(width, height, RGBA8)`. The sizes that cannot be drawn are left out.
+#[cfg(any(target_os = "windows", all(target_os = "linux", not(target_arch = "wasm32"))))]
+fn rendered(
+    spec: &str,
+    sizes: &[u32],
+    provider: &azul_core::icon::SharedIconProvider,
+    font_manager: &azul_layout::font_traits::FontManager<azul_css::props::basic::FontRef>,
+) -> Vec<(u32, u32, Vec<u8>)> {
+    sizes
+        .iter()
+        .filter_map(|size| crate::desktop::tray::render_named_icon(spec, *size, provider, font_manager))
+        .map(|r| (r.width, r.height, r.rgba))
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+mod windows {
+    use std::sync::{Arc, Mutex};
+
+    use super::IconOutcome;
+
+    /// The app icon for windows created after `set_app_icon`, as on X11.
+    static DEFAULT_ICONS: Mutex<Option<Arc<Vec<(u32, u32, Vec<u8>)>>>> = Mutex::new(None);
+
+    pub(crate) fn default_window_icons() -> Option<Arc<Vec<(u32, u32, Vec<u8>)>>> {
+        DEFAULT_ICONS.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// Renders `spec` for the title bar (16) and the taskbar (32), for live and future windows.
+    pub(super) fn set_app_icon(
+        spec: &str,
+        provider: &azul_core::icon::SharedIconProvider,
+        font_manager: &azul_layout::font_traits::FontManager<azul_css::props::basic::FontRef>,
+    ) -> IconOutcome {
+        let icons = super::rendered(spec, &[16, 32], provider, font_manager);
+        if icons.is_empty() {
+            return IconOutcome::NotFound;
+        }
+        let icons = Arc::new(icons);
+        if let Ok(mut g) = DEFAULT_ICONS.lock() {
+            *g = Some(icons.clone());
+        }
+        crate::desktop::shell2::windows::set_icons_of_live_windows(&icons);
+        IconOutcome::Applied
+    }
+}
 
 /// Returns `None` on non-Linux X11 hosts (`x11-macos`).
 ///
@@ -99,14 +153,7 @@ mod linux {
         provider: &azul_core::icon::SharedIconProvider,
         font_manager: &azul_layout::font_traits::FontManager<azul_css::props::basic::FontRef>,
     ) -> IconOutcome {
-        let mut icons: Vec<(u32, u32, Vec<u8>)> = Vec::new();
-        for size in [16u32, 32, 48, 128] {
-            if let Some(r) =
-                crate::desktop::tray::render_named_icon(spec, size, provider, font_manager)
-            {
-                icons.push((r.width, r.height, r.rgba));
-            }
-        }
+        let icons = super::rendered(spec, &[16, 32, 48, 128], provider, font_manager);
         if icons.is_empty() {
             return IconOutcome::NotFound;
         }
