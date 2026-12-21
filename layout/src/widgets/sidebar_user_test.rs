@@ -42,6 +42,8 @@ fn texts(dom: &Dom, out: &mut Vec<String>) {
 fn text_of(dom: &Dom) -> String {
     let mut v = Vec::new();
     texts(dom, &mut v);
+    // an icon is a glyph of the icon font (private use) or an empty run, not words
+    v.retain(|t| t.chars().any(|c| !c.is_whitespace() && !('\u{e000}'..='\u{f8ff}').contains(&c)));
     v.join(" ")
 }
 

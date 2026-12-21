@@ -436,12 +436,12 @@ fn the_leather_of_a_strip_is_lighter_at_its_top_than_at_its_foot_and_has_a_highl
         property::CssProperty,
         style::StyleBackgroundContent,
     };
-    // the shade: white at 6 percent at the top edge to black at 18 percent at the foot
+    // the shade: white at 6 percent at the top edge to black at 8 percent at the foot
     let StyleBackgroundContent::LinearGradient(shade) = super::leather_shade() else {
         panic!("the shade is a gradient");
     };
     let stops: Vec<ColorU> = shade.stops.as_ref().iter().map(|stop| stop.color.to_color_u_default()).collect();
-    assert_eq!(stops, vec![ColorU::new(255, 255, 255, 15), ColorU::new(0, 0, 0, 46)]);
+    assert_eq!(stops, vec![ColorU::new(255, 255, 255, 15), ColorU::new(0, 0, 0, 20)]);
     let look = super::pill_look(UiTheme::Flora, None);
     let grounds: Vec<Vec<StyleBackgroundContent>> = look
         .header
