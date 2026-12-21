@@ -54,9 +54,9 @@ pub(crate) fn nothing_open(s: &ChatApp, app: &RefAny) -> Dom {
     let ways = div(
         "c-buttons",
         vec![
-            button(app, "azchat-new-team", "go", ids::NEW_CREATE, Action::New(NewKind::Team)),
-            button(app, "azchat-new-message", "", ids::NEW_JOIN, Action::New(NewKind::Message)),
-            button(app, "azchat-join-by-link", "", ids::JOIN_RUN, Action::JoinByLink),
+            button(app, "azchat-new-team", "go", ids::START_TEAM, Action::New(NewKind::Team)),
+            button(app, "azchat-new-message", "", ids::START_MESSAGE, Action::New(NewKind::Message)),
+            button(app, "azchat-join-by-link", "", ids::START_JOIN, Action::JoinByLink),
         ],
     );
     let mut parts = Vec::new();

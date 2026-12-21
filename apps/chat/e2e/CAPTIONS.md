@@ -53,6 +53,13 @@ A click on a team lists its channels and opens the one that was open there last;
 4. Ctrl+K: what is typed finds a channel of any team
 5. Deleting a channel asks once
 
+## chat_desktop_first_start
+
+The first start: nobody is there and nothing was written. The page offers a team, a message and a link; a team is made and its first channel is open.
+
+1. Nothing is there yet
+2. The new team and its first channel
+
 ## chat_desktop_request
 
 A stranger's first words are a request: there is no field to answer in until it is accepted.
@@ -147,6 +154,13 @@ A long press on a message opens a sheet at the foot: the signs, reply, thread, c
 1. The sheet of a message
 2. The reply
 3. Sent
+
+## chat_phone_first_start
+
+The first start on a phone: the ways to a first conversation.
+
+1. Nothing is there yet, on a phone
+2. A link opens a conversation
 
 ## chat_phone_pages
 

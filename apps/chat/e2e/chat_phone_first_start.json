@@ -1,0 +1,122 @@
+[
+  {
+    "name": "azchat_phone_the_first_start",
+    "description": "The first start on a phone: the ways to a first conversation.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 411,
+        "height": 760
+      },
+      {
+        "op": "azchat_on_phone"
+      },
+      {
+        "op": "set_mode",
+        "mode": "dark"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_load_sample"
+      },
+      {
+        "op": "wait",
+        "ms": 700,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_load_sample",
+        "empty": true
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_empty"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_start-team"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_start-join"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Nothing is there yet, on a phone"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_start-join"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_join-screen"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_join-field"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A link opens a conversation"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

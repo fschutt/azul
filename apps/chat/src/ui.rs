@@ -895,6 +895,19 @@ pub(crate) fn load_sample(s: &mut ChatApp) {
     println!("AZCHAT_LOADED {}", s.index.spaces.len());
 }
 
+/// The sample before anybody wrote: the window of a first start.
+pub(crate) fn empty_sample(s: &mut ChatApp) {
+    s.index = Index::default();
+    s.logs.clear();
+    s.present.clear();
+    s.in_voice.clear();
+    s.name.clear();
+    s.own_face = None;
+    s.pictures.forget_face(&s.me);
+    (s.team, s.current, s.scroll) = (None, None, None);
+    s.line = Marker::default();
+}
+
 /// The time of the sample: 2027-01-15 10:40 UTC (a Friday).
 pub(crate) const SAMPLE_NOW_MS: u64 = 1_800_009_600_000;
 

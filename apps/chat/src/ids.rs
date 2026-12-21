@@ -74,6 +74,9 @@ names! {
     SEARCH = "search";
     SEARCH_RESULTS = "search-results";
     EMPTY = "empty";
+    START_TEAM = "start-team";
+    START_MESSAGE = "start-message";
+    START_JOIN = "start-join";
     /// The view of a window whose device key is not read yet (the Unlock button is in it).
     LOCKED = "locked";
     /// The end of the message list: the list is scrolled to it when a conversation opens or a message is sent.
@@ -120,7 +123,6 @@ names! {
     NEW_PEOPLE = "new-people";
     NEW_CREATE = "new-create";
     NEW_CANCEL = "new-cancel";
-    NEW_JOIN = "new-join";
     NEW_SEARCH = "new-search";
     JOIN_SCREEN = "join-screen";
     JOIN_FIELD = "join-field";

@@ -3,7 +3,7 @@
 //! has no server to call them.
 //!
 //! - `azchat_load_sample`: fills the app with the sample (the people, the conversations, their messages at a fixed time), as
-//!   `--sample` does; `#general` is open;
+//!   `--sample` does; `#general` is open. With `empty: true` there is nobody and nothing: the first start;
 //! - `azchat_open` (`title`: a channel's name, the people of a direct message): opens that conversation, as a tap on its row;
 //! - `azchat_incoming` (`from`: the device id of a person of the sample, `text`): a message of that person arrives in the open
 //!   conversation, as a peer's record does;
@@ -341,6 +341,9 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
             }
             LOAD_SAMPLE => {
                 ui::load_sample(s);
+                if args.as_str().split_once("\"empty\"").is_some_and(|(_, rest)| rest.trim_start_matches([':', ' ']).starts_with("true")) {
+                    ui::empty_sample(s);
+                }
                 format!("{{\"success\":true,\"spaces\":{}}}", s.index.spaces.len())
             }
             OPEN => {

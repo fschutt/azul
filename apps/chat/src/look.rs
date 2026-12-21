@@ -420,7 +420,7 @@ const SHEET: &str = r"
 .c-hit .c-facebox { margin-right: 10px; }
 .c-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; flex-grow: 1; padding: 24px; text-align: center; color: $muted; }
 .c-emptyic { font-size: 44px; line-height: 1; color: $faint; margin-bottom: 10px; }
-.c-emptyname { font-size: 1.125rem; font-weight: 700; color: $strong; margin-bottom: 14px; }
+.c-emptyname { font-size: 1.125rem; font-weight: 700; color: $strong; margin-bottom: 14px; white-space: nowrap; }
 .c-start { display: flex; flex-direction: column; align-items: flex-start; padding: 28px 20px 10px 16px; flex-shrink: 0; }
 .c-startic { display: flex; align-items: center; justify-content: center; width: 60px; height: 60px; border-radius: 50%; background: $field; margin-bottom: 10px; }
 .c-startic .c-ic { font-size: 34px; color: $strong; }
