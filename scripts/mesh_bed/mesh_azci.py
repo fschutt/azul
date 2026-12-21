@@ -84,7 +84,7 @@ def join(node, through, accept=True, wrong=False):
     me = network(through)
     ident = me["this_machine"]["id"]
     t0 = time.monotonic()
-    must(node, ENV + REPO + f"rm -f ~/join.log; (azci join bed --at {ident}@{IPS[through]}:{UDP} --id {me['network']['id']} --name {node} < /dev/null > ~/join.log 2>&1; echo EXIT $? >> ~/join.log) > /dev/null 2>&1 &")
+    must(node, ENV + REPO + f": > ~/join.log; (azci join bed --at {ident}@{IPS[through]}:{UDP} --id {me['network']['id']} --name {node} < /dev/null > ~/join.log 2>&1; echo EXIT $? >> ~/join.log) > /dev/null 2>&1 &")
     code = None
 
     def shown():
@@ -122,7 +122,7 @@ def join(node, through, accept=True, wrong=False):
 def clean():
     faults()
     for n in NODES:
-        on(n, f"systemctl --user stop {UNIT} 2>/dev/null; cd ~/mesh-bed/home && rm -rf azci azci-mesh repo .azlin .wasmer .local/bin/azci .local/share/azci *.log bed_key; rm -f ~/mesh-bed/azci.log")
+        must(n, f"systemctl --user stop {UNIT} 2>/dev/null; bash wipe.sh azci")
         sh(["ssh-keygen", "-R", f"[{LO[n]}]:{SSH_HOME}"])
 
 
@@ -247,8 +247,8 @@ def t_dies(rows):
     for how, lost, other, hit, heal in (("the machine is gone", "n3", "n1", lambda: must("n3", GONE), lambda: back("n3")),
                                         ("its network stops", "n2", "n1", lambda: cut(("n2", "n3"), ssh=True), lambda: faults())):
         for n in (lost, other):
-            on(n, ENV + "rm -rf ~/azci/jobs/*")
-        must("n3", ENV + REPO + f"rm -f ~/split.log; (azci split steps.txt --node s{other[1]} --node s{lost[1]} < /dev/null > ~/split.log 2>&1; echo EXIT $? >> ~/split.log) > /dev/null 2>&1 &")
+            must(n, "bash wipe.sh azci-jobs")
+        must("n3", ENV + REPO + f": > ~/split.log; (azci split steps.txt --node s{other[1]} --node s{lost[1]} < /dev/null > ~/split.log 2>&1; echo EXIT $? >> ~/split.log) > /dev/null 2>&1 &")
         if until(lambda: on(lost, ENV + "ls ~/azci/jobs/*/work/began-*.txt")[0] == 0, 120, 0.5) is None or "EXIT" in on("n3", ENV + "cat ~/split.log")[1]:
             raise RuntimeError(f"no step ran on {lost} when the fault was due: " + on("n3", ENV + "tail -5 ~/split.log")[1])
         time.sleep(3)
@@ -259,10 +259,11 @@ def t_dies(rows):
         text = on("n3", ENV + "cat ~/split.log")[1].strip()
         heal()
         time.sleep(30)
-        # what ran where, by the files each step wrote
+        # what ran where, by the files each step wrote; the folder in which the split collects them (it runs on n3) is no run
+        collector = next(iter(re.findall(r"job ([a-z0-9-]{12}) collects", text)), "none")
         runs = {}
         for n in (lost, other):
-            for line in on(n, ENV + "for f in ~/azci/jobs/*/work/began-*.txt; do j=${f%/work/*}; i=${f##*began-}; i=${i%.txt}; echo $i $(cat $f) $(test -f $j/work/out-$i.txt && stat -c %.Y $j/work/out-$i.txt || echo -); done")[1].splitlines():
+            for line in on(n, ENV + f"for f in $(ls ~/azci/jobs/*/work/began-*.txt | grep -v {collector}); do " + "j=${f%/work/*}; i=${f##*began-}; i=${i%.txt}; echo $i $(cat $f) $(test -f $j/work/out-$i.txt && stat -c %.Y $j/work/out-$i.txt || echo -); done")[1].splitlines():
                 i, a, b = (line.split() + ["-", "-"])[:3]
                 if a != "-" and a[0].isdigit():
                     runs.setdefault(i, []).append((n, a, b))

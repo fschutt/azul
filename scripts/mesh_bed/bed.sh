@@ -38,12 +38,12 @@ up() {
     for n in n1 n2 n3; do mkdir \$n; cd \$n
       openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes -keyout link.key -out r.csr -subj /CN=\$n.mesh-bed 2>/dev/null
       printf 'subjectAltName=DNS:%s.mesh-bed\n' \$n > e; openssl x509 -req -in r.csr -CA ../ca.crt -CAkey ../ca.key -CAcreateserial -days 7 -extfile e -out link.crt 2>/dev/null
-      rm r.csr e; cp ../ca.crt .; ssh-keygen -q -t ed25519 -N '' -C \$n -f host_key; cp ../../owner/ssh_key.pub authorized_keys; cd ..; done
-    rm ca.key ca.srl"
+      cp ../ca.crt .; ssh-keygen -q -t ed25519 -N '' -C \$n -f host_key; cp ../../owner/ssh_key.pub authorized_keys; cd ..; done
+    rm /home/azbuild/mesh-bed/pki/ca.key"
   for i in 0 1 2; do
     h=${HOSTS[$i]}; n=n$((i + 1))
     on "$CTL" "tar -C ~/$B/pki/$n -cf - ." | on "$h" "umask 077; mkdir -p ~/$B/home ~/$B/shim && tar -C ~/$B -xf -"
-    scp -q "$HERE/link.py" "$h:$B/link.py"; scp -q "$HERE/systemctl.shim" "$h:$B/shim/systemctl"
+    scp -q "$HERE/link.py" "$h:$B/link.py"; scp -q "$HERE/systemctl.shim" "$h:$B/shim/systemctl"; scp -q "$HERE/wipe.sh" "$h:$B/wipe.sh"
     on "$h" "bash -s" <<REMOTE
 set -euo pipefail
 umask 077; cd ~/$B; export XDG_RUNTIME_DIR=/run/user/\$(id -u)
@@ -105,6 +105,7 @@ case ${1:-} in
   push) scp -q "$HERE"/*.py "$HERE"/*.c "$CTL:$B/" ;;
   run) # one suite at a time, detached on n3: a lost connection does not stop it, and nothing runs on this computer
     scp -q "$HERE"/*.py "$HERE"/*.c "$HERE/units.sh" "$CTL:$B/"
+    for h in "${HOSTS[@]}"; do scp -q "$HERE/wipe.sh" "$h:$B/wipe.sh"; scp -q "$HERE/systemctl.shim" "$h:$B/shim/systemctl"; done
     on "$CTL" "export XDG_RUNTIME_DIR=/run/user/\$(id -u); systemd-run --user --quiet --collect --unit=mesh-bed-suite -p RuntimeMaxSec=3h -p WorkingDirectory=/home/azbuild/$B -p StandardOutput=append:/home/azbuild/$B/results/${2:?suite}.log -p StandardError=append:/home/azbuild/$B/results/$2.log /usr/bin/python3 -B mesh_$2.py ${*:3}" ;;
   wait) on "$CTL" "export XDG_RUNTIME_DIR=/run/user/\$(id -u); for i in \$(seq ${2:-10}); do systemctl --user is-active -q mesh-bed-suite || { echo ended; break; }; sleep 10; done" ;;
   announce) # a load test says so before it starts: a line in MESH.md, and the permission for one hour

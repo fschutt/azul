@@ -203,9 +203,8 @@ def clean():
     for n in NODES:
         if os.path.exists(os.path.join(HOME, "proxies", n)):
             say(az("remove", n, "--uninstall", "--yes", may_fail=True)[1].strip()[-200:])
-        on(n, f"systemctl --user stop {UNIT} 2>/dev/null; systemctl --user reset-failed {UNIT} 2>/dev/null; rm -rf ~/{ROOT} {DROPIN} $XDG_RUNTIME_DIR/systemd/user/{UNIT} ~/{BEDHOME}/.config; rm -f {PROGRAM}; systemctl --user daemon-reload")
-    for d in (HOME, SITES, os.path.join(OWNER, "versions.json")):
-        shutil.rmtree(d, ignore_errors=True) if os.path.isdir(d) else os.path.exists(d) and os.remove(d)
+        must(n, f"systemctl --user stop {UNIT} 2>/dev/null; systemctl --user reset-failed {UNIT} 2>/dev/null; bash wipe.sh proxy")
+    must("n3", "bash wipe.sh owner")
 
 
 # ------------------------------------------------------------------------------------------------- the tests
@@ -381,7 +380,7 @@ def t_split(rows):
     rows.add("both sides got a version, the split heals", "all take the higher one, none goes back", f"{when} {odd or ''}", all(x is not None for x in when.values()) and not odd)
     # one number, two contents: two computers with the keys of the owner (a laptop and a CI runner) each build the next version
     other = HOME + "-second"
-    shutil.rmtree(other, ignore_errors=True)
+    must("n3", "bash wipe.sh second")
     shutil.copytree(HOME, other)
     cut(("n1", "n3"), ("n2", "n3"))
     c = next_version(MAIN)
@@ -395,7 +394,7 @@ def t_split(rows):
     made = a[0] == 0 and b[0] == 0 and any("side two" in str(v) for v in got.values())
     rows.add("one version number with two contents, one on each side", "the servers agree in the end, or status names the difference",
              f"exits {a[0]}, {b[0]}; pages {got}; status: {line[-200:]}{'' if made else '; the case did not come about: ' + b[1].strip()[-200:]}", (len({str(v) for v in got.values()}) == 1 or "do not agree" in line) if made else "NOTE")
-    shutil.rmtree(other, ignore_errors=True)
+    must("n3", "bash wipe.sh second")
     d = next_version(MAIN)
     deploy(MAIN, d, "--proxy", "n2")
     when, _ = when_each(MAIN, f"mesh v{d}", NODES, 60)
@@ -592,7 +591,7 @@ def t_clock(rows):
     same = until(lambda: set(state(MAIN).values()) == {f"mesh v{v - 1}"}, 20)
     rows.add("a signed rollback with clocks 10 minutes apart", "all three go back", f"exit {code}: v{v - 1} on all after {same} s; {state(MAIN)}", same is not None and code == 0)
     for n in ("n1", "n3"):
-        must(n, f"rm -rf {DROPIN}; systemctl --user daemon-reload; systemctl --user restart {UNIT}")
+        must(n, f"bash wipe.sh clock; systemctl --user restart {UNIT}")
 
 
 def t_many(rows, count=200):

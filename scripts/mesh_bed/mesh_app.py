@@ -191,7 +191,7 @@ def words(s):
 
 def clean():
     for n in NODES:
-        on(n, f"systemctl --user stop {RUNNER} 2>/dev/null; systemctl --user reset-failed {RUNNER} 2>/dev/null; rm -rf ~/mesh-bed/run ~/mesh-bed/runs.log ~/mesh-bed/azrun ~/mesh-bed/app.py ~/mesh-bed/me")
+        on(n, f"systemctl --user stop {RUNNER} 2>/dev/null; systemctl --user reset-failed {RUNNER} 2>/dev/null; bash wipe.sh app")
     proxy.clean()
 
 
