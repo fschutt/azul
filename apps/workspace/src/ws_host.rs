@@ -88,6 +88,8 @@ pub(crate) fn next_of(out: Vec<Effect>) -> Next {
             Effect::OpenUrl(url) => next.open_urls.push(url),
             Effect::Copy(text) => next.copy.push(text),
             Effect::Say(line) => println!("{line}"),
+            // only a button opens a dialog
+            Effect::PickFolder => {}
         }
     }
     next

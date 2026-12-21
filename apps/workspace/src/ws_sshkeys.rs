@@ -234,7 +234,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: SshAnswer) -> Next {
                 }
                 Err(words) => entry.checks.push(Check::new("auth-key-classical", Level::Warn, words)),
             }
-            Next { save: true, jobs: Vec::new(), open_urls: Vec::new() }
+            Next { save: true, jobs: Vec::new(), open_urls: Vec::new(), copy: Vec::new() }
         }
         SshAnswer::Removed { server, result } => {
             match result {
@@ -246,7 +246,7 @@ pub(crate) fn apply(ws: &mut Ws, answer: SshAnswer) -> Next {
                 }
                 Err(words) => ws.notice = Some(words),
             }
-            Next { save: true, jobs: Vec::new(), open_urls: Vec::new() }
+            Next { save: true, jobs: Vec::new(), open_urls: Vec::new(), copy: Vec::new() }
         }
     }
 }

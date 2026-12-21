@@ -491,7 +491,7 @@ impl ListPuller<'_> {
 }
 
 #[cfg(feature = "install")]
-pub use owner::{build, publish, saved, Published};
+pub use owner::{build, publish, publish_now, saved, Published};
 
 #[cfg(feature = "install")]
 mod owner {
@@ -573,6 +573,16 @@ mod owner {
             line.push('\n');
             line
         }
+    }
+
+    /// [`publish`] for a program that calls it in its own process: names are looked up by the system, the time and the random
+    /// source are the ones of this computer.
+    ///
+    /// # Errors
+    ///
+    /// As [`publish`].
+    pub fn publish_now(ssh: &dyn SshTransport, home: &Home, network: &Network) -> Result<Published, Failure> {
+        publish(ssh, home, network, crate::mesh::system_resolve, crate::clock::now(), &mut azul_crypto::rng::OsRng, &mut std::io::sink())
     }
 
     /// Signs the list of `network` with the control key of this computer, keeps it in `lists/NETWORK.txt` and gives it to every server of

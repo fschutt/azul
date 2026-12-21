@@ -105,6 +105,13 @@ impl Part {
     }
 }
 
+/// What this program can speak to a server of. A release says with the line `needs-client N` which level the program that
+/// updates a server to it must have: it rises when a server reads a record, a package or a list that an older command line or an
+/// older AzWorkspace cannot write.
+///
+/// 1: the update with a rollback; the lines `peer-port` of the proxy list and of the records, `[relay]` in a package.
+pub const CLIENT_LEVEL: u32 = 1;
+
 /// The triples of the servers a release has programs for.
 pub static TRIPLES: [&str; 2] = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"];
 
@@ -117,10 +124,20 @@ pub struct Release {
     pub serial: u128,
     /// When the manifest was made, in seconds since 1970.
     pub issued: u64,
+    /// The least [`CLIENT_LEVEL`] of a program that brings a server to this release (0: any).
+    pub needs_client: u32,
+    /// The newest AzWorkspace that goes with the release, when the manifest names one (the line `azworkspace VERSION`).
+    pub workspace: Option<String>,
     files: Vec<(Part, &'static str, Listed)>,
 }
 
 impl Release {
+    /// Whether this program is too old to bring a server to the release.
+    #[must_use]
+    pub fn needs_newer(&self) -> bool {
+        self.needs_client > CLIENT_LEVEL
+    }
+
     /// The file of `part` for a server of `triple`, when the release has one.
     #[must_use]
     pub fn file(&self, part: Part, triple: &str) -> Option<&Listed> {
@@ -272,6 +289,10 @@ pub fn parse_release(manifest: &str, now: u64) -> Result<Release, Failure> {
     let version = value_of(manifest, "version").filter(|text| !text.is_empty() && text.len() <= 80 && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))).ok_or_else(|| bad("the version line of the manifest is no version"))?;
     let serial = value_of(manifest, "serial").filter(|text| text.len() <= 20 && !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())).and_then(|text| text.parse::<u128>().ok()).ok_or_else(|| bad("the serial line of the manifest is no number"))?;
     let issued = value_of(manifest, "issued").and_then(|text| text.parse::<u64>().ok()).unwrap_or_default();
+    let plain = |text: &&str| !text.is_empty() && text.len() <= 80 && text.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b));
+    // a line that is there and no number is a level this program does not know: too high
+    let needs_client = value_of(manifest, "needs-client").map_or(0, |text| text.parse::<u32>().unwrap_or(u32::MAX));
+    let workspace = value_of(manifest, "azworkspace").filter(plain).map(str::to_string);
     let mut files = Vec::new();
     for part in [Part::Proxy, Part::Runner] {
         for triple in TRIPLES {
@@ -283,7 +304,7 @@ pub fn parse_release(manifest: &str, now: u64) -> Result<Release, Failure> {
             }
         }
     }
-    Ok(Release { version: version.to_string(), serial, issued, files })
+    Ok(Release { version: version.to_string(), serial, issued, needs_client, workspace, files })
 }
 
 /// The newest release of the source. The highest serial seen is kept beside the programs, and a manifest with a lower one is

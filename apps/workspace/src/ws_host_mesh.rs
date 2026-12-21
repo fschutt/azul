@@ -51,6 +51,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: MeshAct, out: &mut Vec<Effect>) {
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     let pre = Pre::of(ws);
     let shown = ws.view() == View::Runners;
+    let updated = matches!(answer.what, ws_mesh::What::Updated(_)).then_some(answer.result.is_ok());
     let cmds = {
         let f = facts!(ws, pre, shown);
         let sheet = match &ws.sheet {
@@ -61,6 +62,9 @@ pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
     };
     let mut out = Vec::new();
     carry(ws, cmds, Sheet::Mesh, carry_out, &mut out);
+    if let Some(worked) = updated {
+        crate::ws_host_fleet::machine_done(ws, worked, &mut out);
+    }
     next_of(out)
 }
 

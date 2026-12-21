@@ -1,0 +1,128 @@
+//! The window as the host of the updates of the servers (`ws_fleet`, `ws_fleet_ui`): what it hands the screen, and what it
+//! does with what the screen asks.
+
+use azul::prelude::*;
+
+use crate::{
+    ws::{Sheet, Ws},
+    ws_actions::{work, Effect},
+    ws_fleet::{self, Answer, FleetAct, FleetSheet, Out},
+    ws_fleet_ui,
+    ws_host::{carry, facts, next_of, Pre},
+    ws_jobs::{Next, WsJob},
+    ws_lines::Line,
+    ws_mesh::MeshAct,
+    ws_nav::{Section, View},
+    Manager,
+};
+
+/// Shows the Servers view of the updates.
+pub(crate) fn open(ws: &mut Ws) {
+    open_view(ws, View::Fleet);
+}
+
+fn open_view(ws: &mut Ws, view: View) {
+    ws.open_section(Section::Updates);
+    ws.tab = ws.views().iter().position(|v| *v == view).unwrap_or(0);
+}
+
+fn carry_pressed(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
+    match asked {
+        Out::Job { busy, job } => work(ws, busy, WsJob::Fleet(Box::new(job)), out),
+        other => carry_answered(ws, other, out),
+    }
+}
+
+/// The same when an answer came back: the work that follows is counted by the one that handles the answer.
+fn carry_answered(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
+    match asked {
+        Out::Job { job, .. } => out.push(Effect::Job(Box::new(WsJob::Fleet(Box::new(job))))),
+        Out::PickFolder => out.push(Effect::PickFolder),
+        Out::OpenApps => open_view(ws, View::Apps),
+        Out::Machine(name) => {
+            let before = ws.running;
+            crate::ws_host_mesh::reduce(ws, MeshAct::Update(name), out);
+            // an answer's own work is counted by the one that handles it
+            ws.running = before;
+        }
+    }
+}
+
+/// What the buttons do.
+pub(crate) fn reduce(ws: &mut Ws, act: FleetAct, out: &mut Vec<Effect>) {
+    let pre = Pre::of(ws);
+    let shown = ws.view() == View::Fleet;
+    let cmds = {
+        let f = facts!(ws, pre, shown);
+        let sheet = match &ws.sheet {
+            Sheet::Fleet(sheet) => Some(sheet),
+            _ => None,
+        };
+        ws_fleet::update(&mut ws.fleet_ui, &mut ws.workspace, &f, &ws.mesh_ui.machines, sheet, act)
+    };
+    let machine = cmds.iter().any(|cmd| matches!(cmd, crate::screen::Cmd::Out(Out::Machine(_))));
+    carry(ws, cmds, Sheet::Fleet, carry_pressed, out);
+    if machine {
+        ws.running += 1;
+    }
+}
+
+/// Puts an answer into the window.
+pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
+    let pre = Pre::of(ws);
+    let cmds = {
+        let f = facts!(ws, pre, ws.view() == View::Fleet);
+        ws_fleet::apply(&mut ws.fleet_ui, &mut ws.workspace, &f, answer)
+    };
+    let mut out = Vec::new();
+    carry(ws, cmds, Sheet::Fleet, carry_answered, &mut out);
+    next_of(out)
+}
+
+/// A machine of azci was updated, or was not: the next one of "Update all" follows.
+pub(crate) fn machine_done(ws: &mut Ws, worked: bool, out: &mut Vec<Effect>) {
+    if let Some(cmd) = ws_fleet::machine_done(&mut ws.fleet_ui, worked) {
+        carry(ws, vec![cmd], Sheet::Fleet, carry_answered, out);
+    }
+}
+
+/// What the timer does by itself.
+pub(crate) fn due(ws: &Ws, now: u64) -> Option<FleetAct> {
+    let mut pre = Pre::of(ws);
+    pre.now = now;
+    let f = facts!(ws, pre, ws.view() == View::Fleet);
+    ws_fleet::due(&ws.fleet_ui, &ws.workspace, &f)
+}
+
+/// The lines of the servers that run an older program.
+pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
+    ws_fleet::lines(&ws.fleet_ui, &ws.workspace)
+}
+
+/// The page.
+pub(crate) fn page(m: &Manager, app: &RefAny) -> Dom {
+    let ws = &m.ws;
+    let pre = Pre::of(ws);
+    let f = facts!(ws, pre, true);
+    ws_fleet_ui::page(&ws.fleet_ui, &ws.mesh_ui, &ws.workspace, &f, app)
+}
+
+/// The title (a key) and the content of a sheet.
+pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &FleetSheet) -> (&'static str, Dom) {
+    let pre = Pre::of(ws);
+    let f = facts!(ws, pre, ws.view() == View::Fleet);
+    ws_fleet_ui::sheet(&ws.workspace, &f, app, sheet)
+}
+
+/// The answer of the folder dialog.
+pub(crate) extern "C" fn on_folder(mut data: RefAny, mut info: CallbackInfo, result: RefAny) -> Update {
+    let picked = azul::dialog::FileOpenResult::downcast(result).into_option().and_then(|picked| picked.path.into_option());
+    match picked {
+        Some(path) => crate::ws_actions::run(&mut data, &mut info, crate::ws_actions::Act::Fleet(FleetAct::Import(path.inner.as_str().to_string()))),
+        None => Update::DoNothing,
+    }
+}
+
+#[cfg(test)]
+#[path = "ws_host_fleet_test.rs"]
+mod ws_host_fleet_test;

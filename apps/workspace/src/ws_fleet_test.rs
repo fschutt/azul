@@ -1,0 +1,132 @@
+//! The updates of the servers with the stand-in of the core crate, without a window.
+
+use std::sync::Arc;
+
+use azworkspace_core::{fleet::Standing, fleet_fake::{FakeFleet, NEWEST, OLD}};
+
+use super::*;
+use crate::screen::Stage;
+
+/// A workspace that imported the folder with the two servers of the network `mesh`, and the stand-in `fleet`.
+fn imported(fleet: FakeFleet) -> (Stage, Workspace, FleetUi, Arc<FakeFleet>) {
+    let fleet = Arc::new(fleet);
+    let mut stage = Stage::new("");
+    stage.backends.fleet = fleet.clone();
+    let (mut model, mut st) = (Workspace::default(), FleetUi::default());
+    let cmds = press(&stage, &mut st, &mut model, FleetAct::Import("/old/home".to_string()));
+    assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Open(FleetSheet::Keys { files }) if files.len() == 2)));
+    (stage, model, st, fleet)
+}
+
+/// Presses a button and lets the work it starts run, with everything that follows from it.
+fn press(stage: &Stage, st: &mut FleetUi, model: &mut Workspace, act: FleetAct) -> Vec<Cmd> {
+    let mut cmds = update(st, model, &stage.facts(), &[], None, act);
+    let mut all = Vec::new();
+    while !cmds.is_empty() {
+        let mut next = Vec::new();
+        for cmd in cmds {
+            if let Cmd::Out(Out::Job { job, .. }) = cmd {
+                let mut said = Vec::new();
+                let answer = run(job, &mut |answer| said.push(answer));
+                for answer in said {
+                    assert!(is_progress(&answer));
+                    assert!(apply(st, model, &stage.facts(), answer).is_empty());
+                }
+                next.extend(apply(st, model, &stage.facts(), answer));
+            } else {
+                all.push(cmd);
+            }
+        }
+        cmds = next;
+    }
+    all
+}
+
+fn said(cmds: &[Cmd]) -> Option<&str> {
+    cmds.iter().rev().find_map(|cmd| match cmd {
+        Cmd::Notice(Some(words)) => Some(words.key.as_str()),
+        _ => None,
+    })
+}
+
+fn mesh(model: &Workspace) -> Id {
+    model.networks_of_kind(NetworkKind::Pages)[0].id.clone()
+}
+
+#[test]
+fn an_import_shows_both_servers_out_of_date_at_once() {
+    let (_, model, st, _) = imported(FakeFleet::new());
+    let count = tally(&st, &model, &mesh(&model));
+    assert_eq!(count, Tally { all: 2, outdated: 2, silent: 0, kept: 0 });
+    assert_eq!(st.release().map(|newest| newest.version.as_str()), Some(NEWEST));
+    let seen = st.seen["vps1"].as_ref().unwrap();
+    assert_eq!((seen.nodes[0].version.as_str(), seen.nodes[0].standing), (OLD, Standing::Outdated));
+    assert_eq!(lines(&st, &model).len(), 1);
+}
+
+#[test]
+fn update_all_brings_the_network_to_the_release_and_a_rollback_takes_it_back() {
+    let (stage, mut model, mut st, fleet) = imported(FakeFleet::new());
+    let cmds = press(&stage, &mut st, &mut model, FleetAct::Update(None));
+    assert_eq!(said(&cmds), Some("azworkspace-fleet-done"));
+    let id = mesh(&model);
+    assert_eq!(tally(&st, &model, &id), Tally { all: 2, outdated: 0, silent: 0, kept: 2 });
+    assert!(lines(&st, &model).is_empty() && !st.running());
+    let cmds = press(&stage, &mut st, &mut model, FleetAct::Back(id.clone()));
+    assert_eq!(said(&cmds), Some("azworkspace-fleet-back-done"));
+    assert_eq!(tally(&st, &model, &id).outdated, 2);
+    assert_eq!(fleet.calls(), ["import /old/home", "update vps1 vps2", "back vps1 vps2"]);
+}
+
+#[test]
+fn a_failure_on_the_second_server_leaves_the_version_of_before_everywhere_and_holds_the_release() {
+    let (stage, mut model, mut st, _) = imported(FakeFleet::new().breaking("vps2"));
+    let id = mesh(&model);
+    press(&stage, &mut st, &mut model, FleetAct::Auto { network: id.clone(), on: true });
+    let cmds = press(&stage, &mut st, &mut model, FleetAct::Update(Some(id.clone())));
+    assert_eq!(said(&cmds), Some("azworkspace-fleet-stopped"));
+    let run = st.run.clone().unwrap();
+    assert_eq!(run.steps["vps1"], Step::TakenBack);
+    assert!(matches!(run.steps["vps2"], Step::RolledBack(_)));
+    assert_eq!(tally(&st, &model, &id).outdated, 2);
+    // the switch is on, and the release that failed is not tried again by itself
+    assert_eq!(due(&st, &model, &stage.facts()), None);
+}
+
+#[test]
+fn a_network_with_the_switch_on_updates_by_itself_and_one_without_does_not() {
+    let (stage, mut model, mut st, _) = imported(FakeFleet::new());
+    let id = mesh(&model);
+    assert_eq!(due(&st, &model, &stage.facts()), None);
+    press(&stage, &mut st, &mut model, FleetAct::Auto { network: id.clone(), on: true });
+    assert_eq!(due(&st, &model, &stage.facts()), Some(FleetAct::Update(Some(id))));
+    st.looked_at = 0;
+    assert_eq!(due(&st, &model, &stage.facts()), Some(FleetAct::Look), "the hour is over");
+}
+
+#[test]
+fn a_release_that_needs_a_newer_app_is_never_rolled_out() {
+    let (stage, mut model, mut st, fleet) = imported(FakeFleet::new().needing_newer());
+    let id = mesh(&model);
+    press(&stage, &mut st, &mut model, FleetAct::Auto { network: id.clone(), on: true });
+    assert_eq!(due(&st, &model, &stage.facts()), None);
+    let cmds = press(&stage, &mut st, &mut model, FleetAct::Update(None));
+    assert_eq!(said(&cmds), Some("azworkspace-fleet-needs-newer"));
+    assert_eq!(st.newer_app(), Some("9.0.0"));
+    assert_eq!(fleet.calls(), ["import /old/home"]);
+}
+
+#[test]
+fn without_a_release_nothing_is_called_current_or_old() {
+    let (_, model, st, _) = imported(FakeFleet::new().without_release());
+    assert_eq!(st.newest.as_ref().unwrap().as_ref().unwrap_err().key, "azworkspace-fleet-no-release");
+    assert_eq!(tally(&st, &model, &mesh(&model)).outdated, 0);
+}
+
+#[test]
+fn the_machines_of_azci_follow_one_after_the_other_and_stop_at_a_failure() {
+    let mut st = FleetUi { machines: vec!["b".to_string(), "c".to_string()], ..FleetUi::default() };
+    assert!(matches!(machine_done(&mut st, true), Some(Cmd::Out(Out::Machine(name))) if name == "b"));
+    assert!(machine_done(&mut st, false).is_none());
+    assert!(st.machines.is_empty());
+}

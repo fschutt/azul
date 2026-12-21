@@ -19,7 +19,7 @@ use azdrive_cli::tools::{
 };
 use azlin_sdt::{text::hex, Suite};
 use azrun::unit::Names;
-use azul_crypto::Rng;
+use azul_crypto::{rng::OsRng, Rng};
 use azworkspace_core::{
     ssh::{Output, SshTransport},
     stalwart_plan::{sh_quote, values},
@@ -350,6 +350,9 @@ fn note_version(home: &Home, name: &str, remote: &Remote<'_>, instance: &Instanc
 ///
 /// A failure of the connection, of the release, or of the copy. Once the programs are on the server the answer is an [`Outcome`].
 pub fn upgrade(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, release: &Release, name: &str, rng: &mut dyn Rng) -> Result<Outcome, Failure> {
+    if release.needs_newer() {
+        return Err(Failure::new(exit::REFUSED, "needs-newer", format!("the release {} needs a newer azproxy on this computer: update this program first", release.version)));
+    }
     let record = home.record(name)?;
     let instance = record.server()?;
     let remote = sign_in(ssh, home, &record)?;
@@ -410,6 +413,15 @@ fn settled(remote: &Remote<'_>, instance: &Instance, stage: &str) -> Option<Seen
 /// # Errors
 ///
 /// A failure of the connection; (2, `nothing-kept`) when the server keeps no program.
+pub fn roll_back_now(ssh: &dyn SshTransport, home: &Home, name: &str) -> Result<Outcome, Failure> {
+    roll_back(ssh, home, name, &mut OsRng)
+}
+
+/// [`roll_back_now`] with the random source handed in.
+///
+/// # Errors
+///
+/// As [`roll_back_now`].
 pub fn roll_back(ssh: &dyn SshTransport, home: &Home, name: &str, rng: &mut dyn Rng) -> Result<Outcome, Failure> {
     let record = home.record(name)?;
     let instance = record.server()?;
@@ -547,18 +559,17 @@ pub struct Fleet<'a> {
     pub home: &'a Home,
     pub source: &'a ServerSource,
     pub release: &'a Release,
-    pub rng: &'a mut dyn Rng,
     /// How long the first server runs before its second look.
     pub wait: Duration,
 }
 
 impl Hands for Fleet<'_> {
     fn upgrade(&mut self, name: &str) -> Result<Outcome, Failure> {
-        upgrade(self.ssh, self.home, self.source, self.release, name, self.rng)
+        upgrade(self.ssh, self.home, self.source, self.release, name, &mut OsRng)
     }
 
     fn back(&mut self, name: &str) -> Result<Outcome, Failure> {
-        roll_back(self.ssh, self.home, name, self.rng)
+        roll_back(self.ssh, self.home, name, &mut OsRng)
     }
 
     fn watch(&mut self, name: &str) -> Result<Option<Why>, Failure> {

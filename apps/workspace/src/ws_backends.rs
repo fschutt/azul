@@ -15,6 +15,8 @@ use azworkspace_core::{
     connect_fake::FakeConnect,
     databases_backend::{AuditFormat, AuditSummary, AuditVerify, BindPlan, DatabasesBackend, DatabasesError, DbDelivery, DbHealth, StatementRow},
     databases_backend_fake::FakeDatabases,
+    fleet::FleetBackend,
+    fleet_fake::FakeFleet,
     installs::{InstallBackend, InstallError, InstallPlan, InstallStage, Installed},
     installs_fake::FakeInstall,
     mesh::{Found, JoinRequest, Machine, MeshBackend, MeshError},
@@ -29,7 +31,7 @@ use azworkspace_core::{
 
 use azul_storage::keyring::KeyringStore;
 
-use crate::{ws::Ws, ws_connect_real::AzproxyConnect, ws_databases_real::AzproxyDatabases, ws_install_real::AzproxyInstall, ws_keyssh::KeySsh, ws_mesh_real::AzciMesh, ws_pages_real::AzproxyPages};
+use crate::{ws::Ws, ws_connect_real::AzproxyConnect, ws_databases_real::AzproxyDatabases, ws_fleet_real::AzproxyFleet, ws_install_real::AzproxyInstall, ws_keyssh::KeySsh, ws_mesh_real::AzciMesh, ws_pages_real::AzproxyPages};
 
 /// The handles of a window.
 #[derive(Clone)]
@@ -41,6 +43,8 @@ pub(crate) struct Backends {
     pub(crate) connect: Arc<dyn ConnectBackend>,
     /// SQL relay of databases: bind, secret rotation, health check, statements, audit log.
     pub(crate) databases: Arc<dyn DatabasesBackend>,
+    /// The updates of the servers, and taking over what is there.
+    pub(crate) fleet: Arc<dyn FleetBackend>,
 }
 
 impl Backends {
@@ -55,6 +59,7 @@ impl Backends {
             mesh: Arc::new(AzciMesh::of_this_computer(Some(keyring.clone()))),
             connect: Arc::new(azproxy()),
             databases: Arc::new(AzproxyDatabases::new(azproxy())),
+            fleet: Arc::new(AzproxyFleet::of_this_computer(owner_keyring.clone(), ssh.clone())),
             install: Arc::new(AzproxyInstall::of_this_computer(Some(keyring), Some(owner_keyring.clone()))),
         }
     }
@@ -62,12 +67,12 @@ impl Backends {
     /// A run whose programs are all missing: every call answers `NotBuilt` (the tests of the words of the screens).
     #[cfg(test)]
     pub(crate) fn unbuilt() -> Backends {
-        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(AzproxyConnect::of_this_computer()), databases: Arc::new(Unbuilt) }
+        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(AzproxyConnect::of_this_computer()), databases: Arc::new(Unbuilt), fleet: Arc::new(FakeFleet::new().without_release()) }
     }
 
     /// The stand-ins: empty machines at the time `now`, a mesh with a few machines and one request, an install that works.
     pub(crate) fn sample(now: u64) -> Backends {
-        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()), databases: Arc::new(FakeDatabases::sample(now)) }
+        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()), databases: Arc::new(FakeDatabases::sample(now)), fleet: Arc::new(FakeFleet::new()) }
     }
 }
 

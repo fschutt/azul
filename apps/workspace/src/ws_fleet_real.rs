@@ -1,0 +1,258 @@
+//! The real seam of the updates of the servers: `azproxy::fleet`, `azproxy::upgrade` and `azproxy::home_import` in this
+//! process, on azproxy's own home and with the keyring of its keys. The release is the signed manifest that the install
+//! scripts read. Every call blocks: only a job makes it.
+
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use azproxy::{
+    Failure, Network,
+    fleet::{self, Address, Owner, Seen, Standing as Stands},
+    home::Home,
+    home_import,
+    server_program::{newest, Part, Release, ServerSource, DEFAULT_SOURCE, RELEASE_KEY, SOURCE_VARIABLE},
+    upgrade::{self, Fleet, Step as Went, Why, CANARY_WAIT},
+};
+use azul_storage::keyring::KeyringStore;
+use azworkspace_core::{
+    fleet::{FleetBackend, FleetError, Newest, Node, NodeSeen, Reach, ServerSeen, Standing, Step, TakeOver, Taken, TakenNetwork},
+    ssh::{pinned_fingerprints, SshTransport},
+    words::Words,
+};
+
+use crate::ws_connect_real::AzproxyConnect;
+
+/// The most proxies that are asked in one look (a network has at most 15).
+const LOOK_MOST: usize = 64;
+
+/// The servers of azproxy's home.
+pub(crate) struct AzproxyFleet {
+    home: Option<PathBuf>,
+    owner_keyring: Arc<dyn KeyringStore>,
+    ssh: Arc<dyn SshTransport>,
+    /// Where the release comes from, and its key; none: the source and the key of this build.
+    source: Option<(String, String)>,
+    /// How long the first server runs before the others follow.
+    wait: Duration,
+}
+
+/// The words of a failure of azproxy.
+fn error_of(failure: &Failure) -> FleetError {
+    let words = |key: &str| FleetError::Refused(Words::new(key));
+    match failure.code.as_str() {
+        "ssh-unreachable" => FleetError::Unreachable,
+        "source-unreachable" => FleetError::NoRelease,
+        "no-release-key" => FleetError::NoKey,
+        "needs-newer" => FleetError::NeedsNewer,
+        "host-key-changed" | "host-key-mismatch" => words("azworkspace-program-host-key-changed"),
+        "host-key-unconfirmed" => words("azworkspace-fleet-host-key"),
+        "ssh-denied" => words("azworkspace-fleet-denied"),
+        "owner-key-twice" | "control-key-twice" => words("azworkspace-fleet-other-key"),
+        "no-home" => words("azworkspace-fleet-no-home"),
+        "name-taken" => words("azworkspace-fleet-name-taken"),
+        "keyring-denied" | "keyring-closed" | "keyring-unavailable" => words("azworkspace-connect-no-keychain"),
+        _ => FleetError::Failed(failure.message.chars().take(300).collect()),
+    }
+}
+
+fn why_words(why: &Why) -> Words {
+    match why {
+        Why::Service(name) => Words::new("azworkspace-fleet-why-service").arg("service", name),
+        Why::Site(name) => Words::new("azworkspace-fleet-why-site").arg("site", name),
+        Why::Other(_) => Words::new("azworkspace-fleet-why-other"),
+    }
+}
+
+/// A step of azproxy as the window shows it.
+fn step_of(step: &Went) -> Step {
+    match step {
+        Went::Updating => Step::Updating,
+        Went::Watching => Step::Watching,
+        Went::Updated => Step::Updated,
+        Went::Current => Step::Current,
+        Went::RolledBack(why) => Step::RolledBack(why_words(why)),
+        Went::TakenBack => Step::TakenBack,
+        Went::Failed(_) => Step::Failed,
+        Went::Broken(why) => Step::Broken(why_words(why)),
+        Went::Skipped => Step::Skipped,
+    }
+}
+
+/// What a server said, against the release (none: it could not be read).
+fn seen_of(seen: &Seen, release: Option<&Release>) -> ServerSeen {
+    let plain = |text: &str, bin: &str| text.strip_prefix(bin).unwrap_or(text).trim().chars().take(60).collect::<String>();
+    let standing = |part: Part| match release.map(|release| seen.standing(part, release)) {
+        Some(Stands::Current) => Standing::Current,
+        Some(Stands::Outdated) => Standing::Outdated,
+        _ => Standing::Unknown,
+    };
+    let mut nodes = Vec::new();
+    for (node, part, running) in [(Node::Azproxy, Some(Part::Proxy), &seen.azproxy), (Node::Azrun, Some(Part::Runner), &seen.azrun), (Node::Azci, None, &seen.azci)] {
+        if let Some(running) = running {
+            nodes.push(NodeSeen { node, version: plain(&running.version, node.bin()), standing: part.map_or(Standing::Unknown, standing), active: running.active });
+        }
+    }
+    let kept = [&seen.azproxy, &seen.azrun].into_iter().flatten().find_map(|running| running.kept.as_deref()).map(|text| plain(text, "azproxy"));
+    ServerSeen { nodes, kept, lists: seen.lists.clone(), sites: seen.sites.len() }
+}
+
+impl AzproxyFleet {
+    /// azproxy's home as its command line finds it, its keyring, and the way to the servers. Reads the environment only.
+    pub(crate) fn of_this_computer(owner_keyring: Arc<dyn KeyringStore>, ssh: Arc<dyn SshTransport>) -> AzproxyFleet {
+        AzproxyFleet { home: AzproxyConnect::of_this_computer().home().map(|home| home.dir().to_path_buf()), owner_keyring, ssh, source: None, wait: CANARY_WAIT }
+    }
+
+    /// A home, a source and its release key of a test; the first server is watched for no time.
+    #[cfg(test)]
+    pub(crate) fn at(home: PathBuf, owner_keyring: Arc<dyn KeyringStore>, ssh: Arc<dyn SshTransport>, source: (String, String)) -> AzproxyFleet {
+        AzproxyFleet { home: Some(home), owner_keyring, ssh, source: Some(source), wait: Duration::ZERO }
+    }
+
+    fn keychain(&self) -> azproxy::keychain::Keychain {
+        azproxy::keychain::Keychain::in_keyring(self.owner_keyring.clone())
+    }
+
+    fn home(&self) -> Result<Home, FleetError> {
+        let dir = self.home.clone().ok_or_else(|| FleetError::Failed("azproxy has no home folder".to_string()))?;
+        Ok(Home::new(dir).with_keychain(self.keychain()).with_program(&format!("AzWorkspace {}", env!("CARGO_PKG_VERSION"))))
+    }
+
+    fn source(&self, home: &Home) -> ServerSource {
+        let (base, release) = match &self.source {
+            Some((base, key)) => (base.clone(), Some(key.clone())),
+            None => (std::env::var(SOURCE_VARIABLE).ok().filter(|base| !base.is_empty()).unwrap_or_else(|| DEFAULT_SOURCE.to_string()), RELEASE_KEY.map(str::to_string)),
+        };
+        ServerSource { base, cache: home.programs_dir(), release, now: azproxy::clock::now() }
+    }
+
+    /// The proxies of the servers that were taken over, for the window.
+    fn taken(&self, home: &Home, record: &azproxy::home::ProxyRecord) -> Taken {
+        let host = record.login.split_once('@').map_or("", |(_, host)| host);
+        Taken {
+            name: record.name.clone(),
+            login: record.login.clone(),
+            ssh_port: record.ssh_port,
+            key: record.key.display().to_string(),
+            host_key: pinned_fingerprints(&home.known_hosts(), host, record.ssh_port).into_iter().next(),
+            version: record.version.replace('_', " "),
+        }
+    }
+}
+
+impl FleetBackend for AzproxyFleet {
+    fn is_sample(&self) -> bool {
+        false
+    }
+
+    fn newest(&self) -> Result<Newest, FleetError> {
+        let release = newest(&self.source(&self.home()?)).map_err(|failure| error_of(&failure))?;
+        Ok(Newest { version: release.version, serial: release.serial.to_string(), needs_newer: release.needs_newer(), workspace: release.workspace })
+    }
+
+    fn look(&self, proxies: &[String]) -> Vec<(String, Result<ServerSeen, FleetError>)> {
+        let home = match self.home() {
+            Ok(home) => home,
+            Err(error) => return proxies.iter().map(|name| (name.clone(), Err(error.clone()))).collect(),
+        };
+        let release = newest(&self.source(&home)).ok();
+        std::thread::scope(|scope| {
+            let asked: Vec<_> = proxies.iter().take(LOOK_MOST).map(|name| (name, scope.spawn(|| fleet::look(self.ssh.as_ref(), &home, name)))).collect();
+            asked
+                .into_iter()
+                .map(|(name, answer)| {
+                    let answer = match answer.join() {
+                        Ok(Ok(seen)) => Ok(seen_of(&seen, release.as_ref())),
+                        Ok(Err(failure)) => Err(error_of(&failure)),
+                        Err(_) => Err(FleetError::Unreachable),
+                    };
+                    (name.clone(), answer)
+                })
+                .collect()
+        })
+    }
+
+    fn update(&self, proxies: &[String], on: &mut dyn FnMut(&str, &Step)) -> Result<Vec<(String, Step)>, FleetError> {
+        let home = self.home()?;
+        let source = self.source(&home);
+        let release = newest(&source).map_err(|failure| error_of(&failure))?;
+        if release.needs_newer() {
+            return Err(FleetError::NeedsNewer);
+        }
+        let mut hands = Fleet { ssh: self.ssh.as_ref(), home: &home, source: &source, release: &release, wait: self.wait };
+        let done = upgrade::rollout(&mut hands, proxies, &mut |name, step| on(name, &step_of(step)));
+        Ok(done.servers.iter().map(|(name, step)| (name.clone(), step_of(step))).collect())
+    }
+
+    fn roll_back(&self, proxies: &[String], on: &mut dyn FnMut(&str, &Step)) -> Vec<(String, Step)> {
+        let Ok(home) = self.home() else { return proxies.iter().map(|name| (name.clone(), Step::Failed)).collect() };
+        proxies
+            .iter()
+            .map(|name| {
+                on(name, &Step::Updating);
+                let step = match upgrade::roll_back_now(self.ssh.as_ref(), &home, name) {
+                    Ok(upgrade::Outcome::Done(_)) => Step::TakenBack,
+                    Ok(upgrade::Outcome::Unchanged) => Step::Current,
+                    Ok(upgrade::Outcome::RolledBack { why, .. }) => Step::RolledBack(why_words(&why)),
+                    Ok(upgrade::Outcome::Broken { why }) => Step::Broken(why_words(&why)),
+                    Err(failure) if failure.code == "nothing-kept" => Step::Current,
+                    Err(_) => Step::Failed,
+                };
+                on(name, &step);
+                (name.clone(), step)
+            })
+            .collect()
+    }
+
+    fn adopt(&self, server: &Reach) -> Result<TakeOver, FleetError> {
+        let home = self.home()?;
+        let address = Address { login: server.login.clone(), ssh_port: server.ssh_port, key: PathBuf::from(&server.key), host_key: server.host_key.clone() };
+        let failed = |failure: &Failure| error_of(failure);
+        let found = fleet::find(self.ssh.as_ref(), &home, &address).map_err(|failure| failed(&failure))?;
+        let mut over = TakeOver { azci: found.azci, ..TakeOver::default() };
+        for instance in &found.proxies {
+            let adopted = fleet::adopt(self.ssh.as_ref(), &home, &address, instance, Some(&server.name)).map_err(|failure| failed(&failure))?;
+            over.other_owner |= adopted.owner == Owner::Other;
+            over.proxies.push(self.taken(&home, &adopted.record));
+            for list in &adopted.networks {
+                let known: Vec<String> = list.members.iter().filter(|member| home.record(&member.name).is_ok_and(|record| azproxy::records::fingerprint(&record.bridge_public) == member.id)).map(|member| member.name.clone()).collect();
+                over.others.extend(list.members.iter().filter(|member| !known.contains(&member.name)).filter_map(|member| Some((member.name.clone(), member.addresses.first()?.to_string()))));
+                // the network of azproxy's home: made, or with one member more
+                let mut network = home.network(&list.network).unwrap_or(Network { name: list.network.clone(), epoch: 0, members: Vec::new() });
+                network.members.extend(known.iter().filter(|name| !network.members.contains(name)).cloned().collect::<Vec<_>>());
+                home.save_network(&network).map_err(|failure| failed(&failure))?;
+                over.networks.push(TakenNetwork { name: list.network.clone(), members: network.members });
+            }
+        }
+        over.others.sort();
+        over.others.dedup();
+        Ok(over)
+    }
+
+    fn import(&self, folder: &str) -> Result<TakeOver, FleetError> {
+        let home = self.home()?;
+        let done = home_import::import(&PathBuf::from(folder), &home, &self.keychain()).map_err(|failure| error_of(&failure))?;
+        Ok(TakeOver {
+            proxies: done.proxies.iter().map(|record| self.taken(&home, record)).collect(),
+            networks: done.networks.into_iter().map(|network| TakenNetwork { name: network.name, members: network.members }).collect(),
+            key_files: done.key_files.iter().map(|file| file.display().to_string()).collect(),
+            ..TakeOver::default()
+        })
+    }
+
+    fn delete_key_files(&self, files: &[String]) -> Result<(), FleetError> {
+        let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+        home_import::delete_key_files(&files, &self.keychain()).map_err(|failure| error_of(&failure))
+    }
+
+    fn publish_list(&self, network: &str) -> Result<(u64, Vec<String>), FleetError> {
+        let home = self.home()?;
+        let found = home.network(network).map_err(|failure| error_of(&failure))?;
+        // a list signed with a key that was made just now is taken by no server: there must be one
+        home.control_keys(false).map_err(|failure| error_of(&failure))?;
+        let done = azproxy::proxylist::publish_now(self.ssh.as_ref(), &home, &found).map_err(|failure| error_of(&failure))?;
+        Ok((done.list.serial, done.failed.into_iter().map(|(name, _)| name).collect()))
+    }
+}
+
+#[cfg(test)]
+#[path = "ws_fleet_real_test.rs"]
+mod ws_fleet_real_test;

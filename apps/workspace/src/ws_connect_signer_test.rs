@@ -73,7 +73,7 @@ fn pump(ws: &mut Ws, cmds: Vec<ws_connect::Cmd>, run: &mut Run) {
             signer: ws.services.signer.clone(),
             limits: ws.limits.clone(),
         };
-        let answer = ws_connect::run(Job { work, world });
+        let answer = ws_connect::run(Job { work, world, flow: 0 });
         let pre = crate::ws_host::Pre::of(ws);
         let next = {
             let f = crate::ws_host::facts!(ws, pre, false);
