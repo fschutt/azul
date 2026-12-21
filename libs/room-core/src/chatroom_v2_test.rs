@@ -851,7 +851,7 @@ fn a_room_reads_from_the_one_request_what_it_reads_alone() {
 
     // No entry is no news. An entry that cannot be read makes the room ask for itself. A room that has ended is closed.
     assert_eq!(ben.room.on_watched(&ben.me, 200, None, service.now), Changes::default());
-    assert!(ben.room.next_call(&ben.me, service.now, WATCHED).is_none());
+    assert_eq!(ben.room.next_call(&ben.me, service.now, WATCHED).map(|c| c.what), None);
     ben.room.on_watched(&ben.me, 200, Some(json!({ "room": 5 })), service.now);
     assert_eq!(ben.room.next_call(&ben.me, service.now, WATCHED).unwrap().what, CallKind::Sync);
     ben.room.on_watched(&ben.me, 404, None, service.now);
@@ -931,8 +931,8 @@ fn a_connection_that_dies_in_the_middle_loses_nothing() {
     let sent = ada.room.send(&ada.me, "are you there", service.now).unwrap();
     assert_eq!(ada.room.peer_records(&ada.me).len(), 1);
     let start = service.now;
-    assert!(ada.room.next_call(&ada.me, start, WATCHED).is_none());
-    assert!(ada.room.next_call(&ada.me, start + crate::delivery::CONFIRM_MS - 1, WATCHED).is_none());
+    assert_eq!(ada.room.next_call(&ada.me, start, WATCHED).map(|c| c.what), None);
+    assert_eq!(ada.room.next_call(&ada.me, start + crate::delivery::CONFIRM_MS - 1, WATCHED).map(|c| c.what), None);
     assert!(ada.room.is_sending(&sent), "a crash now keeps it as unsent");
     service.now = start + crate::delivery::CONFIRM_MS;
     let call = ada.room.next_call(&ada.me, service.now, WATCHED).unwrap();
