@@ -998,6 +998,36 @@ fn each_secret_goes_its_own_way_and_one_that_a_person_set_goes_nowhere() {
     assert_eq!(a.hub().status()["problems"], serde_json::json!([]));
 }
 
+/// The servers of a network are updated one after the other: a later azproxy asks for a later form and gets the one that this version has.
+#[test]
+fn a_question_for_a_later_form_of_the_report_is_answered_with_form_1() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    let ask = |question: &str| a.hub().peers()[0].ask(a.hub().key(), question, 128 * 1024, Duration::from_secs(10)).unwrap();
+    for question in ["health", "health 1", "health 2", "health 3 zstd brief"] {
+        let (word, body) = ask(question);
+        assert_eq!((word.as_str(), String::from_utf8_lossy(&body).lines().next()), ("ok", Some("azproxy-health 1")), "{question}");
+    }
+    assert_eq!(ask("health later").0, "unknown");
+}
+
+/// `b` has a later azproxy and says something of the secret that `a` cannot read: `a` makes none, and the one that `a` made does not go.
+#[test]
+fn a_secret_of_which_nobody_knows_what_is_said_is_neither_made_nor_taken_away() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    let made = Secret { name: "APP_SECRET".to_string(), value: "of-a".to_string(), made: 1_700_000_000 };
+    made.keep(a.store.root(), HOST).unwrap();
+    start(&mut [&mut a, &mut b]);
+    let later = format!("azproxy-health 1\nversion 0.9.0\nrunner 0.9.0\nboot 7\ncores 8\nrunning 0\nsite {HOST} 1 0000000000000000 ready 4 0 - 0 APP_SECRET:sealed:9,MAIL_PASSWORD:sealed:9\n");
+    a.hub().peers()[0].take(super::health::Report::parse(&later).unwrap());
+    a.hub().settle_secrets();
+    assert_eq!(a.hub().held_secrets(HOST), [made]);
+    assert_eq!(a.hub().missing_secret(HOST, "MAIL_PASSWORD"), Missing::Wait);
+    assert!(super::secrets::elsewhere(a.store.root(), HOST, "MAIL_PASSWORD").is_none(), "nobody said that a person set it");
+}
+
 #[test]
 fn a_secret_that_a_person_set_is_made_up_nowhere_also_while_its_server_is_away() {
     let dir = TempDir::new("peers");

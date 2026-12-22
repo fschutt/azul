@@ -11,8 +11,10 @@ use super::{
 };
 use crate::store::valid_site_name;
 
-/// The first line of a report.
+/// The first line of a report: its name and its form.
 pub static HEADER: &str = "azproxy-health 1";
+/// The highest form of a report that this version writes and reads.
+pub const FORM: u32 = 1;
 /// The most lines of a report that are read.
 const MOST_LINES: usize = 4096;
 /// The last line of a report that has no room for more.
@@ -75,6 +77,17 @@ pub struct SiteLine {
     pub writes: u64,
     /// The secrets of the app that the server has, all but the ones of a database.
     pub secrets: Vec<Told>,
+    /// The names of those of which it says something that this version cannot read ([`SiteLine::is_unclear`]).
+    pub odd_secrets: Vec<String>,
+}
+
+impl SiteLine {
+    /// Whether the server says something of the secret `name` that this version cannot read. It may have made it, or a person may have set it, so
+    /// nobody makes another one meanwhile, and none that is here goes because of it.
+    #[must_use]
+    pub fn is_unclear(&self, name: &str) -> bool {
+        self.odd_secrets.iter().any(|odd| odd.is_empty() || odd == name)
+    }
 }
 
 /// What a server says about itself.
@@ -98,6 +111,28 @@ pub struct Report {
     pub sites: Vec<SiteLine>,
     /// The text ended before all of it was said.
     pub cut: bool,
+}
+
+/// The form in which a server is told how this one stands, by the words after `health` in its question: none, from a version that knows form 1
+/// alone, or the highest form it knows, and whatever a later version says after that. It gets the highest form that both know, and the first
+/// line of the report says which one came. `None` for words that are no such question.
+#[must_use]
+pub fn form_for(words: &[&str]) -> Option<u32> {
+    let Some(highest) = words.first() else { return Some(1) };
+    highest.parse::<u32>().ok().filter(|highest| *highest >= 1).map(|highest| highest.min(FORM))
+}
+
+/// What a report says of the secrets of an app, and the names of those of which it says something that this version cannot read. A word that
+/// begins with no name either is there as an empty name: it may be about any secret.
+fn secrets_of(told: &str) -> (Vec<Told>, Vec<String>) {
+    let (mut known, mut odd) = (Vec::new(), Vec::new());
+    for word in told.split(',').take(secrets::MOST).filter(|_| told != "-") {
+        match Told::parse(word) {
+            Some(told) => known.push(told),
+            None => odd.push(secrets::name_in(word).unwrap_or_default().to_string()),
+        }
+    }
+    (known, odd)
 }
 
 fn plain(word: &str) -> bool {
@@ -145,7 +180,9 @@ impl Report {
         text
     }
 
-    /// Reads a report. Words after the ones this version knows are left alone, so a newer server can say more.
+    /// Reads a report. Words after the ones this version knows are left alone, so a newer server can say more. A word in a place that has fixed
+    /// words, and that is none of them, costs this place and not the report: an app that nobody can say is ready is not ready, and of files that
+    /// nobody can say are there nobody says that there are none.
     #[must_use]
     pub fn parse(text: &str) -> Option<Report> {
         let mut lines = text.lines().take(MOST_LINES);
@@ -168,17 +205,21 @@ impl Report {
                     None => drop(report.odd_seats.insert((*host).to_string())),
                 },
                 ["cut"] => report.cut = true,
-                ["site", host, version, root, app, places, running, need, writes, told, ..] => report.sites.push(SiteLine {
-                    host: valid_site_name(host).then(|| (*host).to_string())?,
-                    version: version.parse().ok()?,
-                    root: unhex::<8>(root)?,
-                    app: App::of(app)?,
-                    places: places.parse().ok()?,
-                    running: running.parse().ok()?,
-                    need: Need::of(need)?,
-                    writes: writes.parse().ok()?,
-                    secrets: if *told == "-" { Vec::new() } else { told.split(',').take(secrets::MOST).map(Told::parse).collect::<Option<Vec<_>>>()? },
-                }),
+                ["site", host, version, root, app, places, running, need, writes, told, ..] => {
+                    let (secrets, odd_secrets) = secrets_of(told);
+                    report.sites.push(SiteLine {
+                        host: valid_site_name(host).then(|| (*host).to_string())?,
+                        version: version.parse().ok()?,
+                        root: unhex::<8>(root)?,
+                        app: App::of(app).unwrap_or(App::Starting),
+                        places: places.parse().ok()?,
+                        running: running.parse().ok()?,
+                        need: Need::of(need).unwrap_or(Need::Unknown),
+                        writes: writes.parse().ok()?,
+                        secrets,
+                        odd_secrets,
+                    });
+                }
                 _ => {}
             }
         }
