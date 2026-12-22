@@ -106,6 +106,7 @@ tested: azlin-azrun           # app_tests (its lib and its program; no libazul)
 tested: azlin-credits         # app_tests (amounts and limits of the ledger, the wire of the token server)
 tested: azlin-importer        # app_tests (export files of other services: reading, preview, import, undo, report; the feature ui compiles with the six apps that open its window)
 tested: azlin-keyfind         # app_tests
+tested: azlin-dns             # app_tests (this computer's DNS: whom it asks, how an answer is read; Windows and Android compile only)
 tested: azlin-lookalike       # app_tests (look-alike domains: the tricks, and the honest names that stay silent)
 tested: azlin-mesh-requests   # app_tests (the folder of the requests to join)
 tested: azlin-qr-read         # app_tests (codes through a camera's eyes, and pictures made to freeze or end the reader)

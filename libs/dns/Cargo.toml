@@ -1,0 +1,30 @@
+[package]
+name = "azlin-dns"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    One question to the DNS of this computer: the TXT records at a name, asked of the servers the system uses, with the
+    system's own means (resolv.conf, DnsQuery_W, android_res_nquery). Never a public service of our choice: who is asked
+    learns whose mail arrives here. Where the system gives no way, there is no answer.
+"""
+publish = false
+
+[dependencies]
+# The query and its answer where the system names its servers in a file (Linux, macOS). In Cargo.lock already.
+[target.'cfg(not(any(windows, target_os = "android")))'.dependencies]
+microdns = "0.2.1"
+
+# DnsQuery_W and DnsFree of dnsapi.dll. windows-sys 0.61.2 is in Cargo.lock already.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_NetworkManagement_Dns"] }
+
+# libandroid.so has the calls since Android 10, and the apps start on older ones: they are looked up while the app runs.
+[target.'cfg(target_os = "android")'.dependencies]
+libc = "0.2"
+libloading = "0.8"
+
+[lib]
+name = "azlin_dns"
+path = "src/lib.rs"
