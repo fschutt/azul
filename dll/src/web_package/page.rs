@@ -9,8 +9,9 @@ use std::collections::BTreeSet;
 use azul_core::{
     a11y::{AccessibilityRole, AccessibilityState},
     dom::{DomId, NodeData, NodeType},
-    events::EventFilter,
+    events::{EventFilter, HoverEventFilter},
     id::NodeId,
+    menu::MenuItem,
     resources::ImageRef,
     styled_dom::StyledDom,
     xml::html::{encode_attribute, encode_text},
@@ -59,8 +60,6 @@ pub struct Rendered {
     /// The style of each element, by its number.
     pub styles: Vec<NodeStyle>,
     pub controls: Vec<Control>,
-    /// Pictures without pixels.
-    pub empty_pictures: usize,
     /// The background of the page: the one of the root or of the body, which covers the whole window and not only its box.
     pub canvas: Style,
 }
@@ -233,9 +232,31 @@ fn link_target(href: &str) -> Option<&str> {
     }
 }
 
-/// Whether a person starts the callback: with a pointer, a key or by typing.
+/// Whether a person starts the callback on purpose: with a press, a key or by typing. That a pointer passes or a view scrolls is no control.
 fn is_for_a_person(event: &EventFilter) -> bool {
-    matches!(event, EventFilter::Hover(_) | EventFilter::Focus(_))
+    use HoverEventFilter as H;
+    match event {
+        EventFilter::Hover(what) => !matches!(what, H::Scroll | H::ScrollStart | H::ScrollEnd | H::MouseOver | H::MouseEnter | H::MouseLeave | H::MouseMove | H::MouseOut),
+        EventFilter::Focus(_) => true,
+        _ => false,
+    }
+}
+
+/// The roles of an element that a person operates.
+fn is_operated(role: &str) -> bool {
+    matches!(role, "button" | "checkbox" | "combobox" | "link" | "menuitem" | "radio" | "slider" | "spinbutton" | "switch" | "tab" | "textbox" | "treeitem")
+}
+
+/// The items of a menu that do something: `File > Open`.
+fn items(menu: &[MenuItem], path: &str, found: &mut Vec<Control>) {
+    for item in menu {
+        let MenuItem::String(item) = item else { continue };
+        let path = if path.is_empty() { item.label.as_str().to_string() } else { format!("{path} > {}", item.label.as_str()) };
+        if let Some(callback) = item.callback.as_ref() {
+            found.push(Control { shown: format!("menu item \"{path}\""), callback: callback.callback.cb });
+        }
+        items(item.children.as_ref(), &path, found);
+    }
 }
 
 impl Walk<'_> {
@@ -290,7 +311,7 @@ impl Walk<'_> {
             "tr" => table(&["thead", "tbody", "tfoot"]),
             "td" | "th" => table(&["tr"]),
             "li" => table(&["ul", "ol", "menu"]),
-            "dt" | "dd" => table(&["dl", "div"]),
+            "dt" | "dd" => table(&["dl"]),
             "summary" => table(&["details"]),
             "a" => !around.in_link,
             "button" => !around.in_link && !around.in_button && !self.holds_a_box(dom, id, 0),
@@ -313,6 +334,7 @@ impl Walk<'_> {
     fn node(&mut self, dom: &StyledDom, dom_id: DomId, id: NodeId, around: Around<'_>) {
         let Some(node) = dom.node_data.as_ref().get(id.index()) else { return };
         if around.depth > MAX_DEPTH || self.out.styles.len() >= MAX_ELEMENTS {
+            self.files.left_out("an element beyond the most that a page may have");
             return;
         }
         match &node.node_type {
@@ -335,11 +357,26 @@ impl Walk<'_> {
             // A menu or a dialog that is closed cannot be opened without the code of the app.
             NodeType::TransientWindow(config) if !config.open => return,
             NodeType::Text(text) => {
-                self.text(&encode_text(text.as_str()));
+                // A browser moves text out of a table that stands in none of its cells.
+                let cell = match around.tag {
+                    "table" => Some("caption"),
+                    "thead" | "tbody" | "tfoot" => Some("tr"),
+                    "tr" => Some("td"),
+                    _ => None,
+                };
+                let text = encode_text(text.as_str());
+                match cell {
+                    Some(_) if text.trim().is_empty() => {}
+                    Some("tr") => self.text(&format!("<tr><td>{text}</td></tr>")),
+                    Some(cell) => self.text(&format!("<{cell}>{text}</{cell}>")),
+                    None => self.text(&text),
+                }
                 return;
             }
+            NodeType::Video | NodeType::Audio | NodeType::Canvas | NodeType::Object | NodeType::Embed => self.files.left_out("a film, a sound or a drawing area"),
             _ => {}
         }
+        self.menus(node);
         let tag = self.tag(dom, id, node, &around);
         let number = self.out.styles.len();
         let (mut style, whole) = style_of(dom, id, around.style, &mut Borrowed(self.files));
@@ -375,6 +412,22 @@ impl Walk<'_> {
         self.text(&format!("</{tag}>"));
     }
 
+    /// Lists the items of the menu bar and of a context menu: the page has no code that opens them.
+    fn menus(&mut self, node: &NodeData) {
+        for menu in node.get_menu_bar().into_iter().chain(node.get_context_menu()) {
+            items(menu.items.as_ref(), "", &mut self.out.controls);
+        }
+    }
+
+    /// Whether a link that works stands somewhere below `id`.
+    fn holds_a_link(&self, dom: &StyledDom, id: NodeId, depth: usize) -> bool {
+        depth <= MAX_DEPTH
+            && children(dom, id).into_iter().any(|child| {
+                let Some(node) = dom.node_data.as_ref().get(child.index()) else { return false };
+                node.attributes().as_ref().iter().any(|a| a.name() == "href" && link_target(a.value().as_str()).is_some()) || self.holds_a_link(dom, child, depth + 1)
+            })
+    }
+
     fn language(&mut self, node: &NodeData) {
         for attribute in node.attributes().as_ref() {
             let value = attribute.value();
@@ -391,7 +444,10 @@ impl Walk<'_> {
     /// Writes the attributes. Gives whether the element is a link that leads somewhere.
     fn attributes(&mut self, dom: &StyledDom, id: NodeId, node: &NodeData, tag: &str, around: &Around<'_>) -> bool {
         let mut linked = false;
+        // `#` alone leads to the top of the page: with a callback it is a button that is written as a link.
+        let mut leads = false;
         let mut has_role = false;
+        let mut says_disabled = false;
         let mut has_label = false;
         let mut has_alt = false;
         let mut new_window = false;
@@ -410,6 +466,7 @@ impl Walk<'_> {
                     if let Some(target) = link_target(value) {
                         self.attribute("href", target);
                         linked = true;
+                        leads = target != "#";
                     }
                 }
                 "href" if around.in_drawing && value.starts_with('#') => self.attribute("href", value),
@@ -432,6 +489,10 @@ impl Walk<'_> {
                 "aria-labelledby" | "aria-describedby" => {}
                 "title" | "lang" | "dir" | "colspan" | "rowspan" | "scope" | "hidden" | "datetime" => self.attribute(name, value),
                 "value" | "max" | "min" if matches!(tag, "progress" | "meter" | "li") => self.attribute(name, value),
+                "aria-disabled" => {
+                    self.attribute(name, value);
+                    says_disabled = true;
+                }
                 _ if name.starts_with("aria-") && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') => self.attribute(name, value),
                 _ if around.in_drawing || tag == "svg" => {
                     let known = name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && !name.is_empty();
@@ -456,7 +517,7 @@ impl Walk<'_> {
             }
         }
         self.accessibility(dom, id, node, tag, has_role, has_label);
-        self.control(dom, id, node, tag, linked);
+        self.control(dom, id, node, tag, leads, says_disabled);
         linked
     }
 
@@ -467,7 +528,7 @@ impl Walk<'_> {
         };
         match image.and_then(|image| self.files.picture(image)) {
             Some(address) => self.attribute("src", &address),
-            None => self.out.empty_pictures += 1,
+            None => self.files.left_out("a picture that a callback draws"),
         }
     }
 
@@ -506,13 +567,11 @@ impl Walk<'_> {
     }
 
     /// Lists an element that has a callback for a person, unless it is a link that works without it.
-    fn control(&mut self, dom: &StyledDom, id: NodeId, node: &NodeData, tag: &str, linked: bool) {
+    fn control(&mut self, dom: &StyledDom, id: NodeId, node: &NodeData, tag: &str, leads: bool, says_disabled: bool) {
         let Some(callback) = node.get_callbacks().as_ref().iter().find(|callback| is_for_a_person(&callback.event)) else { return };
-        if linked {
+        if leads {
             return;
         }
-        // A reader of the screen says "not available" instead of leaving a person to press it for nothing.
-        self.text(" aria-disabled=\"true\"");
         let mut label = String::new();
         words(dom, id, 40, &mut label);
         let info = node.get_accessibility_info();
@@ -520,6 +579,11 @@ impl Walk<'_> {
             label = name.as_str().to_string();
         }
         let kind = info.and_then(|info| role_of(info.role)).or_else(|| native_role(tag)).unwrap_or(tag);
+        // A reader of the screen says "not available" instead of leaving a person to press it for nothing. The word holds for everything inside
+        // too, so a box with links that work does not get it.
+        if is_operated(kind) && !says_disabled && !self.holds_a_link(dom, id, 0) {
+            self.text(" aria-disabled=\"true\"");
+        }
         let shown = if label.is_empty() { kind.to_string() } else { format!("{kind} \"{}\"", cut(&label, 40)) };
         self.out.controls.push(Control { shown, callback: callback.callback.cb });
     }
@@ -553,5 +617,8 @@ impl Fonts for Borrowed<'_> {
     }
     fn named(&mut self, family: &str) {
         self.0.named(family);
+    }
+    fn left_out(&mut self, what: &'static str) {
+        self.0.left_out(what);
     }
 }

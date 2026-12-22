@@ -28,7 +28,7 @@ pub struct Sheet {
     pub texts: usize,
 }
 
-/// `a0`, `a1`, ... `az`, `a10`: the name of a class.
+/// `c0`, `c1`, ... `cz`, `c10`: the name of a class. No name of `base.css` begins with a `c`.
 fn class_name(mut number: usize) -> String {
     static DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
     let mut digits = Vec::new();
@@ -39,7 +39,7 @@ fn class_name(mut number: usize) -> String {
             break;
         }
     }
-    digits.push(b'a');
+    digits.push(b'c');
     digits.reverse();
     String::from_utf8(digits).unwrap_or_default()
 }

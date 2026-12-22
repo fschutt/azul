@@ -28,7 +28,7 @@ use std::{
 };
 
 use azlin_sdt::{
-    appdesc::{AppDescription, AppPage, IdleControl, RouteDesc},
+    appdesc::{hash_token, AppDescription, AppPage, IdleControl, RouteDesc},
     appdesc_write::write_app_folder,
     limits::Limits,
 };
@@ -69,7 +69,6 @@ struct Page {
     html_body: String,
     style: String,
     controls: Vec<Control>,
-    empty_pictures: usize,
 }
 
 /// What was made, for the lines on the terminal.
@@ -105,7 +104,16 @@ fn start(target: &Target, settings: &PackageSettings, stage: impl FnOnce() -> St
             restart::Plan::Again(library) => std::process::exit(restart::again(&start, &library, target.folder())?),
         }
     }
-    let person = read_site_file(Path::new(SITE_FILE))?;
+    let own = Path::new(SITE_FILE);
+    let beside = target.folder().join(SITE_FILE);
+    let made_here = was_made_by_a_run(&beside);
+    let is_beside = same_file(&beside, own);
+    // The file beside the target is build output, and a person's file is never written over: it is told apart by what the last run noted.
+    if beside.exists() && !made_here && !is_beside {
+        return Err(format!("{} was written or changed by a person, and this run would replace it: start the program in that folder, so that the file is used, or move it away", beside.display()));
+    }
+    let person = if is_beside && made_here { None } else { read_site_file(own)? };
+    let is_the_persons = is_beside && person.is_some();
     let site = target.site();
     let work = target.folder().join(format!(".{}.build-{}", target.name, std::process::id()));
     let made = pack(stage(), target, person.as_deref(), &work);
@@ -117,15 +125,48 @@ fn start(target: &Target, settings: &PackageSettings, stage: impl FnOnce() -> St
         }
     };
     report.notes.extend(why);
-    let beside = target.folder().join(SITE_FILE);
-    let is_the_persons = person.is_some() && same_file(&beside, Path::new(SITE_FILE));
     if !is_the_persons {
-        std::fs::write(&beside, site_file).map_err(|e| format!("{} cannot be written: {e}", beside.display()))?;
+        let failed = |e: std::io::Error| format!("{} cannot be written: {e}", beside.display());
+        std::fs::write(&beside, &site_file).map_err(failed)?;
+        std::fs::write(note_of(&beside), hash_token(site_file.as_bytes())).map_err(failed)?;
     }
-    let signed = finish(target, &work, &site, find_azproxy(&settings.path))?;
+    let signed = finish(target, &work, &site, find_azproxy(&settings.path), settings.restarted)?;
     // The file is written, also when nobody reads the lines any more.
     let _ = std::io::stdout().write_all(lines(target, &report, signed, (!is_the_persons).then_some(beside.as_path())).as_bytes());
     Ok(())
+}
+
+/// Where a run notes what it wrote to the `azproxy.json` beside the target: `.azproxy.json.made`.
+fn note_of(beside: &Path) -> PathBuf {
+    beside.with_file_name(format!(".{SITE_FILE}.made"))
+}
+
+/// Whether the file is what the last run wrote, letter by letter.
+fn was_made_by_a_run(beside: &Path) -> bool {
+    matches!((std::fs::read(beside), std::fs::read_to_string(note_of(beside))), (Ok(text), Ok(note)) if note.trim() == hash_token(&text))
+}
+
+/// Whether this app was started to pack itself.
+#[must_use]
+pub fn packs(backend: Option<&str>) -> bool {
+    target::target(backend).is_some()
+}
+
+/// The settings of an app that packs itself: what this computer says about colours, modes and user style sheets stays out of the pages.
+#[must_use]
+pub fn settings_for_packing(mut settings: crate::desktop::app_settings::AppSettings) -> crate::desktop::app_settings::AppSettings {
+    if packs(settings.shell.backend.as_deref()) {
+        settings.css = azul_css::settings::CssSettings { ricing: azul_css::system::RicingMode::Off, ..Default::default() };
+    }
+    settings
+}
+
+/// The window's menu bar as a part of the page, on every system the same: a desktop shows it in a bar of its own or at the top of the screen.
+#[must_use]
+pub fn with_menu_bar(page: azul_core::dom::Dom) -> azul_core::dom::Dom {
+    let Some(menu) = page.root.get_menu_bar().cloned() else { return page };
+    let bar = azul_layout::widgets::menubar::build_menubar_dom(&menu).with_css("flex-shrink: 0;");
+    azul_core::dom::Dom::create_html().with_css("display: flex; flex-direction: column; height: 100%;").with_child(bar).with_child(page)
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -209,7 +250,7 @@ pub fn pack(mut stage: Stage, target: &Target, person: Option<&str>, work: &Path
             return Err(format!("the routes {} and an earlier one have the page {file}: give one of them another name", route.pattern));
         }
         let page = render_route(&stage, &icons, route, &path, &mut store)?;
-        found.extend(page.controls.iter().map(|control| (route.pattern.clone(), control.clone())));
+        let mut controls = page.controls.clone();
         let mut desc = RouteDesc { pattern: route.pattern.clone(), first_paint: Some(file.clone()), ..RouteDesc::default() };
         report.pages.push(if dynamic { route.pattern.clone() } else { path });
         pages.push((file, page));
@@ -232,11 +273,14 @@ pub fn pack(mut stage: Stage, target: &Target, person: Option<&str>, work: &Path
                 if desc.pages.iter().any(|page| page.path == value) {
                     continue;
                 }
-                pages.push((file.clone(), render_route(&stage, &icons, route, &value, &mut store)?));
+                let page = render_route(&stage, &icons, route, &value, &mut store)?;
+                add_controls(&mut controls, &page.controls);
+                pages.push((file.clone(), page));
                 report.pages.push(value.clone());
                 desc.pages.push(AppPage { path: value, file });
             }
         }
+        found.extend(controls.into_iter().map(|control| (route.pattern.clone(), control)));
         described.push(desc);
     }
 
@@ -256,19 +300,13 @@ pub fn pack(mut stage: Stage, target: &Target, person: Option<&str>, work: &Path
     let title = pages.first().and_then(|(_, page)| page.title.clone()).or_else(|| Some(window_title.to_string()).filter(|title| !title.is_empty())).unwrap_or_else(|| target.name.clone());
     let own = frames::language(config).id.as_str().to_string();
     let lang = pages.first().and_then(|(_, page)| page.lang.clone()).unwrap_or_else(|| own.clone());
-    let empty: usize = pages.iter().map(|(_, page)| page.empty_pictures).sum();
     for (file, page) in pages {
         let stem = format!("/az/css/{}", slug(file.trim_end_matches("index.html").trim_end_matches(".html")));
         let sheet = store.hashed(&stem, "css", page.style.into_bytes(), "data");
         let head = Head { title: page.title.as_deref().unwrap_or(&title), lang: page.lang.as_deref().unwrap_or(&own), icon: icon.as_deref(), sheets: [&base, &sheet], more: &lifted.head };
         store.named(&file, html(&head, &page.html_body).into_bytes(), "shell");
     }
-    if empty > 0 {
-        report.notes.push(format!("{empty} pictures are drawn by a callback and are empty in the pages"));
-    }
-    if store.missing_fonts > 0 {
-        report.notes.push(format!("{} uses of a font whose file is not at hand: the browser takes one of its own", store.missing_fonts));
-    }
+    report.notes.extend(store.left_out.iter().map(|what| format!("Not in the pages: {what}")));
 
     let mut languages: Vec<String> = config.fluent_locales.as_ref().iter().map(|pair| pair.key.as_str().to_string()).collect();
     languages.dedup();
@@ -346,17 +384,21 @@ fn render_route(stage: &Stage, icons: &SharedIconProvider, route: &Route, path: 
     style.push_str(&sheet.css);
     let mut controls: Vec<Control> = Vec::new();
     for look in &looks {
-        // The same control in another look is one control, and two of the same name in one look are two.
-        let mut left = controls.clone();
-        for control in &look.page.controls {
-            match left.iter().position(|have| have == control) {
-                Some(at) => drop(left.remove(at)),
-                None => controls.push(control.clone()),
-            }
+        add_controls(&mut controls, &look.page.controls);
+    }
+    let Rendered { title, lang, .. } = looks.swap_remove(0).page;
+    Ok(Page { title, lang, html_body: sheet.body, style, controls })
+}
+
+/// Adds the controls of another look or another value of the same route: the same control is one, and two of the same name in one page are two.
+fn add_controls(all: &mut Vec<Control>, page: &[Control]) {
+    let mut left = all.clone();
+    for control in page {
+        match left.iter().position(|have| have == control) {
+            Some(at) => drop(left.remove(at)),
+            None => all.push(control.clone()),
         }
     }
-    let Rendered { title, lang, empty_pictures, .. } = looks.swap_remove(0).page;
-    Ok(Page { title, lang, html_body: sheet.body, style, controls, empty_pictures })
 }
 
 /// The colour behind the page, as the window has it: the one the app names for each mode, or the one of the browser.
@@ -439,14 +481,21 @@ fn html(head: &Head<'_>, body: &str) -> String {
 /// Makes the signed file with `azproxy`, when this computer has it. Without it the folder of the site stays, and `false` comes back.
 ///
 /// The key that signs is the owner's, and this process never sees it: any program could be the one that is packed.
-fn finish(target: &Target, work: &Path, site: &Path, azproxy: Option<PathBuf>) -> Result<bool, String> {
+fn finish(target: &Target, work: &Path, site: &Path, azproxy: Option<PathBuf>, restarted: bool) -> Result<bool, String> {
     let Some(azproxy) = azproxy else {
         put_in_place(work, site)?;
         return Ok(false);
     };
-    let made = Command::new(&azproxy).arg("package").arg(work).arg(&target.file).stdin(Stdio::null()).output();
+    let mut command = Command::new(&azproxy);
+    if restarted {
+        // The library with the lifter is for this program and not for the one that signs.
+        command.env_remove(package_settings::PRELOAD).env_remove(package_settings::LIBRARIES);
+    }
+    let made = command.arg("package").arg(work).arg(&target.file).stdin(Stdio::null()).output();
     let sentence = match made {
         Ok(made) if made.status.success() => {
+            // What azproxy says about the page and about the key is for the person.
+            let _ = std::io::stderr().write_all(&made.stderr);
             let _ = std::fs::remove_dir_all(work);
             // The folder of an earlier run without azproxy is not this version.
             if is_a_site_of_ours(site) {
@@ -527,6 +576,8 @@ pub fn lines(target: &Target, report: &Report, signed: bool, site_file: Option<&
     if let Some(site_file) = site_file {
         let added = if report.added.is_empty() { String::new() } else { format!(" (added: {})", report.added.join(", ")) };
         text.push_str(&format!("{}{added}\n", site_file.display()));
+    } else if !report.added.is_empty() {
+        text.push_str(&format!("In the package and not in {SITE_FILE}: {}\n", report.added.join(", ")));
     }
     if signed {
         text.push_str(&format!("See it: azproxy serve --file {file}\nPut it online: azproxy deploy {file}\n"));

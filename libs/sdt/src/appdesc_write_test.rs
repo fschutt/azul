@@ -12,6 +12,7 @@ use crate::{
         AppDescription, AppFile, RouteDesc,
     },
     pack::FixedLedger,
+    pattern::Pattern,
     sdtfile::{self, OpenOptions},
     sitefile,
     sitemeta::{self, Kind, SiteMeta},
@@ -152,6 +153,18 @@ fn the_file_of_the_author_wins_and_the_rest_comes_from_the_app() {
     let error = write_app_folder(&desc, &dir.path().join("site"), &Limits::default()).unwrap_err();
     assert!(error.detail.contains("pages[0].render"), "{}", error.detail);
     assert!(names(dir.path()).is_empty(), "nothing is written when the file of the author is refused");
+}
+
+/// A route may call its value as the program likes: the rule for the edge has a name of its own, and the browser's table keeps the program's.
+#[test]
+fn the_names_of_values_are_the_ones_of_the_program() {
+    let mut desc = page_app();
+    desc.routes[2].pattern = "/user/:userId".to_string();
+    let (_, meta) = folder_meta(&desc);
+    let take = |path: &str| meta.rewrites.iter().find(|rule| Pattern::parse(&rule.from).unwrap().matches(path).is_some()).map(|rule| rule.to.as_str());
+    assert_eq!((take("/user/7"), take("/user/42")), (Some("/app/route/user-id.html"), Some("/user/42/index.html")));
+    assert_eq!(meta.web.pages.iter().map(|page| page.pattern.as_str()).collect::<Vec<_>>(), ["/", "/about", "/user/:userId"]);
+    assert!(routes_json(&desc).contains("\"pattern\":\"/user/:userId\",\"params\":[\"userId\"]"));
 }
 
 /// A program that has many users: the packager writes rules up to its limit, and the pages are all there.

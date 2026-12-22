@@ -10,8 +10,8 @@ use std::{
 };
 
 use azul::web_package::{
-    css::{difference, family_name, NodeStyle, Style},
-    files::Store,
+    css::{difference, family_name, text_of as text, NodeStyle, Style},
+    files::{straight, Store},
     idle_sentence,
     package_settings::PackageSettings,
     page::{render, Piece, Rendered, Trees},
@@ -26,7 +26,8 @@ use azul_core::{
     events::{EventFilter, HoverEventFilter},
     id::NodeId,
     refany::RefAny,
-    resources::AppConfig,
+    menu::{Menu, MenuItem, StringMenuItem},
+    resources::{AppConfig, RawImage, RawImageData, RawImageFormat},
     styled_dom::StyledDom,
 };
 use azul_layout::window_state::WindowCreateOptions;
@@ -70,7 +71,9 @@ extern "C" fn about(_: RefAny, _: LayoutCallbackInfo) -> Dom {
 
 extern "C" fn user(_: RefAny, info: LayoutCallbackInfo) -> Dom {
     let id = info.get_route_param("id").map(|id| id.as_str().to_string()).unwrap_or_default();
-    Dom::create_body().with_child(Dom::create_h1_with_text(format!("User #{id}")))
+    let page = Dom::create_body().with_child(Dom::create_h1_with_text(format!("User #{id}")));
+    // Without a value there is nobody to edit.
+    if id.is_empty() { page } else { page.with_child(button("Edit")) }
 }
 
 /// No test: the program that the tests start.
@@ -153,15 +156,21 @@ fn a_program_writes_its_routes_as_pages_that_work_without_a_script() {
     let work = Work::new("pages");
     let said = work.pack();
     assert!(said.contains("target/Hello.sdt.folder: 3 pages"), "{said}");
-    assert!(said.contains("1 control does nothing in the browser yet") || said.contains("2 controls do nothing in the browser yet"), "{said}");
+    assert!(said.contains("1 control does nothing in the browser yet:"), "two looks have one Save: {said}");
     assert!(said.contains("/ button \"Save\""), "{said}");
     assert!(said.contains("azproxy package"), "the step that is left is said: {said}");
     let index = work.read("index.html");
     assert!(index.contains("Hello &amp; &lt;welcome&gt;"), "{index}");
     assert!(index.contains("href=\"/about\"") && index.contains("href=\"/user/7\""), "links between routes are links: {index}");
     assert!(!index.contains("javascript:"), "{index}");
-    for gone in ["<script", " style=", " onclick", "s3cr3t", "az-hydrate"] {
+    for gone in ["<script", " style=", " onclick", "az-hydrate"] {
         assert!(!index.contains(gone), "{gone} is in {index}");
+    }
+    // Neither the state of the app nor a path of this computer is in any file.
+    let here = work.0.to_string_lossy().into_owned();
+    for (path, bytes) in all_files(&work.site()) {
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("s3cr3t") && !text.contains(&here), "{}", path.display());
     }
     assert!(index.contains("aria-disabled=\"true\""), "{index}");
     assert!(work.read("about/index.html").contains("About us"));
@@ -201,8 +210,12 @@ fn a_page_is_light_and_dark_and_another_one_on_a_phone() {
 #[test]
 fn the_same_program_gives_the_same_files() {
     let (one, two) = (Work::new("same-1"), Work::new("same-2"));
+    // The second computer belongs to somebody with a style sheet and a mode of his own.
+    std::fs::create_dir_all(two.0.join(".azul/css")).unwrap();
+    std::fs::write(two.0.join(".azul/css/mine.css"), "* { color: #123321; font-size: 31px; }").unwrap();
     one.pack();
-    two.pack();
+    let out = two.run("target/Hello.sdt", Path::new("/nowhere"), &[("AZ_MODE", "dark"), ("AZ_RICING", "force"), ("XDG_CURRENT_DESKTOP", "GNOME")]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
     let (a, b) = (all_files(&one.site()), all_files(&two.site()));
     assert_eq!(a.keys().collect::<Vec<_>>(), b.keys().collect::<Vec<_>>());
     for (path, bytes) in &a {
@@ -221,9 +234,59 @@ fn the_file_of_the_person_names_the_users_and_wins() {
     let said = work.pack();
     assert!(said.contains("5 pages") && said.contains("(added: /, /about)"), "{said}");
     assert!(work.read("user/7/index.html").contains("User #7") && work.read("user/8/index.html").contains("User #8"));
+    assert!(said.contains("2 controls do nothing") && said.contains("/user/:id button \"Edit\""), "a control that only a page with a value has: {said}");
     let site = work.read("azproxy.json");
     assert!(site.contains("mine.example.org") && !site.contains("hello.example.org"), "{site}");
     assert_eq!(std::fs::read_to_string(work.0.join("azproxy.json")).unwrap(), mine, "the file of the person is not touched");
+}
+
+/// The file beside the target is build output, and only that is written over.
+#[test]
+fn a_file_that_a_person_wrote_beside_the_target_is_never_replaced() {
+    let work = Work::new("foreign");
+    let beside = work.0.join("target/azproxy.json");
+    let mine = "{ \"format\": 3, \"redirects\": [{ \"from\": \"/old\", \"to\": \"/about\" }] }";
+    std::fs::write(&beside, mine).unwrap();
+    let out = work.run("target/Hello.sdt", Path::new("/nowhere"), &[]);
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("target/azproxy.json was written or changed by a person"), "{said}");
+    assert_eq!(std::fs::read_to_string(&beside).unwrap(), mine);
+    assert!(!work.site().exists());
+    // What a run wrote is replaced by the next one, until a person changes it.
+    std::fs::remove_file(&beside).unwrap();
+    work.pack();
+    work.pack();
+    let changed = std::fs::read_to_string(&beside).unwrap().replace("hello.example.org", "mine.example.org");
+    std::fs::write(&beside, &changed).unwrap();
+    assert_eq!(work.run("target/Hello.sdt", Path::new("/nowhere"), &[]).status.code(), Some(1));
+    assert_eq!(std::fs::read_to_string(&beside).unwrap(), changed);
+}
+
+/// `AZ_BACKEND=Hello.sdt`: the folder of the target is the one the person works in.
+#[test]
+fn a_run_does_not_take_its_own_output_for_the_file_of_the_person() {
+    let work = Work::new("here");
+    let run = || {
+        let out = work.run("Hello.sdt", Path::new("/nowhere"), &[]);
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let file = work.0.join("azproxy.json");
+    run();
+    let first = std::fs::read_to_string(&file).unwrap();
+    // An older build of the app had a route more, and wrote it.
+    let old = first.replace("\"/about\"", "\"/gone\"");
+    std::fs::write(&file, &old).unwrap();
+    std::fs::write(work.0.join(".azproxy.json.made"), azlin_sdt::appdesc::hash_token(old.as_bytes())).unwrap();
+    assert!(run().contains("(added: /, /about, /user/:id)"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), first, "output of a run is made anew");
+    // A person changes it: now it is his, and it stays as it is.
+    let mine = first.replace("hello.example.org", "mine.example.org");
+    std::fs::write(&file, &mine).unwrap();
+    run();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
+    assert!(std::fs::read_to_string(work.0.join("Hello.sdt.folder/azproxy.json")).unwrap().contains("mine.example.org"));
 }
 
 #[test]
@@ -394,7 +457,10 @@ impl Trees for One {
 
 /// The elements of a tree without their classes.
 fn html(dom: Dom) -> String {
-    let page = render(&One(StyledDom::create_from_dom(dom)), &mut Store::new(&[]));
+    text_of(&render(&One(StyledDom::create_from_dom(dom)), &mut Store::new(&[])))
+}
+
+fn text_of(page: &Rendered) -> String {
     page.pieces.iter().filter_map(|piece| if let Piece::Text(text) = piece { Some(text.as_str()) } else { None }).collect()
 }
 
@@ -408,6 +474,47 @@ fn a_browser_reads_the_same_tree_that_the_app_built() {
     assert!(page.contains("<a href=\"/a\"><div role=\"link\""), "{page}");
     // A list item without a list.
     assert!(html(Dom::create_body().with_child(Dom::create_li_with_text("x"))).contains("<div role=\"listitem\">x</div>"));
+}
+
+/// Nothing that a person can press is dead without a word: it is on the list, and a reader of the screen says that it is not available.
+#[test]
+fn every_control_is_listed_and_a_box_with_links_is_not_called_unavailable() {
+    let click = EventFilter::Hover(HoverEventFilter::MouseUp);
+    let code = || CoreCallback::from(on_save as usize);
+    let page = |dom: Dom| render(&One(StyledDom::create_from_dom(dom)), &mut Store::new(&[]));
+    let shown = |page: &Rendered| page.controls.iter().map(|control| control.shown.clone()).collect::<Vec<_>>();
+    // A button that is written as a link to nowhere, and a link that works.
+    let link = |to: &str| Dom::create_a(to, "Delete", SmallAriaInfo::label("Delete")).with_callback(click, RefAny::new(0u32), code());
+    let dead = page(Dom::create_body().with_child(link("#")));
+    assert_eq!(shown(&dead), ["link \"Delete\""]);
+    assert!(text_of(&dead).contains("aria-disabled=\"true\""), "{}", text_of(&dead));
+    assert!(shown(&page(Dom::create_body().with_child(link("/delete")))).is_empty());
+    // A list that hears of its scrolling is no control; one that hears of presses is, and its links stay links.
+    let list = |event| Dom::create_div().with_callback(event, RefAny::new(0u32), code()).with_child(Dom::create_a("/a", "A", SmallAriaInfo::label("A")));
+    assert!(shown(&page(Dom::create_body().with_child(list(EventFilter::Hover(HoverEventFilter::Scroll))))).is_empty());
+    let pressed = page(Dom::create_body().with_child(list(click)));
+    assert_eq!(shown(&pressed), ["div \"A\""]);
+    assert!(!text_of(&pressed).contains("aria-disabled"), "{}", text_of(&pressed));
+    // The items of the menu bar, by their way.
+    let item = |label: &str| StringMenuItem::create(label.into());
+    let open = item("Open").with_callback(RefAny::new(0u32), code());
+    let file = item("File").with_children(vec![MenuItem::String(open), MenuItem::Separator].into());
+    let mut body = Dom::create_body();
+    body.root.set_menu_bar(Menu::create(vec![MenuItem::String(file)].into()));
+    let bar = page(azul::web_package::with_menu_bar(body));
+    assert!(shown(&bar).contains(&"menu item \"File > Open\"".to_string()), "{:?}", shown(&bar));
+    assert!(text_of(&bar).contains("role=\"menubar\"") && text_of(&bar).contains("File"), "{}", text_of(&bar));
+}
+
+/// A browser multiplies by alpha itself: soft edges would be dark otherwise.
+#[test]
+fn the_colours_of_a_picture_are_the_ones_of_the_app() {
+    let picture = |pixels: Vec<u8>, premultiplied_alpha| RawImage { pixels: RawImageData::U8(pixels.into()), width: 2, height: 2, premultiplied_alpha, data_format: RawImageFormat::BGRA8, tag: Vec::new().into() };
+    let pixels = vec![128, 128, 128, 128, 10, 20, 30, 255, 0, 0, 0, 0, 5, 0, 200, 100];
+    let RawImageData::U8(given) = straight(picture(pixels.clone(), true)).pixels else { panic!() };
+    assert_eq!(given.as_ref(), [255, 255, 255, 128, 10, 20, 30, 255, 0, 0, 0, 0, 13, 0, 255, 100]);
+    let RawImageData::U8(given) = straight(picture(pixels.clone(), false)).pixels else { panic!() };
+    assert_eq!(given.as_ref(), pixels);
 }
 
 /// The background of the body covers the window, as a browser and Azul do it, and not only the box of the body.
@@ -451,8 +558,8 @@ fn looks_with_the_same_elements_share_them_and_differ_in_their_styles() {
         Look { media: "(prefers-color-scheme: dark)".into(), page: page("a", &[("color", "white")], &[]) },
     ];
     let sheet = combine(&looks);
-    assert_eq!((sheet.body.as_str(), sheet.texts), ("<p class=\"a0\" id=\"top\">a</p>", 1));
-    assert_eq!(sheet.css, ".a0{color:black;width:1px}\n.a0:hover{color:red}\n@media (prefers-color-scheme: dark){\n.a0{color:white;width:unset}\n.a0:hover{color:white}\n}\n");
+    assert_eq!((sheet.body.as_str(), sheet.texts), ("<p class=\"c0\" id=\"top\">a</p>", 1));
+    assert_eq!(sheet.css, ".c0{color:black;width:1px}\n.c0:hover{color:red}\n@media (prefers-color-scheme: dark){\n.c0{color:white;width:unset}\n.c0:hover{color:white}\n}\n");
 }
 
 #[test]
@@ -460,8 +567,20 @@ fn a_look_with_other_elements_is_a_second_text_and_an_id_is_there_once() {
     let looks = [Look { media: String::new(), page: page("wide", &[("color", "black")], &[]) }, Look { media: "(max-width: 600px)".into(), page: page("narrow", &[("color", "black")], &[]) }];
     let sheet = combine(&looks);
     assert_eq!(sheet.texts, 2);
-    assert_eq!(sheet.body, "<div class=\"az-t az-t0\"><p class=\"a0\" id=\"top\">wide</p></div><div class=\"az-t az-v az-t1\"><p class=\"a1\">narrow</p></div>");
+    assert_eq!(sheet.body, "<div class=\"az-t az-t0\"><p class=\"c0\" id=\"top\">wide</p></div><div class=\"az-t az-v az-t1\"><p class=\"c1\">narrow</p></div>");
     assert!(sheet.css.contains("@media (max-width: 600px){\n.az .az-t1{display:flow-root}\n.az .az-t0{display:none}\n}"), "{}", sheet.css);
+}
+
+/// The names of the app's classes never meet those of the frame around the page (`az`, `az-t`, ...).
+#[test]
+fn a_page_with_many_styles_leaves_the_frame_alone() {
+    let count = 2000;
+    let pieces = (0..count).flat_map(|number| [Piece::Text("<p".into()), Piece::Class(number), Piece::Text("></p>".into())]).collect();
+    let styles = (0..count).map(|number| NodeStyle { rest: style(&[("width", format!("{number}px").as_str())]), ..NodeStyle::default() }).collect();
+    let sheet = combine(&[Look { media: String::new(), page: Rendered { pieces, styles, ..Rendered::default() } }]);
+    let names: std::collections::BTreeSet<&str> = sheet.css.lines().filter_map(|line| line.strip_prefix('.')?.split('{').next()).collect();
+    assert_eq!(names.len(), count);
+    assert!(names.iter().all(|name| !name.starts_with("az")), "a class of the frame");
 }
 
 /// Every width and mode has exactly one look, and the one of the window needs no condition.
@@ -498,6 +617,10 @@ fn a_style_that_goes_away_goes_back() {
     let (from, to) = (style(&[("color", "red"), ("top", "1px")]), style(&[("color", "red"), ("left", "2px")]));
     assert_eq!(difference(&from, &to), style(&[("left", "2px"), ("top", "unset")]));
     assert!(difference(&from, &from).is_empty());
+    // `background` sets the size back too, so the size is written again, after it.
+    let (from, to) = (style(&[("background", "red"), ("background-size", "9px")]), style(&[("background", "blue"), ("background-size", "9px")]));
+    assert_eq!(text(&difference(&from, &to)), "background:blue;background-size:9px");
+    assert_eq!(text(&style(&[("column-gap", "1px"), ("gap", "2px")])), "gap:2px;column-gap:1px");
     assert_eq!(family_name("Source \"Serif\" Pro"), "\"Source Serif Pro\"");
     assert_eq!(family_name("sans-serif"), "sans-serif");
 }

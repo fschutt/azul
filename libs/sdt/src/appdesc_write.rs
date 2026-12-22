@@ -23,13 +23,12 @@ use std::{
 use azul_crypto::{hash::sha256_parts, rng::Rng};
 
 use crate::{
-    appdesc::{literal_segments, validate, AppDescription, RuntimeDesc, ROUTES_FILE},
+    appdesc::{literal_segments, rule_pattern, validate, AppDescription, RuntimeDesc, ROUTES_FILE},
     error::{Result, SdtError},
     json::{to_text, Json},
     keys::OwnerKeys,
     limits::Limits,
     pack::{self, Ledger, Packaged, AZPROXY_VERSION},
-    pattern::Pattern,
     sitefile::FILE,
     sitefill::{fill_from_app, AppFacts, Filled},
     text::{base64_std, hex},
@@ -255,9 +254,10 @@ fn rewrites(desc: &AppDescription) -> Vec<Rule> {
             }
             continue;
         }
-        rules.push((route.pattern.clone(), page.clone(), only_if_missing));
-        if !route.pattern.ends_with('/') {
-            rules.push((format!("{}/", route.pattern), page, only_if_missing));
+        let from = rule_pattern(&route.pattern);
+        rules.push((from.clone(), page.clone(), only_if_missing));
+        if !from.ends_with('/') {
+            rules.push((format!("{from}/"), page, only_if_missing));
         }
     }
     rules
@@ -363,7 +363,7 @@ fn routes_json(desc: &AppDescription) -> String {
         .routes
         .iter()
         .map(|route| {
-            let params: Vec<Json> = Pattern::parse(&route.pattern).map(|pattern| pattern.param_names().iter().map(|name| s(name)).collect()).unwrap_or_default();
+            let params: Vec<Json> = route.pattern.split('/').filter_map(|part| part.strip_prefix(':')).map(s).collect();
             let layout_url = desc.runtimes.iter().find(|runtime| runtime.id == route.layout).map_or_else(String::new, |runtime| runtime.src.clone());
             let mut row = vec![
                 ("pattern".to_string(), s(&route.pattern)),

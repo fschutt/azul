@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_sdt::appdesc::{content_name, AppFile};
-use azul_core::resources::{ImageRef, NamedFont};
+use azul_core::resources::{ImageRef, NamedFont, RawImage, RawImageData, RawImageFormat};
 use azul_css::props::basic::font::FontRef;
 
 use super::{
@@ -20,8 +20,30 @@ pub struct Store {
     bundled: BTreeMap<String, (String, Vec<u8>)>,
     /// The `@font-face` rules of the page that is being written.
     faces: BTreeSet<String>,
-    /// Fonts whose bytes are not at hand.
-    pub missing_fonts: usize,
+    /// What the app has and the pages do not.
+    pub left_out: BTreeSet<&'static str>,
+}
+
+/// The pixels of a picture as a PNG holds them: colours that were multiplied by their alpha are divided by it again.
+#[must_use]
+pub fn straight(mut picture: RawImage) -> RawImage {
+    if !picture.premultiplied_alpha || !matches!(picture.data_format, RawImageFormat::RGBA8 | RawImageFormat::BGRA8) {
+        return picture;
+    }
+    if let RawImageData::U8(pixels) = picture.pixels {
+        let mut pixels = pixels.into_library_owned_vec();
+        for pixel in pixels.chunks_exact_mut(4) {
+            let alpha = u32::from(pixel[3]);
+            if alpha > 0 && alpha < 255 {
+                for channel in &mut pixel[..3] {
+                    *channel = u8::try_from((u32::from(*channel) * 255 + alpha / 2) / alpha).unwrap_or(255);
+                }
+            }
+        }
+        picture.pixels = RawImageData::U8(pixels.into());
+        picture.premultiplied_alpha = false;
+    }
+    picture
 }
 
 /// The type of a font file by its first bytes.
@@ -95,7 +117,7 @@ impl Fonts for Store {
     fn embedded(&mut self, font: &FontRef) -> Option<String> {
         let parsed = azul_layout::font_ref_to_parsed_font(font);
         let Some(bytes) = parsed.original_bytes.as_ref() else {
-            self.missing_fonts += 1;
+            self.left_out("a font whose file is not at hand");
             return None;
         };
         let bytes: Vec<u8> = bytes.as_slice().to_vec();
@@ -103,6 +125,10 @@ impl Fonts for Store {
         let name = format!("{} {}", parsed.font_name.as_deref().unwrap_or("Font"), &azlin_sdt::appdesc::hash_token(&bytes)[..8]);
         self.face(&name, bytes);
         Some(name)
+    }
+
+    fn left_out(&mut self, what: &'static str) {
+        self.left_out.insert(what);
     }
 
     fn named(&mut self, family: &str) {
@@ -115,7 +141,7 @@ impl Fonts for Store {
 
 impl Files for Store {
     fn picture(&mut self, image: &ImageRef) -> Option<String> {
-        let raw = image.get_rawimage()?;
+        let raw = straight(image.get_rawimage()?);
         let bytes = azul_layout::image::encode::encode_png(&raw).into_result().ok()?.into_library_owned_vec();
         Some(self.hashed("/az/img/p", "png", bytes, "image"))
     }

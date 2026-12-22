@@ -21,6 +21,7 @@ use crate::{
     error::{Result, SdtError},
     hashed::is_hashed_name,
     limits::Limits,
+    pageroutes::RoutePattern,
     path::{check_path, fold},
     pattern::Pattern,
     proxy::valid_host,
@@ -215,8 +216,18 @@ fn route_pattern(text: &str) -> std::result::Result<Pattern, String> {
     if text.contains("//") {
         return Err(format!("the route {text:?} has an empty segment"));
     }
-    let pattern = Pattern::parse(text)?;
-    Ok(pattern)
+    RoutePattern::parse(text)?;
+    Pattern::parse(&rule_pattern(text))
+}
+
+/// The pattern as a rule of the site takes it. The rules know names of small letters, digits and `_` only, and Azul's routes know more
+/// (`:userId`): what a rule calls the segment makes no difference, so such a name becomes `:p1`.
+#[must_use]
+pub fn rule_pattern(text: &str) -> String {
+    if Pattern::parse(text).is_ok() {
+        return text.to_string();
+    }
+    text.split('/').enumerate().map(|(at, part)| if part.starts_with(':') { format!(":p{at}") } else { part.to_string() }).collect::<Vec<_>>().join("/")
 }
 
 /// The shape of a pattern with the names of its parameters left out: two routes of one shape take the same paths.

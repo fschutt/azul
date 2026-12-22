@@ -36,6 +36,8 @@ pub trait Fonts {
     fn embedded(&mut self, font: &FontRef) -> Option<String>;
     /// A family by its name; a font of the app is packed when it is used.
     fn named(&mut self, family: &str);
+    /// Something of the app that is not in the page: it is counted, and the build says so.
+    fn left_out(&mut self, what: &'static str);
 }
 
 /// Properties that a browser does not have, that need a script, or that Azul has done already (list markers and generated content are nodes
@@ -73,6 +75,9 @@ static LEFT_OUT: [&str; 31] = [
     "wrap-flow",
     "wrap-through",
 ];
+
+/// The properties that set several others, and how the names of those begin.
+static TOGETHER: [(&str, &[&str]); 3] = [("background", &["background-"]), ("gap", &["column-gap", "row-gap"]), ("grid-gap", &["column-gap", "row-gap"])];
 
 /// The properties whose names a browser knows.
 fn is_written(property: CssPropertyType) -> bool {
@@ -152,8 +157,13 @@ fn value_of(property: &CssProperty, fonts: &mut dyn Fonts) -> Option<String> {
         return Some(families(list.as_ref(), fonts));
     }
     let value = property.value();
-    // A picture by its name in the app or by a path of this computer, and a length that only a desktop has.
-    let foreign = ["url(", "image(", "system:"].iter().any(|word| value.contains(word));
+    // A picture by its name in the app or by a path of this computer.
+    if value.contains("url(") || value.contains("image(") {
+        fonts.left_out("a background picture");
+        return None;
+    }
+    // A length that only a desktop has.
+    let foreign = value.contains("system:");
     let broken = value.is_empty() || value.contains(['{', '}', ';', '<']) || value.contains("NaN");
     (!foreign && !broken).then_some(value)
 }
@@ -226,6 +236,12 @@ pub fn difference(from: &Style, to: &Style) -> Style {
     for name in from.keys().filter(|name| !to.contains_key(*name)) {
         changed.insert(name, "unset".to_string());
     }
+    // A property that stands for several sets them all: what it would set back is written again.
+    for (short, parts) in TOGETHER {
+        if changed.contains_key(short) {
+            changed.extend(to.iter().filter(|(name, _)| parts.iter().any(|part| name.starts_with(part))).map(|(name, value)| (*name, value.clone())));
+        }
+    }
     changed
 }
 
@@ -271,8 +287,10 @@ pub fn style_of(dom: &StyledDom, id: NodeId, parent: Option<&Style>, fonts: &mut
     (NodeStyle { rest: written, states: states_of_it }, whole)
 }
 
-/// `color:red;width:3px`
+/// `color:red;width:3px`: a property that stands for several comes before them.
 #[must_use]
 pub fn text_of(style: &Style) -> String {
-    style.iter().map(|(name, value)| format!("{name}:{value}")).collect::<Vec<_>>().join(";")
+    let short = |name: &str| TOGETHER.iter().any(|(short, _)| *short == name);
+    let (first, then): (Vec<_>, Vec<_>) = style.iter().partition(|(name, _)| short(name));
+    first.into_iter().chain(then).map(|(name, value)| format!("{name}:{value}")).collect::<Vec<_>>().join(";")
 }
