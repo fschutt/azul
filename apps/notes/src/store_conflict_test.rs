@@ -68,3 +68,43 @@ fn a_file_the_app_knows_is_written_over_without_a_version() {
     assert!(matches!(second, Outcome::Saved { result: Ok(()), other_kept: false, .. }), "{second:?}");
     assert!(versions(&drive).is_empty());
 }
+
+/// The stamps count whole seconds: a version of that second, and the version this very save writes, stay what
+/// they are, and the other text gets a key of its own.
+#[test]
+fn two_texts_of_one_second_are_both_kept() {
+    let temp = Temp::new("second");
+    let drive = LocalDrive::new(&temp.0);
+    drive.put(KEY, b"from the phone").expect("another device's edit");
+    let time = drive.head(KEY).expect("the note").modified.expect("its date");
+    let taken = model::history_key("a", time - 1);
+    drive.put(&taken, b"an older version").expect("a version");
+    let mut job = match save("one", "two") {
+        Job::Save(job) => job,
+        other => panic!("a save: {other:?}"),
+    };
+    job.version = Some(model::history_key("a", time));
+    let saved = run_job(&drive, Job::Save(job));
+    assert!(matches!(saved, Outcome::Saved { result: Ok(()), other_kept: true, .. }), "{saved:?}");
+    let mut texts: Vec<Vec<u8>> = versions(&drive).iter().map(|v| drive.get(&v.key).expect("a version")).collect();
+    texts.sort();
+    assert_eq!(texts, [b"an older version".to_vec(), b"from the phone".to_vec(), b"two".to_vec()]);
+}
+
+/// A page whose notebook was renamed is written to its new place; what another device wrote to the old one is kept.
+#[test]
+fn a_moved_page_keeps_the_text_written_elsewhere_at_its_old_place() {
+    let temp = Temp::new("moved");
+    let drive = LocalDrive::new(&temp.0);
+    drive.put(KEY, b"from the phone").expect("another device's edit");
+    let mut job = match save("one", "two") {
+        Job::Save(job) => job,
+        other => panic!("a save: {other:?}"),
+    };
+    job.key = "notes/Home/a.md".to_string();
+    job.old_key = Some(KEY.to_string());
+    let saved = run_job(&drive, Job::Save(job));
+    assert!(matches!(saved, Outcome::Saved { result: Ok(()), other_kept: true, .. }), "{saved:?}");
+    assert_eq!(drive.get(&versions(&drive)[0].key).expect("the version"), b"from the phone");
+    assert_eq!(drive.get("notes/Home/a.md").expect("the page"), b"two");
+}

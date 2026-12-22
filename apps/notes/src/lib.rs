@@ -150,6 +150,9 @@ pub enum Overlay {
     /// The URL to link the selection to.
     Link {
         url: String,
+        /// The address the link has already (empty: none): left alone it stays as it is, also a
+        /// relative one a Markdown file came with.
+        was: String,
         /// The selection to link, `(block, start, end)`, taken when the
         /// sheet opened (the field takes the focus from the text); empty:
         /// the address goes in at the caret.

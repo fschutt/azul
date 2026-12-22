@@ -3,6 +3,7 @@
 //! on closing), versions, external edits, images.
 
 use std::{
+    collections::BTreeSet,
     sync::Arc,
     time::{Duration as StdDuration, Instant},
 };
@@ -223,7 +224,7 @@ pub extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -
         return Update::DoNothing;
     }
     save_all(&mut info, &app, state, true);
-    if state.saving.is_empty() && state.moving == 0 {
+    if nothing_on_the_way(state.saving.len(), state.moving) {
         // Nothing on the way (a dirty note whose file already says the
         // same is clean now): the close goes ahead.
         return Update::DoNothing;
@@ -233,6 +234,20 @@ pub extern "C" fn on_close_requested(mut data: RefAny, mut info: CallbackInfo) -
     state.closing = true;
     info.prevent_window_close();
     Update::RefreshDom
+}
+
+/// Whether the window may go: no page on its way to the drive (`saving`), no notebook half moved (`moving`).
+#[must_use]
+pub const fn nothing_on_the_way(saving: usize, moving: usize) -> bool {
+    saving == 0 && moving == 0
+}
+
+/// Whether what a read of the drive brought of page `id` may be older than what the window has: it was written
+/// or deleted here since the read began (`touched`), or its save is under way (`saving`; that save itself looks
+/// whether another device wrote the file).
+#[must_use]
+pub fn window_text_is_newer(id: &str, touched: &BTreeSet<String>, saving: &BTreeSet<String>) -> bool {
+    touched.contains(id) || saving.contains(id)
 }
 
 // ==== Saving ====
@@ -586,8 +601,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
             state.scanning = state.scanning.saturating_sub(1);
             for file in &changed {
                 let Some(note) = note_of(file) else { continue };
-                // Written or deleted here while the drive was read: the window's text is the newer one.
-                if state.touched_since_scan.contains(&note.id) {
+                if window_text_is_newer(&note.id, &state.touched_since_scan, &state.saving) {
                     continue;
                 }
                 let open = state.open.as_deref() == Some(note.id.as_str());
@@ -686,7 +700,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                         if dirty {
                             save_all(info, app, state, true);
                         }
-                        if state.saving.is_empty() && state.moving == 0 {
+                        if nothing_on_the_way(state.saving.len(), state.moving) {
                             info.close_window();
                         }
                     }
@@ -716,7 +730,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
         }
         Outcome::Moved { result } => {
             state.moving = state.moving.saturating_sub(1);
-            if state.closing && state.moving == 0 && state.saving.is_empty() {
+            if state.closing && nothing_on_the_way(state.saving.len(), state.moving) {
                 info.close_window();
             }
             match result {
@@ -818,3 +832,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
         }
     }
 }
+
+#[cfg(test)]
+#[path = "jobs_test.rs"]
+mod jobs_test;

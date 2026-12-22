@@ -189,12 +189,27 @@ pub fn web_address(typed: &str) -> String {
     let host = typed.split(['/', '?', '#']).next().unwrap_or_default();
     let plain = !typed.is_empty() && !typed.contains(char::is_whitespace) && !typed.contains("://");
     let named = host.contains('.') && !host.starts_with('.') && !host.ends_with('.');
-    if !plain || !named || typed.starts_with("mailto:") || typed.starts_with("tel:") {
+    // `mailto:`, `tel:`, `geo:`: a word without a dot before the colon (`example.org:8080` has a port).
+    let schemed = host
+        .split_once(':')
+        .is_some_and(|(scheme, _)| !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric()));
+    if !plain || !named || schemed {
         typed.to_string()
     } else if host.contains('@') && host == typed {
         format!("mailto:{typed}")
     } else {
         format!("https://{typed}")
+    }
+}
+
+/// The address the link sheet gives: what is typed ([`web_address`]), or the link's own address `was`
+/// as it stands when nobody changed it.
+#[must_use]
+pub fn link_address(typed: &str, was: &str) -> String {
+    if typed.trim() == was.trim() {
+        was.trim().to_string()
+    } else {
+        web_address(typed)
     }
 }
 

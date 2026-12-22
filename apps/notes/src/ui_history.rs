@@ -272,6 +272,8 @@ extern "C" fn on_restore(mut data: RefAny, mut info: CallbackInfo) -> Update {
                 text: current.to_file(),
             };
             jobs::spawn(info, app, s, job);
+            // That is this second's version: the save of the restored text must not take its key.
+            s.last_version.insert(id.clone(), now);
         }
         let (meta, doc) = crate::markdown::parse_note(&text, now);
         if let Some(host) = editor::host_node(info, editor::root_dom()) {

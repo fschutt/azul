@@ -562,10 +562,29 @@ fn keep_other_text(drive: &dyn Drive, save: &SaveJob) -> Result<bool, String> {
     }
     let modified = drive.head(at).ok().and_then(|i| i.modified);
     let time = modified.unwrap_or_else(azul_storage::time::now_unix);
-    drive
-        .put(&model::history_key(&save.id, time), &bytes)
-        .map_err(|e| e.to_string())?;
+    let key = free_version_key(drive, save, time)?;
+    drive.put(&key, &bytes).map_err(|e| e.to_string())?;
     Ok(true)
+}
+
+/// How many seconds back a free version key is looked for.
+const VERSION_KEY_TRIES: u64 = 3600;
+
+/// The key of a version of `time` that no version has and that this save's own version will not take: the
+/// stamps count whole seconds, and two texts of one second must both be kept.
+fn free_version_key(drive: &dyn Drive, save: &SaveJob, time: u64) -> Result<String, String> {
+    for back in 0..VERSION_KEY_TRIES {
+        let key = model::history_key(&save.id, time.saturating_sub(back));
+        if save.version.as_deref() == Some(key.as_str()) {
+            continue;
+        }
+        match drive.head(&key) {
+            Ok(_) => {}
+            Err(DriveError::NotFound { .. }) => return Ok(key),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err(format!("no free version of {}", save.key))
 }
 
 /// An image key as the note's Markdown names it: relative to the note's

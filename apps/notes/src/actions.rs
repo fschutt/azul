@@ -231,7 +231,7 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
         Action::About => s.about_open = true,
         Action::CloseWindow => {
             jobs::save_all(info, app, s, true);
-            if s.saving.is_empty() || s.close_refused {
+            if jobs::nothing_on_the_way(s.saving.len(), s.moving) || s.close_refused {
                 info.close_window();
             } else {
                 // the last save's answer closes the window

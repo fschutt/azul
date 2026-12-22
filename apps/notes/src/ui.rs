@@ -795,7 +795,7 @@ pub fn open_link_sheet(s: &mut AppState, info: &mut CallbackInfo) {
             })
         })
         .unwrap_or_default();
-    s.overlay = Overlay::Link { url, spans };
+    s.overlay = Overlay::Link { was: url.clone(), url, spans };
 }
 
 extern "C" fn on_sheet_text(mut data: RefAny, mut info: CallbackInfo, field: TextInputState) -> OnTextInputReturn {
@@ -844,8 +844,8 @@ extern "C" fn on_sheet_ok(mut data: RefAny, mut info: CallbackInfo) -> Update {
 /// The link sheet's Open: the address with the system's handler.
 extern "C" fn on_link_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
     with_state(&mut data, &mut info, |s, _, _| {
-        if let Overlay::Link { url, .. } = &s.overlay {
-            let url = editor::web_address(url);
+        if let Overlay::Link { url, was, .. } = &s.overlay {
+            let url = editor::link_address(url, was);
             if editor::open_url(&url) {
                 println!("AZNOTES_OPENED_LINK {url}");
             }
@@ -907,8 +907,8 @@ fn sheet_ok(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) -> Update {
                 Update::RefreshDom
             }
         },
-        Overlay::Link { url, .. } => {
-            let url = editor::web_address(&url);
+        Overlay::Link { url, was, .. } => {
+            let url = editor::link_address(&url, &was);
             apply_link(s, info, if url.is_empty() { None } else { Some(url) });
             s.overlay = Overlay::None;
             editor::focus_editor(info);
