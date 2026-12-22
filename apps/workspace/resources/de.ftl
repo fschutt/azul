@@ -3644,6 +3644,7 @@ azworkspace-pages-rollback-note = Alle Server gehen sofort zurück. Die neuere V
 azworkspace-pages-rollback-go = Zurückgehen
 azworkspace-pages-preview-note = Öffnet eine Version für jeden mit dem Link.
 azworkspace-pages-preview-lasts = Wie lange er gilt
+azworkspace-pages-preview-database = Die Vorschau nutzt die Datenbank der Website. Was Sie darin schreiben oder löschen, ändert die Website sofort.
 azworkspace-pages-preview-go = Link erstellen
 azworkspace-pages-links-once = Der Link wird einmal gezeigt.
 azworkspace-pages-links-anyone = Wer den Link hat, kann die Version öffnen, bis er endet.

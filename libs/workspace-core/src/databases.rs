@@ -409,6 +409,12 @@ impl Workspace {
         Ok(db.bindings.remove(at))
     }
 
+    /// Whether the site at `host` keeps its data in a database outside its servers.
+    #[must_use]
+    pub fn has_database(&self, host: &str) -> bool {
+        self.databases.list.iter().any(|db| db.bindings.iter().any(|binding| binding.host.eq_ignore_ascii_case(host)))
+    }
+
     /// Takes a database out of the list, together with all of its site bindings. Nothing is deleted at its provider.
     ///
     /// # Errors

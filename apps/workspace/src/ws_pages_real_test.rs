@@ -155,7 +155,7 @@ fn site(host: &str, live: u64, staged: &[u64]) -> SiteInfo {
 fn the_listing_of_the_servers_becomes_one_report_for_each_site() {
     let mut shop = site("shop.example.org", 3, &[4]);
     shop.rollout = Some(RolloutInfo { percent: 25, new_version: Some(4), new_root: "04".repeat(32), old_version: Some(3), old_root: Some("03".repeat(32)) });
-    shop.previews = PreviewInfo { count: 1, open: 1, last_end: 1_800_003_600, ends: vec![(4, 1_800_003_600)] };
+    shop.previews = PreviewInfo { count: 1, open: 1, loaded: None, last_end: 1_800_003_600, ends: vec![(4, 1_800_003_600)] };
     let listing = Listing {
         proxies: vec![
             ProxySites { proxy: "web1".to_string(), address: "a".to_string(), sites: Ok(vec![shop, site("blog.example.org", 1, &[])]), memory: None, peers: None, disk: None },

@@ -281,7 +281,12 @@ fn preview(st: &DeployUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet:
         .iter()
         .map(|m| chip(app, &t_args("azworkspace-pages-minutes", &[("minutes", Arg::from(*m as usize))]), &format!("workspace-deploy-minutes-{m}"), act(DeployAct::Minutes(*m)), st.minutes == *m))
         .collect();
-    let mut rows = vec![muted(&t("azworkspace-pages-preview-note")), heading(&t("azworkspace-pages-rollout-version")), version_chips(st, model, app, found), heading(&t("azworkspace-pages-preview-lasts")), pieces::flex_row("gap: 8px; flex-wrap: wrap;", lasts)];
+    let mut rows = vec![muted(&t("azworkspace-pages-preview-note"))];
+    // A database outside the servers has no copy for a preview.
+    if model.has_database(&found.address) {
+        rows.push(plain(&t("azworkspace-pages-preview-database")).with_id("workspace-preview-database"));
+    }
+    rows.extend([heading(&t("azworkspace-pages-rollout-version")), version_chips(st, model, app, found), heading(&t("azworkspace-pages-preview-lasts")), pieces::flex_row("gap: 8px; flex-wrap: wrap;", lasts)]);
     rows.extend(said_words(f.notice));
     rows.extend(command_lines(st, model, f, app, sheet));
     rows.push(foot(app, page, vec![primary(app, "azworkspace-pages-preview-go", "workspace-preview-go", act(DeployAct::Preview))]));

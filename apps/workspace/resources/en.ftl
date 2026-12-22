@@ -3644,6 +3644,7 @@ azworkspace-pages-rollback-note = Every server goes back at once. The newer vers
 azworkspace-pages-rollback-go = Go back
 azworkspace-pages-preview-note = Opens one version for anyone with the link.
 azworkspace-pages-preview-lasts = How long it lasts
+azworkspace-pages-preview-database = The preview uses the live database. What you write or delete in it changes the site at once.
 azworkspace-pages-preview-go = Make the link
 azworkspace-pages-links-once = The link is shown once.
 azworkspace-pages-links-anyone = Anyone who has the link can open the version until it ends.
