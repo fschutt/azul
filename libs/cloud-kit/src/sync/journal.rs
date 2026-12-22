@@ -40,6 +40,7 @@
 //! that is not here as the user's delete.
 
 use std::{
+    collections::BTreeMap,
     fs,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -341,7 +342,7 @@ impl Journal {
 
     /// Every landed step since a base was saved last, with the base its pass worked from.
     fn landed_lines(&self) -> Vec<(Intent, String)> {
-        let mut begun: std::collections::BTreeMap<u64, Intent> = std::collections::BTreeMap::new();
+        let mut begun: BTreeMap<u64, Intent> = BTreeMap::new();
         let mut out = Vec::new();
         for line in read_lines(&self.path) {
             if line.saved {
@@ -364,7 +365,7 @@ impl Journal {
 
     /// The downloads left open whose files had their names already, with their inodes and the base of their pass.
     fn placed_lines(&self) -> Vec<(Intent, u64, String)> {
-        let mut open: std::collections::BTreeMap<u64, Intent> =
+        let mut open: BTreeMap<u64, Intent> =
             self.open_steps().into_iter().map(|(ticket, step)| (ticket.0, step)).collect();
         if open.is_empty() {
             return Vec::new();
@@ -404,7 +405,7 @@ impl Journal {
     /// The steps begun and not done, oldest first.
     #[must_use]
     pub fn open_steps(&self) -> Vec<(Ticket, Intent)> {
-        let mut open: std::collections::BTreeMap<u64, Intent> = std::collections::BTreeMap::new();
+        let mut open: BTreeMap<u64, Intent> = BTreeMap::new();
         for line in read_lines(&self.path) {
             if line.done {
                 open.remove(&line.id);
@@ -439,9 +440,10 @@ impl Journal {
         // Every name is reached from the folder's root without a link: recovery finishes no
         // step in a folder that a link below the synced folder points at.
         let tree = Root::open(root);
+        let mut temps = Temps::new();
         for (_, intent) in self.open_steps() {
             match &tree {
-                Ok(tree) => recover_one(tree, &intent, &mut out, point),
+                Ok(tree) => recover_one(tree, &intent, &mut temps, &mut out, point),
                 Err(e) => out.left.push(format!(
                     "{}: the folder cannot be opened ({e})",
                     intent.key()
@@ -518,32 +520,36 @@ pub fn is_download_temp(name: &str, target_name: &str) -> bool {
     name.starts_with(&format!(".{target_name}.azul-storage-")) && name.ends_with(".tmp")
 }
 
+/// The temp files of azlin-storage's local writes in each folder recovery looked at: a group of downloads
+/// that was cut has many steps open in one folder, which is listed once.
+type Temps = BTreeMap<String, Vec<String>>;
+
 /// Removes the temp files of a download of `key`.
-fn remove_temps(tree: &Root, key: &str, out: &mut Recovery) {
+fn remove_temps(tree: &Root, key: &str, temps: &mut Temps, out: &mut Recovery) {
     let Some((dir, name)) = looked_at(tree, key) else {
         out.left
             .push(format!("{key}: its folder is a link or gone"));
         return;
     };
-    let Ok(entries) = dir.names() else {
-        return;
-    };
-    for other in entries {
-        let Some(other) = other.to_str() else {
-            continue;
-        };
+    let folder = azul_storage::beneath::split_key(key).0.to_string();
+    let listed = temps.entry(folder).or_insert_with(|| {
+        let names = dir.names().unwrap_or_default();
+        let names = names.into_iter().filter_map(|other| other.into_string().ok());
+        names.filter(|other| other.contains(".azul-storage-") && other.ends_with(".tmp")).collect()
+    });
+    for other in listed.iter().filter(|other| is_download_temp(other, &name)) {
         let is_file = dir.lstat(other).is_ok_and(|st| st.kind == Kind::File);
-        if is_file && is_download_temp(other, &name) && dir.unlink(other).is_ok() {
+        if is_file && dir.unlink(other).is_ok() {
             out.rolled_back.push(format!("{key}: removed the half download {other}"));
         }
     }
 }
 
-fn recover_one(tree: &Root, intent: &Intent, out: &mut Recovery, point: &dyn Fn(&str)) {
+fn recover_one(tree: &Root, intent: &Intent, temps: &mut Temps, out: &mut Recovery, point: &dyn Fn(&str)) {
     match intent {
-        Intent::Download { key, .. } => remove_temps(tree, key, out),
+        Intent::Download { key, .. } => remove_temps(tree, key, temps, out),
         Intent::Conflict { key, copy, hash } => {
-            remove_temps(tree, key, out);
+            remove_temps(tree, key, temps, out);
             let (Some((from_dir, from)), Some((to_dir, to))) =
                 (looked_at(tree, key), put_into(tree, copy))
             else {

@@ -3,7 +3,11 @@
 //! a new pairing, a folder left out, a file freed, another device's work - and looks that nothing is
 //! deleted or overwritten on their account. (Found by the review of the notes, each red before.)
 
-use std::{fs, path::Path, sync::Arc};
+use std::{
+    fs,
+    path::Path,
+    sync::{atomic::AtomicBool, Arc},
+};
 
 use azul_storage::testing::TempDir;
 
@@ -119,7 +123,7 @@ fn a_file_changed_after_a_cut_in_the_middle_of_a_group_is_an_edit_and_no_conflic
     assert!(!came.is_empty(), "the pass was cut after files had their names");
     // Written over in place, as most programs do.
     two.put(&two.b, &came[0], "edited on b");
-    let report = pass(&two.on_b()).unwrap().report.expect("a report");
+    let report = two.on_b().pass(&AtomicBool::new(false), &mut |_| {}).unwrap().report.expect("a report");
     assert!(report.conflicts.is_empty() && report.held.is_empty(), "{:?} {:?}", report.conflicts, report.held);
     pass(&two.on_a()).unwrap();
     assert_eq!(fs::read_to_string(two.a.path().join(&came[0])).unwrap(), "edited on b");
@@ -140,7 +144,7 @@ fn a_new_file_under_the_name_after_a_cut_in_a_group_never_goes_over_the_drives_v
     let path = two.b.path().join("report.txt");
     fs::write(path.with_extension("new"), "another file").unwrap();
     fs::rename(path.with_extension("new"), &path).unwrap();
-    let report = pass(&two.on_b()).unwrap().report.expect("a report");
+    let report = two.on_b().pass(&AtomicBool::new(false), &mut |_| {}).unwrap().report.expect("a report");
     assert_eq!(report.conflicts.len() + report.held.len(), 1, "both versions are kept");
     let index = index_of(&two.store);
     assert_eq!(index.files["report.txt"].hash, crate::sync::local::hash_bytes(b"from a"));
