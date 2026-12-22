@@ -725,7 +725,13 @@ impl SheetEngine for IronCalcEngine {
     fn paste_tsv(&mut self, top_left: CellAddr, tsv: &str) -> Result<(), EngineError> {
         // IronCalc leaves out a row of another length and an empty line: the rows below an empty one would move up
         let tsv = crate::model::rectangular(tsv);
-        self.tracked(|m| m.paste_csv_string(&area(CellArea::cell(top_left)), &tsv))
+        self.tracked(|m| {
+            // IronCalc selects what it pasted, and when its own cursor is not in there it ends with an error after the paste: the formulas
+            // are not calculated then
+            m.set_selected_sheet(top_left.sheet)?;
+            m.set_selected_cell(top_left.row, top_left.column)?;
+            m.paste_csv_string(&area(CellArea::cell(top_left)), &tsv)
+        })
     }
 
     fn take_cells(&mut self, source: CellArea) -> Result<(), EngineError> {

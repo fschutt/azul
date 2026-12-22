@@ -350,3 +350,15 @@ fn a_german_formula_with_rows_in_an_array_can_be_copied() {
     e.undo().unwrap();
     assert_eq!(e.cell_input(at(2, 2)), "", "one paste is one Undo");
 }
+
+/// A paste away from the first cell, and on a sheet that is not the first one: it was done and reported as failed, and nothing was calculated.
+#[test]
+fn a_paste_anywhere_works_and_the_formulas_follow() {
+    let mut e = IronCalcEngine::new_empty();
+    e.add_sheet().unwrap();
+    for sheet in [0, 1] {
+        e.set_cell_input(CellAddr::new(sheet, 1, 1), "=SUM(D5:D6)").unwrap();
+        e.paste_tsv(CellAddr::new(sheet, 5, 4), "2\n3\n").unwrap();
+        assert_eq!(e.cell_value(CellAddr::new(sheet, 1, 1)), crate::engine::CellValue::Number(5.0), "sheet {sheet}");
+    }
+}
