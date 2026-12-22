@@ -2039,6 +2039,42 @@ impl StyledDom {
         cache.composed_since_recompute = false;
     }
 
+    /// [`Self::recompute_inheritance_and_compact_cache`] after the values of `changed` moved and nothing
+    /// else did: the rows of these nodes and of everything inside them, which inherits from them, are
+    /// built again and every other row stays. (A pointer that comes onto a button starts its fade with
+    /// an override of one node: the rows of a page of 2,700 nodes were built again for it.)
+    ///
+    /// The whole table where there is none for this tree, or where one is owed.
+    fn recompute_compact_rows_inside(&mut self, changed: &[NodeId]) {
+        let count = self.node_data.as_ref().len();
+        let cache = self.get_css_property_cache();
+        let Some(kept) = cache
+            .compact_cache
+            .as_ref()
+            .filter(|kept| kept.node_count() == count && !cache.composed_since_recompute)
+        else {
+            return self.recompute_inheritance_and_compact_cache();
+        };
+        let prev_font_hashes = kept.prev_font_hashes.clone();
+        let hierarchy = self.node_hierarchy.as_container();
+        let mut inside = vec![false; count];
+        for node in changed.iter().filter(|node| node.index() < count) {
+            let end = (node.index() + hierarchy.subtree_len(*node)).min(count - 1);
+            inside[node.index()..=end].fill(true);
+        }
+        let states = self.node_states();
+        let compact = self.get_css_property_cache().rebuild_compact_rows(
+            self.node_data.as_container().internal,
+            self.node_hierarchy.as_container().internal,
+            &states,
+            &prev_font_hashes,
+            &inside,
+        );
+        let cache = self.css_property_cache.downcast_mut();
+        cache.compact_cache = Some(compact);
+        cache.cascade_epoch = cache.cascade_epoch.wrapping_add(1);
+    }
+
     /// Returns `true` if `append_child` merged subtrees since the last inheritance and compact-cache recompute.
     #[must_use]
     pub fn needs_recompute_after_append(&self) -> bool {
@@ -3756,11 +3792,12 @@ impl StyledDom {
             self.set_user_property_override_fast(node_id, core::slice::from_ref(new_prop));
         }
 
-        // Unconditionally rebuild the compact cache and inheritance tables after overrides:
-        // layout getters and display-list presence bits (e.g. `has_background`, `opacity`,
+        // Bring the compact cache and inheritance tables up to date after overrides, whatever they
+        // set: layout getters and display-list presence bits (e.g. `has_background`, `opacity`,
         // border radii) read the compact cache before `user_overridden_properties`, and font
         // resolution plus inherited paint properties (such as `color`) rely on the rebuilt tables.
-        self.recompute_inheritance_and_compact_cache();
+        let changed: Vec<NodeId> = overrides.iter().map(|(node_id, _)| *node_id).collect();
+        self.recompute_compact_rows_inside(&changed);
         // The font phase is the one consumer that is genuinely about
         // inheritance and geometry, so it keeps its narrower gate.
         if overrides

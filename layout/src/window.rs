@@ -321,6 +321,23 @@ pub const fn resolve_window_mode_with(
     }
 }
 
+/// What the culling of the live animations depends on (`LayoutWindow::update_animation_culling`): the
+/// boxes, the groups and the clips of the window's own list, and the values that move them. Only
+/// equality means something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CullingStamp {
+    tracks: u64,
+    /// The layout passes and the builds of the list.
+    layout: (u64, u64),
+    list: usize,
+    /// The DOM or its list was written where it lies (a box moved, a run spliced in).
+    written: (u64, u64),
+    style: u64,
+    values: u64,
+    scroll: u64,
+    window: (u32, u32),
+}
+
 /// How [`LayoutWindow::refresh_carets`] brought the carets to the phase of the blink.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum CaretRefresh {
@@ -1955,6 +1972,8 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         last_anim_tick: _,
         // One id per culled live track, a subset of `live_tracks`; a bool.
         culled_tracks: _,
+        // A dozen numbers.
+        culling_stamp: _,
         content_changed_doms: _,
         // The views' live tracks, bounded like `live_tracks`; a bool.
         view_tracks: _,
@@ -2622,6 +2641,9 @@ pub struct LayoutWindow {
     /// end of every pass (USER ruling 2026-09-30: "cull refreshes for
     /// animations if the changes aren't on-screen").
     pub culled_tracks: BTreeSet<NodeId>,
+    /// What [`Self::culled_tracks`] was worked out from: asked again with nothing of it changed, the
+    /// answer stands. A window that only polls its threads asks at the end of every turn.
+    culling_stamp: Option<CullingStamp>,
     /// The child DOMs (a `VirtualView`'s content) whose content changed since
     /// they were laid out, by `set_node_text`. A view the relayout keeps
     /// lays such a child out again (`follow_host_in_kept_view`); without it
@@ -3640,6 +3662,7 @@ pub struct WindowWork {
     layout_node_lookups: AtomicUsize,
     kept_dom_rebuilds: AtomicUsize,
     tree_rebuilds_that_kept_rows: AtomicUsize,
+    culling_walks: AtomicUsize,
 }
 
 impl WindowWork {
@@ -3657,9 +3680,22 @@ impl WindowWork {
             &self.layout_node_lookups,
             &self.kept_dom_rebuilds,
             &self.tree_rebuilds_that_kept_rows,
+            &self.culling_walks,
         ] {
             counter.store(0, Ordering::Relaxed);
         }
+    }
+
+    /// How often the display list was walked for the animations nobody can see
+    /// (`LayoutWindow::update_animation_culling`): what a test reads to say that a window at rest
+    /// walks it once and not on every turn of its loop.
+    #[must_use]
+    pub fn culling_walks(&self) -> usize {
+        self.culling_walks.load(Ordering::Relaxed)
+    }
+
+    fn note_culling_walk(&self) {
+        self.culling_walks.fetch_add(1, Ordering::Relaxed);
     }
 
     /// How many state colours `LayoutWindow::patch_restyled_decorations` showed by writing the
@@ -4747,6 +4783,7 @@ impl LayoutWindow {
             view_tracks_hidden: false,
             last_anim_tick: None,
             culled_tracks: BTreeSet::new(),
+            culling_stamp: None,
             content_changed_doms: BTreeSet::new(),
             window_occluded: false,
             root_display_list_gpu_fingerprint: None,
@@ -22583,7 +22620,8 @@ impl LayoutWindow {
     /// (`cpurender::node_groups_on_screen`). A node whose group is not in
     /// the list yet (its keys are minted by its first sample) is kept.
     ///
-    /// Cheap enough for every pass end: nothing when no track exists, one
+    /// Cheap enough for every pass end: nothing when no track exists or nothing
+    /// it reads has changed since the last time ([`CullingStamp`]), one
     /// display-list walk otherwise.
     pub fn update_animation_culling(&mut self, window_can_show: bool) {
         use azul_css::props::style::effects::StyleVisibility;
@@ -22591,12 +22629,20 @@ impl LayoutWindow {
         self.view_tracks_hidden = !window_can_show || self.window_occluded;
         if self.live_tracks.is_empty() {
             self.culled_tracks.clear();
+            self.culling_stamp = None;
             return;
         }
         if !window_can_show || self.window_occluded {
             self.culled_tracks = self.live_tracks.keys().copied().collect();
+            self.culling_stamp = None;
             return;
         }
+        let stamp = self.culling_stamp_now();
+        if self.culling_stamp == Some(stamp) {
+            return;
+        }
+        self.culling_stamp = Some(stamp);
+        self.work.note_culling_walk();
         let mut culled = BTreeSet::new();
         if let Some(result) = self.layout_results.get(&DomId::ROOT_ID) {
             let styled_nodes = result.styled_dom.styled_nodes.as_container();
@@ -22654,6 +22700,28 @@ impl LayoutWindow {
             }
         }
         self.culled_tracks = culled;
+    }
+
+    /// What [`Self::update_animation_culling`] reads of a window that can show something, in numbers.
+    fn culling_stamp_now(&self) -> CullingStamp {
+        const STEP: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mix = |acc: u64, value: u64| (acc ^ value).wrapping_mul(STEP).rotate_left(29);
+        let result = self.layout_results.get(&DomId::ROOT_ID);
+        let size = self.current_window_state.size.dimensions;
+        CullingStamp {
+            tracks: self
+                .live_tracks
+                .keys()
+                .fold(self.live_tracks.len() as u64, |acc, node| mix(acc, node.index() as u64)),
+            layout: (self.layout_cache.layout_seq, self.layout_cache.build_seq),
+            list: result.map_or(0, |result| Arc::as_ptr(&result.display_list) as usize),
+            written: self.dom_generations.list_stamp(DomId::ROOT_ID),
+            style: result
+                .map_or(0, |result| result.styled_dom.get_css_property_cache().cascade_epoch),
+            values: self.gpu_state_manager.value_generation(),
+            scroll: self.scroll_manager.offsets_stamp(DomId::ROOT_ID),
+            window: (size.width.to_bits(), size.height.to_bits()),
+        }
     }
 
     /// May this animation tick repaint the display list AS IT IS?
@@ -36658,6 +36726,7 @@ impl LayoutWindow {
             last_anim_tick: _,
             // The culled set follows its tracks (remapped below, beside them).
             culled_tracks,
+            culling_stamp,
             // A view's tracks follow their DOM's nodes (remapped below); a bool.
             view_tracks,
             view_tracks_hidden: _,
@@ -36853,6 +36922,7 @@ impl LayoutWindow {
                 .into_iter()
                 .filter_map(|(n, t)| map.resolve(n).map(|nn| (nn, t)))
                 .collect();
+            *culling_stamp = None;
             *culled_tracks = core::mem::take(culled_tracks)
                 .into_iter()
                 .filter_map(|n| map.resolve(n))
