@@ -153,7 +153,7 @@ fn a_page_that_begins_to_set_a_cookie_is_everybodys_no_more() {
 }
 
 #[test]
-fn a_write_marks_the_pages_that_read_the_table_at_most_every_30_seconds() {
+fn a_write_after_a_quiet_time_is_seen_at_once_and_a_site_that_is_written_to_all_the_time_waits_longer() {
     let dir = dir();
     let site = app_version(&dir, 1);
     let kept = Arc::new(kept(&site, rules(Again::Every(3600))));
@@ -171,17 +171,27 @@ fn a_write_marks_the_pages_that_read_the_table_at_most_every_30_seconds() {
         kept.before(page, Class::default()).unwrap().touch(T + 1);
     });
     assert!(due(&kept, T + 40).is_empty());
+    // The page was made five seconds ago, and a post comes: it is made again now, not in half a minute.
     kept.ran("INSERT INTO wp_posts (a) VALUES (1)", (T + 5) * 1000);
-    assert!(due(&kept, T + 6).is_empty(), "the last render is six seconds old");
-    assert_eq!(due(&kept, T + 30), ["/post"], "not the page of another table, and not the one whose rule says no");
-    make(&kept, &app, &pages[0], T + 30);
-    assert!(due(&kept, T + 90).is_empty());
-    // A burst of writes is one render.
-    (0..100).for_each(|n| kept.ran("UPDATE wp_posts SET a = 2", (T + 100) * 1000 + n));
-    kept.before(&pages[0], Class::default()).unwrap().touch(T + 100);
-    assert_eq!(due(&kept, T + 100), ["/post"]);
-    make(&kept, &app, &pages[0], T + 100);
-    assert!(due(&kept, T + 131).is_empty());
+    assert_eq!(due(&kept, T + 5), ["/post"], "not the page of another table, and not the one whose rule says no");
+    // Somebody writes each second from here on: the renders are 2, 4, 8, 16 and then 30 seconds apart.
+    let mut made = Vec::new();
+    for second in 5..200 {
+        kept.ran("UPDATE wp_posts SET a = 2", (T + second) * 1000 - 1);
+        kept.before(&pages[0], Class::default()).unwrap().touch(T + second);
+        if !due(&kept, T + second).is_empty() {
+            make(&kept, &app, &pages[0], T + second);
+            made.push(second);
+        }
+    }
+    let apart: Vec<u64> = made.windows(2).map(|two| two[1] - two[0]).collect();
+    assert_eq!(apart, [2, 4, 8, 16, 30, 30, 30, 30, 30], "{made:?}");
+    // The page of the last write is made, then it is quiet for a minute, and the next post is seen at once again.
+    make(&kept, &app, &pages[0], T + 230);
+    make(&kept, &app, &pages[0], T + 300);
+    kept.ran("INSERT INTO wp_posts (a) VALUES (3)", (T + 301) * 1000);
+    kept.before(&pages[0], Class::default()).unwrap().touch(T + 301);
+    assert_eq!(due(&kept, T + 301), ["/post"]);
 }
 
 #[test]

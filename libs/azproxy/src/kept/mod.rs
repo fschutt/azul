@@ -51,8 +51,15 @@ use marks::{Marks, Reads};
 use rules::Rules;
 use table::{Files, Pages, View};
 
-/// The least time between two renders of a page because of a write.
+/// The time between two renders of a page when a write comes after a quiet time: a new post is there for strangers at once. Each write soon
+/// after it finds twice the pause, up to [`WRITE_STEP_MS`], so a site that is written to all the time makes a page twice a minute.
+pub const WRITE_PAUSE_MS: u64 = 1_000;
+/// The longest pause between two renders of a page because of a write.
 pub const WRITE_STEP_MS: u64 = 30_000;
+/// A page that was not made again for so long begins with the short pause.
+const CALM_MS: u64 = 2 * WRITE_STEP_MS;
+/// The pause is not doubled more often than this.
+const MOST_RUSH: u32 = 5;
 /// How long a path that is no page for everybody goes straight to the app before it is tried again.
 const REFUSED_SECONDS: u64 = 600;
 /// The most paths that are remembered so, and the most names of queries.
@@ -105,6 +112,8 @@ pub enum End {
 struct State {
     /// When its last render began, on the clock of the process.
     started_ms: u64,
+    /// The renders in a row that came within [`CALM_MS`] of each other.
+    rush: u32,
     /// The renders in a row that failed, and until when nobody tries again.
     failures: u32,
     not_before_ms: u64,
@@ -621,7 +630,9 @@ impl Kept {
                 let pages = &set.pages;
                 set.states.retain(|(text, class), _| pages.get(text).is_some_and(|page| page.copies.iter().any(|copy| copy.class == *class)));
             }
-            set.states.entry((Arc::clone(&id.text), class)).or_default().started_ms = now_ms;
+            let state = set.states.entry((Arc::clone(&id.text), class)).or_default();
+            state.rush = if now_ms.saturating_sub(state.started_ms) >= CALM_MS { 0 } else { state.rush.saturating_add(1).min(MOST_RUSH) };
+            state.started_ms = now_ms;
         }
         drop(inner);
         self.counts.renders.fetch_add(1, Ordering::Relaxed);
@@ -837,7 +848,7 @@ impl Kept {
                         continue;
                     }
                     let state = set.states.get(&(Arc::clone(text), copy.class));
-                    let (failures, not_before, started) = state.map_or((0, 0, 0), |state| (state.failures, state.not_before_ms, state.started_ms));
+                    let (failures, not_before, started, rush) = state.map_or((0, 0, 0, 0), |state| (state.failures, state.not_before_ms, state.started_ms, state.rush));
                     if now >= copy.made.gone && failures == 0 {
                         gone.push((id, copy.class));
                         continue;
@@ -847,7 +858,7 @@ impl Kept {
                     if !over && bits == 0 {
                         continue;
                     }
-                    let earliest = if over { not_before } else { not_before.max(started.saturating_add(self.marks.wait_ms(bits, WRITE_STEP_MS))) };
+                    let earliest = if over { not_before } else { not_before.max(started.saturating_add(self.marks.wait_ms(bits, WRITE_STEP_MS.min(WRITE_PAUSE_MS << rush)))) };
                     let wanted = copy.is_wanted();
                     if earliest <= now_ms && !self.flights.is_on(&id) {
                         let lane = if wanted { 0u8 } else if copy.made.listed { 1 } else { 2 };
