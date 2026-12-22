@@ -8808,8 +8808,7 @@ impl CallbackInfo {
         if !exists {
             return None;
         }
-        let content = layout_window.get_text_before_textinput(target.dom, node_id);
-        Some(layout_window.extract_text_from_inline_content(&content))
+        Some(layout_window.text_of(target.dom, node_id))
     }
 
     /// Get the current cursor position in a node
