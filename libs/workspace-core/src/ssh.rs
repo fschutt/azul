@@ -136,6 +136,15 @@ pub trait SshTransport: Send + Sync {
     /// The server cannot be reached or shows no key.
     fn scan_host_key(&self, host: &str, port: u16) -> Outcome<HostKey>;
 
+    /// Every key the server shows, the best one first. A transport that sees one key has one.
+    ///
+    /// # Errors
+    ///
+    /// As [`SshTransport::scan_host_key`].
+    fn scan_host_keys(&self, host: &str, port: u16) -> Outcome<Vec<HostKey>> {
+        self.scan_host_key(host, port).map(|key| vec![key])
+    }
+
     /// Runs `script` (the text goes to the standard input of `sh -s`) on the server, for at most
     /// `timeout`. A command that ends with an error is an `Ok` with its exit code; `Err` is
     /// "could not run it": no connection, no permission, a host key that does not match, a
@@ -507,6 +516,10 @@ impl SshTransport for PolicySsh {
         self.ssh.scan_host_key(host, port)
     }
 
+    fn scan_host_keys(&self, host: &str, port: u16) -> Outcome<Vec<HostKey>> {
+        self.ssh.scan_host_keys(host, port)
+    }
+
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
         self.ssh.run_with(target, script, timeout, Some(&self.kex), &[])
     }
@@ -518,6 +531,11 @@ impl SshTransport for PolicySsh {
 
 impl SshTransport for OpenSsh {
     fn scan_host_key(&self, host: &str, port: u16) -> Outcome<HostKey> {
+        let unreachable = || Words::new("azworkspace-ssh-unreachable").arg("host", host).arg("port", port);
+        self.scan_host_keys(host, port)?.into_iter().next().ok_or_else(unreachable)
+    }
+
+    fn scan_host_keys(&self, host: &str, port: u16) -> Outcome<Vec<HostKey>> {
         if !valid_host(host, &self.limits) {
             return Err(Words::new("azworkspace-ssh-host-invalid"));
         }
@@ -553,7 +571,7 @@ impl SshTransport for OpenSsh {
             _ => 2,
         };
         keys.sort_by_key(rank);
-        keys.into_iter().next().ok_or_else(unreachable)
+        if keys.is_empty() { Err(unreachable()) } else { Ok(keys) }
     }
 
     fn run(&self, target: &Target, script: &str, timeout: Duration) -> Outcome<Output> {
@@ -679,13 +697,12 @@ pub enum HostTrust {
 ///
 /// The server cannot be reached or shows no key.
 pub fn check_host_key(ssh: &dyn SshTransport, known_hosts: &Path, host: &str, port: u16) -> Outcome<HostTrust> {
-    let seen = ssh.scan_host_key(host, port)?;
+    let mut shown = ssh.scan_host_keys(host, port)?;
     let pinned = pinned_fingerprints(known_hosts, host, port);
-    Ok(if pinned.is_empty() {
-        HostTrust::New(seen)
-    } else if pinned.contains(&seen.fingerprint) {
-        HostTrust::Pinned { fingerprint: seen.fingerprint }
-    } else {
-        HostTrust::Changed { pinned, seen }
-    })
+    // the person may have confirmed a key that is not the best one the server has
+    if let Some(at) = shown.iter().position(|key| pinned.contains(&key.fingerprint)) {
+        return Ok(HostTrust::Pinned { fingerprint: shown.swap_remove(at).fingerprint });
+    }
+    let seen = shown.into_iter().next().ok_or_else(|| Words::new("azworkspace-ssh-unreachable").arg("host", host).arg("port", port))?;
+    Ok(if pinned.is_empty() { HostTrust::New(seen) } else { HostTrust::Changed { pinned, seen } })
 }

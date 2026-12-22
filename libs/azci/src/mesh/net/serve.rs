@@ -83,6 +83,7 @@ struct Request {
     /// The member that forwarded it (on the founder); `None` when the machine asked this one itself.
     relayed_by: Option<String>,
     deadline: Instant,
+    asked_at: u64,
     expires_at: u64,
     /// The request was sent on to the founder.
     asked: bool,
@@ -322,7 +323,7 @@ impl Server {
             "v": 1, "handle": request.handle, "name": request.asking.about.name, "id": request.asking.joiner_hex(),
             "fp": request.fp, "code": request.code, "os": request.asking.about.os, "arch": request.asking.about.arch,
             "azci": request.asking.about.azci, "relayed_by": request.relayed_by, "founder": self.owner.is_some(),
-            "founder_name": self.founder_name(), "asked": request.asked, "expires": request.expires_at, "served_by": self.name,
+            "founder_name": self.founder_name(), "asked": request.asked, "asked_at": request.asked_at, "expires": request.expires_at, "served_by": self.name,
         });
         let _ = std::fs::create_dir_all(self.home.requests_dir());
         if let Ok(bytes) = serde_json::to_vec_pretty(&value) {
@@ -358,6 +359,7 @@ impl Server {
             asking,
             relayed_by,
             deadline: Instant::now() + self.request_lifetime,
+            asked_at: now_s(),
             expires_at: now_s() + self.request_lifetime.as_secs(),
             asked: false,
             seen,

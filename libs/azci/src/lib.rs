@@ -71,9 +71,12 @@ mod forge_status;
 mod github;
 mod ghwatch;
 mod hook;
+mod host_key;
 mod host_panic;
 #[cfg(feature = "install")]
 pub mod install;
+#[cfg(feature = "install")]
+pub mod install_ask;
 mod inventory;
 mod plan;
 pub mod job;
@@ -81,7 +84,6 @@ mod job_run;
 mod logs;
 mod log_keep;
 mod lanes;
-#[cfg(feature = "lan")]
 mod lan;
 mod bundled;
 mod dircache;
@@ -159,6 +161,7 @@ mod pack;
 mod landlock;
 pub mod private;
 mod profile;
+pub mod program_source;
 mod python_reads;
 mod ready;
 mod regress;
@@ -744,10 +747,6 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
         // the code alone on stdout, so that CODE=$(azci run ...) holds it; what a person reads goes to stderr
         say(&job.code.to_string());
         update_hint(store);
-        #[cfg(feature = "lan")]
-        if node.is_none() {
-            lan_hint(store, &job);
-        }
     }
     Ok(0)
 }
@@ -767,19 +766,6 @@ fn update_hint(store: &Store) {
         return;
     }
     if let Some(text) = update::hint(store, std::env::var("AZCI_UPDATE_HINT").ok().as_deref()) {
-        eprintln!("{text}");
-    }
-}
-
-/// After the code: when a machine of this network that runs AzCI would finish the job sooner, a line says so. Only for a
-/// person at a terminal; it reads what `node announce` and `node discover` wrote, and sends nothing.
-#[cfg(feature = "lan")]
-fn lan_hint(store: &Store, job: &Job) {
-    use io::IsTerminal;
-    if !io::stderr().is_terminal() {
-        return;
-    }
-    if let Some(text) = lan::hint(store, job, std::env::var("AZCI_LAN").ok().as_deref()) {
         eprintln!("{text}");
     }
 }

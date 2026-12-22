@@ -10,15 +10,18 @@ use std::{
     thread,
 };
 
+use azlin_mesh_requests::MACHINE_NAME_MAX;
 use azul_crypto::hash::HashRole;
 
 use crate::{
     cache::{id_of, LONGEST_SOCKET_PATH, SSH_SOCKET_SUFFIX},
     github,
     clock::now_ms,
+    host_key,
     job::{Spec, Status, Store},
     lost::{self, Health},
     profile::Back,
+    program_source,
     runner, runtime,
     shell::quote,
     split::Outcome,
@@ -150,25 +153,41 @@ fn path_option(path: &Path) -> String {
 }
 
 /// How the `known_hosts` of the store names the host of `login` at `port`.
-fn pinned_name(login: &str, port: u16) -> String {
+pub(crate) fn pinned_name(login: &str, port: u16) -> String {
     let host = login.rsplit_once('@').map_or(login, |(_, host)| host);
     if port == 22 { host.to_string() } else { format!("[{host}]:{port}") }
 }
 
 /// The `known_hosts` of the store at `root` when it has a line for the host of `login` at `port` (a key that a person confirmed, see
-/// `install::trust_host`). A file that is there and cannot be read counts as one: ssh then refuses, instead of taking a new key.
+/// `install::trust_host` and `host_key`). A file that is there and cannot be read counts as one: ssh then refuses, instead of taking a new key.
 pub(crate) fn pins_for(root: &Path, login: &str, port: u16) -> Option<PathBuf> {
     let file = root.join("known_hosts");
     let name = pinned_name(login, port);
     match fs::read(&file) {
         Ok(bytes) => String::from_utf8_lossy(&bytes)
             .lines()
-            // a line starts with its hosts, or with a mark (`@revoked`) and then its hosts
-            .any(|line| line.split_whitespace().take(2).any(|word| word.split(',').any(|h| h.eq_ignore_ascii_case(&name))))
+            .any(|line| names_host(line, &name))
             .then_some(file),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(_) => Some(file),
     }
+}
+
+/// Whether a line of `known_hosts` is one of the host `name`. A line starts with its hosts, or with a mark (`@revoked`) and then its hosts.
+pub(crate) fn names_host(line: &str, name: &str) -> bool {
+    line.split_whitespace().take(2).any(|word| word.split(',').any(|h| h.eq_ignore_ascii_case(name)))
+}
+
+/// The name for a machine that is added now: letters, digits, `. _ -`, and no longer than the names of the network, so that one name
+/// can be given in both. A machine that was added before under a longer name keeps it.
+pub fn new_name(name: &str) -> Result<(), String> {
+    if !valid_name(name) {
+        return Err(format!("{name:?} cannot be a node name: use letters, digits, . _ -"));
+    }
+    if name.len() > MACHINE_NAME_MAX {
+        return Err(format!("{name:?} has {} characters: a node name has at most {MACHINE_NAME_MAX}", name.len()));
+    }
+    Ok(())
 }
 
 pub(crate) fn valid_name(name: &str) -> bool {
@@ -674,17 +693,16 @@ pub(crate) fn program_name(os: &str, cpu: &str) -> String {
     }
 }
 
-/// The binary for the node's system and CPU, next to this program or in `<root>/binaries`.
-pub(crate) fn find_binary(store: &Store, os: &str, cpu: &str) -> Result<PathBuf, String> {
-    let name = program_name(os, cpu);
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|me| Some(me.parent()?.join(&name)));
-    beside
-        .into_iter()
-        .chain([store.root.join("binaries").join(&name)])
-        .find(|p| p.is_file())
-        .ok_or_else(|| format!("no {name} here: name it with --binary <file>"))
+/// The program for the node's system and CPU, checked against the release key: the file `named`, else the one next to this program or in
+/// `<root>/binaries`, else the one of the newest release.
+pub(crate) fn program_for(store: &Store, named: Option<&Path>, os: &str, cpu: &str) -> Result<crate::update::Program, String> {
+    if let Some(file) = named {
+        let program = program_source::checked(file, os, cpu)?;
+        crate::update_record::check(&program)?;
+        return Ok(program);
+    }
+    let beside = std::env::current_exe().ok().and_then(|me| Some(me.parent()?.to_path_buf()));
+    program_source::program(&program_source::Source::of_this_computer(&store.root), beside.as_deref(), os, cpu)
 }
 
 fn add(store: &Store, args: &[String]) -> Result<(), String> {
@@ -693,34 +711,49 @@ fn add(store: &Store, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// What `azci node add` and `azci install --ssh` were told.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AddArgs {
+    /// `USER@HOST[:PORT]`; with `by_name` the name that the machine announced.
+    pub target: String,
+    pub key: String,
+    pub name: Option<String>,
+    pub binary: Option<PathBuf>,
+    /// The fingerprint of the host key that ssh must see.
+    pub host_key: Option<String>,
+    pub allow_classical: bool,
+    pub by_name: bool,
+}
+
+impl AddArgs {
+    pub(crate) fn parse(args: &[String]) -> Result<AddArgs, String> {
+        const USAGE: &str = "usage: azci node add USER@HOST --key FILE (`azci node --help` lists the forms)";
+        let (mut target, mut key) = (None, None);
+        let mut told = AddArgs::default();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--key" => key = Some(args.next().ok_or(USAGE)?.clone()),
+                "--name" => told.name = Some(args.next().ok_or(USAGE)?.clone()),
+                "--binary" => told.binary = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
+                "--host-key" => told.host_key = Some(args.next().ok_or(USAGE)?.clone()),
+                ssh_kex::FLAG => told.allow_classical = true,
+                    "--lan" => told.by_name = true,
+                _ if target.is_none() => target = Some(arg.clone()),
+                _ => return Err(USAGE.to_string()),
+            }
+        }
+        Ok(AddArgs { target: target.ok_or(USAGE)?, key: key.ok_or(USAGE)?, ..told })
+    }
+}
+
 /// Installs AzCI on the machine, runs a smoke job there and keeps the node; says nothing about it on stdout.
 pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
-    const USAGE: &str = "usage: azci node add USER@HOST --key FILE (`azci node --help` lists the forms)";
-    let (mut target, mut key, mut name, mut binary, mut allow_classical) = (None, None, None, None, false);
-    #[cfg(feature = "lan")]
-    let (mut by_name, mut host_key) = (false, None::<String>);
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--key" => key = Some(args.next().ok_or(USAGE)?),
-            "--name" => name = Some(args.next().ok_or(USAGE)?.clone()),
-            "--binary" => binary = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
-            ssh_kex::FLAG => allow_classical = true,
-            #[cfg(feature = "lan")]
-            "--lan" => by_name = true,
-            #[cfg(feature = "lan")]
-            "--host-key" => host_key = Some(args.next().ok_or(USAGE)?.clone()),
-            _ if target.is_none() => target = Some(arg),
-            _ => return Err(USAGE.to_string()),
-        }
-    }
-    let (login, port) = parse_target(target.ok_or(USAGE)?)?;
-    // by the name a machine announced: its address, its port, and its key in known_hosts before ssh connects
-    #[cfg(feature = "lan")]
-    let (login, port, found) = crate::lan::target(&login, port, by_name, host_key.as_deref(), store)?;
-    #[cfg(not(feature = "lan"))]
-    let found: Option<String> = None;
-    let given = key.ok_or(USAGE)?;
+    let told = AddArgs::parse(args)?;
+    let (login, port) = parse_target(&told.target)?;
+    // by the name a machine announced: its address and its port
+    let (login, port, found) = crate::lan::target(&login, port, told.by_name, told.host_key.as_deref(), store)?;
+    let given = &told.key;
     if store_name(Path::new(given)).is_some() {
         return Err(format!(
             "the key {given:?} is kept in the key store of AzWorkspace, and this command reads a key from a file. Use AzWorkspace for this node, or give --key FILE"
@@ -730,33 +763,34 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     if !key.is_file() {
         return Err(format!("there is no key file {}", key.display()));
     }
-    let name = name
+    let name = told
+        .name
         .or(found)
         .unwrap_or_else(|| login.split('@').nth(1).unwrap_or("node").to_string());
-    if !valid_name(&name) {
-        return Err(format!("{name:?} cannot be a node name: use letters, digits, . _ -"));
+    new_name(&name)?;
+    let kex = Kex::of_this_computer(told.allow_classical)?;
+    // the key that the person read there is the one ssh takes, before it connects
+    if let Some(fingerprint) = &told.host_key {
+        host_key::confirm(&store.root, &login, port, fingerprint)?;
     }
-    let kex = Kex::of_this_computer(allow_classical)?;
     let pins = pins_for(&store.root, &login, port);
     let node = Node { name, login, port, key, control: control_folder(&store.root, user_home().as_deref()).ok(), pins, kex };
 
     eprintln!("[1/4] asking {} what it is", node.login);
     let system = first_contact(&node)?;
     let (os, cpu) = machine_of(&system)?;
-    let binary = match binary {
-        Some(file) => file,
-        None => find_binary(store, os, cpu)?,
-    };
-    // a program goes to a node only with the record that the release key signed for this very file
-    let program = crate::update::Program::read(&binary, &crate::replicate::sha384_of)?;
-    if program.os != os || program.arch != cpu {
-        return Err(format!("{} is for {} {}, the node is {os} {cpu}", binary.display(), program.os, program.arch));
-    }
-    crate::update_record::check(&program)?;
+    let program = program_for(store, told.binary.as_deref(), os, cpu)?;
 
-    eprintln!("[2/4] copying {} to ~/.local/bin/azci ({os} {cpu})", binary.display());
-    // written beside it, checked and renamed: a running AzCI can be replaced, and a copy that was cut off never is the program
-    let kept = crate::update::place(&node, &program)?;
+    // a machine that is added again, or by a second owner, keeps an azci that is newer than the release
+    let there = facts(&node).map(|text| crate::update::parse_reported(&text).azci).unwrap_or_default();
+    let kept = if let Some(why) = program_source::stays(&there, &program.file) {
+        eprintln!("[2/4] the program stays: {why}");
+        false
+    } else {
+        eprintln!("[2/4] copying {} to ~/.local/bin/azci ({os} {cpu})", program.file.display());
+        // written beside it, checked and renamed: a running AzCI can be replaced, and a copy that was cut off never is the program
+        crate::update::place(&node, &program)?
+    };
     let undo = |why: String| if kept { crate::update::put_back(&node, why) } else { why };
 
     eprintln!("[3/4] Wasmer on the node");
@@ -845,9 +879,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<(), String> {
         }
         Some("update") => crate::update::update_command(store, &args[1..]),
         Some("ignore-version") => crate::update::ignore_command(store, &args[1..]),
-        #[cfg(feature = "lan")]
         Some("discover") => crate::lan::discover(store, &args[1..]),
-        #[cfg(feature = "lan")]
         Some("announce") => crate::lan::announce(store, &args[1..]),
         _ => Err(NODE_USAGE.to_string()),
     }

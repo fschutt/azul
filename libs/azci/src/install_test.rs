@@ -14,7 +14,7 @@ use azworkspace_core::{
 
 use super::*;
 use crate::{
-    cache_trust::Signing,
+    cache_trust::{self, Signing},
     scratch::Scratch,
     update::{Outcome as UpdateOutcome, Program},
 };
@@ -513,7 +513,7 @@ fn list_machines_empty_creates_nothing_and_lists_ssh_fixtures() {
     let store_root = dir.join("missing-store");
     let home_dir = dir.join("missing-home");
     let home = mesh_home(&home_dir);
-    let empty = list_machines(&store_root, &home);
+    let empty = list_machines(&store_root, None, None, &home);
     assert!(empty.machines.is_empty());
     assert!(empty.mesh_error.is_none());
     assert!(!store_root.exists());
@@ -524,12 +524,13 @@ fn list_machines_empty_creates_nothing_and_lists_ssh_fixtures() {
     fs::write(store_root.join("nodes/broken"), "port=1\n").unwrap();
     let store = Store { root: store_root.clone() };
     update::record(&store, &[("vm".to_string(), "azci=0.1.0+gabcdef012345\ntarget=x86_64-unknown-linux-musl\nproto=3\n".to_string())], clock::now_ms());
-    let listed = list_machines(&store_root, &home);
+    let listed = list_machines(&store_root, None, None, &home);
     assert_eq!(listed.machines.len(), 2);
     assert_eq!(listed.machines[0].name, "broken");
     assert_eq!(listed.machines[0].online, Some(false));
     assert_eq!(listed.machines[1].name, "vm");
     assert_eq!(listed.machines[1].kind, MachineKind::Ssh);
+    assert_eq!(listed.machines[1].update, MachineUpdate::Unknown, "no release was seen here: not the build of this program decides");
     assert_eq!(listed.machines[1].login, "me@10.0.0.2:5022");
     assert_eq!(listed.machines[1].os, "linux");
     assert_eq!(listed.machines[1].arch, "x86_64");
@@ -582,6 +583,10 @@ fn remove_machine_mesh_ambiguous_founder_no_owner_and_member() {
     assert!(!store_root.join("nodes/worker").exists());
     assert_eq!(devices::load(&home).unwrap().unwrap().list.devices.len(), 2);
     assert!(matches!(remove_machine(&store_root, &home, "worker", Some(MachineKind::Ssh)), Err(RemoveError::NotFound(_))));
+
+    // The id names the member too, whatever another machine is called.
+    let id = devices::load(&home).unwrap().unwrap().list.devices.iter().find(|d| d.name == "pc").unwrap().id.clone();
+    assert!(matches!(remove_machine(&store_root, &home, &id, Some(MachineKind::Mesh)), Err(RemoveError::Refused(_))));
 
     // Founder cannot be removed.
     assert!(matches!(remove_machine(&store_root, &home, "pc", None), Err(RemoveError::Refused(_))));
@@ -723,4 +728,49 @@ fn a_connection_that_drops_after_the_copy_takes_the_stage_folder_away() {
     assert!(run_in_process(&ssh, &store_root, &install_args(&bin, &release), None, &mut |_| true, &mut |_| {}).is_err());
     let last = state.lock().unwrap().runs.last().cloned().unwrap();
     assert!(last.starts_with("rm -rf ") && last.contains("/tmp/azlin-stage.azci-"), "{last}");
+}
+
+#[test]
+fn a_machine_with_a_long_name_is_listed_and_removed_by_its_whole_name() {
+    let dir = scratch("long-names");
+    let (store_root, home) = (dir.join("store"), mesh_home(&dir.join("home")));
+    fs::create_dir_all(store_root.join("nodes")).unwrap();
+    // 41, 48 and 64 characters, and two that are the same after 40; the longest are from an azci that had no limit
+    let names = ["a".repeat(41), format!("{}-one", "b".repeat(44)), format!("{}-two", "b".repeat(44)), "c".repeat(64)];
+    for name in &names {
+        fs::write(store_root.join("nodes").join(name), "login=me@10.0.0.2\nport=22\nkey=/k\n").unwrap();
+    }
+    let ids = |store_root: &Path| list_machines(store_root, None, None, &home).machines.into_iter().map(|m| m.id).collect::<Vec<_>>();
+    assert_eq!(ids(&store_root), names);
+    assert_eq!(remove_machine(&store_root, &home, &names[2], Some(MachineKind::Ssh)), Ok(RemoveOutcome::Ssh { name: names[2].clone() }));
+    assert_eq!(ids(&store_root), [names[0].clone(), names[1].clone(), names[3].clone()], "its neighbour stays");
+    // a new machine gets no name that the network would cut
+    assert_eq!(node::new_name(&names[1]), Ok(()));
+    assert!(node::new_name(&"d".repeat(49)).unwrap_err().contains("at most 48"));
+    assert!(node::new_name("-x").is_err() && node::new_name("").is_err());
+}
+
+#[test]
+fn the_line_that_the_window_shows_is_one_that_azci_takes() {
+    use azworkspace_core::installs::{InstallPlan, Program};
+    let plan = InstallPlan {
+        program: Program::Azci,
+        server: "s1".to_string(),
+        server_name: "Box".to_string(),
+        name: "box".to_string(),
+        login: "me@box.example".to_string(),
+        ssh_port: 2222,
+        key_file: Some("/home/me/a key".to_string()),
+        key_store: None,
+        host_key: FP.to_string(),
+        update: false,
+    };
+    let line = plan.command();
+    // read by a shell, as it stands
+    let said = std::process::Command::new("sh").arg("-c").arg(format!("azci() {{ printf '%s\\n' \"$@\"; }}; {line}")).output().unwrap();
+    let words: Vec<String> = String::from_utf8(said.stdout).unwrap().lines().map(str::to_string).collect();
+    assert_eq!((words[0].as_str(), words[1].as_str()), ("install", "--ssh"), "{line}");
+    let args = node::AddArgs::parse(&words[2..]).unwrap();
+    assert_eq!(args.target, "me@box.example:2222");
+    assert_eq!((args.key.as_str(), args.name.as_deref(), args.host_key.as_deref()), ("/home/me/a key", Some("box"), Some(FP)));
 }

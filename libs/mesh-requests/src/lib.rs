@@ -23,7 +23,10 @@ pub const MAX_REQUEST_BYTES: usize = 64 << 10;
 /// The largest answer that is read.
 pub const MAX_RESULT_BYTES: usize = 16 << 10;
 
-/// The longest name of a machine, in bytes.
+/// The longest name of a machine, in bytes: a member of the network, a machine that is added over ssh, and what AzWorkspace shows.
+pub const MACHINE_NAME_MAX: usize = 48;
+
+/// The longest handle of a request, in bytes: the name of the machine, and the number behind it when two have the same.
 pub const MAX_NAME_BYTES: usize = 64;
 
 /// The decisions a person can write.

@@ -27,7 +27,7 @@ static PROGRAMS: [(&str, &str); 29] = [
     ("sh", "runs a hook command on a Unix node"),
     ("ssh", "starts azci on an ssh node"),
     ("ssh-keygen", "prints the fingerprint of a host key"),
-    ("ssh-keyscan", "reads the host key of a machine that discover found"),
+    ("ssh-keyscan", "reads the host key of a machine whose fingerprint --host-key gives"),
     ("sudo", "runs a change of the firewall with the rights of an administrator"),
     ("systemctl", "starts and ends the user service of azci on Linux"),
     ("tar", "packs and unpacks the checkout and the outputs of a job"),

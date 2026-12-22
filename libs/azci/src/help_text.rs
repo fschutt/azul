@@ -25,26 +25,22 @@ pub static COMMANDS: &[Cmd] = &[
         group: Group::Start,
         tops: &[
             ("azci install --ssh USER@HOST --key FILE", "put the program on a Linux machine over ssh, start its service and join it to your network"),
-            #[cfg(feature = "lan")]
             ("azci install --lan USER@NAME --host-key FP --key FILE", "the same for a machine that announces its name on the local network"),
         ],
         sentence: "Puts azci on another machine over ssh, starts its service and joins the machine to the network of this machine.",
         usages: &[
             "azci install --ssh USER@HOST --key FILE",
-            "azci install --ssh USER@HOST:PORT --key FILE --name NAME --binary FILE --json",
-            #[cfg(feature = "lan")]
+            "azci install --ssh USER@HOST:PORT --key FILE --name NAME --host-key SHA256:FP --binary FILE --json",
             "azci install --lan USER@NAME --host-key SHA256:FP --key FILE",
         ],
         examples: &[("azci on a Linux machine, followed by a smoke job there", "azci install --ssh me@box.local --key ~/.ssh/id_ed25519")],
         flags: &[
             ("--ssh", "USER@HOST", "install azci on that Linux machine over ssh (USER@HOST:PORT names a port)"),
-            #[cfg(feature = "lan")]
             ("--lan", "USER@NAME", "the machine announced NAME on the local network; --host-key gives the key that ssh must see"),
-            #[cfg(feature = "lan")]
-            ("--host-key", "FP", "the ssh host key of that machine, written SHA256:FP"),
+            ("--host-key", "FP", "the ssh host key of that machine, written SHA256:FP: ssh takes exactly this key"),
             ("--key", "FILE", "the ssh key to log in with"),
             ("--name", "NAME", "the name of the machine in the list"),
-            ("--binary", "FILE", "the azci program to copy there (the default is the one running here); FILE.release and FILE.release.sig, signed by the release key, stand beside it"),
+            ("--binary", "FILE", "the azci program to copy there (the default is the newest release); FILE.release and FILE.release.sig, signed by the release key, stand beside it"),
             ("--allow-classical-kex", "", "ssh offers the post-quantum key exchanges first and then its classical ones, for a machine that offers only those; the install says so in one line"),
             JSON,
         ],
@@ -57,7 +53,9 @@ pub static COMMANDS: &[Cmd] = &[
             "in the firewall for the local network only.",
             "After the install, the last line is Next: azci run --node NAME -- 'ls'.",
             "To put the program on this machine, use the install script of its page.",
-            "The service of this machine starts with azci network create NAME.",
+            "The service of this machine starts with azci network create NAME. On a machine with an sshd it also answers who is there on the local",
+            "network (UDP 47317: name, ssh port, version), so that azci node discover and AzWorkspace find it. A firewall has to let that port through;",
+            "azci opens the port of its service only. ssh_port = 2222 under [lan] in ci.toml names another port of the sshd; AZCI_LAN=off stops the answer.",
             "A machine that joins a network with azci join NAME starts its service too.",
         ],
     },
@@ -210,8 +208,6 @@ pub static COMMANDS: &[Cmd] = &[
             "The logs and the artifacts of a run stay in its folder on this machine for 14 days: azci artifacts RUN copies them out. On a drive they",
             "are sealed to the public key that azdrive was logged in with. A file that a place refused is named, and the exit code is 1.",
             "Exit 0 when every job passed, 1 when a job failed, 3 when a job is left unrun: only GitHub runs it, or it calls a workflow whose jobs are missing from the run.",
-            #[cfg(feature = "lan")]
-            "When a machine of this network that runs azci would finish sooner than this machine, a line names it before the job starts (it is what node announce told this one; model output). A machine joins when you say so.",
             "With ci:EVENT or a workflow file, --node NAME runs every job on that member of the network, and --node here on this machine.",
             "--on-push installs a service of your user (a systemd unit, a launchd agent or a scheduled task) and says in one line what it installed and",
             "how to remove it: azci uninstall --watcher. It asks the remote with git ls-remote every 60 seconds, runs ci:push for a new commit of a",
@@ -893,15 +889,13 @@ pub static COMMANDS: &[Cmd] = &[
             ("azci node ls", "the nodes, the version each one runs, and why one was last lost"),
             ("azci node update NAME", "replace the program on a node"),
             ("azci node ignore-version NAME", "stop the line that says a node runs another azci"),
-            #[cfg(feature = "lan")]
-            ("azci node discover", "the machines of this network that announce azci"),
-            #[cfg(feature = "lan")]
-            ("azci node announce", "tell this network what this machine is, until stopped"),
+            ("azci node discover", "the machines of the local network that can be added"),
+            ("azci node announce", "answer node discover and AzWorkspace on the local network, until stopped"),
         ],
         sentence: "The ssh nodes: machines that run your jobs.",
         usages: &[
             "azci node add USER@HOST --key FILE",
-            "azci node add USER@HOST:PORT --key FILE --name NAME --binary FILE",
+            "azci node add USER@HOST:PORT --key FILE --name NAME --host-key SHA256:HASH --binary FILE",
             "azci node ls",
             "azci node update NAME",
             "azci node update --all",
@@ -909,28 +903,26 @@ pub static COMMANDS: &[Cmd] = &[
             "azci node ignore-version NAME --for 7",
             "azci node ignore-version NAME --forever",
             "azci node ignore-version NAME --clear",
-            #[cfg(feature = "lan")]
             "azci node add USER@NAME --lan --host-key SHA256:HASH --key FILE",
-            #[cfg(feature = "lan")]
-            "azci node discover",
-            #[cfg(feature = "lan")]
-            "azci node announce",
+            "azci node discover --wait 5 --json",
+            "azci node announce --name NAME --ssh-port 2222",
         ],
         examples: &[("a new node", "azci node add me@box.local --key ~/.ssh/id_ed25519 --name box"), ("every node and its version", "azci node ls"), ("every node to the newest azci", "azci node update --all")],
         flags: &[
             ("--key", "FILE", "the ssh key to log in with"),
             ("--name", "NAME", "the name of the node"),
-            ("--binary", "FILE", "the azci program to copy there; FILE.release and FILE.release.sig, signed by the release key, stand beside it"),
+            ("--binary", "FILE", "the azci program to copy there (the default is the newest release); FILE.release and FILE.release.sig, signed by the release key, stand beside it"),
             ("--allow-classical-kex", "", "with add: ssh offers the post-quantum key exchanges first and then its classical ones, for a machine that offers only those"),
             ("--all", "", "with update: every node"),
             ("--dry-run", "", "with update: say what would happen"),
             ("--for", "DAYS", "with ignore-version: stop the line for that many days"),
             ("--forever", "", "with ignore-version: stop the line for good"),
             ("--clear", "", "with ignore-version: show the line again"),
-            #[cfg(feature = "lan")]
             ("--lan", "", "with add: find the machine by the name it announced"),
-            #[cfg(feature = "lan")]
-            ("--host-key", "SHA256:HASH", "the host key of its sshd; what a machine announces is the name only"),
+            ("--wait", "SECONDS", "with discover: how long to listen (3; at most 30)"),
+            JSON,
+            ("--ssh-port", "PORT", "with announce: the port of the sshd of this machine (22)"),
+            ("--host-key", "SHA256:HASH", "with add: the host key of its sshd: ssh takes exactly this key"),
         ],
         notes: &[
             "update replaces azci on a node: the signed record of the file is verified, the sha384 is checked on both sides, a smoke job runs, and the old program stays as ~/.local/bin/azci.prev.",
@@ -1416,15 +1408,13 @@ pub static COMMANDS: &[Cmd] = &[
         notes: &[
             "AZCI_HOME: where the jobs are kept. The files of the node (the key and members of the mesh, the tools database, the runs, the compile cache)",
             "are in AZCI_HOME/node, and in ~/.azlin/ci when AZCI_HOME is unset.",
-            #[cfg(feature = "lan")]
-            "AZCI_LAN=off (or [lan] off = true in ci.toml of AZCI_HOME) turns the announcement, the hint and the discovery off.",
             "AZCI_WASMER: the wasmer program to use.",
             "AZCI_TOOLS=S: take every tool from the store S (a database file, a folder, or the address of a host that serves a folder).",
             "AZCI_MASTER_URL: another master for the tool store.",
             "AZCI_AGENT=off: answer as to a person even when the caller is an agent (Claude Code sets CLAUDECODE). AZCI_AGENT=on: the other way.",
             "AZCI_UPDATE_HINT=off: the line after the job code about nodes that run another azci is left out (also [update] hint = false in ci.toml).",
             "AZCI_SERVICE=off: install, network create and join leave the service to you (a test bed, units written by hand).",
-            "AZCI_LAN=off (or [lan] off = true in ci.toml): the announcement, the hint and the discovery of the local network are off.",
+            "AZCI_LAN=off (or [lan] off = true in ci.toml): the questions and the answers on the local network are off (node discover, node announce, install --lan, the answer of its service).",
             "AZCI_JOB_MEMORY=8G: the most memory of each job on this machine; the default is 4 GB or a quarter of the machine, the smaller one. A job asks for more with AZCI_MEMORY=8G in its env, up to three quarters of the machine. 0 on the machine takes the limit away.",
             "AZCI_METRICS=off: the measuring of steps is off. AZCI_TRACE_MOST_BYTES: the most bytes of the raw trace of a step (256 MiB by default).",
             "AZCI_RUSTC_CACHE=off: the compile cache is off; it is on otherwise (RUSTC_WRAPPER=azci, AZCI_CACHE_DIR, AZCI_CACHE_PEERS).",

@@ -47,6 +47,22 @@ pub fn build() -> String {
     build_of(COMMIT)
 }
 
+/// Whether version `candidate` is newer than `than`: the numbers before the first `-` or `+` compare one by one (missing ones are 0),
+/// and a version with a `-` suffix (a prerelease) is older than the same numbers without it. What follows a `+` (the build) is ignored,
+/// a `-` inside it included.
+pub fn newer(candidate: &str, than: &str) -> bool {
+    let numbers = |v: &str| -> Vec<u64> { v.split(['-', '+']).next().unwrap_or("").split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect() };
+    let prerelease = |v: &str| v.split('+').next().unwrap_or("").contains('-');
+    let (a, b) = (numbers(candidate), numbers(than));
+    for at in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(at).copied().unwrap_or(0), b.get(at).copied().unwrap_or(0));
+        if x != y {
+            return x > y;
+        }
+    }
+    !prerelease(candidate) && prerelease(than)
+}
+
 fn build_of(commit: Option<&str>) -> String {
     let short: String = commit.map_or("", str::trim).chars().take(12).collect();
     let known = !short.is_empty() && short.chars().all(|c| c.is_ascii_hexdigit());
@@ -757,6 +773,9 @@ pub fn update_node(
         Ok(program) => program,
         Err(why) => return Outcome::Failed(why),
     };
+    if let Some(why) = crate::program_source::stays(&before.azci, &program.file) {
+        return Outcome::Refused(format!("{why}; azci node update {name} --binary FILE puts a file of yours there"));
+    }
     match fleet.running(name) {
         Some(0) => {}
         Some(busy) => return refused(busy, name),
@@ -1091,22 +1110,8 @@ pub fn update_command(store: &Store, args: &[String]) -> Result<(), String> {
     }
     let fleet = SshFleet { store };
     let programs = |os: &str, arch: &str| -> Result<Program, String> {
-        let file = match &binary {
-            Some(file) => file.clone(),
-            None => node::find_binary(store, os, arch)?,
-        };
-        let program = Program::read(&file, &crate::replicate::sha384_of)?;
-        if program.arch != arch || program.os != os {
-            return Err(format!(
-                "{} is for {} {}, the node is {os} {arch}",
-                file.display(),
-                program.os,
-                program.arch
-            ));
-        }
-        // a program goes to a node only with the record that the release key signed for this very file
-        crate::update_record::check(&program)?;
-        Ok(program)
+        // a program goes to a node only when the release key signed for this very file
+        node::program_for(store, binary.as_deref(), os, arch)
     };
     let mut not_done = 0;
     for name in &names {

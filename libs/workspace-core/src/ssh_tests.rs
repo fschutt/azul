@@ -2,7 +2,12 @@
 //! confirmed and pinned, and the real `OpenSsh` transport driven against stand-in programs (a
 //! shell script for `ssh` and for `ssh-keyscan`; no network, no server).
 
-use std::{fs, path::PathBuf, sync::Mutex, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::Duration,
+};
 
 use azul_storage::testing::TempDir;
 
@@ -12,7 +17,7 @@ use crate::{
         check_host_key, classify_ssh_failure, known_host_name, option_value, pin, pinned_fingerprints, plain_lines, valid_host, valid_user, validate,
         HostKey, HostKeyRecord, HostTrust, OpenSsh, Output, PolicySsh, SshTransport, Target,
     },
-    ssh_keys::generate,
+    ssh_keys::{fingerprint_of_line, generate},
     words::{Outcome, Words},
 };
 
@@ -463,4 +468,41 @@ fn a_known_hosts_path_with_a_space_is_one_file_for_ssh_and_a_changed_key_names_t
     let words = classify_ssh_failure("Host key verification failed.", &target);
     assert_eq!(words.key, "azworkspace-ssh-host-key-changed");
     assert_eq!(words.get("known_hosts"), Some(target.known_hosts.display().to_string().as_str()));
+}
+
+/// A server that shows two keys, the best one first.
+struct TwoKeys;
+
+impl SshTransport for TwoKeys {
+    fn scan_host_key(&self, host: &str, port: u16) -> Outcome<HostKey> {
+        self.scan_host_keys(host, port).map(|mut keys| keys.remove(0))
+    }
+
+    fn scan_host_keys(&self, _host: &str, _port: u16) -> Outcome<Vec<HostKey>> {
+        let key = |algorithm: &str, body: &str| {
+            let line = format!("box {algorithm} {body}");
+            HostKey { fingerprint: fingerprint_of_line(&line).unwrap(), algorithm: algorithm.to_string(), line }
+        };
+        Ok(vec![key("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE5AAAAIKRXV5SCpECPszp/IH5lbzyilMVsbssgYt9YU48KgmmD"), key("ssh-rsa", "AAAAB3NzaC1yc2EAAAADAQABAAAAgQ==")])
+    }
+
+    fn run(&self, _: &Target, _: &str, _: Duration) -> Outcome<Output> {
+        unreachable!("only the key is read")
+    }
+
+    fn copy_file(&self, _: &Target, _: &Path, _: &str, _: Duration) -> Outcome<()> {
+        unreachable!("only the key is read")
+    }
+}
+
+#[test]
+fn a_confirmed_key_counts_although_the_server_has_a_better_one() {
+    let dir = TempDir::new("ssh-two-keys");
+    let known = dir.path().join("known_hosts");
+    let keys = TwoKeys.scan_host_keys("box", 22).unwrap();
+    assert_eq!(check_host_key(&TwoKeys, &known, "box", 22), Ok(HostTrust::New(keys[0].clone())), "a new server is asked about by its best key");
+    pin(&known, &keys[1]).unwrap();
+    assert_eq!(check_host_key(&TwoKeys, &known, "box", 22), Ok(HostTrust::Pinned { fingerprint: keys[1].fingerprint.clone() }));
+    fs::write(&known, "box ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n").unwrap();
+    assert!(matches!(check_host_key(&TwoKeys, &known, "box", 22), Ok(HostTrust::Changed { .. })), "none of its keys was confirmed");
 }
