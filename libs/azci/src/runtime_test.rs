@@ -153,7 +153,7 @@ fn a_store_row_for_a_target_without_a_pin_is_refused_before_anything_is_fetched(
     assert!(!store.root.join("tools").exists());
     assert!(!base.join("cache").exists());
     // the same refusal is what the machine itself would get from the manifest of this build, until the target is pinned
-    let linux = of_pinned(&store, &setup, "riscv64-unknown-linux-gnu", manifest).err().unwrap();
+    let linux = of_pinned(&store, &setup, "riscv64-unknown-linux-gnu", &new).err().unwrap();
     assert_eq!(linux, "no pinned engine for riscv64-unknown-linux-gnu: build one with azci (build + upload)");
 }
 

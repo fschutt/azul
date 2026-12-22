@@ -856,6 +856,7 @@ fn a_called_workflow_gets_its_inputs_with_their_kinds() {
     let steps: Vec<Tri> = job.steps.iter().map(|s| s.condition).collect();
     assert_eq!(steps, [Tri::True, Tri::True, Tri::Unknown]);
     assert!(matches!(&job.steps[0].what, What::Run { script, .. } if script == "echo x-push"), "{:?}", job.steps[0].what);
+    assert_eq!(job.outputs, [("it".to_string(), "${{ steps.a.outputs.b }}".to_string())]);
 }
 
 const WITH_A_RESTORE: &str = "name: T\non: push\njobs:\n  build:\n    runs-on: ubuntu-22.04\n    steps:\n      \

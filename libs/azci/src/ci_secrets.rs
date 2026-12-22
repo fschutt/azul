@@ -5,8 +5,8 @@
 //! no variable of a process of this machine holds one. The workspace of a job holds the name only: `TOKEN: ${{ secrets.TOKEN }}` becomes
 //! `export TOKEN="$TOKEN"`, which the shell of the step fills.
 //!
-//! A secret is taken in the `env:` of a job or of a step. In a script or in the `with:` of an action GitHub pastes the value into the
-//! text, which would write it into a file here, so such a job is left out as it is without `--secret`.
+//! In a script or in the `with:` of an action GitHub pastes the value into the text, which would write it into a file here: the script puts
+//! itself together in its shell, and an action gets the value from the program that starts it (`action_context.rs`, `action_js.rs`).
 
 use std::{collections::BTreeSet, rc::Rc};
 
@@ -66,47 +66,63 @@ fn name_in(part: &str) -> Option<&str> {
     (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')).then_some(name)
 }
 
-/// The secrets of a text: the ones that stand alone in their expression, and whether others are named in another way.
-fn read_in(text: &str, names: &mut BTreeSet<String>) -> bool {
-    let mut other = false;
-    for part in expr::parts(text) {
-        match name_in(&part) {
-            Some(name) => {
+/// The secrets a job reads: in its `env:`, in the scripts and the inputs of its steps, in its outputs. A step gets a secret by its name, whatever
+/// the expression around it is (`action_context.rs`). `github.token` is the secret `GITHUB_TOKEN`, and an action asks for it by itself.
+pub fn read_by(job: &Job) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut read = |text: &str| {
+        for reference in expr::references_in(text) {
+            if reference.eq_ignore_ascii_case("github.token") {
+                names.insert(crate::action_context::TOKEN.to_string());
+            } else if let Some(name) = name_in(&reference) {
                 names.insert(name.to_string());
             }
-            None => other |= expr::references(&part).iter().any(|reference| reference.starts_with("secrets.")),
         }
-    }
-    other
-}
-
-/// The secrets a job reads in its `env:` and in those of its steps. A name that it also reads elsewhere is not among them: that use
-/// cannot be served here.
-pub fn read_by(job: &Job) -> BTreeSet<String> {
-    let (mut names, mut elsewhere) = (BTreeSet::new(), BTreeSet::new());
-    let mut open = false;
-    for text in job.env_open.values() {
-        open |= read_in(text, &mut names);
-    }
+    };
+    job.env_open.values().for_each(|text| read(text));
+    job.outputs.iter().for_each(|(_, text)| read(text));
+    job.image.iter().flat_map(|image| image.flags.iter().chain([&image.name])).for_each(|text| read(text));
+    let mut foreign = false;
     for step in &job.steps {
-        for text in step.env_open.values() {
-            open |= read_in(text, &mut names);
-        }
+        step.env_open.values().for_each(|text| read(text));
         match &step.what {
-            What::Run { script, .. } => open |= read_in(script, &mut elsewhere),
-            What::Uses { with, .. } => with.values().for_each(|text| open |= read_in(text, &mut elsewhere)),
+            What::Run { script, .. } => read(script),
+            What::Uses { action, with, .. } => {
+                with.values().for_each(|text| read(text));
+                foreign |= action.starts_with("./") || crate::job_run::is_marketplace(action);
+            }
             What::Nothing => {}
         }
     }
-    if open {
-        return BTreeSet::new();
+    if foreign {
+        names.insert(crate::action_context::TOKEN.to_string());
     }
-    names.difference(&elsewhere).cloned().collect()
+    names
 }
 
-/// The marks around a name in a value of `env:`. No YAML text holds these control characters.
+/// The marks around a name in a value of `env:`. A text that comes from outside never holds them: the reader of the YAML files refuses them, and
+/// [`foreign`] takes them out of everything else (what a step wrote, the message of a commit, the payload of an event, the outputs of a job).
 const OPEN: char = '\u{1}';
 const CLOSE: char = '\u{2}';
+
+/// Whether a text holds one of the two marks.
+pub fn holds_mark(text: &str) -> bool {
+    text.contains([OPEN, CLOSE])
+}
+
+/// A text from outside: whoever could write a mark could name any secret of the job, and gets it.
+pub fn foreign(text: &str) -> String {
+    if holds_mark(text) {
+        text.replace([OPEN, CLOSE], "\u{fffd}")
+    } else {
+        text.to_string()
+    }
+}
+
+/// Whether a word between two marks is the name of a variable: it goes into the text of a shell as it is.
+fn is_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
 
 fn marked(text: &str, names: &[String]) -> String {
     let mut out = String::new();
@@ -143,7 +159,9 @@ pub fn marked_in<'a>(values: impl Iterator<Item = &'a str>) -> BTreeSet<String> 
     for value in values {
         let mut rest = value;
         while let Some((name, behind)) = rest.split_once(OPEN).and_then(|(_, after)| after.split_once(CLOSE)) {
-            names.insert(name.to_string());
+            if is_name(name) {
+                names.insert(name.to_string());
+            }
             rest = behind;
         }
     }
@@ -168,7 +186,10 @@ pub fn shell_value(value: &str) -> String {
         if !before.is_empty() {
             out.push_str(&quote(before));
         }
-        out.push_str(&format!("\"${{{name}}}\""));
+        match is_name(name) {
+            true => out.push_str(&format!("\"${{{name}}}\"")),
+            false => out.push_str(&quote(name)),
+        }
         rest = behind;
     }
     if !rest.is_empty() || out.is_empty() {

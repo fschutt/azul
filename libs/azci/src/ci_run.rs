@@ -129,7 +129,8 @@ fn reads_of(planned: Option<&job_run::Plan>) -> ci_cache::Reads {
                 checkouts += 1;
                 paths.extend(sparse.iter().cloned());
             }
-            Act::Opens(_) => return ci_cache::Reads::Whole,
+            // an action can do the checkout itself
+            Act::Opens(_) | Act::Foreign => return ci_cache::Reads::Whole,
             _ => {}
         }
     }
@@ -246,8 +247,25 @@ fn moves(act: &Act) -> bool {
     match act {
         Act::CheckoutOther(other) => other.local.is_none() && !other.is_one_commit(),
         Act::Checkout { unknown, .. } => unknown.is_some(),
+        // a tag of an action moves, also that of an action inside of it, and what an action asks a server is another answer each time
+        Act::Foreign => true,
         _ => false,
     }
+}
+
+/// Whether a job reads the event of its run (the title of a pull request, the message of the commit): the print of the job does not know it.
+fn reads_the_event(job: &Job, planned: Option<&job_run::Plan>) -> bool {
+    let speaks = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        let named = text.match_indices("github.event").any(|(at, word)| {
+            let rest = &text[at + word.len()..];
+            !rest.starts_with("_name") && !rest.starts_with(".inputs") && !rest.starts_with(".ref ")
+        });
+        named || ["github_event_path", "tojson(github)", "github['event", "github[\"event"].iter().any(|word| text.contains(word))
+    };
+    let steps = planned.iter().flat_map(|plan| &plan.steps).filter_map(|step| step.source.as_ref()).map(|step| serde_yaml::to_string(&step.raw.step).unwrap_or_default());
+    let flags = job.image.iter().flat_map(|image| image.flags.iter().chain([&image.name]));
+    steps.chain(job.env_open.values().cloned()).chain(job.outputs.iter().map(|(_, text)| text.clone())).chain([job.condition_text.clone()]).chain(flags.cloned()).any(|text| speaks(&text))
 }
 
 /// An id is unique in its file only. Where two files of a run have a job of one id, each gets its file in front (`ci.yml/build`): the folder of
@@ -298,6 +316,7 @@ pub fn entries_of(file: &Path, workflow: &Workflow, report: &check::Report, verd
                 .collect();
             let cacheable = job.reusable.is_none()
                 && !names_a_publisher(job)
+                && !reads_the_event(job, planned.as_ref())
                 && planned.as_ref().is_some_and(|p| !p.steps.iter().any(|s| matches!(s.act, Act::Never(_)) || moves(&s.act)));
             Entry {
                 file: file.to_path_buf(),
@@ -1571,7 +1590,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     });
     for file in &files {
         let (workflow, _) = check::read_for(file, event.as_ref(), at, true)?;
-        let mut report = check::check(&workflow, &catalogue, Some(root));
+        let mut report = check::check_here(&workflow, &catalogue, Some(root));
         // a secret that is handed over is no reason to leave the job to GitHub, where the job reads it in a way that works here
         report.demands.retain(|d| {
             let given = d.kind == crate::ready::Ask::Secret && options.wanted.names.contains(&d.what);

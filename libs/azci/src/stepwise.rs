@@ -18,6 +18,8 @@ pub struct Workspace {
     pub job: Job,
     /// The packed secrets of the job: each step gets them over the standard input of its shell. They are in no file.
     pub secrets: azlin_secrets::Zeroizing<Vec<u8>>,
+    /// The hosts that the next step may reach; none for a guest without a network.
+    pub hosts: Vec<String>,
 }
 
 /// What one step did.
@@ -78,7 +80,7 @@ impl Workspace {
         let mut state = State::new(Status::Running);
         state.started_ms = now_ms();
         let _ = job.write_state(&state);
-        Ok(Workspace { job, secrets: azlin_secrets::Zeroizing::new(Vec::new()) })
+        Ok(Workspace { job, secrets: azlin_secrets::Zeroizing::new(Vec::new()), hosts: Vec::new() })
     }
 
     pub fn work(&self) -> std::path::PathBuf {
@@ -122,6 +124,7 @@ impl Workspace {
         let before = scan(&job.work());
         // `ci cancel` looks here for the guest that is going
         let _ = fs::write(self.job.dir.join("current"), job.code.to_string());
+        crate::action_js::note_hosts(&job.work(), &self.hosts)?;
         runner::launch(store, &job, &self.secrets)?;
         let mut limited = false;
         let state = match limit_s {

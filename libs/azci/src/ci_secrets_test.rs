@@ -33,11 +33,19 @@ fn job<'a>(flow: &'a Workflow, key: &str) -> &'a Job {
 }
 
 #[test]
-fn a_job_reads_the_secrets_of_its_env_and_a_pasted_one_is_not_served() {
+fn a_job_reads_the_secrets_that_its_texts_name() {
     let flow = flow();
     assert_eq!(read_by(job(&flow, "deploy")).into_iter().collect::<Vec<_>>(), ["API", "DEPLOY"]);
-    assert!(read_by(job(&flow, "paste")).is_empty(), "the script pastes it into a file");
-    assert!(read_by(job(&flow, "either")).is_empty(), "an expression that is more than the name is not filled");
+    assert_eq!(read_by(job(&flow, "paste")).into_iter().collect::<Vec<_>>(), ["API"]);
+    assert_eq!(read_by(job(&flow, "either")).into_iter().collect::<Vec<_>>(), ["API"]);
+    let more = workflow::read(
+        "jobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          token: ${{ secrets.PAT }}\n  b:\n    runs-on: ubuntu-22.04\n    steps:\n      - uses: acme/thing@v1\n  c:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: gh x ${{ github.token }}\n",
+        "w.yml",
+        &Options::default(),
+    )
+    .unwrap();
+    let of = |key: &str| read_by(job(&more, key)).into_iter().collect::<Vec<_>>();
+    assert_eq!((of("a"), of("b"), of("c")), (vec!["PAT".to_string()], vec!["GITHUB_TOKEN".to_string()], vec!["GITHUB_TOKEN".to_string()]));
 }
 
 #[test]
@@ -72,4 +80,13 @@ fn a_step_gets_the_secrets_its_env_reads_and_no_other() {
     assert_eq!(&only(pack, &names).unwrap()[..], b"API\0one\0");
     assert!(only(pack, &BTreeSet::new()).unwrap().is_empty());
     assert_eq!(marked_in(["plain", "a\u{1}X\u{2}b\u{1}Y\u{2}"].into_iter()).len(), 2);
+}
+
+#[test]
+fn a_mark_with_something_else_than_a_name_is_text_of_the_shell() {
+    let value = "fix \u{1}x}\"; echo INJECTED; : \"${x\u{2} end";
+    assert_eq!(shell_value(value), "'fix ''x}\"; echo INJECTED; : \"${x'' end'");
+    assert!(marked_in([value, "\u{1}\u{2}", "\u{1}9A\u{2}"].into_iter()).is_empty());
+    assert_eq!(marked_in(["\u{1}KEY\u{2}"].into_iter()).into_iter().collect::<Vec<_>>(), ["KEY"]);
+    assert_eq!(foreign("a\u{1}KEY\u{2}"), "a\u{fffd}KEY\u{fffd}");
 }

@@ -6,6 +6,16 @@ mod gui;
 // The keychain tests (window build) are the only users of this dev-dependency. The test build without the window names it here.
 #[cfg(all(test, not(feature = "gui")))]
 use azul_storage as _;
+#[cfg(test)]
+#[path = "action_bed_test.rs"]
+mod action_bed;
+mod action_check;
+mod action_context;
+mod action_fetch;
+mod action_files;
+mod action_js;
+mod action_live;
+mod action_meta;
 mod advise;
 mod apt;
 mod agent;
@@ -75,6 +85,9 @@ mod lanes;
 mod lan;
 mod bundled;
 mod dircache;
+mod docker_cli;
+mod docker_image;
+mod docker_run;
 mod disk_guard;
 mod ci_ask;
 mod ci_box;

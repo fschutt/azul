@@ -80,7 +80,7 @@ The keys of the stores are in the keyring of your system. An `azci` without a wi
 ## Limits
 
 - Every program that runs under your account can ask AzWorkspace for these secrets, as `azci run` does.
-- A workflow job that reads a secret in a script or in the `with:` of an action is left to GitHub. Put the secret in the `env:` of the step.
+- A step gets the secrets that it names, in its `env:`, its script or the `with:` of its action. The other steps of the job run without them.
 - `azci job --forge` leaves a job that names a secret where it is, and the message says which rule.
 
 ## Works with

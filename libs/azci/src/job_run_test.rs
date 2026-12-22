@@ -39,7 +39,7 @@ jobs:
       - name: Publish
         run: gh release create v1
       - name: Maybe
-        if: steps.x.outputs.y == 'z'
+        if: github.run_number == '7'
         run: echo maybe
       - uses: actions/upload-artifact@v4
         with:
@@ -307,12 +307,15 @@ fn an_upload_is_kept_in_a_folder_only_when_asked_for() {
     let into = scratch("collect-into");
     let mut exec = Fake::new("collect-work", Place::Native, Vec::new());
     fs::write(exec.work.join("out.txt"), "made").unwrap();
-    let options = Options { collect: Some(into.clone()), ..Options::default() };
+    let make = scratch("collect-dirs");
+    fs::create_dir_all(make.join("tool-bin")).unwrap();
+    fs::write(make.join("tool-bin").join("tool"), "binary").unwrap();
+    let options = Options { collect: Some(into.clone()), assume: vec![("lint".to_string(), make.clone())], ..Options::default() };
     let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut exec, &options, &[]);
     assert_eq!(state_of(&report, "actions/upload-artifact"), StepState::Collected);
     assert_eq!(fs::read_to_string(into.join("out").join("out.txt")).unwrap(), "made");
     let mut other = Fake::new("collect-work2", Place::Native, Vec::new());
-    let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut other, &Options::default(), &[]);
+    let report = run(&plan, job_of(&workflow, "build"), &ready::uploads(&workflow), &mut other, &Options { collect: None, ..options.clone() }, &[]);
     let step = report.steps.iter().find(|s| s.label == "actions/upload-artifact").unwrap();
     assert_eq!((step.state, step.reason.contains("nothing leaves this machine")), (StepState::Skipped, true));
 }
@@ -357,7 +360,7 @@ fn a_script_of_the_checkout_that_publishes_is_found_and_a_path_outside_the_job_i
     assert!(publisher_in(&root, "echo hello", Shell::Bash, 0).is_none());
     assert!(plain_relative("dl/x") && plain_relative("./x") && !plain_relative("../x") && !plain_relative("/x") && !plain_relative(""));
     let with = std::collections::BTreeMap::from([("path".to_string(), "../out".to_string())]);
-    assert!(matches!(uses_act("actions/download-artifact", "v4", &with, &dircache::Listing::new(Path::new("."))), Act::NoRun(_)));
+    assert!(matches!(uses_act("actions/download-artifact", "v4", &with, &root, &dircache::Listing::new(Path::new("."))), Act::NoRun(_)));
 }
 
 #[test]
@@ -581,8 +584,8 @@ fn the_wrapper_of_a_step_says_the_architecture_of_the_runner_the_job_names() {
     let (x64, arm) = (plan_of_first(&flow), plan(&flow, &flow.jobs[1], Unknown::Skip, Path::new("/there-is-none")).unwrap());
     assert_eq!((x64.arch, arm.arch), (Arch::X64, Arch::Arm64));
     let (x64_text, arm_text) = (
-        wrapper_text(x64.arch, Place::Native, &x64.job_env, 1, "bash", &[], None),
-        wrapper_text(arm.arch, Place::Native, &arm.job_env, 1, "bash", &[], None),
+        wrapper_text(x64.arch, Place::Native, "", &x64.job_env, 1, "bash", &[], None),
+        wrapper_text(arm.arch, Place::Native, "", &arm.job_env, 1, "bash", &[], None),
     );
     assert!(x64_text.contains("RUNNER_ARCH=X64 "), "{x64_text}");
     assert!(arm_text.contains("RUNNER_ARCH=ARM64 "), "{arm_text}");
@@ -777,6 +780,8 @@ fn a_cache_is_restored_by_its_key_then_by_a_restore_key_and_saved_after_the_job(
     let first_work = root.join("w1");
     fs::create_dir_all(first_work.join("deps")).unwrap();
     fs::write(first_work.join("deps/a.txt"), "hello").unwrap();
+    // the key is worked out from the files that the job has when the step runs
+    fs::write(first_work.join("lock.txt"), "one").unwrap();
     let report = run_with_cache(&workflow, &first_plan, "j", &first_work, &options);
     assert_eq!(report.caches.len(), 1);
     assert_eq!(report.caches[0].what, "miss; saved 5 bytes");
@@ -785,6 +790,7 @@ fn a_cache_is_restored_by_its_key_then_by_a_restore_key_and_saved_after_the_job(
     // the second job with the same files finds the entry by its key and does not save it again
     let second_work = root.join("w2");
     fs::create_dir_all(&second_work).unwrap();
+    fs::write(second_work.join("lock.txt"), "one").unwrap();
     let report = run_with_cache(&workflow, &first_plan, "j", &second_work, &options);
     assert_eq!(report.steps[0].state, StepState::Provided);
     assert_eq!(report.caches[0].what, "hit: 5 bytes restored");
@@ -794,6 +800,7 @@ fn a_cache_is_restored_by_its_key_then_by_a_restore_key_and_saved_after_the_job(
     let (workflow, second_plan) = plan_for_cache(&root);
     let third_work = root.join("w3");
     fs::create_dir_all(&third_work).unwrap();
+    fs::write(third_work.join("lock.txt"), "two").unwrap();
     let report = run_with_cache(&workflow, &second_plan, "j", &third_work, &options);
     assert!(report.caches[0].what.starts_with("restored from the key deps-"), "{}", report.caches[0].what);
     assert!(report.caches[0].what.ends_with("saved 5 bytes"), "{}", report.caches[0].what);
@@ -802,6 +809,7 @@ fn a_cache_is_restored_by_its_key_then_by_a_restore_key_and_saved_after_the_job(
     let fourth_work = root.join("w4");
     fs::create_dir_all(fourth_work.join("deps")).unwrap();
     fs::write(fourth_work.join("deps/a.txt"), "again").unwrap();
+    fs::write(fourth_work.join("lock.txt"), "two").unwrap();
     let report = run_with_cache(&workflow, &second_plan, "j", &fourth_work, &Options { no_cache: true, ..options.clone() });
     assert_eq!(report.steps[0].state, StepState::Skipped);
     assert_eq!(report.caches[0].what, "miss: --no-cache; an entry with this key is kept already");
@@ -1227,7 +1235,7 @@ fn a_program_that_is_not_found_is_noted_when_the_script_hides_it() {
         for (interpreter, step) in [("bash -eo pipefail", 1), ("sh -e", 2)] {
             fs::write(work.join(WORK).join(format!("script.{step}.sh")), format!("{script}\n")).unwrap();
             let step_file = format!("{WORK}/step.{step}.sh");
-            fs::write(work.join(&step_file), wrapper_text(plan.arch, Place::Guest, &plan.job_env, step, interpreter, &[], None)).unwrap();
+            fs::write(work.join(&step_file), wrapper_text(plan.arch, Place::Guest, "", &plan.job_env, step, interpreter, &[], None)).unwrap();
             let out = Command::new("bash").arg(&step_file).current_dir(&*work).output().unwrap();
             assert!(out.status.success(), "{script}: {out:?}");
             // `sh` is another shell on some systems, and has no such function there
@@ -1269,7 +1277,7 @@ fn a_checkout_that_cannot_be_fetched_could_not_run_and_is_never_provided() {
         assert!(matches!(plan_of_first(&workflow).steps[0].act, Act::Checkout { whole, unknown: None, .. } if whole == history), "{with}");
     }
     // a ref that only a run on GitHub knows makes the checkout a guess
-    let workflow = of(&flow("ref: ${{ steps.x.outputs.ref }}"));
+    let workflow = of(&flow("ref: ${{ github.run_number }}"));
     let mut exec = Fake::new("unknown-ref", Place::Guest, Vec::new());
     assert_eq!(run(&plan_of_first(&workflow), &workflow.jobs[0], &[], &mut exec, &Options::default(), &[]).result(), "approximated");
 }
@@ -1485,9 +1493,28 @@ fn a_link_inside_an_uploaded_folder_becomes_the_file_it_points_at_or_is_refused(
 fn an_upload_that_must_find_a_file_and_finds_none_is_no_pass() {
     let upload = |more: &[(&str, &str)]| {
         let with = more.iter().chain(&[("name", "app"), ("path", "out")]).map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        uses_act("actions/upload-artifact", "v4", &with, &dircache::Listing::new(Path::new(".")))
+        uses_act("actions/upload-artifact", "v4", &with, Path::new("."), &dircache::Listing::new(Path::new(".")))
     };
     assert!(matches!(upload(&[("if-no-files-found", "error")]), Act::Upload { must: true, .. }));
     assert!(matches!(upload(&[("if-no-files-found", "warn")]), Act::Upload { must: false, .. }));
     assert!(matches!(upload(&[]), Act::Upload { must: false, .. }));
+}
+
+#[test]
+fn an_artifact_leaves_the_folders_of_azci_out() {
+    let work = scratch("collect-ours");
+    let into = scratch("collect-ours-into");
+    for (file, text) in [("index.html", "page"), (".azci-job/home/.ssh/id_rsa", "KEY"), (".azci-github-env", "A=b"), ("sub/a", "a"), (".nojekyll", "")] {
+        fs::create_dir_all(work.join(file).parent().unwrap()).unwrap();
+        fs::write(work.join(file), text).unwrap();
+    }
+    for (name, paths) in [("whole", vec![".".to_string()]), ("star", vec!["*".to_string()])] {
+        let (state, said) = collect(&into, &work, name, &paths);
+        assert_eq!(state, StepState::Collected, "{said}");
+        assert!(into.join(name).join("index.html").exists() && into.join(name).join("sub/a").exists() && into.join(name).join(".nojekyll").exists(), "{name}");
+        assert!(!into.join(name).join(".azci-job").exists() && !into.join(name).join(".azci-github-env").exists(), "{name}");
+    }
+    let (state, said) = collect(&into, &work, "asked", &[".azci-job/home".to_string()]);
+    assert_eq!(state, StepState::NotRun);
+    assert!(said.contains("outside of the workspace on GitHub"), "{said}");
 }

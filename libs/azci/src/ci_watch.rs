@@ -27,6 +27,7 @@ use std::{
 };
 
 use azlin_secrets::Zeroizing;
+use serde_json::Value;
 
 use crate::{
     ci_files,
@@ -266,6 +267,10 @@ pub trait Git {
     fn workflows(&self, _sha: &str, _event: &str, _at: &RunRef) -> Result<Option<Files>, String> {
         Ok(None)
     }
+    /// What the server says of the pull request of a ref at this head, as the payload of an event has it.
+    fn event(&self, _remote: &str, _reference: &str, _sha: &str) -> Option<Value> {
+        None
+    }
     /// The account that owns the repository of the remote, as GitHub says it.
     fn owner(&self, remote: &str) -> Result<Account, String>;
     /// The account that `gh` is logged in with.
@@ -278,6 +283,8 @@ pub trait Git {
 pub trait Runs {
     /// Starts `azci run ci:EVENT` for the commit as what its ref says; the code of the run.
     fn start(&self, word: &str, sha: &str, at: &RunRef) -> Result<Code, String>;
+    /// The payload of the event for the run that is started next.
+    fn give_event(&self, _event: Option<Value>) {}
     /// Whether the run is still going.
     fn going(&self, run: Code) -> bool;
     /// Stops the run and the jobs it started.
@@ -626,6 +633,7 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
             seen.insert(reference.clone(), sha.clone());
             continue;
         }
+        watch.runs.give_event(if pull_requests { watch.git.event(&watch.remote, reference, sha) } else { None });
         match watch.runs.start(&watch.word, &fetched, &at) {
             Ok(run) => {
                 lines.push(format!("{reference}: {} is new, {} runs it as run {run}", id8(&fetched), watch.word));
@@ -867,6 +875,20 @@ impl Git for RealGit {
         text.split_once('\t').map(|(base, head)| Some((base.to_string(), head.to_string()))).ok_or_else(|| format!("gh named {text:?} for {reference}: two branches are expected"))
     }
 
+    fn event(&self, remote: &str, reference: &str, sha: &str) -> Option<Value> {
+        let number = number_of(reference)?;
+        let asked = match self.pull(reference).ok().flatten() {
+            Some(pull) => pull,
+            None => {
+                let place = Place::of(&format!("https://github.com/{}", self.repository(remote).ok()?), "").ok()?;
+                let host = place.host.clone();
+                Host { place, door: Box::new(Gh { host, run: Box::new(|words: &[&str]| self.gh(words)) }) }.pull(number).ok()?
+            }
+        };
+        // a head that came in the meantime has a look of its own
+        (asked.head == sha).then_some(asked.payload)
+    }
+
     fn workflows(&self, sha: &str, event: &str, at: &RunRef) -> Result<Option<Files>, String> {
         let listed = self.git(&["ls-tree", "-r", "--name-only", "-z", sha, "--", ".github/workflows/"])?;
         let folder = self.scratch.join(format!("files-{}-{}", std::process::id(), self.calls.get()));
@@ -983,11 +1005,13 @@ pub struct RealRuns {
     pub extra: Vec<String>,
     /// The runs that this watcher started and that are still to end: the child is kept until it ends, so that it is reaped.
     children: RefCell<BTreeMap<Code, Child>>,
+    /// The payload for the next run.
+    event: RefCell<Option<Value>>,
 }
 
 impl RealRuns {
     pub fn new(exe: PathBuf, repo: PathBuf, store: Store, extra: Vec<String>) -> RealRuns {
-        RealRuns { exe, repo, store, extra, children: RefCell::new(BTreeMap::new()) }
+        RealRuns { exe, repo, store, extra, children: RefCell::new(BTreeMap::new()), event: RefCell::new(None) }
     }
 
     fn folder(&self, run: Code) -> PathBuf {
@@ -1058,12 +1082,22 @@ fn process_is_alive(_pid: u32) -> bool {
 }
 
 impl Runs for RealRuns {
+    fn give_event(&self, event: Option<Value>) {
+        *self.event.borrow_mut() = event;
+    }
+
     fn start(&self, word: &str, sha: &str, at: &RunRef) -> Result<Code, String> {
         self.reap();
         let (run, dir) = ci_run::new_run(&self.store)?;
         let spawned = (|| -> Result<Child, String> {
             let log = fs::File::create(dir.join("watch.log")).map_err(|e| format!("{}: {e}", dir.display()))?;
             let mut command = Command::new(&self.exe);
+            command.env_remove(crate::github::EVENT_FILE);
+            if let Some(event) = self.event.borrow_mut().take() {
+                let file = dir.join("event.json");
+                crate::private::write(&file, event.to_string()).map_err(|e| format!("{}: {e}", file.display()))?;
+                command.env(crate::github::EVENT_FILE, file);
+            }
             command
                 .args(run_arguments(word, sha, &run.to_string(), at))
                 .args(&self.extra)

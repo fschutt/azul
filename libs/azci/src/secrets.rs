@@ -10,6 +10,10 @@ use std::{
     fs,
     io::{self, BufRead, BufReader, IsTerminal, Read, Write},
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, PoisonError, RwLock,
+    },
     thread,
 };
 
@@ -431,6 +435,19 @@ pub fn exports(values: &Values) -> Zeroizing<String> {
     )
 }
 
+/// The beginning of the names of the values that are blanked in the log of a job and never reach its guest.
+static BLANK_ONLY: &str = "AZCI_BLANK_ONLY_";
+
+/// Adds a value that the log of the job must not show and that the job does not get.
+pub fn add_blank(values: &mut Values, text: &str) {
+    values.insert(format!("{BLANK_ONLY}{}", values.len()), Zeroizing::new(text.to_string()));
+}
+
+/// The values that go into the guest.
+pub fn for_the_guest(values: Values) -> Values {
+    values.into_iter().filter(|(name, _)| !name.starts_with(BLANK_ONLY)).collect()
+}
+
 /// The texts to blank out of a log: every line of every value, the longest first. Lines
 /// under 3 bytes are left alone.
 pub fn hidden(values: &Values) -> Vec<String> {
@@ -468,23 +485,77 @@ pub(crate) fn mask_front(text: &[u8], hidden: &[String], upto: usize) -> (Vec<u8
     (out, at)
 }
 
+/// The texts that the relays of one job blank. A step of a workflow adds to them with a line `::add-mask::VALUE`: the line itself and everything
+/// after it is blanked, and the value goes into a file beside the folder of the job, for the steps after it.
+pub struct Blanks {
+    texts: RwLock<Vec<String>>,
+    /// Goes up when a text is added.
+    version: AtomicUsize,
+    file: Option<PathBuf>,
+}
+
+/// The file with the values that a step asked to blank, one JSON text in each line. It is read once and removed.
+pub static BLANKED_FILE: &str = "blanked";
+static ADD_MASK: &[u8] = b"::add-mask::";
+/// More values than this one step does not add.
+const MOST_ADDED: usize = 4_000;
+
+impl Blanks {
+    /// With a `file` the lines of the job are read for the command.
+    pub fn new(texts: Vec<String>, file: Option<PathBuf>) -> Arc<Blanks> {
+        Arc::new(Blanks { texts: RwLock::new(texts), version: AtomicUsize::new(0), file })
+    }
+
+    fn texts(&self) -> Vec<String> {
+        self.texts.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Whether the line is the command.
+    fn look(&self, line: &[u8]) -> bool {
+        let Some(file) = &self.file else { return false };
+        let Some(value) = line.trim_ascii_start().strip_prefix(ADD_MASK) else { return false };
+        let value = crate::action_files::unescaped(String::from_utf8_lossy(value).trim_end_matches(['\r', '\n']));
+        let mut texts = self.texts.write().unwrap_or_else(PoisonError::into_inner);
+        if value.trim().is_empty() || texts.len() >= MOST_ADDED {
+            return true;
+        }
+        texts.extend(value.lines().filter(|line| line.len() >= 3).map(str::to_string));
+        texts.sort_by_key(|text| std::cmp::Reverse(text.len()));
+        self.version.fetch_add(1, Ordering::Release);
+        if let Ok(mut file) = crate::private::append(file) {
+            let _ = file.write_all(format!("{}\n", serde_json::Value::String(value)).as_bytes());
+        }
+        true
+    }
+}
+
+/// The values that the step in this folder asked to blank. The file goes.
+pub fn take_blanked(folder: &Path) -> Vec<String> {
+    let file = folder.join(BLANKED_FILE);
+    let text = crate::fsio::read_text_capped(&file, 64 << 20).unwrap_or_default();
+    let _ = fs::remove_file(&file);
+    text.lines().filter_map(|line| serde_json::from_str(line).ok()).collect()
+}
+
 /// Copies a job's output into its log, line by line, with the secrets blanked. With `cap`, no more than that many bytes are
 /// written: the line `trace_cut` ends what was written, and the rest is read and thrown away so that the program never waits.
 /// With `watch`, every line is looked at for the host panic of the engine before it is masked, also past the cap.
 pub fn relay(
     from: impl Read + Send + 'static,
     mut log: fs::File,
-    hidden: Vec<String>,
+    blanks: Arc<Blanks>,
     cap: Option<(u64, &'static str)>,
     watch: Option<crate::host_panic::Watch>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
+        let (mut hidden, mut version) = (blanks.texts(), 0);
         let mut from = BufReader::new(from);
         let mut line = Vec::new();
         let (mut written, mut cut) = (0u64, false);
         // A line that runs on is read in pieces of 1 MiB. The last bytes of a piece (one less than the longest secret) stay in
         // `line` and are masked together with the next piece, so that a secret across the cut is blanked whole.
-        let held = hidden.iter().map(String::len).max().unwrap_or(1).saturating_sub(1);
+        let longest = |hidden: &[String]| hidden.iter().map(String::len).max().unwrap_or(1).saturating_sub(1);
+        let mut held = longest(&hidden);
         // whether `line` begins at the start of a line of the stream
         let mut fresh = true;
         loop {
@@ -492,6 +563,16 @@ pub fn relay(
             let whole = got == 0 || line.ends_with(b"\n");
             if let (Some(watch), true) = (&watch, fresh) {
                 watch.look(&line);
+            }
+            if fresh && whole && blanks.look(&line) {
+                line = b"::add-mask::***\n".to_vec();
+            }
+            // the other output of the job may have added one
+            let now = blanks.version.load(Ordering::Acquire);
+            if now != version {
+                version = now;
+                hidden = blanks.texts();
+                held = longest(&hidden);
             }
             fresh = whole;
             if cut {

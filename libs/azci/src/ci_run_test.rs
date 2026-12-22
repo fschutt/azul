@@ -1745,3 +1745,25 @@ fn a_job_that_asks_the_repository_stays_on_the_machine_that_has_it() {
     assert!(stays("history", &["git"]).is_some_and(|why| why.contains("run git")));
     assert!(stays("named", &[]).is_some() && stays("at_ref", &[]).is_some());
 }
+
+#[test]
+fn a_job_with_an_action_or_with_words_of_the_event_is_never_unchanged() {
+    let of = |steps: &str| {
+        let text = format!("on: push\njobs:\n  a:\n    runs-on: ubuntu-22.04\n    steps:\n{steps}");
+        let flow = workflow::read(&text, "t.yml", &workflow::Options::default()).unwrap();
+        let listing = Listing::new(Path::new("/there-is-no-such-checkout"));
+        let report = check(&flow, &sample(), None);
+        let verdicts = verdict::judge(&flow, &report, &apt::Table::builtin(), &sample(), None);
+        let entry = entries_of(Path::new("t.yml"), &flow, &report, &verdicts, &sample(), &listing).remove(0);
+        (entry.cacheable, entry.reads)
+    };
+    assert_eq!(of("      - run: echo\n"), (true, ci_cache::Reads::NoFile));
+    assert_eq!(of("      - uses: acme/lint@v4\n"), (false, ci_cache::Reads::Whole));
+    assert_eq!(of("      - uses: acme/lint@0123456789012345678901234567890123456789\n"), (false, ci_cache::Reads::Whole));
+    for script in ["echo \"${{ github.event.head_commit.message }}\"", "cat \"$GITHUB_EVENT_PATH\"", "echo '${{ toJSON(github) }}'"] {
+        assert!(!of(&format!("      - run: {}\n", serde_json::to_string(script).unwrap())).0, "{script}");
+    }
+    for script in ["echo ${{ github.event_name }}", "echo ${{ github.event.inputs.x }}"] {
+        assert!(of(&format!("      - run: {script}\n")).0, "{script}");
+    }
+}

@@ -49,9 +49,9 @@ fn a_name_of_an_expression_says_what_it_asks_of_the_run() {
     assert_eq!(classify("github.event.inputs.run_mode"), Some((Ask::Context, "github.event.inputs.run_mode".to_string())));
     assert_eq!(classify("inputs.path"), Some((Ask::Context, "inputs.path".to_string())));
     assert_eq!(classify("vars.REGION"), Some((Ask::Context, "vars.REGION".to_string())));
-    assert_eq!(classify("github.ref_name"), Some((Ask::Context, "github.ref_name".to_string())));
+    assert_eq!(classify("github.run_number"), Some((Ask::Context, "github.run_number".to_string())));
     // what a node or the job has itself
-    for known in ["github.repository", "github.sha", "github.ref", "env.CACHE_BUST", "matrix.os", "runner.os", "steps.x.outputs.y", "job.status"] {
+    for known in ["github.repository", "github.sha", "github.ref", "github.ref_name", "github.workspace", "env.CACHE_BUST", "matrix.os", "runner.os", "steps.x.outputs.y", "job.status"] {
         assert_eq!(classify(known), None, "{known}");
     }
     // a name that goes deeper under what a node knows is not known
@@ -74,11 +74,11 @@ fn the_names_of_the_reference_table_are_the_names_classify_answers_for() {
 
 #[test]
 fn the_variables_of_github_that_a_node_does_not_set_are_found() {
-    let found = github_variables("echo x >> \"$GITHUB_STEP_SUMMARY\"; echo ${RUNNER_TEMP}/a $GITHUB_SHA $GITHUB_REPOSITORY");
-    assert_eq!(found, vec!["GITHUB_STEP_SUMMARY".to_string(), "RUNNER_TEMP".to_string()]);
+    let found = Scope::default().missing_variables("echo x $GITHUB_RUN_NUMBER >> \"$GITHUB_STEP_SUMMARY\"; echo ${RUNNER_TEMP}/a ${RUNNER_PERFLOG}/b $GITHUB_SHA $GITHUB_REPOSITORY $GITHUB_REF_NAME");
+    assert_eq!(found, vec!["GITHUB_RUN_NUMBER".to_string(), "RUNNER_PERFLOG".to_string()]);
     // a default is not a need
-    assert!(github_variables("if [ -n \"${GITHUB_ACTIONS:-}\" ]; then :; fi").is_empty());
-    assert!(github_variables("echo $HOME $PATH $GITHUBX").is_empty());
+    assert!(Scope::default().missing_variables("if [ -n \"${GITHUB_ACTIONS:-}\" ]; then :; fi").is_empty());
+    assert!(Scope::default().missing_variables("echo $HOME $PATH $GITHUBX").is_empty());
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn the_context_of_a_dispatch_and_the_outputs_of_other_jobs_are_found() {
       RUN_MODE: ${{ github.event.inputs.run_mode }}
       MODE: ${{ needs.plan.outputs.mode }}
     steps:
-      - run: echo \"$RUN_MODE $MODE\" >> \"$GITHUB_STEP_SUMMARY\"
+      - run: echo \"$RUN_MODE $MODE $GITHUB_RUN_NUMBER\" >> \"$GITHUB_STEP_SUMMARY\"
       - if: github.event_name == 'push'
         run: echo only an if is not a need
 ";
@@ -306,7 +306,7 @@ fn the_context_of_a_dispatch_and_the_outputs_of_other_jobs_are_found() {
     let gate = &report.readiness["gate"];
     assert_eq!(gate.after, set(&["plan"]));
     // the inputs of an event are empty in a push: they are worked out, not asked for
-    assert_eq!(gate.context, set(&["$GITHUB_STEP_SUMMARY"]));
+    assert_eq!(gate.context, set(&["$GITHUB_RUN_NUMBER"]));
     assert!(gate.label().contains("needs context"));
     assert!(report.readiness["plan"].ready());
 }
@@ -314,7 +314,7 @@ fn the_context_of_a_dispatch_and_the_outputs_of_other_jobs_are_found() {
 #[test]
 fn a_run_is_judged_as_a_push_and_a_part_that_can_be_worked_out_asks_nothing() {
     let text = "env:
-  BUST: ${{ github.event.inputs.cache_bust == 'true' && github.run_id || '' }}
+  BUST: ${{ github.event.inputs.cache_bust == 'true' && github.run_number || '' }}
 jobs:
   quiet:
     runs-on: ubuntu-22.04
@@ -323,14 +323,14 @@ jobs:
   loud:
     runs-on: ubuntu-22.04
     env:
-      ID: ${{ github.run_id }}
+      ID: ${{ github.run_number }}
       WHERE: ${{ vars.REGION }}
     steps:
-      - run: echo \"${{ github.event.inputs.cache_bust != 'true' || github.run_id }}\"
+      - run: echo \"${{ github.event.inputs.cache_bust != 'true' || github.run_number }}\"
 ";
     let report = report_of(text, None);
     assert!(report.readiness["quiet"].ready(), "{}", report.readiness["quiet"].label());
-    assert_eq!(report.readiness["loud"].context, set(&["github.run_id", "vars.REGION"]));
+    assert_eq!(report.readiness["loud"].context, set(&["github.run_number", "vars.REGION"]));
     assert!(report.json()["ready"]["assumes"].as_str().unwrap().contains("a push"));
     assert!(report.judged.starts_with("a push") || report.judged.starts_with("push"), "{}", report.judged);
 }

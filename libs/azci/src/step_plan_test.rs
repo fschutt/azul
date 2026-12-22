@@ -236,6 +236,8 @@ fn report_of(plan: &Plan) -> Report {
                 guess: false,
                 tail: Vec::new(),
                 lane: String::new(),
+                let_pass: false,
+                void: false,
             })
             .collect(),
         blockers: Vec::new(),
@@ -243,6 +245,8 @@ fn report_of(plan: &Plan) -> Report {
         unresolved: Vec::new(),
         wall_ms: 1,
         caches: Vec::new(),
+        outputs: serde_json::Value::Null,
+        summary: String::new(),
     }
 }
 

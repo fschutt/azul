@@ -2612,7 +2612,7 @@ fn plan_workflow(
     if options.called {
         workflow.include_called(&workflow_options);
     }
-    let report = check::check(&workflow, catalogue, workflow_options.root.as_deref());
+    let report = check::check_here(&workflow, catalogue, workflow_options.root.as_deref());
     let (mut jobs, dropped) = jobs_and_drops(&workflow, &report, catalogue, costs, options.assume);
     let lanes = lanes_of(options)?;
     if let Some(lanes) = &lanes {

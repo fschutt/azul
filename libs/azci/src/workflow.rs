@@ -149,6 +149,36 @@ pub enum What {
     Nothing,
 }
 
+/// A step as the file has it. While the job runs more is known than the reader knew (what the steps before gave), and the step is read again
+/// from here. It says the same as the fields beside it, so it takes no part in a comparison.
+#[derive(Clone, Debug, Default)]
+pub struct Raw {
+    pub step: Yaml,
+    /// `defaults.run` of the job and of the workflow.
+    pub shell: Option<String>,
+    pub directory: Option<String>,
+}
+
+impl PartialEq for Raw {
+    fn eq(&self, _: &Raw) -> bool {
+        true
+    }
+}
+
+impl Eq for Raw {}
+
+/// What the reader knew when it read a job: the event, the matrix with its values, the literal `env`. It takes no part in a comparison.
+#[derive(Clone, Debug, Default)]
+pub struct Known(pub Context);
+
+impl PartialEq for Known {
+    fn eq(&self, _: &Known) -> bool {
+        true
+    }
+}
+
+impl Eq for Known {}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     pub name: String,
@@ -164,19 +194,8 @@ pub struct Step {
     pub env_open: BTreeMap<String, String>,
     pub working_directory: Option<String>,
     pub continue_on_error: bool,
+    pub raw: Raw,
 }
-
-/// What the reader knew when it read a job: the event, the matrix with its values, the literal `env`. It takes no part in a comparison.
-#[derive(Clone, Debug, Default)]
-pub struct Known(pub Context);
-
-impl PartialEq for Known {
-    fn eq(&self, _: &Known) -> bool {
-        true
-    }
-}
-
-impl Eq for Known {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
@@ -207,9 +226,6 @@ pub struct Job {
     pub gives_of_ref: Vec<String>,
     /// The `if:` as written, while it can still be answered (`needs.X.result` of a job that is left out).
     pub condition_text: String,
-    pub known: Known,
-    /// The `with` of a job that calls a workflow.
-    pub call: Yaml,
     /// The cell, as `name` and its value as text.
     pub matrix: Vec<(String, String)>,
     pub timeout_minutes: Option<u32>,
@@ -219,10 +235,17 @@ pub struct Job {
     /// `uses: ./.github/workflows/x.yml` instead of steps.
     pub reusable: Option<String>,
     pub container: bool,
+    /// The image of the container with its flags, as `docker run` takes them.
+    pub image: Option<Image>,
     pub services: bool,
     pub env: BTreeMap<String, String>,
     /// The `env` of the job and of the workflow whose value needs the run, as written.
     pub env_open: BTreeMap<String, String>,
+    /// The `outputs` of the job, as written: other jobs read them as `needs.<job>.outputs.<name>`.
+    pub outputs: Vec<(String, String)>,
+    pub known: Known,
+    /// The `with` of a job that calls a workflow.
+    pub call: Raw,
 }
 
 impl Job {
@@ -644,6 +667,7 @@ impl Reader<'_> {
                 .or_else(|| defaults.directory.clone())
                 .map(|directory| expr::fill(&directory, &context)),
             continue_on_error: get(step, "continue-on-error").and_then(Yaml::as_bool) == Some(true),
+            raw: Raw { step: step.clone(), shell: defaults.shell.clone(), directory: defaults.directory.clone() },
         }
     }
 
@@ -704,6 +728,42 @@ impl Reader<'_> {
         };
         self.actions.insert(path.to_string(), action);
     }
+}
+
+/// The container of a job.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Image {
+    /// As written, with what is known filled in.
+    pub name: String,
+    /// `-v` and `-e` with their words, and the words of its `options`.
+    pub flags: Vec<String>,
+}
+
+/// `container:` as a name or as a table. An empty name is no container, as on GitHub (`container: ${{ matrix.image }}` of a cell without one).
+fn image_of(yaml: &Yaml, context: &Context) -> Option<Image> {
+    let fill = |yaml: &Yaml| text_of(yaml).map(|text| expr::fill(&text, context));
+    if !yaml.is_mapping() {
+        return fill(yaml).filter(|name| !name.is_empty()).map(|name| Image { name, flags: Vec::new() });
+    }
+    let mut image = Image { name: get(yaml, "image").and_then(fill).filter(|name| !name.is_empty())?, flags: Vec::new() };
+    for volume in get(yaml, "volumes").and_then(Yaml::as_sequence).into_iter().flatten().filter_map(fill).take(MOST_ENV) {
+        image.flags.extend(["-v".to_string(), volume]);
+    }
+    for (name, value) in get(yaml, "env").and_then(Yaml::as_mapping).into_iter().flatten().take(MOST_ENV) {
+        if let (Some(name), Some(value)) = (name.as_str(), fill(value)) {
+            image.flags.extend(["-e".to_string(), format!("{name}={value}")]);
+        }
+    }
+    let options = get(yaml, "options").and_then(fill).unwrap_or_default();
+    image.flags.extend(crate::shell::commands(&format!("docker {options}"), crate::shell::Shell::Bash).into_iter().take(1).flat_map(|command| command.args).map(|word| crate::shell::unquote(&word).to_string()));
+    Some(image)
+}
+
+/// The steps of a composite action, as `action.yml` lists them. Nothing in them is known yet: they are read again when they run.
+pub fn steps_of(list: &[Yaml]) -> Vec<Step> {
+    let options = Options::default();
+    let mut reader = Reader { options: &options, diagnostics: Vec::new(), actions: BTreeMap::new() };
+    reader.steps(Some(&Yaml::Sequence(list.to_vec())), &Context::new(), &Defaults::default(), DEEPEST_ACTION)
 }
 
 /// The `inputs` of an `action.yml` with their defaults.
@@ -905,7 +965,7 @@ fn step_works_out(step: &Yaml) -> bool {
 }
 
 /// Whether an `if:` names a status function: `always()`, `failure()` or `cancelled()`.
-fn names_status(source: &str) -> bool {
+pub(crate) fn names_status(source: &str) -> bool {
     let squeezed: String = source.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
     ["always()", "failure()", "cancelled()"].iter().any(|function| squeezed.contains(*function))
 }
@@ -935,8 +995,7 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
     let mut run_facts = options.facts.clone();
     if !top {
         complete_call(&yaml, &mut run_facts);
-    }
-    if top {
+    } else {
         if let Value::Text(event) = run_facts.get("github.event_name") {
             match dispatch_inputs(&yaml) {
                 Some(inputs) if event == "workflow_dispatch" => {
@@ -1052,6 +1111,14 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
                 .iter()
                 .filter_map(|(k, v)| Some((k.clone(), scalar_text(v)?)))
                 .collect();
+            let image = get(job, "container").and_then(|container| image_of(container, &context));
+            let outputs = get(job, "outputs")
+                .and_then(Yaml::as_mapping)
+                .into_iter()
+                .flatten()
+                .take(MOST_ENV)
+                .filter_map(|(name, value)| Some((name.as_str()?.to_string(), scalar_text(value)?)))
+                .collect();
             let works_out = holds_the_ref(get(job, "outputs")) || holds_the_ref(get(job, "env")) || get(job, "steps").and_then(Yaml::as_sequence).is_some_and(|steps| steps.iter().any(step_works_out));
             let gives_of_ref = get(job, "with")
                 .and_then(Yaml::as_mapping)
@@ -1076,17 +1143,19 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
                 speaks_of_ref: env_speaks || works_out,
                 gives_of_ref,
                 condition_text: get(job, "if").and_then(scalar_text).unwrap_or_default(),
-                call: get(job, "with").cloned().unwrap_or_default(),
-                known: Known(context),
                 matrix: shown,
                 timeout_minutes: timeout,
                 max_parallel,
                 steps,
                 reusable: get(job, "uses").and_then(text_of),
-                container: get(job, "container").is_some(),
+                container: image.is_some(),
+                image,
                 services: get(job, "services").is_some(),
                 env,
                 env_open,
+                outputs,
+                known: Known(context),
+                call: Raw { step: get(job, "with").cloned().unwrap_or_default(), ..Raw::default() },
             });
         }
     }
@@ -1277,7 +1346,7 @@ impl Workflow {
             let mut open_inputs: Vec<String> = Vec::new();
             let read_it = if inside {
                 let mut facts = options.facts.without("inputs");
-                give_inputs(&job.call, &job.known.0, &mut facts);
+                give_inputs(&job.call.step, &job.known.0, &mut facts);
                 // an input that is worked out is known in the called file: only one that is not is still open
                 open_inputs = job.gives_of_ref.iter().filter(|name| facts.get(&format!("inputs.{name}")).is_unknown()).cloned().collect();
                 let called = Options { root: options.root.clone(), facts };

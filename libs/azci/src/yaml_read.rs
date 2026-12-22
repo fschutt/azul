@@ -108,6 +108,18 @@ pub fn count_nodes(text: &str, most: usize) -> usize {
     seen.get()
 }
 
+/// Whether a text of the document holds a character that azci puts around the name of a secret (`ci_secrets.rs`): `"\\x01"` in a quoted text is
+/// one, and whoever writes it would name any secret of the job.
+fn holds_mark(yaml: &Yaml) -> bool {
+    match yaml {
+        Yaml::String(text) => crate::ci_secrets::holds_mark(text),
+        Yaml::Sequence(items) => items.iter().any(holds_mark),
+        Yaml::Mapping(map) => map.iter().any(|(name, value)| holds_mark(name) || holds_mark(value)),
+        Yaml::Tagged(tagged) => holds_mark(&tagged.value),
+        _ => false,
+    }
+}
+
 /// Reads one YAML document: the nodes are counted first, and a text over [`MOST_NODES`] is refused with that number.
 pub fn read(text: &str) -> Result<Yaml, String> {
     read_within(text, MOST_NODES)
@@ -118,7 +130,11 @@ pub fn read_within(text: &str, most: usize) -> Result<Yaml, String> {
     if count_nodes(text, most) > most {
         return Err(format!("the text stands for more than {most} YAML nodes, every use of an alias counted"));
     }
-    serde_yaml::from_str(text).map_err(|e| e.to_string())
+    let yaml = serde_yaml::from_str(text).map_err(|e| e.to_string())?;
+    if holds_mark(&yaml) {
+        return Err("a text in it holds the control character U+0001 or U+0002".to_string());
+    }
+    Ok(yaml)
 }
 
 #[cfg(test)]
