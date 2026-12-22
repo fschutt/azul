@@ -187,8 +187,11 @@ pen state with `return_point: None`.
 `host.set_screens(vec![ScreenInfo { id, owner, controller, role }])` lists the screens of this node (one is enough today:
 `ScreenId::MAIN`, owner and controller are the node's own key, `role` is `Role::Review`). `may_command(record, screen, node)` is the one
 pure rule: the user's own devices (`TrustGroup::MyDevices`, what a phone is paired as) may command every screen of the node, a
-collaborator only the screen it controls, nobody a screen of another node. No session is shared and no screen is claimed by this
-crate; the types are there so that other peers and screens fit later.
+collaborator only the screen it controls, nobody a screen of another node.
+
+Between computers there is a session of its own (`session.rs`, over an endpoint with another protocol name and another key): who reviews the
+same project, joining with six digits and a yes on both sides, who is where, following, and driving a screen (`claims.rs`). A phone has no
+part in it, and a computer that joined one has none of a phone's rights.
 
 `advert.rs` is the text a node announces on the local network (`azreview/1;p=<project hash>;n=<name>;u=<user>;r=<role>`, at most 245
 bytes, total in both directions), the one the engine's `IrohConfig::with_advertised` carries (section 2). The phone reads the

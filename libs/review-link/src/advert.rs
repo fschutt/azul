@@ -78,7 +78,8 @@ fn is_unwanted(c: char) -> bool {
 }
 
 /// A name as it may be shown: no unwanted character, trimmed, at most [`MAX_ADVERT_NAME_BYTES`] cut on a character boundary.
-fn clean(text: &str) -> String {
+#[must_use]
+pub fn clean(text: &str) -> String {
     let kept: String = text.chars().filter(|c| !is_unwanted(*c)).collect();
     let trimmed = kept.trim();
     let mut out = String::new();
