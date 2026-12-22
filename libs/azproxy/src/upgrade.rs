@@ -169,6 +169,7 @@ TASK={task}
 PROBE=''
 SITES=''
 RUNNER=0
+RWAS=''
 # the client made the folder. Without it nobody waits for this script any more, and it was said that nothing was changed
 if ! [ -d "$STAGE" ]; then echo 'AZ-ERROR=late' >&2; exit 52; fi
 : > "$STAGE/began"
@@ -239,14 +240,15 @@ up() {{
   sleep 3
   [ "$({query} is-active "$1" 2>/dev/null)" = active ] && [ "$P1" = "$({query} show -p MainPID --value "$1" 2>/dev/null)" ]
 }}
-# the runner starts again only when it changed: every app of the server would start with it
+# the runner starts again only when it changed: every app of the server would start with it. One that somebody stopped stays stopped
 start() {{
   {systemctl} daemon-reload
-  if [ "$RUNNER" = 1 ] && [ -n "$WANT_RUNNER" ]; then {systemctl} restart "$RSERVICE"; fi
+  if [ "$RUNNER" = 1 ] && [ -n "$WANT_RUNNER" ] && [ "$RWAS" != inactive ]; then {systemctl} restart "$RSERVICE"; fi
   {systemctl} restart "$SERVICE"
 }}
 healthy() {{
-  if [ "$RUNNER" = 1 ]; then
+  # the runner has to run when it ran before, or was started again
+  if [ "$RUNNER" = 1 ] && [ "$RWAS" != inactive ] && {{ [ "$RWAS" = active ] || [ -n "$WANT_RUNNER" ]; }}; then
     if ! up "$RSERVICE"; then WHY="service $RSERVICE"; return 1; fi
     for _ in $(seq 1 20); do if $SUDO test -S "$SOCKET"; then break; fi; sleep 1; done
     if ! $SUDO test -S "$SOCKET"; then WHY="service $RSERVICE"; return 1; fi
@@ -312,6 +314,7 @@ main() {{
   # a proxy that somebody stopped is not started by an update
   ACTIVE=$({query} is-active "$SERVICE" 2>/dev/null)
   if [ "$ACTIVE" = inactive ]; then echo 'AZ-ERROR=stopped'; return 43; fi
+  if [ "$RUNNER" = 1 ]; then RWAS=$({query} is-active "$RSERVICE" 2>/dev/null); fi
   if ! cp "$BIN" "$STAGE/old"; then echo 'AZ-ERROR=disk'; return 49; fi
   if [ -x "$STAGE/azproxy" ]; then PROBE="$STAGE/azproxy"; else PROBE="$STAGE/old"; fi
   HOST=$($SUDO sed -n 's/^bind //p' "$CONF" | head -n 1)

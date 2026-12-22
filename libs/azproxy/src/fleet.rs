@@ -478,6 +478,11 @@ pub fn leave(ssh: &dyn SshTransport, home: &Home, name: &str, now: u64) -> Resul
         }
         // a list that was never signed here is known to no server
         if !members.members.is_empty() && proxylist::saved(home, &network)?.is_some() {
+            // without the key of the network nothing is signed, and no other key is made in its place
+            if home.control_keys(false).is_err() {
+                missed.extend(members.members);
+                continue;
+            }
             match proxylist::publish_now(ssh, home, &members) {
                 Ok(done) => missed.extend(done.failed.into_iter().map(|(server, _)| server)),
                 Err(_) => missed.extend(members.members),

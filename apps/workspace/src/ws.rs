@@ -799,7 +799,7 @@ impl Ws {
     /// journal, and the look at it begins anew with the next sign-in. One that is being sent right now goes on being sent: `sending`
     /// ends with its answer, or a second order could follow.
     pub(crate) fn let_go(&mut self) {
-        self.fleet_ui.let_go();
+        self.fleet_ui.no_more();
         self.vm.following = None;
         self.vm.loaded = false;
     }

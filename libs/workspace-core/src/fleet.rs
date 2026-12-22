@@ -444,7 +444,9 @@ impl Workspace {
         for proxy in &taken.proxies {
             let id = trial.server_taken(c, from, proxy)?;
             trial.add_server_role(c, &id, ServerRole::Pages)?;
-            trial.note_program(&id, Program::Azproxy, &proxy.name, &proxy.version, at);
+            // two proxies on one server: the first one that was taken over gives the name
+            let first = trial.program_record(&id, Program::Azproxy).map(|record| record.name.clone()).filter(|name| taken.proxies.iter().any(|one| one.name == *name));
+            trial.note_program(&id, Program::Azproxy, first.as_deref().unwrap_or(&proxy.name), &proxy.version, at);
         }
         if let (Some(server), Some(version)) = (from, &taken.azci) {
             trial.add_server_role(c, server, ServerRole::Runner)?;

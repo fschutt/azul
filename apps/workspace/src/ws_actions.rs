@@ -1024,6 +1024,8 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             ws.close_sheet();
             return reduce(ws, *act);
         }
+        // the way back of an update needs the record of the server
+        Act::RemoveServer(_) if ws.fleet_ui.running() => ws.notice = Some(Words::new("azworkspace-busy")),
         Act::RemoveServer(id) => {
             // a server that is set up again shows a new key: the old one goes with it
             if let Some((host, port)) = ws.workspace.server(&id).map(|s| (s.host.clone(), s.port)) {

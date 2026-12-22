@@ -94,12 +94,17 @@ pub(crate) struct FleetUi {
 }
 
 impl FleetUi {
-    /// Nobody is signed in any more: what runs reaches its end on its worker, and nothing follows it. The window knows nothing of
-    /// it any more; the server refuses a second update until the first one is over.
-    pub(crate) fn let_go(&mut self) {
-        self.run = None;
+    /// Nobody is signed in any more: what runs reaches its end on its worker, and nothing follows it. Until then it counts as running:
+    /// a second update, an import or a removal would take the way back away from it.
+    pub(crate) fn no_more(&mut self) {
         self.later.clear();
         self.machines.clear();
+    }
+
+    /// The update that was to follow was thrown away with the other work of somebody who signed out: it never began.
+    pub(crate) fn never_began(&mut self) {
+        self.run = None;
+        self.no_more();
     }
 
     /// Whether an update or a rollback is on its way.
@@ -244,6 +249,13 @@ pub(crate) enum Answer {
 /// Whether the answer is a message while the job runs.
 pub(crate) fn is_progress(answer: &Answer) -> bool {
     matches!(answer, Answer::Step { .. })
+}
+
+impl Job {
+    /// Whether it changes the programs of servers: while it runs, or is about to, the screen says so.
+    pub(crate) const fn changes(&self) -> bool {
+        matches!(self.call, Call::Update { .. } | Call::Back { .. })
+    }
 }
 
 /// Runs `job`. Blocking: a worker calls it.
@@ -414,6 +426,8 @@ pub(crate) fn update(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, mac
             let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
             screen::done(model.set_auto_update(&c, &network, on), |()| Vec::new(), &mut cmds);
         }
+        // an import gives a proxy the name of its folder, and the update that runs looks for it by the old one
+        FleetAct::PickFolder | FleetAct::Import(_) if st.running() => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-busy")))),
         FleetAct::PickFolder => {
             if allowed(model, f, &mut cmds) {
                 cmds.push(Cmd::Out(Out::PickFolder));

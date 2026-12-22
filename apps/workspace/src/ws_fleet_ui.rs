@@ -188,7 +188,7 @@ pub(crate) fn page(st: &FleetUi, mesh: &MeshUi, model: &Workspace, f: &Facts<'_>
     } else {
         buttons.push(change(app, "azworkspace-fleet-update-all", "workspace-fleet-update-all", act(FleetAct::Update(None)), off.or(nothing)));
     }
-    buttons.push(change(app, "azworkspace-fleet-import", "workspace-fleet-import", act(FleetAct::PickFolder), (!f.may_manage_servers(model)).then_some(NOT_ALLOWED)));
+    buttons.push(change(app, "azworkspace-fleet-import", "workspace-fleet-import", act(FleetAct::PickFolder), (!f.may_manage_servers(model)).then_some(NOT_ALLOWED).or(st.running().then_some("azworkspace-busy"))));
     let mut children = vec![controls(buttons)];
     if let Some(version) = st.newer_app() {
         let needs = st.release().is_some_and(|newest| newest.needs_newer);

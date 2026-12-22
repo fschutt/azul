@@ -105,20 +105,25 @@ fn a_new_server_with_nothing_on_it_says_so_after_the_look_and_without_a_message(
     assert!(says(&ws, &id).contains("Not installed"));
 }
 
-/// Finding 5 of the review of 22 December: after a sign-out in the middle of "Update all" the buttons did nothing until the app started
-/// again.
+/// Finding 5 of the first review: after a sign-out in the middle of "Update all" the buttons did nothing until the app started again. And
+/// the second look: while the update runs, signed in or not, nothing takes the records away that its way back needs.
 #[test]
-fn a_sign_out_in_the_middle_of_an_update_leaves_the_buttons_working() {
+fn an_update_counts_as_running_until_its_end_and_not_a_moment_longer() {
     let mut ws = window();
     let effects = press(&mut ws, Act::Fleet(FleetAct::Import("/old/home".to_string())));
     settle(&mut ws, effects);
     let effects = press(&mut ws, Act::Fleet(FleetAct::Update(None)));
-    assert!(ws.fleet_ui.running());
     ws.lock();
-    assert!(!ws.fleet_ui.running());
-    // what ran reaches its end, and nothing follows it
+    let server = ws.workspace.servers[0].id.clone();
+    for act in [Act::Fleet(FleetAct::PickFolder), Act::Fleet(FleetAct::Import("/old/home".to_string())), Act::RemoveServer(server), Act::Fleet(FleetAct::Update(None))] {
+        let refused = press(&mut ws, act);
+        assert!(refused.iter().all(|effect| !matches!(effect, Effect::Job(_) | Effect::PickFolder)), "{refused:?}");
+        assert!(ws.fleet_ui.running());
+    }
+    assert_eq!(ws.workspace.servers.len(), 2);
     settle(&mut ws, effects);
-    assert!(!ws.fleet_ui.running() && ws.fleet_ui.later.is_empty());
+    assert!(!ws.fleet_ui.running());
+    assert!(press(&mut ws, Act::Fleet(FleetAct::PickFolder)).contains(&Effect::PickFolder));
 }
 
 /// Finding 1 of the second review, the owner's own path: the servers first, under names of his own, then the folder that the window asks

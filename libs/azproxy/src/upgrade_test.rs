@@ -187,7 +187,7 @@ impl Server {
         // a service whose program says DOWN in its version is not active; the file `stopped` is a service that somebody stopped
         write(
             &at.join("path/systemctl"),
-            &format!("#!/bin/sh\necho \"$*\" >> {d}/systemctl.log\ncase \"$1\" in\n  is-active) if [ -e {d}/stopped ]; then echo inactive; exit 3; fi; case \"$({d}/bin/azproxy version)$({d}/bin/azrun version)\" in *DOWN*) echo failed ;; *) echo active ;; esac ;;\n  show) echo 0 ;;\nesac\n", d = at.display()),
+            &format!("#!/bin/sh\necho \"$*\" >> {d}/systemctl.log\ncase \"$1\" in\n  is-active) if [ -e {d}/stopped ] || [ -e \"{d}/stopped-$2\" ]; then echo inactive; exit 3; fi; case \"$({d}/bin/azproxy version)$({d}/bin/azrun version)\" in *DOWN*) echo failed ;; *) echo active ;; esac ;;\n  show) echo 0 ;;\nesac\n", d = at.display()),
         );
         write(&at.join("path/sleep"), "#!/bin/sh\nexit 0\n");
         // the clock goes ten seconds on with every look, because `sleep` takes no time
@@ -740,4 +740,18 @@ fn a_rollout_takes_back_only_its_own_programs() {
     assert_eq!(server.files(), before);
     assert!(matches!(server.run_only(Task::Back, &[], 7, &["a".repeat(64), sha("bin/azproxy")]).unwrap(), Outcome::Done(_)));
     assert_eq!(server.version("bin/azproxy"), "azproxy 0.2.0");
+}
+
+/// Second look of the review: azrun was stopped before. An update of azproxy alone then ended with "azrun did not stay up", and the way
+/// back with "broken". A runner that somebody stopped is not asked for, and not started either when it changed.
+#[test]
+fn a_runner_that_somebody_stopped_stays_stopped_and_stops_no_update() {
+    let server = Server::new();
+    fs::write(server.at("stopped-azrun.service"), "").unwrap();
+    server.answers("azproxy 0.3.0", "200");
+    server.answers("azproxy 0.4.0", "200");
+    assert!(matches!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(_)));
+    assert!(matches!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.4.0"), server.send(Part::Runner, "0.4.0")]).unwrap(), Outcome::Done(_)));
+    assert_eq!(server.version("bin/azrun"), "azrun 0.4.0");
+    assert!(!fs::read_to_string(server.at("systemctl.log")).unwrap().contains("restart azrun.service"));
 }

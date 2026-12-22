@@ -1271,6 +1271,9 @@ extern "C" fn worker(mut init: RefAny, mut sender: ThreadSender, _receiver: Thre
 
 /// Somebody signed out while the work ran: what it found is kept and written down, and nothing else follows it.
 fn hold_back(ws: &mut Ws, next: &mut Next) {
+    if next.jobs.iter().any(|job| matches!(job, WsJob::Fleet(job) if job.changes())) {
+        ws.fleet_ui.never_began();
+    }
     next.jobs.retain(WsJob::only_writes);
     next.open_urls.clear();
     next.copy.clear();
