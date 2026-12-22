@@ -161,3 +161,25 @@ fn a_change_of_the_tables_on_another_server_is_looked_at() {
     answers.heard(&Tables::Unknown);
     assert!(answers.take_look());
 }
+
+/// A page that nobody asked for in a long time, and whose post is taken away then: without the database it does not come back.
+#[test]
+fn what_was_written_after_an_answer_is_not_given_without_the_database_either() {
+    let answers = answers(1 << 20);
+    keep(&answers, "the post", 10, 1);
+    // Thirty other posts are written, and nobody wants this one meanwhile.
+    for number in 0..IDLE_ROUNDS {
+        answers.ran(&format!("UPDATE posts SET a = {number}"));
+        for (key, _) in answers.take_old(10) {
+            let tick = answers.written.now();
+            answers.came(&key, tick, Some(said(10)));
+        }
+        std::thread::sleep(PAUSE);
+    }
+    // Now it is this one: nobody asks for the answer again.
+    answers.ran("DELETE FROM posts WHERE id = 17");
+    assert!(answers.take_old(10).is_empty());
+    assert_eq!(answers.get(&key("the post")), None);
+    answers.set_down(true);
+    assert_eq!(answers.get_any(&key("the post")), None, "a post that was deleted is shown again while the database is away");
+}

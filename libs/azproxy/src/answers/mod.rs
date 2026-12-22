@@ -245,11 +245,12 @@ impl Answers {
         }
     }
 
-    /// The answer for `key`, however old it is: for the time in which the database does not answer.
+    /// The answer for `key`, whatever its age: for the time in which the database does not answer. None that a write made old: it may show what
+    /// was deleted. What visitors look at is asked again right after a write, so it is there.
     #[must_use]
     pub fn get_any(&self, key: &Key) -> Option<Said> {
         self.asked.fetch_add(1, Ordering::Relaxed);
-        let said = self.lock().entries.get(key).map(|entry| entry.said.clone())?;
+        let said = self.lock().entries.get(key).filter(|entry| self.written.last(&entry.tables) <= entry.tick).map(|entry| entry.said.clone())?;
         self.given.fetch_add(1, Ordering::Relaxed);
         Some(said)
     }
