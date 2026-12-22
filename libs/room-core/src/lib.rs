@@ -33,6 +33,7 @@ pub mod chat;
 pub mod chatroom;
 pub mod crypto;
 pub mod delivery;
+pub mod duty;
 pub mod entry;
 pub mod identity;
 pub mod invite;

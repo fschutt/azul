@@ -641,6 +641,22 @@ pub fn other_id(id: &str, sender: &str) -> String {
     own
 }
 
+/// A name for record `id` of `sender`, as the devices tell each other of it ([`crate::duty`]): a record of somebody else with the same id
+/// has another one.
+#[must_use]
+pub fn record_name(id: &str, sender: &str) -> String {
+    crypto::sha256_hex(format!("azmeet/v1/record\n{sender}\n{id}").as_bytes())[..16].to_string()
+}
+
+/// The messages the service had for this device since the last look ([`ChatRoom::take_brought`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Brought {
+    /// Their names ([`record_name`]), also of those that were here already or that this device cannot open.
+    pub names: Vec<String>,
+    /// One of them was new here: no connection had brought it.
+    pub new: bool,
+}
+
 /// `raw` on one line: without control characters, line breaks, marks that turn the direction of a text and letters without a width, its
 /// spaces single.
 pub(crate) fn one_line(raw: &str) -> String {
@@ -705,6 +721,9 @@ pub struct ChatRoom {
     /// Messages waiting for their key, with how many up-to-date reads they waited.
     waiting: Vec<(WireMessage, u32)>,
     seen: BTreeMap<String, String>,
+    /// The names of the records that were here ([`record_name`]), and what the service brought since the last look.
+    named: BTreeSet<String>,
+    brought: Brought,
     /// This device's records whose id another member used at the service: it does not take them, the members get them directly.
     taken: BTreeSet<String>,
     /// The sealed records of the newest messages opened here (this device's own once sealed),
@@ -810,6 +829,8 @@ impl ChatRoom {
             messages: Vec::new(),
             waiting: Vec::new(),
             seen: BTreeMap::new(),
+            named: BTreeSet::new(),
+            brought: Brought::default(),
             taken: BTreeSet::new(),
             held: BTreeMap::new(),
             unreadable: 0,
@@ -1126,6 +1147,7 @@ impl ChatRoom {
                 continue;
             }
             self.seen.insert(message.id.clone(), message.sender.clone());
+            self.named.insert(record_name(&message.id, &message.sender));
             if message.seq.is_none() {
                 message.seq = Some(0);
             }
@@ -1203,6 +1225,7 @@ impl ChatRoom {
             entry: entry.clone(),
         };
         self.seen.insert(id.clone(), me.device().to_string());
+        self.named.insert(record_name(&id, me.device()));
         if entry.kind == Kind::Msg {
             self.messages.push(listed.to_message());
             self.trim_listed();
@@ -1420,6 +1443,17 @@ impl ChatRoom {
     #[must_use]
     pub fn stored(&self) -> u64 {
         self.stored_seq
+    }
+
+    /// Whether the record of this name ([`record_name`]) was here: opened, waiting for its key, or not to be opened by this device.
+    #[must_use]
+    pub fn has(&self, name: &str) -> bool {
+        self.named.contains(name)
+    }
+
+    /// The messages the service had for this device since the last call, whichever request brought them.
+    pub fn take_brought(&mut self) -> Brought {
+        std::mem::take(&mut self.brought)
     }
 
     /// Whether record `id` of member `sender` was opened here: then it can be confirmed to its author.
@@ -2140,6 +2174,9 @@ impl ChatRoom {
         }
         for m in answer.messages {
             self.cursor = self.cursor.max(m.seq);
+            let name = record_name(&m.id, &m.sender);
+            self.brought.new |= m.sender != me.device() && !self.named.contains(&name);
+            self.brought.names.push(name);
             self.take_message(me, m, changes, 0);
         }
         self.cursor = self.cursor.max(answer.next);
@@ -2550,6 +2587,10 @@ impl ChatRoom {
         if !signed {
             self.unreadable += 1;
             return;
+        }
+        // Only when the signature was checked with the keys of its sender: nobody gives a record of his own another one's name.
+        if self.known.contains_key(&m.sender) {
+            self.named.insert(record_name(&m.id, &m.sender));
         }
         let Some(key) = self
             .keys

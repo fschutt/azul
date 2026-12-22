@@ -40,7 +40,7 @@ fn one_request_names_every_room_and_is_sent_again_when_it_was_answered() {
     assert!(!first.signed);
     assert_eq!(first.timeout_secs, FRONT_WAIT_SECS + LATE_SECS);
     assert_eq!(w.next(30_000, true, Some(DEVICE), None, &asks, no_sign), None, "one at a time");
-    assert_eq!(w.on_answer(first.id, Some(200), &quiet(61_000), 61_000), Answer { news: Vec::new(), rooms: vec!["r1".to_string(), "r2".to_string()] });
+    assert_eq!(w.on_answer(first.id, Some(200), &quiet(61_000), 61_000), Answer { rooms: vec!["r1".to_string(), "r2".to_string()], sent_at: 1_000, ..Answer::default() });
     assert!(w.next(61_000, true, Some(DEVICE), None, &asks, no_sign).is_some());
     assert_eq!(Watch::default().next(1_000, true, Some(DEVICE), None, &[], no_sign), None, "no room, no request");
 }
@@ -208,14 +208,14 @@ fn nothing_is_asked_while_everybody_is_connected() {
 }
 
 #[test]
-fn the_pauses_grow_while_somebody_is_away_and_are_short_again_after_a_key_press() {
+fn the_pauses_grow_while_somebody_is_away_and_are_short_again_after_a_message_from_the_service() {
     let mut w = Watch::default();
     let asks = [Ask { need: Need::Quiet, ..ask("r1") }];
     let mut sent = Vec::new();
     let mut now = 1_000;
     while now < 4 * HOUR {
         if now == HOUR * 3 {
-            w.active(now);
+            w.heard(now);
         }
         if let Some(r) = w.next(now, false, Some(DEVICE), None, &asks, no_sign) {
             w.on_answer(r.id, Some(200), &quiet(now), now);
@@ -319,7 +319,7 @@ fn day(need: impl Fn(u64) -> Need, front: impl Fn(u64) -> bool, messages: &[u64]
             for news in w.on_answer(id, Some(200), &text, now).news {
                 let room: usize = news.room[1..].parse().unwrap();
                 read[room] = read[room].max(news.sync.unwrap()["next"].as_u64().unwrap());
-                w.active(now);
+                w.heard(now);
             }
             written.retain(|(room, seq, at)| {
                 if read[*room] < *seq {
@@ -380,7 +380,7 @@ fn a_call_of_an_hour_asks_for_guests_twenty_times() {
     let call = day(|now| if now < HOUR { Need::Guests } else { Need::None }, |_| true, &[], &[]).requests;
     let without = day(|_| Need::None, |_| true, &[], &[]).requests;
     println!("CALL an hour: {} requests", call - without);
-    assert!((15..=22).contains(&(call - without)), "{} requests", call - without);
+    assert!((13..=22).contains(&(call - without)), "{} requests", call - without);
 }
 
 #[test]
@@ -398,7 +398,9 @@ fn an_endpoint_in_a_call_is_listed_only_as_long_as_it_asks() {
     let called = Ask { chat_only: false, ..shown.clone() };
     let stay = |asks: &[Ask]| body(&Watch::default().next(1_000, true, Some(DEVICE), Some(&node("t1")), asks, |_| "sig".to_string()).unwrap())["stay"].clone();
     assert_eq!(stay(&[shown.clone()]), json!(STAY_SECS));
-    assert_eq!(stay(&[shown, called]), json!(0));
+    assert_eq!(stay(&[shown.clone(), called.clone()]), json!(0));
+    // Another device of the call asks for guests: this one is listed until its own next look.
+    assert_eq!(stay(&[shown, Ask { need: Need::None, ..called }]), json!(CALL_STAY_SECS));
     assert!(!w.failing());
     let r = w.next(1_000, true, Some(DEVICE), None, &[ask("r1")], no_sign).unwrap();
     w.on_answer(r.id, None, "", 2_000);
@@ -431,4 +433,65 @@ fn who_writes_after_a_quiet_minute_asks_who_is_in_the_room() {
     w.next(55_000, true, Some(DEVICE), None, &asks, no_sign);
     w.wrote(61_200);
     assert!(w.next(61_200, true, Some(DEVICE), None, &asks, no_sign).is_some());
+}
+
+#[test]
+fn a_device_in_a_call_that_does_not_ask_stays_on_the_list() {
+    let mut w = Watch::default();
+    let called = Ask { announce: true, chat_only: false, need: Need::Guests, ..ask("r1") };
+    let node = node("t1");
+    let mut listed_until = 0;
+    let mut sent = 0;
+    let mut held_until = 0;
+    // It asks for ten minutes. Then somebody else does, and it only keeps itself on the list.
+    for now in (TICK..3 * HOUR).step_by(TICK as usize) {
+        let need = if now < 10 * 60_000 { Need::Guests } else { Need::None };
+        assert!(now < listed_until || listed_until == 0, "off the list at {now}");
+        // The answer is noted at once here, so the time it was held is let pass by hand.
+        if now < held_until {
+            w.called_at = now;
+            continue;
+        }
+        if let Some(r) = w.next(now, true, Some(DEVICE), Some(&node), &[Ask { need, ..called.clone() }], |_| "sig".to_string()) {
+            let ask = body(&r);
+            let stay = ask["stay"].as_u64().unwrap().max(ask["wait"].as_u64().unwrap() + 60).max(120);
+            listed_until = listed_until.max(now + stay * 1000);
+            sent += 1;
+            w.on_answer(r.id, Some(200), &quiet(now), now);
+            held_until = now + ask["wait"].as_u64().unwrap() * 1000;
+        }
+    }
+    assert!(sent < 20, "{sent}");
+}
+
+#[test]
+fn who_is_in_the_call_is_one_word_for_everybody_who_read_the_same_list() {
+    let peer = |id: &str, chat_only: bool| json!({ "node_id": id, "ticket": format!("t-{id}"), "chat_only": chat_only });
+    let read = |peers: Value, own: &Node| {
+        let mut w = Watch::default();
+        let r = w.next(1_000, true, Some(DEVICE), Some(own), &[Ask { announce: true, chat_only: false, ..ask("r1") }], |_| "sig".to_string()).unwrap();
+        let text = json!({ "now": 1_000, "refused": {}, "more": false, "rooms": [{ "room": "r1", "status": 200, "peers": peers, "peers_tag": "x" }] });
+        w.on_answer(r.id, Some(200), &text.to_string(), 1_000);
+        w.here("r1", Some(own))
+    };
+    let own = |id: &str| Node { id: id.to_string(), ticket: format!("t-{id}"), host: String::new() };
+    let ada = read(json!([peer("ben", false), peer("viewer", true)]), &own("ada"));
+    let ben = read(json!([peer("ada", false)]), &own("ben"));
+    assert!(ada.len() == 16 && ada == ben, "{ada} {ben}");
+    assert_ne!(read(json!([peer("ada", false), peer("cleo", false)]), &own("ben")), ben);
+    assert_eq!(Watch::default().here("r1", None), "");
+}
+
+#[test]
+fn a_record_that_waits_for_its_key_does_not_wait_for_the_held_request() {
+    let mut w = Watch::default();
+    let live = [Ask { need: Need::Live, ..ask("r1") }];
+    let held = w.next(1_000, false, Some(DEVICE), None, &live, no_sign).unwrap();
+    assert_eq!(body(&held)["wait"], json!(BACK_WAIT_SECS));
+    let soon = [Ask { need: Need::Soon, ..ask("r1") }];
+    let look = w.next(5_000, false, Some(DEVICE), None, &soon, no_sign).unwrap();
+    assert_eq!(body(&look)["wait"], json!(0));
+    w.on_answer(look.id, Some(200), &quiet(5_100), 5_100);
+    assert_eq!(w.next(7_000, false, Some(DEVICE), None, &live, no_sign), None, "the held one is still on its way");
+    assert!(!w.on_answer(held.id, Some(200), &quiet(8_000), 8_000).rooms.is_empty());
 }
