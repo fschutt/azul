@@ -21,7 +21,9 @@
       { "op": "take_screenshot" },
       { "op": "resize", "width": 411, "height": 865 },
       { "op": "wait_settled" },
-      { "op": "assert_layout", "selector": "#video-picture", "property": "height", "expected": 204, "tolerance": 2.0 },
+      { "op": "assert_layout", "selector": "#video-overlay", "property": "height", "expected": 177.2, "tolerance": 0.6 },
+      { "op": "assert_layout", "selector": "#video-picture", "property": "width", "expected": 315, "tolerance": 0.6 },
+      { "op": "assert_layout", "selector": "#video-picture", "property": "height", "expected": 177.2, "tolerance": 0.6 },
       { "op": "take_screenshot" }
     ]
   }

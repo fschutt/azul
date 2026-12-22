@@ -1958,12 +1958,18 @@ mod autotest_generated {
     }
 
     /// The `ImageRef` id of the `<img>` a render pass emitted, or `None` when it
-    /// emitted no DOM at all.
+    /// emitted no DOM at all. A frame of another shape than the widget stands
+    /// in a box of the widget's size: then the `<img>` is that box's only child.
     fn rendered_image_id(ret: &VirtualViewReturn) -> Option<u64> {
         let OptionDom::Some(dom) = &ret.dom else {
             return None;
         };
-        match dom.root.get_node_type() {
+        let img = match dom.children.as_ref() {
+            [] => dom,
+            [img] => img,
+            more => panic!("one frame is one <img>, got {} children", more.len()),
+        };
+        match img.root.get_node_type() {
             NodeType::Image(img) => Some(img.id),
             other => panic!("the video VirtualView must render an <img>, got {other:?}"),
         }
