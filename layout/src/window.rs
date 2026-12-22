@@ -7046,8 +7046,9 @@ impl LayoutWindow {
     /// to its flat text: an atomic inline its text's
     /// ([`Self::atomic_reading`]), as [`Self::element_content`] reads it.
     fn reading_flat_len(&self, dom_id: DomId, item: &InlineContent) -> usize {
+        let one = Arc::default();
         atomic_item_node(item)
-            .and_then(|node| self.atomic_reading(dom_id, node))
+            .and_then(|node| self.atomic_reading(dom_id, node, RunStyles::One(&one)))
             .map_or_else(
                 || crate::block_content::flat_len_of(item),
                 |reading| reading.iter().map(crate::block_content::flat_len_of).sum(),

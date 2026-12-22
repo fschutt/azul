@@ -10174,8 +10174,8 @@ pub(crate) fn changes_its_letters(styled_dom: &StyledDom, node_id: NodeId) -> bo
         .as_ref()
         .is_none_or(|cc| cc.dom_declared(azul_css::compact_cache::DOM_HAS_TEXT_TRANSFORM));
     let (Some(data), Some(styled)) = (
-        styled_dom.node_data.as_container().get(node_id),
-        styled_dom.styled_nodes.as_container().get(node_id),
+        styled_dom.node_data.as_ref().get(node_id.index()),
+        styled_dom.styled_nodes.as_ref().get(node_id.index()),
     ) else {
         return false;
     };
