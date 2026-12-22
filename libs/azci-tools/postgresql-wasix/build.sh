@@ -31,7 +31,7 @@ folder() { local d; for d in "$TOP/$1"*/; do [ -d "$d" ] && { echo "${d%/}"; ret
 ZLIB="$(folder zlib-)"; SSL="$(folder openssl-)"; L="$TOP/libs"
 export PATH="$NATIVE/bin:$TOP/wbin:$PATH"
 # run <log> <command...>: the output into the log; its errors when the command fails
-run() { local log="$TOP/$1.log"; shift; "$@" > "$log" 2>&1 || { grep -m 40 -E 'error|undefined|Error' "$log" >&2; echo "--"; tail -n 15 "$log" >&2; echo "postgresql: $* failed" >&2; exit 4; }; }
+run() { local log="$TOP/$1.log" c; shift; c="$*"; "$@" > "$log" 2>&1 || { grep -m 40 -E 'error:|undefined symbol|duplicate symbol|[*][*][*]' "$log" | cut -c1-300 >&2; echo "--"; tail -n 8 "$log" | cut -c1-300 >&2; echo "postgresql: ${c:0:200} failed" >&2; exit 4; }; }
 # mk: make without shared libraries (an empty $(shlib)): everything is linked into the programs
 mk() { make -j"$J" shlib= "$@"; }
 wasm() { [ "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')" = 0061736d ]; }
@@ -72,14 +72,14 @@ configure)
     --without-readline --without-icu --with-openssl --without-zstd --without-lz4 --with-zlib
   ;;
 server)
-  printf 'azci-objs: $(OBJS)\n' > "$TOP/objs.mk"; printf 'azci-list: ; @echo $(OBJS)\n' > "$TOP/objlist.mk"
+  printf 'azci-objs: $(or $(OBJS),$(addsuffix .o,$(MODULES)))\n' > "$TOP/objs.mk"; printf 'azci-list: ; @echo $(or $(OBJS),$(addsuffix .o,$(MODULES)))\n' > "$TOP/objlist.mk"
   run generated mk -C src/backend generated-headers
   run port mk -C src/port
   run common mk -C src/common
   run snowball-sql mk -C src/backend/snowball snowball_create.sql
   bash "$HERE/modules.sh" "$TOP" "$J" < <(modules)
   run modules wcc -O2 -pthread -I"$HERE/compat" -I"$TOP/mods" -Isrc/include -c "$HERE/modules.c" -o "$TOP/mods/modules.o"
-  run backend mk -C src/backend postgres LDFLAGS_EX_BE="$TOP/mods/modules.o $(cat "$TOP/mods/objects") -Wl,-z,stack-size=8388608"
+  run backend mk -C src/backend postgres LDFLAGS_EX_BE="$TOP/mods/modules.o $(tr '\n' ' ' < "$TOP/mods/objects") -Wl,-z,stack-size=8388608"
   wasm src/backend/postgres || { echo "postgresql: postgres is no wasm file" >&2; exit 4; }
   ;;
 clients)
