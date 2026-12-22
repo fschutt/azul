@@ -348,8 +348,7 @@ impl AuthPkce {
 /// `BASE64URL(SHA256(verifier))` without padding: the S256 code challenge of RFC 7636.
 #[must_use]
 pub fn code_challenge_s256(verifier: &str) -> String {
-    use sha2::{Digest as _, Sha256};
-    base64url(&Sha256::digest(verifier.as_bytes()))
+    base64url(&sha256(verifier.as_bytes()))
 }
 
 /// The SHA-256 of `bytes` (also the dll's passkey PRF salts on Windows).
