@@ -22,6 +22,7 @@ use azul_storage::{Drive, DriveError};
 /// Listing the store and naming what cannot be read is the task store's, shared with every To-Do bar
 /// (DEDUP_EDITORS B12).
 pub use azul_pim::task_store::{all_keys, Skipped, PAGE_SIZE};
+use azul_pim::task_sync::{PREFIX, TRASH};
 
 // ==== The write queue ====
 
@@ -58,11 +59,12 @@ pub fn fetch_file(drive: &dyn Drive, key: &str, dir: &Path) -> Result<PathBuf, D
 }
 
 /// Moves every file under the folder `from` to the folder `to` (a task's attachments when
-/// the task moves to another list); returns how many. A file another device moved already is fine,
+/// the task moves to another list), or the one file `from` to `to`; returns how many. A file another device moved already is fine,
 /// and one that is there with other bytes is not replaced (the next scan lists both).
 pub fn move_files(drive: &dyn Drive, from: &str, to: &str) -> Result<usize, DriveError> {
     let mut moved = 0;
-    for key in all_keys(drive, from, PAGE_SIZE)? {
+    let keys = if from.ends_with('/') { all_keys(drive, from, PAGE_SIZE)? } else { vec![from.to_string()] };
+    for key in keys {
         let bytes = match drive.get(&key) {
             Ok(bytes) => bytes,
             Err(DriveError::NotFound { .. }) => continue,
@@ -89,23 +91,41 @@ fn beside(key: &str, label: &str) -> String {
     format!("{}{label}{}", &key[..dot], &key[dot..])
 }
 
-/// Deletes the attachments of a deleted task, every file under its folder `prefix`; returns how many.
-/// None when the task is there: another device edited it, and it keeps its files.
+/// How long a deleted attachment stays in the trash, seconds: a device that was away so long may bring its
+/// task back.
+const TRASH_KEEPS: u64 = 30 * 24 * 60 * 60;
+
+/// The place of `key` (a file or a folder of `tasks/`) in the trash.
+fn in_trash(key: &str) -> String {
+    format!("{TRASH}{}", key.strip_prefix(PREFIX).unwrap_or(key))
+}
+
+/// Puts the attachments of a deleted task, every file under its folder `prefix`, into the trash; returns
+/// how many. None when the task is there: another device edited it, and it keeps its files.
 /// A `prefix` that is no folder is one file, which goes.
 pub fn delete_files(drive: &dyn Drive, prefix: &str) -> Result<usize, DriveError> {
     if !prefix.ends_with('/') {
-        return drive.delete(prefix).map(|()| 1);
+        return move_files(drive, prefix, &in_trash(prefix));
     }
     match drive.head(&format!("{}.json", prefix.trim_end_matches('/'))) {
         Err(DriveError::NotFound { .. }) => {}
         Err(e) => return Err(e),
         Ok(_) => return Ok(0),
     }
-    let keys = all_keys(drive, prefix, PAGE_SIZE)?;
-    for key in &keys {
-        drive.delete(key)?;
+    move_files(drive, prefix, &in_trash(prefix))
+}
+
+/// Deletes what is in the trash for longer than [`TRASH_KEEPS`]; returns how many files. A file whose age
+/// the drive does not know stays.
+pub fn empty_trash(drive: &dyn Drive, now: u64) -> Result<usize, DriveError> {
+    let mut gone = 0;
+    for file in azul_storage::ops::list_all_paged(drive, TRASH, PAGE_SIZE)? {
+        if file.modified.is_some_and(|at| at.saturating_add(TRASH_KEEPS) < now) {
+            drive.delete(&file.key)?;
+            gone += 1;
+        }
     }
-    Ok(keys.len())
+    Ok(gone)
 }
 
 #[cfg(test)]
@@ -215,5 +235,12 @@ mod tests {
         assert_eq!(drive.get(&format!("{home}contract (conflict).pdf")).unwrap(), b"other bytes");
         assert_eq!(delete_files(&drive, &model::attachments_prefix(HOME, "t1")).unwrap(), 2);
         assert!(drive.get(&home_key).is_err());
+        // They stay in the trash for thirty days.
+        let thrown = home_key.replacen("tasks/", "tasks/.trash/", 1);
+        assert_eq!(drive.get(&thrown).unwrap(), b"%PDF-1.7 hello");
+        let now = azul_storage::time::now_unix();
+        assert_eq!(empty_trash(&drive, now + 29 * 24 * 60 * 60).unwrap(), 0);
+        assert_eq!(empty_trash(&drive, now + 31 * 24 * 60 * 60).unwrap(), 2);
+        assert!(drive.get(&thrown).is_err());
     }
 }

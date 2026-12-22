@@ -100,8 +100,15 @@ fn run(drive: &dyn Drive, job: Job) -> Outcome {
         Job::Scan { seen, watch } => {
             // The watcher first: what changes while the files are read is heard.
             let watcher = watch.and_then(|folder| lookout::watch(&folder));
+            let result = task_sync::read(drive, &seen, state::now());
+            // The first look of a window empties the trash of what is old in it.
+            if seen.is_empty() && result.is_ok() {
+                if let Err(why) = store::empty_trash(drive, azul_storage::time::now_unix()) {
+                    eprintln!("[aztasks] the trash could not be emptied: {why}");
+                }
+            }
             Outcome::Scanned {
-                result: task_sync::read(drive, &seen, state::now()),
+                result,
                 watcher,
             }
         }

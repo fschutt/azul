@@ -44,6 +44,31 @@ fn a_snoozed_repeating_task_reminds_next_time_as_it_was_set() {
 }
 
 #[test]
+fn a_next_occurrence_that_is_there_already_is_not_added_twice() {
+    let (mut s, _dir) = state();
+    let mut next = s.tasks[0].clone();
+    next.id = s.tasks[0].next_id();
+    next.notes = "made on the other device".into();
+    s.tasks.push(next.clone());
+    assert_eq!(s.toggle_done(0, at(5, 9, 10)), None);
+    assert!(s.tasks[0].is_done());
+    assert_eq!(s.tasks.len(), 2);
+    assert_eq!(s.tasks[1], next);
+}
+
+#[test]
+fn a_tag_typed_without_enter_is_kept_when_the_selection_changes() {
+    let (mut s, _dir) = state();
+    s.drafts.task = "t1".to_string();
+    s.drafts.title = s.tasks[0].title.clone();
+    s.drafts.title_from = s.tasks[0].title.clone();
+    s.drafts.tag = " garden".to_string();
+    s.commit_drafts();
+    assert_eq!(s.tasks[0].tags, ["garden"]);
+    assert!(s.drafts.tag.is_empty());
+}
+
+#[test]
 fn a_reminder_set_after_a_snooze_is_the_one_that_stays() {
     let (mut s, _dir) = state();
     s.snooze("t1", at(5, 8, 45));

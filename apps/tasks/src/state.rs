@@ -860,6 +860,13 @@ impl Tasks {
         true
     }
 
+    /// The tag typed into the tags' field becomes one of task `i`.
+    fn commit_tag(&mut self, i: usize) -> bool {
+        self.drafts.tag_active = None;
+        let tag = std::mem::take(&mut self.drafts.tag);
+        self.tasks[i].add_tag(&tag)
+    }
+
     /// The typed title goes into task `i`, as [`Tasks::commit_notes`]; an empty one is none.
     fn commit_title(&mut self, i: usize) -> bool {
         let d = &mut self.drafts;
@@ -975,7 +982,8 @@ impl Tasks {
         let title = self.commit_title(i);
         let notes = self.commit_notes(i);
         let step = self.commit_step(i);
-        if title || notes || step {
+        let tag = self.commit_tag(i);
+        if title || notes || step || tag {
             self.save_task(i);
         }
     }
@@ -1099,11 +1107,10 @@ impl Tasks {
         }
         // The task store's completion (shared with the To-Do bars): a repeating task hands its
         // rule to the next occurrence.
-        let mut next_id = self.tasks[i].next_id();
-        if self.index_of(&next_id).is_some() {
-            next_id = new_id();
-        }
-        let next = self.tasks[i].complete(next_id, now);
+        let next_id = self.tasks[i].next_id();
+        // The next occurrence may be there already: ticked off on another device too, which gives it the
+        // same id. It stays as it is.
+        let next = self.tasks[i].complete(next_id, now).filter(|t| self.index_of(&t.id).is_none());
         println!("AZTASKS_COMPLETED {}", self.tasks[i].id);
         let spawned = next.map(|t| {
             println!(
@@ -1527,6 +1534,15 @@ impl Tasks {
         news
     }
 
+    /// Says that a task, or a list, has two versions of one field.
+    fn tell_conflicts(&mut self, news: &News) {
+        let task = news.conflicts.first().and_then(|id| self.index_of(id)).map(|i| self.tasks[i].title.clone());
+        if let Some(title) = task.or_else(|| news.lists.first().cloned()) {
+            self.notice =
+                azul_appkit::l10n::t_args("aztasks-both-kept", &[("title", azul_appkit::l10n::Arg::from(title))]);
+        }
+    }
+
     /// What another device did shows in the window: the selection, the reminders and "Undo" follow.
     fn show_news(&mut self, news: &News) {
         if !news.changed {
@@ -1551,12 +1567,7 @@ impl Tasks {
                 self.notice = azul_appkit::l10n::t("aztasks-deleted-is-back");
             }
         }
-        if let Some(t) = news.conflicts.first().and_then(|id| self.index_of(id)).map(|i| &self.tasks[i]) {
-            self.notice = azul_appkit::l10n::t_args(
-                "aztasks-both-kept",
-                &[("title", azul_appkit::l10n::Arg::from(t.title.as_str()))],
-            );
-        }
+        self.tell_conflicts(news);
         if let View::List(id) = &self.view {
             if self.list_index(id).is_none() {
                 self.view = View::Smart(Smart::Today);
@@ -1581,6 +1592,7 @@ impl Tasks {
         let first = !std::mem::replace(&mut self.read_once, true);
         if first {
             self.start_with(now, first_list);
+            self.tell_conflicts(&news);
         } else {
             self.show_news(&news);
         }
