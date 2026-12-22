@@ -1,0 +1,51 @@
+# What runs once a night on our own machine: every test command, whatever passed before, and the cases of the sync. The timer of the machine starts
+# it (a line of its crontab, in the clone that the watcher follows):
+#   30 1 * * *  git fetch -q origin master && azci run .azci/workflows/nightly.yml --native --ref FETCH_HEAD --as refs/heads/master
+# During the day own_ci.py leaves out what it takes for unchanged, and the compile cache answers for what was compiled before. This run asks neither:
+# it empties the build folder and compiles everything, so it finds what one of them took wrongly.
+name: nightly
+on:
+  schedule:
+    - cron: '30 1 * * *'
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+  LC_ALL: C.UTF-8
+  AZCI_RUSTC_CACHE: '0'
+
+jobs:
+  tests:
+    name: Every test command without the library
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: An empty build folder
+        run: if [ -d ./target ]; then rm -r ./target; fi
+      - name: The generated bindings
+        run: cargo run --locked -r -p azul-doc -- codegen all
+      - run: python3 scripts/ci/own_ci.py tests --all --only-with no-libazul
+
+  app-tests:
+    name: Every test command with the library, and the sync catalogue
+    needs: tests
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The library with the test hooks
+        run: |
+          if [ -n "${AZCI_LIBAZUL_SH:-}" ]; then
+            folder=$(bash "$AZCI_LIBAZUL_SH" "$PWD")
+          else
+            cargo build --locked --profile e2e-dll -p azul-dll --features build-dll,test-hooks
+            folder=$PWD/target/e2e-dll
+          fi
+          echo "LIBAZUL=$folder" >> "$GITHUB_ENV"
+      - run: python3 scripts/ci/own_ci.py tests --all --only-with libazul --library "$LIBAZUL"
+      - name: The sync catalogue
+        if: ${{ !cancelled() }}
+        run: python3 scripts/sync_catalogue.py --check --lib "$LIBAZUL" --jobs 4 --out "$RUNNER_TEMP/catalogue"

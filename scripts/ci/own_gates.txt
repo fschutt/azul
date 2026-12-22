@@ -1,0 +1,26 @@
+# The gates of the source that `own_ci.py gates` runs for each push: `name | command`, from the top of the repository, in bash.
+# They are the commands of the jobs content_state_lint, check_crates and tools-list-check of .github/workflows, each one with a name of its own.
+release-contracts | python3 scripts/preflight_contracts.py
+demo-apps | python3 scripts/app_meta_check.py && python3 scripts/demo_apps.py check && python3 scripts/test_app_meta.py && python3 scripts/test_demo_apps.py
+site-screens | python3 scripts/site_screens.py check-data && python3 scripts/test_site_screens.py
+dead-links | python3 scripts/test_prune_dead_release_links.py && python3 scripts/test_check_documented_downloads.py
+contracts-of-the-gates | python3 scripts/test_preflight_contracts.py && python3 scripts/test_android_elf_check.py && python3 scripts/test_ios_symbol_gate.py
+signing-scripts | python3 scripts/test_android_release_sign.py && python3 scripts/test_ios_sideload.py && python3 scripts/test_sign_release.py && python3 scripts/test_sign_apps.py && python3 scripts/test_release_keys.py
+localai-bundle | python3 scripts/test_check_localai_bundle.py
+docs-lock-script | python3 scripts/test_docs_lock.py
+docs-lock | python3 scripts/docs_lock.py check
+counted-tests-script | python3 scripts/test_counted_tests.py
+own-ci-script | python3 scripts/test_own_ci.py
+guide-samples | python3 scripts/test_check_guide_samples.py
+arch-guard | python3 scripts/test_arch_guard.py && bash scripts/ci/arch_guard.sh
+pixel-diff | python3 -I scripts/test_e2e_pixel_diff.py
+offered-apps | python3 scripts/offered.py check
+desktop-packages | python3 scripts/windows_schemas.py fetch "$RUNNER_TEMP/schemas" && python3 scripts/test_desktop_packages.py --schemas "$RUNNER_TEMP/schemas"
+job-graph | python3 scripts/ci/check_job_graph.py check && python3 scripts/test_check_job_graph.py
+public-tree | python3 scripts/check_public_tree.py --self-test && python3 scripts/check_public_tree.py
+panic-surface | python3 scripts/panic_surface.py
+workspace-test-coverage | bash scripts/workspace_test_coverage.sh
+wasm-instant | bash scripts/check_wasm_instant.sh --self-test && STRICT_WASM_CFG=1 bash scripts/check_wasm_instant.sh
+package-includes | python3 scripts/check_package_includes.py
+tools-list | python3 -m unittest discover -s libs/azci-tools -p check_tools_list_signed_test.py && python3 libs/azci-tools/check_tools_list_signed.py --allow-missing-release-rows
+lock-file | cargo metadata --locked --format-version 1 > /dev/null
