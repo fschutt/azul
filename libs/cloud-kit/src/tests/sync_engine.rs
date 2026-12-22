@@ -194,7 +194,7 @@ fn a_file_from_someone_elses_device_gets_the_quarantine_mark_and_ones_own_do_not
 }
 
 /// A drive no request reaches.
-struct Unreachable;
+pub(super) struct Unreachable;
 
 fn unreachable<T>() -> CloudResult<T> {
     Err(CloudError::Drive(azul_storage::DriveError::Transport(String::from(
