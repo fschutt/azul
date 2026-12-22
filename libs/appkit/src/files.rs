@@ -164,13 +164,9 @@ pub fn run_job(drive: &dyn Drive, job: FileJob) -> FileOutcome {
             Err(e) => FileOutcome::Put { key, result: Err(e.to_string()) },
         },
         FileJob::PutTask { key, bytes, base } => {
-            let batch = vec![Checked {
-                write: Write::Put { key: key.clone(), bytes },
-                base: base.map_or(Base::Absent, Base::Bytes),
-                after: None,
-                waits: false,
-                damaged: None,
-            }];
+            // A task that was there and is not any more may be in another list now.
+            let at = if base.is_some() { azul_pim::task_sync::key_now(drive, &key) } else { key.clone() };
+            let batch = vec![Checked::alone(Write::Put { key: at, bytes }, base.map_or(Base::Absent, Base::Bytes))];
             let saved = shared_files::save(drive, batch, azul_pim::task_merge::merge_file);
             let result = saved.failed.into_iter().next().map_or(Ok(()), |(_, why)| Err(why));
             FileOutcome::Put { key, result }

@@ -14,7 +14,7 @@ use azul::{
 };
 use azul_pim::{
     lookout::{self, Lookout},
-    shared_files::{self, Change, Checked, Found, Known, MergeFn, Saved, Scan, Stamp},
+    shared_files::{self, Change, Checked, Kind, Known, MergeFn, Saved, Scan, Stamp},
     write_queue::{Write, WriteQueue},
 };
 use azul_storage::{watcher::Watcher, LocalDrive};
@@ -29,6 +29,8 @@ pub struct Rules {
     /// Which files a save merges (the others are written as they are).
     pub merged: fn(&str) -> bool,
     pub merge: MergeFn,
+    /// What a file is: the app's, a sync tool's copy of one, or none it can read.
+    pub kind: fn(&str, &[u8]) -> Kind,
 }
 
 /// What a thread did, for the app's callback ([`take_answer`]).
@@ -115,10 +117,10 @@ impl SharedFolder {
     /// # Errors
     ///
     /// The folder cannot be listed.
-    pub fn read_now(&mut self, readable: impl Fn(&Found) -> bool) -> Result<Vec<Change>, String> {
+    pub fn read_now(&mut self) -> Result<Vec<Change>, String> {
         let drive = LocalDrive::new(&self.root);
         let scan = shared_files::scan(&drive, self.rules.prefixes, self.rules.reads, &self.known.stamps())?;
-        Ok(self.known.take(scan, readable))
+        Ok(self.known.take(scan, self.rules.kind))
     }
 
     /// The file `key` was read as `bytes` some other way (the settings, before the window opens).
@@ -182,14 +184,14 @@ impl SharedFolder {
         }
     }
 
-    /// Takes in a thread's answer. A file `readable` refuses is left alone: a save still sees it.
-    pub fn take(&mut self, queue: &mut WriteQueue, answer: Answer, readable: impl Fn(&Found) -> bool) -> Taken {
+    /// Takes in a thread's answer. A file the app cannot read is left alone: a save still sees it.
+    pub fn take(&mut self, queue: &mut WriteQueue, answer: Answer) -> Taken {
         let mut out = Taken::default();
         match answer.what {
             What::Saved(saved) => {
                 queue.finish(saved.failed.clone());
                 out.of_batch = true;
-                out.changes = self.known.landed(&saved);
+                out.changes = self.known.landed(&saved, self.rules.kind);
                 out.copies = !saved.copies.is_empty();
                 if out.copies {
                     // The version beside the file is read next.
@@ -205,7 +207,7 @@ impl SharedFolder {
                 match scan {
                     Ok(scan) => {
                         out.errors.clone_from(&scan.errors);
-                        out.changes = self.known.take(scan, readable);
+                        out.changes = self.known.take(scan, self.rules.kind);
                     }
                     // The folder is away (a disk, a share): the app keeps what it has.
                     Err(why) => out.errors.push((String::new(), why)),
