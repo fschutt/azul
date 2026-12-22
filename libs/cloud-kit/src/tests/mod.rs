@@ -90,6 +90,7 @@ mod sync_links;
 /// The name policy: names no folder can hold, names other systems cannot hold, look-alikes.
 mod sync_names;
 mod sync_local;
+mod sync_left_out;
 mod sync_merge;
 mod sync_named;
 /// The look a pass takes at its planned deletes right before the commit, and the saves that hold one.

@@ -1785,6 +1785,8 @@ impl SyncSession {
                     entry.cloud_only = false;
                     entry.mtime_ns = 0;
                 }
+                // Left out until now and taken in again a moment ago: this is a delete all the same.
+                entry.left_out = false;
             }
             // A file that is not there is no error.
             self.move_to_trash(key, &stamp)?;

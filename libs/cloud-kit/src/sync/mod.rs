@@ -4241,7 +4241,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
     local::settle(&root.path, &root.rules, opts.settle, SETTLE_MAX, &|| {
         hooks.cancelled()
     });
-    let read_at = written_at(index_path);
+    let mut read_at = written_at(index_path);
     // D5: a base that cannot be read (damaged, from a newer version) is no reason to delete
     // anything: the run pairs afresh, a union of both sides, and says so.
     let mut index = match LocalIndex::load(index_path) {
@@ -4391,7 +4391,9 @@ fn run_pass<R: SyncRemote + ?Sized>(
             file.exec = index.files.get(key).is_some_and(|b| b.exec);
         }
     }
-    take_in_again(&root.rules, &scanned, &mut index);
+    if !opts.dry_run {
+        note_left_out(&root.rules, &mut index, index_path, &mut read_at)?;
+    }
     report.scanned = scanned.files.len();
     report.hashed = scanned.hashed;
     report.excluded = scanned.excluded;
@@ -4415,6 +4417,8 @@ fn run_pass<R: SyncRemote + ?Sized>(
     let mut kept: BTreeSet<String>;
     // Where the base's folders end, as the last attempt renamed them.
     let mut finals_done: BTreeMap<String, String> = BTreeMap::new();
+    // The folders the rules take in again that are not here ([`taken_in_again`]).
+    let mut folders_back: BTreeSet<String> = BTreeSet::new();
     let (committed, actions, folder_actions, merged, etag, scan, base_after, restore_epoch) = loop {
         attempt += 1;
         report.problems.truncate(told);
@@ -4613,6 +4617,41 @@ fn run_pass<R: SyncRemote + ?Sized>(
                     .cloned(),
             );
         }
+        // What the rules take in again and is not here: this device never had it.
+        let back = taken_in_again(&root.rules, &scan, &frozen, base);
+        let without_back: BTreeMap<String, BaseEntry>;
+        let base = if back.is_empty() {
+            base
+        } else {
+            without_back = base
+                .iter()
+                .filter(|(key, _)| !back.contains(*key))
+                .map(|(key, entry)| (key.clone(), entry.clone()))
+                .collect();
+            &without_back
+        };
+        folders_back = base_folders
+            .iter()
+            .filter(|(key, folder)| {
+                folder.left_out
+                    && root.rules.excluded_dir(key).is_none()
+                    && !scan.dirs.contains(*key)
+                    && !scan.hides(key)
+                    && !frozen.contains(key.as_str())
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        let folders_without: BTreeMap<String, BaseFolder>;
+        let base_folders = if folders_back.is_empty() {
+            base_folders
+        } else {
+            folders_without = base_folders
+                .iter()
+                .filter(|(key, _)| !folders_back.contains(*key))
+                .map(|(key, folder)| (key.clone(), folder.clone()))
+                .collect();
+            &folders_without
+        };
         // D5 keeps a file the drive deleted meanwhile at a fresh pairing (a re-login, a lost
         // base). On a folder paired before, a file made here with the bytes of one deleted
         // earlier is the user's (restored from a trash, made again): it goes up.
@@ -4910,6 +4949,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
     if !finals_done.is_empty() {
         index.folders = rebase_keys(&index.folders, &finals_done);
     }
+    index.folders.retain(|key, _| !folders_back.contains(key));
     // The folders once the files are in place: a folder is removed only when it is empty.
     if !hooks.cancelled() {
         apply_folders(
@@ -4934,11 +4974,15 @@ fn run_pass<R: SyncRemote + ?Sized>(
         }
     }
     let before = std::mem::replace(&mut index.files, base);
+    // Taken in again and not told by this pass whether it is here (locked, a folder that could not be
+    // read): the mark stays until one can tell.
     for (key, entry) in &mut index.files {
-        entry.left_out = root.rules.excluded(key).is_some();
+        let untold = entry.left_out && !entry.cloud_only && !scan.files.contains_key(key);
+        entry.left_out = untold || root.rules.excluded(key).is_some();
     }
     for (key, folder) in &mut index.folders {
-        folder.left_out = root.rules.excluded_dir(key).is_some();
+        let untold = folder.left_out && !scan.dirs.contains(key);
+        folder.left_out = untold || root.rules.excluded_dir(key).is_some();
     }
     index.generation = committed.generation;
     index.restore_epoch = restore_epoch;
@@ -4967,21 +5011,72 @@ fn run_pass<R: SyncRemote + ?Sized>(
     Ok(report)
 }
 
-/// Forgets in the base what the rules left out of the last pass, take in now, and is not here: the user
-/// left a folder out (selective sync, the ignore file), removed the copy on this device to save space, and
-/// takes it in again. The old entry made that a delete by the user, and the pass deleted the files on the
-/// drive for every device. Without it they come down, as on a device that never had them. What is still
-/// here keeps its entry, so an edit made meanwhile is sent as one.
-fn take_in_again(rules: &Rules, scan: &Scan, index: &mut LocalIndex) {
-    index.files.retain(|key, entry| {
-        !entry.left_out
-            || entry.cloud_only
-            || rules.excluded(key).is_some()
-            || scan.files.contains_key(key)
-    });
-    index.folders.retain(|key, folder| {
-        !folder.left_out || rules.excluded_dir(key).is_some() || scan.dirs.contains(key)
-    });
+/// The keys of `base` that the rules left out of the last pass, take in now, and that are not here: the
+/// user left a folder out (selective sync, the ignore file), removed the copy on this device to save
+/// space, and takes it in again. The old entry made that a delete by the user, and the pass deleted the
+/// files on the drive for every device. The pass goes on without these entries, so the files come down as
+/// on a device that never had them. Only a file that is certainly absent counts: one that is locked, not
+/// readable or still being written keeps its entry, and so does one that is here, so that an edit made
+/// meanwhile is sent as one. `base` has the names both sides end with (a folder may have been renamed
+/// while it was left out, here or on the drive).
+fn taken_in_again(
+    rules: &Rules,
+    scan: &Scan,
+    frozen: &BTreeSet<String>,
+    base: &BTreeMap<String, BaseEntry>,
+) -> BTreeSet<String> {
+    let back: Vec<&String> = base
+        .iter()
+        .filter(|(key, entry)| {
+            entry.left_out
+                && !entry.cloud_only
+                && rules.excluded(key).is_none()
+                && !frozen.contains(key.as_str())
+        })
+        .map(|(key, _)| key)
+        .collect();
+    if back.is_empty() {
+        return BTreeSet::new();
+    }
+    let here = scan.view();
+    back.into_iter().filter(|key| here.is_absent(key)).cloned().collect()
+}
+
+/// Writes down which entries the rules leave out now, before anything can end the pass early (no
+/// connection, a question that waits for its answer): a copy that is removed while a folder is left out is
+/// no delete, however many passes got through meanwhile. A base that was written since it was read
+/// (`read_at`: a file was opened) is left as it is: the end of the pass writes the marks, or the next one.
+fn note_left_out(
+    rules: &Rules,
+    index: &mut LocalIndex,
+    index_path: &Path,
+    read_at: &mut Option<(std::time::SystemTime, u64)>,
+) -> CloudResult<()> {
+    let mut new = false;
+    for (key, entry) in &mut index.files {
+        if !entry.left_out && rules.excluded(key).is_some() {
+            entry.left_out = true;
+            new = true;
+        }
+    }
+    for (key, folder) in &mut index.folders {
+        if !folder.left_out && rules.excluded_dir(key).is_some() {
+            folder.left_out = true;
+            new = true;
+        }
+    }
+    if !new {
+        return Ok(());
+    }
+    // collapse-ok: a lock that cannot be had leaves the marks to the end of the pass.
+    let Ok(_held) = base_lock(index_path) else {
+        return Ok(());
+    };
+    if written_at(index_path) == *read_at {
+        index.save(index_path)?;
+        *read_at = written_at(index_path);
+    }
+    Ok(())
 }
 
 /// When the base at `index_path` was last put in place, and its size: whether it is the one a pass read.
