@@ -3945,7 +3945,7 @@
    "tools": [
     "wget"
    ],
-   "script": "wget -q http://127.0.0.1:9/",
+   "script": "wget -q -t 1 http://127.0.0.1:9/",
    "want": 4,
    "programs": [
     "wget"
