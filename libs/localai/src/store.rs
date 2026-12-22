@@ -16,7 +16,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    catalog::{FileSpec, ModelSpec, CATALOG},
+    catalog::{FileSpec, ModelSpec, CATALOG, KEV_0_6B},
     digest::{self, Digest, HashAlg},
     fetch::{Fetch, FetchError},
 };
@@ -250,6 +250,17 @@ impl ModelStore {
     #[must_use]
     pub fn list(&self) -> Vec<(&'static ModelSpec, Status)> {
         CATALOG.iter().map(|spec| (*spec, self.status(spec))).collect()
+    }
+
+    /// The models an earlier version offered whose files are still here ([`KEV_0_6B`]: no runtime reads the ONNX file).
+    #[must_use]
+    pub fn leftovers(&self) -> Vec<(&'static ModelSpec, Status)> {
+        let status = self.status(&KEV_0_6B);
+        if status == Status::Absent {
+            Vec::new()
+        } else {
+            vec![(&KEV_0_6B, status)]
+        }
     }
 
     /// Bytes of older commits of this model that are still on disk (a catalog update left them).

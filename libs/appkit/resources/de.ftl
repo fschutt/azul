@@ -473,6 +473,8 @@ kit-job-word-packing = Packen
 # Die KI-Seite des Geräts und die Wörter der Notizen, die sie schreibt (azul-localai: page.rs, sorter.rs, summary.rs).
 ai-page-title = KI auf diesem Gerät
 ai-page-intro = Diese Modelle laufen auf diesem Gerät. Sie sortieren Mails und schreiben Besprechungsnotizen.
+ai-page-intro-notes = Diese Modelle laufen auf diesem Gerät. Sie schreiben Besprechungsnotizen.
+ai-model-unused = Wird nicht mehr verwendet und kann gelöscht werden.
 ai-page-nothing-leaves = Alle Verarbeitung bleibt lokal; die Mails und Besprechungen verlassen dieses Gerät nicht.
 ai-page-uses-disk = Die Modelle belegen { $size } auf diesem Gerät.
 ai-page-time-phones = Die Zeiten unten gelten für einen Desktop-Computer. Auf einem Telefon dauert es länger, und große Modelle passen möglicherweise nicht in den Speicher.
@@ -555,6 +557,7 @@ ai-summary-heading-unverified = Diese Namen und Zahlen prüfen
 ai-summary-footer-model = Auf diesem Gerät von { $model } geschrieben. Namen und Zahlen am Transkript prüfen.
 ai-summary-footer-extractive = Wichtige Sätze direkt ausgewählt (ohne KI-Umformulierung).
 ai-summary-nothing = Noch keine Zusammenfassung vorhanden.
+ai-language-english = Für englische Mails gemacht. Deutsche Mails werden nach Regeln und Wörtern sortiert.
 ai-quality-kev-0-6b = Zuverlässig bei Rechnungen, Newslettern und Einladungen zu Besprechungen. Schwächer bei Mails, die eine Antwort brauchen, und bei persönlichen Mails.
 ai-quality-qwen3-0-6b = Seine Notizen sind schlechter als eine Liste von Kernsätzen. Ein größeres Modell nehmen.
 ai-quality-qwen3-1-7b = Findet etwa die Hälfte der Beschlüsse und ein Drittel der Aufgaben einer Besprechung. Es kann Personen nennen, die nicht im Transkript stehen. Die Notizen markieren sie als ungeprüft.
