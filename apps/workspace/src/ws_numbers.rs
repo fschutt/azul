@@ -78,6 +78,11 @@ impl NumbersUi {
         self.days
     }
 
+    /// The servers answered at `now`, or did not.
+    pub(crate) fn answered(&mut self, host: &str, days: u32, now: u64) {
+        self.asked.insert((host.to_string(), days), now);
+    }
+
     /// Takes an answer. A failure leaves the last numbers, with the reason over them.
     pub(crate) fn take(&mut self, host: String, days: u32, result: Result<View, Words>) {
         match result {

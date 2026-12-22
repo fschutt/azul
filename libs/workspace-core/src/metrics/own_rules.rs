@@ -58,7 +58,16 @@ pub fn check(rule: &Rule, settings: &Settings) -> Outcome<()> {
         (Kind::State, op) => op == Op::Ge && (value == 1.0 || value == 2.0),
         // A total only grows: its height says nothing, only by how much it rose.
         (Kind::Counter, op) => op == Op::RisesBy && value >= 0.0,
-        (Kind::Gauge, _) => value.is_finite() && value >= 0.0 && (metric.unit != Unit::Percent || value <= 100.0),
+        (Kind::Gauge, op) => {
+            let is_percent = metric.unit == Unit::Percent;
+            // At or over 0 always, under 0 never, over 100 % never: such a rule says nothing.
+            let says_nothing = match op {
+                Op::Ge | Op::Lt => value == 0.0,
+                Op::Gt | Op::Le | Op::RisesBy => is_percent && value >= 100.0,
+                Op::Eq | Op::Ne => false,
+            };
+            value.is_finite() && value >= 0.0 && (!is_percent || value <= 100.0) && !says_nothing
+        }
     };
     if !fits {
         return Err(Words::new(match metric.kind {

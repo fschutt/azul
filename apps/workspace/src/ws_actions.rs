@@ -623,6 +623,8 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
 /// opened starts over.
 fn show_view(ws: &mut Ws, index: usize) {
     ws.tab = index.min(ws.views().len().saturating_sub(1));
+    // A file belongs to the page it was made of.
+    ws.monitor.export = None;
     match ws.view() {
         crate::ws_nav::View::Versions => ws.versions_at = 0,
         crate::ws_nav::View::Sync => ws.sync.at = 0,

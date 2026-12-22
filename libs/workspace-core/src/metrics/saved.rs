@@ -173,6 +173,10 @@ impl Monitor {
     pub fn set_rule_enabled(&mut self, id: &str, on: bool) {
         if let Some(rule) = self.custom_rules.iter_mut().find(|r| r.id == id) {
             rule.enabled = on;
+            if on {
+                // It may wait longer than the minutes are kept since it was switched off.
+                self.set_keep(self.settings.raw_keep, self.settings.mid_keep, self.settings.long_keep);
+            }
             return;
         }
         self.off.retain(|o| o != id);

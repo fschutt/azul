@@ -48,13 +48,23 @@ pub(crate) fn reduce(ws: &mut Ws, act: SiteAct, out: &mut Vec<Effect>) {
     };
     let pre = Pre::of(ws);
     let cmds = {
-        let f = facts!(ws, pre, true);
+        let f = facts!(ws, pre, !(on_numbers || on_changes));
         ws_site::update(&mut ws.site_ui, &ws.workspace, &f, act)
     };
     carry(ws, cmds, |()| Sheet::None, carry_out, out);
 }
 
 pub(crate) fn apply(ws: &mut Ws, answer: Answer) -> Next {
+    // The minute until the next look begins with the answer: servers that need longer than that would be asked without a pause.
+    let now = azul_appkit::update::unix_now();
+    match &answer {
+        Answer::Day { host, .. } => {
+            ws.site_ui.asked.insert(host.clone(), now);
+        }
+        Answer::Numbers { host, days, .. } => ws.site_ui.numbers.answered(host, *days, now),
+        Answer::Changes { scope, .. } => ws.site_ui.changes.ask(scope, now),
+        Answer::Adv { .. } => {}
+    }
     let cmds = ws_site::apply(&mut ws.site_ui, &ws.workspace, answer);
     let mut out = Vec::new();
     carry(ws, cmds, |()| Sheet::None, carry_out, &mut out);

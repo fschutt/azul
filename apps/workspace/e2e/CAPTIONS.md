@@ -1403,9 +1403,9 @@ Taking access away: the plan before a person is removed, what is still open afte
 
 Visitors and Load of one site on a desktop window (1280 x 800, flora), with invented numbers of a year.
 
-1. The visitors of a site in 30 days: one line for both servers, with the gap of the day nobody counted, the pages opened most and the sites people came from
+1. The visitors of a site in 30 days: one line for both servers, with a word about the days a server missed, the pages opened most and the sites people came from
 2. The visitors of today and the pages by the hour
-3. The same 30 days with a line for each server: one of them was off for two days
+3. The same 30 days with a line for each server: one of them was off for two days, which the page says
 4. The load of a site in 30 days: requests, errors, speed, and where the answers were made
 5. The rows as a CSV file, to copy or to save
 

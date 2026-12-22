@@ -110,7 +110,8 @@ impl SiteBackend for AzproxySite {
         }
         let ran = self.call(&line, None)?;
         let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
-        let logs = value["servers"].as_array().and_then(|logs| logs.iter().take(64).map(azproxy::changes::Log::of_json).collect::<Option<Vec<_>>>()).ok_or_else(|| failed(&ran.why))?;
+        let mut logs = value["servers"].as_array().and_then(|logs| logs.iter().take(64).map(azproxy::changes::Log::of_json).collect::<Option<Vec<_>>>()).ok_or_else(|| failed(&ran.why))?;
+        logs.iter_mut().for_each(|log| log.entries.truncate(ws_changes::ASKED));
         Ok(Seen { logs, missed: value["missed"].as_array().into_iter().flatten().filter_map(Value::as_str).take(64).map(str::to_string).collect() })
     }
 

@@ -86,21 +86,32 @@ pub fn course(view: &View, line: &Line, number: Number) -> Vec<(u64, Option<f64>
     line.rows.iter().enumerate().map(|(at, row)| (view.start(at), row.as_ref().and_then(|row| of(row, number)))).collect()
 }
 
-/// The visitors of a day, on average over the days that were counted.
+/// The visitors of a day, on average over the days that were counted. The one that runs is not over: it counts only when there is no other.
 #[must_use]
 pub fn visitors_a_day(view: &View) -> Option<u64> {
     if view.step == Span::Hour {
         return view.all.total.crowds.get(&crowds::PEOPLE).copied();
     }
-    let days: Vec<f64> = view.all.rows.iter().flatten().filter_map(|row| of(row, Number::Visitors)).collect();
+    let of_days = |rows: &[Option<Row>]| rows.iter().flatten().filter_map(|row| of(row, Number::Visitors)).collect::<Vec<f64>>();
+    let mut days = of_days(&view.all.rows[..view.all.rows.len().saturating_sub(1)]);
+    if days.is_empty() {
+        days = of_days(&view.all.rows);
+    }
     (!days.is_empty()).then(|| (days.iter().sum::<f64>() / days.len() as f64).round() as u64)
 }
 
-/// The steps in which fewer servers counted than in the best one: the sums of these are too small.
+/// The steps that nobody counted, or that a server missed between its first and its last one: their sums are too small. The last step still
+/// runs. A server that is new, or that was taken away, missed nothing before and after.
 #[must_use]
 pub fn steps_with_a_server_missing(view: &View) -> usize {
-    let most = view.all.rows.iter().flatten().map(|row| row.servers).max().unwrap_or(0);
-    view.all.rows.iter().flatten().filter(|row| row.servers < most).count()
+    let running = view.all.rows.len().saturating_sub(1);
+    let mut gaps = std::collections::BTreeSet::new();
+    let ends = |line: &Line| Some((line.rows.iter().position(Option::is_some)?, line.rows.iter().rposition(Option::is_some)?));
+    for (line, last) in view.each.iter().filter_map(|line| Some((line, ends(line)?.1))).chain([(&view.all, running)]) {
+        let Some((first, _)) = ends(line) else { continue };
+        gaps.extend((first..last.min(running)).filter(|at| line.rows[*at].is_none()));
+    }
+    gaps.len()
 }
 
 /// A made-up site on two servers for the last `days` days: people come by day, more on some days than on others; one server was off for two

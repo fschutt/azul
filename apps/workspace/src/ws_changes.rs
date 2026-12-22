@@ -132,12 +132,16 @@ pub(crate) fn rows(logs: &[Log]) -> Vec<Row> {
             None => out.push((entry, Row { at: entry.at, site: entry.site.clone(), text: text(entry), who: who(&entry.who), servers: vec![server.to_string()] })),
         }
     }
-    out.into_iter()
+    let mut out: Vec<Row> = out
+        .into_iter()
         .map(|(_, mut row)| {
             row.servers.sort();
             row
         })
-        .collect()
+        .collect();
+    // A row has the time of the first server that made the change.
+    out.sort_by(|a, b| b.at.cmp(&a.at));
+    out
 }
 
 /// Who, without the word of the log in front.
@@ -170,6 +174,7 @@ fn text(entry: &Entry) -> Words {
             _ => "azworkspace-changes-access",
         }),
         (what::RUNS_ON, "azworkspace-changes-runs-on"),
+        (what::BROWSERS, "azworkspace-changes-browsers"),
         (what::APPROVAL, if name == "off" { "azworkspace-changes-no-approval" } else { "azworkspace-changes-approval" }),
         (what::PINNED, if on { "azworkspace-changes-pinned" } else { "azworkspace-changes-unpinned" }),
         (what::REMOVED, "azworkspace-changes-removed"),

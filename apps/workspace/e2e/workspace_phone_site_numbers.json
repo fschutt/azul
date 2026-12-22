@@ -113,7 +113,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT The visitors of a site in 30 days: one line for both servers, with the gap of the day nobody counted, the pages opened most and the sites people came from"
+        "text": "SHOT The visitors of a site in 30 days: one line for both servers, with a word about the days a server missed, the pages opened most and the sites people came from"
       },
       {
         "op": "take_screenshot"
@@ -192,12 +192,12 @@
         "selector": "#workspace-numbers-problem"
       },
       {
-        "op": "assert_not_exists",
+        "op": "assert_exists",
         "selector": "#workspace-numbers-missing"
       },
       {
         "op": "print",
-        "text": "SHOT The same 30 days with a line for each server: one of them was off for two days"
+        "text": "SHOT The same 30 days with a line for each server: one of them was off for two days, which the page says"
       },
       {
         "op": "take_screenshot"

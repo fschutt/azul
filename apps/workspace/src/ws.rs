@@ -980,6 +980,7 @@ impl Ws {
     pub(crate) fn open_section(&mut self, section: Section) {
         self.section = section;
         self.tab = 0;
+        self.monitor.export = None;
         // a preview link is held until its sheet is gone, by whatever way
         crate::ws_host_deploy::closed(self);
         crate::ws_host_connect::closed(self);

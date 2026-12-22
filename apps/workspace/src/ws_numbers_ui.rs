@@ -1,6 +1,6 @@
 //! Visitors and Load: how many people a site has, what they open and where they come from; and what that asks of the servers.
 //!
-//! A day nobody counted is a gap in every graph. Visitors are counted for a day: over several days the page shows the mean of the days, and
+//! A day nobody counted has no point in any graph, and the page says how many there are. Visitors are counted for a day: over several days the page shows the mean of the days, and
 //! the sum under its own name, because who comes back the next day counts again.
 
 use azul::{prelude::*, widgets::ChartKind};
@@ -25,7 +25,7 @@ use azworkspace_core::{
 use crate::{
     screen::Facts,
     ws_actions::Act,
-    ws_graphs::{course_chart, course_width, Course},
+    ws_graphs::{course_chart, course_width, Course, SERIES_MAX},
     ws_groups_ui::chip,
     ws_look::{self, card, dot, heading, muted, plain},
     ws_nav::View,
@@ -54,6 +54,11 @@ pub(crate) fn number_text(value: u64) -> String {
     out
 }
 
+/// Whether each server has rows of its own: an answer that was too long comes without them.
+fn can_apart(view: &Numbers) -> bool {
+    view.each.len() > 1 && view.each.iter().all(|line| !line.rows.is_empty())
+}
+
 /// The chips of the times, the switch between one line and one for each server, and the files.
 fn head(st: &NumbersUi, host: &str, visitors: bool, app: &RefAny) -> Dom {
     let mut row: Vec<Dom> = RANGES
@@ -68,7 +73,7 @@ fn head(st: &NumbersUi, host: &str, visitors: bool, app: &RefAny) -> Dom {
         })
         .collect();
     if let Some(view) = st.shown(host) {
-        if view.each.len() > 1 {
+        if can_apart(view) {
             row.push(chip(app, &t("azworkspace-numbers-apart"), "workspace-numbers-apart", act(NumbersAct::Apart), st.apart));
         }
         row.push(ws_look::button(app, "azworkspace-numbers-export", "workspace-numbers-export", act(NumbersAct::Export(File::Rows))));
@@ -86,19 +91,24 @@ pub(crate) fn part(st: &NumbersUi, host: &str, f: &Facts<'_>, app: &RefAny, view
     if let Some(words) = st.problem.get(host) {
         out.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Fail), plain(&ws_look::say(words))]).with_id("workspace-numbers-problem"));
     }
-    let Some(numbers) = st.shown(host).filter(|numbers| !numbers.each.is_empty()) else {
+    let found = st.shown(host);
+    if let Some(numbers) = found.filter(|numbers| !numbers.missed.is_empty()) {
+        out.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Fail), plain(&t_args("azworkspace-numbers-no-answer", &[("servers", Arg::from(numbers.missed.join(", ")))]))]).with_id("workspace-numbers-no-answer"));
+    }
+    let Some(numbers) = found.filter(|numbers| !numbers.each.is_empty()) else {
         out.push(muted(&t("azworkspace-site-no-numbers")).with_id("workspace-numbers-empty"));
         return out;
     };
-    if !numbers.missed.is_empty() {
-        out.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Fail), plain(&t_args("azworkspace-numbers-no-answer", &[("servers", Arg::from(numbers.missed.join(", ")))]))]).with_id("workspace-numbers-no-answer"));
-    }
     let missing = steps_with_a_server_missing(numbers);
-    if missing > 0 && !st.apart {
+    if missing > 0 {
         let key = if numbers.step == Span::Hour { "azworkspace-numbers-missing-hours" } else { "azworkspace-numbers-missing-days" };
         out.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&t_args(key, &[("count", Arg::from(missing))]))]).with_id("workspace-numbers-missing"));
     }
-    out.extend(if is_visitors { visitors(numbers, st.apart, f, width) } else { load(numbers, st.apart, f, width) });
+    let apart = st.apart && can_apart(numbers);
+    if apart && numbers.each.len() > SERIES_MAX {
+        out.push(muted(&t_args("azworkspace-graphs-more-series", &[("count", Arg::from(numbers.each.len() - SERIES_MAX))])));
+    }
+    out.extend(if is_visitors { visitors(numbers, apart, f, width) } else { load(numbers, apart, f, width) });
     out
 }
 
@@ -197,11 +207,12 @@ fn load(numbers: &Numbers, apart: bool, f: &Facts<'_>, width: f32) -> Vec<Dom> {
     let requests = total.get(count::REQUESTS);
     let time = |number: Number| of(total, number).map_or_else(|| "-".to_string(), |ms| time_text((ms * 1_000.0) as u64));
     let made: u64 = [count::FROM_MEMORY, count::RENDERED, count::IN_BROWSER].iter().map(|id| total.get(*id)).sum();
+    let share = |part: u64, whole: u64| if whole == 0 { "-".to_string() } else { share_text(per_mille(part, whole)) };
     let mut tiles = vec![
         tile("workspace-numbers-requests", "azworkspace-numbers-requests", &number_text(requests), &size_text(total.get(count::BYTES))),
-        tile("workspace-numbers-errors", "azworkspace-site-errors", &share_text(per_mille(total.get(count::ERRORS), requests)), &number_text(total.get(count::ERRORS))),
+        tile("workspace-numbers-errors", "azworkspace-site-errors", &share(total.get(count::ERRORS), requests), &number_text(total.get(count::ERRORS))),
         tile("workspace-numbers-speed", "azworkspace-site-speed", &time(Number::Half), &t_args("azworkspace-site-p95", &[("time", Arg::from(time(Number::Most)))])),
-        tile("workspace-numbers-memory", "azworkspace-numbers-from-memory", &share_text(per_mille(total.get(count::FROM_MEMORY), made)), ""),
+        tile("workspace-numbers-memory", "azworkspace-numbers-from-memory", &share(total.get(count::FROM_MEMORY), made), ""),
     ];
     if total.get(count::MOST_SOCKETS) > 0 {
         tiles.push(tile("workspace-numbers-sockets", "azworkspace-numbers-sockets", &number_text(total.get(count::MOST_SOCKETS)), ""));

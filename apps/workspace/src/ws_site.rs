@@ -161,8 +161,14 @@ fn numbers(backend: &dyn SiteBackend, networks: &[String], host: &str, days: u32
             }
         }
     }
+    // `joined` may give the view of one network as it is: the silent servers of the others are named here.
+    let silent: Vec<String> = views.iter().flat_map(|view| view.missed.iter().cloned()).chain(missed).collect();
     let mut out = View::joined(&views).ok_or_else(|| why.unwrap_or_else(|| Words::new("azworkspace-pages-backend-unreachable")))?;
-    out.missed.extend(missed);
+    for name in silent {
+        if !out.missed.contains(&name) {
+            out.missed.push(name);
+        }
+    }
     Ok(out)
 }
 
@@ -172,7 +178,12 @@ fn changes(backend: &dyn SiteBackend, (networks, host): &Scope) -> Result<Seen, 
     for network in networks {
         match backend.changes(network, host.as_deref()) {
             Ok(seen) => {
-                out.logs.extend(seen.logs);
+                for log in seen.logs {
+                    // A server can be in two of the networks: it has one log.
+                    if !out.logs.iter().any(|have| have.server == log.server) {
+                        out.logs.push(log);
+                    }
+                }
                 out.missed.extend(seen.missed);
             }
             Err(words) => {
@@ -181,6 +192,10 @@ fn changes(backend: &dyn SiteBackend, (networks, host): &Scope) -> Result<Seen, 
             }
         }
     }
+    let Seen { logs, missed } = &mut out;
+    missed.sort();
+    missed.dedup();
+    missed.retain(|name| !logs.iter().any(|log| log.server == *name));
     match why {
         Some(words) if out.logs.is_empty() => Err(words),
         _ => Ok(out),
@@ -238,7 +253,8 @@ pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: Sit
             if st.adv.open {
                 return update(st, model, f, SiteAct::Adv(AdvAct::Look));
             }
-            if due(st, model, f) {
+            // On the pages of the longer times the timer asks for what they show.
+            if f.shown && due(st, model, f) {
                 ask(st, model, f, &mut cmds);
             }
         }

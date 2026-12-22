@@ -76,7 +76,7 @@ pub(crate) fn course_width(width: f32, phone: bool, per_row: usize) -> f32 {
     ((room - 40.0 * (per_row - 1.0)) / per_row).clamp(240.0, 1200.0)
 }
 
-/// Draws the course of one or more numbers, each with its name. A step without a value has no point: the page says in words how many there are.
+/// Draws the course of one or more numbers, each with its name. A step without a value has no point, and the line goes on to the next one: the page says in words how many steps were missed.
 pub(crate) fn course_chart(course: &Course<'_>, lines: Vec<(String, Vec<(u64, Option<f64>)>)>) -> Dom {
     let mut chart = Chart::create(course.kind, course.width, 180.0).with_title(s(course.title)).with_y_unit(s(course.unit)).with_x_time(true);
     for (name, points) in lines.into_iter().take(SERIES_MAX) {
@@ -106,7 +106,7 @@ const CELLS: usize = 48;
 const CHART_HEIGHT: f32 = 220.0;
 
 /// The most series a panel draws; the rest are said in words.
-const SERIES_MAX: usize = 12;
+pub(crate) const SERIES_MAX: usize = 12;
 
 // ---- words of numbers and times ----
 
@@ -642,12 +642,17 @@ fn rename_card(app: &RefAny, name: &str) -> Dom {
     )
 }
 
+/// The lines of a file that its card shows: each is an element of the page.
+const EXPORT_LINES: usize = 200;
+
 pub(crate) fn export_card(app: &RefAny, shown: &ws_monitor::Export) -> Dom {
     let mut children = vec![heading(&t(shown.title))];
     if let Some(note) = &shown.note {
         children.push(muted(&ws_look::say(note)));
     }
-    children.push(ws_look::code_block("workspace-export-text", &shown.text));
+    // The first lines; Copy and Save take the whole text.
+    let first = shown.text.lines().take(EXPORT_LINES).collect::<Vec<_>>().join("\n");
+    children.push(ws_look::code_block("workspace-export-text", &first));
     children.push(controls(vec![
         primary(app, "azworkspace-adv-copy-again", "workspace-export-copy", act(MonitorAct::ExportCopy)),
         button(app, "azworkspace-adv-save", "workspace-export-save", act(MonitorAct::ExportSave)),
