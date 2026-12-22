@@ -7524,7 +7524,16 @@
         "corepack",
         "yarn",
         "yarnpkg"
-      ]
+      ],
+      "smoke": {
+        "in": "node",
+        "entrypoint": "node",
+        "args": [
+          "/node-tools/yarn/bin/yarn.js",
+          "--version"
+        ],
+        "expect": "1.22.22"
+      }
     },
     {
       "name": "wasix-just",

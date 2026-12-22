@@ -938,6 +938,10 @@ def smoke_file(t, path):
         folder = pathlib.Path(tempfile.mkdtemp(prefix="runas-", dir=os.environ.get("AZCI_WORK")))
         target = folder / s["run_as"]
         shutil.copyfile(path, target)
+    if "in" in s:  # files for the program of another row: that one runs, with this package beside it
+        other = next(o for o in json.load(open(HERE / "tools.json"))["tools"] if o["name"] == s["in"])
+        target = download(other["url"], OUT / "tmp" / f"{other['name']}-{other['version']}.webc", other["sha256"])
+        flags += [*other["smoke"].get("flags", []), "--use", str(path)]
     command = [WASMER, "run", *flags, str(target), *rest]
     prefix = netless() if t.get("publisher") else None  # only a package of a third party is proven without network
     if prefix:
