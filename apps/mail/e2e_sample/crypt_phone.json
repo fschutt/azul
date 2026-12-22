@@ -1,0 +1,696 @@
+[
+  {
+    "name": "azmail_phone_the_bar_says_who_signed_and_what_was_encrypted",
+    "description": "The messages of crypt.json at a phone's size (AZMAIL_FORM=phone, 411 x 760). Needs --sample with AZMAIL_SAMPLE_CRYPT=1 (a test build; apps/mail/src/sample_crypt.rs).",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 411,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "..."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_dom",
+        "not_contains": "The lab results"
+      },
+      {
+        "op": "click",
+        "selector": ".__azul-native-summary-list-row"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmail_crypt_bar"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Encrypted"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Signed by ben@example.org"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "The lab results"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "the results are good. Nobody else knows yet."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT an encrypted and signed message, open; its subject is in the list"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "Dinner on Friday"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Signed by ben@example.org"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_dom",
+        "not_contains": "Encrypted"
+      },
+      {
+        "op": "print",
+        "text": "SHOT a signed message"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "Rent for October"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Signature not valid"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_dom",
+        "not_contains": "Signed by"
+      },
+      {
+        "op": "print",
+        "text": "SHOT a signed message that was changed"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "Minutes of the meeting"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Unknown key"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_dom",
+        "not_contains": "Signed by"
+      },
+      {
+        "op": "click",
+        "text": "A new phone"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Key changed: signed with another key of cleo@example.org"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_dom",
+        "not_contains": "Signed by"
+      },
+      {
+        "op": "print",
+        "text": "SHOT signed with a changed key"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "..."
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Key missing"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_dom",
+        "not_contains": "Not for you"
+      },
+      {
+        "op": "print",
+        "text": "SHOT a message to another key"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "Your invoice"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Partly encrypted"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "The code of the safe is 4711."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Not signed, not encrypted"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_dom",
+        "not_contains": "tracker.example.com"
+      },
+      {
+        "op": "assert_dom",
+        "not_contains": "Download pictures"
+      },
+      {
+        "op": "print",
+        "text": "SHOT an opened text and the mail around it are documents of their own"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  },
+  {
+    "name": "azmail_phone_the_keys_are_under_file_info_encryption",
+    "description": "The keys of crypt.json at a phone's size (AZMAIL_FORM=phone, 411 x 760). Needs --sample with AZMAIL_SAMPLE_CRYPT=1 (a test build; apps/mail/src/sample_crypt.rs).",
+    "only_on": [
+      "linux",
+      "macos",
+      "windows"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 411,
+        "height": 760
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "click",
+        "text": "File"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "click",
+        "selector": "#__azmail_info_encryption"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmail_crypt_own_0"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "No recovery file"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Changed key"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT the keys"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "Use Changed Key"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_dom",
+        "not_contains": "Changed key"
+      },
+      {
+        "op": "click",
+        "text": "Verify"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmail_crypt_question"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Did the contact confirm this fingerprint, by phone or in person?"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "click",
+        "text": "Verify"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azmail_crypt_question"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Verified"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "click",
+        "text": "Recovery File"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmail_crypt_recovery"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "It is shown once. File and code together open the key."
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT the recovery code"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "text": "Code Noted"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azmail_crypt_recovery"
+      },
+      {
+        "op": "assert_dom",
+        "not_contains": "No recovery file"
+      },
+      {
+        "op": "click",
+        "text": "Revoke"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azmail_crypt_question"
+      },
+      {
+        "op": "click",
+        "text": "Cancel"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#__azmail_crypt_question"
+      },
+      {
+        "op": "assert_dom",
+        "not_contains": "Revoked"
+      }
+    ]
+  }
+]

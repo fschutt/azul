@@ -73,6 +73,8 @@ pub(crate) const PAGE_RULES: usize = 8;
 pub(crate) const PAGE_SPAM: usize = 9;
 /// File > Info > Restore Mail.
 pub(crate) const PAGE_HELD: usize = 10;
+/// File > Info > Encryption.
+pub(crate) const PAGE_CRYPT: usize = 11;
 
 /// The rows of the list (Outlook 2010: Info, Print, Help, then Options and Exit): keys of the resources.
 const NAV: [&str; 5] = [
@@ -92,7 +94,7 @@ const NAMES: [&str; 5] = ["info", "print", "help", "options", "exit"];
 /// The row lit for `page`: Add Account and Account Settings are Info's.
 fn nav_item(page: usize) -> usize {
     match page {
-        PAGE_ADD_ACCOUNT | PAGE_SETTINGS | PAGE_MIGRATE | PAGE_RULES | PAGE_SPAM | PAGE_HELD => PAGE_INFO,
+        PAGE_ADD_ACCOUNT | PAGE_SETTINGS | PAGE_MIGRATE | PAGE_RULES | PAGE_SPAM | PAGE_HELD | PAGE_CRYPT => PAGE_INFO,
         page => page.min(NAV.len() - 1),
     }
 }
@@ -149,6 +151,7 @@ fn content_of(s: &MailApp, app: &RefAny, row: usize, page: usize) -> Dom {
         PAGE_RULES if row == PAGE_INFO => editor_page(ui_rules::page(s, app)),
         PAGE_SPAM if row == PAGE_INFO => editor_page(ui_spam::page(s, app)),
         PAGE_HELD if row == PAGE_INFO => editor_page(crate::ui_held::page(s, app)),
+        PAGE_CRYPT if row == PAGE_INFO => editor_page(crate::ui_crypt::page(s, app)),
         _ => match row {
             PAGE_PRINT => print_page(s, app),
             PAGE_HELP => help_page(s, app),
@@ -367,6 +370,17 @@ fn info_page(s: &MailApp, app: &RefAny) -> Dom {
             ),
             "azmail-info-move-mail",
             "azmail-info-move-mail-what",
+        ));
+        children.push(command(
+            command_button(
+                "azmail-crypt-title",
+                "lock",
+                ids::INFO_CRYPT,
+                action_ref(app, Action::Encryption),
+                on_action as ButtonOnClickCallbackType,
+            ),
+            "azmail-crypt-title",
+            "azmail-info-encryption-what",
         ));
         if s.accounts.iter().any(ui_rules::applies_to) {
             children.push(command(
@@ -694,6 +708,11 @@ pub(crate) fn prepare_print(s: &mut MailApp, info: &mut CallbackInfo, app: &RefA
 
 /// Print: the PDF into `exports/` in the AzMail folder (written on a Thread).
 pub(crate) fn print_now(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) {
+    // Print writes a file into the AzMail folder: the text of an encrypted message goes into none.
+    if s.open.as_ref().and_then(|open| open.crypt.as_ref()).is_some_and(|shown| !shown.rules.keep_text) {
+        s.notice = t("azmail-crypt-no-print");
+        return;
+    }
     // a phone shows the Print page among the others without opening it: the PDF is made now (a no-op while the page made it)
     prepare_print(s, info, &app);
     let Some(job) = s.print.as_ref().filter(|j| !j.bytes.is_empty()) else {

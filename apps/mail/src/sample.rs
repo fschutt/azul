@@ -160,13 +160,13 @@ fn file_held(store: &MailStore) -> std::io::Result<()> {
 }
 
 /// A message of the sample as it is filed: its bytes and its flags.
-type Filed<'a> = (&'a [u8], &'a [String]);
+pub(crate) type Filed<'a> = (&'a [u8], &'a [String]);
 
 /// The flags of an unread message: none.
-static NO_FLAGS: [String; 0] = [];
+pub(crate) static NO_FLAGS: [String; 0] = [];
 
 /// One folder: every message under UIDs 1.., its index and its state.
-fn file_folder(
+pub(crate) fn file_folder(
     store: &MailStore,
     key: &str,
     server_name: &str,

@@ -31,7 +31,7 @@ use azul::{
 use azul_appkit::l10n::label;
 
 use super::{
-    address_input, attachments_row, azlin_bar, compose_ref, editor_dom, field_input, link_bar, local_bar,
+    address_input, attachments_row, azlin_bar, compose_ref, crypt_bar, editor_dom, field_input, link_bar, local_bar,
     refused_bar, run_compose_action, send_label, status_bar, target_of, with_compose, Compose, ComposeAction, ComposeField, ComposeStatus,
 };
 use crate::ids;
@@ -52,6 +52,8 @@ const TOOL_BULLETS: &str = "bullets";
 const TOOL_NUMBERING: &str = "numbering";
 const TOOL_LINK: &str = "link";
 const TOOL_RECIPIENTS: &str = "recipients";
+const TOOL_SIGN: &str = "sign";
+const TOOL_ENCRYPT: &str = "encrypt";
 
 /// The action a tool stands for; `None` for an id that is none of them.
 #[must_use]
@@ -69,6 +71,8 @@ pub(crate) fn action_of(tool: &str) -> Option<ComposeAction> {
         TOOL_NUMBERING => ComposeAction::Numbering,
         TOOL_LINK => ComposeAction::ToggleLink,
         TOOL_RECIPIENTS => ComposeAction::ToggleRecipients,
+        TOOL_SIGN => ComposeAction::ToggleSign,
+        TOOL_ENCRYPT => ComposeAction::ToggleEncrypt,
         _ => return None,
     })
 }
@@ -82,7 +86,7 @@ pub(crate) fn shows_more_recipients(open: bool, cc: &str, bcc: &str, cc_typed: &
 
 /// The whole window below the system's bars: the tools, the header fields, the text and the
 /// formatting.
-pub(crate) fn column(c: &Compose, app: &RefAny, azlin: bool) -> Dom {
+pub(crate) fn column(s: &crate::MailApp, c: &Compose, app: &RefAny, azlin: bool) -> Dom {
     let mut column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px;")
         .with_child(top_tools(c, app));
@@ -92,6 +96,9 @@ pub(crate) fn column(c: &Compose, app: &RefAny, azlin: bool) -> Dom {
         column.add_child(azlin_bar(c));
     }
     if let Some(bar) = refused_bar(c) {
+        column.add_child(bar);
+    }
+    if let Some(bar) = crypt_bar(s, c, app) {
         column.add_child(bar);
     }
     column.add_child(fields(c, app));
@@ -117,6 +124,8 @@ fn top_tools(c: &Compose, app: &RefAny) -> Dom {
     let items = vec![
         ToolbarItem::create_button(AzString::from(TOOL_BACK), label("azmail-compose-close"), AzString::from("arrow_back")),
         ToolbarItem::create_spacer(),
+        ToolbarItem::create_toggle(AzString::from(TOOL_ENCRYPT), label("azmail-crypt-encrypt"), AzString::from("lock"), c.crypt.encrypt),
+        ToolbarItem::create_toggle(AzString::from(TOOL_SIGN), label("azmail-crypt-sign"), AzString::from("draw"), c.crypt.sign),
         ToolbarItem::create_button(
             AzString::from(TOOL_ATTACH),
             label("azmail-compose-attach"),

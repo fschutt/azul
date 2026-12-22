@@ -105,6 +105,8 @@ pub mod spam_run;
 mod ui_bar;
 pub mod pictures;
 pub mod sample;
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) mod sample_crypt;
 pub(crate) mod sample_showcase;
 pub mod sending;
 pub mod sync;
@@ -134,8 +136,10 @@ mod sync_drive_tests;
 mod server_mode_test;
 mod announce;
 mod azlin_gone;
+mod crypt;
 mod held;
 mod ui_contacts;
+mod ui_crypt;
 mod ui_held;
 mod mailto;
 mod nav;
@@ -368,6 +372,8 @@ pub(crate) struct MailApp {
     pub(crate) spam_writes: writes::Writes,
     /// File > Info > Restore Mail: what is held of an account.
     pub(crate) held_page: ui_held::Page,
+    /// End-to-end encryption: the keys of the accounts, File > Info > Encryption.
+    pub(crate) crypt: crypt::Crypt,
     /// The Contacts place: the address book AzContacts keeps.
     pub(crate) contacts: ui_contacts::Book,
     /// The category chips over the Inbox are shown (File > Options > Mail, beta; the setting `show_categories`).
@@ -464,6 +470,8 @@ pub(crate) struct OpenMessage {
     pub(crate) sheets: Vec<(usize, String)>,
     /// The addresses of the web fonts asked for (a sheet that arrives later may declare more).
     pub(crate) fonts_asked: Vec<String>,
+    /// A signed or encrypted message: what holds for it, and its documents once it is open.
+    pub(crate) crypt: Option<crypt::Shown>,
 }
 
 pub(crate) enum SyncState {
@@ -698,6 +706,7 @@ impl MailApp {
             spam_page: None,
             spam_writes: writes::Writes::default(),
             held_page: ui_held::Page::default(),
+            crypt: crypt::Crypt::default(),
             contacts: ui_contacts::Book::default(),
             show_chips: false,
             category: None,
@@ -1135,6 +1144,7 @@ impl MailApp {
             budget: pictures::Budget::default(),
             sheets: Vec::new(),
             fonts_asked: Vec::new(),
+            crypt: None,
         });
         if was_read || !mark_read {
             return None;
@@ -3086,6 +3096,8 @@ pub(crate) enum IoJob {
         mailbox: ui_held::Mailbox,
         wanted: Option<ui_held::Wanted>,
     },
+    /// A signed or encrypted message is opened, or the keys of an account are worked on.
+    Crypt { desk: crypt::Desk, job: ui_crypt::Job },
     SaveSpam {
         root: DriveFolder,
         account_id: String,
@@ -3163,6 +3175,8 @@ pub(crate) enum IoDone {
         account_id: String,
         answer: ui_held::Answer,
     },
+    /// The Thread's answer to [`IoJob::Crypt`].
+    Crypt { account_id: String, parcel: ui_crypt::Parcel },
     SpamSaved {
         account_id: String,
         result: Result<(), String>,
@@ -3346,6 +3360,7 @@ extern "C" fn io_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: T
             answer: ui_held::work(&mailbox, wanted.as_ref(), now_unix()),
             account_id: mailbox.id,
         },
+        IoJob::Crypt { desk, job } => ui_crypt::io(&desk, &job),
         IoJob::SaveSpam {
             root,
             account_id,
@@ -3525,6 +3540,10 @@ extern "C" fn on_io_done(mut app: RefAny, mut payload: RefAny, mut info: Callbac
         IoDone::Held { account_id, answer } => {
             ui_held::answered(s, &account_id, answer);
             Update::RefreshDom
+        }
+        IoDone::Crypt { account_id, parcel } => {
+            ui_crypt::answered(s, &mut info, app, &account_id, &parcel);
+            Update::RefreshDomAllWindows
         }
         IoDone::SpamSaved { account_id, result } => {
             ui_spam::written(s, &mut info, app, &account_id, result);

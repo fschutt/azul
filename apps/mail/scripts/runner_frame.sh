@@ -19,7 +19,8 @@
 #      size 1.0 on a desktop and 2.0 on a phone: the top row, the Preview and the offset exact),
 #      and apps/mail/e2e_sample/open_requests.json (the system's open requests, played
 #      with `simulate_open`: a mailto link, a link that is none, a file and a text reach the open
-#      handler and are answered);
+#      handler and are answered), and apps/mail/e2e_sample/crypt.json and crypt_phone.json (signed and
+#      encrypted mail and the page of the keys, AZMAIL_SAMPLE_CRYPT=1 of a test build);
 #   2. `scripts/azmail_e2e.py --phase frame` for the desktop and for the phone preset
 #      (`--form phone`, a 411 x 760 window): its checks, and the PNGs of the run (flora, light and
 #      dark, the sidebar expanded and as the rail, the Preview with its (?), File's location, the
@@ -39,12 +40,14 @@ export LD_LIBRARY_PATH="$link${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 status=0
 
 # 1. the scenario files: <file>:<form>:<window size>; AZMAIL_SCENARIOS names others (space separated) and skips the harness
-scenarios="${AZMAIL_SCENARIOS:-e2e_sample/frame:desktop:1280x860 e2e_sample/frame_phone:phone:411x760 e2e_sample/text_size_phone_preset:phone:360x640 e2e_sample/text_size_scales:phone:360x640 e2e_sample/list_scroll:desktop:1280x860 e2e_sample/list_scroll_phone_text_2:phone:360x640 e2e_sample/open_requests:desktop:1280x860 e2e_sample/phone_pixel8:auto:412x915 e2e_sample/desktop_showcase:desktop:1280x800 e2e_sample/unread_dot:desktop:1280x860 e2e_sample/unread_dot_phone:phone:411x760 e2e_sample/list_scroll_short_dates:desktop:1280x860}"
+scenarios="${AZMAIL_SCENARIOS:-e2e_sample/frame:desktop:1280x860 e2e_sample/frame_phone:phone:411x760 e2e_sample/text_size_phone_preset:phone:360x640 e2e_sample/text_size_scales:phone:360x640 e2e_sample/list_scroll:desktop:1280x860 e2e_sample/list_scroll_phone_text_2:phone:360x640 e2e_sample/open_requests:desktop:1280x860 e2e_sample/phone_pixel8:auto:412x915 e2e_sample/desktop_showcase:desktop:1280x800 e2e_sample/unread_dot:desktop:1280x860 e2e_sample/unread_dot_phone:phone:411x760 e2e_sample/list_scroll_short_dates:desktop:1280x860 e2e_sample/crypt:desktop:1280x860 e2e_sample/crypt_phone:phone:411x760}"
 for scenario in $scenarios; do
   IFS=: read -r path form size <<< "$scenario"
   file=$(basename "$path")
   # the long mailbox: 2000 synthetic messages (a test build only), the others have the sample's four
   case "$file" in list_scroll*) export AZMAIL_SAMPLE_MESSAGES=2000 ;; *) unset AZMAIL_SAMPLE_MESSAGES ;; esac
+  # signed and encrypted mail, with keys made for the run (a test build only)
+  case "$file" in crypt*) export AZMAIL_SAMPLE_CRYPT=1 ;; *) unset AZMAIL_SAMPLE_CRYPT ;; esac
   # the short dates are asserted as text: the clock times of the sample are local times, so the run is in UTC
   tz=""
   case "$file" in unread_dot*|list_scroll_short_dates) tz="TZ=UTC" ;; esac
@@ -75,7 +78,7 @@ PY
   [ "$code" = 0 ] || status=1
 done
 # the harness runs the sample's four messages: the long mailbox must not stay set for it
-unset AZMAIL_SAMPLE_MESSAGES
+unset AZMAIL_SAMPLE_MESSAGES AZMAIL_SAMPLE_CRYPT
 
 # 2. the harness (not when AZMAIL_SCENARIOS asks for other scenario files only)
 for form in $([ -z "${AZMAIL_SCENARIOS:-}" ] && echo desktop phone); do

@@ -524,6 +524,14 @@ pub enum SendDoubt {
     NoSubject,
     /// The text speaks of an attachment and none is attached.
     NoAttachment,
+    /// Encrypt or Sign is on, and the account has no key of its own.
+    NoOwnKey,
+    /// Encrypt is on, and a recipient has no key.
+    NoKey,
+    /// Encrypt is on, and the key of a recipient changed.
+    KeyChanged,
+    /// It answers an encrypted message, and Encrypt is off.
+    InClear,
 }
 
 /// Words that say a file comes with the mail, in English and German (lower case).

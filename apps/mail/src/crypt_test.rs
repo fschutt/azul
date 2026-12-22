@@ -1,0 +1,361 @@
+//! Two people write to each other, with the real engine, a keyring in memory and an SMTP server on this
+//! computer: what goes out, what is shown, and what is left on the disk.
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::Path,
+    thread::JoinHandle,
+};
+
+use azmail_crypt::{
+    display::Seal as Signed,
+    wkd::{Answer, Fetch, Url},
+};
+use azul_storage::keyring::MemoryKeyring;
+
+use super::*;
+use crate::{
+    send::{self, SendRoute, SendSettings, SendStatus, TlsPolicy},
+    testutil::{MailFolder, TempDir},
+};
+
+const NOW: i64 = 1_790_000_000;
+const ADA: &str = "Ada Lovelace <ada@example.org>";
+const BEN: &str = "Ben <ben@example.net>";
+/// Words that must never be on a disk or on the wire.
+const SECRET: &str = "the bulbs are under the shed";
+const SUBJECT: &str = "Garden secret";
+
+struct Nobody;
+
+impl Fetch for Nobody {
+    fn get(&mut self, _: &Url, _: usize) -> Answer {
+        Answer::Response { status: 404, location: None, body: Vec::new() }
+    }
+}
+
+/// A person with an account, a folder of their own and a keyring.
+struct Person {
+    dir: TempDir,
+    desk: Desk,
+    from: &'static str,
+}
+
+impl Person {
+    fn new(name: &str, from: &'static str) -> Person {
+        let dir = TempDir::new(name);
+        let desk = Desk { root: dir.folder(), account_id: name.to_string(), ring: Arc::new(MemoryKeyring::new()), lock: Arc::default() };
+        Person { dir, desk, from }
+    }
+
+    fn with_key(name: &str, from: &'static str) -> Person {
+        let person = Person::new(name, from);
+        person.does(&KeyWork::Create { user_id: from.to_string() }).unwrap();
+        person
+    }
+
+    fn address(&self) -> String {
+        address::single(self.from).unwrap()
+    }
+
+    fn does(&self, what: &KeyWork) -> Result<KeyDone, Error> {
+        work(&self.desk, &self.address(), what, NOW, &mut Nobody).0
+    }
+
+    fn known(&self) -> Known {
+        load(&self.desk.root, &self.desk.account_id)
+    }
+
+    fn own(&self) -> Cert {
+        self.known().own_for(&self.address(), NOW).unwrap().cert.clone()
+    }
+
+    fn opens(&self, raw: &[u8], from: &str) -> Opened {
+        open(&self.desk, &Opening { path: "x".into(), raw: Arc::new(raw.to_vec()), from: from.into(), sent: NOW, learn: true }, NOW)
+    }
+
+    fn order(&self, mail: &OutgoingMail, sign: bool, encrypt: bool) -> Seal {
+        let known = self.known();
+        let both: Vec<String> = mail.to.iter().chain(&mail.cc).cloned().collect();
+        let ((to_and_cc, none), (bcc, none_hidden)) = (parties(&known, &both, NOW), parties(&known, &mail.bcc, NOW));
+        assert!(!encrypt || (none.is_empty() && none_hidden.is_empty()), "{none:?} {none_hidden:?}");
+        Seal { desk: self.desk.clone(), sign, encrypt, own: self.own(), address: self.address(), to_and_cc, bcc }
+    }
+
+    /// The names of the files whose bytes have `word`.
+    fn files_with(&self, word: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        walk(&self.dir.0, &mut |path, bytes| {
+            if bytes.windows(word.len()).any(|w| w == word.as_bytes()) {
+                found.push(path.display().to_string());
+            }
+        });
+        found
+    }
+}
+
+fn walk(folder: &Path, look: &mut dyn FnMut(&Path, &[u8])) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            walk(&path, look);
+        } else if let Ok(bytes) = std::fs::read(&path) {
+            look(&path, &bytes);
+        }
+    }
+}
+
+fn mail(from: &str, to: &str) -> OutgoingMail {
+    OutgoingMail {
+        from: from.into(),
+        to: vec![to.into()],
+        subject: SUBJECT.into(),
+        text_body: format!("Hi,\n\n{SECRET}\n"),
+        html_body: Some(format!("<html><body><p>{SECRET}</p></body></html>")),
+        ..OutgoingMail::default()
+    }
+}
+
+fn view_of(opened: &Opened) -> MessageView {
+    opened.shown.as_ref().unwrap().main_view().unwrap()
+}
+
+fn bar_of(opened: &Opened) -> Bar {
+    opened.shown.as_ref().unwrap().bar.clone().unwrap()
+}
+
+/// A mail server on this computer that takes `count` mails, one connection each. It answers with all it was
+/// told: (the RCPT lines, the message).
+fn mail_server(count: usize) -> (u16, JoinHandle<Vec<(String, String)>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let mut taken = Vec::new();
+        for stream in listener.incoming().take(count) {
+            let mut out = stream.unwrap();
+            let mut lines = BufReader::new(out.try_clone().unwrap()).lines().map_while(Result::ok);
+            let (mut to, mut message) = (String::new(), String::new());
+            out.write_all(b"220 test\r\n").unwrap();
+            while let Some(line) = lines.next() {
+                let answer = match line.split([' ', ':']).next().unwrap() {
+                    "DATA" => {
+                        out.write_all(b"354 go\r\n").unwrap();
+                        for line in lines.by_ref().take_while(|line| line != ".") {
+                            message += &line;
+                            message += "\r\n";
+                        }
+                        "250 queued"
+                    }
+                    "RCPT" => {
+                        to += &line;
+                        "250 ok"
+                    }
+                    "QUIT" => break,
+                    _ => "250 ok",
+                };
+                out.write_all(format!("{answer}\r\n").as_bytes()).unwrap();
+            }
+            taken.push((to, message));
+        }
+        taken
+    });
+    (port, server)
+}
+
+/// Ada and Ben know each other's key.
+fn friends(name: &str) -> (Person, Person) {
+    let (ada, ben) = (Person::with_key(&format!("{name}-ada"), ADA), Person::with_key(&format!("{name}-ben"), BEN));
+    for (one, other) in [(&ada, &ben), (&ben, &ada)] {
+        let file = public_file(&other.own()).into_bytes();
+        assert!(matches!(one.does(&KeyWork::Import { file, passphrase: None }), Ok(KeyDone::Imported { own: 0, contacts: 1 })));
+    }
+    (ada, ben)
+}
+
+#[test]
+fn a_first_mail_brings_the_key_and_the_answer_is_encrypted() {
+    let (ada, ben) = (Person::with_key("crypt-first-ada", ADA), Person::with_key("crypt-first-ben", BEN));
+    let hello = mail(ADA, BEN);
+    let plain = seal(&ada.order(&hello, false, false), &hello, NOW).unwrap();
+    assert_eq!(plain.copies.len(), 1);
+    let opened = ben.opens(&plain.copies[0].bytes, ADA);
+    assert_eq!(opened.offer, Some(Offer::First));
+    assert!(opened.shown.unwrap().bar.is_none(), "an ordinary mail has no bar");
+    let answer = mail(BEN, ADA);
+    let sealed = seal(&ben.order(&answer, true, true), &answer, NOW).unwrap();
+    let text = String::from_utf8(sealed.copies[0].bytes.clone()).unwrap();
+    assert!(!text.contains(SECRET) && !text.contains(SUBJECT) && text.contains("Subject: ...\r\n"), "{text}");
+    // Ada has never seen a key of Ben: it is in this very mail.
+    let opened = ada.opens(&sealed.copies[0].bytes, BEN);
+    assert_eq!(
+        (bar_of(&opened).lock, bar_of(&opened).seal),
+        (Lock::Encrypted, Signed::Signed { address: "ben@example.net".into(), verified: false })
+    );
+    let view = view_of(&opened);
+    assert_eq!(view.subject, SUBJECT);
+    assert!(view.text.contains(SECRET));
+    let shown = opened.shown.unwrap();
+    assert!(!shown.is_usual() && !shown.rules.keep_text && shown.rules.answer_encrypted);
+}
+
+#[test]
+fn nothing_of_an_encrypted_mail_is_left_readable_on_the_disk() {
+    let (ada, ben) = friends("crypt-disk");
+    let (port, server) = mail_server(2);
+    let settings = SendSettings { route: SendRoute::Smtp { host: "127.0.0.1".into(), port }, tls: TlsPolicy::Off, ..SendSettings::default() };
+    let mut letter = mail(ADA, BEN);
+    letter.bcc = vec!["dan@example.com".into()];
+    let dan = Person::with_key("crypt-disk-dan", "Dan <dan@example.com>");
+    ada.does(&KeyWork::Import { file: public_file(&dan.own()).into_bytes(), passphrase: None }).unwrap();
+    // The crash copy and the draft, as the message window writes them.
+    let keep = crate::ui_crypt::Keep::Sealed(Box::new(ada.own()));
+    let draft = keep.bytes(crate::compose::draft_bytes(&letter, NOW), NOW).unwrap();
+    let recovery = crate::recovery::Recovery::create(&ada.desk.root, &ada.desk.account_id, "run", 1);
+    recovery.write(&draft).unwrap();
+    crate::compose::save_draft(&account::account_dir(&ada.desk.root, &ada.desk.account_id), None, &draft, NOW).unwrap();
+    // The Outbox while it is sent, Sent after it.
+    let sealed = seal(&ada.order(&letter, true, true), &letter, NOW).unwrap();
+    let mut in_outbox = Vec::new();
+    let status = send::send_sealed(&ada.desk.root, &ada.desk.account_id, &settings, &sealed, None, &mut || {
+        in_outbox = [SECRET, SUBJECT, "dan@example.com"].iter().map(|w| ada.files_with(w)).collect()
+    });
+    assert!(matches!(status, SendStatus::Sent { .. }), "{status:?}");
+    assert!(in_outbox[0].is_empty() && in_outbox[1].is_empty(), "{in_outbox:?}");
+    // The envelope of the Bcc copy names its recipient, and the key book has the contact. No message does.
+    assert!(in_outbox[2].iter().all(|f| f.ends_with(".json")), "{in_outbox:?}");
+    for word in [SECRET, SUBJECT] {
+        assert!(ada.files_with(word).is_empty(), "{word}: {:?}", ada.files_with(word));
+    }
+    assert!(ada.files_with("BEGIN PGP MESSAGE").len() >= 3, "the draft, the crash copy and Sent are there");
+    assert!(ada.files_with("PRIVATE KEY").is_empty());
+    // What the server got.
+    let taken = server.join().unwrap();
+    assert!(
+        taken[0].0.contains("ben@example.net")
+            && !taken[0].0.contains("dan@")
+            && taken[1].0.contains("dan@example.com")
+            && !taken[1].0.contains("ben@"),
+        "{taken:?}"
+    );
+    for (_, data) in &taken {
+        assert!(
+            data.contains("BEGIN PGP MESSAGE") && !data.contains(SECRET) && !data.contains(SUBJECT) && !data.contains("dan@example.com"),
+            "{data}"
+        );
+    }
+    // Ada finds everything again in the draft and in Sent.
+    let reopened = ada.opens(&draft, ADA);
+    let view = view_of(&reopened);
+    assert_eq!((view.subject.as_str(), view.bcc.as_str(), view.to.as_str()), (SUBJECT, "dan@example.com", BEN));
+    assert!(view.html.unwrap().contains(SECRET));
+    assert_eq!(view_of(&ada.opens(&sealed.own, ADA)).bcc, "dan@example.com");
+    // Ben sees no trace of Dan.
+    let at_ben = ben.opens(&sealed.copies[0].bytes, ADA);
+    let all = format!("{:?}{}", view_of(&at_ben), String::from_utf8_lossy(at_ben.shown.as_ref().unwrap().parts[0].bytes.expose()));
+    assert!(all.contains(SECRET) && !all.contains("dan@"));
+    assert_eq!(bar_of(&at_ben).seal, Signed::Signed { address: "ada@example.org".into(), verified: false });
+}
+
+#[test]
+fn a_draft_without_a_key_is_not_written() {
+    assert_eq!(crate::ui_crypt::Keep::Nowhere.bytes(b"x".to_vec(), NOW), Err(Error::KeyMissing));
+    assert_eq!(crate::ui_crypt::Keep::Plain.bytes(b"x".to_vec(), NOW), Ok(b"x".to_vec()));
+}
+
+#[test]
+fn attachments_come_out_of_the_opened_message() {
+    let (ada, ben) = friends("crypt-files");
+    let mut letter = mail(ADA, BEN);
+    letter.attachments = vec![send::Attachment { file_name: "plan.txt".into(), mime_type: "text/plain".into(), bytes: b"dig here".to_vec() }];
+    let sealed = seal(&ada.order(&letter, false, true), &letter, NOW).unwrap();
+    assert!(message::attachment_parts(&sealed.copies[0].bytes).iter().all(|a| a.name != "plan.txt"));
+    let opened = ben.opens(&sealed.copies[0].bytes, ADA);
+    let view = view_of(&opened);
+    assert_eq!(view.attachments.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["plan.txt"]);
+    let shown = opened.shown.unwrap();
+    let (bytes, index) = shown.attachment(0).unwrap();
+    assert_eq!(message::attachment_parts(bytes.expose())[index].bytes, b"dig here");
+    assert!(shown.attachment(1).is_none());
+}
+
+#[test]
+fn a_signed_mail_is_shown_as_usual_with_a_bar() {
+    let (ada, ben) = friends("crypt-signed");
+    let letter = mail(ADA, BEN);
+    let signed = seal(&ada.order(&letter, true, false), &letter, NOW).unwrap();
+    let opened = ben.opens(&signed.copies[0].bytes, ADA);
+    let shown = opened.shown.as_ref().unwrap();
+    assert!(shown.is_usual() && shown.rules.keep_text);
+    assert_eq!(bar_of(&opened).seal, Signed::Signed { address: "ada@example.org".into(), verified: false });
+    assert!(view_of(&opened).html.unwrap().contains(SECRET));
+    // Ben compares the fingerprint.
+    ben.does(&KeyWork::Verify { address: "ada@example.org".into(), fingerprint: ada.own().fingerprint, on: true }).unwrap();
+    assert_eq!(bar_of(&ben.opens(&signed.copies[0].bytes, ADA)).seal, Signed::Signed { address: "ada@example.org".into(), verified: true });
+}
+
+#[test]
+fn a_changed_key_waits_and_stops_the_sending() {
+    let (ada, ben) = friends("crypt-changed");
+    let new_ada = Person::with_key("crypt-changed-ada2", ADA);
+    let hello = mail(ADA, BEN);
+    let from_new = seal(&new_ada.order(&hello, true, false), &hello, NOW).unwrap();
+    let opened = ben.opens(&from_new.copies[0].bytes, ADA);
+    assert_eq!(opened.offer, Some(Offer::Changed));
+    assert_eq!(bar_of(&opened).seal, Signed::KeyChanged { address: "ada@example.org".into(), key: new_ada.own().fingerprint });
+    let (_, missing) = parties(&ben.known(), &[ADA.to_string()], NOW);
+    assert_eq!(missing, Missing { nobody: Vec::new(), changed: vec!["ada@example.org".into()] });
+    ben.does(&KeyWork::Decide { address: "ada@example.org".into(), take: false }).unwrap();
+    let (parties, missing) = parties(&ben.known(), &[ADA.to_string()], NOW);
+    assert!(missing.is_empty());
+    assert_eq!(parties[0].cert.as_ref().unwrap().fingerprint, ada.own().fingerprint);
+}
+
+#[test]
+fn a_recovery_file_brings_the_key_to_another_computer() {
+    let (ada, ben) = friends("crypt-recovery");
+    let letter = mail(BEN, ADA);
+    let sealed = seal(&ben.order(&letter, true, true), &letter, NOW).unwrap();
+    let fingerprint = ada.own().fingerprint;
+    let Ok(KeyDone::Recovery { file, code }) = ada.does(&KeyWork::Recovery(fingerprint.clone())) else { panic!() };
+    assert!(ada.known().own[0].saved);
+    assert!(ada.files_with(code.expose()).is_empty());
+    let elsewhere = Person::new("crypt-recovery-new", ADA);
+    assert_eq!(
+        bar_of(&elsewhere.opens(&sealed.copies[0].bytes, BEN)).lock,
+        Lock::Closed(read::Closed::NoKey(vec![ada.own().encryption_ids[0], ben.own().encryption_ids[0]]))
+    );
+    let import = |passphrase: Option<&str>| {
+        elsewhere.does(&KeyWork::Import { file: file.clone().into_bytes(), passphrase: passphrase.map(|p| Arc::new(SecretText::new(p.into()))) })
+    };
+    assert!(matches!(import(None), Err(Error::WrongPassphrase)));
+    assert!(matches!(import(Some("wrong")), Err(Error::WrongPassphrase)));
+    assert!(matches!(import(Some(code.expose())), Ok(KeyDone::Imported { own: 1, contacts: 0 })));
+    assert!(view_of(&elsewhere.opens(&sealed.copies[0].bytes, BEN)).text.contains(SECRET));
+    // Deleted, it opens nothing any more.
+    elsewhere.does(&KeyWork::DeleteOwn(fingerprint)).unwrap();
+    assert!(elsewhere.opens(&sealed.copies[0].bytes, BEN).shown.unwrap().parts.is_empty());
+}
+
+#[test]
+fn a_book_that_cannot_be_read_is_not_written_over() {
+    let ada = Person::with_key("crypt-book-ada", ADA);
+    let store = MailStore::new(account::account_dir(&ada.desk.root, &ada.desk.account_id));
+    let newer = br#"{"format":"azmail.keys","version":9}"#;
+    store.put(BOOK, newer).unwrap();
+    assert_eq!(ada.known().problem, Some(Error::Refused("key-book-version")));
+    let hello = mail(BEN, ADA);
+    let ben = Person::with_key("crypt-book-ben", BEN);
+    let bytes = seal(&ben.order(&hello, false, false), &hello, NOW).unwrap().copies[0].bytes.clone();
+    ada.opens(&bytes, BEN);
+    assert!(ada.does(&KeyWork::Remove { address: "x@y.org".into() }).is_err());
+    assert_eq!(store.get(BOOK).unwrap(), newer);
+}
+
+#[test]
+fn the_real_subject_is_only_in_memory() {
+    let mut crypt = Crypt::default();
+    assert_eq!(crypt.subject("1@x", "..."), "...");
+    crypt.remember_subject("1@x", SUBJECT);
+    crypt.remember_subject("", "nothing");
+    assert_eq!((crypt.subject("1@x", "..."), crypt.subject("", "...")), (SUBJECT, "..."));
+}

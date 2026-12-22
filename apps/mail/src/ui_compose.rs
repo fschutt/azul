@@ -67,7 +67,7 @@ use crate::{
     recovery::{self, Recovery},
     send,
     store::{DriveFolder, MailStore},
-    with_app, MailApp,
+    ui_crypt, with_app, MailApp,
 };
 
 #[path = "ui_compose_phone.rs"]
@@ -150,6 +150,8 @@ pub(crate) struct Compose {
     /// What a phone's two toolbars measured (`ui_compose_phone.rs`), so the tools that fit stay in them.
     pub(crate) fit_top: azul_appkit::pieces::ToolbarFit,
     pub(crate) fit_bottom: azul_appkit::pieces::ToolbarFit,
+    /// Sign and Encrypt.
+    pub(crate) crypt: ui_crypt::Switches,
 }
 
 /// The recipients of an Outbox entry a window writes to again, and what the window says of them.
@@ -186,13 +188,19 @@ fn carried_attachments(s: &MailApp, kind: ComposeKind) -> Vec<AttachedFile> {
     let Some(open) = s.open.as_ref() else {
         return Vec::new();
     };
-    let Some(store) = s.message_store(&open.folder) else {
-        return Vec::new();
+    let opened = open.crypt.as_ref().filter(|shown| !shown.parts.is_empty());
+    let parts: Vec<message::AttachmentPart> = if let Some(shown) = opened {
+        shown.parts.iter().flat_map(|part| message::attachment_parts(part.bytes.expose())).collect()
+    } else {
+        let Some(store) = s.message_store(&open.folder) else {
+            return Vec::new();
+        };
+        let Ok(bytes) = store.get(&open.entry.path) else {
+            return Vec::new();
+        };
+        message::attachment_parts(&bytes)
     };
-    let Ok(bytes) = store.get(&open.entry.path) else {
-        return Vec::new();
-    };
-    message::attachment_parts(&bytes)
+    parts
         .into_iter()
         .map(|part| AttachedFile {
             name: part.name,
@@ -405,6 +413,10 @@ fn target_of(data: &mut RefAny) -> Option<(RefAny, u64)> {
 /// in the reading pane) from the account shown - or, without an account, from this computer
 /// (Local Folders, the From line typed): writing never needs an account.
 pub(crate) fn open_compose(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, kind: ComposeKind) {
+    // An encrypted message that is being opened: the window comes when its text is there.
+    if ui_crypt::waits(s, kind) {
+        return;
+    }
     open_compose_from(s, info, app, kind, None);
 }
 
@@ -504,6 +516,7 @@ fn open_compose_from(
     let recovery = Recovery::create(&s.root, &account_id, &s.run_id, id);
     // A `mailto:` link's text is nowhere else: closing the window asks about it.
     let edited = given_body;
+    let crypt = ui_crypt::start(s, &account_id, &from, kind);
     s.composes.push(Compose {
         id,
         window_id: window_id.clone(),
@@ -542,6 +555,7 @@ fn open_compose_from(
         recipients_open: false,
         fit_top: azul_appkit::pieces::ToolbarFit::default(),
         fit_bottom: azul_appkit::pieces::ToolbarFit::default(),
+        crypt,
     });
     let mut window = WindowCreateOptions::create(layout_compose);
     window.window_state.layout_callback.ctx = OptionRefAny::Some(RefAny::new(ComposeKey(id)));
@@ -663,16 +677,18 @@ extern "C" fn on_quit_watch(mut data: RefAny, info: TimerCallbackInfo) -> TimerC
 
 /// Writes the copy a crash leaves, on a Thread, when the message changed since the last one.
 fn keep_copy(s: &mut MailApp, at: usize, info: &mut CallbackInfo, app: RefAny) {
-    let c = &mut s.composes[at];
     let now = Instant::now();
-    if !recovery::due(c.recovery_seen, now) {
+    if !recovery::due(s.composes[at].recovery_seen, now) {
         return;
     }
-    c.recovery_seen = now;
-    let Some(unkept) = c.unkept() else {
+    s.composes[at].recovery_seen = now;
+    let Some(unkept) = s.composes[at].unkept() else {
         return;
     };
+    let keep = keep_of(s, at);
+    let c = &mut s.composes[at];
     let job = RecoveryJob {
+        keep,
         recovery: c.recovery.clone(),
         fields: unkept.0.clone(),
         attachments: c.attachments.clone(),
@@ -687,6 +703,8 @@ fn keep_copy(s: &mut MailApp, at: usize, info: &mut CallbackInfo, app: RefAny) {
 /// What the thread that writes the copy is given.
 #[derive(Clone)]
 struct RecoveryJob {
+    /// How the copy of a message with Encrypt on is written.
+    keep: ui_crypt::Keep,
     recovery: Recovery,
     fields: ComposeFields,
     attachments: Vec<AttachedFile>,
@@ -706,9 +724,27 @@ extern "C" fn recovery_thread(mut init: RefAny, _sender: ThreadSender, _receiver
         .filter_map(|file| read_attachment(file).ok())
         .collect();
     let mail = compose::draft_mail(&job.fields, attachments);
-    if let Err(e) = job.recovery.write(&compose::draft_bytes(&mail, crate::now_unix())) {
+    let now = crate::now_unix();
+    // Without a key of the own there is no copy: it would lie on the disk unencrypted.
+    let bytes = match job.keep.bytes(compose::draft_bytes(&mail, now), now) {
+        Ok(bytes) => bytes,
+        Err(why) => {
+            eprintln!("[azmail] no copy is kept of an encrypted message being written: {why}");
+            return;
+        }
+    };
+    if let Err(e) = job.recovery.write(&bytes) {
         eprintln!("[azmail] the copy of a message being written could not be written: {e}");
     }
+}
+
+/// How the draft and the crash copy of the message at `at` are kept.
+fn keep_of(s: &mut MailApp, at: usize) -> ui_crypt::Keep {
+    let (account_id, from, crypt) = {
+        let c = &s.composes[at];
+        (c.account_id.clone(), c.from.clone(), c.crypt.clone())
+    };
+    ui_crypt::keep(s, &account_id, &from, &crypt)
 }
 
 /// File > Exit with message windows open (Outlook asks about each, then quits): every message
@@ -784,7 +820,7 @@ fn compose_id_of(info: &LayoutCallbackInfo) -> Option<u64> {
 
 /// The desktop's message window: the title row over the ribbon (Basic Text, Include, Save), the
 /// header block with Send beside the fields, the text and the status line.
-fn desktop_column(c: &Compose, app: &RefAny, azlin: bool) -> Dom {
+fn desktop_column(s: &MailApp, c: &Compose, app: &RefAny, azlin: bool) -> Dom {
     let mut document = Dom::create_div()
         .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0px;");
     if c.is_local() {
@@ -793,6 +829,9 @@ fn desktop_column(c: &Compose, app: &RefAny, azlin: bool) -> Dom {
         document.add_child(azlin_bar(c));
     }
     if let Some(bar) = refused_bar(c) {
+        document.add_child(bar);
+    }
+    if let Some(bar) = crypt_bar(s, c, app) {
         document.add_child(bar);
     }
     document.add_child(header_block(c, app));
@@ -838,9 +877,9 @@ pub(crate) extern "C" fn layout_compose(mut data: RefAny, info: LayoutCallbackIn
         .any(|a| a.id == c.account_id && a.is_azlin());
     let mut column = if azul_appkit::form::phone_of(s.form) {
         // on a phone that draws under its bars the tools stay clear of them and rise with the keyboard
-        azul_appkit::shell::clear_of_bars(phone::column(c, &app, azlin), &info)
+        azul_appkit::shell::clear_of_bars(phone::column(s, c, &app, azlin), &info)
     } else {
-        desktop_column(c, &app, azlin)
+        desktop_column(s, c, &app, azlin)
     };
     if c.asking_close {
         column.add_child(save_changes_question(c, &app));
@@ -905,6 +944,10 @@ enum ComposeAction {
     ToggleRecipients,
     /// The small menu of the spelling: the check, the languages, their dictionaries.
     Spelling,
+    ToggleSign,
+    ToggleEncrypt,
+    /// The directories of the recipients' domains are asked for their keys.
+    FindKeys,
     /// The "Save changes?" bar: save the draft, then close.
     CloseSave,
     /// The "Save changes?" bar: close without saving.
@@ -1000,6 +1043,15 @@ fn compose_ribbon(c: &Compose, app: &RefAny) -> Dom {
         )
         .with_group(
             RibbonGroup::create(label("spell-title")).with_item(RibbonItem::LargeButton(button("spellcheck", "spell-title", ComposeAction::Spelling))),
+        )
+        .with_group(
+            RibbonGroup::create(label("azmail-crypt-group"))
+                .with_item(RibbonItem::SmallButton(
+                    button("draw", "azmail-crypt-sign", ComposeAction::ToggleSign).with_toggled(c.crypt.sign),
+                ))
+                .with_item(RibbonItem::SmallButton(
+                    button("lock", "azmail-crypt-encrypt", ComposeAction::ToggleEncrypt).with_toggled(c.crypt.encrypt),
+                )),
         )
         .with_group(
             RibbonGroup::create(label("azmail-compose-group-save"))
@@ -1129,6 +1181,15 @@ fn refused_bar(c: &Compose) -> Option<Dom> {
             .dom()
             .with_id(ids::COMPOSE_REFUSED),
     )
+}
+
+/// While Encrypt is on: who has no key.
+fn crypt_bar(s: &MailApp, c: &Compose, app: &RefAny) -> Option<Dom> {
+    let find = (
+        action_ref(app, c.id, ComposeAction::FindKeys),
+        on_compose_action as ButtonOnClickCallbackType,
+    );
+    ui_crypt::compose_bar(s, &c.account_id, &c.fields(), &c.crypt, find)
 }
 
 /// The word on Send.
@@ -1274,15 +1335,19 @@ fn discard_question(c: &Compose, app: &RefAny) -> Dom {
         .dom()
 }
 
-/// "Send without a subject?", "Send without an attachment?": asked once before the mail goes.
+/// "Send without a subject?", "Send without an attachment?", "Send unencrypted?": asked before the mail goes.
 fn send_question(c: &Compose, app: &RefAny, doubt: SendDoubt) -> Dom {
-    let (question, detail) = match doubt {
-        SendDoubt::NoSubject => ("azmail-compose-ask-no-subject", "azmail-compose-ask-no-subject-detail"),
-        SendDoubt::NoAttachment => ("azmail-compose-ask-no-attachment", "azmail-compose-ask-no-attachment-detail"),
+    let (question, detail, yes) = match doubt {
+        SendDoubt::NoSubject => ("azmail-compose-ask-no-subject", "azmail-compose-ask-no-subject-detail", "azmail-compose-send-anyway"),
+        SendDoubt::NoAttachment => ("azmail-compose-ask-no-attachment", "azmail-compose-ask-no-attachment-detail", "azmail-compose-send-anyway"),
+        SendDoubt::NoOwnKey => ("azmail-crypt-ask-no-own-key", "azmail-crypt-ask-no-own-key-detail", "azmail-crypt-send-clear"),
+        SendDoubt::NoKey => ("azmail-crypt-ask-no-key", "azmail-crypt-ask-no-key-detail", "azmail-crypt-send-clear"),
+        SendDoubt::KeyChanged => ("azmail-crypt-ask-key-changed", "azmail-crypt-ask-key-changed-detail", "azmail-crypt-take-and-send"),
+        SendDoubt::InClear => ("azmail-crypt-ask-in-clear", "azmail-crypt-ask-in-clear-detail", "azmail-crypt-send-clear"),
     };
     let question = MessageBox::create(MessageBoxKind::Question, label(question), label(detail))
         .with_buttons(
-            vec![label("azmail-compose-send-anyway"), label("kit-button-cancel")],
+            vec![label(yes), label("kit-button-cancel")],
             1,
         )
         .with_on_event(
@@ -1783,6 +1848,27 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                 c.recipients_open = !c.recipients_open;
                 Update::RefreshDom
             }
+            ComposeAction::ToggleSign => {
+                let c = &mut s.composes[at];
+                c.crypt.sign = !c.crypt.sign;
+                Update::RefreshDom
+            }
+            ComposeAction::ToggleEncrypt => {
+                let c = &mut s.composes[at];
+                c.crypt.encrypt = !c.crypt.encrypt;
+                // The copy on disk is written again, encrypted or not.
+                c.recovered = None;
+                c.edited = true;
+                // What was answered about sending it unencrypted was about the other setting.
+                c.send_accepted.retain(|doubt| matches!(doubt, SendDoubt::NoSubject | SendDoubt::NoAttachment));
+                Update::RefreshDom
+            }
+            ComposeAction::FindKeys => {
+                let c = &s.composes[at];
+                let (account_id, fields) = (c.account_id.clone(), c.fields());
+                ui_crypt::find_keys(s, info, app, &account_id, &fields);
+                Update::DoNothing
+            }
             ComposeAction::CloseCancel => {
                 s.composes[at].asking_close = false;
                 // Outlook's File > Exit stops at a Cancel: the main window stays.
@@ -1817,7 +1903,13 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                 }
                 if let Some(doubt) = s.composes[at].asking_send.take() {
                     if action == ComposeAction::SendAnyway {
-                        s.composes[at].send_accepted.push(doubt);
+                        if doubt == SendDoubt::KeyChanged {
+                            let c = &s.composes[at];
+                            let (account_id, fields) = (c.account_id.clone(), c.fields());
+                            ui_crypt::take_changed(s, info, &app, &account_id, &fields);
+                        } else {
+                            s.composes[at].send_accepted.push(doubt);
+                        }
                     }
                 }
                 if action == ComposeAction::CloseSave {
@@ -1829,6 +1921,7 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                     s.composes[at].edited = true;
                 }
                 let fields = s.composes[at].fields();
+                let mut seal = None;
                 if send {
                     // Refused before anything is written: no recipient, a bad address.
                     if let Err(e) = compose::outgoing(&fields, Vec::new()) {
@@ -1848,7 +1941,19 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                         c.asking_send = Some(doubt);
                         return Update::RefreshDom;
                     }
+                    let (account_id, switches, accepted) = {
+                        let c = &s.composes[at];
+                        (c.account_id.clone(), c.crypt.clone(), c.send_accepted.clone())
+                    };
+                    match ui_crypt::order(s, &account_id, &fields, &switches, &accepted, crate::now_unix()) {
+                        Ok(order) => seal = order,
+                        Err(doubt) => {
+                            s.composes[at].asking_send = Some(doubt);
+                            return Update::RefreshDom;
+                        }
+                    }
                 }
+                let keep = keep_of(s, at);
                 // Where it goes: the account's folders - or, written without an account, Local
                 // Folders (sent from this computer: no DKIM key, no sign-in).
                 let (store_root, dkim_key, relay_key, sign_in) = if s.composes[at].is_local() {
@@ -1914,6 +2019,8 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                     draft_message_id: c.draft_message_id.clone(),
                     step,
                     resend: c.resend.as_ref().map(|r| r.again.clone()),
+                    seal,
+                    keep,
                     recovery: c.recovery.clone(),
                     dkim_key,
                     relay_key,
@@ -2039,6 +2146,10 @@ struct OutgoingJob {
     step: OutgoingStep,
     /// The refused recipients of an Outbox entry this mail is for.
     resend: Option<send::Again>,
+    /// How the mail is signed and encrypted; `None`: the account has no key.
+    seal: Option<crate::crypt::Seal>,
+    /// How its draft is kept.
+    keep: ui_crypt::Keep,
     /// The copy a crash leaves: it goes once the Outbox has the mail.
     recovery: Recovery,
     /// The DKIM private key for an account that signs (from `MailApp::dkim_keys`).
@@ -2177,7 +2288,8 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
         // A running Send/Receive keeps this waiting for the Outbox, minutes at worst: until the mail is in it,
         // the copy a crash leaves is the only one.
         let copy = compose::draft_bytes(&compose::draft_mail(&job.fields, attachments.clone()), now);
-        if let Err(e) = job.recovery.write(&copy) {
+        let written = job.keep.bytes(copy, now).map_err(|e| e.to_string()).and_then(|copy| job.recovery.write(&copy).map_err(|e| e.to_string()));
+        if let Err(e) = written {
             eprintln!("[azmail] the copy of a message being sent could not be written: {e}");
         }
     }
@@ -2212,7 +2324,11 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
     }
     if job.step == OutgoingStep::Save {
         let mail = compose::draft_mail(&job.fields, attachments);
-        let bytes = compose::draft_bytes(&mail, now);
+        // A draft of a message with Encrypt on is never written unencrypted, here or on the server.
+        let bytes = match job.keep.bytes(compose::draft_bytes(&mail, now), now) {
+            Ok(bytes) => bytes,
+            Err(_) => return OutgoingDone::Problem(Phrase::new("azmail-crypt-draft-no-key").into()),
+        };
         let on_server = server_draft(job, draft);
         return match compose::save_draft(&job.store_root, draft_uid, &bytes, now) {
             Ok(entry) => {
@@ -2288,6 +2404,15 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
             eprintln!("[azmail] the draft of a mail that is sent could not be removed: {e}");
         }
     };
+    // With a key of its own an account sends what is signed, encrypted, or carries its key.
+    if let Some(order) = &job.seal {
+        let sealed = match crate::crypt::seal(order, &mail, now) {
+            Ok(sealed) => sealed,
+            Err(why) => return OutgoingDone::Problem(Phrase::new("azmail-crypt-not-sealed").arg("why", ui_crypt::error_text(&why)).into()),
+        };
+        let status = send::send_sealed(&job.root, &job.account_id, &settings, &sealed, job.resend.as_ref(), &mut kept);
+        return OutgoingDone::Sent(status);
+    }
     let status = send::send_again(
         &job.root,
         &job.account_id,
@@ -2460,6 +2585,10 @@ extern "C" fn on_outgoing_done(mut app: RefAny, mut payload: RefAny, mut info: C
 mod ui_compose_test;
 
 #[cfg(test)]
+#[path = "ui_compose_crypt_test.rs"]
+mod ui_compose_crypt_test;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2507,6 +2636,7 @@ mod tests {
             recipients_open: false,
             fit_top: azul_appkit::pieces::ToolbarFit::default(),
             fit_bottom: azul_appkit::pieces::ToolbarFit::default(),
+            crypt: ui_crypt::Switches::default(),
         }
     }
 
