@@ -524,3 +524,21 @@ published = "2026-12-10"
 reason = "required by pgp 0.23.0; fixes RUSTSEC-2026-0662 (0.14.0 can give away P-521 signing keys)"
 approved_by = "owner"
 approved = "2026-12-21"
+
+[[approved]]
+name = "pcre2"
+version = "10.50"
+checksum = "7fab184d17d8f24f52deb4eb3782af7484541913cbc75295c5d292b1cf9e1a1d"
+published = "2026-12-15"
+reason = "grep -P and git grep -P of the tool store, static, from the release of github.com/PCRE2Project; 10.50 has the fixes of its security advisories, 10.49 and older do not"
+approved_by = "owner"
+approved = "2026-12-21"
+
+[[approved]]
+name = "composer"
+version = "2.11.4"
+checksum = "564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
+published = "2026-12-09"
+reason = "composer of the tool store, composer.phar from getcomposer.org; 2.11.4 has the fix of GHSA-9hpw-685q-356f, 2.11.3 and older do not"
+approved_by = "owner"
+approved = "2026-12-21"
