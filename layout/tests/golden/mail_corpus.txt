@@ -170,11 +170,11 @@ n15 p14 d16 Inline @19,86 35.109375x13 ov=35.09375x13 bl=10 ic=35.109375/35.1093
 === mail_corpus/cerberus/cerberus-fluid.html
 dom DomId { inner: 0 }
 n0 root d0 Block { establishes_new_context: true } @0,0 800x600 ov=800x600 bl=77 ic=96/3396.8125
-n1 p0 d1 Block { establishes_new_context: false } @0,0 800x600 ov=800x1203 mt=0 mb=0 bl=77 ic=96/3396.8125 rel=0,0
-n2 p1 d3 Block { establishes_new_context: false } @0,0 800x1203 ov=800x1203 mt=0 mb=0 bl=77 ic=96/3396.8125 rel=0,0
+n1 p0 d1 Block { establishes_new_context: false } @0,0 800x600 ov=800x1218 mt=0 mb=0 bl=77 ic=96/3396.8125 rel=0,0
+n2 p1 d3 Block { establishes_new_context: false } @0,0 800x1218 ov=800x1218 mt=0 mb=0 bl=77 ic=96/3396.8125 rel=0,0
 n3 p2 d5 Inline @0,0 800x0 ov=793.59375x80 bl=77 ic=96/3396.8125 rel=0,0
 n4 p3 d6 Inline @0,0 -x- ic=96/3396.8125
-n5 p2 d11 Block { establishes_new_context: false } @100,0 600x1142 ov=600x1142 mt=0 mb=0 ic=0/600 rel=100,0
+n5 p2 d11 Block { establishes_new_context: false } @100,0 600x1157 ov=600x1157 mt=0 mb=0 ic=0/600 rel=100,0
 n6 p5 d13 Table @100,0 600x997 ov=600x997 ic=0/1974.0625 rel=0,0
 n7 p6 d15 TableRowGroup @100,0 600x997 ic=600/1974.0625 rel=0,0
 n8 p7 d16 TableRow @100,0 600x93 ic=200/200 rel=0,0
@@ -262,13 +262,13 @@ n86 p85 d171 TableRow @100,936 1974.0625x61 ic=124/1974.0625 rel=0,0
 n87 p86 d173 TableCell @100,936 1974.0625x61 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
 n88 p87 d175 Inline @120,956 1934.0625x21 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
 n89 p88 d176 Inline @120,956 -x- ic=84/1934.0625
-n90 p5 d184 Table @100,997 600x145 ov=600x145 ic=0/252.40625 rel=0,997
-n91 p90 d186 TableRowGroup @100,997 600x145 ic=102.40625/252.40625 rel=0,0
-n92 p91 d187 TableRow @100,997 600x145 ic=102.40625/252.40625 rel=0,0
-n93 p92 d189 TableCell @100,997 600x145 ov=212.40625x105 bl=101 ic=62.40625/212.40625 rel=0,0
+n90 p5 d184 Table @100,997 600x160 ov=600x160 ic=0/252.40625 rel=0,997
+n91 p90 d186 TableRowGroup @100,997 600x160 ic=102.40625/252.40625 rel=0,0
+n92 p91 d187 TableRow @100,997 600x160 ic=102.40625/252.40625 rel=0,0
+n93 p92 d189 TableCell @100,997 600x160 ov=212.40625x120 bl=116 ic=62.40625/212.40625 rel=0,0
 n94 p93 d191 Inline @120,1017 212.40625x15 ov=102x15 bl=11 ic=25.203125/102 rel=0,0
 n95 p94 d192 Inline @120,1017 -x- ic=25.203125/102
-n96 p93 d- Inline anon=InlineWrapper @120,1032 212.40625x75 ov=212.40625x75 bl=71 ic=57.609375/212.40625 rel=0,15
+n96 p93 d- Inline anon=InlineWrapper @120,1032 212.40625x90 ov=212.40625x90 bl=71 ic=57.609375/212.40625 rel=0,15
   line 0 y=11 items=1 glyphs=0 x=106.203125..106.203125
   line 1 y=26 items=1 glyphs=0 x=106.203125..106.203125
   line 2 y=30 items=13 glyphs=12 x=66.90625..145.5
@@ -288,24 +288,24 @@ n106 p96 d202 Inline @120,1032 -x- ic=0/0
 n107 p96 d203 Inline @120,1032 -x- ic=0/0
 n108 p96 d204 Inline @120,1032 -x- ic=0/0
 n109 p96 d205 Inline @120,1032 -x- ic=0/0
-n110 p93 d206 Inline @120,1107 212.40625x15 ov=62.40625x15 bl=11 ic=62.40625/62.40625 rel=0,90
-n111 p110 d207 Inline @120,1107 -x- ic=62.40625/62.40625
-n112 p2 d213 Table @0,1142 800x61 ov=800x61 ic=0/600 rel=0,1142
-n113 p112 d215 TableRowGroup @0,1142 800x61 ic=0/600 rel=0,0
-n114 p113 d216 TableRow @0,1142 800x61 ic=0/600 rel=0,0
-n115 p114 d218 TableCell @0,1142 800x61 ov=600x61 ic=0/600 rel=0,0
-n116 p115 d220 Block { establishes_new_context: false } @0,1142 600x61 ov=600x61 mt=0 mb=0 ic=0/600 rel=0,0
-n117 p116 d222 Table @0,1142 600x61 ov=600x61 ic=0/1974.0625 rel=0,0
-n118 p117 d224 TableRowGroup @0,1142 600x61 ic=124/1974.0625 rel=0,0
-n119 p118 d225 TableRow @0,1142 600x61 ic=124/1974.0625 rel=0,0
-n120 p119 d227 TableCell @0,1142 600x61 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
-n121 p120 d229 Inline @20,1162 1934.0625x21 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
-n122 p121 d230 Inline @20,1162 -x- ic=84/1934.0625
+n110 p93 d206 Inline @120,1122 212.40625x15 ov=62.40625x15 bl=11 ic=62.40625/62.40625 rel=0,105
+n111 p110 d207 Inline @120,1122 -x- ic=62.40625/62.40625
+n112 p2 d213 Table @0,1157 800x61 ov=800x61 ic=0/600 rel=0,1157
+n113 p112 d215 TableRowGroup @0,1157 800x61 ic=0/600 rel=0,0
+n114 p113 d216 TableRow @0,1157 800x61 ic=0/600 rel=0,0
+n115 p114 d218 TableCell @0,1157 800x61 ov=600x61 ic=0/600 rel=0,0
+n116 p115 d220 Block { establishes_new_context: false } @0,1157 600x61 ov=600x61 mt=0 mb=0 ic=0/600 rel=0,0
+n117 p116 d222 Table @0,1157 600x61 ov=600x61 ic=0/1974.0625 rel=0,0
+n118 p117 d224 TableRowGroup @0,1157 600x61 ic=124/1974.0625 rel=0,0
+n119 p118 d225 TableRow @0,1157 600x61 ic=124/1974.0625 rel=0,0
+n120 p119 d227 TableCell @0,1157 600x61 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
+n121 p120 d229 Inline @20,1177 1934.0625x21 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
+n122 p121 d230 Inline @20,1177 -x- ic=84/1934.0625
   dl0 Rect 0,0 800x600
   dl1 PushStackingContext 0,0 800x600
   dl2 HitTestArea 0,0 800x600
-  dl3 Rect 0,0 800x1203
-  dl4 HitTestArea 0,0 800x1203
+  dl3 Rect 0,0 800x1218
+  dl4 HitTestArea 0,0 800x1218
   dl5 PushClip 0,0 800x0
   dl6 PushScrollFrame 0,0 800x0 content=800x80
   dl7 HitTestArea 0,0 0x0
@@ -321,7 +321,7 @@ n122 p121 d230 Inline @20,1162 -x- ic=84/1934.0625
   dl17 HitTestArea 262,64.203125 276x16
   dl18 PopScrollFrame
   dl19 PopClip
-  dl20 HitTestArea 100,0 600x1142
+  dl20 HitTestArea 100,0 600x1157
   dl21 Rect 100,93 600x300
   dl22 Rect 100,393 600x333
   dl23 Rect 100,726 600x170
@@ -448,53 +448,53 @@ n122 p121 d230 Inline @20,1162 -x- ic=84/1934.0625
   dl144 HitTestArea 120,959 1897.5x15
   dl145 HitTestArea 2017.5,959 3.5625x15
   dl146 HitTestArea 2021.0625,959 33x15
-  dl147 HitTestArea 100,997 600x145
-  dl148 HitTestArea 100,997 600x145
-  dl149 HitTestArea 100,997 600x145
-  dl150 HitTestArea 100,997 600x145
+  dl147 HitTestArea 100,997 600x160
+  dl148 HitTestArea 100,997 600x160
+  dl149 HitTestArea 100,997 600x160
+  dl150 HitTestArea 100,997 600x160
   dl151 HitTestArea 120,1017 212.40625x15
   dl152 Text 108,1017 236.40625x15 glyphs=18 fs=12
   dl153 Underline 175.20313,1029.4375 102x1
   dl154 HitTestArea 175.20313,1018.40625 102x12
-  dl155 Text 108,1032 236.40625x86 glyphs=12 fs=12
-  dl156 Text 108,1032 236.40625x86 glyphs=42 fs=12
-  dl157 Text 108,1032 236.40625x86 glyphs=14 fs=12
-  dl158 Text 108,1032 236.40625x86 glyphs=1 fs=12
+  dl155 Text 108,1032 236.40625x90 glyphs=12 fs=12
+  dl156 Text 108,1032 236.40625x90 glyphs=42 fs=12
+  dl157 Text 108,1032 236.40625x90 glyphs=14 fs=12
+  dl158 Text 108,1032 236.40625x90 glyphs=1 fs=12
   dl159 HitTestArea 186.90625,1063.4063 78.59375x12
   dl160 HitTestArea 120,1078.4063 212.40625x12
   dl161 HitTestArea 184.20313,1093.4063 81x12
   dl162 HitTestArea 265.20313,1093.4063 3x12
   dl163 HitTestArea 120,1032 0x0
-  dl164 HitTestArea 120,1107 212.40625x15
-  dl165 Text 108,1107 236.40625x15 glyphs=11 fs=12
-  dl166 Underline 195,1119.4375 62.40625x1
-  dl167 HitTestArea 195,1108.4063 62.40625x12
-  dl168 Rect 0,1142 800x61
-  dl169 HitTestArea 0,1142 800x61
-  dl170 HitTestArea 0,1142 800x61
-  dl171 HitTestArea 0,1142 800x61
-  dl172 HitTestArea 0,1142 800x61
-  dl173 HitTestArea 0,1142 600x61
-  dl174 HitTestArea 0,1142 600x61
-  dl175 HitTestArea 0,1142 600x61
-  dl176 HitTestArea 0,1142 600x61
-  dl177 HitTestArea 0,1142 600x61
-  dl178 HitTestArea 20,1162 1934.0625x21
-  dl179 Text 5,1162 1964.0625x21 glyphs=290 fs=15
-  dl180 Text 5,1162 1964.0625x21 glyphs=1 fs=15
-  dl181 Text 5,1162 1964.0625x21 glyphs=5 fs=15
-  dl182 HitTestArea 20,1165 1897.5x15
-  dl183 HitTestArea 1917.5,1165 3.5625x15
-  dl184 HitTestArea 1921.0625,1165 33x15
+  dl164 HitTestArea 120,1122 212.40625x15
+  dl165 Text 108,1122 236.40625x15 glyphs=11 fs=12
+  dl166 Underline 195,1134.4375 62.40625x1
+  dl167 HitTestArea 195,1123.4063 62.40625x12
+  dl168 Rect 0,1157 800x61
+  dl169 HitTestArea 0,1157 800x61
+  dl170 HitTestArea 0,1157 800x61
+  dl171 HitTestArea 0,1157 800x61
+  dl172 HitTestArea 0,1157 800x61
+  dl173 HitTestArea 0,1157 600x61
+  dl174 HitTestArea 0,1157 600x61
+  dl175 HitTestArea 0,1157 600x61
+  dl176 HitTestArea 0,1157 600x61
+  dl177 HitTestArea 0,1157 600x61
+  dl178 HitTestArea 20,1177 1934.0625x21
+  dl179 Text 5,1177 1964.0625x21 glyphs=290 fs=15
+  dl180 Text 5,1177 1964.0625x21 glyphs=1 fs=15
+  dl181 Text 5,1177 1964.0625x21 glyphs=5 fs=15
+  dl182 HitTestArea 20,1180 1897.5x15
+  dl183 HitTestArea 1917.5,1180 3.5625x15
+  dl184 HitTestArea 1921.0625,1180 33x15
   dl185 PopStackingContext
 === mail_corpus/cerberus/cerberus-hybrid.html
 dom DomId { inner: 0 }
 n0 root d0 Block { establishes_new_context: true } @0,0 800x600 ov=800x600 bl=77 ic=96/3396.8125
-n1 p0 d1 Block { establishes_new_context: false } @0,0 800x600 ov=800x1781 mt=0 mb=0 bl=77 ic=96/3396.8125 rel=0,0
-n2 p1 d3 Block { establishes_new_context: false } @0,0 800x1781 ov=800x1781 mt=0 mb=0 bl=77 ic=96/3396.8125 rel=0,0
+n1 p0 d1 Block { establishes_new_context: false } @0,0 800x600 ov=800x1796 mt=0 mb=0 bl=77 ic=96/3396.8125 rel=0,0
+n2 p1 d3 Block { establishes_new_context: false } @0,0 800x1796 ov=800x1796 mt=0 mb=0 bl=77 ic=96/3396.8125 rel=0,0
 n3 p2 d5 Inline @0,0 800x0 ov=793.59375x80 bl=77 ic=96/3396.8125 rel=0,0
 n4 p3 d6 Inline @0,0 -x- ic=96/3396.8125
-n5 p2 d11 Block { establishes_new_context: false } @60,0 680x1720 ov=680x1720 mt=0 mb=0 ic=0/680 rel=60,0
+n5 p2 d11 Block { establishes_new_context: false } @60,0 680x1735 ov=680x1735 mt=0 mb=0 ic=0/680 rel=60,0
 n6 p5 d13 Table @60,0 680x1575 ov=680x1575 ic=0/1974.0625 rel=0,0
 n7 p6 d15 TableRowGroup @60,0 680x1575 ic=680/1974.0625 rel=0,0
 n8 p7 d16 TableRow @60,0 680x93 ic=200/200 rel=0,0
@@ -720,13 +720,13 @@ n215 p214 d428 TableRow @60,1504 1974.0625x71 ic=124/1974.0625 rel=0,0
 n216 p215 d430 TableCell @60,1504 1974.0625x71 ov=1934.0625x31 bl=15 ic=84/1934.0625 rel=0,0
 n217 p216 d432 Inline @80,1524 1934.0625x21 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
 n218 p217 d433 Inline @80,1524 -x- ic=84/1934.0625
-n219 p5 d441 Table @60,1575 680x145 ov=680x145 ic=0/252.40625 rel=0,1575
-n220 p219 d443 TableRowGroup @60,1575 680x145 ic=102.40625/252.40625 rel=0,0
-n221 p220 d444 TableRow @60,1575 680x145 ic=102.40625/252.40625 rel=0,0
-n222 p221 d446 TableCell @60,1575 680x145 ov=212.40625x105 bl=101 ic=62.40625/212.40625 rel=0,0
+n219 p5 d441 Table @60,1575 680x160 ov=680x160 ic=0/252.40625 rel=0,1575
+n220 p219 d443 TableRowGroup @60,1575 680x160 ic=102.40625/252.40625 rel=0,0
+n221 p220 d444 TableRow @60,1575 680x160 ic=102.40625/252.40625 rel=0,0
+n222 p221 d446 TableCell @60,1575 680x160 ov=212.40625x120 bl=116 ic=62.40625/212.40625 rel=0,0
 n223 p222 d448 Inline @80,1595 212.40625x15 ov=102x15 bl=11 ic=25.203125/102 rel=0,0
 n224 p223 d449 Inline @80,1595 -x- ic=25.203125/102
-n225 p222 d- Inline anon=InlineWrapper @80,1610 212.40625x75 ov=212.40625x75 bl=71 ic=57.609375/212.40625 rel=0,15
+n225 p222 d- Inline anon=InlineWrapper @80,1610 212.40625x90 ov=212.40625x90 bl=71 ic=57.609375/212.40625 rel=0,15
   line 0 y=11 items=1 glyphs=0 x=106.203125..106.203125
   line 1 y=26 items=1 glyphs=0 x=106.203125..106.203125
   line 2 y=30 items=13 glyphs=12 x=66.90625..145.5
@@ -746,24 +746,24 @@ n235 p225 d459 Inline @80,1610 -x- ic=0/0
 n236 p225 d460 Inline @80,1610 -x- ic=0/0
 n237 p225 d461 Inline @80,1610 -x- ic=0/0
 n238 p225 d462 Inline @80,1610 -x- ic=0/0
-n239 p222 d463 Inline @80,1685 212.40625x15 ov=62.40625x15 bl=11 ic=62.40625/62.40625 rel=0,90
-n240 p239 d464 Inline @80,1685 -x- ic=62.40625/62.40625
-n241 p2 d470 Table @0,1720 800x61 ov=800x61 ic=0/680 rel=0,1720
-n242 p241 d472 TableRowGroup @0,1720 800x61 ic=0/680 rel=0,0
-n243 p242 d473 TableRow @0,1720 800x61 ic=0/680 rel=0,0
-n244 p243 d475 TableCell @0,1720 800x61 ov=680x61 ic=0/680 rel=0,0
-n245 p244 d477 Block { establishes_new_context: false } @0,1720 680x61 ov=680x61 mt=0 mb=0 ic=0/680 rel=0,0
-n246 p245 d479 Table @0,1720 680x61 ov=680x61 ic=0/1974.0625 rel=0,0
-n247 p246 d481 TableRowGroup @0,1720 680x61 ic=124/1974.0625 rel=0,0
-n248 p247 d482 TableRow @0,1720 680x61 ic=124/1974.0625 rel=0,0
-n249 p248 d484 TableCell @0,1720 680x61 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
-n250 p249 d486 Inline @20,1740 1934.0625x21 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
-n251 p250 d487 Inline @20,1740 -x- ic=84/1934.0625
+n239 p222 d463 Inline @80,1700 212.40625x15 ov=62.40625x15 bl=11 ic=62.40625/62.40625 rel=0,105
+n240 p239 d464 Inline @80,1700 -x- ic=62.40625/62.40625
+n241 p2 d470 Table @0,1735 800x61 ov=800x61 ic=0/680 rel=0,1735
+n242 p241 d472 TableRowGroup @0,1735 800x61 ic=0/680 rel=0,0
+n243 p242 d473 TableRow @0,1735 800x61 ic=0/680 rel=0,0
+n244 p243 d475 TableCell @0,1735 800x61 ov=680x61 ic=0/680 rel=0,0
+n245 p244 d477 Block { establishes_new_context: false } @0,1735 680x61 ov=680x61 mt=0 mb=0 ic=0/680 rel=0,0
+n246 p245 d479 Table @0,1735 680x61 ov=680x61 ic=0/1974.0625 rel=0,0
+n247 p246 d481 TableRowGroup @0,1735 680x61 ic=124/1974.0625 rel=0,0
+n248 p247 d482 TableRow @0,1735 680x61 ic=124/1974.0625 rel=0,0
+n249 p248 d484 TableCell @0,1735 680x61 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
+n250 p249 d486 Inline @20,1755 1934.0625x21 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
+n251 p250 d487 Inline @20,1755 -x- ic=84/1934.0625
   dl0 Rect 0,0 800x600
   dl1 PushStackingContext 0,0 800x600
   dl2 HitTestArea 0,0 800x600
-  dl3 Rect 0,0 800x1781
-  dl4 HitTestArea 0,0 800x1781
+  dl3 Rect 0,0 800x1796
+  dl4 HitTestArea 0,0 800x1796
   dl5 PushClip 0,0 800x0
   dl6 PushScrollFrame 0,0 800x0 content=800x80
   dl7 HitTestArea 0,0 0x0
@@ -779,7 +779,7 @@ n251 p250 d487 Inline @20,1740 -x- ic=84/1934.0625
   dl17 HitTestArea 262,64.203125 276x16
   dl18 PopScrollFrame
   dl19 PopClip
-  dl20 HitTestArea 60,0 680x1720
+  dl20 HitTestArea 60,0 680x1735
   dl21 Rect 60,93 680x340
   dl22 Rect 60,433 680x259
   dl23 Rect 60,692 680x101
@@ -1045,50 +1045,50 @@ n251 p250 d487 Inline @20,1740 -x- ic=84/1934.0625
   dl283 HitTestArea 80,1527 1897.5x15
   dl284 HitTestArea 1977.5,1527 3.5625x15
   dl285 HitTestArea 1981.0625,1527 33x15
-  dl286 HitTestArea 60,1575 680x145
-  dl287 HitTestArea 60,1575 680x145
-  dl288 HitTestArea 60,1575 680x145
-  dl289 HitTestArea 60,1575 680x145
+  dl286 HitTestArea 60,1575 680x160
+  dl287 HitTestArea 60,1575 680x160
+  dl288 HitTestArea 60,1575 680x160
+  dl289 HitTestArea 60,1575 680x160
   dl290 HitTestArea 80,1595 212.40625x15
   dl291 Text 68,1595 236.40625x15 glyphs=18 fs=12
   dl292 Underline 135.20313,1607.4375 102x1
   dl293 HitTestArea 135.20313,1596.4063 102x12
-  dl294 Text 68,1610 236.40625x86 glyphs=12 fs=12
-  dl295 Text 68,1610 236.40625x86 glyphs=42 fs=12
-  dl296 Text 68,1610 236.40625x86 glyphs=14 fs=12
-  dl297 Text 68,1610 236.40625x86 glyphs=1 fs=12
+  dl294 Text 68,1610 236.40625x90 glyphs=12 fs=12
+  dl295 Text 68,1610 236.40625x90 glyphs=42 fs=12
+  dl296 Text 68,1610 236.40625x90 glyphs=14 fs=12
+  dl297 Text 68,1610 236.40625x90 glyphs=1 fs=12
   dl298 HitTestArea 146.90625,1641.4063 78.59375x12
   dl299 HitTestArea 80,1656.4063 212.40625x12
   dl300 HitTestArea 144.20313,1671.4063 81x12
   dl301 HitTestArea 225.20313,1671.4063 3x12
   dl302 HitTestArea 80,1610 0x0
-  dl303 HitTestArea 80,1685 212.40625x15
-  dl304 Text 68,1685 236.40625x15 glyphs=11 fs=12
-  dl305 Underline 155,1697.4375 62.40625x1
-  dl306 HitTestArea 155,1686.4063 62.40625x12
-  dl307 Rect 0,1720 800x61
-  dl308 HitTestArea 0,1720 800x61
-  dl309 HitTestArea 0,1720 800x61
-  dl310 HitTestArea 0,1720 800x61
-  dl311 HitTestArea 0,1720 800x61
-  dl312 HitTestArea 0,1720 680x61
-  dl313 HitTestArea 0,1720 680x61
-  dl314 HitTestArea 0,1720 680x61
-  dl315 HitTestArea 0,1720 680x61
-  dl316 HitTestArea 0,1720 680x61
-  dl317 HitTestArea 20,1740 1934.0625x21
-  dl318 Text 5,1740 1964.0625x21 glyphs=290 fs=15
-  dl319 Text 5,1740 1964.0625x21 glyphs=1 fs=15
-  dl320 Text 5,1740 1964.0625x21 glyphs=5 fs=15
-  dl321 HitTestArea 20,1743 1897.5x15
-  dl322 HitTestArea 1917.5,1743 3.5625x15
-  dl323 HitTestArea 1921.0625,1743 33x15
+  dl303 HitTestArea 80,1700 212.40625x15
+  dl304 Text 68,1700 236.40625x15 glyphs=11 fs=12
+  dl305 Underline 155,1712.4375 62.40625x1
+  dl306 HitTestArea 155,1701.4063 62.40625x12
+  dl307 Rect 0,1735 800x61
+  dl308 HitTestArea 0,1735 800x61
+  dl309 HitTestArea 0,1735 800x61
+  dl310 HitTestArea 0,1735 800x61
+  dl311 HitTestArea 0,1735 800x61
+  dl312 HitTestArea 0,1735 680x61
+  dl313 HitTestArea 0,1735 680x61
+  dl314 HitTestArea 0,1735 680x61
+  dl315 HitTestArea 0,1735 680x61
+  dl316 HitTestArea 0,1735 680x61
+  dl317 HitTestArea 20,1755 1934.0625x21
+  dl318 Text 5,1755 1964.0625x21 glyphs=290 fs=15
+  dl319 Text 5,1755 1964.0625x21 glyphs=1 fs=15
+  dl320 Text 5,1755 1964.0625x21 glyphs=5 fs=15
+  dl321 HitTestArea 20,1758 1897.5x15
+  dl322 HitTestArea 1917.5,1758 3.5625x15
+  dl323 HitTestArea 1921.0625,1758 33x15
   dl324 PopStackingContext
 === mail_corpus/cerberus/cerberus-responsive.html
 dom DomId { inner: 0 }
 n0 root d0 Block { establishes_new_context: true } @0,0 800x600 ov=800x600 bl=77 ic=600/3396.8125
-n1 p0 d1 Block { establishes_new_context: false } @0,0 800x600 ov=800x1812 mt=0 mb=0 bl=77 ic=600/3396.8125 rel=0,0
-n2 p1 d3 Block { establishes_new_context: false } @0,0 800x1812 ov=800x1812 mt=0 mb=0 bl=77 ic=600/3396.8125 rel=0,0
+n1 p0 d1 Block { establishes_new_context: false } @0,0 800x600 ov=800x1827 mt=0 mb=0 bl=77 ic=600/3396.8125 rel=0,0
+n2 p1 d3 Block { establishes_new_context: false } @0,0 800x1827 ov=800x1827 mt=0 mb=0 bl=77 ic=600/3396.8125 rel=0,0
 n3 p2 d5 Inline @0,0 800x0 ov=793.59375x80 bl=77 ic=96/3396.8125 rel=0,0
 n4 p3 d6 Inline @0,0 -x- ic=96/3396.8125
 n5 p2 d11 Table @100,0 600x1606 ov=600x1606 ic=600/600 rel=100,0
@@ -1283,13 +1283,13 @@ n185 p184 d384 TableRow @100,1545 1974.0625x61 ic=124/1974.0625 rel=0,0
 n186 p185 d386 TableCell @100,1545 1974.0625x61 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
 n187 p186 d388 Inline @120,1565 1934.0625x21 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
 n188 p187 d389 Inline @120,1565 -x- ic=84/1934.0625
-n189 p2 d397 Table @100,1606 600x145 ov=600x145 ic=600/600 rel=100,1606
-n190 p189 d399 TableRowGroup @100,1606 600x145 ic=102.40625/252.40625 rel=0,0
-n191 p190 d400 TableRow @100,1606 600x145 ic=102.40625/252.40625 rel=0,0
-n192 p191 d402 TableCell @100,1606 600x145 ov=212.40625x105 bl=101 ic=62.40625/212.40625 rel=0,0
+n189 p2 d397 Table @100,1606 600x160 ov=600x160 ic=600/600 rel=100,1606
+n190 p189 d399 TableRowGroup @100,1606 600x160 ic=102.40625/252.40625 rel=0,0
+n191 p190 d400 TableRow @100,1606 600x160 ic=102.40625/252.40625 rel=0,0
+n192 p191 d402 TableCell @100,1606 600x160 ov=212.40625x120 bl=116 ic=62.40625/212.40625 rel=0,0
 n193 p192 d404 Inline @120,1626 212.40625x15 ov=102x15 bl=11 ic=25.203125/102 rel=0,0
 n194 p193 d405 Inline @120,1626 -x- ic=25.203125/102
-n195 p192 d- Inline anon=InlineWrapper @120,1641 212.40625x75 ov=212.40625x75 bl=71 ic=57.609375/212.40625 rel=0,15
+n195 p192 d- Inline anon=InlineWrapper @120,1641 212.40625x90 ov=212.40625x90 bl=71 ic=57.609375/212.40625 rel=0,15
   line 0 y=11 items=1 glyphs=0 x=106.203125..106.203125
   line 1 y=26 items=1 glyphs=0 x=106.203125..106.203125
   line 2 y=30 items=13 glyphs=12 x=66.90625..145.5
@@ -1309,24 +1309,24 @@ n205 p195 d415 Inline @120,1641 -x- ic=0/0
 n206 p195 d416 Inline @120,1641 -x- ic=0/0
 n207 p195 d417 Inline @120,1641 -x- ic=0/0
 n208 p195 d418 Inline @120,1641 -x- ic=0/0
-n209 p192 d419 Inline @120,1716 212.40625x15 ov=62.40625x15 bl=11 ic=62.40625/62.40625 rel=0,90
-n210 p209 d420 Inline @120,1716 -x- ic=62.40625/62.40625
-n211 p2 d425 Table @0,1751 800x61 ov=800x61 ic=0/600 rel=0,1751
-n212 p211 d427 TableRowGroup @0,1751 800x61 ic=0/600 rel=0,0
-n213 p212 d428 TableRow @0,1751 800x61 ic=0/600 rel=0,0
-n214 p213 d430 TableCell @0,1751 800x61 ov=600x61 ic=0/600 rel=0,0
-n215 p214 d432 Block { establishes_new_context: false } @0,1751 600x61 ov=600x61 mt=0 mb=0 ic=0/600 rel=0,0
-n216 p215 d434 Table @0,1751 600x61 ov=600x61 ic=0/1974.0625 rel=0,0
-n217 p216 d436 TableRowGroup @0,1751 600x61 ic=124/1974.0625 rel=0,0
-n218 p217 d437 TableRow @0,1751 600x61 ic=124/1974.0625 rel=0,0
-n219 p218 d439 TableCell @0,1751 600x61 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
-n220 p219 d441 Inline @20,1771 1934.0625x21 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
-n221 p220 d442 Inline @20,1771 -x- ic=84/1934.0625
+n209 p192 d419 Inline @120,1731 212.40625x15 ov=62.40625x15 bl=11 ic=62.40625/62.40625 rel=0,105
+n210 p209 d420 Inline @120,1731 -x- ic=62.40625/62.40625
+n211 p2 d425 Table @0,1766 800x61 ov=800x61 ic=0/600 rel=0,1766
+n212 p211 d427 TableRowGroup @0,1766 800x61 ic=0/600 rel=0,0
+n213 p212 d428 TableRow @0,1766 800x61 ic=0/600 rel=0,0
+n214 p213 d430 TableCell @0,1766 800x61 ov=600x61 ic=0/600 rel=0,0
+n215 p214 d432 Block { establishes_new_context: false } @0,1766 600x61 ov=600x61 mt=0 mb=0 ic=0/600 rel=0,0
+n216 p215 d434 Table @0,1766 600x61 ov=600x61 ic=0/1974.0625 rel=0,0
+n217 p216 d436 TableRowGroup @0,1766 600x61 ic=124/1974.0625 rel=0,0
+n218 p217 d437 TableRow @0,1766 600x61 ic=124/1974.0625 rel=0,0
+n219 p218 d439 TableCell @0,1766 600x61 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
+n220 p219 d441 Inline @20,1786 1934.0625x21 ov=1934.0625x21 bl=15 ic=84/1934.0625 rel=0,0
+n221 p220 d442 Inline @20,1786 -x- ic=84/1934.0625
   dl0 Rect 0,0 800x600
   dl1 PushStackingContext 0,0 800x600
   dl2 HitTestArea 0,0 800x600
-  dl3 Rect 0,0 800x1812
-  dl4 HitTestArea 0,0 800x1812
+  dl3 Rect 0,0 800x1827
+  dl4 HitTestArea 0,0 800x1827
   dl5 PushClip 0,0 800x0
   dl6 PushScrollFrame 0,0 800x0 content=800x80
   dl7 HitTestArea 0,0 0x0
@@ -1577,44 +1577,44 @@ n221 p220 d442 Inline @20,1771 -x- ic=84/1934.0625
   dl252 HitTestArea 120,1568 1897.5x15
   dl253 HitTestArea 2017.5,1568 3.5625x15
   dl254 HitTestArea 2021.0625,1568 33x15
-  dl255 HitTestArea 100,1606 600x145
-  dl256 HitTestArea 100,1606 600x145
-  dl257 HitTestArea 100,1606 600x145
-  dl258 HitTestArea 100,1606 600x145
+  dl255 HitTestArea 100,1606 600x160
+  dl256 HitTestArea 100,1606 600x160
+  dl257 HitTestArea 100,1606 600x160
+  dl258 HitTestArea 100,1606 600x160
   dl259 HitTestArea 120,1626 212.40625x15
   dl260 Text 108,1626 236.40625x15 glyphs=18 fs=12
   dl261 Underline 175.20313,1638.4375 102x1
   dl262 HitTestArea 175.20313,1627.4063 102x12
-  dl263 Text 108,1641 236.40625x86 glyphs=12 fs=12
-  dl264 Text 108,1641 236.40625x86 glyphs=42 fs=12
-  dl265 Text 108,1641 236.40625x86 glyphs=14 fs=12
-  dl266 Text 108,1641 236.40625x86 glyphs=1 fs=12
+  dl263 Text 108,1641 236.40625x90 glyphs=12 fs=12
+  dl264 Text 108,1641 236.40625x90 glyphs=42 fs=12
+  dl265 Text 108,1641 236.40625x90 glyphs=14 fs=12
+  dl266 Text 108,1641 236.40625x90 glyphs=1 fs=12
   dl267 HitTestArea 186.90625,1672.4063 78.59375x12
   dl268 HitTestArea 120,1687.4063 212.40625x12
   dl269 HitTestArea 184.20313,1702.4063 81x12
   dl270 HitTestArea 265.20313,1702.4063 3x12
   dl271 HitTestArea 120,1641 0x0
-  dl272 HitTestArea 120,1716 212.40625x15
-  dl273 Text 108,1716 236.40625x15 glyphs=11 fs=12
-  dl274 Underline 195,1728.4375 62.40625x1
-  dl275 HitTestArea 195,1717.4063 62.40625x12
-  dl276 Rect 0,1751 800x61
-  dl277 HitTestArea 0,1751 800x61
-  dl278 HitTestArea 0,1751 800x61
-  dl279 HitTestArea 0,1751 800x61
-  dl280 HitTestArea 0,1751 800x61
-  dl281 HitTestArea 0,1751 600x61
-  dl282 HitTestArea 0,1751 600x61
-  dl283 HitTestArea 0,1751 600x61
-  dl284 HitTestArea 0,1751 600x61
-  dl285 HitTestArea 0,1751 600x61
-  dl286 HitTestArea 20,1771 1934.0625x21
-  dl287 Text 5,1771 1964.0625x21 glyphs=290 fs=15
-  dl288 Text 5,1771 1964.0625x21 glyphs=1 fs=15
-  dl289 Text 5,1771 1964.0625x21 glyphs=5 fs=15
-  dl290 HitTestArea 20,1774 1897.5x15
-  dl291 HitTestArea 1917.5,1774 3.5625x15
-  dl292 HitTestArea 1921.0625,1774 33x15
+  dl272 HitTestArea 120,1731 212.40625x15
+  dl273 Text 108,1731 236.40625x15 glyphs=11 fs=12
+  dl274 Underline 195,1743.4375 62.40625x1
+  dl275 HitTestArea 195,1732.4063 62.40625x12
+  dl276 Rect 0,1766 800x61
+  dl277 HitTestArea 0,1766 800x61
+  dl278 HitTestArea 0,1766 800x61
+  dl279 HitTestArea 0,1766 800x61
+  dl280 HitTestArea 0,1766 800x61
+  dl281 HitTestArea 0,1766 600x61
+  dl282 HitTestArea 0,1766 600x61
+  dl283 HitTestArea 0,1766 600x61
+  dl284 HitTestArea 0,1766 600x61
+  dl285 HitTestArea 0,1766 600x61
+  dl286 HitTestArea 20,1786 1934.0625x21
+  dl287 Text 5,1786 1964.0625x21 glyphs=290 fs=15
+  dl288 Text 5,1786 1964.0625x21 glyphs=1 fs=15
+  dl289 Text 5,1786 1964.0625x21 glyphs=5 fs=15
+  dl290 HitTestArea 20,1789 1897.5x15
+  dl291 HitTestArea 1917.5,1789 3.5625x15
+  dl292 HitTestArea 1921.0625,1789 33x15
   dl293 PopStackingContext
 === mail_corpus/exploration/01_newsletter.html
 dom DomId { inner: 0 }

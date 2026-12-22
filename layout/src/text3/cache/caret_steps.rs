@@ -5,7 +5,7 @@
 //! and an empty run for the line behind it. A stretch of runs between two such breaks is a
 //! *paragraph* here.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azul_core::{
     events::SelectionStep,
@@ -56,6 +56,67 @@ impl Paragraph {
                 start_byte_in_run: 0,
             },
             affinity: CursorAffinity::Leading,
+        })
+    }
+}
+
+/// Where the lines of a text stand, read in one walk over its items: a text of thousands of lines
+/// asks this for every line without a character at each click.
+struct LinePlaces {
+    /// The top and the height of every line with text.
+    with_text: BTreeMap<usize, (f32, f32)>,
+    /// The run of every line break, in the order of the text, and the line that begins behind the
+    /// breaks up to it.
+    behind_break: Vec<(u32, usize)>,
+}
+
+impl LinePlaces {
+    fn of(layout: &UnifiedLayout) -> Self {
+        let mut with_text = BTreeMap::new();
+        for (item, _) in layout.clusters() {
+            let (top, height) = with_text.entry(item.line_index).or_insert((f32::INFINITY, 0.0_f32));
+            *top = top.min(item.position.y);
+            *height = height.max(item.item.bounds().height);
+        }
+        let mut behind_break: Vec<(u32, usize)> = layout
+            .items
+            .iter()
+            .filter_map(|item| match &item.item {
+                ShapedItem::Break { source, .. } => Some((source.run_index, item.line_index + 1)),
+                _ => None,
+            })
+            .collect();
+        behind_break.sort_unstable();
+        let mut furthest = 0;
+        for (_, line) in &mut behind_break {
+            furthest = furthest.max(*line);
+            *line = furthest;
+        }
+        Self { with_text, behind_break }
+    }
+
+    /// The place of the line without a character that `run` is: at the start of its line, counted from
+    /// the nearest line with text (all lines of such a text have one style).
+    fn of_blank_line(&self, run: u32) -> Option<LogicalRect> {
+        let before = self.behind_break.partition_point(|(at, _)| *at < run);
+        let line = before.checked_sub(1).map_or(0, |at| self.behind_break[at].1);
+        let above = self.with_text.range(..=line).next_back();
+        let below = self.with_text.range(line..).next();
+        let (near, (top, height)) = match (above, below) {
+            (Some(above), Some(below)) if below.0 - line < line - above.0 => below,
+            (above, below) => above.or(below)?,
+        };
+        if *height <= 0.0 {
+            return None;
+        }
+        #[allow(clippy::cast_precision_loss)] // line counts are small
+        let away = near.abs_diff(line) as f32 * height;
+        Some(LogicalRect {
+            origin: LogicalPosition {
+                x: 0.0,
+                y: if line > *near { top + away } else { top - away },
+            },
+            size: LogicalSize { width: 1.0, height: *height },
         })
     }
 }
@@ -232,27 +293,42 @@ impl UnifiedLayout {
         if blank.is_empty() {
             return None;
         }
+        let (all, _) = self.paragraphs(0);
+        if all.len() < 2 {
+            return None;
+        }
+        // The paragraphs in which something is drawn (`holds_something`), all in one walk.
+        let mut held = vec![false; all.len()];
+        for item in self.items.iter().filter(|item| !matches!(&item.item, ShapedItem::Break { .. })) {
+            let Some(run) = item_source_run(&item.item) else {
+                continue;
+            };
+            let at = all.partition_point(|paragraph| paragraph.end <= run);
+            if all.get(at).is_some_and(|paragraph| paragraph.first <= run) {
+                held[at] = true;
+            }
+        }
+        let places = LinePlaces::of(self);
         let away = |top: f32, height: f32| distance_outside(point.y, top, height);
-        let (distance, caret) = self
-            .paragraphs(0)
-            .0
-            .into_iter()
-            .filter(|paragraph| !self.holds_something(*paragraph))
-            .filter_map(|paragraph| {
+        let (distance, caret) = all
+            .iter()
+            .zip(&held)
+            .filter(|(_, held)| !**held)
+            .filter_map(|(paragraph, _)| {
                 let caret = paragraph.empty_caret(blank)?;
-                let rect = self.blank_line_rect(&caret)?;
+                let rect = places.of_blank_line(caret.cluster_id.source_run)?;
                 Some((away(rect.origin.y, rect.size.height), caret))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))?;
-        let text = self
-            .clusters()
-            .map(|(item, _)| away(item.position.y, item.item.bounds().height))
+        let text = places
+            .with_text
+            .values()
+            .map(|(top, height)| away(*top, *height))
             .min_by(f32::total_cmp)?;
         (distance < text).then_some(caret)
     }
 
-    /// Where the caret of a line without a character stands: at the start of its line, whose place
-    /// comes from the nearest line with text (all lines of such a text have one style). The layout makes
+    /// Where the caret of a line without a character stands ([`LinePlaces::of_blank_line`]). The layout makes
     /// no line box for it - CSS removes an empty one, and a `pre` text nobody edits must not grow.
     pub(super) fn blank_line_rect(&self, cursor: &TextCursor) -> Option<LogicalRect> {
         let run = cursor.cluster_id.source_run;
@@ -261,38 +337,7 @@ impl UnifiedLayout {
         if all.len() < 2 || !self.clusters_of(paragraph).is_empty() {
             return None;
         }
-        let line = self
-            .items
-            .iter()
-            .filter_map(|item| match &item.item {
-                ShapedItem::Break { source, .. } if source.run_index < run => Some(item.line_index + 1),
-                _ => None,
-            })
-            .max()
-            .unwrap_or(0);
-        let near = self
-            .clusters()
-            .map(|(item, _)| (item.line_index.abs_diff(line), item))
-            .min_by_key(|(lines, _)| *lines)?
-            .1
-            .line_index;
-        let (mut top, mut height) = (f32::INFINITY, 0.0_f32);
-        for (item, _) in self.clusters().filter(|(item, _)| item.line_index == near) {
-            top = top.min(item.position.y);
-            height = height.max(item.item.bounds().height);
-        }
-        if height <= 0.0 {
-            return None;
-        }
-        #[allow(clippy::cast_precision_loss)] // line counts are small
-        let lines = near.abs_diff(line) as f32 * height;
-        Some(LogicalRect {
-            origin: LogicalPosition {
-                x: 0.0,
-                y: if line > near { top + lines } else { top - lines },
-            },
-            size: LogicalSize { width: 1.0, height },
-        })
+        LinePlaces::of(self).of_blank_line(run)
     }
 
     /// The line of a text that has nothing but line breaks where `cursor` stands: 0 for the first.
@@ -468,3 +513,7 @@ impl UnifiedLayout {
             .unwrap_or(stepped)
     }
 }
+
+#[cfg(test)]
+#[path = "caret_steps_test.rs"]
+mod caret_steps_test;

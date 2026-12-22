@@ -18894,8 +18894,9 @@ impl LayoutWindow {
             node: NodeHierarchyItemId::from_crate_internal(Some(pending.text_node_id)),
         };
         let seed_target = self.text_target_at_node(seed_node);
-        // The caret goes to the end of the text: Trailing on the last cluster.
-        let last_cluster = seed_target.as_ref().and_then(super::text_block::TextTarget::last_cluster_caret);
+        // The caret goes to the end of the text: on its last line when that has no character, or
+        // Trailing on the last cluster.
+        let last_cluster = seed_target.as_ref().and_then(super::text_block::TextTarget::last_caret);
         // No layout for this node YET (the node is not in the layout tree at
         // all) is not the same as "the node has no clusters": seeding cluster
         // (0,0) there produces a caret at the start of a text nobody has

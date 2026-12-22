@@ -417,6 +417,13 @@ fn select_all_and_the_ends_of_a_text_hold_its_empty_first_and_last_line() {
     }
 }
 
+/// A field that gets the focus from Tab or from the app has its caret behind the last Enter of its text.
+#[test]
+fn a_field_with_the_focus_has_its_caret_on_its_empty_last_line() {
+    assert_eq!(leaves("Dear\n", &["'x"]), "Dear\nx");
+    assert_eq!(leaves("Dear", &["'x"]), "Dearx");
+}
+
 /// The caret on a first line without a character is painted, and on the ones behind it at their height.
 #[test]
 fn the_caret_is_painted_on_an_empty_first_line() {
