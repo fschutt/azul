@@ -90,6 +90,22 @@
         "equals": "offboard"
       },
       {
+        "op": "assert_exists",
+        "selector": "#workspace-access-keys-all-yes"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-keys-all-no"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-key-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-key-1-no"
+      },
+      {
         "op": "print",
         "text": "SHOT Remove Ben: who takes over, what ends where, keys he may have made for others, what is to do by hand"
       },
@@ -244,6 +260,22 @@
         "op": "assert_response",
         "path": "result.sheet",
         "equals": "access-lost"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-keys-all-yes"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-keys-all-no"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-key-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-key-1-no"
       },
       {
         "op": "print",

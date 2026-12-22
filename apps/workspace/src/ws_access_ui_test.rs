@@ -46,6 +46,38 @@ fn the_removal_waits_for_the_looks_and_a_successor() {
 }
 
 #[test]
+fn the_deploy_keys_of_a_person_need_a_yes_or_a_no_before_anything_goes_on() {
+    let _words = crate::l10n::in_english();
+    for name in ["sheet-offboard", "sheet-access-lost"] {
+        let mut ws = window(name);
+        let ben = ws.groups_ui.person.clone().expect("a person");
+        for id in ["workspace-access-keys-all-yes", "workspace-access-keys-all-no", "workspace-access-key-0", "workspace-access-key-1-no"] {
+            assert!(has_id(&open(&ws), id), "{name}: {id}");
+        }
+        assert!(ws.access_ui.decided.iter().all(|item| item.kind != RefKind::DeployKey), "{name}: nothing is chosen beforehand");
+        assert!(!format!("{:?}", open(&ws)).contains("Deploy keys: "), "{name}: and nothing says that they end");
+        let press = crate::ws_e2e::press;
+        let go_on = |ws: &mut Ws| press(ws, if name == "sheet-offboard" { act(PeopleAct::Offboard(ben.clone())) } else { go(AccessAct::Lost { address: ben.clone(), device: "Laptop".to_string() }) });
+        let jobs = |ws: &Ws| ws.workspace.access.jobs.len();
+        let choose = |ws: &mut Ws, item: Ref, stay: bool| press(ws, go(AccessAct::Choose { items: vec![item], stay }));
+        let key = |digits: &str| Ref::new(RefKind::DeployKey, digits.repeat(32), "");
+        choose(&mut ws, Ref::new(RefKind::AppPassword, "c/2", ""), false);
+        let before = jobs(&ws);
+        go_on(&mut ws);
+        assert_eq!((jobs(&ws), ws.workspace.person(&ben).is_some()), (before, true), "{name}: without an answer nothing goes on");
+        choose(&mut ws, key("3c"), true);
+        go_on(&mut ws);
+        assert_eq!(jobs(&ws), before, "{name}: one of two is no answer for both");
+        choose(&mut ws, key("a7"), false);
+        go_on(&mut ws);
+        assert_eq!(jobs(&ws), before + 1, "{name}: {:?}", ws.notice);
+        let steps = &ws.workspace.access.jobs.last().expect("a job").steps;
+        let replaced: Vec<&str> = steps.iter().filter_map(|step| if let Work::Take { place: Place::DeployKeys { .. }, items, .. } = &step.work { Some(items) } else { None }).flatten().map(|item| item.id.as_str()).collect();
+        assert_eq!(replaced, ["a7".repeat(32)], "{name}: the one with a no stays");
+    }
+}
+
+#[test]
 fn a_server_that_was_off_stays_on_the_people_page() {
     let _words = crate::l10n::in_english();
     let ws = window("access-open");

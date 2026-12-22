@@ -114,7 +114,9 @@ fn row(id: &str, mark: Dom, title: &str, below: &[String], end: Vec<Dom>) -> Dom
 /// The rows of a plan: what goes by itself, then what a person has to do.
 fn plan_rows(ws: &Ws, app: &RefAny, plan: &Plan) -> Vec<Dom> {
     let mut rows = Vec::new();
-    let (hand, own): (Vec<&Work>, Vec<&Work>) = plan.steps.iter().partition(|w| matches!(w, Work::Hand(_)));
+    // the deploy keys have their question below: a row up here would say that it is decided
+    let asked = |w: &&Work| matches!(w, Work::Take { place: Place::DeployKeys { .. }, .. });
+    let (hand, own): (Vec<&Work>, Vec<&Work>) = plan.steps.iter().filter(|w| !asked(w)).partition(|w| matches!(w, Work::Hand(_)));
     if !own.is_empty() {
         rows.push(heading(&t("azworkspace-access-plan-goes")));
     }

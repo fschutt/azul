@@ -142,6 +142,11 @@ fn access(ws: &mut Ws) {
     ws.workspace.access.day = ws.today();
     // a place somebody is known to be at is one of the places
     let _ = ws.workspace.access.assign(&Place::Pages, bens_pages(), &ben, "Laptop", "", NOW);
+    // no device: which one has a copy of a deploy key is on no list
+    let site = Place::DeployKeys { host: "www.example.org".to_string(), network: "main".to_string() };
+    for key in bens_keys() {
+        let _ = ws.workspace.access.assign(&site, key, &ben, "", "", NOW);
+    }
     let world = sample_systems(ws);
     let places = crate::ws_access::all_places(ws);
     for (at, place) in places.iter().filter(|p| matches!(p, Place::Shell { .. })).enumerate() {
