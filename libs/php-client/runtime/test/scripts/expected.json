@@ -138,6 +138,9 @@
   "ip-net": "3232235777192.168.1.1000000000000000000000000000000012001:db8::ff00:42:8329false127.0.0.1",
   "getopt-misc": "-1lt\nWarning: php_strip_whitespace(/tmp/none): Failed to open stream: No such file or directory in /app/t.php on line 1\n2C00noinifloatid",
   "highlight": "<pre><code style=\"color: #000000\"><span style=\"color: #0000BB\">&lt;?php </span><span style=\"color: #007700\">echo </span><span style=\"color: #DD0000\">\"a\"</span><span style=\"color: #007700\">; </span><span style=\"color: #FF8000\">// c</span></code></pre>u4.3.38gc",
-  "big-strings": "300000055a95d24c5e52ee25a245028a176896158482999993300000400000017423536199100000999994999950000588889"
+  "big-strings": "300000055a95d24c5e52ee25a245028a176896158482999993300000400000017423536199100000999994999950000588889",
+  "lengths-beyond-32-bits": "\nFatal error: Uncaught ValueError: mb_str_split(): Argument #2 ($length) is too large in /app/t.php:1\nStack trace:\n#0 /app/t.php(1): mb_str_split('ab', 4294967297)\n#1 {main}\n  thrown in /app/t.php on line 1\n",
+  "too-long": "exhausted",
+  "too-long-array": "exhausted"
  }
 }

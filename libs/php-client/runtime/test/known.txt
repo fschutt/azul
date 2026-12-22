@@ -2,6 +2,9 @@ What is red, and what was run. 22 December 2026, php.wasm 3c8396031c93ffd4 (two 
 
 scripts/ (141 small scripts against the native PHP 8.3.38 with the same extensions): all equal in Node 26, in both ways of waiting.
 
+browser.mjs, headless Chromium 159 and Firefox 162, each suite in a page, a worker and a service worker, and in a worker without JSPI: scripts, crash, many
+(300 requests), streams and wordpress are good in both.
+
 PHP's own tests (*.phpt; run by hand, the runner is not in this repository), build before the last change of Zend/zend_alloc.c: 10,102 pass, 896 do not
 apply. The run was ended in ext/simplexml/tests/oom_array_cast.phpt, which took more than ten minutes near the memory limit; that change is meant
 for it and it was not run again. Not run: the rest of simplexml, xmlreader, xmlwriter, libxml, session, filter, tokenizer, zlib, reflection,
