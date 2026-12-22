@@ -181,7 +181,7 @@ fn load(path: &Path) -> Result<Option<Book>, Refusal> {
     Book::of_bytes(&bytes).map(Some)
 }
 
-fn write(path: &Path, bytes: &[u8]) -> Result<(), Refusal> {
+pub(super) fn write(path: &Path, bytes: &[u8]) -> Result<(), Refusal> {
     let written = (|| {
         let fresh = path.with_extension("new");
         let mut options = fs::OpenOptions::new();
@@ -351,8 +351,8 @@ impl Shelf {
         self.turn
     }
 
-    /// What was damaged and put aside since the last time this was asked. What was in it can come back from the other servers when they
-    /// are asked for everything again.
+    /// What was damaged and put aside since the last time this was asked. What the others counted in it comes back when they
+    /// are asked for everything again; what this server counted in it is gone, because nobody is believed about another one.
     pub fn take_notes(&mut self) -> Vec<Refusal> {
         std::mem::take(&mut self.notes)
     }
@@ -380,7 +380,7 @@ impl Shelf {
         Ok(())
     }
 
-    /// The book of a file. A damaged one is put aside, and the folder gets a new id. One of a later version is an error and stays.
+    /// The book of a file. A damaged one is put aside, and the folder gets a new id, so that the others ask for all of it again. One of a later version is an error and stays.
     fn load(&mut self, file: File) -> Result<Book, Refusal> {
         match load(&self.dir.join(file.name())) {
             Err(why @ (Refusal::FileBroken(_) | Refusal::FileTooBig { .. })) => {

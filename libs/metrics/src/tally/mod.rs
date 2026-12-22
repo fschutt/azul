@@ -10,8 +10,10 @@
 //! | [`cell`] | what one server counted in one hour or one day, and how two copies of it become one |
 //! | [`book`] | many cells as bytes: the file, and what one server sends another |
 //! | [`shelf`] | the folder: a file for each day, later one for each month, and what changed since a server asked last |
+//! | [`exchange`] | how servers hand each other their folders, over any connection that carries a question and an answer |
 //! | [`fold`] | cells of several servers and days as one row |
 //! | [`view`] | the rows of a graph, as JSON and CSV; an hour nobody counted is a gap and no zero |
+//! | [`jobs`] | the jobs of build machines: which cost most, each week of a repository, what got slower |
 //!
 //! Two kinds of putting together must not be mixed up:
 //!
@@ -22,8 +24,10 @@
 pub mod book;
 pub mod cell;
 pub mod count;
+pub mod exchange;
 pub mod fold;
 pub mod hist;
+pub mod jobs;
 pub mod shelf;
 pub mod sketch;
 pub mod top;
@@ -42,9 +46,13 @@ mod cell_test;
 #[cfg(test)]
 mod claims_test;
 #[cfg(test)]
+mod exchange_test;
+#[cfg(test)]
 mod fold_test;
 #[cfg(test)]
 mod hist_test;
+#[cfg(test)]
+mod jobs_test;
 #[cfg(test)]
 mod shelf_test;
 #[cfg(test)]
