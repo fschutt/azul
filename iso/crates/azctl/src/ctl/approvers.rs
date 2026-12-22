@@ -27,6 +27,7 @@ use azlin_pair::pair::{MacCheck, MacPairing, PairedPhone};
 use azlin_pair::{DeviceInfo, DeviceRecord, PairError, Platform, Secret32};
 use azlin_proto::approval::{self, Approver, ApproverSet, ListRow};
 use azlin_proto::args;
+use azlin_proto::image::ImageManifest;
 use serde::{Deserialize, Serialize};
 
 use super::control::Ctl;
@@ -88,6 +89,9 @@ pub struct PairedView {
 /// `approvers`: the current list, the paired phones, this computer.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApproversDoc {
+    /// The current list as a release build names it (`AZLIN_APPROVERS_ANCHOR`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
     /// The newest list the chain reaches from the genesis under this azctl's release keys; none
     /// before the genesis.
     pub current: Option<ListView>,
@@ -439,7 +443,42 @@ pub fn current(rows: &[ListRow], keys: &[String]) -> Result<Option<ApproverSet>,
     if rows.is_empty() {
         return Ok(None);
     }
-    approval::walk_chain(None, rows, keys, 0).map(Some)
+    approval::walk_chain(None, &super::release::approver_anchors(), rows, keys, 0).map(Some)
+}
+
+/// The images that count when a list changes: what servers run and are told to run, whatever became of
+/// the image since, what waits to go live, and the newest live one of each line. An older live image
+/// that no server runs does not.
+const IMAGES_IN_USE: &str = "select manifest from images where state in ('uploaded', 'verified') \
+     or version in (select s.release from node_status s join nodes n on n.id = s.node_id) \
+     or version in (select desired_release from nodes) \
+     or (state = 'active' and activated_at = (select max(j.activated_at) from images j \
+         where j.image_slug = images.image_slug and j.state = 'active'))";
+
+/// The manifests of the images that count ([`IMAGES_IN_USE`]).
+async fn manifests_in_use(ctl: &Ctl) -> anyhow::Result<Vec<ImageManifest>> {
+    let rows = ctl.rows(IMAGES_IN_USE, args![]).await?;
+    rows.iter()
+        .filter_map(|r| r.get("manifest"))
+        .map(|m| ImageManifest::parse(m.as_bytes()).map_err(anyhow::Error::msg))
+        .collect()
+}
+
+/// Whether a server on each of these images accepts the newest of `rows`: what must hold before a list
+/// is stored, since a list and its signatures never change afterwards. An image without a word about
+/// what it trusts (a dev image) asks for no list.
+pub fn every_server_follows(images: &[ImageManifest], rows: &[ListRow]) -> Result<(), String> {
+    for m in images {
+        if let Some(trust) = &m.trust {
+            trust.follows(rows).map_err(|e| {
+                format!(
+                    "servers on {} {} would not accept the list ({e})",
+                    m.image_slug, m.version
+                )
+            })?;
+        }
+    }
+    Ok(())
 }
 
 fn entry(a: &Approver, phones: &[PairedPhone]) -> ApproverEntry {
@@ -476,6 +515,10 @@ pub fn view(
         Err(e) => (None, Some(e)),
     };
     ApproversDoc {
+        anchor: cur
+            .as_ref()
+            .and_then(|s| approval::Anchor::of(rows, s))
+            .map(|a| a.text()),
         current: cur.as_ref().map(|s| ListView {
             seq: s.seq,
             sha256: s.sha256(),
@@ -519,6 +562,7 @@ pub fn plan(
     }
     if let Some(r) = add {
         r.info.check(true).map_err(|e| e.to_string())?;
+        no_stand_in(r, cfg!(feature = "dev"))?;
         if r.device_id != azlin_pair::device::device_id(&r.info.approval_public) {
             return Err(format!(
                 "{}: the device id is not its approval key's",
@@ -550,6 +594,52 @@ pub fn plan(
     })
 }
 
+/// What the list `doc` says, for the person who is asked to sign it: its number, what it follows, and
+/// every approver.
+///
+/// # Errors
+/// A document that is no approver list, or one with a name that is no plain line.
+pub fn list_words(doc: &str) -> Result<Vec<String>, String> {
+    let set = ApproverSet::parse(doc)?;
+    let mut out = vec![
+        format!("approver list {}", set.seq),
+        format!(
+            "follows  {}",
+            set.prev_sha256.as_deref().unwrap_or("no list")
+        ),
+    ];
+    for a in &set.approvers {
+        if a.name
+            .chars()
+            .chain(a.device_id.chars())
+            .any(char::is_control)
+        {
+            return Err(format!(
+                "approver {:?}: a name with control characters",
+                a.device_id
+            ));
+        }
+        // the id is what a person compares with the phone's screen, so it must be this key's
+        if a.device_id != azlin_pair::device::device_id(&a.public_key) {
+            return Err(format!("approver {}: the id is not its key's", a.device_id));
+        }
+        out.push(format!("approves {} \"{}\"", a.device_id, a.name));
+    }
+    out.push(format!("SHA-256  {}", set.sha256()));
+    Ok(out)
+}
+
+/// Whether `r` may be listed: a stand-in for a phone is not, outside a dev build.
+fn no_stand_in(r: &azlin_pair::DeviceRecord, dev_build: bool) -> Result<(), String> {
+    if r.info.tier == azlin_pair::Tier::Test && !dev_build {
+        return Err(format!(
+            "{} is a stand-in for tests, not a phone: it approves no release",
+            r.info.name
+        ));
+    }
+    Ok(())
+}
+
 /// The plan of a document an earlier run kept: it must be the list after `current` and make
 /// the change `edit` asks for, or it is refused.
 pub fn plan_of_doc(
@@ -566,14 +656,27 @@ pub fn plan_of_doc(
             want_seq - 1
         ));
     }
-    let has = |id: &str| next.approvers.iter().any(|a| a.device_id == id);
-    let ok = match edit {
-        ApproverEdit::Add(r) => has(&r.device_id),
-        ApproverEdit::Remove(id) => !has(id),
-        ApproverEdit::Replace { remove, add } => !has(remove) && has(&add.device_id),
+    if let ApproverEdit::Add(r) | ApproverEdit::Replace { add: r, .. } = edit {
+        no_stand_in(r, cfg!(feature = "dev"))?;
+    }
+    // the kept list went to another machine and back: it is the list this change makes, approver by
+    // approver, and only the time it was made at may differ
+    let made = ApproverSet::parse(&plan(current, edit, azlin_proto::units::UnixSecs::new(0))?.doc)?;
+    let who = |s: &ApproverSet| -> Vec<(String, Vec<u8>, String)> {
+        s.approvers
+            .iter()
+            .map(|a| (a.device_id.clone(), a.public_key.clone(), a.name.clone()))
+            .collect()
     };
-    if !ok {
-        return Err("the kept list does not make this change".into());
+    if who(&made) != who(&next) {
+        return Err(format!(
+            "the kept list is not the one this change makes: it names {}",
+            next.approvers
+                .iter()
+                .map(|a| format!("{:?} ({})", a.name, a.device_id))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
     }
     let before: Vec<Approver> = current.map(|c| c.approvers.clone()).unwrap_or_default();
     Ok(ApproverPlan {
@@ -741,6 +844,26 @@ pub async fn change(
             sigs_file,
         });
     }
+    let mut after = rows.clone();
+    after.push(ListRow {
+        seq: plan.seq,
+        doc: plan.doc.clone(),
+        sigs: sigs.clone(),
+    });
+    if let Err(why) = every_server_follows(&manifests_in_use(ctl).await?, &after) {
+        let (doc_file, sigs_file) = kept_files(env, plan.seq);
+        super::config::write_private(&doc_file, plan.doc.as_bytes())?;
+        super::config::write_private(&sigs_file, sigs.as_bytes())?;
+        return Err(out::err(
+            out::REFUSED,
+            format!(
+                "nothing was stored: {why}. A list is never changed afterwards. Update those servers first; if none runs that image and it will not go live, `image retire` it; else the list needs the signature of a release key they know as well: sign {} with it (`approvers sign-next`) and run this again with --doc {} --sig {} --sig <that signature>",
+                doc_file.display(),
+                doc_file.display(),
+                sigs_file.display()
+            ),
+        ));
+    }
     ctl.client
         .execute(
             "insert into approver_sets(seq, doc, sigs) values(?, ?, ?)",
@@ -748,7 +871,14 @@ pub async fn change(
         )
         .await?;
     let back = lists(ctl).await?;
-    let head = approval::walk_chain(None, &back, &keys, plan.seq).map_err(|e| {
+    let head = approval::walk_chain(
+        None,
+        &super::release::approver_anchors(),
+        &back,
+        &keys,
+        plan.seq,
+    )
+    .map_err(|e| {
         out::err(
             out::FAILED,
             format!(
@@ -850,7 +980,7 @@ pub async fn change_action(
         azlin_proto::units::UnixSecs::new(azinit::util::now()),
     )
     .map_err(|e| out::err(out::REFUSED, e))?;
-    let dev = !super::relkey::KEYCHAIN_SIGNER;
+    let dev = cfg!(feature = "dev");
     let mut a = out::Action::new(
         "setup approver-change",
         dry_run,
@@ -905,15 +1035,7 @@ pub async fn change_action(
 /// offline machine): the export sealed under its passphrase, opened for this one signature.
 pub fn sign_next(doc: &str, export: &std::path::Path, pass: Passphrase) -> anyhow::Result<String> {
     ApproverSet::parse(doc).map_err(|e| out::err(out::USAGE, e))?;
-    let sealed = std::fs::read(export).map_err(|e| anyhow::anyhow!("{}: {e}", export.display()))?;
-    let pass = super::relkey::read_passphrase(pass, "passphrase of the next key's export", false)?;
-    let seed =
-        super::relkey::open(&pass, &sealed).map_err(|e| anyhow::anyhow!("the export: {e}"))?;
-    let seed: [u8; 32] = seed
-        .as_slice()
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("the export does not hold a 32-byte key"))?;
-    let key = ed25519_dalek::SigningKey::from_bytes(&seed);
+    let (key, _seed) = super::relkey::open_export(export, pass)?;
     Ok(approval::sign_approvers_release(&key, doc))
 }
 
@@ -1070,6 +1192,37 @@ async fn ask_approvers_change(
         Ok(Verdict::Refused { name, .. }) => Err(out::err(
             out::REFUSED,
             format!("refused on \"{name}\": nothing was changed"),
+        )),
+        Err(e) => Err(pair_err(e)),
+    }
+}
+
+/// A paired phone confirms that this computer signs with the release key `key_id` from now on. The
+/// phones that may: every one paired with this computer.
+///
+/// # Errors
+/// No phone is paired, the phone refuses or does not answer: nothing was changed.
+pub async fn confirm_key_change(key_id: &str) -> anyhow::Result<()> {
+    let asker = Asker::load()?;
+    let eligible: Vec<String> = asker
+        .phones
+        .iter()
+        .map(|p| p.record.device_id.clone())
+        .collect();
+    if eligible.is_empty() {
+        return Err(out::err(
+            out::REFUSED,
+            "a change of the release key needs a paired phone: `azctl pair` first",
+        ));
+    }
+    let ask = Ask::Key {
+        key_id: key_id.to_string(),
+    };
+    match asker.post(ask, eligible).await?.wait_saying().await {
+        Ok(Verdict::Approved { .. }) => Ok(()),
+        Ok(Verdict::Refused { name, .. }) => Err(out::err(
+            out::REFUSED,
+            format!("refused on \"{name}\": the release key stays"),
         )),
         Err(e) => Err(pair_err(e)),
     }

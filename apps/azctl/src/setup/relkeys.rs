@@ -488,7 +488,8 @@ fn approvers_card(col: &mut Dom, s: &AzCtl, app: &RefAny) {
             ));
         }
     }
-    let dev = keys(s).is_none_or(|k| !k.keychain);
+    // the key the change is signed with, as azctl decides it (`approvers::change_action`)
+    let dev = keys(s).is_some_and(|k| k.dev_build);
     if dev {
         body.add_child(form_row(vec![secret_field(s, app, APPROVER_PASS, "azctl-setup-approvers-pass", 260.0)]));
     }
@@ -595,7 +596,8 @@ pub fn answered(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, key: &str)
 
 /// Plans the approver change `op`: a phone confirms it when a paired approver stays in the list.
 fn plan_change(app: &RefAny, s: &mut AzCtl, info: &mut CallbackInfo, op: ApproverOp, leaving: Option<&str>) {
-    let dev = keys(s).is_none_or(|k| !k.keychain);
+    // the key the change is signed with, as azctl decides it (`approvers::change_action`)
+    let dev = keys(s).is_some_and(|k| k.dev_build);
     if dev && s.setup.forms.get(APPROVER_PASS).trim().is_empty() {
         refuse(s, &t("azctl-setup-approvers-pass-needed"));
         return;

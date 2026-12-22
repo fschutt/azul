@@ -18,20 +18,16 @@ use azlin_proto::approval::{
     sign_approvers_release, statement, ApproverSet, ListRow, APPROVERS_FORMAT,
 };
 use azlin_proto::image::{Artifact, Channel, CoveredProfile, ImageManifest, FORMAT};
+use azlin_proto::relkey::{fixture, Purpose, ReleaseKey};
 
 // ---- next-dir: the hand-over of an upgrade ----------------------------------------------------
 
 /// The release keys of the tests: two, since the genesis approver list needs both, and their
 /// public halves as node.toml and the image carry them.
-fn release_keys() -> (
-    ed25519_dalek::SigningKey,
-    ed25519_dalek::SigningKey,
-    Vec<String>,
-) {
-    let a = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
-    let b = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
-    let public = |k: &ed25519_dalek::SigningKey| azlin_proto::b64(k.verifying_key().as_bytes());
-    let keys = vec![public(&a), public(&b)];
+fn release_keys() -> (ReleaseKey, ReleaseKey, Vec<String>) {
+    let (a, a_public) = fixture(Purpose::Release, 7);
+    let (b, b_public) = fixture(Purpose::Release, 9);
+    let keys = vec![a_public, b_public];
     (a, b, keys)
 }
 
@@ -48,11 +44,7 @@ struct Image {
     lists: Vec<ListRow>,
 }
 
-fn release_image(
-    version: &str,
-    a: &ed25519_dalek::SigningKey,
-    b: &ed25519_dalek::SigningKey,
-) -> Image {
+fn release_image(version: &str, a: &ReleaseKey, b: &ReleaseKey) -> Image {
     let kernel = format!("the kernel of {version}").into_bytes();
     let m = ImageManifest {
         format: FORMAT.into(),
@@ -65,6 +57,7 @@ fn release_image(
         inputs: Default::default(),
         channel: Channel::Release,
         approvers_min: 2,
+        trust: None,
         floor: Some("v1".into()),
         min_from: None,
         drivers: vec!["virtio-pci".into()],
@@ -102,7 +95,7 @@ fn release_image(
         sign_approvers_release(a, &doc2),
         sign_approvers_device(&phone1, "phone-1", &doc2)
     );
-    let key_id = azlin_proto::release::key_id(&azlin_proto::b64(a.verifying_key().as_bytes()));
+    let key_id = a.key_id();
     let approval = |for_version: &str| {
         sign_activation(
             &phone2,

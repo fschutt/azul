@@ -593,6 +593,11 @@ pub async fn build(o: BuildOpts) -> anyhow::Result<()> {
                 super::relkey::dev_public_key(&super::dev::state_dir()).as_deref(),
             )
             .map_err(|e| anyhow::anyhow!(e))?;
+            approvers_anchor_ok(
+                crate::ctx::var("AZLIN_APPROVERS_ANCHOR").ok().as_deref(),
+                control_url.is_some(),
+            )
+            .map_err(|e| anyhow::anyhow!(e))?;
             if let Some(url) = control_url {
                 env3.push(("AZLIN_CONTROL_URL".into(), url));
             }
@@ -793,17 +798,18 @@ pub fn release_keys_ok(
     if !release_build {
         return Ok(());
     }
+    // a key is 3,500 characters: a message names its beginning
+    let head = |k: &str| k.chars().take(24).collect::<String>();
     let mut keys: Vec<&str> = Vec::new();
     for k in pubkeys.unwrap_or("").split(',').map(str::trim) {
         if k.is_empty() {
             continue;
         }
-        azlin_proto::keys::ed::verifying_key_from_b64(k).map_err(|e| {
-            format!("AZLIN_RELEASE_PUBKEY: {k:?} is not an Ed25519 public key: {e}")
-        })?;
-        if dev_public == Some(k) {
+        let (purpose, _) = azlin_proto::relkey::parse_public(k)
+            .map_err(|e| format!("AZLIN_RELEASE_PUBKEY: {}...: {e}", head(k)))?;
+        if purpose != azlin_proto::relkey::Purpose::Release || dev_public == Some(k) {
             return Err(format!(
-                "AZLIN_RELEASE_PUBKEY names the dev key ({}): a release build never trusts it",
+                "AZLIN_RELEASE_PUBKEY names a test key ({}): a release build never trusts one",
                 azlin_proto::release::key_id(k)
             ));
         }
@@ -811,7 +817,7 @@ pub fn release_keys_ok(
             keys.push(k);
         }
     }
-    if keys.len() < 2 {
+    if keys.len() != 2 {
         return Err(format!(
             "AZLIN_RELEASE_PUBKEY names {} distinct release key(s); a release build carries the \
              current and the next one (`azctl release key new --offline-export <file>` on the offline \
@@ -820,6 +826,26 @@ pub fn release_keys_ok(
         ));
     }
     Ok(())
+}
+
+/// Whether a build may go without an approver list (`AZLIN_APPROVERS_ANCHOR`, `<number>:<SHA-256>:<SHA-256 of list 1>`):
+/// a release build may not. List 1 is signed by the two release keys of its time, so an image after a
+/// rotation that does not carry a list accepts none, and then no further image, for good. One for each
+/// control database, comma-separated. Whether it is the newest is asked where the database is at hand:
+/// `image sign` and `image activate` ([`super::image::servers_follow`]).
+pub fn approvers_anchor_ok(anchor: Option<&str>, release_build: bool) -> Result<(), String> {
+    if !release_build {
+        return Ok(());
+    }
+    let text = anchor.map(str::trim).filter(|t| !t.is_empty()).ok_or(
+        "AZLIN_APPROVERS_ANCHOR is empty: a release build carries the newest approver list, \
+         `<number>:<SHA-256>:<SHA-256 of list 1>` (`azctl approvers --json`: anchor)",
+    )?;
+    text.split(',').try_for_each(|t| {
+        azlin_proto::approval::Anchor::parse(t)
+            .map(|_| ())
+            .map_err(|e| format!("AZLIN_APPROVERS_ANCHOR: {e}"))
+    })
 }
 
 /// The machine (`x86_64`, `aarch64`) of the `azinit` an image line embeds, so that
@@ -1070,6 +1096,13 @@ pub fn assemble_manifest(
             Channel::Dev
         },
         approvers_min: release.as_ref().map(|r| r.approvers_min).unwrap_or(0),
+        // the two values the binaries of this build were compiled with
+        trust: p.release_build.then(|| {
+            azlin_proto::image::Trust::compiled(
+                crate::ctx::var("AZLIN_RELEASE_PUBKEY").ok().as_deref(),
+                crate::ctx::var("AZLIN_APPROVERS_ANCHOR").ok().as_deref(),
+            )
+        }),
         floor: release.as_ref().map(|r| r.floor.clone()),
         min_from: release.as_ref().map(|r| r.min_from.clone()),
         drivers: super::profiles::drivers()?.built_in(p.kernel_config),
@@ -1144,6 +1177,7 @@ mod tests {
         image_rustflags, manifest_inputs, release_keys_ok, static_pie_check, DEBIAN_IMAGE, INPUTS,
         RUST_VERSION,
     };
+    use azlin_proto::relkey::{fixture, Purpose};
 
     /// The kernel options s3d cannot run without. Under `CONFIG_EXPERT` allnoconfig turns off
     /// everything with a prompt, so each must be named in the common fragment.
@@ -1239,10 +1273,7 @@ mod tests {
 
     #[test]
     fn a_release_build_compiles_in_two_distinct_release_keys() {
-        let key = |n: u8| {
-            let k = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
-            azlin_proto::b64(k.verifying_key().as_bytes())
-        };
+        let key = |n: u8| fixture(Purpose::Release, n).1;
         let (current, next) = (key(1), key(2));
         let two = format!("{current},{next}");
         assert_eq!(release_keys_ok(Some(&two), true, None), Ok(()));
@@ -1255,20 +1286,51 @@ mod tests {
             "the same key twice"
         );
         assert!(release_keys_ok(Some(&format!("{current},not-a-key")), true, None).is_err());
+        // a bare Ed25519 key, what a release key was before suite 3
+        let bare = azlin_proto::b64(&[5; 32]);
+        assert!(release_keys_ok(Some(&format!("{two},{bare}")), true, None).is_err());
+        let (_, test) = fixture(Purpose::Test, 1);
+        let why = release_keys_ok(Some(&format!("{two},{test}")), true, None).unwrap_err();
+        assert!(why.contains("test key"), "{why}");
+        // three keys: a rotation carries two, the current and the next
+        assert!(release_keys_ok(Some(&format!("{two},{}", key(3))), true, None).is_err());
         assert!(release_keys_ok(None, true, None).is_err(), "none at all");
         // a dev build (no control URL) trusts what node.toml names
         assert_eq!(release_keys_ok(None, false, None), Ok(()));
     }
 
     #[test]
+    fn a_release_build_names_an_approver_list() {
+        let good = format!("3:{}:{}", "ab".repeat(32), "cd".repeat(32));
+        assert_eq!(super::approvers_anchor_ok(Some(&good), true), Ok(()));
+        assert_eq!(
+            super::approvers_anchor_ok(Some(&format!("{good},{good}")), true),
+            Ok(())
+        );
+        assert!(super::approvers_anchor_ok(Some(&format!("{good},x")), true).is_err());
+        for bad in [
+            None,
+            Some(""),
+            Some(" "),
+            Some("3"),
+            Some("0:ab"),
+            Some("3:zz"),
+        ] {
+            assert!(super::approvers_anchor_ok(bad, true).is_err(), "{bad:?}");
+            assert_eq!(
+                super::approvers_anchor_ok(bad, false),
+                Ok(()),
+                "a dev build"
+            );
+        }
+    }
+
+    #[test]
     fn a_release_build_refuses_the_dev_key_among_its_release_keys() {
-        let key = |n: u8| {
-            let k = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
-            azlin_proto::b64(k.verifying_key().as_bytes())
-        };
-        let (current, dev) = (key(1), key(3));
+        let key = |n: u8| fixture(Purpose::Release, n).1;
+        let (current, dev) = (key(1), fixture(Purpose::Test, 3).1);
         let why = release_keys_ok(Some(&format!("{current},{dev}")), true, Some(&dev)).unwrap_err();
-        assert!(why.contains("dev key"), "{why}");
+        assert!(why.contains("test key"), "{why}");
         assert_eq!(
             release_keys_ok(Some(&format!("{current},{}", key(2))), true, Some(&dev)),
             Ok(())

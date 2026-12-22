@@ -104,7 +104,7 @@ async fn an_approval_from_the_phone_passes_the_nodes_check_7() {
     let net = Net::new();
     let (p, c, key) = phone(&net, 7, "Anna's iPhone").await;
     let (row, release_keys) = genesis(&[(&p.record.device_id, &key)]);
-    let set = approval::walk_chain(None, &[row], &release_keys, 1).unwrap();
+    let set = approval::walk_chain(None, &[], &[row], &release_keys, 1).unwrap();
     let d = desk(vec![p.clone()]);
     let _ep = serve(&net, &d);
     let not_after = crate::now() + 30 * 86_400;
@@ -696,4 +696,142 @@ fn a_nonce_is_taken_once_and_forgotten_after_its_expiry() {
     // remembered until the expiry plus the tolerated clock difference
     assert!(!b.take("n1", 1120, 1120 + SKEW_SECS.to_i64()));
     assert!(b.take("n1", 1120, 1120 + SKEW_SECS.to_i64() + 1));
+}
+
+/// A change of the release key is confirmed with every line the computer asked for, by a biometric
+/// at the strong tier, by this device: anything else changes nothing.
+#[tokio::test]
+async fn a_phone_confirms_a_change_of_the_release_key() {
+    let net = Net::new();
+    let (p, c, key) = phone(&net, 7, "Anna's iPhone").await;
+    let d = desk(vec![p.clone()]);
+    let _ep = serve(&net, &d);
+    let ask = |id: &str| Ask::Key { key_id: id.into() };
+    let me = vec![p.record.device_id.clone()];
+    for bad in [
+        "",
+        "abc",
+        &"g".repeat(32),
+        &format!("{}\nkey=x", "a".repeat(26)),
+    ] {
+        assert!(d.post(ask(bad), me.clone(), 120).is_err(), "{bad:?}");
+    }
+    let new = "ab".repeat(16);
+    d.post(ask(&new), me.clone(), 120).unwrap();
+    let a = asked(&net, 7, &c).await;
+    assert!(
+        a.shown.approvable && a.shown.lines[0].contains(&new),
+        "{:?}",
+        a.shown
+    );
+    assert!(a.approve(&key, crate::now()).await.unwrap().accepted);
+    assert!(matches!(d.wait().await, Ok(Verdict::Approved { .. })));
+
+    // the answer to a change to another key does not count for this one
+    d.post(ask(&new), me.clone(), 120).unwrap();
+    let mut a = asked(&net, 7, &c).await;
+    let other = a.request.text.replace(&new, &"cd".repeat(16));
+    let der = key.sign(other.as_bytes(), "x").await.unwrap();
+    let o = a
+        .answer(
+            "approve",
+            format!("{other}sig={}\n", azlin_proto::b64(&der)),
+        )
+        .await
+        .unwrap();
+    assert!(!o.accepted);
+    assert!(d.wait().await.is_err());
+
+    // a refusal is one
+    d.post(ask(&new), me, 120).unwrap();
+    let a = asked(&net, 7, &c).await;
+    assert!(a.refuse(&key, crate::now()).await.unwrap().accepted);
+    assert!(matches!(d.wait().await, Ok(Verdict::Refused { .. })));
+}
+
+/// The stand-in of `examples/phone_standin.rs` approves an image of a test key and nothing else:
+/// not a release image and not a change of the release key, on its own side and on the computer's.
+#[tokio::test]
+async fn a_stand_in_counts_for_images_of_a_test_key_only() {
+    let net = Net::new();
+    let key = SoftwareKey::from_seed([9; 32], Method::Fingerprint, Tier::Test).unwrap();
+    let (p, c) = pair(&net, id(9), "Stand-in", &key).await;
+    let d = desk(vec![p.clone()]);
+    let _ep = serve(&net, &d);
+    let me = vec![p.record.device_id.clone()];
+    let image = |kid: &str| Ask::Activate {
+        image: image_fields(&manifest(), kid, crate::now() + 3600),
+        approver_set: 1,
+    };
+    d.post(image("test-00"), me.clone(), 120).unwrap();
+    let a = asked(&net, 9, &c).await;
+    assert!(a.approve(&key, crate::now()).await.unwrap().accepted);
+    let Ok(Verdict::Approved { text, .. }) = d.wait().await else {
+        panic!("approved")
+    };
+    assert!(text.contains("\ntier=test\n"), "{text}");
+
+    let strong = SoftwareKey::from_seed([9; 32], Method::Fingerprint, Tier::Strong).unwrap();
+    for ask in [
+        image(KID),
+        Ask::Key {
+            key_id: "ab".repeat(16),
+        },
+    ] {
+        d.post(ask, me.clone(), 120).unwrap();
+        let a = asked(&net, 9, &c).await;
+        assert!(
+            a.approve(&key, crate::now()).await.is_err(),
+            "the phone's side refuses"
+        );
+        d.cancel();
+        let _ = d.wait().await;
+    }
+    // a changed program that signs the statement anyway: the computer refuses the tier
+    d.post(image(KID), me.clone(), 120).unwrap();
+    let mut a = asked(&net, 9, &c).await;
+    let signed = approval::complete(&a.request.text, "fingerprint", "test", crate::now());
+    let der = strong.sign(signed.as_bytes(), "x").await.unwrap();
+    assert!(
+        !a.answer("approve", approval::activation_file(&signed, &der))
+            .await
+            .unwrap()
+            .accepted
+    );
+    let _ = d.wait().await;
+    // a change of the approver list, by a changed program too: a stand-in puts nobody on the list
+    let doc = |seq: u64, prev: &str| {
+        let line = p.record.approver_line(1);
+        format!("azlin-approvers-v1\nseq={seq}\nprev_sha256={prev}\n{line}")
+    };
+    let previous = doc(1, "none");
+    let next = doc(2, &ApproverSet::parse(&previous).unwrap().sha256());
+    d.post(
+        Ask::Approvers {
+            doc: next.clone(),
+            previous,
+        },
+        me.clone(),
+        120,
+    )
+    .unwrap();
+    let mut a = asked(&net, 9, &c).await;
+    let der = strong
+        .sign(&approval::approvers_message(&next), "x")
+        .await
+        .unwrap();
+    let line = approval::approver_sig_line(&p.record.device_id, &der);
+    assert!(!a.answer("approve", line).await.unwrap().accepted);
+    let _ = d.wait().await;
+    // and for a key change the tier it was paired with counts, whatever it says now
+    d.post(
+        Ask::Key {
+            key_id: "ab".repeat(16),
+        },
+        me,
+        120,
+    )
+    .unwrap();
+    let a = asked(&net, 9, &c).await;
+    assert!(!a.approve(&strong, crate::now()).await.unwrap().accepted);
 }

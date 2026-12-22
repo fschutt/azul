@@ -849,6 +849,9 @@ pub fn local_report(io: Io) -> crate::localcfg::LocalReport {
 /// QEMU; none: they can. Only looks for the program (no `--version`), so a GUI asks it while it
 /// draws the Start.
 pub fn vms_unavailable(cfg: &crate::localcfg::LocalConfig) -> Option<String> {
+    if super::devsim::vms_ok(false).is_err() {
+        return Some(super::devsim::VMS_NEED_DEV.to_string());
+    }
     // a profile that is no VM profile is the settings page's problem, said there
     let target = super::vm::Target::chosen(None, cfg.vms.profile.as_deref()).ok()?;
     let places = crate::localcfg::Places::of_this_machine(|n| std::env::var(n).ok(), None, None);

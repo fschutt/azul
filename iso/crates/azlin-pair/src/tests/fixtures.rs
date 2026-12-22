@@ -76,6 +76,7 @@ pub fn manifest() -> ImageManifest {
         inputs: Default::default(),
         channel: Channel::Release,
         approvers_min: 1,
+        trust: None,
         floor: Some("v1.1.0".into()),
         min_from: Some("v1.0.0".into()),
         drivers: vec![],
@@ -110,11 +111,7 @@ pub fn image_fields(m: &ImageManifest, kid: &str, not_after: i64) -> Vec<(String
 /// those keys' public halves.
 pub fn genesis(phones: &[(&str, &SoftwareKey)]) -> (azlin_proto::approval::ListRow, Vec<String>) {
     use azlin_proto::approval::{sign_approvers_release, ListRow, APPROVERS_FORMAT};
-    let release = |n: u8| {
-        let k = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
-        let p = azlin_proto::b64(k.verifying_key().as_bytes());
-        (k, p)
-    };
+    let release = |n: u8| azlin_proto::relkey::fixture(azlin_proto::relkey::Purpose::Release, n);
     let (cur, cur_pk) = release(31);
     let (next, next_pk) = release(32);
     let mut doc = format!("{APPROVERS_FORMAT}\nseq=1\nprev_sha256=none\n");

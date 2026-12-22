@@ -376,6 +376,10 @@ pub const VARS: &[EnvVar] = &[
     config("AZLIN_PAY_SANDBOX_PORT", "the payment sandbox's port"),
     config("AZLIN_PROFILE", "the profile azctl hands AzDrive"),
     config(
+        "AZLIN_APPROVERS_ANCHOR",
+        "the approver list an image build starts from",
+    ),
+    config(
         "AZLIN_RELEASE_PUBKEY",
         "a release public key an image build adds",
     ),

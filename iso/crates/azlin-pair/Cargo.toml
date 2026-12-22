@@ -34,8 +34,14 @@ iroh = { version = "=1.3.0", default-features = false, features = ["tls-aws-lc-r
 rustls = { workspace = true, optional = true }
 
 [dev-dependencies]
-# the release keys of the tests' approver lists
-ed25519-dalek = { workspace = true }
+# the release keys of the tests' approver lists (`relkey::fixture`)
+azlin-proto = { path = "../azlin-proto", features = ["approvals", "pins"] }
+
+# A phone for a terminal, for tests of the whole way with azctl; never part of a build for people.
+[[example]]
+name = "phone_standin"
+path = "examples/phone_standin.rs"
+required-features = ["iroh", "software-key"]
 
 [features]
 default = ["qr"]

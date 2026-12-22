@@ -637,11 +637,16 @@ pub fn guest_url(url: &str, vm: bool) -> String {
 /// The keys the dev nodes trust besides the compiled-in ones: this run's key, which the
 /// automated suites sign their test images with, and the sealed dev key's public half when one
 /// was made (`azctl release key new --dev`), which signs by hand.
+///
+/// None in a build without `dev`: the shipped test cluster has no key of its own to trust.
 fn dev_release_pubkeys() -> Vec<String> {
+    if !cfg!(feature = "dev") {
+        return Vec::new();
+    }
     let state = state_dir();
     let mut v: Vec<String> = super::relkey::run_key(&state)
         .ok()
-        .map(|k| azlin_proto::b64(k.verifying_key().as_bytes()))
+        .map(|k| k.public())
         .into_iter()
         .collect();
     v.extend(super::relkey::dev_public_key(&state));
@@ -857,6 +862,9 @@ fn dev_secret_env(dir: &Path) {
 
 /// [`dev_secret_env`]'s files, made once (0600) and read into `AZLIN_SECRET_DEV_*`.
 fn dev_secrets_into_env(dir: &Path) -> anyhow::Result<()> {
+    // the Setup page and `secrets` write these before any start: they make the folder the stack's, or
+    // write nothing into one that holds other things
+    super::statedir::StateDir::at(dir).make()?;
     // The keychain module reads AZLIN_SECRET_<NAME>; point the dev env's secrets at files in the state dir.
     let made_once = |path: &Path, value: &dyn Fn() -> String| -> anyhow::Result<()> {
         // a key or a token the stack's data was made with is made once: a stat that fails is no "not yet"
@@ -965,6 +973,8 @@ pub async fn up_with(
         }
     }
     super::devsim::check_up_memory(&opts, sizing)?;
+    // before the first file: `up.json` in a folder is one of the proofs that it may be wiped later
+    super::statedir::StateDir::locate()?.make()?;
     let mode = if opts.processes { "processes" } else { "vms" };
     super::devenv::mark_starting(mode, &opts.layout);
     let r = up_inner(opts, sizing, local).await;
@@ -977,12 +987,14 @@ async fn up_inner(
     sizing: &super::devsim::Sizing,
     local: &crate::localcfg::LocalConfig,
 ) -> anyhow::Result<()> {
-    // the load balancer and the fault proxy are `azctl dev-lb` / `azctl proxy` of the dev build: without
-    // it the nodes came up and nothing listened on the endpoint
-    anyhow::ensure!(
-        cfg!(feature = "dev"),
-        "`azctl dev` needs the dev build: cargo build -p azctl -p azinit --features azctl/dev,azinit/dev (AzCtl: cargo build -p AzCtl --features dev)"
-    );
+    // the load balancer, the databases and the nodes are roles of this program: without them the nodes
+    // came up and nothing listened on the endpoint
+    if !cfg!(feature = "local") {
+        return Err(super::out::err(
+            super::out::REFUSED,
+            "this azctl was built without the local test cluster: build it with --features local",
+        ));
+    }
     let vm_target = if opts.processes {
         None
     } else {

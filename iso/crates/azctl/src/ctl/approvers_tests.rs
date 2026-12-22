@@ -33,10 +33,8 @@ fn paired_phone(n: u8, name: &str) -> PairedPhone {
     }
 }
 
-fn release(n: u8) -> (ed25519_dalek::SigningKey, String) {
-    let k = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
-    let p = azlin_proto::b64(k.verifying_key().as_bytes());
-    (k, p)
+fn release(n: u8) -> (azlin_proto::relkey::ReleaseKey, String) {
+    azlin_proto::relkey::fixture(azlin_proto::relkey::Purpose::Release, n)
 }
 
 /// The genesis naming the phone of `n`, signed by both release keys, and those keys.
@@ -467,6 +465,7 @@ fn the_activation_fields_are_the_statements_image_lines_in_order() {
         inputs: Default::default(),
         channel: Channel::Release,
         approvers_min: 1,
+        trust: None,
         floor: Some("v1.1.0".into()),
         min_from: Some("v1.0.0".into()),
         drivers: vec![],
@@ -648,4 +647,149 @@ fn x_delta_struct_kit_8_a_phone_another_azctl_paired_meanwhile_is_not_lost_by_ke
     // and with nobody racing the same calls work as they always did
     assert!(forget(&paired_phone(9, "iPad").record.device_id).unwrap());
     assert_eq!(paired().len(), 3, "7, 11 and 13 are left");
+}
+
+/// A stand-in for a phone gets into no list of a release build: not by a new plan, and not by a list
+/// that a dev build kept and the next key signed in between.
+#[test]
+fn a_stand_in_gets_into_no_list_of_a_release_build() {
+    let mut r = record(7, "Stand-in");
+    assert!(no_stand_in(&r, false).is_ok(), "a phone");
+    r.info.tier = Tier::Test;
+    assert!(no_stand_in(&r, true).is_ok(), "a dev build's drill");
+    assert!(no_stand_in(&r, false).is_err());
+    let doc = approval::approvers_document(1, None, &[r.approver(1)]);
+    let edit = ApproverEdit::Add(r);
+    let dev = cfg!(feature = "dev");
+    assert_eq!(plan(None, &edit, UnixSecs::new(1)).is_ok(), dev);
+    assert_eq!(plan_of_doc(None, &edit, &doc).is_ok(), dev, "the kept list");
+}
+
+/// The offline machine shows whom it signs for: number, what it follows, every approver with the id a
+/// person finds on the phone.
+#[test]
+fn a_list_is_shown_whole_before_it_is_signed() {
+    let (_, _, set) = genesis(7);
+    let p = plan(
+        Some(&set),
+        &ApproverEdit::Add(record(9, "iPad")),
+        UnixSecs::new(1),
+    )
+    .unwrap();
+    let words = list_words(&p.doc).unwrap().join("\n");
+    assert!(
+        words.contains("approver list 2") && words.contains(&set.sha256()),
+        "{words}"
+    );
+    for r in [record(7, "Anna's iPhone"), record(9, "iPad")] {
+        assert!(
+            words.contains(&r.device_id) && words.contains(&r.info.name),
+            "{words}"
+        );
+    }
+    // the id of one phone beside the key of another, and a name that writes over the screen
+    let mut other = record(9, "iPad").approver(1);
+    other.device_id = record(7, "x").device_id;
+    assert!(list_words(&approval::approvers_document(1, None, &[other])).is_err());
+    let mut sly = record(9, "iPad").approver(1);
+    sly.name = "iPad\u{1b}[8m".into();
+    assert!(list_words(&approval::approvers_document(1, None, &[sly])).is_err());
+}
+
+/// A kept list went to another machine and back: one approver more, or another key under the name of
+/// the phone that was asked for, and it is not the list of this change.
+#[test]
+fn a_kept_list_with_anybody_else_on_it_is_refused() {
+    let (_, _, set) = genesis(7);
+    let new = record(9, "iPad");
+    let edit = ApproverEdit::Add(new.clone());
+    let with = |more: Vec<approval::Approver>| {
+        let mut all = set.approvers.clone();
+        all.extend(more);
+        approval::approvers_document(2, Some(&set.sha256()), &all)
+    };
+    assert!(
+        plan_of_doc(Some(&set), &edit, &with(vec![new.approver(5)])).is_ok(),
+        "another time"
+    );
+    let thief = record(13, "Backup phone").approver(5);
+    let why = plan_of_doc(
+        Some(&set),
+        &edit,
+        &with(vec![new.approver(5), thief.clone()]),
+    )
+    .unwrap_err();
+    assert!(why.contains("Backup phone"), "{why}");
+    let mut swapped = new.approver(5);
+    swapped.public_key = thief.public_key;
+    assert!(
+        plan_of_doc(Some(&set), &edit, &with(vec![swapped])).is_err(),
+        "another key"
+    );
+}
+
+/// A list is stored, and an image goes live, only when every server in use can follow. The phone is
+/// lost while a rotation from (41, 42) to (42, 43) is on its way: a list with the old pair's
+/// signatures strands the servers that are updated, one with the new pair's those that are not.
+#[test]
+fn a_list_that_strands_a_server_is_not_stored_and_such_an_image_does_not_go_live() {
+    use super::super::image::{fixture_manifest, servers_follow};
+    use azlin_proto::image::Trust;
+    let (g, old_keys, set) = genesis(7);
+    let ((k1, _), (k2, k2_pk), (k3, k3_pk)) = (release(41), release(42), release(43));
+    let anchor = approval::Anchor::of(&[g.clone()], &set).unwrap().text();
+    let image = |version: &str, keys: Vec<String>, lists: Vec<String>| {
+        let mut m = fixture_manifest(version);
+        m.trust = Some(Trust {
+            release_keys: keys,
+            approver_lists: lists,
+        });
+        m
+    };
+    let old = image("v1.0.0", old_keys, vec![]);
+    let new = image("v1.1.0", vec![k2_pk, k3_pk], vec![anchor.clone()]);
+    let edit = ApproverEdit::Replace {
+        remove: set.approvers[0].device_id.clone(),
+        add: record(9, "new"),
+    };
+    let doc = plan(Some(&set), &edit, UnixSecs::new(2)).unwrap().doc;
+    let rows = |keys: &[&azlin_proto::relkey::ReleaseKey]| {
+        let sigs = keys
+            .iter()
+            .map(|k| approval::sign_approvers_release(k, &doc))
+            .collect();
+        vec![
+            g.clone(),
+            ListRow {
+                seq: 2,
+                doc: doc.clone(),
+                sigs,
+            },
+        ]
+    };
+    let both = [old.clone(), new.clone()];
+    let by_old = every_server_follows(&both, &rows(&[&k1, &k2])).unwrap_err();
+    assert!(by_old.contains("v1.1.0"), "{by_old}");
+    let by_new = every_server_follows(&both, &rows(&[&k2, &k3])).unwrap_err();
+    assert!(by_new.contains("v1.0.0"), "{by_new}");
+    assert_eq!(every_server_follows(&both, &rows(&[&k1, &k2, &k3])), Ok(()));
+    assert_eq!(
+        every_server_follows(&[new.clone()], &rows(&[&k2, &k3])),
+        Ok(()),
+        "all updated"
+    );
+    assert_eq!(
+        every_server_follows(&[fixture_manifest("v0")], &rows(&[&k2])),
+        Ok(()),
+        "a dev image"
+    );
+    // the image: with the list it was built with it goes live, without, or with one key, it does not
+    let lists = [g];
+    assert_eq!(servers_follow(&new, &lists), Ok(()));
+    let mut bad = new.clone();
+    bad.trust = None;
+    assert!(servers_follow(&bad, &lists).is_err());
+    let keys = new.trust.clone().unwrap().release_keys;
+    assert!(servers_follow(&image("v1.1.0", keys.clone(), vec![]), &lists).is_err());
+    assert!(servers_follow(&image("v1.1.0", keys[..1].to_vec(), vec![anchor]), &lists).is_err());
 }

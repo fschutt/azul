@@ -422,6 +422,7 @@ name = "azlin-proto"
 version = "0.1.0"
 dependencies = [
  "azlin-contract",
+ "azlin-crypto",
  "azlin-pay-methods",
  "base64 0.22.1",
  "blake3",

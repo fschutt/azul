@@ -41,12 +41,15 @@ chacha20poly1305 = { version = "=0.10.1", default-features = false, features = [
 # Optional, so the Workers, which never verify an approval, do not build it and their lock files keep
 # without it; azinit and azctl turn it on.
 p256 = { version = "=0.13.2", default-features = false, features = ["ecdsa", "pkcs8"], optional = true }
+# The release keys (src/relkey.rs): suite 3, Ed25519 and ML-DSA-87. Already in Cargo.lock (azlin-keys). Optional like p256:
+# the Workers verify no release signature.
+azul-crypto = { workspace = true, optional = true }
 # `Secret` (src/secret.rs) and the release key's 2-of-3 shares (src/shamir.rs) wipe what they held.
 # Already in every Cargo.lock (ed25519-dalek depends on it).
 zeroize = "1"
 
 [features]
-approvals = ["dep:p256"]
+approvals = ["dep:p256", "dep:azul-crypto"]
 shares = []
 # the tests' pins (src/pins.rs, ARCH27 RF12): the crates turn it on in their dev-dependencies only
 pins = []

@@ -424,11 +424,28 @@ pub fn host_memory_mb() -> Option<u64> {
     super::procs::host_memory_mb()
 }
 
+/// Why this build runs no servers in VMs: a VM boots an image that takes the local environment's
+/// addresses, plain HTTP and its run key. A release image takes none of them, and only a dev build
+/// makes the other kind.
+pub const VMS_NEED_DEV: &str = "the test cluster's servers run as processes here (`azctl dev up --processes`): servers in VMs need a test image, which only a development build of azctl makes";
+
+/// Whether this build starts the servers so. The plan, the start, the stack and the window ask here.
+///
+/// # Errors
+/// VMs, in a build without `dev` (`refused`).
+pub fn vms_ok(processes: bool) -> anyhow::Result<()> {
+    if processes || cfg!(feature = "dev") {
+        return Ok(());
+    }
+    Err(out::err(out::REFUSED, VMS_NEED_DEV))
+}
+
 /// Whether a fresh `dev up` of `opts` with `sizing` fits a machine of `total_mb`.
 ///
 /// # Errors
-/// A layout `dev up` does not take.
+/// A layout `dev up` does not take; VMs in a build that runs none ([`vms_ok`]).
 pub fn up_fit(opts: &UpOpts, sizing: &Sizing, total_mb: Option<u64>) -> anyhow::Result<Fit> {
+    vms_ok(opts.processes)?;
     let (_, _, nodes, _) = dev::block_layout(opts)?;
     let vms = !opts.processes;
     let memory = effective_vm_memory_mb(

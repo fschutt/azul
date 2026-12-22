@@ -20,7 +20,7 @@ pub const RETRY_SECS: i64 = 3600;
 
 /// How often the loops look whether a job is due.
 pub fn look_every() -> Duration {
-    Duration::from_secs(super::Intervals::AS_BUILT.leader_jobs)
+    Duration::from_secs(super::Intervals::as_built().leader_jobs)
 }
 
 /// The jobs' last runs ([`FILE`]), and which of them run now.

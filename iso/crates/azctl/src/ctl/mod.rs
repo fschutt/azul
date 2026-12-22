@@ -88,6 +88,7 @@ pub mod providers;
 pub mod rebalance;
 pub mod release;
 pub mod relkey;
+pub mod relvault;
 pub mod schema;
 pub mod secrets;
 pub mod servers;
@@ -1130,10 +1131,29 @@ pub enum ReleaseCmd {
         /// Where the permission is written.
         #[arg(long)]
         out: std::path::PathBuf,
-        /// With the sealed dev key (phase A); else the Keychain's release key (phase B).
+        /// With the sealed dev key; else the Keychain's release key.
         #[arg(long)]
         dev: bool,
         /// The dev key's passphrase from one line of stdin (what the GUI does).
+        #[arg(long)]
+        passphrase_stdin: bool,
+    },
+    /// On the offline machine: sign an image's `manifest.json` (then `azctl image sign --signature`
+    /// on the owner's machine), or a downgrade permission, with the key of a sealed export. What is
+    /// signed is printed before the passphrase is asked for. Needs no network and no settings.
+    OfflineSign {
+        /// The manifest, as `azctl image sign --dry-run` checked it on the owner's machine.
+        #[arg(required_unless_present = "downgrade", conflicts_with = "downgrade")]
+        manifest: Option<std::path::PathBuf>,
+        /// Sign a downgrade permission for this version instead.
+        #[arg(long)]
+        downgrade: Option<String>,
+        /// The key's sealed export (`release key new --offline-export`).
+        #[arg(long)]
+        key: std::path::PathBuf,
+        /// Where the signature goes; a file that is there is never written over.
+        #[arg(long)]
+        out: std::path::PathBuf,
         #[arg(long)]
         passphrase_stdin: bool,
     },
@@ -1147,9 +1167,10 @@ pub enum ReleaseCmd {
 #[derive(Subcommand, Debug)]
 pub enum ReleaseKeyCmd {
     /// A new release key: the seed split 2 of 3 (share A comes with the phone's pairing), share B
-    /// sealed under its own passphrase into a file, share C printed. `--dev` makes the sealed dev
-    /// key (phase A); the production key needs the Keychain (phase B). `--offline-export <file>`
-    /// makes the next key whole on the offline machine.
+    /// sealed under its own passphrase into a file, share C printed. The key goes into the macOS
+    /// Keychain behind a fingerprint; `--dev` makes the sealed dev key of a dev build instead.
+    /// `--offline-export <file>` makes a whole key on the offline machine (the next key, or the
+    /// offline signer's).
     New {
         #[arg(long)]
         dev: bool,
@@ -1171,8 +1192,20 @@ pub enum ReleaseKeyCmd {
     Import {
         #[arg(long)]
         dev: bool,
-        #[arg(long = "share", required = true)]
+        #[arg(
+            long = "share",
+            required_unless_present = "export",
+            conflicts_with = "export"
+        )]
         shares: Vec<std::path::PathBuf>,
+        /// The rotation: the next key's sealed export becomes the key of this computer.
+        #[arg(long, requires = "share_b")]
+        export: Option<std::path::PathBuf>,
+        /// With `--export`: where the shares B and C of the key go, as for `release key new`.
+        #[arg(long, requires = "export")]
+        share_b: Option<std::path::PathBuf>,
+        #[arg(long, requires = "export")]
+        share_c: Option<std::path::PathBuf>,
         #[arg(long)]
         passphrase_stdin: bool,
         #[arg(long)]
@@ -1180,6 +1213,12 @@ pub enum ReleaseKeyCmd {
     },
     /// The dev key, the compiled-in current and next keys, the Keychain.
     Status,
+    /// Remove the release key from this computer's Keychain: only its shares or its export bring it
+    /// back.
+    Forget {
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1196,7 +1235,7 @@ pub struct CosignArgs {
     /// Do not sign with this computer's release key (the offline next key and a phone sign).
     #[arg(long)]
     no_release: bool,
-    /// With the sealed dev key (phase A); else the Keychain's release key (phase B).
+    /// With the sealed dev key; else the Keychain's release key.
     #[arg(long)]
     dev: bool,
     /// The dev key's passphrase from one line of stdin.
@@ -1277,6 +1316,10 @@ pub enum ImageCmd {
         version: String,
         #[arg(long)]
         dev: bool,
+        /// The signature the offline signer made of this manifest (`release offline-sign`), instead
+        /// of the key in the Keychain.
+        #[arg(long)]
+        signature: Option<std::path::PathBuf>,
         #[arg(long)]
         passphrase_stdin: bool,
         #[arg(long)]
@@ -6647,6 +6690,41 @@ async fn run(
                     );
                     out::emit(&a, |a| format!("{}\n", a.summary))?;
                 }
+                ReleaseCmd::OfflineSign {
+                    manifest,
+                    downgrade,
+                    key,
+                    out: file,
+                    passphrase_stdin,
+                } => {
+                    let bytes = match &manifest {
+                        Some(p) => {
+                            std::fs::read(p).map_err(|e| anyhow::anyhow!("{}: {e}", p.display()))?
+                        }
+                        None => Vec::new(),
+                    };
+                    let ask = match &downgrade {
+                        Some(version) => relkey::OfflineAsk::Downgrade(version),
+                        None => relkey::OfflineAsk::Manifest(&bytes),
+                    };
+                    anyhow::ensure!(
+                        !look::entry(&file)?,
+                        "{} exists: a signature is never written over",
+                        file.display()
+                    );
+                    for line in relkey::offline_words(&ask)? {
+                        errln!("{line}");
+                    }
+                    let (kid, line) =
+                        relkey::offline_sign(&ask, &key, passphrase_of(passphrase_stdin))?;
+                    std::fs::write(&file, &line)?;
+                    let a = done(
+                        "release offline-sign",
+                        format!("signed with key {kid}, in {}", file.display()),
+                        json!({ "key_id": kid, "file": file }),
+                    );
+                    out::emit(&a, |a| format!("{}\n", a.summary))?;
+                }
                 ReleaseCmd::Key { cmd } => {
                     let state = dev::state_dir();
                     match cmd {
@@ -6675,6 +6753,9 @@ async fn run(
                         ReleaseKeyCmd::Import {
                             dev,
                             shares,
+                            export,
+                            share_b,
+                            share_c,
                             passphrase_stdin,
                             dry_run,
                         } => {
@@ -6683,10 +6764,25 @@ async fn run(
                                 relkey::ImportOpts {
                                     dev,
                                     shares,
+                                    export,
+                                    share_b,
+                                    share_c,
                                     pass: passphrase_of(passphrase_stdin),
                                     dry_run,
                                 },
-                            )?;
+                            )
+                            .await?;
+                            out::emit(&a, |a| action_text(a, out::done_line))?;
+                        }
+                        ReleaseKeyCmd::Forget { dry_run } => {
+                            let plan = relkey::key_forget(true)?;
+                            if !dry_run && !yes {
+                                return Err(out::err(
+                                    out::NEEDS_CONFIRMATION,
+                                    format!("{}: add --yes", plan.summary),
+                                ));
+                            }
+                            let a = relkey::key_forget(dry_run)?;
                             out::emit(&a, |a| action_text(a, out::done_line))?;
                         }
                         ReleaseKeyCmd::Status => {
@@ -6789,6 +6885,7 @@ async fn run(
                             image_slug,
                             version,
                             dev,
+                            signature,
                             passphrase_stdin,
                             dry_run,
                         } => {
@@ -6798,6 +6895,7 @@ async fn run(
                                 &version,
                                 dev,
                                 passphrase_of(passphrase_stdin),
+                                signature.as_deref(),
                                 dry_run,
                             )
                             .await?;
@@ -6963,6 +7061,10 @@ async fn run(
                     passphrase_stdin,
                 } => {
                     let text = std::fs::read_to_string(&doc)?;
+                    // what is signed, before the passphrase is asked for
+                    for line in approvers::list_words(&text).map_err(|e| out::err(out::USAGE, e))? {
+                        errln!("{line}");
+                    }
                     let line = approvers::sign_next(&text, &key, passphrase_of(passphrase_stdin))?;
                     if let Some(f) = &file {
                         std::fs::write(f, &line)?;

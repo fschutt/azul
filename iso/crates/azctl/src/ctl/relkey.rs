@@ -1,14 +1,15 @@
-//! The release keys on the owner's machine (planning/architecture.md §2.19).
+//! The release keys on the owner's machine (planning/architecture.md §2.19). A key is suite 3
+//! (Ed25519 and ML-DSA-87) from a 32-byte seed: [`azlin_proto::relkey`].
 //!
-//! Phase A, until the Developer ID: a dev key only, sealed with a passphrase
-//! (`dev/state/release-dev.key.sealed`, argon2id + XSalsa20-Poly1305), its public half beside it.
-//! Every signature asks for the passphrase on the terminal, or reads it once from stdin
-//! (`--passphrase-stdin`, what the GUI uses); never from an environment variable or an argument.
-//! A release build neither trusts nor makes it, and its images carry the `dev` channel.
-//!
-//! Phase B, from the Developer ID: the current production key in the macOS Keychain behind Touch
-//! ID ([`KeychainSigner`], not built yet: every call says so). The next key is made whole on an
-//! offline machine and only exported ([`offline_export`]).
+//! * **The production key** lives in the macOS Keychain behind a fingerprint for every signature
+//!   ([`super::relvault`]), or on an offline machine as a sealed export, which signs what is carried
+//!   to it ([`offline_sign`]). Never in a file of this machine, a variable, an argument or CI.
+//! * **The next key** is made whole on the offline machine ([`offline_export`]) and compiled into
+//!   the images beside the current one. A rotation takes it into the Keychain ([`key_import`]) once
+//!   every server runs an image that trusts it, and a new next key goes into the image after that.
+//! * **The dev key** (`dev/state/release-dev.key.sealed`, sealed with a passphrase) and the suites'
+//!   run key are test keys: another kind of key ([`Purpose::Test`]), which no release build trusts
+//!   and no release image takes.
 //!
 //! The backup is 2-of-3 shares of the 32-byte seed (azlin_proto::shamir): A for the paired
 //! phone, B a passphrase-sealed file, C a printed sheet. A is made from B and C at pairing
@@ -17,6 +18,7 @@
 
 use std::path::{Path, PathBuf};
 
+use azlin_proto::relkey::{Purpose, ReleaseKey};
 use serde_json::json;
 use zeroize::Zeroizing;
 
@@ -259,62 +261,177 @@ pub fn dev_public_key(state: &Path) -> Option<String> {
     std::fs::read_to_string(state.join(DEV_PUB))
         .ok()
         .map(|s| s.trim().to_string())
-        .filter(|s| azlin_proto::keys::ed::verifying_key_from_b64(s).is_ok())
+        .filter(|s| matches!(azlin_proto::relkey::parse_public(s), Ok((Purpose::Test, _))))
 }
 
 /// The run's own signing key in `state` (made on first use): the automated suites sign their
 /// test images with it, without a prompt, and the dev nodes of this run trust it.
-pub fn run_key(state: &Path) -> anyhow::Result<ed25519_dalek::SigningKey> {
+///
+/// # Errors
+/// A build without `dev`: what is shipped makes no key and signs with none of its own.
+pub fn run_key(state: &Path) -> anyhow::Result<ReleaseKey> {
+    anyhow::ensure!(
+        cfg!(feature = "dev"),
+        "the suites' run key is made and used only by a dev build of azctl"
+    );
     let p = state.join(RUN_KEY);
     if let Ok(s) = std::fs::read_to_string(&p) {
-        return azlin_proto::keys::ed::signing_key_from_b64(s.trim())
-            .map_err(|e| anyhow::anyhow!("{e}"));
+        let seed = azlin_proto::b64_decode(s.trim())
+            .map(Zeroizing::new)
+            .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+            .map(Zeroizing::new)
+            .ok_or_else(|| anyhow::anyhow!("{}: not a run key", p.display()))?;
+        return ReleaseKey::from_seed(Purpose::Test, &seed).map_err(anyhow::Error::msg);
     }
     let mut seed = Zeroizing::new([0u8; 32]);
     azlin_proto::random_bytes(&mut *seed);
-    let key = ed25519_dalek::SigningKey::from_bytes(&seed);
-    std::fs::create_dir_all(state)?;
-    super::config::write_private(&p, azlin_proto::b64(&key.to_bytes()).as_bytes())?;
+    let key = ReleaseKey::from_seed(Purpose::Test, &seed).map_err(anyhow::Error::msg)?;
+    super::statedir::StateDir::at(state).make()?;
+    super::config::write_private(&p, azlin_proto::b64(seed.as_slice()).as_bytes())?;
     Ok(key)
 }
 
-/// Phase B's signer: the current release key as a data-protection Keychain item with
-/// `biometryCurrentSet`, read through `security-framework` for one signature. It needs the AzCtl
-/// bundle signed with the Developer ID and a provisioning profile granting the keychain access
-/// group, which arrive around 2026-11-21; until then every call is this error, and nothing falls
-/// back to a file, an environment variable or the `security` tool.
-pub struct KeychainSigner;
+/// Whether this system has the production signer ([`super::relvault`]).
+pub const KEYCHAIN_SIGNER: bool = super::relvault::BUILT;
 
-/// Whether this version holds the production signer ([`KeychainSigner`]): what a status says
-/// without asking the Keychain anything.
-pub const KEYCHAIN_SIGNER: bool = false;
+/// The first word of a stored seed.
+const SEED_FORMAT: &str = "azlin-release-seed-1";
 
-/// Why there is no production signer yet.
-pub const NO_KEYCHAIN_YET: &str =
-    "the production release key lives in the macOS Keychain behind Touch ID, which needs \
-     the Developer ID-signed AzCtl bundle (phase B, from about 2026-11-21): not built yet. Until \
-     then only the dev key signs (`--dev`), and only dev builds take what it signs";
+/// A seed as it is stored whole (the Keychain item, an offline export, always inside something that
+/// guards it): `azlin-release-seed-1 <key id> <hex>`. The id says which kind of key it is, and that
+/// what comes back is what was stored.
+fn seed_text(key: &ReleaseKey, seed: &[u8; 32]) -> Zeroizing<String> {
+    let hex = Zeroizing::new(hex::encode(seed));
+    Zeroizing::new(format!("{SEED_FORMAT} {} {}", key.key_id(), hex.as_str()))
+}
 
-impl KeychainSigner {
-    /// The current release key, for one signature.
-    pub fn signing_key() -> anyhow::Result<Zeroizing<[u8; 32]>> {
-        Err(out::err(out::NOT_CONFIGURED, NO_KEYCHAIN_YET))
+/// The key and the seed of [`seed_text`], checked against the id it names.
+fn read_seed(text: &str) -> Result<(ReleaseKey, Zeroizing<[u8; 32]>), String> {
+    let mut parts = text.split_whitespace();
+    let (Some(SEED_FORMAT), Some(id), Some(hex), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err("this holds no release key".into());
+    };
+    let seed = hex::decode(hex)
+        .ok()
+        .map(Zeroizing::new)
+        .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+        .map(Zeroizing::new)
+        .ok_or("the release key's seed does not read")?;
+    let key = ReleaseKey::from_seed(purpose_of(id), &seed)?;
+    if key.key_id() != id {
+        return Err(format!("the seed is key {}, not {id}", key.key_id()));
     }
+    Ok((key, seed))
+}
 
-    /// Stores `seed` as the current release key.
-    pub fn store(_seed: &[u8; 32]) -> anyhow::Result<()> {
-        Err(out::err(out::NOT_CONFIGURED, NO_KEYCHAIN_YET))
+/// The kind of key an id names.
+fn purpose_of(id: &str) -> Purpose {
+    if azlin_proto::relkey::is_test_id(id) {
+        Purpose::Test
+    } else {
+        Purpose::Release
     }
+}
+
+/// The key of a sealed offline export, with its seed.
+pub fn open_export(
+    export: &Path,
+    pass: Passphrase,
+) -> anyhow::Result<(ReleaseKey, Zeroizing<[u8; 32]>)> {
+    let sealed = std::fs::read(export).map_err(|e| anyhow::anyhow!("{}: {e}", export.display()))?;
+    let pass = read_passphrase(pass, "passphrase of the key's export", false)?;
+    let text = open(&pass, &sealed).map_err(|e| anyhow::anyhow!("the export: {e}"))?;
+    let text = std::str::from_utf8(&text)
+        .map_err(|_| anyhow::anyhow!("the export holds no release key"))?;
+    read_seed(text).map_err(|e| anyhow::anyhow!("the export: {e}"))
+}
+
+/// What an offline machine is asked to sign.
+pub enum OfflineAsk<'a> {
+    /// An image's manifest, as the owner's machine staged and checked it.
+    Manifest(&'a [u8]),
+    /// A downgrade permission for this version.
+    Downgrade(&'a str),
+}
+
+/// What `ask` says, for the person at the offline machine: read before the passphrase is typed.
+///
+/// # Errors
+/// A manifest that does not read, or is not a release image's: this key signs nothing else.
+pub fn offline_words(ask: &OfflineAsk<'_>) -> anyhow::Result<Vec<String>> {
+    use azlin_proto::image::{Channel, ImageManifest};
+    match ask {
+        OfflineAsk::Manifest(bytes) => {
+            let m = ImageManifest::parse(bytes).map_err(anyhow::Error::msg)?;
+            // what is printed is one line of plain words each: the rest is checked by the parse
+            anyhow::ensure!(
+                azlin_proto::release::version_key(&m.version).is_some(),
+                "{:?} is not a release version",
+                m.version
+            );
+            anyhow::ensure!(
+                m.channel == Channel::Release,
+                "{} {} is a {} image: a release key signs release images only",
+                m.image_slug,
+                m.version,
+                m.channel.as_str()
+            );
+            Ok(vec![
+                format!("image     {} {} ({})", m.image_slug, m.version, m.arch),
+                format!("floor     {}", m.floor.as_deref().unwrap_or("none")),
+                format!("min from  {}", m.min_from.as_deref().unwrap_or("none")),
+                format!("manifest  {}", ImageManifest::sha256_of(bytes)),
+            ])
+        }
+        OfflineAsk::Downgrade(version) => {
+            anyhow::ensure!(
+                azlin_proto::release::version_key(version).is_some(),
+                "{version:?} is not a release version"
+            );
+            Ok(vec![format!(
+                "downgrade every server may go back to {version}"
+            )])
+        }
+    }
+}
+
+/// `release offline-sign`: the signature line of `ask` by the key of `export`, checked before it is
+/// given out. Needs no network and no configuration.
+///
+/// # Errors
+/// As [`offline_words`] and [`open_export`]; a test key.
+pub fn offline_sign(
+    ask: &OfflineAsk<'_>,
+    export: &Path,
+    pass: Passphrase,
+) -> anyhow::Result<(String, String)> {
+    offline_words(ask)?;
+    let (key, _seed) = open_export(export, pass)?;
+    anyhow::ensure!(
+        key.purpose() == Purpose::Release,
+        "the export holds a test key: it signs no release"
+    );
+    let trusted = [key.public()];
+    let line = match ask {
+        OfflineAsk::Manifest(bytes) => {
+            let line = azlin_proto::image::sign_image(&key, bytes);
+            azlin_proto::image::verify_image(&trusted, bytes, &line).map(|_| line)
+        }
+        OfflineAsk::Downgrade(version) => {
+            let line = azlin_proto::release::sign_downgrade(&key, version);
+            azlin_proto::release::verify_downgrade(&trusted, version, &line).map(|_| line)
+        }
+    }
+    .map_err(|e| anyhow::anyhow!("the signature does not verify ({e}): nothing is given out"))?;
+    Ok((key.key_id(), line))
 }
 
 /// The key a release signature is made with: the sealed dev key (`dev`, its passphrase from
 /// `pass`), else the Keychain's production key. Nothing else: no environment variable, no file
 /// of the secrets repo.
-pub fn signer(
-    state: &Path,
-    dev: bool,
-    pass: Passphrase,
-) -> anyhow::Result<ed25519_dalek::SigningKey> {
+pub fn signer(state: &Path, dev: bool, pass: Passphrase) -> anyhow::Result<ReleaseKey> {
     signer_with(state, dev, pass, None)
 }
 
@@ -325,10 +442,15 @@ pub fn signer_with(
     dev: bool,
     pass: Passphrase,
     given: Option<&str>,
-) -> anyhow::Result<ed25519_dalek::SigningKey> {
+) -> anyhow::Result<ReleaseKey> {
     if !dev {
-        let seed = KeychainSigner::signing_key()?;
-        return Ok(ed25519_dalek::SigningKey::from_bytes(&seed));
+        let text = super::relvault::read()?;
+        let (key, _seed) = read_seed(&text).map_err(|e| anyhow::anyhow!("the Keychain: {e}"))?;
+        anyhow::ensure!(
+            key.purpose() == Purpose::Release,
+            "the Keychain holds a test key: it signs no release"
+        );
+        return Ok(key);
     }
     anyhow::ensure!(
         cfg!(feature = "dev"),
@@ -345,11 +467,12 @@ pub fn signer_with(
         _ => read_passphrase(pass, "passphrase of the dev release key", false)?,
     };
     let seed = open(&pass, &sealed).map_err(|e| anyhow::anyhow!("the dev release key: {e}"))?;
-    let seed: [u8; 32] = seed
-        .as_slice()
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("the dev key is not 32 bytes"))?;
-    Ok(ed25519_dalek::SigningKey::from_bytes(&seed))
+    let seed: Zeroizing<[u8; 32]> = Zeroizing::new(
+        seed.as_slice()
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("the dev key is not 32 bytes"))?,
+    );
+    ReleaseKey::from_seed(Purpose::Test, &seed).map_err(anyhow::Error::msg)
 }
 
 /// The three shares of `seed`, any two of which rebuild it: A (index 1, the phone's, made again
@@ -368,6 +491,8 @@ pub struct NewKey {
     pub share_c: Zeroizing<String>,
     /// The key, sealed under the dev passphrase (phase A); None for a production key.
     pub sealed_key: Option<Vec<u8>>,
+    /// The production key as the Keychain keeps it; None for a dev key.
+    pub keychain: Option<Zeroizing<String>>,
 }
 
 /// Makes a key and its backup: the seed, split 2-of-3; share A dropped (the phone's is made from
@@ -382,10 +507,21 @@ pub fn make_key(
 ) -> Result<NewKey, String> {
     let mut seed = Zeroizing::new([0u8; 32]);
     azlin_proto::random_bytes(&mut *seed);
-    let key = ed25519_dalek::SigningKey::from_bytes(&seed);
-    let public = azlin_proto::b64(key.verifying_key().as_bytes());
-    let key_id = azlin_proto::release::key_id(&public);
-    let shares = split_seed(&seed)?;
+    split_key(&seed, dev, key_pass, share_pass, cost)
+}
+
+/// [`make_key`] for a seed that is there: the shares of a key taken over from its export.
+fn split_key(
+    seed: &Zeroizing<[u8; 32]>,
+    dev: bool,
+    key_pass: Option<&str>,
+    share_pass: &str,
+    cost: Cost,
+) -> Result<NewKey, String> {
+    let purpose = if dev { Purpose::Test } else { Purpose::Release };
+    let key = ReleaseKey::from_seed(purpose, seed)?;
+    let (public, key_id) = (key.public(), key.key_id());
+    let shares = split_seed(seed)?;
     let b = azlin_proto::shamir::encode(&key_id, &shares[1], 3, 2);
     let share_b_sealed = seal(share_pass, b.as_bytes(), cost)?;
     // read back: the sealed share opens and rebuilds the key with C before anything is kept
@@ -409,6 +545,7 @@ pub fn make_key(
         share_b_sealed,
         share_c: c,
         sealed_key,
+        keychain: (!dev).then(|| seed_text(&key, seed)),
     })
 }
 
@@ -430,18 +567,14 @@ pub fn combine_shares(texts: &[&str]) -> Result<(Zeroizing<[u8; 32]>, String), S
         .try_into()
         .map_err(|_| "the shares are not of a 32-byte seed")?;
     let seed = Zeroizing::new(seed);
-    let public = azlin_proto::b64(
-        ed25519_dalek::SigningKey::from_bytes(&seed)
-            .verifying_key()
-            .as_bytes(),
-    );
-    if azlin_proto::release::key_id(&public) != kid {
+    let key = ReleaseKey::from_seed(purpose_of(&kid), &seed)?;
+    if key.key_id() != kid {
         return Err(format!(
             "the shares rebuild key {}, not {kid}: too few shares, or shares of two splits",
-            azlin_proto::release::key_id(&public)
+            key.key_id()
         ));
     }
-    Ok((seed, public))
+    Ok((seed, key.public()))
 }
 
 /// Share A's text (index 1, the paired phone's) of the split the share texts `texts` (two or
@@ -492,9 +625,10 @@ pub struct NewOpts {
     pub dry_run: bool,
 }
 
-/// `release key new`: a dev key with its shares (phase A), the next key's offline export, or the
-/// production key (phase B; refused until the Keychain signer exists).
-pub fn key_new(state: &Path, o: NewOpts) -> anyhow::Result<Action> {
+/// `release key new`: a dev key with its shares, the next key's offline export, or the production
+/// key: its shares B and C written first, then the key into the Keychain, where it never goes over
+/// a key that is there. A Keychain that does not take it leaves no key and no shares behind.
+pub fn key_new(state: &Path, mut o: NewOpts) -> anyhow::Result<Action> {
     let what = match (&o.offline_export, o.dev) {
         (Some(_), _) => "the next release key, whole, as an offline export",
         (None, true) => "a dev release key with its shares B and C",
@@ -543,9 +677,8 @@ pub fn key_new(state: &Path, o: NewOpts) -> anyhow::Result<Action> {
         a.finish(json!({ "key_id": kid, "public": public, "export": path }));
         return Ok(a);
     }
-    if !o.dev {
-        // phase B: no production key is made before Touch ID works (decided 2026-10-21)
-        KeychainSigner::store(&[0; 32])?;
+    if !o.dev && !super::relvault::BUILT && !o.dry_run {
+        return Err(out::err(out::NOT_CONFIGURED, super::relvault::NO_STORE));
     }
     a.steps.push(
         "a new seed in memory, split 2 of 3: A for the phone at pairing (dropped now), B, C".into(),
@@ -558,10 +691,14 @@ pub fn key_new(state: &Path, o: NewOpts) -> anyhow::Result<Action> {
         Some(p) => format!("share C's text into {} for printing (keep it in a second place, never with B; delete the file)", p.display()),
         None => "share C printed on the terminal (keep the sheet in a second place, never with B)".into(),
     });
-    a.steps.push(format!(
-        "the dev key sealed under its passphrase into {}",
-        state.join(DEV_SEALED).display()
-    ));
+    a.steps.push(if o.dev {
+        format!(
+            "the dev key sealed under its passphrase into {}",
+            state.join(DEV_SEALED).display()
+        )
+    } else {
+        "the key into the Keychain, behind a fingerprint for every signature; a key that is there stays and stops this".into()
+    });
     if a.is_destructive() {
         a.warnings.push("a dev key exists: it is replaced, and what it signed verifies only on nodes that still trust its public half".into());
     }
@@ -569,24 +706,28 @@ pub fn key_new(state: &Path, o: NewOpts) -> anyhow::Result<Action> {
         return Ok(a);
     }
     anyhow::ensure!(
-        cfg!(feature = "dev"),
+        !o.dev || cfg!(feature = "dev"),
         "the dev key is made only by a dev build of azctl: a release build neither makes nor trusts it"
     );
     anyhow::ensure!(
         o.share_c.is_some() || !out::json(),
         "under --json share C goes to a file: --share-c <file>"
     );
-    let (key_pass, share_pass) = match o.passphrases {
+    let (key_pass, share_pass) = match o.passphrases.take() {
         Some((key, share)) => (
             Zeroizing::new(key.expose_owned()),
             Zeroizing::new(share.expose_owned()),
         ),
         None => (
-            read_passphrase(
-                o.pass,
-                "passphrase of the dev release key",
-                o.pass == Passphrase::Terminal,
-            )?,
+            if o.dev {
+                read_passphrase(
+                    o.pass,
+                    "passphrase of the dev release key",
+                    o.pass == Passphrase::Terminal,
+                )?
+            } else {
+                Zeroizing::new(String::new())
+            },
             read_passphrase(
                 o.pass,
                 "passphrase of share B",
@@ -594,6 +735,11 @@ pub fn key_new(state: &Path, o: NewOpts) -> anyhow::Result<Action> {
             )?,
         ),
     };
+    if let Some(text) = make_production(&o, &share_pass)? {
+        a.finish(text);
+        return Ok(a);
+    }
+    super::statedir::StateDir::at(state).make()?;
     let k = make_key(true, Some(&key_pass), &share_pass, COST).map_err(|e| anyhow::anyhow!(e))?;
     super::config::write_private(&o.share_b, &k.share_b_sealed)?;
     match &o.share_c {
@@ -608,6 +754,137 @@ pub fn key_new(state: &Path, o: NewOpts) -> anyhow::Result<Action> {
     // a dev key from before phase A, unsealed, goes
     let _ = std::fs::remove_file(state.join("release-dev.key"));
     a.finish(json!({ "key_id": k.key_id, "public": k.public, "share_b": o.share_b, "share_c": o.share_c }));
+    Ok(a)
+}
+
+/// Which production key this computer holds: its id and its public half, no secret, beside azctl's
+/// settings. The Keychain tells nothing about its item without a fingerprint; a status reads this.
+fn held_file() -> PathBuf {
+    super::config::config_dir().join("release-key.json")
+}
+
+/// Writes the shares B (sealed under `share_pass`) and C of `k`, reads both back from where they are
+/// and rebuilds the key from what was read: only then are they a backup. Without a file for C it is
+/// shown on the terminal.
+fn write_shares(
+    k: &NewKey,
+    share_pass: &str,
+    share_b: &Path,
+    share_c: Option<&Path>,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        share_c != Some(share_b),
+        "shares B and C go to two places: one file holds one share, and one share rebuilds nothing"
+    );
+    for path in [Some(share_b), share_c].into_iter().flatten() {
+        anyhow::ensure!(
+            !super::look::entry(path)?,
+            "{} exists: a share is never written over",
+            path.display()
+        );
+    }
+    let written = (|| {
+        super::config::write_private(share_b, &k.share_b_sealed)?;
+        let c = match share_c {
+            Some(p) => {
+                super::config::write_private(p, k.share_c.as_bytes())?;
+                Zeroizing::new(std::fs::read_to_string(p)?)
+            }
+            None => {
+                print_share_c(&k.share_c);
+                k.share_c.clone()
+            }
+        };
+        let b = open(share_pass, &std::fs::read(share_b)?).map_err(anyhow::Error::msg)?;
+        let b = std::str::from_utf8(&b).map_err(|_| anyhow::anyhow!("share B does not read"))?;
+        let (_, public) = combine_shares(&[b, c.as_str()]).map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            public == k.public,
+            "the shares read back are of another key"
+        );
+        Ok(())
+    })();
+    if written.is_err() {
+        remove_shares(share_b, share_c);
+    }
+    written
+}
+
+/// Shares of a key that nothing keeps would be taken for a backup: they go.
+fn remove_shares(share_b: &Path, share_c: Option<&Path>) {
+    for path in [Some(share_b), share_c].into_iter().flatten() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// The production key `k` into the Keychain, its shares written before it. When the Keychain does not
+/// take it nothing is left: no key, no share.
+fn keep_with_shares(
+    k: &NewKey,
+    share_pass: &str,
+    share_b: &Path,
+    share_c: Option<&Path>,
+    replace: bool,
+) -> anyhow::Result<serde_json::Value> {
+    let text = k
+        .keychain
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("not a production key"))?;
+    write_shares(k, share_pass, share_b, share_c)?;
+    if let Err(e) = super::relvault::store(text, replace) {
+        remove_shares(share_b, share_c);
+        let shown = if share_c.is_none() {
+            "; the share C shown above is of no use"
+        } else {
+            ""
+        };
+        return Err(e.context(format!(
+            "no key was stored, and its shares are removed{shown}"
+        )));
+    }
+    note_held(&k.key_id, &k.public);
+    Ok(json!({ "key_id": k.key_id, "public": k.public, "share_b": share_b, "share_c": share_c }))
+}
+
+/// Notes which key the Keychain holds now ([`held_file`]).
+fn note_held(key_id: &str, public: &str) {
+    let text = json!({ "key_id": key_id, "public": public }).to_string();
+    if let Err(e) = super::config::write_private(&held_file(), text.as_bytes()) {
+        say!(
+            "warning: {}: {e:#}: `release key status` will not name the key",
+            held_file().display()
+        );
+    }
+}
+
+/// The production key of `o`, kept. None for a dev key.
+fn make_production(o: &NewOpts, share_pass: &str) -> anyhow::Result<Option<serde_json::Value>> {
+    if o.dev {
+        return Ok(None);
+    }
+    let k = make_key(false, None, share_pass, COST).map_err(anyhow::Error::msg)?;
+    keep_with_shares(&k, share_pass, &o.share_b, o.share_c.as_deref(), false).map(Some)
+}
+
+/// `release key forget`: the production key leaves this computer.
+pub fn key_forget(dry_run: bool) -> anyhow::Result<Action> {
+    let mut a = Action::destructive(
+        "release key forget",
+        dry_run,
+        "remove the release key from this computer",
+        Targets::one(Target::new(
+            TargetKind::Key,
+            "the release key in the Keychain: only its shares or its export bring it back"
+                .to_string(),
+        )),
+    );
+    a.steps.push("remove the Keychain item".into());
+    if dry_run {
+        return Ok(a);
+    }
+    super::relvault::forget()?;
+    let _ = std::fs::remove_file(held_file());
+    a.finish(json!({}));
     Ok(a)
 }
 
@@ -646,19 +923,16 @@ pub fn offline_export(path: &Path, pass: &str, cost: Cost) -> anyhow::Result<(St
     );
     let mut seed = Zeroizing::new([0u8; 32]);
     azlin_proto::random_bytes(&mut *seed);
-    let public = azlin_proto::b64(
-        ed25519_dalek::SigningKey::from_bytes(&seed)
-            .verifying_key()
-            .as_bytes(),
-    );
-    let sealed = seal(pass, seed.as_slice(), cost).map_err(|e| anyhow::anyhow!(e))?;
+    let key = ReleaseKey::from_seed(Purpose::Release, &seed).map_err(anyhow::Error::msg)?;
+    let text = seed_text(&key, &seed);
+    let sealed = seal(pass, text.as_bytes(), cost).map_err(|e| anyhow::anyhow!(e))?;
     super::config::write_private(path, &sealed)?;
     let back = open(pass, &std::fs::read(path)?).map_err(|e| anyhow::anyhow!(e))?;
     anyhow::ensure!(
-        back.as_slice() == seed.as_slice(),
+        back.as_slice() == text.as_bytes(),
         "the export does not read back"
     );
-    Ok((azlin_proto::release::key_id(&public), public))
+    Ok((key.key_id(), key.public()))
 }
 
 /// Options of `release key import`.
@@ -666,17 +940,29 @@ pub struct ImportOpts {
     pub dev: bool,
     /// Share files: a sealed share B (asks its passphrase) or a share's text (C, A).
     pub shares: Vec<PathBuf>,
+    /// The next key's offline export instead of shares: the rotation takes it as the current key.
+    pub export: Option<PathBuf>,
+    /// With `export`: where the shares B and C of the key go, as `release key new` writes them (C:
+    /// the terminal without a file).
+    pub share_b: Option<PathBuf>,
+    pub share_c: Option<PathBuf>,
     pub pass: Passphrase,
     pub dry_run: bool,
 }
 
 /// `release key import`: the key from any two shares, checked against the public key the shares
-/// name, stored as the dev key (phase A) or in the Keychain (phase B).
-pub fn key_import(state: &Path, o: ImportOpts) -> anyhow::Result<Action> {
+/// name, or from the next key's export (a rotation), stored as the dev key or in the Keychain. A
+/// paired phone confirms a change of the production key; without one only two shares bring a key
+/// back (a new computer), never an export.
+pub async fn key_import(state: &Path, o: ImportOpts) -> anyhow::Result<Action> {
     let mut a = Action::destructive(
         "release key import",
         o.dry_run,
-        "rebuild the release key from two shares",
+        if o.export.is_some() {
+            "take the next release key as the current one"
+        } else {
+            "rebuild the release key from two shares"
+        },
         Targets::one(Target::new(
             TargetKind::Key,
             if o.dev {
@@ -689,8 +975,16 @@ pub fn key_import(state: &Path, o: ImportOpts) -> anyhow::Result<Action> {
             },
         )),
     );
-    a.details = json!({ "dev": o.dev, "shares": o.shares });
-    a.steps.push("read the shares (a sealed one asks for its passphrase), rebuild the seed, check its public key".into());
+    a.details = json!({ "dev": o.dev, "shares": o.shares, "export": o.export });
+    a.steps.push(if o.export.is_some() {
+        "open the next key's export (its passphrase), check its public key is one compiled into this azctl".into()
+    } else {
+        "read the shares (a sealed one asks for its passphrase), rebuild the seed, check its public key".into()
+    });
+    if !o.dev {
+        a.steps
+            .push("ask a paired phone to confirm the change of the key".into());
+    }
     a.steps.push(if o.dev {
         format!(
             "seal it as the dev key in {}",
@@ -702,8 +996,41 @@ pub fn key_import(state: &Path, o: ImportOpts) -> anyhow::Result<Action> {
     if o.dry_run {
         return Ok(a);
     }
-    if !o.dev {
-        KeychainSigner::store(&[0; 32])?;
+    if !o.dev && !super::relvault::BUILT {
+        return Err(out::err(out::NOT_CONFIGURED, super::relvault::NO_STORE));
+    }
+    anyhow::ensure!(
+        !(o.dev && o.export.is_some()),
+        "an export holds a production key: without --dev"
+    );
+    if let Some(export) = &o.export {
+        let share_b = o.share_b.as_ref().ok_or_else(|| {
+            out::err(
+                out::USAGE,
+                "the key's shares are written with it: --share-b <file>",
+            )
+        })?;
+        anyhow::ensure!(
+            o.share_c.is_some() || !out::json(),
+            "under --json share C goes to a file: --share-c <file>"
+        );
+        let (key, seed) = open_export(export, o.pass)?;
+        next_key_ok(super::release::RELEASE_PUBKEYS, &key.public())?;
+        let share_pass = read_passphrase(
+            o.pass,
+            "passphrase of share B",
+            o.pass == Passphrase::Terminal,
+        )?;
+        super::approvers::confirm_key_change(&key.key_id()).await?;
+        let k = split_key(&seed, false, None, &share_pass, COST).map_err(anyhow::Error::msg)?;
+        a.finish(keep_with_shares(
+            &k,
+            &share_pass,
+            share_b,
+            o.share_c.as_deref(),
+            true,
+        )?);
+        return Ok(a);
     }
     anyhow::ensure!(
         o.shares.len() >= 2,
@@ -723,6 +1050,30 @@ pub fn key_import(state: &Path, o: ImportOpts) -> anyhow::Result<Action> {
     }
     let refs: Vec<&str> = texts.iter().map(|t| t.as_str()).collect();
     let (seed, public) = combine_shares(&refs).map_err(|e| anyhow::anyhow!(e))?;
+    let kind = if azlin_proto::relkey::is_release_key(&public) {
+        "production"
+    } else {
+        "test"
+    };
+    anyhow::ensure!(
+        o.dev == (kind == "test"),
+        "the shares are of a {kind} key: {} --dev",
+        if o.dev { "without" } else { "with" }
+    );
+    if !o.dev {
+        let key = ReleaseKey::from_seed(Purpose::Release, &seed).map_err(anyhow::Error::msg)?;
+        // an azctl without keys (before the first release) cannot tell; any other takes no old key
+        if !super::release::trusted_pubkeys().is_empty() {
+            next_key_ok(super::release::RELEASE_PUBKEYS, &key.public())?;
+        }
+        if !super::approvers::read_paired()?.is_empty() {
+            super::approvers::confirm_key_change(&key.key_id()).await?;
+        }
+        super::relvault::store(&seed_text(&key, &seed), true)?;
+        note_held(&key.key_id(), &key.public());
+        a.finish(json!({ "key_id": key.key_id(), "public": key.public() }));
+        return Ok(a);
+    }
     let key_pass = read_passphrase(
         o.pass,
         "new passphrase of the dev release key",
@@ -734,6 +1085,22 @@ pub fn key_import(state: &Path, o: ImportOpts) -> anyhow::Result<Action> {
     std::fs::write(state.join(DEV_PUB), format!("{public}\n"))?;
     a.finish(json!({ "key_id": azlin_proto::release::key_id(&public), "public": public }));
     Ok(a)
+}
+
+/// Whether `public` may become the current key: it is one of the two of `compiled`, which the servers
+/// trust. The AzCtl from before the rotation has it as the next key, the one of the rolled-out release
+/// as the current one.
+fn next_key_ok(compiled: Option<&str>, public: &str) -> anyhow::Result<()> {
+    if super::release::trusted_keys_from(compiled, Vec::new(), false)
+        .iter()
+        .any(|k| k == public)
+    {
+        return Ok(());
+    }
+    Err(out::err(
+        out::REFUSED,
+        "this key is not compiled into this azctl: the servers do not trust it",
+    ))
 }
 
 /// `release key status`: the dev key, the compiled-in keys, the Keychain.
@@ -751,6 +1118,12 @@ pub fn status(state: &Path) -> serde_json::Value {
         })
         .unwrap_or_default();
     let dev = dev_public_key(state);
+    // what azctl noted when it stored the key: the Keychain says nothing without a fingerprint
+    // policy: a display; no note, or one that does not read, shows as no key
+    let note = std::fs::read(held_file()).ok();
+    let held = note
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .and_then(|v| v.get("key_id").cloned());
     json!({
         "dev_key": dev.as_ref().map(|p| json!({
             "key_id": azlin_proto::release::key_id(p),
@@ -761,7 +1134,11 @@ pub fn status(state: &Path) -> serde_json::Value {
             "current": compiled.first().map(|k| azlin_proto::release::key_id(k)),
             "next": compiled.get(1).map(|k| azlin_proto::release::key_id(k)),
         },
-        "keychain": { "built": false, "note": NO_KEYCHAIN_YET },
+        "keychain": {
+            "built": KEYCHAIN_SIGNER,
+            "key": held,
+            "note": if KEYCHAIN_SIGNER { "asks for a fingerprint for every signature" } else { super::relvault::NO_STORE },
+        },
     })
 }
 
@@ -780,12 +1157,10 @@ mod tests {
         let k = make_key(true, Some("key pass"), "share pass", TEST_COST).unwrap();
         let sealed = k.sealed_key.clone().unwrap();
         let seed = open("key pass", &sealed).unwrap();
-        let public = azlin_proto::b64(
-            ed25519_dalek::SigningKey::from_bytes(&seed.as_slice().try_into().unwrap())
-                .verifying_key()
-                .as_bytes(),
-        );
-        assert_eq!(public, k.public);
+        let key =
+            ReleaseKey::from_seed(Purpose::Test, &seed.as_slice().try_into().unwrap()).unwrap();
+        assert_eq!(key.public(), k.public);
+        assert!(k.keychain.is_none() && !azlin_proto::relkey::is_release_key(&k.public));
         let text = String::from_utf8_lossy(&sealed);
         assert!(
             !text.contains(&azlin_proto::b64(&seed)) && !text.contains(&azlin_proto::hex(&seed))
@@ -838,14 +1213,146 @@ mod tests {
         let other_a = share_a(&[ob.as_str(), other.share_c.as_str()]).unwrap();
         assert!(combine_shares(&[other_a.as_str(), b.as_str()]).is_err());
     }
+    /// A production key is another kind of key than the dev key, and its shares and its stored
+    /// text bring back that very key.
+    #[test]
+    fn a_production_key_comes_back_from_its_shares_and_its_stored_text() {
+        let k = make_key(false, None, "s", TEST_COST).unwrap();
+        assert!(k.sealed_key.is_none() && azlin_proto::relkey::is_release_key(&k.public));
+        let (key, seed) = read_seed(k.keychain.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            (key.public(), key.key_id()),
+            (k.public.clone(), k.key_id.clone())
+        );
+        let b = String::from_utf8(open("s", &k.share_b_sealed).unwrap().to_vec()).unwrap();
+        let (rebuilt, public) = combine_shares(&[b.as_str(), k.share_c.as_str()]).unwrap();
+        assert_eq!((*rebuilt, public), (*seed, k.public));
+        // the same seed under the name of a test key is another key, and is refused
+        let text = k
+            .keychain
+            .unwrap()
+            .replace(&k.key_id, &format!("test-{}", k.key_id));
+        assert!(read_seed(&text).is_err());
+        for bad in [
+            "",
+            "azlin-release-seed-1",
+            "azlin-release-seed-1 a zz",
+            "x y z",
+        ] {
+            assert!(read_seed(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// The offline signer: what it is asked is shown and checked before a passphrase is read, it
+    /// signs release images only, and what it gives out verifies with the public half alone.
+    #[test]
+    fn the_offline_signer_signs_a_release_image_and_a_downgrade_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let export = dir.path().join("key.export");
+        let (kid, public) = offline_export(&export, "offline pass", TEST_COST).unwrap();
+        let manifest = |channel: azlin_proto::image::Channel| {
+            let mut m = super::super::image::fixture_manifest("v1.2.0");
+            m.channel = channel;
+            m.to_bytes()
+        };
+        let release = manifest(azlin_proto::image::Channel::Release);
+        let dev = manifest(azlin_proto::image::Channel::Dev);
+        let sign = |ask: &OfflineAsk<'_>, pass: &str| {
+            let io = crate::Io::new(std::io::sink(), std::io::sink())
+                .with_stdin(std::io::Cursor::new(format!("{pass}\n").into_bytes()));
+            let (_run, _entered) = crate::ctx::begin(io);
+            offline_sign(ask, &export, Passphrase::Stdin)
+        };
+        let words = offline_words(&OfflineAsk::Manifest(&release))
+            .unwrap()
+            .join("\n");
+        assert!(
+            words.contains("v1.2.0") && words.contains("generic-x86-v1"),
+            "{words}"
+        );
+        let (by, line) = sign(&OfflineAsk::Manifest(&release), "offline pass").unwrap();
+        assert_eq!(by, kid);
+        let trusted = [public];
+        assert_eq!(
+            azlin_proto::image::verify_image(&trusted, &release, &line).unwrap(),
+            kid
+        );
+        let (_, line) = sign(&OfflineAsk::Downgrade("v1.1.0"), "offline pass").unwrap();
+        assert!(azlin_proto::release::verify_downgrade(&trusted, "v1.1.0", &line).is_ok());
+        assert!(sign(&OfflineAsk::Manifest(&release), "another pass").is_err());
+        let why = sign(&OfflineAsk::Manifest(&dev), "offline pass")
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("release images only"), "{why}");
+        assert!(sign(&OfflineAsk::Manifest(b"{}"), "offline pass").is_err());
+        // a manifest that would write lines of its own on the screen is not signed and not shown
+        for (from, to) in [
+            ("\"v1.0.0\"", "\"v1.0.0\\nmanifest  ab\""),
+            ("\"v1.2.0\"", "\"v1.2.0\\u001b[8m\""),
+        ] {
+            let text = String::from_utf8(release.clone()).unwrap();
+            let bad = text.replacen(from, to, 1);
+            assert_ne!(bad, text);
+            assert!(
+                offline_words(&OfflineAsk::Manifest(bad.as_bytes())).is_err(),
+                "{to}"
+            );
+        }
+        assert!(sign(&OfflineAsk::Downgrade("latest"), "offline pass").is_err());
+    }
+
+    /// The shares are a backup only when both are read back from two places.
+    #[test]
+    fn shares_are_read_back_from_two_files_and_never_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let k = make_key(false, None, "s", TEST_COST).unwrap();
+        let (b, c) = (dir.path().join("b"), dir.path().join("c"));
+        assert!(
+            write_shares(&k, "s", &b, Some(&b)).is_err(),
+            "one file for both"
+        );
+        assert!(!b.exists());
+        write_shares(&k, "s", &b, Some(&c)).unwrap();
+        assert!(b.exists() && c.exists());
+        let before = std::fs::read(&b).unwrap();
+        assert!(write_shares(&k, "s", &b, Some(&dir.path().join("d"))).is_err());
+        assert_eq!(
+            std::fs::read(&b).unwrap(),
+            before,
+            "the share that was there stays"
+        );
+        // no store here (a test build has none): nothing stays behind that looks like a backup
+        let (b2, c2) = (dir.path().join("b2"), dir.path().join("c2"));
+        assert!(keep_with_shares(&k, "s", &b2, Some(&c2), false).is_err());
+        assert!(!b2.exists() && !c2.exists());
+    }
+
+    #[test]
+    fn a_rotation_takes_only_a_key_the_servers_trust() {
+        let key = |n: u8| azlin_proto::relkey::fixture(Purpose::Release, n).1;
+        // the AzCtl from before the rotation, and the one of the release that was rolled out
+        for compiled in [
+            format!("{},{}", key(1), key(2)),
+            format!("{},{}", key(2), key(4)),
+        ] {
+            assert!(next_key_ok(Some(&compiled), &key(2)).is_ok());
+            assert!(next_key_ok(Some(&compiled), &key(3)).is_err());
+        }
+        assert!(next_key_ok(None, &key(2)).is_err());
+        let test = azlin_proto::relkey::fixture(Purpose::Test, 2).1;
+        assert!(
+            next_key_ok(Some(&test), &test).is_err(),
+            "a test key, whoever compiled it in"
+        );
+    }
+
     #[test]
     fn signing_on_a_host_without_a_keychain_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let why = signer(dir.path(), false, Passphrase::Stdin)
             .unwrap_err()
             .to_string();
-        assert!(why.contains("Keychain") && why.contains("phase B"), "{why}");
-        assert!(KeychainSigner::store(&[1; 32]).is_err());
+        assert!(why.contains("offline-sign"), "{why}");
     }
 
     /// The CI secret and the secrets repo are gone as signers: a release key in the environment
@@ -853,12 +1360,8 @@ mod tests {
     #[test]
     fn the_release_signer_ignores_environment_and_file_secrets() {
         let dir = tempfile::tempdir().unwrap();
-        let k = ed25519_dalek::SigningKey::from_bytes(&[4; 32]);
-        std::fs::write(
-            dir.path().join("release-dev.key"),
-            azlin_proto::b64(&k.to_bytes()),
-        )
-        .unwrap();
+        let seed = [4u8; 32];
+        std::fs::write(dir.path().join("release-dev.key"), azlin_proto::b64(&seed)).unwrap();
         let src = include_str!("relkey.rs");
         let env_name = ["AZLIN_RELEASE", "_KEY"].concat();
         assert!(
@@ -898,14 +1401,20 @@ mod tests {
     #[test]
     fn the_chaos_suites_sign_with_a_key_of_their_own_run() {
         let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        if !cfg!(feature = "dev") {
+            // the shipped build: refused, and no key is left behind
+            assert!(run_key(a.path()).is_err());
+            assert!(!a.path().join(RUN_KEY).exists());
+            return;
+        }
         let ka = run_key(a.path()).unwrap();
         assert_eq!(
-            run_key(a.path()).unwrap().to_bytes(),
-            ka.to_bytes(),
+            run_key(a.path()).unwrap().public(),
+            ka.public(),
             "the same run, the same key"
         );
         let kb = run_key(b.path()).unwrap();
-        assert_ne!(ka.to_bytes(), kb.to_bytes(), "another run, another key");
+        assert_ne!(ka.public(), kb.public(), "another run, another key");
         assert!(
             dev_public_key(a.path()).is_none(),
             "the run key is not the dev key"
@@ -919,12 +1428,9 @@ mod tests {
         let (kid, public) = offline_export(&p, "offline pass", TEST_COST).unwrap();
         assert_eq!(azlin_proto::release::key_id(&public), kid);
         assert!(offline_export(&p, "offline pass", TEST_COST).is_err());
-        assert_eq!(
-            open("offline pass", &std::fs::read(&p).unwrap())
-                .unwrap()
-                .len(),
-            32
-        );
+        let text = open("offline pass", &std::fs::read(&p).unwrap()).unwrap();
+        let (key, _) = read_seed(std::str::from_utf8(&text).unwrap()).unwrap();
+        assert_eq!(key.public(), public);
     }
 
     /// A pseudo-terminal's two ends, as a terminal window holds them: (the window's, the shell's).
@@ -989,8 +1495,9 @@ mod tests {
     /// X-DELTA-OPS-CMD-32: the plan of a new dev key names the key it replaces when one is there,
     /// and destroys nothing when none is (the old code set `destructive` by hand and listed no
     /// target); the plan of an import names the key it rebuilds over.
-    #[test]
-    fn x_delta_ops_cmd_32_the_plans_of_a_new_and_an_imported_dev_key_name_the_key_they_replace() {
+    #[tokio::test]
+    async fn x_delta_ops_cmd_32_the_plans_of_a_new_and_an_imported_dev_key_name_the_key_they_replace(
+    ) {
         use super::super::target::TargetKind;
         let dir = tempfile::tempdir().unwrap();
         let new = |dir: &Path| NewOpts {
@@ -1022,10 +1529,14 @@ mod tests {
             ImportOpts {
                 dev: true,
                 shares: Vec::new(),
+                export: None,
+                share_b: None,
+                share_c: None,
                 pass: Passphrase::Stdin,
                 dry_run: true,
             },
         )
+        .await
         .unwrap();
         assert!(import.is_destructive() && import.dry_run, "{import:?}");
         assert_eq!(import.targets().len(), 1, "{:?}", import.targets());

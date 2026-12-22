@@ -156,14 +156,34 @@ impl Intervals {
         }
     }
 
-    /// This binary's intervals ([`BUILD`]).
-    pub const AS_BUILT: Self = Self::of(BUILD);
+    /// This process's intervals ([`kind`]).
+    #[must_use]
+    pub fn as_built() -> Self {
+        Self::of(kind())
+    }
 }
 
-/// Whether this is a [`BuildKind::Dev`] build. Only such a build trusts a token-master generation
+/// Set once, by [`main_local`], before the node starts: this process is a node of the local test
+/// cluster. Nothing else sets it, so a program that links this crate for its other parts (AzCtl)
+/// stays a release build in its own process.
+#[cfg(feature = "local")]
+static LOCAL_NODE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// What this process runs as: [`BUILD`], and in a node of the local test cluster ([`main_local`])
+/// [`BuildKind::Dev`].
+#[must_use]
+pub fn kind() -> BuildKind {
+    #[cfg(feature = "local")]
+    if LOCAL_NODE.get().is_some() {
+        return BuildKind::Dev;
+    }
+    BUILD
+}
+
+/// Whether this process runs as a [`BuildKind::Dev`] node ([`kind`]). Only such a one trusts a token-master generation
 /// on first use; a release image never does.
-pub const fn dev_build() -> bool {
-    matches!(BUILD, BuildKind::Dev)
+pub fn dev_build() -> bool {
+    matches!(kind(), BuildKind::Dev)
 }
 
 /// The node.toml s3d read at start, for `/admin/status` `node_toml`: the security suite checks
@@ -330,7 +350,7 @@ fn node_shape_in(
         .into_iter()
         .map(|o| o.id.to_string())
         .collect();
-    if Intervals::AS_BUILT != Intervals::of(BuildKind::Release) {
+    if Intervals::as_built() != Intervals::of(BuildKind::Release) {
         ids.push("intervals-dev".to_string());
     }
     ids
@@ -1641,9 +1661,9 @@ impl Args {
 /// node of production could be started with the tests' Raft timing or tiny volumes.
 const TEST_FLAGS: [&str; 2] = ["--fast-raft", "--max-volume-bytes"];
 
-/// The command line as this build takes it ([`BUILD`]).
+/// The command line as this process takes it ([`kind`]).
 pub(crate) fn parse_args(args: &[String]) -> anyhow::Result<Args> {
-    parse_args_for(args, BUILD)
+    parse_args_for(args, kind())
 }
 
 /// The command line as a build of `kind` takes it: a release build refuses [`TEST_FLAGS`] by name
@@ -1699,9 +1719,80 @@ pub fn load_node_toml(path: &std::path::Path) -> anyhow::Result<NodeToml> {
     NodeToml::parse(&text).map_err(|e| Fault::config(format!("{}: {e}", path.display())))
 }
 
+/// Why `cfg` is not a node of the local test cluster: such a node speaks to this computer only.
+/// The address it listens on, the control plane it asks and the off-site copy it writes are all on
+/// the loopback.
+///
+/// # Errors
+/// What is not.
+#[cfg(feature = "local")]
+pub fn local_node_ok(cfg: &NodeToml) -> Result<(), String> {
+    let loopback_url = |url: &str| {
+        let rest = ["libsql://", "http://", "https://"]
+            .iter()
+            .find_map(|scheme| url.strip_prefix(scheme))?;
+        let host = rest.split(['/', '?', '#']).next()?;
+        // `user@host` names another host than it seems to
+        if host.contains('@') {
+            return None;
+        }
+        host.parse::<std::net::SocketAddr>()
+            .map(|a| a.ip())
+            .or_else(|_| host.parse::<std::net::IpAddr>())
+            .ok()
+            .filter(std::net::IpAddr::is_loopback)
+    };
+    match cfg.bind.as_deref().map(str::parse::<std::net::IpAddr>) {
+        Some(Ok(ip)) if ip.is_loopback() => {}
+        _ => return Err("its `bind` is not an address of this computer alone (127.0.0.1)".into()),
+    }
+    match cfg.control_url.as_deref() {
+        Some(url) if loopback_url(url).is_some() => {}
+        _ => return Err("its `control_url` is not on this computer (127.0.0.1)".into()),
+    }
+    if cfg
+        .offsite
+        .url
+        .as_deref()
+        .is_some_and(|url| loopback_url(url).is_none())
+    {
+        return Err("its `offsite.url` is not on this computer (127.0.0.1)".into());
+    }
+    Ok(())
+}
+
+/// [`main`] as a node of the local test cluster, in a process of its own: what `azctl dev up`
+/// starts. The whole process then runs as a [`BuildKind::Dev`] node.
+///
+/// # Errors
+/// Process 1 (the image's init never runs this), a node.toml that is not of this computer alone
+/// ([`local_node_ok`]), and what [`main`] returns.
+#[cfg(feature = "local")]
+pub async fn main_local(args: Vec<String>) -> anyhow::Result<i32> {
+    anyhow::ensure!(
+        std::process::id() != 1,
+        "a node of the local test cluster never runs as a server's first process"
+    );
+    let a = parse_args_for(&args, BuildKind::Dev)?;
+    let cfg = load_node_toml(&a.node_toml)?;
+    local_node_ok(&cfg).map_err(|e| {
+        Fault::config(format!(
+            "{}: {e}: this program runs nodes of the local test cluster only",
+            a.node_toml.display()
+        ))
+    })?;
+    let _ = LOCAL_NODE.set(());
+    main_with(a, cfg).await
+}
+
 pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
     let a = parse_args(&args)?;
-    let mut cfg = load_node_toml(&a.node_toml)?;
+    let cfg = load_node_toml(&a.node_toml)?;
+    main_with(a, cfg).await
+}
+
+/// [`main`] with its command line and its node.toml read: what was checked is what runs.
+async fn main_with(a: Args, mut cfg: NodeToml) -> anyhow::Result<i32> {
     let _ = NODE_TOML_PATH.set(a.node_toml.display().to_string());
     let name = format!("n{}", cfg.node_id);
     crate::util::logging::init(
@@ -1938,7 +2029,7 @@ pub async fn start(cfg: NodeToml, a: Args) -> anyhow::Result<Arc<Node>> {
         .release_override
         .clone()
         .or_else(|| {
-            cfg!(feature = "dev")
+            dev_build()
                 .then(|| std::env::var("AZLIN_RELEASE_OVERRIDE").ok())
                 .flatten()
                 .filter(|s| !s.is_empty())
@@ -2414,11 +2505,11 @@ pub fn dev_knobs(dev: Dev, dev_build: bool) -> (Dev, bool) {
 }
 
 /// The overlap of token-master generations: node.toml's `[dev]` setting (the tests shorten it),
-/// never below the default without the `dev` feature.
+/// never below the default in a release build.
 fn generation_overlap(configured: Option<i64>) -> i64 {
     let default = azlin_proto::master::DEFAULT_OVERLAP_SECS.to_i64();
     match configured {
-        Some(secs) if cfg!(feature = "dev") => secs.max(0),
+        Some(secs) if dev_build() => secs.max(0),
         Some(secs) => secs.max(default),
         None => default,
     }
@@ -2937,7 +3028,7 @@ pub(crate) async fn destroy_input<S: DestroyInput>(input: &S) -> Result<S::State
 /// the voters only on rows it read again just now ([`destroy_input`]): a stale leader would revert
 /// a replace.
 async fn membership_loop(node: Arc<Node>) {
-    let every = Duration::from_secs(Intervals::AS_BUILT.membership);
+    let every = Duration::from_secs(Intervals::as_built().membership);
     let mut waiting: Option<String> = None;
     loop {
         tokio::time::sleep(every).await;
@@ -3083,10 +3174,8 @@ impl s3s::route::S3Route for HealthRoute {
 /// (CHAOSBLOCK28). A function of its own, so that the config the listeners serve with - the dev
 /// rewrite included - is what the tests of the body limits read (REVIEW28 B6-TS9).
 pub(crate) fn service_config() -> s3s::config::S3Config {
-    #[allow(unused_mut)]
     let mut cfg = s3::s3_config();
-    #[cfg(feature = "dev")]
-    {
+    if dev_build() {
         cfg.presigned_url_max_skew_time_secs = 400 * 86_400;
     }
     cfg
@@ -5330,9 +5419,9 @@ mod tests {
                 liveness: 10,
             }
         );
-        assert_eq!(Intervals::AS_BUILT, Intervals::of(BUILD));
+        assert_eq!(Intervals::as_built(), Intervals::of(BUILD));
         if !cfg!(feature = "dev") {
-            assert_eq!(Intervals::AS_BUILT, release);
+            assert_eq!(Intervals::as_built(), release);
         }
         use azlin_proto::pins::gate::{Gate, Root};
         Gate {
@@ -5355,7 +5444,7 @@ mod tests {
         ];
         let clean = [
             "    let d = cfg!(feature = \"dev\");".to_string(),
-            "    let s = Intervals::AS_BUILT.drain;".to_string(),
+            "    let s = Intervals::as_built().drain;".to_string(),
             "    if cfg!(feature = \"dev\") { run(); }".to_string(),
         ];
         azlin_proto::pins::gate::Needle::spanning(
@@ -5375,6 +5464,72 @@ mod tests {
             &planted,
             &clean,
         )
+    }
+
+    /// A program that links the node (AzCtl) is not one: only [`main_local`] makes its own process
+    /// a node of the local test cluster, and it refuses a node.toml that reaches further.
+    #[cfg(feature = "local")]
+    #[test]
+    fn a_local_node_is_of_this_computer_alone() {
+        assert_eq!(kind(), BUILD, "nothing made this process a local node");
+        let cfg = |bind: Option<&str>, control: Option<&str>| NodeToml {
+            bind: bind.map(String::from),
+            control_url: control.map(String::from),
+            ..start_cfg()
+        };
+        let here = Some("libsql://127.0.0.1:8080?tls=0");
+        for (bind, control) in [
+            (Some("127.0.0.1"), here),
+            (Some("::1"), Some("http://[::1]:8080")),
+            (Some("127.0.0.1"), Some("http://127.0.0.1")),
+        ] {
+            assert_eq!(
+                local_node_ok(&cfg(bind, control)),
+                Ok(()),
+                "{bind:?} {control:?}"
+            );
+        }
+        for (bind, control) in [
+            (None, here),
+            (Some("0.0.0.0"), here),
+            (Some("192.0.2.1"), here),
+            (Some("localhost"), here),
+            (Some("127.0.0.1"), None),
+            (Some("127.0.0.1"), Some("libsql://db.example.com")),
+            (Some("127.0.0.1"), Some("libsql://127.0.0.1.example.com")),
+            (Some("127.0.0.1"), Some("https://127.0.0.1@example.com/")),
+            (Some("127.0.0.1"), Some("ftp://127.0.0.1")),
+        ] {
+            assert!(
+                local_node_ok(&cfg(bind, control)).is_err(),
+                "{bind:?} {control:?}"
+            );
+        }
+        let mut far = cfg(Some("127.0.0.1"), here);
+        far.offsite.url = Some("https://dav.example.net/x".into());
+        assert!(local_node_ok(&far).is_err());
+        far.offsite.url = Some("http://127.0.0.1:8797/x".into());
+        assert_eq!(local_node_ok(&far), Ok(()));
+    }
+
+    /// The role the shipped program runs asks that question: a node.toml that reaches further starts
+    /// nothing and does not make this process a dev node.
+    #[cfg(feature = "local")]
+    #[tokio::test]
+    async fn the_shipped_node_role_refuses_a_node_toml_that_reaches_further() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("node.toml");
+        let mut cfg = start_cfg();
+        cfg.bind = Some("0.0.0.0".into());
+        cfg.control_url = Some("libsql://127.0.0.1:9?tls=0".into());
+        std::fs::write(&path, cfg.to_toml()).unwrap();
+        let args = vec!["--node-toml".to_string(), path.display().to_string()];
+        let why = main_local(args).await.unwrap_err().to_string();
+        assert!(
+            why.contains("nodes of the local test cluster only"),
+            "{why}"
+        );
+        assert_eq!(kind(), BUILD, "the process is no local node");
     }
 
     /// The needle finds its planted inline numbers and none of its clean lines.

@@ -669,6 +669,8 @@ enum Port {
 /// # Errors
 /// A port that cannot be bound.
 pub async fn serve(dav: Arc<Dav>, listen: &str, admin: &str) -> anyhow::Result<()> {
+    crate::this_computer_only("the WebDAV stand-in", listen)?;
+    crate::this_computer_only("the WebDAV stand-in's admin", admin)?;
     let dav_listener = tokio::net::TcpListener::bind(listen)
         .await
         .map_err(|e| anyhow::anyhow!("the WebDAV stand-in: {listen}: {e}"))?;

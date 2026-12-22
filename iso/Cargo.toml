@@ -67,6 +67,7 @@ azlin-idp-groups = { path = "crates/azlin-idp-groups" }
 # The shared engine crates live in azul's libs/. EVERY dependent uses azlin-keys with default-features = false (R3).
 azlin-cbor = { path = "../libs/cbor" }
 azlin-keys = { path = "../libs/keys", default-features = false }
+azul-crypto = { package = "azlin-crypto", path = "../libs/crypto", default-features = false }
 azlin-seams = { path = "../libs/seams" }
 azlin-regbase = { path = "../libs/regbase" }
 azlin-creds = { path = "../libs/creds" }

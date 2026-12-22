@@ -504,8 +504,13 @@ pub async fn sign(
     version: &str,
     dev: bool,
     pass: super::relkey::Passphrase,
+    signature: Option<&std::path::Path>,
     dry_run: bool,
 ) -> anyhow::Result<Action> {
+    anyhow::ensure!(
+        !dev || signature.is_none(),
+        "a signature made elsewhere is a release key's: without --dev"
+    );
     let stage = staging(image_slug, version)?;
     let (m, mut checks) = local_checks(&stage, image_slug, version);
     let m = m.ok_or_else(|| {
@@ -515,6 +520,15 @@ pub async fn sign(
         )
     })?;
     checks.extend(control_checks(ctl, &m).await);
+    if m.channel == Channel::Release {
+        checks.push(check(
+            "a server that runs it accepts the newest approver list",
+            match approver_lists(ctl).await {
+                Ok(lists) => servers_follow(&m, &lists).map(|()| "it does".into()),
+                Err(e) => Err(format!("the approver lists: {e:#}")),
+            },
+        ));
+    }
     let local = super::build::out_dir()?.join("images").join(image_slug);
     checks.push(check(
         "the local build reproduced CI's bytes",
@@ -543,7 +557,12 @@ pub async fn sign(
         "checks": checks,
         "diff": manifest_diff(active_of(ctl, image_slug).await.as_ref(), &m),
     });
-    a.steps.push(if dev {
+    a.steps.push(if let Some(file) = signature {
+        format!(
+            "check the offline signer's signature in {} against the manifest",
+            file.display()
+        )
+    } else if dev {
         "sign the manifest with the dev key (its passphrase)".to_string()
     } else {
         "sign the manifest with the release key (Touch ID)".to_string()
@@ -563,9 +582,16 @@ pub async fn sign(
             format!("not signed: {}", a.warnings.join("; ")),
         ));
     }
-    let key = super::relkey::signer(&super::dev::state_dir(), dev, pass)?;
     let bytes = std::fs::read(stage.join("manifest.json"))?;
-    let sig = azlin_proto::image::sign_image(&key, &bytes);
+    let sig = match signature {
+        Some(file) => {
+            std::fs::read_to_string(file).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?
+        }
+        None => {
+            let key = super::relkey::signer(&super::dev::state_dir(), dev, pass)?;
+            azlin_proto::image::sign_image(&key, &bytes)
+        }
+    };
     let kid = azlin_proto::image::verify_image(&super::release::trusted_pubkeys(), &bytes, &sig)
         .map_err(|e| {
             anyhow::anyhow!("the signature does not verify against this azctl's release keys ({e})")
@@ -573,6 +599,28 @@ pub async fn sign(
     std::fs::write(stage.join("manifest.sig"), &sig)?;
     a.finish(json!({ "key_id": kid, "sig": stage.join("manifest.sig") }));
     Ok(a)
+}
+
+/// Whether a server that runs the release image `m` accepts the newest of `lists`. If it does not, the
+/// image after this one is refused there for good, so such an image is not signed and does not go live.
+pub fn servers_follow(
+    m: &ImageManifest,
+    lists: &[azlin_proto::approval::ListRow],
+) -> Result<(), String> {
+    let trust = m.trust.as_ref().ok_or(
+        "the manifest does not say which release keys and approver lists the image was built with",
+    )?;
+    if trust.release_keys.len() != 2 {
+        return Err(format!(
+            "the image trusts {} release keys, not two",
+            trust.release_keys.len()
+        ));
+    }
+    trust.follows(lists).map_err(|e| {
+        format!(
+            "{e}: build it with AZLIN_APPROVERS_ANCHOR naming the newest list (`azctl approvers --json`: anchor)"
+        )
+    })
 }
 
 /// The staged manifest, its bytes and its signature; refused unsigned.
@@ -956,8 +1004,10 @@ pub fn check_approval(
             "the approval reached azctl after it expired ({expires})"
         ));
     }
+    servers_follow(m, lists)?;
     let set = azlin_proto::approval::walk_chain(
         None,
+        &super::release::approver_anchors(),
         lists,
         &super::release::trusted_pubkeys(),
         m.approvers_min,
@@ -1008,8 +1058,10 @@ pub fn activation_ask(
             "a dev image goes live without a phone's approval",
         ));
     }
+    servers_follow(&m, lists).map_err(|e| out::err(out::REFUSED, e))?;
     let set = azlin_proto::approval::walk_chain(
         None,
+        &super::release::approver_anchors(),
         lists,
         &super::release::trusted_pubkeys(),
         m.approvers_min,
@@ -1656,29 +1708,37 @@ pub async fn gc(ctl: &Ctl, apply: bool) -> anyhow::Result<Action> {
     Ok(a)
 }
 
+/// A release image's manifest for the tests.
+#[cfg(test)]
+pub(super) fn fixture_manifest(version: &str) -> ImageManifest {
+    ImageManifest {
+        format: azlin_proto::image::FORMAT.into(),
+        image_slug: "generic-x86-v1".into(),
+        version: version.into(),
+        arch: "x86".into(),
+        cpu_baseline: "v1".into(),
+        commit: "c".into(),
+        source_date_epoch: 1,
+        inputs: super::build::manifest_inputs(),
+        channel: Channel::Release,
+        approvers_min: 1,
+        trust: None,
+        floor: Some("v1.1.0".into()),
+        min_from: Some("v1.0.0".into()),
+        drivers: vec![],
+        firmware: vec![],
+        profiles: vec![],
+        artifacts: vec![Artifact::of("kernel", b"kernel")],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn staged(dir: &Path, kernel: &[u8], mutate: impl FnOnce(&mut ImageManifest)) {
-        let mut m = ImageManifest {
-            format: azlin_proto::image::FORMAT.into(),
-            image_slug: "generic-x86-v1".into(),
-            version: "v1.2.0".into(),
-            arch: "x86".into(),
-            cpu_baseline: "v1".into(),
-            commit: "c".into(),
-            source_date_epoch: 1,
-            inputs: super::super::build::manifest_inputs(),
-            channel: Channel::Release,
-            approvers_min: 1,
-            floor: Some("v1.1.0".into()),
-            min_from: Some("v1.0.0".into()),
-            drivers: vec![],
-            firmware: vec![],
-            profiles: vec![],
-            artifacts: vec![Artifact::of("kernel", kernel)],
-        };
+        let mut m = fixture_manifest("v1.2.0");
+        m.artifacts = vec![Artifact::of("kernel", kernel)];
         mutate(&mut m);
         std::fs::write(dir.join("kernel"), kernel).unwrap();
         std::fs::write(dir.join("manifest.json"), m.to_bytes()).unwrap();

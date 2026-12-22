@@ -177,6 +177,11 @@ fn without_qemu_vm_mode_says_why_in_plain_words() {
     cfg.paths.qemu_arm = Some(std::path::PathBuf::from("/nonexistent/qemu-system-aarch64"));
     cfg.paths.qemu_x86 = Some(std::path::PathBuf::from("/nonexistent/qemu-system-x86_64"));
     let why = vms_unavailable(&cfg).expect("no QEMU");
+    if !cfg!(feature = "dev") {
+        // what ships runs no VMs, with QEMU or without: it does not send anybody to install it
+        assert_eq!(why, crate::ctl::devsim::VMS_NEED_DEV);
+        return;
+    }
     assert!(why.contains("QEMU is not installed"), "{why}");
     assert!(why.contains("brew install qemu"), "{why}");
     assert!(why.contains("processes"), "process mode still works: {why}");

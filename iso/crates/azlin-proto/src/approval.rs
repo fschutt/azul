@@ -10,9 +10,8 @@
 
 use p256::ecdsa::signature::Verifier;
 
-use crate::image::{Channel, ImageManifest};
-use crate::keys::ed;
-use crate::release::key_id;
+use crate::image::{Channel, ImageManifest, Trust};
+use crate::relkey::{self, ReleaseKey};
 
 /// The first line of an activation statement.
 pub const ACTIVATE_FORMAT: &str = "azlin-activate-v1";
@@ -284,12 +283,11 @@ pub fn approvers_message(doc: &str) -> Vec<u8> {
 }
 
 /// A release key's signature line over an approver list: `release <key id> <base64>`.
-pub fn sign_approvers_release(key: &ed25519_dalek::SigningKey, doc: &str) -> String {
-    let pubkey = crate::b64(key.verifying_key().as_bytes());
+pub fn sign_approvers_release(key: &ReleaseKey, doc: &str) -> String {
     format!(
         "release {} {}\n",
-        key_id(&pubkey),
-        ed::sign_b64(key, &approvers_message(doc))
+        key.key_id(),
+        key.sign(&approvers_message(doc))
     )
 }
 
@@ -332,10 +330,7 @@ pub fn groups(
         let mut p = line.split_whitespace();
         match (p.next(), p.next(), p.next(), p.next()) {
             (Some("release"), Some(kid), Some(sig), None) => {
-                let ok = release_keys
-                    .iter()
-                    .find(|k| key_id(k) == kid)
-                    .is_some_and(|k| ed::verify_b64(k, &msg, sig).is_ok());
+                let ok = relkey::verify_by_id(release_keys, kid, &msg, sig).is_ok();
                 if ok && !release_ids.iter().any(|r| r == kid) {
                     release_ids.push(kid.to_string());
                 }
@@ -361,19 +356,158 @@ pub struct ListRow {
     pub sigs: String,
 }
 
-/// The newest approver list a node can accept: from `held` (the list it accepted before, or the
-/// genesis when it holds none) along `rows`, each list on top of the previous by hash and signed
-/// by two different groups. It never goes below `held`, and an answer below `approvers_min` (a
-/// chain cut short, or a node that holds an old one) is an error.
+/// The approver list a program was built with, by its number and the hash of its document
+/// (`AZLIN_APPROVERS_ANCHOR`, beside the release keys and as trusted as they are; one for each
+/// control database, comma-separated). The first list is signed by the two release keys of its time,
+/// so after a rotation of the keys nothing that starts from it holds any more: a new image starts
+/// from this list instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Anchor {
+    pub seq: u64,
+    pub sha256: String,
+    /// The hash of list 1 of the same chain: which control database the anchor is for.
+    pub first: String,
+}
+
+impl Anchor {
+    /// `<seq>:<sha256 of the list>:<sha256 of list 1>`.
+    ///
+    /// # Errors
+    /// What is wrong with it.
+    pub fn parse(text: &str) -> Result<Anchor, String> {
+        let wrong = || {
+            format!("{text:?} is not an approver list (<number>:<its SHA-256>:<SHA-256 of list 1>)")
+        };
+        let hash = |h: Option<&str>| {
+            h.filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(str::to_ascii_lowercase)
+                .ok_or_else(wrong)
+        };
+        let mut parts = text.trim().split(':');
+        let seq = parts.next().and_then(|s| s.parse().ok());
+        let seq: u64 = seq.filter(|s| *s >= 1).ok_or_else(wrong)?;
+        let (sha256, first) = (hash(parts.next())?, hash(parts.next())?);
+        if parts.next().is_some() || (seq == 1 && sha256 != first) {
+            return Err(wrong());
+        }
+        Ok(Anchor { seq, sha256, first })
+    }
+
+    /// The anchor of `set`, the newest list of `rows`; none without a list 1.
+    #[must_use]
+    pub fn of(rows: &[ListRow], set: &ApproverSet) -> Option<Anchor> {
+        Some(Anchor {
+            seq: set.seq,
+            sha256: set.sha256(),
+            first: first_list(rows)?,
+        })
+    }
+
+    /// As [`Anchor::parse`] reads it.
+    #[must_use]
+    pub fn text(&self) -> String {
+        format!("{}:{}:{}", self.seq, self.sha256, self.first)
+    }
+
+    /// The ones compiled in. One that does not read is left out: without any the chain starts from
+    /// list 1, which both release keys must have signed. The build stops at such a text.
+    #[must_use]
+    pub fn compiled(text: Option<&str>) -> Vec<Anchor> {
+        text.unwrap_or("")
+            .split(',')
+            .filter_map(|t| Anchor::parse(t).ok())
+            .collect()
+    }
+
+    /// Its list among `rows`.
+    fn find(&self, rows: &[ListRow]) -> Option<ApproverSet> {
+        rows.iter()
+            .filter(|r| r.seq == self.seq)
+            .find_map(|r| ApproverSet::parse(&r.doc).ok())
+            .filter(|s| s.seq == self.seq && s.sha256() == self.sha256)
+    }
+}
+
+/// The hash of list 1 of `rows`.
+fn first_list(rows: &[ListRow]) -> Option<String> {
+    let first = rows.iter().find(|r| r.seq == 1)?;
+    Some(crate::hex(&crate::sha256(first.doc.as_bytes())))
+}
+
+/// Whether `set` comes after `held` in one chain: followed back through `rows`, from hash to hash.
+fn comes_after(set: &ApproverSet, held: &ApproverSet, rows: &[ListRow]) -> bool {
+    let mut cur = set.clone();
+    while cur.seq > held.seq.saturating_add(1) {
+        let before = rows
+            .iter()
+            .filter(|r| r.seq + 1 == cur.seq)
+            .find_map(|r| ApproverSet::parse(&r.doc).ok())
+            .filter(|p| p.seq + 1 == cur.seq && cur.prev_sha256 == Some(p.sha256()));
+        match before {
+            Some(p) => cur = p,
+            None => return false,
+        }
+    }
+    cur.seq == held.seq + 1 && cur.prev_sha256 == Some(held.sha256())
+}
+
+impl Trust {
+    /// What a build with these two values trusts.
+    #[must_use]
+    pub fn compiled(release_keys: Option<&str>, anchors: Option<&str>) -> Trust {
+        let keys = release_keys.unwrap_or("").split(',');
+        Trust {
+            release_keys: relkey::release_only(keys.map(|k| k.trim().to_string()).collect()),
+            approver_lists: Anchor::compiled(anchors).iter().map(Anchor::text).collect(),
+        }
+    }
+
+    /// Whether a server that runs this image and holds no list accepts the newest of `rows`.
+    ///
+    /// # Errors
+    /// Where its chain stops: such a server takes approvals of an old list only, or of none.
+    pub fn follows(&self, rows: &[ListRow]) -> Result<(), String> {
+        let anchors = Anchor::compiled(Some(&self.approver_lists.join(",")));
+        let newest = rows.iter().map(|r| r.seq).max().unwrap_or(0);
+        walk_chain(None, &anchors, rows, &self.release_keys, newest).map(|_| ())
+    }
+}
+
+/// The newest approver list a node can accept: from the higher of `held` (the list it accepted
+/// before) and the one of `anchors` for this control database (the lists its image was built with), or
+/// with neither from the genesis, along
+/// `rows`, each list on top of the previous by hash and signed by two different groups. It never goes
+/// below `held`, and an answer below `approvers_min` (a chain cut short, or a node that holds an old
+/// one) is an error.
 pub fn walk_chain(
     held: Option<&ApproverSet>,
+    anchors: &[Anchor],
     rows: &[ListRow],
     release_keys: &[String],
     approvers_min: u64,
 ) -> Result<ApproverSet, String> {
     let row = |seq: u64| rows.iter().find(|r| r.seq == seq);
-    let mut cur = match held {
-        Some(h) => h.clone(),
+    // of the compiled lists, the newest one of this control database (the one with this list 1)
+    let first = first_list(rows).unwrap_or_default();
+    let ours = anchors
+        .iter()
+        .filter(|a| a.first == first)
+        .max_by_key(|a| a.seq);
+    let built_with = ours.and_then(|a| a.find(rows));
+    if let (None, Some(a), None) = (held, ours, &built_with) {
+        // an older list instead would let somebody approve again who was taken off it
+        return Err(format!(
+            "approver list {}, which this program was built with, is not there",
+            a.seq
+        ));
+    }
+    let start = match (held, built_with) {
+        (Some(h), Some(a)) if h.seq < a.seq && comes_after(&a, h, rows) => Some(a),
+        (Some(h), _) => Some(h.clone()),
+        (None, a) => a,
+    };
+    let mut cur = match start {
+        Some(set) => set,
         None => {
             let g = row(1).ok_or("no genesis approver list (seq 1)")?;
             let set = ApproverSet::parse(&g.doc)?;
@@ -473,8 +607,15 @@ fn check_one(
             ));
         }
     }
-    if m.channel != Channel::Release {
-        return Err("an approval is for release images".into());
+    // two pairs hold, and nothing between them: a person's phone for a release image that a release
+    // key signed, and a stand-in for a phone (tier `test`) for a dev image that a test key signed
+    let test = a.get("tier") == "test";
+    match (m.channel, relkey::is_test_id(sig_key_id), test) {
+        (Channel::Release, false, false) | (Channel::Dev, true, true) => {}
+        (_, _, true) => {
+            return Err("a test stand-in approves dev images of a test key only".into());
+        }
+        _ => return Err("an approval is for release images".into()),
     }
     if now > a.int("not_after")? {
         return Err(format!("expired at {} (not_after)", a.get("not_after")));
@@ -486,7 +627,7 @@ fn check_one(
             approvers.seq
         )
     })?;
-    if !matches!(a.get("method"), "face" | "fingerprint") || a.get("tier") != "strong" {
+    if !matches!(a.get("method"), "face" | "fingerprint") || !(test || a.get("tier") == "strong") {
         return Err(format!(
             "method {} at tier {}: a biometric at the strong tier",
             a.get("method"),
@@ -539,10 +680,8 @@ mod tests {
     use super::*;
     use crate::image::{Artifact, CoveredProfile, FORMAT};
 
-    fn release_key(n: u8) -> (ed25519_dalek::SigningKey, String) {
-        let k = ed25519_dalek::SigningKey::from_bytes(&[n; 32]);
-        let p = crate::b64(k.verifying_key().as_bytes());
-        (k, p)
+    fn release_key(n: u8) -> (ReleaseKey, String) {
+        relkey::fixture(relkey::Purpose::Release, n)
     }
 
     fn phone(n: u8) -> p256::ecdsa::SigningKey {
@@ -579,6 +718,7 @@ mod tests {
             inputs: Default::default(),
             channel: Channel::Release,
             approvers_min: 1,
+            trust: None,
             floor: Some("v1.1.0".into()),
             min_from: Some("v1.0.0".into()),
             drivers: vec![],
@@ -649,7 +789,7 @@ mod tests {
     fn a_node_takes_an_approval_of_this_exact_image_from_its_approver() {
         let p = phone(7);
         let (g, keys) = genesis(&[("phone-1", &p)]);
-        let set = walk_chain(None, &[g], &keys, 1).unwrap();
+        let set = walk_chain(None, &[], &[g], &keys, 1).unwrap();
         let m = manifest();
         let bytes = m.to_bytes();
         let a = approval(&m, &bytes, "5c1e0000", "phone-1", &p);
@@ -690,7 +830,7 @@ mod tests {
     fn only_a_biometric_at_the_strong_tier_approves_even_when_signed() {
         let p = phone(7);
         let (g, keys) = genesis(&[("phone-1", &p)]);
-        let set = walk_chain(None, &[g], &keys, 1).unwrap();
+        let set = walk_chain(None, &[], &[g], &keys, 1).unwrap();
         let m = manifest();
         let bytes = m.to_bytes();
         let check = |method: &str, tier: &str| {
@@ -716,7 +856,7 @@ mod tests {
     fn a_node_refuses_an_image_without_a_phone_approval() {
         let p = phone(7);
         let (g, keys) = genesis(&[("phone-1", &p)]);
-        let set = walk_chain(None, &[g], &keys, 1).unwrap();
+        let set = walk_chain(None, &[], &[g], &keys, 1).unwrap();
         let m = manifest();
         let why = check_activation(&[], &m.to_bytes(), &m, "5c1e0000", &set, 1500).unwrap_err();
         assert!(why.starts_with("check 7"), "{why}");
@@ -737,6 +877,7 @@ mod tests {
         );
         let set = walk_chain(
             None,
+            &[],
             &[
                 g,
                 ListRow {
@@ -792,7 +933,7 @@ mod tests {
             },
         ];
         assert_eq!(
-            walk_chain(None, &rows, &keys, 1).unwrap().seq,
+            walk_chain(None, &[], &rows, &keys, 1).unwrap().seq,
             1,
             "list 2 is not taken"
         );
@@ -804,14 +945,14 @@ mod tests {
                 sigs: ok,
             },
         ];
-        assert_eq!(walk_chain(None, &rows, &keys, 1).unwrap().seq, 2);
+        assert_eq!(walk_chain(None, &[], &rows, &keys, 1).unwrap().seq, 2);
     }
 
     #[test]
     fn a_fresh_node_refuses_a_chain_that_stops_below_the_manifests_approvers_min() {
         let p = phone(7);
         let (g, keys) = genesis(&[("phone-1", &p)]);
-        let why = walk_chain(None, std::slice::from_ref(&g), &keys, 2).unwrap_err();
+        let why = walk_chain(None, &[], std::slice::from_ref(&g), &keys, 2).unwrap_err();
         assert!(why.contains("stops at list 1"), "{why}");
         // a genesis signed by one release key only is no genesis
         let (cur, _) = release_key(1);
@@ -820,7 +961,7 @@ mod tests {
             doc: g.doc.clone(),
             sigs: sign_approvers_release(&cur, &g.doc),
         };
-        assert!(walk_chain(None, &[one], &keys, 1).is_err());
+        assert!(walk_chain(None, &[], &[one], &keys, 1).is_err());
         // a node never goes below the list it holds
         let held = ApproverSet::parse(&list(
             5,
@@ -828,7 +969,7 @@ mod tests {
             &[("phone-1", &p)],
         ))
         .unwrap();
-        assert_eq!(walk_chain(Some(&held), &[g], &keys, 1).unwrap().seq, 5);
+        assert_eq!(walk_chain(Some(&held), &[], &[g], &keys, 1).unwrap().seq, 5);
     }
 
     #[test]
@@ -886,6 +1027,249 @@ mod tests {
                 activation_file(&statement(&fields), sig.to_der().as_bytes())
             },
             "RFC 6979 signatures are deterministic, so both ways give the same file"
+        );
+    }
+
+    /// Check 7 and the stand-in: tier `test` holds for a dev image of a test key, and never for a
+    /// release image, also when it is signed by an approver of the list; a person's phone does not
+    /// speak for a dev image.
+    #[test]
+    fn a_stand_in_never_approves_a_release_image() {
+        let p1 = phone(1);
+        let (row, keys) = genesis(&[("phone-1", &p1)]);
+        let set = walk_chain(None, &[], &[row], &keys, 1).unwrap();
+        let approve = |m: &ImageManifest, kid: &str, tier: &str| {
+            let bytes = m.to_bytes();
+            let fields = [
+                ("image_slug", m.image_slug.clone()),
+                ("version", m.version.clone()),
+                ("arch", m.arch.clone()),
+                ("channel", m.channel.as_str().to_string()),
+                ("floor", m.floor.clone().unwrap_or_default()),
+                ("manifest_sha256", ImageManifest::sha256_of(&bytes)),
+                ("image_sig_key_id", kid.to_string()),
+                ("not_after", "2000".into()),
+                ("nonce", "n".into()),
+                ("created", "1".into()),
+                ("expires", "2".into()),
+                ("requester", "mac".into()),
+                ("approver", "phone-1".into()),
+                ("approver_set", "1".into()),
+                ("method", "fingerprint".into()),
+                ("tier", tier.into()),
+                ("approved_at", "1".into()),
+            ];
+            let text = sign_activation(&p1, &statement(&fields));
+            check_activation(&[text], &bytes, m, kid, &set, 1000)
+        };
+        let release = manifest();
+        let mut dev = release.clone();
+        dev.channel = Channel::Dev;
+        assert!(approve(&release, "ab", "strong").is_ok());
+        assert!(approve(&dev, "test-ab", "test").is_ok());
+        for (m, kid, tier) in [
+            (&release, "ab", "test"),
+            (&release, "test-ab", "test"),
+            (&dev, "ab", "test"),
+            (&dev, "test-ab", "strong"),
+            (&dev, "ab", "strong"),
+        ] {
+            let why = approve(m, kid, tier).unwrap_err();
+            assert!(why.contains("check 7"), "{kid} {tier}: {why}");
+        }
+    }
+
+    /// A rotation of the release keys: list 1 and the lists after it were signed with the old pair,
+    /// so an image with the new pair starts from the list it was built with, and goes on from there.
+    #[test]
+    fn the_approver_list_survives_a_rotation_of_the_release_keys() {
+        let (p1, p2) = (phone(1), phone(2));
+        let (g, before) = genesis(&[("phone-1", &p1)]);
+        let ((old, _), (next, next_pk), (_, new_pk)) =
+            (release_key(1), release_key(2), release_key(9));
+        assert_eq!(before[1], next_pk, "the next key of the old pair");
+        let one = ApproverSet::parse(&g.doc).unwrap();
+        let on =
+            |prev: &ApproverSet, name: &str, key: &p256::ecdsa::SigningKey, by: &ReleaseKey| {
+                let doc = list(prev.seq + 1, Some(prev), &[("phone-1", &p1), (name, key)]);
+                ListRow {
+                    seq: prev.seq + 1,
+                    sigs: format!(
+                        "{}{}",
+                        sign_approvers_release(by, &doc),
+                        sign_approvers_device(&p1, "phone-1", &doc)
+                    ),
+                    doc,
+                }
+            };
+        let two_row = on(&one, "phone-2", &p2, &old);
+        let two = ApproverSet::parse(&two_row.doc).unwrap();
+        let three_row = on(&two, "phone-3", &phone(3), &next);
+        let rows = [g, two_row, three_row];
+        let after = [next_pk, new_pk];
+        let at = |s: &ApproverSet| Anchor::parse(&Anchor::of(&rows, s).unwrap().text()).unwrap();
+        // the old image reads to list 3, whose release signature is the next key's
+        assert_eq!(walk_chain(None, &[], &rows, &before, 1).unwrap().seq, 3);
+        // the new image without its list has no start at all: what the build must not let happen
+        assert!(walk_chain(None, &[], &rows, &after, 1).is_err());
+        let anchor = at(&two);
+        assert_eq!(
+            walk_chain(None, std::slice::from_ref(&anchor), &rows, &after, 3)
+                .unwrap()
+                .seq,
+            3
+        );
+        // a node that holds an older list takes the image's, one that holds a newer keeps its own
+        assert_eq!(
+            walk_chain(Some(&one), std::slice::from_ref(&anchor), &rows, &after, 3)
+                .unwrap()
+                .seq,
+            3
+        );
+        let three = ApproverSet::parse(&rows[2].doc).unwrap();
+        assert_eq!(
+            walk_chain(
+                Some(&three),
+                std::slice::from_ref(&anchor),
+                &rows[..2],
+                &after,
+                1
+            )
+            .unwrap()
+            .seq,
+            3
+        );
+        // another document under the list's number is not that list
+        let mut forged = rows.clone();
+        forged[1].doc = list(2, Some(&one), &[("thief", &phone(4))]);
+        assert!(walk_chain(None, std::slice::from_ref(&anchor), &forged, &after, 1).is_err());
+        assert_eq!(
+            walk_chain(
+                Some(&one),
+                std::slice::from_ref(&anchor),
+                &forged,
+                &after,
+                1
+            )
+            .unwrap()
+            .seq,
+            1
+        );
+        assert!(walk_chain(None, std::slice::from_ref(&anchor), &[], &after, 1).is_err());
+        // the same question asked about an image, before it goes live: with the newest list it
+        // follows, with an old one or none the list of the lost phone would be its last
+        let trust = |lists: &[&ApproverSet]| Trust {
+            release_keys: after.to_vec(),
+            approver_lists: lists.iter().map(|s| at(s).text()).collect(),
+        };
+        assert!(trust(&[&two]).follows(&rows).is_ok());
+        assert!(trust(&[&three]).follows(&rows).is_ok());
+        assert!(
+            trust(&[&one, &two]).follows(&rows).is_ok(),
+            "one for each database"
+        );
+        assert!(trust(&[]).follows(&rows).is_err());
+        assert!(
+            trust(&[&one]).follows(&rows).is_err(),
+            "a value nobody renewed"
+        );
+        assert!(trust(&[]).follows(&[]).is_err(), "no list at all");
+    }
+
+    /// Somebody who writes the control database takes the newest list out, or puts the lists of
+    /// another database in: a phone that was taken off the list never approves again by that.
+    #[test]
+    fn a_database_without_the_list_a_program_was_built_with_is_not_read_from_its_start() {
+        let (lost, new) = (phone(1), phone(2));
+        let (g, keys) = genesis(&[("lost", &lost)]);
+        let ((cur, _), (next, _)) = (release_key(1), release_key(2));
+        let one = ApproverSet::parse(&g.doc).unwrap();
+        let by_keys = |doc: &str| {
+            format!(
+                "{}{}",
+                sign_approvers_release(&cur, doc),
+                sign_approvers_release(&next, doc)
+            )
+        };
+        let doc = list(2, Some(&one), &[("new", &new)]);
+        let two = ApproverSet::parse(&doc).unwrap();
+        let rows = [
+            g.clone(),
+            ListRow {
+                seq: 2,
+                sigs: by_keys(&doc),
+                doc,
+            },
+        ];
+        let anchors = [Anchor::of(&rows, &two).unwrap()];
+        assert_eq!(walk_chain(None, &anchors, &rows, &keys, 1).unwrap().seq, 2);
+        // the row taken out: before, list 1 and the lost phone counted again
+        let why = walk_chain(None, &anchors, &rows[..1], &keys, 1).unwrap_err();
+        assert!(why.contains("list 2") && why.contains("not there"), "{why}");
+        // another database's chain, longer and compiled in as well: a server that holds this one's
+        // list 1 or 2 does not move over to it
+        let doc = list(1, None, &[("other", &phone(5))]);
+        let b1 = ListRow {
+            seq: 1,
+            sigs: by_keys(&doc),
+            doc,
+        };
+        let b1_set = ApproverSet::parse(&b1.doc).unwrap();
+        let doc = list(
+            2,
+            Some(&b1_set),
+            &[("other", &phone(5)), ("more", &phone(6))],
+        );
+        let b2 = ListRow {
+            seq: 2,
+            sigs: by_keys(&doc),
+            doc,
+        };
+        let b2_set = ApproverSet::parse(&b2.doc).unwrap();
+        let other = [b1, b2];
+        let both = [anchors[0].clone(), Anchor::of(&other, &b2_set).unwrap()];
+        assert_eq!(
+            walk_chain(Some(&one), &both, &other, &keys, 1).unwrap(),
+            one
+        );
+        assert_eq!(
+            walk_chain(Some(&two), &both, &other, &keys, 1).unwrap(),
+            two
+        );
+    }
+
+    #[test]
+    fn an_anchor_that_does_not_read_is_left_out_and_another_database_starts_at_its_first_list() {
+        let (h, k) = ("ab".repeat(32), "cd".repeat(32));
+        let bads = [
+            format!("1:{h}"),
+            format!("1:{h}:{k}"),
+            format!("0:{h}:{h}"),
+            format!("2:{h}:{h}:{h}"),
+            format!("2:{h}:{}", "g".repeat(64)),
+        ];
+        for bad in ["", "1", "0:aa", "1:zz", "x:y"]
+            .into_iter()
+            .chain(bads.iter().map(String::as_str))
+        {
+            assert!(Anchor::parse(bad).is_err(), "{bad:?}");
+            assert!(Anchor::compiled(Some(bad)).is_empty(), "{bad:?}");
+        }
+        assert!(Anchor::compiled(None).is_empty());
+        let good = format!("1:{h}:{h}, 7:{h}:{k}");
+        assert_eq!(Anchor::compiled(Some(&good)).len(), 2);
+        // a database whose lists the program was not built with starts from its own first list
+        let (g, keys) = genesis(&[("phone-1", &phone(1))]);
+        let other = Anchor::compiled(Some(&good));
+        assert_eq!(
+            walk_chain(None, &other, &[g.clone()], &keys, 1)
+                .unwrap()
+                .seq,
+            1
+        );
+        assert!(
+            walk_chain(None, &other, &[g], &keys[..1], 1).is_err(),
+            "signed by both keys"
         );
     }
 }

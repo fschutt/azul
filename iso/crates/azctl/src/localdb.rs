@@ -1155,6 +1155,7 @@ pub async fn main(args: Vec<String>) -> anyhow::Result<i32> {
         None => None,
     };
     let db = Arc::new(Standin::open(dir.as_deref(), key)?.turso_model(turso_model));
+    crate::this_computer_only("local-db --http-listen-addr", &listen)?;
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .map_err(|e| anyhow::anyhow!("local-db: {listen}: {e}"))?;

@@ -29,6 +29,10 @@ use crate::{deadline_in, PairError, ALPN_APPROVE, CONNECT_SECS, SKEW_SECS};
 pub const KIND_ACTIVATE: &str = "activate";
 /// A change of the approver list (an `azlin-approvers-v1` document).
 pub const KIND_APPROVERS: &str = "approvers";
+/// A change of the release key this computer signs with (an `azlin-key-change-v1` statement).
+pub const KIND_KEY: &str = "release-key";
+/// The first line of a key change's statement.
+pub const KEY_FORMAT: &str = "azlin-key-change-v1";
 /// The first line of a signed refusal.
 pub const REFUSE_FORMAT: &str = "azlin-refuse-v1";
 /// The image fields of an activation, in the statement's order: what the computer fills in
@@ -64,6 +68,8 @@ pub enum Ask {
     /// The next approver list (its document) on top of the current one (`previous`); an
     /// approver of the current list signs it.
     Approvers { doc: String, previous: String },
+    /// The release key with this id becomes the one this computer signs with.
+    Key { key_id: String },
 }
 
 impl Ask {
@@ -97,6 +103,7 @@ impl Ask {
                 ),
                 Err(_) => "a change of the approver list".into(),
             },
+            Ask::Key { key_id } => format!("sign releases with key {key_id}"),
         }
     }
 
@@ -104,6 +111,7 @@ impl Ask {
         match self {
             Ask::Activate { .. } => KIND_ACTIVATE,
             Ask::Approvers { .. } => KIND_APPROVERS,
+            Ask::Key { .. } => KIND_KEY,
         }
     }
 
@@ -138,7 +146,42 @@ impl Ask {
                 }
                 Ok(())
             }
+            Ask::Key { key_id } => {
+                if key_id.len() != 32 || !key_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(PairError::Invalid("not the id of a release key".into()));
+                }
+                Ok(())
+            }
         }
+    }
+}
+
+/// The statement a phone signs for a change of the release key: every line, in this order.
+fn key_text(
+    key_id: &str,
+    nonce: &str,
+    created: i64,
+    expires: i64,
+    requester: &str,
+    approver: &str,
+) -> String {
+    format!(
+        "{KEY_FORMAT}\nkey={key_id}\nnonce={nonce}\ncreated={created}\nexpires={expires}\nrequester={requester}\napprover={approver}\n"
+    )
+}
+
+/// Whether a phone's check of its owner is enough for the request `text`: a biometric at the strong
+/// tier; a stand-in ([`Tier::Test`]) only for an image that a test key signed.
+fn gate_ok(kind: &str, text: &str, method: Method, tier: Tier) -> bool {
+    let test_image = kind == KIND_ACTIVATE
+        && text
+            .lines()
+            .find_map(|l| l.strip_prefix("image_sig_key_id="))
+            .is_some_and(azlin_proto::relkey::is_test_id);
+    match tier {
+        Tier::Strong => method.is_biometric(),
+        Tier::Test => test_image,
+        _ => false,
     }
 }
 
@@ -580,6 +623,12 @@ impl Desk {
                 (azlin_proto::approval::request_text(&fields), None)
             }
             Ask::Approvers { doc, previous } => (doc.clone(), Some(previous.clone())),
+            Ask::Key { key_id } => (
+                key_text(
+                    key_id, &p.nonce, p.created, p.expires, &self.me.0, device_id,
+                ),
+                None,
+            ),
         };
         Request {
             id: p.nonce.clone(),
@@ -669,8 +718,12 @@ fn verify_answer(
             let method = Method::parse(a.get("method"))
                 .filter(|m| m.is_biometric())
                 .ok_or_else(|| mismatch("an image goes live only with a biometric"))?;
-            if a.get("tier") != Tier::Strong.as_str() {
-                return Err(mismatch("an image goes live only at the strong tier"));
+            let tier = [Tier::Strong, Tier::Test]
+                .into_iter()
+                .find(|t| t.as_str() == a.get("tier"))
+                .ok_or_else(|| mismatch("an image goes live only at the strong tier"))?;
+            if !gate_ok(&sent.kind, &sent.text, method, tier) {
+                return Err(mismatch("a stand-in approves images of a test key only"));
             }
             let approved_at: i64 = a
                 .get("approved_at")
@@ -703,6 +756,11 @@ fn verify_answer(
             if id != rec.device_id {
                 return Err(mismatch("signed in another device's name"));
             }
+            if !gate_ok(&sent.kind, &sent.text, rec.info.method, rec.info.tier) {
+                return Err(mismatch(
+                    "the approver list changes only with a biometric at the strong tier",
+                ));
+            }
             let der = azlin_proto::b64_decode(sig)
                 .ok_or_else(|| mismatch("the signature is not base64"))?;
             if !approval::p256_verify(key, &approval::approvers_message(doc), &der) {
@@ -712,6 +770,29 @@ fn verify_answer(
                 device_id: rec.device_id.clone(),
                 name: rec.info.name.clone(),
                 text: approval::approver_sig_line(&rec.device_id, &der),
+                method: rec.info.method,
+                approved_at: now,
+            })
+        }
+        ("approve", Ask::Key { .. }) => {
+            let der = text
+                .strip_prefix(sent.text.as_str())
+                .and_then(|rest| rest.strip_prefix("sig="))
+                .and_then(|rest| rest.strip_suffix('\n'))
+                .and_then(azlin_proto::b64_decode)
+                .ok_or_else(|| mismatch("the statement is not the one asked for"))?;
+            if !gate_ok(&sent.kind, &sent.text, rec.info.method, rec.info.tier) {
+                return Err(mismatch(
+                    "a release key changes only with a biometric at the strong tier",
+                ));
+            }
+            if !approval::p256_verify(key, sent.text.as_bytes(), &der) {
+                return Err(PairError::BadSignature);
+            }
+            Ok(Verdict::Approved {
+                device_id: rec.device_id.clone(),
+                name: rec.info.name.clone(),
+                text: text.to_string(),
                 method: rec.info.method,
                 approved_at: now,
             })
@@ -901,7 +982,7 @@ impl Asked {
     pub async fn approve(mut self, key: &dyn DeviceKey, now: i64) -> Result<Outcome, PairError> {
         self.check(now)?;
         let (method, tier) = key.gate();
-        if !method.is_biometric() || tier != Tier::Strong {
+        if !gate_ok(&self.request.kind, &self.request.text, method, tier) {
             return Err(PairError::Key(
                 "an approval needs a biometric at the strong tier".into(),
             ));
@@ -921,6 +1002,12 @@ impl Asked {
                 let msg = azlin_proto::approval::approvers_message(&self.request.text);
                 let der = key.sign(&msg, &self.shown.title).await?;
                 azlin_proto::approval::approver_sig_line(&self.computer.my_device_id, &der)
+            }
+            KIND_KEY => {
+                let der = key
+                    .sign(self.request.text.as_bytes(), &self.shown.title)
+                    .await?;
+                format!("{}sig={}\n", self.request.text, azlin_proto::b64(&der))
             }
             other => {
                 return Err(PairError::Invalid(format!(
@@ -1007,6 +1094,18 @@ impl Asked {
                     .any(|a| a.device_id == self.computer.my_device_id)
                 {
                     return Err(PairError::NotEligible);
+                }
+                Ok(())
+            }
+            KIND_KEY => {
+                let key_id = r
+                    .text
+                    .lines()
+                    .find_map(|l| l.strip_prefix("key="))
+                    .unwrap_or_default();
+                let me = &self.computer.my_device_id;
+                if r.text != key_text(key_id, &r.id, r.created, r.expires, &r.requester, me) {
+                    return Err(mismatch("the statement differs from its request"));
                 }
                 Ok(())
             }
@@ -1142,6 +1241,22 @@ pub fn render(req: &Request, now: i64) -> Shown {
                 all,
                 expires_in,
                 approvable: next.is_ok() && matches!(prev, Some(Ok(_))),
+            }
+        }
+        KIND_KEY => {
+            let id = all
+                .iter()
+                .find_map(|l| l.strip_prefix("key="))
+                .unwrap_or("");
+            Shown {
+                title: format!("AzCtl on \"{mac}\" asks you to change the key that signs releases"),
+                lines: vec![
+                    format!("New key {id}"),
+                    format!("Asked at {asked}, expires in {left}"),
+                ],
+                all: all.clone(),
+                expires_in,
+                approvable: true,
             }
         }
         other => Shown {

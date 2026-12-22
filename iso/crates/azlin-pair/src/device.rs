@@ -48,6 +48,9 @@ pub enum Tier {
     Strong,
     Convenience,
     Knowledge,
+    /// A stand-in for a phone in a test (`examples/phone_standin.rs`): it checks nobody. It counts
+    /// for images of a test key only, never for a release.
+    Test,
     /// No check at all (a computer that approves nothing).
     None,
 }
@@ -58,6 +61,7 @@ impl Tier {
             Tier::Strong => "strong",
             Tier::Convenience => "convenience",
             Tier::Knowledge => "knowledge",
+            Tier::Test => "test",
             Tier::None => "none",
         }
     }

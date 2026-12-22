@@ -8,10 +8,9 @@ phone approval that put it live in `image_approvals`. Nodes trust an image by it
 their own checks, never by where it came from. The design is
 [planning/architecture.md](../../planning/architecture.md) §2.19 and §2.20.
 
-No release has been cut. Until the Developer ID arrives (around 2026-11-21) only the passphrase-sealed dev key
-exists, so only dev images (channel `dev`) can be signed, and only dev builds take them. A release image needs
-the production key in the Keychain (phase B, not built) and a paired phone's approval (KEYVAULT25 phase 6, not
-built): no node installs a release image without one.
+No release has been cut and no production key exists. The signer is built (the Keychain of an AzCtl signed with the
+Developer ID, or an offline machine). Missing before the first release: the two production keys, and the
+approval app of the phones, since no node installs a release image without a phone's approval.
 
 ## Hardware profiles
 
@@ -87,7 +86,7 @@ git checkout v1.2.0 && azctl build --image-binaries --kernels --images --image g
 
 azctl image import-ci generic-x86-v1 v1.2.0 --run <run id>   # the artifact into staging, checked
 azctl image reproduce generic-x86-v1 v1.2.0                  # the local build against CI's bytes
-azctl image sign generic-x86-v1 v1.2.0                       # every check again, then Touch ID (phase B; --dev in phase A)
+azctl image sign generic-x86-v1 v1.2.0                       # every check again, then the fingerprint (--signature <file>: the offline signer's)
 azctl image upload generic-x86-v1 v1.2.0                     # the chunks, then the rows (uploaded)
 azctl image verify generic-x86-v1 v1.2.0                     # read back as a node reads it (verified)
 azctl image activate generic-x86-v1 v1.2.0 --approval <file> --confirm v1.2.0   # the phone's approval (active)
@@ -118,21 +117,49 @@ profiles, drivers, floor) before the prompt.
 
 ## The keys
 
-- **Phase A (now): the dev key.** `azctl release key new --dev --share-b <file>`: a new key, sealed with a
-  passphrase in `dev/state/release-dev.key.sealed`, its public half in `release-dev.pub`, its 2-of-3 shares B (a
-  sealed file) and C (printed). Every signature with it asks for the passphrase on the terminal, or reads it from
-  stdin (`--passphrase-stdin`, what the GUI does); never from an environment variable or an argument. A release
-  build never trusts it (`AZLIN_RELEASE_PUBKEY` naming it fails the build), and its images carry the `dev`
-  channel, which a release build refuses. The automated suites sign their test images with a key of their own
-  run (`dev/state/release-run.key`), with no prompt.
-- **Phase B (from the Developer ID): the production pair.** The current key is a Keychain item behind Touch ID
-  (`biometryCurrentSet`); `azctl release key new` refuses until that signer exists (it is a marked seam in
-  `ctl/relkey.rs`). The next key is made on the offline machine, whole, as an encrypted export:
-  `azctl release key new --offline-export <file>`. `AZLIN_RELEASE_PUBKEY = "<current>,<next>"`.
-- **The shares.** The current key's seed is split 2 of 3 (KEYVAULT25 6.7): A on the paired phone (a re-split
-  at pairing), B a passphrase-sealed file in the safe, C a printed sheet kept elsewhere. Any two rebuild it:
+A release key is suite 3: Ed25519 and ML-DSA-87, and both must verify. Both come from one 32-byte seed, which is
+what every backup holds. Its public half is a line `azlin-release-key-1:<base64>`.
+
+- **The production pair.** `AZLIN_RELEASE_PUBKEY = "<current>,<next>"`: two keys, compiled into every image. A
+  build with a control URL takes exactly two different production keys.
+  - The current key is an item of the macOS Keychain that opens for a fingerprint each time (`biometryCurrentSet`).
+    `azctl release key new --share-b <file> --share-c <file>` makes it. macOS gives such an item only to an AzCtl
+    signed with the Developer ID and its Keychain access group; any other build says so and makes nothing.
+  - Without that Mac the offline signer signs: `azctl release key new --offline-export <file>` on the offline machine
+    makes a key, `azctl release offline-sign manifest.json --key <file> --out manifest.sig` shows the image and signs
+    it, and `azctl image sign <slug> <version> --signature manifest.sig` checks and takes the signature.
+  - The next key is always made on the offline machine, whole, as such an export.
+- **The approver list in the image.** `AZLIN_APPROVERS_ANCHOR = "<number>:<SHA-256>:<SHA-256 of list 1>"` names the
+  newest approver list (`azctl approvers --json`: `anchor`). For more than one control database: one each,
+  comma-separated, and only databases whose approvers may approve for each other. List 1 is
+  signed by the two release keys of its time, so after a rotation nothing can start from it: an image and an AzCtl start
+  from the list they were built with. The manifest says which keys and lists an image trusts, and `image sign` and
+  `image activate` refuse an image whose servers would not accept the newest list. So list 1 exists before the first
+  release image is built.
+- **Rotation**, with K1 the current key, K2 the next, K3 a new one from the offline machine:
+  1. Release an image with `AZLIN_RELEASE_PUBKEY = K2,K3` and the newest list as `AZLIN_APPROVERS_ANCHOR`. Sign it with
+     **K2** on the offline machine (`release offline-sign`, `image sign --signature`): the servers trust K2 already, and so
+     does the AzCtl of the new release. Build that AzCtl with the same two values.
+  2. Roll it out to every server.
+  3. `azctl release key import --export <file of K2> --share-b <file> --share-c <file>`: K2 becomes the key of this
+     computer, with shares of its own; a paired phone confirms it.
+  4. When no server runs an older image any more: `azctl image retire` those images. Keep the shares of K1 until then.
+  A change of the approver list while servers still run an older image needs a signature those servers know as well (K1 or
+  a listed phone, with K2 and K3): `azctl approvers` stores nothing before every image in use accepts the new list, and
+  says what is missing.
+- **Test keys.** The dev key (`azctl release key new --dev --share-b <file>`, sealed with a passphrase in
+  `dev/state/release-dev.key.sealed`, its public half in `release-dev.pub`) and the suites' run key
+  (`dev/state/release-run.key`) are another kind of key, `azlin-test-key-1:`. Only a dev build of azctl makes and
+  trusts them. A release build drops one that was compiled in, a build with a control URL refuses it, and no build
+  takes a release image that one signed. Every signature with the dev key asks for the passphrase on the terminal, or
+  reads it from stdin (`--passphrase-stdin`, what the GUI does).
+- **The shares.** The current key's seed is split 2 of 3 (KEYVAULT25 6.7): A for the paired phone, B a
+  passphrase-sealed file in the safe, C a printed sheet kept elsewhere. The approval app is not built, so nothing makes
+  share A yet and the backup is B and C together: losing one of them loses the backup. Any two rebuild the key:
   `azctl release key import --share <B file> --share <C file>`, checked against the public key the shares name.
 - `azctl release key status`: the dev key, the compiled-in keys' ids, the Keychain.
+- **The phone.** The approval app is not built. `cargo run -p azlin-pair --features iroh,software-key --example
+  phone_standin` plays it on a computer for tests: its approvals say tier `test` and count for images of a test key only.
 
 ## What a node checks
 
@@ -140,8 +167,8 @@ From its signed nodes row a node knows its profile and its `desired_release`; it
 the active image covering its profile at that version from the control database (nothing else: no bucket, no
 peer, no mirror) and runs, in s3d before the fetch and in init again before `kexec_file_load`:
 
-1. a compiled-in release key's signature over the exact manifest bytes; on a release build, the `release`
-   channel (a dev image is refused here, whatever signed it);
+1. a compiled-in release key's signature over the exact manifest bytes, both algorithms of it; on a release build,
+   the `release` channel (a dev image is refused here, whatever signed it); a release image never by a test key;
 2. the manifest's arch is the node's;
 3. the version is ordered and not below what runs or the promoted floor without a release key's downgrade
    permission, never below a signed manifest floor, and the running version is not below `min_from`;

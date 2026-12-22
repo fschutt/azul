@@ -1561,7 +1561,13 @@ pub fn approver_list(
 ) -> Option<ApproverList> {
     let newest = rows.iter().max_by_key(|r| r.seq)?;
     let parsed = azlin_proto::approval::ApproverSet::parse(&newest.doc);
-    let walked = azlin_proto::approval::walk_chain(None, rows, trusted, 0);
+    let walked = azlin_proto::approval::walk_chain(
+        None,
+        &super::release::approver_anchors(),
+        rows,
+        trusted,
+        0,
+    );
     let (valid, problem) = match &walked {
         Ok(set) if set.seq == newest.seq => (true, None),
         Ok(set) => (false, Some(format!("the servers stop at list {}", set.seq))),

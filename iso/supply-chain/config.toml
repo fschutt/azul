@@ -2494,7 +2494,7 @@ version = "0.5.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.typed-path]]
-version = "0.12.3"
+version = "0.13.0"
 criteria = "safe-to-deploy"
 notes = "zip's member paths (its enclosed_name check against ../ and absolute names); not read."
 
@@ -2888,9 +2888,9 @@ version = "0.11.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.zip]]
-version = "9.0.3"
+version = "9.1.3"
 criteria = "safe-to-deploy"
-notes = "image import-ci: GitHub hands a CI run's artifact over as a ZIP; default features off, deflate through flate2 (miniz_oxide). 9.0.3 fixes RUSTSEC-2026-0367 to -0369 (8.6.0 was exempted before); past the 14-day floor; not read."
+notes = "image import-ci: GitHub hands a CI run's artifact over as a ZIP; default features off, deflate through flate2 (miniz_oxide). 9.0.3 fixes RUSTSEC-2026-0367 to -0369 (8.6.0 was exempted before); 9.1.3 since azul-office-core, which AzCtl links beside azctl, takes no older one; not read."
 
 [[exemptions.zlib-rs]]
 version = "0.6.8"
