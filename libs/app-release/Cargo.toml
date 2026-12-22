@@ -1,0 +1,46 @@
+[package]
+name = "azlin-app-release"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    How the Azlin apps get their updates, without a window and without libazul: the signed list of the releases and the keys
+    that lead to it (suite 3, SHA-384), what a client refuses, the download from two sources, the package, and the swap that
+    leaves a working app wherever it stops. AzWorkspace and the apps use it through azlin-appkit; the feature `sign` has the
+    other side, the program that writes and checks the list of a release.
+"""
+publish = false
+
+[lib]
+name = "azul_app_release"
+path = "src/lib.rs"
+
+[[bin]]
+name = "azlin-release"
+path = "src/bin/azlin_release.rs"
+required-features = ["sign"]
+
+[features]
+default = []
+# The side of the owner: the texts of a release folder, the file for the update source and its check. A client never needs it.
+sign = ["azlin-crypto/os-rng"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The signature sets and the hash. Nothing here names a primitive.
+azlin-crypto = { path = "../crypto", default-features = false }
+# The transport seam of the downloads, and `durable` for the small files.
+azlin-storage = { path = "../storage" }
+# A package is a .tar.gz, as the release page has it. Both are in Cargo.lock (azlin-azci).
+tar = { version = "0.4", default-features = false }
+flate2 = "1"
+
+# Two folders change places in one step (renameat2, renameatx_np) without a line of unsafe. In Cargo.lock.
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
+[dev-dependencies]
+azlin-storage = { path = "../storage", features = ["testing"] }
+azlin-crypto = { path = "../crypto", features = ["os-rng"] }

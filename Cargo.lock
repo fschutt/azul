@@ -862,11 +862,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-app-release"
+version = "0.1.0"
+dependencies = [
+ "azlin-crypto",
+ "azlin-storage",
+ "flate2",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "tar",
+]
+
+[[package]]
 name = "azlin-appkit"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-release",
  "azlin-appkit-config",
  "azlin-contract",
+ "azlin-crypto",
  "azlin-fonts-calmet",
  "azlin-icons-haiku",
  "azlin-localai",
@@ -878,11 +893,13 @@ dependencies = [
  "azul-dll",
  "chrono",
  "csv",
+ "flate2",
  "fluent-syntax",
  "material-icons",
  "serde",
  "serde_json",
  "sysinfo",
+ "tar",
 ]
 
 [[package]]
@@ -892,7 +909,6 @@ dependencies = [
  "azlin-storage",
  "azul-core",
  "azul-css",
- "minisign-verify",
  "serde",
  "serde_json",
 ]
@@ -2460,6 +2476,7 @@ name = "azlin-workspace"
 version = "0.1.0"
 dependencies = [
  "azlin-app-identity",
+ "azlin-app-release",
  "azlin-appkit",
  "azlin-azci",
  "azlin-azproxy",
@@ -2475,8 +2492,10 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "ctor",
+ "flate2",
  "serde",
  "serde_json",
+ "tar",
 ]
 
 [[package]]

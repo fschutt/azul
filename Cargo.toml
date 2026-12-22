@@ -35,6 +35,7 @@ members = [
     "libs/azci", # azlin-azci: shell commands as CI jobs inside Wasmer/WASIX, window and command line, a splitter for parallel steps
     "libs/start-mode", # azlin-start-mode: the one rule that decides whether a start of a program with a window and a command line opens the window, prints the short help or runs the command line (terminal, the word `gui`, a display); no dependencies besides the console call of Windows
     "libs/app-identity", # azlin-app-identity: the id, the names and the icon of an Azlin app at run time, from the app.toml and icon.png next to its crate
+    "libs/app-release", # azlin-app-release: how the Azlin apps get their updates (the signed list of the releases, the keys that lead to it, the download, the package, the swap), and the program that signs a release; no libazul
     "libs/agent-kit", # azlin-agent-kit: what every program an agent may call has the same (who calls, the hint once per session, the MCP server loop with its caps and token count, the skill verb); serde_json only, no window
     "libs/directory", # azlin-directory: the company directory the apps read (people, groups, nested expansion, a version and a feed of changes) behind one read-only trait; std only, no azul types
     "libs/compress", # azlin-compress: AzDrive's client-side lossless compression (detection, Lepton and deflate-rebuild transforms, per-segment zstd / brotli / dictionaries, the AZC1 container); azlin-storage seals its output
