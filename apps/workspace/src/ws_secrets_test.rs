@@ -104,20 +104,22 @@ fn the_first_look_reads_the_stores_and_the_secrets_of_the_active_one() {
 #[test]
 fn the_look_is_asked_for_only_by_the_open_tab_of_a_real_run() {
     let mut b = bench();
+    b.ws.open_section(Section::Runners);
+    let stores = b.ws.views().iter().position(|view| *view == View::Stores).expect("a tab");
     // a sample run never looks by itself
     b.ws.open_section(Section::Runners);
-    b.ws.tab = 5;
+    b.ws.tab = stores;
     assert_eq!(due(&b.ws, 0), None);
     b.ws.services.sample_dns = None;
     assert_eq!(due(&b.ws, 0), Some(SecretsAct::Reload));
     // another tab, another section
-    b.ws.tab = 4;
+    b.ws.tab = stores - 1;
     assert_eq!(due(&b.ws, 0), None);
     b.ws.open_section(Section::Overview);
     assert_eq!(due(&b.ws, 0), None);
     // work is running, or the first start is open
     b.ws.open_section(Section::Runners);
-    b.ws.tab = 4;
+    b.ws.tab = stores;
     b.ws.running = 1;
     assert_eq!(due(&b.ws, 0), None);
     b.ws.running = 0;

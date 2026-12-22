@@ -27,6 +27,8 @@ impl World {
         for node in ["box", "local"] {
             world.file(&format!("nodes/{node}"), &format!("login=ci@192.0.2.1\nport=22\nkey={}\n", home.join("key").display()), 0o600);
         }
+        // a split takes its files from a checkout
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(home.join("src")).status().unwrap().success());
         world.file("key", "no key\n", 0o600);
         world.file("src/steps.txt", "true\n", 0o600);
         world.file("workspace.json", "{}", 0o600);
@@ -44,6 +46,11 @@ impl World {
 
     fn text(&self, name: &str) -> String {
         fs::read_to_string(self.0.join(name)).unwrap_or_default()
+    }
+
+    /// Whether ssh was called for a node. azci also asks ssh what it can do (`ssh -Q kex`), which reaches nobody.
+    fn reached_a_machine(&self) -> bool {
+        self.text("ssh.txt").contains("192.0.2.1")
     }
 
     fn azci(&self, words: &[&str]) -> Output {
@@ -83,7 +90,7 @@ fn a_job_for_another_machine_stops_before_it_starts_and_the_secret_is_named() {
         assert!(!out.status.success(), "{name}: {text}");
         assert!(text.contains("box may not see the secret GH_TOKEN") && !text.contains(VALUE), "{name}: {text}");
         assert!(world.text("asked.txt").contains("\"runner\":\"box\""), "{name}: AzWorkspace was asked for this machine: {}", world.text("asked.txt"));
-        assert!(!world.text("ssh.txt").contains(" run"), "{name}: a job was sent: {}", world.text("ssh.txt"));
+        assert!(!world.reached_a_machine(), "{name}: something was sent: {}", world.text("ssh.txt"));
     }
 }
 
@@ -93,5 +100,5 @@ fn a_machine_that_is_called_local_is_not_taken_for_this_one() {
     let out = world.azci(&["run", "--node", "local", "--secret", "GH_TOKEN", "--", "true"]);
     let text = said(&out);
     assert!(!out.status.success() && text.contains("another name"), "{text}");
-    assert_eq!((world.text("asked.txt"), world.text("ssh.txt")), (String::new(), String::new()));
+    assert!(world.text("asked.txt").is_empty() && !world.reached_a_machine(), "{}", world.text("ssh.txt"));
 }

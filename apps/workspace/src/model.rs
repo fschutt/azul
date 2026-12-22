@@ -104,7 +104,7 @@ macro_rules! identity {
 }
 
 /// Who the apps this manager knows ([`entry`]) are to the system: the id, the names and the icon, from the files of each app.
-static IDENTITIES: [AppIdentity; 28] = [
+static IDENTITIES: [AppIdentity; 31] = [
     identity!("writer"),
     identity!("sheets"),
     identity!("show"),
@@ -112,11 +112,14 @@ static IDENTITIES: [AppIdentity; 28] = [
     identity!("pdf"),
     identity!("reader"),
     identity!("review"),
+    identity!("companion"),
+    identity!("builder"),
     identity!("mail"),
     identity!("calendar"),
     identity!("contacts"),
     identity!("tasks"),
     identity!("meet"),
+    identity!("chat"),
     identity!("news"),
     identity!("photo"),
     identity!("paint"),
@@ -2248,10 +2251,12 @@ mod model_tests {
         assert_eq!(writer().package(), "azlin-writer");
         assert_eq!(entry("azvideocut").unwrap().flatpak_id(), "io.azlin.videocut");
         assert_eq!(writer().flatpak_id(), "io.azlin.docs");
-        // every app of the catalog has its files, and the runtime none
-        for app in &APPS {
+        // every app of the catalog and every retired one has its files, and the runtime none
+        for app in APPS.iter().chain(&RETIRED_APPS) {
             assert!(app.flatpak_id().starts_with("io.azlin."), "{}", app.name);
+            assert!(app.winget_id().len() > "Azlin.".len(), "{}", app.name);
         }
+        assert_eq!(IDENTITIES.len(), APPS.len() + RETIRED_APPS.len());
         for identity in &IDENTITIES {
             let known = entry(&identity.package().to_ascii_lowercase()).expect(identity.package());
             assert_eq!(known.identity().map(AppIdentity::id), Some(identity.id()));
