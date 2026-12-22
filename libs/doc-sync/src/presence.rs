@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    id::{Actor, Id},
+    id::{Actor, Id, Person},
     op::{get_owner, get_place, put_owner, put_place, Change, Owner, Place, LINE_MAX},
     replica::Replica,
     state::State,
@@ -137,6 +137,10 @@ impl Roster {
             return;
         }
         self.people.insert(actor, (count, now, spot));
+    }
+
+    pub(crate) fn forget(&mut self, person: Person) {
+        self.people.retain(|actor, _| actor.person != person);
     }
 
     /// Lets those go who were not heard. Returns whether somebody went.
