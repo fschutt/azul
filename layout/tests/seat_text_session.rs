@@ -771,33 +771,23 @@ fn a_seats_edit_is_undone_only_by_that_seat_and_only_while_on_top() {
     let seat_b = seat_block(&lw, TEXT_B);
     lw.put_seat(SEAT, seat_b, Selection::Cursor(at(0)));
 
+    let first = azul_core::window::PRIMARY_POINTER_SEAT;
     let _ = lw.record_text_input_for_seat(SEAT, "s");
     let _ = lw.apply_text_changeset();
     assert_eq!(text_of(&lw, TEXT_B), "sbbb");
-    let node_id = NodeId::new(TEXT_B);
-    assert!(
-        lw.undo_redo_manager
-            .pop_undo_for_seat(node_id, azul_core::window::PRIMARY_POINTER_SEAT)
-            .is_none(),
-        "the primary cannot undo the seat's edit"
-    );
-    let op = lw
-        .undo_redo_manager
-        .pop_undo_for_seat(node_id, SEAT)
-        .expect("the seat's own edit");
-    assert_eq!(op.seat_id, SEAT);
-    lw.undo_redo_manager.reinstate_undo(op);
+    assert!(!lw.undo_text_edit(first, node(TEXT_B)), "the primary cannot undo the seat's edit");
+    assert!(lw.undo_text_edit(SEAT, node(TEXT_B)), "the seat's own edit");
+    assert_eq!((text_of(&lw, TEXT_B), seat_caret_byte(&lw)), ("bbb".to_string(), Some((TEXT_B, 0))));
+    assert!(lw.redo_text_edit(SEAT, node(TEXT_B)));
+    assert_eq!((text_of(&lw, TEXT_B), seat_caret_byte(&lw)), ("sbbb".to_string(), Some((TEXT_B, 1))));
 
     let _ = lw.record_text_input("p");
     let _ = lw.apply_text_changeset();
-    assert!(lw
-        .undo_redo_manager
-        .pop_undo_for_seat(node_id, SEAT)
-        .is_none());
-    assert_eq!(
-        lw.undo_redo_manager
-            .pop_undo_for_seat(node_id, azul_core::window::PRIMARY_POINTER_SEAT)
-            .map(|o| o.seat_id),
-        Some(azul_core::window::PRIMARY_POINTER_SEAT)
-    );
+    assert_eq!(text_of(&lw, TEXT_B), "sbbbp");
+    assert!(!lw.undo_text_edit(SEAT, node(TEXT_B)), "the primary wrote there since");
+    assert!(lw.undo_text_edit(first, node(TEXT_B)));
+    assert!(lw.undo_text_edit(SEAT, node(TEXT_B)), "now it is the last one again");
+    assert_eq!(text_of(&lw, TEXT_B), "bbb");
+    let primary = lw.text_edit_manager.get_primary_cursor().map(|caret| caret.cluster_id.start_byte_in_run);
+    assert_eq!(primary, Some(3), "the primary's caret stays behind its letter");
 }

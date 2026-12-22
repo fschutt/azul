@@ -665,7 +665,7 @@ fn deleting_a_range_removes_all_of_it_and_leaves_an_undo_entry() {
         "the whole range goes, not one grapheme at the primary cursor"
     );
     assert!(
-        lw.undo_redo_manager.can_undo(NodeId::new(EDITOR)),
+        lw.undo_redo_manager.next_undo(NodeId::new(EDITOR)).is_some(),
         "a delete is an undoable edit"
     );
 }

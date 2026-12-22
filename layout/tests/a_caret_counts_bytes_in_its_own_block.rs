@@ -354,7 +354,11 @@ fn a_line_per_caret_pastes_into_a_list_items_text() {
         .expect("a session is open")
         .add(item, Selection::Cursor(caret(1, 3, CursorAffinity::Leading)));
 
-    assert!(lw.paste_one_line_per_caret("X\nY"));
+    let two_lines = azul_layout::managers::selection::ClipboardContent {
+        plain_text: "X\nY".into(),
+        ..Default::default()
+    };
+    assert_eq!(lw.paste_clipboard_content(&two_lines), azul_layout::window::PasteOutcome::Text);
 
     assert_eq!(text_of(&lw, ITEM), "aXlpYha");
 }

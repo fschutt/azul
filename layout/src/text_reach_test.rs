@@ -98,7 +98,7 @@ fn types_only(lw: &mut LayoutWindow, content: &str) -> bool {
     assert!(!lw.process_text_input(content).is_empty(), "premise: the text goes to the field");
     let landed = lw.apply_pending_text_and_reveal();
     assert!(landed.landed(), "premise: {content:?} is typed");
-    landed.changeset.needs_relayout
+    landed.needs_relayout
 }
 
 /// The pages of the programs: nothing is laid out while the line has room.
