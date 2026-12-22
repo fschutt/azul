@@ -165,6 +165,7 @@ fn the_version_that_a_new_key_needs_is_raised_and_a_higher_one_stays() {
     assert_eq!(with("", "\"line\": {}").as_deref(), Some("0.3.0"));
     assert_eq!(with("\"min_azproxy\": \"0.2.0\", ", "\"line\": {}").as_deref(), Some("0.3.0"));
     assert_eq!(with("\"min_azproxy\": \"0.2.0\", ", "\"cache\": []").as_deref(), Some("0.2.0"));
+    assert_eq!(with("", "\"deploy\": { \"go_back\": false }").as_deref(), Some("0.3.0"));
     assert_eq!(with("", "\"cache\": []"), None);
     let newer = parse(&site("\"min_azproxy\": \"1.0.0\", \"line\": {}"), "1.2.0").unwrap();
     assert_eq!(newer.meta.min_azproxy.as_deref(), Some("1.0.0"));

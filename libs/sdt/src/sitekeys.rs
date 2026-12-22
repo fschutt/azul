@@ -293,10 +293,13 @@ static RELAY: [Key; 14] = [
     key("allow_write", "false: the site only reads. Default: true.", Shape::Flag(true)),
 ];
 
-static DEPLOY: [Key; 3] = [
+static DEPLOY: [Key; 6] = [
     key("percent", "The share of the visitors that gets a new version. Default: 100.", Shape::Int(0, 100, 100)),
     key("preview", "true makes a preview link with each deploy.", Shape::Flag(true)),
     key("first", "staged: nobody sees the first version until you move it to 100 percent. Default: live.", Shape::Word(&["live", "staged"])),
+    key("go_back", "false: a new version stays also when it fails more often than the one before. Default: true.", Shape::Flag(false)),
+    key("go_back_requests", "How many requests a new version answers before it is judged. Default: 50.", Shape::Int(10, 1_000_000, 50)),
+    key("go_back_percent", "For how many of 100 visitors more than the old version it may fail. Default: 2.", Shape::Int(0, 100, 2)),
 ];
 
 static CLIENT_STATE: [Key; 2] = [

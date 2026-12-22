@@ -91,5 +91,5 @@
     "session_life_s": 3600,
     "allow_write": true
   },
-  "deploy": { "percent": 100, "preview": false, "first": "staged" }
+  "deploy": { "percent": 100, "preview": false, "first": "staged", "go_back": true, "go_back_requests": 100, "go_back_percent": 5 }
 }

@@ -131,7 +131,7 @@ The keys of `azproxy.json`. A key that is not known is refused, with the line, t
 - `limits`: rate limits for paths, see [Who may visit](/pages/proxy/docs/access).
 - `optimize`: `variants` (`["br", "gzip"]`) and `hashed_names` (`"detect"`, `"off"` or a list of patterns).
 - `types`: the media type of an extension.
-- `deploy`: `percent`, `preview`, `first` (`"live"` or `"staged"`).
+- `deploy`: `percent`, `preview`, `first` (`"live"` or `"staged"`), and when the proxy takes a new version back by itself: `go_back`, `go_back_requests`, `go_back_percent`.
 - `client`: `app`, `runtimes`, `requires`: a page that runs in the browser (kind `app`).
 - `run`, `health`, `app_cache`, `relay`: a site with a program on the server (kind `php` or `wasix`), see [Sites that run an app](/pages/proxy/docs/app-sites).
 

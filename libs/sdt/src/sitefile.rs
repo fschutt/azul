@@ -40,7 +40,7 @@ pub const SCHEMA_FILE: &str = "azproxy.schema.json";
 
 /// The keys that need a newer azproxy than 0.2.0, by their place in the signed text, and the version that reads them. [`parse`] raises
 /// `min_azproxy` by it, so a person never has to know.
-static SINCE: [(&[&str], &str); 1] = [(&["site", "web"], WEB_SINCE)];
+static SINCE: [(&[&str], &str); 4] = [(&["site", "web"], WEB_SINCE), (&["deploy", "go_back"], "0.3.0"), (&["deploy", "go_back_requests"], "0.3.0"), (&["deploy", "go_back_percent"], "0.3.0")];
 
 /// A site file that was read and checked.
 #[derive(Clone, Debug)]
