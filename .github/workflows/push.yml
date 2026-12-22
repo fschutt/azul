@@ -61,7 +61,9 @@ jobs:
 
   check:
     name: Every crate compiles, with its tests
-    if: vars.CI_HOME == 'azci'
+    # it takes most of a small machine for a long time: the quick answers come first
+    needs: workers
+    if: ${{ !cancelled() && vars.CI_HOME == 'azci' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:

@@ -2,5 +2,3 @@
 # The list only gets shorter: own_ci.py says when a line is not needed any more.
 docs-lock | the owner's wording changed in doc/guide and only the owner renews doc/DOCS_LOCK.toml
 docs-lock-script | the same as docs-lock: its last test compares the real files
-wasm-instant | lane LOOK: layout/src/managers/suspend.rs:61 calls std Instant::now() without a gate for wasm
-package-includes | lane LOOK: core/src/resources_test.rs reads libs/sdt/src/pageroutes_cases.txt, which the published crate has not
