@@ -1,6 +1,7 @@
 # Proposal: a way to a new release key
 
-Status: proposal, nothing of it is built. Read on master 8afc999f20.
+Status: built for the apps (`ROOT_KEY.md`, `release_root.sh`, `libs/app-release`). For azci, azproxy and the install scripts it is still a proposal: they can take the
+same root and the same statement (`libs/app-release/src/keys.rs` reads it). Read on master 8afc999f20.
 
 ## Today there is none
 

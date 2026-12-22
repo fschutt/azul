@@ -62,6 +62,8 @@ import urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 KEY_ID = "1a9e268c5af935350ebc53b30fe02efd"
+KEY_NAME = "release key"  # on the sheets and in the sentences; release_root.py makes parts of the root key with the same code
+RESTORE_WITH = "release_key_restore.sh"
 ACCOUNT = "azlin-release"
 SERVICE = "azlin-release-signing-key-suite3"
 PUBLIC_FILE = os.path.join(HERE, "release_public_key_suite3.hex")
@@ -298,13 +300,13 @@ def page_text(part, date):
     """The page of a part as plain text (the file on a stick)."""
     rows = ["%d   %s" % (n, grouped(line)) for n, line in enumerate(part.lines(), 1)]
     return "\n".join([
-        "Azlin release key, part %d of %d" % (part.number, PARTS),
+        "Azlin %s, part %d of %d" % (KEY_NAME, part.number, PARTS),
         "Any two parts restore the key. This part alone reveals nothing.",
         "Key id %s   Set %s   %s" % (part.key_id, part.set_name(), date),
         "",
     ] + rows + [
         "",
-        "Restore: release_key_restore.sh, folder scripts/release_custody, Azlin sources",
+        "Restore: %s, folder scripts/release_custody, Azlin sources" % RESTORE_WITH,
         "",
     ])
 
@@ -312,7 +314,7 @@ def page_text(part, date):
 def check_member(part, others, key_id, set_name=None):
     """Refuses a part that does not belong to the release key, to the set wanted or to the parts already read."""
     if part.key_id != key_id:
-        raise PartError("this part belongs to the key %s, the release key is %s" % (part.key_id, key_id))
+        raise PartError("this part belongs to the key %s, the %s is %s" % (part.key_id, KEY_NAME, key_id))
     if set_name and part.set_name() != set_name:
         raise PartError("the file was made with set %s, this part is of set %s" % (set_name, part.set_name()))
     for other in others:
@@ -488,7 +490,7 @@ def page_pdf(part, date):
         escaped = words.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
         out.append("BT /%s %s Tf %s %s Td (%s) Tj ET" % (font, size, x, y, escaped))
 
-    text(50, 780, 22, "B", "Azlin release key: part %d of %d" % (part.number, PARTS))
+    text(50, 780, 22, "B", "Azlin %s: part %d of %d" % (KEY_NAME, part.number, PARTS))
     text(50, 755, 10, "H", "Any two parts restore the key. This part alone reveals nothing. Do not photograph, scan or copy it.")
     text(50, 738, 10, "H", "Zwei beliebige Teile ergeben den Schlüssel. Dieser Teil allein verrät nichts. Nicht fotografieren oder kopieren.")
     text(50, 710, 10, "H", "Key id %s     Set %s     %s" % (part.key_id, part.set_name(), date))
@@ -509,7 +511,7 @@ def page_pdf(part, date):
         "______________________________________",
         "",
         "Restore / Wiederherstellen:",
-        "release_key_restore.sh, folder scripts/release_custody",
+        "%s, folder scripts/release_custody" % RESTORE_WITH,
         "of the Azlin source code (github.com/fschutt/azul)",
     )
     for i, words in enumerate(notes):
@@ -1339,7 +1341,7 @@ def ask_pair(screen, options, of="", set_name=None):
     secret = join_shares(first.number, first.share, second.number, second.share)
     if not prove(secret, options):
         wipe(secret)
-        raise Stop("the two parts are intact, but they do not give the release key %s" % options.key_id)
+        raise Stop("the two parts are intact, but they do not give the %s %s" % (KEY_NAME, options.key_id))
     return first, second, secret
 
 
@@ -1383,7 +1385,7 @@ def read_back(screen, part, title, ways):
 def give_by_hand(screen, part, date, given):
     given.begin(part)
     rows = ["Take a new sheet of paper and write down all of this:", ""]
-    rows += ["  Azlin release key, part %d of %d, set %s, %s" % (part.number, PARTS, part.set_name(), date)]
+    rows += ["  Azlin %s, part %d of %d, set %s, %s" % (KEY_NAME, part.number, PARTS, part.set_name(), date)]
     rows += ["  Any 2 of 3 parts restore it: github.com/fschutt/azul scripts/release_custody"]
     rows += ["  Belongs to: (your name and phone, and who knows where the other parts are)", ""]
     rows += ["  %d   %s" % (n, grouped(line)) for n, line in enumerate(part.lines(), 1)]
