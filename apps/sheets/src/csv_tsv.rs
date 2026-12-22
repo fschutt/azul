@@ -96,38 +96,84 @@ pub fn to_tsv_for(text: &str, comma: bool) -> Result<Parsed, String> {
     read(text, Some(comma))
 }
 
+/// The digits and marks of a field: without its sign, a currency before or behind them, a percent sign and an exponent. The text before
+/// them, they themselves, the text behind them.
+fn number_in(field: &str) -> (&str, &str, &str) {
+    const AROUND: [char; 7] = [' ', '\u{a0}', '+', '-', '$', '\u{20ac}', '\u{a3}'];
+    let digits = field.trim_start_matches(AROUND);
+    let before = &field[..field.len() - digits.len()];
+    let core = digits.trim_end_matches([' ', '\u{a0}', '%', '$', '\u{20ac}', '\u{a3}']);
+    let exponent = core.find(['e', 'E']).filter(|at| {
+        let power = core[at + 1..].trim_start_matches(['+', '-']);
+        !power.is_empty() && power.bytes().all(|b| b.is_ascii_digit())
+    });
+    let core = exponent.map_or(core, |at| &core[..at]);
+    (before, core, &digits[core.len()..])
+}
+
 /// A number written with the decimal mark `mark`, with the two marks changed for each other (`1.234,50` is `1,234.50`); `None` for
 /// anything else, a date (`31.12.2026`) and a version (`1.2.3`) among it.
 #[must_use]
 pub fn swapped(field: &str, mark: char) -> Option<String> {
     let group = if mark == ',' { '.' } else { ',' };
-    let trimmed = field.trim();
-    let digits = trimmed.strip_prefix(['-', '+']).unwrap_or(trimmed);
+    let (before, digits, behind) = number_in(field.trim());
     let (whole, part) = digits.split_once(mark).map_or((digits, None), |(whole, part)| (whole, Some(part)));
     let all_digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     let mut groups = whole.split(group);
     let first = groups.next().unwrap_or("");
     let grouped = whole.contains(group);
-    let number = all_digits(first)
+    // `.5` is a number without its zero
+    let number = (all_digits(first) || (whole.is_empty() && part.is_some()))
         && (!grouped || first.len() <= 3)
         && groups.all(|g| g.len() == 3 && all_digits(g))
         && part.is_none_or(|part| all_digits(part));
     if !number || (part.is_none() && !grouped) {
         return None;
     }
-    Some(trimmed.chars().map(|c| if c == mark { group } else if c == group { mark } else { c }).collect())
+    let turned: String = digits.chars().map(|c| if c == mark { group } else if c == group { mark } else { c }).collect();
+    Some(format!("{before}{turned}{behind}"))
 }
 
-/// The decimal mark of a table: the one its numbers with one or two decimals have (`2,50` cannot be a grouped number); `None` when no
-/// number says it.
-fn mark_of(records: &[csv::StringRecord]) -> Option<char> {
-    let ends_like = |field: &str, mark: char| {
-        field.trim().rsplit_once(mark).is_some_and(|(_, part)| matches!(part.len(), 1 | 2) && part.bytes().all(|b| b.is_ascii_digit()))
-            && swapped(field, mark).is_some()
+/// The decimal mark a number says it has: `2,50`, `0.125` and `49.123456` cannot be grouped numbers, in `1.234,50` the last mark is the
+/// decimal one, in `1.234.567` the mark groups. `None` for `1.234`, which can be either, and for what is no number.
+fn mark_said_by(field: &str) -> Option<char> {
+    let (_, digits, _) = number_in(field.trim());
+    if !digits.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b',')) {
+        return None;
+    }
+    let other = |mark: char| if mark == ',' { '.' } else { ',' };
+    let last = digits.chars().rev().find(|c| matches!(c, '.' | ','))?;
+    let mark = if digits.contains(other(last)) {
+        last
+    } else if digits.matches(last).count() > 1 {
+        other(last)
+    } else {
+        let (whole, part) = digits.split_once(last)?;
+        if part.len() == 3 && (1..=3).contains(&whole.len()) && !whole.starts_with('0') {
+            return None;
+        }
+        last
     };
-    let count = |mark: char| records.iter().flat_map(|r| r.iter()).filter(|field| ends_like(field, mark)).count();
-    let (commas, points) = (count(','), count('.'));
-    (commas != points).then_some(if commas > points { ',' } else { '.' })
+    // a date (31.12.2026) and a version say nothing
+    swapped(field, mark).map(|_| mark)
+}
+
+/// The decimal mark of a table: the one most of its numbers say they have. When they say nothing (`1.234` alone), a comma between the
+/// fields says that it is the point; else `None`.
+fn mark_of(records: &[csv::StringRecord], delimiter: u8) -> Option<char> {
+    let (mut commas, mut points) = (0_usize, 0_usize);
+    for mark in records.iter().flat_map(csv::StringRecord::iter).filter_map(mark_said_by) {
+        if mark == ',' {
+            commas += 1;
+        } else {
+            points += 1;
+        }
+    }
+    match commas.cmp(&points) {
+        std::cmp::Ordering::Greater => Some(','),
+        std::cmp::Ordering::Less => Some('.'),
+        std::cmp::Ordering::Equal => (delimiter == b',').then_some('.'),
+    }
 }
 
 fn read(text: &str, comma: Option<bool>) -> Result<Parsed, String> {
@@ -145,7 +191,7 @@ fn read(text: &str, comma: Option<bool>) -> Result<Parsed, String> {
     let mut parsed = Parsed::default();
     let records = reader.records().collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
     // the marks change only when the file says its own and it is not the engine's
-    let swap = comma.and_then(|comma| mark_of(&records).filter(|mark| (*mark == ',') != comma));
+    let swap = comma.and_then(|comma| mark_of(&records, delimiter_of(text)).filter(|mark| (*mark == ',') != comma));
     for record in &records {
         if parsed.rows >= MAX_ROWS {
             parsed.cut_rows += 1;

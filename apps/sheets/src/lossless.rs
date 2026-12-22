@@ -655,6 +655,45 @@ pub(crate) fn in_the_file(formula: &str, comma: bool) -> String {
     out
 }
 
+/// The other way round: the formula of a file as an engine with a decimal comma shows it and reads it.
+#[must_use]
+pub(crate) fn in_the_window(formula: &str, comma: bool) -> String {
+    if !comma {
+        return formula.to_string();
+    }
+    let mut out = String::with_capacity(formula.len());
+    let mut quote: Option<char> = None;
+    let mut in_array = false;
+    let mut before = ' ';
+    let mut chars = formula.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        out.push(match (quote, c) {
+            (Some(q), _) => {
+                if c == q {
+                    quote = None;
+                }
+                c
+            }
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                c
+            }
+            (None, '{' | '}') => {
+                in_array = c == '{';
+                c
+            }
+            // the point of a number, not the one in NORM.S.DIST
+            (None, '.') if next.is_some_and(|n| n.is_ascii_digit()) && !before.is_alphabetic() => ',',
+            (None, ',') => ';',
+            (None, ';') if in_array => '\\',
+            _ => c,
+        });
+        before = c;
+    }
+    out
+}
+
 /// What the cell at `at` is now, as an edit.
 fn edit_of(engine: &dyn SheetEngine, sheet: &str, at: CellAddr, present: bool) -> Edit {
     let (row, col) = (u32::try_from(at.row).unwrap_or(1), u32::try_from(at.column).unwrap_or(1));

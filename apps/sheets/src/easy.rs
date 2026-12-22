@@ -12,6 +12,8 @@ use ironcalc::base::number_format::{format_number, get_num_fmt};
 
 use crate::{
     engine::{CellArea, CellStyle, HAlign, SheetInfo, DEFAULT_FONT_SIZE, LAST_COLUMN, LAST_ROW},
+    ironcalc_engine::{typed_day, SHORT_DATE, SHORT_DATE_COMMA},
+    lossless::in_the_window,
     worker::{clamp_spans, lines, CellView, Snapshot, ValueKind, ViewRequest},
 };
 
@@ -40,14 +42,23 @@ fn shown(value: &PeekValue, style: &PeekStyle, comma: bool) -> String {
         PeekValue::Text(text) => text.clone(),
         PeekValue::Boolean(on) => String::from(if *on { "TRUE" } else { "FALSE" }),
         PeekValue::Error(text) => text.clone(),
-        PeekValue::Number(n) => format_number(*n, &format_code(style), locale(comma)).text,
+        PeekValue::Number(n) => {
+            let code = format_code(style);
+            let code = if comma && code.eq_ignore_ascii_case(SHORT_DATE) { SHORT_DATE_COMMA } else { code.as_str() };
+            format_number(*n, code, locale(comma)).text
+        }
     }
 }
 
-/// What the formula bar shows: the formula, else the value as typed.
-fn typed(cell: &PeekCell, comma: bool) -> String {
+/// What the formula bar shows: the formula, else the value as typed (the same text the engine has when it is ready).
+fn typed(cell: &PeekCell, style: &PeekStyle, comma: bool) -> String {
     if let Some(formula) = &cell.formula {
-        return format!("={formula}");
+        return format!("={}", in_the_window(formula, comma));
+    }
+    if let PeekValue::Number(n) = &cell.value {
+        if let Some(day) = typed_day(*n, &format_code(style), comma) {
+            return day;
+        }
     }
     match &cell.value {
         PeekValue::Empty => String::new(),
@@ -146,7 +157,7 @@ pub fn snapshot(peek: &Peek, name: &str, view: &ViewRequest, comma: bool) -> Sna
                         row: i32::try_from(cell.row).unwrap_or(i32::MAX),
                         column: i32::try_from(cell.column).unwrap_or(i32::MAX),
                         formatted: shown(&cell.value, &peek_style, comma),
-                        input: typed(&cell, comma),
+                        input: typed(&cell, &peek_style, comma),
                         kind: kind_of(&cell.value),
                         style: index,
                     });

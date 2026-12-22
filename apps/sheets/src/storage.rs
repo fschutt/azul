@@ -56,6 +56,10 @@ pub struct Sidecar {
     pub origin: Option<String>,
     /// What that file held when the app last read or wrote it ([`mark_of`]): a save does not write over what another app put there since.
     pub origin_seen: Option<u64>,
+    /// The workbook in the data folder has changes that file does not have: it was written by itself, or the file could not be written.
+    pub ahead: bool,
+    /// The person saved, and the file could not be written: they were told that their version is here, so "Don't Save" leaves it here.
+    pub apart: bool,
     /// The charts anchored in the workbook (`crate::charts`); a file written before charts were anchored has none.
     pub charts: Vec<crate::charts::ChartSpec>,
     /// The functions of the conditional formats (`crate::conditional_panel`), kept with the rules; a file written before has none.
@@ -73,6 +77,8 @@ impl Default for Sidecar {
             modified: 0,
             origin: None,
             origin_seen: None,
+            ahead: false,
+            apart: false,
             charts: Vec::new(),
             rule_texts: Vec::new(),
         }
@@ -127,6 +133,32 @@ pub fn mark_of(bytes: &[u8]) -> u64 {
 pub fn origin_seen(drive: &dyn Drive, id: &str, sidecar: &Sidecar) -> Option<u64> {
     let written = drive.get(&sidecar_key(id)).ok().and_then(|bytes| serde_json::from_slice::<Sidecar>(&bytes).ok());
     written.filter(|before| before.origin == sidecar.origin).and_then(|before| before.origin_seen).or(sidecar.origin_seen)
+}
+
+/// Whether the data folder has a version of `id` that the person saved and its file did not take ([`Sidecar::apart`]).
+#[must_use]
+pub fn stands_apart(drive: &dyn Drive, id: &str) -> bool {
+    read_sidecar(drive, id).is_ok_and(|sidecar| sidecar.apart)
+}
+
+/// The file workbook `id` came from was written with an older version than the one in the data folder, and has the mark `seen` now.
+pub fn origin_written(drive: &dyn Drive, id: &str, seen: Option<u64>) -> Result<(), DriveError> {
+    let mut sidecar = read_sidecar(drive, id)?;
+    sidecar.origin_seen = seen;
+    save_sidecar(drive, id, &sidecar)
+}
+
+/// "Don't Save" for a workbook that has a file of its own: what was written by itself into the data folder goes, the workbook there is that
+/// file again. Nothing happens when the data folder is not ahead of the file, when it has a version the person saved ([`Sidecar::apart`]),
+/// or when the file cannot be read.
+pub fn back_to_origin(drive: &dyn Drive, id: &str) -> Result<(), DriveError> {
+    let mut sidecar = read_sidecar(drive, id)?;
+    let Some(bytes) = sidecar.origin.as_ref().filter(|_| sidecar.ahead && !sidecar.apart).and_then(|path| std::fs::read(path).ok()) else {
+        return Ok(());
+    };
+    sidecar.ahead = false;
+    sidecar.origin_seen = Some(mark_of(&bytes));
+    save(drive, id, &bytes, &sidecar)
 }
 
 /// The sidecar of `id`, or one titled by the id when it is missing or does
@@ -232,6 +264,8 @@ mod tests {
             modified: 1_790_000_000,
             origin: Some(String::from("/home/me/Budget.xlsx")),
             origin_seen: Some(u64::MAX),
+            ahead: true,
+            apart: true,
             charts: Vec::new(),
             rule_texts: vec![crate::conditional_panel::RuleText::of(
                 crate::engine::CellArea::spanning(0, 3, 2, 12, 2),

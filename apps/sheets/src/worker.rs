@@ -83,7 +83,8 @@ pub enum Command {
         to: CellAddr,
         cut: bool,
     },
-    /// `Reply::csv` = the displayed cells of the area as tab-separated text, for the clipboard of the system.
+    /// The cells of the area are taken for a paste ([`SheetEngine::take_cells`]); `Reply::csv` = the displayed cells as tab-separated
+    /// text, for the clipboard of the system.
     CopyText {
         area: CellArea,
     },
@@ -540,6 +541,7 @@ fn run(
         Command::Paste { at, tsv } => engine.paste_tsv(*at, tsv),
         Command::CopyCells { source, to, cut } => engine.copy_cells(*source, *to, *cut),
         Command::CopyText { area } => {
+            engine.take_cells(*area)?;
             extras.csv = Some(ops::copied_text(engine, *area));
             Ok(())
         }

@@ -190,3 +190,18 @@ fn a_formula_of_a_german_engine_is_written_the_way_every_file_has_it() {
     assert_eq!(in_the_file("SUM({1;2/3;4})/2", true), "SUM({1,2;3,4})/2");
     assert_eq!(in_the_file("IF(A1,1.5,2)", false), "IF(A1,1.5,2)");
 }
+
+/// What a heavy workbook shows while its engine is not ready is what the engine shows and reads afterwards.
+#[test]
+fn a_formula_of_a_file_is_shown_the_way_a_german_engine_reads_it() {
+    for (file, window) in [
+        ("ROUND(A1*1.5,2)", "ROUND(A1*1,5;2)"),
+        ("IF(A1=\"a;b,c 1.5\",'Jan; Feb'!B2,.5)", "IF(A1=\"a;b,c 1.5\";'Jan; Feb'!B2;,5)"),
+        ("NORM.S.DIST(1.25,TRUE)", "NORM.S.DIST(1,25;TRUE)"),
+        ("SUM({1,2;3,4})/2", "SUM({1;2\\3;4})/2"),
+    ] {
+        assert_eq!(in_the_window(file, true), window);
+        assert_eq!(in_the_file(window, true), file, "and back");
+        assert_eq!(in_the_window(file, false), file);
+    }
+}

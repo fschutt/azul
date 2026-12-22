@@ -439,12 +439,27 @@ pub trait SheetEngine: Send {
         }
         self.set_inputs(to, &rows)
     }
+    /// Takes the cells of `source` for a paste: until other cells are taken, [`Self::copy_cells`] of the same area (a copy, not a move) puts
+    /// down what they hold NOW, whatever is typed over them, cleared or sorted meanwhile. An engine that cannot keep them copies the cells
+    /// as they are when they are pasted.
+    ///
+    /// # Errors
+    /// The sheet is not there.
+    fn take_cells(&mut self, _source: CellArea) -> Result<(), EngineError> {
+        Ok(())
+    }
     /// Whether the engine reads and shows numbers with a decimal comma (`1.234,50`), its formulas with `;` between the arguments.
     fn decimal_comma(&self) -> bool {
         false
     }
     /// The formula (`=SUM(A1:A3)`) or the typed text; empty for an empty cell.
     fn cell_input(&self, at: CellAddr) -> String;
+    /// The text that puts what the cell holds into another cell ([`Self::set_cell_input`], [`Self::set_inputs`]): the number itself where
+    /// [`Self::cell_input`] has the date a person reads, and a text that looks like a number marked as a text. For moving cells, never for
+    /// showing them.
+    fn cell_held(&self, at: CellAddr) -> String {
+        self.cell_input(at)
+    }
     fn cell_value(&self, at: CellAddr) -> CellValue;
     /// The displayed text: the value with its number format applied.
     fn cell_formatted(&self, at: CellAddr) -> String;

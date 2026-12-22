@@ -25,6 +25,8 @@ use ironcalc::base::{
     expressions::types::Area,
     types::{BorderItem, CellType, Color, Dxf, DxfFont, Fill, HorizontalAlignment, Style, VerticalAlignment},
     expressions::utils::{column_to_number, number_to_column},
+    formatter::lexer::is_likely_date_number_format,
+    number_format::format_number,
     BorderArea, ClipboardData, Model, UserModel,
 };
 
@@ -62,6 +64,17 @@ pub struct IronCalcEngine {
     idle: usize,
     /// How numbers, dates and formulas are read and shown ([`LOCALE`] or [`LOCALE_COMMA`]).
     locale: &'static str,
+    /// The cells of the last copy ([`SheetEngine::take_cells`]).
+    taken: Option<Taken>,
+}
+
+/// Cells taken for a paste.
+struct Taken {
+    /// The area as it was asked for, and the part of it that had something in it.
+    asked: CellArea,
+    held: CellArea,
+    range: (i32, i32, i32, i32),
+    cells: ClipboardData,
 }
 
 /// The locale of an engine with a decimal comma, or without.
@@ -103,7 +116,7 @@ impl IronCalcEngine {
     /// An engine for `model`, which has no step in its send queue.
     fn with_model(mut model: UserModel<'static>, locale: &'static str) -> Self {
         let idle = model.flush_send_queue().len();
-        Self { model, groups: UndoGroups::default(), idle, locale }
+        Self { model, groups: UndoGroups::default(), idle, locale, taken: None }
     }
 
     /// Runs `call` on the model and counts the undo steps it pushed (none when the model refuses before it changes anything, one for
@@ -113,6 +126,42 @@ impl IronCalcEngine {
         let queued = self.model.flush_send_queue().len();
         self.groups.pushed(u64::from(queued > self.idle));
         result
+    }
+
+    /// The cells of `source` as they are now.
+    fn take(&mut self, source: CellArea) -> Result<Taken, EngineError> {
+        self.check_sheet(source.sheet)?;
+        let held = source.held_by(self.extent(source.sheet));
+        let unread = |e: serde_json::Error| e.to_string();
+        // the clipboard's fields are private to IronCalc, which hands them to its web app as JSON: they are read the same way
+        let mut clipboard = self.tracked(|m| {
+            m.set_selected_sheet(held.sheet)?;
+            m.set_selected_cell(held.row, held.column)?;
+            m.set_selected_range(held.row, held.column, held.last_row(), held.last_column())?;
+            serde_json::to_value(m.copy_to_clipboard()?).map_err(unread)
+        })?;
+        // IronCalc's text of a date is the date as it is shown, and is read again as somebody types it: 04-03-26 is another day in a
+        // German window
+        for (row, cells) in clipboard["data"].as_object_mut().into_iter().flatten() {
+            for (column, cell) in cells.as_object_mut().into_iter().flatten() {
+                if let (Ok(row), Ok(column)) = (row.parse::<i32>(), column.parse::<i32>()) {
+                    cell["text"] = self.cell_held(CellAddr::new(held.sheet, row, column)).into();
+                }
+            }
+        }
+        let range = serde_json::from_value(clipboard["range"].take()).map_err(unread)?;
+        let cells = serde_json::from_value(clipboard["data"].take()).map_err(unread)?;
+        Ok(Taken { asked: source, held, range, cells })
+    }
+
+    /// The number of a cell that holds one and no formula, and the code of its number format.
+    fn plain_number(&self, at: CellAddr) -> Option<(f64, String)> {
+        let CellValue::Number(number) = self.cell_value(at) else {
+            return None;
+        };
+        let content = self.model.get_cell_content(at.sheet, at.row, at.column).ok()?;
+        let style = self.model.get_cell_style(at.sheet, at.row, at.column).ok()?;
+        (!content.starts_with('=') && !content.starts_with('\'')).then_some((number, style.num_fmt))
     }
 
     /// Takes back the step this command pushed last, before the command ends (its own work was refused).
@@ -215,6 +264,55 @@ fn ref_of_area(a: &CellArea) -> Option<String> {
         number_to_column(a.last_column())?,
         a.last_row()
     ))
+}
+
+/// Excel's short date (number format 14) as IronCalc names it, and what Excel shows for it where dates are written with points.
+pub(crate) const SHORT_DATE: &str = "mm-dd-yy";
+pub(crate) const SHORT_DATE_COMMA: &str = "dd.mm.yyyy";
+
+/// Whether a number format shows a day: a time of day alone is none.
+pub(crate) fn is_day_format(format: &str) -> bool {
+    is_likely_date_number_format(format) && format.to_ascii_lowercase().contains(['d', 'y'])
+}
+
+/// A whole number in a cell that shows a day, as a person types that day where numbers have a decimal comma (`comma`), and elsewhere.
+pub(crate) fn typed_day(number: f64, format: &str, comma: bool) -> Option<String> {
+    if number.fract() != 0.0 || !is_day_format(format) {
+        return None;
+    }
+    let day = format_number(number, if comma { SHORT_DATE_COMMA } else { "yyyy-mm-dd" }, locale_of(comma));
+    day.error.is_none().then_some(day.text)
+}
+
+/// A formula with a decimal comma as the engine reads it back: it writes the rows of an array with `/` between them and reads `\`.
+fn with_readable_arrays(formula: &str) -> String {
+    let mut quote: Option<char> = None;
+    let mut in_array = false;
+    formula
+        .chars()
+        .map(|c| {
+            match (quote, c) {
+                (Some(q), _) if c == q => quote = None,
+                (None, '"' | '\'') => quote = Some(c),
+                (None, '{') => in_array = true,
+                (None, '}') => in_array = false,
+                _ => {}
+            }
+            if c == '/' && in_array && quote.is_none() {
+                '\\'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Whether a text, typed into a cell, would become a number, a date or a truth value ("00123", "1.2.", "TRUE").
+fn reads_as_another(text: &str) -> bool {
+    let text = text.trim();
+    let starts = text.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '+' | '-' | '.' | ',' | '$' | '\u{20ac}' | '#'));
+    let plain = text.chars().filter(|c| c.is_alphabetic()).all(|c| matches!(c, 'e' | 'E')) || text.contains(['-', '/', '.']);
+    text.eq_ignore_ascii_case("true") || text.eq_ignore_ascii_case("false") || (starts && plain)
 }
 
 /// The rule with its numbers written for an engine with a decimal comma (the rules are written with a point: `value > 2.5`). A text or a
@@ -614,24 +712,31 @@ impl SheetEngine for IronCalcEngine {
         self.tracked(|m| m.paste_csv_string(&area(CellArea::cell(top_left)), &tsv))
     }
 
+    fn take_cells(&mut self, source: CellArea) -> Result<(), EngineError> {
+        self.taken = Some(self.take(source)?);
+        Ok(())
+    }
+
     fn copy_cells(&mut self, source: CellArea, to: CellAddr, cut: bool) -> Result<(), EngineError> {
-        self.check_sheet(source.sheet)?;
         self.check_sheet(to.sheet)?;
-        let held = source.held_by(self.extent(source.sheet));
-        held.fits_at(to)?;
-        let unread = |e: serde_json::Error| e.to_string();
-        self.tracked(|m| {
-            m.set_selected_sheet(held.sheet)?;
-            m.set_selected_cell(held.row, held.column)?;
-            m.set_selected_range(held.row, held.column, held.last_row(), held.last_column())?;
-            // the clipboard's fields are private to IronCalc, which hands them to its web app as JSON: they are read the same way
-            let mut clipboard = serde_json::to_value(m.copy_to_clipboard()?).map_err(unread)?;
-            let range: (i32, i32, i32, i32) = serde_json::from_value(clipboard["range"].take()).map_err(unread)?;
-            let cells: ClipboardData = serde_json::from_value(clipboard["data"].take()).map_err(unread)?;
-            m.set_selected_sheet(to.sheet)?;
-            m.set_selected_cell(to.row, to.column)?;
-            m.paste_from_clipboard(held.sheet, range, &cells, cut)
-        })
+        // cells that move are taken as they are now; a copy puts down what was copied, as often as it is pasted
+        let kept = if cut { None } else { self.taken.take_if(|taken| taken.asked == source) };
+        let again = kept.is_some();
+        let taken = match kept {
+            Some(taken) => taken,
+            None => self.take(source)?,
+        };
+        let result = taken.held.fits_at(to).and_then(|()| {
+            self.tracked(|m| {
+                m.set_selected_sheet(to.sheet)?;
+                m.set_selected_cell(to.row, to.column)?;
+                m.paste_from_clipboard(taken.held.sheet, taken.range, &taken.cells, cut)
+            })
+        });
+        if again {
+            self.taken = Some(taken);
+        }
+        result
     }
 
     fn decimal_comma(&self) -> bool {
@@ -639,9 +744,30 @@ impl SheetEngine for IronCalcEngine {
     }
 
     fn cell_input(&self, at: CellAddr) -> String {
-        self.model
-            .get_cell_content(at.sheet, at.row, at.column)
-            .unwrap_or_default()
+        // a date as a person types it here, whatever format shows it: IronCalc hands out the shown text (04-03-26), and reads the day first
+        // in a German window and the month first in an English one
+        if let Some((number, format)) = self.plain_number(at) {
+            if let Some(day) = typed_day(number, &format, self.decimal_comma()) {
+                return day;
+            }
+        }
+        let content = self.model.get_cell_content(at.sheet, at.row, at.column).unwrap_or_default();
+        if self.decimal_comma() && content.starts_with('=') {
+            return with_readable_arrays(&content);
+        }
+        content
+    }
+
+    fn cell_held(&self, at: CellAddr) -> String {
+        if let Some((number, _)) = self.plain_number(at) {
+            let number = number.to_string();
+            return if self.decimal_comma() { number.replace('.', ",") } else { number };
+        }
+        let input = self.cell_input(at);
+        if matches!(self.cell_value(at), CellValue::Text(_)) && !input.starts_with(['=', '\'']) && reads_as_another(&input) {
+            return format!("'{input}");
+        }
+        input
     }
 
     fn cell_value(&self, at: CellAddr) -> CellValue {
@@ -658,6 +784,13 @@ impl SheetEngine for IronCalcEngine {
     }
 
     fn cell_formatted(&self, at: CellAddr) -> String {
+        if self.decimal_comma() {
+            if let Some((number, format)) = self.plain_number(at) {
+                if format.eq_ignore_ascii_case(SHORT_DATE) {
+                    return format_number(number, SHORT_DATE_COMMA, self.locale).text;
+                }
+            }
+        }
         self.model
             .get_formatted_cell_value(at.sheet, at.row, at.column)
             .unwrap_or_default()

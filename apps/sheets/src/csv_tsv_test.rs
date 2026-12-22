@@ -126,6 +126,31 @@ fn a_table_is_read_with_the_marks_of_the_engine() {
     assert!(to_tsv_for(german, true).expect("a table").tsv.contains("1.234,00"), "a German engine reads it as it is");
     let english = "item,price\ntea,2.50\nrice,1.125\n";
     assert_eq!(to_tsv_for(english, true).expect("a table").tsv, "item\tprice\ntea\t2,50\nrice\t1,125\n");
-    let whole = "a,b\n1,1.234\n";
-    assert!(to_tsv_for(whole, true).expect("a table").tsv.contains("1.234"), "no number says which mark the file has");
+    // no number says which mark it has: a comma between the fields does, a semicolon does not
+    assert_eq!(to_tsv_for("a,b\n1,1.234\n", true).expect("a table").tsv, "a\tb\n1\t1,234\n");
+    assert!(to_tsv_for("a;b\n1;1.234\n", true).expect("a table").tsv.contains("1.234"));
+    assert!(to_tsv_for("a;b\n1;1.234\n", false).expect("a table").tsv.contains("1.234"));
+}
+
+/// Weights and coordinates of an English file in a German window: the point was taken for a grouping mark, and 0.125 became 125.
+#[test]
+fn a_number_with_many_decimals_says_which_mark_it_has() {
+    for (field, mark) in [("0.125", '.'), ("49.123456", '.'), ("-0,125", ','), ("1234.567", '.'), ("1.234.567", ','), ("1,234.567", '.'), ("12.5 %", '.'), ("$2.50", '.'), (".5", '.'), ("1.5e-3", '.')] {
+        assert_eq!(mark_said_by(field), Some(mark), "{field}");
+    }
+    for field in ["1.234", "1,234", "31.12.2026", "1.2.3", "12", "a.b", "", "2026-04-03", "."] {
+        assert_eq!(mark_said_by(field), None, "{field:?}");
+    }
+    let places = "name;lat;kg\nHalle;51.482778;0.125\nUlm;48.401082;1.500\n";
+    assert_eq!(to_tsv_for(places, true).expect("a table").tsv, "name\tlat\tkg\nHalle\t51,482778\t0,125\nUlm\t48,401082\t1,500\n");
+    assert_eq!(to_tsv_for(places, false).expect("a table").tsv, "name\tlat\tkg\nHalle\t51.482778\t0.125\nUlm\t48.401082\t1.500\n");
+}
+
+#[test]
+fn a_number_keeps_what_stands_around_it_when_its_marks_change() {
+    assert_eq!(swapped("$1,234.50", '.').as_deref(), Some("$1.234,50"));
+    assert_eq!(swapped("-2,5 \u{20ac}", ',').as_deref(), Some("-2.5 \u{20ac}"));
+    assert_eq!(swapped("12.5%", '.').as_deref(), Some("12,5%"));
+    assert_eq!(swapped("1.5e-3", '.').as_deref(), Some("1,5e-3"));
+    assert_eq!(swapped("1.5 kg", '.'), None, "a text");
 }

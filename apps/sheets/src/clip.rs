@@ -69,26 +69,37 @@ pub fn is_whole(cache: &ViewCache, area: CellArea) -> bool {
         && crate::model::covers(&cache.snapshot.columns, &[(held.column, held.last_column())])
 }
 
-/// Whether `command` puts other cells where the copied ones were: what was copied is no longer there, and a paste is the text.
+/// Whether `command` ends `clip`: a paste is the text on the clipboard from then on. A copy has its cells from the moment it was made
+/// (`SheetEngine::take_cells`) and ends only with its sheet or its workbook. Cells that were cut move as they are when they are pasted: the
+/// first change of any cell ends a cut.
 #[must_use]
-pub const fn moves_cells(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::InsertRows { .. }
-            | Command::DeleteRows { .. }
-            | Command::InsertColumns { .. }
-            | Command::DeleteColumns { .. }
-            | Command::Sort { .. }
-            | Command::OnTable { .. }
-            | Command::RemoveDuplicates { .. }
-            | Command::DeleteSheet { .. }
-            | Command::MoveSheet { .. }
-            | Command::Undo
-            | Command::Redo
-            | Command::New { .. }
-            | Command::Load { .. }
-            | Command::Sample
-    )
+pub const fn ends(clip: &Clip, command: &Command) -> bool {
+    match command {
+        Command::New { .. } | Command::Load { .. } | Command::Sample | Command::DeleteSheet { .. } | Command::MoveSheet { .. } => true,
+        Command::Fetch
+        | Command::Save
+        | Command::ExportCsv { .. }
+        | Command::CopyText { .. }
+        | Command::CopyCells { .. }
+        | Command::Find { .. }
+        | Command::SumRange { .. }
+        | Command::Evaluate
+        | Command::ClearFormats { .. }
+        | Command::Styles { .. }
+        | Command::ColumnWidth { .. }
+        | Command::RowHeight { .. }
+        | Command::Freeze { .. }
+        | Command::GridLines { .. }
+        | Command::Filter { .. }
+        | Command::AddConditional { .. }
+        | Command::ClearConditional { .. }
+        | Command::AddSheet
+        | Command::RenameSheet { .. }
+        | Command::SheetColor { .. }
+        | Command::DefineName { .. }
+        | Command::DeleteName { .. } => false,
+        _ => clip.cut,
+    }
 }
 
 /// Whether pasting `clip` at `to` leaves every cell where it is: a cut pasted on itself.

@@ -148,6 +148,13 @@ pub fn copied_text(engine: &dyn SheetEngine, area: CellArea) -> String {
     crate::model::tsv_of(&rows)
 }
 
+/// What row `row` holds across `area`'s columns, to be put down in another row.
+fn row_held(engine: &dyn SheetEngine, area: CellArea, row: i32) -> Vec<String> {
+    (area.column..=area.last_column())
+        .map(|column| engine.cell_held(CellAddr::new(area.sheet, row, column)))
+        .collect()
+}
+
 /// The inputs of row `row` across `area`'s columns.
 fn row_inputs(engine: &dyn SheetEngine, area: CellArea, row: i32) -> Vec<String> {
     (area.column..=area.last_column())
@@ -177,7 +184,7 @@ pub fn sort_area(
         .map(|row| {
             (
                 engine.cell_value(CellAddr::new(area.sheet, row, key_column)),
-                row_inputs(engine, clipped, row),
+                row_held(engine, clipped, row),
             )
         })
         .collect();
@@ -211,16 +218,13 @@ pub fn remove_duplicates(
     let Some((first, clipped)) = data_rows(engine, area, has_header) else {
         return Ok(0);
     };
-    let rows: Vec<Vec<String>> = (first..=clipped.last_row())
-        .map(|row| row_inputs(engine, clipped, row))
-        .collect();
     let mut seen = HashSet::new();
-    let mut out: Vec<Vec<String>> = rows
-        .iter()
-        .filter(|row| seen.insert((*row).clone()))
-        .cloned()
+    let mut out: Vec<Vec<String>> = (first..=clipped.last_row())
+        .filter(|row| seen.insert(row_inputs(engine, clipped, *row)))
+        .map(|row| row_held(engine, clipped, row))
         .collect();
-    let removed = rows.len() - out.len();
+    let rows = usize::try_from(clipped.last_row() - first + 1).unwrap_or(0);
+    let removed = rows.saturating_sub(out.len());
     if removed == 0 {
         return Ok(0);
     }
@@ -401,7 +405,7 @@ pub fn replace_all(
                     changed
                         .get(&(row, column))
                         .cloned()
-                        .unwrap_or_else(|| engine.cell_input(CellAddr::new(sheet, row, column)))
+                        .unwrap_or_else(|| engine.cell_held(CellAddr::new(sheet, row, column)))
                 })
                 .collect()
         })
@@ -413,7 +417,7 @@ pub fn replace_all(
 /// Merge & Center: `area` becomes one cell holding its top-left cell's input
 /// (the other inputs are cleared, one undo step), centred.
 pub fn merge_and_center(engine: &mut dyn SheetEngine, area: CellArea) -> Result<(), EngineError> {
-    let keep = engine.cell_input(CellAddr::new(area.sheet, area.row, area.column));
+    let keep = engine.cell_held(CellAddr::new(area.sheet, area.row, area.column));
     let others_hold_input = (area.row..=area.last_row()).any(|r| {
         (area.column..=area.last_column())
             .any(|c| (r, c) != (area.row, area.column) && !engine.cell_input(CellAddr::new(area.sheet, r, c)).is_empty())
@@ -525,7 +529,7 @@ pub fn duplicate_sheet(engine: &mut dyn SheetEngine, sheet: u32) -> Result<(), E
         for (row, column) in cells {
             let source = CellAddr::new(sheet, row, column);
             let target = CellAddr::new(to, row, column);
-            let input = engine.cell_input(source);
+            let input = engine.cell_held(source);
             if !input.is_empty() {
                 engine.set_cell_input(target, &input)?;
                 calls += 1;

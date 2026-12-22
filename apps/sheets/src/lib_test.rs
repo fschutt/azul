@@ -387,18 +387,101 @@ fn a_save_does_not_write_over_what_another_app_put_into_the_file() {
     std::fs::write(&path, b"as opened").unwrap();
     let drive = LocalDrive::new(root.join("data"));
     let opened = Sidecar { origin: Some(path.display().to_string()), origin_seen: Some(storage::mark_of(b"as opened")), ..Sidecar::titled("budget") };
-    let write = |bytes: &[u8], origin: bool| write_book(&drive, "w", bytes, &mut opened.clone(), origin);
+    let write = |bytes: &[u8], step: OriginStep| write_book(&drive, "w", bytes, &mut opened.clone(), step, false);
+    let ahead = || storage::load(&drive, "w").unwrap().1.ahead;
     // a write that comes by itself leaves the file of the person alone
-    assert!(write(b"draft", false).is_ok());
+    assert!(write(b"draft", OriginStep::Later).is_ok());
     assert_eq!(std::fs::read(&path).unwrap(), b"as opened");
-    assert!(write(b"first", true).is_ok());
+    assert!(ahead(), "opened again from the list, it says that its file does not have the draft");
+    assert!(write(b"first", OriginStep::Write).is_ok());
     assert_eq!(std::fs::read(&path).unwrap(), b"first");
-    assert!(write(b"second", true).is_ok(), "the app's own write is no change of another app");
+    assert!(!ahead());
+    assert!(write(b"second", OriginStep::Write).is_ok(), "the app's own write is no change of another app");
     std::fs::write(&path, b"from a colleague").unwrap();
-    assert!(write(b"third", true).is_err());
+    assert!(write(b"third", OriginStep::Write).is_err_and(|e| e.kept), "only the file was not written");
     assert_eq!(std::fs::read(&path).unwrap(), b"from a colleague");
     assert_eq!(storage::load(&drive, "w").unwrap().0, b"third", "the workbook itself is kept");
+    assert!(ahead());
     std::fs::remove_file(&path).unwrap();
-    assert!(write(b"fourth", true).is_ok(), "a file that is gone is written again");
+    assert!(write(b"fourth", OriginStep::Write).is_ok(), "a file that is gone is written again");
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Two writes of one workbook, each on its thread, the older one last: the newer workbook stays.
+#[test]
+fn a_write_that_comes_late_leaves_the_newer_workbook_alone() {
+    let root = std::env::temp_dir().join(format!("azsheets-late-{}", storage::new_id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("budget.xlsx");
+    std::fs::write(&path, b"as opened").unwrap();
+    let drive = LocalDrive::new(root.join("data"));
+    let mut sidecar = Sidecar { origin: Some(path.display().to_string()), origin_seen: Some(storage::mark_of(b"as opened")), ..Sidecar::titled("budget") };
+    assert!(write_book(&drive, "w", b"newer", &mut sidecar.clone(), OriginStep::Later, false).is_ok());
+    assert!(write_book(&drive, "w", b"older", &mut sidecar, OriginStep::Write, true).is_ok());
+    let (bytes, stored) = loaded_parts(&drive, "w");
+    assert_eq!(bytes, b"newer");
+    assert!(stored.ahead, "the file has the older one");
+    assert_eq!(std::fs::read(&path).unwrap(), b"older");
+    assert_eq!(stored.origin_seen, Some(storage::mark_of(b"older")), "and the app knows that it wrote it");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn dont_save_takes_back_what_was_written_by_itself() {
+    let root = std::env::temp_dir().join(format!("azsheets-back-{}", storage::new_id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("budget.xlsx");
+    std::fs::write(&path, b"as opened").unwrap();
+    let drive = LocalDrive::new(root.join("data"));
+    let sidecar = Sidecar { origin: Some(path.display().to_string()), ..Sidecar::titled("budget") };
+    assert!(write_book(&drive, "w", b"draft", &mut sidecar.clone(), OriginStep::Later, false).is_ok());
+    storage::back_to_origin(&drive, "w").unwrap();
+    let (bytes, stored) = loaded_parts(&drive, "w");
+    assert_eq!((bytes.as_slice(), stored.ahead), (b"as opened".as_slice(), false));
+    // a version the person saved, which the file did not take because a colleague had changed it, stays: they were told it is here
+    std::fs::write(&path, b"from a colleague").unwrap();
+    assert!(write_book(&drive, "w", b"mine", &mut sidecar.clone(), OriginStep::Write, false).is_err_and(|e| e.kept));
+    storage::back_to_origin(&drive, "w").unwrap();
+    assert_eq!(loaded_parts(&drive, "w").0, b"mine");
+    assert!(write_book(&drive, "w", b"mine and more", &mut sidecar.clone(), OriginStep::Later, false).is_ok(), "written by itself since");
+    storage::back_to_origin(&drive, "w").unwrap();
+    assert_eq!(loaded_parts(&drive, "w").0, b"mine and more");
+    std::fs::remove_file(&path).unwrap();
+    assert!(write_book(&drive, "w", b"mine", &mut sidecar.clone(), OriginStep::Write, false).is_ok());
+    // a workbook without a file has nothing to go back to
+    assert!(write_book(&drive, "own", b"draft", &mut Sidecar::titled("own"), OriginStep::Later, false).is_ok());
+    storage::back_to_origin(&drive, "own").unwrap();
+    assert_eq!(loaded_parts(&drive, "own").0, b"draft");
+    // and neither has one whose file is gone
+    assert!(write_book(&drive, "w", b"draft", &mut sidecar.clone(), OriginStep::Later, false).is_ok());
+    std::fs::remove_file(&path).unwrap();
+    storage::back_to_origin(&drive, "w").unwrap();
+    assert_eq!(loaded_parts(&drive, "w").0, b"draft", "the only copy stays");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The bytes and the sidecar of a workbook in the data folder.
+fn loaded_parts(drive: &LocalDrive, id: &str) -> (Vec<u8>, Sidecar) {
+    let loaded = storage::load(drive, id).unwrap();
+    (loaded.0, loaded.1)
+}
+
+#[test]
+fn a_workbook_closes_when_all_of_it_is_in_the_data_folder() {
+    assert!(may_close(false, 0, 7), "its write landed");
+    assert!(may_close(true, 7, 7), "only its file could not be written");
+    assert!(!may_close(true, 6, 7), "the last change is nowhere");
+    assert!(!may_close(true, 0, 0), "nothing was ever written: a full disk");
+}
+
+#[test]
+fn a_chart_alone_is_a_change_that_gets_written() {
+    let mut s = AppState::new(PathBuf::from("data"));
+    s.seq = 4;
+    s.kept = 4;
+    s.edit_charts(|charts| charts::add(charts, 0, (2, 2), (1, 1, 3, 3))).expect("room for a chart");
+    assert!(s.doc.dirty);
+    assert_eq!(s.unkept_ids(), [s.doc.id.clone()], "it is due to be written");
+    assert!(dirty_after_save(s.last_change, 4), "a write that was on its way does not have it");
+    assert!(!dirty_after_save(s.last_change, 5), "the next one has");
 }

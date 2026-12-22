@@ -200,3 +200,114 @@ fn a_german_workbook_is_the_same_file_as_an_english_one() {
     assert_eq!(back.cell_input(at(4, 1)), "=SUM(A1;2,25)");
     assert_eq!(back.cell_value(at(4, 1)), crate::engine::CellValue::Number(3.75));
 }
+
+fn taken(e: &mut dyn SheetEngine, source: CellArea) {
+    assert!(send(e, Command::CopyText { area: source }).result.is_ok());
+}
+
+/// Copied, then typed over, cleared and sorted: the paste is what was copied, and it can be pasted again.
+#[test]
+fn a_paste_is_what_was_copied_whatever_happened_to_the_cells_since() {
+    let mut e = IronCalcEngine::new_empty();
+    for (row, value) in [(1, "5"), (2, "=A1*2"), (3, "three")] {
+        e.set_cell_input(at(row, 1), value).unwrap();
+    }
+    let source = area(1, 1, 3, 1);
+    taken(&mut e, source);
+    e.set_cell_input(at(1, 1), "7").unwrap();
+    assert!(send(&mut e, Command::Clear { areas: vec![area(2, 1, 3, 1)] }).result.is_ok());
+    for column in [3, 4] {
+        assert!(send(&mut e, Command::CopyCells { source, to: at(1, column), cut: false }).result.is_ok());
+        assert_eq!(e.cell_input(at(1, column)), "5");
+        assert_eq!(e.cell_formatted(at(2, column)), "10", "the formula stands on the copied number");
+        assert_eq!(e.cell_input(at(3, column)), "three");
+    }
+    assert_eq!(e.cell_input(at(1, 1)), "7", "the source is what was typed");
+    // copied again, the newer cells are pasted
+    taken(&mut e, source);
+    assert!(send(&mut e, Command::CopyCells { source, to: at(1, 6), cut: false }).result.is_ok());
+    assert_eq!((e.cell_input(at(1, 6)), e.cell_input(at(3, 6))), (String::from("7"), String::new()));
+}
+
+#[test]
+fn a_copy_ends_with_its_sheet_and_a_cut_with_the_first_change() {
+    let (copied, cut) = (clip(false, "1"), clip(true, "1"));
+    let typed = Command::SetInput { at: at(9, 9), input: String::from("x") };
+    let cleared = Command::Clear { areas: vec![area(1, 1, 2, 2)] };
+    for change in [&typed, &cleared, &Command::Undo] {
+        assert!(!ends(&copied, change), "{change:?}");
+        assert!(ends(&cut, change), "{change:?}");
+    }
+    for look in [Command::Styles { areas: vec![area(1, 1, 1, 1)], patches: vec![StylePatch::Bold(true)] }, Command::Fetch, Command::Save] {
+        assert!(!ends(&copied, &look) && !ends(&cut, &look), "{look:?}");
+    }
+    for gone in [Command::DeleteSheet { sheet: 0 }, Command::Sample] {
+        assert!(ends(&copied, &gone) && ends(&cut, &gone), "{gone:?}");
+    }
+}
+
+/// Dates as Excel writes them (its short date) and as a German window writes them, moved about in either window: 3 April stays 3 April, and
+/// 13 April does not become a text.
+#[test]
+fn a_date_stays_the_same_day_when_it_is_sorted_copied_or_entered_again() {
+    for comma in [false, true] {
+        for format in ["mm-dd-yy", "dd.mm.yyyy", "yyyy-mm-dd", "d mmm yyyy"] {
+            let mut e = IronCalcEngine::new_empty_in(comma);
+            // 13 April and 3 April 2026
+            for (row, day) in [(1, 46125.0_f64), (2, 46115.0)] {
+                e.set_cell_input(at(row, 1), &day.to_string()).unwrap();
+                e.set_cell_input(at(row, 2), if row == 1 { "later" } else { "sooner" }).unwrap();
+            }
+            e.update_style(area(1, 1, 2, 1), &StylePatch::NumberFormat(String::from(format))).unwrap();
+            let day = |e: &IronCalcEngine, row: i32, column: i32| match e.cell_value(at(row, column)) {
+                crate::engine::CellValue::Number(day) => day,
+                other => panic!("{format} in a window with comma {comma}: {other:?}"),
+            };
+            crate::ops::sort_area(&mut e, area(1, 1, 2, 2), 1, false, false).unwrap();
+            assert_eq!((day(&e, 1, 1), day(&e, 2, 1)), (46115.0, 46125.0), "sorted, {format}, {comma}");
+            assert_eq!(e.cell_input(at(1, 2)), "sooner");
+            assert!(send(&mut e, Command::CopyCells { source: area(1, 1, 2, 1), to: at(1, 4), cut: false }).result.is_ok());
+            assert_eq!((day(&e, 1, 4), day(&e, 2, 4)), (46115.0, 46125.0), "copied, {format}, {comma}");
+            for row in [1, 2] {
+                let shown = e.cell_input(at(row, 1));
+                e.set_cell_input(at(row, 1), &shown).unwrap();
+            }
+            assert_eq!((day(&e, 1, 1), day(&e, 2, 1)), (46115.0, 46125.0), "entered again, {format}, {comma}");
+            assert_eq!(e.cell_own_style(at(1, 1)).num_fmt, format, "and the format stays");
+            assert_eq!(e.cell_input(at(1, 1)), if comma { "03.04.2026" } else { "2026-04-03" });
+        }
+    }
+}
+
+#[test]
+fn excels_short_date_is_shown_the_german_way_in_a_german_window() {
+    let shown = |comma: bool| {
+        let mut e = IronCalcEngine::new_empty_in(comma);
+        e.set_cell_input(at(1, 1), "46115").unwrap();
+        e.update_style(area(1, 1, 1, 1), &StylePatch::NumberFormat(String::from("mm-dd-yy"))).unwrap();
+        e.cell_formatted(at(1, 1))
+    };
+    assert_eq!(shown(true), "03.04.2026");
+    assert_eq!(shown(false), "04-03-26");
+}
+
+/// An article number is a text, and stays one with its zeros.
+#[test]
+fn a_text_that_looks_like_a_number_is_still_a_text_after_a_sort() {
+    let mut e = IronCalcEngine::new_empty();
+    e.set_cell_input(at(1, 1), "'00123").unwrap();
+    e.set_cell_input(at(2, 1), "'00045").unwrap();
+    crate::ops::sort_area(&mut e, area(1, 1, 2, 1), 1, false, false).unwrap();
+    assert_eq!(e.cell_value(at(1, 1)), crate::engine::CellValue::Text(String::from("00045")));
+    assert_eq!(e.cell_value(at(2, 1)), crate::engine::CellValue::Text(String::from("00123")));
+}
+
+#[test]
+fn a_german_formula_with_rows_in_an_array_can_be_entered_again() {
+    let mut e = IronCalcEngine::new_empty_in(true);
+    e.set_cell_input(at(1, 1), "=SUM({1;2\\3;4})/2").unwrap();
+    assert_eq!(e.cell_value(at(1, 1)), crate::engine::CellValue::Number(5.0));
+    let shown = e.cell_input(at(1, 1));
+    e.set_cell_input(at(1, 1), &shown).unwrap();
+    assert_eq!(e.cell_value(at(1, 1)), crate::engine::CellValue::Number(5.0), "{shown}");
+}

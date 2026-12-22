@@ -80,7 +80,7 @@ use std::{
     path::PathBuf,
     sync::{
         mpsc::{Receiver, Sender},
-        Arc,
+        Arc, Mutex, PoisonError,
     },
 };
 
@@ -430,6 +430,8 @@ pub struct AppState {
     pub autosave: autosave::Autosave,
     /// The workbooks that close as soon as their write has landed.
     pub closing: Vec<String>,
+    /// The newest write of each workbook, for the threads that write them.
+    pub written: Written,
     /// What is said with the next export that is written: what it left out.
     pub export_note: String,
     /// The sidebar: the 18 px rail, or the open drawer.
@@ -551,6 +553,7 @@ impl AppState {
             kept: 0,
             autosave: autosave::Autosave::default(),
             closing: Vec::new(),
+            written: Written::default(),
             export_note: String::new(),
             sidebar: SidebarState::Rail,
             rail_note: azul_appkit::rail_budget_rules::RailNote::default(),
@@ -578,11 +581,18 @@ impl AppState {
         let before = self.charts.clone();
         let result = change(&mut self.charts);
         if self.charts != before {
-            self.doc.dirty = true;
-            self.blank = false;
+            self.charts_changed();
             self.chart_log.charts_step(before, self.charts.clone());
         }
         result
+    }
+
+    /// The charts are others than before: the workbook has unwritten changes, which the next message to the engine is the first to know of
+    /// (a save already on its way has the charts from before).
+    pub(crate) fn charts_changed(&mut self) {
+        self.doc.dirty = true;
+        self.blank = false;
+        self.last_change = self.seq + 1;
     }
 
     /// An Undo or a Redo is about to be sent: the history of the charts takes its step, which puts the charts back (or forward) when
@@ -908,9 +918,28 @@ enum Post {
         sidecar: Sidecar,
         /// The file the workbook was opened from is written too.
         origin: bool,
+        /// The newest write of each workbook ([`Written`]).
+        written: Written,
     },
     /// `exports/<name>.csv` from `Reply::csv`, into the data tree.
     Csv { drive: Arc<dyn Drive>, name: String },
+}
+
+/// The number of the newest message whose workbook is in the data folder, by the workbook's file id. Every write has a thread of its own: a
+/// write holds this while it goes on, and one that comes late leaves the newer workbook alone.
+pub type Written = Arc<Mutex<std::collections::BTreeMap<String, u64>>>;
+
+/// Why something was not written, as the person reads it.
+struct Unwritten {
+    why: Text,
+    /// The workbook itself is in the data folder: only the file it was opened from was not written.
+    kept: bool,
+}
+
+impl From<Text> for Unwritten {
+    fn from(why: Text) -> Self {
+        Self { why, kept: false }
+    }
 }
 
 /// A waiting thread's start data, taken out once.
@@ -925,7 +954,7 @@ struct WaitInit {
 /// step did (the id saved, the file written, or the error).
 struct ReplyMsg {
     reply: Option<Reply>,
-    io: Option<Result<String, Text>>,
+    io: Option<Result<String, Unwritten>>,
     /// The file id of the workbook the reply is for.
     book: String,
 }
@@ -974,27 +1003,68 @@ fn write_back(origin: Option<&str>, seen: Option<u64>, bytes: &[u8]) -> Result<(
         .map_err(|e| Text::from(Phrase::new("azsheets-write-origin-failed").arg("name", file_name_of(path)).arg("why", e.to_string())))
 }
 
-/// The workbook written into the data folder and, when `origin` says so, into the file it came from.
-fn write_book(drive: &dyn Drive, id: &str, bytes: &[u8], sidecar: &mut Sidecar, origin: bool) -> Result<(), Text> {
+/// The file a workbook was opened from, in one write of the workbook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OriginStep {
+    /// It is written.
+    Write,
+    /// It is left for the next Save: the data folder is ahead of it.
+    Later,
+    /// It cannot be written without a loss, and the person is told.
+    Told,
+}
+
+/// The workbook written into the data folder and, when `step` says so, into the file it came from. `late`: a newer version is in the data
+/// folder already and stays there.
+fn write_book(drive: &dyn Drive, id: &str, bytes: &[u8], sidecar: &mut Sidecar, step: OriginStep, late: bool) -> Result<(), Unwritten> {
+    let not_saved = |e: azul_storage::DriveError| Unwritten::from(failed("azsheets-save-failed", &e));
     sidecar.origin_seen = storage::origin_seen(drive, id, sidecar);
-    storage::save(drive, id, bytes, sidecar).map_err(|e| failed("azsheets-save-failed", &e))?;
-    if !origin || sidecar.origin.is_none() {
+    let has_origin = sidecar.origin.is_some();
+    if !late {
+        // until the file is written too, the data folder has more than it
+        sidecar.ahead = has_origin && step != OriginStep::Told;
+        sidecar.apart = sidecar.ahead && storage::stands_apart(drive, id);
+        storage::save(drive, id, bytes, sidecar).map_err(not_saved)?;
+    }
+    if !has_origin || step != OriginStep::Write {
         return Ok(());
     }
-    write_back(sidecar.origin.as_deref(), sidecar.origin_seen, bytes)?;
-    sidecar.origin_seen = Some(storage::mark_of(bytes));
-    storage::save_sidecar(drive, id, sidecar).map_err(|e| failed("azsheets-save-failed", &e))
+    if let Err(why) = write_back(sidecar.origin.as_deref(), sidecar.origin_seen, bytes) {
+        if !late {
+            sidecar.apart = true;
+            storage::save_sidecar(drive, id, sidecar).map_err(not_saved)?;
+        }
+        return Err(Unwritten { why, kept: true });
+    }
+    let seen = Some(storage::mark_of(bytes));
+    if late {
+        return storage::origin_written(drive, id, seen).map_err(not_saved);
+    }
+    sidecar.origin_seen = seen;
+    sidecar.ahead = false;
+    sidecar.apart = false;
+    storage::save_sidecar(drive, id, sidecar).map_err(not_saved)
 }
 
 /// The post step of a reply.
-fn run_post(post: Post, reply: &Reply) -> Option<Result<String, Text>> {
+fn run_post(post: Post, reply: &Reply) -> Option<Result<String, Unwritten>> {
     match post {
         Post::None => None,
-        Post::Save { drive, id, mut sidecar, origin } => {
+        Post::Save { drive, id, mut sidecar, origin, written } => {
             let bytes = reply.saved.as_ref()?;
             // the file the workbook came from is written only when nothing of it is lost (the engine's own file is not)
-            let origin = origin && reply.lossy.is_empty();
-            Some(write_book(&*drive, &id, bytes, &mut sidecar, origin).map(|()| id))
+            let step = match (origin, reply.lossy.is_empty()) {
+                (true, true) => OriginStep::Write,
+                (true, false) => OriginStep::Told,
+                (false, _) => OriginStep::Later,
+            };
+            let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
+            let late = written.get(&id).is_some_and(|newest| *newest > reply.seq);
+            let result = write_book(&*drive, &id, bytes, &mut sidecar, step, late);
+            if !late && result.as_ref().map_or_else(|e| e.kept, |()| true) {
+                written.insert(id.clone(), reply.seq);
+            }
+            Some(result.map(|()| id))
         }
         Post::Csv { drive, name } => {
             let csv = reply.csv.as_ref()?;
@@ -1004,7 +1074,7 @@ fn run_post(post: Post, reply: &Reply) -> Option<Result<String, Text>> {
                     // the mark in front tells a spreadsheet that the umlauts are UTF-8
                     .put(&key, &["\u{feff}".as_bytes(), csv.as_bytes()].concat())
                     .map(|()| storage::shown_path(&*drive, &key))
-                    .map_err(|e| failed("azsheets-export-failed", &e)),
+                    .map_err(|e| Unwritten::from(failed("azsheets-export-failed", &e))),
             )
         }
     }
@@ -1121,7 +1191,7 @@ fn run_with(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, command: Co
     if let Some(cut) = cut {
         s.message = t_args(cut.key(), &[("max", Arg::from(cut.max()))]);
     }
-    if clip::moves_cells(&command) {
+    if s.clipboard.as_ref().is_some_and(|clip| clip::ends(clip, &command)) {
         s.clipboard = None;
     }
     let changes = !matches!(command, Command::Fetch | Command::Save | Command::ExportCsv { .. } | Command::CopyText { .. });
@@ -1170,8 +1240,7 @@ const fn may_push_steps(command: &Command) -> bool {
 /// The charts are these now (Undo or Redo put them back): the workbook has unwritten changes, and the view of a chart that is gone closes.
 fn set_charts(s: &mut AppState, charts: Vec<charts::ChartSpec>) {
     s.charts = charts;
-    s.doc.dirty = true;
-    s.blank = false;
+    s.charts_changed();
     forget_closed_chart(s);
 }
 
@@ -1262,7 +1331,7 @@ fn apply_reply(
     app: &RefAny,
     s: &mut AppState,
     reply: Reply,
-    io: Option<Result<String, Text>>,
+    io: Option<Result<String, Unwritten>>,
 ) {
     s.in_flight = s.in_flight.saturating_sub(1);
     let pending = s.pending.remove(&reply.seq).unwrap_or(Pending::Other);
@@ -1325,10 +1394,13 @@ fn apply_reply(
             if matches!(pending, Pending::Saved | Pending::Kept) {
                 s.saving = s.saving.saturating_sub(1);
                 s.save_failed = true;
+                if e.kept {
+                    s.kept = s.kept.max(reply.seq);
+                }
             }
             // A failed save keeps the window (and the work) open.
             s.close_after_save = false;
-            s.message = t_text(&e);
+            s.message = t_text(&e.why);
         }
         None => {}
     }
@@ -1403,7 +1475,7 @@ fn apply_reply(
         }
         Pending::Copied(area) => {
             // the grid put what is on screen on the clipboard; this is all of the area, unless something else was copied meanwhile
-            if let (Some(text), Some(clip)) = (&reply.csv, s.clipboard.as_mut().filter(|clip| clip.area == *area)) {
+            if let (Some(text), Some(clip)) = (&reply.csv, s.clipboard.as_mut().filter(|clip| clip.area == *area && reply.csv.as_ref() != Some(&clip.text))) {
                 info.set_clipboard_content(plain_text(text));
                 clip.text.clone_from(text);
             }
@@ -1472,7 +1544,7 @@ extern "C" fn on_reply(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo)
         finish_closing(&mut info, &handle, s, &book);
     } else if let Some(Err(e)) = io {
         // the workbook was closed while its message was on the way; a write that went wrong still says so
-        s.message = t_text(&e);
+        s.message = t_text(&e.why);
     }
     Update::RefreshDom
 }
@@ -1869,8 +1941,9 @@ fn open_bytes(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, book: Ope
         } else {
             sidecar.title.clone()
         },
-        // a file opened where it is has everything already; a copy the system handed over is in no file of the person's yet
-        dirty: imported && sidecar.origin.is_none(),
+        // a file opened where it is has everything already; a copy the system handed over is in no file
+        // of the person's yet; one from the data folder can be ahead of its file
+        dirty: sidecar.ahead || (imported && sidecar.origin.is_none()),
         origin: sidecar.origin.clone(),
         origin_seen: sidecar.origin_seen,
     };
@@ -1963,6 +2036,8 @@ fn sidecar_of(s: &AppState) -> Sidecar {
         modified: storage::now_secs(),
         origin: s.doc.origin.clone(),
         origin_seen: s.doc.origin_seen,
+        ahead: false,
+        apart: false,
         charts: s.charts.clone(),
         rule_texts: s.rule_texts.clone(),
     }
@@ -1982,6 +2057,7 @@ fn write(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, pending: Pendi
         id: s.doc.id.clone(),
         sidecar: sidecar_of(s),
         origin: pending == Pending::Saved,
+        written: Arc::clone(&s.written),
     };
     let before = s.in_flight;
     send(info, app, s, Command::Save, pending, post);
@@ -2045,17 +2121,15 @@ fn plain_text(text: &str) -> ClipboardContent {
 }
 
 /// Takes the cells of `area` for a paste. The grid put what it shows on the clipboard of the system already (`by_grid`), for the ribbon it
-/// is done here. The window holds the rows on screen: for an area that goes on below them the engine is asked for the text.
+/// is done here. The window holds the rows on screen: the engine is asked for the cells, and for the text of an area that goes on below them.
 fn copy(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, area: CellArea, cut: bool, by_grid: bool) {
     let text = clip::shown_text(&s.cache, area);
     if !by_grid {
         info.set_clipboard_content(plain_text(&text));
     }
-    let whole = clip::is_whole(&s.cache, area);
     s.clipboard = Some(clip::Clip { book: s.doc.id.clone(), area, cut, text });
-    if !whole {
-        run_with(info, app, s, Command::CopyText { area }, Pending::Copied(area));
-    }
+    // the engine takes the cells themselves, as they are now
+    run_with(info, app, s, Command::CopyText { area }, Pending::Copied(area));
 }
 
 /// Pastes at `at`: the cells copied here as long as `text`, what the clipboard of the system has, is theirs, else that text.
@@ -2128,6 +2202,11 @@ fn close_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str)
         // nothing could be sent (the engine is gone, the message says so): what is on screen is the last there is of it
         return;
     }
+    let_go(info, app, s, id);
+}
+
+/// Takes workbook `id` out of the window.
+fn let_go(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str) {
     if s.open_count() == 1 {
         if s.blank {
             // nothing to close: it is the empty workbook already
@@ -2139,18 +2218,30 @@ fn close_book(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str)
     s.screen = Screen::Workbook;
 }
 
+/// Whether a workbook that waited for its write may close: the write landed (`failed` is false), or only the file it was opened from could
+/// not be written and everything up to its last change is in the data folder, where the list has it, marked as ahead of its file.
+#[must_use]
+pub const fn may_close(failed: bool, kept: u64, last_change: u64) -> bool {
+    !failed || (kept > 0 && kept >= last_change)
+}
+
 /// A message of workbook `id` was answered: when it waits for its write to close, it closes now, or stays when the write failed.
 fn finish_closing(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, id: &str) {
     let Some(at) = s.closing.iter().position(|closing| closing == id) else {
         return;
     };
-    let (saving, failed) = s.with_book(id, |s| (s.saving, s.save_failed)).unwrap_or((0, false));
+    let (saving, failed, kept, last_change) = s.with_book(id, |s| (s.saving, s.save_failed, s.kept, s.last_change)).unwrap_or((0, false, 0, 0));
     if saving > 0 {
         return;
     }
     s.closing.remove(at);
     if !failed {
         close_book(info, app, s, id);
+    } else if may_close(failed, kept, last_change) {
+        // the message says why its file was not written, and it stands while the workbook goes
+        let said = std::mem::take(&mut s.message);
+        let_go(info, app, s, id);
+        s.message = said;
     }
 }
 
@@ -3320,8 +3411,17 @@ extern "C" fn on_close_guard(mut data: RefAny, mut info: CallbackInfo, event: Cl
             }
         }
         CloseGuardEventKind::Discard => {
-            // The guard closes the window itself.
+            // The guard closes the window itself. What was written by itself goes too, where the person has a file to go back to.
             s.asking_close = false;
+            let mut written = s.written.lock().unwrap_or_else(PoisonError::into_inner);
+            for id in s.dirty_ids() {
+                // a write that is still on its way comes too late, the ones after this are in time
+                written.insert(id.clone(), s.seq + 1);
+                if let Err(e) = storage::back_to_origin(&*s.drive, &id) {
+                    eprintln!("[azsheets] {id}: {e}");
+                }
+            }
+            drop(written);
             s.doc.dirty = false;
             for book in &mut s.parked {
                 book.doc.dirty = false;
@@ -3450,8 +3550,7 @@ fn grid_event(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, event: Ce
         }
         CellGridEventKind::EditCommit => {
             let at = to_addr(sheet, event.range.first);
-            let input = event.text.as_str().to_string();
-            run(info, app, s, Command::SetInput { at, input });
+            enter(info, app, s, at, event.text.as_str());
         }
         CellGridEventKind::Fill => {
             let source = to_area(sheet, before.current_range());
@@ -4153,6 +4252,15 @@ pub fn cell_after(at: CellGridCellRef, down: bool, back: bool) -> CellGridCellRe
     }
 }
 
+/// Enters `input` in the cell at `at`, unless it is what the cell has: an edit that was opened and closed again changes nothing, neither
+/// the cell nor the mark of the workbook. While a message is on its way nobody knows here what the cell has.
+fn enter(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, at: CellAddr, input: &str) {
+    let known = s.in_flight == 0 && at.sheet == s.cache.snapshot.sheet && clip::is_whole(&s.cache, CellArea::cell(at));
+    if !(known && s.cache.input(at.row, at.column) == input) {
+        run(info, app, s, Command::SetInput { at, input: input.to_string() });
+    }
+}
+
 /// Commits the edit in progress at the active cell and moves on (Enter in
 /// the formula bar).
 fn commit_formula(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, down: bool, back: bool) {
@@ -4161,7 +4269,7 @@ fn commit_formula(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, down:
     s.view.edit_mode = CellGridEditMode::None;
     s.view.edit_text = AzString::from("");
     s.view.edit_cursor = 0;
-    run(info, app, s, Command::SetInput { at, input });
+    enter(info, app, s, at, &input);
     let next = cell_after(s.view.active, down, back);
     s.view.active = next;
     s.view.anchor = next;
