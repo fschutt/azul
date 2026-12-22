@@ -3,12 +3,23 @@
 //! packs it for the servers of the network and puts it on each of them with the keys that azproxy holds. Without `--pages-to` a job that
 //! deploys pages is left out, as every job that publishes.
 //!
+//! `pages.deploy` of azci.json names a site and the secret with its deploy key instead. `azproxy deploy` signs with it on this machine, after the
+//! jobs: none of them gets the key.
+//!
 //! The deploy comes after the last job of the run, once, and only when every job that it waits for passed and its `if:` is known to be
 //! true. A deploy that was asked for and did not happen makes the run red.
 
-use std::{path::Path, process::Command};
+use std::{
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+use serde_json::Value;
 
 use crate::{
+    azci_json::How,
     ci_run::{art_of, Done, Entry, Fate, Final},
     expr::Tri,
     workflow::{Job, What},
@@ -18,6 +29,9 @@ use crate::{
 const ARTIFACT: &str = "github-pages";
 /// The most of what azproxy said that a line of the summary holds.
 const MOST_SAID: usize = 400;
+/// azproxy ends with this code when no server of the site answers: it is asked once more after a while.
+const NO_SERVER: i32 = 75;
+const LATER: Duration = Duration::from_secs(30);
 
 /// Where the pages go.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,7 +53,7 @@ impl Target {
         Ok(Target { network: network.to_string(), site: site.map(str::to_string), percent })
     }
 
-    fn arguments(&self, folder: &Path) -> Vec<String> {
+    pub fn arguments(&self, folder: &Path) -> Vec<String> {
         let mut out = vec!["deploy".to_string(), folder.display().to_string(), "--network".to_string(), self.network.clone()];
         if let Some(site) = &self.site {
             out.extend(["--site".to_string(), site.clone()]);
@@ -48,6 +62,66 @@ impl Target {
             out.extend(["--percent".to_string(), percent.to_string()]);
         }
         out
+    }
+}
+
+/// `pages.deploy` of azci.json.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Site {
+    pub host: String,
+    pub how: How,
+    pub commit: Option<String>,
+}
+
+impl Site {
+    fn arguments(&self, folder: &Path) -> Vec<String> {
+        let mut out: Vec<String> = ["deploy", &folder.display().to_string(), "--site", &self.host, "--key-stdin", "--json"].map(str::to_string).to_vec();
+        if let Some(commit) = &self.commit {
+            out.extend(["--commit".to_string(), commit.clone()]);
+        }
+        match self.how {
+            How::Preview => out.push("--preview".to_string()),
+            How::Ask => out.push("--ask".to_string()),
+            How::Live => {}
+        }
+        out
+    }
+
+    /// The answer of azproxy, one line of JSON, as a line of the summary.
+    fn said(&self, good: bool, out: &str, errors: &str) -> Result<String, String> {
+        let answer: Value = serde_json::from_str(out.trim()).unwrap_or(Value::Null);
+        let of = |name: &str| answer[name].as_str().map(|text| crate::textfmt::one_line(text, MOST_SAID)).filter(|text| !text.is_empty());
+        if !good || !answer.is_object() {
+            return Err(of("message").or_else(|| of("error")).unwrap_or_else(|| format!("azproxy deploy: {}", crate::textfmt::one_line(errors, MOST_SAID))));
+        }
+        let version = answer["version"].as_u64().map(|number| format!("version {number}")).or_else(|| of("version").map(|name| format!("version {name}"))).unwrap_or_else(|| "a version".to_string());
+        match (self.how, answer["did"].as_str()) {
+            (How::Preview, Some("preview")) => Ok(format!("{version} of {} is a preview{}{}", self.host, of("link").map(|link| format!(": {link}")).unwrap_or_default(), answer["until"].as_u64().map(|until| format!(", until {}", crate::clock::iso_time(until.saturating_mul(1000)))).unwrap_or_default())),
+            (How::Ask, Some("waits")) => Ok(format!("{version} of {} waits for your yes", self.host)),
+            (How::Live, Some("live")) => Ok(format!("{version} of {} is live", self.host)),
+            (_, did) => Err(format!("{} was asked to take a version as {}, and it says {:?}", self.host, self.how.word(), did.map_or(String::new(), |did| crate::textfmt::one_line(did, 40)))),
+        }
+    }
+
+    /// Packs a folder, signs it with the key and brings it to the servers of the site. `home`: a private folder for what azproxy keeps.
+    pub fn deploy(&self, folder: &Path, key: &str, home: &Path) -> Result<String, String> {
+        crate::private::make_folder(home).map_err(|e| crate::fsio::io_error(home, &e))?;
+        let program = program();
+        let failed = |e: std::io::Error| format!("{program}: {e}");
+        let mut again = true;
+        loop {
+            // no key is among the words or the variables of a process
+            let mut child = Command::new(&program).args(self.arguments(folder)).env("AZPROXY_HOME", home).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(failed)?;
+            let sent = child.stdin.take().map(|mut to| to.write_all(format!("{}\n", key.trim()).as_bytes()));
+            let out = child.wait_with_output().map_err(failed)?;
+            if out.status.code() == Some(NO_SERVER) && std::mem::take(&mut again) {
+                std::thread::sleep(LATER);
+                continue;
+            }
+            // one that ends before it has read the key says why
+            drop(sent);
+            return self.said(out.status.success(), &String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr));
+        }
     }
 }
 
@@ -69,6 +143,16 @@ pub fn deploy_of(job: &Job) -> Option<Deploy> {
     })
 }
 
+/// Whether a job makes the artifact of the pages.
+pub fn uploads(job: &Job) -> bool {
+    job.steps.iter().any(|step| matches!(&step.what, What::Uses { action, .. } if action == "actions/upload-pages-artifact"))
+}
+
+/// Whether the step at `index` of a job is only the deploy of what the job made itself: the job runs, and azci deploys after it.
+pub fn is_own_deploy(job: &Job, index: usize) -> bool {
+    uploads(job) && matches!(job.steps.get(index).map(|step| &step.what), Some(What::Uses { action, .. }) if action == "actions/deploy-pages")
+}
+
 /// The actions of GitHub's pages that a run with `--pages-to` does itself. Without it a job that has them is left to GitHub.
 pub fn serves(action: &str) -> bool {
     ["actions/upload-pages-artifact", "actions/configure-pages", "actions/deploy-pages"].contains(&action)
@@ -85,20 +169,26 @@ pub fn check(entries: &[Entry]) -> Result<(), String> {
     if entries.iter().any(|e| e.pages.is_some()) { Ok(()) } else { Err("--pages-to: no job of this run deploys pages (actions/deploy-pages)".to_string()) }
 }
 
+fn program() -> String {
+    std::env::var("AZCI_AZPROXY").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "azproxy".to_string())
+}
+
 /// Starts azproxy with these arguments. The error is what it said.
 pub fn azproxy(arguments: &[String]) -> Result<String, String> {
-    let program = std::env::var("AZCI_AZPROXY").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| "azproxy".to_string());
-    let out = Command::new(&program).args(arguments).stdin(std::process::Stdio::null()).output().map_err(|e| format!("{program}: {e}"))?;
+    let program = program();
+    let out = Command::new(&program).args(arguments).stdin(Stdio::null()).output().map_err(|e| format!("{program}: {e}"))?;
     let said = |bytes: &[u8]| crate::textfmt::one_line(&String::from_utf8_lossy(bytes), MOST_SAID);
     if out.status.success() { Ok(said(&out.stdout)) } else { Err(format!("{program} deploy: {}", said(&out.stderr))) }
 }
 
-/// Deploys the pages of every job of the run that asks for it, and puts how it went in place of the end of that job.
-pub fn publish(dir: &Path, entries: &[Entry], done: &mut [Done], target: &Target, run: &dyn Fn(&[String]) -> Result<String, String>) {
+/// Deploys the pages of every job of the run that asks for it, and puts how it went in place of the end of that job. `to`: the network or the site;
+/// `put` brings a folder there.
+pub fn publish(dir: &Path, entries: &[Entry], done: &mut [Done], to: &str, put: &dyn Fn(&Path) -> Result<String, String>) {
     for at in 0..entries.len() {
         let Some(deploy) = &entries[at].pages else { continue };
         // a job that is left out for another reason, or that waits for one that did not pass, has its own end already
-        if !matches!(&entries[at].fate, Fate::Skip(why) if why.contains("publishes")) {
+        let runs = matches!(&entries[at].fate, Fate::Run) && done[at].end == Final::Passed;
+        if !runs && !matches!(&entries[at].fate, Fate::Skip(why) if why.contains("publishes")) {
             continue;
         }
         let end = |id: &str| entries.iter().position(|e| e.id == id).map(|k| &done[k].end);
@@ -112,13 +202,21 @@ pub fn publish(dir: &Path, entries: &[Entry], done: &mut [Done], target: &Target
         } else {
             let folders: Vec<_> = entries.iter().zip(done.iter()).filter(|(_, d)| d.art.is_some()).map(|(e, _)| art_of(dir, &e.id).join(&deploy.artifact)).filter(|folder| std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir())).collect();
             match folders.as_slice() {
-                [folder] => run(&target.arguments(folder)).map_err(|why| format!("the pages were not deployed: {why}")),
+                [folder] => put(folder).map_err(|why| format!("the pages were not deployed: {why}")),
                 [] => Err(format!("the pages were not deployed: no job of the run made the artifact {}", deploy.artifact)),
                 _ => Err(format!("the pages were not deployed: {} jobs made an artifact {}", folders.len(), deploy.artifact)),
             }
         };
+        if runs {
+            let note = [std::mem::take(&mut done[at].note), result.as_ref().map(|said| crate::terminal::plain(said)).unwrap_or_default()];
+            done[at].note = note.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("; ");
+            if let Err(why) = result {
+                done[at].end = Final::Failed(why);
+            }
+            continue;
+        }
         done[at] = match result {
-            Ok(said) => Done { note: crate::terminal::plain(&said), node: target.network.clone(), ..Done::without_running(Final::Passed) },
+            Ok(said) => Done { note: crate::terminal::plain(&said), node: to.to_string(), ..Done::without_running(Final::Passed) },
             Err(why) => Done::without_running(Final::Failed(why)),
         };
     }

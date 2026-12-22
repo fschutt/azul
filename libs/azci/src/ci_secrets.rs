@@ -34,11 +34,24 @@ impl Held {
         Held(Rc::new(Values::new()), Some(why.into()))
     }
 
+    pub fn of(got: Result<Values, String>) -> Held {
+        got.map_or_else(|why| Held::refused(&why), Held::new)
+    }
+
     /// Whether the job can have its secrets on this machine.
     pub fn serves(&self, entry: &Entry) -> Result<(), String> {
         match &self.1 {
             Some(why) if !entry.secrets.is_empty() => Err(why.to_string()),
             _ => Ok(()),
+        }
+    }
+
+    /// The value of one, for azci itself, or why it is not there.
+    pub fn value(&self, name: &str) -> Result<Zeroizing<String>, String> {
+        match (self.0.get(name), &self.1) {
+            (Some(value), _) => Ok(value.clone()),
+            (None, Some(why)) => Err(format!("the run has no {name}: {why}")),
+            (None, None) => Err(format!("the run has no {name}: \"from\" in azci.json names its store, and --secret {name} takes it from yours")),
         }
     }
 

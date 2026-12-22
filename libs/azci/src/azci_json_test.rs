@@ -37,7 +37,7 @@ fn the_whole_file_is_read_and_each_line_that_opens_something_is_one_a_person_can
             "send the secret NPM_TOKEN to registry.npmjs.org",
             "take the secret NPM_TOKEN from the store team, where it is CI_NPM",
             "give the job the value of the secret GPG_KEY; its steps have no network",
-            "publish the pages to docs.example.com on team, signed with AZPROXY_DEPLOY, as preview",
+            "publish the pages to docs.example.com on team, signed with AZPROXY_DEPLOY, as a preview",
         ]
     );
     assert_eq!(file.stand_ins.iter().map(String::as_str).collect::<Vec<_>>(), ["NOWHERE", "NPM_TOKEN"]);
@@ -179,4 +179,18 @@ fn the_distance_of_two_words_is_the_number_of_letters_to_change() {
 fn the_image_that_says_the_most_comes_first() {
     let file = read(r#"{"version": 1, "images": {"acme/*": ["git"], "node": ["git"], "acme/ci": ["python"], "node:20": ["node"]}}"#).unwrap();
     assert_eq!(file.images.iter().map(|row| format!("{}:{}", row.names[0], row.tag)).collect::<Vec<_>>(), ["node:20", "acme/ci:", "node:", "acme/*:"]);
+}
+
+#[test]
+fn the_key_of_the_pages_is_known_also_when_its_line_does_not_count() {
+    let file = |how: &str| read(&format!(r#"{{"version": 1, "secrets": {{"from": {{"KEY": {{"vault": "team", "path": "KEY"}}}}}}, "pages": {{"deploy": {{"site": "a.example", "auth": {{"secret": "KEY"}}, "as": "{how}"}}}}}}"#)).unwrap();
+    let approved: BTreeSet<String> = file("preview").asks.iter().map(Ask::to_string).collect();
+    let counts = Rules::of(Some(&file("preview")), &approved);
+    assert_eq!(counts.deploy().map(|to| (to.how, to.network.clone())), Some((How::Preview, None)));
+    // a later commit asks for more, or says nothing about the pages: the value is still for azci alone
+    let more = Rules::of(Some(&file("live")), &approved);
+    assert!(more.deploy().is_none() && !more.waiting.is_empty() && more.keys.contains("KEY"));
+    let gone = Rules::of(Some(&read(r#"{"version": 1, "secrets": {"from": {"KEY": {"vault": "team", "path": "KEY"}}}}"#).unwrap()), &approved);
+    assert!(gone.deploy().is_none() && gone.keys.contains("KEY"));
+    assert!(Rules::of(None, &BTreeSet::new()).keys.is_empty());
 }

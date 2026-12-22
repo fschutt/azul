@@ -80,12 +80,12 @@
         "deploy": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["network", "site", "auth"],
+          "required": ["site", "auth"],
           "properties": {
             "network": { "type": "string" },
             "site": { "$ref": "#/$defs/host" },
             "auth": { "type": "object", "additionalProperties": false, "required": ["secret"], "properties": { "secret": { "$ref": "#/$defs/secret" } } },
-            "as": { "enum": ["preview", "live"] }
+            "as": { "enum": ["preview", "ask", "live"] }
           }
         }
       }
