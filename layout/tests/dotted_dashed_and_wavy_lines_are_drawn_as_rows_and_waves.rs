@@ -53,22 +53,30 @@ struct Stroke {
     width: f32,
 }
 
-/// The stroked paths of the list.
+/// The stroked paths of the list, their points where the renderers put them: the path's user space mapped
+/// onto its bounds.
 fn strokes(dl: &DisplayList) -> Vec<Stroke> {
     dl.items
         .iter()
         .filter_map(|item| {
-            let DisplayListItem::StrokedPath { path, color, width, .. } = item else {
+            let DisplayListItem::StrokedPath { bounds, path, view_box, color, width, .. } = item else {
                 return None;
+            };
+            let (from, space) = (bounds.0, view_box.expect("a path has its user space"));
+            let place = |x: f32, y: f32| {
+                (
+                    from.origin.x + (x - space.0) * from.size.width / space.2,
+                    from.origin.y + (y - space.1) * from.size.height / space.3,
+                )
             };
             let mut points = Vec::new();
             for ring in path.rings.as_ref() {
                 for element in ring.items.as_ref() {
                     if let azul_core::svg::SvgPathElement::Line(line) = element {
                         if points.is_empty() {
-                            points.push((line.start.x, line.start.y));
+                            points.push(place(line.start.x, line.start.y));
                         }
-                        points.push((line.end.x, line.end.y));
+                        points.push(place(line.end.x, line.end.y));
                     }
                 }
             }
@@ -173,6 +181,43 @@ fn a_wavy_line_is_one_stroked_wave() {
     let trough = points.iter().find(|p| close(p.0, 6.0)).copied();
     assert!(crest.is_some_and(|p| close(p.1, centre + 2.0)), "crest: {crest:?} around {centre}");
     assert!(trough.is_some_and(|p| close(p.1, centre - 2.0)), "trough: {trough:?} around {centre}");
+}
+
+/// The picture: a wave under a word away from the corner of the window is under that word, on a screen of
+/// one and of two pixels to a px. It stood at twice the word's distance from the corner, or outside.
+#[test]
+#[cfg(all(feature = "cpurender", feature = "font_loading"))]
+fn a_wavy_line_is_painted_under_its_word() {
+    let white = ColorU { r: 255, g: 255, b: 255, a: 255 };
+    for dpi in [1.0_f32, 2.0] {
+        let word = azul_core::dom::Dom::create_p()
+            .with_css(
+                "margin: 40px 0px 0px 60px; width: 100px; color: transparent; text-decoration: underline wavy red 2px;",
+            )
+            .with_child(text("ab ab"));
+        let page = azul_core::dom::Dom::create_body().with_css("margin: 0px;").with_child(word);
+        let picture =
+            azul_layout::cpurender::render_dom_to_rgba(page, azul_css::css::Css::empty(), 300.0, 200.0, dpi, white)
+                .expect("a picture");
+        #[allow(clippy::cast_precision_loss)] // pixels of a small picture
+        let red: Vec<(f32, f32)> = picture
+            .rgba
+            .chunks_exact(4)
+            .enumerate()
+            .filter(|(_, px)| px[0] > 200 && px[1] < 120 && px[2] < 120)
+            .map(|(at, _)| {
+                let at = u32::try_from(at).expect("a small picture");
+                ((at % picture.pixel_width) as f32 / dpi, (at / picture.pixel_width) as f32 / dpi)
+            })
+            .collect();
+        assert!(red.len() > 20, "at {dpi}: the wave is painted: {} pixels", red.len());
+        assert!(
+            red.iter().all(|(x, y)| (57.0..163.0).contains(x) && (40.0..75.0).contains(y)),
+            "at {dpi}: under the word at (60, 40): {:?} .. {:?}",
+            red.first(),
+            red.last()
+        );
+    }
 }
 
 /// Two boxes that draw the same dotted line in one place and one colour draw it once.
