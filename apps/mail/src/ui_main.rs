@@ -2211,6 +2211,8 @@ extern "C" fn on_todo_event(mut data: RefAny, mut info: CallbackInfo, event: ToD
                 let before = task.clone();
                 let next = crate::todo::toggle_done(task, now);
                 let mut changed = vec![(task.clone(), Some(before))];
+                // It may be there already: ticked off on another device too.
+                let next = next.filter(|next| !s.tasks.iter().any(|t| t.id == next.id));
                 changed.extend(next.clone().map(|t| (t, None)));
                 s.tasks.extend(next);
                 changed
