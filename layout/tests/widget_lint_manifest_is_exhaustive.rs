@@ -98,6 +98,10 @@ const EXEMPT: &[(&str, &str)] = &[
     ),
     ("video", "single replaced node, zero create_text_* calls"),
     (
+        "video_fit",
+        "where the picture of a film goes in its box, as plain numbers: no widget type and no dom() of its own; the \"video\" widget uses it",
+    ),
+    (
         "detents",
         "the rules of a pane that rests at a few heights as plain numbers (the four detents, where a drag settles, what the keys \
          do): no widget type and no dom() of its own; the bottom sheet that uses them is the \"bottom_sheet\" entry",

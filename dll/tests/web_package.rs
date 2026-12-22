@@ -76,10 +76,15 @@ extern "C" fn user(_: RefAny, info: LayoutCallbackInfo) -> Dom {
     if id.is_empty() { page } else { page.with_child(button("Edit")) }
 }
 
-/// No test: the program that the tests start.
+/// Set in the process that is [`the_app`].
+const IS_THE_APP: &str = "AZ_TEST_IS_THE_APP";
+
+/// No test: the program that the tests start. Does nothing in a run of the tests.
 #[test]
-#[ignore = "the program that the tests start"]
 fn the_app() {
+    if std::env::var_os(IS_THE_APP).is_none() {
+        return;
+    }
     let mut config = AppConfig::create();
     config.set_app_id("org.example.hello".into());
     config.add_route("/", home as azul_core::callbacks::LayoutCallbackType);
@@ -107,7 +112,7 @@ impl Work {
     /// Starts the app in this folder. `path` is the search path for `azproxy`.
     fn run(&self, backend: &str, path: &Path, more: &[(&str, &str)]) -> Output {
         let mut command = Command::new(std::env::current_exe().unwrap());
-        command.args(["--ignored", "--exact", "the_app", "--nocapture"]).current_dir(&self.0).env("AZ_BACKEND", backend).env("PATH", path).env("HOME", &self.0).env("XDG_CACHE_HOME", self.0.join("cache"));
+        command.args(["--exact", "the_app", "--nocapture"]).env(IS_THE_APP, "1").current_dir(&self.0).env("AZ_BACKEND", backend).env("PATH", path).env("HOME", &self.0).env("XDG_CACHE_HOME", self.0.join("cache"));
         command.env_remove("AZ_LIFTER").env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
         for (name, value) in more {
             command.env(name, value);

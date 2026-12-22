@@ -622,10 +622,16 @@ extern "C" fn state_as_json(_: RefAny) -> azul_core::json::Json {
     azul_core::json::Json::integer(0)
 }
 
+/// Set in the process that is [`the_app`].
+const IS_THE_APP: &str = "AZ_TEST_IS_THE_APP";
+
 /// No test: a whole app in a process of its own, as a person starts it: `AZ_BACKEND` says that it is a server.
+/// Does nothing in a run of the tests.
 #[test]
-#[ignore = "the program that the tests of a start run"]
 fn the_app() {
+    if std::env::var_os(IS_THE_APP).is_none() {
+        return;
+    }
     let mut data = RefAny::new(0u32);
     data.set_serialize_fn(state_as_json as usize);
     let window = azul_layout::window_state::WindowCreateOptions::create(
@@ -645,7 +651,8 @@ impl App {
     /// `log` is the value of `AZ_LOG`.
     fn start_with(address: &str, log: &str) -> Self {
         let child = Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "the_app", "--nocapture"])
+            .args(["--exact", "the_app", "--nocapture"])
+            .env(IS_THE_APP, "1")
             .env("AZ_BACKEND", address)
             .env("AZ_LOG", log)
             .stdin(Stdio::null())
