@@ -10,6 +10,7 @@
 //! | [`query`] | the query: a name, filters, `by`, the aggregation, the range, the step |
 //! | [`dump`] | the text `azdrive monitor dump` prints and the app reads |
 //! | [`host`] | the script that looks at a Linux machine and the parsers of what it prints |
+//! | [`tally`] | numbers that add up: what a server counted in an hour or a day (visitors, requests, jobs), kept as sums and handed to the other servers |
 //!
 //! No global state: the store and the journal are structs the caller owns. No clock: the caller
 //! passes the time. No network. The code is shared by the program on the server and the desktop app.
@@ -22,6 +23,7 @@ pub mod model;
 pub mod query;
 pub mod retention;
 pub mod store;
+pub mod tally;
 
 pub use limits::Limits;
 pub use model::{Key, Kind, Refusal, Sample, Time, Unit};

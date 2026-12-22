@@ -9,7 +9,9 @@ description = """
     the store with its three tiers (a raw minute for 48 hours, 15 minutes for 30 days, a day for
     2 years), the ring file it is kept in, the query (average, minimum, maximum, sum, rate over a
     range and a step), the text of a dump, and the parsers of what a server prints (/proc, df,
-    systemctl, ss). Plain Rust with serde only: the program on the server (`azdrive monitor`) and the
+    systemctl, ss), and the sums a web server or a build machine keeps of its visitors and jobs
+    (counts, histograms, the most frequent names, a sketch of the visitors; mergeable between
+    servers). Plain Rust with serde only: the program on the server (`azdrive monitor`) and the
     desktop app use the same code. No libazul, no network, no clock of its own.
 """
 publish = false
