@@ -6,17 +6,20 @@ use super::*;
 
 const TOKEN: &str = "tok-secret-7";
 const HOST: &str = "wp.example.org";
+const NOW: u64 = 1_800_000_000;
 
 /// The records of the zone `example.org` at Cloudflare, as its API lists, makes and deletes them for the token [`TOKEN`]. Known
-/// deviations: one zone, no paging, no check of a record's type or text, a list is filtered by the name in the address only.
+/// deviations: one zone, no paging, no check of a record's type or text (an identical one is refused, as the real API does), a list is filtered by the name in the address only.
 struct Fake {
     records: Mutex<Vec<Value>>,
     calls: Mutex<Vec<String>>,
+    /// The answer to a new record does not say its identifier.
+    silent: bool,
 }
 
 impl Fake {
     fn new(records: Vec<Value>) -> Fake {
-        Fake { records: Mutex::new(records), calls: Mutex::new(Vec::new()) }
+        Fake { records: Mutex::new(records), calls: Mutex::new(Vec::new()), silent: false }
     }
 
     fn contents(&self) -> Vec<String> {
@@ -38,15 +41,24 @@ impl Transport for Fake {
         }
         let mut records = self.records.lock().unwrap();
         if let Some(name) = path.strip_prefix("/zones?name=") {
-            let zones = if name == "example.org" { json!([{ "id": "z1", "name": "example.org" }]) } else { json!([]) };
+            // More than what was asked for comes with it, first: a client takes the zone of the very name.
+            let zones = match name {
+                "example.org" => json!([{ "id": "z9", "name": "example.org.evil.net" }, { "id": "z1", "name": "example.org" }]),
+                "odd.net" => json!([{ "id": "z1/../z9", "name": "odd.net" }]),
+                _ => json!([]),
+            };
             return reply(200, json!({ "success": true, "result": zones }));
         }
         match (call.method, path) {
             (Method::Post, "/zones/z1/dns_records") => {
                 let mut made: Value = serde_json::from_slice(&call.body).unwrap();
-                made["id"] = json!(format!("n{}", records.len()));
+                if records.iter().any(|record| record["name"] == made["name"] && record["content"] == made["content"]) {
+                    return reply(400, json!({ "success": false, "errors": [{ "code": 81058, "message": "An identical record already exists." }] }));
+                }
+                let id = format!("n{}", records.len());
+                made["id"] = json!(id);
                 records.push(made);
-                reply(200, json!({ "success": true, "result": {} }))
+                reply(200, if self.silent { json!({ "success": true, "result": {} }) } else { json!({ "success": true, "result": { "id": id } }) })
             }
             (Method::Get, "/zones/z1/dns_records?type=TXT&name=_acme-challenge.wp.example.org&per_page=100") => reply(200, json!({ "success": true, "result": *records })),
             (Method::Delete, path) if path.starts_with("/zones/z1/dns_records/") => {
@@ -65,18 +77,67 @@ fn cloudflare(token: &str) -> Config {
 
 #[test]
 fn the_proof_adds_one_text_record_beside_the_others_and_takes_only_that_one_away() {
-    let fake = Fake::new(vec![record("a", "\"someone-else\"", None), record("b", "\"an-older-proof\"", Some(COMMENT)), record("c", "\"abc_DEF-1\"", Some("mine"))]);
+    let fake = Fake::new(vec![record("a", "\"someone-else\"", None), record("b", "\"an-older-proof\"", Some(COMMENT)), record("c", "\"abc_DEF-2\"", Some("mine"))]);
     let config = cloudflare(TOKEN);
-    let mut hook = config.hook_over(Some(&fake)).unwrap();
+    let mut hook = config.hook_over(Some(&fake), NOW).unwrap();
     hook.present(HOST, "abc_DEF-1").unwrap();
     let made = fake.records.lock().unwrap().last().unwrap().clone();
     assert_eq!((made["type"].as_str(), made["name"].as_str(), made["content"].as_str()), (Some("TXT"), Some("_acme-challenge.wp.example.org"), Some("\"abc_DEF-1\"")));
     assert_eq!((made["ttl"].as_u64(), made["comment"].as_str()), (Some(60), Some("azlin")));
     hook.cleanup(HOST, "abc_DEF-1").unwrap();
-    assert_eq!(fake.contents(), ["\"someone-else\"", "\"an-older-proof\"", "\"abc_DEF-1\""], "a record with the same text that azproxy did not write stays");
+    assert_eq!(fake.contents(), ["\"someone-else\"", "\"an-older-proof\"", "\"abc_DEF-2\""]);
     fake.calls.lock().unwrap().clear();
     hook.cleanup(HOST, "abc_DEF-1").unwrap();
     assert!(!fake.calls.lock().unwrap().iter().any(|call| call.starts_with("DELETE")), "nothing left to delete");
+}
+
+#[test]
+fn a_record_that_was_made_without_an_identifier_is_known_by_its_text_and_no_other_proof_goes() {
+    let fake = Fake { silent: true, ..Fake::new(vec![record("b", "\"the-proof-of-another-server\"", Some(COMMENT))]) };
+    let config = cloudflare(TOKEN);
+    let mut hook = config.hook_over(Some(&fake), NOW).unwrap();
+    hook.present(HOST, "abc_DEF-1").unwrap();
+    assert_eq!(fake.contents(), ["\"the-proof-of-another-server\"", "\"abc_DEF-1\""]);
+    hook.cleanup(HOST, "abc_DEF-1").unwrap();
+    assert_eq!(fake.contents(), ["\"the-proof-of-another-server\""]);
+}
+
+#[test]
+fn a_proof_that_another_server_put_there_is_taken_and_left_to_that_server() {
+    let fake = Fake::new(Vec::new());
+    let (one, two) = (cloudflare(TOKEN), cloudflare(TOKEN));
+    let mut first = one.hook_over(Some(&fake), NOW).unwrap();
+    let mut second = two.hook_over(Some(&fake), NOW).unwrap();
+    first.present(HOST, "the-same-proof").unwrap();
+    second.present(HOST, "the-same-proof").unwrap();
+    second.cleanup(HOST, "the-same-proof").unwrap();
+    assert_eq!(fake.contents(), ["\"the-same-proof\""], "the authority has perhaps not looked for the first server yet");
+    first.cleanup(HOST, "the-same-proof").unwrap();
+    assert!(fake.contents().is_empty());
+}
+
+#[test]
+fn a_proof_that_a_stopped_proxy_left_there_is_deleted_a_day_later_and_nothing_else_is() {
+    let proof = "a".repeat(PROOF_LEN);
+    let of = |id: &str, content: &str, comment: Option<&str>, created: Option<&str>| {
+        let mut one = record(id, content, comment);
+        one["created_on"] = json!(created);
+        one
+    };
+    // NOW is 2027-01-15 08:00 UTC.
+    let (old, young) = (Some("2027-01-14T07:59:00.123456Z"), Some("2027-01-14T08:01:00Z"));
+    let kept = vec![of("b", &proof, Some(COMMENT), young), of("c", &proof, None, old), of("d", &proof, Some("azlin mail"), old), of("e", "a text of a person", Some(COMMENT), old), of("f", &proof, Some(COMMENT), None), {
+        // A list of Cloudflare that has more than the name that was asked for.
+        let mut other = of("g", &proof, Some(COMMENT), old);
+        other["name"] = json!("_acme-challenge.other.example.org");
+        other
+    }];
+    let fake = Fake::new([vec![of("a", &format!("\"{proof}\""), Some(COMMENT), old)], kept.clone()].concat());
+    let config = cloudflare(TOKEN);
+    let mut hook = config.hook_over(Some(&fake), NOW).unwrap();
+    hook.present(HOST, "new").unwrap();
+    hook.cleanup(HOST, "new").unwrap();
+    assert_eq!(*fake.records.lock().unwrap(), kept);
 }
 
 #[test]
@@ -89,20 +150,22 @@ fn a_refused_token_a_name_of_no_zone_and_no_answer_fail_without_the_token_in_the
     }
     let fake = Fake::new(Vec::new());
     let wrong = cloudflare("tok-wrong-secret");
-    let denied = wrong.hook_over(Some(&fake)).unwrap().present(HOST, "v").unwrap_err();
+    let denied = wrong.hook_over(Some(&fake), NOW).unwrap().present(HOST, "v").unwrap_err();
     assert_eq!((denied.exit, denied.code.as_str()), (77, "dns-token-denied"));
     let config = cloudflare(TOKEN);
-    let stranger = config.hook_over(Some(&fake)).unwrap().present("wp.other.net", "v").unwrap_err();
+    let stranger = config.hook_over(Some(&fake), NOW).unwrap().present("wp.other.net", "v").unwrap_err();
     assert_eq!((stranger.exit, stranger.code.as_str()), (2, "dns-no-zone"));
-    let down = config.hook_over(Some(&Down)).unwrap().present(HOST, "v").unwrap_err();
+    let odd_id = config.hook_over(Some(&fake), NOW).unwrap().present("odd.net", "v").unwrap_err();
+    assert_eq!(odd_id.code, "dns-no-zone", "an identifier that would lead to another address is none");
+    let down = config.hook_over(Some(&Down), NOW).unwrap().present(HOST, "v").unwrap_err();
     assert_eq!((down.exit, down.code.as_str()), (75, "dns-unreachable"));
-    let hook = Cloudflare { transport: &fake, token: TOKEN };
+    let hook = Cloudflare { transport: &fake, token: TOKEN, now: NOW, made: Vec::new() };
     let odd = hook.call(Method::Get, "/nowhere", None, HOST).unwrap_err();
     assert_eq!(odd.message, "Cloudflare answered 404: no route for ... second line");
     for failure in [denied, stranger, down, odd] {
         assert!(!format!("{failure:?}").contains("secret"), "{failure:?}");
     }
-    assert!(config.hook_over(None).err().is_some_and(|failure| failure.code == "dns-unreachable"));
+    assert!(config.hook_over(None, NOW).err().is_some_and(|failure| failure.code == "dns-unreachable"));
     assert_eq!(format!("{config:?}"), "Config { wait: 30, provider: \"cloudflare\" }", "a printout holds no token");
 }
 
@@ -161,8 +224,9 @@ fn the_command_of_the_person_gets_its_words_and_its_variables() {
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     let config = Config::hook(&CommandHook { program, timeout: Duration::from_secs(10), vars: vec![("API_KEY".to_string(), "k 1".to_string())] }, 0).unwrap();
     assert_eq!(config.api(), None);
-    let mut hook = config.hook_over(None).unwrap();
+    let mut hook = config.hook_over(None, NOW).unwrap();
     hook.present(HOST, "v1").unwrap();
     hook.cleanup(HOST, "v1").unwrap();
     assert_eq!(std::fs::read_to_string(said).unwrap(), "present wp.example.org v1 k 1\ncleanup wp.example.org v1 k 1\n");
 }
+

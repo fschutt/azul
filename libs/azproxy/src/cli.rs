@@ -1005,7 +1005,11 @@ fn cert_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn W
             certs::check(&bytes, &limits, Policy::Hybrid, env.now, site)?;
             let store = pick_site(&proxy, site, true, &limits)?;
             let loaded = certs::import(&store, &bytes, &limits, Policy::Hybrid, env.now)?;
-            say(out, &format!("certificate for {}: {} days left\nin place: {}; the proxy takes it at its next look\nNext: azproxy status --root {}\n", loaded.facts.names.join(", "), loaded.days_left(env.now), store.bundle_file().display(), proxy.root().display()))?;
+            say(out, &format!("certificate for {}: {} days left\nin place: {}; the proxy takes it at its next look\n", loaded.facts.names.join(", "), loaded.days_left(env.now), store.bundle_file().display()))?;
+            if store.acme_file().is_file() {
+                say(out, &format!("{}\n", certs::acme_goes_on(&store.site_name().unwrap_or_default())))?;
+            }
+            say(out, &format!("Next: azproxy status --root {}\n", proxy.root().display()))?;
             Ok(exit::OK)
         }
         (Some(name), None) => {
@@ -1057,11 +1061,13 @@ fn acme_check_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failu
     if !missing.is_empty() {
         return Err(acme_owner::no_site_for(&missing));
     }
+    // Compared with what the site has now: whether the authority is to be asked.
+    let wanted = crate::acme_site::Wanted::of(&store.site(host)?, host, &settings, &Limits::default(), clock::now());
     let (https, redirect) = match &config.https {
         Some(https) => ("on", https.redirect_port.map_or_else(|| "none".to_string(), |port| port.to_string())),
         None => ("off", "none".to_string()),
     };
-    say(out, &format!("AZ-ACME-THUMBPRINT={}\nAZ-ACME-HTTPS={https}\nAZ-ACME-REDIRECT={redirect}\nAZ-ACME-DIRECTORY={}\n", acme::thumbprint(&account), acme::host_name(&settings.directory)))?;
+    say(out, &format!("AZ-ACME-THUMBPRINT={}\nAZ-ACME-HTTPS={https}\nAZ-ACME-REDIRECT={redirect}\nAZ-ACME-DIRECTORY={}\nAZ-ACME-ORDER={}\n", acme::thumbprint(&account), acme::host_name(&settings.directory), wanted.word()))?;
     Ok(exit::OK)
 }
 
@@ -1178,9 +1184,9 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
 }
 
 /// The line for a server that left a network or was removed without `--uninstall` while the owner's computer has an ACME account: the
-/// account key is still on that server, and a new one makes it good for nothing.
+/// account key is still on that server, and the token of a zone when one was given; new ones make them good for nothing.
 pub(crate) fn acme_key_left(name: &str, command: &str) -> String {
-    format!("Next: {command}   (the account key of the certificate authority is still on {name}; a new account makes it good for nothing, and the servers that stay get the new key)\n")
+    format!("Next: {command}   (the account key of the certificate authority is still on {name}; a new account makes it good for nothing, and the servers that stay get the new key. The token of a zone that was given with --dns-01 is still there too: delete it at the DNS host and give a new one)\n")
 }
 
 #[cfg(not(feature = "install"))]
@@ -1444,18 +1450,19 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
     let hosts = listing.hosts();
     let kept = |host: &str| crate::bring::build_for(host, &hosts, &build);
     let deploy = help::find("deploy").ok_or_else(|| Failure::usage("deploy is no command of this program"))?;
-    let cert = help::find("cert").ok_or_else(|| Failure::usage("cert is no command of this program"))?;
     let mut status = exit::OK;
+    // The certificates come after all the sites: one with several names is proven by the sites of all of them.
+    let mut orders: Vec<(String, String)> = Vec::new();
     for step in crate::bring::plan(&listing, new, network, &kept) {
         // What the commands inside say goes to the error output only when the step fails.
         let mut quiet: Vec<u8> = Vec::new();
         let done: Result<String, Failure> = match &step {
-            Step::Have { host, version } => Ok(format!("{host}: version {version} is live on {new} already")),
+            Step::Have { host, version, .. } => Ok(format!("{host}: version {version} is live on {new} already")),
             Step::Skip { host, why } => Ok(format!("{host}: not brought to {new}: {why}")),
             Step::Follow { host, link, from } => crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err).and_then(|_| args::parse(deploy, &[link.clone(), "--proxy".to_string(), new.to_string(), "--site".to_string(), host.clone()]))
                 .and_then(|parsed| follow_link("deploy", &parsed, env, &mut quiet, err))
                 .map(|_| format!("{host}: {new} follows the link that {from} follows")),
-            Step::Push { host, file, version, from, staged, acme } => {
+            Step::Push { host, file, version, from, staged, shares, .. } => {
                 let given = crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err);
                 let pushed = given.and_then(|_| push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], false, env, &mut quiet, err)).and_then(|_| {
                     if *staged {
@@ -1464,34 +1471,24 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                     }
                     Ok(())
                 });
-                pushed.and_then(|()| {
-                    let mut line = format!("{host}: version {version} is live on {new}, as on {from}{}", if *staged { ", in the mode staged" } else { "" });
-                    // The account of the network on this computer is the one whose terms were accepted when it was made.
-                    let production = acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file();
-                    let staging = acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file();
-                    if *acme && (production || staging) {
-                        let mut words = vec![host.clone(), "--acme".to_string(), "--network".to_string(), network.to_string(), "--accept-terms".to_string()];
-                        if !production {
-                            words.push("--staging".to_string());
-                        }
-                        // The token of the proof over DNS is on the other servers and not on this computer.
-                        let over_dns = acme_owner::remembered(home, network, host).is_some_and(|settings| settings.way == crate::acme_site::Way::Dns);
-                        if over_dns {
-                            line.push_str(&format!("; its certificate is proven over DNS, and {new} needs the token of the zone: azproxy cert {host} --acme --network {network} --accept-terms --dns-01 cloudflare --token - < FILE"));
-                        } else {
-                            let parsed = args::parse(cert, &words)?;
-                            cert_acme_command(&parsed, env, &mut quiet, err)?;
-                            line.push_str(", with the certificate of the network");
-                        }
-                    } else if *acme {
-                        line.push_str(&format!("; the certificate of {from} comes from an authority account that is not on this computer: azproxy cert {host} --acme --network {network}"));
-                    }
-                    Ok(line)
+                pushed.map(|()| {
+                    let shared = shares.as_ref().map_or_else(String::new, |with| format!("; its certificate comes with the one of {with}"));
+                    format!("{host}: version {version} is live on {new}, as on {from}{}{shared}", if *staged { ", in the mode staged" } else { "" })
                 })
             }
         };
         match done {
-            Ok(line) => say(out, &format!("{line}\n"))?,
+            Ok(line) => {
+                say(out, &format!("{line}\n"))?;
+                if let Some((host, from)) = step.certificate() {
+                    let others = crate::bring::without_authority(&listing, new, &host);
+                    if others.is_empty() {
+                        orders.push((host, from));
+                    } else {
+                        say(out, &format!("{host}: no certificate was ordered for {new}: {from} says that it renews one, and {} does not say so. When it is right: azproxy cert {host} --acme --network {network} --accept-terms\n", others.join(", ")))?;
+                    }
+                }
+            }
             Err(failure) => {
                 let _ = err.write_all(&quiet);
                 say(out, &format!("{}: not brought to {new}: {}\n", step.host(), failure.message))?;
@@ -1503,7 +1500,54 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
             }
         }
     }
+    let ordered = bring_certificates(&orders, new, &|host, from, quiet, err| bring_certificate(home, env, network, host, from, quiet, err), out, err)?;
+    Ok(if status == exit::OK { ordered } else { status })
+}
+
+/// What orders the certificate of a host for the servers of a network, or a stand-in in a test: the host, a server that has it, and the two
+/// outputs.
+#[cfg(feature = "install")]
+type BringOrder<'a> = &'a dyn Fn(&str, &str, &mut dyn Write, &mut dyn Write) -> Result<String, Failure>;
+
+/// The certificates of the sites that were brought to `new`, one after the other: a line for each, and the status of the first that failed.
+#[cfg(feature = "install")]
+fn bring_certificates(orders: &[(String, String)], new: &str, order: BringOrder<'_>, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let mut status = exit::OK;
+    for (host, from) in orders {
+        let mut quiet: Vec<u8> = Vec::new();
+        match order(host, from, &mut quiet, err) {
+            Ok(line) => say(out, &format!("{line}\n"))?,
+            Err(failure) => {
+                let _ = err.write_all(&quiet);
+                say(out, &format!("{host}: its certificate was not brought to {new}: {}\n", failure.message))?;
+                if status == exit::OK {
+                    status = failure.exit;
+                }
+            }
+        }
+    }
     Ok(status)
+}
+
+/// The certificate that the authority gave `network` for `host`, on every server of it: the command that the person would type. It reads the
+/// proof and the names from the servers that have them.
+#[cfg(feature = "install")]
+fn bring_certificate(home: &Home, env: &Env, network: &str, host: &str, from: &str, out: &mut dyn Write, err: &mut dyn Write) -> Result<String, Failure> {
+    // The account of the network on this computer is the one whose terms were accepted when it was made.
+    let production = acme::account_file(home, network, acme::LETS_ENCRYPT)?.is_file();
+    let staging = acme::account_file(home, network, acme::LETS_ENCRYPT_STAGING)?.is_file();
+    if !production && !staging {
+        return Ok(format!("{host}: the certificate of {from} comes from an authority account that is not on this computer: azproxy cert {host} --acme --network {network}"));
+    }
+    let mut words = vec![host.to_string(), "--acme".to_string(), "--network".to_string(), network.to_string(), "--accept-terms".to_string()];
+    if !production {
+        words.push("--staging".to_string());
+    }
+    let cert = help::find("cert").ok_or_else(|| Failure::usage("cert is no command of this program"))?;
+    match cert_acme_command(&args::parse(cert, &words)?, env, out, err)? {
+        exit::OK => Ok(format!("{host}: every server of {network} has its certificate")),
+        status => Err(Failure::new(status, "acme", format!("not every server of {network} has it yet: azproxy cert {host} --acme --network {network} --accept-terms"))),
+    }
 }
 
 /// After a server joined or left `network`: the signed proxy list goes to every server of it, and the DNS line says which addresses the

@@ -65,6 +65,9 @@ pub struct PreviewInfo {
     pub ends: Vec<(u64, u64)>,
 }
 
+/// The word of the state of a site on the self-signed pair of its server ([`crate::certs::State::SelfSigned`]).
+const SELF_SIGNED: &str = crate::certs::State::SelfSigned.word();
+
 /// What the last look at the certificate of a site found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CertificateInfo {
@@ -79,13 +82,36 @@ pub struct CertificateInfo {
     /// person puts in place.
     pub renewal: Option<String>,
     pub failing: bool,
+    /// The host whose certificate this site has, when it is the one of another site of the server that names this one too.
+    pub shares: Option<String>,
 }
 
 impl CertificateInfo {
     /// Whether the site waits for its certificate: there is none, or the self-signed pair of the server stands in for it.
     #[must_use]
     pub fn missing(&self) -> bool {
-        matches!(self.state.as_str(), "none" | "self-signed")
+        self.state == "none" || self.state == SELF_SIGNED
+    }
+
+    /// The row of `site list --json`. A site on the self-signed pair of the server has the state `none` and the member `self_signed`: a program
+    /// of an earlier version takes every other word for a certificate and would order none.
+    fn to_json(&self) -> Value {
+        let own = self.state == SELF_SIGNED;
+        json!({ "state": if own { "none" } else { self.state.as_str() }, "self_signed": own, "days_left": self.days_left, "ended": self.ended, "renewal": self.renewal, "failing": self.failing, "shares": self.shares })
+    }
+
+    /// Reads what [`CertificateInfo::to_json`] wrote; what a server of an earlier version does not say is nothing.
+    fn from_json(row: &Value) -> Option<CertificateInfo> {
+        let own = row.get("self_signed").and_then(Value::as_bool).unwrap_or(false);
+        let text = |name: &str| row.get(name).and_then(Value::as_str).map(str::to_string);
+        Some(CertificateInfo {
+            state: if own { SELF_SIGNED.to_string() } else { text("state")? },
+            days_left: row.get("days_left")?.as_u64()?,
+            ended: row.get("ended")?.as_bool()?,
+            renewal: text("renewal"),
+            failing: row.get("failing").and_then(Value::as_bool).unwrap_or(false),
+            shares: text("shares").filter(|host| crate::store::valid_site_name(host)),
+        })
     }
 
     /// Whether a certificate is in use: one that is there and has not ended.
@@ -100,7 +126,7 @@ impl CertificateInfo {
         if self.state == "none" {
             return "no certificate yet".to_string();
         }
-        if self.state == "self-signed" {
+        if self.state == SELF_SIGNED {
             return match self.renewal.as_ref().filter(|_| self.failing) {
                 Some(renewal) => format!("self-signed, no certificate yet, {renewal}"),
                 None => "self-signed, no certificate yet".to_string(),
@@ -307,6 +333,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
                 ended: status.not_after > 0 && status.not_after <= now,
                 failing: renewal.as_ref().is_some_and(|(_, failing)| *failing),
                 renewal: renewal.map(|(words, _)| words),
+                shares: crate::acme_site::provider_of(store, &crate::limits::Limits::default()).filter(|_| !store.acme_file().is_file()).map(|(host, _)| host),
             })
         }
         Ok(None) => None,
@@ -382,7 +409,7 @@ impl SiteInfo {
             "bytes": self.bytes,
             "changed": self.changed,
             "follows": self.follows,
-            "certificate": self.certificate.as_ref().map(|one| json!({ "state": one.state, "days_left": one.days_left, "ended": one.ended, "renewal": one.renewal, "failing": one.failing })),
+            "certificate": self.certificate.as_ref().map(CertificateInfo::to_json),
             "problem": self.problem,
             "publisher": self.publisher,
             "pinned": self.pinned,
@@ -416,7 +443,7 @@ impl SiteInfo {
             bytes: value.get("bytes")?.as_u64()?,
             changed: value.get("changed")?.as_u64()?,
             follows: value.get("follows").and_then(Value::as_str).map(str::to_string),
-            certificate: value.get("certificate").filter(|row| row.is_object()).and_then(|row| Some(CertificateInfo { state: row.get("state")?.as_str()?.to_string(), days_left: row.get("days_left")?.as_u64()?, ended: row.get("ended")?.as_bool()?, renewal: row.get("renewal").and_then(|text| text.as_str()).map(str::to_string), failing: row.get("failing").and_then(Value::as_bool).unwrap_or(false) })),
+            certificate: value.get("certificate").filter(|row| row.is_object()).and_then(CertificateInfo::from_json),
             problem: value.get("problem").and_then(Value::as_str).map(str::to_string),
             publisher: value.get("publisher").and_then(Value::as_str).filter(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())).map(str::to_string),
             pinned: value.get("pinned").and_then(Value::as_bool).unwrap_or(false),

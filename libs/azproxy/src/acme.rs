@@ -1143,7 +1143,8 @@ pub fn obtain(home: &Home, request: &Request<'_>, transport: &dyn Transport, dns
         perm::check_private(&saved, "it holds the private key of the certificate")?;
         let bytes = perm::read_capped(&saved, certs::bundle_cap(request.limits) as u64)?;
         if let Ok(loaded) = certs::check(&bytes, request.limits, Policy::Hybrid, request.now, Some(host)) {
-            if request.names.iter().all(|name| loaded.facts.names.contains(name)) && loaded.days_left(request.now) >= RENEW_DAYS {
+            // The very same names: a certificate with more of them carries a key that is good for more than was asked for here.
+            if request.names.len() == loaded.facts.names.len() && request.names.iter().all(|name| loaded.facts.names.contains(name)) && loaded.days_left(request.now) >= RENEW_DAYS {
                 say(err, &format!("the certificate for {host} that was asked for before has {} days left: it is used again (--renew asks the authority for a new one)", loaded.days_left(request.now)));
                 return Ok(Obtained { bundle: bytes, fresh: false });
             }

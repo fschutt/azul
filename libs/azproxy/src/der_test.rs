@@ -155,8 +155,10 @@ fn the_serial_and_the_authority_key_of_a_certificate_are_read_for_the_renewal_id
     let found = facts(&pki::make(&["a.test"], pki::LONG, 7).leaf_der).unwrap();
     assert_eq!(found.serial, vec![2], "the serial of the test leaf: the content octets of the INTEGER, as they are");
     assert_eq!(found.authority_key, Some(pki::authority_key_of(7)));
+    assert!(!found.self_issued);
     let ca = facts(&pki::make(&["a.test"], pki::LONG, 7).ca_der).unwrap();
     assert_eq!(ca.authority_key, None, "the test authority has no authorityKeyIdentifier");
+    assert!(ca.self_issued, "the authority names itself as its issuer");
 }
 
 #[test]

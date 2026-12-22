@@ -8,9 +8,11 @@
 //! standard input as the account key does, is on every server of the network (each asks by itself when no newer certificate came), is
 //! never printed and never logged, and `azproxy acme off HOST` deletes it.
 //!
-//! **Cloudflare.** Four calls and no more: the zone of the host by its name, one new text record with the comment [`COMMENT`], the text
-//! records at that one name, and the deletion of the records there that carry the comment and the very text of the proof. No other
-//! record is read or changed. The connection has the hybrid groups only ([`crate::acme_serve::connect_real`]).
+//! **Cloudflare.** Four kinds of calls and no more: the zone of the host by its name (one question for each name above it until one is a zone), one new text record with the comment [`COMMENT`], the text
+//! records at that one name, and the deletion of the record that was made. A record that stands there already with the very same text is
+//! another server's of the same network (they have one account, so an authority may give two of them the same proof): it is taken as it
+//! is, and that server takes it away. What a proxy that was stopped in the middle left there is deleted by a later one, when it is a
+//! proof with the comment and older than [`LEFT_BEHIND`]. No other record is read or changed. The connection has the hybrid groups only ([`crate::acme_serve::connect_real`]).
 
 use std::{path::PathBuf, time::Duration};
 
@@ -38,8 +40,15 @@ pub const COMMENT: &str = "azlin";
 pub const RECORD_TTL: u32 = 60;
 /// The longest token.
 pub const TOKEN_MAX: usize = 4096;
+/// The seconds after which a record of a proof is one that nobody waits for any more: an order takes an hour at the most.
+pub const LEFT_BEHIND: u64 = 86_400;
+/// The length of the text of a proof: SHA-256 in base64url.
+const PROOF_LEN: usize = 43;
 /// The most seconds one call may take.
 const CALL_SECONDS: u64 = 30;
+
+/// The name of the file in the folder of a site.
+const FILE: &str = "acme-dns.txt";
 
 /// Who writes the record.
 #[derive(Clone)]
@@ -72,7 +81,7 @@ impl std::fmt::Debug for Config {
 /// The file of a site.
 #[must_use]
 pub fn file(site: &Store) -> PathBuf {
-    site.root().join("acme-dns.txt")
+    site.root().join(FILE)
 }
 
 fn broken(why: &str) -> Failure {
@@ -137,6 +146,12 @@ impl Config {
         text
     }
 
+    /// Whether `other` writes the record the same way: the provider and all it needs, not the seconds that are waited.
+    #[must_use]
+    pub fn same_writer(&self, other: &Config) -> bool {
+        Config { wait: 0, provider: self.provider.clone() }.to_text() == Config { wait: 0, provider: other.provider.clone() }.to_text()
+    }
+
     /// Reads the file's text.
     ///
     /// # Errors
@@ -197,14 +212,14 @@ impl Config {
         matches!(self.provider, Provider::Cloudflare { .. }).then_some(CLOUDFLARE_API)
     }
 
-    /// What puts the record in the zone; `transport` is the one to [`Config::api`].
+    /// What puts the record in the zone; `transport` is the one to [`Config::api`], `now` the time in seconds since 1970.
     ///
     /// # Errors
     ///
     /// A failure (1) for a provider that needs a transport and got none.
-    pub fn hook_over<'a>(&'a self, transport: Option<&'a dyn Transport>) -> Result<Box<dyn DnsHook + 'a>, Failure> {
+    pub fn hook_over<'a>(&'a self, transport: Option<&'a dyn Transport>, now: u64) -> Result<Box<dyn DnsHook + 'a>, Failure> {
         match (&self.provider, transport) {
-            (Provider::Cloudflare { token }, Some(transport)) => Ok(Box::new(Cloudflare { transport, token })),
+            (Provider::Cloudflare { token }, Some(transport)) => Ok(Box::new(Cloudflare { transport, token, now, made: Vec::new() })),
             (Provider::Cloudflare { .. }, None) => Err(Failure::new(exit::FAILED, "dns-unreachable", "there is no connection to the DNS host")),
             (Provider::Hook { program, vars }, _) => {
                 let mut hook = CommandHook::new(program);
@@ -219,7 +234,13 @@ impl Config {
 struct Cloudflare<'a> {
     transport: &'a dyn Transport,
     token: &'a str,
+    now: u64,
+    /// The records that were made here: the host, the text and the identifier.
+    made: Vec<(String, String, Option<String>)>,
 }
+
+/// The codes of Cloudflare for a record that is there already with the same name and text.
+static IDENTICAL: [u64; 2] = [81_057, 81_058];
 
 /// An identifier of Cloudflare as a part of an address: letters and digits only.
 fn id_of(value: &Value) -> Option<String> {
@@ -247,6 +268,10 @@ impl Cloudflare<'_> {
         if matches!(reply.status, 401 | 403) {
             return Err(Failure::new(exit::DENIED, "dns-token-denied", format!("Cloudflare refused the token for the records of {host}: it needs the permission Zone DNS Edit on the zone")));
         }
+        let codes = value.get("errors").and_then(Value::as_array).cloned().unwrap_or_default();
+        if codes.iter().filter_map(|error| error.get("code")).filter_map(Value::as_u64).any(|code| IDENTICAL.contains(&code)) {
+            return Err(Failure::new(exit::FAILED, "dns-identical", "the record is there already"));
+        }
         let said = value.get("errors").and_then(|errors| errors.get(0)).and_then(|error| error.get("message")).and_then(Value::as_str).unwrap_or_default().replace(self.token, "...");
         Err(Failure::new(exit::FAILED, "dns-failed", format!("Cloudflare answered {}: {}", reply.status, azlin_sdt::text::plain_words(&said, 160))))
     }
@@ -271,18 +296,34 @@ impl DnsHook for Cloudflare<'_> {
         let zone = self.zone(host)?;
         // The text of the record stands in quotes, as the zone file has it.
         let record = json!({ "type": "TXT", "name": acme::record_name(host), "content": format!("\"{value}\""), "ttl": RECORD_TTL, "comment": COMMENT });
-        self.call(Method::Post, &format!("/zones/{zone}/dns_records"), Some(&record), host).map(|_| ())
+        match self.call(Method::Post, &format!("/zones/{zone}/dns_records"), Some(&record), host) {
+            Ok(made) => {
+                self.made.push((host.to_string(), value.to_string(), made.get("result").and_then(id_of)));
+                Ok(())
+            }
+            Err(failure) if failure.code == "dns-identical" => Ok(()),
+            Err(failure) => Err(failure),
+        }
     }
 
     fn cleanup(&mut self, host: &str, value: &str) -> Result<(), Failure> {
         let zone = self.zone(host)?;
         let name = acme::record_name(host);
+        let mine: Vec<Option<String>> = self.made.iter().filter(|(on, text, _)| on == host && text == value).map(|(_, _, id)| id.clone()).collect();
         let found = self.call(Method::Get, &format!("/zones/{zone}/dns_records?type=TXT&name={name}&per_page=100"), None, host)?;
         let records = found.get("result").and_then(Value::as_array).cloned().unwrap_or_default();
         let text = |record: &Value, member: &str| record.get(member).and_then(Value::as_str).unwrap_or_default().to_string();
         for record in &records {
-            let ours = text(record, "type") == "TXT" && text(record, "name") == name && text(record, "comment") == COMMENT && text(record, "content").trim_matches('"') == value;
-            if let Some(id) = id_of(record).filter(|_| ours) {
+            let Some(id) = id_of(record) else { continue };
+            let content = text(record, "content").trim_matches('"').to_string();
+            if text(record, "type") != "TXT" || text(record, "name") != name || text(record, "comment") != COMMENT {
+                continue;
+            }
+            // An answer without an identifier is known by its text.
+            let made_here = mine.contains(&Some(id.clone())) || (mine.contains(&None) && content == value);
+            let proof = content.len() == PROOF_LEN && content.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+            let left = proof && crate::der::rfc3339(&text(record, "created_on")).is_some_and(|made| made.saturating_add(LEFT_BEHIND) < self.now);
+            if made_here || left {
                 self.call(Method::Delete, &format!("/zones/{zone}/dns_records/{id}"), None, host)?;
             }
         }

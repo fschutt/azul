@@ -64,7 +64,7 @@ fn a_site_is_read_from_its_folder_with_the_versions_the_plan_and_the_size() {
     let rollout = info.rollout.as_ref().unwrap();
     assert_eq!((rollout.percent, rollout.new_version, rollout.old_version), (5, Some(3), Some(1)));
     assert_eq!(info.previews, PreviewInfo { count: 2, open: 1, last_end: NOW + 3600, ends: vec![(2, NOW + 3600)] });
-    assert_eq!(info.certificate, Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false, renewal: None, failing: false }));
+    assert_eq!(info.certificate, Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false, renewal: None, failing: false, shares: None }));
     assert_eq!(info.bytes, "<h1>one</h1>".len() as u64);
     assert!(info.changed > 0 && info.problem.is_none(), "{info:?}");
     assert_eq!(collect(&bench.proxy, NOW, Some("a.test")).unwrap(), infos);
@@ -96,7 +96,7 @@ fn a_row_goes_to_json_and_back_and_a_row_that_is_none_is_refused() {
     full.rollout = Some(RolloutInfo { percent: 5, new_version: Some(8), new_root: "ab".repeat(32), old_version: None, old_root: Some("cd".repeat(32)) });
     full.previews = PreviewInfo { count: 2, open: 1, last_end: NOW + 60, ends: vec![(2, NOW + 60)] };
     full.follows = Some("pages/site.sdt".to_string());
-    full.certificate = Some(CertificateInfo { state: "kept-old".to_string(), days_left: 3, ended: false, renewal: None, failing: false });
+    full.certificate = Some(CertificateInfo { state: "kept-old".to_string(), days_left: 3, ended: false, renewal: None, failing: false, shares: None });
     for one in [full, info("b.test", None)] {
         assert_eq!(SiteInfo::from_json(&one.to_json()), Some(one.clone()), "{one:?}");
     }
@@ -137,7 +137,7 @@ fn servers_that_hold_the_same_state_agree_and_the_one_that_differs_is_named_with
     staged.proxies[0].sites = Ok(vec![SiteInfo { mode: "staged".to_string(), ..info("a.test", Some(7)) }]);
     assert_eq!(staged.agreement("a.test"), "the servers do not agree: one mode staged where the others have auto");
     let mut times = same.clone();
-    times.proxies[0].sites = Ok(vec![SiteInfo { bytes: 1, changed: 5, certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 9, ended: false, renewal: None, failing: false }), ..info("a.test", Some(7)) }]);
+    times.proxies[0].sites = Ok(vec![SiteInfo { bytes: 1, changed: 5, certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 9, ended: false, renewal: None, failing: false, shares: None }), ..info("a.test", Some(7)) }]);
     assert_eq!(times.agreement("a.test"), "all 3 servers agree", "the size, the time and the certificate are shown and not compared");
     let alone = Listing { proxies: vec![proxy("one", vec![info("a.test", Some(7))])] };
     assert_eq!(alone.agreement("a.test"), "one server answered");
@@ -158,7 +158,7 @@ fn rolling(percent: u8) -> SiteInfo {
     site.staged = vec![VersionRef { version: 8, root: format!("{:064x}", 8) }];
     site.rollout = Some(RolloutInfo { percent, new_version: Some(8), new_root: format!("{:064x}", 8), old_version: Some(7), old_root: Some(format!("{:064x}", 7)) });
     site.previews = PreviewInfo { count: 2, open: 2, last_end: NOW + 600, ends: Vec::new() };
-    site.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false, renewal: None, failing: false });
+    site.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false, renewal: None, failing: false, shares: None });
     site
 }
 
@@ -228,7 +228,7 @@ fn show_says_every_version_with_its_root_and_an_unknown_site_names_the_known_one
 #[test]
 fn the_status_is_one_line_for_each_server_and_one_sentence_about_how_it_stands() {
     let mut web1 = info("pages.example.org", Some(3));
-    web1.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false, renewal: None, failing: false });
+    web1.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 61, ended: false, renewal: None, failing: false, shares: None });
     let all_ok = Listing { proxies: vec![proxy("web1", vec![web1.clone()]), proxy("web2", vec![web1.clone()])] };
     assert_eq!(
         all_ok.status_text(Some("main"), " --network main"),
@@ -240,7 +240,7 @@ fn the_status_is_one_line_for_each_server_and_one_sentence_about_how_it_stands()
         "2 servers, 1 site\n  web1   web1.example.org   ok       pages.example.org v3\n  web2   web2.example.org   DOWN     did not answer in 10 s\n1 of 2 servers is down. Visitors can still load pages.example.org from web1.\nNext: azproxy status --long web2\n"
     );
     let mut near = web1.clone();
-    near.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 12, ended: false, renewal: None, failing: false });
+    near.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 12, ended: false, renewal: None, failing: false, shares: None });
     assert_eq!(
         Listing { proxies: vec![proxy("web1", vec![near.clone()])] }.status_text(None, ""),
         "1 server, 1 site\n  web1   web1.example.org   PROBLEM  pages.example.org v3\nweb1 needs a look: pages.example.org certificate 12 days: renew it.\nNext: azproxy status --long web1\n"
@@ -266,7 +266,7 @@ fn the_status_is_one_line_for_each_server_and_one_sentence_about_how_it_stands()
 
 #[test]
 fn the_words_for_a_certificate_say_when_to_renew_with_one_number_for_everything() {
-    let words = |state: &str, days_left: u64, ended: bool| CertificateInfo { state: state.to_string(), days_left, ended, renewal: None, failing: false }.words();
+    let words = |state: &str, days_left: u64, ended: bool| CertificateInfo { state: state.to_string(), days_left, ended, renewal: None, failing: false, shares: None }.words();
     assert_eq!(words("serving", 61, false), "certificate 61 days");
     assert_eq!(words("serving", CERT_WARN_DAYS + 1, false), format!("certificate {} days", CERT_WARN_DAYS + 1));
     assert_eq!(words("serving", CERT_WARN_DAYS, false), format!("certificate {CERT_WARN_DAYS} days: renew it"));
@@ -279,25 +279,28 @@ fn the_words_for_a_certificate_say_when_to_renew_with_one_number_for_everything(
 
 #[test]
 fn a_site_that_is_kept_by_acme_says_how_its_renewal_goes_instead_of_asking_for_a_hand() {
-    let with = |days_left: u64, renewal: &str, failing: bool| CertificateInfo { state: "serving".to_string(), days_left, ended: false, renewal: Some(renewal.to_string()), failing }.words();
+    let with = |days_left: u64, renewal: &str, failing: bool| CertificateInfo { state: "serving".to_string(), days_left, ended: false, renewal: Some(renewal.to_string()), failing, shares: None }.words();
     assert_eq!(with(61, "renews by itself", false), "certificate 61 days, renews by itself");
     assert_eq!(with(CERT_WARN_DAYS, "renews by itself", false), format!("certificate {CERT_WARN_DAYS} days, renews by itself"), "no \"renew it\" for a certificate that renews itself");
     assert_eq!(with(5, "WARNING: renewal failed 2 times", true), "certificate 5 days, WARNING: renewal failed 2 times");
     assert_eq!(with(1, "waiting for the CA's weekly limit", false), "certificate 1 day, waiting for the CA's weekly limit");
-    let kept = CertificateInfo { state: "kept-old".to_string(), days_left: 40, ended: false, renewal: Some("renews by itself".to_string()), failing: false };
+    let kept = CertificateInfo { state: "kept-old".to_string(), days_left: 40, ended: false, renewal: Some("renews by itself".to_string()), failing: false, shares: None };
     assert_eq!(kept.words(), "certificate 40 days (a newer file was not taken), renews by itself");
-    let none = CertificateInfo { state: "none".to_string(), days_left: 0, ended: false, renewal: Some("asking for the first certificate".to_string()), failing: false };
+    let none = CertificateInfo { state: "none".to_string(), days_left: 0, ended: false, renewal: Some("asking for the first certificate".to_string()), failing: false, shares: None };
     assert_eq!(none.words(), "no certificate yet");
-    let own = CertificateInfo { state: "self-signed".to_string(), days_left: 390, ended: false, renewal: Some("URGENT: no certificate, 3 times failed".to_string()), failing: true };
+    let own = CertificateInfo { state: "self-signed".to_string(), days_left: 390, ended: false, renewal: Some("URGENT: no certificate, 3 times failed".to_string()), failing: true, shares: None };
     assert_eq!(own.words(), "self-signed, no certificate yet, URGENT: no certificate, 3 times failed");
     assert!(own.missing() && !own.in_use(), "a deploy with --acme still asks for the certificate");
+    let mut row = info("a.test", Some(1));
+    row.certificate = Some(CertificateInfo { days_left: 3, renewal: None, failing: false, ..own });
+    assert!(!needs_a_look(&row), "the server makes its own pair new by itself");
 }
 
 #[test]
 fn a_row_needs_a_look_for_a_renewal_that_fails_and_not_for_a_certificate_that_renews_itself_near_its_end() {
     let row = |days_left: u64, ended: bool, renewal: Option<&str>, failing: bool| {
         let mut one = info("a.test", Some(1));
-        one.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left, ended, renewal: renewal.map(str::to_string), failing });
+        one.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left, ended, renewal: renewal.map(str::to_string), failing, shares: None });
         needs_a_look(&one)
     };
     assert!(!row(61, false, None, false));
@@ -310,13 +313,30 @@ fn a_row_needs_a_look_for_a_renewal_that_fails_and_not_for_a_certificate_that_re
 #[test]
 fn the_renewal_is_in_the_json_of_a_row_and_a_row_of_an_older_server_without_it_is_read() {
     let mut one = info("a.test", Some(7));
-    one.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 40, ended: false, renewal: Some("WARNING: renewal failed 1 time".to_string()), failing: true });
+    one.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 40, ended: false, renewal: Some("WARNING: renewal failed 1 time".to_string()), failing: true, shares: None });
     let json = one.to_json();
     assert_eq!((json["certificate"]["renewal"].as_str(), json["certificate"]["failing"].as_bool()), (Some("WARNING: renewal failed 1 time"), Some(true)));
     assert_eq!(SiteInfo::from_json(&json), Some(one));
     let old = serde_json::json!({ "host": "a.test", "mode": "auto", "live": null, "staged": [], "older": [], "rollout": null, "previews": { "count": 0, "open": 0, "last_end": 0 }, "bytes": 1, "changed": 2, "follows": null, "certificate": { "state": "serving", "days_left": 9, "ended": false }, "problem": null });
     let read = SiteInfo::from_json(&old).expect("the row of a server before ACME is read");
-    assert_eq!(read.certificate, Some(CertificateInfo { state: "serving".to_string(), days_left: 9, ended: false, renewal: None, failing: false }));
+    assert_eq!(read.certificate, Some(CertificateInfo { state: "serving".to_string(), days_left: 9, ended: false, renewal: None, failing: false, shares: None }));
+}
+
+#[test]
+fn a_site_on_the_self_signed_pair_is_one_without_a_certificate_for_a_program_of_an_earlier_version() {
+    let mut one = info("a.test", Some(7));
+    one.certificate = Some(CertificateInfo { state: "self-signed".to_string(), days_left: 390, ended: false, renewal: None, failing: false, shares: None });
+    let json = one.to_json();
+    assert_eq!((json["certificate"]["state"].as_str(), json["certificate"]["self_signed"].as_bool()), (Some("none"), Some(true)));
+    assert_eq!(SiteInfo::from_json(&json), Some(one.clone()));
+    one.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 60, ended: false, renewal: Some("comes with www.test".to_string()), failing: false, shares: Some("www.test".to_string()) });
+    let mut json = one.to_json();
+    assert_eq!(SiteInfo::from_json(&json), Some(one));
+    // The word of a server goes into a sentence and a command of this computer: what is no host name is nothing.
+    for odd in ["www.test --proxy x", "../www.test", "www.test\u{1b}[2J", "WWW.test", ""] {
+        json["certificate"]["shares"] = serde_json::json!(odd);
+        assert_eq!(SiteInfo::from_json(&json).unwrap().certificate.unwrap().shares, None, "{odd:?}");
+    }
 }
 
 #[test]
@@ -336,6 +356,26 @@ fn a_site_with_an_acme_file_is_listed_with_the_words_of_its_renewal() {
     let words = failing[0].certificate.as_ref().unwrap();
     assert_eq!((words.renewal.as_deref(), words.failing), (Some("URGENT: no certificate, 3 times failed"), true));
     assert!(needs_a_look(&failing[0]));
+    assert_eq!(words.shares, None);
+}
+
+#[test]
+fn a_site_with_the_certificate_of_another_one_names_it_and_one_that_is_on_acme_itself_does_not() {
+    let bench = bench();
+    let put = |path: &std::path::Path, bytes: &[u8]| azdrive_cli::tools::perm::write_file(path, bytes, 0o600, true).unwrap();
+    let settings = |names: &[&str]| crate::acme_site::Settings { directory: crate::acme::LETS_ENCRYPT.to_string(), contact: None, terms: None, way: crate::acme_site::Way::Http, names: names.iter().map(|name| (*name).to_string()).collect() }.to_text();
+    let first = bench.proxy.ensure_site("www.test").unwrap();
+    put(&first.acme_file(), settings(&["a.test"]).as_bytes());
+    let pki = crate::pki::make(&["www.test", "a.test"], (NOW - 86_400, NOW + 60 * 86_400), 1);
+    let bundle = crate::certs::join_bundle(&pki.chain_pem, &pki.key_pem);
+    put(&bench.store.bundle_file(), &bundle);
+    let origin = crate::acme_site::Origin { host: "www.test".to_string(), bundles: vec![azul_crypto::compat::sha256(&bundle)] };
+    put(&crate::acme_site::Origin::file(&bench.store), origin.to_text().as_bytes());
+    crate::certs::CertStatus { checked: NOW, state: crate::certs::State::Serving, sha256: None, not_after: NOW + 60 * 86_400, names: vec!["a.test".to_string()], policy: crate::tls::Policy::Hybrid, hybrid: 0, classical: 0, note: String::new() }.save(&bench.store).unwrap();
+    let shares = || collect(&bench.proxy, NOW, Some("a.test")).unwrap()[0].certificate.as_ref().unwrap().shares.clone();
+    assert_eq!(shares().as_deref(), Some("www.test"));
+    put(&bench.store.acme_file(), settings(&[]).as_bytes());
+    assert_eq!(shares(), None, "it has settings of its own now, whatever file it still has");
 }
 
 #[test]
@@ -644,7 +684,7 @@ fn pinned_flag_participates_in_agreement_and_proxy_memory_round_trips() {
 fn a_server_without_the_certificate_that_the_others_have_is_not_called_ok() {
     let with = |state: &str, renewal: Option<&str>| {
         let mut one = info("pages.example.org", Some(3));
-        one.certificate = Some(CertificateInfo { state: state.to_string(), days_left: 61, ended: false, renewal: renewal.map(str::to_string), failing: false });
+        one.certificate = Some(CertificateInfo { state: state.to_string(), days_left: 61, ended: false, renewal: renewal.map(str::to_string), failing: false, shares: None });
         one
     };
     let listing = |state: &str, renewal: Option<&str>| Listing { proxies: vec![proxy("web1", vec![with("serving", renewal)]), proxy("web2", vec![with(state, None)])] };

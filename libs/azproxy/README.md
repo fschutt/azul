@@ -393,17 +393,19 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
   address (`--email`) is optional, there is none unless you type one, and it is never read from a file or a setting.
 * **Renewal.** A server renews when a third of the certificate's own lifetime is left (Let's Encrypt gives 90 days now, 64 days from
   2027-02-10 and 45 days from 2028-02-16), or in the window that the authority names when it offers renewal information (ARI,
-  RFC 9773); the setting `renew-days` names a number of days instead. The first try of the server that orders is spread over the renewal window
+  RFC 9773); the setting `renew-days` names a number of days instead (two thirds of the lifetime at most). The first try of the server that orders is spread over the renewal window
   (at most 14 days, by a hash of the server's own key and the host, never later than seven days before the end), so that servers do not
   ask in the same hour. A failed try waits 1, 2, 4, 8 and 16 hours, then a day. The old certificate serves until it ends, and a
   certificate is taken from the next handshake on, without a restart. A request to the authority has 30 seconds (its connection 10):
   one that gets no answer ends the try, and the log says which authority and what was waited for (`localhost:14000: waiting for the
   directory of the authority: no answer in 30 s`) after the line that says what was asked for; every try ends with a line, whether
   the certificate is in place, the authority refused it with its words, or it gave no answer.
-* **Limits.** Each server asks for its own certificate, and Let's Encrypt gives five certificates for one exact set of names in seven
-  days (https://letsencrypt.org/docs/rate-limits/, read 2026-12-15). With six servers or more the sixth waits: its status says
-  `waiting for the CA's weekly limit`, it uses the `Retry-After` of the authority and asks again by itself. A renewal that follows
-  the window of the authority (ARI) is not counted against the limits. `--staging` uses the staging service, says so, and gives
+* **Limits.** Let's Encrypt gives five certificates for one exact set of names in seven days (https://letsencrypt.org/docs/rate-limits/,
+  read 2026-12-15). One server orders for a network; the others ask for themselves only when no newer one came a week before the end, each
+  at a time of its own within a day. One that the authority refuses for the limit says `waiting for the CA's weekly limit`, uses the
+  `Retry-After` of the authority and asks again by itself. The order of a renewal does not name the certificate it replaces, so it counts
+  as any other. Before an order a server writes a file of the size of a certificate and takes it away again: on a full disk the authority
+  is not asked, because a certificate that cannot be kept is lost with its key. `--staging` uses the staging service, says so, and gives
   certificates no browser trusts.
 * **Status.** `azproxy status` shows the days left, the next try and the words of the authority on the line `cert note`, and
   `status --network NAME` and `site list` have a few words in each row: `renews by itself`, `WARNING: renewal failed 2 times`, `URGENT: ...` (a sixth of
@@ -412,17 +414,29 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
   `azproxy remove` and `azproxy network remove` print the line that makes a new account (`azproxy cert HOST --acme --network NAME
   --new-account`), and the servers that stay get the new key. `remove --uninstall` deletes the key on the server. A token of a zone (`acme-dns.txt`) is on that server too:
   run `azproxy acme off HOST --proxy NAME` before it leaves, or make a new token at the DNS host and delete the old one.
-* **Several names.** `--name NAME`, once for each, puts further names in the certificate (16 at most): other hosts, or a wildcard
-  (`--name '*.example.org'`, with the proof over DNS). A name that a wildcard among them covers is left out of the order, as authorities
+* **When it orders.** When there is no certificate, with `--renew`, and when the one in place is not what is asked for: another name, proof,
+  authority or token than before, a file that no authority gave (one made by hand that is its own issuer), or a last try that failed. New
+  settings or a new token take the waits of the old tries away. The same command again orders nothing. A request stays on the server
+  (`state/acme-now`, and `state/acme-open` once the proxy has asked) until the certificate that belongs to it is in place: after a failed try
+  or a limit it is tried again after the wait, and after a restart at once, whatever the certificate in place has left. The command ends with 0 only when
+  every server has the certificate that was asked for; a wait for the weekly limit without it is status 75.
+* **Several names.** `--name NAME`, once for each, adds further names to the certificate (16 at most): other hosts, or a wildcard
+  (`--name '*.example.org'`, with the proof over DNS). A name stays until `azproxy acme off HOST`, after which the command starts afresh: a
+  site whose name was dropped would keep its certificate for weeks and then have none. A name that is only on some of the servers of a
+  network is not taken over by itself: the command stops and names the server, because a server that was broken into could ask in that way
+  for the key of a site that is on another one. Type the name (`--name`) when it is yours. A name that a wildcard among them covers is left out of the order, as authorities
   ask. With the proof over HTTP every further name must be a site of the server, because it answers for its sites only. The certificate
   goes to every other site of the server that it names and that has none that serves, and to that site again with every renewal
-  (`tls/from` there names the host it came from). A site that is kept by ACME itself, or that was given a certificate by hand, keeps its own.
+  (`tls/from` there names the host it came from and the SHA-256 of the file, so a file that a person puts there later is told apart). A site that is kept by ACME itself, or that was given a certificate by hand, keeps its own.
 * **The proof over DNS (`dns-01`).** For a wildcard, and for a server whose port 80 the authority does not reach. With
   `--dns-01 cloudflare --token - < FILE` the servers write the text record `_acme-challenge.HOST` through the API of Cloudflare, at the
   first order and at every renewal, wait `--dns-wait` seconds and delete it again; no other record is read or changed. The token goes the
   way of the account key, over ssh on the standard input, to `sites/HOST/acme-dns.txt` of every server (mode 0600): make one with the
   permission Zone DNS Edit for this one zone, because whoever reads that file on the server can change the zone. This computer keeps no copy.
-  Run again without the flags, the command keeps the proof, the names and the token that the servers have. For another DNS host,
+  The command first reads what every server has for HOST. Run again without the flags, from this computer or another one, it keeps the
+  proof, the names and the token that are there; a server that joined later and has no token is named. Servers of a network that ask at
+  one time may be given the same proof by the authority: a record that stands there already is taken as it is, the server that made it
+  takes it away, and what a proxy that was stopped in the middle left there is deleted by a later order, a day later or more. For another DNS host,
   `--dns-hook COMMAND` runs `COMMAND present HOST VALUE` and `COMMAND cleanup HOST VALUE`: with `--root DIR` the proxy runs it itself at
   every renewal (its variables are in the same file); for servers it runs on this computer, the certificate is a file on them, and the
   command has to be run again before it ends.
@@ -435,7 +449,8 @@ the authority fetches `http://HOST/.well-known/acme-challenge/TOKEN` on port 80,
   authority of the ACME working group, pinned by its SHA-256, downloaded on the runner only) against two servers on `127.0.0.1` and
   `127.0.0.2`: issue, renewal with the key of the account unchanged, `acme off`, and the messages for a wrong port, a taken port and a name that does not
   point at the server. `smoke-acme.sh --here PROGRAM` runs Pebble against one proxy as an ordinary user, on ports of the loopback: the
-  self-signed pair, a renewal that nobody asks for, a wildcard over DNS and its renewal, `acme off`, and the read tools of `azproxy mcp`.
+  self-signed pair, a renewal that nobody asks for, a wildcard over DNS and its renewal, `acme off`, and the read tools of `azproxy mcp`;
+  then two servers of a network over an sshd of that user, with the commands of the owner's computer.
   A real authority is never asked from a test.
 
 ## An AI agent (`azproxy mcp`)

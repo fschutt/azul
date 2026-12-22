@@ -137,12 +137,32 @@ pub fn check(bundle: &[u8], limits: &Limits, policy: Policy, now: u64, host: Opt
 pub fn import(store: &Store, bundle: &[u8], limits: &Limits, policy: Policy, now: u64) -> Result<Loaded, Failure> {
     let host = store.site_name().ok_or_else(|| Failure::usage("a certificate belongs to a site: name it with --site HOST"))?;
     let loaded = check(bundle, limits, policy, now, Some(&host))?;
+    if loaded.facts.self_issued && store.acme_file().is_file() {
+        return Err(on_acme(&host));
+    }
     let (chain, key) = split_bundle(bundle, limits)?;
     perm::make_private_dir(&store.tls_dir())?;
-    // A certificate that a person puts here is this site's own from now on.
-    let _ = std::fs::remove_file(crate::acme_site::from_file(store));
+    // A certificate that a person puts here is this site's own from now on: nobody waits for another one, and what the tries for the one before
+    // it found is not about it.
+    crate::acme_site::Request::withdraw(store);
+    for path in [crate::acme_site::Origin::file(store), store.acme_state_file()] {
+        let _ = std::fs::remove_file(path);
+    }
     perm::write_file(&store.bundle_file(), &join_bundle(&chain, &key), 0o600, true)?;
     Ok(loaded)
+}
+
+/// The refusal of a file that is its own issuer for a site that is kept by ACME: the proxy counts it as no certificate and would put the next
+/// one of the authority over it, with its key, within seconds.
+#[must_use]
+pub fn on_acme(host: &str) -> Failure {
+    Failure::new(exit::REFUSED, "certificate-on-acme", format!("{host} is kept by ACME, and this certificate is its own issuer: the authority's would take its place at once. Take the site off ACME first: azproxy acme off {host}"))
+}
+
+/// The line for a certificate of a person that was put on a site that is kept by ACME.
+#[must_use]
+pub fn acme_goes_on(host: &str) -> String {
+    format!("{host} is kept by ACME: the authority's next certificate takes the place of this one. To keep yours: azproxy acme off {host}")
 }
 
 /// What the status of the certificate is.
@@ -274,7 +294,7 @@ impl CertStatus {
 /// The failures of [`check`], and an IO failure (74).
 pub fn check_report(bundle: &[u8], limits: &Limits, now: u64, host: Option<&str>, out: &mut dyn std::io::Write) -> Result<(), Failure> {
     let loaded = check(bundle, limits, Policy::Hybrid, now, host)?;
-    let text = format!("AZ-CERT-SHA256={}\nAZ-CERT-NAMES={}\nAZ-CERT-NOT-AFTER={}\nAZ-CERT-DAYS={}\n", hex(&loaded.leaf_sha256), loaded.facts.names.join(","), loaded.facts.not_after, loaded.days_left(now));
+    let text = format!("AZ-CERT-SHA256={}\nAZ-CERT-NAMES={}\nAZ-CERT-NOT-AFTER={}\nAZ-CERT-DAYS={}\nAZ-CERT-SELF={}\n", hex(&loaded.leaf_sha256), loaded.facts.names.join(","), loaded.facts.not_after, loaded.days_left(now), if loaded.facts.self_issued { "yes" } else { "no" });
     out.write_all(text.as_bytes()).map_err(|error| Failure::io("the output", &error))
 }
 
@@ -453,8 +473,9 @@ pub(crate) mod remote_cert {
         Ok(format!(
             "set -eu\n{privilege}ROOT={root}\nBIN={binary}\nif [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n{chosen}{FILE_FUNCTIONS}TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nchmod 0700 \"$TMP\"\ncat > \"$TMP/bundle\" <<'{marker}'\n{text}{newline}{marker}\n\
              if ! \"$BIN\" cert-check --site \"$SITE\" < \"$TMP/bundle\" > \"$TMP/check\" 2> \"$TMP/why\"; then echo \"AZ-ERROR=$(head -c 400 \"$TMP/why\" | tr '\\n' ' ')\" >&2; exit 43; fi\n\
+             if $AS test -f \"$ROOT/sites/$SITE/acme.txt\"; then\n  if grep -qx 'AZ-CERT-SELF=yes' \"$TMP/check\"; then echo 'AZ-ERROR=on-acme' >&2; exit 48; fi\n  echo 'AZ-ACME=yes'\nfi\n\
              az_dir \"$ROOT/sites\" \"$ROOT/sites/$SITE\" \"$ROOT/sites/$SITE/tls\"\n\
-             az_rm \"$ROOT/sites/$SITE/tls/from\"\n\
+             az_rm \"$ROOT/sites/$SITE/tls/from\" \"$ROOT/sites/$SITE/state/acme.txt\" \"$ROOT/sites/$SITE/state/acme-now\" \"$ROOT/sites/$SITE/state/acme-open\"\n\
              az_put 0600 \"$ROOT/sites/$SITE/tls/bundle.pem\" < \"$TMP/bundle\"\n\
              cat \"$TMP/check\"\n\
              LINE=''\n\
@@ -511,6 +532,9 @@ pub(crate) mod remote_cert {
             let _ = writeln!(out, "it is in place; {name} has not taken it yet (its look is every poll-seconds). See: azproxy status --proxy {name}");
         }
         let served = picked_site(&output, site).unwrap_or_default();
+        if pick(&output, "AZ-ACME").is_some_and(|word| word == "yes") {
+            let _ = writeln!(out, "{}", super::acme_goes_on(&served));
+        }
         let _ = writeln!(out, "Next: open https://{served}/");
         Ok(())
     }

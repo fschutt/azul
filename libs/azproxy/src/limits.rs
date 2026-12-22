@@ -95,7 +95,7 @@ pub static SETTINGS: [Setting; 18] = [
     Setting { name: "chain-bytes", what: "the size of a certificate chain file", least: 1024, most: 1_048_576 },
     Setting { name: "chain-certs", what: "certificates in a chain", least: 1, most: 32 },
     Setting { name: "key-bytes", what: "the size of a private key file", least: 256, most: 65_536 },
-    Setting { name: "renew-days", what: "days before expiry at which a new certificate is looked for; 0, the default, is the time the authority suggests or, when it names none, a third of the lifetime of the certificate", least: 0, most: 90 },
+    Setting { name: "renew-days", what: "days before expiry at which a new certificate is looked for (by ACME two thirds of its lifetime at most); 0, the default, is the time the authority suggests or, when it names none, a third of the lifetime of the certificate", least: 0, most: 90 },
     Setting { name: "sites", what: "hosts one proxy serves, each its own site with its own follower, versions and certificate", least: 1, most: 256 },
     Setting { name: "memory-mb", what: "MiB held in memory for the pages of all hosts together (the table of the files and the bodies kept ready); each host has the same share", least: 16, most: 65_536 },
     Setting { name: "surge-headroom-mb", what: "MiB kept free for traffic surges; pinned hosts share the rest of the memory pool (applied by default from 512 MiB up)", least: 0, most: 65_536 },

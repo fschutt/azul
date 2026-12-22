@@ -95,6 +95,8 @@ pub struct Facts {
     pub serial: Vec<u8>,
     /// The `keyIdentifier` of the `authorityKeyIdentifier` extension, when the certificate has one.
     pub authority_key: Option<Vec<u8>>,
+    /// Whether the certificate names itself as its issuer: nobody but its own key vouches for it.
+    pub self_issued: bool,
 }
 
 /// The names of a `subjectAltName` extension: the `dNSName` entries.
@@ -121,11 +123,11 @@ pub fn facts(certificate: &[u8]) -> Option<Facts> {
     }
     let (serial, rest) = expect(rest, 0x02)?;
     let (_algorithm, rest) = expect(rest, 0x30)?;
-    let (_issuer, rest) = expect(rest, 0x30)?;
+    let (issuer, rest) = expect(rest, 0x30)?;
     let (validity, rest) = expect(rest, 0x30)?;
     let (not_before_tag, not_before, validity) = element(validity)?;
     let (not_after_tag, not_after, _) = element(validity)?;
-    let (_subject, rest) = expect(rest, 0x30)?;
+    let (subject, rest) = expect(rest, 0x30)?;
     let (key, mut rest) = expect(rest, 0x30)?;
     let (_key_algorithm, key) = expect(key, 0x30)?;
     let (bits, _) = expect(key, 0x03)?;
@@ -162,7 +164,7 @@ pub fn facts(certificate: &[u8]) -> Option<Facts> {
             }
         }
     }
-    Some(Facts { not_before: time(not_before_tag, not_before)?, not_after: time(not_after_tag, not_after)?, names, public_key: public_key.to_vec(), serial: serial.to_vec(), authority_key })
+    Some(Facts { not_before: time(not_before_tag, not_before)?, not_after: time(not_after_tag, not_after)?, names, public_key: public_key.to_vec(), serial: serial.to_vec(), authority_key, self_issued: issuer == subject })
 }
 
 /// The year, the month and the day (proleptic Gregorian calendar) of seconds since 1970.

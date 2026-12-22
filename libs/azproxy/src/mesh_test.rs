@@ -28,7 +28,7 @@ fn after(home: &Home, request: &Request, proxy: &str) -> (Result<(), Failure>, S
 }
 
 fn site(host: &str) -> SiteInfo {
-    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: None, staged: Vec::new(), older: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 0, changed: 0, follows: None, certificate: Some(CertificateInfo { state: "none".to_string(), days_left: 0, ended: false, renewal: None, failing: false }), problem: None, publisher: None, pinned: false, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0, services: crate::service_state::Services::default(), monitor: Default::default() }
+    SiteInfo { host: host.to_string(), mode: "auto".to_string(), live: None, staged: Vec::new(), older: Vec::new(), rollout: None, previews: PreviewInfo::default(), bytes: 0, changed: 0, follows: None, certificate: Some(CertificateInfo { state: "none".to_string(), days_left: 0, ended: false, renewal: None, failing: false, shares: None }), problem: None, publisher: None, pinned: false, memory_index_bytes: 0, memory_body_bytes: 0, app_cache_bytes: 0, services: crate::service_state::Services::default(), monitor: Default::default() }
 }
 
 fn listing(names: &[&str], hosts: &[&str]) -> Listing {
@@ -297,7 +297,7 @@ fn the_words_for_a_name_that_points_nowhere_say_what_it_is_and_what_the_servers_
 }
 
 fn row(certificate: Option<(&str, bool)>) -> SiteInfo {
-    SiteInfo { certificate: certificate.map(|(state, ended)| CertificateInfo { state: state.to_string(), days_left: 60, ended, renewal: None, failing: false }), ..site("pages.example.org") }
+    SiteInfo { certificate: certificate.map(|(state, ended)| CertificateInfo { state: state.to_string(), days_left: 60, ended, renewal: None, failing: false, shares: None }), ..site("pages.example.org") }
 }
 
 /// What the servers `servers` answered for the site of `row`: each with its row, or without one when the server does not have the site.

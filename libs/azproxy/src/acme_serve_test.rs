@@ -9,7 +9,7 @@ use azul_storage::{testing::TempDir, HttpCall, HttpReply};
 
 use super::*;
 use crate::{
-    acme_site::{note_of_site, Responder, DAY},
+    acme_site::{note_of_site, Responder, Wanted, DAY},
     ca::{ca, Ca, Prover, SharedCa, Zone, DIRECTORY, HOST, NOW},
     pki,
 };
@@ -118,8 +118,8 @@ fn a_server_that_takes_the_certificate_does_not_ask_at_its_place_in_the_window_a
     assert_eq!(authority.state.lock().unwrap().orders, 0);
     let log = pass(&proxy, &authority, &limits(), NOW + 5 * DAY - 60, 5);
     assert!(log.is_empty(), "one minute before the last chance: {log:?}");
-    let log = pass(&proxy, &authority, &limits(), NOW + 5 * DAY + 60, 6);
-    assert!(log.iter().any(|line| line.contains("asking ca.test for a certificate: the certificate has come to its renewal point")), "a week before the end it asks: {log:?}");
+    let log = pass(&proxy, &authority, &limits(), NOW + 6 * DAY, 6);
+    assert!(log.iter().any(|line| line.contains("asking ca.test for a certificate: the certificate has come to its renewal point")), "within the day after that, at a time of its own, it asks: {log:?}");
     assert_eq!(authority.state.lock().unwrap().orders, 1);
 }
 
@@ -189,7 +189,8 @@ fn the_authority_may_ask_any_server_of_the_network_and_one_that_cannot_answer_fa
     let log = pass(&fresh, &silent, &limits(), NOW, 4);
     assert!(log.iter().any(|line| line.contains("no certificate:") && line.contains("Invalid response: 404")), "{log:?}");
     let state = State::load(&site_of(&fresh));
-    assert_eq!((state.outcome, state.failures, state.next), (acme_site::Outcome::Failed, 1, NOW + 3600));
+    assert_eq!((state.outcome, state.failures), (acme_site::Outcome::Failed, 1));
+    assert!((NOW + 3600..NOW + 4500).contains(&state.next), "an hour, and up to a quarter of it more: {}", state.next);
 }
 
 #[test]
@@ -209,7 +210,8 @@ fn a_try_that_gets_no_answer_ends_with_a_line_that_says_so_and_waits_before_the_
     assert!(log[0].contains(": asking ca.test for a certificate"), "{log:?}");
     assert!(log[1].contains(": no certificate: ca.test: waiting for the directory of the authority: no answer in 30 s (try 1 since "), "{log:?}");
     let state = State::load(&site_of(&proxy));
-    assert_eq!((state.outcome, state.failures, state.next), (acme_site::Outcome::Failed, 1, NOW + 3600));
+    assert_eq!((state.outcome, state.failures), (acme_site::Outcome::Failed, 1));
+    assert!((NOW + 3600..NOW + 4500).contains(&state.next), "an hour, and up to a quarter of it more: {}", state.next);
     let mut later = Vec::new();
     Renewer { proxy: &proxy, limits: &limits(), connect: &silent, sleep: &no_sleep }.pass(NOW + 100, &mut SeqRng::counting(2, 4096), &mut |line| later.push(line.to_string()));
     assert!(later.is_empty(), "nothing before the wait is over: {later:?}");
@@ -226,14 +228,15 @@ fn a_failed_try_is_tried_again_after_the_wait_and_a_success_clears_the_failures(
     assert!(log[1].contains("no certificate: the connection to the authority cannot be made: connection refused (try 1 since "), "{log:?}");
     let site = site_of(&proxy);
     let state = State::load(&site);
-    assert_eq!((state.outcome, state.failures, state.next), (acme_site::Outcome::Failed, 1, NOW + 3600));
+    assert_eq!((state.outcome, state.failures), (acme_site::Outcome::Failed, 1));
+    assert!((NOW + 3600..NOW + 4500).contains(&state.next), "an hour, and up to a quarter of it more: {}", state.next);
     assert!(pass(&proxy, &authority, &limits(), NOW + 100, 2).is_empty(), "nothing before the wait is over");
     assert_eq!(authority.state.lock().unwrap().orders, 0);
-    let log = pass(&proxy, &authority, &limits(), NOW + 3600, 3);
+    let log = pass(&proxy, &authority, &limits(), NOW + 4500, 3);
     assert!(log.iter().any(|line| line.contains("certificate issued")), "{log:?}");
     let state = State::load(&site);
-    assert_eq!((state.outcome, state.failures, state.issued), (acme_site::Outcome::Issued, 0, NOW + 3600));
-    let said = note_of_site(&site, &limits(), NOW + 3600, acme_site::held_of_site(&site, HOST, &limits(), NOW + 3600).as_ref()).unwrap();
+    assert_eq!((state.outcome, state.failures, state.issued), (acme_site::Outcome::Issued, 0, NOW + 4500));
+    let said = note_of_site(&site, &limits(), NOW + 4500, acme_site::held_of_site(&site, HOST, &limits(), NOW + 4500).as_ref()).unwrap();
     assert!(said.contains("renews it by itself"), "{said}");
 }
 
@@ -510,7 +513,7 @@ fn a_state_folder_that_cannot_be_written_does_not_make_the_next_pass_order_again
     let mut memory = Memory::default();
     let mut log = Vec::new();
     for (step, now) in [NOW, NOW + 60, NOW + 120].into_iter().enumerate() {
-        renewer.pass_with(now, &mut SeqRng::counting(u8::try_from(step).unwrap() + 1, 4096), &mut memory, &mut |line| log.push(line.to_string()));
+        renewer.pass_with(&|| now, &mut SeqRng::counting(u8::try_from(step).unwrap() + 1, 4096), &mut memory, &mut |line| log.push(line.to_string()));
     }
     std::fs::set_permissions(site.state_dir(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "one order in three passes that are a minute apart: {log:?}");
@@ -519,8 +522,8 @@ fn a_state_folder_that_cannot_be_written_does_not_make_the_next_pass_order_again
     let before = calls.load(std::sync::atomic::Ordering::SeqCst);
     renewer.pass(NOW + 180, &mut SeqRng::counting(9, 4096), &mut |_| {});
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), before + 1);
-    // The wait is over (an hour after the first try) and the folder can be written again: the order is made and the state is on disk.
-    renewer.pass_with(NOW + 3700, &mut SeqRng::counting(10, 4096), &mut memory, &mut |_| {});
+    // The wait is over (an hour and a quarter after the first try) and the folder can be written again: the order is made and the state is on disk.
+    renewer.pass_with(&|| NOW + 4600, &mut SeqRng::counting(10, 4096), &mut memory, &mut |_| {});
     assert_eq!(State::load(&site).failures, 2, "the failures of the memory were kept on: the first try and this one");
 }
 
@@ -585,8 +588,13 @@ impl Transport for ZoneApi {
             }
             azul_storage::Method::Post => {
                 let made: serde_json::Value = serde_json::from_slice(&call.body).unwrap();
-                zone.push((made["name"].as_str().unwrap().to_string(), made["content"].as_str().unwrap().trim_matches('"').to_string()));
-                serde_json::json!({})
+                let record = (made["name"].as_str().unwrap().to_string(), made["content"].as_str().unwrap().trim_matches('"').to_string());
+                if zone.contains(&record) {
+                    let refused = serde_json::json!({ "success": false, "errors": [{ "code": 81058, "message": "An identical record already exists." }] });
+                    return Ok(HttpReply { status: 400, headers: Vec::new(), body: refused.to_string().into_bytes() });
+                }
+                zone.push(record);
+                serde_json::json!({ "id": format!("r{}", zone.len() - 1) })
             }
             azul_storage::Method::Get => zone.iter().enumerate().map(|(index, (name, text))| serde_json::json!({ "id": format!("r{index}"), "type": "TXT", "name": name, "content": text, "comment": "azlin" })).collect(),
             _ => {
@@ -601,6 +609,10 @@ impl Transport for ZoneApi {
 
 /// One pass whose connections are the authority and the DNS host of its zone.
 fn pass_dns(proxy: &Store, authority: &Arc<Ca>, now: u64, seed: u8) -> Vec<String> {
+    pass_dns_waiting(proxy, authority, now, seed, &no_sleep)
+}
+
+fn pass_dns_waiting(proxy: &Store, authority: &Arc<Ca>, now: u64, seed: u8, sleep: &(dyn Fn(u64) + Sync)) -> Vec<String> {
     let handle = Arc::clone(authority);
     let connect = move |address: &str, _: u64| -> Result<Box<dyn Transport>, String> {
         if address == acme_dns::CLOUDFLARE_API {
@@ -610,7 +622,7 @@ fn pass_dns(proxy: &Store, authority: &Arc<Ca>, now: u64, seed: u8) -> Vec<Strin
         }
     };
     let mut log = Vec::new();
-    Renewer { proxy, limits: &limits(), connect: &connect, sleep: &no_sleep }.pass(now, &mut SeqRng::counting(seed, 4096), &mut |line| log.push(line.to_string()));
+    Renewer { proxy, limits: &limits(), connect: &connect, sleep }.pass(now, &mut SeqRng::counting(seed, 4096), &mut |line| log.push(line.to_string()));
     log
 }
 
@@ -668,6 +680,9 @@ fn a_certificate_goes_to_the_sites_it_names_that_have_none_and_follows_every_ren
     let theirs = pki::make(&["own.example.test"], (NOW - DAY, NOW + 300 * DAY), 5);
     let theirs = certs::join_bundle(&theirs.chain_pem, &theirs.key_pem);
     certs::import(&own, &theirs, &limits(), Policy::Hybrid, NOW).unwrap();
+    // A site that is kept by ACME itself, and whose own try fails here (nothing answers over HTTP).
+    let kept = proxy.ensure_site("kept.example.test").unwrap();
+    perm::write_file(&kept.acme_file(), settings().to_text().as_bytes(), 0o600, true).unwrap();
     let authority = authority_of(&[]);
     let log = pass_dns(&proxy, &authority, NOW, 1);
     assert!(log.contains(&format!("shop.example.test: takes the certificate of {HOST}, which names it")), "{log:?}");
@@ -676,6 +691,7 @@ fn a_certificate_goes_to_the_sites_it_names_that_have_none_and_follows_every_ren
     assert!(first.is_some() && bundle(&shop) == first);
     assert_eq!(bundle(&own), Some(theirs.clone()), "a certificate that a person put there stays");
     assert_eq!(bundle(&other), None, "a host that the certificate does not name gets nothing");
+    assert_eq!(bundle(&kept), None, "a site that asks for its own certificate waits for that one");
     let held = acme_site::held_of_site(&shop, "shop.example.test", &limits(), NOW);
     let note = note_of_site(&shop, &limits(), NOW, held.as_ref()).unwrap();
     assert!(note.starts_with("89 days left, serving. It is the certificate of www.example.test"), "{note}");
@@ -692,6 +708,82 @@ fn a_certificate_goes_to_the_sites_it_names_that_have_none_and_follows_every_ren
     assert_eq!(bundle(&shop), Some(mine));
 }
 
+/// A second site of the proxy of [`wildcard_server`], `example.test`, that is on ACME over HTTP with the further names `names`.
+fn second_site(proxy: &Store, names: &[&str]) -> Store {
+    let site = proxy.ensure_site("example.test").unwrap();
+    let with = Settings { names: names.iter().map(|name| (*name).to_string()).collect(), ..settings() };
+    perm::write_file(&site.acme_file(), with.to_text().as_bytes(), 0o600, true).unwrap();
+    site
+}
+
+#[test]
+fn a_shared_certificate_follows_the_site_it_came_from_and_no_third_one_that_names_the_host_too() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = wildcard_server(&dir);
+    let shop = proxy.ensure_site("shop.example.test").unwrap();
+    let authority = authority_of(&[&proxy]);
+    pass_dns(&proxy, &authority, NOW, 1);
+    let first = std::fs::read(site_of(&proxy).bundle_file()).unwrap();
+    assert_eq!(std::fs::read(shop.bundle_file()).unwrap(), first);
+    let second = second_site(&proxy, &["shop.example.test"]);
+    let log: Vec<String> = (0..3).flat_map(|step| pass_dns(&proxy, &authority, NOW + 100 + 10 * step, 2)).collect();
+    let bytes = std::fs::read(second.bundle_file()).unwrap();
+    assert!(certs::check(&bytes, &limits(), Policy::Hybrid, NOW + 100, Some("shop.example.test")).is_ok(), "the third certificate is there and names the host");
+    assert_eq!(std::fs::read(shop.bundle_file()).unwrap(), first);
+    assert!(!log.iter().any(|line| line.contains("takes the certificate of")), "not for a moment either: {log:?}");
+}
+
+#[test]
+fn a_file_that_does_not_name_a_site_or_that_was_made_by_hand_is_not_shared_with_it() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = wildcard_server(&dir);
+    let (site, shop) = (site_of(&proxy), proxy.ensure_site("shop.example.test").unwrap());
+    let authority = authority_of(&[]);
+    authority.with(|state| state.offer_dns = false);
+    let good = pki::make(&[HOST], (NOW - DAY, NOW + 300 * DAY), 6);
+    let made = crate::selfsigned::make("shop.example.test", NOW, &mut SeqRng::counting(9, 256)).unwrap();
+    // The settings name the shop, and the certificate that serves until the order is done does not, or is its own issuer.
+    for (name, bundle) in [("another host", certs::join_bundle(&good.chain_pem, &good.key_pem)), ("made by hand", made)] {
+        perm::make_private_dir(&site.tls_dir()).unwrap();
+        perm::write_file(&site.bundle_file(), &bundle, 0o600, true).unwrap();
+        let log = pass_dns(&proxy, &authority, NOW, 1);
+        assert!(!shop.bundle_file().exists() && !Origin::file(&shop).exists(), "{name}: {log:?}");
+    }
+}
+
+#[test]
+fn renew_days_longer_than_the_certificate_lives_does_not_order_at_every_pass() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let authority = authority_of(&[&proxy]);
+    let ninety = Limits { renew_days: 90, ..limits() };
+    authority.with(|state| state.valid = (NOW, NOW + 64 * DAY));
+    for hour in 0..(21 * 24) {
+        pass(&proxy, &authority, &ninety, NOW + hour * 3600, 1);
+    }
+    assert_eq!(orders(&authority), 1, "a third of its lifetime is 21 days and 8 hours");
+    // Two thirds before the end, and at most 14 days later: the place of the server.
+    authority.with(|state| state.valid = (NOW + 36 * DAY, NOW + 100 * DAY));
+    pass(&proxy, &authority, &ninety, NOW + 36 * DAY, 2);
+    assert_eq!(orders(&authority), 2);
+}
+
+#[test]
+fn a_certificate_of_six_days_is_ordered_when_two_of_them_are_left_and_not_at_every_pass() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let authority = authority_of(&[&proxy]);
+    authority.with(|state| state.valid = (NOW, NOW + 6 * DAY));
+    pass(&proxy, &authority, &limits(), NOW, 1);
+    for step in 1..=(24 * 3 + 20) {
+        pass(&proxy, &authority, &limits(), NOW + step * 3600, 2);
+    }
+    assert_eq!(orders(&authority), 1, "3 days and 20 hours");
+    authority.with(|state| state.valid = (NOW + 4 * DAY, NOW + 10 * DAY));
+    pass(&proxy, &authority, &limits(), NOW + 4 * DAY + 60, 3);
+    assert_eq!(orders(&authority), 2);
+}
+
 #[test]
 fn the_further_names_over_http_are_answered_by_their_sites_and_in_one_certificate() {
     let dir = TempDir::new("azproxy-acme-serve");
@@ -704,4 +796,421 @@ fn the_further_names_over_http_are_answered_by_their_sites_and_in_one_certificat
     assert!(log.iter().any(|line| line.contains("certificate issued")), "{log:?}");
     let bytes = std::fs::read(second.bundle_file()).unwrap();
     assert_eq!(certs::check(&bytes, &limits(), Policy::Hybrid, NOW, Some("example.test")).unwrap().facts.names, [HOST, "example.test"]);
+}
+
+/// What `azproxy cert HOST --acme --root` puts in place for these settings.
+fn request(proxy: &Store, settings: Settings, dns: Option<acme_dns::Config>, now: u64) -> bool {
+    let plan = crate::acme_owner::Plan { dns, ..crate::acme_owner::Plan::new(HOST, settings, &account(), false, 30).unwrap() };
+    crate::acme_owner::install_local(proxy, &plan, now).unwrap()
+}
+
+fn token() -> Option<acme_dns::Config> {
+    Some(acme_dns::Config::cloudflare(b"tok-secret".to_vec(), 30).unwrap())
+}
+
+fn orders(authority: &Arc<Ca>) -> u32 {
+    authority.state.lock().unwrap().orders
+}
+
+#[test]
+fn a_new_name_for_a_site_that_has_its_certificate_is_ordered_at_once_and_the_same_request_again_orders_nothing() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let authority = authority_of(&[&proxy]);
+    pass_dns(&proxy, &authority, NOW, 1);
+    assert_eq!(orders(&authority), 1);
+    let wild = Settings { way: Way::Dns, names: vec![WILD.to_string()], ..settings() };
+    assert!(request(&proxy, wild.clone(), token(), NOW + 3600));
+    let log = pass_dns(&proxy, &authority, NOW + 3610, 2);
+    assert!(log.iter().any(|line| line.contains("it was asked for")) && log.iter().any(|line| line.contains("certificate issued")), "{log:?}");
+    let bundle = std::fs::read(site_of(&proxy).bundle_file()).unwrap();
+    assert!(certs::check(&bundle, &limits(), Policy::Hybrid, NOW + 3610, Some("shop.example.test")).is_ok(), "the wildcard is in the certificate that is in place now");
+    for day in 1..20 {
+        assert!(!request(&proxy, wild.clone(), token(), NOW + day * DAY));
+        pass_dns(&proxy, &authority, NOW + day * DAY + 10, 3);
+    }
+    assert_eq!(orders(&authority), 2);
+    // Another token is tried now, and not at the renewal in two months.
+    let other = acme_dns::Config::cloudflare(b"tok-other".to_vec(), 30).unwrap();
+    assert!(request(&proxy, wild, Some(other), NOW + 20 * DAY));
+}
+
+#[test]
+fn a_file_that_was_made_by_hand_is_replaced_at_once_when_the_site_is_put_on_acme() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let site = site_of(&proxy);
+    std::fs::remove_file(site.acme_file()).unwrap();
+    let hand_made = crate::selfsigned::make(HOST, NOW, &mut SeqRng::counting(9, 256)).unwrap();
+    certs::import(&site, &hand_made, &limits(), Policy::Hybrid, NOW).unwrap();
+    let authority = authority_of(&[]);
+    // The first try fails: the file stays, the wait is an hour, and the same command asks again without it.
+    authority.with(|state| state.offer_dns = false);
+    let dns = Settings { way: Way::Dns, ..settings() };
+    assert!(request(&proxy, dns.clone(), token(), NOW));
+    pass_dns(&proxy, &authority, NOW + 10, 1);
+    assert_eq!((State::load(&site).failures, orders(&authority)), (1, 1));
+    assert_eq!(std::fs::read(site.bundle_file()).unwrap(), hand_made);
+    pass_dns(&proxy, &authority, NOW + 600, 2);
+    assert_eq!(orders(&authority), 1);
+    authority.with(|state| state.offer_dns = true);
+    assert!(request(&proxy, dns.clone(), token(), NOW + 700));
+    pass_dns(&proxy, &authority, NOW + 710, 3);
+    assert_eq!(orders(&authority), 2);
+    assert!(!acme_site::held_of_site(&site, HOST, &limits(), NOW + 710).unwrap().self_issued);
+    assert!(!request(&proxy, dns, token(), NOW + 800));
+}
+
+#[test]
+fn a_hand_made_file_on_a_site_that_is_on_acme_already_does_not_stand_for_its_certificate() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let hand_made = crate::selfsigned::make(HOST, NOW, &mut SeqRng::counting(9, 256)).unwrap();
+    perm::write_file(&site_of(&proxy).bundle_file(), &hand_made, 0o600, true).unwrap();
+    let authority = authority_of(&[&proxy]);
+    let log = pass(&proxy, &authority, &limits(), NOW, 1);
+    assert!(log[0].contains("there is no certificate yet") && log[1].contains("certificate issued"), "{log:?}");
+}
+
+#[test]
+fn the_proof_over_dns_after_a_failed_one_over_http_does_not_wait_for_the_failed_one() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    // No server answers over HTTP: the authority does not reach port 80.
+    let authority = authority_of(&[]);
+    pass_dns(&proxy, &authority, NOW, 1);
+    assert_eq!(State::load(&site_of(&proxy)).failures, 1);
+    assert!(request(&proxy, Settings { way: Way::Dns, ..settings() }, token(), NOW + 30));
+    let log = pass_dns(&proxy, &authority, NOW + 40, 2);
+    assert!(log.iter().any(|line| line.contains("certificate issued")), "{log:?}");
+}
+
+#[test]
+fn two_servers_of_one_account_that_ask_at_one_moment_do_not_take_each_others_record_away() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let other = TempDir::new("azproxy-acme-serve");
+    let (one, two) = (wildcard_server(&dir), wildcard_server(&other));
+    let authority = authority_of(&[]);
+    // The second server runs its whole order while the first waits for its record: the authority gives both the same proof. The order of
+    // the first is another one of this authority of a test, so what is looked at is the zone.
+    let zone = authority.state.lock().unwrap().zone.clone();
+    let seen = Mutex::new(Vec::new());
+    let handle = Arc::clone(&authority);
+    let connect = move |address: &str, _: u64| -> Result<Box<dyn Transport>, String> {
+        if address == acme_dns::CLOUDFLARE_API {
+            Ok(Box::new(ZoneApi(handle.state.lock().unwrap().zone.clone())))
+        } else {
+            Ok(Box::new(SharedCa(Arc::clone(&handle))))
+        }
+    };
+    let there = || zone.lock().unwrap().iter().filter(|(name, _)| name != "gone").count();
+    let nested = |seconds: u64| {
+        if seconds == 30 && seen.lock().unwrap().is_empty() {
+            seen.lock().unwrap().push(there());
+            let log = pass_dns(&two, &authority, NOW, 7);
+            assert!(log.iter().any(|line| line.contains("certificate issued")), "{log:?}");
+            seen.lock().unwrap().push(there());
+        }
+    };
+    Renewer { proxy: &one, limits: &limits(), connect: &connect, sleep: &nested }.pass(NOW, &mut SeqRng::counting(1, 4096), &mut |_| {});
+    assert_eq!(seen.into_inner().unwrap(), [1, 1], "the record of the first is there before and after the order of the second");
+    assert_eq!(there(), 0, "and the first took it away");
+}
+
+#[test]
+fn a_hold_that_comes_while_another_site_waits_for_its_record_holds_the_next_site_back() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let first = proxy.ensure_site("a.example.test").unwrap();
+    perm::write_file(&first.acme_file(), Settings { way: Way::Dns, ..settings() }.to_text().as_bytes(), 0o600, true).unwrap();
+    token().unwrap().save(&first).unwrap();
+    let authority = authority_of(&[&proxy]);
+    let handle = Arc::clone(&authority);
+    let connect = move |address: &str, _: u64| -> Result<Box<dyn Transport>, String> {
+        if address == acme_dns::CLOUDFLARE_API {
+            Ok(Box::new(ZoneApi(handle.state.lock().unwrap().zone.clone())))
+        } else {
+            Ok(Box::new(SharedCa(Arc::clone(&handle))))
+        }
+    };
+    let time = std::sync::atomic::AtomicU64::new(NOW);
+    let hold = site_of(&proxy).acme_hold_file();
+    // The command for the second site arrives in the middle of the wait of the first.
+    let sleep = |seconds: u64| {
+        let now = time.fetch_add(seconds, Ordering::SeqCst) + seconds;
+        if seconds == 30 {
+            std::fs::write(&hold, format!("{}\n", now - 5)).unwrap();
+        }
+    };
+    let mut log = Vec::new();
+    Renewer { proxy: &proxy, limits: &limits(), connect: &connect, sleep: &sleep }.pass_with(&|| time.load(Ordering::SeqCst), &mut SeqRng::counting(1, 4096), &mut Memory::default(), &mut |line| log.push(line.to_string()));
+    assert!(log.iter().any(|line| line.starts_with("a.example.test: certificate issued")), "{log:?}");
+    assert!(!log.iter().any(|line| line.starts_with(HOST)), "the other servers do not have the settings yet: {log:?}");
+}
+
+#[test]
+fn an_authority_is_not_asked_for_a_certificate_that_cannot_be_kept() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = server(&dir, "one");
+    let site = site_of(&proxy);
+    // A folder that takes no file, as on a full disk: a file stands where the folder of the certificate belongs.
+    std::fs::write(site.tls_dir(), b"").unwrap();
+    let authority = authority_of(&[&proxy]);
+    let log = pass(&proxy, &authority, &limits(), NOW, 1);
+    assert!(log.iter().any(|line| line.contains("the authority was not asked, because a certificate could not be kept")), "{log:?}");
+    assert_eq!((orders(&authority), State::load(&site).failures), (0, 1));
+    std::fs::remove_file(site.tls_dir()).unwrap();
+    let log = pass(&proxy, &authority, &limits(), NOW + 2 * 3600, 2);
+    assert!(log.iter().any(|line| line.contains("certificate issued")), "{log:?}");
+    assert_eq!(std::fs::read_dir(site.tls_dir()).unwrap().count(), 1, "the bundle and nothing of the test for room");
+}
+
+#[test]
+fn a_file_that_an_older_program_put_on_a_site_that_shares_a_certificate_is_not_overwritten() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = wildcard_server(&dir);
+    let shop = proxy.ensure_site("shop.example.test").unwrap();
+    let authority = authority_of(&[]);
+    pass_dns(&proxy, &authority, NOW, 1);
+    assert_eq!(std::fs::read(shop.bundle_file()).unwrap(), std::fs::read(site_of(&proxy).bundle_file()).unwrap());
+    let mine = pki::make(&["shop.example.test"], (NOW - DAY, NOW + 300 * DAY), 6);
+    let mine = certs::join_bundle(&mine.chain_pem, &mine.key_pem);
+    // An older `cert --cert` writes the bundle and does not know the line about the origin.
+    perm::write_file(&shop.bundle_file(), &mine, 0o600, true).unwrap();
+    pass_dns(&proxy, &authority, NOW + 10, 2);
+    assert_eq!(std::fs::read(shop.bundle_file()).unwrap(), mine);
+}
+
+#[test]
+fn the_server_waits_for_its_record_before_the_authority_looks_and_says_when_one_is_left_in_the_zone() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = wildcard_server(&dir);
+    let authority = authority_of(&[]);
+    let zone = authority.state.lock().unwrap().zone.clone();
+    let waits = Mutex::new(Vec::new());
+    let log = pass_dns_waiting(&proxy, &authority, NOW, 1, &|seconds| waits.lock().unwrap().push((seconds, zone.lock().unwrap().len())));
+    assert_eq!(waits.lock().unwrap()[0], (30, 1), "the seconds of the file, when the record is there: {log:?}");
+    assert!(!log.iter().any(|line| line.contains("may still be in the zone")), "{log:?}");
+    struct Refusing(ZoneApi);
+    impl Transport for Refusing {
+        fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+            if call.method == azul_storage::Method::Delete { Err("no answer".to_string()) } else { self.0.send(call) }
+        }
+    }
+    let connect = |address: &str, _: u64| -> Result<Box<dyn Transport>, String> { if address == acme_dns::CLOUDFLARE_API { Ok(Box::new(Refusing(ZoneApi(zone.clone())))) } else { Ok(Box::new(SharedCa(Arc::clone(&authority)))) } };
+    std::fs::write(site_of(&proxy).acme_now_file(), "").unwrap();
+    let mut log = Vec::new();
+    Renewer { proxy: &proxy, limits: &limits(), connect: &connect, sleep: &no_sleep }.pass(NOW + 60, &mut SeqRng::counting(5, 4096), &mut |line| log.push(line.to_string()));
+    assert!(log.iter().any(|line| line.starts_with("www.example.test: the record _acme-challenge.example.test may still be in the zone: Cloudflare did not answer")), "{log:?}");
+    assert!(log.iter().any(|line| line.contains("certificate issued")), "{log:?}");
+}
+
+#[test]
+fn a_site_that_is_removed_while_the_authority_is_asked_does_not_come_back() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = wildcard_server(&dir);
+    let site = site_of(&proxy);
+    let graveyard = proxy.sites_dir().join(".removed");
+    std::fs::create_dir_all(&graveyard).unwrap();
+    let grave = graveyard.join(format!("{HOST}-1"));
+    let authority = authority_of(&[]);
+    // `site remove` while the server waits for its record.
+    let log = pass_dns_waiting(&proxy, &authority, NOW, 1, &|seconds| if seconds == 30 { std::fs::rename(site.root(), &grave).unwrap() });
+    assert!(log.iter().any(|line| line.contains("its certificate is not put in place")), "{log:?}");
+    assert!(!site.root().exists(), "no folder, so no site that answers for the host");
+}
+
+/// A request for the wildcard on a site that has a good certificate over HTTP, one minute after that one.
+fn wildcard_asked(dir: &TempDir) -> (Store, Arc<Ca>) {
+    let proxy = server(dir, "one");
+    let authority = authority_of(&[&proxy]);
+    pass_dns(&proxy, &authority, NOW, 1);
+    assert_eq!(orders(&authority), 1);
+    assert!(request(&proxy, Settings { way: Way::Dns, names: vec![WILD.to_string()], ..settings() }, token(), NOW + 60));
+    (proxy, authority)
+}
+
+fn serves_the_wildcard(proxy: &Store, now: u64) -> bool {
+    let bundle = std::fs::read(site_of(proxy).bundle_file()).unwrap();
+    certs::check(&bundle, &limits(), Policy::Hybrid, now, Some("shop.example.test")).is_ok()
+}
+
+#[test]
+fn a_request_whose_first_try_fails_is_tried_again_after_the_wait_while_the_old_certificate_is_good() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let (proxy, authority) = wildcard_asked(&dir);
+    let site = site_of(&proxy);
+    authority.with(|state| state.offer_dns = false);
+    pass_dns(&proxy, &authority, NOW + 70, 2);
+    assert!(State::load(&site).failures == 1 && !site.acme_now_file().exists() && Request::is_open(&site));
+    authority.with(|state| state.offer_dns = true);
+    assert!(pass_dns(&proxy, &authority, NOW + 600, 3).is_empty(), "the wait is an hour");
+    assert_eq!(Wanted::of(&site, HOST, &Settings::load(&site).unwrap(), &limits(), NOW + 600), Wanted::Again, "nobody is told that it is done");
+    let log = pass_dns(&proxy, &authority, NOW + 70 + 4500, 4);
+    assert!(log.iter().any(|line| line.contains("it was asked for and is not there yet")) && serves_the_wildcard(&proxy, NOW + 4570), "{log:?}");
+    assert!(!Request::is_open(&site));
+    let before = orders(&authority);
+    for day in 1..20 {
+        pass_dns(&proxy, &authority, NOW + day * DAY, 5);
+    }
+    assert_eq!(orders(&authority), before, "a request that is fulfilled is over");
+}
+
+#[test]
+fn a_request_that_meets_the_weekly_limit_is_made_when_the_limit_is_over() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let (proxy, authority) = wildcard_asked(&dir);
+    authority.with(|state| (state.rate_limited, state.rate_limit_retry_after) = (true, Some("172800")));
+    pass_dns(&proxy, &authority, NOW + 70, 2);
+    assert_eq!(State::load(&site_of(&proxy)).outcome, acme_site::Outcome::Limit);
+    authority.with(|state| state.rate_limited = false);
+    assert!(pass_dns(&proxy, &authority, NOW + DAY, 3).is_empty());
+    pass_dns(&proxy, &authority, NOW + 2 * DAY + 100, 4);
+    assert!(serves_the_wildcard(&proxy, NOW + 2 * DAY + 100) && !Request::is_open(&site_of(&proxy)));
+}
+
+#[test]
+fn a_request_that_a_restart_cut_off_is_made_by_the_proxy_that_comes_up() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let (proxy, authority) = wildcard_asked(&dir);
+    let site = site_of(&proxy);
+    // What the pass had done when it was cut off: the request is taken, and no state is written.
+    Request::take(&site).unwrap();
+    let log = pass_dns(&proxy, &authority, NOW + 90, 2);
+    assert!(log.iter().any(|line| line.contains("certificate issued")) && serves_the_wildcard(&proxy, NOW + 90), "{log:?}");
+}
+
+#[test]
+fn the_same_request_during_the_order_is_fulfilled_by_it_and_another_one_is_not() {
+    for (another, wanted_orders) in [(false, 2), (true, 3)] {
+        let dir = TempDir::new("azproxy-acme-serve");
+        let (proxy, authority) = wildcard_asked(&dir);
+        let site = site_of(&proxy);
+        let names = if another { vec![WILD.to_string(), "example.test".to_string()] } else { vec![WILD.to_string()] };
+        // The command comes again while the server waits for its record.
+        pass_dns_waiting(&proxy, &authority, NOW + 70, 2, &|seconds| {
+            if seconds == 30 {
+                assert!(request(&proxy, Settings { way: Way::Dns, names: names.clone(), ..settings() }, token(), NOW + 90), "it is not there yet");
+            }
+        });
+        assert_eq!(Request::is_open(&site), another);
+        pass_dns(&proxy, &authority, NOW + 200, 3);
+        pass_dns(&proxy, &authority, NOW + 300, 4);
+        assert_eq!((orders(&authority), Request::is_open(&site)), (wanted_orders, false), "another: {another}");
+        let bundle = std::fs::read(site.bundle_file()).unwrap();
+        assert_eq!(certs::check(&bundle, &limits(), Policy::Hybrid, NOW + 300, Some("example.test")).is_ok(), another);
+    }
+}
+
+#[test]
+fn a_token_that_comes_during_an_order_is_tried_with_an_order_of_its_own() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let (proxy, authority) = wildcard_asked(&dir);
+    let site = site_of(&proxy);
+    let before = orders(&authority);
+    pass_dns_waiting(&proxy, &authority, NOW + 70, 2, &|seconds| {
+        if seconds == 30 {
+            let other = acme_dns::Config::cloudflare(b"tok-other".to_vec(), 30).unwrap();
+            assert!(request(&proxy, Settings::load(&site).unwrap(), Some(other), NOW + 90));
+        }
+    });
+    assert!(Request::is_open(&site) && orders(&authority) == before + 1, "the certificate there is was made with the token before");
+    pass_dns(&proxy, &authority, NOW + 200, 3);
+    pass_dns(&proxy, &authority, NOW + 300, 4);
+    assert_eq!((orders(&authority), Request::is_open(&site)), (before + 2, false));
+}
+
+#[test]
+fn an_order_for_other_settings_than_the_ones_that_are_there_now_does_not_end_the_request() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let (proxy, _authority) = wildcard_asked(&dir);
+    let site = site_of(&proxy);
+    let before = Request::settings(&site);
+    // A pass took the request before the settings of the command were there: they come while its order runs.
+    std::fs::rename(site.acme_now_file(), Request::open_file(&site)).unwrap();
+    let more = Settings { names: vec![WILD.to_string(), "b.test".to_string()], ..Settings::load(&site).unwrap() };
+    perm::write_file(&site.acme_file(), more.to_text().as_bytes(), 0o600, true).unwrap();
+    Request::fulfilled(&site, &before);
+    assert!(Request::open_file(&site).exists());
+    Request::fulfilled(&site, &Request::settings(&site));
+    assert!(!Request::is_open(&site));
+}
+
+#[test]
+fn a_request_stays_while_a_command_is_still_writing() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let (proxy, authority) = wildcard_asked(&dir);
+    let site = site_of(&proxy);
+    // The hold and the request of a second command are there, its settings are not.
+    pass_dns_waiting(&proxy, &authority, NOW + 70, 2, &|seconds| {
+        if seconds == 30 {
+            std::fs::write(site.acme_hold_file(), format!("{}\n", NOW + 95)).unwrap();
+            std::fs::write(site.acme_now_file(), "").unwrap();
+        }
+    });
+    assert!(serves_the_wildcard(&proxy, NOW + 70) && site.acme_now_file().exists() && !Request::open_file(&site).exists());
+}
+
+#[test]
+fn a_request_that_cannot_be_kept_is_not_ordered_at_every_pass() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let (proxy, authority) = wildcard_asked(&dir);
+    let site = site_of(&proxy);
+    // The name of the request that is open is taken by a folder with something in it: the request cannot be moved there.
+    std::fs::create_dir_all(Request::open_file(&site).join("x")).unwrap();
+    let mut said = 0;
+    for step in 0..5 {
+        said += pass_dns(&proxy, &authority, NOW + 70 + 10 * step, 2).iter().filter(|line| line.contains("the request cannot be kept")).count();
+    }
+    assert_eq!((orders(&authority), said), (1, 1));
+}
+
+#[test]
+fn servers_that_failed_at_one_moment_try_again_at_different_ones() {
+    let down = |_: &str, _: u64| -> Result<Box<dyn Transport>, String> { Err("connection refused".to_string()) };
+    let nexts: std::collections::BTreeSet<u64> = ["one", "two", "three"]
+        .iter()
+        .map(|name| {
+            let dir = TempDir::new("azproxy-acme-serve");
+            let proxy = server(&dir, name);
+            Renewer { proxy: &proxy, limits: &limits(), connect: &down, sleep: &no_sleep }.pass(NOW, &mut SeqRng::counting(1, 4096), &mut |_| {});
+            State::load(&site_of(&proxy)).next
+        })
+        .collect();
+    assert!(nexts.len() == 3 && nexts.iter().all(|next| *next > NOW + 3600), "{nexts:?}");
+}
+
+#[test]
+fn a_copy_of_a_shared_certificate_that_was_cut_off_is_made_again() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = wildcard_server(&dir);
+    let shop = proxy.ensure_site("shop.example.test").unwrap();
+    let authority = authority_of(&[]);
+    pass_dns(&proxy, &authority, NOW, 1);
+    let old = std::fs::read(shop.bundle_file()).unwrap();
+    authority.with(|state| state.valid = (NOW + 80 * DAY, NOW + 170 * DAY));
+    pass_dns(&proxy, &authority, NOW + 82 * DAY, 2);
+    let new = std::fs::read(shop.bundle_file()).unwrap();
+    assert_ne!(new, old);
+    // The line about the origin was written and the certificate was not.
+    std::fs::write(shop.bundle_file(), &old).unwrap();
+    pass_dns(&proxy, &authority, NOW + 82 * DAY + 10, 3);
+    assert_eq!(std::fs::read(shop.bundle_file()).unwrap(), new);
+}
+
+#[test]
+fn a_site_that_is_kept_by_acme_takes_a_certificate_of_a_person_and_no_hand_made_one() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let (proxy, authority) = wildcard_asked(&dir);
+    let site = site_of(&proxy);
+    let before = std::fs::read(site.bundle_file()).unwrap();
+    let hand_made = crate::selfsigned::make(HOST, NOW, &mut SeqRng::counting(9, 256)).unwrap();
+    let refused = certs::import(&site, &hand_made, &limits(), Policy::Hybrid, NOW + 65).unwrap_err();
+    assert!(refused.code == "certificate-on-acme" && refused.message.contains("azproxy acme off www.example.test"), "{}", refused.message);
+    assert!(std::fs::read(site.bundle_file()).unwrap() == before && Request::is_open(&site), "nothing was changed");
+    let mine = pki::make(&[HOST], (NOW - DAY, NOW + 300 * DAY), 6);
+    let mine = certs::join_bundle(&mine.chain_pem, &mine.key_pem);
+    certs::import(&site, &mine, &limits(), Policy::Hybrid, NOW + 65).unwrap();
+    pass_dns(&proxy, &authority, NOW + 70, 3);
+    assert_eq!(std::fs::read(site.bundle_file()).unwrap(), mine, "a request from before is over: the person put another one there");
 }

@@ -17,10 +17,11 @@ pub enum Step {
     /// The new server follows the same public link.
     Follow { host: String, link: String, from: String },
     /// The build of this computer goes to the new server and is live there; `staged` keeps the site in the mode staged, `acme` brings
-    /// the certificate that the authority gave the network.
-    Push { host: String, file: PathBuf, version: u64, from: String, staged: bool, acme: bool },
-    /// The new server has this version live already.
-    Have { host: String, version: u64 },
+    /// the certificate that the authority gave the network. A site that has the certificate of another one (`shares`) is not asked for: it
+    /// comes with that one, on the new server too.
+    Push { host: String, file: PathBuf, version: u64, from: String, staged: bool, acme: bool, shares: Option<String> },
+    /// The new server has this version live already. `acme` names a server that has the certificate of the authority which this one lacks.
+    Have { host: String, version: u64, acme: Option<String> },
     /// Not brought, with the reason.
     Skip { host: String, why: String },
 }
@@ -31,6 +32,16 @@ impl Step {
     pub fn host(&self) -> &str {
         match self {
             Step::Follow { host, .. } | Step::Push { host, .. } | Step::Have { host, .. } | Step::Skip { host, .. } => host,
+        }
+    }
+
+    /// The site whose certificate the authority gave the network and which the new server has to get once all sites are there, and the server
+    /// that has it now.
+    #[must_use]
+    pub fn certificate(&self) -> Option<(String, String)> {
+        match self {
+            Step::Push { host, from, acme: true, .. } | Step::Have { host, acme: Some(from), .. } => Some((host.clone(), from.clone())),
+            _ => None,
         }
     }
 }
@@ -73,18 +84,22 @@ pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> 
                 }
                 continue;
             };
-            if let Some(held) = on_new(&host).and_then(|row| row.live) {
+            let from = proxy.proxy.clone();
+            let certificate = site.certificate.as_ref();
+            let shares = certificate.and_then(|certificate| certificate.shares.clone());
+            let acme = shares.is_none() && certificate.is_some_and(|certificate| certificate.renewal.is_some());
+            if let Some((row, held)) = on_new(&host).and_then(|row| row.live.clone().map(|live| (row, live))) {
                 if held.root == live.root {
-                    steps.push(Step::Have { host, version: held.version });
+                    let lacks = !row.certificate.as_ref().is_some_and(crate::sitelist::CertificateInfo::in_use);
+                    steps.push(Step::Have { host, version: held.version, acme: (acme && lacks).then_some(from) });
                     continue;
                 }
             }
-            let from = proxy.proxy.clone();
             let step = match (&site.follows, kept(&host)) {
                 (Some(link), _) if link.starts_with("https://") || link.starts_with("http://") => Step::Follow { host, link: link.clone(), from },
                 (Some(object), _) => Step::Skip { why: format!("{from} follows {object}, a place of a drive: connect the new server to it with azproxy connect"), host },
                 (None, Some((file, root))) if root == live.root => {
-                    Step::Push { host, file, version: live.version, from, staged: site.mode == "staged", acme: site.certificate.as_ref().is_some_and(|certificate| certificate.renewal.is_some()) }
+                    Step::Push { host, file, version: live.version, from, staged: site.mode == "staged", acme, shares }
                 }
                 (None, Some(_)) => Step::Skip { why: format!("version {} is live on {from}, and the build of it is not on this computer: azproxy deploy FOLDER --site {host} --network {network}", live.version), host },
                 (None, None) => Step::Skip { why: format!("version {} is live on {from}, and this computer keeps no build of {host}: azproxy deploy FOLDER --site {host} --network {network}", live.version), host },
@@ -98,6 +113,16 @@ pub fn plan(listing: &Listing, new: &str, network: &str, kept: &dyn Fn(&str) -> 
         }
     }
     steps
+}
+
+/// The servers of the network, without `new`, that do not say that they renew a certificate of the authority for `host`: they have the site
+/// with another certificate or with none, or they could not be read. The key of a certificate that is ordered goes to every server, so the
+/// word of one that was broken into is not enough for the order of a site that another one has.
+#[must_use]
+pub fn without_authority(listing: &Listing, new: &str, host: &str) -> Vec<String> {
+    let renews = |site: &SiteInfo| site.certificate.as_ref().is_some_and(|certificate| certificate.renewal.is_some() && certificate.shares.is_none());
+    let others = listing.proxies.iter().filter(|proxy| proxy.proxy != new);
+    others.filter(|proxy| proxy.sites.as_ref().map_or(true, |sites| sites.iter().any(|site| site.host == host && !renews(site)))).map(|proxy| proxy.proxy.clone()).collect()
 }
 
 #[cfg(test)]
