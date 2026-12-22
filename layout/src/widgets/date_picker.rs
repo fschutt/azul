@@ -1734,9 +1734,10 @@ fn build_grid_with(
         let in_range = marks.lit.is_some_and(|(from, to)| (from..=to).contains(&day));
         // Today says so in its name: the ring is not a name.
         let name = if is_today {
-            AzString::from(format!(
-                "{}, today",
-                day_accessibility_name(year, month, day).as_str()
+            crate::engine_words::say(&format!(
+                "{}{}",
+                crate::engine_words::part(&day_accessibility_name(year, month, day)),
+                crate::engine_words::word("azul-date-is-today")
             ))
         } else {
             day_accessibility_name(year, month, day)

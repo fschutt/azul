@@ -523,7 +523,7 @@ impl AddressBar {
             crumbs,
             path: AzString::from_const_str(""),
             search: AzString::from_const_str(""),
-            search_placeholder: AzString::tr("azul-action-search"),
+            search_placeholder: AzString::from_const_str("Search"),
             on_event: None.into(),
             theme: OptionUiTheme::None,
             can_go_back: false,
@@ -1183,7 +1183,10 @@ pub(crate) fn build(bar: AddressBar, look: &AddressBarLook) -> Dom {
                     }),
                     on_chevron,
                 ),
-                AzString::from(format!("{} menu", label.as_str())),
+                crate::engine_words::say(&crate::engine_words::word_with(
+                    "azul-action-menu-of",
+                    &[("name", crate::engine_words::WordArg::Text(label.as_str()))],
+                )),
             );
             chevron.root.add_class(AzString::from_const_str(CHEVRON_CLASS));
             trail.push(chevron);

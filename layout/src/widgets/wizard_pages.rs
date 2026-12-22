@@ -1170,11 +1170,16 @@ fn build_destination(page: WizardDestinationPage, look: &DialogKitLook) -> Dom {
         children.push(space(&page.available_label, page.available_bytes));
     }
     if short {
-        let mut warning = InfoBar::create(AzString::from(alloc::format!(
-            "{} ({} needed, {} available)",
-            page.short_reason.as_str(),
-            crate::file::DiskSpace::format_bytes(page.required_bytes),
-            crate::file::DiskSpace::format_bytes(page.available_bytes)
+        let mut warning = InfoBar::create(crate::engine_words::say(&alloc::format!(
+            "{} {}",
+            crate::engine_words::part(&page.short_reason),
+            crate::engine_words::word_with(
+                "azul-wizard-space-short",
+                &[
+                    ("needed", crate::engine_words::WordArg::Text(crate::file::DiskSpace::format_bytes(page.required_bytes).as_str())),
+                    ("available", crate::engine_words::WordArg::Text(crate::file::DiskSpace::format_bytes(page.available_bytes).as_str())),
+                ],
+            )
         )))
         .with_kind(AlertKind::Warning)
         .with_icon(AzString::from_const_str("warning"));

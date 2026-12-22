@@ -291,7 +291,7 @@ impl ShellCommandPalette {
         Self {
             commands: ShellPaletteCommandVec::from_const_slice(&[]),
             query: AzString::from_const_str(""),
-            placeholder: AzString::tr("azul-palette-placeholder"),
+            placeholder: AzString::from_const_str("Type a command"),
             on_query: None.into(),
             on_run: None.into(),
             on_close: None.into(),

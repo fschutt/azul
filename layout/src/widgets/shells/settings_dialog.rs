@@ -618,7 +618,7 @@ impl ShellSettingsDialog {
             restart_label: AzString::tr("azul-settings-restart"),
             restart_notice: AzString::tr("azul-settings-restart-notice"),
             empty_label: AzString::tr("azul-settings-none"),
-            search_placeholder: AzString::tr("azul-action-search-settings"),
+            search_placeholder: AzString::from_const_str("Search settings"),
             browse_label: AzString::tr("azul-action-browse"),
             browse_title: AzString::tr("azul-action-choose-folder"),
             color_title: AzString::tr("azul-action-pick-color"),

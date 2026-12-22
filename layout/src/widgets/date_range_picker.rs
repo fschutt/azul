@@ -909,9 +909,10 @@ impl DateRangePicker {
             let grid = day_grid(year, month, self.week_start, look, &mut |day| {
                 let date = DatePickerState { year, month, day };
                 let name = if date == today {
-                    AzString::from(format!(
-                        "{}, today",
-                        day_accessibility_name(year, month, day).as_str()
+                    crate::engine_words::say(&format!(
+                        "{}{}",
+                        crate::engine_words::part(&day_accessibility_name(year, month, day)),
+                        crate::engine_words::word("azul-date-is-today")
                     ))
                 } else {
                     day_accessibility_name(year, month, day)

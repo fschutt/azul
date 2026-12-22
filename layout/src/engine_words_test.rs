@@ -299,6 +299,15 @@ static NO_WORDS: &[(&str, &str)] = &[
     ("widgets/shells/settings_dialog.rs", "None"),
     // the default a label is compared with
     ("widgets/sidebar.rs", "Sidebar"),
+    // the prompt of an empty field and the title of a popup's window: the painter of the prompt (`solver3/display_list.rs`) and the
+    // window's title (`transient_reconcile.rs`) write the string as it is, so these become words when those two say a key
+    ("widgets/address_bar.rs", "Search"),
+    ("widgets/summary_list.rs", "Search"),
+    ("widgets/todo_bar.rs", "Type a new task"),
+    ("widgets/shells/command_palette.rs", "Type a command"),
+    ("widgets/shells/settings_dialog.rs", "Search settings"),
+    ("widgets/shells/settings_layout.rs", "Search settings"),
+    ("widgets/color_input.rs", "Colour"),
     // why a button is disabled, and the name of the toolbar's overflow: the button's tooltip writes them as they are, so they become
     // words with the button that says a key (`widgets/button.rs`, `show_disabled_reason`)
     ("widgets/dialog_kit.rs", "Not available right now."),
@@ -328,8 +337,11 @@ fn no_widget_holds_an_english_text_outside_the_table() {
         let sentence = text.split(' ').count() > 1
             && text.chars().next().is_some_and(char::is_alphabetic)
             && text.split(' ').take(2).all(|word| word.starts_with('{') || word.chars().all(|c| c.is_alphabetic() || ",.:'?!".contains(c)));
+        // a place, then a word: "{} menu", "{name}, today", "{} ({} needed"
+        let after_a_place = text.starts_with('{')
+            && text.split(['{', '}', ' ', ',', '(', ')', ':', '.', '/']).skip(2).any(|word| word.len() > 2 && word.chars().all(char::is_lowercase));
         let style = text.contains(';') || text.starts_with("color: ") || text.starts_with("etag ") || text.contains('<') || text.contains("px") || text.contains("rgb");
-        (name || sentence || (capital && text.contains(['.', '?']))) && !style
+        (name || sentence || after_a_place || (capital && text.contains(['.', '?']))) && !style
     };
     // what a panic, a check or an attribute of the code says is the developer's
     let of_the_code = ["expect(", "assert", "panic!(", "unreachable!(", "eprintln!(", "reason=", "write!(f,"];
@@ -375,6 +387,24 @@ fn strings_of(node: &azul_core::dom::NodeData) -> Vec<azul_css::corety::AzString
     out
 }
 
+/// The strings of a node that no part of the engine translates: the prompt of an empty field (`solver3/display_list.rs` paints it) and
+/// the title of a transient window (`transient_reconcile.rs`).
+#[cfg(feature = "widgets")]
+fn written_as_it_is(node: &azul_core::dom::NodeData) -> Vec<azul_css::corety::AzString> {
+    use azul_core::dom::{AttributeType, NodeType};
+
+    let window = matches!(node.get_node_type(), NodeType::TransientWindow(_));
+    node.attributes()
+        .as_ref()
+        .iter()
+        .filter_map(|attribute| match attribute {
+            AttributeType::Placeholder(text) => Some(text.clone()),
+            AttributeType::Title(text) | AttributeType::AriaLabel(text) if window => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// A key is a word only while the string is marked as one (`AzString::tr`): glued to another text, or read with `as_str` on its way
 /// into the DOM, it is shown and read out as it stands ("azul-wizard-space-required 600 MB"). Every widget is built and every string of
 /// it asked, and each of its words is said in German without a key left over.
@@ -388,6 +418,11 @@ fn no_widget_shows_a_key_in_place_of_its_word() {
                 continue;
             }
             *words += 1;
+            // nobody translates the prompt of a field and the title of a popup's window: no key belongs there, marked or not
+            if written_as_it_is(&dom.root).iter().any(|written| written.as_str() == text.as_str()) {
+                wrong.push(format!("{widget}: {:?} is a prompt or a window's title, which are written as they are", text.as_str()));
+                continue;
+            }
             let args = word_args(dom.root.fluent_args.as_deref());
             let german = text.is_localizable().then(|| engine_text(text.as_str(), "de-DE", &args)).flatten();
             if german.as_deref().is_none_or(holds_a_key) {

@@ -437,7 +437,7 @@ pub(crate) fn build(input: ColorInput, look: &ColorInputLook) -> Dom {
                 .with_material(azul_core::window::WindowBackgroundMaterial::Transparent),
         ));
         transient
-            .set_attributes(vec![azul_core::dom::AttributeType::Title(AzString::tr("azul-color-window"))].into());
+            .set_attributes(vec![azul_core::dom::AttributeType::Title("Colour".into())].into());
         transient.add_callback(
             EventFilter::Component(ComponentEventFilter::Dismissed),
             data.clone(),

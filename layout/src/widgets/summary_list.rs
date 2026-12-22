@@ -813,7 +813,7 @@ impl SummaryList {
             scopes: StringVec::from_const_slice(&[]),
             group_slots: U64Vec::from_const_slice(&[]),
             search: AzString::from_const_str(""),
-            search_placeholder: AzString::tr("azul-action-search"),
+            search_placeholder: AzString::from_const_str("Search"),
             sort_label: AzString::tr("azul-list-arrange"),
             sort_field: AzString::tr("azul-list-date"),
             sort_direction_label: AzString::tr("azul-list-newest"),
@@ -1644,7 +1644,8 @@ extern "C" fn on_sort_field(mut data: RefAny, info: CallbackInfo) -> Update {
         return Update::DoNothing;
     };
     let mut event = SummaryListEvent::create(SummaryListEventKind::Sort, 0, 0);
-    event.text = crate::widgets::said_by(&info, shared.sort_field.clone());
+    // the app hears the field it named, or the default by its English name, whatever the window speaks
+    event.text = AzString::from(crate::engine_words::in_english(&shared.sort_field));
     fire(&shared.on_sort, info, event)
 }
 

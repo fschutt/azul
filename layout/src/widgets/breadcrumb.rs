@@ -456,9 +456,9 @@ pub(crate) fn build(bc: Breadcrumb, look: &BreadcrumbLook) -> Dom {
                 .with_tab_index(TabIndex::Auto)
                 .with_accessibility_info(azul_core::a11y::AccessibilityInfo {
                     role: azul_core::a11y::AccessibilityRole::PushButton,
-                    accessibility_name: Some(AzString::from(alloc::format!(
-                        "{} menu",
-                        label.as_str()
+                    accessibility_name: Some(crate::engine_words::say(&crate::engine_words::word_with(
+                        "azul-action-menu-of",
+                        &[("name", crate::engine_words::WordArg::Text(label.as_str()))],
                     )))
                     .into(),
                     ..Default::default()

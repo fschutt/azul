@@ -936,12 +936,17 @@ pub(crate) fn build(wizard: WizardLayout, look: &WizardLayoutLook) -> Dom {
         // A GROUP named "<title>: step i of n, <step>".
         .with_accessibility_info(AccessibilityInfo {
             role: AccessibilityRole::Grouping,
-            accessibility_name: Some(AzString::from(alloc::format!(
-                "{}: step {} of {}, {}",
-                title.as_str(),
-                current_step + 1,
-                count,
-                step_label.as_str()
+            accessibility_name: Some(crate::engine_words::say(&alloc::format!(
+                "{}: {}, {}",
+                crate::engine_words::part(&title),
+                crate::engine_words::word_with(
+                    "azul-stepper-step",
+                    &[
+                        ("step", crate::engine_words::WordArg::Number(i64::try_from(current_step + 1).unwrap_or(i64::MAX))),
+                        ("steps", crate::engine_words::WordArg::Number(i64::try_from(count).unwrap_or(i64::MAX))),
+                    ],
+                ),
+                crate::engine_words::part(&step_label)
             )))
             .into(),
             ..Default::default()

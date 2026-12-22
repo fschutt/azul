@@ -254,7 +254,7 @@ impl ShellSettingsLayout {
             categories,
             sections: ShellSettingsSectionVec::from_const_slice(&[]),
             search: AzString::from_const_str(""),
-            search_placeholder: AzString::tr("azul-action-search-settings"),
+            search_placeholder: AzString::from_const_str("Search settings"),
             on_category: None.into(),
             on_search: None.into(),
             category_icons: StringVec::from_const_slice(&[]),

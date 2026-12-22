@@ -268,9 +268,14 @@ impl ShortcutRecorder {
     }
 
     /// The text the field shows: the prompt while listening, else the
-    /// shortcut, else the placeholder.
+    /// shortcut, else the placeholder. The words of the widget itself are English here; the field says them in the window's language.
     #[must_use]
     pub fn display_text(&self) -> AzString {
+        AzString::from(crate::engine_words::in_english(&self.shown_text()))
+    }
+
+    /// [`Self::display_text`] as the window says it (`crate::engine_words`).
+    fn shown_text(&self) -> AzString {
         if self.recording {
             self.prompt.clone()
         } else if self.has_hotkey {
@@ -461,7 +466,7 @@ extern "C" fn on_blur(mut data: RefAny, info: CallbackInfo) -> Update {
 
 /// The field's DOM in `look`: field [text].
 pub(crate) fn build(recorder: ShortcutRecorder, look: &DialogKitLook) -> Dom {
-    let text = recorder.display_text();
+    let text = recorder.shown_text();
     let ShortcutRecorder {
         placeholder: _,
         prompt: _,

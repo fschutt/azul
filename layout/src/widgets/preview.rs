@@ -1089,7 +1089,7 @@ pub(crate) fn help_button(
         ),
     )
     .with_ids_and_classes(classes(&[PREVIEW_HELP_CLASS]))
-    .with_accessibility_info(AccessibilityInfo::named(label.as_str(), AccessibilityRole::PushButton))
+    .with_accessibility_info(AccessibilityInfo::named(label.clone(), AccessibilityRole::PushButton))
     .with_tab_index(TabIndex::Auto)
     .with_callbacks(
         alloc::vec![

@@ -5956,7 +5956,10 @@ fn split_button_dom(rb: RibbonButton, large: bool, s: &RibbonStyle, theme: UiThe
     let disabled = rb.is_disabled();
     let name = button_name(&rb);
     let tip = (rb.label.as_str().is_empty() && !disabled).then(|| name.clone());
-    let arrow_name = AzString::from(alloc::format!("{} options", name.as_str()));
+    let arrow_name = crate::engine_words::say(&crate::engine_words::word_with(
+        "azul-action-options-of",
+        &[("name", crate::engine_words::WordArg::Text(name.as_str()))],
+    ));
     let (base, part_main, part_arrow) = if large {
         (
             s.resolved_large_button_style(),

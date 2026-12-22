@@ -445,6 +445,10 @@ fn paragraphs(
 ) -> Vec<Dom> {
     let mut block = skin.to_vec();
     block.extend_from_slice(&look.block);
+    // a key of the engine's words (or of the app's messages) is one paragraph: its text is known when the window says it
+    if text.is_localizable() {
+        return vec![dialog_kit::line(text.clone(), &[], &block)];
+    }
     text.as_str()
         .split("\n\n")
         .filter(|p| !p.trim().is_empty())

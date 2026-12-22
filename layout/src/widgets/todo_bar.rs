@@ -350,7 +350,7 @@ impl ToDoBar {
         Self {
             appointments: StringVec::from_const_slice(&[]),
             appointments_empty: AzString::tr("azul-todo-empty"),
-            task_placeholder: AzString::tr("azul-todo-new"),
+            task_placeholder: AzString::from_const_str("Type a new task"),
             task_text: AzString::from_const_str(""),
             tasks: ToDoTaskVec::from_const_slice(&[]),
             accessibility_name: OptionString::None,
