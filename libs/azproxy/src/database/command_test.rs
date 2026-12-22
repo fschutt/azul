@@ -26,6 +26,10 @@ fn a_server_answers_for_a_site_and_refuses_what_is_none() {
     assert_eq!(code, 0, "{err}");
     assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["site"], true);
     assert_ne!(go(&dir, "database here --site ../x --root ROOT").0, 0);
+    let copies = store.root().join("copies/wp.example.org");
+    std::fs::create_dir_all(&copies).unwrap();
+    assert_eq!(go(&dir, "database forget --site wp.example.org --root ROOT --json").0, 0);
+    assert!(!copies.exists());
     assert_ne!(go(&dir, "database here --site wp.example.org").0, 0);
 }
 
@@ -36,10 +40,10 @@ fn nothing_is_removed_without_the_code_and_the_code_is_for_this_removal() {
     let line = "database remove --site wp.example.org --proxy vps1";
     let (code, _, err) = go(&dir, line);
     assert_eq!(code, azdrive_cli::tools::exit::REFUSED);
-    assert!(err.contains("with all its rows") && err.contains("NOT its backups"), "{err}");
+    assert!(err.contains("with all its rows") && err.contains("NOT its backups") && err.contains("copies on the others"), "{err}");
     let shown = err.split("--confirm ").nth(1).unwrap().trim().to_string();
     let (_, _, other) = go(&dir, &format!("{line} --with-backups --confirm {shown}"));
-    assert!(other.contains("--confirm") && other.contains("and its backups"), "the code of the smaller removal is none for the larger one: {other}");
+    assert!(other.contains("--confirm") && other.contains("and its backups, also the copies"), "the code of the smaller removal is none for the larger one: {other}");
     // With the right code it goes on, to a server that this computer does not know.
     let (_, _, unknown) = go(&dir, &format!("{line} --confirm {shown}"));
     assert!(!unknown.contains("--confirm"), "{unknown}");

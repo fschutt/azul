@@ -25,8 +25,9 @@ pub mod owner;
 
 /// The folder of the databases on a server: what was set up, the backups, how the last one ended.
 pub static BASE: &str = "/var/lib/azproxy-database";
-/// The secret of a site that holds the password of its database.
-pub static SECRET: &str = "DB_PASSWORD";
+/// The secret of a site that holds the password of its database here. It has a name of its own: under `DB_PASSWORD` lies the password of a
+/// database elsewhere, which the site needs until it has changed over and for the way back. It begins with `DB_`, so no app gets it.
+pub static SECRET: &str = "DB_OWN_PASSWORD";
 /// The port of the database on the loopback address.
 pub const PORT: u16 = 3306;
 

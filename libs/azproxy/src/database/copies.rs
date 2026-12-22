@@ -113,6 +113,22 @@ pub fn held(root: &Path, site: &str) -> Vec<Backup> {
     list
 }
 
+/// Deletes the copies of a site's backups: its database was removed, and the owner said that its backups go too. Says whether there were any.
+///
+/// # Errors
+///
+/// A sentence when a file could not be deleted.
+pub fn forget(root: &Path, site: &str) -> Result<bool, String> {
+    if !valid_site_name(site) {
+        return Err(format!("{site:?} is not a host name"));
+    }
+    match fs::remove_dir_all(folder_of(root, site)) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("the copies of the backups of {site} are not deleted: {error}")),
+    }
+}
+
 /// The bytes that are free where `path` is; nothing is known on an error.
 #[cfg(target_os = "linux")]
 fn free_at(path: &Path) -> Option<u64> {

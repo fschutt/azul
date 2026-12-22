@@ -120,6 +120,7 @@ fn sentence(word: &str) -> Option<&'static str> {
         "no-systemd" => "the server does not run systemd",
         "not-ours" => "the server has a MariaDB or MySQL that azproxy did not set up, and it is left alone. Make a database for the site in it and enter its address",
         "no-packages" => "the server has neither apt nor dnf",
+        "data-left" => "the data of a former MariaDB or MySQL lies in /var/lib/mysql, and azproxy did not make it. It is left alone: move it away, or delete it, when nobody needs it",
         "sql" => "the database did not take a command",
         "listens-wide" => "the database listens on more than the loopback address: a setting of this server overrules the one of azproxy. Nothing was connected to it",
         "timer" => "the clock of the backups could not be started",
@@ -281,7 +282,11 @@ impl Owner<'_> {
             }
             let group = self.home.record(&ask.server)?.server()?.user();
             let values = [("HOST", ask.site.clone()), ("DB", database.clone()), ("USER", names.user.clone()), ("HASH", hash_of(&password)), ("GROUP", group), ("BEFORE_DB", there.and_then(|own| own.before.clone()).unwrap_or_default())];
-            self.run(&ask.server, &values, "database", STEP_SECONDS, "making the database")?;
+            self.run(&ask.server, &values, "database", STEP_SECONDS, "making the database").map_err(|failure| {
+                // The servers have the new password already, and the database that was there still wants the old one.
+                let more = if there.is_some() { ". Until this command has run through, the site does not sign in to its database: run it again" } else { "" };
+                Failure::new(failure.exit, &failure.code, format!("{}{more}", failure.message))
+            })?;
             on(step(4, "connect"));
             for server in takers {
                 match self.connect(ask, &server, &servers, &names.user, &database) {
@@ -458,7 +463,7 @@ impl Owner<'_> {
     }
 
     /// Takes the database of a site away: a last backup, the connection on every server, the database and its user, and the database server
-    /// when nothing else is in it. The backups stay on the server unless `with_backups`.
+    /// when nothing else is in it. The backups stay on the server, and the copies on the others, unless `with_backups`.
     ///
     /// # Errors
     ///
@@ -486,6 +491,17 @@ impl Owner<'_> {
         on(step(3, "remove"));
         let values = [("HOST", to.site.clone()), ("DB", own.database.clone()), ("USER", names_of(&to.site).user), ("WITH_BACKUPS", u8::from(with_backups).to_string())];
         let output = self.run(&to.server, &values, "remove", PACKAGES_SECONDS, "removing the database")?;
+        if with_backups {
+            for server in &servers {
+                // Copies are the rows of people too: a server that keeps them is named.
+                if let Err(failure) = ask(self.ssh, self.home, server, &["database", "forget", "--site", &to.site, "--json"], None, None) {
+                    done.servers.retain(|name| name != server);
+                    if !done.missed.iter().any(|(name, _)| name == server) {
+                        done.missed.push((server.clone(), failure.message));
+                    }
+                }
+            }
+        }
         done.server_gone = pick(&output, "SERVER").as_deref() == Some("removed");
         done.kept = pick(&output, "KEPT").filter(|folder| folder.starts_with(BASE));
         Ok(done)

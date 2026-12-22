@@ -125,7 +125,7 @@ for where in one two; do has 'post 42' "$(ask "$where" 42)"; done
 echo "200 statements from the other server:"; time (for id in $(seq 1 200); do ask two "$id" > /dev/null; done)
 
 step "the user of a site reaches no other database, and no file"
-on one bash -c "umask 077; { echo '[client]'; printf 'password=%s\n' \"\$(cat /var/lib/azproxy/secrets/$site/DB_PASSWORD)\"; } > /root/login"
+on one bash -c "umask 077; { echo '[client]'; printf 'password=%s\n' \"\$(cat /var/lib/azproxy/secrets/$site/DB_OWN_PASSWORD)\"; } > /root/login"
 as_user() { on one mariadb --defaults-file=/root/login --protocol=tcp -h 127.0.0.1 -u "$user" -N -B -e "$1" 2>&1 || true; }
 has "denied" "$(as_user 'SELECT * FROM mysql.global_priv')"
 has "denied" "$(as_user "SELECT 1 INTO OUTFILE '/tmp/x'")"
@@ -263,8 +263,19 @@ echo "ok: files, users and rows of the foreign MariaDB are as before"
 case "$from" in *ubuntu*)
   must on other bash -c 'systemctl stop mariadb; DEBIAN_FRONTEND=noninteractive apt-get -qq -y purge "mariadb-*" mysql-common; rm -r /var/lib/mysql'
   install_other mysql-server
-  has 'is left alone' "$(refused azproxy database install --site "$site" --proxy other)" ;;
+  has 'is left alone' "$(refused azproxy database install --site "$site" --proxy other)"
+  must on other bash -c 'DEBIAN_FRONTEND=noninteractive apt-get -qq -y remove "mysql-server*" "mysql-client*"' ;;
+*)
+  must on other bash -c 'systemctl stop mariadb; if command -v apt-get > /dev/null; then DEBIAN_FRONTEND=noninteractive apt-get -qq -y remove "mariadb-server*"; else dnf -q -y remove mariadb-server; fi' ;;
 esac
+
+step "the data of a server that was removed is left alone"
+data() { on other bash -c 'cd /var/lib/mysql && find . -type f | sort | xargs -r sha256sum | sha256sum; ls -A | wc -l'; }
+before="$(data)"
+has 'lies in /var/lib/mysql' "$(refused azproxy database install --site "$site" --proxy other)"
+[ "$before" = "$(data)" ] || die "the data that was left behind changed"
+on other bash -c 'command -v mariadbd || command -v mysqld' && die "something was installed over the data"
+echo "ok: the data that was left behind is as before"
 
 step "remove: the first time only says what goes"
 first="$(refused azproxy database remove --site "$site" --proxy one --network main)"; echo "$first"
@@ -280,6 +291,13 @@ echo "ok: the last backup $last stays, with the rows"
 has 'has no database' "$(refused azproxy relay check --site "$site" --proxy two)"
 if [ -z "${WORDPRESS:-}" ]; then
   on one bash -c 'command -v mariadbd' && die "the database server is still there"
+  step "set up again on the data that azproxy left itself, and remove everything"
+  azproxy database install --site "$site" --proxy one --network main
+  code="$(refused azproxy database remove --site "$site" --proxy one --network main --with-backups | sed -n 's/.*--confirm \([0-9a-f]*\).*/\1/p')"
+  azproxy database remove --site "$site" --proxy one --network main --with-backups --confirm "$code"
+  on one bash -c "ls /var/lib/azproxy-database/backups/$site 2>/dev/null" && die "the backups are still there"
+  on two bash -c "ls /var/lib/azproxy/copies/$site 2>/dev/null" && die "the copies are still there"
+  echo "ok: no backup and no copy is left"
   echo; echo "VERDICT ok ($from), without WordPress"
 else
   echo; echo "VERDICT ok ($from), with WordPress"

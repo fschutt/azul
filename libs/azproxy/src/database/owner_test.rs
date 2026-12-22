@@ -27,7 +27,9 @@ struct State {
     hash: String,
     /// What each server has for the site: the words of its last bind, and its password.
     bound: BTreeMap<String, BTreeMap<String, String>>,
-    secrets: BTreeMap<String, String>,
+    secrets: BTreeMap<(String, String), String>,
+    /// The servers whose copies of the backups were deleted.
+    forgot: BTreeSet<String>,
     /// Servers that do not answer, and calls of root that fail with these words.
     away: BTreeSet<String>,
     broken: BTreeMap<&'static str, &'static str>,
@@ -105,9 +107,13 @@ impl Fake {
                 });
                 said(json!({ "site": true, "bound": bound, "damaged": false, "copies": [{ "name": "2026-12-19T023000Z.sql.gz", "bytes": 9 }] }))
             }
+            ("database", "forget") => {
+                state.forgot.insert(server.to_string());
+                said(json!({ "ok": true, "gone": true }))
+            }
             ("set", _) => {
                 let value = script.split("<<'AZ_").nth(1).unwrap().lines().nth(1).unwrap().to_string();
-                state.secrets.insert(server.to_string(), value);
+                state.secrets.insert((server.to_string(), flags["--secret"].clone()), value);
                 said(json!({ "ok": true }))
             }
             ("relay", "bind") => {
@@ -115,13 +121,14 @@ impl Fake {
                 said(json!({ "ok": true }))
             }
             ("relay", "unbind") => {
-                state.bound.remove(server);
-                state.secrets.remove(server);
+                if let Some(bind) = state.bound.remove(server) {
+                    state.secrets.remove(&(server.to_string(), bind["--secret"].clone()));
+                }
                 said(json!({ "ok": true }))
             }
             ("relay", "check") => {
                 // The password of the server is the one whose hash the database has, and its site is on the database that is there.
-                let right = state.secrets.get(server).is_some_and(|secret| hash_of(secret) == state.hash);
+                let right = state.bound.get(server).and_then(|bind| state.secrets.get(&(server.to_string(), bind["--secret"].clone()))).is_some_and(|secret| hash_of(secret) == state.hash);
                 let there = state.bound.get(server).is_some_and(|bind| state.database.as_ref().is_some_and(|(now, before)| [Some(now), before.as_ref()].into_iter().flatten().any(|name| bind["--url"].ends_with(&format!("/{name}")))));
                 said(json!({ "ok": right && there, "engine": "mysql", "latency_ms": 1, "message": (!(right && there)).then_some("access denied") }))
             }
@@ -177,6 +184,11 @@ impl Bed {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.fake.state.lock().unwrap()
     }
+
+    /// The password of the database here, as `server` has it.
+    fn password(&self, server: &str) -> Option<String> {
+        self.state().secrets.get(&(server.to_string(), SECRET.to_string())).cloned()
+    }
 }
 
 fn both() -> Ask {
@@ -222,9 +234,10 @@ fn a_site_gets_its_database_on_every_server_with_one_password_that_nobody_sees()
     let done = bed.owner().set_up(&both(), &mut SeqRng::new(&[7; 64]), &mut |step| steps.push(step.word)).unwrap();
     assert_eq!((done.servers.len(), done.missed.len(), done.backup.as_deref()), (2, 0, Some("2026-12-22T023000Z.sql.gz")));
     assert_eq!(steps, ["look", "packages", "database", "connect", "backup", "check"]);
+    let password = bed.password("one").unwrap();
+    assert_eq!(bed.password("two").as_ref(), Some(&password));
     let state = bed.state();
-    let password = state.secrets["one"].clone();
-    assert!(password.len() == 48 && state.secrets["two"] == password && state.hash == hash_of(&password));
+    assert!(password.len() == 48 && state.hash == hash_of(&password));
     assert!(state.calls.iter().all(|call| !call.contains(&password)), "the password is in no command line");
     let name = names_of(SITE).database;
     let (one, two) = (&state.bound["one"], &state.bound["two"]);
@@ -243,16 +256,16 @@ fn a_second_run_changes_no_password_and_brings_a_server_in_that_was_away() {
     let done = bed.set_up().unwrap();
     assert_eq!((done.servers.as_slice(), done.missed[0].0.as_str()), (["one".to_string()].as_slice(), "two"));
     bed.state().away.clear();
-    let first = bed.state().secrets["one"].clone();
+    let first = bed.password("one");
     let done = bed.owner().set_up(&both(), &mut SeqRng::new(&[9; 64]), &mut |_| {}).unwrap();
     assert_eq!((done.servers.len(), done.missed.len()), (2, 0));
-    let second = bed.state().secrets["one"].clone();
-    assert!(second != first && bed.state().secrets["two"] == second, "two never had the first one");
+    let second = bed.password("one");
+    assert!(second != first && bed.password("two") == second, "two never had the first one");
     bed.state().calls.clear();
     let done = bed.owner().set_up(&both(), &mut SeqRng::new(&[11; 64]), &mut |_| {}).unwrap();
     assert_eq!(done.servers.len(), 2);
-    assert_eq!(bed.state().secrets["one"], second);
-    assert!(bed.state().calls.iter().all(|call| !call.contains("bind") && !call.contains("--secret DB_PASSWORD --json")), "{:?}", bed.state().calls);
+    assert_eq!(bed.password("one"), second);
+    assert!(bed.state().calls.iter().all(|call| !call.contains("bind") && !call.contains("set --site")), "{:?}", bed.state().calls);
 }
 
 #[test]
@@ -349,6 +362,65 @@ fn a_service_of_a_user_and_a_server_of_another_network_are_refused_before_anythi
     assert!(bed.owner().plan(&Ask { network: Some("other".to_string()), ..both() }).is_err());
     assert!(bed.owner().plan(&Ask { site: "../x".to_string(), ..both() }).is_err());
     assert!(bed.state().calls.is_empty());
+}
+
+/// The site has a database at a provider, whose password goes by the name everybody uses. Whatever breaks off, it is as before.
+#[test]
+fn a_set_up_that_breaks_off_leaves_the_database_of_before_and_its_password() {
+    let elsewhere = BTreeMap::from([("--url", "mysql://u@db.example.net:4000/blog"), ("--tls", "system"), ("--alias", "main"), ("--secret", "DB_PASSWORD")].map(|(name, value)| (name.to_string(), value.to_string())));
+    for broken in ["packages", "database"] {
+        let bed = Bed::new();
+        for server in ["one", "two"] {
+            bed.state().bound.insert(server.to_string(), elsewhere.clone());
+            bed.state().secrets.insert((server.to_string(), "DB_PASSWORD".to_string()), "of the provider".to_string());
+        }
+        // The copy of the owner, in the folder of an earlier version, is the only one in the world.
+        let own = bed.home.dir().join("secrets").join(SITE).join("DB_PASSWORD");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, "of the provider").unwrap();
+        bed.state().broken.insert(broken, "sql");
+        assert!(bed.set_up().is_err());
+        for server in ["one", "two"] {
+            assert_eq!(bed.state().bound[server], elsewhere, "{broken}");
+            assert_eq!(bed.state().secrets[&(server.to_string(), "DB_PASSWORD".to_string())], "of the provider", "{broken}");
+        }
+        assert_eq!(std::fs::read_to_string(&own).unwrap(), "of the provider", "{broken}");
+        // And when it goes through, the old password stays for the way back.
+        bed.state().broken.clear();
+        assert_eq!(bed.set_up().unwrap().servers.len(), 2);
+        assert_eq!(bed.state().secrets[&("one".to_string(), "DB_PASSWORD".to_string())], "of the provider");
+    }
+}
+
+#[test]
+fn a_new_password_that_did_not_reach_the_database_is_said() {
+    let bed = Bed::new();
+    bed.state().away.insert("two".to_string());
+    bed.set_up().unwrap();
+    bed.state().away.clear();
+    bed.state().broken.insert("database", "sql");
+    let failure = bed.set_up().unwrap_err();
+    assert!(failure.message.contains("run it again"), "{}", failure.message);
+}
+
+#[test]
+fn the_copies_on_the_other_servers_go_only_when_the_backups_are_to_go() {
+    for all in [false, true] {
+        let bed = Bed::new();
+        bed.set_up().unwrap();
+        bed.owner().remove(&both(), all, &mut |_| {}).unwrap();
+        assert_eq!(bed.state().forgot.len(), if all { 2 } else { 0 });
+    }
+}
+
+/// apt takes no package away to make room, and nobody's data is started on.
+#[test]
+fn the_packages_are_installed_without_taking_anything_away() {
+    let installs: Vec<&str> = STEPS.lines().filter(|line| line.contains("quiet apt-get") && line.contains(" install ")).collect();
+    assert_eq!(installs.len(), 2, "one for the set-up, one for the update");
+    assert!(installs.iter().all(|line| line.contains("--no-remove")), "{installs:?}");
+    let at = |part: &str| STEPS.find(part).unwrap();
+    assert!(at("if left_data; then fail data-left") < at("install mariadb-server"));
 }
 
 /// The words of the scripts each have a sentence: a person never reads the word alone.

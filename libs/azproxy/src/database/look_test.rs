@@ -1,6 +1,6 @@
 use super::*;
 
-pub(in crate::database) static NEW: &str = "OS=Ubuntu 24.04.3 LTS\nMANAGER=apt\nSYSTEMD=1\nHAVE=\nOURS=0\nMEMORY_KB=8000000\nFREE_KB=40000000\nLISTENS=0\nCANDIDATE=1:10.11.14-0ubuntu0.24.04.1\nPACKAGE=mariadb-common 1:10.11.14-0ubuntu0.24.04.1\nPACKAGE=mariadb-server 1:10.11.14-0ubuntu0.24.04.1\n";
+pub(in crate::database) static NEW: &str = "OS=Ubuntu 24.04.3 LTS\nMANAGER=apt\nSYSTEMD=1\nHAVE=\nOURS=0\nMEMORY_KB=8000000\nFREE_KB=40000000\nDATA=0\nLISTENS=0\nCANDIDATE=1:10.11.14-0ubuntu0.24.04.1\nPACKAGE=mariadb-common 1:10.11.14-0ubuntu0.24.04.1\nPACKAGE=mariadb-server 1:10.11.14-0ubuntu0.24.04.1\n";
 
 fn said(text: &str) -> Look {
     Look::parse(&Output { stdout: text.to_string(), ..Output::default() })
@@ -16,7 +16,7 @@ fn a_server_without_a_database_says_what_it_would_get() {
 
 #[test]
 fn what_stands_in_the_way_is_named_before_anything_is_changed() {
-    for (from, to, word) in [("SYSTEMD=1", "SYSTEMD=0", "no-systemd"), ("MANAGER=apt", "MANAGER=none", "no-packages"), ("HAVE=", "HAVE=mysql-server-8.0 8.0.44", "not-ours"), ("LISTENS=0", "LISTENS=1", "port"), ("FREE_KB=40000000", "FREE_KB=2000000", "disk")] {
+    for (from, to, word) in [("SYSTEMD=1", "SYSTEMD=0", "no-systemd"), ("MANAGER=apt", "MANAGER=none", "no-packages"), ("HAVE=", "HAVE=mysql-server-8.0 8.0.44", "not-ours"), ("DATA=0", "DATA=1", "data-left"), ("LISTENS=0", "LISTENS=1", "port"), ("FREE_KB=40000000", "FREE_KB=2000000", "disk")] {
         assert_eq!(said(&NEW.replace(from, to)).blocked(), Some(word));
     }
     // Its own database listens, and a full disk is no reason to refuse a repair.

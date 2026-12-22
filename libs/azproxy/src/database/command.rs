@@ -1,5 +1,5 @@
 //! `azproxy database SUB`: a database on the owner's own server. From the owner's computer with `--proxy` (the server of the database) and
-//! `--network` (all servers whose site uses it); `here` is the one that runs on a server, with `--root`.
+//! `--network` (all servers whose site uses it); `here` and `forget` run on a server, with `--root`.
 
 use std::io::Write;
 
@@ -24,12 +24,19 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
         say(out, &format!("{}\n", super::here::answer(&root, host)?))?;
         return Ok(exit::OK);
     }
+    if sub == "forget" {
+        let host = site_of(parsed, "database forget")?;
+        let root = root_of(parsed, "database forget")?;
+        let gone = super::copies::forget(&root, host).map_err(|why| Failure::new(exit::IO, "io", why))?;
+        say(out, &format!("{}\n", serde_json::json!({ "ok": true, "gone": gone })))?;
+        return Ok(exit::OK);
+    }
     #[cfg(feature = "install")]
     return remote::run(sub, parsed, env, out, err);
     #[cfg(not(feature = "install"))]
     {
         let _ = (env, err);
-        Err(Failure::usage("database: this program is the one of a server and knows only: database here --site HOST --root DIR"))
+        Err(Failure::usage("database: this program is the one of a server and knows only: database here and database forget, with --site HOST --root DIR"))
     }
 }
 
@@ -112,7 +119,7 @@ mod remote {
                 let (ask, all) = (ask()?, parsed.has("with-backups"));
                 let code = removal_code(&ask, all);
                 if parsed.value("confirm") != Some(code.as_str()) {
-                    let backups = if all { "its backups on that server" } else { "NOT its backups, which stay on that server" };
+                    let backups = if all { "its backups, also the copies on the other servers" } else { "NOT its backups, which stay on that server, with the copies on the others" };
                     return Err(Failure::new(exit::REFUSED, "database-confirm", format!("this deletes the database of {} on {server} with all its rows, and {backups}; the site has no database after it. If that is right, run the command again with --confirm {code}", ask.site)));
                 }
                 let done = owner.remove(&ask, all, &mut on)?;
@@ -143,7 +150,7 @@ mod remote {
         } else {
             say(out, &format!("{line}\n"))?;
             if let Some(kept) = &done.kept {
-                say(out, &format!("its backups are in {kept}\n"))?;
+                say(out, &format!("its backups are in {kept} on that server; the other servers keep their copies\n"))?;
             }
             for (server, why) in &done.missed {
                 say(out, &format!("not on {server}: {why}. Run the command again when that is mended\n"))?;

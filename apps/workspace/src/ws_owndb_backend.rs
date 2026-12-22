@@ -54,6 +54,7 @@ pub(crate) trait OwnDbBackend: Send + Sync {
 pub(crate) fn words_of(failure: &Failure, server: &str) -> Words {
     let key = match failure.code.as_str() {
         "database-not-ours" => "azworkspace-owndb-not-ours",
+        "database-data-left" => "azworkspace-owndb-data-left",
         "database-port" => "azworkspace-owndb-port",
         "database-disk" => "azworkspace-owndb-disk",
         "database-no-sudo" => "azworkspace-owndb-no-root",
@@ -219,7 +220,7 @@ impl OwnDbBackend for SampleOwnDb {
             item(Kind::User, first, "s_blog_example_com_1f2a3b", "only s_blog_example_com_1f2a3b"),
         ];
         for server in SERVERS {
-            items.push(item(Kind::Secret, server, "DB_PASSWORD", &ask.site));
+            items.push(item(Kind::Secret, server, azproxy::database::SECRET, &ask.site));
             items.push(item(Kind::Site, server, &ask.site, if server == first { "127.0.0.1:3306" } else { "vps1, sealed" }));
         }
         Ok(Plan { site: ask.site.clone(), server: ask.server.clone(), servers: SERVERS.map(str::to_string).to_vec(), os: "Ubuntu 24.04.3 LTS".to_string(), version: Some(VERSION.to_string()), items, notes: vec![Note::Empty], blocked: None })

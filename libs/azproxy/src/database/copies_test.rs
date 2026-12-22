@@ -109,6 +109,20 @@ fn a_disk_that_is_nearly_full_takes_no_copy() {
 }
 
 #[test]
+fn the_copies_of_one_site_go_and_the_others_stay() {
+    let dir = TempDir::new("copies");
+    let root = dir.path();
+    round(root, SITE, &Shelf::with(&[1, 2]), &plenty).unwrap();
+    round(root, "other.example.org", &Shelf::with(&[3]), &plenty).unwrap();
+    assert_eq!((forget(root, SITE), forget(root, SITE)), (Ok(true), Ok(false)));
+    assert!(names(root).is_empty() && held(root, "other.example.org").len() == 1);
+    for bad in ["", "..", "../copies", "."] {
+        assert!(forget(root, bad).is_err(), "{bad:?}");
+    }
+    assert_eq!(held(root, "other.example.org").len(), 1);
+}
+
+#[test]
 fn a_copy_that_was_cut_or_taken_away_counts_as_none() {
     let dir = TempDir::new("copies");
     let root = dir.path();

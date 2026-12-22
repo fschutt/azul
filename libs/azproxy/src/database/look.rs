@@ -55,6 +55,8 @@ pub struct Look {
     pub free_mb: u64,
     /// Something listens on the port of the database.
     pub listens: bool,
+    /// The data of a former database server lies there, and azproxy did not make it.
+    pub data_left: bool,
     /// The version the system would install; empty before its lists were ever fetched.
     pub candidate: Option<String>,
     /// The packages that come with it, with their versions.
@@ -113,6 +115,7 @@ impl Look {
             memory_mb: mb("MEMORY_KB"),
             free_mb: mb("FREE_KB"),
             listens: text("LISTENS").as_deref() == Some("1"),
+            data_left: text("DATA").as_deref() == Some("1"),
             candidate: text("CANDIDATE"),
             packages: values(&output.stdout, "PACKAGE", 200).into_iter().map(str::to_string).collect(),
             sites,
@@ -125,7 +128,7 @@ impl Look {
         (self.memory_mb / 8).clamp(128, 2_048)
     }
 
-    /// Why nothing can be set up there, as a word: `no-systemd`, `no-packages`, `not-ours`, `port`, `disk`.
+    /// Why nothing can be set up there, as a word: `no-systemd`, `no-packages`, `not-ours`, `data-left`, `port`, `disk`.
     #[must_use]
     pub fn blocked(&self) -> Option<&'static str> {
         if !self.systemd {
@@ -134,6 +137,8 @@ impl Look {
             Some("no-packages")
         } else if self.have.is_some() && !self.ours {
             Some("not-ours")
+        } else if self.data_left {
+            Some("data-left")
         } else if self.listens && self.have.is_none() {
             Some("port")
         } else if self.free_mb < DISK_LEAST_MB && !self.ours {

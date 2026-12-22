@@ -14,10 +14,13 @@ manager() { if command -v apt-get > /dev/null 2>&1; then echo apt; elif command 
 conf_dir() { if [ "$(manager)" = apt ]; then echo /etc/mysql/mariadb.conf.d; else echo /etc/my.cnf.d; fi; }
 have() { # the version of the MariaDB package that is installed, or of another server that speaks MySQL
   if [ "$(manager)" = apt ]; then
-    dpkg-query -W -f='${db:Status-Status} ${Package} ${Version}\n' 'mariadb-server*' 'mysql-server*' 'percona-server-server*' 2>/dev/null | sed -n 's/^installed //p' | sort | tail -n 1
+    dpkg-query -W -f='${db:Status-Status} ${Package} ${Version}\n' 'mariadb-server*' 'mysql-server*' 'mysql-community-server*' 'percona-server-server*' 2>/dev/null | sed -n 's/^installed //p' | sort | tail -n 1
   else
     rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\n' 'mariadb*-server' 'mysql*-server' 'Percona-Server-server*' 2>/dev/null | sort | tail -n 1
   fi
+}
+left_data() { # whether data lies here that neither azproxy made nor a package that is installed belongs to
+  [ ! -f "$BASE/made" ] && [ ! -f "$BASE/left" ] && [ -z "$(have)" ] && ls -A /var/lib/mysql 2>/dev/null | grep -qv '^lost+found$'
 }
 quiet() { # runs a command as a unit of its own, so that it ends also when this connection breaks
   LOG=$(systemd-run --quiet --wait --pipe --collect --setenv=DEBIAN_FRONTEND=noninteractive --setenv=NEEDRESTART_MODE=l --setenv=LC_ALL=C "$@" 2>&1 < /dev/null) || return 1
@@ -36,6 +39,7 @@ look() {
   if [ -f "$BASE/made" ]; then echo OURS=1; else echo OURS=0; fi
   echo "MEMORY_KB=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
   echo "FREE_KB=$(df -Pk /var/lib | awk 'NR==2 {print $4}')"
+  if left_data; then echo DATA=1; else echo DATA=0; fi
   # 0CEA is 3306.
   if cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '$4 == "0A" {print $2}' | grep -q ':0CEA$'; then echo LISTENS=1; else echo LISTENS=0; fi
   if [ "$(manager)" = apt ]; then
@@ -64,6 +68,8 @@ packages() {
   [ -d /run/systemd/system ] || fail no-systemd 42
   BEFORE=$(have)
   if [ -n "$BEFORE" ] && [ ! -f "$BASE/made" ]; then fail not-ours 43; fi
+  # The package would start on it, and what follows takes accounts away.
+  if left_data; then fail data-left 52; fi
   install -d -m 0755 "$BASE" "$BASE/sites" "$BASE/status" "$LIB" "$(conf_dir)"
   # Before the first start, so that it never listens on another address.
   CHANGED=$(put 0644 "$(conf_dir)/90-azproxy.cnf" <<AZ_CONF
@@ -85,7 +91,7 @@ AZ_CONF
     echo packages > "$BASE/made"
     if [ "$(manager)" = apt ]; then
       quiet apt-get -q -o DPkg::Lock::Timeout=600 update || note packages "$(printf '%s' "$LOG" | grep '^E:' | head -n 2)"
-      quiet apt-get -q -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --no-install-recommends install mariadb-server || note packages "$(printf '%s' "$LOG" | grep '^E:' | head -n 2)"
+      quiet apt-get -q -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --no-remove --no-install-recommends install mariadb-server || note packages "$(printf '%s' "$LOG" | grep '^E:' | head -n 2)"
     elif [ "$(manager)" = dnf ]; then
       quiet dnf -q -y install mariadb-server || note packages "$(printf '%s' "$LOG" | tail -n 2)"
     else
@@ -104,7 +110,12 @@ DELETE FROM mysql.db WHERE Db='test' OR Db='test\\_%';
 FLUSH PRIVILEGES;
 AZ_SQL
   fi
-  if cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '$4 == "0A" {print $2}' | grep ':0CEA$' | grep -qv '^0100007F:'; then fail listens-wide 46; fi
+  if cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '$4 == "0A" {print $2}' | grep ':0CEA$' | grep -qv '^0100007F:'; then
+    # One that was installed a moment ago does not stay open; one that was here goes on as it was.
+    [ -n "$BEFORE" ] || systemctl disable --now mariadb > /dev/null 2>&1
+    fail listens-wide 46
+  fi
+  rm -f "$BASE/left"
   echo "VERSION=$(have)"
 }
 
@@ -161,13 +172,16 @@ AZ_UNIT
   systemctl daemon-reload && systemctl enable --now azproxy-database-backup.timer > /dev/null 2>&1 || fail timer 47
 }
 
-restore() { # FROM, DB (the new one), OLD, USER, SECRET (the file of the password)
+restore() { # FROM, DB (the new one), OLD, USER, GROUP (the user of azproxy), SECRET (the file of the password)
+  # What lies in a folder of azproxy is read as its user: a link there leads to nothing that this user cannot read himself.
   case "$FROM" in
-    copy:*) FILE="$ROOT/copies/$HOST/${FROM#copy:}"; SUM=$(sed -n "s/^${FROM#copy:} [0-9]* //p" "$ROOT/copies/$HOST/index" 2>/dev/null) ;;
-    *) FILE="$BASE/backups/$HOST/$FROM"; SUM=$(sed -n "s/^$FROM [0-9]* //p" "$BASE/backups/$HOST/index" 2>/dev/null) ;;
+    copy:*) DIR="$ROOT/copies/$HOST"; NAME="${FROM#copy:}"; READ="runuser -u $GROUP -- cat" ;;
+    *) DIR="$BASE/backups/$HOST"; NAME="$FROM"; READ="cat" ;;
   esac
-  [ -f "$FILE" ] && [ ! -L "$FILE" ] || fail no-backup 48
-  [ -n "$SUM" ] && [ "$(sha256sum "$FILE" | cut -c1-64)" = "$SUM" ] || fail backup-damaged 49
+  FILE="$DIR/$NAME"
+  SUM=$($READ "$DIR/index" 2>/dev/null | sed -n "s/^$NAME [0-9]* //p")
+  $READ "$FILE" > /dev/null 2>&1 || fail no-backup 48
+  [ -n "$SUM" ] && [ "$($READ "$FILE" | sha256sum | cut -c1-64)" = "$SUM" ] || fail backup-damaged 49
   PATTERN=$(printf '%s' "$DB" | sed 's/_/\\_/g')
   sql <<AZ_SQL || fail sql 45
 DROP DATABASE IF EXISTS \`$DB\`;
@@ -176,10 +190,11 @@ GRANT ALL PRIVILEGES ON \`$PATTERN\`.* TO '$USER'@'127.0.0.1';
 AZ_SQL
   # The file is read as the user of the site, by a program that may do nothing on this machine: what stands in it reaches this one database.
   LOGIN=$(mktemp) || fail disk 41
-  { echo '[client]'; printf 'password=%s\n' "$(cat "$SECRET")"; } > "$LOGIN"; chown nobody "$LOGIN"
-  WHY=$(gzip -dc "$FILE" | runuser -u nobody -- mariadb --defaults-file="$LOGIN" --protocol=tcp -h 127.0.0.1 -P 3306 -u "$USER" --default-character-set=utf8mb4 "$DB" 2>&1 > /dev/null | head -c 280)
+  trap 'rm -f "$LOGIN"' EXIT
+  { echo '[client]'; printf 'password=%s\n' "$(runuser -u "$GROUP" -- cat "$SECRET")"; } > "$LOGIN"; chown nobody "$LOGIN"
+  WHY=$($READ "$FILE" | gzip -dc | runuser -u nobody -- mariadb --defaults-file="$LOGIN" --protocol=tcp -h 127.0.0.1 -P 3306 -u "$USER" --default-character-set=utf8mb4 "$DB" 2>&1 > /dev/null | head -c 280)
   rm -f "$LOGIN"
-  WANT=$(gzip -dc "$FILE" | grep -c '^CREATE TABLE ')
+  WANT=$($READ "$FILE" | gzip -dc | grep -c '^CREATE TABLE ')
   GOT=$(ask "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='$DB' AND TABLE_TYPE='BASE TABLE'")
   if [ -n "$WHY" ] || [ "$WANT" != "$GOT" ]; then echo "DROP DATABASE IF EXISTS \`$DB\`" | sql; note restore "${WHY:-$GOT of $WANT tables arrived}"; fi
   echo "TABLES=$GOT"
@@ -195,7 +210,7 @@ update() {
   if [ "$(manager)" = apt ]; then
     quiet apt-get -q -o DPkg::Lock::Timeout=600 update || note packages "$(printf '%s' "$LOG" | grep '^E:' | head -n 2)"
     WANTED=$(dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'mariadb*' 'libmariadb*' 'galera-4' 2>/dev/null | sed -n 's/^installed //p')
-    quiet apt-get -q -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --only-upgrade --no-install-recommends install $WANTED || note packages "$(printf '%s' "$LOG" | grep '^E:' | head -n 2)"
+    quiet apt-get -q -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --no-remove --only-upgrade --no-install-recommends install $WANTED || note packages "$(printf '%s' "$LOG" | grep '^E:' | head -n 2)"
   else
     quiet dnf -q -y upgrade 'mariadb*' || note packages "$(printf '%s' "$LOG" | tail -n 2)"
   fi
@@ -226,6 +241,8 @@ AZ_SQL
   else
     quiet dnf -q -y remove mariadb-server || note packages "$(printf '%s' "$LOG" | tail -n 2)"
   fi
+  # The package leaves its folder of data: what is in it is azproxy's, and the next set-up may take it.
+  echo "/var/lib/mysql" > "$BASE/left"
   rm -f "$(conf_dir)/90-azproxy.cnf" "$BASE/made"
   echo SERVER=removed
 }
