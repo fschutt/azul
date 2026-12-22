@@ -16,7 +16,7 @@ use azul_chat_core::limits;
 
 use crate::{
     engine,
-    net::{relay_for, Arrived, Relay, ALPN},
+    net::{relay_for, Arrived, Relay, ALPN, TYPING_EVERY_MS},
     ui::{wall_ms, ChatApp},
 };
 
@@ -123,6 +123,9 @@ fn apply_event(s: &mut ChatApp, endpoint: &IrohEndpoint, info: &mut CallbackInfo
                 // The record is taken in; it shows once its key is there, which can be a moment later.
                 println!("AZCHAT_PEER_TOOK {}", incoming.took);
             }
+            if let Some((room, device)) = incoming.typing {
+                return s.sees_typing(room, device, now);
+            }
             for out in incoming.out {
                 endpoint.send_message(out.handle, out.bytes);
             }
@@ -163,6 +166,19 @@ fn flush(s: &mut ChatApp, endpoint: &IrohEndpoint) -> bool {
     false
 }
 
+/// Tells the others of the open conversation that this person writes, every few seconds while they do.
+pub(crate) fn say_typing(s: &mut ChatApp) {
+    let now = wall_ms();
+    if now.saturating_sub(s.said_typing) < TYPING_EVERY_MS {
+        return;
+    }
+    let (Some(room), Some(endpoint)) = (s.current.as_deref(), s.peer.endpoint.as_ref()) else { return };
+    for out in s.net.typing_out(room) {
+        endpoint.send_message(out.handle, out.bytes);
+    }
+    s.said_typing = now;
+}
+
 /// Every [`PUMP_MS`]: the endpoint is bound when it is needed, its events are taken in, and what is to go out goes.
 extern "C" fn pump(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
     let now = wall_ms();
@@ -181,6 +197,10 @@ extern "C" fn pump(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallba
     }
     if let Some(mut s) = data.downcast_mut::<ChatApp>() {
         refresh |= flush(&mut s, &endpoint);
+    }
+    let scrolls = data.downcast_ref::<ChatApp>().is_some_and(|s| s.scroll.is_some());
+    if scrolls {
+        crate::ui::scroll_later(&mut info.callback_info, &data);
     }
     if refresh {
         TimerCallbackReturn::continue_and_refresh_dom()
