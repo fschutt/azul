@@ -79,3 +79,6 @@ jobs:
       - name: The texts of the languages
         if: ${{ !cancelled() }}
         run: cargo run --locked -r -p azul-doc -- l10n check
+      - name: Every link of the pages
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check_site_links.py doc/target/deploy --pages-only
