@@ -208,7 +208,7 @@ fn copy_folder(from: &Path, to: &Path) {
 }
 
 #[test]
-#[ignore = "needs a real Stalwart: AZ_ACCESS_STALWART"]
+#[cfg_attr(not(feature = "real-stalwart-tests"), ignore = "needs a real Stalwart: AZ_ACCESS_STALWART")]
 fn a_locked_mailbox_opens_for_nothing_the_person_had() {
     let mail = Mail::new();
     let (who, other) = ("t18@example.org", "t17@example.org");
@@ -318,7 +318,7 @@ fn a_locked_mailbox_opens_for_nothing_the_person_had() {
 }
 
 #[test]
-#[ignore = "needs a real Stalwart: AZ_ACCESS_STALWART"]
+#[cfg_attr(not(feature = "real-stalwart-tests"), ignore = "needs a real Stalwart: AZ_ACCESS_STALWART")]
 fn a_new_password_ends_what_the_old_one_opened_and_the_app_passwords_when_wanted() {
     let mail = Mail::new();
     let who = "t16@example.org";
@@ -391,7 +391,7 @@ fn admin_bed(mail: &Mail, takes: bool) -> (Bed, PathBuf) {
 }
 
 #[test]
-#[ignore = "needs a real Stalwart: AZ_ACCESS_STALWART"]
+#[cfg_attr(not(feature = "real-stalwart-tests"), ignore = "needs a real Stalwart: AZ_ACCESS_STALWART")]
 fn the_administrators_password_is_another_one_and_a_server_that_does_not_take_it_keeps_the_old_one() {
     let mail = Mail::new();
     let held = |etc: &Path| std::fs::read_to_string(etc.join("cli.env")).unwrap().lines().find_map(|l| l.strip_prefix("STALWART_PASSWORD=")).unwrap().to_string();
@@ -524,7 +524,7 @@ fn ended(session: &mut Open) -> bool {
 }
 
 #[test]
-#[ignore = "needs OpenSSH: AZ_ACCESS_SSHD"]
+#[cfg_attr(not(feature = "real-sshd-tests"), ignore = "needs OpenSSH: AZ_ACCESS_SSHD")]
 fn a_key_that_was_taken_away_signs_in_nowhere_and_its_open_session_ends() {
     let bed = Sshd::start();
     assert!(bed.signs_in("clara") && bed.signs_in("ben") && bed.signs_in("keep"));

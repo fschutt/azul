@@ -618,7 +618,7 @@ fn real_front(dir: &TempDir, read_only: bool, most: usize) -> Front {
 }
 
 #[test]
-#[ignore = "needs a real database"]
+#[cfg_attr(not(feature = "real-relay-database"), ignore = "needs a real database")]
 fn real_database_one_page_leaves_nothing_to_the_next_and_a_rested_connection_is_as_a_fresh_one() {
     let dir = TempDir::new("front");
     let front = real_front(&dir, false, 2);
@@ -642,7 +642,7 @@ fn real_database_one_page_leaves_nothing_to_the_next_and_a_rested_connection_is_
 }
 
 #[test]
-#[ignore = "needs a real database"]
+#[cfg_attr(not(feature = "real-relay-database"), ignore = "needs a real database")]
 fn real_database_an_app_of_a_site_that_is_read_only_writes_in_no_way() {
     let dir = TempDir::new("front");
     let own = real_front(&dir, false, 1);
@@ -702,7 +702,7 @@ fn a_long_statement_is_waited_for_while_it_runs_and_while_the_app_is_there() {
 }
 
 #[test]
-#[ignore = "needs a real database"]
+#[cfg_attr(not(feature = "real-relay-database"), ignore = "needs a real database")]
 fn real_database_says_whether_a_silent_statement_still_runs() {
     let dir = TempDir::new("front");
     let Ok(target) = Arc::try_unwrap(real_target(false, 2)) else { panic!() };
@@ -879,7 +879,7 @@ fn as_user(name: &str, read_only: bool) -> Result<String, RelayError> {
 }
 
 #[test]
-#[ignore = "needs a real TiDB"]
+#[cfg_attr(not(feature = "real-relay-database"), ignore = "needs a real TiDB")]
 fn real_tidb_does_not_keep_read_only_so_a_site_that_only_reads_needs_a_user_who_only_reads() {
     let dir = TempDir::new("front");
     let own = real_front(&dir, false, 1);
@@ -904,7 +904,7 @@ fn real_tidb_does_not_keep_read_only_so_a_site_that_only_reads_needs_a_user_who_
 
 /// What WordPress says at its start, in its installer and in its lists.
 #[test]
-#[ignore = "needs a real TiDB"]
+#[cfg_attr(not(feature = "real-relay-database"), ignore = "needs a real TiDB")]
 fn real_tidb_takes_the_words_of_wordpress() {
     let dir = TempDir::new("front");
     let front = real_front(&dir, false, 2);

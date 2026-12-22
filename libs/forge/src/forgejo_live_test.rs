@@ -149,7 +149,7 @@ fn repo() -> RepoPath {
 }
 
 #[test]
-#[ignore = "needs a Forgejo test server (AZFORGE_BED)"]
+#[cfg_attr(not(feature = "real-forgejo-tests"), ignore = "needs a Forgejo test server (AZFORGE_BED)")]
 fn a_real_repository_goes_in_and_comes_out_equal() {
     let w = world();
     assert_eq!(w.account.login, "mia");
@@ -197,7 +197,7 @@ fn a_real_repository_goes_in_and_comes_out_equal() {
 }
 
 #[test]
-#[ignore = "needs a Forgejo test server (AZFORGE_BED)"]
+#[cfg_attr(not(feature = "real-forgejo-tests"), ignore = "needs a Forgejo test server (AZFORGE_BED)")]
 fn the_reads_of_the_views_and_the_writes_work_on_a_real_server() {
     let w = world();
     let now = || NOW;
@@ -322,7 +322,7 @@ fn the_reads_of_the_views_and_the_writes_work_on_a_real_server() {
 }
 
 #[test]
-#[ignore = "needs a Forgejo test server (AZFORGE_BED)"]
+#[cfg_attr(not(feature = "real-forgejo-tests"), ignore = "needs a Forgejo test server (AZFORGE_BED)")]
 fn the_browser_sign_in_and_a_refresh_work_on_a_real_server() {
     use crate::accounts::SignIn;
     use crate::oauth::{authorize_url, clients_of, endpoints, exchange_code, pkce, refresh_tokens, scopes_for, OAuthRefresher, Returned};

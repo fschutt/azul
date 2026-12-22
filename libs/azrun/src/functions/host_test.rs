@@ -178,7 +178,7 @@ fn listen(path: &Path) -> Arc<AtomicUsize> {
 }
 
 #[test]
-#[ignore = "needs the engine"]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
 fn engine_a_call_reaches_the_function_with_its_fields_and_who_asks() {
     let rig = Rig::started(limits(), |_, _| {});
     assert_eq!(rig.call("test.echo", &json!({ "text": "Grüße / \"x\"", "number": 7 })).unwrap(), json!({ "text": "Grüße / \"x\"", "number": 7, "who": "u7" }));
@@ -186,7 +186,7 @@ fn engine_a_call_reaches_the_function_with_its_fields_and_who_asks() {
 }
 
 #[test]
-#[ignore = "needs the engine"]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
 fn engine_nothing_of_a_call_is_there_for_the_next_one() {
     let rig = Rig::started(limits(), |_, _| {});
     // The function has a /tmp and may spoil its own copy of the runner's file; it cannot change its own code.
@@ -204,7 +204,7 @@ fn engine_nothing_of_a_call_is_there_for_the_next_one() {
 }
 
 #[test]
-#[ignore = "needs the engine"]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
 fn engine_a_function_that_never_ends_is_ended() {
     let rig = Rig::started(limits(), |_, set| set.functions.iter_mut().for_each(|function| function.time_ms = 500));
     let began = Instant::now();
@@ -214,7 +214,7 @@ fn engine_a_function_that_never_ends_is_ended() {
 }
 
 #[test]
-#[ignore = "needs the engine"]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
 fn engine_memory_ends_at_the_limit_in_the_program_and_in_its_files() {
     let rig = Rig::started(limits(), |_, _| {});
     match rig.call("test.eat", &json!({})) {
@@ -237,7 +237,7 @@ fn engine_memory_ends_at_the_limit_in_the_program_and_in_its_files() {
 }
 
 #[test]
-#[ignore = "needs the engine"]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
 fn engine_there_is_no_network_but_the_doors() {
     let outside = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     outside.set_nonblocking(true).unwrap();
@@ -270,7 +270,7 @@ fn engine_there_is_no_network_but_the_doors() {
 }
 
 #[test]
-#[ignore = "needs the engine"]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
 fn engine_an_open_connection_ends_with_its_call() {
     let mut open = None;
     let rig = Rig::started(limits(), |dir, set| {
@@ -288,7 +288,7 @@ fn engine_an_open_connection_ends_with_its_call() {
 }
 
 #[test]
-#[ignore = "needs the engine"]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
 fn engine_what_is_printed_and_thrown_is_for_the_log_without_secrets() {
     let rig = Rig::started(limits(), |_, _| {});
     assert_eq!(rig.call("test.prints", &json!({})).unwrap(), json!({ "value": 1 }));
@@ -303,7 +303,7 @@ fn engine_what_is_printed_and_thrown_is_for_the_log_without_secrets() {
 }
 
 #[test]
-#[ignore = "needs the engine"]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
 fn engine_a_webhook_checks_its_signature_over_the_raw_body() {
     let rig = Rig::started(limits(), |_, _| {});
     let body = b"{\"id\": \"evt_1\",\r\n \"n\":1.50}\0\xff";
@@ -319,7 +319,7 @@ fn engine_a_webhook_checks_its_signature_over_the_raw_body() {
 }
 
 #[test]
-#[ignore = "needs the engine"]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
 fn engine_two_hundred_calls_at_once() {
     let rig = Rig::started(PoolLimits { queue: 1000, running_per_site: 8, ..limits() }, |_, _| {});
     let began = Instant::now();
@@ -334,7 +334,7 @@ fn engine_two_hundred_calls_at_once() {
 
 /// The numbers of STATE-functions.md. Alone on the machine, and with `--nocapture`.
 #[test]
-#[ignore = "needs the engine"]
+#[cfg_attr(not(feature = "real-engine-tests"), ignore = "needs the engine")]
 fn engine_measure() {
     let rig = Rig::started(PoolLimits { ahead: 1, ..limits() }, |_, _| {});
     let mut took = Vec::new();

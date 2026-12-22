@@ -17,6 +17,10 @@ publish = false
 # The hash role that names a snapshot. No primitive crate is named, no random bytes are drawn here.
 azlin-crypto = { path = "../crypto", default-features = false }
 
+[features]
+# The tests a person starts by name: the numbers of a long document, the shortest run of one seed, the run of hours. Off, they are ignored.
+tests-by-hand = []
+
 [lib]
 name = "azlin_doc_sync"
 path = "src/lib.rs"

@@ -59,6 +59,9 @@ ssh-key = { version = "=0.7.0-rc.13", default-features = false, features = ["std
 libc = "0.2"
 
 [features]
+# The tests of a removed person against a real Stalwart (`AZ_ACCESS_STALWART`) and a real OpenSSH (`AZ_ACCESS_SSHD`) run; off, they are ignored.
+real-stalwart-tests = []
+real-sshd-tests = []
 russh = ["dep:russh", "dep:tokio", "dep:ssh-key"]
 
 [dev-dependencies]

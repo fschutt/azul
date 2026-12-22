@@ -373,9 +373,8 @@ fn token_of(dir: &Path) -> Result<Secret, ForgeError> {
     grants.access_token(&AccountId::of("github.com", "mia"), START, Some(&refresher))
 }
 
-/// The second program. It runs only when the test below starts it.
+/// No test by itself: the second program, which the test below starts with a folder. Without one it does nothing.
 #[test]
-#[ignore = "started by two_processes_that_need_a_new_token_refresh_it_once"]
 fn child_asks_for_a_token() {
     let Some(dir) = std::env::var_os("AZFORGE_TEST_DIR").map(PathBuf::from) else {
         return;
@@ -407,7 +406,7 @@ fn two_processes_that_need_a_new_token_refresh_it_once() {
     let children: Vec<_> = (0..4)
         .map(|_| {
             Command::new(std::env::current_exe().expect("this program"))
-                .args(["--ignored", "--exact", "oauth::oauth_host_test::child_asks_for_a_token"])
+                .args(["--exact", "oauth::oauth_host_test::child_asks_for_a_token"])
                 .env("AZFORGE_TEST_DIR", dir.path())
                 .stdout(std::process::Stdio::null())
                 .spawn()

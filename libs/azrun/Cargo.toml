@@ -21,6 +21,8 @@ serde_json = "1"
 libc = "0.2"
 
 [features]
+# The tests of the server functions that start the real engine (`functions/host_test.rs`, `AZRUN_TEST_PROGRAM`) run; off, they are ignored.
+real-engine-tests = []
 # The engine for server functions, in this program (`azrun sandbox-host`): one process loads it and splits off a process for each sandbox.
 # Without it a site with server functions is refused with a sentence. The release has it; the tests of this crate need it only for the ones
 # that are marked `ignore`.
