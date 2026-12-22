@@ -107,6 +107,8 @@ enum TextTarget {
     ClaimCode,
     /// The country picker's search.
     CountrySearch,
+    /// The VAT number of a business (never printed).
+    VatId,
     /// A payer's detail a method's provider wants from the app (never printed).
     Payer(PayerField),
 }
@@ -589,6 +591,16 @@ fn buy(d: &AddDialog, development: bool, app: &RefAny) -> Dom {
                 text_field(app, &d.buy_name, "Azlin Storage", false, TextTarget::BuyName)
                     .with_id(ids::ADD_NAME),
             );
+            if d.asks_vat_id() {
+                children.push(label("azdrive-add-vat-id"));
+                children.push(
+                    text_field(app, &d.vat_id, "DE123456789", false, TextTarget::VatId)
+                        .with_id(ids::ADD_VAT_ID),
+                );
+                if d.business().is_err() {
+                    children.push(error_line("azdrive-add-vat-id-wrong").with_id(ids::ADD_VAT_ID_WRONG));
+                }
+            }
         }
     }
     // While the popover shows a page, it says what there is to say.
@@ -1591,6 +1603,12 @@ extern "C" fn on_text(
             TextTarget::CountrySearch => {
                 d.search_country(&text);
                 redraw = true;
+            }
+            // The order button waits while the number is wrong.
+            TextTarget::VatId => {
+                let before = d.order_waits_for();
+                d.vat_id = text;
+                redraw = d.order_waits_for() != before;
             }
             TextTarget::Payer(field) => d.set_payer(field, &text),
         }

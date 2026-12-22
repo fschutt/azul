@@ -1389,6 +1389,7 @@ fn start_pay_checkout(
         surface,
         look: d.look(),
         country: d.country.clone(),
+        business: d.business().ok().flatten(),
         consent: d.consent,
         payer,
     };

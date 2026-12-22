@@ -444,7 +444,7 @@ fn a_cash_checkout_names_its_method_and_claim_key_and_no_provider() {
     let transport = Shared(fake.clone());
     let server = TokenServer::new(TOKEN, &transport).unwrap();
     let claim = ClaimKey::generate().unwrap();
-    let (checkout, answer) = server.checkout_cash("100GB", 12, "de", true, &claim, crate::token::CheckoutFor::NewDrive).unwrap();
+    let (checkout, answer) = server.checkout_cash("100GB", 12, "de", None, true, &claim, crate::token::CheckoutFor::NewDrive).unwrap();
     assert_eq!(checkout.checkout_id, CODE_CHECKOUT);
     assert_eq!(checkout.charge.cents().amount, 1188);
     assert_eq!(checkout.charge.cents().currency.as_str(), "EUR");

@@ -3,7 +3,7 @@
 
 use azlin_contract::{
     AbandonAnswer, AbandonWire, Cents, CheckoutAnswer, CheckoutStatusWire, Currency, Months,
-    Prepay, ReceiptWire, TierOffer, TiersAnswer,
+    Prepay, ReceiptWire, TierOffer, TiersAnswer, VatId, BUSINESS_VAT_ID_FIELD,
 };
 
 use super::*;
@@ -243,6 +243,13 @@ impl CheckoutFor<'_> {
     }
 }
 
+/// Names the business that buys in the order `body`. A person has none, and the field is left out then.
+fn name_business(body: &mut Value, vat_id: Option<&VatId>) {
+    if let Some(id) = vat_id {
+        body[BUSINESS_VAT_ID_FIELD] = json!(id.as_str());
+    }
+}
+
 /// What `GET /v1/checkout/options` is asked for (azul-apps/iso/docs/PRICES.md §12.10): the tier, the months
 /// paid at once, the payer's country and currency, the surfaces this app can show (`fields`,
 /// `page`, `browser`, ...).
@@ -265,6 +272,8 @@ pub struct CheckoutVia<'a> {
     pub method: &'a str,
     pub surface: &'a str,
     pub vat_country: &'a str,
+    /// The VAT number of a business that buys.
+    pub business_vat_id: Option<&'a VatId>,
     pub withdrawal_consent: bool,
     /// `(field, text)` pairs (`name`, `email`, `national_id`) sent once as `payer`; empty for
     /// every method that asks the app for nothing.
@@ -279,6 +288,7 @@ impl fmt::Debug for CheckoutVia<'_> {
             .field("method", &self.method)
             .field("surface", &self.surface)
             .field("vat_country", &self.vat_country)
+            .field("business_vat_id", &self.business_vat_id)
             .field("withdrawal_consent", &self.withdrawal_consent)
             .field("payer", &payer)
             .finish()
@@ -458,6 +468,7 @@ impl<'a> TokenServer<'a> {
             "months": months,
             "method": method.trim(),
         });
+        name_business(&mut body, via.business_vat_id);
         claim.add_to_request(&mut body);
         grant.add_to(&mut body);
         let value = self.order(claim, &body)?;
@@ -551,6 +562,7 @@ impl<'a> TokenServer<'a> {
         tier: &str,
         months: u32,
         vat_country: &str,
+        business_vat_id: Option<&VatId>,
         withdrawal_consent: bool,
         claim: &ClaimKey,
         grant: CheckoutFor<'_>,
@@ -562,6 +574,7 @@ impl<'a> TokenServer<'a> {
             "vat_country": vat_country.trim().to_ascii_uppercase(),
             "withdrawal_consent": withdrawal_consent,
         });
+        name_business(&mut body, business_vat_id);
         claim.add_to_request(&mut body);
         grant.add_to(&mut body);
         let value = self.order(claim, &body)?;

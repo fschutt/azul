@@ -14,6 +14,7 @@
 //!   nothing.
 //! - Buying a drive: [`TiersAnswer`] and its [`TierOffer`]s, [`CheckoutAnswer`] with its
 //!   [`CheckoutStatusWire`], [`AbandonAnswer`] and [`CheckoutRefusal`].
+//! - [`VatId`]: the VAT number of a business that buys, checked by the form of its country.
 //! - [`RefreshRefusal`]: how the token server refuses a refresh, and whether the token was spent.
 //! - [`ClaimRefusal`]: how it refuses the pick-up of a paid drive by its claim ticket.
 //! - A paid checkout's period tokens: their [`IssueSchedule`] (one instalment a month,
@@ -56,6 +57,7 @@ mod refresh;
 mod renewal;
 mod sca;
 mod time;
+mod vat;
 
 pub mod credits;
 pub mod dbtokens;
@@ -109,6 +111,7 @@ pub use sca::{
     CARD_3DS_FIELD, CARD_3DS_REQUEST, CARD_3DS_VALUES,
 };
 pub use time::{Deadline, DeadlineKind, Rfc3339};
+pub use vat::{NotAVatId, VatId, BUSINESS_VAT_ID_FIELD};
 
 /// The version of this contract. It goes up when a request or an answer changes in a way an
 /// app built for the previous version cannot read.

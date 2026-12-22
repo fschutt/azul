@@ -220,6 +220,30 @@ fn methods(dialog: &AddDialog) -> Vec<Method> {
     dialog.pills().iter().map(|p| p.method).collect()
 }
 
+/// A business names its VAT number where it has one of the EU. A wrong one stops the order, none does not.
+#[test]
+fn buy_storage_asks_a_business_for_its_vat_number() {
+    let mut dialog = paying_dialog("DE");
+    assert!(dialog.asks_vat_id());
+    assert_eq!(dialog.business(), Ok(None));
+    let ready = dialog.order_waits_for();
+    dialog.vat_id = String::from("DE12345");
+    assert!(dialog.business().is_err());
+    assert_eq!(dialog.order_waits_for(), Some("azdrive-add-vat-id-wrong"));
+    dialog.vat_id = String::from("de 123 456 789");
+    assert_eq!(dialog.order_waits_for(), ready);
+    let named = dialog.business().unwrap().unwrap();
+    assert_eq!(named.as_str(), "DE123456789");
+    dialog.vat_id = String::from("  ");
+    assert_eq!(dialog.business(), Ok(None));
+    // no field is shown there, so what was typed before stops nothing and is not sent
+    dialog.vat_id = String::from("DE12345");
+    assert!(dialog.set_country("US"));
+    assert!(!dialog.asks_vat_id());
+    assert_eq!(dialog.business(), Ok(None));
+    assert!(!format!("{dialog:?}").contains("DE12345"));
+}
+
 #[test]
 fn buy_storage_without_payment_options_pays_on_the_v1_payment_page() {
     let mut dialog = AddDialog::new(1);

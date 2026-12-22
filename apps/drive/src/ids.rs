@@ -191,6 +191,9 @@ pub fn add_tier(index: usize) -> AzString {
 pub const ADD_COUNTRY: AzString = AzString::from_const_str("__azdrive_add_country");
 /// The country line of Buy storage ("You live in Poland.").
 pub const ADD_COUNTRY_LINE: AzString = AzString::from_const_str("__azdrive_add_country_line");
+/// The VAT number of a business, and the line that says it is none.
+pub const ADD_VAT_ID: AzString = AzString::from_const_str("__azdrive_add_vat_id");
+pub const ADD_VAT_ID_WRONG: AzString = AzString::from_const_str("__azdrive_add_vat_id_wrong");
 pub const ADD_PILL_NOTE: AzString = AzString::from_const_str("__azdrive_add_pill_note");
 /// The country picker ("Where do you live?"): its page, its search, its list, Continue; a
 /// country of the list is `__azdrive_add_country_option_<code>` (`pl`).

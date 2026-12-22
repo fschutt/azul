@@ -25,7 +25,10 @@ use std::{
     sync::{atomic::AtomicBool, Arc},
 };
 
-use azcloud_kit::{azlin_contract::Cents, PendingCheckout, Quote, Tier, Tiers};
+use azcloud_kit::{
+    azlin_contract::{Cents, NotAVatId, VatId},
+    PendingCheckout, Quote, Tier, Tiers,
+};
 use azul_appkit::l10n::{t, t_args, Arg};
 use azul_pay::{
     identity::{Payer, PayerField},
@@ -158,6 +161,9 @@ pub(crate) struct AddDialog {
     pub country_query: String,
     /// The country picked in the picker and not confirmed yet (first the guess from the locale).
     pub country_pick: Option<&'static str>,
+    /// The VAT number of a business, as typed (empty: a person buys). It may be a person's number: never
+    /// printed.
+    pub vat_id: String,
     /// What the payer typed for a method whose provider wants the details from the app: sent
     /// once with the checkout ([`Self::take_payer`]), never printed.
     pub payer: Payer,
@@ -313,6 +319,7 @@ impl AddDialog {
             country: String::new(),
             country_query: String::new(),
             country_pick: None,
+            vat_id: String::new(),
             payer: Payer::default(),
             consent: false,
             pay: PayState::Choosing,
@@ -769,11 +776,32 @@ impl AddDialog {
         }
     }
 
+    /// Whether the order form has a field for a VAT number: where businesses have one of the EU.
+    #[must_use]
+    pub(crate) fn asks_vat_id(&self) -> bool {
+        VatId::exists_in(&self.country)
+    }
+
+    /// The VAT number the order names: none for a person.
+    ///
+    /// # Errors
+    ///
+    /// What was typed is no VAT number.
+    pub(crate) fn business(&self) -> Result<Option<VatId>, NotAVatId> {
+        if !self.asks_vat_id() || self.vat_id.trim().is_empty() {
+            return Ok(None);
+        }
+        VatId::parse(&self.vat_id).map(Some)
+    }
+
     /// Why the order button waits (a key of the resources), `None` when the order may start: the
     /// tier list and the payment options are in. Every state is named, none is "ready" by
     /// default (X-AR5b-10).
     #[must_use]
     pub(crate) fn order_waits_for(&self) -> Option<&'static str> {
+        if self.business().is_err() {
+            return Some("azdrive-add-vat-id-wrong");
+        }
         // A renewal of a drive whose price lock could not be looked for: the lock may be in the
         // vault that was not read, and today's price is not what it charges.
         if self.renew_order().is_some_and(|order| !order.change_tier)

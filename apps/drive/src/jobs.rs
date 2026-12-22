@@ -23,6 +23,7 @@ use std::{
 };
 
 use azcloud_kit::{
+    azlin_contract::VatId,
     pending::{
         self, Abandoned, Claimed, Final, Finished, PendingTokens, Polled, ReceiptDue, Recorded,
     },
@@ -95,7 +96,7 @@ pub(crate) struct BoughtDrive {
 }
 
 /// How the order button's checkout is paid (azlin-pay): the pill's choice, the first surface,
-/// the fields page's look, the VAT country (the buyer's declared country), the consent, and the
+/// the fields page's look, the VAT country (the buyer's declared country), a business's VAT number, the consent, and the
 /// payer's details for a method whose provider wants them from the app (sent with this one
 /// checkout, dropped with this value).
 pub(crate) struct PayVia {
@@ -103,6 +104,8 @@ pub(crate) struct PayVia {
     pub surface: SurfaceKind,
     pub look: Look,
     pub country: String,
+    /// The VAT number of a business that buys.
+    pub business: Option<VatId>,
     pub consent: bool,
     pub payer: Option<azul_pay::Payer>,
 }
@@ -2988,7 +2991,7 @@ fn checkout_for(
         // options).
         Some(via) if via.surface == SurfaceKind::Paper => {
             let (checkout, answer) =
-                server.checkout_cash(tier, months, &via.country, via.consent, claim, what)?;
+                server.checkout_cash(tier, months, &via.country, via.business.as_ref(), via.consent, claim, what)?;
             (checkout, Some(answer))
         }
         None => (server.checkout(tier, months, method, claim, what)?, None),
@@ -3010,6 +3013,7 @@ fn checkout_for(
                 method: via.choice.method.method.as_str(),
                 surface: via.surface.as_str(),
                 vat_country: &via.country,
+                business_vat_id: via.business.as_ref(),
                 withdrawal_consent: via.consent,
                 payer: &payer,
             };

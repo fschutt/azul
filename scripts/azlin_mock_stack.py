@@ -266,6 +266,7 @@ import http.server
 import ipaddress
 import json
 import os
+import re
 import secrets
 import sys
 import tempfile
@@ -562,6 +563,16 @@ def currency_of(country):
     """The currency a buyer in `country` pays in: the country's where the ladder has a row in it,
     else the euro."""
     return COUNTRY_CURRENCY.get((country or '').strip().upper(), 'EUR')
+
+
+def check_vat_id(vat_id):
+    """A business's VAT number (payments.rs `create_checkout`): two letters and 2 to 12 letters or digits, at
+    least two of them digits; none and a blank one are a person's order."""
+    if vat_id is None or (isinstance(vat_id, str) and not vat_id.strip()):
+        return
+    kept = re.sub(r'[\s.-]', '', vat_id).upper() if isinstance(vat_id, str) else ''
+    if not re.fullmatch(r'[A-Z]{2}[A-Z0-9]{2,12}', kept) or sum(c.isdigit() for c in kept) < 2:
+        raise ApiError(400, 'bad_vat_id', 'a VAT ID is two letters and 2 to 12 letters or digits')
 
 
 def check_served(country):
@@ -931,6 +942,7 @@ class TokenState:
         provider = body.get('provider')
         country = str(body.get('vat_country') or '').strip().upper()
         check_served(country)
+        check_vat_id(body.get('business_vat_id'))
         if method == 'cash' or provider == 'cash':
             return self.cash_checkout(body, tier)
         surface = None

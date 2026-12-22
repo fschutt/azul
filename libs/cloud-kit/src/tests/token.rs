@@ -670,6 +670,7 @@ fn a_checkout_through_a_provider_names_it_and_answers_its_surface() {
         method: "card",
         surface: "fields",
         vat_country: "DE",
+        business_vat_id: None,
         withdrawal_consent: true,
         payer: &[],
     };
@@ -696,6 +697,42 @@ fn a_checkout_through_a_provider_names_it_and_answers_its_surface() {
     assert!(!sent.contains(claim.to_base64().as_str()), "{sent}");
 }
 
+/// A business names its VAT number, in the order of a provider and in one by post; a person's order has no
+/// such field, and a log shows the country of the number only.
+#[test]
+fn an_order_of_a_business_names_its_vat_number() {
+    let claim = ClaimKey::generate().unwrap();
+    let fake = Fake::new(|_, _| {
+        Ok(json(201, r#"{"checkout_id": "ck_12", "amount_cents": 599, "currency": "EUR", "surface": {}}"#))
+    });
+    let transport = Shared(fake.clone());
+    let server = TokenServer::new(TOKEN, &transport).unwrap();
+    let id = azlin_contract::VatId::parse("de 123 456 789").unwrap();
+    let of = |business_vat_id| CheckoutVia {
+        provider: "stripe",
+        method: "card",
+        surface: "fields",
+        vat_country: "DE",
+        business_vat_id,
+        withdrawal_consent: true,
+        payer: &[],
+    };
+    let new = crate::token::CheckoutFor::NewDrive;
+    server.checkout_via("100GB", 1, &of(Some(&id)), &claim, new).unwrap();
+    server.checkout_via("100GB", 1, &of(None), &claim, new).unwrap();
+    server.checkout_cash("100GB", 12, "DE", Some(&id), true, &claim, new).unwrap();
+    let named: Vec<serde_json::Value> = fake
+        .calls()
+        .iter()
+        .map(|call| {
+            let body: serde_json::Value = serde_json::from_slice(&call.body).unwrap();
+            body.get("business_vat_id").cloned().unwrap_or_default()
+        })
+        .collect();
+    assert_eq!(named, ["DE123456789".into(), serde_json::Value::Null, "DE123456789".into()]);
+    assert!(!format!("{:?}", of(Some(&id))).contains("123456789"));
+}
+
 #[test]
 fn a_checkout_sends_the_payers_details_only_for_a_method_that_asks_the_app() {
     let claim = ClaimKey::generate().unwrap();
@@ -715,6 +752,7 @@ fn a_checkout_sends_the_payers_details_only_for_a_method_that_asks_the_app() {
         method: "pix",
         surface: "browser",
         vat_country: "BR",
+        business_vat_id: None,
         withdrawal_consent: true,
         payer: &asked,
     };
@@ -738,6 +776,7 @@ fn a_checkout_through_a_provider_needs_an_id_but_no_payment_page() {
         method: "paypal",
         surface: "browser",
         vat_country: "DE",
+        business_vat_id: None,
         withdrawal_consent: true,
         payer: &[],
     };
@@ -1081,6 +1120,7 @@ fn x_ar5b_6_a_checkout_answer_without_its_amount_or_currency_is_a_protocol_error
             method: "card",
             surface: "fields",
             vat_country: "DE",
+            business_vat_id: None,
             withdrawal_consent: true,
             payer: &[],
         };
