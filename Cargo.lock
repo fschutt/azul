@@ -930,6 +930,7 @@ dependencies = [
  "azlin-credits",
  "azlin-crypto",
  "azlin-fonts-calmet",
+ "azlin-lan",
  "azlin-mesh-requests",
  "azlin-metrics",
  "azlin-pay-sandbox",
@@ -950,7 +951,6 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_yaml",
- "swarm-discovery",
  "tar",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
@@ -971,6 +971,7 @@ dependencies = [
  "azlin-drive-cli",
  "azlin-idtoken",
  "azlin-keyfind",
+ "azlin-lan",
  "azlin-metrics",
  "azlin-sdt",
  "azlin-storage",
@@ -1683,6 +1684,10 @@ dependencies = [
  "subtle",
  "zeroize",
 ]
+
+[[package]]
+name = "azlin-lan"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-linkkit"

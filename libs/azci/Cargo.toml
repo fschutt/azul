@@ -22,9 +22,6 @@ gui = ["dep:azul", "dep:azlin-fonts-calmet", "dep:azlin-start-mode", "dep:azlin-
 metrics-db = ["dep:aegis"]
 # For tests: AZ_KEYRING=file keeps the keyring in a file. Never in a released build.
 test-hooks = ["azul?/test-hooks"]
-# The machines of the local network that run AzCI, found with multicast DNS: `node announce`, `node discover`,
-# `node add --lan`, and the hint of `run`. Off unless asked for: without it nothing of this is built or listed in `help`.
-lan = ["dep:swarm-discovery", "dep:tokio"]
 # The mesh of the owner's own machines (src/mesh/net): a laptop offloads a job to a PC over the local network, with iroh (QUIC to a
 # node's key), a request to join that a person accepts, signed jobs and files by hash. Off unless asked for: without it nothing of this
 # is built or listed in `help`. Local-network discovery only; the public relay is a named setting (off). Randomness for the keys: the OS
@@ -74,6 +71,8 @@ flate2 = "1"
 azlin-crypto = { path = "../../libs/crypto", default-features = false, features = ["os-rng"] }
 # The folder of the requests to join the mesh: the one protocol AzWorkspace reads and writes too.
 azlin-mesh-requests = { path = "../../libs/mesh-requests" }
+# "Who is there?" on the local network: the question of azproxy and AzWorkspace, answered by the service of azci.
+azlin-lan = { path = "../../libs/lan" }
 # The job codes (abc-defg-hij): the alphabet and the generator AzMeet makes its room codes with.
 azlin-readcode = { path = "../../libs/readcode" }
 # A tool of the store may be kept compressed (`encoding` azc1 or zstd): the one decoder of the AZC1 container, and the
@@ -97,9 +96,7 @@ azlin-fonts-calmet = { path = "../../libs/fonts-calmet", features = ["azul-stati
 # Linked statically: AzCI is one file to download.
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["std", "logging", "a11y", "link-static"], optional = true }
 
-# Multicast DNS for the feature `lan`: the discovery of the dll's `iroh` feature, used without iroh. Version 0.6.5 and
-# later announce a record that Bonjour keeps. Its runtime is the one of tokio, with the features it asks for.
-swarm-discovery = { version = "0.6.6", optional = true }
+# The runtime of the feature `mesh`.
 tokio = { version = "1", default-features = false, features = ["rt", "rt-multi-thread", "sync", "macros", "time", "net"], optional = true }
 
 # The iroh transport of the feature `mesh`: the version, the features and the crypto provider of the dll's `iroh` feature (same lock entries).

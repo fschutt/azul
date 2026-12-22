@@ -1,0 +1,17 @@
+[package]
+name = "azlin-lan"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    "Who is there?" on the local network: one question on UDP 47317, one answer with the name, the ssh port and the version of a
+    machine. azproxy, azci and AzWorkspace find each other's machines with it. The standard library only.
+"""
+publish = false
+
+[lib]
+name = "azlin_lan"
+path = "src/lib.rs"
+
+[dependencies]

@@ -198,11 +198,6 @@ cargo test --profile $PROFILE $COMMON --no-fail-fast > "$OUT/test.txt" 2>&1
 code=$?
 passed=$(grep -h '^test result:' "$OUT/test.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}')
 note "tests exit $code seconds $(( $(now) - s )): $passed; compile errors $(grep -cE '^error(\[|: could not compile)' "$OUT/test.txt")"
-# the feature lan: the announcement of the build over the network (lan.rs is built only with it)
-s=$(now)
-cargo test --profile $PROFILE -p azlin-azci --no-default-features --features metrics-db,lan lan --no-fail-fast > "$OUT/test-lan.txt" 2>&1
-note "tests with the feature lan (names with lan): exit $? seconds $(( $(now) - s )): $(grep -h '^test result:' "$OUT/test-lan.txt" | awk '{p += $4; f += $6} END {print p+0 " passed, " f+0 " failed"}'); compile errors $(grep -cE '^error(\[|: could not compile)' "$OUT/test-lan.txt")"
-grep -E '^error' -A12 "$OUT/test-lan.txt" | head -n 60
 for module in forge offload update plan node advise hook context_pack follow engine; do
   note "tests of $module: $(grep -c "^test $module::tests::.* ok$" "$OUT/test.txt") ok, $(grep -c "^test $module::tests::.* FAILED$" "$OUT/test.txt") failed"
 done
