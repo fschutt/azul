@@ -163,7 +163,9 @@ mod remote {
         *ssh.answers.lock().unwrap() = more;
         let rolled = rollout(&bench.home, &ssh, "main", "pages.test", 2, Some(1), 5, 1_800_000_001, &mut OsRng).unwrap();
         assert!(rolled.all_ok() && rolled.proxies.len() == 2, "{rolled:?}");
-        assert_eq!(ssh.scripts().len(), 4);
+        // the two records, and the release that the two tell a server that was off
+        assert_eq!(ssh.scripts().len(), 6);
+        assert!(ssh.scripts()[4..].iter().all(|script| script.contains("azproxy-release 1") && script.contains("issued 1800000001")));
         for (what, result) in [
             ("a share over 100", rollout(&bench.home, &ssh, "main", "pages.test", 2, Some(1), 101, 1, &mut OsRng)),
             ("no old build below 100", rollout(&bench.home, &ssh, "main", "pages.test", 2, None, 50, 1, &mut OsRng)),
@@ -173,7 +175,7 @@ mod remote {
         }
         let unknown = rollout(&bench.home, &ssh, "main", "pages.test", 99, Some(1), 50, 1, &mut OsRng).unwrap_err();
         assert_eq!((unknown.exit, unknown.code.as_str()), (2, "unknown-version"));
-        assert_eq!(ssh.scripts().len(), 4, "a refusal here asks no server");
+        assert_eq!(ssh.scripts().len(), 6, "a refusal here asks no server");
     }
 
     #[test]

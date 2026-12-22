@@ -460,7 +460,7 @@ pub fn forget(store: &Store, host: &str, issued: u64) -> Result<(), Failure> {
 }
 
 #[cfg(feature = "install")]
-pub use owner::tell;
+pub use owner::{after_last, note_order, tell};
 
 #[cfg(feature = "install")]
 mod owner {
@@ -484,6 +484,28 @@ mod owner {
     pub(super) fn last(home: &Home, host: &str) -> Option<Release> {
         let bytes = perm::read_capped(&last_file(home, host), MAX_RELEASE_BYTES as u64).ok()?;
         Release::parse_body(&String::from_utf8(bytes).ok()?).ok()
+    }
+
+    fn order_file(home: &Home, host: &str) -> std::path::PathBuf {
+        home.dir().join("releases").join("orders").join(format!("{host}.txt"))
+    }
+
+    /// The time for a new order of the owner about `host`: after the last release and the last order that this computer signed, also when the clock
+    /// was ahead then. Without that a server that hears of the release only later would follow it after the order that came after it, and one
+    /// that got an order of its own would not follow the release that came after that.
+    #[must_use]
+    pub fn after_last(home: &Home, host: &str, now: u64) -> u64 {
+        let order = perm::read_capped(&order_file(home, host), 40).ok().and_then(|bytes| String::from_utf8(bytes).ok()?.trim().parse::<u64>().ok());
+        let before = last(home, host).map(|release| release.issued).max(order);
+        before.filter(|before| *before <= now.saturating_add(MAX_SKEW_SECONDS)).map_or(now, |before| now.max(before.saturating_add(1)))
+    }
+
+    /// Writes down that this computer signed an order (a rollout record) about `host` with the time `dated`. The records and the release of one
+    /// command have the same time, so this comes after both.
+    pub fn note_order(home: &Home, host: &str, dated: u64) {
+        let file = order_file(home, host);
+        // A note that cannot be written counts only when the clock was ahead as well.
+        let _ = [home.dir().join("releases"), home.dir().join("releases").join("orders")].iter().try_for_each(|folder| perm::make_private_dir(folder)).and_then(|()| perm::write_file(&file, format!("{dated}\n").as_bytes(), 0o600, true));
     }
 
     /// The time in the refusal of a server that holds something later ([`super::accept`]). It is the word of that server and nothing more.
@@ -511,7 +533,8 @@ mod owner {
             if before.issued <= now.saturating_add(MAX_SKEW_SECONDS) {
                 release.issued = release.issued.max(before.issued.saturating_add(1));
             }
-            let shown = if before.percent == 0 { before.old } else { Some(before.new) };
+            // while a share of the visitors gets a version, the old one is the one that the servers show and hand out
+            let shown = if before.percent == 100 { Some(before.new) } else { before.old };
             release.old = release.old.or(shown);
         }
         release.old = release.old.filter(|old| *old != release.new);

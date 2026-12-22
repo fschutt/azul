@@ -707,7 +707,7 @@ fn deploy_site(job: &Job<'_>, target: &Target, out: &mut dyn Write, err: &mut dy
             let (new_name, old_name) = (format!("v{version}"), version_word(old_number));
             if result != exit::OK {
                 remember(job, target, standing, err);
-                return not_everywhere(host, &format!("azproxy deploy --percent {share} --site {host} --version {version}"), scoped, &sent, out).map(|()| result);
+                return not_everywhere(host, &format!("azproxy deploy --percent {share} --site {host} --version {version}"), scoped, job.home, &sent, out).map(|()| result);
             }
             say(
                 out,
@@ -1176,7 +1176,7 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
     }
     let home = home_of(env)?;
     let record = home.record(name)?;
-    let networks = machines::networks_of(&home, name);
+    let networks = still_in(&home, name);
     if !parsed.has("yes") {
         let leaves = if networks.is_empty() { String::new() } else { format!(" It leaves the network {} and its proxy list.", networks.join(", ")) };
         let question = if how == machines::How::Forget {
@@ -1198,6 +1198,10 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
     // without it before it stops. With --json the lines of the networks go to the error output and the object names the networks.
     let mut lines: Vec<u8> = Vec::new();
     let mut status = exit::OK;
+    // Every network is left before anything happens to the server, and one that does not work does not keep it in the others.
+    let mut not_told: Vec<(&str, Failure)> = Vec::new();
+    let mut no_dns: Vec<(&str, Failure)> = Vec::new();
+    note_leaving(&home, name, &networks)?;
     for network in &networks {
         let mut members = home.network(network)?;
         if members.remove(name).map_err(|error| crate::home::proxy_failure(&error))? {
@@ -1205,11 +1209,40 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
         }
         let count = members.members.len();
         say(&mut lines, &format!("network {network}: {name} left, {count} server{} now\n", if count == 1 { "" } else { "s" }))?;
-        let done = network_changed(&home, &ssh, env, network, &[name], &crate::steer::DnsAsk::default(), token.as_ref(), &mut lines, err)?;
-        status = if status == exit::OK { done } else { status };
-        say(&mut lines, &secrets_left(&home, network, name))?;
+        match network_changed(&home, &ssh, env, network, &[name], &crate::steer::DnsAsk::default(), token.as_ref(), &mut lines, err) {
+            Ok(done) => {
+                status = if status == exit::OK { done } else { status };
+                say(&mut lines, &secrets_left(&home, network, name))?;
+            }
+            Err(failure) if failure.code == NO_DNS => no_dns.push((network.as_str(), failure)),
+            Err(failure) => not_told.push((network.as_str(), failure)),
+        }
+        // The members are saved already, so the command that gives the list again is another one.
+        let missing = crate::proxylist::undelivered(&home, network);
+        if let Some(member) = missing.first().filter(|_| count > 0) {
+            let _ = writeln!(err, "azproxy: the new list of {network} is not on {}: {name} keeps its access there\nNext: azproxy network add {network} {member}   (until this command ends with 0)", missing.join(", "));
+        }
+    }
+    let words = format!("{}{}", if how == machines::How::Uninstall { " --uninstall" } else { "" }, if token.is_some() { " --yes --token - < TOKEN-FILE" } else { "" });
+    if let Some((_, first)) = not_told.first() {
+        let which: Vec<String> = not_told.iter().map(|(network, failure)| format!("{network}: {}", failure.message)).collect();
+        let _ = writeln!(err, "azproxy: the servers that stay were not told that {name} is out of {}", which.join("; "));
+        if how == machines::How::Forget {
+            // the server is not asked anyway: it is out of the list here, and the others hear it with the next change
+            status = if status == exit::OK { first.exit } else { status };
+        } else {
+            err.write_all(&lines).map_err(|error| Failure::io("the output", &error))?;
+            return Err(Failure::new(first.exit, "network-not-told", format!("{name} is out of its networks on this computer and still runs as before: the servers that stay do not know it yet. Next: azproxy remove {name}{words}   (the same command again, until it ends with 0), or azproxy remove {name} --forget when the machine is gone")));
+        }
+    }
+    if let Some((_, first)) = no_dns.first() {
+        err.write_all(&lines).map_err(|error| Failure::io("the output", &error))?;
+        let which: Vec<String> = no_dns.iter().map(|(network, failure)| format!("{network}: {}", failure.message)).collect();
+        let forget = if how == machines::How::Forget { " --forget" } else { "" };
+        return Err(Failure::new(first.exit, NO_DNS, format!("the servers that stay know that {name} is out, and the DNS host did not take the new records ({}). The name still leads visitors to {name}, so it was not stopped. Next: azproxy remove {name}{forget}{words}   (the same command again, until it ends with 0)", which.join("; "))));
     }
     let removed = machines::remove(&ssh, &home, name, how, env.now)?;
+    note_leaving(&home, name, &[])?;
     if json {
         err.write_all(&lines).map_err(|error| Failure::io("the output", &error))?;
         let mut value = removed.to_json();
@@ -1223,6 +1256,46 @@ fn remove_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool,
         say(out, &acme_key_left(name, "azproxy cert HOST --acme --new-account"))?;
     }
     Ok(status)
+}
+
+/// The code of a change of a network that every server heard of, and the DNS host did not take.
+#[cfg(feature = "install")]
+static NO_DNS: &str = "network-dns";
+
+/// The networks that `name` is in: by the files here, by the list that was signed last, and by the note of a removal that did not end. A list
+/// that could not be signed after the server was taken out still names it, and the servers that stay go by that list. A list that is damaged
+/// counts as one that names it: signing a new one says what is wrong with it.
+#[cfg(feature = "install")]
+fn still_in(home: &Home, name: &str) -> Vec<String> {
+    let mut networks = machines::networks_of(home, name);
+    let known = home.network_names();
+    let left = std::fs::read_to_string(leaving_file(home, name)).unwrap_or_default();
+    networks.extend(left.lines().filter(|network| known.iter().any(|one| one == network)).map(str::to_string));
+    for network in known {
+        if crate::proxylist::saved(home, &network).map_or(true, |list| list.is_some_and(|list| list.members.iter().any(|member| member.name == name))) {
+            networks.push(network);
+        }
+    }
+    networks.sort();
+    networks.dedup();
+    networks
+}
+
+#[cfg(feature = "install")]
+fn leaving_file(home: &Home, name: &str) -> PathBuf {
+    home.dir().join("leaving").join(format!("{name}.txt"))
+}
+
+/// Writes down which networks the server `name` is leaving, so that the same command said again does all of it; without networks the note goes.
+#[cfg(feature = "install")]
+fn note_leaving(home: &Home, name: &str, networks: &[String]) -> Result<(), Failure> {
+    let file = leaving_file(home, name);
+    if networks.is_empty() {
+        let _ = std::fs::remove_file(&file);
+        return Ok(());
+    }
+    azdrive_cli::tools::perm::make_private_dir(&home.dir().join("leaving"))?;
+    azdrive_cli::tools::perm::write_file(&file, format!("{}\n", networks.join("\n")).as_bytes(), 0o600, true)
 }
 
 /// The line for a server that left a network or was removed without `--uninstall` while the owner's computer has an ACME account: the
@@ -1660,7 +1733,7 @@ fn network_changed(home: &Home, ssh: &dyn azworkspace_core::ssh::SshTransport, e
         crate::steer::write_records(&transport, cloudflare_endpoints(env), token, name, wanted).map(|wrote| wrote.line())
     };
     let writer: Option<crate::steer::Writer<'_>> = if token.is_some() { Some(&mut write) } else { None };
-    crate::steer::after_change(home, network, list, dns, writer, out)?;
+    crate::steer::after_change(home, network, list, dns, writer, out).map_err(|failure| if token.is_some() { Failure::new(failure.exit, NO_DNS, failure.message) } else { failure })?;
     Ok(if published.is_some_and(|done| !done.failed.is_empty()) { exit::TRY_LATER } else { exit::OK })
 }
 
@@ -2048,11 +2121,18 @@ struct Sent {
 /// `gone` is the version that everybody saw until now, when it is known.
 #[allow(clippy::too_many_arguments)]
 fn send_rollout(parsed: &Parsed, env: &Env, aims: &[Aim], home: &Home, host: &str, new: [u8; 32], old: Option<[u8; 32]>, gone: Option<[u8; 32]>, percent: u8, out: &mut dyn Write, err: &mut dyn Write) -> Result<Sent, Failure> {
-    let (status, done) = send_records_done(parsed, env, aims, home, &[Body::Rollout { host: host.to_string(), new, old, percent }], false, out, err)?;
+    let bodies = [Body::Rollout { host: host.to_string(), new, old, percent }];
+    let dated = dated_for(home, &bodies, env.now);
+    let sent = send_records_done(parsed, env, aims, home, &bodies, false, out, err);
     let told = match parsed.value("network") {
-        Some(network) if parsed.value("out").is_none() && !done.is_empty() => tell_network(env, home, &crate::released::Release { network: network.to_string(), host: host.to_string(), new, old: old.or(gone), percent, issued: env.now }, &done, err),
+        Some(network) if parsed.value("out").is_none() && sent.as_ref().is_ok_and(|(_, done)| !done.is_empty()) => {
+            let done = sent.as_ref().map(|(_, done)| done.clone()).unwrap_or_default();
+            tell_network(env, home, &crate::released::Release { network: network.to_string(), host: host.to_string(), new, old: old.or(gone), percent, issued: dated }, &done, err)
+        }
         _ => None,
     };
+    note_dated(home, host, dated);
+    let (status, done) = sent?;
     Ok(Sent { status, done, told })
 }
 
@@ -2112,6 +2192,30 @@ fn send_records(parsed: &Parsed, env: &Env, aim: &Aim, home: &Home, bodies: Vec<
 }
 
 /// [`send_records`] with the file of `--out` given.
+/// The time that records with these bodies get: a rollout comes after the release that this computer signed last for its site.
+#[cfg(feature = "install")]
+fn dated_for(home: &Home, bodies: &[Body], now: u64) -> u64 {
+    let hosts = bodies.iter().filter_map(|body| match body {
+        Body::Rollout { host, .. } => Some(host),
+        _ => None,
+    });
+    hosts.map(|host| crate::released::after_last(home, host, now)).max().unwrap_or(now)
+}
+
+#[cfg(not(feature = "install"))]
+fn dated_for(_home: &Home, _bodies: &[Body], now: u64) -> u64 {
+    now
+}
+
+/// The next order about `host` comes after this one, whatever the clock says then.
+#[cfg(feature = "install")]
+fn note_dated(home: &Home, host: &str, dated: u64) {
+    crate::released::note_order(home, host, dated);
+}
+
+#[cfg(not(feature = "install"))]
+fn note_dated(_home: &Home, _host: &str, _dated: u64) {}
+
 #[allow(clippy::too_many_arguments)]
 fn send_records_to(out_file: Option<&str>, env: &Env, aim: &Aim, home: &Home, bodies: Vec<Body>, restart: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let held = home.control_keys(false)?;
@@ -2119,7 +2223,8 @@ fn send_records_to(out_file: Option<&str>, env: &Env, aim: &Aim, home: &Home, bo
         let _ = writeln!(err, "azproxy: {note}");
     }
     let count = bodies.len();
-    let bundle = issue::issue_valid(&held.keys, &aim.fingerprint, &home.issued_file(&aim.fingerprint), bodies, env.now, aim.valid_days, &mut azul_crypto::rng::OsRng)?;
+    let dated = dated_for(home, &bodies, env.now);
+    let bundle = issue::issue_valid(&held.keys, &aim.fingerprint, &home.issued_file(&aim.fingerprint), bodies, dated, aim.valid_days, &mut azul_crypto::rng::OsRng)?;
     if let Some(days) = aim.valid_days {
         say(out, &format!("the records end {days} day{} from now: a proxy of this version applies them until then and refuses them after; a proxy of an older version refuses a record that has an end (record-malformed)\n", if days == 1 { "" } else { "s" }))?;
     }
@@ -2454,7 +2559,7 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
     let status = sent.status;
     if status != exit::OK && parsed.value("out").is_none() {
         let version = new_number.map_or_else(String::new, |number| format!(" --version {number}"));
-        return not_everywhere(&host, &format!("azproxy deploy --percent {percent} --site {host}{version}"), parsed, &sent, out).map(|()| status);
+        return not_everywhere(&host, &format!("azproxy deploy --percent {percent} --site {host}{version}"), parsed, &home, &sent, out).map(|()| status);
     }
     if parsed.value("out").is_none() {
         let version = |number: Option<u64>| number.map_or_else(|| "the other version".to_string(), |number| format!("v{number}"));
@@ -2476,16 +2581,34 @@ fn roll_out(parsed: &Parsed, env: &Env, percent: u8, out: &mut dyn Write, err: &
     Ok(status)
 }
 
+/// The first azproxy that asks the others for the releases of the owner.
+static HEARS_SINCE: (u32, u32) = (0, 3);
+
+/// The servers of `network` that did not take an order (they are not in `done`) and run an azproxy, by the record of this computer, that does
+/// not hear of it from the others.
+fn too_old_to_hear(home: &Home, network: Option<&str>, done: &[String]) -> Vec<(String, String)> {
+    let members = network.and_then(|network| home.network(network).ok()).map(|network| network.members).unwrap_or_default();
+    let old = |version: &str| {
+        let mut numbers = version.trim_start_matches(|c: char| !c.is_ascii_digit()).split(['.', '-', '+']).map(|part| part.parse::<u32>().ok());
+        matches!((numbers.next().flatten(), numbers.next().flatten()), (Some(major), Some(minor)) if (major, minor) < HEARS_SINCE)
+    };
+    let missing = members.into_iter().filter(|name| !done.contains(name));
+    missing.filter_map(|name| home.record(&name).ok().map(|record| (name, record.version))).filter(|(_, version)| old(version)).collect()
+}
+
 /// What is said when a rollout or a rollback did not reach every server. The sentence of one that did (`everybody is back on v3`) would be
 /// read in the middle of an incident, while the servers that refused still show the version that has to go. `again` is the command for one
 /// of them: the same command for the whole network is refused from now on, because its servers do not agree.
-fn not_everywhere(host: &str, again: &str, parsed: &Parsed, sent: &Sent, out: &mut dyn Write) -> Result<(), Failure> {
+fn not_everywhere(host: &str, again: &str, parsed: &Parsed, home: &Home, sent: &Sent, out: &mut dyn Write) -> Result<(), Failure> {
     if !sent.done.is_empty() {
         say(out, &format!("{host}: done on {}\n", sent.done.join(", ")))?;
     }
     say(out, &format!("{host}: not done on every server. The ones named above show what they showed before\n"))?;
     if let Some(sure) = sent.told {
         say(out, &format!("{host}: a server that was not reached takes it from the others when it is there again{}\n", if sure { "" } else { ", unless it shows a newer version" }))?;
+        for (name, version) in too_old_to_hear(home, parsed.value("network"), &sent.done) {
+            say(out, &format!("{host}: not {name}: its azproxy {version} does not ask the others. Say it to {name} again when it is there, or update it\n"))?;
+        }
     }
     if parsed.value("network").is_some() {
         next_line(out, &format!("{again} --proxy NAME   (once for each server named above)"))
@@ -2511,7 +2634,7 @@ fn rollback_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut d
     let sent = send_rollout(parsed, env, &aims, &home, &host, new, Some(old), None, 0, out, err)?;
     let status = sent.status;
     if status != exit::OK && parsed.value("out").is_none() {
-        return not_everywhere(&host, &format!("azproxy rollback --site {host}"), parsed, &sent, out).map(|()| status);
+        return not_everywhere(&host, &format!("azproxy rollback --site {host}"), parsed, &home, &sent, out).map(|()| status);
     }
     if parsed.value("out").is_none() {
         say(out, &format!("{}\n", back.words(&host)))?;

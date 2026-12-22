@@ -218,7 +218,16 @@ mod remote_pages {
         if old_root == Some(new) {
             return Err(Failure::usage("the new and the old build are the same"));
         }
-        send(home, ssh, network, &[Body::Rollout { host, new, old: old_root, percent }], now, rng)
+        let dated = crate::released::after_last(home, &host, now);
+        let report = send(home, ssh, network, &[Body::Rollout { host: host.clone(), new, old: old_root, percent }], dated, rng)?;
+        // The servers that took it tell one that was off, as after `azproxy deploy --network`. That one of them cannot does not undo the rollout.
+        let done: Vec<String> = report.proxies.iter().filter(|proxy| proxy.ok).map(|proxy| proxy.name.clone()).collect();
+        if !done.is_empty() {
+            let release = crate::released::Release { network: network.to_string(), host: host.clone(), new, old: old_root, percent, issued: dated };
+            let _ = crate::released::tell(ssh, home, &release, &done, now, rng, &mut Vec::new());
+        }
+        crate::released::note_order(home, &host, dated);
+        Ok(report)
     }
 }
 
