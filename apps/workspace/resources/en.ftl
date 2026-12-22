@@ -1588,6 +1588,7 @@ azworkspace-upgrade-no-install = Could not determine which mail server version i
 azworkspace-upgrade-same = The mail server already runs { $version }.
 azworkspace-upgrade-unhealthy = The mail server does not work right now. Fix that before you upgrade.
 azworkspace-upgrade-nothing-to-continue = No upgrade is waiting.
+azworkspace-upgrade-going-back = Somebody went back to the old version in the meantime. Look at the server again.
 azworkspace-upgrade-marker-unreadable = The note about the unfinished upgrade cannot be read.
 azworkspace-upgrade-interrupted = The way back was interrupted.
 azworkspace-upgrade-by-user = You went back

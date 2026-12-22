@@ -471,6 +471,11 @@ if [ "$SAID" != held ]; then
   echo 'AZ-ERROR=lock' >&2
   exit 36
 fi
+# while this script waited, another computer may have ended the upgrade
+if ! $SUDO test -f "$STATE"; then echo 'AZ-ERROR=no-marker' >&2; exit 37; fi
+"#;
+/// The steps forward stop when somebody went back in the meantime.
+const ONWARD: &str = r#"if $SUDO grep -q '^ROLLBACK=1' "$STATE"; then echo 'AZ-ERROR=going-back' >&2; exit 37; fi
 "#;
 /// How long a script waits for another one of the upgrade, in seconds.
 const LOCK_SECONDS: &str = "60";
@@ -554,7 +559,7 @@ may_replace() {
 
 const STOP: &str = r#"# azlin-upgrade:stop
 @@PRELUDE@@STATE=@@STATE@@
-@@LOCK@@@@LOOKS@@@@HELPERS@@hold_again
+@@LOCK@@@@ONWARD@@@@LOOKS@@@@HELPERS@@hold_again
 $SUDO systemctl stop stalwart.service >/dev/null 2>&1 || true
 wait_until_down
 @@BASELINE_AGAIN@@$SUDO sed -i 's/^STAGE=.*/STAGE=stopped/' "$STATE"
@@ -563,7 +568,7 @@ echo 'AZ-STATE=changed'
 
 const BACKUP: &str = r#"# azlin-upgrade:backup
 @@PRELUDE@@STATE=@@STATE@@
-@@LOCK@@@@LOOKS@@@@HELPERS@@FROM=@@FROM@@
+@@LOCK@@@@ONWARD@@@@LOOKS@@@@HELPERS@@FROM=@@FROM@@
 B=@@ROOT@@/$FROM
 # a copy counts only when the server was stopped all the time
 if ! is_down; then echo 'AZ-ERROR=not-held' >&2; exit 25; fi
@@ -574,9 +579,12 @@ if $SUDO test -e "$B"; then $SUDO mv "$B" "$B-$(date +%s)"; fi
 # a copy that was not finished is thrown away: it is not a backup
 $SUDO rm -rf "$B.partial"
 $SUDO mkdir -p "$B.partial"
-$SUDO cp -a /var/lib/stalwart "$B.partial/var-lib-stalwart"
-$SUDO cp -a /etc/stalwart "$B.partial/etc-stalwart"
-$SUDO cp -a /etc/systemd/system/stalwart.service "$B.partial/stalwart.service"
+if ! { $SUDO cp -a /var/lib/stalwart "$B.partial/var-lib-stalwart" && $SUDO cp -a /etc/stalwart "$B.partial/etc-stalwart" && $SUDO cp -a /etc/systemd/system/stalwart.service "$B.partial/stalwart.service"; }; then
+  # it may have filled the disk, and the way back needs room for its lines in the marker
+  $SUDO rm -rf "$B.partial"
+  echo 'AZ-ERROR=backup-count' >&2
+  exit 33
+fi
 WANT=$($SUDO find /var/lib/stalwart /etc/stalwart | wc -l)
 GOT=$($SUDO find "$B.partial/var-lib-stalwart" "$B.partial/etc-stalwart" | wc -l)
 if [ "$WANT" != "$GOT" ]; then echo 'AZ-ERROR=backup-count' >&2; exit 33; fi
@@ -600,7 +608,7 @@ echo 'AZ-STATE=changed'
 
 const START: &str = r#"# azlin-upgrade:start
 @@PRELUDE@@STATE=@@STATE@@
-@@LOCK@@@@LOOKS@@@@HELPERS@@hold_again
+@@LOCK@@@@ONWARD@@@@LOOKS@@@@HELPERS@@hold_again
 # the marker says "started" BEFORE the new server runs: from here its data may be changed
 $SUDO sed -i 's/^STAGE=.*/STAGE=started/' "$STATE"
 $SUDO systemctl daemon-reload
@@ -624,7 +632,6 @@ B=@@ROOT@@/$FROM
 @@LOCK@@@@LOOKS@@@@HELPERS@@old_answers() {
   ! is_down && [ "$(curl -s -o /dev/null --max-time 10 -w '%{http_code}' http://127.0.0.1:8080/healthz/ready 2>/dev/null || true)" = 200 ]
 }
-if ! $SUDO test -f "$STATE"; then echo 'AZ-ERROR=no-marker' >&2; exit 37; fi
 STARTED=$($SUDO sed -n 's/^STARTED=//p' "$STATE" | head -1)
 FAILED=@@ROOT@@/failed-$TO-$STARTED
 # everything that can be refused is refused here, before the marker, the server or a file is touched
@@ -661,7 +668,9 @@ if [ "$RESTORE" = 1 ]; then
     if [ "$FREE" -lt "$NEED" ]; then echo "AZ-ERROR=no-room:$((NEED / 1024)):$((FREE / 1024))" >&2; exit 39; fi
   fi
 fi
-$SUDO sed -i '/^ROLLBACK=/d' "$STATE"
+# a copy that was not finished is no backup, and it may be what fills the disk; without room for the marker nothing is begun
+$SUDO rm -rf "$B.partial"
+if ! $SUDO sed -i '/^ROLLBACK=/d' "$STATE"; then echo 'AZ-ERROR=no-room:1:0' >&2; exit 39; fi
 printf 'ROLLBACK=1\n' | $SUDO tee -a "$STATE" >/dev/null
 if [ -z "$D" ]; then printf 'RESTORE=%s\n' "$RESTORE" | $SUDO tee -a "$STATE" >/dev/null; fi
 $SUDO systemctl stop stalwart.service >/dev/null 2>&1 || true
@@ -712,7 +721,7 @@ impl<'a> Upgrade<'a> {
 
     fn script(template: &str, values: &[(&str, &str)]) -> String {
         // the parts first: they hold places of their own
-        let mut all = vec![("PRELUDE", PRELUDE), ("LOCK", LOCK), ("LOOKS", LOOKS), ("HELPERS", HELPERS), ("LOCK_SECONDS", LOCK_SECONDS), ("ROOM_KB", "65536"), ("STATE", MARKER_FILE), ("ROOT", BACKUP_ROOT)];
+        let mut all = vec![("PRELUDE", PRELUDE), ("LOCK", LOCK), ("ONWARD", ONWARD), ("LOOKS", LOOKS), ("HELPERS", HELPERS), ("LOCK_SECONDS", LOCK_SECONDS), ("ROOM_KB", "65536"), ("STATE", MARKER_FILE), ("ROOT", BACKUP_ROOT)];
         all.extend_from_slice(values);
         fill(template, &all)
     }
@@ -754,6 +763,7 @@ impl<'a> Upgrade<'a> {
             "busy" => Words::new("azworkspace-upgrade-busy-server"),
             "lock" => Words::new("azworkspace-upgrade-lock"),
             "no-marker" => Words::new("azworkspace-upgrade-nothing-to-continue"),
+            "going-back" => Words::new("azworkspace-upgrade-going-back"),
             "place" => Words::new("azworkspace-upgrade-place").arg("what", rest),
             "no-room" => {
                 let (need, free) = rest.split_once(':').unwrap_or(("?", "?"));

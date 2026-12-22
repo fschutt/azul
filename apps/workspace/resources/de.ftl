@@ -1588,6 +1588,7 @@ azworkspace-upgrade-no-install = Die laufende Version des Mailservers ließ sich
 azworkspace-upgrade-same = Der Mailserver läuft schon mit { $version }.
 azworkspace-upgrade-unhealthy = Der Mailserver arbeitet gerade nicht richtig. Das vor dem Upgrade beheben.
 azworkspace-upgrade-nothing-to-continue = Es wartet kein Upgrade.
+azworkspace-upgrade-going-back = Inzwischen ist jemand zur alten Version zurückgegangen. Sehen Sie sich den Server noch einmal an.
 azworkspace-upgrade-marker-unreadable = Die Notiz über das unfertige Upgrade kann nicht gelesen werden.
 azworkspace-upgrade-interrupted = Der Weg zurück wurde unterbrochen.
 azworkspace-upgrade-by-user = Von Hand zurückgegangen

@@ -363,6 +363,42 @@ fn a_way_back_that_cannot_work_is_refused_before_anything_is_touched() {
 }
 
 #[test]
+fn a_step_forward_stops_when_another_computer_went_back() {
+    let steps = || [("stop", Upgrade::script(STOP, &[("BASELINE_AGAIN", "")])), ("backup", backup()), ("start", Upgrade::script(START, &[]))];
+    for (step, script) in steps() {
+        // the way back ended: the marker is gone and the old server runs
+        let bed = Bed::new();
+        let ran = bed.run(&script);
+        assert!(ran.code == 37 && ran.said.contains("AZ-ERROR=no-marker"), "{step}: {}", ran.said);
+        // it was begun and is looked at right now
+        bed.marker("backed-up", "ROLLBACK=1\n");
+        let before = bed.marker_text();
+        let ran = bed.run(&script);
+        assert!(ran.code == 37 && ran.said.contains("AZ-ERROR=going-back"), "{step}: {}", ran.said);
+        assert_eq!((bed.marker_text(), fs::read_to_string(bed.at("service")).unwrap()), (before, "active\n".to_string()), "{step} left the old server alone");
+        assert!(bed.starts().is_empty() && !bed.at("backups").join(OLD).exists(), "{step}");
+    }
+}
+
+#[test]
+fn a_copy_that_could_not_be_finished_leaves_the_room_it_took() {
+    let bed = Bed::new();
+    bed.marker("held", "");
+    bed.ok(&Upgrade::script(STOP, &[("BASELINE_AGAIN", "")]));
+    // the disk is full in the middle of the copy
+    program(&bed.at("bin/cp"), "#!/bin/sh\nfor T; do :; done; mkdir -p \"$T\"; echo half > \"$T/a\"; echo 'No space left on device' >&2; exit 1\n");
+    let ran = bed.run(&backup());
+    assert!(ran.code == 33 && ran.said.contains("AZ-ERROR=backup-count"), "{}", ran.said);
+    assert!(!bed.at("backups").join(format!("{OLD}.partial")).exists());
+    // one an older app or a cut connection left behind goes with the way back, and the old server runs again
+    fs::create_dir_all(bed.at("backups").join(format!("{OLD}.partial"))).unwrap();
+    bed.ok(&rollback("0"));
+    assert!(!bed.at("backups").join(format!("{OLD}.partial")).exists());
+    assert_eq!((bed.linked(), bed.mail()), (OLD.to_string(), "a=old b=old c=old".to_string()));
+    assert_eq!(bed.starts(), [format!("start {OLD} oldoldold")]);
+}
+
+#[test]
 fn a_copy_that_was_deleted_after_it_was_put_back_is_not_missed() {
     let bed = Bed::copied();
     bed.link(NEW);
