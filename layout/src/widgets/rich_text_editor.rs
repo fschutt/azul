@@ -1832,25 +1832,6 @@ impl RichTextEditorState {
         self.document = new_document();
     }
 
-    /// Takes over what `on_change` hands back, when it is about this document; `false`, having changed nothing, when it is about another one.
-    ///
-    /// An app that shows one of several documents hears of a change with the state alone: after a switch the last one may still be about the document before.
-    ///
-    /// # Arguments
-    ///
-    /// * `newer` - Newer parameter (`RichTextEditorState`, passed as `RichTextEditorState`).
-    ///
-    /// # Returns
-    ///
-    /// `true` if `adopt` took the state over, or `false` otherwise.
-    pub fn adopt(&mut self, newer: Self) -> bool {
-        let is_same = newer.document == self.document;
-        if is_same {
-            *self = newer;
-        }
-        is_same
-    }
-
     /// Replaces the live editor's document as a single undoable step and returns `Update::RefreshDom`.
     ///
     /// # Arguments
@@ -2580,8 +2561,11 @@ impl RichTextEditorState {
             if !self.goes_on_at_the_caret(caret_in(info, shown), block, &old, new) {
                 self.history.break_group();
             }
+            // What was taken away is a step of its own: a paragraph written and then deleted is there again
+            // after one undo.
             let (prefix, suffix) = crate::widgets::rich_text::doc::text_diff(&old, new);
-            self.history.record_typing(&self.doc, block, &new[prefix..new.len() - suffix], old.len() - prefix - suffix);
+            let group = if new.len() == prefix + suffix { RichEditGroup::Deleting(block) } else { RichEditGroup::Typing(block) };
+            self.history.record(&self.doc, group);
             let (typing_formats, typing_font) = match &typing {
                 Some((formats, font)) => (Some(*formats), Some(font.clone())),
                 None => (None, None),

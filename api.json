@@ -143848,12 +143848,6 @@
                                     "doc": [
                                         "The group of the newest step (typing into one block merges)."
                                     ]
-                                },
-                                "typed": {
-                                    "type": "usize",
-                                    "doc": [
-                                        "How many bytes were typed since the newest step began."
-                                    ]
                                 }
                             }
                         ],
@@ -144249,33 +144243,6 @@
                                     }
                                 ],
                                 "fn_body": "object.set_doc(doc)"
-                            },
-                            "adopt": {
-                                "doc": [
-                                    "Takes over what `on_change` hands back, when it is about this document; `false`, having changed nothing, when it is about another one.",
-                                    "",
-                                    "An app that shows one of several documents hears of a change with the state alone: after a switch the last one may still be about the document before."
-                                ],
-                                "fn_args": [
-                                    {
-                                        "self": "refmut"
-                                    },
-                                    {
-                                        "newer": "RichTextEditorState"
-                                    }
-                                ],
-                                "arg_docs": {
-                                    "newer": [
-                                        "Newer parameter (`RichTextEditorState`, passed as `RichTextEditorState`)."
-                                    ]
-                                },
-                                "returns": {
-                                    "type": "bool",
-                                    "doc": [
-                                        "`true` if `adopt` took the state over, or `false` otherwise."
-                                    ]
-                                },
-                                "fn_body": "object.adopt(newer)"
                             },
                             "replace_doc": {
                                 "doc": [
