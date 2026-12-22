@@ -9495,6 +9495,8 @@ pub fn get_scrollbar_style_with(
         }
     }
     let mut result = result;
+    // Who says the colour of which part: the ends of a bar and its corner go with the track (below).
+    let (mut track_is_the_apps, mut ends_say_theirs, mut corner_says_its) = (false, false, false);
 
     // Step 2: Check individual scrollbar part backgrounds. A part is a
     // background layer, so `system:<slot>` arrives as a `SystemColor` layer
@@ -9510,6 +9512,7 @@ pub fn get_scrollbar_style_with(
         .and_then(|v| v.get_property())
     {
         result.track_color = part_color(track);
+        track_is_the_apps = true;
     }
     if let Some(thumb) = styled_dom
         .css_property_cache
@@ -9526,6 +9529,7 @@ pub fn get_scrollbar_style_with(
         .and_then(|v| v.get_property())
     {
         result.button_color = part_color(button);
+        ends_say_theirs = true;
     }
     if let Some(corner) = styled_dom
         .css_property_cache
@@ -9534,6 +9538,7 @@ pub fn get_scrollbar_style_with(
         .and_then(|v| v.get_property())
     {
         result.corner_color = part_color(corner);
+        corner_says_its = true;
     }
 
     // Step 3: Check for scrollbar-width (overrides width only, not overlay)
@@ -9568,7 +9573,18 @@ pub fn get_scrollbar_style_with(
             StyleScrollbarColor::Custom(custom) => {
                 result.thumb_color = custom.thumb;
                 result.track_color = custom.track;
+                track_is_the_apps = true;
             }
+        }
+    }
+    // The square ends and the corner are the track's furniture, here as where the system gives its colours: with
+    // the system's light track left on them, a dark bar had a white square at both ends.
+    if track_is_the_apps {
+        if !ends_say_theirs && result.button_color.a > 0 {
+            result.button_color = result.track_color;
+        }
+        if !corner_says_its && result.corner_color.a > 0 {
+            result.corner_color = result.track_color;
         }
     }
 
