@@ -7,7 +7,8 @@
 //!
 //! A workflow job runs in a place: a checkout of azci's own below `places` of its folder, at exactly the commit of the run. Before a job
 //! everything goes that is not a file of the commit, but for the folders that a build tool marks as a cache (`CACHEDIR.TAG`, as cargo does for
-//! `target`). So the next commit compiles what it changed. A place holds one job at a time. `env: AZCI_PLACE: NAME` of a job names the place;
+//! `target`). So the next commit compiles what it changed. When those folders grow over `AZCI_PLACE_MAX_MB` (a quarter of the disk when it is not
+//! set), they are removed before the next job, and the compile cache fills them again. A place holds one job at a time. `env: AZCI_PLACE: NAME` of a job names the place;
 //! jobs of one name take turns and share its build folders, jobs of two names run side by side.
 //!
 //! The steps get the short list of variables that native steps get, and never one that looks like a secret.
@@ -170,13 +171,13 @@ impl Place {
             }
         };
         let dir = folder.join(name);
-        prepare(&dir, from, sha, say).map_err(|why| format!("the place {}: {why}", dir.display()))?;
+        prepare(&dir, from, sha, most_kept(root), say).map_err(|why| format!("the place {}: {why}", dir.display()))?;
         Ok(Place { dir, _held: held })
     }
 }
 
 /// Makes `dir` the checkout of `sha`. The objects are read from the repository at `from`, so a new commit costs no copy of the history.
-fn prepare(dir: &Path, from: &Path, sha: &str, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+fn prepare(dir: &Path, from: &Path, sha: &str, most_kept: u64, say: &mut dyn FnMut(&str)) -> Result<(), String> {
     let common = PathBuf::from(git_line(from, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?);
     if fs::symlink_metadata(dir.join(".git")).is_err() {
         private::make_folder(dir).map_err(|e| e.to_string())?;
@@ -202,13 +203,53 @@ fn prepare(dir: &Path, from: &Path, sha: &str, say: &mut dyn FnMut(&str)) -> Res
         git(dir, &["remote", "add", "origin", &url])?;
     }
     git(dir, &["checkout", "-q", "--force", "--detach", sha])?;
-    let kept = sweep(dir)?;
+    let mut kept = sweep(dir)?;
+    let bytes: u64 = kept.iter().map(|name| bytes_of(&dir.join(name))).sum();
+    if bytes > most_kept {
+        say(&format!("the build folders of this place have {}, over the {} that they may have: they are made anew", crate::textfmt::size(bytes), crate::textfmt::size(most_kept)));
+        for name in std::mem::take(&mut kept) {
+            fs::remove_dir_all(dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
+        }
+    }
     if head_of(dir)? != sha {
         return Err(format!("it is not at {sha}"));
     }
     let kept = if kept.is_empty() { "nothing is kept from the job before".to_string() } else { format!("kept from the jobs before: {}", kept.join(", ")) };
     say(&format!("{} is at {}; {kept}", dir.display(), crate::textfmt::id8(sha)));
     Ok(())
+}
+
+/// How much the build folders of one place may hold: `AZCI_PLACE_MAX_MB`, else a quarter of the disk.
+fn most_kept(root: &Path) -> u64 {
+    let named = std::env::var("AZCI_PLACE_MAX_MB").ok().and_then(|text| text.trim().parse::<u64>().ok());
+    named.map(|mb| mb.saturating_mul(1 << 20)).or_else(|| system::disk_kb(root).map(|(total, _)| total.saturating_mul(1024) / 4)).unwrap_or(u64::MAX)
+}
+
+/// The bytes that a folder takes on the disk. A file with two names (cargo links its results) counts once, and a link is not followed.
+fn bytes_of(folder: &Path) -> u64 {
+    let (mut sum, mut seen, mut todo) = (0u64, std::collections::HashSet::new(), vec![folder.to_path_buf()]);
+    while let Some(at) = todo.pop() {
+        for entry in fs::read_dir(&at).into_iter().flatten().flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                todo.push(entry.path());
+            } else if counts_once(&meta, &mut seen) {
+                sum = sum.saturating_add(meta.len());
+            }
+        }
+    }
+    sum
+}
+
+#[cfg(unix)]
+fn counts_once(meta: &fs::Metadata, seen: &mut std::collections::HashSet<u64>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.nlink() < 2 || seen.insert(meta.ino())
+}
+
+#[cfg(not(unix))]
+fn counts_once(_meta: &fs::Metadata, _seen: &mut std::collections::HashSet<u64>) -> bool {
+    true
 }
 
 /// Removes everything that is not a file of the commit, and leaves the folders that a build tool marked as its cache. The names of those.

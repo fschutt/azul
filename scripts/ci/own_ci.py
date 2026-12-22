@@ -213,6 +213,16 @@ def links_azul(crates, unit):
     return "azul-dll" in names and "azul-dll" not in unit.packages
 
 
+def drop_test_programs(target, since):
+    """Removes the large test programs that were linked since then: a hundred of them fill a disk, and each is linked anew when its crate changes."""
+    for profile in ("debug", "release", "e2e-dll"):
+        deps = target / profile / "deps"
+        for path in deps.iterdir() if deps.is_dir() else ():
+            facts = path.lstat()
+            if not path.suffix and path.is_file() and not path.is_symlink() and facts.st_size > 20 << 20 and facts.st_mtime >= since and os.access(path, os.X_OK):
+                path.unlink()
+
+
 def judge(unit, code, output, known):
     """What a finished command says: the reason why it is red (empty: green), and the known red tests in it."""
     passed = sum(int(one) for one, _, _ in RESULT.findall(output))
@@ -343,7 +353,7 @@ def tests(options):
             continue
         print(f"\n== {at} of {len(chosen)}: cargo test {unit.name}", flush=True)
         memory.pop(unit.name, None)
-        start = time.monotonic()
+        start, started = time.monotonic(), time.time()
         code, output = run(["cargo", "test", "--locked", *(["-j", str(options.jobs)] if options.jobs else []), "--no-fail-fast", *unit.words], env=environment,
                            quiet={name.partition("::")[2] for name in known if name.partition("::")[0] in unit.packages})
         why, old = judge(unit, code, output, known)
@@ -353,6 +363,7 @@ def tests(options):
         else:
             rows.append((unit.name, "ok", spent + (f", {len(old)} known red" if old else "")))
             memory[unit.name] = {"print": mark, "commit": head}
+        drop_test_programs(folder.parent, started)
         # after each one: a run that is stopped keeps what it has found out
         fresh = memory_file.with_suffix(".new")
         fresh.write_text(json.dumps(memory, indent=1))

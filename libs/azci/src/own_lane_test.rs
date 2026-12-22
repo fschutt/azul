@@ -256,3 +256,22 @@ fn the_compilers_of_a_job_go_through_the_cache_and_say_so_in_a_log_of_the_job() 
     assert_eq!(value("RUSTC_WRAPPER"), std::env::current_exe().unwrap().to_str());
     assert_eq!((value("AZCI_CACHE_PRIMARY"), value("AZCI_CACHE_LOG")), (Some("1"), log.to_str()));
 }
+
+#[test]
+fn build_folders_over_their_limit_are_made_anew_and_a_file_with_two_names_counts_once() {
+    let base = folder("limit");
+    let repo = repository(&base);
+    let sha = head_of(&repo).unwrap();
+    let place = take(&base, &repo, &sha).unwrap();
+    let target = place.dir.join("target");
+    fs::create_dir_all(target.join("debug")).unwrap();
+    fs::write(target.join("CACHEDIR.TAG"), "x").unwrap();
+    fs::write(target.join("debug/lib"), vec![0u8; 1000]).unwrap();
+    fs::hard_link(target.join("debug/lib"), target.join("debug/again")).unwrap();
+    assert_eq!(bytes_of(&target), 1001);
+    let mut said = Vec::new();
+    prepare(&place.dir, &repo, &sha, 1001, &mut |line| said.push(line.to_string())).unwrap();
+    assert!(target.join("debug/lib").is_file() && said.last().unwrap().contains("target"), "{said:?}");
+    prepare(&place.dir, &repo, &sha, 1000, &mut |line| said.push(line.to_string())).unwrap();
+    assert!(!target.exists() && place.dir.join("src/one").is_file(), "{said:?}");
+}
