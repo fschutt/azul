@@ -72,7 +72,7 @@ use crate::{
         scroll_state::{AnimatedScrollState, ScrollManager},
         selection::ClipboardContent,
         text_input::{PendingTextEdit, TextInputManager},
-        undo_redo::{UndoRedoManager, UndoableOperation},
+        undo_redo::UndoRedoManager,
         virtual_view::VirtualViewManager,
     },
     text3::cache::TextShapingCache as TextLayoutCache,
@@ -3883,7 +3883,7 @@ impl CallbackInfo {
     ///
     /// `OptionPendingTextEdit::Some(PendingTextEdit)` when available, or `OptionPendingTextEdit::None` if absent.
     #[must_use]
-    pub const fn get_text_changeset(&self) -> Option<&PendingTextEdit> {
+    pub fn get_text_changeset(&self) -> Option<&PendingTextEdit> {
         self.get_layout_window()
             .text_input_manager
             .get_pending_changeset()
@@ -8617,34 +8617,6 @@ impl CallbackInfo {
             .map(DeleteResult::from)
     }
 
-    /// Returns the pending `UndoableOperation` that would be undone on `node_id`, or `None`.
-    ///
-    /// # Arguments
-    ///
-    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
-    ///
-    /// # Returns
-    ///
-    /// `OptionUndoableOperation::Some(UndoableOperation)` when available, or `OptionUndoableOperation::None` if absent.
-    #[must_use]
-    pub fn inspect_undo_operation(&self, node_id: NodeId) -> Option<&UndoableOperation> {
-        self.get_undo_redo_manager().peek_undo(node_id)
-    }
-
-    /// Returns the pending `UndoableOperation` that would be re-applied by a redo on `node_id`.
-    ///
-    /// # Arguments
-    ///
-    /// * `node_id` - Node identifier within the target DOM (for example `NodeId::ZERO`).
-    ///
-    /// # Returns
-    ///
-    /// `OptionUndoableOperation::Some(UndoableOperation)` when available, or `OptionUndoableOperation::None` if absent.
-    #[must_use]
-    pub fn inspect_redo_operation(&self, node_id: NodeId) -> Option<&UndoableOperation> {
-        self.get_undo_redo_manager().peek_redo(node_id)
-    }
-
     /// Check if undo is available for a specific node
     ///
     /// Returns true if there is at least one undoable operation in the stack.
@@ -8658,9 +8630,7 @@ impl CallbackInfo {
     /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn can_undo(&self, node_id: NodeId) -> bool {
-        self.get_undo_redo_manager()
-            .get_stack(node_id)
-            .is_some_and(super::managers::undo_redo::NodeUndoRedoStack::can_undo)
+        self.get_undo_redo_manager().next_undo(node_id).is_some()
     }
 
     /// Check if redo is available for a specific node
@@ -8676,9 +8646,7 @@ impl CallbackInfo {
     /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
     pub fn can_redo(&self, node_id: NodeId) -> bool {
-        self.get_undo_redo_manager()
-            .get_stack(node_id)
-            .is_some_and(super::managers::undo_redo::NodeUndoRedoStack::can_redo)
+        self.get_undo_redo_manager().next_redo(node_id).is_some()
     }
 
     /// Returns the text that undoing the latest edit on `node_id` would restore, or `None` if no edit can be undone.
@@ -8692,9 +8660,8 @@ impl CallbackInfo {
     /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_undo_text(&self, node_id: NodeId) -> Option<AzString> {
-        self.get_undo_redo_manager()
-            .peek_undo(node_id)
-            .map(|op| op.pre_state.text_content.clone())
+        let step = self.get_undo_redo_manager().next_undo(node_id)?;
+        Some(step.text(|text| &text.before).into())
     }
 
     /// Returns the text that redoing the latest undone edit on `node_id` would restore, or `None` if unavailable.
@@ -8708,9 +8675,8 @@ impl CallbackInfo {
     /// `OptionString::Some(String)` when available, or `OptionString::None` if absent.
     #[must_use]
     pub fn get_redo_text(&self, node_id: NodeId) -> Option<AzString> {
-        self.get_undo_redo_manager()
-            .peek_redo_text(node_id)
-            .map(AzString::from)
+        let step = self.get_undo_redo_manager().next_redo(node_id)?;
+        Some(step.text(|text| &text.after).into())
     }
 
     // Clipboard Helper Methods
@@ -11854,8 +11820,6 @@ mod autotest_generated {
                 assert!(!info.can_redo(node));
                 assert!(info.get_undo_text(node).is_none());
                 assert!(info.get_redo_text(node).is_none());
-                assert!(info.inspect_undo_operation(node).is_none());
-                assert!(info.inspect_redo_operation(node).is_none());
             }
 
             assert!(info.get_node_text_content(node0()).is_none());

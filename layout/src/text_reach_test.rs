@@ -148,7 +148,7 @@ fn types_only(lw: &mut LayoutWindow, content: &str) -> bool {
     assert!(!lw.process_text_input(content).is_empty(), "premise: the text goes to the field");
     let landed = lw.apply_pending_text_and_reveal();
     assert!(landed.landed(), "premise: {content:?} is typed");
-    landed.changeset.needs_relayout
+    landed.needs_relayout
 }
 
 /// Takes the letter before the caret away, and says whether the page has to be laid out for it (and lays it out then).

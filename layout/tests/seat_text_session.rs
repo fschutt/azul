@@ -295,23 +295,17 @@ fn a_seats_backspace_arrows_and_shift_selection_act_on_its_own_caret() {
 
 /// The edit primitive used to decide "applied" from the byte and run
 /// deltas, so overwriting one selected character with one character - no
-/// delta either way - was reported as `EverySelectionMissed` and dropped.
+/// delta either way - was taken for no change and dropped.
 #[test]
 fn overwriting_a_one_character_selection_with_one_character_is_applied() {
     use azul_core::selection::SelectionRange;
-    use azul_layout::text3::edit::{edit_text_outcome, EditOutcome, TextEdit};
+    use azul_layout::text3::edit::{edit_text_at, TextEdit};
     let lw = two_fields();
     let content = lw.get_text_before_textinput(DomId::ROOT_ID, NodeId::new(TEXT_B));
-    let selection = Selection::Range(SelectionRange {
-        start: at(1),
-        end: at(2),
-    });
-    match edit_text_outcome(&content, &[selection], &TextEdit::Insert("Z".into())) {
-        EditOutcome::Applied { content, .. } => {
-            assert_eq!(lw.extract_text_from_inline_content(&content), "bZb");
-        }
-        EditOutcome::NoOp(reason) => panic!("a same-length replacement was dropped: {reason:?}"),
-    }
+    let selection = Selection::Range(SelectionRange { start: at(1), end: at(2) });
+    let edited = edit_text_at(&content, &[(selection, TextEdit::Insert("Z".into()))]);
+    let (after, _) = edited.expect("a letter over another one is a change");
+    assert_eq!(lw.extract_text_from_inline_content(&after), "bZb");
 }
 
 /// A seat's Ctrl+A / Ctrl+C / Ctrl+X (9b-ii-a-i-d-ii-b-i): select-all spans the
@@ -777,33 +771,53 @@ fn a_seats_edit_is_undone_only_by_that_seat_and_only_while_on_top() {
     let seat_b = seat_block(&lw, TEXT_B);
     lw.put_seat(SEAT, seat_b, Selection::Cursor(at(0)));
 
+    let first = azul_core::window::PRIMARY_POINTER_SEAT;
     let _ = lw.record_text_input_for_seat(SEAT, "s");
     let _ = lw.apply_text_changeset();
     assert_eq!(text_of(&lw, TEXT_B), "sbbb");
-    let node_id = NodeId::new(TEXT_B);
-    assert!(
-        lw.undo_redo_manager
-            .pop_undo_for_seat(node_id, azul_core::window::PRIMARY_POINTER_SEAT)
-            .is_none(),
-        "the primary cannot undo the seat's edit"
-    );
-    let op = lw
-        .undo_redo_manager
-        .pop_undo_for_seat(node_id, SEAT)
-        .expect("the seat's own edit");
-    assert_eq!(op.seat_id, SEAT);
-    lw.undo_redo_manager.reinstate_undo(op);
+    assert!(!lw.undo_text_edit(first, node(TEXT_B)), "the primary cannot undo the seat's edit");
+    assert!(lw.undo_text_edit(SEAT, node(TEXT_B)), "the seat's own edit");
+    assert_eq!((text_of(&lw, TEXT_B), seat_caret_byte(&lw)), ("bbb".to_string(), Some((TEXT_B, 0))));
+    assert!(lw.redo_text_edit(SEAT, node(TEXT_B)));
+    assert_eq!((text_of(&lw, TEXT_B), seat_caret_byte(&lw)), ("sbbb".to_string(), Some((TEXT_B, 1))));
 
     let _ = lw.record_text_input("p");
     let _ = lw.apply_text_changeset();
-    assert!(lw
-        .undo_redo_manager
-        .pop_undo_for_seat(node_id, SEAT)
-        .is_none());
-    assert_eq!(
-        lw.undo_redo_manager
-            .pop_undo_for_seat(node_id, azul_core::window::PRIMARY_POINTER_SEAT)
-            .map(|o| o.seat_id),
-        Some(azul_core::window::PRIMARY_POINTER_SEAT)
-    );
+    assert_eq!(text_of(&lw, TEXT_B), "sbbbp");
+    assert!(!lw.undo_text_edit(SEAT, node(TEXT_B)), "the primary wrote there since");
+    assert!(lw.undo_text_edit(first, node(TEXT_B)));
+    assert!(lw.undo_text_edit(SEAT, node(TEXT_B)), "now it is the last one again");
+    assert_eq!(text_of(&lw, TEXT_B), "bbb");
+    let primary = lw.text_edit_manager.get_primary_cursor().map(|caret| caret.cluster_id.start_byte_in_run);
+    assert_eq!(primary, Some(3), "the primary's caret stays behind its letter");
+}
+
+/// A screen reader sets a field: its whole text is the new one, the app hears of it, and who writes in another
+/// field goes on where they were. The value that is there already changes nothing.
+#[test]
+fn an_assistive_technology_sets_a_field_and_the_person_writes_on_in_theirs() {
+    use azul_core::{dom::AccessibilityAction, task::Instant};
+    let mut lw = two_fields();
+    primary_edits(&mut lw, TEXT_A, 1);
+    let set = |lw: &mut LayoutWindow, index: usize, value: &str| {
+        let value = AccessibilityAction::SetValue(value.into());
+        let _ = lw.process_accessibility_action(DomId::ROOT_ID, NodeId::new(index), value, Instant::now());
+    };
+    let place = |lw: &LayoutWindow| {
+        let caret = lw.text_edit_manager.caret_of(azul_core::window::PRIMARY_POINTER_SEAT).expect("a caret");
+        (caret.block, caret.range(), caret.cursor().cluster_id.start_byte_in_run)
+    };
+    let before = place(&lw);
+    set(&mut lw, TEXT_B, "new");
+    assert_eq!((text_of(&lw, TEXT_A), text_of(&lw, TEXT_B)), ("aaa".to_string(), "new".to_string()));
+    assert_eq!(place(&lw), before);
+    assert_eq!(lw.take_text_edit_notifications().len(), 1, "the app hears of it");
+    let _ = lw.record_text_input("x");
+    let _ = lw.apply_text_changeset();
+    assert_eq!((text_of(&lw, TEXT_A), text_of(&lw, TEXT_B)), ("axaa".to_string(), "new".to_string()));
+
+    let before = place(&lw);
+    set(&mut lw, TEXT_A, "axaa");
+    assert_eq!(place(&lw), before, "nothing is selected by it");
+    assert!(lw.take_text_edit_notifications().is_empty());
 }

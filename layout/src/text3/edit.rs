@@ -1,8 +1,7 @@
 //! Pure functions for editing a `Vec<InlineContent>` based on selections.
 //!
-//! Entry points: [`edit_text`] (single edit, multiple cursors),
-//! [`edit_text_multi`] (per-cursor text), and [`inspect_delete`]
-//! (preview what a delete would remove).
+//! Entry points: [`edit_text_at`] (an edit at each caret), [`edit_text`] (one edit for all of them), and
+//! [`inspect_delete`] (preview what a delete would remove).
 
 use azul_core::selection::{
     CursorAffinity, GraphemeClusterId, Selection, SelectionRange, TextCursor,
@@ -129,6 +128,8 @@ pub struct FormatSpan {
 pub enum TextEdit {
     /// Insert the given string at the cursor position.
     Insert(String),
+    /// Insert it with formats of its own.
+    InsertFormatted(String, Vec<FormatSpan>),
     /// Delete one grapheme cluster before the cursor (Backspace).
     DeleteBackward,
     /// Delete one grapheme cluster after the cursor (Delete key).
@@ -147,25 +148,6 @@ const fn selection_start_byte(selection: &Selection) -> u32 {
         Selection::Cursor(c) => c.cluster_id.start_byte_in_run,
         Selection::Range(r) => r.start.cluster_id.start_byte_in_run,
     }
-}
-
-/// Sorts selections from the end of the document to the beginning so that
-/// applying an edit at one selection does not invalidate the byte offsets of
-/// selections still to be processed.
-fn sort_selections_back_to_front(selections: &[Selection]) -> Vec<Selection> {
-    let mut sorted = selections.to_vec();
-    sorted.sort_by(|a, b| {
-        let cursor_a = match a {
-            Selection::Cursor(c) => c,
-            Selection::Range(r) => &r.start,
-        };
-        let cursor_b = match b {
-            Selection::Cursor(c) => c,
-            Selection::Range(r) => &r.start,
-        };
-        cursor_b.cluster_id.cmp(&cursor_a.cluster_id) // Reverse sort
-    });
-    sorted
 }
 
 /// Shifts every already-processed cursor sitting at or after `edit_byte` in
@@ -304,164 +286,76 @@ fn run_text_len(content: &[InlineContent], run_idx: u32) -> usize {
     }
 }
 
-/// The primary entry point for text modification. Takes the current content and selections,
-/// applies an edit, and returns the new content and the resulting cursor positions.
-#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // bounded layout/render numeric cast
+/// [`edit_text_at`] with one edit for all selections. The content and the selections as they were when nothing
+/// changed.
 #[must_use]
 pub fn edit_text(
     content: &[InlineContent],
     selections: &[Selection],
     edit: &TextEdit,
 ) -> (Vec<InlineContent>, Vec<Selection>) {
-    match edit_text_outcome(content, selections, edit) {
-        EditOutcome::Applied {
-            content,
-            selections,
-        } => (content, selections),
-        EditOutcome::NoOp(EditNoOp::NoSelection) => (content.to_vec(), Vec::new()),
-        EditOutcome::NoOp(EditNoOp::EverySelectionMissed) => {
-            (content.to_vec(), selections.to_vec())
-        }
-    }
+    let edits: Vec<_> = selections.iter().map(|selection| (*selection, edit.clone())).collect();
+    edit_text_at(content, &edits).unwrap_or_else(|| (content.to_vec(), selections.to_vec()))
 }
 
-/// Why [`edit_text_outcome`] applied nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EditNoOp {
-    /// There was no cursor/selection to apply the edit at.
-    NoSelection,
-    /// Every selection's splice left the content untouched — a cursor pointing
-    /// at a run that does not exist (an un-seeded empty editable: the caller
-    /// owns seeding ONE empty styled run, see `apply_one_text_changeset`), a
-    /// cursor on a non-Text item, a corrupt byte offset, or a delete at the
-    /// document edge.
-    EverySelectionMissed,
-}
-
-/// Outcome of [`edit_text_outcome`] — either the edited state, or the REASON
-/// nothing changed. `edit_text` erases this distinction back into the old
-/// tuple shape ("success, nothing happened"), which is exactly how a dropped
-/// first keystroke stayed invisible: prefer this function in production code
-/// and treat `NoOp` explicitly (skip undo recording, skip cache writes).
-#[derive(Debug, Clone, PartialEq)]
-pub enum EditOutcome {
-    Applied {
-        content: Vec<InlineContent>,
-        selections: Vec<Selection>,
-    },
-    NoOp(EditNoOp),
-}
-
-/// [`edit_text`], but the no-op channel is explicit. Appliedness is tracked
-/// from the byte/run-count deltas already computed per selection — no content
-/// comparison. An insert of `""` counts as a miss (both deltas zero).
+/// Each edit at its selection: the new content, and the carets behind the edits. `None` when nothing changed:
+/// a delete at the edge of the text, the insert of nothing, or a cursor that points at no text (the caller
+/// seeds an empty text with one empty run).
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // bounded layout/render numeric cast
 #[must_use]
-pub fn edit_text_outcome(
+pub fn edit_text_at(
     content: &[InlineContent],
-    selections: &[Selection],
-    edit: &TextEdit,
-) -> EditOutcome {
-    if selections.is_empty() {
-        return EditOutcome::NoOp(EditNoOp::NoSelection);
-    }
+    edits: &[(Selection, TextEdit)],
+) -> Option<(Vec<InlineContent>, Vec<Selection>)> {
+    // From the end of the text to its start, so that no edit moves the place of one still to come.
+    let mut edits: Vec<_> = edits.iter().collect();
+    edits.sort_by_key(|(selection, _)| core::cmp::Reverse((selection_start_run(selection), selection_start_byte(selection))));
 
     let mut new_content = content.to_vec();
-    let mut new_selections = Vec::new();
-    let mut any_applied = false;
-
-    // To handle multiple cursors correctly, we must process edits
-    // from the end of the document to the beginning. This ensures that
-    // earlier edits do not invalidate the indices of later edits.
-    let sorted_selections = sort_selections_back_to_front(selections);
-
-    for selection in sorted_selections {
-        let edit_run = selection_start_run(&selection);
-        let edit_byte = selection_start_byte(&selection);
-
-        // Measure the affected run before and after the edit so we can shift
-        // previously-processed cursors by the ACTUAL byte delta. The old code
-        // hardcoded -1 for any delete, which mis-tracked multi-byte graphemes.
+    let mut carets = Vec::new();
+    let mut is_changed = false;
+    for (selection, edit) in edits {
+        let edit_run = selection_start_run(selection);
         let old_run_len = run_text_len(&new_content, edit_run);
-        let old_run_count = new_content.len();
-        let (temp_content, new_cursor) = apply_edit_to_selection(&new_content, &selection, edit);
-        let new_run_len = run_text_len(&temp_content, edit_run);
-        let byte_offset_change = new_run_len as i32 - old_run_len as i32;
-        let run_count_change = temp_content.len() as i32 - old_run_count as i32;
-        // "Applied" is decided on the CONTENT, not on the byte / run deltas.
-        // The deltas catch the silent-fallthrough tail of `insert_text` and a
-        // delete at the edge, but overwriting a one-character selection with
-        // one character moves neither a byte nor a run boundary - and that
-        // used to read as a miss, so the whole edit came back as
-        // `EverySelectionMissed` and was dropped (found by a seat's Shift+Right,
-        // type "Z" over "b", 9b-ii-a-i-d-ii-b).
-        any_applied |= temp_content != new_content;
-
-        // Adjust all previously-processed cursors in the same run that come after this position
-        adjust_cursors(&mut new_selections, edit_run, edit_byte, byte_offset_change);
-        // If the edit changed the run COUNT (multi-run delete / cross-run delete /
-        // image removal), reindex later cursors whose run sits after this edit.
-        adjust_cursor_runs(&mut new_selections, edit_run, run_count_change);
-
-        new_content = temp_content;
-        new_selections.push(Selection::Cursor(new_cursor));
+        let (edited, caret) = apply_edit_to_selection(&new_content, selection, edit);
+        // The carets behind this place move with the text: by bytes in the same run, by runs when the edit
+        // split, joined or removed some.
+        let bytes = run_text_len(&edited, edit_run) as i32 - old_run_len as i32;
+        let runs = edited.len() as i32 - new_content.len() as i32;
+        adjust_cursors(&mut carets, edit_run, selection_start_byte(selection), bytes);
+        adjust_cursor_runs(&mut carets, edit_run, runs);
+        // Compared, not counted: one letter written over another moves neither a byte nor a run.
+        is_changed |= edited != new_content;
+        new_content = edited;
+        carets.push(Selection::Cursor(caret));
     }
-
-    if !any_applied {
-        return EditOutcome::NoOp(EditNoOp::EverySelectionMissed);
-    }
-
-    // The new selections were added in reverse order, so we reverse them back.
-    new_selections.reverse();
-
-    EditOutcome::Applied {
-        content: new_content,
-        selections: new_selections,
-    }
+    carets.reverse();
+    is_changed.then_some((new_content, carets))
 }
 
-/// Applies a single edit to a single selection.
-///
-/// When the selection is a Range:
-/// - `Insert`: deletes the range, then inserts text at the collapsed cursor
-/// - `DeleteBackward`/`DeleteForward`: deletes the range ONLY (the range deletion replaces the
-///   character-level delete — pressing Backspace with a selection should remove the selection, not
-///   the selection + 1 char)
+/// `edit` at one selection. What is selected goes first; a delete then has done its work, an insert goes in
+/// where it was.
 #[must_use]
 pub fn apply_edit_to_selection(
     content: &[InlineContent],
     selection: &Selection,
     edit: &TextEdit,
 ) -> (Vec<InlineContent>, TextCursor) {
-    let mut new_content = content.to_vec();
-
-    match selection {
-        Selection::Range(range) => {
-            // A range of nothing is a caret: Backspace and Delete act on the
-            // grapheme beside it (deleting the empty range deleted nothing).
-            if let (TextEdit::DeleteBackward | TextEdit::DeleteForward, Some(caret)) =
-                (edit, collapsed_range_caret(content, range))
-            {
-                return apply_edit_to_selection(content, &Selection::Cursor(caret), edit);
-            }
-            // Delete the range first
-            let (content_after_delete, cursor_pos) = delete_range(&new_content, range);
-            match edit {
-                // Insert: replace the deleted range with new text
-                TextEdit::Insert(text_to_insert) => {
-                    let mut c = content_after_delete;
-                    insert_text(&c, &cursor_pos, text_to_insert)
-                }
-                // Delete: range deletion is sufficient — don't delete again
-                TextEdit::DeleteBackward | TextEdit::DeleteForward => {
-                    (content_after_delete, cursor_pos)
-                }
-            }
-        }
-        Selection::Cursor(cursor) => match edit {
-            TextEdit::Insert(text_to_insert) => insert_text(&new_content, cursor, text_to_insert),
-            TextEdit::DeleteBackward => delete_backward(&new_content, cursor),
-            TextEdit::DeleteForward => delete_forward(&new_content, cursor),
+    let is_delete = matches!(edit, TextEdit::DeleteBackward | TextEdit::DeleteForward);
+    let (without, cursor) = match selection {
+        Selection::Cursor(cursor) => (content.to_vec(), *cursor),
+        // A range of nothing is a caret: Backspace and Delete act on the letter beside it.
+        Selection::Range(range) => match collapsed_range_caret(content, range).filter(|_| is_delete) {
+            Some(caret) => (content.to_vec(), caret),
+            None if is_delete => return delete_range(content, range),
+            None => delete_range(content, range),
         },
+    };
+    match edit {
+        TextEdit::Insert(text) => insert_text(&without, &cursor, text),
+        TextEdit::InsertFormatted(text, spans) => insert_formatted_text(&without, &cursor, text, spans),
+        TextEdit::DeleteBackward => delete_backward(&without, &cursor),
+        TextEdit::DeleteForward => delete_forward(&without, &cursor),
     }
 }
 
@@ -1314,76 +1208,6 @@ pub fn delete_forward(
     (content.to_vec(), *cursor)
 }
 
-/// Edit text with different text per selection (for N-lines-to-N-cursors paste).
-///
-/// Each selection gets its own text inserted. Selections are processed back-to-front
-/// to avoid index invalidation. Returns the new content and updated cursors.
-///
-/// # Panics
-///
-/// Panics if `texts.len() != selections.len()`.
-#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)] // bounded layout/render numeric cast
-#[must_use]
-pub fn edit_text_multi(
-    content: &[InlineContent],
-    selections: &[Selection],
-    texts: &[&str],
-) -> (Vec<InlineContent>, Vec<Selection>) {
-    assert_eq!(
-        selections.len(),
-        texts.len(),
-        "edit_text_multi: selections and texts must have the same length"
-    );
-
-    if selections.is_empty() {
-        return (content.to_vec(), Vec::new());
-    }
-
-    let mut new_content = content.to_vec();
-    let mut new_selections = Vec::new();
-
-    // Pair selections with their text, sort back-to-front
-    let mut pairs: Vec<(Selection, &str)> = selections
-        .iter()
-        .copied()
-        .zip(texts.iter().copied())
-        .collect();
-    pairs.sort_by(|a, b| {
-        let cursor_a = match &a.0 {
-            Selection::Cursor(c) => c,
-            Selection::Range(r) => &r.start,
-        };
-        let cursor_b = match &b.0 {
-            Selection::Cursor(c) => c,
-            Selection::Range(r) => &r.start,
-        };
-        cursor_b.cluster_id.cmp(&cursor_a.cluster_id) // Reverse sort
-    });
-
-    for (selection, text) in &pairs {
-        let edit = TextEdit::Insert((*text).to_string());
-
-        let edit_run = selection_start_run(selection);
-        let edit_byte = selection_start_byte(selection);
-
-        let old_run_len = run_text_len(&new_content, edit_run);
-        let old_run_count = new_content.len();
-        let (temp_content, new_cursor) = apply_edit_to_selection(&new_content, selection, &edit);
-        let new_run_len = run_text_len(&temp_content, edit_run);
-        let byte_offset_change = new_run_len as i32 - old_run_len as i32;
-        let run_count_change = temp_content.len() as i32 - old_run_count as i32;
-
-        adjust_cursors(&mut new_selections, edit_run, edit_byte, byte_offset_change);
-        adjust_cursor_runs(&mut new_selections, edit_run, run_count_change);
-
-        new_content = temp_content;
-        new_selections.push(Selection::Cursor(new_cursor));
-    }
-
-    new_selections.reverse();
-    (new_content, new_selections)
-}
-
 /// Returns the range and text that a delete operation would remove, without
 /// actually modifying the content.
 ///
@@ -1731,75 +1555,6 @@ mod autotest_generated {
         let sel = range_sel(lead(u32::MAX, u32::MAX), lead(0, 0));
         assert_eq!(selection_start_run(&sel), u32::MAX);
         assert_eq!(selection_start_byte(&sel), u32::MAX);
-    }
-
-    // ------------------------------------------ sort_selections_back_to_front
-
-    #[test]
-    fn sort_back_to_front_empty_and_single() {
-        assert!(sort_selections_back_to_front(&[]).is_empty());
-        let one = [Selection::Cursor(lead(0, 0))];
-        assert_eq!(sort_selections_back_to_front(&one).len(), 1);
-    }
-
-    #[test]
-    fn sort_back_to_front_is_descending_by_cluster_id() {
-        let sels = [
-            Selection::Cursor(lead(0, 0)),
-            Selection::Cursor(lead(2, 5)),
-            Selection::Cursor(lead(1, 3)),
-            Selection::Cursor(lead(2, 1)),
-        ];
-        let sorted = sort_selections_back_to_front(&sels);
-        let keys: Vec<(u32, u32)> = sorted
-            .iter()
-            .map(|s| {
-                let c = cursor_of(s).cluster_id;
-                (c.source_run, c.start_byte_in_run)
-            })
-            .collect();
-        assert_eq!(keys, vec![(2, 5), (2, 1), (1, 3), (0, 0)]);
-        // Monotonically non-increasing — the invariant the multi-cursor edit loop
-        // depends on for its byte offsets to stay valid.
-        assert!(keys.windows(2).all(|w| w[0] >= w[1]));
-    }
-
-    #[test]
-    fn sort_back_to_front_is_a_permutation_with_duplicates() {
-        let sels = [
-            Selection::Cursor(lead(1, 1)),
-            Selection::Cursor(lead(1, 1)),
-            Selection::Cursor(lead(0, 0)),
-        ];
-        let sorted = sort_selections_back_to_front(&sels);
-        assert_eq!(sorted.len(), 3);
-        let mut got: Vec<Selection> = sorted;
-        let mut want: Vec<Selection> = sels.to_vec();
-        got.sort();
-        want.sort();
-        assert_eq!(got, want);
-    }
-
-    #[test]
-    fn sort_back_to_front_keys_ranges_on_their_start() {
-        // Range starts at run 5; the plain cursor is at run 0 -> range sorts first.
-        let sels = [
-            Selection::Cursor(lead(0, 0)),
-            range_sel(lead(5, 0), lead(0, 0)),
-        ];
-        let sorted = sort_selections_back_to_front(&sels);
-        assert!(matches!(sorted[0], Selection::Range(_)));
-        assert!(matches!(sorted[1], Selection::Cursor(_)));
-    }
-
-    #[test]
-    fn sort_back_to_front_handles_u32_max_keys() {
-        let sels = [
-            Selection::Cursor(lead(u32::MAX, u32::MAX)),
-            Selection::Cursor(lead(0, 0)),
-        ];
-        let sorted = sort_selections_back_to_front(&sels);
-        assert_eq!(cursor_of(&sorted[0]).cluster_id.source_run, u32::MAX);
     }
 
     // ------------------------------------------------------- adjust_cursors
@@ -2551,42 +2306,34 @@ mod autotest_generated {
         assert_eq!(cursor, lead(u32::MAX, u32::MAX));
     }
 
-    // ------------------------------------------------------- edit_text_multi
+    // ---------------------------------------------------------- edit_text_at
 
     #[test]
-    #[should_panic(expected = "same length")]
-    fn edit_text_multi_panics_on_a_length_mismatch() {
-        // Documented in the function's `# Panics` section.
-        let content = vec![text("hi")];
-        let sels = [Selection::Cursor(lead(0, 0))];
-        let _ = edit_text_multi(&content, &sels, &["a", "b"]);
-    }
-
-    #[test]
-    fn edit_text_multi_with_no_selections_returns_content_unchanged() {
-        let content = vec![text("hi")];
-        let (new_content, sels) = edit_text_multi(&content, &[], &[]);
-        assert_eq!(dump(&new_content), vec!["hi"]);
-        assert!(sels.is_empty());
-    }
-
-    #[test]
-    fn edit_text_multi_gives_each_cursor_its_own_text() {
+    fn each_caret_gets_the_text_that_is_its_own() {
         let content = vec![text("ab")];
-        let sels = [Selection::Cursor(lead(0, 0)), Selection::Cursor(lead(0, 2))];
-        let (new_content, new_sels) = edit_text_multi(&content, &sels, &["X", "Y"]);
-        assert_eq!(dump(&new_content), vec!["XabY"]);
-        assert_eq!(cursor_of(&new_sels[0]), lead(0, 1));
-        assert_eq!(cursor_of(&new_sels[1]), lead(0, 4));
+        let insert = |byte: u32, text: &str| (Selection::Cursor(lead(0, byte)), TextEdit::Insert(text.to_string()));
+        for edits in [[insert(0, "X"), insert(2, "Y")], [insert(2, "Y"), insert(0, "X")]] {
+            let (after, carets) = edit_text_at(&content, &edits).expect("something changed");
+            assert_eq!(dump(&after), vec!["XabY"]);
+            assert_eq!(carets.iter().map(cursor_of).collect::<Vec<_>>(), [lead(0, 1), lead(0, 4)]);
+        }
+        assert!(edit_text_at(&content, &[insert(0, ""), insert(1, "")]).is_none(), "nothing was put in");
+        assert!(edit_text_at(&content, &[]).is_none());
     }
 
     #[test]
-    fn edit_text_multi_with_empty_texts_only_moves_the_carets() {
-        let content = vec![text("ab")];
-        let sels = [Selection::Cursor(lead(0, 0)), Selection::Cursor(lead(0, 1))];
-        let (new_content, new_sels) = edit_text_multi(&content, &sels, &["", ""]);
-        assert_eq!(dump(&new_content), vec!["ab"]);
-        assert_eq!(new_sels.len(), 2);
+    fn text_with_formats_goes_in_at_every_caret_and_over_what_is_selected() {
+        let content = vec![text("abcd")];
+        let bold = FormatOverrides { bold: Some(true), ..FormatOverrides::default() };
+        let edit = TextEdit::InsertFormatted("X".to_string(), vec![FormatSpan { start: 0, end: 1, formats: bold }]);
+        let at = [Selection::Cursor(lead(0, 1)), range_sel(lead(0, 2), lead(0, 4))];
+        let (after, carets) = edit_text_at(&content, &at.map(|place| (place, edit.clone()))).expect("changed");
+        assert_eq!(dump(&after).concat(), "aXbX");
+        let typed = |caret: &Selection| match &after[cursor_of(caret).cluster_id.source_run as usize] {
+            InlineContent::Text(run) => (run.text.to_string(), run.style.is_bold()),
+            _ => panic!("a caret stands in a text"),
+        };
+        assert_eq!(carets.iter().map(typed).collect::<Vec<_>>(), [("X".to_string(), true), ("X".to_string(), true)]);
     }
 
     // ---------------------------------------------------------- inspect_delete
@@ -2862,48 +2609,16 @@ mod edit_outcome_tests {
         })
     }
 
+    /// The first letter typed into a new document vanished without a word: its text has no run to write into
+    /// until the caller seeds one. A delete at the edge is none either.
     #[test]
-    fn an_insert_with_no_selection_reports_the_reason() {
-        assert_eq!(
-            edit_text_outcome(&[run("abc")], &[], &TextEdit::Insert("x".into())),
-            EditOutcome::NoOp(EditNoOp::NoSelection),
-        );
-    }
-
-    #[test]
-    fn an_insert_into_unseeded_empty_content_is_a_named_miss_not_a_success() {
-        // The un-seeded empty editable: cursor at run 0 of NOTHING. The old
-        // tuple return handed back unchanged content — "success" — and the
-        // first character typed into a brand-new document vanished into undo
-        // snapshots and cache writes. The reason is now explicit.
-        assert_eq!(
-            edit_text_outcome(&[], &[cursor0()], &TextEdit::Insert("H".into())),
-            EditOutcome::NoOp(EditNoOp::EverySelectionMissed),
-        );
-    }
-
-    #[test]
-    fn a_backspace_at_the_document_start_is_a_named_miss() {
-        assert_eq!(
-            edit_text_outcome(&[run("abc")], &[cursor0()], &TextEdit::DeleteBackward),
-            EditOutcome::NoOp(EditNoOp::EverySelectionMissed),
-        );
-    }
-
-    #[test]
-    fn an_applied_insert_reports_applied_with_the_new_content() {
-        let EditOutcome::Applied {
-            content,
-            selections,
-        } = edit_text_outcome(&[run("bc")], &[cursor0()], &TextEdit::Insert("a".into()))
-        else {
-            panic!("a real insert must be Applied");
-        };
-        assert_eq!(selections.len(), 1);
-        let InlineContent::Text(r) = &content[0] else {
-            panic!()
-        };
-        assert_eq!(&*r.text, "abc");
+    fn an_edit_that_changes_nothing_says_so() {
+        let insert = TextEdit::Insert("H".into());
+        assert!(edit_text_at(&[], &[(cursor0(), insert.clone())]).is_none());
+        assert!(edit_text_at(&[run("abc")], &[(cursor0(), TextEdit::DeleteBackward)]).is_none());
+        let (content, carets) = edit_text_at(&[run("abc")], &[(cursor0(), insert)]).expect("a letter went in");
+        assert!(matches!(&content[0], InlineContent::Text(run) if &*run.text == "Habc"));
+        assert_eq!(carets.len(), 1);
     }
 }
 

@@ -201,7 +201,7 @@ fn type_with_a_glide(lw: &mut LayoutWindow, text: &str) {
     lw.regenerate_display_list_for_dom(DomId::ROOT_ID);
     let _ = lw.record_text_input(text);
     let landed = lw.apply_pending_text_and_reveal();
-    assert!(!landed.changeset.dirty_nodes.is_empty(), "premise: the text landed");
+    assert!(!landed.dirty_nodes.is_empty(), "premise: the text landed");
     lw.regenerate_display_list_for_dom(DomId::ROOT_ID);
     assert!(lw.text_edit_manager.tween.is_active(), "premise: the caret glides");
 }

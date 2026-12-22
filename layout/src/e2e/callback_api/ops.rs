@@ -2025,18 +2025,6 @@ pub enum CallbackApiOp {
         target: serde_json::Value,
         forward: serde_json::Value,
     },
-    /// Returns the pending `UndoableOperation` that would be undone on `node_id`, or `None`.
-    ///
-    /// JSON: `{"op": "inspect_undo_operation", "node_id": "<selector>" or <node index>}`
-    InspectUndoOperation {
-        node_id: serde_json::Value,
-    },
-    /// Returns the pending `UndoableOperation` that would be re-applied by a redo on `node_id`.
-    ///
-    /// JSON: `{"op": "inspect_redo_operation", "node_id": "<selector>" or <node index>}`
-    InspectRedoOperation {
-        node_id: serde_json::Value,
-    },
     /// Check if undo is available for a specific node
     ///
     /// Returns true if there is at least one undoable operation in the stack.
@@ -2671,8 +2659,6 @@ impl CallbackApiOp {
             Self::InspectPasteTargetRange { .. } => "inspect_paste_target_range",
             Self::InspectSelectAllChangeset { .. } => "inspect_select_all_changeset",
             Self::InspectDeleteChangeset { .. } => "inspect_delete_changeset",
-            Self::InspectUndoOperation { .. } => "inspect_undo_operation",
-            Self::InspectRedoOperation { .. } => "inspect_redo_operation",
             Self::CanUndo { .. } => "can_undo",
             Self::CanRedo { .. } => "can_redo",
             Self::GetUndoText { .. } => "get_undo_text",
@@ -2820,8 +2806,6 @@ impl CallbackApiOp {
             Self::InspectPasteTargetRange { target, .. } => Some(target),
             Self::InspectSelectAllChangeset { target, .. } => Some(target),
             Self::InspectDeleteChangeset { target, .. } => Some(target),
-            Self::InspectUndoOperation { node_id, .. } => Some(node_id),
-            Self::InspectRedoOperation { node_id, .. } => Some(node_id),
             Self::CanUndo { node_id, .. } => Some(node_id),
             Self::CanRedo { node_id, .. } => Some(node_id),
             Self::GetUndoText { node_id, .. } => Some(node_id),
@@ -4555,16 +4539,6 @@ pub(crate) fn dispatch(
             let out = info.inspect_delete_changeset(a0, a1);
             Ok(match &out { Some(v) => (&Out(v)).api_json(), None => serde_json::Value::Null })
         }
-        CallbackApiOp::InspectUndoOperation { node_id: f_node_id } => {
-            let a0 = arg(f_node_id, "node_id", &ArgCtx { info: &*info, dom, op: name })?;
-            let out = info.inspect_undo_operation(a0);
-            Ok(match &out { Some(v) => (&Out(v)).api_json(), None => serde_json::Value::Null })
-        }
-        CallbackApiOp::InspectRedoOperation { node_id: f_node_id } => {
-            let a0 = arg(f_node_id, "node_id", &ArgCtx { info: &*info, dom, op: name })?;
-            let out = info.inspect_redo_operation(a0);
-            Ok(match &out { Some(v) => (&Out(v)).api_json(), None => serde_json::Value::Null })
-        }
         CallbackApiOp::CanUndo { node_id: f_node_id } => {
             let a0 = arg(f_node_id, "node_id", &ArgCtx { info: &*info, dom, op: name })?;
             let out = info.can_undo(a0);
@@ -5291,8 +5265,6 @@ pub const OP_NAMES: &[&str] = &[
     "inspect_paste_target_range",
     "inspect_select_all_changeset",
     "inspect_delete_changeset",
-    "inspect_undo_operation",
-    "inspect_redo_operation",
     "can_undo",
     "can_redo",
     "get_undo_text",

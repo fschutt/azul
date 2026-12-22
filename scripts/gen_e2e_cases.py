@@ -216,8 +216,8 @@ def managers():
     """
     Modules that hold real manager STATE.
 
-    Not "every .rs file in managers/": `changeset.rs` defines TextChangeset and
-    the TextOp* payloads and no manager at all, and `a11y` / `drag_drop` /
+    Not "every .rs file in managers/": `changeset.rs` defines the
+    structural edits and no manager at all, and `a11y` / `drag_drop` /
     `scroll_into_view` hold no state either (which is exactly why X1 and X4 are
     unimplementable). Naming them "the X manager" asks for a lifecycle nobody
     can observe. A module qualifies if it declares a `*Manager` struct, or if

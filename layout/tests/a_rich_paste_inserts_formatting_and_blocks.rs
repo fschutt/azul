@@ -176,3 +176,23 @@ fn a_paste_without_html_inserts_the_plain_text() {
     let _ = editor.lw.apply_text_changeset();
     assert_eq!(editor.markup_of(P), "abXcd");
 }
+
+/// As many lines as carets: each caret gets one, also when the clipboard has them with formats.
+#[test]
+fn two_lines_with_formats_go_to_two_carets_a_line_each() {
+    use azul_core::selection::{CursorAffinity, GraphemeClusterId, Selection, TextCursor};
+    let mut editor = Editor::new("<p>a[]b</p><p>cd</p>");
+    let second = azul_core::dom::DomNodeId {
+        dom: azul_core::dom::DomId::ROOT_ID,
+        node: azul_core::styled_dom::NodeHierarchyItemId::from_crate_internal(Some(azul_core::id::NodeId::new(4))),
+    };
+    let second = editor.lw.text_block_of(second).expect("the second paragraph");
+    let caret = TextCursor {
+        cluster_id: GraphemeClusterId { source_run: 0, start_byte_in_run: 1 },
+        affinity: CursorAffinity::Leading,
+    };
+    let carets = editor.lw.text_edit_manager.multi_cursor.as_mut().expect("a caret");
+    let _ = carets.add(second, Selection::Cursor(caret));
+    paste(&mut editor, "<b>X</b><br>Y", "X\nY");
+    assert_eq!((editor.markup_of(P), editor.markup_of(4)), ("aXb".to_string(), "cYd".to_string()));
+}
