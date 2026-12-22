@@ -325,6 +325,12 @@ impl Hub {
         &self.own
     }
 
+    /// The sites of this server, while it runs.
+    #[must_use]
+    pub fn sites(&self) -> Option<Arc<Sites>> {
+        self.sites.upgrade()
+    }
+
     #[must_use]
     pub fn key(&self) -> &BridgeKey {
         &self.key

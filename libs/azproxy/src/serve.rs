@@ -441,6 +441,15 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
                 });
             });
         }
+        // The numbers of the other servers, so that each has those of all.
+        if let Some(hub) = started.fleet.sites.hub().cloned() {
+            let (flag, tx, sites) = (Arc::clone(&control_stop), tx.clone(), Arc::clone(&started.fleet.sites));
+            scope.spawn(move || {
+                crate::numbers::sync::run(&sites, &hub, &flag, &mut |line| {
+                    let _ = tx.send(format!("network: {line}"));
+                });
+            });
+        }
         // The numbers of the visitors: one thread for the proxy, whatever the number of sites.
         scope.spawn({
             let (flag, tx, sites, runtime) = (Arc::clone(&control_stop), tx.clone(), Arc::clone(&started.fleet.sites), config.runtime.clone());

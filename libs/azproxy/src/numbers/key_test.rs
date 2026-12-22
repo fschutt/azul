@@ -12,7 +12,7 @@ fn seed(now: u64) -> Seed {
 }
 
 #[test]
-fn a_state_goes_on_by_steps_or_at_once_and_nobody_goes_back() {
+fn every_server_goes_on_to_the_same_key_and_nobody_goes_back() {
     let first = seed(NOW);
     let today = day_number(NOW);
     let by_steps = (1..=5).fold(first.clone(), |seed, step| seed.on(today + step).unwrap());
@@ -49,11 +49,11 @@ fn a_restart_goes_on_with_the_key_of_today_and_the_file_has_no_older_one() {
     let dir = TempDir::new("count-key");
     let file = dir.path().join("count.key");
     let keys = Keys::at(Some(file.clone()));
-    let one = keys.today(NOW, &mut OsRng).unwrap();
-    assert_eq!(keys.today(NOW + 60, &mut OsRng), Some(one.clone()));
-    assert_eq!(Keys::at(Some(file.clone())).today(NOW, &mut OsRng), Some(one.clone()));
+    let one = keys.today(NOW, true, &mut OsRng).unwrap();
+    assert_eq!(keys.today(NOW + 60, true, &mut OsRng), Some(one.clone()));
+    assert_eq!(Keys::at(Some(file.clone())).today(NOW, true, &mut OsRng), Some(one.clone()));
     let old = std::fs::read_to_string(&file).unwrap();
-    let next = keys.today(NOW + DAY, &mut OsRng).unwrap();
+    let next = keys.today(NOW + DAY, true, &mut OsRng).unwrap();
     assert_eq!((next.line, next.day), (one.line, one.day + 1));
     let text = std::fs::read_to_string(&file).unwrap();
     let state = |text: &str| text.lines().last().unwrap().to_string();
@@ -65,7 +65,7 @@ fn a_restart_goes_on_with_the_key_of_today_and_the_file_has_no_older_one() {
 fn the_key_is_on_no_disk() {
     let dir = TempDir::new("count-key-disk");
     let keys = Keys::open(Some(dir.path()));
-    assert!(keys.today(NOW, &mut OsRng).is_some());
+    assert!(keys.today(NOW, true, &mut OsRng).is_some());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "a folder that is not under /run is a disk");
     assert_eq!(Keys::open(Some(std::path::Path::new("/run/azproxy"))).file, Some(PathBuf::from("/run/azproxy/count.key")));
     assert_eq!(Keys::open(Some(std::path::Path::new("/runner/azproxy"))).file, None);
@@ -75,8 +75,30 @@ fn the_key_is_on_no_disk() {
 #[test]
 fn a_clock_that_was_wrong_gives_a_new_line_and_not_an_old_key() {
     let keys = Keys::default();
-    let far = keys.today(NOW + 3 * DAY, &mut OsRng).unwrap();
-    let back = keys.today(NOW, &mut OsRng).unwrap();
+    let far = keys.today(NOW + 3 * DAY, true, &mut OsRng).unwrap();
+    let back = keys.today(NOW, true, &mut OsRng).unwrap();
     assert_ne!(back.line, far.line);
     assert_eq!(back.day, day_number(NOW));
+}
+
+#[test]
+fn the_servers_of_a_network_agree_on_the_earlier_seed_from_the_next_day_on() {
+    let (a, b, c) = (Keys::default(), Keys::default(), Keys::default());
+    let older = a.today(NOW - 100, true, &mut OsRng).unwrap();
+    let mine = b.today(NOW, true, &mut OsRng).unwrap();
+    // C has none and waits for the others.
+    assert_eq!(c.today(NOW, false, &mut OsRng), None);
+    assert_eq!(c.told(NOW), None);
+    b.take(a.told(NOW).unwrap(), NOW);
+    a.take(b.told(NOW).unwrap(), NOW);
+    c.take(b.told(NOW).unwrap(), NOW);
+    assert_eq!(b.today(NOW + 5, true, &mut OsRng).unwrap().line, mine.line, "the visitors of this morning are not counted twice");
+    assert_eq!(b.told(NOW).unwrap().line, older.line, "but the others hear of the one that stays");
+    assert_eq!(c.today(NOW, false, &mut OsRng).unwrap().line, older.line);
+    let tomorrow: Vec<Seed> = [&a, &b, &c].map(|keys| keys.today(NOW + DAY, true, &mut OsRng).unwrap()).to_vec();
+    assert!(tomorrow.iter().all(|seed| *seed == tomorrow[0] && seed.line == older.line));
+    // A later one changes nothing, however often it comes.
+    a.take(seed(NOW + DAY), NOW + DAY);
+    assert_eq!(a.told(NOW + DAY).unwrap(), tomorrow[0]);
+    assert_eq!(a.told(NOW), None, "a server whose clock is behind gets nothing of a day that is not here yet");
 }

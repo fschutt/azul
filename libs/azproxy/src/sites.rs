@@ -46,6 +46,8 @@ pub struct Sites {
     hub: OnceLock<Arc<Hub>>,
     /// The WebSockets of the pages of all sites.
     line: Arc<crate::line::Line>,
+    /// The key the visitors of today are counted with, once `azproxy serve` counts ([`crate::numbers`]).
+    count_keys: OnceLock<Arc<crate::numbers::key::Keys>>,
 }
 
 /// What the plain listener does with a request.
@@ -85,6 +87,16 @@ impl Sites {
     #[must_use]
     pub fn hub(&self) -> Option<&Arc<Hub>> {
         self.hub.get()
+    }
+
+    /// Hands in the key of the visitors; the first call counts.
+    pub fn set_count_keys(&self, keys: Arc<crate::numbers::key::Keys>) {
+        let _ = self.count_keys.set(keys);
+    }
+
+    #[must_use]
+    pub fn count_keys(&self) -> Option<&Arc<crate::numbers::key::Keys>> {
+        self.count_keys.get()
     }
 
     /// The proxy-wide memory accounting pool.

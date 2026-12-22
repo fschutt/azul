@@ -1,0 +1,100 @@
+use std::cell::RefCell;
+
+use azlin_metrics::tally::{
+    book::Book,
+    cell::{day_of, Cell, Key, Span},
+    count,
+    view::{Ask, View},
+};
+use azul_crypto::rng::OsRng;
+use azul_storage::testing::TempDir;
+
+use super::*;
+use crate::server::Shared;
+
+/// 2026-12-22 13:05 UTC
+const NOW: u64 = 1_797_944_700;
+const HOST: &str = "pages.test";
+
+struct Server {
+    id: ServerId,
+    _dir: TempDir,
+    sites: Sites,
+    keys: Keys,
+}
+
+fn server(number: u8) -> Server {
+    let dir = TempDir::new("azproxy-number-sync");
+    let shared = Shared::new(None);
+    *shared.numbers.shelf() = Some(Shelf::open(&dir.path().join("numbers"), [number; 8]).unwrap());
+    let sites = Sites::new();
+    sites.add(HOST, Arc::new(shared));
+    Server { id: ServerId([number; 8]), _dir: dir, sites, keys: Keys::default() }
+}
+
+/// The link to another server: the question goes straight into its answer.
+struct Link<'a> {
+    from: ServerId,
+    to: &'a Server,
+    now: u64,
+    asked: RefCell<Vec<String>>,
+}
+
+impl Other for Link<'_> {
+    fn id(&self) -> ServerId {
+        self.to.id
+    }
+
+    fn ask(&self, question: &str) -> Result<(String, Vec<u8>), String> {
+        self.asked.borrow_mut().push(question.to_string());
+        let members = Members { own: self.to.id, others: vec![self.from] };
+        Ok(reply(&self.to.sites, &self.to.keys, &members, self.from, &question.split(' ').collect::<Vec<_>>(), self.now))
+    }
+}
+
+fn pull(from: &Server, to: &Server, now: u64) -> (usize, Vec<String>) {
+    let link = Link { from: from.id, to, now, asked: RefCell::default() };
+    let fresh = round(&from.sites, &from.keys, &Members { own: from.id, others: vec![to.id] }, &link, now).unwrap();
+    (fresh, link.asked.into_inner())
+}
+
+fn count_at(server: &Server, requests: u64) {
+    let (mut book, mut cell, hour) = (Book::default(), Cell::default(), hour_of(NOW));
+    cell.count(count::REQUESTS, requests);
+    for (span, start) in [(Span::Hour, hour), (Span::Day, day_of(hour))] {
+        book.join(&Key { start, span, server: server.id, subject: String::new() }, &cell, 0);
+    }
+    server.sites.get(HOST).unwrap().numbers.shelf().as_mut().unwrap().put(&book, hour).unwrap();
+}
+
+fn requests(server: &Server) -> u64 {
+    let ask = Ask::last(1, hour_of(NOW));
+    let book = server.sites.get(HOST).unwrap().numbers.shelf().as_ref().unwrap().read(ask.from, ask.to).unwrap();
+    View::of(&book, &ask).all.total.get(count::REQUESTS)
+}
+
+#[test]
+fn both_servers_show_the_sum_and_count_with_one_key() {
+    let (a, b) = (server(1), server(2));
+    count_at(&a, 10);
+    count_at(&b, 20);
+    // The second one started a minute later and has no key yet.
+    let first = a.keys.today(NOW, true, &mut OsRng).unwrap();
+    assert!(b.keys.today(NOW + 60, false, &mut OsRng).is_none());
+    assert_eq!(pull(&b, &a, NOW + 60).0, 2);
+    assert_eq!(b.keys.today(NOW + 60, false, &mut OsRng), Some(first));
+    assert_eq!(pull(&a, &b, NOW + 60).0, 2);
+    assert_eq!((requests(&a), requests(&b)), (30, 30));
+    // Nothing changed: the key and the list, and no numbers.
+    assert_eq!(pull(&a, &b, NOW + 360), (0, vec!["key".to_string(), "list".to_string()]));
+}
+
+#[test]
+fn a_site_that_is_not_here_is_left_out() {
+    let (a, b) = (server(1), server(2));
+    count_at(&a, 10);
+    count_at(&b, 20);
+    a.sites.remove(HOST);
+    assert_eq!(pull(&a, &b, NOW).0, 0);
+    assert!(!Folders(&a.sites).with("../etc", &mut |_| ()) && !Folders(&b.sites).with("../etc", &mut |_| ()));
+}

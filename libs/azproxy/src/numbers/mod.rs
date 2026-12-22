@@ -6,6 +6,7 @@
 //! - [`lane`]: the counters the workers add to, one set for each worker, so that no core waits for another.
 //! - [`Meter`]: the counters of one site. Once a second they are put together ([`Meter::fold`]).
 //! - [`keep`]: writes them once a minute and at the end ([`azlin_metrics::tally`] has the format and the folder).
+//! - [`sync`]: hands them to the other servers of the network, and takes theirs.
 //! - [`command`]: `azproxy numbers`.
 //!
 //! **What is on the disk:** sums, counts between fixed borders, a sketch of 4096 small numbers for the visitors of a day, and at most 50
@@ -39,6 +40,7 @@ pub mod key;
 pub mod lane;
 pub mod look;
 pub mod people;
+pub mod sync;
 
 pub use lane::lane_here;
 
@@ -112,7 +114,7 @@ pub struct Meter {
     sockets: AtomicU64,
     most_sockets: AtomicU64,
     live: Mutex<Live>,
-    /// The folder of the numbers, once it is open ([`keep`]).
+    /// The folder of the numbers, once it is open: written by [`keep`], and asked and filled by [`sync`].
     shelf: Mutex<Option<Shelf>>,
 }
 

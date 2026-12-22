@@ -32,6 +32,8 @@ use crate::{
 /// The seconds between two writes of a site with visitors, and of one with none.
 const EVERY: u64 = 60;
 const EVERY_IDLE: u64 = 600;
+/// How long a server of a network waits for the key of today from another one before it makes its own.
+const WAIT_FOR_KEY: Duration = Duration::from_secs(30);
 
 /// A site whose numbers are kept.
 struct Kept {
@@ -122,10 +124,10 @@ impl<'a> Keeper<'a> {
         shared.numbers.resume(&book, server, now);
     }
 
-    /// Puts the numbers together. `passed` are the seconds since the last time.
-    pub fn fold(&mut self, now: u64, passed: u64) {
+    /// Puts the numbers together. `passed` are the seconds since the last time. `make` lets this server make a key when it has none.
+    pub fn fold(&mut self, now: u64, passed: u64, make: bool) {
         self.look(now);
-        let seed = self.keys.today(now, &mut OsRng);
+        let seed = self.keys.today(now, make, &mut OsRng);
         for (host, kept) in &mut self.kept {
             if kept.shared.numbers.is_ahead(now) {
                 Self::resume(&kept.shared, self.server, now);
@@ -192,18 +194,22 @@ pub fn run(proxy: &Store, sites: &Sites, runtime: Option<&Path>, clock: &Clock, 
         log("no numbers of the visitors are kept: the proxy has no key that names this server");
         return;
     };
-    let keys = Keys::open(runtime);
+    let keys = Arc::new(Keys::open(runtime));
+    sites.set_count_keys(Arc::clone(&keys));
+    let begun = Instant::now();
     let mut keeper = Keeper::new(proxy, sites, &keys, server);
     let mut trouble = Trouble::new("the numbers of the sites");
     let mut last = Instant::now();
+    // In a network the others may have the key of today: this server waits for it a while. Requests are counted meanwhile.
+    let is_alone = || sites.hub().is_none_or(|hub| hub.partners().is_empty());
     // At once and not after the first second: a site without the key of the day counts requests and no visitors.
-    keeper.fold(clock(), 0);
+    keeper.fold(clock(), 0, is_alone());
     loop {
         let ends = stop.load(Ordering::SeqCst);
         let passed = last.elapsed().as_secs();
         if passed >= 1 || ends {
             last += Duration::from_secs(passed);
-            keeper.fold(clock(), passed);
+            keeper.fold(clock(), passed, is_alone() || begun.elapsed() >= WAIT_FOR_KEY);
             if let Some(line) = trouble.note(keeper.save(clock(), ends)) {
                 log(&line);
             }

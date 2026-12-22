@@ -79,13 +79,13 @@ fn what_visitors_do_is_in_the_numbers_and_who_they_are_is_in_no_file() {
     let started = crate::serve::start(&bed.proxy, &local(), &Limits::default(), &bed.clock, &mut |_| {}).unwrap();
     let keys = Keys::default();
     let mut keeper = Keeper::new(&bed.proxy, &started.fleet.sites, &keys, server_id(&bed.proxy).unwrap());
-    keeper.fold(NOW, 1);
+    keeper.fold(NOW, 1, true);
     for _ in 0..4 {
         assert!(ask(started.addr, "/?q=krankheit", "Cookie: session=geheim42\r\nReferer: https://news.example/felix?mail=x\r\n").starts_with("HTTP/1.1 200 "));
     }
     assert!(ask(started.addr, "/style.css", "").starts_with("HTTP/1.1 200 "));
     assert!(ask(started.addr, "/nope/geheim42", "").starts_with("HTTP/1.1 404 "));
-    keeper.fold(NOW + 1, 1);
+    keeper.fold(NOW + 1, 1, true);
     keeper.save(NOW + 1, true).unwrap();
     let view = command::view(bed.proxy.root(), "pages.test", 1, NOW).unwrap();
     let total = &view.all.total;
@@ -154,18 +154,18 @@ fn a_site_that_was_removed_gets_no_folder_and_a_new_one_is_kept() {
     let keys = Keys::default();
     let mut keeper = Keeper::new(&bed.proxy, &sites, &keys, ServerId([1; 8]));
     sites.add("pages.test", Arc::new(Shared::new(None)));
-    keeper.fold(NOW, 1);
+    keeper.fold(NOW, 1, true);
     keeper.save(NOW, true).unwrap();
     let folder = bed.proxy.site("pages.test").unwrap();
     assert!(folder.numbers_dir().is_dir());
     fs::rename(folder.root(), bed.dir.path().join("gone")).unwrap();
-    keeper.fold(NOW + 1, 1);
+    keeper.fold(NOW + 1, 1, true);
     keeper.save(NOW + 1, true).unwrap();
     assert!(!folder.root().exists(), "the site would be there again");
     sites.remove("pages.test");
     let store = bed.proxy.ensure_site("new.test").unwrap();
     sites.add("new.test", Arc::new(Shared::new(None)));
-    keeper.fold(NOW + 2, 1);
+    keeper.fold(NOW + 2, 1, true);
     keeper.save(NOW + 2, true).unwrap();
     assert_eq!(files(&store.numbers_dir()).len(), 2);
 }
@@ -185,7 +185,7 @@ fn a_site_is_written_once_a_minute_and_a_quiet_one_every_ten() {
         if second == 100 {
             shared.numbers.add(0, count::REQUESTS, 1);
         }
-        keeper.fold(NOW + second, 1);
+        keeper.fold(NOW + second, 1, true);
         keeper.save(NOW + second, false).unwrap();
         let bytes = fs::read(&file).unwrap_or_default();
         if bytes != last {

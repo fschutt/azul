@@ -6,15 +6,13 @@
 //!       +--> key of a site on day 1                         what the hash of a visitor is made with
 //! ```
 //!
-//! The first state is random, and goes on by itself every midnight (UTC). There is no way from a state back to the one before: after midnight
-//! nobody can make yesterday's hashes again, also not with everything that is on the server.
+//! The first state is random. Every server of a network has the same one, so all of them count a visitor as the same one, and each goes on
+//! by itself every midnight (UTC). There is no way from a state back to the one before: after midnight nobody can make yesterday's hashes
+//! again, also not with everything that is on the server.
 //!
 //! The state is on no disk. A service of the system keeps it in its folder under `/run`, which is memory: a restart of the program goes on
 //! with it, a restart of the machine ends it. Without such a folder it is in the memory of the program only. A server that starts without one
-//! makes a new one; then a visitor of that day who comes back counts twice.
-//!
-//! Each server has a state of its own. So a visitor who is on two servers of a network counts on both, and the visitors of a network are the
-//! sum of those of its servers.
+//! gets it from another server of its network, or makes a new one; then a visitor of that day who comes back counts twice.
 
 use std::{
     path::{Path, PathBuf},
@@ -61,7 +59,7 @@ impl std::fmt::Debug for SiteKey {
 /// The state of a day.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Seed {
-    /// When the first state was made, and which one it was.
+    /// When the first state was made, and which one it was: of two the earlier one is used by all servers.
     pub made: u64,
     pub line: [u8; 8],
     pub day: u32,
@@ -106,6 +104,12 @@ impl Seed {
         Some(SiteKey { key, mark: *named.first_chunk::<8>()? })
     }
 
+    /// Whether all servers use this one and not `other`.
+    #[must_use]
+    pub fn goes_before(&self, other: &Seed) -> bool {
+        (self.made, self.line) < (other.made, other.line)
+    }
+
     #[must_use]
     pub fn to_text(&self) -> Zeroizing<String> {
         Zeroizing::new(format!("{HEADER}\nmade {}\nline {}\nday {}\nstate {}\n", self.made, hex(&self.line), self.day, hex(&self.state[..])))
@@ -124,12 +128,20 @@ impl Seed {
     }
 }
 
+#[derive(Debug, Default)]
+struct Held {
+    now: Option<Seed>,
+    /// The one of the network, which is used from tomorrow on: a change in the middle of the day would count the visitors of the morning
+    /// twice.
+    next: Option<Seed>,
+}
+
 /// The state this server counts with.
 #[derive(Debug, Default)]
 pub struct Keys {
     /// The file in memory, when the service has such a folder.
     file: Option<PathBuf>,
-    held: Mutex<Option<Seed>>,
+    held: Mutex<Held>,
 }
 
 impl Keys {
@@ -144,21 +156,45 @@ impl Keys {
     pub(super) fn at(file: Option<PathBuf>) -> Keys {
         let read = |path: &PathBuf| Seed::parse(std::str::from_utf8(&Zeroizing::new(perm::read_capped(path, 1024).ok()?)).ok()?);
         let now = file.as_ref().and_then(read);
-        Keys { file, held: Mutex::new(now) }
+        Keys { file, held: Mutex::new(Held { now, next: None }) }
     }
 
-    /// The state of today; a server that has none makes one.
-    pub fn today(&self, now: u64, rng: &mut dyn Rng) -> Option<Seed> {
+    /// The state of today. With `make`, a server that has none makes one; without, it waits for one from another server.
+    pub fn today(&self, now: u64, make: bool, rng: &mut dyn Rng) -> Option<Seed> {
         let day = day_number(now);
         let mut held = held(&self.held);
-        if let Some(seed) = held.as_ref().filter(|seed| seed.day == day) {
+        if let Some(seed) = held.now.as_ref().filter(|seed| seed.day == day) {
             return Some(seed.clone());
         }
         // A new day. The state of yesterday is wiped here: it is taken out and not put back.
-        let seed = held.take().and_then(|seed| seed.on(day)).or_else(|| Seed::fresh(now, rng));
-        held.clone_from(&seed);
+        let (mine, network) = (held.now.take(), held.next.take());
+        let seed = network.and_then(|seed| seed.on(day)).or_else(|| mine.and_then(|seed| seed.on(day))).or_else(|| if make { Seed::fresh(now, rng) } else { None });
+        held.now.clone_from(&seed);
         self.write(seed.as_ref());
         seed
+    }
+
+    /// Another server counts with `seed`. The earlier one of the two is for all: at once when this server has none, else from tomorrow on.
+    pub fn take(&self, seed: Seed, now: u64) {
+        let Some(seed) = seed.on(day_number(now)) else { return };
+        let mut held = held(&self.held);
+        match &held.now {
+            None => {
+                self.write(Some(&seed));
+                held.now = Some(seed);
+            }
+            Some(mine) if seed.goes_before(mine) && held.next.as_ref().is_none_or(|next| seed.goes_before(next)) => held.next = Some(seed),
+            Some(_) => {}
+        }
+    }
+
+    /// What this server tells another one: the state all of them should use.
+    #[must_use]
+    pub fn told(&self, now: u64) -> Option<Seed> {
+        let held = held(&self.held);
+        let best = held.next.as_ref().or(held.now.as_ref())?.clone();
+        // Never one of a day that is over.
+        best.on(day_number(now))
     }
 
     fn write(&self, seed: Option<&Seed>) {
