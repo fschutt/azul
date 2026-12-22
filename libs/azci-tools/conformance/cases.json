@@ -6769,6 +6769,445 @@
    "programs": [
     "wasix-cargo-hack"
    ]
+  },
+  {
+   "id": "gh-control",
+   "judged": [
+    "gh"
+   ],
+   "tools": [
+    "gh"
+   ],
+   "script": "gh --version",
+   "want": 0,
+   "files": {},
+   "says": "gh version ",
+   "timeout": 180,
+   "programs": [
+    "gh"
+   ]
+  },
+  {
+   "id": "gh-no-token",
+   "judged": [
+    "gh"
+   ],
+   "tools": [
+    "gh"
+   ],
+   "script": "gh api user",
+   "want": 4,
+   "files": {},
+   "says": "gh auth login",
+   "timeout": 180,
+   "programs": [
+    "gh"
+   ]
+  },
+  {
+   "id": "gh-no-command",
+   "judged": [
+    "gh"
+   ],
+   "tools": [
+    "gh"
+   ],
+   "script": "gh nosuch",
+   "want": 1,
+   "files": {},
+   "says": "unknown command \"nosuch\"",
+   "timeout": 180,
+   "programs": [
+    "gh"
+   ]
+  },
+  {
+   "id": "gh-no-server",
+   "judged": [
+    "gh"
+   ],
+   "tools": [
+    "gh"
+   ],
+   "script": "GH_TOKEN=x GH_HOST=localhost:1 gh api user",
+   "want": 1,
+   "files": {},
+   "says": "error connecting to localhost:1",
+   "timeout": 180,
+   "programs": [
+    "gh"
+   ]
+  },
+  {
+   "id": "helm-template",
+   "judged": [
+    "wasix-helm"
+   ],
+   "tools": [
+    "wasix-helm"
+   ],
+   "script": "wasix-helm template c",
+   "want": 0,
+   "files": {
+    "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 0.1.0\n",
+    "c/values.yaml": "n: 1\n",
+    "c/templates/a.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\ndata:\n  n: \"{{ .Values.n }}\"\n"
+   },
+   "says": "n: \"1\"",
+   "timeout": 180,
+   "programs": [
+    "wasix-helm"
+   ]
+  },
+  {
+   "id": "helm-template-error",
+   "judged": [
+    "wasix-helm"
+   ],
+   "tools": [
+    "wasix-helm"
+   ],
+   "script": "wasix-helm template c",
+   "want": 1,
+   "files": {
+    "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 0.1.0\n",
+    "c/values.yaml": "n: 1\n",
+    "c/templates/a.yaml": "a: {{ .Values.n | nosuch }}\n"
+   },
+   "says": "function \"nosuch\" not defined",
+   "timeout": 180,
+   "programs": [
+    "wasix-helm"
+   ]
+  },
+  {
+   "id": "helm-lint",
+   "judged": [
+    "wasix-helm"
+   ],
+   "tools": [
+    "wasix-helm"
+   ],
+   "script": "wasix-helm lint c",
+   "want": 0,
+   "files": {
+    "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 0.1.0\n",
+    "c/values.yaml": "n: 1\n",
+    "c/templates/a.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\ndata:\n  n: \"{{ .Values.n }}\"\n"
+   },
+   "says": "0 chart(s) failed",
+   "timeout": 180,
+   "programs": [
+    "wasix-helm"
+   ]
+  },
+  {
+   "id": "helm-lint-error",
+   "judged": [
+    "wasix-helm"
+   ],
+   "tools": [
+    "wasix-helm"
+   ],
+   "script": "wasix-helm lint c",
+   "want": 1,
+   "files": {
+    "c/Chart.yaml": "apiVersion: v2\nname: c\nversion: 0.1.0\n",
+    "c/values.yaml": "n: 1\n",
+    "c/templates/a.yaml": "a: {{ .Values.n | nosuch }}\n"
+   },
+   "says": "1 chart(s) failed",
+   "timeout": 180,
+   "programs": [
+    "wasix-helm"
+   ]
+  },
+  {
+   "id": "kustomize-build",
+   "judged": [
+    "wasix-kustomize"
+   ],
+   "tools": [
+    "wasix-kustomize"
+   ],
+   "script": "wasix-kustomize build .",
+   "want": 0,
+   "files": {
+    "kustomization.yaml": "namePrefix: x-\nresources: [a.yaml]\n",
+    "a.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\ndata:\n  n: \"1\"\n"
+   },
+   "says": "name: x-a",
+   "timeout": 180,
+   "programs": [
+    "wasix-kustomize"
+   ]
+  },
+  {
+   "id": "kustomize-missing-file",
+   "judged": [
+    "wasix-kustomize"
+   ],
+   "tools": [
+    "wasix-kustomize"
+   ],
+   "script": "wasix-kustomize build .",
+   "want": 1,
+   "files": {
+    "kustomization.yaml": "namePrefix: x-\nresources: [a.yaml]\n"
+   },
+   "says": "accumulating resources",
+   "timeout": 180,
+   "programs": [
+    "wasix-kustomize"
+   ]
+  },
+  {
+   "id": "task-passes",
+   "judged": [
+    "wasix-task"
+   ],
+   "tools": [
+    "wasix-task"
+   ],
+   "script": "wasix-task a",
+   "want": 0,
+   "files": {
+    "Taskfile.yml": "version: \"3\"\ntasks:\n  a:\n    cmds:\n      - sh -c 'exit 0'\n      - echo reached\n"
+   },
+   "says": "reached",
+   "timeout": 180,
+   "programs": [
+    "wasix-task"
+   ]
+  },
+  {
+   "id": "task-fails-with-its-code",
+   "judged": [
+    "wasix-task"
+   ],
+   "tools": [
+    "wasix-task"
+   ],
+   "script": "wasix-task -x a",
+   "want": 3,
+   "files": {
+    "Taskfile.yml": "version: \"3\"\ntasks:\n  a:\n    cmds:\n      - sh -c 'exit 3'\n      - echo reached\n"
+   },
+   "says": "exit status 3",
+   "timeout": 180,
+   "programs": [
+    "wasix-task"
+   ]
+  },
+  {
+   "id": "task-missing-program",
+   "judged": [
+    "wasix-task"
+   ],
+   "tools": [
+    "wasix-task"
+   ],
+   "script": "wasix-task -x a",
+   "want": 127,
+   "files": {
+    "Taskfile.yml": "version: \"3\"\ntasks:\n  a:\n    cmds:\n      - nosuchprogram\n      - echo reached\n"
+   },
+   "says": "executable file not found",
+   "timeout": 180,
+   "programs": [
+    "wasix-task"
+   ],
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch)"
+  },
+  {
+   "id": "task-fails",
+   "judged": [
+    "wasix-task"
+   ],
+   "tools": [
+    "wasix-task"
+   ],
+   "script": "wasix-task a",
+   "want": 201,
+   "files": {
+    "Taskfile.yml": "version: \"3\"\ntasks:\n  a:\n    cmds:\n      - sh -c 'exit 3'\n      - echo reached\n"
+   },
+   "says": "exit status 3",
+   "timeout": 180,
+   "programs": [
+    "wasix-task"
+   ],
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch)"
+  },
+  {
+   "id": "task-no-task",
+   "judged": [
+    "wasix-task"
+   ],
+   "tools": [
+    "wasix-task"
+   ],
+   "script": "wasix-task nosuch",
+   "want": 200,
+   "files": {
+    "Taskfile.yml": "version: \"3\"\ntasks:\n  a:\n    cmds:\n      - echo\n      - echo reached\n"
+   },
+   "says": "does not exist",
+   "timeout": 180,
+   "programs": [
+    "wasix-task"
+   ],
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch)"
+  },
+  {
+   "id": "buf-build",
+   "judged": [
+    "wasix-buf"
+   ],
+   "tools": [
+    "wasix-buf"
+   ],
+   "script": "wasix-buf build -o /dev/null",
+   "want": 0,
+   "files": {
+    "a.proto": "syntax = \"proto3\";\npackage a;\nmessage M { string s = 1; }\n"
+   },
+   "timeout": 180,
+   "programs": [
+    "wasix-buf"
+   ]
+  },
+  {
+   "id": "buf-build-error",
+   "judged": [
+    "wasix-buf"
+   ],
+   "tools": [
+    "wasix-buf"
+   ],
+   "script": "wasix-buf build",
+   "want": 100,
+   "files": {
+    "a.proto": "syntax = \"proto3\";\nmessage M { nosuch s = 1; }\n"
+   },
+   "says": "a.proto:2:13",
+   "timeout": 180,
+   "programs": [
+    "wasix-buf"
+   ],
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch)"
+  },
+  {
+   "id": "buf-lint-finding",
+   "judged": [
+    "wasix-buf"
+   ],
+   "tools": [
+    "wasix-buf"
+   ],
+   "script": "wasix-buf lint",
+   "want": 100,
+   "files": {
+    "a.proto": "syntax = \"proto3\";\npackage a;\nmessage m { string s = 1; }\n"
+   },
+   "says": "PascalCase",
+   "timeout": 180,
+   "programs": [
+    "wasix-buf"
+   ],
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch)"
+  },
+  {
+   "id": "buf-format-diff",
+   "judged": [
+    "wasix-buf"
+   ],
+   "tools": [
+    "wasix-buf"
+   ],
+   "script": "wasix-buf format -d --exit-code",
+   "want": 100,
+   "files": {
+    "a.proto": "syntax = \"proto3\";\npackage   a;\n"
+   },
+   "says": "-package   a;",
+   "timeout": 180,
+   "programs": [
+    "wasix-buf"
+   ],
+   "gap": "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch)"
+  },
+  {
+   "id": "protoc-gen-go-bad-input",
+   "judged": [
+    "wasix-protoc-gen-go"
+   ],
+   "tools": [
+    "wasix-protoc-gen-go"
+   ],
+   "script": "echo x | wasix-protoc-gen-go",
+   "want": 1,
+   "files": {},
+   "says": "protoc-gen-go:",
+   "timeout": 180,
+   "programs": [
+    "wasix-protoc-gen-go"
+   ]
+  },
+  {
+   "id": "protoc-gen-go-grpc-bad-input",
+   "judged": [
+    "wasix-protoc-gen-go-grpc"
+   ],
+   "tools": [
+    "wasix-protoc-gen-go-grpc"
+   ],
+   "script": "echo x | wasix-protoc-gen-go-grpc",
+   "want": 1,
+   "files": {},
+   "says": "cannot parse",
+   "timeout": 180,
+   "programs": [
+    "wasix-protoc-gen-go-grpc"
+   ]
+  },
+  {
+   "id": "mockgen-source",
+   "judged": [
+    "wasix-mockgen"
+   ],
+   "tools": [
+    "wasix-mockgen"
+   ],
+   "script": "wasix-mockgen -source=a.go",
+   "want": 0,
+   "files": {
+    "a.go": "package a\n\ntype I interface{ F(x int) error }\n"
+   },
+   "says": "type MockI struct",
+   "timeout": 180,
+   "programs": [
+    "wasix-mockgen"
+   ]
+  },
+  {
+   "id": "mockgen-syntax",
+   "judged": [
+    "wasix-mockgen"
+   ],
+   "tools": [
+    "wasix-mockgen"
+   ],
+   "script": "wasix-mockgen -source=a.go",
+   "want": 1,
+   "files": {
+    "a.go": "package a\nfunc {\n"
+   },
+   "says": "failed parsing source file",
+   "timeout": 180,
+   "programs": [
+    "wasix-mockgen"
+   ]
   }
  ]
 }

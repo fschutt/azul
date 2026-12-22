@@ -1,0 +1,75 @@
+--- a/light/packs/rust/toolchains/compilers/toolchain.sh
++++ b/light/packs/rust/toolchains/compilers/toolchain.sh
+@@ -90,12 +90,9 @@
+ extended = false
+ tools = []
+ cargo-native-static = true
+-# Rust's release says "rustc 1.98.1 (48a229cea 2026-09-01)" and nothing
+-# more; a crate made by a compiler whose version differs by a byte is
+-# refused (E0514), so the standard library Rust ships for each target
+-# (rust-std) works with ours only if ours says the same. A source tarball
+-# would add "(built from a source tarball)".
+-description = ""
++# The store rustc says "rustc 1.98.1 (48a229cea 2026-09-01) (built from a source tarball)", as
++# bootstrap writes it for this tarball, and its standard library loads only into a compiler that
++# says the same (E0514). So there is no description of ours.
+ 
+ [rust]
+ codegen-backends = ["llvm"]
+@@ -113,12 +110,12 @@
+ 
+ [llvm]
+ static-libstdcpp = true
+-ninja = true
++ninja = false
+ download-ci-llvm = false
+ link-shared = false
+ # One LLVM for both compilers: rustc.wasm links only its WebAssembly code
+ # generator (RUSTC_LLVM_ONLY_TARGETS, patch 0201).
+-targets = "WebAssembly;X86;AArch64;RISCV"
++targets = "WebAssembly;X86"
+ experimental-targets = ""
+ 
+ [target.'wasm32-wasip1']
+@@ -153,32 +150,19 @@
+ export RUSTFLAGS_NOT_BOOTSTRAP=""
+ export CFLAGS_wasm32_wasip1_threads="--target=wasm32-wasip1-threads" CXXFLAGS_wasm32_wasip1_threads="--target=wasm32-wasip1-threads"
+ unset RUSTFLAGS CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS CARGO_TARGET_WASM32_WASIP1_THREADS_RUSTFLAGS RUSTC_LLVM_ONLY_TARGETS || true
+-X() { (cd "$SRC" && ./x.py "$@" --config config.yukibana.toml); }
++X() { (cd "$SRC" && ./x.py -j"${AZCI_JOBS:-5}" "$@" --config config.yukibana.toml); }
+ STAGE2="$SRC/build/wasm32-wasip1-threads/stage2/bin"
+ 
+-# The standard library is not built for the browser's targets: Rust's own
+-# (rust-std, the sysroots unit) loads, since the version string is the same.
+-step "rustc-cross.wasm (every target)"
+-X build --stage 2 compiler/rustc
+-cp "$STAGE2/rustc.wasm" "$WORK/rustc-cross.wasm"
+-
+-# Miri needs no code generator at all; it is linked with the smaller LLVM.
+-# `miri`, not src/tools/miri: bootstrap takes a path for every step whose
+-# path starts with it, and src/tools/miri/cargo-miri, which needs serde's
+-# OsString of a Unix or Windows host, has no use in a browser.
+-step "rustc.wasm and miri.wasm (WebAssembly only)"
+-RUSTC_LLVM_ONLY_TARGETS=webassembly X build --stage 2 compiler/rustc miri
+-cp "$STAGE2/rustc.wasm" "$WORK/rustc.wasm"
+-cp "$STAGE2/miri.wasm" "$WORK/miri.wasm"
+-
+-# Without the name section a crash of the compiler has no function names in
+-# its trap, but rustc prints its own message before it aborts, and the
+-# files are a third smaller.
+-step "strip and compress"
+-for c in rustc rustc-cross miri; do "$SDK/bin/llvm-strip" --strip-all -o "$OUT/$c.wasm" "$WORK/$c.wasm"; done
+-node "$PACK/scripts/compress.mjs" "$OUT/rustc.wasm" "$OUT/rustc-cross.wasm" "$OUT/miri.wasm" >&2
++# Clippy and rustfmt are linked with the crates of the compiler (rustc_private), so they are of its version. Neither makes code: the smaller LLVM is enough.
++step "clippy-driver.wasm, rustfmt.wasm"
++RUSTC_LLVM_ONLY_TARGETS=webassembly X build --stage 2 compiler/rustc clippy rustfmt
++step "strip"
++mkdir -p "$OUT"
++for c in clippy-driver rustfmt; do "$SDK/bin/llvm-strip" --strip-all -o "$OUT/$c.wasm" "$STAGE2/$c.wasm"; done
+ cp "$HERE/patches/LICENSE-homescoop.txt" "$OUT/LICENSE-homescoop.txt"
+ mkdir -p "$OUT/build-only"
+ cp "$HERE/pins.sh" "$OUT/build-only/pins.sh"
+ printf '{"rust":"%s","llvm":"%s","wasi-sdk":"%s"}\n' "$RUST_VERSION" "$(sed -n 's/^ *set(LLVM_VERSION_\(MAJOR\|MINOR\|PATCH\) \([0-9]*\))$/\2/p' "$SRC/src/llvm-project/cmake/Modules/LLVMVersion.cmake" | paste -sd.)" "$WASI_SDK_VERSION" > "$OUT/versions-compilers.json"
+ cat "$OUT/versions-compilers.json" >&2
++(cd "$OUT" && sha256sum ./*.wasm) >&2
++echo "BUILD-COMPLETE" >&2

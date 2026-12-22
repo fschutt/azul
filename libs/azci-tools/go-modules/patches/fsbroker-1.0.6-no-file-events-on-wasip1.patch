@@ -1,0 +1,23 @@
+diff --git a/wasip1.go b/wasip1.go
+new file mode 100644
+--- /dev/null
++++ b/wasip1.go
+@@ -0,0 +1,18 @@
++package fsbroker
++
++import (
++	"os"
++	"sync"
++	"syscall"
++)
++
++// resolveAndHandle has nothing to do: the system has no file events.
++func (b *FSBroker) resolveAndHandle(stack *EventStack, tickerLock *sync.Mutex) {}
++
++func FromOSInfo(path string, fileinfo os.FileInfo) *FSInfo {
++	stat, ok := fileinfo.Sys().(*syscall.Stat_t)
++	if !ok {
++		return nil
++	}
++	return &FSInfo{Id: stat.Ino, Path: path, Mode: uint32(fileinfo.Mode())}
++}

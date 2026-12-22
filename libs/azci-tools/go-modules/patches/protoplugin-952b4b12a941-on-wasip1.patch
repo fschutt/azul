@@ -1,0 +1,12 @@
+diff --git a/protoplugin_unix.go b/protoplugin_unix.go
+--- a/protoplugin_unix.go
++++ b/protoplugin_unix.go
+@@ -12,7 +12,7 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || (js && wasm) || linux || netbsd || openbsd || solaris
++//go:build aix || darwin || dragonfly || freebsd || (js && wasm) || wasip1 || linux || netbsd || openbsd || solaris
+ 
+ package protoplugin
+ 

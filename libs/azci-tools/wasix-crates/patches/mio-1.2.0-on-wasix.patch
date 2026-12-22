@@ -1,0 +1,421 @@
+diff --git a/src/io_source.rs b/src/io_source.rs
+--- a/src/io_source.rs
++++ b/src/io_source.rs
+@@ -107,7 +107,7 @@ impl<T> DerefMut for IoSource<T> {
+ #[cfg(any(
+     unix,
+     target_os = "hermit",
+-    all(target_os = "wasi", not(target_env = "p1"))
++    all(target_os = "wasi", any(not(target_env = "p1"), target_vendor = "wasmer"))
+ ))]
+ impl<T> event::Source for IoSource<T>
+ where
+@@ -179,7 +179,7 @@ where
+     }
+ }
+ 
+-#[cfg(all(target_os = "wasi", target_env = "p1"))]
++#[cfg(all(target_os = "wasi", target_env = "p1", not(target_vendor = "wasmer")))]
+ impl<T> event::Source for IoSource<T>
+ where
+     T: AsRawFd,
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -5,6 +5,7 @@
+     unused_imports,
+     dead_code
+ )]
++#![cfg_attr(target_vendor = "wasmer", allow(dead_code, unused_imports))]
+ #![cfg_attr(docsrs, feature(doc_cfg))]
+ // Disallow warnings when running tests.
+ #![cfg_attr(test, deny(warnings))]
+@@ -51,7 +52,7 @@ mod interest;
+ mod poll;
+ mod sys;
+ mod token;
+-#[cfg(not(target_os = "wasi"))]
++#[cfg(any(not(target_os = "wasi"), target_vendor = "wasmer"))]
+ mod waker;
+ 
+ pub mod event;
+@@ -69,7 +70,7 @@ pub use event::Events;
+ pub use interest::Interest;
+ pub use poll::{Poll, Registry};
+ pub use token::Token;
+-#[cfg(not(target_os = "wasi"))]
++#[cfg(any(not(target_os = "wasi"), target_vendor = "wasmer"))]
+ pub use waker::Waker;
+ 
+ #[cfg(all(unix, feature = "os-ext"))]
+@@ -96,11 +97,17 @@ pub mod hermit {
+     pub use crate::sys::SourceFd;
+ }
+ 
+-#[cfg(all(target_os = "wasi", not(target_env = "p1"), feature = "os-ext"))]
++#[cfg(all(target_os = "wasi", any(not(target_env = "p1"), target_vendor = "wasmer"), feature = "os-ext"))]
+ #[cfg_attr(docsrs, doc(cfg(all(target_os = "wasi", feature = "os-ext"))))]
+ pub mod wasi {
+     //! WASI-only extensions.
+ 
++    /// Pipes, as on Unix.
++    #[cfg(target_vendor = "wasmer")]
++    pub mod pipe {
++        pub use crate::sys::pipe::{new, Receiver, Sender};
++    }
++
+     pub use crate::sys::SourceFd;
+ }
+ 
+diff --git a/src/net/mod.rs b/src/net/mod.rs
+--- a/src/net/mod.rs
++++ b/src/net/mod.rs
+@@ -28,9 +28,9 @@
+ mod tcp;
+ pub use self::tcp::{TcpListener, TcpStream};
+ 
+-#[cfg(not(all(target_os = "wasi", target_env = "p1")))]
++#[cfg(not(all(target_os = "wasi", target_env = "p1", not(target_vendor = "wasmer"))))]
+ mod udp;
+-#[cfg(not(all(target_os = "wasi", target_env = "p1")))]
++#[cfg(not(all(target_os = "wasi", target_env = "p1", not(target_vendor = "wasmer"))))]
+ pub use self::udp::UdpSocket;
+ 
+ #[cfg(unix)]
+diff --git a/src/net/tcp/listener.rs b/src/net/tcp/listener.rs
+--- a/src/net/tcp/listener.rs
++++ b/src/net/tcp/listener.rs
+@@ -16,10 +16,10 @@ use crate::net::TcpStream;
+ #[cfg(any(
+     unix,
+     target_os = "hermit",
+-    all(target_os = "wasi", not(target_env = "p1"))
++    all(target_os = "wasi", any(not(target_env = "p1"), target_vendor = "wasmer"))
+ ))]
+ use crate::sys::tcp::set_reuseaddr;
+-#[cfg(not(all(target_os = "wasi", target_env = "p1")))]
++#[cfg(not(all(target_os = "wasi", target_env = "p1", not(target_vendor = "wasmer"))))]
+ use crate::sys::tcp::{bind, listen, new_for_addr};
+ use crate::{event, sys, Interest, Registry, Token};
+ 
+@@ -63,7 +63,7 @@ impl TcpListener {
+     /// 2. Set the `SO_REUSEADDR` option on the socket on Unix.
+     /// 3. Bind the socket to the specified address.
+     /// 4. Calls `listen` on the socket to prepare it to receive new connections.
+-    #[cfg(not(all(target_os = "wasi", target_env = "p1")))]
++    #[cfg(not(all(target_os = "wasi", target_env = "p1", not(target_vendor = "wasmer"))))]
+     pub fn bind(addr: SocketAddr) -> io::Result<TcpListener> {
+         let socket = new_for_addr(addr)?;
+         #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
+@@ -123,6 +123,9 @@ impl TcpListener {
+ 
+     /// Returns the local socket address of this listener.
+     pub fn local_addr(&self) -> io::Result<SocketAddr> {
++        #[cfg(target_vendor = "wasmer")]
++        return crate::sys::tcp::addr_of(self.inner.as_raw_fd(), false);
++        #[cfg(not(target_vendor = "wasmer"))]
+         self.inner.local_addr()
+     }
+ 
+diff --git a/src/net/tcp/stream.rs b/src/net/tcp/stream.rs
+--- a/src/net/tcp/stream.rs
++++ b/src/net/tcp/stream.rs
+@@ -13,7 +13,7 @@ use std::os::windows::io::{
+ };
+ 
+ use crate::io_source::IoSource;
+-#[cfg(not(all(target_os = "wasi", target_env = "p1")))]
++#[cfg(not(all(target_os = "wasi", target_env = "p1", not(target_vendor = "wasmer"))))]
+ use crate::sys::tcp::{connect, new_for_addr};
+ use crate::{event, Interest, Registry, Token};
+ 
+@@ -87,7 +87,7 @@ impl TcpStream {
+     /// entries in the routing cache.
+     ///
+     /// [write interest]: Interest::WRITABLE
+-    #[cfg(not(all(target_os = "wasi", target_env = "p1")))]
++    #[cfg(not(all(target_os = "wasi", target_env = "p1", not(target_vendor = "wasmer"))))]
+     pub fn connect(addr: SocketAddr) -> io::Result<TcpStream> {
+         let socket = new_for_addr(addr)?;
+         #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
+@@ -118,11 +118,17 @@ impl TcpStream {
+ 
+     /// Returns the socket address of the remote peer of this TCP connection.
+     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
++        #[cfg(target_vendor = "wasmer")]
++        return crate::sys::tcp::addr_of(self.inner.as_raw_fd(), true);
++        #[cfg(not(target_vendor = "wasmer"))]
+         self.inner.peer_addr()
+     }
+ 
+     /// Returns the socket address of the local half of this TCP connection.
+     pub fn local_addr(&self) -> io::Result<SocketAddr> {
++        #[cfg(target_vendor = "wasmer")]
++        return crate::sys::tcp::addr_of(self.inner.as_raw_fd(), false);
++        #[cfg(not(target_vendor = "wasmer"))]
+         self.inner.local_addr()
+     }
+ 
+diff --git a/src/net/udp.rs b/src/net/udp.rs
+--- a/src/net/udp.rs
++++ b/src/net/udp.rs
+@@ -164,6 +164,9 @@ impl UdpSocket {
+     /// # }
+     /// ```
+     pub fn local_addr(&self) -> io::Result<SocketAddr> {
++        #[cfg(target_vendor = "wasmer")]
++        return crate::sys::tcp::addr_of(self.inner.as_raw_fd(), false);
++        #[cfg(not(target_vendor = "wasmer"))]
+         self.inner.local_addr()
+     }
+ 
+@@ -187,6 +190,9 @@ impl UdpSocket {
+     /// # }
+     /// ```
+     pub fn peer_addr(&self) -> io::Result<SocketAddr> {
++        #[cfg(target_vendor = "wasmer")]
++        return crate::sys::tcp::addr_of(self.inner.as_raw_fd(), true);
++        #[cfg(not(target_vendor = "wasmer"))]
+         self.inner.peer_addr()
+     }
+ 
+diff --git a/src/poll.rs b/src/poll.rs
+--- a/src/poll.rs
++++ b/src/poll.rs
+@@ -15,9 +15,9 @@
+     )),
+ ))]
+ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
+-#[cfg(all(debug_assertions, not(target_os = "wasi")))]
++#[cfg(all(debug_assertions, any(not(target_os = "wasi"), target_vendor = "wasmer")))]
+ use std::sync::atomic::{AtomicBool, Ordering};
+-#[cfg(all(debug_assertions, not(target_os = "wasi")))]
++#[cfg(all(debug_assertions, any(not(target_os = "wasi"), target_vendor = "wasmer")))]
+ use std::sync::Arc;
+ use std::time::Duration;
+ use std::{fmt, io};
+@@ -273,7 +273,7 @@ pub struct Poll {
+ pub struct Registry {
+     selector: sys::Selector,
+     /// Whether this selector currently has an associated waker.
+-    #[cfg(all(debug_assertions, not(target_os = "wasi")))]
++    #[cfg(all(debug_assertions, any(not(target_os = "wasi"), target_vendor = "wasmer")))]
+     has_waker: Arc<AtomicBool>,
+ }
+ 
+@@ -323,7 +323,7 @@ impl Poll {
+             sys::Selector::new().map(|selector| Poll {
+                 registry: Registry {
+                     selector,
+-                    #[cfg(all(debug_assertions, not(target_os = "wasi")))]
++                    #[cfg(all(debug_assertions, any(not(target_os = "wasi"), target_vendor = "wasmer")))]
+                     has_waker: Arc::new(AtomicBool::new(false)),
+                 },
+             })
+@@ -715,14 +715,14 @@ impl Registry {
+     pub fn try_clone(&self) -> io::Result<Registry> {
+         self.selector.try_clone().map(|selector| Registry {
+             selector,
+-            #[cfg(all(debug_assertions, not(target_os = "wasi")))]
++            #[cfg(all(debug_assertions, any(not(target_os = "wasi"), target_vendor = "wasmer")))]
+             has_waker: Arc::clone(&self.has_waker),
+         })
+     }
+ 
+     /// Internal check to ensure only a single `Waker` is active per [`Poll`]
+     /// instance.
+-    #[cfg(all(debug_assertions, not(target_os = "wasi")))]
++    #[cfg(all(debug_assertions, any(not(target_os = "wasi"), target_vendor = "wasmer")))]
+     pub(crate) fn register_waker(&self) {
+         assert!(
+             !self.has_waker.swap(true, Ordering::AcqRel),
+diff --git a/src/sys/mod.rs b/src/sys/mod.rs
+--- a/src/sys/mod.rs
++++ b/src/sys/mod.rs
+@@ -53,7 +53,7 @@ cfg_os_poll! {
+ #[cfg(any(
+     unix,
+     target_os = "hermit",
+-    all(target_os = "wasi", not(target_env = "p1"))
++    all(target_os = "wasi", any(not(target_env = "p1"), target_vendor = "wasmer"))
+ ))]
+ cfg_os_poll! {
+     mod unix;
+@@ -67,7 +67,7 @@ cfg_os_poll! {
+     pub use self::windows::*;
+ }
+ 
+-#[cfg(all(target_os = "wasi", target_env = "p1"))]
++#[cfg(all(target_os = "wasi", target_env = "p1", not(target_vendor = "wasmer")))]
+ cfg_os_poll! {
+     mod wasip1;
+     pub(crate) use self::wasip1::*;
+diff --git a/src/sys/unix/mod.rs b/src/sys/unix/mod.rs
+--- a/src/sys/unix/mod.rs
++++ b/src/sys/unix/mod.rs
+@@ -104,9 +104,9 @@ cfg_os_poll! {
+         target_os = "solaris",
+         target_os = "vita",
+         target_os = "cygwin",
+-        all(target_os = "wasi", target_env = "p1")
++        target_vendor = "wasmer",
+     ), path = "waker/pipe.rs")]
+-    #[cfg_attr(all(target_os = "wasi", not(target_env = "p1")), path = "waker/single_threaded.rs")]
++    #[cfg_attr(all(target_os = "wasi", not(target_vendor = "wasmer")), path = "waker/single_threaded.rs")]
+     mod waker;
+     // NOTE: the `Waker` type is expected in the selector module as the
+     // `poll(2)` implementation needs to do some special stuff.
+@@ -155,9 +155,10 @@ cfg_os_poll! {
+             target_os = "solaris",
+             target_os = "vita",
+             target_os = "cygwin",
++            target_vendor = "wasmer",
+         ),
+         not(target_os = "hermit"),
+-        not(target_os = "wasi"),
++        any(not(target_os = "wasi"), target_vendor = "wasmer"),
+     ))]
+     pub(crate) mod pipe;
+ }
+diff --git a/src/sys/unix/net.rs b/src/sys/unix/net.rs
+--- a/src/sys/unix/net.rs
++++ b/src/sys/unix/net.rs
+@@ -27,6 +27,8 @@ pub(crate) fn new_socket(domain: libc::c_int, socket_type: libc::c_int) -> io::R
+         target_os = "cygwin",
+     ))]
+     let socket_type = socket_type | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC;
++    #[cfg(target_vendor = "wasmer")]
++    let socket_type = socket_type | libc::SOCK_CLOEXEC;
+     // WASI doesn't have the concept of `fork`ing or `exec`ing processes, so
+     // `SOCK_CLOEXEC` neither exists nor is relevant:
+     #[cfg(target_os = "wasi")]
+@@ -112,7 +114,7 @@ pub(crate) fn socket_addr(addr: &SocketAddr) -> (SocketAddrCRepr, libc::socklen_
+                 sin_family: libc::AF_INET as libc::sa_family_t,
+                 sin_port: addr.port().to_be(),
+                 sin_addr,
+-                #[cfg(not(any(target_os = "haiku", target_os = "vita", target_os = "wasi")))]
++                #[cfg(any(target_vendor = "wasmer", not(any(target_os = "haiku", target_os = "vita", target_os = "wasi"))))]
+                 sin_zero: [0; 8],
+                 #[cfg(target_os = "haiku")]
+                 sin_zero: [0; 24],
+diff --git a/src/sys/unix/pipe.rs b/src/sys/unix/pipe.rs
+--- a/src/sys/unix/pipe.rs
++++ b/src/sys/unix/pipe.rs
+@@ -22,6 +22,7 @@ pub(crate) fn new_raw() -> io::Result<[RawFd; 2]> {
+         target_os = "solaris",
+         target_os = "vita",
+         target_os = "cygwin",
++        target_vendor = "wasmer",
+     ))]
+     unsafe {
+         if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) != 0 {
+diff --git a/src/sys/unix/selector/poll.rs b/src/sys/unix/selector/poll.rs
+--- a/src/sys/unix/selector/poll.rs
++++ b/src/sys/unix/selector/poll.rs
+@@ -71,7 +71,7 @@ impl Selector {
+     }
+     }
+ 
+-    #[cfg(not(target_os = "wasi"))]
++    #[cfg(any(not(target_os = "wasi"), target_vendor = "wasmer"))]
+     pub fn wake(&self, token: Token) -> io::Result<()> {
+         self.state.wake(token)
+     }
+@@ -321,7 +321,7 @@ impl SelectorState {
+         token: Token,
+         interests: Interest,
+     ) -> io::Result<Arc<RegistrationRecord>> {
+-        #[cfg(all(debug_assertions, not(target_os = "wasi")))]
++        #[cfg(all(debug_assertions, any(not(target_os = "wasi"), target_vendor = "wasmer")))]
+         if Some(fd) == self.notify_waker.fd() {
+             return Err(io::Error::from(io::ErrorKind::InvalidInput));
+         }
+@@ -455,7 +455,7 @@ impl SelectorState {
+         })
+     }
+ 
+-    #[cfg(not(target_os = "wasi"))]
++    #[cfg(any(not(target_os = "wasi"), target_vendor = "wasmer"))]
+     pub fn wake(&self, token: Token) -> io::Result<()> {
+         self.pending_wake_token.lock().unwrap().replace(token);
+         self.notify_waker.wake()
+@@ -535,6 +535,25 @@ fn interests_to_poll(interest: Interest) -> libc::c_short {
+     kind
+ }
+ 
++/// The libc of WASIX refuses a descriptor for which no event is asked (`ENOSYS`), where POSIX
++/// reports its errors only. Such descriptors are left out of the call.
++#[cfg(target_vendor = "wasmer")]
++fn poll_wasix(fds: &mut [PollFd], timeout: libc::c_int) -> io::Result<libc::c_int> {
++    let mut asked: Vec<(usize, libc::pollfd)> = Vec::with_capacity(fds.len());
++    for (i, fd) in fds.iter_mut().enumerate() {
++        fd.0.revents = 0;
++        if fd.0.events != 0 {
++            asked.push((i, fd.0));
++        }
++    }
++    let mut raw: Vec<libc::pollfd> = asked.iter().map(|(_, fd)| *fd).collect();
++    let n = syscall!(poll(raw.as_mut_ptr(), raw.len() as libc::nfds_t, timeout))?;
++    for ((i, _), fd) in asked.iter().zip(raw) {
++        fds[*i].0.revents = fd.revents;
++    }
++    Ok(n)
++}
++
+ /// Helper function to call poll.
+ fn poll(fds: &mut [PollFd], timeout: Option<Duration>) -> io::Result<usize> {
+     loop {
+@@ -560,11 +579,14 @@ fn poll(fds: &mut [PollFd], timeout: Option<Duration>) -> io::Result<usize> {
+             })
+             .unwrap_or(-1);
+ 
++        #[cfg(not(target_vendor = "wasmer"))]
+         let res = syscall!(poll(
+             fds.as_mut_ptr() as *mut libc::pollfd,
+             fds.len() as libc::nfds_t,
+             timeout,
+         ));
++        #[cfg(target_vendor = "wasmer")]
++        let res = poll_wasix(fds, timeout);
+ 
+         match res {
+             Ok(num_events) => break Ok(num_events as usize),
+@@ -663,14 +685,14 @@ pub mod event {
+     }
+ }
+ 
+-#[cfg(not(target_os = "wasi"))]
++#[cfg(any(not(target_os = "wasi"), target_vendor = "wasmer"))]
+ #[derive(Debug)]
+ pub(crate) struct Waker {
+     selector: Selector,
+     token: Token,
+ }
+ 
+-#[cfg(not(target_os = "wasi"))]
++#[cfg(any(not(target_os = "wasi"), target_vendor = "wasmer"))]
+ impl Waker {
+     pub(crate) fn new(selector: &Selector, token: Token) -> io::Result<Waker> {
+         Ok(Waker {
+diff --git a/src/sys/unix/tcp.rs b/src/sys/unix/tcp.rs
+--- a/src/sys/unix/tcp.rs
++++ b/src/sys/unix/tcp.rs
+@@ -140,3 +140,18 @@ pub(crate) fn accept(listener: &net::TcpListener) -> io::Result<(net::TcpStream,
+     // initialised.
+     unsafe { to_socket_addr(addr.as_ptr()) }.map(|addr| (stream, addr))
+ }
++
++/// The address of a socket, or of its peer. The standard library of WASIX does not read the port
++/// that the host gives, so the address comes from the libc.
++#[cfg(target_vendor = "wasmer")]
++pub(crate) fn addr_of(fd: std::os::fd::RawFd, peer: bool) -> io::Result<SocketAddr> {
++    let mut addr: MaybeUninit<libc::sockaddr_storage> = MaybeUninit::zeroed();
++    let mut length = size_of::<libc::sockaddr_storage>() as libc::socklen_t;
++    if peer {
++        syscall!(getpeername(fd, addr.as_mut_ptr() as *mut _, &mut length))?;
++    } else {
++        syscall!(getsockname(fd, addr.as_mut_ptr() as *mut _, &mut length))?;
++    }
++    // Safety: the call has filled in the address, and the rest of it is zero.
++    unsafe { to_socket_addr(addr.as_ptr()) }
++}

@@ -1,0 +1,19 @@
+diff --git a/in_toto/util_unix.go b/in_toto/util_unix.go
+--- a/in_toto/util_unix.go
++++ b/in_toto/util_unix.go
+@@ -1,5 +1,4 @@
+-//go:build linux || darwin || !windows
+-// +build linux darwin !windows
++//go:build !windows && !wasip1
+ 
+ package in_toto
+ 
+diff --git a/in_toto/util_wasip1.go b/in_toto/util_wasip1.go
+new file mode 100644
+--- /dev/null
++++ b/in_toto/util_wasip1.go
+@@ -0,0 +1,4 @@
++package in_toto
++
++// isWritable: WASI has no permission bits, and a write that is not allowed fails itself.
++func isWritable(path string) error { return nil }

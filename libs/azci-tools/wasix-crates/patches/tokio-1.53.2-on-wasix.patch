@@ -1,0 +1,1011 @@
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -842,6 +842,12 @@ default-features = false
+ version = "0.12.0"
+ optional = true
+ 
++# its thread parker for wasm with threads is behind this feature
++[target."cfg(target_vendor = \"wasmer\")".dependencies.parking_lot]
++version = "0.12.0"
++features = ["nightly"]
++optional = true
++
+ [dependencies.pin-project-lite]
+ version = "0.2.11"
+ 
+@@ -910,7 +916,7 @@ optional = true
+ [target.'cfg(all(tokio_unstable, target_os = "linux"))'.dev-dependencies.backtrace]
+ version = "0.3.58"
+ 
+-[target.'cfg(any(not(target_family = "wasm"), all(target_os = "wasi", not(target_env = "p1"))))'.dependencies.socket2]
++[target.'cfg(any(not(target_family = "wasm"), all(target_os = "wasi", any(not(target_env = "p1"), target_vendor = "wasmer"))))'.dependencies.socket2]
+ version = "0.6.3"
+ features = ["all"]
+ optional = true
+@@ -948,11 +954,11 @@ features = ["std"]
+ optional = true
+ default-features = false
+ 
+-[target."cfg(unix)".dependencies.libc]
++[target."cfg(any(unix, target_vendor = \"wasmer\"))".dependencies.libc]
+ version = "0.2.168"
+ optional = true
+ 
+-[target."cfg(unix)".dependencies.signal-hook-registry]
++[target."cfg(any(unix, target_vendor = \"wasmer\"))".dependencies.signal-hook-registry]
+ version = "1.1.1"
+ optional = true
+ 
+diff --git a/src/fs/file.rs b/src/fs/file.rs
+--- a/src/fs/file.rs
++++ b/src/fs/file.rs
+@@ -911,21 +911,21 @@ impl fmt::Debug for File {
+     }
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_vendor = "wasmer"))]
+ impl From<std::os::fd::OwnedFd> for File {
+     fn from(fd: std::os::fd::OwnedFd) -> Self {
+         Self::from_std(StdFile::from(fd))
+     }
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_vendor = "wasmer"))]
+ impl std::os::unix::io::AsRawFd for File {
+     fn as_raw_fd(&self) -> std::os::unix::io::RawFd {
+         self.std.as_raw_fd()
+     }
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_vendor = "wasmer"))]
+ impl std::os::unix::io::AsFd for File {
+     fn as_fd(&self) -> std::os::unix::io::BorrowedFd<'_> {
+         unsafe {
+@@ -934,7 +934,7 @@ impl std::os::unix::io::AsFd for File {
+     }
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_vendor = "wasmer"))]
+ impl std::os::unix::io::FromRawFd for File {
+     unsafe fn from_raw_fd(fd: std::os::unix::io::RawFd) -> Self {
+         // Safety: exactly the same safety contract as
+diff --git a/src/fs/mocks.rs b/src/fs/mocks.rs
+--- a/src/fs/mocks.rs
++++ b/src/fs/mocks.rs
+@@ -49,12 +49,12 @@ mock! {
+     impl std::os::windows::io::FromRawHandle for File {
+         unsafe fn from_raw_handle(h: std::os::windows::io::RawHandle) -> Self;
+     }
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_vendor = "wasmer"))]
+     impl std::os::unix::io::AsRawFd for File {
+         fn as_raw_fd(&self) -> std::os::unix::io::RawFd;
+     }
+ 
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_vendor = "wasmer"))]
+     impl std::os::unix::io::FromRawFd for File {
+         unsafe fn from_raw_fd(h: std::os::unix::io::RawFd) -> Self;
+     }
+diff --git a/src/fs/open_options/mock_open_options.rs b/src/fs/open_options/mock_open_options.rs
+--- a/src/fs/open_options/mock_open_options.rs
++++ b/src/fs/open_options/mock_open_options.rs
+@@ -3,7 +3,7 @@
+ use mockall::mock;
+ 
+ use crate::fs::mocks::MockFile;
+-#[cfg(unix)]
++#[cfg(any(unix, target_vendor = "wasmer"))]
+ use std::os::unix::fs::OpenOptionsExt;
+ #[cfg(windows)]
+ use std::os::windows::fs::OpenOptionsExt;
+@@ -23,7 +23,7 @@ mock! {
+     impl Clone for OpenOptions {
+         fn clone(&self) -> Self;
+     }
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_vendor = "wasmer"))]
+     impl OpenOptionsExt for OpenOptions {
+         fn custom_flags(&mut self, flags: i32) -> &mut Self;
+         fn mode(&mut self, mode: u32) -> &mut Self;
+diff --git a/src/fs/open_options.rs b/src/fs/open_options.rs
+--- a/src/fs/open_options.rs
++++ b/src/fs/open_options.rs
+@@ -1,3 +1,5 @@
++#![cfg_attr(target_os = "wasi", allow(unused))]
++
+ use crate::fs::{asyncify, File};
+ 
+ use std::io;
+@@ -18,6 +20,9 @@ use std::fs::OpenOptions as StdOpenOptions;
+ 
+ #[cfg(unix)]
+ use std::os::unix::fs::OpenOptionsExt;
++#[allow(unused_imports)]
++#[cfg(target_os = "wasi")]
++use std::os::wasi::fs::OpenOptionsExt;
+ #[cfg(windows)]
+ use std::os::windows::fs::OpenOptionsExt;
+ 
+diff --git a/src/fs/read_dir.rs b/src/fs/read_dir.rs
+--- a/src/fs/read_dir.rs
++++ b/src/fs/read_dir.rs
+@@ -1,3 +1,5 @@
++#![cfg_attr(target_os = "wasi", allow(unused))]
++
+ use crate::fs::asyncify;
+ 
+ use std::collections::VecDeque;
+@@ -350,7 +352,7 @@ impl DirEntry {
+     }
+ 
+     /// Returns a reference to the underlying `std::fs::DirEntry`.
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_vendor = "wasmer"))]
+     pub(super) fn as_inner(&self) -> &std::fs::DirEntry {
+         &self.std
+     }
+diff --git a/src/io/stderr.rs b/src/io/stderr.rs
+--- a/src/io/stderr.rs
++++ b/src/io/stderr.rs
+@@ -91,7 +91,7 @@ cfg_io_std! {
+     }
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_vendor = "wasmer"))]
+ mod sys {
+     use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, RawFd};
+ 
+diff --git a/src/io/stdin.rs b/src/io/stdin.rs
+--- a/src/io/stdin.rs
++++ b/src/io/stdin.rs
+@@ -52,7 +52,7 @@ cfg_io_std! {
+     }
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_vendor = "wasmer"))]
+ mod sys {
+     use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, RawFd};
+ 
+diff --git a/src/io/stdout.rs b/src/io/stdout.rs
+--- a/src/io/stdout.rs
++++ b/src/io/stdout.rs
+@@ -179,7 +179,7 @@ cfg_io_std! {
+     }
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_vendor = "wasmer"))]
+ mod sys {
+     use std::os::unix::io::{AsFd, AsRawFd, BorrowedFd, RawFd};
+ 
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -22,6 +22,10 @@
+ #![cfg_attr(docsrs, allow(unused_attributes))]
+ #![cfg_attr(loom, allow(dead_code, unreachable_pub))]
+ #![cfg_attr(windows, allow(rustdoc::broken_intra_doc_links))]
++#![cfg_attr(
++    all(feature = "fs", target_os = "wasi", target_vendor = "wasmer"),
++    feature(wasi_ext)
++)]
+ 
+ //! A runtime for writing reliable network applications without compromising speed.
+ //!
+@@ -466,7 +470,7 @@ compile_error! {
+ 
+ #[cfg(all(
+     not(tokio_unstable),
+-    target_family = "wasm",
++    all(target_family = "wasm", not(target_vendor = "wasmer")),
+     any(
+         feature = "fs",
+         feature = "io-std",
+diff --git a/src/macros/cfg.rs b/src/macros/cfg.rs
+--- a/src/macros/cfg.rs
++++ b/src/macros/cfg.rs
+@@ -151,8 +151,8 @@ macro_rules! cfg_io_driver {
+         $(
+             #[cfg(any(
+                 feature = "net",
+-                all(unix, feature = "process"),
+-                all(unix, feature = "signal"),
++                all(any(unix, target_os = "wasi"), feature = "process"),
++                all(any(unix, target_os = "wasi"), feature = "signal"),
+                 all(
+                     tokio_unstable,
+                     feature = "io-uring",
+@@ -163,8 +163,8 @@ macro_rules! cfg_io_driver {
+             ))]
+             #[cfg_attr(docsrs, doc(cfg(any(
+                 feature = "net",
+-                all(unix, feature = "process"),
+-                all(unix, feature = "signal"),
++                all(any(unix, target_os = "wasi"), feature = "process"),
++                all(any(unix, target_os = "wasi"), feature = "signal"),
+                 all(
+                     tokio_unstable,
+                     feature = "io-uring",
+@@ -183,8 +183,8 @@ macro_rules! cfg_io_driver_impl {
+         $(
+             #[cfg(any(
+                 feature = "net",
+-                all(unix, feature = "process"),
+-                all(unix, feature = "signal"),
++                all(any(unix, target_os = "wasi"), feature = "process"),
++                all(any(unix, target_os = "wasi"), feature = "signal"),
+                 all(
+                     tokio_unstable,
+                     feature = "io-uring",
+@@ -203,8 +203,8 @@ macro_rules! cfg_not_io_driver {
+         $(
+             #[cfg(not(any(
+                 feature = "net",
+-                all(unix, feature = "process"),
+-                all(unix, feature = "signal"),
++                all(any(unix, target_os = "wasi"), feature = "process"),
++                all(any(unix, target_os = "wasi"), feature = "signal"),
+                 all(
+                     tokio_unstable,
+                     feature = "io-uring",
+@@ -397,7 +397,7 @@ macro_rules! cfg_process {
+             #[cfg(feature = "process")]
+             #[cfg_attr(docsrs, doc(cfg(feature = "process")))]
+             #[cfg(not(loom))]
+-            #[cfg(not(target_os = "wasi"))]
++            #[cfg(any(not(target_os = "wasi"), target_vendor = "wasmer"))]
+             $item
+         )*
+     }
+@@ -405,7 +405,7 @@ macro_rules! cfg_process {
+ 
+ macro_rules! cfg_process_driver {
+     ($($item:item)*) => {
+-        #[cfg(unix)]
++        #[cfg(any(unix, target_vendor = "wasmer"))]
+         #[cfg(not(loom))]
+         cfg_process! { $($item)* }
+     }
+@@ -414,7 +414,7 @@ macro_rules! cfg_process_driver {
+ macro_rules! cfg_not_process_driver {
+     ($($item:item)*) => {
+         $(
+-            #[cfg(not(all(unix, not(loom), feature = "process")))]
++            #[cfg(not(all(any(unix, target_vendor = "wasmer"), not(loom), feature = "process")))]
+             $item
+         )*
+     }
+@@ -426,7 +426,7 @@ macro_rules! cfg_signal {
+             #[cfg(feature = "signal")]
+             #[cfg_attr(docsrs, doc(cfg(feature = "signal")))]
+             #[cfg(not(loom))]
+-            #[cfg(not(target_os = "wasi"))]
++            #[cfg(any(not(target_os = "wasi"), target_vendor = "wasmer"))]
+             $item
+         )*
+     }
+@@ -449,6 +449,13 @@ macro_rules! cfg_signal_internal_and_unix {
+     }
+ }
+ 
++macro_rules! cfg_signal_internal_and_unix_or_wasix {
++    ($($item:item)*) => {
++        #[cfg(any(unix, target_vendor = "wasmer"))]
++        cfg_signal_internal! { $($item)* }
++    }
++}
++
+ macro_rules! cfg_not_signal_internal {
+     ($($item:item)*) => {
+         $(
+@@ -458,6 +465,15 @@ macro_rules! cfg_not_signal_internal {
+     }
+ }
+ 
++macro_rules! cfg_not_signal_internal_or_unix_or_wasix {
++    ($($item:item)*) => {
++        $(
++            #[cfg(any(loom, not(any(unix, target_vendor = "wasmer")), not(any(feature = "signal", all(unix, feature = "process")))))]
++            $item
++        )*
++    }
++}
++
+ macro_rules! cfg_sync {
+     ($($item:item)*) => {
+         $(
+@@ -706,7 +722,7 @@ macro_rules! cfg_not_wasi {
+ macro_rules! cfg_not_wasip1 {
+     ($($item:item)*) => {
+         $(
+-            #[cfg(not(all(target_os = "wasi", target_env = "p1")))]
++            #[cfg(not(all(target_os = "wasi", target_env = "p1", not(target_vendor = "wasmer"))))]
+             $item
+         )*
+     }
+diff --git a/src/process/mod.rs b/src/process/mod.rs
+--- a/src/process/mod.rs
++++ b/src/process/mod.rs
+@@ -227,10 +227,10 @@
+ //! [`Child`]: crate::process::Child
+ 
+ #[path = "unix/mod.rs"]
+-#[cfg(unix)]
++#[cfg(any(unix, target_vendor = "wasmer"))]
+ mod imp;
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_vendor = "wasmer"))]
+ pub(crate) mod unix {
+     pub(crate) use super::imp::*;
+ }
+@@ -681,7 +681,7 @@ impl Command {
+     /// Sets the child process's user ID. This translates to a
+     /// `setuid` call in the child process. Failure in the `setuid`
+     /// call will cause the spawn to fail.
+-    #[cfg(unix)]
++    #[cfg(any(unix))]
+     #[cfg_attr(docsrs, doc(cfg(unix)))]
+     pub fn uid(&mut self, id: u32) -> &mut Command {
+         #[cfg(target_os = "nto")]
+@@ -692,7 +692,7 @@ impl Command {
+ 
+     /// Similar to `uid` but sets the group ID of the child process. This has
+     /// the same semantics as the `uid` field.
+-    #[cfg(unix)]
++    #[cfg(any(unix))]
+     #[cfg_attr(docsrs, doc(cfg(unix)))]
+     pub fn gid(&mut self, id: u32) -> &mut Command {
+         #[cfg(target_os = "nto")]
+@@ -705,7 +705,7 @@ impl Command {
+     ///
+     /// Set the first process argument, `argv[0]`, to something other than the
+     /// default executable path.
+-    #[cfg(unix)]
++    #[cfg(any(unix))]
+     #[cfg_attr(docsrs, doc(cfg(unix)))]
+     pub fn arg0<S>(&mut self, arg: S) -> &mut Command
+     where
+@@ -744,7 +744,7 @@ impl Command {
+     /// When this closure is run, aspects such as the stdio file descriptors and
+     /// working directory have successfully been changed, so output to these
+     /// locations may not appear where intended.
+-    #[cfg(unix)]
++    #[cfg(any(unix))]
+     #[cfg_attr(docsrs, doc(cfg(unix)))]
+     pub unsafe fn pre_exec<F>(&mut self, f: F) -> &mut Command
+     where
+@@ -785,10 +785,13 @@ impl Command {
+     /// ```
+     ///
+     /// [signal handler]: crate::signal
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_vendor = "wasmer"))]
+     #[cfg_attr(docsrs, doc(cfg(unix)))]
+     pub fn process_group(&mut self, pgroup: i32) -> &mut Command {
+-        self.std.process_group(pgroup);
++        #[cfg(not(target_vendor = "wasmer"))]
++        {
++            self.std.process_group(pgroup);
++        }
+         self
+     }
+ 
+@@ -1347,11 +1350,11 @@ impl Child {
+     ///
+     /// ```
+     /// # #[cfg(not(unix))]fn main(){}
+-    /// # #[cfg(unix)]
++    /// # #[cfg(any(unix, target_vendor = "wasmer"))]
+     /// use tokio::io::AsyncWriteExt;
+-    /// # #[cfg(unix)]
++    /// # #[cfg(any(unix, target_vendor = "wasmer"))]
+     /// use tokio::process::Command;
+-    /// # #[cfg(unix)]
++    /// # #[cfg(any(unix, target_vendor = "wasmer"))]
+     /// use std::process::Stdio;
+     ///
+     /// # #[cfg(unix)]
+@@ -1620,7 +1623,7 @@ impl TryInto<Stdio> for ChildStderr {
+     }
+ }
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_vendor = "wasmer"))]
+ #[cfg_attr(docsrs, doc(cfg(unix)))]
+ mod sys {
+     use std::{
+diff --git a/src/process/unix/mod.rs b/src/process/unix/mod.rs
+--- a/src/process/unix/mod.rs
++++ b/src/process/unix/mod.rs
+@@ -30,13 +30,14 @@ use reap::Reaper;
+ #[cfg(all(target_os = "linux", feature = "rt"))]
+ mod pidfd_reaper;
+ 
+-use crate::io::{AsyncRead, AsyncWrite, PollEvented, ReadBuf};
++use crate::io::{Interest, AsyncRead, AsyncWrite, PollEvented, ReadBuf};
+ use crate::process::kill::Kill;
+ use crate::process::SpawnedChild;
+ use crate::runtime::signal::Handle as SignalHandle;
+ use crate::signal::unix::{signal, Signal, SignalKind};
+ 
+ use mio::event::Source;
++#[cfg(not(target_vendor = "wasmer"))]
+ use mio::unix::SourceFd;
+ use std::fmt;
+ use std::fs::File;
+@@ -102,9 +103,27 @@ impl OrphanQueue<StdChild> for GlobalOrphanQueue {
+     }
+ }
+ 
++#[cfg(not(target_vendor = "wasmer"))]
++type ChildSignal = Signal;
++
++/// `SIGCHLD`, raised by the program itself while the child runs.
++#[cfg(target_vendor = "wasmer")]
++#[derive(Debug)]
++pub(crate) struct ChildSignal {
++    signal: Signal,
++    _watch: crate::signal::wasix::ChildWatch,
++}
++
++#[cfg(target_vendor = "wasmer")]
++impl crate::signal::unix::InternalStream for ChildSignal {
++    fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<()>> {
++        self.signal.poll_recv(cx)
++    }
++}
++
+ #[must_use = "futures do nothing unless polled"]
+ pub(crate) enum Child {
+-    SignalReaper(Reaper<StdChild, GlobalOrphanQueue, Signal>),
++    SignalReaper(Reaper<StdChild, GlobalOrphanQueue, ChildSignal>),
+     #[cfg(all(target_os = "linux", feature = "rt"))]
+     PidfdReaper(pidfd_reaper::PidfdReaper<StdChild, GlobalOrphanQueue>),
+ }
+@@ -116,9 +135,9 @@ impl fmt::Debug for Child {
+ }
+ 
+ pub(crate) fn build_child(mut child: StdChild) -> io::Result<SpawnedChild> {
+-    let stdin = child.stdin.take().map(stdio).transpose()?;
+-    let stdout = child.stdout.take().map(stdio).transpose()?;
+-    let stderr = child.stderr.take().map(stdio).transpose()?;
++    let stdin = child.stdin.take().map(|io| stdio_for(io, Interest::WRITABLE)).transpose()?;
++    let stdout = child.stdout.take().map(|io| stdio_for(io, Interest::READABLE)).transpose()?;
++    let stderr = child.stderr.take().map(|io| stdio_for(io, Interest::READABLE)).transpose()?;
+ 
+     #[cfg(all(target_os = "linux", feature = "rt"))]
+     match pidfd_reaper::PidfdReaper::new(child, GlobalOrphanQueue) {
+@@ -134,7 +153,13 @@ pub(crate) fn build_child(mut child: StdChild) -> io::Result<SpawnedChild> {
+         Err((None, child_returned)) => child = child_returned,
+     }
+ 
++    #[cfg(not(target_vendor = "wasmer"))]
+     let signal = signal(SignalKind::child())?;
++    #[cfg(target_vendor = "wasmer")]
++    let signal = ChildSignal {
++        signal: signal(SignalKind::child())?,
++        _watch: crate::signal::wasix::ChildWatch::new()?,
++    };
+ 
+     Ok(SpawnedChild {
+         child: Child::SignalReaper(Reaper::new(child, GlobalOrphanQueue, signal)),
+@@ -184,15 +209,34 @@ impl Future for Child {
+     }
+ }
+ 
++/// The descriptor of a `ChildStdin`, `ChildStdout` or `ChildStderr`. The standard library of WASIX
++/// has `unimplemented!()` for `into_raw_fd` of these three. Each is a wrapper of the descriptor.
++#[cfg(target_vendor = "wasmer")]
++fn raw_fd_of<T>(io: T) -> RawFd {
++    assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<RawFd>());
++    // Safety: the sizes are equal, and `forget` leaves the descriptor to the caller.
++    let fd = unsafe { std::mem::transmute_copy::<T, RawFd>(&io) };
++    std::mem::forget(io);
++    fd
++}
++
+ #[derive(Debug)]
+ pub(crate) struct Pipe {
+     // Actually a pipe is not a File. However, we are reusing `File` to get
+     // close on drop. This is a similar trick as `mio`.
++    #[cfg(not(target_vendor = "wasmer"))]
+     fd: File,
++    // `mio` waits with poll(2) here: a descriptor gets no further event until an operation
++    // through `mio` would block. Its pipe type does that, for both ends.
++    #[cfg(target_vendor = "wasmer")]
++    fd: mio::wasi::pipe::Receiver,
+ }
+ 
+ impl<T: IntoRawFd> From<T> for Pipe {
+     fn from(fd: T) -> Self {
++        #[cfg(target_vendor = "wasmer")]
++        let fd = unsafe { mio::wasi::pipe::Receiver::from_raw_fd(raw_fd_of(fd)) };
++        #[cfg(not(target_vendor = "wasmer"))]
+         let fd = unsafe { File::from_raw_fd(fd.into_raw_fd()) };
+         Self { fd }
+     }
+@@ -205,14 +249,27 @@ impl io::Read for &Pipe {
+ }
+ 
+ impl io::Write for &Pipe {
++    #[cfg(not(target_vendor = "wasmer"))]
+     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+         (&self.fd).write(bytes)
+     }
+ 
++    #[cfg(target_vendor = "wasmer")]
++    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
++        self.fd.try_io(|| {
++            // Safety: the descriptor is open while `self` is borrowed, and `ManuallyDrop` keeps it so.
++            let fd = std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(self.fd.as_raw_fd()) });
++            (&*fd).write(bytes)
++        })
++    }
++
+     fn flush(&mut self) -> io::Result<()> {
+-        (&self.fd).flush()
++        #[cfg(not(target_vendor = "wasmer"))]
++        (&self.fd).flush()?;
++        Ok(())
+     }
+ 
++    #[cfg(not(target_vendor = "wasmer"))]
+     fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+         (&self.fd).write_vectored(bufs)
+     }
+@@ -239,6 +296,10 @@ fn convert_to_blocking_file(io: ChildStdio) -> io::Result<File> {
+     // change it to nonblocking mode.
+     set_nonblocking(&mut fd, false)?;
+ 
++    // Safety: `into_raw_fd` gives up the descriptor.
++    #[cfg(target_vendor = "wasmer")]
++    let fd = unsafe { File::from_raw_fd(fd.into_raw_fd()) };
++
+     Ok(fd)
+ }
+ 
+@@ -253,6 +314,9 @@ impl Source for Pipe {
+         token: mio::Token,
+         interest: mio::Interest,
+     ) -> io::Result<()> {
++        #[cfg(target_vendor = "wasmer")]
++        return self.fd.register(registry, token, interest);
++        #[cfg(not(target_vendor = "wasmer"))]
+         SourceFd(&self.as_raw_fd()).register(registry, token, interest)
+     }
+ 
+@@ -262,10 +326,16 @@ impl Source for Pipe {
+         token: mio::Token,
+         interest: mio::Interest,
+     ) -> io::Result<()> {
++        #[cfg(target_vendor = "wasmer")]
++        return self.fd.reregister(registry, token, interest);
++        #[cfg(not(target_vendor = "wasmer"))]
+         SourceFd(&self.as_raw_fd()).reregister(registry, token, interest)
+     }
+ 
+     fn deregister(&mut self, registry: &mio::Registry) -> io::Result<()> {
++        #[cfg(target_vendor = "wasmer")]
++        return self.fd.deregister(registry);
++        #[cfg(not(target_vendor = "wasmer"))]
+         SourceFd(&self.as_raw_fd()).deregister(registry)
+     }
+ }
+@@ -362,6 +432,20 @@ fn set_nonblocking<T: AsRawFd>(fd: &mut T, nonblocking: bool) -> io::Result<()>
+     Ok(())
+ }
+ 
++/// `stdio` for one direction. The host of WASIX refuses to poll the reading end of a pipe for
++/// writing, and the writing end for reading.
++fn stdio_for<T>(io: T, interest: Interest) -> io::Result<ChildStdio>
++where
++    T: IntoRawFd,
++{
++    if cfg!(not(target_vendor = "wasmer")) {
++        return stdio(io);
++    }
++    let mut pipe = Pipe::from(io);
++    set_nonblocking(&mut pipe, true)?;
++    PollEvented::new_with_interest(pipe, interest).map(|inner| ChildStdio { inner })
++}
++
+ pub(super) fn stdio<T>(io: T) -> io::Result<ChildStdio>
+ where
+     T: IntoRawFd,
+diff --git a/src/runtime/driver.rs b/src/runtime/driver.rs
+--- a/src/runtime/driver.rs
++++ b/src/runtime/driver.rs
+@@ -1,3 +1,5 @@
++#![cfg_attr(target_os = "wasi", allow(unused, dead_code))]
++
+ //! Abstracts out the entire chain of runtime sub-drivers into common types.
+ 
+ // Eventually, this file will see significant refactoring / cleanup. For now, we
+@@ -95,7 +97,7 @@ impl Handle {
+         }
+     }
+ 
+-    cfg_signal_internal_and_unix! {
++    cfg_signal_internal_and_unix_or_wasix! {
+         #[track_caller]
+         pub(crate) fn signal(&self) -> &crate::runtime::signal::Handle {
+             self.signal
+@@ -240,7 +242,7 @@ cfg_not_io_driver! {
+ 
+ // ===== signal driver =====
+ 
+-cfg_signal_internal_and_unix! {
++cfg_signal_internal_and_unix_or_wasix! {
+     type SignalDriver = crate::runtime::signal::Driver;
+     pub(crate) type SignalHandle = Option<crate::runtime::signal::Handle>;
+ 
+@@ -251,7 +253,7 @@ cfg_signal_internal_and_unix! {
+     }
+ }
+ 
+-cfg_not_signal_internal! {
++cfg_not_signal_internal_or_unix_or_wasix! {
+     pub(crate) type SignalHandle = ();
+ 
+     cfg_io_driver! {
+diff --git a/src/runtime/handle.rs b/src/runtime/handle.rs
+--- a/src/runtime/handle.rs
++++ b/src/runtime/handle.rs
+@@ -646,7 +646,7 @@ cfg_taskdump! {
+         pub async fn dump(&self) -> crate::runtime::Dump {
+             match &self.inner {
+                 scheduler::Handle::CurrentThread(handle) => handle.dump(),
+-                #[cfg(all(feature = "rt-multi-thread", not(target_os = "wasi")))]
++                #[cfg(all(feature = "rt-multi-thread", any(not(target_os = "wasi"), target_vendor = "wasmer")))]
+                 scheduler::Handle::MultiThread(handle) => {
+                     // perform the trace in a separate thread so that the
+                     // trace itself does not appear in the taskdump.
+diff --git a/src/runtime/io/driver/signal.rs b/src/runtime/io/driver/signal.rs
+--- a/src/runtime/io/driver/signal.rs
++++ b/src/runtime/io/driver/signal.rs
+@@ -5,7 +5,8 @@ use std::io;
+ impl Handle {
+     pub(crate) fn register_signal_receiver(
+         &self,
+-        receiver: &mut mio::net::UnixStream,
++        #[cfg(not(target_vendor = "wasmer"))] receiver: &mut mio::net::UnixStream,
++        #[cfg(target_vendor = "wasmer")] receiver: &mut crate::signal::wasix::UnixStream,
+     ) -> io::Result<()> {
+         self.registry
+             .register(receiver, TOKEN_SIGNAL, mio::Interest::READABLE)?;
+diff --git a/src/runtime/io/driver.rs b/src/runtime/io/driver.rs
+--- a/src/runtime/io/driver.rs
++++ b/src/runtime/io/driver.rs
+@@ -1,5 +1,7 @@
++#![cfg_attr(target_os = "wasi", allow(unused, dead_code))]
++
+ // Signal handling
+-cfg_signal_internal_and_unix! {
++cfg_signal_internal_and_unix_or_wasix! {
+     mod signal;
+ }
+ cfg_io_uring! {
+@@ -45,8 +47,8 @@ pub(crate) struct Handle {
+     synced: Mutex<registration_set::Synced>,
+ 
+     /// Used to wake up the reactor from a call to `turn`.
+-    /// Not supported on `Wasi` due to lack of threading support.
+-    #[cfg(not(target_os = "wasi"))]
++    /// Not supported on classic `Wasi` due to lack of threading support.
++    #[cfg(any(not(target_os = "wasi"), target_vendor = "wasmer"))]
+     waker: mio::Waker,
+ 
+     pub(crate) metrics: IoDriverMetrics,
+@@ -116,7 +118,7 @@ impl Driver {
+     /// creation.
+     pub(crate) fn new(nevents: usize) -> io::Result<(Driver, Handle)> {
+         let poll = mio::Poll::new()?;
+-        #[cfg(not(target_os = "wasi"))]
++        #[cfg(any(not(target_os = "wasi"), target_vendor = "wasmer"))]
+         let waker = mio::Waker::new(poll.registry(), TOKEN_WAKEUP)?;
+         let registry = poll.registry().try_clone()?;
+ 
+@@ -132,7 +134,7 @@ impl Driver {
+             registry,
+             registrations,
+             synced: Mutex::new(synced),
+-            #[cfg(not(target_os = "wasi"))]
++            #[cfg(any(not(target_os = "wasi"), target_vendor = "wasmer"))]
+             waker,
+             metrics: IoDriverMetrics::default(),
+             #[cfg(all(
+@@ -268,7 +270,7 @@ impl Handle {
+     /// blocked in `turn`, then the next call to `turn` will not block and
+     /// return immediately.
+     pub(crate) fn unpark(&self) {
+-        #[cfg(not(target_os = "wasi"))]
++        #[cfg(any(not(target_os = "wasi"), target_vendor = "wasmer"))]
+         self.waker.wake().expect("failed to wake I/O driver");
+     }
+ 
+diff --git a/src/runtime/io/registration.rs b/src/runtime/io/registration.rs
+--- a/src/runtime/io/registration.rs
++++ b/src/runtime/io/registration.rs
+@@ -118,7 +118,7 @@ impl Registration {
+ 
+     // Uses the poll path, requiring the caller to ensure mutual exclusion for
+     // correctness. Only the last task to call this function is notified.
+-    #[cfg(not(all(target_os = "wasi", target_env = "p1")))]
++    #[cfg(not(all(target_os = "wasi", target_env = "p1", not(target_vendor = "wasmer"))))]
+     pub(crate) fn poll_read_io<R>(
+         &self,
+         cx: &mut Context<'_>,
+diff --git a/src/runtime/mod.rs b/src/runtime/mod.rs
+--- a/src/runtime/mod.rs
++++ b/src/runtime/mod.rs
+@@ -531,7 +531,7 @@ cfg_time! {
+     }
+ }
+ 
+-cfg_signal_internal_and_unix! {
++cfg_signal_internal_and_unix_or_wasix! {
+     pub(crate) mod signal;
+ }
+ 
+diff --git a/src/runtime/signal/mod.rs b/src/runtime/signal/mod.rs
+--- a/src/runtime/signal/mod.rs
++++ b/src/runtime/signal/mod.rs
+@@ -5,6 +5,9 @@
+ use crate::runtime::{driver, io};
+ use crate::signal::registry::globals;
+ 
++#[cfg(target_vendor = "wasmer")]
++use crate::signal::wasix::UnixStream;
++#[cfg(not(target_vendor = "wasmer"))]
+ use mio::net::UnixStream;
+ use std::io::{self as std_io, Read};
+ use std::sync::{Arc, Weak};
+@@ -41,8 +44,8 @@ pub(crate) struct Handle {
+ impl Driver {
+     /// Creates a new signal `Driver` instance that delegates wakeups to `park`.
+     pub(crate) fn new(io: io::Driver, io_handle: &io::Handle) -> std_io::Result<Self> {
+-        use std::mem::ManuallyDrop;
+-        use std::os::unix::io::{AsRawFd, FromRawFd};
++        #[cfg(not(target_vendor = "wasmer"))]
++        use std::{mem::ManuallyDrop, os::unix::io::{AsRawFd, FromRawFd}};
+ 
+         // NB: We give each driver a "fresh" receiver file descriptor to avoid
+         // the issues described in alexcrichton/tokio-process#42.
+@@ -63,13 +66,19 @@ impl Driver {
+         // safe as each dup is registered with separate reactors **and** we
+         // only expect at least one dup to receive the notification.
+ 
++        #[cfg(target_vendor = "wasmer")]
++        let mut receiver = globals().receiver.try_clone()?;
++
++        #[cfg(not(target_vendor = "wasmer"))]
++        let mut receiver = {
+         // Manually drop as we don't actually own this instance of UnixStream.
+         let receiver_fd = globals().receiver.as_raw_fd();
+ 
+         // safety: there is nothing unsafe about this, but the `from_raw_fd` fn is marked as unsafe.
+         let original =
+             ManuallyDrop::new(unsafe { std::os::unix::net::UnixStream::from_raw_fd(receiver_fd) });
+-        let mut receiver = UnixStream::from_std(original.try_clone()?);
++        UnixStream::from_std(original.try_clone()?)
++        };
+ 
+         io_handle.register_signal_receiver(&mut receiver)?;
+ 
+diff --git a/src/signal/ctrl_c.rs b/src/signal/ctrl_c.rs
+--- a/src/signal/ctrl_c.rs
++++ b/src/signal/ctrl_c.rs
+@@ -1,4 +1,4 @@
+-#[cfg(unix)]
++#[cfg(any(unix, target_vendor = "wasmer"))]
+ use super::unix::{self as os_impl};
+ #[cfg(windows)]
+ use super::windows::{self as os_impl};
+diff --git a/src/signal/mod.rs b/src/signal/mod.rs
+--- a/src/signal/mod.rs
++++ b/src/signal/mod.rs
+@@ -50,9 +50,12 @@ mod ctrl_c;
+ #[cfg(feature = "signal")]
+ pub use ctrl_c::ctrl_c;
+ 
+-#[cfg(unix)]
++#[cfg(any(unix, target_vendor = "wasmer"))]
+ pub(crate) mod registry;
+ 
++#[cfg(target_vendor = "wasmer")]
++pub(crate) mod wasix;
++
+ pub mod unix;
+ pub mod windows;
+ 
+diff --git a/src/signal/registry.rs b/src/signal/registry.rs
+--- a/src/signal/registry.rs
++++ b/src/signal/registry.rs
+@@ -136,7 +136,7 @@ impl Globals {
+         self.registry.broadcast()
+     }
+ 
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_vendor = "wasmer"))]
+     pub(crate) fn storage(&self) -> &OsStorage {
+         &self.registry.storage
+     }
+diff --git a/src/signal/unix.rs b/src/signal/unix.rs
+--- a/src/signal/unix.rs
++++ b/src/signal/unix.rs
+@@ -3,7 +3,7 @@
+ //! This module is only defined on Unix platforms and contains the primary
+ //! `Signal` type for receiving notifications of signals.
+ 
+-#![cfg(unix)]
++#![cfg(any(unix, target_vendor = "wasmer"))]
+ #![cfg_attr(docsrs, doc(cfg(all(unix, feature = "signal"))))]
+ 
+ use crate::runtime::scheduler;
+@@ -12,6 +12,9 @@ use crate::signal::registry::{globals, EventId, EventInfo, Globals, Storage};
+ use crate::signal::RxFuture;
+ use crate::sync::watch;
+ 
++#[cfg(target_vendor = "wasmer")]
++use crate::signal::wasix::UnixStream;
++#[cfg(not(target_vendor = "wasmer"))]
+ use mio::net::UnixStream;
+ use std::io::{self, Error, ErrorKind, Write};
+ use std::sync::OnceLock;
+@@ -261,6 +264,12 @@ fn action(globals: &'static Globals, signal: libc::c_int) {
+     drop(sender.write(&[1]));
+ }
+ 
++/// Handles `SIGCHLD` as if the host had delivered it.
++#[cfg(all(target_vendor = "wasmer", feature = "process"))]
++pub(crate) fn raise_child() {
++    action(globals(), libc::SIGCHLD);
++}
++
+ /// Enables this module to receive signal notifications for the `signal`
+ /// provided.
+ ///
+diff --git a/src/signal/wasix.rs b/src/signal/wasix.rs
+new file mode 100644
+--- /dev/null
++++ b/src/signal/wasix.rs
+@@ -0,0 +1,121 @@
++//! The self-pipe of the signal driver on WASIX, where mio has no `UnixStream`.
++
++use std::io::{self, Read, Write};
++use std::os::fd::{AsRawFd, FromRawFd, RawFd};
++
++use mio::wasi::pipe::Receiver;
++
++/// One end of a pipe, with the part of `UnixStream` that the signal driver uses. `mio` waits with
++/// poll(2) here, and its pipe type asks for the next event when a read would block.
++#[derive(Debug)]
++pub(crate) struct UnixStream(Receiver);
++
++impl UnixStream {
++    /// The reading end and the writing end, both non-blocking.
++    pub(crate) fn pair() -> io::Result<(Self, Self)> {
++        let mut fds: [RawFd; 2] = [-1, -1];
++        // Safety: `fds` has room for the two descriptors, which nothing else owns.
++        unsafe {
++            if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) != 0 {
++                return Err(io::Error::last_os_error());
++            }
++            Ok((Self(Receiver::from_raw_fd(fds[0])), Self(Receiver::from_raw_fd(fds[1]))))
++        }
++    }
++
++    pub(crate) fn try_clone(&self) -> io::Result<Self> {
++        // `File::try_clone` is not there on WASI.
++        // Safety: the new descriptor is owned by the new `File` alone.
++        unsafe {
++            let fd = libc::fcntl(self.0.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0);
++            if fd < 0 {
++                return Err(io::Error::last_os_error());
++            }
++            Ok(Self(Receiver::from_raw_fd(fd)))
++        }
++    }
++}
++
++impl Read for UnixStream {
++    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
++        self.0.read(buf)
++    }
++}
++
++impl Write for &UnixStream {
++    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
++        // Safety: the buffer is valid for its length, and the descriptor is open. A signal handler
++        // calls this: it is one system call and nothing else.
++        let n = unsafe { libc::write(self.0.as_raw_fd(), buf.as_ptr().cast(), buf.len()) };
++        usize::try_from(n).map_err(|_| io::Error::last_os_error())
++    }
++
++    fn flush(&mut self) -> io::Result<()> {
++        Ok(())
++    }
++}
++
++impl mio::event::Source for UnixStream {
++    fn register(&mut self, r: &mio::Registry, t: mio::Token, i: mio::Interest) -> io::Result<()> {
++        self.0.register(r, t, i)
++    }
++
++    fn reregister(&mut self, r: &mio::Registry, t: mio::Token, i: mio::Interest) -> io::Result<()> {
++        self.0.reregister(r, t, i)
++    }
++
++    fn deregister(&mut self, r: &mio::Registry) -> io::Result<()> {
++        self.0.deregister(r)
++    }
++}
++
++#[cfg(feature = "process")]
++pub(crate) use children::ChildWatch;
++
++#[cfg(feature = "process")]
++mod children {
++    use std::io;
++
++    /// Children that run, and whether the thread below runs.
++    static CHILDREN: std::sync::Mutex<(usize, bool)> = std::sync::Mutex::new((0, false));
++
++    /// Held for each child process until it is reaped. The host delivers `SIGCHLD` only when a thread
++    /// of the program makes a call, not to one that waits, so the end of a child would be noticed when
++    /// something else happens. While there is a child, a thread raises the event every 5 ms.
++    #[derive(Debug)]
++    pub(crate) struct ChildWatch(());
++
++    impl ChildWatch {
++        pub(crate) fn new() -> io::Result<Self> {
++            let mut children = CHILDREN.lock().unwrap_or_else(|e| e.into_inner());
++            if !children.1 {
++                std::thread::Builder::new()
++                    .name("tokio-children".into())
++                    .spawn(watch)?;
++                children.1 = true;
++            }
++            children.0 += 1;
++            Ok(Self(()))
++        }
++    }
++
++    impl Drop for ChildWatch {
++        fn drop(&mut self) {
++            CHILDREN.lock().unwrap_or_else(|e| e.into_inner()).0 -= 1;
++        }
++    }
++
++    fn watch() {
++        loop {
++            std::thread::sleep(std::time::Duration::from_millis(5));
++            {
++                let mut children = CHILDREN.lock().unwrap_or_else(|e| e.into_inner());
++                if children.0 == 0 {
++                    children.1 = false;
++                    return;
++                }
++            }
++            crate::signal::unix::raise_child();
++        }
++    }
++}
+diff --git a/src/util/markers.rs b/src/util/markers.rs
+--- a/src/util/markers.rs
++++ b/src/util/markers.rs
+@@ -1,3 +1,5 @@
++#![cfg_attr(target_os = "wasi", allow(unused, dead_code))]
++
+ /// Marker for types that are `Sync` but not `Send`
+ #[allow(dead_code)]
+ pub(crate) struct SyncNotSend(#[allow(dead_code)] *mut ());

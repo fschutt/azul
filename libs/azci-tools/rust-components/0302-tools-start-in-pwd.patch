@@ -1,0 +1,32 @@
+diff --git a/src/tools/clippy/src/driver.rs b/src/tools/clippy/src/driver.rs
+--- a/src/tools/clippy/src/driver.rs
++++ b/src/tools/clippy/src/driver.rs
+@@ -200,6 +200,12 @@ fn display_help() -> ExitCode {
+ const BUG_REPORT_URL: &str = "https://github.com/rust-lang/rust-clippy/issues/new?template=ice.yml";
+ 
+ fn main() -> ExitCode {
++    // A WASI program starts in `/`, and its host names the working directory in PWD.
++    #[cfg(target_os = "wasi")]
++    if let Some(dir) = std::env::var_os("PWD") {
++        let _ = std::env::set_current_dir(dir);
++    }
++
+     let early_dcx = EarlyDiagCtxt::new(ErrorOutputType::default());
+ 
+     rustc_driver::init_rustc_env_logger(&early_dcx);
+diff --git a/src/tools/rustfmt/src/bin/main.rs b/src/tools/rustfmt/src/bin/main.rs
+--- a/src/tools/rustfmt/src/bin/main.rs
++++ b/src/tools/rustfmt/src/bin/main.rs
+@@ -28,6 +28,12 @@ const BUG_REPORT_URL: &str = "https://github.com/rust-lang/rustfmt/issues/new?la
+ extern crate rustc_driver;
+ 
+ fn main() {
++    // A WASI program starts in `/`, and its host names the working directory in PWD.
++    #[cfg(target_os = "wasi")]
++    if let Some(dir) = std::env::var_os("PWD") {
++        let _ = std::env::set_current_dir(dir);
++    }
++
+     rustc_driver::install_ice_hook(BUG_REPORT_URL, |_| ());
+ 
+     tracing_subscriber::fmt()

@@ -1,0 +1,79 @@
+diff --git a/term_unix.go b/term_unix.go
+--- a/term_unix.go
++++ b/term_unix.go
+@@ -1,5 +1,5 @@
+-//go:build !windows
+-// +build !windows
++//go:build !windows && !wasip1
++// +build !windows,!wasip1
+ 
+ package term
+ 
+diff --git a/term_wasip1.go b/term_wasip1.go
+new file mode 100644
+--- /dev/null
++++ b/term_wasip1.go
+@@ -0,0 +1,41 @@
++package term
++
++import (
++	"errors"
++	"io"
++	"os"
++)
++
++var errNoTerminal = errors.New("there is no terminal on this system")
++
++// Termios is not used on this system.
++type Termios struct{}
++
++type terminalState struct{}
++
++func stdStreams() (stdIn io.ReadCloser, stdOut, stdErr io.Writer) {
++	return os.Stdin, os.Stdout, os.Stderr
++}
++
++func getFdInfo(in interface{}) (uintptr, bool) {
++	if file, ok := in.(*os.File); ok {
++		return file.Fd(), false
++	}
++	return 0, false
++}
++
++func getWinsize(fd uintptr) (*Winsize, error) { return &Winsize{}, errNoTerminal }
++
++func setWinsize(fd uintptr, ws *Winsize) error { return errNoTerminal }
++
++func isTerminal(fd uintptr) bool { return false }
++
++func restoreTerminal(fd uintptr, state *State) error { return errNoTerminal }
++
++func saveState(fd uintptr) (*State, error) { return nil, errNoTerminal }
++
++func disableEcho(fd uintptr, state *State) error { return errNoTerminal }
++
++func setRawTerminal(fd uintptr) (*State, error) { return nil, errNoTerminal }
++
++func setRawTerminalOutput(uintptr) (*State, error) { return nil, nil }
+diff --git a/termios_nonbsd.go b/termios_nonbsd.go
+--- a/termios_nonbsd.go
++++ b/termios_nonbsd.go
+@@ -1,5 +1,5 @@
+-//go:build !darwin && !freebsd && !netbsd && !openbsd && !windows
+-// +build !darwin,!freebsd,!netbsd,!openbsd,!windows
++//go:build !darwin && !freebsd && !netbsd && !openbsd && !windows && !wasip1
++// +build !darwin,!freebsd,!netbsd,!openbsd,!windows,!wasip1
+ 
+ package term
+ 
+diff --git a/termios_unix.go b/termios_unix.go
+--- a/termios_unix.go
++++ b/termios_unix.go
+@@ -1,5 +1,5 @@
+-//go:build !windows
+-// +build !windows
++//go:build !windows && !wasip1
++// +build !windows,!wasip1
+ 
+ package term
+ 

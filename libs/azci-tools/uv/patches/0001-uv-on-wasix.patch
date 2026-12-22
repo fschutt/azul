@@ -1,0 +1,995 @@
+diff --git a/crates/uv-cache/src/lib.rs b/crates/uv-cache/src/lib.rs
+--- a/crates/uv-cache/src/lib.rs
++++ b/crates/uv-cache/src/lib.rs
+@@ -867,7 +867,7 @@ impl Cache {
+                     let entry = entry?;
+ 
+                     // On Unix, archive references use symlinks.
+-                    if cfg!(unix) {
++                    if cfg!(any(unix, target_os = "wasi")) {
+                         if !entry.file_type().is_symlink() {
+                             continue;
+                         }
+@@ -947,7 +947,7 @@ impl Cache {
+     ///
+     /// On Windows, we write structured data ([`Link`]) to a file containing the archive ID and
+     /// version. On Unix, we create a symlink to the target directory.
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "wasi"))]
+     fn create_link(&self, id: &ArchiveId, dst: impl AsRef<Path>) -> io::Result<()> {
+         let dst = dst.as_ref();
+         let dst_parent = dst.parent().expect("Cache entry to have parent");
+@@ -960,7 +960,7 @@ impl Cache {
+     /// Resolve an archive link, returning the fully-resolved path.
+     ///
+     /// Returns an error if the link target does not exist.
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "wasi"))]
+     pub fn resolve_link(&self, path: impl AsRef<Path>) -> io::Result<PathBuf> {
+         path.as_ref().canonicalize()
+     }
+diff --git a/crates/uv-distribution-types/src/minimum_libc_version.rs b/crates/uv-distribution-types/src/minimum_libc_version.rs
+--- a/crates/uv-distribution-types/src/minimum_libc_version.rs
++++ b/crates/uv-distribution-types/src/minimum_libc_version.rs
+@@ -46,6 +46,7 @@ impl MinimumLibcVersion {
+             | PlatformTag::OpenBsd { .. }
+             | PlatformTag::Dragonfly { .. }
+             | PlatformTag::Haiku { .. }
++            | PlatformTag::Wasi { .. }
+             | PlatformTag::Illumos { .. }
+             | PlatformTag::Solaris { .. }
+             | PlatformTag::Pyodide { .. }
+diff --git a/crates/uv-distribution/src/source/mod.rs b/crates/uv-distribution/src/source/mod.rs
+--- a/crates/uv-distribution/src/source/mod.rs
++++ b/crates/uv-distribution/src/source/mod.rs
+@@ -2979,7 +2979,7 @@ impl<'a, T: BuildContext> SourceDistributionBuilder<'a, T> {
+             name.to_string()
+         } else {
+             // Identify the base Python interpreter to use in the cache key.
+-            let base_python = if cfg!(unix) {
++            let base_python = if cfg!(any(unix, target_os = "wasi")) {
+                 self.build_context
+                     .interpreter()
+                     .await
+@@ -3131,7 +3131,7 @@ impl<'a, T: BuildContext> SourceDistributionBuilder<'a, T> {
+         }
+ 
+         // Identify the base Python interpreter to use in the cache key.
+-        let base_python = if cfg!(unix) {
++        let base_python = if cfg!(any(unix, target_os = "wasi")) {
+             self.build_context
+                 .interpreter()
+                 .await
+diff --git a/crates/uv-environment-operations/src/environment.rs b/crates/uv-environment-operations/src/environment.rs
+--- a/crates/uv-environment-operations/src/environment.rs
++++ b/crates/uv-environment-operations/src/environment.rs
+@@ -321,7 +321,7 @@ impl CachedEnvironment {
+         interpreter: &Interpreter,
+         cache: &Cache,
+     ) -> Result<Interpreter, uv_python_discovery::Error> {
+-        let base_python = if cfg!(unix) {
++        let base_python = if cfg!(any(unix, target_os = "wasi")) {
+             interpreter.find_base_python()?
+         } else {
+             interpreter.to_base_python()?
+diff --git a/crates/uv-extract/src/lib.rs b/crates/uv-extract/src/lib.rs
+--- a/crates/uv-extract/src/lib.rs
++++ b/crates/uv-extract/src/lib.rs
+@@ -1,3 +1,5 @@
++#![cfg_attr(target_os = "wasi", feature(wasi_ext))]
++
+ pub use error::Error;
+ use regex::regex;
+ pub use sync::*;
+diff --git a/crates/uv-extract/src/vendor/cloneable_seekable_reader.rs b/crates/uv-extract/src/vendor/cloneable_seekable_reader.rs
+--- a/crates/uv-extract/src/vendor/cloneable_seekable_reader.rs
++++ b/crates/uv-extract/src/vendor/cloneable_seekable_reader.rs
+@@ -179,6 +179,10 @@ fn read_at(file: &fs_err::File, buf: &mut [u8], offset: u64) -> std::io::Result<
+     {
+         file.seek_read(buf, offset)
+     }
++    #[cfg(target_os = "wasi")]
++    {
++        std::os::wasi::fs::FileExt::read_at(file.file(), buf, offset)
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/crates/uv-fs/src/lib.rs b/crates/uv-fs/src/lib.rs
+--- a/crates/uv-fs/src/lib.rs
++++ b/crates/uv-fs/src/lib.rs
+@@ -1,3 +1,5 @@
++#![cfg_attr(target_os = "wasi", feature(wasi_ext))]
++
+ use std::io::{self, Write};
+ use std::path::{Path, PathBuf};
+ use std::time::SystemTime;
+@@ -329,16 +331,16 @@ fn replace_with_symlink_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
+ /// Create a symlink at `dst` pointing to `src`, replacing any existing symlink if necessary.
+ ///
+ /// On Unix, this method creates a temporary file, then moves it into place.
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "wasi"))]
+ pub fn replace_symlink(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::Result<()> {
+-    match fs_err::os::unix::fs::symlink(src.as_ref(), dst.as_ref()) {
++    match create_symlink(src.as_ref(), dst.as_ref()) {
+         Ok(()) => Ok(()),
+         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+             let temp_file = tempfile::Builder::new().make_in(
+                 dst.as_ref()
+                     .parent()
+                     .expect("Symlink path must have a parent"),
+-                |path| fs_err::os::unix::fs::symlink(src.as_ref(), path),
++                |path| create_symlink(src.as_ref(), path),
+             )?;
+             fs_err::rename(temp_file.path(), dst.as_ref())?;
+ 
+@@ -385,6 +387,12 @@ pub fn create_symlink(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::
+     fs_err::os::unix::fs::symlink(src.as_ref(), dst.as_ref())
+ }
+ 
++/// Create a symlink at `dst` pointing to `src`.
++#[cfg(target_os = "wasi")]
++pub fn create_symlink(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std::io::Result<()> {
++    std::os::wasi::fs::symlink_path(src.as_ref(), dst.as_ref())
++}
++
+ /// Remove a symbolic link at `path` without following its target.
+ pub fn remove_symlink(path: impl AsRef<Path>) -> io::Result<()> {
+     let path = path.as_ref();
+@@ -481,6 +489,9 @@ pub fn symlink_or_copy_file(src: impl AsRef<Path>, dst: impl AsRef<Path>) -> std
+         unix => {
+             fs_err::os::unix::fs::symlink(src.as_ref(), dst.as_ref())?;
+         },
++        target_os = "wasi" => {
++            create_symlink(src, dst)?;
++        },
+     }
+ 
+     Ok(())
+@@ -553,12 +564,19 @@ pub async fn write_atomic_with_permissions(
+     let permissions = permissions.or(existing_permissions);
+     let temp_file = tempfile_in_with_permissions(parent, permissions.clone())?;
+     // Write through the open handle: the umask may prevent reopening the temporary file.
+-    let mut file = fs_err::tokio::File::from_std(fs_err::File::from_parts(
+-        temp_file.as_file().try_clone()?,
+-        temp_file.as_ref(),
+-    ));
++    #[cfg(not(target_os = "wasi"))]
++    let handle = temp_file.as_file().try_clone()?;
++    // WASI cannot duplicate a descriptor, and has no umask: reopen the file.
++    #[cfg(target_os = "wasi")]
++    #[expect(clippy::disallowed_types)]
++    let handle = std::fs::OpenOptions::new()
++        .write(true)
++        .open::<&Path>(temp_file.as_ref())?;
++    let mut file =
++        fs_err::tokio::File::from_std(fs_err::File::from_parts(handle, temp_file.as_ref()));
+     file.write_all(data).await?;
+     file.flush().await?;
++    #[cfg(not(target_os = "wasi"))]
+     if let Some(permissions) = permissions {
+         temp_file.as_file().set_permissions(permissions)?;
+     }
+@@ -1246,3 +1264,9 @@ mod tests {
+         Ok(())
+     }
+ }
++
++/// WASI has no call that sets the mode of a file, and the host runs a file without it.
++#[cfg(target_os = "wasi")]
++pub fn set_executable(_path: impl AsRef<Path>) -> io::Result<()> {
++    Ok(())
++}
+diff --git a/crates/uv-fs/src/link.rs b/crates/uv-fs/src/link.rs
+--- a/crates/uv-fs/src/link.rs
++++ b/crates/uv-fs/src/link.rs
+@@ -877,6 +877,12 @@ fn create_symlink(original: &Path, link: &Path) -> io::Result<()> {
+     fs_err::os::unix::fs::symlink(original, link)
+ }
+ 
++/// Create a symbolic link.
++#[cfg(target_os = "wasi")]
++fn create_symlink(original: &Path, link: &Path) -> io::Result<()> {
++    crate::create_symlink(original, link)
++}
++
+ /// Create a symbolic link.
+ #[cfg(windows)]
+ fn create_symlink(original: &Path, link: &Path) -> io::Result<()> {
+diff --git a/crates/uv-fs/src/locked_file.rs b/crates/uv-fs/src/locked_file.rs
+--- a/crates/uv-fs/src/locked_file.rs
++++ b/crates/uv-fs/src/locked_file.rs
+@@ -110,7 +110,7 @@ impl LockedFileMode {
+     /// (see [rust-lang/rust#148325]), so we use [`rustix::fs::flock`] directly.
+     ///
+     /// [rust-lang/rust#148325]: https://github.com/rust-lang/rust/issues/148325
+-    #[cfg(not(target_os = "android"))]
++    #[cfg(not(any(target_os = "android", target_os = "wasi")))]
+     fn try_lock(self, file: &fs_err::File) -> Result<(), std::fs::TryLockError> {
+         match self {
+             Self::Exclusive => file.try_lock()?,
+@@ -150,7 +150,7 @@ impl LockedFileMode {
+     /// (see [rust-lang/rust#148325]), so we use [`rustix::fs::flock`] directly.
+     ///
+     /// [rust-lang/rust#148325]: https://github.com/rust-lang/rust/issues/148325
+-    #[cfg(not(target_os = "android"))]
++    #[cfg(not(any(target_os = "android", target_os = "wasi")))]
+     fn lock(self, file: &fs_err::File) -> Result<(), io::Error> {
+         match self {
+             Self::Exclusive => file.lock()?,
+@@ -179,6 +179,190 @@ impl LockedFileMode {
+     }
+ }
+ 
++/// WASI has no file locks. See [`wasi_lock`].
++#[cfg(all(feature = "tokio", target_os = "wasi"))]
++impl LockedFileMode {
++    fn try_lock(self, file: &fs_err::File) -> Result<(), std::fs::TryLockError> {
++        wasi_lock::try_lock(self, file)
++    }
++
++    fn lock(self, file: &fs_err::File) -> Result<(), io::Error> {
++        wasi_lock::lock(self, file)
++    }
++}
++
++/// `flock` semantics on top of the kernel's whole-file `fcntl` record locks.
++///
++/// A record lock belongs to the process, not to the descriptor: a second
++/// descriptor of the same file in the same process would be granted any
++/// lock, one unlock would drop them all, and closing any descriptor of the
++/// file drops the process's locks on it. So the process keeps a table per
++/// lock file of who holds what: holders in this process exclude each other
++/// here (as `flock` on separate descriptors does), the kernel holds the
++/// strongest mode any of them holds (write if one is exclusive, read if all
++/// are shared), and the descriptors of a file that still has holders stay
++/// open until the last one lets go. A kernel without the import answers
++/// `ENOSYS`, and the lock is granted without one (as before).
++#[cfg(all(feature = "tokio", target_os = "wasi"))]
++mod wasi_lock {
++    use std::collections::HashMap;
++    use std::io;
++    use std::os::fd::AsRawFd;
++    use std::path::PathBuf;
++    use std::sync::{LazyLock, Mutex};
++    use std::time::Duration;
++
++    use super::LockedFileMode;
++
++    const F_RDLCK: i16 = 0;
++    const F_WRLCK: i16 = 1;
++    const F_UNLCK: i16 = 2;
++    const EAGAIN: i32 = 6;
++    const EBADF: i32 = 8;
++    const ENOSYS: i32 = 52;
++
++    /// The engine has no file locks yet: the table below keeps the holders of this process
++    /// apart, and two uv processes need a cache folder each.
++    fn set(_fd: i32, _l_type: i16) -> i32 {
++        ENOSYS
++    }
++
++    #[derive(Default)]
++    struct Entry {
++        /// Descriptor and mode of each holder in this process.
++        holders: Vec<(i32, LockedFileMode)>,
++        /// What the kernel holds for this process.
++        held: Option<i16>,
++        /// Descriptors closed by their owners while others hold the file.
++        parked: Vec<fs_err::File>,
++    }
++
++    static TABLE: LazyLock<Mutex<HashMap<PathBuf, Entry>>> = LazyLock::new(Mutex::default);
++
++    fn key(file: &fs_err::File) -> PathBuf {
++        fs_err::canonicalize(file.path()).unwrap_or_else(|_| file.path().to_path_buf())
++    }
++
++    fn wanted(holders: &[(i32, LockedFileMode)]) -> Option<i16> {
++        if holders
++            .iter()
++            .any(|(_, mode)| matches!(mode, LockedFileMode::Exclusive))
++        {
++            Some(F_WRLCK)
++        } else if holders.is_empty() {
++            None
++        } else {
++            Some(F_RDLCK)
++        }
++    }
++
++    pub(super) fn try_lock(
++        mode: LockedFileMode,
++        file: &fs_err::File,
++    ) -> Result<(), std::fs::TryLockError> {
++        let fd = file.file().as_raw_fd();
++        let mut table = TABLE
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        let entry = table.entry(key(file)).or_default();
++        let conflict = match mode {
++            LockedFileMode::Exclusive => !entry.holders.is_empty(),
++            LockedFileMode::Shared => entry
++                .holders
++                .iter()
++                .any(|(_, m)| matches!(m, LockedFileMode::Exclusive)),
++        };
++        if conflict {
++            return Err(std::fs::TryLockError::WouldBlock);
++        }
++        let mut holders = entry.holders.clone();
++        holders.push((fd, mode));
++        let want = wanted(&holders);
++        if want != entry.held {
++            let l_type = want.unwrap_or(F_UNLCK);
++            let mut errno = set(fd, l_type);
++            // The kernel wants a descriptor open for writing for a write
++            // lock: on a read-only one, a read lock still keeps writers out.
++            if errno == EBADF && l_type == F_WRLCK {
++                errno = set(fd, F_RDLCK);
++            }
++            match errno {
++                0 | ENOSYS => {}
++                EAGAIN => return Err(std::fs::TryLockError::WouldBlock),
++                errno => {
++                    return Err(std::fs::TryLockError::Error(io::Error::from_raw_os_error(
++                        errno,
++                    )));
++                }
++            }
++            entry.held = want;
++        }
++        entry.holders = holders;
++        Ok(())
++    }
++
++    /// Blocking lock: tries again until granted. `F_SETLKW` would wait in
++    /// the kernel, but not for holders in this process, and not while the
++    /// table is free for their unlocks.
++    pub(super) fn lock(mode: LockedFileMode, file: &fs_err::File) -> Result<(), io::Error> {
++        let mut pause = Duration::from_millis(5);
++        loop {
++            match try_lock(mode, file) {
++                Ok(()) => return Ok(()),
++                Err(std::fs::TryLockError::WouldBlock) => {}
++                Err(std::fs::TryLockError::Error(err)) => return Err(err),
++            }
++            std::thread::sleep(pause);
++            pause = (pause * 2).min(Duration::from_millis(100));
++        }
++    }
++
++    /// Release `file`'s lock and close it, or keep it open while other
++    /// holders in this process hold the file (closing would drop theirs).
++    pub(super) fn release(file: fs_err::File) -> Result<(), io::Error> {
++        let fd = file.file().as_raw_fd();
++        let path = key(&file);
++        let mut table = TABLE
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        let Some(entry) = table.get_mut(&path) else {
++            return Ok(());
++        };
++        entry.holders.retain(|(holder, _)| *holder != fd);
++        let want = wanted(&entry.holders);
++        let mut result = Ok(());
++        if want != entry.held {
++            // A downgrade (write to read) or an unlock never waits.
++            match set(fd, want.unwrap_or(F_UNLCK)) {
++                0 | ENOSYS => entry.held = want,
++                errno => result = Err(io::Error::from_raw_os_error(errno)),
++            }
++        }
++        if entry.holders.is_empty() {
++            // Nobody in this process holds the file: close them all.
++            table.remove(&path);
++        } else {
++            entry.parked.push(file);
++        }
++        result
++    }
++
++    /// A descriptor whose lock was refused: closing it while others in this
++    /// process hold the file would drop their locks, so it waits with them.
++    pub(super) fn park(file: fs_err::File) {
++        let path = key(&file);
++        let mut table = TABLE
++            .lock()
++            .unwrap_or_else(std::sync::PoisonError::into_inner);
++        match table.get_mut(&path) {
++            Some(entry) if !entry.holders.is_empty() => entry.parked.push(file),
++            _ => {
++                table.remove(&path);
++            }
++        }
++    }
++}
++
+ impl Display for LockedFileMode {
+     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+         match self {
+@@ -192,10 +376,31 @@ impl Display for LockedFileMode {
+ #[cfg(feature = "tokio")]
+ #[derive(Debug)]
+ #[must_use]
++#[cfg(not(target_os = "wasi"))]
+ pub struct LockedFile(fs_err::File);
+ 
++/// A file lock that is automatically released when dropped.
++///
++/// On WASI the descriptor may outlive the lock (see [`wasi_lock`]), so
++/// [`Drop`] hands it over instead of closing it.
++#[cfg(feature = "tokio")]
++#[derive(Debug)]
++#[must_use]
++#[cfg(target_os = "wasi")]
++pub struct LockedFile(std::mem::ManuallyDrop<fs_err::File>);
++
+ #[cfg(feature = "tokio")]
+ impl LockedFile {
++    #[cfg(not(target_os = "wasi"))]
++    fn new(file: fs_err::File) -> Self {
++        Self(file)
++    }
++
++    #[cfg(target_os = "wasi")]
++    fn new(file: fs_err::File) -> Self {
++        Self(std::mem::ManuallyDrop::new(file))
++    }
++
+     /// Acquire a cross-process lock using an open file.
+     pub async fn lock_file(
+         file: fs_err::File,
+@@ -211,7 +416,7 @@ impl LockedFile {
+         let file = match try_lock_exclusive.await? {
+             (Ok(()), file) => {
+                 trace!("Acquired {mode} lock for `{resource}`");
+-                return Ok(Self(file));
++                return Ok(Self::new(file));
+             }
+             (Err(err), file) => {
+                 // Log error code and enum kind to help debugging more exotic failures.
+@@ -237,14 +442,18 @@ impl LockedFile {
+                 path: path.clone(),
+             })??;
+         // Not an fs_err method, we need to build our own path context
+-        result.map_err(|err| LockedFileError::Lock {
+-            resource: resource.to_string(),
+-            path,
+-            source: err,
+-        })?;
++        if let Err(err) = result {
++            #[cfg(target_os = "wasi")]
++            wasi_lock::park(file);
++            return Err(LockedFileError::Lock {
++                resource: resource.to_string(),
++                path,
++                source: err,
++            });
++        }
+ 
+         trace!("Acquired {mode} lock for `{resource}`");
+-        Ok(Self(file))
++        Ok(Self::new(file))
+     }
+ 
+     /// Inner implementation for [`LockedFile::acquire_no_wait`].
+@@ -256,9 +465,11 @@ impl LockedFile {
+         match mode.try_lock(&file) {
+             Ok(()) => {
+                 trace!("Acquired {mode} lock for `{resource}`");
+-                Some(Self(file))
++                Some(Self::new(file))
+             }
+             Err(err) => {
++                #[cfg(target_os = "wasi")]
++                wasi_lock::park(file);
+                 // Log error code and enum kind to help debugging more exotic failures.
+                 if !is_known_already_locked_error(&err) {
+                     debug!("Try lock error: {err:?}");
+@@ -405,7 +616,7 @@ impl LockedFile {
+     /// (see [rust-lang/rust#148325]), so we use [`rustix::fs::flock`] directly.
+     ///
+     /// [rust-lang/rust#148325]: https://github.com/rust-lang/rust/issues/148325
+-    #[cfg(not(target_os = "android"))]
++    #[cfg(not(any(target_os = "android", target_os = "wasi")))]
+     fn unlock(&self) -> Result<(), io::Error> {
+         self.0.unlock()
+     }
+@@ -426,7 +637,24 @@ impl LockedFile {
+     }
+ }
+ 
+-#[cfg(feature = "tokio")]
++#[cfg(all(feature = "tokio", target_os = "wasi"))]
++impl Drop for LockedFile {
++    #[expect(unsafe_code)]
++    fn drop(&mut self) {
++        let path = self.0.path().to_path_buf();
++        // SAFETY: `self.0` is not used again; this is the only take.
++        let file = unsafe { std::mem::ManuallyDrop::take(&mut self.0) };
++        match wasi_lock::release(file) {
++            Ok(()) => trace!("Released lock at `{}`", path.display()),
++            Err(err) => error!(
++                "Failed to unlock resource at `{}`; program may be stuck: {err}",
++                path.display()
++            ),
++        }
++    }
++}
++
++#[cfg(all(feature = "tokio", not(target_os = "wasi")))]
+ impl Drop for LockedFile {
+     fn drop(&mut self) {
+         match self.unlock() {
+diff --git a/crates/uv-fs/src/named_temp_file.rs b/crates/uv-fs/src/named_temp_file.rs
+--- a/crates/uv-fs/src/named_temp_file.rs
++++ b/crates/uv-fs/src/named_temp_file.rs
+@@ -34,6 +34,9 @@ pub(crate) fn tempfile_in_with_permissions(
+ ) -> io::Result<NamedTempFile> {
+     #[cfg(unix)]
+     let permissions = Some(permissions.unwrap_or_else(|| Permissions::from_mode(0o666)));
++    // WASI has no permission bits to carry over (fchmod is ENOSYS).
++    #[cfg(target_os = "wasi")]
++    let permissions: Option<Permissions> = permissions.and(None);
+     let mut builder = tempfile::Builder::new();
+     if let Some(permissions) = permissions {
+         builder.permissions(permissions);
+diff --git a/crates/uv-fs/src/path.rs b/crates/uv-fs/src/path.rs
+--- a/crates/uv-fs/src/path.rs
++++ b/crates/uv-fs/src/path.rs
+@@ -138,9 +138,12 @@ impl<T: AsRef<Path>> PythonExt for T {
+ ///
+ /// Note: Due to the fun quirks *nix paths, how python handles them, and expectations of things that
+ /// might consume those paths, this produces an expression wrapped in `__import__("os").fsdecode()`.
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "wasi"))]
+ fn escape_path_for_python<P: AsRef<Path>>(path: P) -> String {
++    #[cfg(unix)]
+     use std::os::unix::ffi::OsStrExt;
++    #[cfg(target_os = "wasi")]
++    use std::os::wasi::ffi::OsStrExt;
+     format!(
+         r#"__import__("os").fsdecode(b"{}")"#,
+         path.as_ref().as_os_str().as_bytes().escape_ascii()
+diff --git a/crates/uv-fs/src/which.rs b/crates/uv-fs/src/which.rs
+--- a/crates/uv-fs/src/which.rs
++++ b/crates/uv-fs/src/which.rs
+@@ -46,7 +46,13 @@ pub fn is_executable(path: &Path) -> bool {
+         }
+     }
+ 
+-    #[cfg(not(target_os = "windows"))]
++    // WASI has no permission bits: any file counts.
++    #[cfg(target_os = "wasi")]
++    if !fs_err::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
++        return false;
++    }
++
++    #[cfg(not(any(target_os = "windows", target_os = "wasi")))]
+     {
+         use std::os::unix::fs::PermissionsExt;
+ 
+diff --git a/crates/uv-install-wheel/src/wheel.rs b/crates/uv-install-wheel/src/wheel.rs
+--- a/crates/uv-install-wheel/src/wheel.rs
++++ b/crates/uv-install-wheel/src/wheel.rs
+@@ -413,6 +413,8 @@ pub(crate) fn write_script_entrypoints(
+                     fs::set_permissions(path, Permissions::from_mode(permissions.mode() | 0o111))?;
+                 }
+             }
++            #[cfg(target_os = "wasi")]
++            uv_fs::set_executable(script.as_path())?;
+         }
+     }
+     Ok(())
+@@ -681,6 +683,8 @@ fn install_script(
+                 )?;
+             }
+         }
++        #[cfg(target_os = "wasi")]
++        uv_fs::set_executable(&script_absolute)?;
+ 
+         Some(size_and_encoded_hash)
+     } else {
+@@ -735,6 +739,8 @@ fn install_script(
+                 }
+                 Err(err) => return Err(Error::Io(err)),
+             }
++            #[cfg(target_os = "wasi")]
++            uv_fs::set_executable(&script_absolute)?;
+         }
+ 
+         None
+diff --git a/crates/uv-platform-tags/src/platform.rs b/crates/uv-platform-tags/src/platform.rs
+--- a/crates/uv-platform-tags/src/platform.rs
++++ b/crates/uv-platform-tags/src/platform.rs
+@@ -112,6 +112,7 @@ impl Platform {
+             Os::Dragonfly { .. } => "DragonFly",
+             Os::Illumos { .. } => "Illumos",
+             Os::Haiku { .. } => "Haiku",
++            Os::Wasi { .. } => "WASI",
+             Os::Android { .. } => "Android",
+             Os::Ios { .. } => "iOS",
+         };
+@@ -163,6 +164,9 @@ pub enum Os {
+     Haiku {
+         release: String,
+     },
++    Wasi {
++        release: String,
++    },
+     Android {
+         api_level: u16,
+     },
+@@ -186,6 +190,7 @@ impl fmt::Display for Os {
+             Self::Dragonfly { .. } => write!(f, "dragonfly"),
+             Self::Illumos { .. } => write!(f, "illumos"),
+             Self::Haiku { .. } => write!(f, "haiku"),
++            Self::Wasi { .. } => write!(f, "wasi"),
+             Self::Android { .. } => write!(f, "android"),
+             Self::Pyodide { .. } => write!(f, "pyodide"),
+             Self::PyEmscripten { .. } => write!(f, "pyemscripten"),
+diff --git a/crates/uv-platform-tags/src/platform_tag.rs b/crates/uv-platform-tags/src/platform_tag.rs
+--- a/crates/uv-platform-tags/src/platform_tag.rs
++++ b/crates/uv-platform-tags/src/platform_tag.rs
+@@ -109,6 +109,8 @@ pub enum PlatformTag {
+     Dragonfly { release_arch: ReleaseArch },
+     /// Ex) `haiku_1_x86_64`
+     Haiku { release_arch: ReleaseArch },
++    /// Ex) `wasi_0_0_0_wasm32`
++    Wasi { release_arch: ReleaseArch },
+     /// Ex) `illumos_5_11_x86_64`
+     Illumos { release_arch: ReleaseArch },
+     /// Ex) `solaris_11_4_x86_64`
+@@ -150,6 +152,7 @@ impl PlatformTag {
+             Self::OpenBsd { .. } => Some("OpenBSD"),
+             Self::Dragonfly { .. } => Some("DragonFly"),
+             Self::Haiku { .. } => Some("Haiku"),
++            Self::Wasi { .. } => Some("WASI"),
+             Self::Illumos { .. } => Some("Illumos"),
+             Self::Solaris { .. } => Some("Solaris"),
+             Self::Pyodide { .. } => Some("Pyodide"),
+@@ -468,6 +471,7 @@ impl std::fmt::Display for PlatformTag {
+             Self::OpenBsd { release_arch } => write!(f, "openbsd_{release_arch}"),
+             Self::Dragonfly { release_arch } => write!(f, "dragonfly_{release_arch}"),
+             Self::Haiku { release_arch } => write!(f, "haiku_{release_arch}"),
++            Self::Wasi { release_arch } => write!(f, "wasi_{release_arch}"),
+             Self::Illumos { release_arch } => write!(f, "illumos_{release_arch}"),
+             Self::Solaris { release_arch } => write!(f, "solaris_{release_arch}_64bit"),
+             Self::Pyodide { major, minor } => write!(f, "pyodide_{major}_{minor}_wasm32"),
+@@ -786,6 +790,21 @@ impl FromStr for PlatformTag {
+             });
+         }
+ 
++        if let Some(rest) = s.strip_prefix("wasi_") {
++            // Ex) wasi_0_0_0_wasm32
++            if rest.is_empty() {
++                return Err(ParsePlatformTagError::InvalidFormat {
++                    platform: "wasi",
++                    tag: s.to_string(),
++                });
++            }
++            return Ok(Self::Wasi {
++                release_arch: rest
++                    .parse::<ReleaseArch>()
++                    .map_err(|_| ParsePlatformTagError::InvalidCharacters { tag: s.to_string() })?,
++            });
++        }
++
+         if let Some(rest) = s.strip_prefix("haiku_") {
+             // Ex) haiku_1_x86_64
+             if rest.is_empty() {
+diff --git a/crates/uv-platform-tags/src/tags.rs b/crates/uv-platform-tags/src/tags.rs
+--- a/crates/uv-platform-tags/src/tags.rs
++++ b/crates/uv-platform-tags/src/tags.rs
+@@ -759,6 +759,18 @@ fn compatible_tags(platform: &Platform) -> Result<Vec<PlatformTag>, PlatformErro
+                 })?,
+             }]
+         }
++        (Os::Wasi { release }, arch) => {
++            let release = release.replace(['.', '-'], "_").to_lowercase();
++            let release_arch = format!("{release}_{arch}");
++            vec![PlatformTag::Wasi {
++                release_arch: release_arch.parse::<ReleaseArch>().map_err(|error| {
++                    PlatformError::InvalidReleaseArch {
++                        release_arch,
++                        error,
++                    }
++                })?,
++            }]
++        }
+         (Os::Haiku { release }, arch) => {
+             let release = release.replace(['.', '-'], "_").to_lowercase();
+             let release_arch = format!("{release}_{arch}");
+diff --git a/crates/uv-platform/src/os.rs b/crates/uv-platform/src/os.rs
+--- a/crates/uv-platform/src/os.rs
++++ b/crates/uv-platform/src/os.rs
+@@ -83,6 +83,7 @@ impl From<&uv_platform_tags::Os> for Os {
+                 Self::new(target_lexicon::OperatingSystem::Freebsd)
+             }
+             uv_platform_tags::Os::Haiku { .. } => Self::new(target_lexicon::OperatingSystem::Haiku),
++            uv_platform_tags::Os::Wasi { .. } => Self::new(target_lexicon::OperatingSystem::Wasi),
+             uv_platform_tags::Os::Illumos { .. } => {
+                 Self::new(target_lexicon::OperatingSystem::Illumos)
+             }
+diff --git a/crates/uv-project-commands/Cargo.toml b/crates/uv-project-commands/Cargo.toml
+--- a/crates/uv-project-commands/Cargo.toml
++++ b/crates/uv-project-commands/Cargo.toml
+@@ -68,7 +68,6 @@ anstream = { workspace = true }
+ anyhow = { workspace = true }
+ async_zip = { workspace = true, features = ["zstd-read"] }
+ clap = { workspace = true }
+-ctrlc = { workspace = true }
+ fs-err = { workspace = true }
+ futures = { workspace = true }
+ indicatif = { workspace = true }
+@@ -85,3 +84,6 @@ tokio = { workspace = true }
+ toml = { workspace = true }
+ toml_edit = { workspace = true }
+ tracing = { workspace = true }
++
++[target.'cfg(not(target_os = "wasi"))'.dependencies]
++ctrlc = { workspace = true }
+diff --git a/crates/uv-project-commands/src/edit.rs b/crates/uv-project-commands/src/edit.rs
+--- a/crates/uv-project-commands/src/edit.rs
++++ b/crates/uv-project-commands/src/edit.rs
+@@ -128,6 +128,8 @@ impl ProjectEdit {
+             .collect::<io::Result<Vec<_>>>()?;
+         let files = Arc::new(Mutex::new(files));
+ 
++        // WASI has no signal handlers: an interrupted edit is not reverted.
++        #[cfg(not(target_os = "wasi"))]
+         let _ = ctrlc::set_handler({
+             let files = Arc::clone(&files);
+             move || {
+diff --git a/crates/uv-python-commands/src/install.rs b/crates/uv-python-commands/src/install.rs
+--- a/crates/uv-python-commands/src/install.rs
++++ b/crates/uv-python-commands/src/install.rs
+@@ -1340,7 +1340,7 @@ fn find_matching_bin_link<'a>(
+     mut installations: impl Iterator<Item = &'a ManagedPythonInstallation>,
+     path: &Path,
+ ) -> Option<&'a ManagedPythonInstallation> {
+-    if cfg!(unix) {
++    if cfg!(any(unix, target_os = "wasi")) {
+         if !path.is_symlink() {
+             return None;
+         }
+diff --git a/crates/uv-python-interpreter/python/get_interpreter_info.py b/crates/uv-python-interpreter/python/get_interpreter_info.py
+--- a/crates/uv-python-interpreter/python/get_interpreter_info.py
++++ b/crates/uv-python-interpreter/python/get_interpreter_info.py
+@@ -592,6 +592,7 @@ def get_operating_system_and_architecture():
+         "dragonfly",
+         "illumos",
+         "haiku",
++        "wasi",
+     ]:
+         operating_system = {
+             "name": operating_system,
+diff --git a/crates/uv-python-managed/src/managed.rs b/crates/uv-python-managed/src/managed.rs
+--- a/crates/uv-python-managed/src/managed.rs
++++ b/crates/uv-python-managed/src/managed.rs
+@@ -391,7 +391,7 @@ impl ManagedPythonInstallation {
+     pub fn executable(&self, windowed: bool) -> PathBuf {
+         let version = match self.implementation() {
+             ImplementationName::CPython => {
+-                if cfg!(unix) {
++                if cfg!(any(unix, target_os = "wasi")) {
+                     format!("{}.{}", self.key.major, self.key.minor)
+                 } else {
+                     String::new()
+@@ -408,7 +408,7 @@ impl ManagedPythonInstallation {
+         // GraalPy always uses `graalpy.exe` as the main executable
+         let variant = if self.implementation() == ImplementationName::GraalPy {
+             ""
+-        } else if cfg!(unix) {
++        } else if cfg!(any(unix, target_os = "wasi")) {
+             self.key.variant.executable_suffix()
+         } else if cfg!(windows) && windowed {
+             // Use windowed Python that doesn't open a terminal.
+@@ -580,7 +580,7 @@ impl ManagedPythonInstallation {
+ 
+     /// Ensure that the `sysconfig` data is patched to match the installation path.
+     pub async fn ensure_sysconfig_patched(&self) -> Result<(), Error> {
+-        if cfg!(unix) && !self.key.os().is_windows() {
++        if cfg!(any(unix, target_os = "wasi")) && !self.key.os().is_windows() {
+             if self.key.os().is_emscripten() {
+                 // Emscripten's stdlib is a zip file so we can't update the
+                 // sysconfig directly
+@@ -635,7 +635,7 @@ impl ManagedPythonInstallation {
+     /// Returns `true` if the path is a link to this installation's binary, e.g., as created by
+     /// [`create_link_to_executable`].
+     pub fn is_bin_link(&self, path: &Path) -> bool {
+-        if cfg!(unix) {
++        if cfg!(any(unix, target_os = "wasi")) {
+             same_file::is_same_file(path, self.executable(false)).unwrap_or_default()
+         } else if cfg!(windows) {
+             let Some(launcher) = Launcher::try_from_path(path).unwrap_or_default() else {
+@@ -810,7 +810,7 @@ impl PythonMinorVersionLink {
+             .expect("Executable should have parent directory");
+ 
+         // The home directory of the Python installation
+-        let target_directory = if cfg!(unix) {
++        let target_directory = if cfg!(any(unix, target_os = "wasi")) {
+             if parent
+                 .components()
+                 .next_back()
+@@ -906,7 +906,7 @@ impl PythonMinorVersionLink {
+         };
+ 
+         cfg_select! {
+-            unix => {
++            any(unix, target_os = "wasi") => {
+                 self.symlink_directory
+                     .symlink_metadata()
+                     .is_ok_and(|metadata| metadata.file_type().is_symlink())
+@@ -995,7 +995,7 @@ pub fn create_link_to_executable(
+     let link_parent = link.parent().ok_or(Error::NoExecutableDirectory)?;
+     fs_err::create_dir_all(link_parent).map_err(Error::ExecutableDirectory)?;
+ 
+-    if cfg!(unix) {
++    if cfg!(any(unix, target_os = "wasi")) {
+         // Note this will never copy on Unix — we use it here to allow compilation on Windows
+         match symlink_or_copy_file(executable.path, link) {
+             Ok(()) => Ok(()),
+@@ -1032,7 +1032,7 @@ pub fn replace_link_to_executable(
+     let link_parent = link.parent().ok_or(Error::NoExecutableDirectory)?;
+     fs_err::create_dir_all(link_parent).map_err(Error::ExecutableDirectory)?;
+ 
+-    if cfg!(unix) {
++    if cfg!(any(unix, target_os = "wasi")) {
+         replace_symlink(executable.path, link).map_err(Error::LinkExecutable)
+     } else if cfg!(windows) {
+         let launcher = windows_python_launcher(executable.path, executable.window_mode)?;
+diff --git a/crates/uv-tool-commands/src/common.rs b/crates/uv-tool-commands/src/common.rs
+--- a/crates/uv-tool-commands/src/common.rs
++++ b/crates/uv-tool-commands/src/common.rs
+@@ -26,7 +26,7 @@ use uv_distribution_types::{
+     NameRequirementSpecification, Requirement, RequiresPython, Resolution, UnresolvedRequirement,
+ };
+ use uv_errors::{ErrorWithHints, Hinted, Hints};
+-#[cfg(unix)]
++#[cfg(any(unix, target_os = "wasi"))]
+ use uv_fs::replace_symlink;
+ use uv_fs::{CWD, Simplified};
+ use uv_git::GitResolver;
+@@ -909,7 +909,7 @@ pub(super) fn finalize_tool_install(
+         for (name, src, target) in target_entrypoints {
+             debug!("Installing executable: {name}");
+ 
+-            #[cfg(unix)]
++            #[cfg(any(unix, target_os = "wasi"))]
+             replace_symlink(src, &target).context("Failed to install executable")?;
+ 
+             #[cfg(windows)]
+diff --git a/crates/uv-tool/src/tool.rs b/crates/uv-tool/src/tool.rs
+--- a/crates/uv-tool/src/tool.rs
++++ b/crates/uv-tool/src/tool.rs
+@@ -132,7 +132,7 @@ impl Display for ToolEntrypoint {
+                         .replace('/', "\\")
+                 )
+             },
+-            unix => {
++            any(unix, target_os = "wasi") => {
+                 write!(
+                     f,
+                     "{} ({})",
+diff --git a/crates/uv-torch/src/backend.rs b/crates/uv-torch/src/backend.rs
+--- a/crates/uv-torch/src/backend.rs
++++ b/crates/uv-torch/src/backend.rs
+@@ -401,6 +401,7 @@ impl TorchStrategy {
+                     | Os::Dragonfly { .. }
+                     | Os::Illumos { .. }
+                     | Os::Haiku { .. }
++                    | Os::Wasi { .. }
+                     | Os::Android { .. }
+                     | Os::Pyodide { .. }
+                     | Os::PyEmscripten { .. }
+@@ -433,6 +434,7 @@ impl TorchStrategy {
+                 | Os::Dragonfly { .. }
+                 | Os::Illumos { .. }
+                 | Os::Haiku { .. }
++                | Os::Wasi { .. }
+                 | Os::Android { .. }
+                 | Os::Pyodide { .. }
+                 | Os::PyEmscripten { .. }
+@@ -452,6 +454,7 @@ impl TorchStrategy {
+                 | Os::Dragonfly { .. }
+                 | Os::Illumos { .. }
+                 | Os::Haiku { .. }
++                | Os::Wasi { .. }
+                 | Os::Android { .. }
+                 | Os::Pyodide { .. }
+                 | Os::PyEmscripten { .. }
+diff --git a/crates/uv-virtualenv/src/virtualenv.rs b/crates/uv-virtualenv/src/virtualenv.rs
+--- a/crates/uv-virtualenv/src/virtualenv.rs
++++ b/crates/uv-virtualenv/src/virtualenv.rs
+@@ -199,7 +199,7 @@ pub(crate) fn create(
+     // Use the absolute path for all further operations.
+     let location = absolute;
+ 
+-    let bin_name = if cfg!(unix) {
++    let bin_name = if cfg!(any(unix, target_os = "wasi")) {
+         "bin"
+     } else if cfg!(windows) {
+         "Scripts"
+@@ -252,7 +252,7 @@ pub(crate) fn create(
+     fs_err::create_dir_all(&scripts)?;
+     let executable = scripts.join(format!("python{EXE_SUFFIX}"));
+ 
+-    #[cfg(unix)]
++    #[cfg(any(unix, target_os = "wasi"))]
+     {
+         uv_fs::replace_symlink(&executable_target, &executable)?;
+         uv_fs::replace_symlink(
+@@ -456,7 +456,7 @@ pub(crate) fn create(
+         }
+     }
+ 
+-    #[cfg(not(any(unix, windows)))]
++    #[cfg(not(any(unix, windows, target_os = "wasi")))]
+     {
+         compile_error!("Only Windows and Unix are supported")
+     }
+diff --git a/crates/uv/Cargo.toml b/crates/uv/Cargo.toml
+--- a/crates/uv/Cargo.toml
++++ b/crates/uv/Cargo.toml
+@@ -80,7 +80,6 @@ axoupdater = { workspace = true, features = [
+ ], optional = true }
+ clap = { workspace = true, features = ["derive", "string", "wrap_help"] }
+ console = { workspace = true }
+-diskus = { workspace = true }
+ etcetera = { workspace = true }
+ fs-err = { workspace = true, features = ["tokio"] }
+ futures = { workspace = true }
+@@ -101,6 +100,9 @@ tracing-tree = { workspace = true }
+ walkdir = { workspace = true }
+ which = { workspace = true }
+ 
++[target.'cfg(not(target_os = "wasi"))'.dependencies]
++diskus = { workspace = true }
++
+ [target.'cfg(target_os = "windows")'.dependencies]
+ self-replace = { workspace = true }
+ uv-windows = { workspace = true }
+diff --git a/crates/uv/src/bin/uv.rs b/crates/uv/src/bin/uv.rs
+--- a/crates/uv/src/bin/uv.rs
++++ b/crates/uv/src/bin/uv.rs
+@@ -1,3 +1,5 @@
++// wasm32: the layout of `run()`'s future is deeper than the default query limit.
++#![cfg_attr(target_os = "wasi", recursion_limit = "256")]
+ // Don't optimize the alloc crate away due to it being otherwise unused.
+ // https://github.com/rust-lang/rust/issues/64402
+ #[cfg(feature = "performance-memory-allocator")]
+diff --git a/crates/uv/src/commands/cache_size.rs b/crates/uv/src/commands/cache_size.rs
+--- a/crates/uv/src/commands/cache_size.rs
++++ b/crates/uv/src/commands/cache_size.rs
+@@ -2,6 +2,7 @@ use std::fmt::Write;
+ 
+ use anstream::stream::IsTerminal;
+ use anyhow::Result;
++#[cfg(not(target_os = "wasi"))]
+ use diskus::DiskUsage;
+ 
+ use crate::commands::human_readable_bytes;
+@@ -40,9 +41,17 @@ pub(crate) fn cache_size(
+         return Ok(ExitStatus::Success);
+     }
+ 
+-    let disk_usage = DiskUsage::new(vec![cache.root().to_path_buf()]);
+-
+-    let total_bytes = disk_usage.count_ignoring_errors();
++    #[cfg(not(target_os = "wasi"))]
++    let total_bytes = DiskUsage::new(vec![cache.root().to_path_buf()]).count_ignoring_errors();
++    // diskus needs unix metadata: on WASI, add up the files' lengths.
++    #[cfg(target_os = "wasi")]
++    let total_bytes = walkdir::WalkDir::new(cache.root())
++        .into_iter()
++        .filter_map(Result::ok)
++        .filter_map(|entry| entry.metadata().ok())
++        .filter(std::fs::Metadata::is_file)
++        .map(|metadata| metadata.len())
++        .sum::<u64>();
+ 
+     if human_readable {
+         let bytes = human_readable_bytes(total_bytes);

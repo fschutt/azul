@@ -1,0 +1,10 @@
+diff --git a/termenv_other.go b/termenv_other.go
+--- a/termenv_other.go
++++ b/termenv_other.go
+@@ -1,5 +1,4 @@
+-//go:build js || plan9 || aix
+-// +build js plan9 aix
++//go:build js || plan9 || aix || wasip1
+ 
+ package termenv
+ 

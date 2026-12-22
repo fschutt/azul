@@ -1,0 +1,60 @@
+diff --git a/cmd/buf/internal/command/alpha/protoc/const_unix.go b/cmd/buf/internal/command/alpha/protoc/const_unix.go
+--- a/cmd/buf/internal/command/alpha/protoc/const_unix.go
++++ b/cmd/buf/internal/command/alpha/protoc/const_unix.go
+@@ -14,7 +14,7 @@
+ 
+ // Matching the unix-like build tags in the Golang source i.e. https://github.com/golang/go/blob/912f0750472dd4f674b69ca1616bfaf377af1805/src/os/file_unix.go#L6
+ 
+-//go:build aix || darwin || dragonfly || freebsd || (js && wasm) || linux || netbsd || openbsd || solaris
++//go:build aix || darwin || dragonfly || freebsd || (js && wasm) || wasip1 || linux || netbsd || openbsd || solaris
+ 
+ package protoc
+ 
+diff --git a/cmd/buf/internal/command/alpha/protoc/flags_unix.go b/cmd/buf/internal/command/alpha/protoc/flags_unix.go
+--- a/cmd/buf/internal/command/alpha/protoc/flags_unix.go
++++ b/cmd/buf/internal/command/alpha/protoc/flags_unix.go
+@@ -12,7 +12,7 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || (js && wasm) || linux || netbsd || openbsd || solaris
++//go:build aix || darwin || dragonfly || freebsd || (js && wasm) || wasip1 || linux || netbsd || openbsd || solaris
+ 
+ package protoc
+ 
+diff --git a/private/pkg/netrc/netrc_unix.go b/private/pkg/netrc/netrc_unix.go
+--- a/private/pkg/netrc/netrc_unix.go
++++ b/private/pkg/netrc/netrc_unix.go
+@@ -14,7 +14,7 @@
+ 
+ // Matching the unix-like build tags in the Golang source i.e. https://github.com/golang/go/blob/912f0750472dd4f674b69ca1616bfaf377af1805/src/os/file_unix.go#L6
+ 
+-//go:build aix || darwin || dragonfly || freebsd || (js && wasm) || linux || netbsd || openbsd || solaris
++//go:build aix || darwin || dragonfly || freebsd || (js && wasm) || wasip1 || linux || netbsd || openbsd || solaris
+ 
+ package netrc
+ 
+diff --git a/private/pkg/normalpath/normalpath_unix.go b/private/pkg/normalpath/normalpath_unix.go
+--- a/private/pkg/normalpath/normalpath_unix.go
++++ b/private/pkg/normalpath/normalpath_unix.go
+@@ -15,7 +15,7 @@
+ // Matching the unix-like build tags in the Golang standard library based on the dependency
+ // on "path/filepath", i.e. https://cs.opensource.google/go/go/+/refs/tags/go1.17:src/path/filepath/path_unix.go;l=5-6
+ 
+-//go:build aix || darwin || dragonfly || freebsd || (js && wasm) || linux || netbsd || openbsd || solaris
++//go:build aix || darwin || dragonfly || freebsd || (js && wasm) || wasip1 || linux || netbsd || openbsd || solaris
+ 
+ package normalpath
+ 
+diff --git a/private/pkg/prototesting/prototesting_unix.go b/private/pkg/prototesting/prototesting_unix.go
+--- a/private/pkg/prototesting/prototesting_unix.go
++++ b/private/pkg/prototesting/prototesting_unix.go
+@@ -12,7 +12,7 @@
+ // See the License for the specific language governing permissions and
+ // limitations under the License.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || (js && wasm) || linux || netbsd || openbsd || solaris
++//go:build aix || darwin || dragonfly || freebsd || (js && wasm) || wasip1 || linux || netbsd || openbsd || solaris
+ 
+ package prototesting
+ 

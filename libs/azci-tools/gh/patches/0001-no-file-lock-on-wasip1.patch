@@ -1,0 +1,27 @@
+diff --git a/internal/flock/flock_unix.go b/internal/flock/flock_unix.go
+--- a/internal/flock/flock_unix.go
++++ b/internal/flock/flock_unix.go
+@@ -1,4 +1,4 @@
+-//go:build !windows
++//go:build !windows && !wasip1
+ 
+ package flock
+ 
+diff --git a/internal/flock/flock_wasip1.go b/internal/flock/flock_wasip1.go
+new file mode 100644
+--- /dev/null
++++ b/internal/flock/flock_wasip1.go
+@@ -0,0 +1,13 @@
++package flock
++
++import "os"
++
++// TryLock opens the file without a lock: the host has no file locks. Two gh
++// processes that write the same file at the same time are not kept apart.
++func TryLock(path string) (f *os.File, unlock func(), err error) {
++	f, err = os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
++	if err != nil {
++		return nil, nil, err
++	}
++	return f, func() { _ = f.Close() }, nil
++}

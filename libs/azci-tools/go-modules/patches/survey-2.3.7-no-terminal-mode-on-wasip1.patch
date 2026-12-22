@@ -1,0 +1,44 @@
+diff --git a/terminal/runereader_posix.go b/terminal/runereader_posix.go
+--- a/terminal/runereader_posix.go
++++ b/terminal/runereader_posix.go
+@@ -1,5 +1,4 @@
+-//go:build !windows
+-// +build !windows
++//go:build !windows && !wasip1
+ 
+ // The terminal mode manipulation code is derived heavily from:
+ // https://github.com/golang/crypto/blob/master/ssh/terminal/util.go:
+diff --git a/terminal/runereader_wasip1.go b/terminal/runereader_wasip1.go
+new file mode 100644
+--- /dev/null
++++ b/terminal/runereader_wasip1.go
+@@ -0,0 +1,29 @@
++package terminal
++
++import (
++	"bufio"
++	"bytes"
++)
++
++// There is no terminal mode here: the input is read as it comes.
++
++type runeReaderState struct {
++	reader *bufio.Reader
++	buf    *bytes.Buffer
++}
++
++func newRuneReaderState(input FileReader) runeReaderState {
++	buf := new(bytes.Buffer)
++	return runeReaderState{
++		reader: bufio.NewReader(&BufferedReader{In: input, Buffer: buf}),
++		buf:    buf,
++	}
++}
++
++func (rr *RuneReader) Buffer() *bytes.Buffer { return rr.state.buf }
++
++func (rr *RuneReader) SetTermMode() error { return nil }
++
++func (rr *RuneReader) RestoreTermMode() error { return nil }
++
++func (rr *RuneReader) ReadRune() (rune, int, error) { return rr.state.reader.ReadRune() }

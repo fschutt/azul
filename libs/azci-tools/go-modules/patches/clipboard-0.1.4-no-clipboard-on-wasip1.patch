@@ -1,0 +1,16 @@
+diff --git a/clipboard_wasip1.go b/clipboard_wasip1.go
+new file mode 100644
+--- /dev/null
++++ b/clipboard_wasip1.go
+@@ -0,0 +1,11 @@
++package clipboard
++
++import "errors"
++
++var errNoClipboard = errors.New("there is no clipboard on this system")
++
++func init() { Unsupported = true }
++
++func readAll() (string, error) { return "", errNoClipboard }
++
++func writeAll(text string) error { return errNoClipboard }

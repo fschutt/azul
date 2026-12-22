@@ -1458,7 +1458,83 @@
     { "name": "clang-23", "get": "no", "why": "icedcoffee/cc 23.0.1 (172.7 MB, clang 23.0.0git built with assertions, with its sysroot) runs `clang --version` and `clang --print-targets` without network (run 49366796285). No C file was compiled with it. The store has clang 0.160000.1. Take it when a job needs clang 23." },
     { "name": "openssh-server", "get": "no", "why": "A system service. Needs a real host." },
     { "name": "gix", "get": "no", "why": "gitoxide (gix) does not build for WASIX and cannot replace git anyway (no checkout, apply, add, commit or push). Three stops: it always enables gix/interrupt, which needs libc::sigaction (the WASIX libc fork has it, stock libc does not); the crossterm crate is unix-only; the open crate refuses wasi. grit is our git." },
-    { "name": "gh", "env": ["GH_TOKEN", "GITHUB_TOKEN"], "get": "no", "why": "Does not build for WASI. Tried gh 2.106.1 with Go 1.26 (GOOS=wasip1) and gh 2.83.0 with the WASIX fork of Go 1.25.5: both stop in dependencies that have no wasip1 code (survey terminal, termenv, clipboard, tcell, logrus, in-toto, and gh's own internal/flock). Use curl and the REST API instead." },
+    {
+      "name": "gh",
+      "version": "2.106.1",
+      "env": [
+        "GH_TOKEN",
+        "GITHUB_TOKEN"
+      ],
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "6da4adc42392c8485e40b4251c7e332fc3352df1947c9ffade71dd60b14a7a4f"
+        }
+      },
+      "needed_by": "workflows that call gh in a step (releases, pull requests, the API), the most used command line tool of GitHub workflows",
+      "why": "It takes the token from GH_TOKEN or GITHUB_TOKEN. Prompts, the browser and the clipboard are not there; commands on a checkout start git, which a step has on PATH. Two gh processes that write one file at the same time are not kept apart.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/cli/cli",
+        "ref": "v2.106.1",
+        "commit": "9171e63e7e6028db976bd064d9f65ce62c93d2ff"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/gh/patches/0001-no-file-lock-on-wasip1.patch",
+          "sha384": "b4bbe3d87d76c5755c7dfc0e874d87c86d6007ec50fc75c3b983497f04c64a93fb617569750497b0f110308ad9571643",
+          "upstream": null,
+          "why": "gh takes a file lock around its own state files. WASI has no file locks: on wasip1 the file is opened without one."
+        }
+      ],
+      "module_patches": [
+        {
+          "module": "github.com/atotto/clipboard",
+          "version": "v0.1.4",
+          "file": "libs/azci-tools/go-modules/patches/clipboard-0.1.4-no-clipboard-on-wasip1.patch",
+          "sha384": "0cfbac6bc3085b419eb56068972dbab84ccbed41e107ea9ae96309d863c19bdbd15d154bd731afa276b08208e1d0c50c",
+          "upstream": null,
+          "why": "it has no code for wasip1; there is no clipboard, and the program is told so (Unsupported)."
+        },
+        {
+          "module": "github.com/AlecAivazis/survey/v2",
+          "version": "v2.3.7",
+          "file": "libs/azci-tools/go-modules/patches/survey-2.3.7-no-terminal-mode-on-wasip1.patch",
+          "sha384": "6eb9fffdb5a75eb4b83b0924c4219555c0329c8b0c27e5ea80f3259466136057db3b02d4ce93bb731aef5460b9e7d935",
+          "upstream": null,
+          "why": "it sets the mode of a terminal through ioctl, which WASI does not have; a prompt reads its input as it comes."
+        },
+        {
+          "module": "github.com/muesli/termenv",
+          "version": "v0.16.0",
+          "file": "libs/azci-tools/go-modules/patches/termenv-0.16.0-no-terminal-on-wasip1.patch",
+          "sha384": "68c22985a34e66c817df0c836a7d59305f206ea695f1b6115795f0e035855b6b4459028fea824d02ea01a96845262509",
+          "upstream": null,
+          "why": "it has no code for wasip1; it uses the one for systems without a terminal query, as on AIX and js."
+        },
+        {
+          "module": "github.com/in-toto/in-toto-golang",
+          "version": "v0.11.0",
+          "file": "libs/azci-tools/go-modules/patches/in-toto-0.11.0-no-permission-bits-on-wasip1.patch",
+          "sha384": "12afba94649970c51430096e49d0f927d333523c43cf085fc8c339ebbb2073282f07bfc65d9115766daa22e707dd9815",
+          "upstream": null,
+          "why": "it asks access(2) whether a folder is writable, which WASI does not have; the write itself fails when it is not allowed."
+        }
+      ],
+      "go": {
+        "package": "./cmd/gh",
+        "flags": [
+          "-ldflags=-s -w -X github.com/cli/cli/v2/internal/build.Version=2.106.1 -X github.com/cli/cli/v2/internal/build.Date=2026-12-03"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "gh version 2.106.1 (2026-12-03)"
+      }
+    },
     { "name": "cross", "get": "no", "why": "Drives Docker. Needs a real host." },
     { "name": "grcov", "get": "no", "why": "Reads native coverage data. Not tried." },
     { "name": "chrome", "get": "no", "why": "No browser under WASIX." },
@@ -4469,6 +4545,278 @@
           "--version"
         ],
         "expect": "cbindgen 0.29.4"
+      }
+    },
+    {
+      "name": "wasix-helm",
+      "version": "4.3.3",
+      "license": {
+        "spdx": "Apache-2.0",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "881467e52efeb1807406134b0ec04b1c6f52dc9dc49382713ef9ac4e0cae42f8"
+        }
+      },
+      "needed_by": "repositories with Helm charts: helm lint, template and package as CI steps",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/helm/helm",
+        "ref": "v4.3.3",
+        "commit": "cd79a8946f4c14b5c153fe988f14d0b2fe32f11c"
+      },
+      "module_patches": [
+        {
+          "module": "github.com/moby/term",
+          "version": "v0.5.2",
+          "file": "libs/azci-tools/go-modules/patches/moby-term-0.5.2-no-terminal-on-wasip1.patch",
+          "sha384": "a856d54bf578192caa08092b64aa6e6dcc98c9484a69e8706b38424615e5ff1effa3b93596152d2c8e91a38f3702290f",
+          "upstream": null,
+          "why": "it sets the mode of a terminal through termios, which WASI does not have; on wasip1 nothing is a terminal."
+        }
+      ],
+      "go": {
+        "package": "./cmd/helm",
+        "flags": [
+          "-ldflags=-s -w -X helm.sh/helm/v4/internal/version.version=v4.3.3"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "version",
+          "--short"
+        ],
+        "expect": "v4.3.3"
+      }
+    },
+    {
+      "name": "wasix-kustomize",
+      "version": "5.8.3",
+      "license": {
+        "spdx": "Apache-2.0",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+        }
+      },
+      "needed_by": "repositories with Kubernetes manifests: kustomize build as a CI step",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/kubernetes-sigs/kustomize",
+        "ref": "kustomize/v5.8.3",
+        "commit": "6e4452f7b136fb9a261afe60830867a875183a71"
+      },
+      "go": {
+        "package": ".",
+        "dir": "kustomize",
+        "flags": [
+          "-ldflags=-s -w -X sigs.k8s.io/kustomize/api/provenance.version=v5.8.3"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "version"
+        ],
+        "expect": "v5.8.3"
+      }
+    },
+    {
+      "name": "wasix-task",
+      "version": "3.55.0",
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "ae22882adc54d4c2cec2bb1ce5e0b252c7f3344efd55c72144738e8fcc89509b"
+        }
+      },
+      "needed_by": "repositories whose steps are the tasks of a Taskfile",
+      "why": "Its own shell runs the lines of a task and starts the programs of the step. --watch sees no change, since WASI has no file events.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/go-task/task",
+        "ref": "v3.55.0",
+        "commit": "19bf8757e1f557c36fe074eb947b44d443af3016"
+      },
+      "module_patches": [
+        {
+          "module": "github.com/go-git/go-git/v5",
+          "version": "v5.19.2",
+          "file": "libs/azci-tools/go-modules/patches/go-git-5.19.2-on-wasip1.patch",
+          "sha384": "346daa196fd2bd74b336a2285b322103d60f0232a6830166165616e0d3786e2de27196f88cc397eabf394dd6a1e25148",
+          "upstream": null,
+          "why": "one file per system tells it the times and numbers of a file; wasip1 had none."
+        },
+        {
+          "module": "github.com/helshabini/fsbroker",
+          "version": "v1.0.6",
+          "file": "libs/azci-tools/go-modules/patches/fsbroker-1.0.6-no-file-events-on-wasip1.patch",
+          "sha384": "6a86b95f3f8c62c5d7211dc743b7a3aaa46cfdf6644be6b588a6984f7c3d2a24ae139266387bbae6ba78b5a13814e608",
+          "upstream": null,
+          "why": "one file per system handles its file events; WASI has none, so --watch sees no change."
+        }
+      ],
+      "go": {
+        "package": "./cmd/task",
+        "flags": [
+          "-ldflags=-s -w"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "3.55.0"
+      }
+    },
+    {
+      "name": "wasix-buf",
+      "version": "1.76.0",
+      "license": {
+        "spdx": "Apache-2.0",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "995b27237c0d8ef8c970d36da9e81f1472790ae18f3d7d5a966781b53d78f242"
+        }
+      },
+      "needed_by": "repositories with protobuf files: buf lint, breaking, format and generate as CI steps",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/bufbuild/buf",
+        "ref": "v1.76.0",
+        "commit": "494aebd61a97f37ecc89458445b1a659d9d23633"
+      },
+      "patches": [
+        {
+          "file": "libs/azci-tools/buf/patches/0001-unix-files-on-wasip1.patch",
+          "sha384": "ff34afe427a03f2650a6e7b2d4bec7262b574da71f26181dcd3af896cace6cd512eca7af2c0a6536019a5fa87401f4cd",
+          "upstream": null,
+          "why": "five of its files are for unix systems and js, and wasip1 needs them too."
+        }
+      ],
+      "module_patches": [
+        {
+          "module": "buf.build/go/app",
+          "version": "v0.3.0",
+          "file": "libs/azci-tools/go-modules/patches/buf-app-0.3.0-on-wasip1.patch",
+          "sha384": "c6f110b5bf02c3801bfd395684d183949d144884d151d93e887ab3231cdc3596a40301c4a4e78d7cbca966a7449bff4c",
+          "upstream": null,
+          "why": "its file for unix systems and js holds for wasip1 too."
+        },
+        {
+          "module": "github.com/bufbuild/protoplugin",
+          "version": "v0.0.0-20261123142728-952b4b12a941",
+          "file": "libs/azci-tools/go-modules/patches/protoplugin-952b4b12a941-on-wasip1.patch",
+          "sha384": "4366505a41c50e97635e09ade8fc7443962868cc46fed9d7c746afb5f2b970fbc0e7faa53a2689df12a20f7eb09bc73d",
+          "upstream": null,
+          "why": "its file for unix systems and js holds for wasip1 too."
+        }
+      ],
+      "go": {
+        "package": "./cmd/buf",
+        "flags": [
+          "-ldflags=-s -w"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "1.76.0"
+      }
+    },
+    {
+      "name": "wasix-protoc-gen-go",
+      "version": "1.36.12",
+      "license": {
+        "spdx": "BSD-3-Clause",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "4835612df0098ca95f8e7d9e3bffcb02358d435dbb38057c844c99d7f725eb20",
+          "PATENTS": "96f408bfae65bf137fc2525d3ecb030271c50c1e90799f87abf8846d8dd505cc"
+        }
+      },
+      "needed_by": "Go projects that generate their protobuf code in CI and compare it",
+      "why": "A plugin of protoc or buf: they start it as protoc-gen-go.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/protocolbuffers/protobuf-go",
+        "ref": "v1.36.12",
+        "commit": "cdd4c5f7406e82462949c7a65defa9f3029c162d"
+      },
+      "go": {
+        "package": "./cmd/protoc-gen-go",
+        "flags": [
+          "-ldflags=-s -w"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "v1.36.12"
+      }
+    },
+    {
+      "name": "wasix-protoc-gen-go-grpc",
+      "version": "1.6.2",
+      "license": {
+        "spdx": "Apache-2.0",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      },
+      "needed_by": "Go projects that generate their gRPC code in CI and compare it",
+      "why": "A plugin of protoc or buf: they start it as protoc-gen-go-grpc.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/grpc/grpc-go",
+        "ref": "cmd/protoc-gen-go-grpc/v1.6.2",
+        "commit": "1c63fa5f5492fb6cb4cabf9847999ce469505f49"
+      },
+      "go": {
+        "package": ".",
+        "dir": "cmd/protoc-gen-go-grpc",
+        "flags": [
+          "-ldflags=-s -w"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "1.6.2"
+      }
+    },
+    {
+      "name": "wasix-mockgen",
+      "version": "0.6.0",
+      "license": {
+        "spdx": "Apache-2.0",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        }
+      },
+      "needed_by": "Go projects that generate their mocks in CI (go generate) and compare them",
+      "why": "Source mode reads the file itself; package mode starts go.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/uber/mock",
+        "ref": "v0.6.0",
+        "commit": "2d1c58167e30f380cf78e44a43b100a14767e817"
+      },
+      "go": {
+        "package": "./mockgen",
+        "flags": [
+          "-ldflags=-s -w -X main.version=0.6.0"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "-version"
+        ],
+        "expect": "0.6.0"
       }
     }
   ]
