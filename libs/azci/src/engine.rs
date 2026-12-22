@@ -74,19 +74,16 @@ impl Runtime for WasmerChild {
     fn has(&self, feature: &str) -> Result<bool, String> {
         match feature {
             // `--volume-ro` is ours: a Wasmer that AZCI_WASMER names may lack it
-            "napi" | "volume-ro" => {
+            // `--net-via`: the engine leads every connection of the guest to one address of this machine
+            "napi" | "volume-ro" | "net-via" => {
                 let out = self
                     .command(&[])
                     .args(["run", "--help"])
                     .stdin(Stdio::null())
                     .output()
                     .map_err(|e| format!("{}: {e}", self.program.display()))?;
-                Ok(String::from_utf8_lossy(&out.stdout).contains(if feature == "napi" { "experimental-napi" } else { "--volume-ro" }))
-            }
-            // the engine leads every connection of the guest to one address of this machine
-            "net-via" => {
-                let out = self.command(&[]).args(["run", "--help"]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", self.program.display()))?;
-                Ok(String::from_utf8_lossy(&out.stdout).contains("--net-via"))
+                let flag = if feature == "napi" { "--experimental-napi".to_string() } else { format!("--{feature}") };
+                Ok(String::from_utf8_lossy(&out.stdout).contains(&flag))
             }
             other => Err(format!("unknown engine feature {other:?}")),
         }
