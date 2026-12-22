@@ -84,6 +84,29 @@ impl Table {
         self.entry(key).map(|entry| &entry.value)
     }
 
+    /// An empty table that starts at `line`, for a reader of another form that makes the same tree.
+    #[must_use]
+    pub(crate) fn at(line: u32) -> Table {
+        Table { line, defined: true, ..Table::default() }
+    }
+
+    /// Adds a key.
+    pub(crate) fn put(&mut self, key: String, line: u32, value: Value) -> Result<(), TomlError> {
+        self.insert(key, line, value, false)
+    }
+
+    /// Gives a key that is there another value.
+    pub(crate) fn set(&mut self, key: &str, value: Value) {
+        if let Some(entry) = self.entry_mut(key) {
+            entry.value = value;
+        }
+    }
+
+    /// The value of a key, to change it.
+    pub(crate) fn get_mut(&mut self, key: &str) -> Option<&mut Value> {
+        self.entry_mut(key).map(|entry| &mut entry.value)
+    }
+
     fn entry_mut(&mut self, key: &str) -> Option<&mut Entry> {
         let at = *self.index.get(key)?;
         Some(&mut self.entries[at])
@@ -438,6 +461,12 @@ fn walk<'t>(root: &'t mut Table, path: &[String], line: u32) -> Result<&'t mut T
         }
     }
     Ok(current)
+}
+
+/// The value that `text` starts with, and how many bytes of it it takes.
+pub(crate) fn value_at(text: &str) -> Option<(Value, usize)> {
+    let mut parser = Parser { bytes: text.as_bytes(), text, at: 0, line: 1 };
+    parser.value(0).ok().map(|value| (value, parser.at))
 }
 
 /// Reads the text of an `sdt.toml`.
