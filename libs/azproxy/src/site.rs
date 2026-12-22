@@ -642,12 +642,14 @@ impl Site {
     }
 
     /// Whether the proxy itself gives `file` for `request_path`. The table of files of a version with an app holds the whole app, so the proxy
-    /// gives only what lies below a `[[routes.static]]` prefix from the tree, and never a script: the source of a program is no answer.
+    /// gives only what lies below a `[[routes.static]]` prefix from the tree, and never a script: the source of a program is no answer. A script
+    /// that the packager put there for the browser ([`crate::webclient::is_file`]) is given at its own address: a rewrite or the page for a
+    /// missing file leads from there to a script of the site.
     #[must_use]
     pub fn gives(&self, request_path: &str, file: &SiteFile) -> bool {
         let Some(meta) = self.meta.as_deref().filter(|meta| meta.run.is_some()) else { return true };
         if crate::webclient::is_file(request_path) {
-            return true;
+            return request_path.strip_prefix('/') == Some(file.path.as_str());
         }
         !azrun::forward::runs_as_code(&file.path) && meta.routes.statics.iter().any(|route| route.from == Source::Tree && request_path.starts_with(&route.prefix))
     }

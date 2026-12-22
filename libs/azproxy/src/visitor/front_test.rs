@@ -987,6 +987,25 @@ fn a_version_of_files_beside_an_app_is_private_behind_the_gate_too() {
     assert_eq!(page.header("Cache-Control"), Some("private, max-age=600"), "{page:?}");
 }
 
+/// A site that everybody saw may have left a worker in browsers. With a sign-in it is told to go, or it would show the old pages for good.
+#[test]
+fn a_browser_that_kept_a_site_from_before_its_sign_in_is_told_to_keep_nothing() {
+    let bed = Bed::new(1, &users());
+    let mut browser = bed.browser();
+    for signed_in in [false, true] {
+        if signed_in {
+            browser.sign_in("anna", "test12345");
+        }
+        let version = browser.send("GET", "/_azl/version", &[], None);
+        assert_eq!((version.status, version.body.as_str()), (200, r#"{"kill":{"do":"off"}}"#));
+        let worker = browser.send("GET", "/_azl/sw.js", &[], None);
+        assert_eq!((worker.status, worker.body.as_str()), (200, crate::webclient::OFF));
+        for path in ["/_azl/start.js", "/_azl/rt/0a/php.wasm", "/_azl/app/77.pak", "/_azl/statements.toml", "/_azl/m/0123.json", "/_azl//version"] {
+            assert_eq!(browser.send("GET", path, &[], None).status, 404, "{path}");
+        }
+    }
+}
+
 /// The site of `main` at its host and the one of `www` at the other host that both name, on the proxy of `www`.
 fn both_hosts(main: &Bed, www: &Bed) {
     let node = &www.nodes[0];

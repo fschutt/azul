@@ -98,6 +98,22 @@ test("a visitor who signs in gets every page from the server, until the session 
   assert.equal((await browser.open("/b", { from: tab })).text, "browser /b");
 });
 
+test("a page that the PHP of a tab leaves to the server may sign the visitor in", async () => {
+  const server = new Server();
+  server.deploy(SITE);
+  const browser = new Browser(server);
+  let tab = await browser.open("/a", { from: await browser.open("/") });
+  assert.equal(tab.text, "browser /a");
+  // The link of a mail: the PHP of the tab wants to set a cookie, so the server makes the page, and nothing here sees that cookie.
+  const { phpAnswer } = server;
+  server.phpAnswer = () => ({ no: true });
+  server.session = true;
+  tab = await browser.open("/link", { from: tab });
+  assert.equal(tab.text, "server /link");
+  server.phpAnswer = phpAnswer;
+  assert.equal((await browser.open("/a", { from: tab })).text, "server /a", "not a page as for a stranger until a minute is over");
+});
+
 test("a second visit loads no byte of the runtime", async () => {
   const server = new Server();
   server.deploy(SITE);

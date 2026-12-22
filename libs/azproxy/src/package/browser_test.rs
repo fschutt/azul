@@ -39,13 +39,27 @@ fn site_file(more: &str) -> String {
 
 const ROUTES: &str = r#", "routes": { "deny": ["/config/*", "/azrun-*"], "static": ["/css/*", "/wp-includes/*", "/wp-content/themes/*"] }, "pages": [{ "match": "/admin/*", "runs": "server" }], "relay": {}"#;
 
+/// What the packager makes for a person who says yes to the list of what goes out. The tests of WordPress look at what would go out;
+/// `a_cms_stays_on_the_server` looks at the packager as it is.
 fn add(dir: &Path, text: &str, public: &[String]) -> azlin_sdt::Result<Added> {
+    match package(dir, text, public, &[], None, true) {
+        Err(refused) if refused.code == "sdt-pack-public-code" => package(dir, text, public, &[], Some(&code_in(&refused)), true),
+        other => other,
+    }
+}
+
+/// The answer that a refusal asks for.
+fn code_in(refused: &SdtError) -> String {
+    assert_eq!(refused.code, "sdt-pack-public-code", "{refused}");
+    refused.detail.rsplit(' ').next().unwrap().to_string()
+}
+
+fn package(dir: &Path, text: &str, public: &[String], statements: &[String], agreed: Option<&str>, settings_table_ok: bool) -> azlin_sdt::Result<Added> {
     put(dir, sitefile::FILE, text);
     let meta = sitefile::parse(text, PROGRAM).unwrap_or_else(|error| panic!("{error}\n{text}")).meta;
     let found = walk(&dir.join("app"), &Excludes::default(), &[], &SdtLimits::default()).unwrap();
     let kit = kit(&dir.join("kit"));
-    // The tests of WordPress look at what would go out; `a_cms_stays_on_the_server` looks at the packager as it is.
-    BrowserPhp { kit: &kit, public, settings_table_ok: true }.add(&meta, &found.files, &SdtLimits::default())
+    BrowserPhp { kit: &kit, public, settings_table_ok, statements, agreed }.add(&meta, &found.files, &SdtLimits::default())
 }
 
 /// The names in the archive, with the bytes of the ones that are in it.
@@ -217,8 +231,10 @@ fn a_wordpress_goes_out_without_its_admin_area_its_password_and_its_drop_ins() {
 
 #[test]
 fn a_cms_stays_on_the_server() {
-    let platforms: [(&str, &[&str]); 5] = [
+    let platforms: [(&str, &[&str]); 7] = [
         ("WordPress", &["wp-includes/version.php"]),
+        ("WordPress", &["blog/wp-includes/version.php", "blog/wp-config.php"]),
+        ("WordPress", &["web/wp/wp-includes/version.php", "web/wp-config.php"]),
         ("Drupal", &["includes/bootstrap.inc", "modules/system/system.module"]),
         ("Drupal", &["core/lib/Drupal.php"]),
         ("Joomla", &["libraries/src/Version.php", "administrator/index.php"]),
@@ -233,12 +249,7 @@ fn a_cms_stays_on_the_server() {
         for mark in marks {
             put(&app, mark, "<?php");
         }
-        let text = site_file(ROUTES);
-        put(dir.path(), sitefile::FILE, &text);
-        let meta = sitefile::parse(&text, PROGRAM).unwrap().meta;
-        let found = walk(&app, &Excludes::default(), &[], &SdtLimits::default()).unwrap();
-        let kit = kit(&dir.path().join("kit"));
-        let added = BrowserPhp { kit: &kit, public: &[], settings_table_ok: false }.add(&meta, &found.files, &SdtLimits::default()).unwrap();
+        let added = package(dir.path(), &site_file(ROUTES), &[], &[], None, false).unwrap();
         assert!(added.files.is_empty() && added.prepend.is_none(), "{name}: {:?}", added.files.iter().map(|file| &file.path).collect::<Vec<_>>());
         says(&added, &format!("the PHP of this site runs on the server: every page of {name} reads all its settings from the database"));
     }
@@ -268,7 +279,121 @@ fn only_settings_of_php_that_are_known_to_be_harmless_go_out() {
     let added = add(dir.path(), &site_file(ROUTES), &[]).unwrap();
     let site = read(&added)[".azl/site.json"].clone().unwrap();
     assert!(site.contains("64M") && !site.contains("sommer") && !site.contains("shop.key"), "{site}");
-    says(&added, "every visitor can read these 6 scripts of the site: about.php, azrun-router.php, index.php, lib/classes/Cart.php");
+    says(&added, "every visitor can read these 7 files of the code: about.php, azrun-router.php, index.php, lib/classes/Cart.php, lib/start.php, pages/home.php, views/page.twig, and 2 scripts of libraries");
+}
+
+/// N85: a password in the code, in each form in which people write one. The scan alone finds three of them.
+#[test]
+fn a_script_with_a_password_in_any_usual_form_goes_to_no_browser() {
+    const PLANTED: &str = "Kq7$vR2(x|Lm9 Tz4w";
+    let forms = [
+        "$config['db_password'] = '@';",
+        "$db['default']['password'] = '@';",
+        "$dbpass = '@';",
+        "$CFG->dbpass = '@';",
+        "$dbpw = \"a\" . '@';\n$dbpw = '@';",
+        "$passwort = '@';",
+        "$password = '@';",
+        "$db = new \\PDO('mysql:host=db;dbname=shop', 'shop', '@');",
+        "$db = new mysqli(\n    'db',\n    'shop',\n    '@'\n);",
+        "$db = new Database('db', 'shop', '@');",
+        "$db = mysqli_connect($host, $user, '@');",
+        "$shop->connect('db', '@');",
+        "const DB_PASS = '@';",
+        "define('SMTP_PASSWORD', '@');",
+        "return ['mail' => ['password' => '@']];",
+        "$pass = getenv('DB_PASS') ?: '@';",
+        "$pass = $_SERVER['DB_PASS'] ?? '@';",
+        "$pass = env('DB_PASS', '@');",
+        "$app['app_key'] = '@';",
+        "$signingKey = '@';",
+        "$licence_key = '@';",
+        "login(user: 'shop', password: '@');",
+        "function password() { return '@'; }",
+        "$passwords = ['@', 'x'];",
+        "$dbpass = <<<'END'\n@\nEND;",
+        "// $dbpass = '@';",
+        "/*\n * old: $config['password'] = '@';\n */",
+        "if ($_POST['pw'] === '@') { login(); }",
+    ];
+    for form in forms {
+        let dir = TempDir::new("azproxy-browser-form");
+        small(dir.path());
+        fs::remove_file(dir.path().join("app/config/db.php")).unwrap();
+        put(&dir.path().join("app"), "lib/start.php", &format!("<?php\n{}\necho 1;\n", form.replace('@', PLANTED)));
+        let added = add(dir.path(), &site_file(ROUTES), &[]).unwrap_or_else(|error| panic!("{form}: {error}"));
+        let archive = read(&added);
+        assert!(!archive.contains_key("lib/start.php") && archive.contains_key("index.php"), "{form}");
+        assert!(added.files.iter().all(|file| !azlin_sdt::browser_check::holds(&file.bytes, PLANTED.as_bytes())), "{form}");
+        assert!(added.warnings.iter().any(|warning| warning.starts_with("lib/start.php:")) && !added.warnings.concat().contains("Kq7"), "{form}: {:#?}", added.warnings);
+        let named = ["lib/start.php".to_string()];
+        assert!(add(dir.path(), &site_file(ROUTES), &named).is_ok_and(|added| read(&added).contains_key("lib/start.php")), "{form}: the person knows better");
+    }
+    for form in [
+        "$pass = getenv('DB_PASS');",
+        "$password = $_POST['password'] ?? '';",
+        "if (isset($_POST['password'], $_POST['token'])) { check(); }",
+        "$token = bin2hex(random_bytes(8));",
+        "echo 'Passwort vergessen?';",
+        "$labels = ['password' => 'password'];",
+        "// the password comes from the server\n$title = 'Shop';",
+        "$db = Shop::open($host, $user, $pass);",
+    ] {
+        assert_eq!(doubts("lib/start.php", format!("<?php {form}").as_bytes()), [], "{form}");
+    }
+    assert_eq!(doubts("lib/settings.php", b"<?php"), [(1, "is a file of settings by its name")]);
+    assert_eq!(doubts("a.php", b"<?php\n// one\n\n// $pw = 'geheim1';\n$a = 1;\n// $pw = 'geheim2';")[..], [(4, "has a value beside a name like that of a password or a key"), (6, "has a value beside a name like that of a password or a key")]);
+}
+
+#[test]
+fn nothing_is_packaged_before_the_person_has_seen_what_every_visitor_can_read() {
+    let dir = TempDir::new("azproxy-browser-agree");
+    small(dir.path());
+    let site = site_file(ROUTES);
+    let ask = |statements: &[String], agreed: Option<&str>| package(dir.path(), &site, &[], statements, agreed, false);
+    let refused = ask(&[], None).unwrap_err();
+    for part in ["every visitor can read these 8 files of the code: about.php, azrun-router.php, azrun-start.php, index.php,", "Nothing was packaged", "--public-code "] {
+        assert!(refused.detail.contains(part), "{part} is not in {refused}");
+    }
+    let code = code_in(&refused);
+    assert_eq!(code_in(&ask(&[], Some("yes")).unwrap_err()), code);
+    says(&ask(&[], Some(&code)).unwrap(), "every visitor can read these 8 files");
+    // The content of a script may change, another script and another statement ask again.
+    put(&dir.path().join("app"), "about.php", "<?php echo 'more';");
+    assert!(ask(&[], Some(&code)).is_ok());
+    let statements = ["posts (read): ID, title".to_string()];
+    let more = ask(&statements, Some(&code)).unwrap_err();
+    assert!(more.detail.contains("What the approved statements give, every visitor can read too: posts (read): ID, title") && code_in(&more) != code, "{more}");
+    put(&dir.path().join("app"), "new.php", "<?php echo 1;");
+    assert_ne!(code_in(&ask(&[], Some(&code)).unwrap_err()), code);
+}
+
+#[test]
+fn a_site_whose_served_folder_is_not_told_stays_on_the_server() {
+    let dir = TempDir::new("azproxy-browser-served");
+    small(dir.path());
+    let app = dir.path().join("app");
+    put(&app, "public/index.php", "<?php echo 'front';");
+    put(&app, "private.php", "<?php echo 'nobody reaches this';");
+    let site = |served: &str| site_file(ROUTES).replace("\"-t\", \"/app\"", served);
+    for (served, docroot) in [("\"-t\", \"/app/public\"", "/app/public"), ("\"-t\", \"public\"", "/app/public"), ("\"-t\", \"./public/\"", "/app/public"), ("\"-t\", \".\"", "/app")] {
+        let archive = read(&add(dir.path(), &site(served), &[]).unwrap());
+        let json: Value = serde_json::from_str(archive[".azl/site.json"].as_deref().unwrap()).unwrap();
+        assert_eq!((json["docroot"].as_str(), archive.contains_key("private.php")), (Some(docroot), docroot == "/app"), "{served}");
+    }
+    for served in ["\"-n\", \"/app\"", "\"-t\", \"/srv\"", "\"-t\", \"/application\"", "\"-t\", \"../srv\""] {
+        let added = add(dir.path(), &site(served), &[]).unwrap();
+        assert!(added.files.is_empty(), "{served}");
+        says(&added, "the PHP of this site runs on the server: run.command does not name the folder that it serves");
+    }
+}
+
+#[test]
+fn a_script_that_is_too_large_to_be_looked_at_stays() {
+    let dir = TempDir::new("azproxy-browser-large");
+    small(dir.path());
+    put(&dir.path().join("app"), "lib/start.php", &format!("<?php\n/*{}*/", "x".repeat(usize::try_from(MOST_FILE).unwrap())));
+    assert!(!read(&add(dir.path(), &site_file(ROUTES), &[]).unwrap()).contains_key("lib/start.php"));
 }
 
 #[test]
@@ -331,7 +456,8 @@ fn the_package_has_the_files_and_the_server_puts_the_page_script_into_its_pages(
     fs::remove_file(dir.path().join("app/config/db.php")).unwrap();
     put(dir.path(), sitefile::FILE, &site_file(ROUTES));
     let kit = kit(&dir.path().join("kit"));
-    let browser = BrowserPhp { kit: &kit, public: &[], settings_table_ok: false };
+    let code = code_in(&package(dir.path(), &site_file(ROUTES), &[], &[], None, false).unwrap_err());
+    let browser = BrowserPhp { kit: &kit, public: &[], settings_table_ok: false, statements: &[], agreed: Some(&code) };
     let out = dir.path().join("x.sdt");
     let request = pack::Request { folder: dir.path(), out: &out, version: None, allow: &[], now: 1_800_000_000, until: None, generator: "azproxy 0.3.0", program_version: PROGRAM, browser: Some(&browser) };
     let owner = OwnerKeys::generate(Suite::DEFAULT, &mut OsRng).unwrap();

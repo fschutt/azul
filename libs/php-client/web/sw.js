@@ -154,16 +154,20 @@ async function fromPhp(event, version, list, url, path) {
   if (/\.[a-z0-9]{1,8}$/i.test(path) && !path.endsWith(".php")) return null; // a file: the server knows whether it is there
   const all = await self.clients.matchAll({ type: "window" });
   all.sort((a, b) => Number(b.focused) - Number(a.focused) || Number(b.visibilityState === "visible") - Number(a.visibilityState === "visible"));
+  let asked = false;
   for (const client of all.slice(0, 4)) {
     if ((await versionOf(client.id)) !== version) continue;
+    asked = true;
     const page = await ask(client, { url: url.href, referrer: event.request.referrer });
     if (!page) continue;
-    if (page.status >= 400 || !(page.body?.byteLength || page.status >= 300)) return null; // the server has a good copy, or its own error page
+    if (page.status >= 400 || !(page.body?.byteLength || page.status >= 300)) break; // the server has a good copy, or its own error page
     const headers = new Headers(page.headers.filter(([name]) => !/^(set-cookie|content-length|content-encoding|transfer-encoding|connection)$/i.test(name)));
     for (const [pattern, set] of list.headers) if (covers(pattern, path)) for (const name of Object.keys(set)) headers.set(name, set[name]);
     headers.set("Azl-From", "browser");
     return new Response(page.body, { status: page.status, headers });
   }
+  // A page that the PHP of the browser left to the server is often the one that signs somebody in (a link of a mail, the way back from a provider).
+  if (asked) await unsure();
   return null;
 }
 

@@ -497,7 +497,13 @@ struct Resolved {
 impl Relay {
     /// Creates a new [`Relay`] with an explicit backend, allowlist, and optional audit log.
     #[must_use]
-    pub fn new(config: RelayConfig, allowlist: Allowlist, backend: Arc<dyn SqlBackend>, audit: Option<Arc<AuditLog>>) -> Relay {
+    pub fn new(mut config: RelayConfig, allowlist: Allowlist, backend: Arc<dyn SqlBackend>, audit: Option<Arc<AuditLog>>) -> Relay {
+        // Some columns leave with no answer, whatever the settings of the site say.
+        for name in crate::sqlgate::settings::ALWAYS_HIDDEN {
+            if !config.secret_columns.iter().any(|have| have.eq_ignore_ascii_case(name)) {
+                config.secret_columns.push(name.to_string());
+            }
+        }
         let gate_settings = burst::Settings {
             max_running: config.max_running,
             max_queued_reads: config.max_read_queue,

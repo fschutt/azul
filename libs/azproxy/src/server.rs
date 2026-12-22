@@ -238,6 +238,19 @@ impl Shared {
         all
     }
 
+    /// The versions that visitors get today: the live one, the one before it, the two of a share, the previews that are on. The one that waits for
+    /// its hour is not among them.
+    pub(crate) fn open_to_visitors(&self, now: u64) -> Vec<Arc<Site>> {
+        let picture = self.picture();
+        let mut all: Vec<Arc<Site>> = self.get().into_iter().collect();
+        all.extend(self.previous.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
+        if let Some(split) = &picture.split {
+            all.extend([Arc::clone(&split.new), Arc::clone(&split.old)]);
+        }
+        all.extend(picture.previews.iter().filter(|preview| preview.until > now).map(|preview| Arc::clone(&preview.site)));
+        all
+    }
+
     /// Returns `(index_bytes, body_bytes)` currently held across live, previous, split, and preview versions. A version that is held in
     /// more than one place counts once, with its bodies when any of the places has them.
     #[must_use]
@@ -880,6 +893,11 @@ fn from_site(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u
 fn site_answer(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     shared.touch(now);
     // Who may see it is asked here, where the file is chosen, about the very request that is answered.
+    if crate::visitor::front::is_behind_sign_in(shared, request) {
+        if let Some(response) = crate::webclient::farewell(shared, request, now) {
+            return (response, None);
+        }
+    }
     let private = match crate::visitor::front::guard(shared, request, request.method.word(), visit.extras, now) {
         crate::visitor::front::Guard::Open => false,
         crate::visitor::front::Guard::Private => true,

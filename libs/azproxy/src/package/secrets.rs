@@ -310,7 +310,7 @@ static PROGRAM_WORDS: [&str; 64] = [
 /// Whether the value beside a name of [`BY_NAME`] is a word of the program and no secret: `'password' => 'hashed'`,
 /// `'reset' => 'new-password'`, `{token: "keyword.operator"}`. A word of a language is a password as good as another, so for a password only
 /// the words of [`PROGRAM_WORDS`] count. A token is made by a machine: a short one without a digit, or words with dots between them, is none.
-fn is_word_of_code(kind: &str, value: &[u8]) -> bool {
+pub(crate) fn is_word_of_code(kind: &str, value: &[u8]) -> bool {
     if value.iter().any(u8::is_ascii_digit) {
         return false;
     }

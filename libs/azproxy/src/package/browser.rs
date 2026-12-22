@@ -15,7 +15,13 @@
 //!
 //! **A CMS stays on the server** ([`Code::settings_table`]). WordPress, Drupal, Joomla and phpBB keep all their settings in one table, the passwords
 //! and keys of plugins among them, and the first query of every page reads that table whole. The relay hides columns and no rows, so whoever lets
-//! the pages of such a site run in the browser gives every visitor these passwords. That holds until the relay can leave rows out.
+//! the pages of such a site run in the browser gives every visitor these passwords. That holds until the relay can leave rows out. For every
+//! other system the relay itself refuses the statements that read such a table ([`crate::sqlgate::settings`]).
+//!
+//! **Nobody publishes his code by accident.** The scan knows the usual forms of a secret and no others, so a script of the site with settings in
+//! its name, one that opens a database or a mail account, and one with a text beside a name like `$dbpass` stay as well ([`doubts`]), until the
+//! person names them (`--secret-ok`). And nothing is packaged until the person has said yes to the names of all scripts that go out and to what
+//! the approved statements show (`--public-code`): the refusal lists them.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
@@ -139,6 +145,10 @@ pub struct BrowserPhp<'a> {
     pub public: &'a [String],
     /// Whether a CMS goes out as well (see the head of this module). Only the tests say so.
     pub settings_table_ok: bool,
+    /// What the approved statements of the site show, one line each.
+    pub statements: &'a [String],
+    /// `--public-code`: what the person said to the list of the scripts ([`agreement_to`]).
+    pub agreed: Option<&'a str>,
 }
 
 impl ForBrowser for BrowserPhp<'_> {
@@ -153,7 +163,7 @@ impl ForBrowser for BrowserPhp<'_> {
             return Ok(stays(&format!("every page of {name} reads all its settings from the database, the passwords and keys of its plugins too, and a visitor could read what the PHP in the browser reads")));
         }
         let mut added = Added::default();
-        site.pack(self.public, &mut added)?;
+        site.pack(self, &mut added)?;
         self.kit.add_to(&mut added.files)?;
         let old = site.settings().into_iter().find(|(name, _)| name == "auto_prepend_file").map(|(_, value)| value);
         added.files.push(Extra { path: "/_azl/prepend.php".to_string(), bytes: sdtwrite::prepend_php(START_TAG, "/_azl/start.js", old.as_deref()).into_bytes(), br: None });
@@ -192,6 +202,8 @@ static WORDPRESS_USES: [&str; 26] = [
     "wp-includes/php-ai-client/src/Providers/Http/Contracts/ClientWithOptionsInterface.php",
     "wp-includes/php-ai-client/src/Providers/Http/Contracts/WithHttpTransporterInterface.php",
 ];
+/// The scripts at the top of WordPress on the way to a page. They are the same in every WordPress.
+static WORDPRESS_FRONT: [&str; 4] = ["index.php", "wp-blog-header.php", "wp-load.php", "wp-settings.php"];
 /// The files that WordPress takes in the place of its own when they are there. They speak to a cache or a database of the server.
 static WORDPRESS_DROP_INS: [&str; 3] = ["wp-content/object-cache.php", "wp-content/advanced-cache.php", "wp-content/sunrise.php"];
 /// The constants of a `wp-config.php` that may go to a browser. None of them is a secret, and none names a place on the server.
@@ -235,6 +247,8 @@ struct Code<'a> {
     root: &'a str,
     /// The served folder below it: `` or `public/`.
     docroot: String,
+    /// Whether the command names the served folder, and that is one of the package.
+    served_known: bool,
     files: BTreeMap<&'a str, &'a Walked>,
     wordpress: bool,
 }
@@ -249,20 +263,23 @@ enum Item {
 /// What is known of the secrets of a site.
 #[derive(Default)]
 struct Found {
-    /// The files that stay on the server, with the first place and the kind.
-    out: BTreeMap<String, (usize, &'static str)>,
+    /// The files that stay on the server, with the first line that says why, and why.
+    out: BTreeMap<String, (usize, String)>,
     values: Values,
 }
 
 impl<'a> Code<'a> {
     fn new(meta: &'a SiteMeta, run: &'a Run, files: &'a [Walked], limits: &'a SdtLimits) -> Code<'a> {
         let root = run.mounts.iter().find(|mount| mount.source == MountSource::Tree).map_or("/app", |mount| mount.guest.trim_end_matches('/'));
-        let served = after(&run.command, "-t").unwrap_or(root).trim_end_matches('/');
-        let docroot = served.strip_prefix(root).unwrap_or("").trim_matches('/');
+        // A path that does not begin with `/` starts in the folder that the program starts in.
+        let served = after(&run.command, "-t").map(|dir| if dir.starts_with('/') { tidy(dir) } else { tidy(&format!("{}/{dir}", run.workdir)) });
+        let inside = served.as_deref().and_then(|served| served.trim_end_matches('/').strip_prefix(root)).filter(|rest| rest.is_empty() || rest.starts_with('/'));
+        let served_known = inside.is_some();
+        let docroot = inside.unwrap_or("").trim_matches('/');
         let docroot = if docroot.is_empty() { String::new() } else { format!("{docroot}/") };
         let files: BTreeMap<&str, &Walked> = files.iter().map(|file| (file.path.trim_start_matches('/'), file)).collect();
         let wordpress = files.contains_key(format!("{docroot}wp-includes/version.php").as_str());
-        Code { meta, run, limits, root, docroot, files, wordpress }
+        Code { meta, run, limits, root, docroot, served_known, files, wordpress }
     }
 
     /// `path` of WordPress, or of the served folder, as a path of the archive.
@@ -276,6 +293,10 @@ impl<'a> Code<'a> {
 
     /// Why no page of this site can run in a browser.
     fn not_for_a_browser(&self) -> Option<&'static str> {
+        // Without it nobody can say which scripts are pages and which lie above them.
+        if !self.served_known {
+            return Some("run.command does not name the folder that it serves: write -t with a folder of the site, for example \"-t\", \"/app/public\"");
+        }
         if self.wordpress && self.has(&self.served("wp-content/db.php")) {
             return Some("wp-content/db.php reaches a database that is a file on the server. With a MySQL or MariaDB database and relay in azproxy.json they run in the browser");
         }
@@ -287,10 +308,10 @@ impl<'a> Code<'a> {
 
     /// The name of the CMS that this site is, when it is one that keeps its settings in one table and reads that whole.
     fn settings_table(&self) -> Option<&'static str> {
-        if self.wordpress {
+        // The marks lie in the served folder, in one below it (`blog/`) or in one of a composer project (`web/wp/`): any of them counts.
+        if self.files.keys().any(|path| *path == "wp-includes/version.php" || path.ends_with("/wp-includes/version.php")) {
             return Some("WordPress");
         }
-        // The marks lie in the served folder, wherever in the package that is.
         let is = |platform: &Platform| {
             let first = platform.marks.first()?;
             self.files.keys().filter_map(|path| path.strip_suffix(*first)).find(|folder| (folder.is_empty() || folder.ends_with('/')) && platform.marks.iter().all(|mark| self.has(&format!("{folder}{mark}"))))
@@ -302,10 +323,11 @@ impl<'a> Code<'a> {
         self.files.get(path).map_or_else(|| Err(SdtError::input("sdt-pack-file", format!("{path} is not in the folder"))), |file| file.content(self.limits).read())
     }
 
-    /// Whether a file is nothing for a browser, whatever is in it.
+    /// Whether a file is nothing for a browser, whatever is in it. One that is too large to be looked at stays too.
     fn stays(&self, path: &str) -> bool {
         let inside = path.strip_prefix(self.docroot.as_str()).unwrap_or(path);
-        path.split('/').any(|part| part.starts_with('.') || part == "node_modules")
+        self.files.get(path).is_some_and(|file| file.len > MOST_FILE) && !self.is_public(path)
+            || path.split('/').any(|part| part.starts_with('.') || part == "node_modules")
             || self.wordpress && ((inside.starts_with("wp-admin/") && !inside.starts_with("wp-admin/includes/")) || WORDPRESS_DROP_INS.contains(&inside))
     }
 
@@ -351,12 +373,20 @@ impl<'a> Code<'a> {
         for path in paths {
             let inside = path.strip_prefix(self.docroot.as_str()).unwrap_or(path);
             let stock = if self.wordpress { inside.starts_with("wp-includes/") || inside.starts_with("wp-admin/") } else { self.is_library(path) };
+            // What the site itself wrote is looked at with more doubt: here a miss publishes the file.
+            let own = !stock && !self.is_library(path) && !is_own(path) && !(self.wordpress && WORDPRESS_FRONT.contains(&inside));
             let mut values = Values::default();
-            let findings = secrets::scan_bytes(path, &self.read(path)?, ScanLimits::default(), Some(&mut values));
-            let live = findings.iter().find(|finding| finding.class == Class::Live && !(stock && secrets::BY_NAME.contains(&finding.kind)) && !finding.acked(public));
+            let bytes = self.read(path)?;
+            let findings = secrets::scan_bytes(path, &bytes, ScanLimits::default(), Some(&mut values));
+            let live = findings.iter().find(|finding| (finding.class == Class::Live || own && finding.class == Class::Listed) && !(stock && secrets::BY_NAME.contains(&finding.kind)) && !finding.acked(public));
             if let Some(finding) = live {
-                found.out.insert((*path).to_string(), (finding.line, finding.kind));
+                found.out.insert((*path).to_string(), (finding.line, format!("holds a {}", finding.kind)));
                 found.values.append(values);
+                continue;
+            }
+            let doubts = if own && azrun::forward::runs_as_code(path) { doubts(path, &bytes) } else { Vec::new() };
+            if let Some((line, why)) = doubts.into_iter().find(|(line, _)| !public.iter().any(|ack| ack == path || *ack == format!("{path}:{line}"))) {
+                found.out.insert((*path).to_string(), (line, why.to_string()));
             }
         }
         Ok(found)
@@ -484,10 +514,10 @@ impl<'a> Code<'a> {
     }
 
     /// The archive, what lies beside it, and the sentences for the person.
-    fn pack(&self, public: &[String], added: &mut Added) -> azlin_sdt::Result<()> {
+    fn pack(&self, asked: &BrowserPhp<'_>, added: &mut Added) -> azlin_sdt::Result<()> {
         let config = self.served("wp-config.php");
         let code: Vec<&str> = self.files.iter().filter(|(path, file)| is_code(path) && self.may_go(path) && file.len <= MOST_FILE && !self.stays(path)).map(|(path, _)| *path).collect();
-        let mut found = self.scan(&code, public)?;
+        let mut found = self.scan(&code, asked.public)?;
         let mut items: BTreeMap<String, Item> = BTreeMap::new();
         let mut written: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         if self.wordpress && self.has(&config) {
@@ -497,8 +527,8 @@ impl<'a> Code<'a> {
             added.warnings.push(format!("the browser gets a {config} that is written new{}", if left.is_empty() { String::new() } else { format!(", without {}", left.join(", ")) }));
             written.insert(config.clone(), text.into_bytes());
         }
-        for (path, (line, kind)) in &found.out {
-            added.warnings.push(format!("{path}:{line} holds a {kind}: the file stays on the server, and a page that needs it is made there"));
+        for (path, (line, why)) in &found.out {
+            added.warnings.push(format!("{path}:{line} {why}: the file stays on the server, and a page that needs it is made there (--secret-ok {path} when everybody may read it)"));
         }
         let gone = |path: &str| found.out.contains_key(path) || self.stays(path);
         let used = self.used(&gone)?;
@@ -550,11 +580,25 @@ impl<'a> Code<'a> {
             }
         }
         found.values = Values::default();
-        // The scan knows the usual forms of a secret and no others, so the person reads the names of the site's own scripts that go out.
-        let own: Vec<&str> = items.keys().map(String::as_str).filter(|path| azrun::forward::runs_as_code(path) && !path.starts_with(".azl/") && !self.is_library(path)).collect();
-        if !own.is_empty() {
-            added.warnings.push(format!("every visitor can read these {} scripts of the site: {}{}", own.len(), own.iter().take(40).copied().collect::<Vec<_>>().join(", "), if own.len() > 40 { ", ..." } else { "" }));
+        // The scan knows the usual forms of a secret and no others, so the person reads the names of what goes out, before it does.
+        let code_of_site = |path: &str| (azrun::forward::runs_as_code(path) || !self.is_public(path)) && !path.starts_with(".azl/") && !self.is_library(path);
+        let own: Vec<&str> = items.keys().map(String::as_str).filter(|path| code_of_site(path)).collect();
+        let libraries = items.keys().filter(|path| self.is_library(path) && azrun::forward::runs_as_code(path)).count();
+        let shown = format!(
+            "every visitor can read these {} files of the code: {}{}{}",
+            own.len(),
+            own.join(", "),
+            if libraries == 0 { String::new() } else { format!(", and {libraries} scripts of libraries") },
+            if asked.statements.is_empty() { String::new() } else { format!(". What the approved statements give, every visitor can read too: {}", asked.statements.join("; ")) }
+        );
+        let word = agreement_to(&own, asked.statements);
+        if asked.agreed != Some(word.as_str()) {
+            return Err(SdtError::input(
+                "sdt-pack-public-code",
+                format!("{shown}. Look into each of them for passwords, keys and what else is not for everybody. Nothing was packaged. If everybody may read all of it, say so: --public-code {word}"),
+            ));
         }
+        added.warnings.push(shown);
         let archive = archive(&items);
         let mut named = archive.clone();
         for (path, bytes) in &apart {
@@ -634,6 +678,115 @@ ob_start(static function (string $azHtml): string {
 /// What azproxy itself wrote for the server: the router, the check of the health, the backup. Only what the pages reach of it goes out.
 fn is_own(path: &str) -> bool {
     path.rsplit('/').next().is_some_and(|name| name.starts_with("azrun-") || name == "azrun.ini")
+}
+
+/// What a person says to agree to the files `own` and to what `statements` show: eight digits that change with this list, and not with what is
+/// written in a file.
+fn agreement_to(own: &[&str], statements: &[String]) -> String {
+    let mut digits = hex(&sha256(format!("{}\n\n{}", own.join("\n"), statements.join("\n")).as_bytes()));
+    digits.truncate(8);
+    digits
+}
+
+/// Why a script that the site itself wrote may hold a secret in a form that the scan does not know: the lines and the reasons. A wrong doubt keeps
+/// a file on the server until the person names it; a wrong trust would give a password to everybody.
+fn doubts(path: &str, source: &[u8]) -> Vec<(usize, &'static str)> {
+    const BESIDE: &str = "has a value beside a name like that of a password or a key";
+    let mut out = Vec::new();
+    if secrets::names_settings(path) {
+        out.push((1, "is a file of settings by its name"));
+    }
+    let lexed = phpscan::lex(source, true);
+    let (functions, classes) = phpscan::called(&lexed);
+    let opens = |name: &str| OPENS.contains(&name.to_ascii_lowercase().as_str());
+    out.extend(functions.iter().chain(&classes).filter(|(name, _)| opens(name)).map(|(_, line)| (*line, "opens a database or an account")));
+    out.extend(values_beside_names(&lexed.tokens, source).into_iter().map(|line| (line, BESIDE)));
+    // The old password in a comment is a password as good as the new one.
+    for (at, token) in lexed.tokens.iter().enumerate().filter(|(_, token)| token.tok != Tok::Close) {
+        let mut start = token.end;
+        let next = lexed.tokens.get(at + 1).map_or(source.len(), |next| next.start);
+        for line in source.get(start..next).unwrap_or(&[]).split(|byte| *byte == b'\n') {
+            let text = String::from_utf8_lossy(line);
+            let text = text.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '/' | '*' | '#'));
+            if is_secret_name(text) || text.contains("pw") {
+                let code = format!("<?php {text}").into_bytes();
+                if !values_beside_names(&phpscan::lex(&code, true).tokens, &code).is_empty() {
+                    out.push((source[..start].iter().filter(|byte| **byte == b'\n').count() + 1, BESIDE));
+                }
+            }
+            start += line.len() + 1;
+        }
+    }
+    out
+}
+
+/// Parts of a name that announce a secret, in the languages and spellings that programs use: `$dbpass`, `$CFG->dbpass`, `$passwort`, `'api_key'`.
+static SECRET_PARTS: [&str; 13] = ["pass", "pwd", "kennwort", "geheim", "secret", "token", "api-key", "_key", "private", "salt", "credential", "dsn", "licen"];
+/// Functions and classes that open a database, a directory, a mail or a file server.
+static OPENS: [&str; 24] = [
+    "mysqli_connect", "mysqli_real_connect", "mysql_connect", "mysql_pconnect", "pg_connect", "pg_pconnect", "oci_connect", "sqlsrv_connect", "odbc_connect", "ibase_connect", "ldap_bind", "imap_open", "ftp_login", "ssh2_auth_password",
+    "curl_init", "stream_socket_client", "fsockopen", "pdo", "mysqli", "mongodb", "redis", "phpmailer", "swift_smtptransport", "soapclient",
+];
+
+fn is_secret_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    SECRET_PARTS.iter().any(|part| name.contains(part)) || name == "pw" || name.ends_with("pw") || name.starts_with("pw_") || name.len() > 3 && name.ends_with("key")
+}
+
+/// The lines where a written value stands beside a name that announces a secret, in the ways in which PHP says it.
+fn values_beside_names(tokens: &[Token], source: &[u8]) -> Vec<usize> {
+    let op = |at: usize, wanted: &str| matches!(tokens.get(at), Some(Token { tok: Tok::Op(op), .. }) if *op == wanted);
+    let word = |at: usize, wanted: &str| matches!(tokens.get(at), Some(Token { tok: Tok::Ident(word), .. }) if word.eq_ignore_ascii_case(wanted));
+    // A value that is written here: a text that is not a word of the program, one with a variable in it, a long number.
+    let value = |at: usize| match tokens.get(at) {
+        Some(Token { tok: Tok::Str(Some(text)), .. }) => !text.trim().is_empty() && !secrets::is_word_of_code("password", text.as_bytes()),
+        Some(Token { tok: Tok::Str(None), .. }) => true,
+        Some(number @ Token { tok: Tok::Num, .. }) => number.end - number.start >= 5,
+        _ => false,
+    };
+    let text = |at: usize| matches!(tokens.get(at), Some(Token { tok: Tok::Str(text), .. }) if text.as_ref().is_none_or(|text| !text.is_empty()));
+    let named = |at: usize| match tokens.get(at).map(|token| &token.tok) {
+        Some(Tok::Var(name) | Tok::Ident(name) | Tok::Str(Some(name))) => name.len() <= 64 && is_secret_name(name),
+        _ => false,
+    };
+    let mut lines = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        let found = match &token.tok {
+            // `$dbpass = 'x'`, `'password' => 'x'`, `$config['db']['pw'] = 'x'`, `const API_KEY = 'x'`, `$passwords = ['x']`.
+            Tok::Op("=" | "=>" | ".=" | "==" | "===" | "!=" | "!==") if at > 0 => {
+                let written = value(at + 1) || op(at + 1, "[") && value(at + 2) || word(at + 1, "array") && op(at + 2, "(") && value(at + 3);
+                written && (named(at - 1) || op(at - 1, "]") && at > 1 && named(at - 2))
+            }
+            // `$pass = getenv('X') ?: 'x'` and `?? 'x'`.
+            Tok::Op(sign @ ("?" | "??")) if *sign == "??" || source.get(token.end) == Some(&b':') => value(at + 1) && (at.saturating_sub(12)..at).rev().take_while(|back| !op(*back, ";")).any(named),
+            // `define('SECRET', 'x')`, `env('DB_PASSWORD', 'x')`, `ini_set('mysqli.default_pw', 'x')`.
+            Tok::Op(",") if at > 1 => value(at + 1) && op(at - 2, "(") && named(at - 1),
+            // `password: 'x'` in a call.
+            Tok::Ident(_) if value(at + 1) && named(at) => true,
+            // `function password() { return 'x'; }`
+            Tok::Ident(_) if value(at + 1) && word(at, "return") => (at.saturating_sub(12)..at).any(|back| word(back, "function") && named(back + 1)),
+            // `new Database('host', 'user', 'x')`: three texts in a row are an address, a name and a password; at a sign-in two are enough.
+            Tok::Ident(name) => {
+                let lower = name.to_ascii_lowercase();
+                let new = lower == "new";
+                let least = if new { 3 } else { 2 };
+                let open = if new { (at + 1..tokens.len().min(at + 12)).find(|at| op(*at, "(")) } else { Some(at + 1).filter(|at| op(*at, "(") && (lower == "auth" || lower.contains("connect") || lower.contains("login"))) };
+                open.is_some_and(|open| (0..least).all(|index| phpscan::argument(tokens, open, index).is_some_and(|(from, to)| to == from + 1 && text(from))))
+            }
+            // `putenv('DB_PASS=x')`, `'host=h password=x'`.
+            Tok::Str(Some(text)) => text.match_indices('=').any(|(equal, _)| {
+                let start = text[..equal].rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))).map_or(0, |before| before + 1);
+                // A name that ends in another character than one byte begins after it.
+                let name = text.get(start..equal).unwrap_or("");
+                is_secret_name(name) && text[equal + 1..].trim_start().trim_start_matches(['\'', '"']).chars().next().is_some_and(|first| first.is_alphanumeric())
+            }),
+            _ => false,
+        };
+        if found {
+            lines.push(token.line);
+        }
+    }
+    lines
 }
 
 /// Whether a browser gets the setting `name` of PHP ([`BROWSER_SETTINGS`]).

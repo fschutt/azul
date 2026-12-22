@@ -263,7 +263,6 @@ fn a_named_version_gives_no_file_of_the_proxy_and_no_script_of_the_site() {
             asked.path = path.to_string();
             assert!(ask_with(shared, &asked, &extras).is_none(), "{path}");
         }
-        assert!(!shared.get().unwrap().client().unwrap().version.is_empty());
     }
     let extras = Extras { azl_version: Some(version_said(&php)), ..Extras::default() };
     assert_eq!(ask_with(&php, &request("/_azl/app/77.pak"), &extras).unwrap().status, 200, "what is for the browser is given");
@@ -274,11 +273,65 @@ fn only_the_plain_spelling_is_a_path_of_the_browser() {
     for path in ["/_azl/version", "/_azl/sw.js", "/_azl/start.js", "/_azl/m/0123.json", "/_azl/rt/0a/php.wasm", "/_azl/app/77/a/b.php"] {
         assert!(is_own(path) && !crate::relay::route::is_own(path), "{path}");
     }
+    for path in ["/_azl/app/77/a/b.php/", "/_azl//app/77/a/b.php", "/x/../_azl/app/77/a/b.php", "/_azl/./app/77/a/b.php", "/_azl/rt/0a/php.wasm/"] {
+        assert!(!is_own(path) && crate::relay::route::is_own(path), "{path}: an app would run the script that lies there");
+    }
     for path in ["//_azl/version", "/_azl//version", "/_azl/./version", "/_azl/m/../statements.toml", "/_azl/m/x/../../statements.toml", "/_azl/rt/../statements.toml", "/_azl/app/../../wp-config.php", "/_azl/statements.toml", "/_azl/rt/list.toml", "/_azl/app/77/x.toml", "/_azl/sql"] {
         assert!(!is_own(path) && !is_file(path), "{path}");
     }
     for path in ["//_azl/version", "/_azl/m/../statements.toml", "/_azl/rt/../statements.toml", "/_azl/statements.toml", "/_azl/rt/list.toml", "/_azl/sql"] {
         assert!(crate::relay::route::is_own(path), "{path} belongs to the proxy, so no app gets it");
+    }
+}
+
+/// A rule for all addresses, or the page for a missing file, leads to a script of the site: its source is no answer, whatever the address says.
+#[test]
+fn an_address_of_the_runtime_gives_the_file_that_lies_there_and_no_other() {
+    let dir = TempDir::new("azproxy-webclient-source");
+    let rewrite = PHP.replace("\"redirects\":", "\"rewrites\": [{ \"from\": \"/*\", \"to\": \"/index.php\" }], \"redirects\":");
+    let missing = PHP.replace("\"preview_only\":", "\"not_found\": \"/404.php\", \"preview_only\":");
+    let mut files = php_site(true);
+    files.push(("404.php", b"<?php echo 'not here';".to_vec()));
+    for (version, json) in [(1, rewrite), (2, missing)] {
+        assert_ne!(json, PHP);
+        let site = load(dir.path(), &json, version, &files);
+        for path in ["/_azl/rt/x", "/_azl/app/x", "/_azl/app/77/x.php", "/_azl/rt/0a1b/"] {
+            let said = http::respond(Some(&site), &request(path), NOW);
+            assert!(said.status == 404 && !matches!(&said.body, Body::Memory { bytes, .. } if bytes.windows(5).any(|part| part == b"<?php")) && !matches!(said.body, Body::File { .. }), "{version} {path}: {} {:?}", said.status, said.body);
+        }
+        assert_eq!(http::respond(Some(&site), &request("/_azl/app/77/later.php"), NOW).status, 200);
+        let shared = Shared::new(None);
+        shared.set(site);
+        let extras = Extras { azl_version: Some(version_said(&shared)), ..Extras::default() };
+        assert!(ask_with(&shared, &request("/_azl/rt/x"), &extras).is_none());
+    }
+}
+
+#[test]
+fn a_file_of_a_named_version_is_for_this_visitor_and_only_while_the_version_may_be_seen() {
+    let dir = TempDir::new("azproxy-webclient-seen");
+    let closed = |deny: &str| APP.replace("\"client\":", &format!("\"routes\": {{ \"deny\": [{deny}] }}, \"cache\": [{{ \"match\": \"/*.css\", \"ttl\": \"1h\" }}], \"client\":"));
+    let shared = Shared::new(Some(load(dir.path(), &closed(""), 1, &app_files("one"))));
+    let one = version_said(&shared);
+    let named = |version: &str, path: &str, now: u64| {
+        let extras = Extras { azl_version: Some(version.to_string()), ..Extras::default() };
+        answer(&shared, &request(path), &Visit { address: None, extras: &extras, secure: true }, now).map(|(response, _)| response)
+    };
+    let style = named(&one, "/app.css", NOW).unwrap();
+    assert!(style.header("Cache-Control").is_some_and(|value| value.starts_with("private")), "{:?}", style.headers);
+    assert!(style.headers.iter().any(|(name, value)| *name == "Vary" && value == "Azl-Version"), "a front must not give it to somebody with another version");
+    // The live version closes the style: the version before does not open it.
+    shared.set(load(dir.path(), &closed("\"/app.css\""), 2, &app_files("two")));
+    assert!(named(&one, "/app.css", NOW).is_none() && named(&one, "/pages/about.html", NOW).is_some());
+    // A preview ends, and the word of the owner ends all of it.
+    let preview = Arc::new(load(dir.path(), APP, 3, &app_files("three")));
+    let three = preview.client().unwrap().version.clone();
+    let until = NOW + 60;
+    shared.set_picture(Picture { host: "site.example.org".to_string(), previews: vec![rollout::Preview { token: [1; crate::plan::HASH_BYTES], until, site: preview }], ..Picture::default() });
+    assert!(named(&three, "/pages/about.html", until - 1).is_some() && named(&three, "/pages/about.html", until).is_none());
+    for word in [Switch::Reload, Switch::Off] {
+        shared.desk.set_switch(word);
+        assert!(named(&one, "/pages/about.html", NOW).is_none(), "{word:?}");
     }
 }
 

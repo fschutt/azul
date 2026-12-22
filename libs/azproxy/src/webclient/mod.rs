@@ -13,8 +13,9 @@
 //! when the site had a worker asks for it, and a 404 would leave the old one in place for good.
 //!
 //! A request with the header `Azl-Version` is for a file of that version. It is answered from the version when this proxy still holds it (the
-//! live one, the one before, the two of a share), so a tab goes on with the files it began with, and a new version is loaded whole while
-//! another one is live.
+//! live one, the one before, the two of a share, a preview that is on), so a tab goes on with the files it began with, and a new version is loaded
+//! whole while another one is live. What the live version closes is closed in every version, and what needs a sign-in is not answered here. The
+//! owner's word `off` or `reload` ends it: then every file is the one of the live version.
 //!
 //! The worker trusts what it gets over TLS from its own origin. The owner's word ([`switch::Switch`]) comes to the proxy as a signed record.
 
@@ -49,6 +50,8 @@ static FILE_DIRS: [&str; 2] = ["/_azl/rt/", "/_azl/app/"];
 /// The hexadecimal digits of the name of a version.
 pub const VERSION_DIGITS: usize = 32;
 
+/// The answer for the version where a browser keeps nothing.
+const ALL_OFF: &str = "{\"kill\":{\"do\":\"off\"}}";
 const JAVASCRIPT: &str = "text/javascript; charset=utf-8";
 const JSON: &str = "application/json";
 /// A name that holds the hash of what it names.
@@ -201,6 +204,37 @@ fn version_for(shared: &Shared, request: &Request, visit: &Visit<'_>, now: u64) 
     }
 }
 
+/// The version that a tab names, when it has the file of `request` and everybody may have it. Without it here (it is too old, or it comes from
+/// another proxy) the request is an ordinary one, and the script finds by the hash that it got another file.
+fn named_version(shared: &Shared, request: &Request, version: &str, now: u64) -> Option<Arc<Site>> {
+    // What else lies in the folder of the proxy (the list of statements) is for the proxy, in this version as in the live one.
+    if shared.desk.switch() != Switch::On || crate::relay::route::is_own(&request.path) {
+        return None;
+    }
+    let site = shared.open_to_visitors(now).into_iter().find(|site| site.client().is_some_and(|client| client.version == version))?;
+    let Route::File { file, status: 200 } = site.route(&request.path, None) else { return None };
+    let at = format!("/{}", file.path);
+    let live = shared.get();
+    let closed = |path: &str| live.as_ref().is_some_and(|live| matches!(live.route(path, None), Route::Denied(_)));
+    // The gate judged the address, by the versions that are live. An older one may lead from there to a file that is closed today.
+    let given = site.gives(&request.path, file) && !closed(&request.path) && !closed(&at) && crate::visitor::front::is_for_everybody(shared, &at);
+    given.then_some(site)
+}
+
+/// What a browser is told that kept a site which has a sign-in now, for the two paths by which it asks: to take everything away. The pages of such a
+/// site are for who has signed in, and the worker of before would show the old ones for good. `None` for every other request.
+#[must_use]
+pub fn farewell(shared: &Shared, request: &Request, now: u64) -> Option<Response> {
+    if !matches!(request.method, Method::Get | Method::Head) {
+        return None;
+    }
+    match request.path.as_str() {
+        WORKER_PATH => Some(shared.desk.off.answer(request, JAVASCRIPT, "no-cache", now)),
+        VERSION_PATH => Some(Kept::new(ALL_OFF).answer(&Request { accept_encoding: None, ..request.clone() }, JSON, "private, no-cache", now)),
+        _ => None,
+    }
+}
+
 /// The answer for a path of this module, or for a file of a named version. `None`: the request is an ordinary one.
 #[must_use]
 pub fn answer(shared: &Shared, request: &Request, visit: &Visit<'_>, now: u64) -> Option<(Response, Option<Arc<Site>>)> {
@@ -208,12 +242,14 @@ pub fn answer(shared: &Shared, request: &Request, visit: &Visit<'_>, now: u64) -
         return None;
     }
     if let Some(version) = visit.extras.azl_version.as_deref() {
-        // The tab names the version it shows. Without it here (it is too old, or it comes from another proxy) the request is an ordinary one, and the
-        // script finds by the hash that it got another file.
-        // What else lies in the folder of the proxy (the list of statements) is for the proxy, in this version as in the live one.
-        let site = shared.held().into_iter().find(|site| site.client().is_some_and(|client| client.version == version)).filter(|_| !crate::relay::route::is_own(&request.path));
-        if let Some(site) = site.filter(|site| matches!(site.route(&request.path, None), Route::File { file, status: 200 } if site.gives(&request.path, file))) {
-            return Some((http::respond(Some(&site), request, now), Some(site)));
+        if let Some(site) = named_version(shared, request, version, now) {
+            let mut response = http::respond(Some(&site), request, now);
+            // The same address has another file for another version. The runtime and the archive have their hash in their name.
+            if !is_file(&request.path) {
+                http::make_personal(&mut response);
+                response.headers.push(("Vary", "Azl-Version".to_string()));
+            }
+            return Some((response, Some(site)));
         }
     }
     let path = request.path.as_str();
@@ -239,7 +275,7 @@ pub fn answer(shared: &Shared, request: &Request, visit: &Visit<'_>, now: u64) -
                     let server = if site.is_some_and(|site| has_session(&site, visit.extras.cookie.as_deref())) { ",\"server\":true" } else { "" };
                     format!("{{\"v\":\"{version}\"{kill}{server}}}")
                 }
-                None => "{\"kill\":{\"do\":\"off\"}}".to_string(),
+                None => ALL_OFF.to_string(),
             };
             // `private`: the answer is this visitor's, a cache in between must not hand it to another one.
             let mut response = Kept::new(text).answer(&Request { accept_encoding: None, ..request.clone() }, JSON, "private, no-cache", now);
