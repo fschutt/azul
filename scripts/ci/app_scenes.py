@@ -110,6 +110,7 @@ def run(row, scene, bins, out, root=ROOT):
         AZ_E2E=str(file), AZ_E2E_SHOT_DIR=str(shots),
     )
     environment.update({key: value.replace("{data}", str(data)) for key, value in row.environment.items()})
+    environment = {key: value for key, value in environment.items() if value or key not in row.environment}  # NAME= in the table: not set
     link = os.environ.get("AZ_LINK_PATH")
     if link:
         environment["LD_LIBRARY_PATH"] = environment["DYLD_LIBRARY_PATH"] = link

@@ -17,7 +17,7 @@ SPEC.loader.exec_module(scenes)
 
 APP = """#!{python}
 import json, os, pathlib, sys
-seen = dict(args=sys.argv[1:], form=os.environ.get("AZ_FORM"), here=pathlib.Path("apps/x/e2e").is_dir(), tests=json.load(open(os.environ["AZ_E2E"])), backend=os.environ["AZ_BACKEND"])
+seen = dict(args=sys.argv[1:], form=os.environ.get("AZ_FORM"), here=pathlib.Path("apps/x/e2e").is_dir(), tests=json.load(open(os.environ["AZ_E2E"])), backend=os.environ["AZ_BACKEND"], data="AZLIN_DATA" in os.environ)
 pathlib.Path({folder!r}, "seen.json").write_text(json.dumps(seen))
 print(pathlib.Path({folder!r}, "says").read_text())
 sys.exit(int(pathlib.Path({folder!r}, "code").read_text()))
@@ -53,10 +53,10 @@ class AppScenes(unittest.TestCase):
         self.assertEqual((word, passed, failed, why), ("RED", 1, 1, ["step 3: click → FAILED: no node"]))
 
     def test_an_app_is_started_as_its_row_says(self):
-        self.run_it("AzX | azlin-x | apps/x/e2e/*.json | --data {data}/x --size 1x2 | AZ_FORM=phone | -", "")
+        self.run_it("AzX | azlin-x | apps/x/e2e/*.json | --data {data}/x --size 1x2 | AZ_FORM=phone AZLIN_DATA= | -", "")
         seen = json.loads((self.dir / "seen.json").read_text())
         self.assertEqual(seen["args"], ["--data", str(self.dir / "out/data/AzX-x_phone/x"), "--size", "1x2"])
-        self.assertEqual((seen["form"], seen["backend"], seen["here"]), ("phone", "headless", True))
+        self.assertEqual((seen["form"], seen["backend"], seen["here"], seen["data"]), ("phone", "headless", True, False))
         self.assertEqual(seen["tests"][0]["only_on"], ["android"])
 
     def test_a_phones_file_gets_the_display_of_a_phone_on_a_desktop(self):
