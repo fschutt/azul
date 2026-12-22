@@ -3164,6 +3164,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "rollback" => rollback_command(&parsed, env, out, err),
         "set" => set_command(&parsed, env, out, err),
         "relay" => relay_command(&parsed, env, out, err),
+        "database" => crate::database::command::run(&parsed, env, out, err),
         "access" => crate::visitor::command::run(&parsed, env, out, err),
         "line" => crate::line::command::run(&parsed, env, out),
         "http2" => crate::http2::run(&parsed, env, out),

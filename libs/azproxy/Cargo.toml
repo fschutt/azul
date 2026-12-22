@@ -94,10 +94,10 @@ serde_json = "1"
 mio = { version = "1.2", default-features = false, features = ["os-poll", "os-ext"] }
 zeroize = { version = "1.8", features = ["alloc"] }
 
-# The calls of Linux that wait for many connections at once (epoll, eventfd), with the unsafe part inside: this crate forbids it, and the tree
-# has rustix already.
+# The calls of Linux that wait for many connections at once (epoll, eventfd) and that say how much of a disk is free, with the unsafe part inside:
+# this crate forbids it, and the tree has rustix already.
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", default-features = false, features = ["std", "event", "process", "thread"] }
+rustix = { version = "1", default-features = false, features = ["std", "event", "fs", "process", "thread"] }
 
 # The allocator of the program of a server (musl): the one of musl has a single lock for all threads (see main.rs).
 [target.'cfg(target_env = "musl")'.dependencies]

@@ -98,7 +98,7 @@ impl Roster {
     /// The lists in the folder of the server. For one that is there and cannot be read (no more files may be open, the disk fails) the one of
     /// `before` stays, and the reason comes with them: a server that took it for no list would leave its network for that moment, close its
     /// links and run the apps by itself.
-    fn read(store: &Store, own: &str, before: &Roster) -> (Roster, Option<String>) {
+    pub(super) fn read(store: &Store, own: &str, before: &Roster) -> (Roster, Option<String>) {
         let networks = match proxylist::read_networks(store.root()) {
             Ok(networks) => networks,
             Err(failure) => return (before.clone(), Some(failure.message)),
@@ -285,6 +285,8 @@ pub struct Hub {
     waits: Mutex<BTreeMap<String, Instant>>,
     /// Handshakes of callers that run now.
     pub(super) handshakes: Places,
+    /// Connections of other servers to the databases here ([`super::pipe`]).
+    pub(super) lent: Places,
 }
 
 impl std::fmt::Debug for Hub {
@@ -329,6 +331,7 @@ impl Hub {
             seats: Mutex::default(),
             waits: Mutex::default(),
             handshakes: Places::default(),
+            lent: Places::default(),
         };
         hub.match_peers();
         Ok(hub)

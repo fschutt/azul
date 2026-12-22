@@ -6,14 +6,18 @@
 //! - [`peer`]: one other server, its links and its load.
 //! - [`hub`]: all of them, and the apps that run here.
 //! - [`pass`]: a request on its way to a server that can run it. [`answer`] is the other side.
+//! - [`pipe`]: a connection to the database of a site that runs on one of them.
 //!
 //! - [`seat`]: the one server that runs an app that keeps files. [`secrets`]: what an app needs to be the same on every server.
 //!
 //! **Trust.** The servers of one network trust each other with the visitors of every app and the secrets that azproxy made for it. A server
 //! that is taken over can say that a visitor has signed in with it and read what an app shows him, can say it is ready and idle and get
-//! visitors of the others, and can say that an app with files runs on it, so that the others stop theirs. It cannot get secrets that a person set, the password of a database or a key of a certificate, cannot read or
-//! change the files an app stores on another server, and cannot bring a version that the publisher did not sign. That is why a server in
-//! two networks shares no apps ([`hub::Roster::shares_apps`]), and why the owner's list is the only way in.
+//! visitors of the others, and can say that an app with files runs on it, so that the others stop theirs. It reaches the sign-in of a database
+//! that the owner lends to the others ([`pipe`]), as it could sign in to one at a provider, and can fetch the backups of it
+//! ([`crate::database::copies`]): all rows of that site, without a password. It cannot get secrets that a person set, the password of a
+//! database or a key of a certificate, cannot read or change the files an app stores on another server, and cannot bring a version that the
+//! publisher did not sign. That is why a server in two networks shares no apps ([`hub::Roster::shares_apps`]), and why the owner's list is
+//! the only way in.
 //!
 //! A request goes over a link once: the server that takes it runs it or refuses it, and never passes it on, so there is no loop to break.
 
@@ -29,6 +33,7 @@ pub mod health;
 pub mod hub;
 pub mod pass;
 pub mod peer;
+pub mod pipe;
 pub mod seat;
 pub mod secrets;
 
@@ -73,4 +78,4 @@ pub fn lines(name: &str, seen: &Value) -> String {
 
 #[cfg(test)]
 #[path = "hub_test.rs"]
-mod hub_tests;
+pub(crate) mod hub_tests;

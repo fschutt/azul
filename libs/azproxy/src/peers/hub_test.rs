@@ -125,11 +125,11 @@ fn fake_runner(name: &str, socket: &Path) -> FakeRunner {
     fake
 }
 
-struct Node {
-    store: Store,
+pub(crate) struct Node {
+    pub(crate) store: Store,
     key: BridgeKey,
     sites: Arc<Sites>,
-    hub: Option<Arc<Hub>>,
+    pub(crate) hub: Option<Arc<Hub>>,
     /// Where visitors ask, and where the other servers do.
     addr: SocketAddr,
     peer_addr: SocketAddr,
@@ -138,7 +138,7 @@ struct Node {
 }
 
 impl Node {
-    fn hub(&self) -> &Arc<Hub> {
+    pub(crate) fn hub(&self) -> &Arc<Hub> {
         self.hub.as_ref().unwrap()
     }
 
@@ -193,7 +193,7 @@ fn site_text(mounts: &str) -> String {
     )
 }
 
-fn node(dir: &TempDir, name: &str, runner: bool, mounts: &str) -> Node {
+pub(crate) fn node(dir: &TempDir, name: &str, runner: bool, mounts: &str) -> Node {
     let store = Store::new(dir.path().join(name));
     store.ensure().unwrap();
     let key = BridgeKey::generate(azlin_sdt::Suite::DEFAULT, &mut OsRng).unwrap();
@@ -241,7 +241,7 @@ fn runs_two(node: &Node) {
 }
 
 /// Gives every node the list of `members`, as a list that was taken lies in its folder.
-fn list(nodes: &[&Node], members: &[&Node], serial: u64) {
+pub(crate) fn list(nodes: &[&Node], members: &[&Node], serial: u64) {
     let mut members: Vec<Member> = members
         .iter()
         .map(|node| Member { name: node.store.root().file_name().unwrap().to_string_lossy().to_string(), id: crate::records::fingerprint(&node.key.announced_public().unwrap()), addresses: vec![node.peer_addr.ip()], place: None, port: Some(node.peer_addr.port()) })
@@ -255,7 +255,7 @@ fn list(nodes: &[&Node], members: &[&Node], serial: u64) {
 }
 
 /// The nodes in one network, each with its hub, after the first looks.
-fn start(nodes: &mut [&mut Node]) {
+pub(crate) fn start(nodes: &mut [&mut Node]) {
     let all: Vec<&Node> = nodes.iter().map(|node| &**node).collect();
     list(&all, &all, 1);
     let clock: Clock = Arc::new(|| 1_800_000_000);
@@ -1176,7 +1176,7 @@ fn a_request_without_a_body_runs_only_when_the_one_who_asked_knows_that_it_may()
 }
 
 /// Puts `node` into a second network with the same servers.
-fn into_a_second_network(node: &Node) {
+pub(crate) fn into_a_second_network(node: &Node) {
     let second = std::fs::read_to_string(dir_of(node).join("main.txt")).unwrap().replace("network main", "network test");
     std::fs::write(dir_of(node).join("test.txt"), second).unwrap();
     node.hub().look_at_lists();

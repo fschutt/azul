@@ -47,6 +47,7 @@ pub mod commands;
 pub mod config;
 pub mod connect;
 pub mod control;
+pub mod database;
 pub mod der;
 pub mod drive;
 pub mod edge;
