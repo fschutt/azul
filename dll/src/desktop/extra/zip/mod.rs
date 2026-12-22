@@ -154,6 +154,7 @@ impl Zip {
         }
         #[cfg(not(feature = "zip"))]
         {
+            // drop: without the feature `zip` nothing is read.
             let _ = (bytes, max_file_size, max_total_size, max_entries);
             announce_zip_stub("Zip::from_bytes_with_limits");
             Self::new()
