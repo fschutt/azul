@@ -35,9 +35,10 @@ const PENDING_DAYS_S: u64 = 24 * 3600;
 /// The longest run id.
 const MOST_RUN_ID: usize = 64;
 
-/// Whether the arguments after the compiler are a `--test` compile.
+/// Whether the arguments after the compiler make a test program. `cargo check` compiles the tests too and makes none.
 pub(super) fn is_test_compile(rest: &[String]) -> bool {
-    items_of(rest).is_ok_and(|items| items.iter().any(|i| i.flag == "--test"))
+    let links = |item: &Item| item.flag == "--emit" && item.value.as_deref().unwrap_or("").split(',').any(|emit| emit == "link" || emit.starts_with("link="));
+    items_of(rest).is_ok_and(|items| items.iter().any(|i| i.flag == "--test") && (items.iter().any(links) || !items.iter().any(|i| i.flag == "--emit")))
 }
 
 /// The scope of the entries of a test binary: another word than the scope of the run, so that the sync of the pool moves none.
@@ -317,7 +318,7 @@ fn promote_one(local: &LocalStore, dir: &Path, path: &Path) -> Result<String, St
         .and_then(|rest| rest.split_once(' '))
         .and_then(|(count, digest)| Some((count.parse::<usize>().ok()?, digest.to_string())))
         .ok_or("a pending entry without the list of its tests")?;
-    let at = entry.outputs.iter().position(|o| !o.name.ends_with(".d")).ok_or("a pending entry without a binary")?;
+    let at = entry.outputs.iter().position(|o| !o.name.ends_with(".d") && o.name != MESSAGES).ok_or("a pending entry without a binary")?;
     let copy = dir.join(format!("{stem}.run"));
     crate::fsio::write_whole(&copy, &blobs[at])?;
     make_executable(&copy).map_err(|e| format!("{}: {e}", copy.display()))?;
@@ -430,10 +431,9 @@ pub(super) fn run_test_binary(config: &Config, chain: &ChainStore, args: &[Strin
     };
     entry.scope = scope.clone();
     if let Some(old) = found.filter(|_| verify).map(|f| f.entry) {
-        let differ: Vec<&str> =
-            entry.outputs.iter().zip(&old.outputs).filter(|(a, b)| a.blob != b.blob).map(|(a, _)| a.name.as_str()).collect();
+        let differ = differing(&entry, &old);
         let mut kept = old.clone();
-        if differ.is_empty() && entry.outputs.len() == old.outputs.len() {
+        if differ.is_empty() {
             kept.verified = kept.verified.saturating_add(1);
             log_event(config, "verify-ok", &crate_name, compile_ms, &format!("run {} of this entry", kept.verified));
         } else {

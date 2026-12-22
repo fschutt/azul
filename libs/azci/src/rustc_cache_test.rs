@@ -54,6 +54,19 @@ fn a_check_of_a_crate_with_several_library_types_is_taken_but_a_build_of_it_is_n
 }
 
 #[test]
+fn a_check_of_a_program_or_of_tests_is_taken_and_what_is_linked_is_not() {
+    for kind in ["--crate-type bin", "--test", "--test --crate-type bin"] {
+        let check = format!("--crate-name a {kind} --emit=dep-info,metadata --out-dir /o -C extra-filename=-abc123 /w/main.rs");
+        let call = parse(&words(&check)).unwrap();
+        assert!(!call.test);
+        assert_eq!(call.outputs(), ["a-abc123.d", "liba-abc123.rmeta"], "{kind}");
+        let build = check.replace("dep-info,metadata", "dep-info,link");
+        let why = parse(&words(&build)).unwrap_err();
+        assert!(why == "a test program" || why == "crate type bin", "{kind}: {why}");
+    }
+}
+
+#[test]
 fn what_the_cache_cannot_take_passes_through_with_a_reason() {
     let cases = [
         ("--crate-name a --crate-type bin --emit=dep-info,link --out-dir /o /w/main.rs", "crate type bin"),
@@ -362,6 +375,39 @@ fn a_compile_is_kept_and_the_second_one_is_read_from_the_cache() {
     let dep = String::from_utf8(second[0].clone()).unwrap();
     assert!(dep.contains(&b.out_dir.display().to_string()), "{dep}");
     assert!(!dep.contains('\u{1}'), "{dep:?}");
+}
+
+#[test]
+fn messages_too_long_for_an_entry_are_a_file_of_it_and_are_said_again() {
+    let mut b = Bench::new("messages");
+    // the compiler of the tests prints its source
+    let line = "// a warning of generated code\n";
+    b.source_is(&line.repeat(3 * MOST_STDERR_IN_ENTRY / line.len()));
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.events(), ["miss"]);
+    let key = b.chain.local.keys().remove(0);
+    let entry = b.chain.local.entry(&key).unwrap().unwrap();
+    assert!(entry.stderr.is_empty() && entry.to_json().len() < 64 << 10);
+    let file = entry.outputs.iter().find(|output| output.name == MESSAGES).unwrap();
+    let data = b.chain.local.blob(&file.blob).unwrap().unwrap();
+    let said = messages_of(&cache::Found { blobs: entry.outputs.iter().map(|o| b.chain.local.blob(&o.blob).unwrap().unwrap()).collect(), entry: entry.clone(), from: String::new(), class: "local" }).into_owned();
+    assert_eq!(said.as_bytes(), data);
+    assert!(said.starts_with("warning: fake compile of a in ") && said.matches(line).count() == 3 * MOST_STDERR_IN_ENTRY / line.len(), "{}", &said[..200]);
+    assert!(!said.contains(&b.out_dir.display().to_string()), "the folder of this build is in it");
+    b.forget_outputs();
+    assert_eq!(b.run(), 0);
+    assert_eq!((b.compiles(), b.events()), (1, vec!["miss".to_string(), "hit".to_string()]));
+    assert!(b.outputs().iter().all(|file| file.is_file()) && !b.out_dir.join(MESSAGES).exists());
+    // compiled again to be compared: other messages are no other result, another file is
+    let mut other = entry.clone();
+    other.outputs.iter_mut().find(|output| output.name == MESSAGES).unwrap().blob = "x".to_string();
+    assert!(differing(&entry, &other).is_empty());
+    other.outputs.retain(|output| !output.name.ends_with(".rlib"));
+    assert_eq!(differing(&entry, &other), ["liba-abc123.rlib"]);
+    assert_eq!(differing(&other, &entry), ["liba-abc123.rlib"]);
+    b.config.verify_every = 1;
+    assert_eq!(b.run(), 0);
+    assert_eq!(b.events().last().map(String::as_str), Some("verify-ok"));
 }
 
 #[test]

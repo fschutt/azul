@@ -23,7 +23,8 @@
 //! example one that limits how many compilers run. It is asked for a compile only, never for a hit.
 
 use std::{
-    collections::BTreeSet,
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -44,8 +45,12 @@ use crate::{
     rustc_toolchain,
 };
 
-/// Stderr of one compile that is kept; more is not cached.
-const MOST_STDERR_BYTES: usize = 768 * 1024;
+/// Stderr of one compile that is kept; more is not cached. The generated bindings of azul-dll warn 2,698 times: 7 MB with the texts for people.
+const MOST_STDERR_BYTES: usize = 32 << 20;
+/// More than this is a file of the entry, named [`MESSAGES`]: an entry itself holds 1 MB (`cache::MOST_ENTRY_BYTES`).
+const MOST_STDERR_IN_ENTRY: usize = 256 << 10;
+/// The file of an entry with the messages of the compile. No compile writes one of this name.
+const MESSAGES: &str = "messages.azci";
 /// A compile that took less than this many milliseconds is not kept: a hit costs about as much. Measured on one Mac (aarch64, dev
 /// profile, ten library compiles, one sample): a hit took 39 to 54 ms for a crate under 250 KB and about 50 ms more for each MB it
 /// replays or hashes (memchr, 2.9 MB: 199 ms; serde_core, 10 MB: 565 ms). The compiles under 100 ms saved at most 6 ms (itoa +6, quote +2)
@@ -248,8 +253,8 @@ fn parse_kind(args: &[String], kind: Kind) -> Result<Call, String> {
             "--emit" => emits.extend(value.split(',').map(str::to_string)),
             "--out-dir" => out_dir = Some(value.to_string()),
             "-o" => return Err("an output file named by -o".to_string()),
-            "--test" if tests => has_test = true,
-            "--print" | "--explain" | "--version" | "-V" | "-vV" | "--help" | "-h" | "--test" => {
+            "--test" => has_test = true,
+            "--print" | "--explain" | "--version" | "-V" | "-vV" | "--help" | "-h" => {
                 return Err("not a compile of a library".to_string())
             }
             "-C" | "--codegen" => {
@@ -299,11 +304,16 @@ fn parse_kind(args: &[String], kind: Kind) -> Result<Call, String> {
     }
     // a check (metadata, no link) of a crate that lists several library types writes the same one file for each of them
     let links = emits.iter().any(|e| e == "link");
+    if has_test && links {
+        return Err("a test program".to_string());
+    }
+    // `cargo check` of a program or of the tests of a crate: nothing is linked, so its result depends on what that of a library depends on
+    let checked = !links && (crate_types == ["bin"] || (has_test && crate_types.is_empty()));
     let library_types = !crate_types.is_empty()
         && crate_types.iter().all(|t| matches!(t.as_str(), "lib" | "rlib" | "staticlib" | "cdylib" | "dylib"));
     let one_rlib = crate_types.len() == 1 && matches!(crate_types[0].as_str(), "lib" | "rlib");
     let one_macro = macros && crate_types.len() == 1 && crate_types[0] == "proc-macro";
-    if !(one_rlib || one_macro || (library_types && !links)) {
+    if !(one_rlib || one_macro || checked || (library_types && !links)) {
         return Err(format!("crate type {}", if crate_types.is_empty() { "none".to_string() } else { crate_types.join(",") }));
     }
     if inputs.len() != 1 || !inputs[0].ends_with(".rs") {
@@ -1035,6 +1045,14 @@ fn collect(p: &Prepared, config: &Config, stderr: &[u8], compile_ms: u64) -> Res
     if secrets.iter().any(|s| messages.contains(s.as_str())) {
         return Err("the messages hold the value of a secret variable".to_string());
     }
+    let messages = if messages.len() > MOST_STDERR_IN_ENTRY {
+        let data = messages.into_bytes();
+        outputs.push(Output { name: MESSAGES.to_string(), blob: cache::blob_id(&data), size: data.len() as u64 });
+        blobs.push(data);
+        String::new()
+    } else {
+        messages
+    };
     let producer = Producer {
         azci: env!("CARGO_PKG_VERSION").to_string(),
         rustc: p.rustc_line.clone(),
@@ -1065,6 +1083,13 @@ fn collect(p: &Prepared, config: &Config, stderr: &[u8], compile_ms: u64) -> Res
         lane: crate::mesh::settings::cache_lane_setting().unwrap_or_default(),
     };
     Ok((entry, blobs))
+}
+
+/// The files that two compiles with one key made differently. The messages are no file of the compile: another order of them changes nothing.
+fn differing<'a>(new: &'a Entry, old: &'a Entry) -> Vec<&'a str> {
+    let files = |entry: &'a Entry| entry.outputs.iter().filter(|o| o.name != MESSAGES).map(|o| (o.name.as_str(), o.blob.as_str())).collect::<BTreeMap<_, _>>();
+    let (new, old) = (files(new), files(old));
+    new.keys().chain(old.keys()).filter(|name| new.get(*name) != old.get(*name)).copied().collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 /// What this compile is and what it ran on, for the entry and the rows.
@@ -1108,10 +1133,16 @@ fn write_row(config: &Config, p: &Prepared, event: cache_meta::Event, key: &str,
     }
 }
 
+/// What the compile of an entry said, with the fixed names for the places.
+fn messages_of(found: &cache::Found) -> Cow<'_, str> {
+    let file = found.entry.outputs.iter().zip(&found.blobs).find(|(output, _)| output.name == MESSAGES);
+    file.map_or(Cow::Borrowed(found.entry.stderr.as_str()), |(_, data)| String::from_utf8_lossy(data))
+}
+
 /// Writes the files of an entry into the out folder and prints its messages.
 fn replay(p: &Prepared, found: &cache::Found) -> Result<(), String> {
     // the files of an entry are the files that this compile writes: another set is a miss
-    let mut held: Vec<&str> = found.entry.outputs.iter().map(|o| o.name.as_str()).collect();
+    let mut held: Vec<&str> = found.entry.outputs.iter().map(|o| o.name.as_str()).filter(|name| *name != MESSAGES).collect();
     let expected = p.call.outputs();
     let mut wanted: Vec<&str> = expected.iter().map(String::as_str).collect();
     held.sort_unstable();
@@ -1121,7 +1152,7 @@ fn replay(p: &Prepared, found: &cache::Found) -> Result<(), String> {
     }
     let out_dir = absolute(&p.root, &p.call.out_dir);
     fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
-    for (output, data) in found.entry.outputs.iter().zip(&found.blobs) {
+    for (output, data) in found.entry.outputs.iter().zip(&found.blobs).filter(|(output, _)| output.name != MESSAGES) {
         let data = if output.name.ends_with(".d") {
             p.mapper.load(&String::from_utf8_lossy(data)).into_bytes()
         } else {
@@ -1132,7 +1163,7 @@ fn replay(p: &Prepared, found: &cache::Found) -> Result<(), String> {
             test_bin::make_executable(&out_dir.join(&output.name)).map_err(|e| format!("{}: {e}", output.name))?;
         }
     }
-    let messages = p.mapper.load(&found.entry.stderr);
+    let messages = p.mapper.load(&messages_of(found));
     let mut stderr = io::stderr();
     let _ = stderr.write_all(messages.as_bytes());
     let _ = stderr.flush();
@@ -1462,15 +1493,9 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
         }
     };
     if let Some(old) = found.filter(|_| verify).map(|f| f.entry) {
-        let differ: Vec<&str> = entry
-            .outputs
-            .iter()
-            .zip(&old.outputs)
-            .filter(|(a, b)| a.blob != b.blob)
-            .map(|(a, _)| a.name.as_str())
-            .collect();
+        let differ = differing(&entry, &old);
         let mut kept = old.clone();
-        if differ.is_empty() && entry.outputs.len() == old.outputs.len() {
+        if differ.is_empty() {
             kept.verified = kept.verified.saturating_add(1);
             log_event(config, "verify-ok", &crate_name, compile_ms, &format!("run {} of this entry", kept.verified));
         } else {

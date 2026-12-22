@@ -221,9 +221,11 @@ fn a_test_compile_of_a_primary_package_is_taken_and_a_compile_with_o_or_incremen
         assert!(why.contains(reason), "{text:?}: {why:?} does not say {reason:?}");
     }
     // the same line is no library compile, and a library line is no test compile
-    assert!(parse(&words(line)).unwrap_err().contains("not a compile of a library"));
+    assert_eq!(parse(&words(line)).unwrap_err(), "a test program");
     assert!(is_test_compile(&words(line)));
     assert!(!is_test_compile(&words("--crate-name a --crate-type lib --emit=link /w/lib.rs")));
+    assert!(is_test_compile(&words("--crate-name a --test /w/lib.rs")));
+    assert!(!is_test_compile(&words("--crate-name a --test --emit=dep-info,metadata /w/lib.rs")));
 }
 
 #[test]
