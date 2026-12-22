@@ -263,6 +263,8 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 #[cfg(test)]
+mod another_site_test;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod rsa_vector_tests;

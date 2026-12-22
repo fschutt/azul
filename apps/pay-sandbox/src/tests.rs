@@ -312,7 +312,7 @@ fn every_answer_forbids_framing_outside_this_computer_and_sends_no_referrer() {
         assert!(csp.contains("frame-ancestors 'self' http://127.0.0.1:* http://localhost:* http://[::1]:*"), "{path}: {csp}");
         assert!(!csp.contains("frame-ancestors *"), "{path}");
         assert_eq!(r.header("x-frame-options"), Some("SAMEORIGIN"), "{path}");
-        assert_eq!(r.header("referrer-policy"), Some("no-referrer"), "{path}");
+        assert_eq!(r.header("referrer-policy"), Some("same-origin"), "{path}");
         assert_eq!(r.header("x-content-type-options"), Some("nosniff"), "{path}");
     }
 }

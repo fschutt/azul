@@ -1,6 +1,7 @@
 //! What keeps the sandbox on this computer and out of releases: loopback names and addresses
-//! only (for the Host of every request and for the webhook URL), and no start in a release build
-//! unless the local test stack opts in.
+//! only (for the Host of every request and for the webhook URL), no button that a website of
+//! another origin can press ([`from_another_site`]), and no start in a release build unless the
+//! local test stack opts in.
 
 use std::net::IpAddr;
 
@@ -39,6 +40,58 @@ pub fn loopback_host(header: &str) -> bool {
         }
     };
     loopback_name(&host)
+}
+
+/// Why a request is another website's, when it is one: a page the developer visits can send a form
+/// or a `no-cors` fetch to `http://127.0.0.1:8784` - it names the loopback host as our own pages do -
+/// and would flip the dev switches or mark a top-up paid (L17). What it cannot do is speak for
+/// itself about where it comes from: the browser writes `Sec-Fetch-Site` and `Origin`, and no page
+/// can change either.
+///
+/// - `Sec-Fetch-Site` says `same-origin` (our own pages) or `none` (the person's address bar):
+///   taken. `same-site` is another port of this computer - some other local page - and is refused
+///   with `cross-site`.
+/// - Without it (older browsers) the `Origin` is ours, letter for letter: `http://` and the Host of
+///   the request. `null` (a sandboxed frame, a page that hides its referrer) is nobody's.
+/// - With neither, no browser sent it: every browser puts an `Origin` on a request that is not GET
+///   or HEAD. That is curl, a test or the app's backend, which run on this computer anyway.
+/// - A body of a kind only a form of another site has a use for here (`text/plain`,
+///   `multipart/form-data`) is refused in any case: our pages and the providers' APIs send JSON or
+///   url-encoded forms.
+///
+/// A GET shows a page or a state and presses nothing, but for the bridge's messages
+/// (`/_bridge/...`), which only our own pages send.
+pub fn from_another_site(method: &str, path: &str, headers: &[(String, String)]) -> Option<&'static str> {
+    let reads = method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD");
+    if reads && !path.starts_with("/_bridge/") {
+        return None;
+    }
+    let all = |name: &str| -> Vec<String> {
+        headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim().to_ascii_lowercase()).collect()
+    };
+    // A header that is there twice says two things: neither counts.
+    let one = |name: &str| match all(name).as_slice() {
+        [] => None,
+        [one] => Some(one.clone()),
+        _ => Some(String::from("twice")),
+    };
+    match (one("sec-fetch-site"), one("origin")) {
+        (Some(site), _) if site == "same-origin" || site == "none" => {}
+        (Some(_), _) => return Some("another website sent this request"),
+        (None, Some(origin)) => {
+            let ours = one("host").is_some_and(|host| origin == format!("http://{host}"));
+            if !ours {
+                return Some("another website sent this request");
+            }
+        }
+        (None, None) => {}
+    }
+    let kind = one("content-type").unwrap_or_default();
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+    if matches!(kind, "text/plain" | "multipart/form-data" | "twice") {
+        return Some("a request here is JSON or a url-encoded form");
+    }
+    None
 }
 
 fn valid_port(p: &str) -> bool {
