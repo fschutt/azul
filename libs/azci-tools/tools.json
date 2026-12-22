@@ -4351,6 +4351,41 @@
         ],
         "expect": "0.10.1"
       }
+    },
+    {
+      "name": "wasix-cargo-sort",
+      "version": "2.1.5",
+      "license": {
+        "spdx": "MIT OR Apache-2.0",
+        "files": "the tag has no licence file: its Cargo.toml names MIT/Apache-2.0",
+        "sha256": {
+          "Cargo.toml": "af45f37a7dabdc32a58606d751df4ecc250aefdf9c1dfd086f69ef99e36f560c"
+        }
+      },
+      "needed_by": "Rust projects that check the order of the entries of Cargo.toml as a CI step: cargo sort --check in the engine",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/DevinR528/cargo-sort",
+        "ref": "v2.1.5",
+        "commit": "600bf7d9a56f07d1ba7ef8b032400fae0f666261"
+      },
+      "cargo": {
+        "args": [
+          "--bin",
+          "cargo-sort"
+        ],
+        "bin": "cargo-sort",
+        "rustflags": [
+          "-C",
+          "link-arg=-lc"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "2.1.5"
+      }
     }
   ]
 }
