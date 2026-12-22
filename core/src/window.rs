@@ -41,7 +41,6 @@ use crate::{
         DpiScaleFactor, Epoch, GlTextureCache, IdNamespace, ImageCache, ImageMask, ImageRef,
         RendererResources, ResourceUpdate,
     },
-    selection::SelectionState,
     styled_dom::NodeHierarchyItemId,
     task::{Instant, ThreadId, TimerId},
     FastBTreeSet, OrderedMap,
