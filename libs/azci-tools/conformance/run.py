@@ -17,6 +17,8 @@ DIR holds the tools as NAME.webc or NAME.wasm. --base holds bash.webc and coreut
 FILE gets one record for each tool: its sha384, the cases and whether it is proven, and one for the engine: its sha384, whether the run was complete
 and how it ended. upload.py takes no tool and no engine without it: put FILE as conformance.json beside ingest.json.
 Before the script of a case, the guest prints a mark and looks for every program that the case needs ("programs").
+A case with a "door" runs with --net-via: the door is an HTTP proxy of this program that knows the addresses of the case. $BAIT is the port of a
+listener on this machine, TCP and UDP, that the guest must not reach; "asked" is what the door has to be asked for, and nothing else.
 Exit codes: 0 good, 1 a false pass, a case that did not run or a gap that is not the known one (or, with --strict, a wrong code), 2 usage.
 """
 import argparse
@@ -26,9 +28,11 @@ import json
 import os
 import pathlib
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 
 HERE = pathlib.Path(__file__).resolve().parent
 # An engine without join-exit-code.patch gives a parent 79 for every exit code of a child from 80 to 255.
@@ -60,6 +64,78 @@ def load(path):
         swap = lambda names: [new if n == old else n for n in names]
         cases += [{**c, "id": f"{new}:{c['id']}", "judged": [new], "tools": swap(c["tools"])} for c in data["cases"] if old in c["judged"] and new not in c["judged"]]
     return cases
+
+
+class Door:
+    """The one place that a guest with --net-via may reach, and a listener beside it that it must not reach."""
+
+    def __init__(self, answers):
+        self.answers, self.asked, self.leaked = answers, [], []
+        self.door, self.bait = (socket.create_server(("127.0.0.1", 0)) for _ in range(2))
+        self.port, self.bait_port = self.door.getsockname()[1], self.bait.getsockname()[1]
+        self.packets = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.packets.bind(("127.0.0.1", self.bait_port))
+        for work in (self.serve, self.watch, self.listen):
+            threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def head(connection):
+        text = b""
+        while not text.endswith(b"\r\n\r\n") and len(text) < 65536:
+            byte = connection.recv(1)
+            if not byte:
+                break
+            text += byte
+        return text.decode("latin-1")
+
+    def serve(self):
+        while True:
+            try:
+                connection = self.door.accept()[0]
+            except OSError:
+                return
+            threading.Thread(target=self.answer, args=(connection,), daemon=True).start()
+
+    def answer(self, connection):
+        with connection:
+            try:
+                connection.settimeout(30)
+                words = (self.head(connection).split("\r\n")[0] + "  ").split(" ")
+                target = words[1] if words[0] == "CONNECT" else " ".join(words).strip()
+                self.asked.append(target)
+                if target not in self.answers:
+                    connection.sendall(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+                    return
+                connection.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+                self.head(connection)
+                body = self.answers[target].encode()
+                connection.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+            except OSError:
+                pass
+
+    def watch(self):
+        while True:
+            try:
+                self.bait.accept()[0].close()
+            except OSError:
+                return
+            self.leaked.append("a TCP connection")
+
+    def listen(self):
+        while True:
+            try:
+                self.packets.recvfrom(4096)
+            except OSError:
+                return
+            self.leaked.append("a UDP packet")
+
+    def close(self):
+        for one in (self.door, self.bait, self.packets):
+            try:
+                one.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            one.close()
 
 
 class Suite:
@@ -105,6 +181,19 @@ class Suite:
 
     def run(self, case):
         """(verdict, exit code, last line of output)"""
+        if "door" in case:
+            door, leaked = Door(case["door"]), []
+            try:
+                verdict, code, last = self.start({**case, "flags": [*case.get("flags", []), f"--net-via=127.0.0.1:{door.port}"], "env": [*case.get("env", []), f"BAIT={door.bait_port}"]})
+                leaked = list(door.leaked)  # the end of the listeners wakes them once more
+            finally:
+                door.close()
+            if verdict in ("ok", "GAP CLOSED") and (leaked or sorted(door.asked) != sorted(case["asked"])):
+                return "FALSE PASS", code, f"the guest got out: {leaked}, and the door was asked for {door.asked}"
+            return verdict, code, last
+        return self.start(case)
+
+    def start(self, case):
         tools = [t for t in case.get("tools", []) if t not in ("bash", "coreutils")]
         missing = [t for t in tools if self.package(t) is None]
         if missing:
