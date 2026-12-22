@@ -1631,6 +1631,29 @@ pub enum EmitPhase {
     /// whose selection changed (the drag highlight); never substituted
     /// from a cached list: a build decides it from the selection as it is.
     Selection,
+    /// Pushed by `maybe_paint_placeholder_prompt`: the prompt of an empty field, in front of
+    /// its content run. Decided anew by every build, like the selection.
+    Prompt,
+    /// Pushed by `paint_cursor`: the carets of the text block whose IFC root is the box and
+    /// the line under a composition, right behind its content run. Decided anew by every build.
+    Caret,
+    /// Pushed by `paint_scrollbars`: the bars of the box, behind everything inside it. Decided
+    /// anew by every build.
+    Bars,
+}
+
+impl EmitPhase {
+    /// Whether a later build may copy this run in place of the paint call that made it.
+    #[must_use]
+    pub const fn is_copied(self) -> bool {
+        matches!(self, Self::BgBorder | Self::Content)
+    }
+
+    /// Whether the run is part of what a box paints of its own text
+    /// (`DisplayListGenerator::paint_text_of_box`): one piece of the list.
+    const fn is_text(self) -> bool {
+        matches!(self, Self::Selection | Self::Prompt | Self::Content | Self::Caret)
+    }
 }
 
 impl DisplayList {
@@ -6952,7 +6975,7 @@ impl<'a> PatchState<'a> {
             if let Some((node, phase)) = tag {
                 // A selection run is built from the selection on every pass
                 // and is no paint call a cached run could stand in for.
-                if !matches!(phase, EmitPhase::ScWalk | EmitPhase::Selection) {
+                if phase.is_copied() {
                     if prev.items[start..i].iter().all(patchable_item) {
                         runs.entry((node, phase as u8))
                             .or_default()
@@ -7064,7 +7087,7 @@ impl<'a> PatchState<'a> {
             let Some(node) = new_of_old.get(&old_node).copied() else {
                 continue;
             };
-            if !matches!(phase, EmitPhase::ScWalk | EmitPhase::Selection) {
+            if phase.is_copied() {
                 if prev.items[start..i].iter().all(patchable_item) {
                     runs.entry((node, phase as u8))
                         .or_default()
@@ -9057,6 +9080,45 @@ where
         pushed
     }
 
+    /// What a box paints of its own text, one piece of the list: the highlight of a selection
+    /// and the marks, the prompt of an empty field, its content, its carets. The build calls it
+    /// at the box's place in the walk, an edit calls it for the box it changed alone
+    /// (`node_patch::plan_texts`): it reads nothing of the walk.
+    fn paint_text_of_box(&mut self, builder: &mut DisplayListBuilder, node_index: usize) -> Result<()> {
+        // The items are the box's own, whatever was painted before it.
+        if let Some(node) = self.positioned_tree.tree.get(LayoutNodeId::new(node_index)) {
+            builder.set_current_node(node.dom_node_id);
+        }
+
+        // A paragraph broken across regions paints its selection and caret
+        // (from its whole layout) with its first part only.
+        let paints_its_selection = self.paints_its_selection_here(node_index);
+
+        // Selection highlights go UNDER the content...
+        if paints_its_selection {
+            builder.set_current_layout(Some((node_index, EmitPhase::Selection)));
+            let painted = self.paint_selections(builder, node_index);
+            self.paint_text_marks(builder, node_index);
+            builder.set_current_layout(None);
+            painted?;
+        }
+
+        // The node's own content (text, images, hit-test areas).
+        self.paint_node_content(builder, node_index)?;
+
+        // ...and the caret goes OVER it. Emitted before the text, the
+        // caret was erased wherever an LCD glyph tile (an opaque pre-blended
+        // copy, glyph box + FIR pad) landed on it - the caret segment inside
+        // the last typed glyph's box vanished (2026-08-31).
+        if paints_its_selection {
+            builder.set_current_layout(Some((node_index, EmitPhase::Caret)));
+            let painted = self.paint_cursor(builder, node_index);
+            builder.set_current_layout(None);
+            painted?;
+        }
+        Ok(())
+    }
+
     /// Paints the content and non-stacking-context children.
     #[allow(clippy::too_many_lines, clippy::cognitive_complexity)] // large but cohesive:
                                                                    // single-purpose
@@ -9069,32 +9131,8 @@ where
         children_indices: &[usize],
     ) -> Result<()> {
         // NOTE: We do NOT paint the node's background here - that was already done by
-        // generate_for_stacking_context! Only paint selection, cursor, and content for the
-        // current node
-
-        // A paragraph broken across regions paints its selection and caret
-        // (from its whole layout) with its first part only.
-        let paints_its_selection = self.paints_its_selection_here(node_index);
-
-        // 2. Selection highlights go UNDER the content...
-        if paints_its_selection {
-            builder.set_current_layout(Some((node_index, EmitPhase::Selection)));
-            let painted = self.paint_selections(builder, node_index);
-            self.paint_text_marks(builder, node_index);
-            builder.set_current_layout(None);
-            painted?;
-        }
-
-        // 3. Paint the node's own content (text, images, hit-test areas).
-        self.paint_node_content(builder, node_index)?;
-
-        // 4. ...and the caret goes OVER it. Emitted before the text, the
-        // caret was erased wherever an LCD glyph tile (an opaque pre-blended
-        // copy, glyph box + FIR pad) landed on it - the caret segment inside
-        // the last typed glyph's box vanished (2026-08-31).
-        if paints_its_selection {
-            self.paint_cursor(builder, node_index)?;
-        }
+        // generate_for_stacking_context!
+        self.paint_text_of_box(builder, node_index)?;
 
         // +spec:display-property:86a3de - inline-level boxes painted in document order; z-index
         // does not apply +spec:floats:b8c494 - E.2 painting order: non-positioned floats
@@ -11340,7 +11378,9 @@ where
         // report, 2026-08-31). Kept out of the cache, the prompt is decided
         // fresh on every emission, cached run or not.
         if let Some(rect) = self.get_paint_rect(node_index) {
+            builder.set_current_layout(Some((node_index, EmitPhase::Prompt)));
             self.maybe_paint_placeholder_prompt(builder, node_index, &rect);
+            builder.set_current_layout(None);
         }
         if self.try_copy_cached_run(builder, node_index, EmitPhase::Content) {
             return Ok(());
@@ -12063,7 +12103,9 @@ where
         if let Some(node) = self.positioned_tree.tree.get(LayoutNodeId::new(node_index)) {
             builder.set_current_node(node.dom_node_id);
         }
+        builder.set_current_layout(Some((node_index, EmitPhase::Bars)));
         let result = self.paint_scrollbars_inner(builder, node_index);
+        builder.set_current_layout(None);
         builder.set_current_node(saved_node);
         result
     }

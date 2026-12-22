@@ -10908,10 +10908,11 @@ pub const ASSERTIONS: &[(&str, &str, &str)] = &[
      "the window stays idle for `frames` frames in one step: each turn advances the clock \
       `step_ms` ms and requires no damage and the same picture as a full repaint (and as the \
       `snapshot_frame` `vs`, when given)"),
-    ("assert_work_bounded", "allow_depth_cap?, min_relayouts?, max_relayouts?, exact_relayouts?, min_dom_regens?, max_dom_regens?, exact_dom_regens?, min_layout_passes?, max_layout_passes?, exact_layout_passes?, min_virtual_view_size_passes?, max_virtual_view_size_passes?, exact_virtual_view_size_passes?",
+    ("assert_work_bounded", "allow_depth_cap?, min_relayouts?, max_relayouts?, exact_relayouts?, min_dom_regens?, max_dom_regens?, exact_dom_regens?, min_layout_passes?, max_layout_passes?, exact_layout_passes?, min_list_builds?, max_list_builds?, exact_list_builds?, min_virtual_view_size_passes?, max_virtual_view_size_passes?, exact_virtual_view_size_passes?",
      "bounds the work counters since the last `reset_frame_counters`: `layout_passes` (how \
       often layout ran: the one for a `set_node_*` mutation), `relayouts` (event-pass depth; \
       0 = no state change was processed, NOT no layout), `dom_regens` (full DOM rebuilds), \
+      `list_builds` (drawing lists made for a whole page outside a layout: 0 for a letter), \
       `virtual_view_size_passes`. Each takes `min_`, `max_` and `exact_`; a `max_` alone \
       passes on an engine that did nothing, so pair it with a `min_` or use `exact_`"),
     ("assert_resource_counts", "vs?, fonts?, font_hash_map?, font_id_map?, font_families_map?, images?, image_key_map?, parsed_fonts?, font_hash_to_families?, font_chain_cache?",
@@ -13124,6 +13125,7 @@ fn eval_assert_idle_stable(
 /// Parameters: `max_relayouts` / `min_relayouts` / `exact_relayouts`,
 /// `max_dom_regens` / `min_dom_regens` / `exact_dom_regens`,
 /// `max_layout_passes` / `min_layout_passes` / `exact_layout_passes`,
+/// `max_list_builds` / `min_list_builds` / `exact_list_builds`,
 /// `max_virtual_view_size_passes` / `min_virtual_view_size_passes` /
 /// `exact_virtual_view_size_passes`, `allow_depth_cap` (default false).
 #[cfg(feature = "std")]
@@ -13145,6 +13147,9 @@ fn eval_assert_work_bounded(
             "max_layout_passes",
             "min_layout_passes",
             "exact_layout_passes",
+            "max_list_builds",
+            "min_list_builds",
+            "exact_list_builds",
             "max_virtual_view_size_passes",
             "min_virtual_view_size_passes",
             "exact_virtual_view_size_passes",
@@ -13172,6 +13177,9 @@ fn eval_assert_work_bounded(
         "max_layout_passes",
         "min_layout_passes",
         "exact_layout_passes",
+        "max_list_builds",
+        "min_list_builds",
+        "exact_list_builds",
         "max_virtual_view_size_passes",
         "min_virtual_view_size_passes",
         "exact_virtual_view_size_passes",
@@ -13188,6 +13196,7 @@ fn eval_assert_work_bounded(
     let relayouts = report.relayout_iterations;
     let regens = report.dom_regenerations;
     let layouts = report.layout_passes;
+    let list_builds = report.dl_rebuilds;
     let vv_size_passes = report.virtual_view_size_passes;
     let depth_cap = report.hit_depth_cap;
 
@@ -13290,6 +13299,13 @@ fn eval_assert_work_bounded(
             num("exact_layout_passes"),
         ),
         check(
+            "drawing lists made for a whole page outside a layout pass",
+            list_builds,
+            num("min_list_builds"),
+            num("max_list_builds"),
+            num("exact_list_builds"),
+        ),
+        check(
             "VirtualView size passes (the extra passes content-sized views cost; 0 in steady \
              state, one per re-render that changes a view's size)",
             vv_size_passes,
@@ -13307,7 +13323,7 @@ fn eval_assert_work_bounded(
 
     AssertionResult::pass(format!(
         "assert_work_bounded: {relayouts} event iteration(s), {regens} DOM regen(s), {layouts} \
-         layout pass(es), {vv_size_passes} VirtualView size pass(es) over {} frame(s), depth cap \
+         layout pass(es), {list_builds} list build(s), {vv_size_passes} VirtualView size pass(es) over {} frame(s), depth cap \
          not hit",
         report.frames_since_reset
     ))

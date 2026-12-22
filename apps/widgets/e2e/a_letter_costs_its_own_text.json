@@ -1,0 +1,440 @@
+[
+ {
+  "name": "azul_widgets_a_letter_costs_its_own_text",
+  "description": "Fifty letters typed into a field of the longest page: the page is not built again, not laid out for them and its drawing list is not made again. (A layout or two are allowed: a bar that comes, a line that wraps.) Counts, not milliseconds.",
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "scroll_into_view",
+    "selector": "#form-full-name",
+    "block": "center",
+    "behavior": "instant"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "click",
+    "selector": "#form-full-name"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "s"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "o"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "m"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "e"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": " "
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "reset_frame_counters"
+   },
+   {
+    "op": "text_input",
+    "text": "s"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "o"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "m"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "e"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": " "
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "w"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "o"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "r"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "d"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "s"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": " "
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "s"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "o"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "m"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "e"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": " "
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "w"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "o"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "r"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "d"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "s"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": " "
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "s"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "o"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "m"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "e"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": " "
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "w"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "o"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "r"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "d"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "s"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": " "
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "s"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "o"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "m"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "e"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": " "
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "w"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "o"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "r"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "d"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "s"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": " "
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "s"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "o"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "m"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "e"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": " "
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "w"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_work_bounded",
+    "exact_dom_regens": 0,
+    "max_layout_passes": 2,
+    "max_list_builds": 2
+   }
+  ]
+ }
+]

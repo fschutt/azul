@@ -119,6 +119,15 @@ fn a_letter_in_a_line_with_room_lays_nothing_out() {
              .beside { flex-basis: 0px; flex-grow: 1; min-width: 0px; }",
         ),
         ("a line that scrolls", ".edit { width: 120px; } .line { overflow-x: auto; white-space: pre; }"),
+        // (Too long already, and in a flex box: the field has the width it says.)
+        (
+            "a long line in a field in a row",
+            ".around { display: flex; flex-direction: row; } .edit { width: 40px; } .line { overflow-x: hidden; white-space: pre; }",
+        ),
+        (
+            "a long line in a field in a column",
+            ".around { display: flex; flex-direction: column; } .edit { width: 40px; } .line { overflow-x: hidden; white-space: pre; }",
+        ),
     ] {
         let mut lw = page(css);
         for letter in ["a", "b", " ", "c"] {
@@ -236,4 +245,62 @@ fn what_a_table_or_a_placed_box_makes_of_a_text_is_laid_out() {
     let _ = lw.layout_results.remove(&DomId::ROOT_ID);
     lay_out(&mut lw, StyledDom::create(&mut Dom::create_body().with_child(host), css));
     assert!(types(&mut lw, "w"), "a placed box in the paragraph");
+}
+
+/// A line whose text is deleted is still a line: the caret stands on it, and what is below stays below. So it is with
+/// a line of spaces.
+#[test]
+fn an_emptied_line_keeps_its_place() {
+    let mut lw = page(".edit { width: 300px; }");
+    let (line, next) = (rect(&lw, "line"), rect(&lw, "next"));
+    assert!(!types(&mut lw, "x"), "premise: one line");
+    let host = node(&lw, "edit");
+    let back = azul_core::events::SelectionOp::new(
+        azul_core::events::SelectionDirection::Backward,
+        azul_core::events::SelectionStep::Character,
+        azul_core::events::SelectionMode::Delete,
+    );
+    for _ in 0.."some wordsx".len() {
+        assert!(lw.apply_selection_op(host, &back), "premise: a letter goes");
+    }
+    for typed in ["", " "] {
+        if !typed.is_empty() {
+            let _ = types_only(&mut lw, typed);
+        }
+        let shown = lw.layout_results.remove(&DomId::ROOT_ID).map(|shown| shown.styled_dom).expect("a page");
+        lay_out(&mut lw, shown);
+        let (empty, below) = (rect(&lw, "line"), rect(&lw, "next"));
+        assert!((empty.size.height - line.size.height).abs() < 2.0, "{typed:?}: one line high: {empty:?}, was {line:?}");
+        assert!((below.origin.y - next.origin.y).abs() < 2.0, "{typed:?}: {below:?}, was {next:?}");
+    }
+}
+
+/// In a row without room a box gives way as far as its text lets it: with a shorter text it gives way further, though
+/// it had the width it says before.
+#[test]
+fn a_deletion_in_a_box_that_has_to_give_way_lays_the_page_out() {
+    let mut lw = page(
+        ".around { display: flex; flex-direction: row; width: 160px; } .edit { width: 100px; white-space: nowrap; } \
+         .beside { width: 150px; white-space: nowrap; }",
+    );
+    for _ in 0..3 {
+        let _ = types(&mut lw, "wwww");
+    }
+    let host = node(&lw, "edit");
+    let back = azul_core::events::SelectionOp::new(
+        azul_core::events::SelectionDirection::Backward,
+        azul_core::events::SelectionStep::Character,
+        azul_core::events::SelectionMode::Delete,
+    );
+    let mut laid_out = 0;
+    // (The window holds every deletion that asks for no layout against one.)
+    for _ in 0..18 {
+        assert!(lw.apply_selection_op(host, &back), "premise: a letter goes");
+        if lw.content_overlay.any_text_needs_ancestor_relayout() {
+            laid_out += 1;
+            let shown = lw.layout_results.remove(&DomId::ROOT_ID).map(|shown| shown.styled_dom).expect("a page");
+            lay_out(&mut lw, shown);
+        }
+    }
+    assert!(laid_out > 0, "the box became narrower with its text");
 }

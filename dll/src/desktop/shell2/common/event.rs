@@ -6699,8 +6699,11 @@ pub trait PlatformWindow {
                     refresh = lw.refresh_carets();
                 }
                 match refresh {
-                    azul_layout::window::CaretRefresh::InPlace => ProcessEventResult::ShouldReRenderCurrentWindow,
-                    azul_layout::window::CaretRefresh::NoCaret | azul_layout::window::CaretRefresh::Rebuilt => {
+                    // The list shows the carets as they are: it is presented, not made a second time.
+                    azul_layout::window::CaretRefresh::InPlace | azul_layout::window::CaretRefresh::Rebuilt => {
+                        ProcessEventResult::ShouldReRenderCurrentWindow
+                    }
+                    azul_layout::window::CaretRefresh::NoCaret => {
                         ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
                     }
                 }
@@ -6723,7 +6726,7 @@ pub trait PlatformWindow {
                         refresh = lw.refresh_carets();
                     }
                 }
-                if changed && refresh == azul_layout::window::CaretRefresh::InPlace {
+                if changed && matches!(refresh, azul_layout::window::CaretRefresh::InPlace | azul_layout::window::CaretRefresh::Rebuilt) {
                     ProcessEventResult::ShouldReRenderCurrentWindow
                 } else if changed {
                     ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
@@ -7490,9 +7493,10 @@ pub trait PlatformWindow {
                 seat_id,
             } => {
                 if let Some(layout_window) = self.get_layout_window_mut() {
-                    // Apply selection op to the specified key seat's caret.
+                    // Apply selection op to the specified key seat's caret. It puts what it changed into the
+                    // list: a present, not a second list.
                     if layout_window.apply_selection_op_for_seat(*seat_id, *target, op) {
-                        return ProcessEventResult::ShouldUpdateDisplayListCurrentWindow;
+                        return ProcessEventResult::ShouldReRenderCurrentWindow;
                     }
                 }
                 ProcessEventResult::DoNothing
@@ -7811,7 +7815,8 @@ pub trait PlatformWindow {
                         if changeset_result.needs_relayout {
                             return ProcessEventResult::ShouldIncrementalRelayout;
                         }
-                        return ProcessEventResult::ShouldUpdateDisplayListCurrentWindow;
+                        // (The landing put the text into the list.)
+                        return ProcessEventResult::ShouldReRenderCurrentWindow;
                     }
                 }
                 ProcessEventResult::DoNothing

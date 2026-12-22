@@ -18,8 +18,9 @@ use azul_core::{
     styled_dom::StyledDom,
 };
 use azul_css::props::{
+    basic::SizeMetric,
     layout::{
-        LayoutAlignItems, LayoutAlignSelf, LayoutFlexBasis, LayoutFlexDirection, LayoutFlexWrap, LayoutFloat,
+        LayoutAlignItems, LayoutAlignSelf, LayoutBoxSizing, LayoutFlexBasis, LayoutFlexDirection, LayoutFlexWrap, LayoutFloat,
         LayoutPosition, LayoutWidth, LayoutWritingMode,
     },
     property::{CssProperty, CssPropertyType},
@@ -64,7 +65,7 @@ pub(crate) fn text_moves_a_box(
     !same_baseline
         || !same(before.size.height, now.size.height)
         || a_box_follows_the_lines(tree, ifc)
-        || a_width_follows_the_text(styled_dom, tree, ifc, before.size.width.max(now.size.width))
+        || a_width_follows_the_text(styled_dom, tree, ifc, before.size.width, now.size.width)
 }
 
 /// Whether a box inside the paragraph stands where its lines put it although it is on none: a positioned box without
@@ -85,10 +86,10 @@ fn a_box_follows_the_lines(tree: &LayoutTree, ifc: usize) -> bool {
     false
 }
 
-/// Whether a box above the text (or its own) takes its width from it. `widest`: the text's own width, the wider one
-/// of the two.
-fn a_width_follows_the_text(styled_dom: &StyledDom, tree: &LayoutTree, ifc: usize, widest: f32) -> bool {
-    let mut needed = widest;
+/// Whether a box above the text (or its own) takes its width from it. `before`, `now`: the text's own widths.
+fn a_width_follows_the_text(styled_dom: &StyledDom, tree: &LayoutTree, ifc: usize, before: f32, now: f32) -> bool {
+    // What the wider of the two needs with the edges around it; the other one needs `less` less.
+    let (mut needed, less) = (before.max(now), (before - now).abs());
     let mut at = ifc;
     // A chain of parents is at most as long as the tree; the bound keeps a corrupt one from hanging the letter.
     for _ in 0..=tree.nodes.len() {
@@ -124,11 +125,19 @@ fn a_width_follows_the_text(styled_dom: &StyledDom, tree: &LayoutTree, ifc: usiz
         needed += edges.margin.left.max(0.0) + edges.margin.right.max(0.0);
         let used = node.used_size.map_or(0.0, |size| size.width);
         match own_width(style) {
-            // As wide as it says, whatever is in it - unless it is an item of a row that may not shrink below
-            // its content, and the content is as wide as the box.
+            // As wide as it says, whatever is in it - unless it is an item of a row that has to give way: that far
+            // and no further than its content. (It has the width it says and either text fills it: neither lets it
+            // give way.)
             Width::Definite => {
-                let in_a_row = matches!(parent.formatting_context, FormattingContext::Flex | FormattingContext::Grid);
-                return in_a_row && !shrinks_below_its_content(style) && needed + SAME >= used;
+                let in_a_row = match parent.formatting_context {
+                    FormattingContext::Flex => Flex::of(styled_dom, tree, parent_index).is_none_or(|flex| !flex.is_column),
+                    FormattingContext::Grid => true,
+                    _ => false,
+                };
+                return in_a_row
+                    && !shrinks_below_its_content(style)
+                    && needed + SAME >= used
+                    && !(needed - less + SAME >= used && has_the_width_it_says(styled_dom, tree, at, used));
             }
             Width::OfItsContent => return true,
             Width::OfWhatItStandsIn => {}
@@ -171,6 +180,37 @@ fn own_width(style: &ComputedLayoutStyle) -> Width {
         Some(LayoutWidth::Px(width)) if width.to_percent().is_none() => Width::Definite,
         _ => Width::OfWhatItStandsIn,
     }
+}
+
+/// Whether the box at `index`, `used` wide from edge to edge, has the width it says in pixels. (`false` for a width in
+/// another unit: not known here.)
+fn has_the_width_it_says(styled_dom: &StyledDom, tree: &LayoutTree, index: usize, used: f32) -> bool {
+    let (Some(node), Some(warm)) = (tree.get(LayoutNodeId::new(index)), tree.warm(LayoutNodeId::new(index))) else {
+        return false;
+    };
+    let Some(LayoutWidth::Px(says)) = &warm.computed_style.width else {
+        return false;
+    };
+    let from_edge_to_edge = node.dom_node_id.is_some_and(|id| {
+        matches!(
+            property_of(styled_dom, id, CssPropertyType::BoxSizing),
+            Some(CssProperty::BoxSizing(v)) if v.get_property() == Some(&LayoutBoxSizing::BorderBox)
+        )
+    });
+    let edges = node.box_props.unpack();
+    let around = if from_edge_to_edge {
+        0.0
+    } else {
+        edges.padding.left + edges.padding.right + edges.border.left + edges.border.right
+    };
+    says.metric == SizeMetric::Px && used + SAME >= says.number.get() + around
+}
+
+/// What the styles say for `ty` on the node `id`.
+fn property_of(styled_dom: &StyledDom, id: NodeId, ty: CssPropertyType) -> Option<&CssProperty> {
+    let data = styled_dom.node_data.as_ref().get(id.index())?;
+    let state = styled_dom.styled_nodes.as_container().get(id)?.styled_node_state;
+    styled_dom.get_css_property_cache().get_property(data, &id, &state, &ty)
 }
 
 /// An item of a row gets no narrower than its content, unless it scrolls or cuts it, or says a least width itself.
@@ -258,11 +298,7 @@ struct Flex {
 impl Flex {
     fn of(styled_dom: &StyledDom, tree: &LayoutTree, index: usize) -> Option<Self> {
         let id: NodeId = tree.get(LayoutNodeId::new(index))?.dom_node_id?;
-        let data = styled_dom.node_data.as_container();
-        let data = data.get(id)?;
-        let state = styled_dom.styled_nodes.as_container().get(id)?.styled_node_state;
-        let cache = styled_dom.get_css_property_cache();
-        let says = |ty: CssPropertyType| cache.get_property(data, &id, &state, &ty);
+        let says = |ty: CssPropertyType| property_of(styled_dom, id, ty);
         let direction = match says(CssPropertyType::FlexDirection) {
             Some(CssProperty::FlexDirection(v)) => v.get_property().copied().unwrap_or_default(),
             _ => LayoutFlexDirection::default(),

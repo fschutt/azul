@@ -2276,10 +2276,11 @@ impl ScrollManager {
     /// One copy of the tree while the solver's cache shares it
     /// (`cache::own_mut`): the copy the registration made after every pass,
     /// made now only when such a reader follows the pass. Nothing to do, and
-    /// no copy, for a DOM without raised bars.
-    pub fn settle_raised_bars(&mut self, dom_id: DomId, tree: &mut Arc<LayoutTree>) {
+    /// no copy, for a DOM without raised bars. Answers whether it wrote any: a
+    /// list from before does not have them.
+    pub fn settle_raised_bars(&mut self, dom_id: DomId, tree: &mut Arc<LayoutTree>) -> bool {
         let Some(raised) = self.raised_bars.remove(&dom_id) else {
-            return;
+            return false;
         };
         let RaisedBars {
             tree: stood_for,
@@ -2290,7 +2291,7 @@ impl ScrollManager {
         // then written in place.
         drop(stood_for);
         if !same_tree || bars.is_empty() {
-            return;
+            return false;
         }
         let own = crate::solver3::cache::own_mut(tree);
         for (layout_index, reqs) in bars {
@@ -2298,6 +2299,7 @@ impl ScrollManager {
                 warm.scrollbar_info = Some(reqs);
             }
         }
+        true
     }
 
     /// How many boxes of `dom_id` have requirements raised beside their tree:

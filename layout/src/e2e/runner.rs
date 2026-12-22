@@ -1608,8 +1608,8 @@ impl Runner {
                             .layout_window
                             .apply_selection_op_for_seat(*seat_id, *target, op)
                         {
-                            result = result
-                                .max(ProcessEventResult::ShouldUpdateDisplayListCurrentWindow);
+                            // (It put what it changed into the list.)
+                            result = result.max(ProcessEventResult::ShouldReRenderCurrentWindow);
                         }
                     }
                     // The press places its caret after its callbacks, unless one stopped it.
@@ -3363,8 +3363,10 @@ impl Runner {
             CallbackChange::SetCursorVisibility { visible } => {
                 let lw = &mut self.layout_window;
                 lw.text_edit_manager.blink.set_visibility(*visible);
-                let _ = lw.refresh_carets();
-                ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
+                match lw.refresh_carets() {
+                    crate::window::CaretRefresh::NoCaret => ProcessEventResult::ShouldUpdateDisplayListCurrentWindow,
+                    _ => ProcessEventResult::ShouldReRenderCurrentWindow,
+                }
             }
             CallbackChange::ToggleCursorVisibility => {
                 let now = self.now();
@@ -3374,8 +3376,10 @@ impl Runner {
                 } else {
                     lw.text_edit_manager.blink.set_visibility(true);
                 }
-                let _ = lw.refresh_carets();
-                ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
+                match lw.refresh_carets() {
+                    crate::window::CaretRefresh::NoCaret => ProcessEventResult::ShouldUpdateDisplayListCurrentWindow,
+                    _ => ProcessEventResult::ShouldReRenderCurrentWindow,
+                }
             }
             CallbackChange::ResetCursorBlink => {
                 let now = self.now();

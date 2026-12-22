@@ -1746,25 +1746,33 @@ struct ListOwed {
     by_dom: BTreeMap<DomId, Owed>,
 }
 
+/// What a page is painted from, beside the context: [`LayoutWindow::with_paint_context`].
+struct PaintedPage<'a> {
+    result: &'a DomLayoutResult,
+    scroll_offsets: BTreeMap<NodeId, azul_core::hit_test::ScrollPosition>,
+    gpu_cache: &'a GpuValueCache,
+    renderer_resources: &'a RendererResources,
+    id_namespace: IdNamespace,
+}
+
 /// What the landings owe the display list of one DOM.
 #[derive(Debug)]
 enum Owed {
-    /// The boxes of the layout tree to paint anew; every other box's run is copied from the list before.
-    Boxes(BTreeSet<usize>),
+    /// The boxes of the layout tree whose text was laid out anew; what else they can have changed follows from them
+    /// ([`LayoutWindow::boxes_an_edit_can_repaint`]).
+    Texts(BTreeSet<usize>),
     /// The whole list: a landing found nothing to re-shape (the list still paints the caret, the selection and the
-    /// composition its caller has just changed), or the tree was not there to name the boxes.
+    /// composition its caller has just changed).
     Everything,
 }
 
 impl ListOwed {
-    /// A landing in `dom_id` owes the boxes `repaint` (`None`: the tree was not there to name them, the whole list).
-    fn boxes(&mut self, dom_id: DomId, repaint: Option<BTreeSet<usize>>) {
-        let Some(repaint) = repaint else {
-            self.everything(dom_id);
-            return;
-        };
-        match self.by_dom.entry(dom_id).or_insert_with(|| Owed::Boxes(BTreeSet::new())) {
-            Owed::Boxes(owed) => owed.extend(repaint),
+    /// A landing in `dom_id` laid out the text of the box `edited` anew.
+    fn text(&mut self, dom_id: DomId, edited: usize) {
+        match self.by_dom.entry(dom_id).or_insert_with(|| Owed::Texts(BTreeSet::new())) {
+            Owed::Texts(owed) => {
+                owed.insert(edited);
+            }
             Owed::Everything => {}
         }
     }
@@ -2268,8 +2276,9 @@ impl LandedTextEdit {
     }
 
     /// The pass result the landing asks for: an incremental relayout when a
-    /// landed edit changed its text's extent, a display-list rebuild when
-    /// one landed without, and nothing when nothing landed.
+    /// landed edit moves a box, a repaint when one landed without (the
+    /// landing put its text into the display list), and nothing when nothing
+    /// landed.
     pub const fn event_result(&self) -> azul_core::events::ProcessEventResult {
         use azul_core::events::ProcessEventResult;
         if !self.landed() {
@@ -2277,7 +2286,7 @@ impl LandedTextEdit {
         } else if self.changeset.needs_relayout {
             ProcessEventResult::ShouldIncrementalRelayout
         } else {
-            ProcessEventResult::ShouldUpdateDisplayListCurrentWindow
+            ProcessEventResult::ShouldReRenderCurrentWindow
         }
     }
 }
@@ -3450,6 +3459,10 @@ pub struct DomGenerations {
     /// ([`Self::written_since_pass`]): the fingerprints the pass left on the layout tree's
     /// nodes describe the arena as it is.
     laid_out_at: BTreeMap<DomId, u64>,
+    /// Per DOM: what its list was made for besides the layout and the texts
+    /// (`LayoutWindow::list_look`). None: something was raised or settled since that the list
+    /// does not show.
+    list_looks: BTreeMap<DomId, u64>,
 }
 
 impl DomGenerations {
@@ -3485,6 +3498,7 @@ impl DomGenerations {
     /// Lets go of everything kept for a DOM that has no result in `live`.
     fn forget_all_but(&mut self, live: &BTreeMap<DomId, DomLayoutResult>) {
         self.of.retain(|dom_id, _| live.contains_key(dom_id));
+        self.list_looks.retain(|dom_id, _| live.contains_key(dom_id));
         self.callback_images
             .retain(|dom_id, _| live.contains_key(dom_id));
         self.list_revisions
@@ -12327,6 +12341,7 @@ impl LayoutWindow {
         );
         // The DOM has another layout result: its generation moves.
         self.note_dom_laid_out(dom_id);
+        self.note_list_look(dom_id);
 
         // Caret / selection tween post-pass: compare the freshly built caret /
         // selection geometry against what the previous frame rendered and, if
@@ -20107,7 +20122,7 @@ impl LayoutWindow {
                 caret: focus.1,
                 x,
             });
-        self.regenerate_display_list_for_dom(block.dom());
+        self.repaint_carets(block.dom());
         true
     }
 
@@ -20474,7 +20489,7 @@ impl LayoutWindow {
         {
             let collapsed = self.collapse_document_selection_for_move(dom_id, op);
             if collapsed && matches!(op.step, SelectionStep::Character) {
-                self.regenerate_display_list_for_dom(dom_id);
+                self.repaint_carets(dom_id);
                 return true;
             }
         }
@@ -20485,7 +20500,7 @@ impl LayoutWindow {
             && matches!(op.mode, SelectionMode::Extend)
             && self.extend_document_selection(target, op)
         {
-            self.regenerate_display_list_for_dom(dom_id);
+            self.repaint_carets(dom_id);
             return true;
         }
 
@@ -20568,7 +20583,7 @@ impl LayoutWindow {
                         });
                     }
                 }
-                self.regenerate_display_list_for_dom(dom_id);
+                self.repaint_carets(dom_id);
                 true
             }
             SelectionMode::Delete => {
@@ -20641,7 +20656,7 @@ impl LayoutWindow {
         }
         // Rebuild the display list so the selection HIGHLIGHT is actually
         // drawn (build_text_selections_map runs inside), like apply_selection_op.
-        self.regenerate_display_list_for_dom(dom_id);
+        self.repaint_carets(dom_id);
         true
     }
 
@@ -20755,7 +20770,7 @@ impl LayoutWindow {
             last,
             Some(first),
         );
-        self.regenerate_display_list_for_dom(dom_id);
+        self.repaint_carets(dom_id);
         true
     }
 
@@ -20850,7 +20865,7 @@ impl LayoutWindow {
                 }
                 self.text_edit_manager
                     .set_seat_selection(seat_id, target, block, caret.cursor, None);
-                self.regenerate_display_list_for_dom(dom_id);
+                self.repaint_carets(dom_id);
                 true
             }
             SelectionMode::Extend => {
@@ -20865,7 +20880,7 @@ impl LayoutWindow {
                     caret.cursor,
                     Some(anchor),
                 );
-                self.regenerate_display_list_for_dom(dom_id);
+                self.repaint_carets(dom_id);
                 true
             }
             SelectionMode::Delete => {
@@ -20930,7 +20945,7 @@ impl LayoutWindow {
                     Some(seat_id),
                 );
                 self.update_text_cache_after_edit(dom_id, edit_node, new_content);
-                self.regenerate_display_list_for_dom(dom_id);
+                self.repaint_carets(dom_id);
                 true
             }
         }
@@ -20977,7 +20992,7 @@ impl LayoutWindow {
                         end: new_cursor,
                     },
                 );
-                self.regenerate_display_list_for_dom(dom_id);
+                self.repaint_carets(dom_id);
             }
             return;
         }
@@ -21010,7 +21025,7 @@ impl LayoutWindow {
             }
         }
 
-        self.regenerate_display_list_for_dom(dom_id);
+        self.repaint_carets(dom_id);
     }
 
     /// Move all cursors in a `MultiCursorState` using a movement function.
@@ -21033,7 +21048,7 @@ impl LayoutWindow {
             }
         }
 
-        self.regenerate_display_list_for_dom(dom_id);
+        self.repaint_carets(dom_id);
     }
 
     // Gpu Value Cache Management
@@ -30661,6 +30676,15 @@ impl LayoutWindow {
         self.seat_preedit_shaped
             .retain(|_, n| *n != (dom_id, node_id));
 
+        // MWA-C-text_edit: typing resets the blink phase so the caret is
+        // solid while the user types (W3C/native behavior) — previously the
+        // caret kept blinking mid-keystroke because reset ran only on
+        // click/focus/user-API. Before the list is made: it shows the phase.
+        // The blink is the primary caret's (9b-ii-a-i-d-ii).
+        if is_primary_seat {
+            self.text_edit_manager.blink.reset_blink_on_input(Instant::now());
+        }
+
         // Update the text cache with the new inline content
         self.update_text_cache_after_edit(dom_id, node_id, new_content);
         // The caret glide this insertion causes reveals the typed glyphs.
@@ -30710,16 +30734,6 @@ impl LayoutWindow {
             TextEditNotify::AlreadyDispatched,
             seat_id,
         );
-
-        // MWA-C-text_edit: typing resets the blink phase so the caret is
-        // solid while the user types (W3C/native behavior) — previously the
-        // caret kept blinking mid-keystroke because reset ran only on
-        // click/focus/user-API.
-        // The blink is the primary caret's (9b-ii-a-i-d-ii).
-        if is_primary_seat {
-            let now = Instant::now();
-            self.text_edit_manager.blink.reset_blink_on_input(now);
-        }
 
         // Check if any dirty text node needs ancestor relayout (text size changed)
         let needs_relayout = self.content_overlay.any_text_needs_ancestor_relayout();
@@ -31798,9 +31812,16 @@ impl LayoutWindow {
             self.caret_text_snapshot = Some((key, node_id, numbered));
         }
 
-        self.reshape_text_node(dom_id, node_id, new_inline_content);
+        if !self.reshape_text_node(dom_id, node_id, new_inline_content) {
+            // Nothing was shaped, so no list was made: the caret moved all the same.
+            self.repaint_carets(dom_id);
+        }
         #[cfg(feature = "std")]
-        if self.settings.window.patch_verify && !self.content_overlay.any_text_needs_ancestor_relayout() {
+        // (Blocks an edit merged or split are shown by the layout their edit asks for, another way than this.)
+        if self.settings.window.patch_verify
+            && !self.content_overlay.any_text_needs_ancestor_relayout()
+            && self.content_overlay.pending_structure(dom_id).is_empty()
+        {
             let moved = self.boxes_a_layout_would_move(dom_id);
             assert!(
                 moved.is_empty(),
@@ -32037,7 +32058,7 @@ impl LayoutWindow {
     ) -> bool {
         match self.shape_text_node_into_tree(dom_id, node_id, new_inline_content) {
             Some(ifc_layout_index) => {
-                owed.boxes(dom_id, self.boxes_an_edit_can_repaint(dom_id, ifc_layout_index));
+                owed.text(dom_id, ifc_layout_index);
                 true
             }
             None => false,
@@ -32208,8 +32229,9 @@ impl LayoutWindow {
             // the registration raised beside it go into it first, so that it
             // holds every flag, as it did when the registration wrote them
             // there: the plan below and the list this edit builds read them.
-            self.scroll_manager
-                .settle_raised_bars(dom_id, &mut layout_result.layout_tree);
+            if self.scroll_manager.settle_raised_bars(dom_id, &mut layout_result.layout_tree) {
+                self.dom_generations.list_looks.remove(&dom_id);
+            }
             // The true content extent of the fresh layout, as the full layout
             // reports it (`finish_inline_layout`). `bounds()` alone is not
             // enough: a nowrap line that overflows the box reports its full
@@ -32606,16 +32628,92 @@ impl LayoutWindow {
         }
     }
 
-    /// The display lists the landings of `owed` leave to build, one per DOM: the boxes the edits can have changed painted
-    /// anew and every other run copied from the list before ([`Self::regenerate_display_list_repainting`]), or the whole
-    /// list for a DOM that owes it ([`Self::regenerate_display_list_for_dom`]).
+    /// The display lists the landings of `owed` leave to build, one per DOM: the texts that were edited painted into the
+    /// list that is kept ([`Self::repaint_texts`]), or the whole list for a DOM that owes it
+    /// ([`Self::regenerate_display_list_for_dom`]).
     fn build_owed_lists(&mut self, owed: ListOwed) {
         for (dom_id, owes) in owed.by_dom {
             match owes {
-                Owed::Boxes(repaint) => self.regenerate_display_list_repainting(dom_id, &repaint),
+                Owed::Texts(edited) => self.repaint_texts(dom_id, &edited),
                 Owed::Everything => self.regenerate_display_list_for_dom(dom_id),
             }
         }
+    }
+
+    /// The list of `dom_id` after the texts of the boxes `edited` were laid out anew: their part of the list painted
+    /// again and nothing else ([`Self::patch_texts`]). Where that cannot be done, a build that paints the boxes the edits
+    /// can have changed and copies the runs of the others ([`Self::regenerate_display_list_repainting`]).
+    fn repaint_texts(&mut self, dom_id: DomId, edited: &BTreeSet<usize>) {
+        // (A list that is not as the styles are now has no runs to copy either.)
+        if !self.kept_list_is_current(dom_id) {
+            return self.regenerate_display_list_for_dom(dom_id);
+        }
+        if self.patch_texts(dom_id, edited) {
+            return;
+        }
+        let mut repaint = BTreeSet::new();
+        for index in edited {
+            match self.boxes_an_edit_can_repaint(dom_id, *index) {
+                Some(boxes) => repaint.extend(boxes),
+                None => return self.regenerate_display_list_for_dom(dom_id),
+            }
+        }
+        self.regenerate_display_list_repainting(dom_id, &repaint);
+    }
+
+    /// The list of `dom_id` after nothing but its carets and its selection changed: the texts they were in and are in
+    /// are painted into the list that is kept, or the list is built.
+    pub fn repaint_carets(&mut self, dom_id: DomId) {
+        if !self.kept_list_is_current(dom_id) || !self.patch_texts(dom_id, &BTreeSet::new()) {
+            self.regenerate_display_list_for_dom(dom_id);
+        }
+    }
+
+    /// Whether the list that is kept for `dom_id` shows the page as it is now but for its texts, carets and selections:
+    /// no restyle, no bar and no focus that it was not made for, and no text on its way to another colour (the text
+    /// painted now would have the colour of another moment than the ones around it).
+    fn kept_list_is_current(&mut self, dom_id: DomId) -> bool {
+        use azul_css::props::property::CssPropertyType as Ty;
+        let settled = self
+            .layout_results
+            .get_mut(&dom_id)
+            .is_some_and(|result| self.scroll_manager.settle_raised_bars(dom_id, &mut result.layout_tree));
+        if settled {
+            self.dom_generations.list_looks.remove(&dom_id);
+        }
+        let restyled = self.pending_css_dirty.as_ref().is_some_and(|(dom, nodes)| *dom == dom_id && !nodes.is_empty())
+            || self.css_dirty_waiting.get(&dom_id).is_some_and(|nodes| !nodes.is_empty());
+        let a_text_fades = dom_id == DomId::ROOT_ID
+            && self.css_transitions.iter().any(|fade| {
+                // What a list takes by key, or a box paints outside its text.
+                !matches!(fade.prop_type, Ty::Transform | Ty::Opacity | Ty::BackgroundContent | Ty::BackgroundColor)
+            });
+        !restyled && !a_text_fades && self.dom_generations.list_looks.get(&dom_id) == Some(&self.list_look(dom_id))
+    }
+
+    /// What the list of `dom_id` shows besides the layout, the texts, the carets and the selections, in one number: the
+    /// generation of the styles, the theme, the focus, the rings of the seats.
+    fn list_look(&self, dom_id: DomId) -> u64 {
+        use core::hash::{Hash, Hasher};
+        let mut h = azul_core::hash::FastHasher::new();
+        if let Some(result) = self.layout_results.get(&dom_id) {
+            let styles = result.styled_dom.get_css_property_cache();
+            styles.cascade_epoch.hash(&mut h);
+            styles
+                .dynamic_context
+                .as_deref()
+                .map(azul_css::dynamic_selector::DynamicSelectorContext::paint_defaults_fingerprint)
+                .hash(&mut h);
+        }
+        self.focus_manager.get_focused_node().hash(&mut h);
+        format!("{:?}", self.seat_focus_rings()).hash(&mut h);
+        h.finish()
+    }
+
+    /// The list of `dom_id` shows the page as it is now ([`Self::kept_list_is_current`]).
+    fn note_list_look(&mut self, dom_id: DomId) {
+        let look = self.list_look(dom_id);
+        self.dom_generations.list_looks.insert(dom_id, look);
     }
 
     /// The node's committed text with EVERY live composition spliced in
@@ -33066,7 +33164,7 @@ impl LayoutWindow {
         if self.apply_caret_visibility_in_place(dom_id).is_some() {
             return CaretRefresh::InPlace;
         }
-        let _ = self.regenerate_display_list_for_dom(dom_id);
+        self.repaint_carets(dom_id);
         CaretRefresh::Rebuilt
     }
 
@@ -33232,7 +33330,7 @@ impl LayoutWindow {
     ) -> bool {
         use azul_css::props::property::CssPropertyType as Ty;
 
-        use crate::solver3::{display_list::node_patch, LayoutContext};
+        use crate::solver3::display_list::node_patch;
 
         /// A restyle that paints the runs of more nodes than this builds the list. (Nodes
         /// whose state colour is a VALUE are not counted: they touch no list.)
@@ -33362,6 +33460,7 @@ impl LayoutWindow {
             }
             self.work.note_state_color_writes(by_value.len());
             self.serve_paint_dirt(dom_id);
+            self.note_list_look(dom_id);
             return true;
         }
         // The one solid colour each patched node's background is now (`None`: no single
@@ -33380,71 +33479,22 @@ impl LayoutWindow {
         };
 
         // 1. The runs, painted from the inputs `regenerate_display_list_for_dom` builds with.
-        let patches = {
-            let Some(layout_result) = self.layout_results.get(&dom_id) else {
-                return false;
-            };
-            let styled_dom = &layout_result.styled_dom;
-            let viewport = layout_result.viewport;
-            let window_size = self.window_size_for_canvas();
-            let scroll_offsets = self.scroll_manager.get_scroll_states_for_dom(dom_id);
-            let empty_gpu_cache = GpuValueCache::default();
-            let gpu_cache = gpu_cache_for_pass(&self.gpu_state_manager, dom_id, false)
-                .unwrap_or(&empty_gpu_cache);
-            let cursor_is_visible = self.cursor_is_visible_now();
-            let cursor_locations = self.text_edit_manager.build_cursor_locations();
-            let text_selections_map = self.text_edit_manager.build_text_selections_map();
-            let seat_focus_rings = self.seat_focus_rings();
-            let mut counter_values = HashMap::new();
-            let mut debug_messages: Option<Vec<LayoutDebugMessage>> = None;
-            let cache_map = std::mem::take(&mut self.layout_cache.cache_map);
-            let mut ctx = LayoutContext {
-                reflowed_ifcs: BTreeSet::new(),
-                style_cache: Default::default(),
-                virtual_view_sizes: None,
-                scrollbar_style_cache: core::cell::RefCell::new(HashMap::new()),
-                pass_memo: Default::default(),
-                styled_dom,
-                font_manager: &self.font_manager,
-                text_selections: &text_selections_map,
-                debug_messages: &mut debug_messages,
-                counters: &mut counter_values,
-                viewport_size: viewport.size,
-                canvas_rect: Self::canvas_rect_for_size(
-                    dom_id == DomId::ROOT_ID,
-                    viewport,
-                    window_size,
-                ),
-                fragmentation_context: None,
-                cursor_is_visible,
-                cursor_locations,
-                owner_colors: self.text_edit_manager.owner_colors.clone(),
-                seat_focus_rings,
-                paint_selection_handles: self.text_edit_manager.selection_handles,
-                preedit_text: self.text_edit_manager.preedit_text.clone(),
-                cache_map,
-                image_cache: &self.image_cache,
-                content_overlay: Some(&self.content_overlay),
-                system_style: self.system_style.clone(),
-                get_system_time_fn: azul_core::task::GetSystemTimeCallback {
-                    cb: azul_core::task::get_system_time_libstd,
-                },
-            };
-            let patches = node_patch::plan(
-                &mut ctx,
-                &layout_result.layout_tree,
-                &layout_result.calculated_positions,
-                &scroll_offsets,
-                &layout_result.scroll_ids,
-                Some(gpu_cache),
-                &self.renderer_resources,
-                self.id_namespace,
-                dom_id,
-                &nodes,
-            );
-            self.layout_cache.cache_map = std::mem::take(&mut ctx.cache_map);
-            patches
-        };
+        let patches = self
+            .with_paint_context(dom_id, |ctx, page| {
+                node_patch::plan(
+                    ctx,
+                    &page.result.layout_tree,
+                    &page.result.calculated_positions,
+                    &page.scroll_offsets,
+                    &page.result.scroll_ids,
+                    Some(page.gpu_cache),
+                    page.renderer_resources,
+                    page.id_namespace,
+                    dom_id,
+                    &nodes,
+                )
+            })
+            .flatten();
         let Some(patches) = patches else {
             return false;
         };
@@ -33539,6 +33589,7 @@ impl LayoutWindow {
         // restyle staged for this DOM is served: the list shows the styles it describes.
         self.layout_cache.record_full_emission();
         self.serve_paint_dirt(dom_id);
+        self.note_list_look(dom_id);
         self.frame_report.dl_node_patches = self.frame_report.dl_node_patches.saturating_add(1);
         true
     }
@@ -33572,6 +33623,194 @@ impl LayoutWindow {
         repaint: &BTreeSet<usize>,
     ) {
         self.regenerate_display_list(dom_id, Some(repaint));
+    }
+
+    /// Runs `paint` in the context a build of the list of `dom_id` paints in: the page, the carets, the selection and
+    /// the offsets as they are now. `None` without a layout.
+    fn with_paint_context<R>(
+        &mut self,
+        dom_id: DomId,
+        paint: impl FnOnce(&mut solver3::LayoutContext<'_, FontRef>, &PaintedPage<'_>) -> R,
+    ) -> Option<R> {
+        // What a build reads from the cache and leaves in it is lent to the context.
+        let cache_map = std::mem::take(&mut self.layout_cache.cache_map);
+        let svg_masks = std::mem::take(&mut self.layout_cache.svg_masks);
+        let mut debug_messages: Option<Vec<LayoutDebugMessage>> = None;
+        let mut counter_values = HashMap::new();
+        let empty_gpu_cache = GpuValueCache::default();
+        let text_selections_map = self.text_edit_manager.build_text_selections_map();
+        let page = self.layout_results.get(&dom_id).map(|result| PaintedPage {
+            result,
+            scroll_offsets: self.scroll_manager.get_scroll_states_for_dom(dom_id),
+            gpu_cache: gpu_cache_for_pass(&self.gpu_state_manager, dom_id, false).unwrap_or(&empty_gpu_cache),
+            renderer_resources: &self.renderer_resources,
+            id_namespace: self.id_namespace,
+        });
+        let Some(page) = page else {
+            self.layout_cache.cache_map = cache_map;
+            self.layout_cache.svg_masks = svg_masks;
+            return None;
+        };
+        let mut ctx = solver3::LayoutContext {
+            reflowed_ifcs: BTreeSet::new(),
+            style_cache: Default::default(),
+            virtual_view_sizes: None,
+            scrollbar_style_cache: core::cell::RefCell::new(HashMap::new()),
+            pass_memo: Default::default(),
+            styled_dom: &page.result.styled_dom,
+            font_manager: &self.font_manager,
+            text_selections: &text_selections_map,
+            debug_messages: &mut debug_messages,
+            counters: &mut counter_values,
+            viewport_size: page.result.viewport.size,
+            canvas_rect: Self::canvas_rect_for_size(
+                dom_id == DomId::ROOT_ID,
+                page.result.viewport,
+                self.window_size_for_canvas(),
+            ),
+            fragmentation_context: None,
+            cursor_is_visible: self.cursor_is_visible_now(),
+            cursor_locations: self.text_edit_manager.build_cursor_locations(),
+            owner_colors: self.text_edit_manager.owner_colors.clone(),
+            seat_focus_rings: self.seat_focus_rings(),
+            paint_selection_handles: self.text_edit_manager.selection_handles,
+            preedit_text: self.text_edit_manager.preedit_text.clone(),
+            cache_map,
+            image_cache: &self.image_cache,
+            content_overlay: Some(&self.content_overlay),
+            system_style: self.system_style.clone(),
+            get_system_time_fn: azul_core::task::GetSystemTimeCallback {
+                cb: azul_core::task::get_system_time_libstd,
+            },
+        };
+        *ctx.pass_memo.svg_masks.borrow_mut() = svg_masks;
+        let painted = paint(&mut ctx, &page);
+        self.layout_cache.cache_map = std::mem::take(&mut ctx.cache_map);
+        self.layout_cache.svg_masks = ctx.pass_memo.svg_masks.take();
+        Some(painted)
+    }
+
+    /// Shows an edit of texts, or carets and a selection that moved, in the list of `dom_id` that is kept: the texts of
+    /// the boxes `edited` and of every box with a caret or a highlight are painted again, by the build's own function,
+    /// and put where they were (`solver3::display_list::node_patch::plan_texts`). Nothing walks the page. The caller has
+    /// asked [`Self::kept_list_is_current`]. Returns
+    /// `false`, and nothing changed, when it cannot be done this way: the caller builds the list.
+    ///
+    /// The list the window's layout pass and its builds keep is the one that is patched
+    /// (`LayoutCache::cached_display_list`): the shown one can have the step of a caret's glide in it.
+    fn patch_texts(&mut self, dom_id: DomId, edited: &BTreeSet<usize>) -> bool {
+        use crate::solver3::display_list::node_patch;
+
+        if !self.display_list_options.patching || self.skip_gpu_sync {
+            return false;
+        }
+        let _p = crate::probe::Probe::span("dl_patch_texts");
+        let _light = azul_core::light::LightScope::enter(
+            self.effective_light(),
+            [self.window_desktop_origin().x, self.window_desktop_origin().y],
+        );
+        let gpu_keys = gpu_cache_for_pass(&self.gpu_state_manager, dom_id, false)
+            .map_or_else(|| GpuValueCache::default().dl_emission_fingerprint(), GpuValueCache::dl_emission_fingerprint);
+        // The list that is kept, when the keys it binds are the ones there are.
+        let solver_cache = if dom_id == DomId::ROOT_ID {
+            Some(&self.layout_cache)
+        } else {
+            self.child_layout_caches.get(&dom_id)
+        };
+        let kept = solver_cache
+            .and_then(|cache| cache.cached_display_list.as_ref())
+            .filter(|cached| cached.2 == gpu_keys)
+            .map(|cached| Arc::clone(&cached.5));
+        let Some(mut list) = kept else {
+            return false;
+        };
+        let patch = self
+            .with_paint_context(dom_id, |ctx, page| {
+                node_patch::plan_texts(
+                    ctx,
+                    &page.result.layout_tree,
+                    &page.result.calculated_positions,
+                    &page.scroll_offsets,
+                    &page.result.scroll_ids,
+                    Some(page.gpu_cache),
+                    page.renderer_resources,
+                    page.id_namespace,
+                    dom_id,
+                    &list,
+                    edited,
+                )
+            })
+            .flatten();
+        let Some(patch) = patch else {
+            return false;
+        };
+
+        // The cache and the window let go of the list for the patch: nobody else's is patched in place.
+        let cached = if dom_id == DomId::ROOT_ID {
+            self.layout_cache.cached_display_list.as_mut()
+        } else {
+            self.child_layout_caches.get_mut(&dom_id).and_then(|cache| cache.cached_display_list.as_mut())
+        };
+        if let Some(cached) = cached {
+            drop(core::mem::take(&mut cached.5));
+        }
+        if let Some(shown) = self.layout_results.get_mut(&dom_id) {
+            if Arc::ptr_eq(&shown.display_list, &list) {
+                drop(core::mem::take(&mut shown.display_list));
+            }
+        }
+        self.layout_cache.display_list_patch_counters.runs_painted_by_patched_builds += patch.painted();
+        node_patch::commit_texts(Arc::make_mut(&mut list), patch);
+        self.show_views_in(dom_id, Arc::make_mut(&mut list));
+        self.layout_cache.record_full_emission();
+        self.frame_report.dl_node_patches = self.frame_report.dl_node_patches.saturating_add(1);
+        self.install_built_list(dom_id, list, gpu_keys);
+        #[cfg(feature = "std")]
+        if self.settings.window.patch_verify && !self.text_edit_manager.tween.is_active() {
+            self.assert_the_list_is_the_whole_one(
+                dom_id,
+                true,
+                &format!("painted the texts of the boxes {edited:?} into the list that was kept"),
+            );
+        }
+        true
+    }
+
+    /// Points each view of a new list of `dom_id` at the document it shows, where it is scrolled to.
+    ///
+    /// `generate_display_list()` always emits placeholders; the placeholder → VirtualView swap used to live ONLY in
+    /// `layout_and_generate_display_list`, so every display-list-only regeneration (caret blink every 500ms,
+    /// ChangeNodeImage from camera/screenshare writebacks, set_css_property, selection drag, …) silently demoted every
+    /// map/video VirtualView back to a placeholder — which composites NOTHING on both backends — until the next FULL
+    /// relayout. The child DOM and its display list still exist in `layout_results`; only the pointer item was being
+    /// lost. Recomputing the offset here is what makes the content follow the wheel without re-invoking the callback.
+    fn show_views_in(&self, dom_id: DomId, list: &mut DisplayList) {
+        use solver3::display_list::DisplayListItem;
+        for (item, host) in list.items.iter_mut().zip(&list.node_mapping) {
+            match item {
+                DisplayListItem::VirtualViewPlaceholder { node_id, bounds, clip_rect } => {
+                    let child = self
+                        .virtual_view_manager
+                        .get_nested_dom_id(dom_id, *node_id)
+                        .filter(|child| self.layout_results.contains_key(child));
+                    if let Some(child_dom_id) = child {
+                        *item = DisplayListItem::VirtualView {
+                            child_dom_id,
+                            bounds: *bounds,
+                            clip_rect: *clip_rect,
+                            content_offset: self.virtual_view_content_offset(dom_id, *node_id),
+                        };
+                    }
+                }
+                // (A list that was patched: the views in it are pointed at theirs already.)
+                DisplayListItem::VirtualView { content_offset, .. } => {
+                    if let Some(host) = *host {
+                        *content_offset = self.virtual_view_content_offset(dom_id, host);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     /// The layout boxes an edit of the inline content of the box `ifc_layout_index` can have repainted: the box, everything
@@ -33617,39 +33856,66 @@ impl LayoutWindow {
         // A caret or selection tween builds its frames at the time of the build: two builds are two times.
         #[cfg(feature = "std")]
         if patched && self.settings.window.patch_verify && !self.text_edit_manager.tween.is_active() {
-            let items_of = |window: &Self| -> Vec<String> {
-                window
-                    .layout_results
-                    .get(&dom_id)
-                    .map_or_default(|result| result.display_list.items.iter().map(|item| format!("{item:?}")).collect())
-            };
-            let patched_items = items_of(self);
-            // The whole list stays installed: it is the reference. The check does not count as a build.
-            let rebuilds = self.frame_report.dl_rebuilds;
-            self.regenerate_display_list_unchecked(dom_id, None);
-            self.frame_report.dl_rebuilds = rebuilds;
-            let whole = items_of(self);
-            let mismatches: Vec<String> = patched_items
-                .iter()
-                .zip(whole.iter())
-                .enumerate()
-                .filter(|(_, (left, right))| left != right)
-                .take(20)
-                .map(|(index, (left, right))| {
-                    let clip = |text: &str| text.chars().take(240).collect::<String>();
-                    format!("#{index}: patched {} | wholesale {}", clip(left), clip(right))
-                })
-                .collect();
-            assert!(
-                patched_items.len() == whole.len() && mismatches.is_empty(),
-                "AZ_PATCH_VERIFY: the display list of an edit, which painted {} boxes and copied the runs of the others, differs from \
-                 the wholesale build of the same layout results (items {} against {}):\n{}",
-                repaint.map_or(0, BTreeSet::len),
-                patched_items.len(),
-                whole.len(),
-                mismatches.join("\n")
+            let painted = repaint.map_or(0, BTreeSet::len);
+            self.assert_the_list_is_the_whole_one(
+                dom_id,
+                false,
+                &format!("painted {painted} boxes and copied the runs of the others"),
             );
         }
+    }
+
+    /// Stops when the list of `dom_id` is not the one a build of the whole page makes from the same layout, with
+    /// `tables` in everything the list says beside each item too. `how`: what the edit did to its list. The whole list stays installed: it is the reference. The check does not count as a build.
+    #[cfg(feature = "std")]
+    fn assert_the_list_is_the_whole_one(&mut self, dom_id: DomId, tables: bool, how: &str) {
+        let items_of = |window: &Self| -> Vec<String> {
+            window.layout_results.get(&dom_id).map_or_default(|result| {
+                let list = &result.display_list;
+                let beside = |i: usize| {
+                    format!(
+                        " of {:?} {:?}, key {:?}, ground {:?}, ink {:?}, selected {:?}",
+                        list.node_mapping.get(i),
+                        list.layout_node_mapping.get(i),
+                        list.color_bindings.get(i),
+                        list.uniform_text_bgs.get(i),
+                        list.text_ink.get(i),
+                        list.text_selection_colors.get(i),
+                    )
+                };
+                let mut items: Vec<String> = (list.items.iter().enumerate())
+                    .map(|(i, item)| format!("{item:?}{}", if tables { beside(i) } else { String::new() }))
+                    .collect();
+                items.push(format!("carets {:?}, fixed {:?}", list.carets, list.fixed_position_item_ranges));
+                items
+            })
+        };
+        let patched = items_of(self);
+        let rebuilds = self.frame_report.dl_rebuilds;
+        self.regenerate_display_list_unchecked(dom_id, None);
+        self.frame_report.dl_rebuilds = rebuilds;
+        let whole = items_of(self);
+        let mismatches: Vec<String> = patched
+            .iter()
+            .zip(whole.iter())
+            .enumerate()
+            .filter(|(_, (left, right))| left != right)
+            .take(20)
+            .map(|(index, (left, right))| {
+                // (From a little before the first difference on.)
+                let same = left.bytes().zip(right.bytes()).take_while(|(a, b)| a == b).count().saturating_sub(60);
+                let clip = |text: &str| text.chars().skip(same).take(240).collect::<String>();
+                format!("#{index}: patched ..{} | wholesale ..{}", clip(left), clip(right))
+            })
+            .collect();
+        assert!(
+            patched.len() == whole.len() && mismatches.is_empty(),
+            "AZ_PATCH_VERIFY: the display list of an edit, which {how}, differs from the wholesale build of the same \
+             layout results (items {} against {}):\n{}",
+            patched.len(),
+            whole.len(),
+            mismatches.join("\n")
+        );
     }
 
     /// The body of [`Self::regenerate_display_list_for_dom`] and [`Self::regenerate_display_list_repainting`]: `repaint`
@@ -33662,10 +33928,7 @@ impl LayoutWindow {
         dom_id: DomId,
         repaint: Option<&BTreeSet<usize>>,
     ) -> bool {
-        use crate::solver3::{
-            display_list::{generate_display_list_impl, PatchState},
-            LayoutContext,
-        };
+        use crate::solver3::display_list::{generate_display_list_impl, PatchState};
 
         self.frame_report.dl_rebuilds = self.frame_report.dl_rebuilds.saturating_add(1);
         // Every FULL display-list regeneration, visible as a phase: during a
@@ -33716,22 +33979,9 @@ impl LayoutWindow {
                 .settle_raised_bars(dom_id, &mut layout_result.layout_tree);
         }
 
-        // Get all the data we need from the layout result
         let Some(layout_result) = self.layout_results.get(&dom_id) else {
             return false;
         };
-
-        let tree = &layout_result.layout_tree;
-        let calculated_positions = &layout_result.calculated_positions;
-        let scroll_ids = &layout_result.scroll_ids;
-        let styled_dom = &layout_result.styled_dom;
-        let viewport = layout_result.viewport;
-        // The canvas of the list made again covers the window of the pass that is running, not the one
-        // the last pass was made for (`Self::window_size_for_canvas`).
-        let window_size = self.window_size_for_canvas();
-
-        // Get scroll offsets from scroll manager
-        let scroll_offsets = self.scroll_manager.get_scroll_states_for_dom(dom_id);
 
         // The CSS `transform` / `opacity` values this list binds, from the
         // styles as they are NOW - exactly what the layout pass does before
@@ -33739,272 +33989,182 @@ impl LayoutWindow {
         // tween frame that changed the key population) reaches the screen
         // through this path, and used to be built against the old matrix.
         if !self.skip_gpu_sync {
+            let tree = &layout_result.layout_tree;
             let size_of = |node: NodeId| -> Option<(f32, f32)> {
                 let idx = *tree.dom_to_layout.get(&node)?.first()?;
                 let size = tree.nodes.get(idx.index())?.used_size?;
                 Some((size.width, size.height))
             };
-            sync_css_gpu_values(&mut self.gpu_state_manager, dom_id, styled_dom, &size_of);
+            sync_css_gpu_values(&mut self.gpu_state_manager, dom_id, &layout_result.styled_dom, &size_of);
         }
 
-        // The GPU cache of this DOM, BORROWED for the build (it was cloned
-        // whole on every display-list regeneration).
-        let empty_gpu_cache = GpuValueCache::default();
         let _ = self.gpu_state_manager.get_or_create_cache(dom_id);
-        let gpu_cache =
-            gpu_cache_for_pass(&self.gpu_state_manager, dom_id, false).unwrap_or(&empty_gpu_cache);
 
-        // Get cursor state for display list generation. A tween in flight
-        // forces the caret solid (blinking is suppressed while animating).
-        // The other seats' carets (9b-ii-a-i-d-ii-a) blink on the primary's
-        // clock while it edits, and are simply shown when there is none.
-        let cursor_is_visible = self.cursor_is_visible_now();
-        let cursor_locations = self.text_edit_manager.build_cursor_locations();
-        let text_selections_map = self.text_edit_manager.build_text_selections_map();
-        let seat_focus_rings = self.seat_focus_rings();
-        // Same fingerprint `layout_document` keys its cache on - computed
-        // BEFORE `cursor_locations` moves into the build below.
-        let dl_input_fp = solver3::dl_input_fingerprint(
-            cursor_is_visible,
-            &cursor_locations,
-            &text_selections_map,
-            self.text_edit_manager.preedit_text.as_deref(),
-            self.text_edit_manager.selection_handles,
-            &seat_focus_rings,
-            styled_dom
-                .get_css_property_cache()
-                .dynamic_context
-                .as_deref(),
-            styled_dom.get_css_property_cache().cascade_epoch,
-        );
-
-        // Build a temporary LayoutContext with all the state we need
-        let mut counter_values = HashMap::new();
-        let mut debug_messages: Option<Vec<LayoutDebugMessage>> = None;
-        let cache_map = std::mem::take(&mut self.layout_cache.cache_map);
-
-        let mut ctx = LayoutContext {
-            reflowed_ifcs: BTreeSet::new(),
-            style_cache: Default::default(),
-            virtual_view_sizes: None,
-            scrollbar_style_cache: core::cell::RefCell::new(HashMap::new()),
-            pass_memo: Default::default(),
-            styled_dom,
-            font_manager: &self.font_manager,
-            text_selections: &text_selections_map,
-            debug_messages: &mut debug_messages,
-            counters: &mut counter_values,
-            viewport_size: viewport.size,
-            canvas_rect: Self::canvas_rect_for_size(
-                dom_id == DomId::ROOT_ID,
-                viewport,
-                window_size,
-            ),
-            fragmentation_context: None,
-            cursor_is_visible,
-            cursor_locations,
-            owner_colors: self.text_edit_manager.owner_colors.clone(),
-            seat_focus_rings,
-            paint_selection_handles: self.text_edit_manager.selection_handles,
-            preedit_text: self.text_edit_manager.preedit_text.clone(),
-            cache_map,
-            image_cache: &self.image_cache,
-            content_overlay: Some(&self.content_overlay),
-            system_style: self.system_style.clone(),
-            get_system_time_fn: azul_core::task::GetSystemTimeCallback {
-                cb: azul_core::task::get_system_time_libstd,
-            },
-        };
-
-        // Generate the new display list from the existing layout tree. The SVG masks the
-        // document's earlier builds drew are lent to this one and taken back after it.
-        *ctx.pass_memo.svg_masks.borrow_mut() = std::mem::take(&mut self.layout_cache.svg_masks);
         // The boxes a change did not repaint keep the run they had in the list before: the tree, the positions and
         // the sizes are the ones that list was built from.
-        let patch = repaint
-            .filter(|_| self.layout_cache.display_list_options.patching)
-            .and_then(|repaint| {
-                let sizes: Vec<Option<LogicalSize>> =
-                    tree.nodes.iter().map(|node| node.used_size).collect();
+        let repaint = repaint.filter(|_| self.layout_cache.display_list_options.patching);
+        let moved_runs = self.layout_cache.display_list_options.moved_runs;
+        let built = self.with_paint_context(dom_id, |ctx, page| {
+            let (tree, positions) = (&page.result.layout_tree, &page.result.calculated_positions);
+            let patch = repaint.and_then(|repaint| {
+                let sizes: Vec<Option<LogicalSize>> = tree.nodes.iter().map(|node| node.used_size).collect();
                 PatchState::build(
-                    &layout_result.display_list,
-                    calculated_positions,
-                    calculated_positions,
+                    &page.result.display_list,
+                    positions,
+                    positions,
                     &sizes,
                     &sizes,
                     repaint,
                     false,
-                    self.layout_cache.display_list_options.moved_runs,
+                    moved_runs,
                 )
             });
-        let patched = patch.is_some();
-        let new_display_list = generate_display_list_impl(
-            &mut ctx,
-            tree,
-            calculated_positions,
-            &scroll_offsets,
-            scroll_ids,
-            Some(gpu_cache),
-            &self.renderer_resources,
-            self.id_namespace,
-            dom_id,
-            patch,
-        );
-        // What a patched build copied and what it painted (`LayoutWindow::display_list_patch_counters`); a build of
-        // the whole list counts nothing.
-        self.layout_cache
-            .display_list_patch_counters
-            .add(&core::mem::take(&mut ctx.pass_memo.patch_counters));
-        // The key population the list binds, taken while the cache is still
-        // borrowed (the tween pass below needs `self` mutably).
-        let gpu_fingerprint = gpu_cache.dl_emission_fingerprint();
-
-        // Restore the cache_map (and the SVG masks) back to layout_cache
-        self.layout_cache.cache_map = std::mem::take(&mut ctx.cache_map);
-        self.layout_cache.svg_masks = ctx.pass_memo.svg_masks.take();
-
-        match new_display_list {
-            Ok(mut display_list) => {
-                // Re-point every VirtualViewPlaceholder at its EXISTING child
-                // DOM. `generate_display_list()` always emits placeholders;
-                // the placeholder → VirtualView swap used to live ONLY in
-                // `layout_and_generate_display_list`, so every
-                // display-list-only regeneration (caret blink every 500ms,
-                // ChangeNodeImage from camera/screenshare writebacks,
-                // set_css_property, selection drag, …) silently demoted every
-                // map/video VirtualView back to a placeholder — which
-                // composites NOTHING on both backends — until the next FULL
-                // relayout. The child DOM and its display list still exist in
-                // `layout_results`; only the pointer item was being lost.
-                for item in &mut display_list.items {
-                    if let solver3::display_list::DisplayListItem::VirtualViewPlaceholder {
-                        node_id: ref placeholder_nid,
-                        bounds: ref placeholder_bounds,
-                        clip_rect: ref placeholder_clip,
-                        ..
-                    } = item
-                    {
-                        if let Some(child_dom_id) = self
-                            .virtual_view_manager
-                            .get_nested_dom_id(dom_id, *placeholder_nid)
-                        {
-                            if self.layout_results.contains_key(&child_dom_id) {
-                                // Display-list-only regeneration — the path a
-                                // plain SCROLL takes. Recomputing the offset
-                                // here is what makes the content follow the
-                                // wheel without re-invoking the callback.
-                                *item = solver3::display_list::DisplayListItem::VirtualView {
-                                    child_dom_id,
-                                    bounds: *placeholder_bounds,
-                                    clip_rect: *placeholder_clip,
-                                    content_offset: self
-                                        .virtual_view_content_offset(dom_id, *placeholder_nid),
-                                };
-                            }
-                        }
-                    }
-                }
-                // Caret / selection tween post-pass. This display-list-only
-                // path is the one the tween driver timer regenerates through
-                // (SetCursorVisibility), so the tween ADVANCES here; the full
-                // relayout path has the twin call before its own store.
-                let mut display_list = Arc::new(display_list);
-                // What the solver's cache keeps (below): the list as it was BUILT. With the
-                // glide patched into it, a pass that is served from that cache took the caret's
-                // place on the way for its target, and the caret stayed there.
-                let built = Arc::clone(&display_list);
-                {
-                    let now = (ExternalSystemCallbacks::rust_internal()
-                        .get_system_time_fn
-                        .cb)();
-                    self.apply_text_tweens(dom_id, &mut display_list, now);
-                }
-                if let Some(layout_result) = self.layout_results.get_mut(&dom_id) {
-                    layout_result.display_list = display_list;
-                }
-                // Another list: what was found in the one before is void.
-                self.dom_generations.bump_list(dom_id);
-                if dom_id == DomId::ROOT_ID {
-                    self.root_display_list_gpu_fingerprint = Some(gpu_fingerprint);
-                }
-                // PAINT dirt staged for this DOM is served: the list was just
-                // built from the styles it describes (`serve_paint_dirt`).
-                self.serve_paint_dirt(dom_id);
-                // Refresh the solver's structural-identity DL cache with the
-                // SAME list, keyed on the fingerprint of the gpu cache this
-                // regeneration consumed. Without this the two DL authorities
-                // diverge: this path writes `layout_results` only, so the next
-                // `layout_document` of the unchanged DOM would hit its cache
-                // and serve the list from BEFORE this regeneration — which is
-                // exactly how a freshly seeded animation lost its reference
-                // frames one frame after gaining them (the runner regenerates
-                // here after `finish_reconciliation` mints the keys, then the
-                // first tick's relayout resurrected the pre-key list).
-                //
-                // Never into the root's slot for another DOM: `self.layout_cache`
-                // is the ROOT's cache (a nested
-                // DOM lays out with a scratch cache swapped in, see
-                // `layout_dom_recursive_with_viewport`). Refreshing it after
-                // regenerating a VirtualView's DOM put THAT DOM's list into the
-                // root's slot, and the next structure-preserving root pass
-                // patched from it: page items spliced into the window's list,
-                // chrome items missing (AzWriter: a flash after a keystroke in
-                // the page, and the corrupt window after a theme switch).
-                //
-                // A VIEW'S DOCUMENT has a solver cache of its own
-                // (`child_layout_caches`), which holds that document's list the
-                // same way and is what its next pass copies runs from. It kept
-                // the list from BEFORE this build: a run copied from it showed
-                // what this build had painted over - a state colour whose key
-                // this build let go came back with the pass (audit A4-23). Each
-                // DOM's own cache takes the list built for that DOM; one that
-                // cannot be keyed is emptied.
-                let solver_cache = if dom_id == DomId::ROOT_ID {
-                    Some(&mut self.layout_cache)
-                } else {
-                    self.child_layout_caches.get_mut(&dom_id)
-                };
-                if let (Some(layout_result), Some(cache)) =
-                    (self.layout_results.get(&dom_id), solver_cache)
-                {
-                    let root_hash = layout_result
-                        .layout_tree
-                        .cold(LayoutNodeId::new(layout_result.layout_tree.root))
-                        .map(|c| c.subtree_hash);
-                    let refreshed = match (cache.cached_display_list.as_mut(), root_hash) {
-                        (Some(cached), Some(h)) => {
-                            *cached = (
-                                h,
-                                cached.1,
-                                gpu_fingerprint,
-                                solver3::scroll_geometry_fingerprint(&scroll_offsets),
-                                dl_input_fp,
-                                built,
-                            );
-                            true
-                        }
-                        (None, _) => true,
-                        (Some(_), None) => false,
-                    };
-                    if !refreshed {
-                        cache.cached_display_list = None;
-                    }
-                }
-                // The repaint `TextEditManager::mark_dirty` asked for has now
-                // been delivered — this is the display-list-only path that
-                // exists FOR caret / selection / preedit updates. Leaving the
-                // flag latched makes every later "is this window idle?" check
-                // answer "no, it owes a repaint" forever. See the twin clear at
-                // the end of `layout_and_generate_display_list`.
-                self.text_edit_manager.display_list_dirty = false;
-                // Incremental a11y update: only push the edited node's
-                // updated value + cursor, not the entire tree.
-                #[cfg(feature = "a11y")]
-                self.update_a11y_tree_incremental();
-            }
-            Err(_e) => {}
+            let patched = patch.is_some();
+            let list = generate_display_list_impl(
+                ctx,
+                tree,
+                positions,
+                &page.scroll_offsets,
+                &page.result.scroll_ids,
+                Some(page.gpu_cache),
+                page.renderer_resources,
+                page.id_namespace,
+                dom_id,
+                patch,
+            );
+            // What a patched build copied and what it painted (`LayoutWindow::display_list_patch_counters`); a
+            // build of the whole list counts nothing.
+            let counted = core::mem::take(&mut ctx.pass_memo.patch_counters);
+            (list, patched, counted, page.gpu_cache.dl_emission_fingerprint())
+        });
+        let Some((list, patched, counted, gpu_keys)) = built else {
+            return false;
+        };
+        self.layout_cache.display_list_patch_counters.add(&counted);
+        if let Ok(mut list) = list {
+            self.show_views_in(dom_id, &mut list);
+            self.install_built_list(dom_id, Arc::new(list), gpu_keys);
         }
         patched
+    }
+
+    /// Installs a new list of `dom_id`, made outside a layout pass, everywhere the list of the document is kept.
+    /// `gpu_keys`: the fingerprint of the keys it binds.
+    ///
+    /// This display-list-only path is the one the tween driver timer regenerates through (`SetCursorVisibility`), so a
+    /// caret or selection tween ADVANCES here; the full relayout path has the twin call before its own store.
+    fn install_built_list(&mut self, dom_id: DomId, mut display_list: Arc<DisplayList>, gpu_keys: u64) {
+        // What the solver's cache keeps (below): the list as it was BUILT. With the
+        // glide patched into it, a pass that is served from that cache took the caret's
+        // place on the way for its target, and the caret stayed there.
+        let built = Arc::clone(&display_list);
+        {
+            let now = (ExternalSystemCallbacks::rust_internal()
+                .get_system_time_fn
+                .cb)();
+            self.apply_text_tweens(dom_id, &mut display_list, now);
+        }
+        if let Some(layout_result) = self.layout_results.get_mut(&dom_id) {
+            layout_result.display_list = display_list;
+        }
+        // Another list: what was found in the one before is void.
+        self.dom_generations.bump_list(dom_id);
+        if dom_id == DomId::ROOT_ID {
+            self.root_display_list_gpu_fingerprint = Some(gpu_keys);
+        }
+        // PAINT dirt staged for this DOM is served: the list was just
+        // built from the styles it describes (`serve_paint_dirt`).
+        self.serve_paint_dirt(dom_id);
+        // Refresh the solver's structural-identity DL cache with the
+        // SAME list, keyed on the fingerprint of the gpu cache this
+        // regeneration consumed. Without this the two DL authorities
+        // diverge: this path writes `layout_results` only, so the next
+        // `layout_document` of the unchanged DOM would hit its cache
+        // and serve the list from BEFORE this regeneration — which is
+        // exactly how a freshly seeded animation lost its reference
+        // frames one frame after gaining them (the runner regenerates
+        // here after `finish_reconciliation` mints the keys, then the
+        // first tick's relayout resurrected the pre-key list).
+        //
+        // Never into the root's slot for another DOM: `self.layout_cache`
+        // is the ROOT's cache (a nested
+        // DOM lays out with a scratch cache swapped in, see
+        // `layout_dom_recursive_with_viewport`). Refreshing it after
+        // regenerating a VirtualView's DOM put THAT DOM's list into the
+        // root's slot, and the next structure-preserving root pass
+        // patched from it: page items spliced into the window's list,
+        // chrome items missing (AzWriter: a flash after a keystroke in
+        // the page, and the corrupt window after a theme switch).
+        //
+        // A VIEW'S DOCUMENT has a solver cache of its own
+        // (`child_layout_caches`), which holds that document's list the
+        // same way and is what its next pass copies runs from. It kept
+        // the list from BEFORE this build: a run copied from it showed
+        // what this build had painted over - a state colour whose key
+        // this build let go came back with the pass (audit A4-23). Each
+        // DOM's own cache takes the list built for that DOM; one that
+        // cannot be keyed is emptied.
+        let inputs = self.list_inputs_fingerprint(dom_id);
+        let scroll_geometry =
+            solver3::scroll_geometry_fingerprint(&self.scroll_manager.get_scroll_states_for_dom(dom_id));
+        let solver_cache = if dom_id == DomId::ROOT_ID {
+            Some(&mut self.layout_cache)
+        } else {
+            self.child_layout_caches.get_mut(&dom_id)
+        };
+        if let (Some(layout_result), Some(cache)) =
+            (self.layout_results.get(&dom_id), solver_cache)
+        {
+            let root_hash = layout_result
+                .layout_tree
+                .cold(LayoutNodeId::new(layout_result.layout_tree.root))
+                .map(|c| c.subtree_hash);
+            let refreshed = match (cache.cached_display_list.as_mut(), root_hash) {
+                (Some(cached), Some(h)) => {
+                    *cached = (
+                        h,
+                        cached.1,
+                        gpu_keys,
+                        scroll_geometry,
+                        inputs,
+                        built,
+                    );
+                    true
+                }
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+            if !refreshed {
+                cache.cached_display_list = None;
+            }
+        }
+        // The repaint `TextEditManager::mark_dirty` asked for has now
+        // been delivered — this is the display-list-only path that
+        // exists FOR caret / selection / preedit updates. Leaving the
+        // flag latched makes every later "is this window idle?" check
+        // answer "no, it owes a repaint" forever. See the twin clear at
+        // the end of `layout_and_generate_display_list`.
+        self.text_edit_manager.display_list_dirty = false;
+        self.note_list_look(dom_id);
+        // Incremental a11y update: only push the edited node's
+        // updated value + cursor, not the entire tree.
+        #[cfg(feature = "a11y")]
+        self.update_a11y_tree_incremental();
+    }
+
+    /// The key a list of `dom_id` built now is kept under (`solver3::dl_input_fingerprint`), beside the layout.
+    fn list_inputs_fingerprint(&self, dom_id: DomId) -> u64 {
+        let styles = self.layout_results.get(&dom_id).map(|result| result.styled_dom.get_css_property_cache());
+        solver3::dl_input_fingerprint(
+            self.cursor_is_visible_now(),
+            &self.text_edit_manager.build_cursor_locations(),
+            &self.text_edit_manager.build_text_selections_map(),
+            self.text_edit_manager.preedit_text.as_deref(),
+            self.text_edit_manager.selection_handles,
+            &self.seat_focus_rings(),
+            styles.and_then(|styles| styles.dynamic_context.as_deref()),
+            styles.map_or(0, |styles| styles.cascade_epoch),
+        )
     }
 
     /// The content-box width a fresh layout gives the box of the inline
@@ -34777,7 +34937,7 @@ impl LayoutWindow {
             self.text_edit_manager.display_list_dirty = list_dirty_before;
         }
         for dom_id in owed {
-            self.regenerate_display_list_for_dom(dom_id);
+            self.repaint_carets(dom_id);
         }
         affected
     }
@@ -35396,7 +35556,7 @@ impl LayoutWindow {
                             return None;
                         }
                         self.text_edit_manager.mark_dirty();
-                        self.regenerate_display_list_for_dom(dom_id);
+                        self.repaint_carets(dom_id);
                         return Some(vec![dom_node_id]);
                     }
                 }
@@ -35440,7 +35600,7 @@ impl LayoutWindow {
         }
 
         self.text_edit_manager.mark_dirty();
-        self.regenerate_display_list_for_dom(dom_id);
+        self.repaint_carets(dom_id);
         Some(vec![dom_node_id])
     }
 
@@ -35997,7 +36157,7 @@ impl LayoutWindow {
         // No legacy cursor manager sync needed -- multi_cursor is the source of truth
 
         self.update_text_cache_after_edit(dom_id, node_id, new_content);
-        self.regenerate_display_list_for_dom(dom_id);
+        self.repaint_carets(dom_id);
 
         Some(vec![target])
     }
