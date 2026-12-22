@@ -15619,16 +15619,12 @@ fn fp_text_edit(m: &azul_layout::managers::text_edit::TextEditManager) -> Manage
             )
         }
     };
-    if m.preedit_text.is_some() {
-        population += 1;
-    }
+    population += m.compositions.len();
     ManagerFingerprint::new(
         population,
         format!(
-            "cursor={cursor} preedit={:?}({},{}) blink={} dirty={}",
-            m.preedit_text.as_deref().unwrap_or(""),
-            m.preedit_cursor_begin,
-            m.preedit_cursor_end,
+            "cursor={cursor} preedit={:?} blink={} dirty={}",
+            m.compositions,
             m.blink.blink_timer_active,
             m.display_list_dirty
         ),

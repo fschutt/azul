@@ -10454,8 +10454,7 @@ pub trait PlatformWindow {
             w.media_player_manager.clear_pending_event();
             // Drain one-shot pending events from scroll, composition, and device providers.
             w.scroll_manager.pending_scroll_phase.clear();
-            let _ = w.text_edit_manager.take_pending_composition();
-            let _ = w.text_edit_manager.take_pending_seat_compositions();
+            let _ = w.text_edit_manager.take_composition_steps();
             let _ = w.device_event_manager.take_pending();
             let _ = w.device_event_manager.take_pending_session();
             let _ = w.device_event_manager.take_raw_motion();

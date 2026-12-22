@@ -10,7 +10,7 @@
 //! step to get wrong, because the preedit is never applied to the document in
 //! the first place:
 //!
-//! - the composition lives in `TextEditManager::preedit_text` and in
+//! - the composition lives in `TextEditManager::compositions` and in
 //!   `LayoutWindow::preedit_shaped_node`, and reaches the screen only through `reshape_text_node`,
 //!   which touches the layout and not the store;
 //! - `ContentOverlay::set_text` — the ONE writer of the optimistic text store — has exactly one
