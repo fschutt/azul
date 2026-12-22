@@ -468,12 +468,12 @@ check(f"make {tool['version']}-r3" in run("--dry-run", str(pub_dir), env={"AZCI_
 # a tool that needs an engine: its target says so, and it is proven with the pinned one
 def with_engine(pin):
     (WORK / "tools-engine.json").write_text(json.dumps({"tools": [
-        {"name": "make", "version": tool["version"], "get": "build", "needs_engine": "7.6.0-p64"},
+        {"name": "make", "version": tool["version"], "get": "build", "revision": 2, "needs_engine": "7.6.0-p64"},
         {"name": "wasmer", "version": "7.6.0", "patches": [], "engines": {"x86_64-unknown-linux-gnu": {"sha384": pin}}}]}))
     (pub_dir / "ingest.json").write_text(json.dumps({"tools": [tool]}))
     return result("--dry-run", str(pub_dir), env={"AZCI_POLICY": str(identity), "AZCI_TOOLS_JSON": str(WORK / "tools-engine.json")})
 code, said = with_engine("aa")
-check(code == 0 and "wasm32-wasix-e64" in said, "a tool that needs an engine is stored for that engine")
+check(code == 0 and "4.4.2-r2" in said and "wasm32-wasix-e64" in said, "a tool that needs an engine is stored for that engine")
 code, said = with_engine("bb")
 check(code != 0 and "another engine than the pinned one" in said, "a tool that was proven with another engine is refused")
 

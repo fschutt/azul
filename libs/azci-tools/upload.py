@@ -512,9 +512,10 @@ def patch_set_of(spec):
 def target_of(t):
     """The target of a tool in the store: that of the machine for a native program, else the guest. A row that says "needs_engine" (7.6.0-p64) was proven
     with that engine and needs it: wasm32-wasix-e64. An azci with an older engine does not know such a target and goes on with the build it has."""
-    if t.get("target"):
+    if t.get("target", TARGET) != TARGET:
         return t["target"]
-    row = next((p for p in tools_spec()["tools"] if p["name"] == t["name"] and p.get("version") == t.get("version")), {})
+    same = lambda p: p["name"] == t["name"] and t.get("version") in (p.get("version"), f"{p.get('version')}-r{p.get('revision')}")
+    row = next(filter(same, tools_spec()["tools"]), {})
     return f"{TARGET}-e{row['needs_engine'].rsplit('-p', 1)[1]}" if row.get("needs_engine") else TARGET
 
 
