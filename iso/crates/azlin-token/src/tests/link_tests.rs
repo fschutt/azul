@@ -6,7 +6,7 @@ use serde_json::{json, Value as J};
 use super::*;
 use crate::drives::pending_tests::{body_of, call, T};
 use crate::races_sqlite_tests::{master, paid_drive};
-use crate::sqlite_db::Sqlite;
+use crate::sqlite_db::{seed_second_drive, Sqlite};
 use crate::tests::ready;
 
 const DAY: i64 = 86_400;
@@ -213,6 +213,7 @@ fn a_ticket_is_made_for_a_key_that_only_reads_and_not_past_its_end() {
         assert_eq!(r.status, status, "{what}: {}", body_of(&r));
     }
     // A key of another drive is none of this one.
+    seed_second_drive(&db, "active", T + 30 * DAY, T);
     db.exec(&format!("update access_keys set bucket = 'd-y' where id = '{reads}'"));
     assert_eq!(ask(&svc, good.clone()).status, 404);
     let mut nobody = call("POST", "/v1/drives/d_x/links", &good.to_string());

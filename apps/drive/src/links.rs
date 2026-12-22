@@ -62,12 +62,14 @@ use crate::{
 
 /// How long a link works, as the dialog offers it: the words and the seconds. A year is what a key lasts.
 const ENDS: [(&str, u64); 5] = [
-    ("azdrive-weblink-week", 7 * 86_400),
-    ("azdrive-weblink-day", 86_400),
     ("azdrive-weblink-hour", 3_600),
+    ("azdrive-weblink-day", 86_400),
+    ("azdrive-weblink-week", 7 * 86_400),
     ("azdrive-weblink-month", 30 * 86_400),
     ("azdrive-weblink-year", 365 * 86_400),
 ];
+/// The one of a new form: seven days.
+const PRESET: usize = 2;
 /// How long the storage may take until it knows a new key.
 const KEY_WAIT: Duration = Duration::from_secs(40);
 const KEY_PAUSE: Duration = Duration::from_secs(2);
@@ -77,7 +79,6 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 // ==== The dialog ====
 
 /// The form for a new link.
-#[derive(Default)]
 pub(crate) struct Form {
     paths: Vec<String>,
     /// What the title calls them: the name of the one item.
@@ -87,6 +88,12 @@ pub(crate) struct Form {
     password: Zeroizing<String>,
     /// The link, once it is made.
     made: Option<MyLink>,
+}
+
+impl Default for Form {
+    fn default() -> Form {
+        Form { paths: Vec::new(), name: None, ends: PRESET, password: Zeroizing::default(), made: None }
+    }
 }
 
 pub(crate) enum View {
