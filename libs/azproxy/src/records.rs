@@ -19,8 +19,8 @@
 //! This module only reads, writes and checks the text. What a proxy does with a record is in [`crate::control`].
 //!
 //! The kinds are `page` (the state of a site: `live` is the mode auto, `staged` the mode staged, `removed` takes the site
-//! away), `proxy` (the settings), `rollout` (the share of the visitors that gets a new version) and `preview` (the browsers
-//! that may see a version before it is live).
+//! away), `proxy` (the settings), `rollout` (the share of the visitors that gets a new version), `preview` (the browsers
+//! that may see a version before it is live), `pin` (a site that stays in memory) and `client` (what the browsers that keep a site are told).
 //!
 //! What is not here yet: sealing a record to the key of the proxy (a public link would show ciphertext only), the
 //! kind `keys` (a new owner key signed by the old one), and the page state `paused`.
@@ -38,7 +38,10 @@ use azul_crypto::{
 };
 use zeroize::Zeroizing;
 
-use crate::plan::{HASH_BYTES, MAX_GRANTS, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS};
+use crate::{
+    plan::{HASH_BYTES, MAX_GRANTS, MAX_GRANT_SECONDS, MIN_GRANT_SECONDS},
+    webclient::switch::Switch,
+};
 
 /// The first line of a bundle.
 pub const BUNDLE_HEADER: &str = "azproxy-records 1";
@@ -146,6 +149,8 @@ pub enum Body {
     Preview { host: String, grants: Vec<PreviewGrant> },
     /// Whether a site is pinned in memory (static index and body buffers kept hot and exempt from eviction).
     Pin { host: String, pinned: bool },
+    /// What the browsers that keep a site are told ([`crate::webclient::switch`]).
+    Client { host: String, switch: Switch },
 }
 
 /// One browser that may see one version: the hash of its token (never the token) and the time the grant ends.
@@ -181,10 +186,11 @@ impl Record {
             Body::Rollout { .. } => "rollout",
             Body::Preview { .. } => "preview",
             Body::Pin { .. } => "pin",
+            Body::Client { .. } => "client",
         }
     }
 
-    /// What the counter of this record counts by: `proxy`, `page:HOST`, `rollout:HOST`, `preview:HOST` or `pin:HOST`. Two sites have two
+    /// What the counter of this record counts by: `proxy`, `page:HOST`, `rollout:HOST`, `preview:HOST`, `pin:HOST` or `client:HOST`. Two sites have two
     /// counters, so a bundle that has a record for each of them is taken whole.
     #[must_use]
     pub fn counter(&self) -> String {
@@ -194,6 +200,7 @@ impl Record {
             Body::Rollout { host, .. } => format!("rollout:{host}"),
             Body::Preview { host, .. } => format!("preview:{host}"),
             Body::Pin { host, .. } => format!("pin:{host}"),
+            Body::Client { host, .. } => format!("client:{host}"),
         }
     }
 
@@ -232,6 +239,10 @@ impl Record {
             Body::Pin { host, pinned } => {
                 members.push(("host".to_string(), Json::Str(host.clone())));
                 members.push(("pinned".to_string(), Json::Bool(*pinned)));
+            }
+            Body::Client { host, switch } => {
+                members.push(("host".to_string(), Json::Str(host.clone())));
+                members.push(("switch".to_string(), Json::Str(switch.word().to_string())));
             }
         }
         json::to_text(&Json::Obj(members))
@@ -346,7 +357,12 @@ impl Record {
                 let pinned = value.get("pinned").and_then(Json::as_bool).ok_or_else(|| Refusal::malformed("the record has no boolean \"pinned\""))?;
                 Body::Pin { host, pinned }
             }
-            other => return Err(Refusal::new("record-unsupported", format!("a record of kind {other:?}: this program reads page, proxy, rollout, preview and pin"))),
+            "client" => {
+                let host = host_of(text("host")?)?;
+                let switch = Switch::of_word(text("switch")?).ok_or_else(|| Refusal::malformed("the switch of a client record is on, reload or off"))?;
+                Body::Client { host, switch }
+            }
+            other => return Err(Refusal::new("record-unsupported", format!("a record of kind {other:?}: this program reads page, proxy, rollout, preview, pin and client"))),
         };
         let known: &[&str] = match body {
             Body::Page { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "state"],
@@ -354,6 +370,7 @@ impl Record {
             Body::Rollout { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "new", "old", "percent"],
             Body::Preview { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "grants"],
             Body::Pin { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "pinned"],
+            Body::Client { .. } => &["v", "kind", "proxy", "seq", "issued", "until", "host", "switch"],
         };
         if let Some((name, _)) = members.iter().find(|(name, _)| !known.contains(&name.as_str())) {
             return Err(Refusal::malformed(format!("the record has a member {name:?} that its kind does not have")));
