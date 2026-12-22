@@ -793,14 +793,13 @@ pub enum CallbackChange {
         caret_at_end: bool,
     },
     /// A widget rebuilt its editing host's blocks (`Update::RefreshDom`) and
-    /// wants the caret at the end of `bytes` in the text of the block with the
-    /// DOM id `block`, and what is between them selected, once the rebuild is
-    /// laid out
+    /// wants the caret at `caret`, and what lies between `anchor` and it
+    /// selected, once the rebuild is laid out
     /// (`LayoutWindow::place_caret_after_rebuild`).
     PlaceCaretAfterRebuild {
         dom: DomId,
-        block: AzString,
-        bytes: core::ops::Range<u32>,
+        anchor: crate::left_editing::BlockPlace,
+        caret: crate::left_editing::BlockPlace,
     },
 
     // Cursor Movement Operations
@@ -4356,19 +4355,20 @@ impl CallbackInfo {
         self.push_change(CallbackChange::ResetEditorContent { host, caret_at_end });
     }
 
-    /// Place the caret at the end of `bytes` in the text of the block with the
-    /// DOM id `block` (and select what is between them), once the DOM the callback asks for (`Update::RefreshDom`) is
-    /// laid out: a block that changes KIND (a list item becoming a paragraph)
+    /// Place the caret at `caret` (and select what lies between `anchor` and
+    /// it, over several blocks when they are in two), once the DOM the callback
+    /// asks for (`Update::RefreshDom`) is laid out: a block that changes KIND
+    /// (a list item becoming a paragraph)
     /// is a new node, and the caret that was on the old one goes with it. By
     /// its id, because the block may stand in another host then (the next page
     /// of a paged editor); a block that is not there leaves the caret alone.
     pub(crate) fn place_caret_after_rebuild(
         &mut self,
         dom: DomId,
-        block: AzString,
-        bytes: core::ops::Range<u32>,
+        anchor: crate::left_editing::BlockPlace,
+        caret: crate::left_editing::BlockPlace,
     ) {
-        self.push_change(CallbackChange::PlaceCaretAfterRebuild { dom, block, bytes });
+        self.push_change(CallbackChange::PlaceCaretAfterRebuild { dom, anchor, caret });
     }
 
     // === Multi-Cursor Operations ===
@@ -8559,7 +8559,9 @@ impl CallbackInfo {
     pub fn inspect_copy_changeset(&self, target: DomNodeId) -> Option<ClipboardContent> {
         let layout_window = self.get_layout_window();
         let dom_id = &target.dom;
-        layout_window.get_selected_content_for_clipboard(dom_id)
+        layout_window
+            .get_selected_content_for_clipboard(dom_id)
+            .or_else(|| layout_window.left_selection_for_clipboard(target))
     }
 
     /// Returns the clipboard content that would be cut from `target`'s active selection.

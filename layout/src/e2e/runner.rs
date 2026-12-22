@@ -2076,9 +2076,6 @@ impl Runner {
         let mut result = ProcessEventResult::DoNothing;
         let edited = self.layout_window.take_text_edit_notifications();
         let changed = self.layout_window.take_text_changed_notifications();
-        if edited.is_empty() && changed.is_empty() {
-            return result;
-        }
         let now = self.now();
         for (event_type, targets) in [
             (EventType::Input, edited),
@@ -2100,6 +2097,13 @@ impl Runner {
                 })
                 .collect();
             let (dispatch_result, update, _, _) = self.dispatch_events_propagated(&events);
+            result = result.max(dispatch_result);
+            if matches!(update, Update::RefreshDom | Update::RefreshDomAllWindows) {
+                result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
+            }
+        }
+        if let Some(edit) = self.layout_window.take_document_edit_notification(now) {
+            let (dispatch_result, update, _, _) = self.dispatch_events_propagated(&[edit]);
             result = result.max(dispatch_result);
             if matches!(update, Update::RefreshDom | Update::RefreshDomAllWindows) {
                 result = result.max(ProcessEventResult::ShouldRegenerateDomCurrentWindow);
@@ -3261,8 +3265,8 @@ impl Runner {
                     .reset_editor_content(*host, *caret_at_end);
                 ProcessEventResult::ShouldRegenerateDomCurrentWindow
             }
-            CallbackChange::PlaceCaretAfterRebuild { dom, block, bytes } => {
-                self.layout_window.place_caret_after_rebuild(*dom, block.clone(), bytes.clone());
+            CallbackChange::PlaceCaretAfterRebuild { dom, anchor, caret } => {
+                self.layout_window.place_caret_after_rebuild(*dom, anchor.clone(), caret.clone());
                 ProcessEventResult::DoNothing
             }
 
@@ -4853,6 +4857,9 @@ impl Runner {
                 }
                 if !is_primary {
                     return (self.set_seat_focus(seat, None), false);
+                }
+                if self.layout_window.escape_in_a_text() {
+                    return (ProcessEventResult::ShouldUpdateDisplayListCurrentWindow, false);
                 }
                 (self.set_focus(None, focused, false), true)
             }

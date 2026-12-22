@@ -1,0 +1,174 @@
+//! A person who types fast, writes over several lines, undoes and redoes, cuts and copies by a button: what
+//! the page shows is what the app has, at once, and the caret is where the next letter belongs.
+//!
+//! The app heard of a split, a merge or a text written over several lines with the next key only: letters
+//! typed until then went into the old text, and after an input method's commit it heard nothing.
+
+use azul_core::window::VirtualKeyCode;
+use azul_layout::widgets::rich_text::{RichBlock, RichBlockKind, RichFormat};
+
+use super::{an_editor_keeps_its_caret_when_a_block_changes_its_kind::Editor, *};
+
+const BULLETS: usize = 0;
+const BOLD: usize = 4;
+const ITALIC: usize = 5;
+const UNDO: usize = 6;
+const REDO: usize = 7;
+const COPY: usize = 8;
+const CUT: usize = 9;
+
+fn lines(texts: &[&str]) -> Vec<RichBlock> {
+    texts.iter().map(|text| RichBlock::paragraph(*text)).collect()
+}
+
+impl Editor {
+    fn texts(&self) -> Vec<String> {
+        self.heard().into_iter().map(|(_, text)| text).collect()
+    }
+
+    /// The key goes down, and nothing else happens before what comes next.
+    fn key_down(mut self, key: VirtualKeyCode) -> Self {
+        step(&mut self.window, HeadlessEvent::KeyDown { virtual_keycode: key });
+        self
+    }
+
+    fn key_up(mut self, key: VirtualKeyCode) -> Self {
+        step(&mut self.window, HeadlessEvent::KeyUp { virtual_keycode: key });
+        self
+    }
+
+    /// A shortcut with the platform's command key.
+    fn command(self, key: VirtualKeyCode) -> Self {
+        let held = if cfg!(target_os = "macos") { VirtualKeyCode::LWin } else { VirtualKeyCode::LControl };
+        let mut editor = self.key_down(held).key_down(key).key_up(key).key_up(held);
+        editor.settle();
+        editor
+    }
+
+    fn copied(&self) -> Option<String> {
+        let lw = self.window.common.layout_window.as_ref().expect("laid out");
+        lw.clipboard_manager.get_copy_content().map(|content| content.plain_text.as_str().to_string())
+    }
+}
+
+/// Everything is selected and written over, over two lines: the letter is all there is, in the page and in
+/// the app. The page went blank and the app kept the old lines.
+#[test]
+fn a_letter_typed_over_several_lines_takes_their_place() {
+    for text in ["x", "x\u{4f60}"] {
+        let editor = Editor::open(lines(&["one", "two"]), 1, 0, 3).command(VirtualKeyCode::A).typed(text);
+        assert_eq!(editor.texts(), [text]);
+        assert_eq!(editor.typed("y").texts(), [format!("{text}y")], "and typing goes on behind it");
+    }
+}
+
+/// The same before the window draws again: a fast typist.
+#[test]
+fn letters_typed_over_several_lines_keep_their_order() {
+    let editor = Editor::open(lines(&["one", "two", "three"]), 0, 0, 0).command(VirtualKeyCode::A);
+    assert_eq!(editor.typed_ahead(&["a", "b", "c"]).texts(), ["abc"]);
+}
+
+/// Return, and the next letter while Return is still held down: it stands in the new line.
+#[test]
+fn a_letter_typed_before_return_is_let_go_stands_in_the_new_line() {
+    let editor = Editor::open(lines(&["One"]), 0, 0, 3).key_down(VirtualKeyCode::Return);
+    let editor = editor.typed_ahead(&["t", "w", "o"]).key_up(VirtualKeyCode::Return);
+    assert_eq!(editor.texts(), ["One", "two"]);
+}
+
+/// Backspace at the start of a line joins it to the one above, and the next letter stands at the seam.
+#[test]
+fn a_letter_typed_right_after_two_lines_were_joined_stands_at_the_seam() {
+    let editor = Editor::open(lines(&["One", "two"]), 1, 0, 0).key_down(VirtualKeyCode::Back);
+    let editor = editor.typed_ahead(&["-"]).key_up(VirtualKeyCode::Back);
+    assert_eq!(editor.texts(), ["One-two"]);
+}
+
+/// Undo and Redo leave the caret where the text changed, not at the end of the document.
+#[test]
+fn undo_and_redo_leave_the_caret_where_the_text_changed() {
+    for by_button in [true, false] {
+        let undo = |editor: Editor| if by_button { editor.clicked(UNDO) } else { editor.command(VirtualKeyCode::Z) };
+        let redo = |editor: Editor| if by_button { editor.clicked(REDO) } else { editor.command(VirtualKeyCode::Y) };
+        let editor = Editor::open(lines(&["One", "Two", "Three"]), 0, 0, 3).typed("abc");
+        let editor = undo(editor);
+        assert_eq!(editor.texts(), ["One", "Two", "Three"], "button: {by_button}");
+        let editor = redo(editor);
+        assert_eq!(editor.texts(), ["Oneabc", "Two", "Three"], "button: {by_button}");
+        assert_eq!(editor.typed("X").texts(), ["OneabcX", "Two", "Three"], "button: {by_button}");
+        // A line that was split comes together again, and the caret stands at the seam.
+        let editor = undo(Editor::open(lines(&["One", "Two"]), 0, 0, 1).pressed(VirtualKeyCode::Return));
+        assert_eq!(editor.typed("X").texts(), ["OXne", "Two"], "button: {by_button}");
+    }
+}
+
+/// Typing at another place is a step of its own: the undo takes back what was typed last, not all of it.
+#[test]
+fn what_is_typed_at_another_place_is_undone_by_itself() {
+    let editor = Editor::open(lines(&["One"]), 0, 0, 3).typed(" two").pressed(VirtualKeyCode::Home).typed("X");
+    assert_eq!(editor.texts(), ["XOne two"], "premise");
+    let editor = editor.clicked(UNDO);
+    assert_eq!(editor.texts(), ["One two"]);
+    assert_eq!(editor.clicked(UNDO).texts(), ["One"]);
+}
+
+/// A mark that made a list comes back as it was typed.
+#[test]
+fn an_undo_after_a_mark_gives_the_mark_back() {
+    let editor = Editor::open(lines(&[""]), 0, 0, 0).typed("- ").clicked(UNDO);
+    assert_eq!(editor.heard(), [(RichBlockKind::Paragraph, "- ".to_string())]);
+    assert_eq!(editor.typed("a").texts(), ["- a"], "and stays one while typing goes on");
+}
+
+/// What is selected over several lines stays so when a button was pressed: the next one is for all of it.
+#[test]
+fn two_buttons_after_each_other_change_every_selected_line() {
+    let editor = Editor::open(lines(&["One", "", "Three", "Four"]), 0, 0, 1);
+    let mut editor = editor.key_down(VirtualKeyCode::LShift);
+    for _ in 0..3 {
+        editor = editor.key_down(VirtualKeyCode::Down).key_up(VirtualKeyCode::Down);
+        if editor.selected().len() == 3 {
+            break;
+        }
+    }
+    let editor = editor.key_up(VirtualKeyCode::LShift);
+    assert_eq!(editor.selected().len(), 3, "premise: three lines, {:?}", editor.selected());
+    let editor = editor.clicked(BOLD).clicked(ITALIC).clicked(BULLETS);
+    let kinds: Vec<RichBlockKind> = editor.heard().into_iter().map(|(kind, _)| kind).collect();
+    let bullet = RichBlockKind::Bullet(0);
+    assert_eq!(kinds, [bullet.clone(), bullet.clone(), bullet, RichBlockKind::Paragraph]);
+    assert!(editor.has(0, 1, 3, RichFormat::Bold) && editor.has(0, 1, 3, RichFormat::Italic), "both");
+    assert!(!editor.has(0, 0, 1, RichFormat::Bold), "the letter in front of it stays plain");
+}
+
+/// Copy and Cut by a button take what was selected, in one line and over several.
+#[test]
+fn a_button_copies_and_cuts_what_was_selected() {
+    let editor = Editor::open(lines(&["One two"]), 0, 0, 0).select(4, 7).clicked(COPY);
+    assert_eq!(editor.copied().as_deref(), Some("two"));
+    assert_eq!(editor.texts(), ["One two"]);
+    let editor = editor.clicked(CUT);
+    assert_eq!((editor.copied().as_deref(), editor.texts()), (Some("two"), vec!["One ".to_string()]));
+    assert_eq!(editor.typed("X").texts(), ["One X"]);
+
+    let editor = Editor::open(lines(&["One", "Two"]), 0, 0, 0).command(VirtualKeyCode::A).clicked(CUT);
+    assert_eq!((editor.copied().as_deref(), editor.texts()), (Some("One\nTwo"), vec![String::new()]));
+    assert_eq!(editor.typed("X").clicked(UNDO).clicked(UNDO).texts(), ["One", "Two"], "and Undo brings it back");
+}
+
+/// Escape drops the selection; the keyboard stays in the text. After it Tab leaves a list, which moves its
+/// item otherwise.
+#[test]
+fn escape_keeps_the_keyboard_in_the_text() {
+    let editor = Editor::open(lines(&["One two"]), 0, 0, 0).select(4, 7).pressed(VirtualKeyCode::Escape);
+    assert!(editor.selected().is_empty());
+    assert_eq!(editor.typed("X").texts(), ["One twoX"]);
+
+    let item = || Editor::open(vec![RichBlock::text(RichBlockKind::Bullet(0), "milk")], 0, 0, 4);
+    assert_eq!(item().pressed(VirtualKeyCode::Tab).heard()[0].0, RichBlockKind::Bullet(1), "premise");
+    let editor = item().pressed(VirtualKeyCode::Escape).pressed(VirtualKeyCode::Tab);
+    assert_eq!(editor.heard()[0].0, RichBlockKind::Bullet(0));
+    let lw = editor.window.common.layout_window.as_ref().expect("laid out");
+    assert!(!lw.focus_is_editable(), "Tab went on to the next control");
+}

@@ -75,6 +75,7 @@ use rust_fontconfig::FcFontCache;
 use crate::icu::IcuLocalizerHandle;
 use crate::{
     callbacks::{Callback, ExternalSystemCallbacks, MenuCallback},
+    left_editing::BlockPlace,
     managers::{
         gpu_state::GpuStateManager, scroll_state::ScrollManager, selection::ClipboardExtract,
         virtual_view::VirtualViewManager,
@@ -3131,9 +3132,9 @@ pub struct LayoutWindow {
     /// generation (resolved + cleared at the tail of
     /// `layout_and_generate_display_list`).
     pending_caret_restore: Option<crate::managers::changeset::EditResumePoint>,
-    /// The caret a widget asked for in a page it is about to build: a block, by its DOM id, and
-    /// the byte of its text ([`Self::place_caret_after_rebuild`]).
-    pending_block_caret: Option<(DomId, AzString, core::ops::Range<u32>)>,
+    /// The caret a widget asked for in a page it is about to build, with the other end of what is selected
+    /// ([`Self::place_caret_after_rebuild`]).
+    pending_block_caret: Option<(DomId, BlockPlace, BlockPlace)>,
     /// The caret and the selection of the editor the focus went away from ([`crate::left_editing`]).
     pub(crate) left_editing: Option<crate::left_editing::LeftEditing>,
     /// An editor whose content the app replaced from code
@@ -6016,6 +6017,22 @@ impl LayoutWindow {
         }
     }
 
+    /// The pending structural edit as the event that tells the app of it, once: at the end of the pass that
+    /// recorded it. An edit that waited for the next pass was heard when the key was let go, or never (a text an
+    /// input method commits has no next pass), and what was typed in between went into the old text.
+    pub fn take_document_edit_notification(
+        &mut self,
+        now: Instant,
+    ) -> Option<azul_core::events::SyntheticEvent> {
+        use azul_core::events::EventProvider;
+
+        let told = self.document_edit_event_provider().get_pending_events(now).pop();
+        if told.is_some() {
+            self.mark_document_edit_notified();
+        }
+        told
+    }
+
     /// Record that the pending edit's `DocumentEdit` notification was
     /// delivered this pass. From here on, an app re-render WITHOUT an ack is
     /// a rejection: `layout_and_generate_display_list` drops the edit
@@ -8370,8 +8387,8 @@ impl LayoutWindow {
     /// emitted with the old caret and has to be rebuilt. A request whose
     /// host the new generation does not have is dropped.
     fn place_pending_caret(&mut self) -> Option<DomId> {
-        if let Some((dom_id, block, bytes)) = self.pending_block_caret.take() {
-            if self.open_selection_in_block(dom_id, block.as_str(), bytes) {
+        if let Some((dom_id, anchor, caret)) = self.pending_block_caret.take() {
+            if self.open_between_blocks(dom_id, &anchor, &caret) {
                 // A reset or a resume from before it would move the caret away at a later layout.
                 self.pending_editor_reset = None;
                 self.pending_caret_restore = None;
@@ -8408,33 +8425,30 @@ impl LayoutWindow {
         Some(dom_id)
     }
 
-    /// Opens a session on the block with the DOM id `id`: from the first byte of `bytes` to the caret at the
-    /// second, a caret alone when they are equal. They are counted as [`Self::document_caret`] counts them
-    /// (line breaks and tabs are a byte each, a list's marker is none). `false`, having changed nothing, when
-    /// the page has no such editable block.
-    fn open_selection_in_block(&mut self, dom: DomId, id: &str, bytes: core::ops::Range<u32>) -> bool {
-        let Some(node) = self.layout_results.get(&dom).and_then(|lr| {
+    /// Opens the editing from `anchor` to the caret at `caret`, a caret alone when they are one place. An
+    /// anchor in a block that is gone leaves the caret. `false`, having changed nothing, when the page has no
+    /// editable block for the caret.
+    fn open_between_blocks(&mut self, dom: DomId, anchor: &BlockPlace, caret: &BlockPlace) -> bool {
+        let Some(lr) = self.layout_results.get(&dom) else {
+            return false;
+        };
+        let place = |place: &BlockPlace| {
             let nodes = lr.styled_dom.node_data.as_ref();
-            let node = NodeId::new(nodes.iter().position(|n| n.has_id(id))?);
-            solver3::getters::is_node_contenteditable_inherited(&lr.styled_dom, node).then_some(node)
-        }) else {
+            let node = NodeId::new(nodes.iter().position(|n| n.has_id(place.block.as_str()))?);
+            solver3::getters::is_node_contenteditable_inherited(&lr.styled_dom, node).then(|| {
+                (DomNodeId { dom, node: NodeHierarchyItemId::from_crate_internal(Some(node)) }, place.byte)
+            })
+        };
+        let Some(caret) = place(caret) else {
             return false;
         };
-        let Some(block) = self.text_block_of(DomNodeId {
-            dom,
-            node: NodeHierarchyItemId::from_crate_internal(Some(node)),
-        }) else {
+        let anchor = place(anchor).unwrap_or(caret);
+        if !self.open_between(anchor, caret) {
             return false;
-        };
-        let content = self.element_content(dom, node);
-        let Some(range) = crate::left_editing::range_of_bytes(&content, bytes.start as usize, bytes.end as usize)
-        else {
-            return false;
-        };
-        let start = self.caret_past_markers(block, range.start);
-        let end = self.caret_past_markers(block, range.end);
-        self.open_session(block, SelectionRange { start, end });
-        self.let_the_focus_follow(block);
+        }
+        if let Some(block) = self.text_edit_manager.get_editing_block() {
+            self.let_the_focus_follow(block);
+        }
         true
     }
 
@@ -20054,18 +20068,20 @@ impl LayoutWindow {
         true
     }
 
-    /// [`crate::callbacks::CallbackInfo::place_caret_after_rebuild`]: the caret goes to the end of `bytes`
-    /// in the text of the block with the DOM id `block`, and what is between them is selected, by the tail of
-    /// the next layout.
-    pub fn place_caret_after_rebuild(&mut self, dom: DomId, block: AzString, bytes: core::ops::Range<u32>) {
-        self.pending_block_caret = Some((dom, block, bytes));
+    /// [`crate::callbacks::CallbackInfo::place_caret_after_rebuild`]: the caret goes to `caret`, and what
+    /// lies between `anchor` and it is selected, by the tail of the next layout.
+    pub fn place_caret_after_rebuild(&mut self, dom: DomId, anchor: BlockPlace, caret: BlockPlace) {
+        self.pending_block_caret = Some((dom, anchor, caret));
     }
 
-    /// Whether an editor waits for its next DOM to have its caret placed: a letter typed before that would
-    /// go into the element the caret leaves.
+    /// Whether an editor waits for its next DOM to have its caret placed (a line that became another
+    /// element, a split or a merge the app has taken, a document it replaced): a letter typed before that
+    /// would go into the text the caret leaves.
     #[must_use]
     pub const fn caret_waits_for_a_rebuild(&self) -> bool {
         self.pending_block_caret.is_some()
+            || self.pending_caret_restore.is_some()
+            || self.pending_editor_reset.is_some()
     }
 
     /// The app replaces the content of the editing host `host` from code
@@ -30106,6 +30122,10 @@ impl LayoutWindow {
             return affected_nodes;
         };
 
+        if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
+            self.give_a_host_of_blocks_a_caret(focused_node);
+        }
+
         // Get the OLD text before any changes
         let old_inline_content = self.get_text_before_textinput(focused_node.dom, node_id);
         let old_text = self.extract_text_from_inline_content(&old_inline_content);
@@ -30125,6 +30145,42 @@ impl LayoutWindow {
         affected_nodes.insert(focused_node, (text_input_event, false)); // false = no re-layout yet
 
         affected_nodes
+    }
+
+    /// An editing host that holds blocks (paragraphs, list items) has the focus and no caret in it: the
+    /// caret goes to the start of its first block. Typed text was laid over the host itself as if that
+    /// were one text, letter by letter in front of each other, with the document painted under it.
+    ///
+    /// A host whose text is its own (a field) is edited as before.
+    fn give_a_host_of_blocks_a_caret(&mut self, host: DomNodeId) {
+        let Some(host_node) = host.node.into_crate_internal() else {
+            return;
+        };
+        let is_editable = self.layout_results.get(&host.dom).is_some_and(|lr| {
+            solver3::getters::is_node_contenteditable_inherited(&lr.styled_dom, host_node)
+        });
+        if !is_editable {
+            return;
+        }
+        let has_caret = self.text_edit_manager.get_editing_block().is_some_and(|block| {
+            block.dom() == host.dom
+                && block
+                    .element()
+                    .is_none_or(|element| self.node_is_self_or_descendant(host.dom, element, host_node))
+        });
+        if has_caret {
+            return;
+        }
+        let Some(first) = self.text_blocks_within(host).first().copied() else {
+            return;
+        };
+        if first.element().is_none_or(|element| element == host_node) {
+            return;
+        }
+        if let Some(caret) = self.block_edge_caret(first, false) {
+            let caret = self.caret_past_markers(first, caret);
+            self.open_session(first, SelectionRange { start: caret, end: caret });
+        }
     }
 
     /// Drains and applies all queued text changesets in FIFO order after user callbacks finish.
@@ -35815,6 +35871,30 @@ impl LayoutWindow {
         }
     }
 
+    /// The text of `ranges`, a block each in document order, as clipboard content; `None` when they hold none.
+    pub(crate) fn clipboard_of_ranges(
+        &self,
+        ranges: &[(TextBlock, SelectionRange)],
+    ) -> Option<crate::managers::selection::ClipboardContent> {
+        let mut acc = ClipboardExtract::default();
+        for (i, (block, range)) in ranges.iter().enumerate() {
+            // The runs the selection's own cursors are numbered
+            // against — NOT the DOM-child recursion of
+            // `get_text_before_textinput`, which is a different
+            // vector with different indices (see
+            // `selection_runs_for_block`).
+            let runs = self.selection_runs_for_block(*block);
+            // The paragraph joiner, carrying the style of the text it
+            // follows — a `\n` of its own would be a run with no
+            // formatting between two that have it.
+            if i > 0 {
+                acc.push_inheriting("\n");
+            }
+            Self::push_layout_range(&mut acc, &runs, range);
+        }
+        acc.finish()
+    }
+
     /// The current selection as clipboard content: plain text plus styled
     /// runs, which the platform clipboard transports fan out as RTF and HTML
     /// (`dll/src/desktop/shell2/common/clipboard.rs`), so a copy out of azul
@@ -35847,23 +35927,7 @@ impl LayoutWindow {
                     .iter()
                     .filter_map(|(b, r)| r.first().map(|r| (*b, *r)))
                     .collect();
-                let mut acc = ClipboardExtract::default();
-                for (i, (block, range)) in blocks.iter().enumerate() {
-                    // The runs the selection's own cursors are numbered
-                    // against — NOT the DOM-child recursion of
-                    // `get_text_before_textinput`, which is a different
-                    // vector with different indices (see
-                    // `selection_runs_for_block`).
-                    let runs = self.selection_runs_for_block(*block);
-                    // The paragraph joiner, carrying the style of the text it
-                    // follows — a `\n` of its own would be a run with no
-                    // formatting between two that have it.
-                    if i > 0 {
-                        acc.push_inheriting("\n");
-                    }
-                    Self::push_layout_range(&mut acc, &runs, range);
-                }
-                if let Some(content) = acc.finish() {
+                if let Some(content) = self.clipboard_of_ranges(&blocks) {
                     return Some(content);
                 }
             }
