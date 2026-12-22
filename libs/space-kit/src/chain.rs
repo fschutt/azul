@@ -182,6 +182,8 @@ pub(crate) struct Done {
     pub(crate) seq: u64,
     pub(crate) at: u64,
     pub(crate) by: MemberId,
+    /// How many entries the people log had when it was signed.
+    pub(crate) people: u64,
     pub(crate) what: ChainOp,
 }
 
@@ -629,7 +631,7 @@ impl Chain {
                 Err(e) if seq == 0 => return Err(e),
                 Err(e) => Some(e),
                 Ok(()) => {
-                    self.done.push(Done { seq, at, by: who.member, what });
+                    self.done.push(Done { seq, at, by: who.member, people: view.len, what });
                     None
                 }
             },
@@ -814,7 +816,7 @@ impl Chain {
                 let is_named = unhex::<16>(key, link).is_ok() && self.logs.contains_key(doc) && keys.id().is_ok();
                 // (An id is used once, or the end of a link could be undone.)
                 let is_new = !self.doors.contains_key(link) && !self.link_ends.contains_key(link);
-                let open = self.doors.iter().filter(|(id, door)| !self.link_ended(id, &door.by, self.next)).count();
+                let open = self.doors.iter().filter(|(id, _)| !self.door_ended(id, self.next)).count();
                 if !is_named || !is_new || Right::of_word(right).is_none() || open >= DOCUMENT_LINKS_MAX {
                     return Err(corrupt(key, "it makes a link as nobody does"));
                 }
@@ -1108,6 +1110,12 @@ impl Chain {
     /// Whether the link had ended so when the chain had `len` entries.
     pub(crate) fn link_ended(&self, link: &str, maker: &MemberId, len: u64) -> bool {
         self.link_end(link, maker).is_some_and(|end| end.chain < len)
+    }
+
+    /// Whether a permission link had ended when the chain had `len` entries. Everybody who shares here may end one,
+    /// whoever made it (`own_entry` lets nobody else).
+    pub(crate) fn door_ended(&self, link: &str, len: u64) -> bool {
+        self.link_ends.get(link).is_some_and(|ends| ends.iter().any(|end| end.as_of.chain < len))
     }
 
     /// Where the role of a member that has none any more ended.

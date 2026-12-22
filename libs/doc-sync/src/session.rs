@@ -6,6 +6,8 @@
 //! them; the log is read to its end before a line is added; a snapshot is stored before the line that names
 //! it. Whatever is missing after a crash is done again, and what is there twice counts once.
 
+use std::collections::BTreeSet;
+
 use azul_crypto::{
     hash::{hash_role, Digest, HashRole},
     AlgId,
@@ -195,6 +197,12 @@ pub struct Session {
     asked: Option<u64>,
     /// Somebody else's steps need own ones that are not in the log.
     needed: bool,
+    /// Whose steps go when the log is read next.
+    leaving: BTreeSet<Person>,
+    /// Snapshots that were looked at and are none that counts.
+    vain: BTreeSet<(u64, Digest)>,
+    /// The snapshots that lines named, as far as they were read: the last ones.
+    named: Vec<(u64, Digest)>,
     /// The snapshot this copy goes back to was rejected.
     start_over: bool,
     /// The person's lines are refused with these rights: no line is added before there are new ones.
@@ -250,6 +258,9 @@ impl Session {
             answered: 0,
             asked: None,
             needed: false,
+            leaving: BTreeSet::new(),
+            vain: BTreeSet::new(),
+            named: Vec::new(),
             start_over: false,
             barred: None,
             rejects: Vec::new(),
@@ -258,11 +269,11 @@ impl Session {
         })
     }
 
-    /// Somebody may not write any more: what they sent and the log does not have goes from the screen now, and not
-    /// when it has not come for long enough. `true`: the document changed.
-    pub fn put_out(&mut self, person: Person) -> bool {
+    /// Somebody may not write any more: what they sent and the log does not have goes from the screen with the next
+    /// tick that reaches the log, and not when it has not come for long enough.
+    pub fn put_out(&mut self, person: Person) {
         self.roster.forget(person);
-        self.replica.forget_live_of(Some(person))
+        self.leaving.insert(person);
     }
 
     /// Reads, saves and sends what there is.
@@ -294,9 +305,15 @@ impl Session {
         } else if now.saturating_sub(*self.log_gone.get_or_insert(now)) > LOG_GONE_AFTER {
             self.log_since = None;
         }
-        if let (Some(came), Some(log)) = (self.replica.oldest_live(), self.log_since) {
-            if now.saturating_sub(came.max(log)) > self.pace.patience {
-                changed |= self.replica.forget_live();
+        // (Only when it could be read now. While an own line is on its way what it has would be done again.)
+        if read.is_ok() {
+            for person in std::mem::take(&mut self.leaving) {
+                changed |= self.replica.forget_live_of(Some(person));
+            }
+            if let (Some(came), Some(log)) = (self.replica.oldest_live(), self.log_since) {
+                if now.saturating_sub(came.max(log)) > self.pace.patience {
+                    changed |= self.replica.forget_live();
+                }
             }
         }
         let standing = match self.save(links) {
@@ -340,6 +357,11 @@ impl Session {
                 *changed |= heard.changed;
                 if heard.mark {
                     self.marked = entry.number;
+                    if let Ok(Line::Mark { covers, digest, .. }) = Line::decode(&entry.body) {
+                        self.named.push((covers, digest));
+                        let old = self.named.len().saturating_sub(SNAPSHOTS);
+                        self.named.drain(..old);
+                    }
                 }
                 if heard.not_allowed {
                     self.barred = Some(entry.rights);
@@ -359,6 +381,11 @@ impl Session {
 
     fn from_snapshot(&mut self, links: &mut Links<'_>) -> Result<bool, LinkError> {
         let after = self.replica.line() + self.pace.page as u64 / 2;
+        // (One that was looked at in vain is not looked at again: the lines are read then.)
+        let is_new = |n: &(u64, Digest)| n.0 > after && !self.vain.contains(n);
+        if !links.store.list()?.iter().filter_map(|n| read_name(n)).any(|n| is_new(&n)) {
+            return Ok(false);
+        }
         Ok(match self.snapshot_after(links, after)? {
             Some((state, digest)) => self.replica.adopt(state, digest),
             None => false,
@@ -395,19 +422,18 @@ impl Session {
     /// The newest snapshot after the line `after` that can be believed. The line right behind what it covers
     /// names it: then everybody who read the log has compared it with their own state. Who signed that line
     /// may write, then and now, and nobody who may write has rejected it.
-    fn snapshot_after(&self, links: &mut Links<'_>, after: u64) -> Result<Option<(State, Digest)>, LinkError> {
+    fn snapshot_after(&mut self, links: &mut Links<'_>, after: u64) -> Result<Option<(State, Digest)>, LinkError> {
         let mut names: Vec<(u64, Digest)> = links.store.list()?.iter().filter_map(|n| read_name(n)).collect();
-        names.retain(|(covers, _)| *covers > after);
+        names.retain(|n| n.0 > after && !self.vain.contains(n));
         names.sort_unstable();
         while let Some((covers, digest)) = names.pop() {
-            let Some(bytes) = links.store.get(&snapshot_name(covers, &digest))? else { continue };
-            if hash_role(HashRole::Content, &bytes) != digest {
+            let bytes = links.store.get(&snapshot_name(covers, &digest))?;
+            let bytes = bytes.filter(|bytes| hash_role(HashRole::Content, bytes) == digest);
+            let state = bytes.and_then(|bytes| State::decode(&bytes).ok()).filter(|state| state.line == covers);
+            let Some(state) = state else {
+                self.vain.insert((covers, digest));
                 continue;
-            }
-            let Ok(state) = State::decode(&bytes) else { continue };
-            if state.line != covers {
-                continue;
-            }
+            };
             let (mut named, mut rejected, mut from) = (false, false, covers + 1);
             loop {
                 let page = links.log.read(from, self.pace.page)?;
@@ -432,6 +458,7 @@ impl Session {
             if named && !rejected {
                 return Ok(Some((state, digest)));
             }
+            self.vain.insert((covers, digest));
         }
         Ok(None)
     }
@@ -559,11 +586,12 @@ impl Session {
         links.store.put(&snapshot_name(covers, &digest), &bytes)?;
         links.log.add(&Line::Mark { covers, digest, floor }.encode())?;
         self.marked = covers;
-        let mut names: Vec<String> = links.store.list()?.into_iter().filter(|n| read_name(n).is_some()).collect();
-        names.sort_unstable();
-        let extra = names.len().saturating_sub(SNAPSHOTS);
-        for name in names.iter().take(extra) {
-            links.store.remove(name)?;
+        // What goes is older than the last ones that lines named: a file somebody put beside them takes nobody's place.
+        let oldest = self.named.first().filter(|_| self.named.len() >= SNAPSHOTS).map(|n| n.0);
+        for name in links.store.list()? {
+            if read_name(&name).is_some_and(|n| oldest.is_some_and(|oldest| n.0 < oldest)) {
+                links.store.remove(&name)?;
+            }
         }
         Ok(())
     }
