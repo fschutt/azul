@@ -67,17 +67,6 @@ const ASSUMED_FPS: f32 = 60.0;
 /// ([`wheel_step`]), so the glide it starts has a length and an end.
 const MAX_WHEEL_STEP_PX: f32 = 10_000.0;
 
-/// The longest step of a glide, seconds: every glide of the engine is over by then, and the numbers of its spring stay small.
-const MAX_SEEK_STEP_S: f32 = 10.0;
-
-/// The seconds from `earlier` to `now`; `None` for a clock that did not advance (or two clocks of different kinds).
-fn seconds_between(earlier: &azul_core::task::Instant, now: &azul_core::task::Instant) -> Option<f32> {
-    // `Duration` here is azul's own (tick- or nanos-backed), so go through `as_nanos` rather than std's `as_secs_f32`.
-    #[allow(clippy::cast_precision_loss)] // a frame gap is far below f32's exact-integer range
-    let seconds = now.duration_since(earlier).as_nanos() as f32 / 1_000_000_000.0;
-    (seconds.is_finite() && seconds > 0.0).then_some(seconds)
-}
-
 /// One axis of a wheel event in px: a number that is none is no movement, one past [`MAX_WHEEL_STEP_PX`] is held at it.
 fn wheel_step(delta: f32) -> f32 {
     if delta.is_nan() {
@@ -412,13 +401,22 @@ pub extern "C" fn scroll_physics_timer_callback(
     //
     // Resolved BEFORE `sp` borrows the config, because it writes `last_tick`.
     let configured_dt = physics.scroll_physics.timer_interval_ms.max(1) as f32 / 1000.0;
-    let since_last_tick = physics
-        .last_tick
-        .as_ref()
-        .and_then(|last| seconds_between(last, &timer_info.frame_start));
-    // No previous tick, or a clock that did not advance: the configured
-    // period is the best estimate available.
-    let dt = since_last_tick.map_or(configured_dt, |e| e.clamp(0.001, 0.050));
+    let dt = {
+        let elapsed = physics.last_tick.as_ref().map(|prev| {
+            // `Duration` here is azul's own (tick- or nanos-backed), so go
+            // through `as_nanos` rather than std's `as_secs_f32`.
+            #[allow(clippy::cast_precision_loss)]
+            // a frame gap is far below f32's exact-integer range
+            let ns = timer_info.frame_start.duration_since(prev).as_nanos() as f32;
+            ns / 1_000_000_000.0
+        });
+        match elapsed {
+            Some(e) if e.is_finite() && e > 0.0 => e.clamp(0.001, 0.050),
+            // No previous tick, or a clock that did not advance: the configured
+            // period is the best estimate available.
+            _ => configured_dt,
+        }
+    };
     physics.last_tick = Some(timer_info.frame_start.clone());
 
     // Extract physics config values
@@ -477,18 +475,6 @@ pub extern "C" fn scroll_physics_timer_callback(
 
     // 1. Take at most MAX_SCROLL_EVENTS_PER_TICK recent inputs from the shared queue
     let inputs = physics.input_queue.take_recent(MAX_SCROLL_EVENTS_PER_TICK);
-
-    // A glide to a target takes the time that passed WHOLE: its spring is exact for a step of any
-    // length and ends at a known place, so a frame that came late carries the view no further than
-    // the target. With the clamped step every late frame made the glide last longer, and a page
-    // that is drawn a few times a second went on moving long after one turn of the wheel.
-    let seek_step = |passed: Option<f32>| {
-        passed.map_or(configured_dt, |e| e.clamp(configured_dt.min(dt), MAX_SEEK_STEP_S))
-    };
-    let seek_dt = seek_step(since_last_tick);
-    // The glides this tick arms, each with the time since the input that asked for it: what passed
-    // before that is not the glide's (another one may have kept the timer running through a slow frame).
-    let mut armed_now: BTreeMap<(DomId, NodeId), f32> = BTreeMap::new();
 
     for input in inputs {
         let key = (input.dom_id, input.node_id);
@@ -676,10 +662,7 @@ pub extern "C" fn scroll_physics_timer_callback(
                             y: (base.y + step.y * wheel_multiplier)
                                 .clamp(0.0, info.max_scroll_y.max(0.0)),
                         };
-                        if physics.animate_targets.insert(key, (target, input.device)).is_none() {
-                            let passed = seconds_between(&input.timestamp, &timer_info.frame_start);
-                            armed_now.insert(key, seek_step(passed));
-                        }
+                        physics.animate_targets.insert(key, (target, input.device));
                         // Ensure the seek loop visits this node; keep any
                         // in-flight velocity so a retarget stays continuous.
                         physics.node_velocities.entry(key).or_default();
@@ -736,10 +719,7 @@ pub extern "C" fn scroll_physics_timer_callback(
                         x: input.delta.x.clamp(0.0, info.max_scroll_x.max(0.0)),
                         y: input.delta.y.clamp(0.0, info.max_scroll_y.max(0.0)),
                     };
-                    if physics.animate_targets.insert(key, (target, input.device)).is_none() {
-                        let passed = seconds_between(&input.timestamp, &timer_info.frame_start);
-                        armed_now.insert(key, seek_step(passed));
-                    }
+                    physics.animate_targets.insert(key, (target, input.device));
                     physics.node_velocities.entry(key).or_default();
                     physics.pending_trackpad_positions.remove(&key);
                     physics.trackpad_raw_positions.remove(&key);
@@ -893,11 +873,10 @@ pub extern "C" fn scroll_physics_timer_callback(
                 _ => bounce_back_duration_ms,
             };
             let omega = spring_constant_from_bounce_duration(seek_duration_ms).sqrt();
-            let seek_dt = armed_now.get(&(*dom_id, *node_id)).copied().unwrap_or(seek_dt);
             let (err_x_after, vx) =
-                critically_damped_step(err_x, node_physics.velocity.x, omega, seek_dt);
+                critically_damped_step(err_x, node_physics.velocity.x, omega, dt);
             let (err_y_after, vy) =
-                critically_damped_step(err_y, node_physics.velocity.y, omega, seek_dt);
+                critically_damped_step(err_y, node_physics.velocity.y, omega, dt);
             node_physics.velocity = LogicalPosition { x: vx, y: vy };
             spring_disp_x = Some(err_x_after - err_x);
             spring_disp_y = Some(err_y_after - err_y);
@@ -1583,11 +1562,6 @@ mod autotest_generated {
     impl Env<'_> {
         /// Run one `scroll_physics_timer_callback` tick against this environment.
         fn tick(&mut self, data: &RefAny) -> TimerCallbackReturn {
-            self.tick_after(data, 1)
-        }
-
-        /// [`Self::tick`] after `ticks` periods of the clock.
-        fn tick_after(&mut self, data: &RefAny, ticks: u64) -> TimerCallbackReturn {
             let info = CallbackInfo::new(
                 self.ref_data,
                 self.changes,
@@ -1599,7 +1573,7 @@ mod autotest_generated {
                 OptionLogicalPosition::None,
             );
             let timer_info =
-                TimerCallbackInfo::create(info, OptionDomNodeId::None, advance_clock(ticks), 0, false);
+                TimerCallbackInfo::create(info, OptionDomNodeId::None, advance_clock(1), 0, false);
             scroll_physics_timer_callback(data.clone(), timer_info)
         }
 
@@ -3211,60 +3185,6 @@ mod autotest_generated {
             );
             assert_eq!(device, ScrollInputDevice::MouseWheel);
         });
-    }
-
-    /// A page that is drawn rarely gets few ticks, and the glide of a wheel is over after the same time all the same: a tick that
-    /// comes a quarter of a second after the wheel lands on the target, and leaves nothing for the frames to come.
-    #[test]
-    fn a_wheel_glide_ends_after_its_time_however_few_the_ticks_are() {
-        let (mut data, queue) = state_with(ScrollPhysics::default());
-        let mut input = input_dev(3, (0.0, 1000.0), ScrollInputSource::WheelDiscrete, ScrollInputDevice::MouseWheel);
-        input.timestamp = advance_clock(0);
-        queue.push(input);
-        with_env(
-            |w| register_node(w, 3, (100.0, 100.0), (100.0, 5000.0)),
-            |env| {
-                let _ = env.tick_after(&data, 16);
-                let tos = env.take_scroll_tos();
-                let (_, pos, _) = tos[0];
-                assert!((pos.y - 1000.0).abs() < 0.5, "the view is there: {pos:?}");
-            },
-        );
-        with_state(&mut data, |st| {
-            // the entry stays until the next tick finds the target reached
-            let velocity = st.node_velocities.get(&key(3)).map_or(0.0, |v| v.velocity.y);
-            assert!(velocity.abs() < st.scroll_physics.min_velocity_threshold, "and at rest: {velocity}");
-        });
-    }
-
-    /// A glide counts from the input that asked for it. Another one kept the timer running, a frame took 300 ms, and then the
-    /// wheel turns over a second box: that box begins to glide, it does not jump to its end with the time of the slow frame.
-    #[test]
-    fn a_glide_does_not_take_the_time_before_it_began() {
-        let (data, queue) = state_with(ScrollPhysics::default());
-        let wheel = |idx: usize| {
-            let mut input = input_dev(idx, (0.0, 1000.0), ScrollInputSource::WheelDiscrete, ScrollInputDevice::MouseWheel);
-            input.timestamp = advance_clock(0);
-            input
-        };
-        with_env(
-            |w| {
-                register_node(w, 3, (100.0, 100.0), (100.0, 5000.0));
-                register_node(w, 4, (100.0, 100.0), (100.0, 5000.0));
-            },
-            |env| {
-                queue.push(wheel(3));
-                let _ = env.tick(&data);
-                let _ = env.take_scroll_tos();
-                let _ = advance_clock(18);
-                queue.push(wheel(4));
-                let _ = env.tick(&data);
-                let tos = env.take_scroll_tos();
-                let at = |idx: usize| tos.iter().find(|(i, ..)| *i == idx).expect("both boxes move").1.y;
-                assert!(at(4) > 0.0 && at(4) < 400.0, "the second glide has just begun: {tos:?}");
-                assert!(at(3) > 900.0, "the first one took the whole time: {tos:?}");
-            },
-        );
     }
 
     /// A wheel event that says a number no wheel turns by moves the view by the most one event may, and one that says none
