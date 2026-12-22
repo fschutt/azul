@@ -90,6 +90,9 @@ fn a_box_follows_the_lines(tree: &LayoutTree, ifc: usize) -> bool {
 fn a_width_follows_the_text(styled_dom: &StyledDom, tree: &LayoutTree, ifc: usize, before: f32, now: f32) -> bool {
     // What the wider of the two needs with the edges around it; the other one needs `less` less.
     let (mut needed, less) = (before.max(now), (before - now).abs());
+    // Whether something stands beside the text in the box that is asked now: the box is then made of more than
+    // `needed`, and what its content comes to is not known here.
+    let mut with_others = false;
     let mut at = ifc;
     // A chain of parents is at most as long as the tree; the bound keeps a corrupt one from hanging the letter.
     for _ in 0..=tree.nodes.len() {
@@ -136,7 +139,7 @@ fn a_width_follows_the_text(styled_dom: &StyledDom, tree: &LayoutTree, ifc: usiz
                 };
                 return in_a_row
                     && !shrinks_below_its_content(style)
-                    && needed + SAME >= used
+                    && (with_others || needed + SAME >= used)
                     && !(needed - less + SAME >= used && has_the_width_it_says(styled_dom, tree, at, used));
             }
             Width::OfItsContent => return true,
@@ -153,7 +156,10 @@ fn a_width_follows_the_text(styled_dom: &StyledDom, tree: &LayoutTree, ifc: usiz
             (_, FormattingContext::Block { .. }) => true,
             (_, FormattingContext::Inline | FormattingContext::InlineBlock) => fills_its_parent(tree, at),
             (_, FormattingContext::Flex) => {
-                item_is_as_wide_as_its_place(styled_dom, tree, at, parent_index, needed, used)
+                let beside = has_others_beside_it(styled_dom, tree, at, parent_index);
+                let stays = item_is_as_wide_as_its_place(styled_dom, tree, at, parent_index, needed, with_others, used);
+                with_others |= beside;
+                stays
             }
             _ => false,
         };
@@ -225,14 +231,29 @@ fn fills_its_parent(tree: &LayoutTree, index: usize) -> bool {
     matches!(anonymous, Some(AnonymousBoxType::InlineWrapper))
 }
 
+/// Whether another box stands beside the item `at` in the flex box `parent`. (Of a column's items the widest counts,
+/// and the ones without the text do not change.)
+fn has_others_beside_it(styled_dom: &StyledDom, tree: &LayoutTree, at: usize, parent: usize) -> bool {
+    let in_a_row = Flex::of(styled_dom, tree, parent).is_none_or(|flex| !flex.is_column || flex.wraps);
+    in_a_row
+        && tree.children(parent).iter().any(|other| {
+            let in_flow = tree.warm(LayoutNodeId::new(*other)).is_none_or(|warm| {
+                !matches!(warm.computed_style.position, LayoutPosition::Absolute | LayoutPosition::Fixed)
+            });
+            *other != at && in_flow
+        })
+}
+
 /// Whether the item `at` of the flex box `parent` is as wide as the box leaves it, whatever its text is. `needed`:
-/// what the text and the edges around it take, `used`: the width it has.
+/// what the text and the edges around it take, `with_others`: what is in it takes more than that, `used`: the width it
+/// has.
 fn item_is_as_wide_as_its_place(
     styled_dom: &StyledDom,
     tree: &LayoutTree,
     at: usize,
     parent: usize,
     needed: f32,
+    with_others: bool,
     used: f32,
 ) -> bool {
     let (Some(item), Some(container)) = (Flex::of(styled_dom, tree, at), Flex::of(styled_dom, tree, parent)) else {
@@ -260,7 +281,7 @@ fn item_is_as_wide_as_its_place(
         return stretched && !auto_margins;
     }
     // A row. The least width: what is in it, unless it may be narrower.
-    if !shrinks_below_its_content(style) && needed + SAME >= used {
+    if !shrinks_below_its_content(style) && (with_others || needed + SAME >= used) {
         return false;
     }
     if item.has_definite_basis {
@@ -280,7 +301,7 @@ fn item_is_as_wide_as_its_place(
         .warm(LayoutNodeId::new(at))
         .and_then(|warm| warm.intrinsic_sizes)
         .map_or(f32::INFINITY, |sizes| sizes.max_content_width);
-    let there_is_room = widest_content.max(needed) < used;
+    let there_is_room = !with_others && widest_content.max(needed) < used;
     item.grow > 0.0
         && alone(|flex| flex.grow)
         && (there_is_room || (item.shrink > 0.0 && alone(|flex| flex.shrink) && shrinks_below_its_content(style)))
@@ -329,7 +350,12 @@ impl Flex {
                 _ => 1.0,
             },
             has_definite_basis: match says(CssPropertyType::FlexBasis) {
-                Some(CssProperty::FlexBasis(v)) => matches!(v.get_property(), Some(LayoutFlexBasis::Exact(_))),
+                // (One in a unit of the window reaches the layout as `auto`: `taffy_bridge`, no viewport there.)
+                Some(CssProperty::FlexBasis(v)) => matches!(
+                    v.get_property(),
+                    Some(LayoutFlexBasis::Exact(basis))
+                        if !matches!(basis.metric, SizeMetric::Vw | SizeMetric::Vh | SizeMetric::Vmin | SizeMetric::Vmax)
+                ),
                 _ => false,
             },
         })
