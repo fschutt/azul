@@ -44,7 +44,7 @@ use std::{
     time::Duration,
 };
 
-use azcloud_kit::{drive::TransportFactory, Account, JoinCode, StateDir};
+use azcloud_kit::{drive::TransportFactory, sealing::Keyrings, Account, JoinCode, StateDir};
 use azul_appkit::azlin_config::{Endpoint, EndpointFlags};
 use azul_storage::{footprint::Allow, Drive, LocalDrive, ScopedDrive, Transport};
 
@@ -365,6 +365,14 @@ pub fn open_state(options: &Options) -> Result<Opened, String> {
     };
     let state_dir = state_dir.allowing_plain_secrets(allow);
     let secrets: Arc<dyn KeyringStore> = secrets::open(choice, state_dir.secrets())?;
+    // With the system's keyring the drive's session in the state folder is sealed with a key that is there.
+    let state_dir = match choice {
+        KeyringChoice::Os => state_dir.sealed_with(Keyrings { asking: secrets.clone(), quiet: secrets::quiet()? }),
+        KeyringChoice::File => state_dir,
+    };
+    if let Err(e) = state_dir.secrets().seal_what_is_plain() {
+        say(&format!("AZUL_BRIDGE_SECRETS_NOT_SEALED {e}"));
+    }
     Ok(Opened {
         state,
         state_dir,

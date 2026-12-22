@@ -12,7 +12,8 @@
 //!   build without libazul (the CI, a server without a desktop session).
 //!
 //! The drive's own session (its credentials and rotating drive token) stays in the state
-//! folder's secrets file: azlin-cloud-kit's device account keeps it there.
+//! folder's secrets file: azlin-cloud-kit's device account keeps it there. With the OS keyring it is sealed
+//! with a key that is in the keyring (`azcloud_kit::sealing`).
 
 use std::sync::Arc;
 
@@ -122,16 +123,44 @@ pub fn open(choice: KeyringChoice, secrets: FileSecrets) -> Result<Arc<dyn Keyri
     }
 }
 
-#[cfg(feature = "os-keyring")]
+/// The system's keyring that never shows a dialog, for the work that the bridge repeats by itself.
+///
+/// # Errors
+///
+/// As [`open`].
+pub fn quiet() -> Result<Arc<dyn KeyringStore>, String> {
+    Ok(keyrings()?.background())
+}
+
 fn os_keyring() -> Result<Arc<dyn KeyringStore>, String> {
+    Ok(keyrings()?.user())
+}
+
+#[cfg(feature = "os-keyring")]
+fn keyrings() -> Result<azul_storage_azul::azul_keyring::AppKeyrings, String> {
     // The namespace AzDrive and AzMail keep the drive sessions in. The bridge is a command line
     // program and a service: every run of it is one command the person typed (or the service
     // they started), so its gate is open from the start. Nothing else of the Azlin apps is.
-    Ok(azul_storage_azul::azul_keyring::AppKeyrings::opened_for("an azul-bridge command").user())
+    Ok(azul_storage_azul::azul_keyring::AppKeyrings::opened_for("an azul-bridge command"))
+}
+
+/// The keyrings of a build that has none.
+#[cfg(not(feature = "os-keyring"))]
+enum NoKeyrings {}
+
+#[cfg(not(feature = "os-keyring"))]
+impl NoKeyrings {
+    fn user(&self) -> Arc<dyn KeyringStore> {
+        match *self {}
+    }
+
+    fn background(&self) -> Arc<dyn KeyringStore> {
+        match *self {}
+    }
 }
 
 #[cfg(not(feature = "os-keyring"))]
-fn os_keyring() -> Result<Arc<dyn KeyringStore>, String> {
+fn keyrings() -> Result<NoKeyrings, String> {
     Err(String::from(
         "this azul-bridge was built without the OS keyring (cargo feature os-keyring, which \
          links libazul): use --keyring file",
