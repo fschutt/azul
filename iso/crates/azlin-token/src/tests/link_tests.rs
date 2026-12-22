@@ -70,7 +70,7 @@ fn a_link_opens_its_list_and_the_objects_it_has_passes_for() {
     let list = said["list"].as_str().unwrap();
     assert!(list.starts_with(&format!("http://127.0.0.1:9000/d-x/.azlin/shares/{LIST}.azs?")), "{list}");
     assert!(list.contains("X-Amz-Expires=900&") && list.contains("X-Amz-Signature="), "{list}");
-    assert_eq!(said["until"], azlin_proto::time::rfc3339(T + 20 * DAY + 900));
+    assert_eq!(said["secs"], 900);
     // It is signed for the link alone, with a right that only reads.
     let token = list.split("X-Amz-Security-Token=").nth(1).unwrap().split('&').next().unwrap();
     let payload = b64url_decode(token.split('.').nth(1).unwrap()).unwrap();
@@ -88,7 +88,7 @@ fn a_link_opens_its_list_and_the_objects_it_has_passes_for() {
     // An address does not outlive the link.
     let said = body_of(&stranger(&svc, "GET", &format!("/l/{ticket}"), "", T + 30 * DAY - 60));
     assert!(said["list"].as_str().unwrap().contains("X-Amz-Expires=60&"), "{said}");
-    assert_eq!(said["until"], azlin_proto::time::rfc3339(T + 30 * DAY));
+    assert_eq!(said["secs"], 60);
 }
 
 /// Whoever has a ticket learns nothing from a try that is wrong.

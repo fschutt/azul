@@ -7,7 +7,7 @@
 //! | what | who keeps it |
 //! |---|---|
 //! | the password | the key: without it the link opens nothing. Whoever has the whole link can guess, at the cost of Argon2id |
-//! | the end | the bucket: the addresses are signed for at most seven days, and end with the key that signed them |
+//! | the end | the bucket: the addresses are signed for at most seven days, and end with the key that signed them. For a link that lasts longer the token server, which signs addresses of a quarter of an hour ([`Signs::Server`]) |
 //! | "Stop" | the bucket. First the list of the files goes ([`close`]): nobody opens the link any more. Whoever opened it before may have kept the list, and with it the addresses of all its files: these work until their end, or until the key that signed them is taken back ([`MyLink::signer`]). A node of Azlin hears of that within half a minute, one that is cut off later |
 //!
 //! Beside each link lies a record of the owner, sealed with the drive's key ([`azul_storage::share_records`]):
@@ -21,9 +21,12 @@ use azul_storage::{
     share_records,
     sharing::{close_share, list_shares, revoke_all_shares, revoke_share, share_with, Presigner},
     time::now_unix,
-    Drive, DriveError, ListRequest,
+    transport::CallLimits,
+    Drive, DriveError, HttpCall, ListRequest, Method, Transport,
 };
 use serde::{Deserialize, Serialize};
+
+pub use crate::token::LinkTicket;
 
 pub use azlin_linkkit::page::PASSWORD_MIN;
 pub use azul_storage::sharing::MAX_PRESIGNED_SECS;
@@ -45,12 +48,21 @@ const SWEEP_SECS: u64 = 3600;
 /// ([`over`]), and afterwards it has ended by itself.
 const KEY_SWEEP_SECS: u64 = 86_400 + SWEEP_SECS;
 
+/// Who signs the addresses of a new link.
+#[derive(Clone, Copy)]
+pub enum Signs<'a> {
+    /// This computer, with a key of the drive: nobody is asked when the link is opened, and it lasts at most seven days.
+    Storage(&'a dyn Presigner),
+    /// The token server, whenever the link is opened: it lasts as long as its key. Is given the id of the sealed list.
+    Server(&'a dyn Fn(&str) -> Result<LinkTicket, DriveError>),
+}
+
 /// What a new link is to be.
 #[derive(Clone, Copy)]
 pub struct Wish<'a> {
     /// Files, and folders that end in `/`.
     pub paths: &'a [&'a str],
-    /// When it ends, in seconds since 1970: at most [`MAX_PRESIGNED_SECS`] from now.
+    /// When it ends, in seconds since 1970: at most [`MAX_PRESIGNED_SECS`] from now, or a year when a server signs.
     pub ends: u64,
     /// The password, of at least [`PASSWORD_MIN`] characters.
     pub password: Option<&'a str>,
@@ -94,6 +106,8 @@ pub struct MyLink {
     pub ends: u64,
     /// Whether it needs a password.
     pub password: bool,
+    /// Whether a server says where its list is ([`Signs::Server`]).
+    pub served: bool,
     /// The id of the key that signed the addresses, when the link has one of its own. Taken back, it ends every
     /// address of the link.
     pub signer: Option<String>,
@@ -124,6 +138,8 @@ struct Kept {
     hash: Option<[u8; 32]>,
     #[serde(default)]
     signer: Option<String>,
+    #[serde(default)]
+    served: bool,
 }
 
 impl Kept {
@@ -142,6 +158,7 @@ impl Kept {
             made: self.made,
             ends: self.ends,
             password: self.password,
+            served: self.served,
             signer: self.signer,
             closing: false,
             since,
@@ -208,6 +225,7 @@ pub fn promise<D: Drive>(drive: &EncryptedDrive<D>, signer: &str) -> Result<Stri
         password: false,
         hash: None,
         signer: Some(signer.to_string()),
+        served: false,
     };
     keep(drive, &id, &kept)?;
     Ok(id.to_hex())
@@ -221,7 +239,7 @@ pub fn promise<D: Drive>(drive: &EncryptedDrive<D>, signer: &str) -> Result<Stri
 /// cannot be and for more files than [`fits`], `Conflict` when a file changed just now (try again), and what the bucket says. Then there is no link.
 pub fn make<D: Drive>(
     drive: &EncryptedDrive<D>,
-    presigner: &dyn Presigner,
+    signs: Signs<'_>,
     page: &str,
     wish: &Wish<'_>,
 ) -> Result<MyLink, DriveError> {
@@ -232,7 +250,18 @@ pub fn make<D: Drive>(
         return Err(invalid(format!("a link opens at most {FILES_MAX} files")));
     }
     let keys = NewKeys::new(wish.password, &mut OsRng).map_err(|e| invalid(e.to_string()))?;
-    let shared = share_with(drive, ShareKey::from_bytes(*keys.list_key), wish.paths, None, Some(wish.ends), Some(presigner))?;
+    let key = ShareKey::from_bytes(*keys.list_key);
+    let ticket = match signs {
+        Signs::Server(ask) => Some(ask(&key.id().to_hex())?),
+        Signs::Storage(_) => None,
+    };
+    let signer = match (&ticket, signs) {
+        (Some(ticket), _) => ticket as &dyn Presigner,
+        (None, Signs::Storage(signer)) => signer,
+        (None, Signs::Server(_)) => return Err(invalid("the server gave no ticket")),
+    };
+    let served = ticket.is_some();
+    let shared = share_with(drive, key, wish.paths, None, Some(wish.ends), Some(signer))?;
     let entries = &shared.manifest.entries;
     // From here on the share is there: whatever fails, it goes again, so that no link is there that the owner
     // does not see.
@@ -241,7 +270,7 @@ pub fn make<D: Drive>(
             return Err(DriveError::NotFound { key: wish.paths.join(", ") });
         }
         let list = shared.manifest_url.as_deref().ok_or_else(|| invalid("the bucket signs no addresses"))?;
-        let url = keys.link(list).to_text(page).map_err(|e| invalid(e.to_string()))?;
+        let url = keys.link(list, served).to_text(page).map_err(|e| invalid(e.to_string()))?;
         let one = matches!(wish.paths, [path] if !path.ends_with('/'));
         let kept = Kept {
             v: 1,
@@ -254,6 +283,7 @@ pub fn make<D: Drive>(
             password: wish.password.is_some(),
             hash: entries.first().filter(|_| one).map(|entry| entry.blake3),
             signer: wish.signer.map(ToString::to_string),
+            served,
         };
         keep(drive, &shared.id, &kept)?;
         Ok(kept)
@@ -414,7 +444,34 @@ pub fn count(bucket: &dyn Drive) -> Result<usize, DriveError> {
     Ok(list_shares(bucket)?.len())
 }
 
-/// The address of the sealed list of a link, and the key that opens it: what the page works out in the browser.
+/// Asks the server of a link, at `url`, where the sealed list is, as the page of `origin` does.
+///
+/// # Errors
+///
+/// No answer, or one that is none; `Denied` when a browser would not hand the answer to that page.
+pub fn list_of_server(transport: &dyn Transport, url: &str, origin: &str) -> Result<String, DriveError> {
+    let call = HttpCall {
+        method: Method::Get,
+        url: url.to_string(),
+        headers: vec![(String::from("origin"), origin.to_string())],
+        body: Vec::new(),
+        content_type: String::new(),
+        limits: CallLimits::json(),
+    };
+    let reply = transport.send(&call).map_err(DriveError::Transport)?;
+    let list = serde_json::from_slice::<serde_json::Value>(&reply.body).ok();
+    let list = list.filter(|_| reply.is_success()).and_then(|said| Some(said["list"].as_str()?.to_string()));
+    let list = list.ok_or_else(|| DriveError::Protocol(format!("the server of the link answered {}", reply.status)))?;
+    let said = reply.header("access-control-allow-origin").map(str::trim);
+    if said.is_some_and(|said| said == "*" || said.eq_ignore_ascii_case(origin)) {
+        Ok(list)
+    } else {
+        Err(DriveError::Denied { message: String::from("the server of the link lets no page read its answer") })
+    }
+}
+
+/// The address of the sealed list of a link (of its server, for one that is served), and the key that opens it: what
+/// the page works out in the browser.
 ///
 /// # Errors
 ///

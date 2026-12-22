@@ -666,6 +666,24 @@ impl SharedKeyring {
         Ok(made?)
     }
 
+    /// The ticket of a link that lasts longer than a signed address, for the drive `drive_id`
+    /// ([`TokenServer::create_link_ticket`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`SharedKeyring::create_backup_key`].
+    pub fn create_link_ticket(
+        &self,
+        server: &TokenServer<'_>,
+        drive_id: &str,
+        link: (&str, &str, u64),
+    ) -> CloudResult<crate::LinkTicket> {
+        let made = self.with_drive_token(drive_id, |token| {
+            server.create_link_ticket(drive_id, token, link)
+        })?;
+        Ok(made?)
+    }
+
     /// The keys of the drive `drive_id` that work ([`TokenServer::drive_keys`]).
     ///
     /// # Errors

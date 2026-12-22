@@ -2,8 +2,8 @@
 //!
 //! ```text
 //!   POST /v1/drives/{id}/links {"key", "list", "ends"}          201 {"ticket", "pass_key", "ends"}
-//!   GET  /l/{ticket}                                            {"list", "until"}
-//!   POST /l/{ticket}/objects {"objects": [[key, pass], ...]}    {"addresses": [...], "until"}
+//!   GET  /l/{ticket}                                            {"list", "secs"}
+//!   POST /l/{ticket}/objects {"objects": [[key, pass], ...]}    {"addresses": [...], "secs"}
 //! ```
 //!
 //! A device of the drive makes a key that only reads (`POST .../keys`), seals the list of the link's files with a key
@@ -273,9 +273,10 @@ impl Open {
         Ok(Open { ticket, pass_key, drive, endpoint: block.endpoint, credentials, now })
     }
 
-    /// When the addresses made now end: with the link at the latest.
-    fn until(&self) -> i64 {
-        self.ticket.ends.min(self.now + i64::from(ADDRESS_SECS))
+    /// How long the addresses made now work: not longer than the link. The page is told this and no time of day, because
+    /// the clock of whoever opens the link may be wrong.
+    fn secs(&self) -> u32 {
+        u32::try_from(self.ticket.ends - self.now).unwrap_or(ADDRESS_SECS).clamp(1, ADDRESS_SECS)
     }
 
     /// A signed address of `object`, whose name needs no encoding.
@@ -288,20 +289,15 @@ impl Open {
             service: "s3",
             amz_date: &date,
         };
-        let secs = u32::try_from(self.until() - self.now).unwrap_or(1).max(1);
         sigv4::presign(
             &params,
             "GET",
             self.endpoint.trim_end_matches('/'),
             &format!("/{}/{object}", self.drive.bucket),
             Vec::new(),
-            secs,
+            self.secs(),
             Some(self.credentials.session_token.expose()),
         )
-    }
-
-    fn until_text(&self) -> String {
-        azlin_proto::time::rfc3339(self.until())
     }
 }
 
@@ -313,7 +309,7 @@ pub async fn open<H: HttpPost>(
 ) -> ApiResult {
     let open = Open::of(svc, ticket, now.get()).await.map_err(hushed)?;
     let list = open.address(&open.ticket.list_object());
-    Ok(Response::json(200, json!({ "list": list, "until": open.until_text() })))
+    Ok(Response::json(200, json!({ "list": list, "secs": open.secs() })))
 }
 
 /// `POST /l/{ticket}/objects`: where the sealed objects of the link are, in the order they were asked for. One wrong
@@ -337,7 +333,7 @@ pub async fn objects<H: HttpPost>(
         }
         addresses.push(open.address(object));
     }
-    Ok(Response::json(200, json!({ "addresses": addresses, "until": open.until_text() })))
+    Ok(Response::json(200, json!({ "addresses": addresses, "secs": open.secs() })))
 }
 
 /// Lets a page of any host read an answer under `/l/`.
