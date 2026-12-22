@@ -76,10 +76,10 @@
         "why": "The standard library of Go has no child processes, no pipes and no outgoing sockets on wasip1. The patch adds them on the calls of WASIX. It started from the sources in the package icedcoffee/go 1.25.8 (BSD-3-Clause) and corrects them: the exit status of a child was always 0, cmd.Dir was ignored, an argument with a newline became two, a wait for a child stopped every goroutine, a program that waits for signals read no pipe, sockets were blocking and had no address, and debug text went to stdout."
       },
       {
-       "file": "libs/azci-tools/go-wasip1/0005-net-names-from-the-engine.patch",
-       "sha384": "86f9435139afc7a15fc9bc6ff5fac9536decc58d1fd48d9202f57e6185cc446e646a3cdabce08e38b95b26868aa041f3",
-       "upstream": null,
-       "why": "Go asks a DNS server by UDP for the address of a name, and a guest has none to ask: a program behind the door of azci ended with \"error connecting\". The patch asks the engine with its call resolve, as curl and Node do. A resolver with a Dial of its own asks as before, and so does Go when the engine answers that it cannot. A program built with it starts on engines that have the call."
+        "file": "libs/azci-tools/go-wasip1/0005-net-names-from-the-engine.patch",
+        "sha384": "86f9435139afc7a15fc9bc6ff5fac9536decc58d1fd48d9202f57e6185cc446e646a3cdabce08e38b95b26868aa041f3",
+        "upstream": null,
+        "why": "Go asks a DNS server by UDP for the address of a name, and a guest has none to ask: a program behind the door of azci ended with \"error connecting\". The patch asks the engine with its call resolve, as curl and Node do. A resolver with a Dial of its own asks as before, and so does Go when the engine answers that it cannot. A program built with it starts on engines that have the call."
       }
     ]
   },
@@ -87,7 +87,9 @@
     {
       "name": "wasmer",
       "version": "7.6.0",
-      "env": ["WASMER_TOKEN"],
+      "env": [
+        "WASMER_TOKEN"
+      ],
       "needed_by": "runs every other tool",
       "get": "build",
       "base": {
@@ -596,16 +598,41 @@
         }
       ],
       "wasixcc": true,
-      "build": ["cargo build --release --manifest-path lib/cli/Cargo.toml --features cranelift,singlepass,wasm-c-api$([ \"$(uname -sm)\" = \"Linux aarch64\" ] || echo ,napi-v8) --bin wasmer --locked"],
+      "build": [
+        "cargo build --release --manifest-path lib/cli/Cargo.toml --features cranelift,singlepass,wasm-c-api$([ \"$(uname -sm)\" = \"Linux aarch64\" ] || echo ,napi-v8) --bin wasmer --locked"
+      ],
       "binary": "release/wasmer",
       "cache_subdir": "compiled/cranelift-opts-rkyv-v25",
       "engines": {
-        "x86_64-unknown-linux-gnu": { "size": 134335840, "sha384": "b1c43b888bc51dd506dcdd9a24ec0b0d486624a8eefe30ea93ca94b28007b1d66aed1e8ee80900cae683706696798ef7", "patch_set": "sha384:d80da40b8fe0cefb46967ae190d2621f262bdd341be0fbdd58900f71bf151686e7248519d9d0658c5bdc2450975450a2", "store_version": "7.6.0-p83", "built_in_run": "vps2 jobs/FORK/tools/neng 2026-12-22, fork commit dc061551b538", "regress_run": "vps2 jobs/FORK r10 2026-12-22, whole conformance suite" },
-        "aarch64-unknown-linux-gnu": { "size": 75781224, "sha384": "882eb5ff37c361e17959008fbcd6c3a7248bacbf543cb4299329770d9ccd36738de612db574938f6033cdc8b06409175", "patch_set": "sha384:10fc0183c3235ecfd15a6b8e8eeadc80f8089f271c300b61300924f0af73d59062fc1c90e56f243c7e344699449d8e35", "stale": true, "built_in_run": 49385372055, "regress_run": 49387206036 },
-        "aarch64-apple-darwin": { "size": 116517600, "sha384": "750af6c76b3344d72e469e20e815d1c718e43810487056d7f9c37afba4ca45292aaaf0e98865dc4e5ccd7e796857f801", "patch_set": null, "stale": true, "note": "the engine row of 2026-12-12 with five of the ten patches (spawn-open-fd, host-hard-link, arm64-far-call, napi-thread-env-ids, napi-busy-thread); no build run is recorded for it" }
+        "x86_64-unknown-linux-gnu": {
+          "size": 134721400,
+          "sha384": "918e8176af389e83634d25305c6e4f868d7b22f8987b67c585760b05fc1b97f6b74274b31b4e437d553381b734eaf6ee",
+          "patch_set": "sha384:87e063e326692637697ce59585cb123bd66fee36f499166f8e571bd0d3b64f91f9e99e66f1e55797ceb2e30c752ef2cc",
+          "store_version": "7.6.0-p83",
+          "built_in_run": "vps3 jobs/FORK eng-row 2026-12-22, fork commit ae60cd11f1, ingest.sh wasmer (sha256 e7e758f5e635)",
+          "regress_run": "vps3 jobs/FORK FINAL-suite 2026-12-22: 968 ok, 22 named gaps, 2 skips, no false pass"
+        },
+        "aarch64-unknown-linux-gnu": {
+          "size": 75781224,
+          "sha384": "882eb5ff37c361e17959008fbcd6c3a7248bacbf543cb4299329770d9ccd36738de612db574938f6033cdc8b06409175",
+          "patch_set": "sha384:10fc0183c3235ecfd15a6b8e8eeadc80f8089f271c300b61300924f0af73d59062fc1c90e56f243c7e344699449d8e35",
+          "stale": true,
+          "built_in_run": 49385372055,
+          "regress_run": 49387206036
+        },
+        "aarch64-apple-darwin": {
+          "size": 116517600,
+          "sha384": "750af6c76b3344d72e469e20e815d1c718e43810487056d7f9c37afba4ca45292aaaf0e98865dc4e5ccd7e796857f801",
+          "patch_set": null,
+          "stale": true,
+          "note": "the engine row of 2026-12-12 with five of the ten patches (spawn-open-fd, host-hard-link, arm64-far-call, napi-thread-env-ids, napi-busy-thread); no build run is recorded for it"
+        }
       },
       "node_requires": "A node that loads LLVM artifacts needs libgcc 13 or newer (Ubuntu 24.04, Debian 13). On libgcc 12 the first load of the rustc artifact takes 38 s (measured: run 49027030598 on ubuntu-22.04-arm; 0.26 s on libgcc 14, run 49028234346; 99.36 percent of the samples in _Unwind_Find_FDE, run 49027549737). The libgcc mechanism is our reading of the source. x86 on libgcc 12: 32 s for the first load of the rustc artifact (measured: run 49400371401 on ubuntu-22.04).",
-      "smoke": { "script": "wasmer-bugs/smoke.sh", "expect": "wasmer smoke: ok" }
+      "smoke": {
+        "script": "wasmer-bugs/smoke.sh",
+        "expect": "wasmer smoke: ok"
+      }
     },
     {
       "name": "azul-srcgate",
@@ -613,7 +640,13 @@
       "needed_by": "cargo test -p azlin-srcgate (the source gates)",
       "get": "build",
       "crate": "libs/srcgate",
-      "smoke": { "module": "todo_gate", "args": ["--test-threads=1"], "expect": "test result: ok" }
+      "smoke": {
+        "module": "todo_gate",
+        "args": [
+          "--test-threads=1"
+        ],
+        "expect": "test result: ok"
+      }
     },
     {
       "name": "python",
@@ -623,7 +656,14 @@
       "package": "python/python (pulls wasmer/bash at run time)",
       "url": "https://cdn.wasmer.io/webcimages/a9fa8202f1bf6a4eca8d31ee5f2b1970c8f45af5c5520cc954d28a133333d8e7.webc",
       "sha256": "a9fa8202f1bf6a4eca8d31ee5f2b1970c8f45af5c5520cc954d28a133333d8e7",
-      "smoke": { "entrypoint": "python", "args": ["-c", "import hashlib, json; print('ok', 6 * 7)"], "expect": "ok 42" }
+      "smoke": {
+        "entrypoint": "python",
+        "args": [
+          "-c",
+          "import hashlib, json; print('ok', 6 * 7)"
+        ],
+        "expect": "ok 42"
+      }
     },
     {
       "name": "bash",
@@ -731,7 +771,14 @@
       "package": "wasmer/coreutils",
       "url": "https://cdn.wasmer.io/webcimages/35028c4e6b9fa8cccdffdcab2007d1df3af31b3f2b22fb890d022d7ae723bbd3.webc",
       "sha256": "35028c4e6b9fa8cccdffdcab2007d1df3af31b3f2b22fb890d022d7ae723bbd3",
-      "smoke": { "entrypoint": "echo", "args": ["ok", "42"], "expect": "ok 42" }
+      "smoke": {
+        "entrypoint": "echo",
+        "args": [
+          "ok",
+          "42"
+        ],
+        "expect": "ok 42"
+      }
     },
     {
       "name": "grep",
@@ -926,7 +973,17 @@
       "package": "wasmer/edgejs (Node-compatible, not Node; pulls wasmer/bash at run time)",
       "url": "https://cdn.wasmer.io/webcimages/7f956b2311ed904daa2c404b85469aa86cdc4c86e772f57432820ef905ded351.webc",
       "sha256": "7f956b2311ed904daa2c404b85469aa86cdc4c86e772f57432820ef905ded351",
-      "smoke": { "flags": ["--experimental-napi"], "entrypoint": "node", "args": ["-e", "console.log('ok', 6 * 7)"], "expect": "ok 42" }
+      "smoke": {
+        "flags": [
+          "--experimental-napi"
+        ],
+        "entrypoint": "node",
+        "args": [
+          "-e",
+          "console.log('ok', 6 * 7)"
+        ],
+        "expect": "ok 42"
+      }
     },
     {
       "name": "node-quickjs",
@@ -1356,7 +1413,13 @@
       "package": "clang/clang",
       "url": "https://cdn.wasmer.io/webcimages/c127b7bfc0041d02c94045f40be7fb4b3eeb98cede25fad96261b7b90a82f405.webc",
       "sha256": "c127b7bfc0041d02c94045f40be7fb4b3eeb98cede25fad96261b7b90a82f405",
-      "smoke": { "entrypoint": "clang", "args": ["--version"], "expect": "clang version" }
+      "smoke": {
+        "entrypoint": "clang",
+        "args": [
+          "--version"
+        ],
+        "expect": "clang version"
+      }
     },
     {
       "name": "find",
@@ -1597,10 +1660,22 @@
       "needed_by": "scripts (18 calls)",
       "get": "build",
       "wasixcc_pin": "azlin9",
-      "source": {"url": "https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-1.8.1.tar.gz", "sha256": "2be64e7129cecb11d5906290eba10af694fb9e3e7f9fc208a311dc33ca837eb0"},
-      "build": ["./configure --host=wasm32-wasi --with-oniguruma=builtin --disable-docs --disable-shared --enable-static", "make -j4"],
+      "source": {
+        "url": "https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-1.8.1.tar.gz",
+        "sha256": "2be64e7129cecb11d5906290eba10af694fb9e3e7f9fc208a311dc33ca837eb0"
+      },
+      "build": [
+        "./configure --host=wasm32-wasi --with-oniguruma=builtin --disable-docs --disable-shared --enable-static",
+        "make -j4"
+      ],
       "binary": "jq",
-      "smoke": {"args": ["-n", "6 * 7"], "expect": "42"}
+      "smoke": {
+        "args": [
+          "-n",
+          "6 * 7"
+        ],
+        "expect": "42"
+      }
     },
     {
       "name": "lua5.4",
@@ -1610,10 +1685,21 @@
       "needed_by": "Lua 5.4 scripts: the apt package lua5.4 of scripts/check_widget_snippets.sh (azci check, item 12 of 17 Dec 2026); the interpreter next to luac5.4",
       "get": "build",
       "wasixcc_pin": "azlin9",
-      "source": {"url": "https://www.lua.org/ftp/lua-5.4.9.tar.gz", "sha256": "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6"},
-      "build": ["make -C src -j2 CC=wasixcc AR='wasixar rcu' RANLIB=wasixranlib SYSCFLAGS=-DLUA_USE_POSIX SYSLIBS= lua"],
+      "source": {
+        "url": "https://www.lua.org/ftp/lua-5.4.9.tar.gz",
+        "sha256": "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6"
+      },
+      "build": [
+        "make -C src -j2 CC=wasixcc AR='wasixar rcu' RANLIB=wasixranlib SYSCFLAGS=-DLUA_USE_POSIX SYSLIBS= lua"
+      ],
       "binary": "src/lua",
-      "smoke": {"args": ["-e", "print(_VERSION .. \" \" .. 6 * 7 .. \" \" .. tostring(pcall(error, \"boom\")))"], "expect": "Lua 5.4 42 false"}
+      "smoke": {
+        "args": [
+          "-e",
+          "print(_VERSION .. \" \" .. 6 * 7 .. \" \" .. tostring(pcall(error, \"boom\")))"
+        ],
+        "expect": "Lua 5.4 42 false"
+      }
     },
     {
       "name": "luac5.4",
@@ -1623,10 +1709,23 @@
       "needed_by": "luac -p, the Lua syntax check of doc/widget_snippets/check_snippets.py and scripts/check.sh when luajit is missing; the apt package lua5.4 (azci check, item 12 of 17 Dec 2026)",
       "get": "build",
       "wasixcc_pin": "azlin9",
-      "source": {"url": "https://www.lua.org/ftp/lua-5.4.9.tar.gz", "sha256": "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6"},
-      "build": ["make -C src -j2 CC=wasixcc AR='wasixar rcu' RANLIB=wasixranlib SYSCFLAGS=-DLUA_USE_POSIX SYSLIBS= luac"],
+      "source": {
+        "url": "https://www.lua.org/ftp/lua-5.4.9.tar.gz",
+        "sha256": "2335b6c582a52654f94612bf10d2f4672805d05329aa6568b1d8cd9e5c6fb8e6"
+      },
+      "build": [
+        "make -C src -j2 CC=wasixcc AR='wasixar rcu' RANLIB=wasixranlib SYSCFLAGS=-DLUA_USE_POSIX SYSLIBS= luac"
+      ],
       "binary": "src/luac",
-      "smoke": {"args": ["-l", "-p", "/src/examples/lua/hello-world.lua"], "expect": "main <", "mount_source": true}
+      "smoke": {
+        "args": [
+          "-l",
+          "-p",
+          "/src/examples/lua/hello-world.lua"
+        ],
+        "expect": "main <",
+        "mount_source": true
+      }
     },
     {
       "name": "luajit-syntax",
@@ -1634,8 +1733,18 @@
       "license": "MPL-2.0",
       "needed_by": "luajit -bl FILE, the Lua syntax check of scripts/check.sh and of the snippet checkers of doc/ (azci check, item 12 of 17 Dec 2026); the program parses the file as LuaJIT source with full_moon 3.2.0",
       "get": "build",
-      "program": {"crate": "libs/azci-tools/luajit-syntax", "bin": "luajit-syntax"},
-      "smoke": {"args": ["-bl", "/src/examples/lua/hello-world.lua"], "expect": "parses", "mount_source": true}
+      "program": {
+        "crate": "libs/azci-tools/luajit-syntax",
+        "bin": "luajit-syntax"
+      },
+      "smoke": {
+        "args": [
+          "-bl",
+          "/src/examples/lua/hello-world.lua"
+        ],
+        "expect": "parses",
+        "mount_source": true
+      }
     },
     {
       "name": "gpg-sign",
@@ -1643,8 +1752,16 @@
       "license": "LGPL-2.0-or-later",
       "needed_by": "gpg --import, --detach-sign, --clearsign and --export: the signing of the apt Release file in rust.yml and of the rpm repodata (scripts/build_registry_mirrors.sh); sequoia-openpgp 2.6.0 (LGPL-2.0-or-later), the help names the source",
       "get": "build",
-      "program": {"crate": "libs/azci-tools/gpg-sign", "bin": "gpg"},
-      "smoke": {"args": ["--version"], "expect": "azci-gpg-sign 0.1.0"}
+      "program": {
+        "crate": "libs/azci-tools/gpg-sign",
+        "bin": "gpg"
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "azci-gpg-sign 0.1.0"
+      }
     },
     {
       "name": "createrepo-c",
@@ -1652,8 +1769,16 @@
       "license": "MPL-2.0",
       "needed_by": "createrepo_c DIR: the rpm repodata of the registry mirror job (scripts/build_registry_mirrors.sh); rpmrepo_metadata 0.9.1 with zstd and xz compression; built with the WASIX toolchain because the compression crates compile C",
       "get": "build",
-      "wasix_program": {"crate": "libs/azci-tools/createrepo", "bin": "createrepo_c"},
-      "smoke": {"args": ["--version"], "expect": "azci-createrepo 0.1.0"}
+      "wasix_program": {
+        "crate": "libs/azci-tools/createrepo",
+        "bin": "createrepo_c"
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "azci-createrepo 0.1.0"
+      }
     },
     {
       "name": "wasix-bash",
@@ -1731,8 +1856,6 @@
         "expect": "gzip 1.15"
       }
     },
-
-
     {
       "name": "perl",
       "version": "5.44.0",
@@ -1820,7 +1943,6 @@
       },
       "wasixcc_pin": "azlin9"
     },
-
     {
       "name": "php",
       "version": "8.3.2102",
@@ -1857,7 +1979,6 @@
         "mount_source": true
       }
     },
-
     {
       "name": "sqlite3",
       "version": "3.54.1",
@@ -1917,7 +2038,10 @@
       "package": "icedcoffee/lua51",
       "url": "https://cdn.wasmer.io/webcimages/0972c3fff66d8d4c13ecd15245b2b941db713574a18932874531058bbf3beb56.webc",
       "sha256": "0972c3fff66d8d4c13ecd15245b2b941db713574a18932874531058bbf3beb56",
-      "commands": ["lua", "lua5.1"],
+      "commands": [
+        "lua",
+        "lua5.1"
+      ],
       "publisher": {
         "name": "icedcoffee",
         "registry": "https://wasmer.io/icedcoffee/lua51@5.1.9",
@@ -1929,7 +2053,14 @@
         "source_sha256": "2640fc56a795f29d28ef15e13c34a47e223960b0240e8cb0a82d9b0738695333",
         "note": "The registry version is 5.1.9; the program reports 5.1.5."
       },
-      "smoke": {"entrypoint": "lua", "args": ["-e", "print(6*7)"], "expect": "42"}
+      "smoke": {
+        "entrypoint": "lua",
+        "args": [
+          "-e",
+          "print(6*7)"
+        ],
+        "expect": "42"
+      }
     },
     {
       "name": "luau",
@@ -1939,7 +2070,9 @@
       "package": "icedcoffee/luau",
       "url": "https://cdn.wasmer.io/webcimages/68aa64bb52f46a8583cbe50f8a7756c4a6a3350f61da2ea468bfde4059c2fcb3.webc",
       "sha256": "68aa64bb52f46a8583cbe50f8a7756c4a6a3350f61da2ea468bfde4059c2fcb3",
-      "commands": ["luau"],
+      "commands": [
+        "luau"
+      ],
       "publisher": {
         "name": "icedcoffee",
         "registry": "https://wasmer.io/icedcoffee/luau@0.700.0",
@@ -1950,9 +2083,14 @@
         "source_url": "https://github.com/luau-lang/luau/archive/refs/tags/0.700.tar.gz",
         "source_sha256": "e0dffe07a4b27c568b9688916e1d97ba7204b7a4d487d0a03648c99b88fc8df8"
       },
-      "smoke": {"entrypoint": "luau", "args": ["--help"], "expect": "Usage: luau"}
+      "smoke": {
+        "entrypoint": "luau",
+        "args": [
+          "--help"
+        ],
+        "expect": "Usage: luau"
+      }
     },
-
     {
       "name": "make",
       "version": "4.4.1",
@@ -2167,7 +2305,6 @@
         "expect": "diff (GNU diffutils) 3.12"
       }
     },
-
     {
       "name": "bzip2",
       "version": "1.0.9",
@@ -2176,7 +2313,12 @@
       "package": "icedcoffee/bzip2",
       "url": "https://cdn.wasmer.io/webcimages/8866964cf5c8706e1d7c3318d1a361a2c8d4cfbe720f3bfaadb57cb151b7cd89.webc",
       "sha256": "8866964cf5c8706e1d7c3318d1a361a2c8d4cfbe720f3bfaadb57cb151b7cd89",
-      "commands": ["bzip2", "bunzip2", "bzcat", "bzip2recover"],
+      "commands": [
+        "bzip2",
+        "bunzip2",
+        "bzcat",
+        "bzip2recover"
+      ],
       "publisher": {
         "name": "icedcoffee",
         "registry": "https://wasmer.io/icedcoffee/bzip2@1.0.9",
@@ -2188,7 +2330,14 @@
         "source_sha256": "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269",
         "note": "The registry version is 1.0.9; the program reports 1.0.8."
       },
-      "smoke": {"entrypoint": "bzip2", "args": ["--version"], "expect": "Version 1.0.8", "exit": 1}
+      "smoke": {
+        "entrypoint": "bzip2",
+        "args": [
+          "--version"
+        ],
+        "expect": "Version 1.0.8",
+        "exit": 1
+      }
     },
     {
       "name": "xz",
@@ -2445,7 +2594,11 @@
       "package": "icedcoffee/zstd",
       "url": "https://cdn.wasmer.io/webcimages/9f8c108c7cb28236fa50a9fef4cfecfd43712cc7da692fceb6bc14e85748bae0.webc",
       "sha256": "9f8c108c7cb28236fa50a9fef4cfecfd43712cc7da692fceb6bc14e85748bae0",
-      "commands": ["zstd", "unzstd", "zstdcat"],
+      "commands": [
+        "zstd",
+        "unzstd",
+        "zstdcat"
+      ],
       "publisher": {
         "name": "icedcoffee",
         "registry": "https://wasmer.io/icedcoffee/zstd@1.5.10",
@@ -2457,7 +2610,13 @@
         "source_sha256": "eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3",
         "note": "The registry version is 1.5.10; the program reports 1.5.7."
       },
-      "smoke": {"entrypoint": "zstd", "args": ["--version"], "expect": "Zstandard CLI"}
+      "smoke": {
+        "entrypoint": "zstd",
+        "args": [
+          "--version"
+        ],
+        "expect": "Zstandard CLI"
+      }
     },
     {
       "name": "lz4",
@@ -2467,7 +2626,9 @@
       "package": "icedcoffee/lz4",
       "url": "https://cdn.wasmer.io/webcimages/c3b5c20195f33d5f520eabd83d8a9d296b24d2550942d558e6b6fc7c445f2b2e.webc",
       "sha256": "c3b5c20195f33d5f520eabd83d8a9d296b24d2550942d558e6b6fc7c445f2b2e",
-      "commands": ["lz4"],
+      "commands": [
+        "lz4"
+      ],
       "publisher": {
         "name": "icedcoffee",
         "registry": "https://wasmer.io/icedcoffee/lz4@1.10.3",
@@ -2479,7 +2640,13 @@
         "source_sha256": "537512904744b35e232912055ccf8ec66d768639ff3abe5788d90d792ec5f48b",
         "note": "The registry version is 1.10.3; the program reports 1.10.0."
       },
-      "smoke": {"entrypoint": "lz4", "args": ["--version"], "expect": "lz4 v1.10.0"}
+      "smoke": {
+        "entrypoint": "lz4",
+        "args": [
+          "--version"
+        ],
+        "expect": "lz4 v1.10.0"
+      }
     },
     {
       "name": "7zz",
@@ -2489,7 +2656,9 @@
       "package": "icedcoffee/sevenzz",
       "url": "https://cdn.wasmer.io/webcimages/f7b55d9bfcad64ed5bf4597c33f66cddc65f9c3ca66262e50abd0ac925bc26df.webc",
       "sha256": "f7b55d9bfcad64ed5bf4597c33f66cddc65f9c3ca66262e50abd0ac925bc26df",
-      "commands": ["7zz"],
+      "commands": [
+        "7zz"
+      ],
       "publisher": {
         "name": "icedcoffee",
         "registry": "https://wasmer.io/icedcoffee/sevenzz@24.9.1",
@@ -2501,15 +2670,23 @@
         "source_sha256": "49c05169f49572c1128453579af1632a952409ced028259381dac30726b6133a",
         "note": "The registry version is 24.9.1; the program reports 24.09."
       },
-      "smoke": {"entrypoint": "7zz", "args": [], "expect": "7-Zip (z) 24.09", "exit": 1}
+      "smoke": {
+        "entrypoint": "7zz",
+        "args": [],
+        "expect": "7-Zip (z) 24.09",
+        "exit": 1
+      }
     },
-
     {
       "name": "ca-bundle",
       "version": "2026-12-03",
       "needed_by": "every job: the one list of certificate authorities that the programs of a guest trust (libs/azci/src/guest_ca.rs). When an authority is dropped, only this file is replaced",
       "get": "build",
-      "license": {"spdx": "MPL-2.0", "url": "https://curl.se/docs/caextract.html", "source": "https://raw.githubusercontent.com/mozilla-firefox/firefox/refs/heads/release/security/nss/lib/ckfw/builtins/certdata.txt"},
+      "license": {
+        "spdx": "MPL-2.0",
+        "url": "https://curl.se/docs/caextract.html",
+        "source": "https://raw.githubusercontent.com/mozilla-firefox/firefox/refs/heads/release/security/nss/lib/ckfw/builtins/certdata.txt"
+      },
       "ca": {
         "url": "https://curl.se/ca/cacert-2026-12-03.pem",
         "sha256": "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12",
@@ -2518,9 +2695,10 @@
         "sha384": "6d4ddd51cc8b9fd136651ad0bac4f9014d6d1b635489cb2ae0051005d84b8337cae30065b20d2b8a4b5283625d1d0a8f",
         "note": "The file of the curl project, byte for byte: the 113 authorities that Mozilla trusts for servers (compared with certdata.txt of the Firefox release branch on 22 December 2026). Mozilla trusts some of them only for certificates issued up to a date, and a PEM file cannot say that: Entrust.net Premium 2048 Secure Server CA, Entrust Root Certification Authority - G2 and - EC1 (30 November 2024), Izenpe.com (15 April 2026), Autoridad de Certificacion Firmaprofesional CIF A62634068 (6 August 2026), DigiCert Trusted Root G4 (14 September 2026), emSign Root CA - G1 (16 November 2026)"
       },
-      "smoke": {"authorities": 113}
+      "smoke": {
+        "authorities": 113
+      }
     },
-
     {
       "name": "openssl",
       "version": "3.0.17",
@@ -2529,7 +2707,9 @@
       "package": "icedcoffee/openssl",
       "url": "https://cdn.wasmer.io/webcimages/986174b66d4a5d53e119a7890b7783540da9e7c58e6797d3f177162b84a9f516.webc",
       "sha256": "986174b66d4a5d53e119a7890b7783540da9e7c58e6797d3f177162b84a9f516",
-      "commands": ["openssl"],
+      "commands": [
+        "openssl"
+      ],
       "publisher": {
         "name": "icedcoffee",
         "registry": "https://wasmer.io/icedcoffee/openssl@3.0.17",
@@ -2541,7 +2721,14 @@
         "source_sha256": "57e03c50feab5d31b152af2b764f10379aecd8ee92f16c985983ce4a99f7ef86",
         "note": "The registry version is 3.0.17; the program reports 3.0.16."
       },
-      "smoke": {"entrypoint": "openssl", "args": ["version", "-a"], "expect": "OpenSSL 3.0.16"}
+      "smoke": {
+        "entrypoint": "openssl",
+        "args": [
+          "version",
+          "-a"
+        ],
+        "expect": "OpenSSL 3.0.16"
+      }
     },
     {
       "name": "binutils",
@@ -2551,7 +2738,20 @@
       "package": "icedcoffee/binutils",
       "url": "https://cdn.wasmer.io/webcimages/0ed06a7d14248ff04191f318bea48beb1a94bc90fd66f7065afd421a984724de.webc",
       "sha256": "0ed06a7d14248ff04191f318bea48beb1a94bc90fd66f7065afd421a984724de",
-      "commands": ["strings", "objdump", "readelf", "nm", "size", "strip", "objcopy", "ar", "ranlib", "addr2line", "c++filt", "elfedit"],
+      "commands": [
+        "strings",
+        "objdump",
+        "readelf",
+        "nm",
+        "size",
+        "strip",
+        "objcopy",
+        "ar",
+        "ranlib",
+        "addr2line",
+        "c++filt",
+        "elfedit"
+      ],
       "publisher": {
         "name": "icedcoffee",
         "registry": "https://wasmer.io/icedcoffee/binutils@2.44.0",
@@ -2562,7 +2762,13 @@
         "source_url": "https://ftp.gnu.org/gnu/binutils/binutils-2.44.tar.xz",
         "source_sha256": "ce2017e059d63e67ddb9240e9d4ec49c2893605035cd60e92ad53177f4377237"
       },
-      "smoke": {"entrypoint": "strings", "args": ["--version"], "expect": "GNU strings (GNU Binutils) 2.44"}
+      "smoke": {
+        "entrypoint": "strings",
+        "args": [
+          "--version"
+        ],
+        "expect": "GNU strings (GNU Binutils) 2.44"
+      }
     },
     {
       "name": "m4",
@@ -2635,7 +2841,10 @@
       "package": "icedcoffee/pkgconf",
       "url": "https://cdn.wasmer.io/webcimages/442e6143983e9a46673c19a42050304ab1c7997ffc29a485f690cd919689c8b7.webc",
       "sha256": "442e6143983e9a46673c19a42050304ab1c7997ffc29a485f690cd919689c8b7",
-      "commands": ["pkgconf", "pkg-config"],
+      "commands": [
+        "pkgconf",
+        "pkg-config"
+      ],
       "publisher": {
         "name": "icedcoffee",
         "registry": "https://wasmer.io/icedcoffee/pkgconf@2.4.3",
@@ -2646,7 +2855,13 @@
         "source_url": "https://distfiles.ariadne.space/pkgconf/pkgconf-2.4.3.tar.xz",
         "source_sha256": "51203d99ed573fa7344bf07ca626f10c7cc094e0846ac4aa0023bd0c83c25a41"
       },
-      "smoke": {"entrypoint": "pkgconf", "args": ["--version"], "expect": "2.4.3"}
+      "smoke": {
+        "entrypoint": "pkgconf",
+        "args": [
+          "--version"
+        ],
+        "expect": "2.4.3"
+      }
     },
     {
       "name": "file",
@@ -2656,7 +2871,9 @@
       "package": "icedcoffee/file",
       "url": "https://cdn.wasmer.io/webcimages/fc3425fe26c88d6827139271f8e56b6c49b327e25b0b841746bb0da64b279aaf.webc",
       "sha256": "fc3425fe26c88d6827139271f8e56b6c49b327e25b0b841746bb0da64b279aaf",
-      "commands": ["file"],
+      "commands": [
+        "file"
+      ],
       "publisher": {
         "name": "icedcoffee",
         "registry": "https://wasmer.io/icedcoffee/file@5.46.0",
@@ -2667,9 +2884,14 @@
         "source_url": "https://astron.com/pub/file/file-5.46.tar.gz",
         "source_sha256": "c9cc77c7c560c543135edc555af609d5619dbef011997e988ce40a3d75d86088"
       },
-      "smoke": {"entrypoint": "file", "args": ["--version"], "expect": "file-5.46"}
+      "smoke": {
+        "entrypoint": "file",
+        "args": [
+          "--version"
+        ],
+        "expect": "file-5.46"
+      }
     },
-
     {
       "name": "rsync",
       "version": "3.5.2",
@@ -2731,7 +2953,9 @@
       "package": "icedcoffee/wget",
       "url": "https://cdn.wasmer.io/webcimages/86b6a295b68eff9b8eef0198dfa1a44f29a8f649fff93a8d1a9f38bdb8e5a736.webc",
       "sha256": "86b6a295b68eff9b8eef0198dfa1a44f29a8f649fff93a8d1a9f38bdb8e5a736",
-      "commands": ["wget"],
+      "commands": [
+        "wget"
+      ],
       "publisher": {
         "name": "icedcoffee",
         "registry": "https://wasmer.io/icedcoffee/wget@1.25.0",
@@ -2742,7 +2966,13 @@
         "source_url": "https://ftp.gnu.org/gnu/wget/wget-1.25.0.tar.gz",
         "source_sha256": "766e48423e79359ea31e41db9e5c289675947a7fcf2efdcedb726ac9d0da3784"
       },
-      "smoke": {"entrypoint": "wget", "args": ["--version"], "expect": "GNU Wget 1.25.0"}
+      "smoke": {
+        "entrypoint": "wget",
+        "args": [
+          "--version"
+        ],
+        "expect": "GNU Wget 1.25.0"
+      }
     },
     {
       "name": "tree",
@@ -2752,7 +2982,9 @@
       "package": "icedcoffee/tree",
       "url": "https://cdn.wasmer.io/webcimages/0c083d932ede0ef085641e4adbc8c7e20e7f69c3a12cb83ace71c4cd1d1002e8.webc",
       "sha256": "0c083d932ede0ef085641e4adbc8c7e20e7f69c3a12cb83ace71c4cd1d1002e8",
-      "commands": ["tree"],
+      "commands": [
+        "tree"
+      ],
       "publisher": {
         "name": "icedcoffee",
         "registry": "https://wasmer.io/icedcoffee/tree@2.2.1",
@@ -2763,7 +2995,13 @@
         "source_url": "https://oldmanprogrammer.net/tar/tree/tree-2.2.1.tgz",
         "source_sha256": "68ac45dc78c0c311ada06200ffc3c285e74223ba208061f8d15ffac25e44b2ec"
       },
-      "smoke": {"entrypoint": "tree", "args": ["--version"], "expect": "tree v2.2.1"}
+      "smoke": {
+        "entrypoint": "tree",
+        "args": [
+          "--version"
+        ],
+        "expect": "tree v2.2.1"
+      }
     },
     {
       "name": "xxd",
@@ -2773,7 +3011,9 @@
       "package": "icedcoffee/xxd",
       "url": "https://cdn.wasmer.io/webcimages/c5021bcac0738ebd1fd3a5bb03ca3580c2aa1b6cd16129b971d9f5ce73a22383.webc",
       "sha256": "c5021bcac0738ebd1fd3a5bb03ca3580c2aa1b6cd16129b971d9f5ce73a22383",
-      "commands": ["xxd"],
+      "commands": [
+        "xxd"
+      ],
       "publisher": {
         "name": "icedcoffee",
         "registry": "https://wasmer.io/icedcoffee/xxd@1.0.0",
@@ -2785,7 +3025,13 @@
         "source_sha256": "d7878b284b5a5ae43831f0a090327472035338768a8fd86deaad57581e842ed3",
         "note": "The registry version is 1.0.0; the package description names Vim 9.2.0858."
       },
-      "smoke": {"entrypoint": "xxd", "args": ["-v"], "expect": "xxd 2026-06-16"}
+      "smoke": {
+        "entrypoint": "xxd",
+        "args": [
+          "-v"
+        ],
+        "expect": "xxd 2026-06-16"
+      }
     },
     {
       "name": "gawk",
@@ -2863,7 +3109,9 @@
       "package": "icedcoffee/which",
       "url": "https://cdn.wasmer.io/webcimages/a2bedf0098f630cb8fe1ab911dd1432c6a37a7279b6a7c81c7f304d181c5eb1f.webc",
       "sha256": "a2bedf0098f630cb8fe1ab911dd1432c6a37a7279b6a7c81c7f304d181c5eb1f",
-      "commands": ["which"],
+      "commands": [
+        "which"
+      ],
       "publisher": {
         "name": "icedcoffee",
         "registry": "https://wasmer.io/icedcoffee/which@2.21.0",
@@ -2874,7 +3122,13 @@
         "source_url": "https://ftp.gnu.org/gnu/which/which-2.21.tar.gz",
         "source_sha256": "f4a245b94124b377d8b49646bf421f9155d36aa7614b6ebf83705d3ffc76eaad"
       },
-      "smoke": {"entrypoint": "which", "args": ["--version"], "expect": "GNU which v2.21"}
+      "smoke": {
+        "entrypoint": "which",
+        "args": [
+          "--version"
+        ],
+        "expect": "GNU which v2.21"
+      }
     },
     {
       "name": "timeout",
@@ -2884,7 +3138,9 @@
       "package": "icedcoffee/timeout",
       "url": "https://cdn.wasmer.io/webcimages/7dd1fc3ac93b6e9829ce0521ec6e4f05c1fefb9214fad9d3083aaea151da27fa.webc",
       "sha256": "7dd1fc3ac93b6e9829ce0521ec6e4f05c1fefb9214fad9d3083aaea151da27fa",
-      "commands": ["timeout"],
+      "commands": [
+        "timeout"
+      ],
       "publisher": {
         "name": "icedcoffee",
         "registry": "https://wasmer.io/icedcoffee/timeout@1.3.3",
@@ -2894,7 +3150,13 @@
         "upstream_version_from": "program output",
         "note": "The registry version is 1.3.3; the program reports 1.2."
       },
-      "smoke": {"entrypoint": "timeout", "args": ["--version"], "expect": "timeout (icedcoffee)"}
+      "smoke": {
+        "entrypoint": "timeout",
+        "args": [
+          "--version"
+        ],
+        "expect": "timeout (icedcoffee)"
+      }
     },
     {
       "name": "nc",
@@ -2904,7 +3166,9 @@
       "package": "icedcoffee/nc",
       "url": "https://cdn.wasmer.io/webcimages/1cb2c1f592e7dbb5ce10dc9d2de7a93bf0a10f865b7390c1dba339fb7f29f298.webc",
       "sha256": "1cb2c1f592e7dbb5ce10dc9d2de7a93bf0a10f865b7390c1dba339fb7f29f298",
-      "commands": ["nc"],
+      "commands": [
+        "nc"
+      ],
       "publisher": {
         "name": "icedcoffee",
         "registry": "https://wasmer.io/icedcoffee/nc@1.10.0",
@@ -2915,9 +3179,15 @@
         "source_url": "https://deb.debian.org/debian/pool/main/n/netcat/netcat_1.10.orig.tar.bz2",
         "source_sha256": "64913dc3f0b4a96c3ab04d062d84f28ba6854152c94344e3985458b2aebca3d5"
       },
-      "smoke": {"entrypoint": "nc", "args": ["-h"], "expect": "[v1.10]", "exit": 1}
+      "smoke": {
+        "entrypoint": "nc",
+        "args": [
+          "-h"
+        ],
+        "expect": "[v1.10]",
+        "exit": 1
+      }
     },
-
     {
       "name": "rg",
       "version": "15.2.1",
@@ -2926,7 +3196,9 @@
       "package": "wasmer/ripgrep",
       "url": "https://cdn.wasmer.io/webcimages/18fcf24a6af0dceaa72601d3c286d179b1338575a9c56bb6a48caa8d6487aea0.webc",
       "sha256": "18fcf24a6af0dceaa72601d3c286d179b1338575a9c56bb6a48caa8d6487aea0",
-      "commands": ["rg"],
+      "commands": [
+        "rg"
+      ],
       "publisher": {
         "name": "wasmer",
         "registry": "https://wasmer.io/wasmer/ripgrep@15.2.1",
@@ -2938,7 +3210,13 @@
         "source_sha256": "7605249d3eb0d5f170e3414498e3344e26b1e7a147aec518b57090b80036a562",
         "note": "The registry version is 15.2.1; the program reports 15.2.0."
       },
-      "smoke": {"entrypoint": "rg", "args": ["--version"], "expect": "ripgrep 15.2.0"}
+      "smoke": {
+        "entrypoint": "rg",
+        "args": [
+          "--version"
+        ],
+        "expect": "ripgrep 15.2.0"
+      }
     },
     {
       "name": "fd",
@@ -2948,7 +3226,9 @@
       "package": "wasmer/fd",
       "url": "https://cdn.wasmer.io/webcimages/f1125f53ce2ea55d75cc2a29d7ae9ffdffa9241a3038aee78c124d93752a1583.webc",
       "sha256": "f1125f53ce2ea55d75cc2a29d7ae9ffdffa9241a3038aee78c124d93752a1583",
-      "commands": ["fd"],
+      "commands": [
+        "fd"
+      ],
       "publisher": {
         "name": "wasmer",
         "registry": "https://wasmer.io/wasmer/fd@10.5.1",
@@ -2960,7 +3240,13 @@
         "source_sha256": "e6d9e90730bf316101691e49d59cc02565278dc3779d33a77423801569484851",
         "note": "The registry version is 10.5.1; the program reports 10.5.0."
       },
-      "smoke": {"entrypoint": "fd", "args": ["--version"], "expect": "fd 10.5.0"}
+      "smoke": {
+        "entrypoint": "fd",
+        "args": [
+          "--version"
+        ],
+        "expect": "fd 10.5.0"
+      }
     },
     {
       "name": "wasm-opt",
@@ -2970,7 +3256,9 @@
       "package": "wasmer/wasm-opt",
       "url": "https://cdn.wasmer.io/webcimages/842ce3151fd69c7541370e42c780390df5d8b5fbf67838f437c9b253bd958fd7.webc",
       "sha256": "842ce3151fd69c7541370e42c780390df5d8b5fbf67838f437c9b253bd958fd7",
-      "commands": ["wasm-opt"],
+      "commands": [
+        "wasm-opt"
+      ],
       "publisher": {
         "name": "wasmer",
         "registry": "https://wasmer.io/wasmer/wasm-opt@0.1190000.1",
@@ -2982,7 +3270,13 @@
         "source_sha256": "8bdfc36944e2906e02df24bfd1418a25d95654ebb0077f974a14200b7c48bd13",
         "note": "The registry version is 0.1190000.1; the program reports version_119-49-gc822b13fb. The package manifest names no license; this is the license of upstream."
       },
-      "smoke": {"entrypoint": "wasm-opt", "args": ["--version"], "expect": "wasm-opt version 119"}
+      "smoke": {
+        "entrypoint": "wasm-opt",
+        "args": [
+          "--version"
+        ],
+        "expect": "wasm-opt version 119"
+      }
     },
     {
       "name": "wabt",
@@ -2992,7 +3286,14 @@
       "package": "wasmer/wabt",
       "url": "https://cdn.wasmer.io/webcimages/793ff04c935c6b7088bff8226cf2ff9ef7e33b459aa53b6ce75481c5b654d42f.webc",
       "sha256": "793ff04c935c6b7088bff8226cf2ff9ef7e33b459aa53b6ce75481c5b654d42f",
-      "commands": ["wat2wasm", "wast2json", "wasm2wat", "wasm-interp", "wasm-validate", "wasm-strip"],
+      "commands": [
+        "wat2wasm",
+        "wast2json",
+        "wasm2wat",
+        "wasm-interp",
+        "wasm-validate",
+        "wasm-strip"
+      ],
       "publisher": {
         "name": "wasmer",
         "registry": "https://wasmer.io/wasmer/wabt@1.0.37",
@@ -3004,7 +3305,13 @@
         "source_sha256": "36aa73bacb91a33bdcebab0473ca1779ce608205a8ba20774ac67b5e753a575e",
         "note": "The package manifest names no license; this is the license of upstream."
       },
-      "smoke": {"entrypoint": "wasm2wat", "args": ["--version"], "expect": "1.0.37"}
+      "smoke": {
+        "entrypoint": "wasm2wat",
+        "args": [
+          "--version"
+        ],
+        "expect": "1.0.37"
+      }
     },
     {
       "name": "pandoc",
@@ -3014,7 +3321,9 @@
       "package": "wasmer/pandoc",
       "url": "https://cdn.wasmer.io/webcimages/c7cd7834b11919cc0e8788f164acb4472dede42bf42f550509bd3da53d8cf60d.webc",
       "sha256": "c7cd7834b11919cc0e8788f164acb4472dede42bf42f550509bd3da53d8cf60d",
-      "commands": ["pandoc"],
+      "commands": [
+        "pandoc"
+      ],
       "publisher": {
         "name": "wasmer",
         "registry": "https://wasmer.io/wasmer/pandoc@0.0.1",
@@ -3026,11 +3335,24 @@
         "source_sha256": "145fa94a2cb8a2480c421a210f477c044482c080eed2dbc5036675d49bb3435c",
         "note": "The registry version is 0.0.1; the program reports 3.5. The package manifest names no license; this is the license of upstream."
       },
-      "smoke": {"entrypoint": "pandoc", "args": ["--version"], "expect": "pandoc 3.5"}
+      "smoke": {
+        "entrypoint": "pandoc",
+        "args": [
+          "--version"
+        ],
+        "expect": "pandoc 3.5"
+      }
     },
-
-    { "name": "miri", "get": "no", "why": "Part of the Rust toolchain." },
-    { "name": "azul-doc", "get": "no", "why": "Our codegen. Not tried yet: it has many dependencies, some with C code." },
+    {
+      "name": "miri",
+      "get": "no",
+      "why": "Part of the Rust toolchain."
+    },
+    {
+      "name": "azul-doc",
+      "get": "no",
+      "why": "Our codegen. Not tried yet: it has many dependencies, some with C code."
+    },
     {
       "name": "ninja",
       "version": "1.13.2",
@@ -3107,11 +3429,31 @@
         "expect": "[1/1] SAY out.txt"
       }
     },
-    { "name": "flex", "get": "no", "why": "icedcoffee/flex 2.6.4 needs the package icedcoffee/m4 when it starts, and a job has no registry: `wasmer run` stops with: Unable to find \"icedcoffee/m4@^1.4.21\" in the registry (run 49366796285, no network). It can come when a row may name the packages it uses." },
-    { "name": "openssh", "get": "no", "why": "icedcoffee/openssh 9.9.2: `ssh -V` stops with exit 255 and \"No user exists for uid 0\" (run 49366796285, no network): the client asks for a user entry that WASIX does not have. Not tried further." },
-    { "name": "clang-23", "get": "no", "why": "icedcoffee/cc 23.0.1 (172.7 MB, clang 23.0.0git built with assertions, with its sysroot) runs `clang --version` and `clang --print-targets` without network (run 49366796285). No C file was compiled with it. The store has clang 0.160000.1. Take it when a job needs clang 23." },
-    { "name": "openssh-server", "get": "no", "why": "A system service. Needs a real host." },
-    { "name": "gix", "get": "no", "why": "gitoxide (gix) does not build for WASIX and cannot replace git anyway (no checkout, apply, add, commit or push). Three stops: it always enables gix/interrupt, which needs libc::sigaction (the WASIX libc fork has it, stock libc does not); the crossterm crate is unix-only; the open crate refuses wasi. grit is our git." },
+    {
+      "name": "flex",
+      "get": "no",
+      "why": "icedcoffee/flex 2.6.4 needs the package icedcoffee/m4 when it starts, and a job has no registry: `wasmer run` stops with: Unable to find \"icedcoffee/m4@^1.4.21\" in the registry (run 49366796285, no network). It can come when a row may name the packages it uses."
+    },
+    {
+      "name": "openssh",
+      "get": "no",
+      "why": "icedcoffee/openssh 9.9.2: `ssh -V` stops with exit 255 and \"No user exists for uid 0\" (run 49366796285, no network): the client asks for a user entry that WASIX does not have. Not tried further."
+    },
+    {
+      "name": "clang-23",
+      "get": "no",
+      "why": "icedcoffee/cc 23.0.1 (172.7 MB, clang 23.0.0git built with assertions, with its sysroot) runs `clang --version` and `clang --print-targets` without network (run 49366796285). No C file was compiled with it. The store has clang 0.160000.1. Take it when a job needs clang 23."
+    },
+    {
+      "name": "openssh-server",
+      "get": "no",
+      "why": "A system service. Needs a real host."
+    },
+    {
+      "name": "gix",
+      "get": "no",
+      "why": "gitoxide (gix) does not build for WASIX and cannot replace git anyway (no checkout, apply, add, commit or push). Three stops: it always enables gix/interrupt, which needs libc::sigaction (the WASIX libc fork has it, stock libc does not); the crossterm crate is unix-only; the open crate refuses wasi. grit is our git."
+    },
     {
       "name": "gh",
       "version": "2.106.1",
@@ -3190,13 +3532,41 @@
         "expect": "gh version 2.106.1"
       }
     },
-    { "name": "cross", "get": "no", "why": "Drives Docker. Needs a real host." },
-    { "name": "grcov", "get": "no", "why": "Reads native coverage data. Not tried." },
-    { "name": "chrome", "get": "no", "why": "No browser under WASIX." },
-    { "name": "xvfb", "get": "no", "why": "No X server under WASIX." },
-    { "name": "gdb, lldb", "get": "no", "why": "No native debugging under WASIX." },
-    { "name": "mingw, msvc", "get": "no", "why": "Windows toolchains." },
-    { "name": "java, ocaml, nim, odin, dmd, racket, swift", "get": "no", "why": "Binding tests that load the native libazul." },
+    {
+      "name": "cross",
+      "get": "no",
+      "why": "Drives Docker. Needs a real host."
+    },
+    {
+      "name": "grcov",
+      "get": "no",
+      "why": "Reads native coverage data. Not tried."
+    },
+    {
+      "name": "chrome",
+      "get": "no",
+      "why": "No browser under WASIX."
+    },
+    {
+      "name": "xvfb",
+      "get": "no",
+      "why": "No X server under WASIX."
+    },
+    {
+      "name": "gdb, lldb",
+      "get": "no",
+      "why": "No native debugging under WASIX."
+    },
+    {
+      "name": "mingw, msvc",
+      "get": "no",
+      "why": "Windows toolchains."
+    },
+    {
+      "name": "java, ocaml, nim, odin, dmd, racket, swift",
+      "get": "no",
+      "why": "Binding tests that load the native libazul."
+    },
     {
       "name": "wild",
       "version": "0.11.0",
@@ -3304,9 +3674,23 @@
         "sha256": "92bac601400320c3ef4b120cc62d3382a40f70255dc1443e6e0c721c8821cf73"
       },
       "modules": [
-        {"file": "compiler/clang", "what": "the llvm multi-call driver (clang, started as clang)", "sha256": "0532f0b6169613cdfb1f45657e9dce4df788249f1932d08ede6de2e7474c6818", "size": 57461900},
-        {"file": "compiler/lld", "what": "ELF-only lld (flavor gnu)", "sha256": "658bb76e63e4f17167b63b332be0e1a403698476ab954e3c4d46cff7b8503569", "size": 33373342},
-        {"file": "compiler/resource-include/", "what": "the clang resource headers (275 files, 8 MB), the -resource-dir /res/include of the tests", "sha256": "401ad68deed3e4c494a3bb2c1bae4fa10c8a7376b24d407240e865904462a4b8 (sha256 of the sorted sha256sum listing of the 275 files)"}
+        {
+          "file": "compiler/clang",
+          "what": "the llvm multi-call driver (clang, started as clang)",
+          "sha256": "0532f0b6169613cdfb1f45657e9dce4df788249f1932d08ede6de2e7474c6818",
+          "size": 57461900
+        },
+        {
+          "file": "compiler/lld",
+          "what": "ELF-only lld (flavor gnu)",
+          "sha256": "658bb76e63e4f17167b63b332be0e1a403698476ab954e3c4d46cff7b8503569",
+          "size": 33373342
+        },
+        {
+          "file": "compiler/resource-include/",
+          "what": "the clang resource headers (275 files, 8 MB), the -resource-dir /res/include of the tests",
+          "sha256": "401ad68deed3e4c494a3bb2c1bae4fa10c8a7376b24d407240e865904462a4b8 (sha256 of the sorted sha256sum listing of the 275 files)"
+        }
       ],
       "imports": "only wasi_snapshot_preview1 (clang 27, lld 25); no host import",
       "engine": "the Wasmer of the row wasmer; no patch beyond the ones of the store engine is needed; the module starts in \"/\" and the start object does chdir(getenv(\"PWD\")), so run it with --env PWD=<work folder> and --volume for the folders",
@@ -3397,9 +3781,16 @@
       "needed_by": "PostgreSQL and other C builds in the engine that generate their parsers (gram.y); ticket BISONWASM5: the output on PostgreSQL 18.7 gram.y equals native bison 3.8.2. Built by libs/azci-tools/bison-wasix/build.sh into a tree (bin/bison, share/bison) that the package mounts at /bison; bison runs m4 by name, so a job adds the m4 package",
       "get": "build",
       "wasixcc_pin": "azlin9",
-      "source": {"url": "https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz", "sha256": "9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2"},
-      "build": ["bash \"$AZCI_TOOLS_DIR/bison-wasix/build.sh\""],
-      "tree": {"top": "bison"},
+      "source": {
+        "url": "https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz",
+        "sha256": "9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2"
+      },
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/bison-wasix/build.sh\""
+      ],
+      "tree": {
+        "top": "bison"
+      },
       "manifest": [
         "[package]",
         "name = \"azci/bison\"",
@@ -3421,8 +3812,16 @@
         "[command.annotations.wasi]",
         "env = [\"BISON_PKGDATADIR=/bison/share/bison\", \"M4=m4\"]"
       ],
-      "commands": ["bison"],
-      "smoke": {"entrypoint": "bison", "args": ["--version"], "expect": "bison (GNU Bison) 3.8.2"}
+      "commands": [
+        "bison"
+      ],
+      "smoke": {
+        "entrypoint": "bison",
+        "args": [
+          "--version"
+        ],
+        "expect": "bison (GNU Bison) 3.8.2"
+      }
     },
     {
       "name": "wasix-flex",
@@ -3433,11 +3832,27 @@
       "needed_by": "PostgreSQL and other C builds in the engine that generate their scanners (scan.l); ticket FLEXWASM4: the output on PostgreSQL 18.7 scan.l equals native flex 2.6.4. Built by libs/azci-tools/flex-wasix/build.sh; the bison release is a dependency only for its newer config.sub. flex runs m4 by name: a job sets M4=m4 and adds the m4 package",
       "get": "build",
       "wasixcc_pin": "azlin9",
-      "source": {"url": "https://github.com/westes/flex/releases/download/v2.6.4/flex-2.6.4.tar.gz", "sha256": "e87aae032bf07c26f85ac0ed3250998c37621d95f8bd748b31f15b33c45ee995"},
-      "deps": [{"url": "https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz", "sha256": "9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2"}],
-      "build": ["bash \"$AZCI_TOOLS_DIR/flex-wasix/build.sh\""],
+      "source": {
+        "url": "https://github.com/westes/flex/releases/download/v2.6.4/flex-2.6.4.tar.gz",
+        "sha256": "e87aae032bf07c26f85ac0ed3250998c37621d95f8bd748b31f15b33c45ee995"
+      },
+      "deps": [
+        {
+          "url": "https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz",
+          "sha256": "9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2"
+        }
+      ],
+      "build": [
+        "bash \"$AZCI_TOOLS_DIR/flex-wasix/build.sh\""
+      ],
       "binary": "_dest/flex/bin/flex",
-      "smoke": {"run_as": "flex", "args": ["--version"], "expect": "flex 2.6.4"}
+      "smoke": {
+        "run_as": "flex",
+        "args": [
+          "--version"
+        ],
+        "expect": "flex 2.6.4"
+      }
     },
     {
       "name": "wasix-sysroot-azlin1",
@@ -3467,18 +3882,71 @@
       "usage": ". libs/azci-tools/pins.sh; . libs/azci-tools/pin_wasixcc.sh; azci_pin_wasixcc <dir>; azci_pin_wasixcc_azlin1 <dir>/azlin1; WASIXCC_SYSROOT_PREFIX=$AZCI_WASIXCC_AZLIN1_PREFIX wasixcc ...; a row of tools.json takes it with \"wasixcc_pin\": \"azlin1\"",
       "license": "wasix-libc: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, with parts under MIT (musl), BSD-2-Clause (cloudlibc) and CC0 (dlmalloc); libc++, libc++abi, libunwind, compiler-rt of the release sysroots: Apache-2.0 WITH LLVM-exception",
       "patches": [
-        {"file": "libs/azci-tools/wasix-libc/patches/0001-fcntl-open-with-an-access-mode-of-0-opens-the-file-r.patch", "sha384": "a9a1cef6e07257cf5f47cd23af8bca69957c8f67ad753258f60894fcae7ea15ff245de19f7789703b3c1d87021dbe198", "upstream": "https://github.com/fschutt/wasix-libc/pull/1", "why": "open() with an access mode of 0 failed with EINVAL, because O_RDONLY is not 0 in WASIX; it now opens the file read-only."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0002-ioctl-support-FIOCLEX-and-FIONCLEX.patch", "sha384": "76a94170736540d860b2ae8c965a994a0be62e71671a4ce5d8612a0ab295b18b1236f836350757d78a1b3ee9348f6bbb", "upstream": "https://github.com/fschutt/wasix-libc/pull/2", "why": "ioctl FIOCLEX and FIONCLEX were missing; they set and clear the close-on-exec flag through fd_fdflags_set."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0003-sched-add-sched_getaffinity-sched_setaffinity-and-CP.patch", "sha384": "e11e9d2d13c132a225ce7c240e8d48ea98b75ef85017c859cfba87a3bc05ca6466b67214e8f98e0b4c669ebfff6424ae", "upstream": "https://github.com/fschutt/wasix-libc/pull/3", "why": "sched_getaffinity, sched_setaffinity and CPU_COUNT were missing; the set holds the CPUs that thread_parallelism gives."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0004-stdlib-add-getloadavg-read-from-proc-loadavg.patch", "sha384": "5b4efaaf354b89ace492925689d16b979c2f60ec7b2777c3cd811a8a035be438e2c4126f13c6de36956b7b565d847a3a", "upstream": "https://github.com/fschutt/wasix-libc/pull/4", "why": "getloadavg was missing; it reads /proc/loadavg and returns -1 where there is none."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0005-unistd-declare-and-build-gettid.patch", "sha384": "c92b1be49c2bd0412e5f82489c36179464d9ed63433f5abc7e6da37a198616525319b9231e30b1725dfad2fd7e91ba4f", "upstream": "https://github.com/fschutt/wasix-libc/pull/5", "why": "gettid was declared only for Linux and not built; it is now declared and built."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0006-setjmp-declare-sigsetjmp-and-_setjmp-as-setjmp-in-th.patch", "sha384": "aa4535ce6414de5b06e9cb48980d21e1b8c0541c046d714edbc9f556d6f1ff3044ef76a2e647eace3488a3bdc0a58f54", "upstream": "https://github.com/fschutt/wasix-libc/pull/6", "why": "sigsetjmp, _setjmp and _longjmp were missing; they are setjmp and longjmp in the caller."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0007-mman-add-mprotect-madvise-posix_madvise-and-mincore.patch", "sha384": "d5ed13de0262ab90df8c19a47775f8719b035cef32dd431758a1735ba3a8b65e1253dd975f570e1ced90321b5bc7377f", "upstream": "https://github.com/fschutt/wasix-libc/pull/7", "why": "mprotect, madvise, posix_madvise and mincore were missing in wasi-emulated-mman; they work on the region table of mmap."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0008-misc-build-musl-s-mount-table-and-utmpx-functions.patch", "sha384": "b01a3b10a39405a4cda690484ca70f0e75bf62685efd10914e3d951207976538970f1cae502ea0cf10f990ae7772e74f", "upstream": "https://github.com/fschutt/wasix-libc/pull/8", "why": "the mount table (getmntent, mntent.h) and the utmpx functions of musl were not built; they are now."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0009-add-flock-fchdir-statfs-fstatfs-and-sched_getcpu-as-.patch", "sha384": "e95319210cd476dd0740050e61ee41710194ed59c112f3148b5de56af2461907d503d82031262e4da88c06b34f1f1f79", "upstream": "https://github.com/fschutt/wasix-libc/pull/9", "why": "flock, fchdir, statfs, fstatfs and sched_getcpu were missing; they check their arguments and fail with ENOSYS."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0010-stat-report-default-permission-bits-instead-of-0.patch", "sha384": "dc4624f863b19c05c05b46fab6aa1e65ed217bf2e6b46a2ebbd479aa698042fe6da3b420843ae8103912633f9794f307", "upstream": "https://github.com/fschutt/wasix-libc/pull/10", "why": "stat and fstat gave the permission bits 0 for every file (the WASI filestat has no mode); they now give 0644 for files, 0755 for folders, 0777 for links."}
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0001-fcntl-open-with-an-access-mode-of-0-opens-the-file-r.patch",
+          "sha384": "a9a1cef6e07257cf5f47cd23af8bca69957c8f67ad753258f60894fcae7ea15ff245de19f7789703b3c1d87021dbe198",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/1",
+          "why": "open() with an access mode of 0 failed with EINVAL, because O_RDONLY is not 0 in WASIX; it now opens the file read-only."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0002-ioctl-support-FIOCLEX-and-FIONCLEX.patch",
+          "sha384": "76a94170736540d860b2ae8c965a994a0be62e71671a4ce5d8612a0ab295b18b1236f836350757d78a1b3ee9348f6bbb",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/2",
+          "why": "ioctl FIOCLEX and FIONCLEX were missing; they set and clear the close-on-exec flag through fd_fdflags_set."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0003-sched-add-sched_getaffinity-sched_setaffinity-and-CP.patch",
+          "sha384": "e11e9d2d13c132a225ce7c240e8d48ea98b75ef85017c859cfba87a3bc05ca6466b67214e8f98e0b4c669ebfff6424ae",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/3",
+          "why": "sched_getaffinity, sched_setaffinity and CPU_COUNT were missing; the set holds the CPUs that thread_parallelism gives."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0004-stdlib-add-getloadavg-read-from-proc-loadavg.patch",
+          "sha384": "5b4efaaf354b89ace492925689d16b979c2f60ec7b2777c3cd811a8a035be438e2c4126f13c6de36956b7b565d847a3a",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/4",
+          "why": "getloadavg was missing; it reads /proc/loadavg and returns -1 where there is none."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0005-unistd-declare-and-build-gettid.patch",
+          "sha384": "c92b1be49c2bd0412e5f82489c36179464d9ed63433f5abc7e6da37a198616525319b9231e30b1725dfad2fd7e91ba4f",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/5",
+          "why": "gettid was declared only for Linux and not built; it is now declared and built."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0006-setjmp-declare-sigsetjmp-and-_setjmp-as-setjmp-in-th.patch",
+          "sha384": "aa4535ce6414de5b06e9cb48980d21e1b8c0541c046d714edbc9f556d6f1ff3044ef76a2e647eace3488a3bdc0a58f54",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/6",
+          "why": "sigsetjmp, _setjmp and _longjmp were missing; they are setjmp and longjmp in the caller."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0007-mman-add-mprotect-madvise-posix_madvise-and-mincore.patch",
+          "sha384": "d5ed13de0262ab90df8c19a47775f8719b035cef32dd431758a1735ba3a8b65e1253dd975f570e1ced90321b5bc7377f",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/7",
+          "why": "mprotect, madvise, posix_madvise and mincore were missing in wasi-emulated-mman; they work on the region table of mmap."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0008-misc-build-musl-s-mount-table-and-utmpx-functions.patch",
+          "sha384": "b01a3b10a39405a4cda690484ca70f0e75bf62685efd10914e3d951207976538970f1cae502ea0cf10f990ae7772e74f",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/8",
+          "why": "the mount table (getmntent, mntent.h) and the utmpx functions of musl were not built; they are now."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0009-add-flock-fchdir-statfs-fstatfs-and-sched_getcpu-as-.patch",
+          "sha384": "e95319210cd476dd0740050e61ee41710194ed59c112f3148b5de56af2461907d503d82031262e4da88c06b34f1f1f79",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/9",
+          "why": "flock, fchdir, statfs, fstatfs and sched_getcpu were missing; they check their arguments and fail with ENOSYS."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0010-stat-report-default-permission-bits-instead-of-0.patch",
+          "sha384": "dc4624f863b19c05c05b46fab6aa1e65ed217bf2e6b46a2ebbd479aa698042fe6da3b420843ae8103912633f9794f307",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/10",
+          "why": "stat and fstat gave the permission bits 0 for every file (the WASI filestat has no mode); they now give 0644 for files, 0755 for folders, 0777 for links."
+        }
       ],
-      "smoke": {"note": "wasix-libc/smoke.sh: one C program built with wasixcc against these sysroots, exceptions off and on, runs under wasmer", "expect": "smoke: 2 of 2 programs ok"}
+      "smoke": {
+        "note": "wasix-libc/smoke.sh: one C program built with wasixcc against these sysroots, exceptions off and on, runs under wasmer",
+        "expect": "smoke: 2 of 2 programs ok"
+      }
     },
     {
       "name": "wasix-sysroot-azlin2",
@@ -3508,19 +3976,77 @@
       "usage": ". libs/azci-tools/pins.sh; . libs/azci-tools/pin_wasixcc.sh; azci_pin_wasixcc <dir>; azci_pin_wasixcc_line azlin2 <dir>/azlin2; WASIXCC_SYSROOT_PREFIX=$AZCI_WASIXCC_AZLIN2_PREFIX wasixcc ...; a row of tools.json takes it with \"wasixcc_pin\": \"azlin2\"",
       "license": "wasix-libc: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, with parts under MIT (musl), BSD-2-Clause (cloudlibc) and CC0 (dlmalloc); libc++, libc++abi, libunwind, compiler-rt of the release sysroots: Apache-2.0 WITH LLVM-exception",
       "patches": [
-        {"file": "libs/azci-tools/wasix-libc/patches/0001-fcntl-open-with-an-access-mode-of-0-opens-the-file-r.patch", "sha384": "a9a1cef6e07257cf5f47cd23af8bca69957c8f67ad753258f60894fcae7ea15ff245de19f7789703b3c1d87021dbe198", "upstream": "https://github.com/fschutt/wasix-libc/pull/1", "why": "open() with an access mode of 0 failed with EINVAL, because O_RDONLY is not 0 in WASIX; it now opens the file read-only."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0002-ioctl-support-FIOCLEX-and-FIONCLEX.patch", "sha384": "76a94170736540d860b2ae8c965a994a0be62e71671a4ce5d8612a0ab295b18b1236f836350757d78a1b3ee9348f6bbb", "upstream": "https://github.com/fschutt/wasix-libc/pull/2", "why": "ioctl FIOCLEX and FIONCLEX were missing; they set and clear the close-on-exec flag through fd_fdflags_set."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0003-sched-add-sched_getaffinity-sched_setaffinity-and-CP.patch", "sha384": "e11e9d2d13c132a225ce7c240e8d48ea98b75ef85017c859cfba87a3bc05ca6466b67214e8f98e0b4c669ebfff6424ae", "upstream": "https://github.com/fschutt/wasix-libc/pull/3", "why": "sched_getaffinity, sched_setaffinity and CPU_COUNT were missing; the set holds the CPUs that thread_parallelism gives."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0004-stdlib-add-getloadavg-read-from-proc-loadavg.patch", "sha384": "5b4efaaf354b89ace492925689d16b979c2f60ec7b2777c3cd811a8a035be438e2c4126f13c6de36956b7b565d847a3a", "upstream": "https://github.com/fschutt/wasix-libc/pull/4", "why": "getloadavg was missing; it reads /proc/loadavg and returns -1 where there is none."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0005-unistd-declare-and-build-gettid.patch", "sha384": "c92b1be49c2bd0412e5f82489c36179464d9ed63433f5abc7e6da37a198616525319b9231e30b1725dfad2fd7e91ba4f", "upstream": "https://github.com/fschutt/wasix-libc/pull/5", "why": "gettid was declared only for Linux and not built; it is now declared and built."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0006-setjmp-declare-sigsetjmp-and-_setjmp-as-setjmp-in-th.patch", "sha384": "aa4535ce6414de5b06e9cb48980d21e1b8c0541c046d714edbc9f556d6f1ff3044ef76a2e647eace3488a3bdc0a58f54", "upstream": "https://github.com/fschutt/wasix-libc/pull/6", "why": "sigsetjmp, _setjmp and _longjmp were missing; they are setjmp and longjmp in the caller."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0007-mman-add-mprotect-madvise-posix_madvise-and-mincore.patch", "sha384": "d5ed13de0262ab90df8c19a47775f8719b035cef32dd431758a1735ba3a8b65e1253dd975f570e1ced90321b5bc7377f", "upstream": "https://github.com/fschutt/wasix-libc/pull/7", "why": "mprotect, madvise, posix_madvise and mincore were missing in wasi-emulated-mman; they work on the region table of mmap."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0008-misc-build-musl-s-mount-table-and-utmpx-functions.patch", "sha384": "b01a3b10a39405a4cda690484ca70f0e75bf62685efd10914e3d951207976538970f1cae502ea0cf10f990ae7772e74f", "upstream": "https://github.com/fschutt/wasix-libc/pull/8", "why": "the mount table (getmntent, mntent.h) and the utmpx functions of musl were not built; they are now."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0009-add-flock-fchdir-statfs-fstatfs-and-sched_getcpu-as-.patch", "sha384": "e95319210cd476dd0740050e61ee41710194ed59c112f3148b5de56af2461907d503d82031262e4da88c06b34f1f1f79", "upstream": "https://github.com/fschutt/wasix-libc/pull/9", "why": "flock, fchdir, statfs, fstatfs and sched_getcpu were missing; they check their arguments and fail with ENOSYS."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0010-stat-report-default-permission-bits-instead-of-0.patch", "sha384": "dc4624f863b19c05c05b46fab6aa1e65ed217bf2e6b46a2ebbd479aa698042fe6da3b420843ae8103912633f9794f307", "upstream": "https://github.com/fschutt/wasix-libc/pull/10", "why": "stat and fstat gave the permission bits 0 for every file (the WASI filestat has no mode); they now give 0644 for files, 0755 for folders, 0777 for links."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0011-time-read-TZ-strings-and-zoneinfo-files-in-tzset.patch", "sha384": "81ed04f2608741b852b226f0bf5963332ceb896189b8146a79b40b9f8f591938490cccdfb87450cc095b8bb176678c9b", "upstream": "https://github.com/fschutt/wasix-libc/pull/11", "why": "tzset was a stub, so localtime, mktime and strftime always used UTC; TZ strings and zoneinfo files now work (a bare TZ such as EST5EDT and DST without rules as glibc does)."}
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0001-fcntl-open-with-an-access-mode-of-0-opens-the-file-r.patch",
+          "sha384": "a9a1cef6e07257cf5f47cd23af8bca69957c8f67ad753258f60894fcae7ea15ff245de19f7789703b3c1d87021dbe198",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/1",
+          "why": "open() with an access mode of 0 failed with EINVAL, because O_RDONLY is not 0 in WASIX; it now opens the file read-only."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0002-ioctl-support-FIOCLEX-and-FIONCLEX.patch",
+          "sha384": "76a94170736540d860b2ae8c965a994a0be62e71671a4ce5d8612a0ab295b18b1236f836350757d78a1b3ee9348f6bbb",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/2",
+          "why": "ioctl FIOCLEX and FIONCLEX were missing; they set and clear the close-on-exec flag through fd_fdflags_set."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0003-sched-add-sched_getaffinity-sched_setaffinity-and-CP.patch",
+          "sha384": "e11e9d2d13c132a225ce7c240e8d48ea98b75ef85017c859cfba87a3bc05ca6466b67214e8f98e0b4c669ebfff6424ae",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/3",
+          "why": "sched_getaffinity, sched_setaffinity and CPU_COUNT were missing; the set holds the CPUs that thread_parallelism gives."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0004-stdlib-add-getloadavg-read-from-proc-loadavg.patch",
+          "sha384": "5b4efaaf354b89ace492925689d16b979c2f60ec7b2777c3cd811a8a035be438e2c4126f13c6de36956b7b565d847a3a",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/4",
+          "why": "getloadavg was missing; it reads /proc/loadavg and returns -1 where there is none."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0005-unistd-declare-and-build-gettid.patch",
+          "sha384": "c92b1be49c2bd0412e5f82489c36179464d9ed63433f5abc7e6da37a198616525319b9231e30b1725dfad2fd7e91ba4f",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/5",
+          "why": "gettid was declared only for Linux and not built; it is now declared and built."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0006-setjmp-declare-sigsetjmp-and-_setjmp-as-setjmp-in-th.patch",
+          "sha384": "aa4535ce6414de5b06e9cb48980d21e1b8c0541c046d714edbc9f556d6f1ff3044ef76a2e647eace3488a3bdc0a58f54",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/6",
+          "why": "sigsetjmp, _setjmp and _longjmp were missing; they are setjmp and longjmp in the caller."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0007-mman-add-mprotect-madvise-posix_madvise-and-mincore.patch",
+          "sha384": "d5ed13de0262ab90df8c19a47775f8719b035cef32dd431758a1735ba3a8b65e1253dd975f570e1ced90321b5bc7377f",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/7",
+          "why": "mprotect, madvise, posix_madvise and mincore were missing in wasi-emulated-mman; they work on the region table of mmap."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0008-misc-build-musl-s-mount-table-and-utmpx-functions.patch",
+          "sha384": "b01a3b10a39405a4cda690484ca70f0e75bf62685efd10914e3d951207976538970f1cae502ea0cf10f990ae7772e74f",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/8",
+          "why": "the mount table (getmntent, mntent.h) and the utmpx functions of musl were not built; they are now."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0009-add-flock-fchdir-statfs-fstatfs-and-sched_getcpu-as-.patch",
+          "sha384": "e95319210cd476dd0740050e61ee41710194ed59c112f3148b5de56af2461907d503d82031262e4da88c06b34f1f1f79",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/9",
+          "why": "flock, fchdir, statfs, fstatfs and sched_getcpu were missing; they check their arguments and fail with ENOSYS."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0010-stat-report-default-permission-bits-instead-of-0.patch",
+          "sha384": "dc4624f863b19c05c05b46fab6aa1e65ed217bf2e6b46a2ebbd479aa698042fe6da3b420843ae8103912633f9794f307",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/10",
+          "why": "stat and fstat gave the permission bits 0 for every file (the WASI filestat has no mode); they now give 0644 for files, 0755 for folders, 0777 for links."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0011-time-read-TZ-strings-and-zoneinfo-files-in-tzset.patch",
+          "sha384": "81ed04f2608741b852b226f0bf5963332ceb896189b8146a79b40b9f8f591938490cccdfb87450cc095b8bb176678c9b",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/11",
+          "why": "tzset was a stub, so localtime, mktime and strftime always used UTC; TZ strings and zoneinfo files now work (a bare TZ such as EST5EDT and DST without rules as glibc does)."
+        }
       ],
-      "smoke": {"note": "wasix-libc/smoke.sh: one C program built with wasixcc against these sysroots, exceptions off and on, runs under wasmer", "expect": "smoke: 2 of 2 programs ok"}
+      "smoke": {
+        "note": "wasix-libc/smoke.sh: one C program built with wasixcc against these sysroots, exceptions off and on, runs under wasmer",
+        "expect": "smoke: 2 of 2 programs ok"
+      }
     },
     {
       "name": "wasix-valkey",
@@ -3589,20 +4115,83 @@
       "usage": ". libs/azci-tools/pins.sh; . libs/azci-tools/pin_wasixcc.sh; azci_pin_wasixcc <dir>; azci_pin_wasixcc_line azlin3 <dir>/azlin3; WASIXCC_SYSROOT_PREFIX=$AZCI_WASIXCC_AZLIN3_PREFIX wasixcc ...; a row of tools.json takes it with \"wasixcc_pin\": \"azlin3\"",
       "license": "wasix-libc: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, with parts under MIT (musl), BSD-2-Clause (cloudlibc) and CC0 (dlmalloc); libc++, libc++abi, libunwind, compiler-rt of the release sysroots: Apache-2.0 WITH LLVM-exception",
       "patches": [
-        {"file": "libs/azci-tools/wasix-libc/patches/0001-fcntl-open-with-an-access-mode-of-0-opens-the-file-r.patch", "sha384": "a9a1cef6e07257cf5f47cd23af8bca69957c8f67ad753258f60894fcae7ea15ff245de19f7789703b3c1d87021dbe198", "upstream": "https://github.com/fschutt/wasix-libc/pull/1", "why": "open() with an access mode of 0 failed with EINVAL, because O_RDONLY is not 0 in WASIX; it now opens the file read-only."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0002-ioctl-support-FIOCLEX-and-FIONCLEX.patch", "sha384": "76a94170736540d860b2ae8c965a994a0be62e71671a4ce5d8612a0ab295b18b1236f836350757d78a1b3ee9348f6bbb", "upstream": "https://github.com/fschutt/wasix-libc/pull/2", "why": "ioctl FIOCLEX and FIONCLEX were missing; they set and clear the close-on-exec flag through fd_fdflags_set."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0003-sched-add-sched_getaffinity-sched_setaffinity-and-CP.patch", "sha384": "e11e9d2d13c132a225ce7c240e8d48ea98b75ef85017c859cfba87a3bc05ca6466b67214e8f98e0b4c669ebfff6424ae", "upstream": "https://github.com/fschutt/wasix-libc/pull/3", "why": "sched_getaffinity, sched_setaffinity and CPU_COUNT were missing; the set holds the CPUs that thread_parallelism gives."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0004-stdlib-add-getloadavg-read-from-proc-loadavg.patch", "sha384": "5b4efaaf354b89ace492925689d16b979c2f60ec7b2777c3cd811a8a035be438e2c4126f13c6de36956b7b565d847a3a", "upstream": "https://github.com/fschutt/wasix-libc/pull/4", "why": "getloadavg was missing; it reads /proc/loadavg and returns -1 where there is none."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0005-unistd-declare-and-build-gettid.patch", "sha384": "c92b1be49c2bd0412e5f82489c36179464d9ed63433f5abc7e6da37a198616525319b9231e30b1725dfad2fd7e91ba4f", "upstream": "https://github.com/fschutt/wasix-libc/pull/5", "why": "gettid was declared only for Linux and not built; it is now declared and built."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0006-setjmp-declare-sigsetjmp-and-_setjmp-as-setjmp-in-th.patch", "sha384": "aa4535ce6414de5b06e9cb48980d21e1b8c0541c046d714edbc9f556d6f1ff3044ef76a2e647eace3488a3bdc0a58f54", "upstream": "https://github.com/fschutt/wasix-libc/pull/6", "why": "sigsetjmp, _setjmp and _longjmp were missing; they are setjmp and longjmp in the caller."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0007-mman-add-mprotect-madvise-posix_madvise-and-mincore.patch", "sha384": "d5ed13de0262ab90df8c19a47775f8719b035cef32dd431758a1735ba3a8b65e1253dd975f570e1ced90321b5bc7377f", "upstream": "https://github.com/fschutt/wasix-libc/pull/7", "why": "mprotect, madvise, posix_madvise and mincore were missing in wasi-emulated-mman; they work on the region table of mmap."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0008-misc-build-musl-s-mount-table-and-utmpx-functions.patch", "sha384": "b01a3b10a39405a4cda690484ca70f0e75bf62685efd10914e3d951207976538970f1cae502ea0cf10f990ae7772e74f", "upstream": "https://github.com/fschutt/wasix-libc/pull/8", "why": "the mount table (getmntent, mntent.h) and the utmpx functions of musl were not built; they are now."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0009-add-flock-fchdir-statfs-fstatfs-and-sched_getcpu-as-.patch", "sha384": "e95319210cd476dd0740050e61ee41710194ed59c112f3148b5de56af2461907d503d82031262e4da88c06b34f1f1f79", "upstream": "https://github.com/fschutt/wasix-libc/pull/9", "why": "flock, fchdir, statfs, fstatfs and sched_getcpu were missing; they check their arguments and fail with ENOSYS."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0010-stat-report-default-permission-bits-instead-of-0.patch", "sha384": "dc4624f863b19c05c05b46fab6aa1e65ed217bf2e6b46a2ebbd479aa698042fe6da3b420843ae8103912633f9794f307", "upstream": "https://github.com/fschutt/wasix-libc/pull/10", "why": "stat and fstat gave the permission bits 0 for every file (the WASI filestat has no mode); they now give 0644 for files, 0755 for folders, 0777 for links."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0011-time-read-TZ-strings-and-zoneinfo-files-in-tzset.patch", "sha384": "81ed04f2608741b852b226f0bf5963332ceb896189b8146a79b40b9f8f591938490cccdfb87450cc095b8bb176678c9b", "upstream": "https://github.com/fschutt/wasix-libc/pull/11", "why": "tzset was a stub, so localtime, mktime and strftime always used UTC; TZ strings and zoneinfo files now work (a bare TZ such as EST5EDT and DST without rules as glibc does)."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0012-statvfs-statfs-report-a-pseudo-file-system-instead-o.patch", "sha384": "3c155adb97a2b797f0ba866620593faca8b56dc62f591396c590bff7b5344189622cdc37efabec3fba6aac6b663ecac3", "upstream": "https://github.com/fschutt/wasix-libc/pull/12", "why": "statvfs and fstatvfs failed with ENOSYS and statfs/fstatfs were stubs; they now report a pseudo file system as Linux does for proc: block size 4096, NAME_MAX, fsid = st_dev, f_type WASX, all counts 0."}
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0001-fcntl-open-with-an-access-mode-of-0-opens-the-file-r.patch",
+          "sha384": "a9a1cef6e07257cf5f47cd23af8bca69957c8f67ad753258f60894fcae7ea15ff245de19f7789703b3c1d87021dbe198",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/1",
+          "why": "open() with an access mode of 0 failed with EINVAL, because O_RDONLY is not 0 in WASIX; it now opens the file read-only."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0002-ioctl-support-FIOCLEX-and-FIONCLEX.patch",
+          "sha384": "76a94170736540d860b2ae8c965a994a0be62e71671a4ce5d8612a0ab295b18b1236f836350757d78a1b3ee9348f6bbb",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/2",
+          "why": "ioctl FIOCLEX and FIONCLEX were missing; they set and clear the close-on-exec flag through fd_fdflags_set."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0003-sched-add-sched_getaffinity-sched_setaffinity-and-CP.patch",
+          "sha384": "e11e9d2d13c132a225ce7c240e8d48ea98b75ef85017c859cfba87a3bc05ca6466b67214e8f98e0b4c669ebfff6424ae",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/3",
+          "why": "sched_getaffinity, sched_setaffinity and CPU_COUNT were missing; the set holds the CPUs that thread_parallelism gives."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0004-stdlib-add-getloadavg-read-from-proc-loadavg.patch",
+          "sha384": "5b4efaaf354b89ace492925689d16b979c2f60ec7b2777c3cd811a8a035be438e2c4126f13c6de36956b7b565d847a3a",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/4",
+          "why": "getloadavg was missing; it reads /proc/loadavg and returns -1 where there is none."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0005-unistd-declare-and-build-gettid.patch",
+          "sha384": "c92b1be49c2bd0412e5f82489c36179464d9ed63433f5abc7e6da37a198616525319b9231e30b1725dfad2fd7e91ba4f",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/5",
+          "why": "gettid was declared only for Linux and not built; it is now declared and built."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0006-setjmp-declare-sigsetjmp-and-_setjmp-as-setjmp-in-th.patch",
+          "sha384": "aa4535ce6414de5b06e9cb48980d21e1b8c0541c046d714edbc9f556d6f1ff3044ef76a2e647eace3488a3bdc0a58f54",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/6",
+          "why": "sigsetjmp, _setjmp and _longjmp were missing; they are setjmp and longjmp in the caller."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0007-mman-add-mprotect-madvise-posix_madvise-and-mincore.patch",
+          "sha384": "d5ed13de0262ab90df8c19a47775f8719b035cef32dd431758a1735ba3a8b65e1253dd975f570e1ced90321b5bc7377f",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/7",
+          "why": "mprotect, madvise, posix_madvise and mincore were missing in wasi-emulated-mman; they work on the region table of mmap."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0008-misc-build-musl-s-mount-table-and-utmpx-functions.patch",
+          "sha384": "b01a3b10a39405a4cda690484ca70f0e75bf62685efd10914e3d951207976538970f1cae502ea0cf10f990ae7772e74f",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/8",
+          "why": "the mount table (getmntent, mntent.h) and the utmpx functions of musl were not built; they are now."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0009-add-flock-fchdir-statfs-fstatfs-and-sched_getcpu-as-.patch",
+          "sha384": "e95319210cd476dd0740050e61ee41710194ed59c112f3148b5de56af2461907d503d82031262e4da88c06b34f1f1f79",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/9",
+          "why": "flock, fchdir, statfs, fstatfs and sched_getcpu were missing; they check their arguments and fail with ENOSYS."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0010-stat-report-default-permission-bits-instead-of-0.patch",
+          "sha384": "dc4624f863b19c05c05b46fab6aa1e65ed217bf2e6b46a2ebbd479aa698042fe6da3b420843ae8103912633f9794f307",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/10",
+          "why": "stat and fstat gave the permission bits 0 for every file (the WASI filestat has no mode); they now give 0644 for files, 0755 for folders, 0777 for links."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0011-time-read-TZ-strings-and-zoneinfo-files-in-tzset.patch",
+          "sha384": "81ed04f2608741b852b226f0bf5963332ceb896189b8146a79b40b9f8f591938490cccdfb87450cc095b8bb176678c9b",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/11",
+          "why": "tzset was a stub, so localtime, mktime and strftime always used UTC; TZ strings and zoneinfo files now work (a bare TZ such as EST5EDT and DST without rules as glibc does)."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0012-statvfs-statfs-report-a-pseudo-file-system-instead-o.patch",
+          "sha384": "3c155adb97a2b797f0ba866620593faca8b56dc62f591396c590bff7b5344189622cdc37efabec3fba6aac6b663ecac3",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/12",
+          "why": "statvfs and fstatvfs failed with ENOSYS and statfs/fstatfs were stubs; they now report a pseudo file system as Linux does for proc: block size 4096, NAME_MAX, fsid = st_dev, f_type WASX, all counts 0."
+        }
       ],
-      "smoke": {"note": "wasix-libc/smoke.sh: one C program built with wasixcc against these sysroots, exceptions off and on, runs under wasmer", "expect": "smoke: 2 of 2 programs ok"}
+      "smoke": {
+        "note": "wasix-libc/smoke.sh: one C program built with wasixcc against these sysroots, exceptions off and on, runs under wasmer",
+        "expect": "smoke: 2 of 2 programs ok"
+      }
     },
     {
       "name": "wasix-ruff",
@@ -3641,7 +4230,14 @@
           "upstream": null,
           "why": "ignore 0.4.33 returns \"unsupported platform\" for every directory entry on a target that is neither unix nor windows, so ruff found no file. The entry takes its type from the read_dir entry or from fs::metadata, as on windows without the stored metadata."
         },
-        {"crate": "filetime", "version": "0.2.29", "file": "libs/azci-tools/ruff/patches/filetime-0.2.29-times-on-wasi.patch", "sha384": "e06c037b075f992d363aafa9cf6d0db8b5ec7f9a28c0ba03e5ed3f3be7ef2effbaa3448cc0c8cf90ea9de3b4325b687f", "upstream": null, "why": "filetime 0.2.29 panics (unimplemented) for every time of a file on WebAssembly. ruff asks for one as soon as it has a cache, so `ruff check` without --no-cache ended with an abort. The times come from std."}
+        {
+          "crate": "filetime",
+          "version": "0.2.29",
+          "file": "libs/azci-tools/ruff/patches/filetime-0.2.29-times-on-wasi.patch",
+          "sha384": "e06c037b075f992d363aafa9cf6d0db8b5ec7f9a28c0ba03e5ed3f3be7ef2effbaa3448cc0c8cf90ea9de3b4325b687f",
+          "upstream": null,
+          "why": "filetime 0.2.29 panics (unimplemented) for every time of a file on WebAssembly. ruff asks for one as soon as it has a cache, so `ruff check` without --no-cache ended with an abort. The times come from std."
+        }
       ],
       "cargo": {
         "args": [
@@ -4816,21 +5412,89 @@
       "usage": ". libs/azci-tools/pins.sh; . libs/azci-tools/pin_wasixcc.sh; azci_pin_wasixcc <dir>; azci_pin_wasixcc_line azlin4 <dir>/azlin4; WASIXCC_SYSROOT_PREFIX=$AZCI_WASIXCC_AZLIN4_PREFIX wasixcc ...; a row of tools.json takes it with \"wasixcc_pin\": \"azlin4\"",
       "license": "wasix-libc: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT, with parts under MIT (musl), BSD-2-Clause (cloudlibc) and CC0 (dlmalloc); libc++, libc++abi, libunwind, compiler-rt of the release sysroots: Apache-2.0 WITH LLVM-exception",
       "patches": [
-        {"file": "libs/azci-tools/wasix-libc/patches/0001-fcntl-open-with-an-access-mode-of-0-opens-the-file-r.patch", "sha384": "a9a1cef6e07257cf5f47cd23af8bca69957c8f67ad753258f60894fcae7ea15ff245de19f7789703b3c1d87021dbe198", "upstream": "https://github.com/fschutt/wasix-libc/pull/1", "why": "open() with an access mode of 0 failed with EINVAL, because O_RDONLY is not 0 in WASIX; it now opens the file read-only."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0002-ioctl-support-FIOCLEX-and-FIONCLEX.patch", "sha384": "76a94170736540d860b2ae8c965a994a0be62e71671a4ce5d8612a0ab295b18b1236f836350757d78a1b3ee9348f6bbb", "upstream": "https://github.com/fschutt/wasix-libc/pull/2", "why": "ioctl FIOCLEX and FIONCLEX were missing; they set and clear the close-on-exec flag through fd_fdflags_set."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0003-sched-add-sched_getaffinity-sched_setaffinity-and-CP.patch", "sha384": "e11e9d2d13c132a225ce7c240e8d48ea98b75ef85017c859cfba87a3bc05ca6466b67214e8f98e0b4c669ebfff6424ae", "upstream": "https://github.com/fschutt/wasix-libc/pull/3", "why": "sched_getaffinity, sched_setaffinity and CPU_COUNT were missing; the set holds the CPUs that thread_parallelism gives."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0004-stdlib-add-getloadavg-read-from-proc-loadavg.patch", "sha384": "5b4efaaf354b89ace492925689d16b979c2f60ec7b2777c3cd811a8a035be438e2c4126f13c6de36956b7b565d847a3a", "upstream": "https://github.com/fschutt/wasix-libc/pull/4", "why": "getloadavg was missing; it reads /proc/loadavg and returns -1 where there is none."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0005-unistd-declare-and-build-gettid.patch", "sha384": "c92b1be49c2bd0412e5f82489c36179464d9ed63433f5abc7e6da37a198616525319b9231e30b1725dfad2fd7e91ba4f", "upstream": "https://github.com/fschutt/wasix-libc/pull/5", "why": "gettid was declared only for Linux and not built; it is now declared and built."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0006-setjmp-declare-sigsetjmp-and-_setjmp-as-setjmp-in-th.patch", "sha384": "aa4535ce6414de5b06e9cb48980d21e1b8c0541c046d714edbc9f556d6f1ff3044ef76a2e647eace3488a3bdc0a58f54", "upstream": "https://github.com/fschutt/wasix-libc/pull/6", "why": "sigsetjmp, _setjmp and _longjmp were missing; they are setjmp and longjmp in the caller."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0007-mman-add-mprotect-madvise-posix_madvise-and-mincore.patch", "sha384": "d5ed13de0262ab90df8c19a47775f8719b035cef32dd431758a1735ba3a8b65e1253dd975f570e1ced90321b5bc7377f", "upstream": "https://github.com/fschutt/wasix-libc/pull/7", "why": "mprotect, madvise, posix_madvise and mincore were missing in wasi-emulated-mman; they work on the region table of mmap."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0008-misc-build-musl-s-mount-table-and-utmpx-functions.patch", "sha384": "b01a3b10a39405a4cda690484ca70f0e75bf62685efd10914e3d951207976538970f1cae502ea0cf10f990ae7772e74f", "upstream": "https://github.com/fschutt/wasix-libc/pull/8", "why": "the mount table (getmntent, mntent.h) and the utmpx functions of musl were not built; they are now."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0009-add-flock-fchdir-statfs-fstatfs-and-sched_getcpu-as-.patch", "sha384": "e95319210cd476dd0740050e61ee41710194ed59c112f3148b5de56af2461907d503d82031262e4da88c06b34f1f1f79", "upstream": "https://github.com/fschutt/wasix-libc/pull/9", "why": "flock, fchdir, statfs, fstatfs and sched_getcpu were missing; they check their arguments and fail with ENOSYS."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0010-stat-report-default-permission-bits-instead-of-0.patch", "sha384": "dc4624f863b19c05c05b46fab6aa1e65ed217bf2e6b46a2ebbd479aa698042fe6da3b420843ae8103912633f9794f307", "upstream": "https://github.com/fschutt/wasix-libc/pull/10", "why": "stat and fstat gave the permission bits 0 for every file (the WASI filestat has no mode); they now give 0644 for files, 0755 for folders, 0777 for links."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0011-time-read-TZ-strings-and-zoneinfo-files-in-tzset.patch", "sha384": "81ed04f2608741b852b226f0bf5963332ceb896189b8146a79b40b9f8f591938490cccdfb87450cc095b8bb176678c9b", "upstream": "https://github.com/fschutt/wasix-libc/pull/11", "why": "tzset was a stub, so localtime, mktime and strftime always used UTC; TZ strings and zoneinfo files now work (a bare TZ such as EST5EDT and DST without rules as glibc does)."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0012-statvfs-statfs-report-a-pseudo-file-system-instead-o.patch", "sha384": "3c155adb97a2b797f0ba866620593faca8b56dc62f591396c590bff7b5344189622cdc37efabec3fba6aac6b663ecac3", "upstream": "https://github.com/fschutt/wasix-libc/pull/12", "why": "statvfs and fstatvfs failed with ENOSYS and statfs/fstatfs were stubs; they now report a pseudo file system as Linux does for proc: block size 4096, NAME_MAX, fsid = st_dev, f_type WASX, all counts 0."},
-        {"file": "libs/azci-tools/wasix-libc/patches/0013-signal-never-call-SIG_IGN-or-a-null-default-handler.patch", "sha384": "acae849fa9bfe76ee8f064f17beb025bdb4e2f77ed9c56f6eb78bee2b0e37afcc80fdcede98f1747c268fd1933b1bc55", "upstream": "https://github.com/fschutt/wasix-libc/pull/13", "why": "signal delivery called a null default handler before the first sigaction (every program registers the callback at startup, and every fork child) and called SIG_IGN as a function; now SIG_IGN never runs, CHLD/URG/WINCH are ignored by default, other defaults use the POSIX actions, and the startup files export the marker __wasix_signal_defaults_safe."}
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0001-fcntl-open-with-an-access-mode-of-0-opens-the-file-r.patch",
+          "sha384": "a9a1cef6e07257cf5f47cd23af8bca69957c8f67ad753258f60894fcae7ea15ff245de19f7789703b3c1d87021dbe198",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/1",
+          "why": "open() with an access mode of 0 failed with EINVAL, because O_RDONLY is not 0 in WASIX; it now opens the file read-only."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0002-ioctl-support-FIOCLEX-and-FIONCLEX.patch",
+          "sha384": "76a94170736540d860b2ae8c965a994a0be62e71671a4ce5d8612a0ab295b18b1236f836350757d78a1b3ee9348f6bbb",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/2",
+          "why": "ioctl FIOCLEX and FIONCLEX were missing; they set and clear the close-on-exec flag through fd_fdflags_set."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0003-sched-add-sched_getaffinity-sched_setaffinity-and-CP.patch",
+          "sha384": "e11e9d2d13c132a225ce7c240e8d48ea98b75ef85017c859cfba87a3bc05ca6466b67214e8f98e0b4c669ebfff6424ae",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/3",
+          "why": "sched_getaffinity, sched_setaffinity and CPU_COUNT were missing; the set holds the CPUs that thread_parallelism gives."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0004-stdlib-add-getloadavg-read-from-proc-loadavg.patch",
+          "sha384": "5b4efaaf354b89ace492925689d16b979c2f60ec7b2777c3cd811a8a035be438e2c4126f13c6de36956b7b565d847a3a",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/4",
+          "why": "getloadavg was missing; it reads /proc/loadavg and returns -1 where there is none."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0005-unistd-declare-and-build-gettid.patch",
+          "sha384": "c92b1be49c2bd0412e5f82489c36179464d9ed63433f5abc7e6da37a198616525319b9231e30b1725dfad2fd7e91ba4f",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/5",
+          "why": "gettid was declared only for Linux and not built; it is now declared and built."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0006-setjmp-declare-sigsetjmp-and-_setjmp-as-setjmp-in-th.patch",
+          "sha384": "aa4535ce6414de5b06e9cb48980d21e1b8c0541c046d714edbc9f556d6f1ff3044ef76a2e647eace3488a3bdc0a58f54",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/6",
+          "why": "sigsetjmp, _setjmp and _longjmp were missing; they are setjmp and longjmp in the caller."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0007-mman-add-mprotect-madvise-posix_madvise-and-mincore.patch",
+          "sha384": "d5ed13de0262ab90df8c19a47775f8719b035cef32dd431758a1735ba3a8b65e1253dd975f570e1ced90321b5bc7377f",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/7",
+          "why": "mprotect, madvise, posix_madvise and mincore were missing in wasi-emulated-mman; they work on the region table of mmap."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0008-misc-build-musl-s-mount-table-and-utmpx-functions.patch",
+          "sha384": "b01a3b10a39405a4cda690484ca70f0e75bf62685efd10914e3d951207976538970f1cae502ea0cf10f990ae7772e74f",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/8",
+          "why": "the mount table (getmntent, mntent.h) and the utmpx functions of musl were not built; they are now."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0009-add-flock-fchdir-statfs-fstatfs-and-sched_getcpu-as-.patch",
+          "sha384": "e95319210cd476dd0740050e61ee41710194ed59c112f3148b5de56af2461907d503d82031262e4da88c06b34f1f1f79",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/9",
+          "why": "flock, fchdir, statfs, fstatfs and sched_getcpu were missing; they check their arguments and fail with ENOSYS."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0010-stat-report-default-permission-bits-instead-of-0.patch",
+          "sha384": "dc4624f863b19c05c05b46fab6aa1e65ed217bf2e6b46a2ebbd479aa698042fe6da3b420843ae8103912633f9794f307",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/10",
+          "why": "stat and fstat gave the permission bits 0 for every file (the WASI filestat has no mode); they now give 0644 for files, 0755 for folders, 0777 for links."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0011-time-read-TZ-strings-and-zoneinfo-files-in-tzset.patch",
+          "sha384": "81ed04f2608741b852b226f0bf5963332ceb896189b8146a79b40b9f8f591938490cccdfb87450cc095b8bb176678c9b",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/11",
+          "why": "tzset was a stub, so localtime, mktime and strftime always used UTC; TZ strings and zoneinfo files now work (a bare TZ such as EST5EDT and DST without rules as glibc does)."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0012-statvfs-statfs-report-a-pseudo-file-system-instead-o.patch",
+          "sha384": "3c155adb97a2b797f0ba866620593faca8b56dc62f591396c590bff7b5344189622cdc37efabec3fba6aac6b663ecac3",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/12",
+          "why": "statvfs and fstatvfs failed with ENOSYS and statfs/fstatfs were stubs; they now report a pseudo file system as Linux does for proc: block size 4096, NAME_MAX, fsid = st_dev, f_type WASX, all counts 0."
+        },
+        {
+          "file": "libs/azci-tools/wasix-libc/patches/0013-signal-never-call-SIG_IGN-or-a-null-default-handler.patch",
+          "sha384": "acae849fa9bfe76ee8f064f17beb025bdb4e2f77ed9c56f6eb78bee2b0e37afcc80fdcede98f1747c268fd1933b1bc55",
+          "upstream": "https://github.com/fschutt/wasix-libc/pull/13",
+          "why": "signal delivery called a null default handler before the first sigaction (every program registers the callback at startup, and every fork child) and called SIG_IGN as a function; now SIG_IGN never runs, CHLD/URG/WINCH are ignored by default, other defaults use the POSIX actions, and the startup files export the marker __wasix_signal_defaults_safe."
+        }
       ],
-      "smoke": {"note": "wasix-libc/smoke.sh: one C program built with wasixcc against these sysroots, exceptions off and on, runs under wasmer", "expect": "smoke: 2 of 2 programs ok"}
+      "smoke": {
+        "note": "wasix-libc/smoke.sh: one C program built with wasixcc against these sysroots, exceptions off and on, runs under wasmer",
+        "expect": "smoke: 2 of 2 programs ok"
+      }
     },
     {
       "name": "wasix-sysroot-azlin7",
