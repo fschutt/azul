@@ -154,7 +154,7 @@ class VersionTwo(unittest.TestCase):
         self.assertEqual(view["limits"]["members"], 2)
         self.assertEqual(view["limits"]["key_body_bytes"], 1024 * 1024)
         self.assertEqual(view["limits"]["body_bytes"], 32 * 1024)
-        self.assertEqual(view["limits"]["message_body_bytes"], 32 * 1024)
+        self.assertEqual(view["limits"]["message_body_bytes"], 560 * 1024)
         self.assertEqual(view["limits"]["sealed_chars"], 4096)
 
     def test_a_body_over_its_limit_is_refused_with_the_number_and_the_default_limits_hold_a_hundred_members(self):
