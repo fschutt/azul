@@ -176,6 +176,12 @@ impl Built {
             log.apply(&record);
             list.insert(i, record);
         }
+        // they came with the team: a conversation that was here before it would stay outside
+        for (n, _, _) in text {
+            if let Some(sp) = self.index.find_mut(&room_id(*n)) {
+                sp.team.clone_from(&id);
+            }
+        }
         self.index.take_places(&id, log.places());
         for (n, _, topic) in text {
             if let Some(sp) = self.index.find_mut(&room_id(*n)) {

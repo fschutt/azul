@@ -22,7 +22,8 @@ fn a_small_file_that_claims_a_huge_picture_is_not_decoded() {
         png.extend([&[0, 0][..], &w.to_be_bytes(), &[0, 0], &h.to_be_bytes()].concat());
         png
     };
-    assert!(is_within(&claims(6_000, 4_000), MAX_POINTS) && !is_within(&claims(6_001, 4_000), MAX_POINTS));
+    assert!(is_within(&claims(4_000, 4_000), MAX_SHOWN_POINTS) && !is_within(&claims(4_001, 4_000), MAX_SHOWN_POINTS));
+    assert!(is_within(&claims(10_000, 5_000), MAX_POINTS) && !is_within(&claims(10_001, 5_000), MAX_POINTS));
     assert!(is_within(&claims(96, 96), MAX_FACE_POINTS) && !is_within(&claims(4_900, 4_900), MAX_FACE_POINTS));
     assert!(!is_within(b"no picture", MAX_POINTS));
 }
