@@ -1,4 +1,4 @@
-/* fix: engine | red: differs
+/* fix: engine | red: differs | with the network
  * A connection made without waiting, watched with epoll and with poll: to a server that answers, to one that takes its time, and to no server. The client
  * and the server are processes of one program (a database server that asks another one, or itself). */
 #include <arpa/inet.h>
