@@ -192,6 +192,9 @@ pub struct Session {
     rejects: Vec<Digest>,
     /// Own steps go into the log at the next tick, whatever their age (the document is closed).
     pub hurry: bool,
+    /// The last line that all who are connected have read, if somebody says it: then nobody waits for the log to
+    /// show what others type. `None`: the own last line.
+    pub floor: Option<u64>,
 }
 
 fn snapshot_name(covers: u64, digest: &Digest) -> String {
@@ -239,6 +242,7 @@ impl Session {
             barred: None,
             rejects: Vec::new(),
             hurry: false,
+            floor: None,
         })
     }
 
@@ -263,6 +267,7 @@ impl Session {
             changed |= self.replica.caught_up();
         }
         changed |= self.hear(links, now);
+        self.replica.set_floor(self.floor);
         // Steps of peers that do not come in the log go, once the log was reachable for long enough.
         self.log_since = if read.is_ok() { Some(self.log_since.unwrap_or(now)) } else { None };
         if let (Some(came), Some(log)) = (self.replica.oldest_live(), self.log_since) {

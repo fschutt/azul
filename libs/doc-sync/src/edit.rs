@@ -44,6 +44,9 @@ pub(crate) struct Pending {
     /// The last change takes more steps.
     pub open: bool,
     weight: usize,
+    /// The line up to which all who are connected have read the log. Steps name what they need from the lines
+    /// after it one by one: who has not read those lines, but has the steps from their author, shows them at once.
+    pub floor: Option<u64>,
 }
 
 /// The document while it is being changed. Every call shows in the next one.
@@ -86,12 +89,13 @@ impl Edit<'_> {
         }
         let goes_on = self.pending.open && !full && self.pending.changes.last().is_some_and(|c| self.state.knew(c, &needs));
         if !goes_on {
-            let mut extra = self.state.live_among(&needs);
+            let base = self.pending.floor.unwrap_or(u64::MAX).max(self.state.horizon).min(self.state.line);
+            let mut extra = self.state.after(base, &needs);
             extra.retain(|(actor, _)| *actor != self.me);
             let change = Change {
                 actor: self.me,
                 start: self.state.next.get(&self.me).copied().unwrap_or(0),
-                base: self.state.line,
+                base,
                 extra,
                 stamp: self.stamp(),
                 ops: Vec::new(),

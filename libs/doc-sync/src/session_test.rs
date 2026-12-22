@@ -451,3 +451,20 @@ fn a_question_that_comes_while_somebody_types_is_answered() {
     tick(&mut w.sites[1]);
     assert_eq!(text(w.replica(1)), "abcd");
 }
+
+#[test]
+fn nobody_waits_for_the_log_to_show_what_others_type() {
+    let mut w = World::new(33, 3);
+    write(&mut w, 0, 0, "one");
+    rounds(&mut w, &[], 3, 5_000);
+    // The third does not reach the log any more; the first two do, and go on typing behind each other's words.
+    w.shared.borrow_mut().log_up[2] = false;
+    let floor = w.replica(2).line();
+    for (n, site) in [0usize, 1, 0, 1].into_iter().enumerate() {
+        w.sites[site].session.replica.set_floor(Some(floor));
+        write(&mut w, site, 3 + n as u64, "x");
+        rounds(&mut w, &[], 3, 5_000);
+        assert_eq!(text(w.replica(2)).len(), 4 + n, "{}", text(w.replica(2)));
+    }
+    assert!(w.replica(0).line() > floor);
+}

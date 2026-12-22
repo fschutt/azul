@@ -960,6 +960,7 @@ impl Together {
             page: limits::PAGE,
             ..Pace::default()
         };
+        session.floor = self.peers.iter().filter(|p| p.who.is_some() && p.last.count > 0).map(|p| p.last.lines).min();
         let mut links = Links {
             log: &mut LogSide { window: &mut self.window, jobs: &self.jobs },
             rights: &self.roles,

@@ -546,6 +546,10 @@ impl Replica {
         self.live.iter().chain(self.waiting.iter().map(|w| &w.0)).map(|l| l.at).min()
     }
 
+    pub(crate) fn set_floor(&mut self, floor: Option<u64>) {
+        self.pending.floor = floor;
+    }
+
     pub(crate) fn set_now(&mut self, now: u64) {
         self.now = now;
     }

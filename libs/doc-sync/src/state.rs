@@ -833,11 +833,11 @@ impl State {
             .collect()
     }
 
-    /// The live changes among `ids`: per session, up to which id.
-    pub(crate) fn live_among(&self, ids: &[Id]) -> Vec<(Actor, u64)> {
+    /// The changes among `ids` that are in the log after the line `base`, or not in it yet: per session, up to which id.
+    pub(crate) fn after(&self, base: u64, ids: &[Id]) -> Vec<(Actor, u64)> {
         let mut out: BTreeMap<Actor, u64> = BTreeMap::new();
         for id in ids {
-            if self.rec_of(*id).is_some_and(|(_, r)| r.line == LIVE) {
+            if self.rec_of(*id).is_some_and(|(_, r)| r.line > base) {
                 let to = out.entry(id.actor).or_default();
                 *to = (*to).max(id.n + 1);
             }
