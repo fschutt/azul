@@ -531,7 +531,11 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         let rewrite = outcome.sql == SqlMode::Handles;
         // Only the release's own files may be dumps: the tables of an installer.
         let asked = |path: &str| path.strip_prefix(&app_tree_prefix).is_some_and(|inside| request.allow.iter().any(|allowed| allowed.trim_start_matches('/') == inside));
-        let left_out = |path: &str| frameworks::stays_here(path) && !asked(path) && !path.strip_prefix(&docroot_tree).is_some_and(|inside| frameworks::is_own_file(&detection.framework, inside));
+        // The documents of a library with a sample key in them: no page needs one, and the packer refuses a file with a key.
+        let packages = package_folders(tree);
+        let is_document = |path: &str| [".md", ".rst", ".txt", ".markdown"].iter().any(|end| path.to_ascii_lowercase().ends_with(end));
+        let samples: Vec<&str> = outcome.secrets.iter().filter(|finding| finding.commit.is_none() && finding.kind.starts_with("private-key") && is_document(&finding.path) && packages.iter().any(|dir| finding.path.starts_with(dir))).map(|finding| finding.path.as_str()).collect();
+        let left_out = |path: &str| samples.contains(&path) || frameworks::stays_here(path) && !asked(path) && !path.strip_prefix(&docroot_tree).is_some_and(|inside| frameworks::is_own_file(&detection.framework, inside));
         let mut left: Vec<&str> = tree.files.iter().chain(overlay.into_iter().flat_map(|laid| &laid.files)).map(|file| file.path.as_str()).filter(|path| path.starts_with(&app_tree_prefix) && left_out(path)).collect();
         left.sort_unstable();
         if !left.is_empty() {

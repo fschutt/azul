@@ -281,7 +281,7 @@ fn a_scan_that_ends_at_its_cap_refuses_and_words_do_not_end_it() {
 fn how_a_person_signs_in_elsewhere_and_backups_are_in_no_build() {
     let names = [
         ".npmrc", ".netrc", ".bash_history", ".htpasswd-admin", "users.htpasswd", "auth.json", "sitemanager.xml", ".git-credentials", "dump.sql.tgz", "db.dump", "shop.mysql", "export.sql.txt", "backup.zip", "site_backup-2026.tar.gz", "error_log",
-        "wp-content/updraft/backup_2026-12-01-1200_Shop_a1-db.gz", ".ssh/known_hosts",
+        "wp-content/updraft/backup_2026-12-01-1200_Shop_a1-db.gz", ".ssh/known_hosts", ".kube/config", ".vscode/sftp.json", ".idea/webServers.xml", "WinSCP.ini", ".mylogin.cnf", "core.1234", ".bash_profile", "terraform.tfstate",
     ];
     let mut files = vec![("index.php", "<?php echo 1;"), ("img/a.png", "x"), ("img/logo.zip", "x")];
     let paths: Vec<String> = names.iter().map(|name| format!("img/{name}")).collect();
@@ -325,6 +325,17 @@ fn a_test_key_in_a_package_is_listed() {
     };
     assert_eq!(codes(&key(&["sk_", "test_"].concat())), Vec::<&str>::new());
     assert_eq!(codes(&key(&["sk_", "live_"].concat())), ["pkg-secret"]);
+}
+
+/// The packer refuses a file with a key, and no page needs the README of a library.
+#[test]
+fn a_sample_key_in_the_documents_of_a_library_stops_nothing() {
+    let key = ["-----BEGIN ", "RSA PRIVATE", " KEY-----\n"].concat() + &"q7Lm2Zr9Tb4Wk8Hd3Np6Xy1V".repeat(8) + "\n";
+    let repo = fixture("pkg-readme-key", &[("index.php", "<?php\n"), ("vendor/autoload.php", "<?php\n"), ("vendor/firebase/php-jwt/README.md", &key), ("vendor/firebase/php-jwt/src/a.php", "<?php\n")]);
+    let outcome = prepare(&Request { history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    assert_eq!(outcome.refusals, []);
+    let built = |path: &str| outcome.build_dir.join("app/vendor/firebase/php-jwt").join(path).exists();
+    assert!(built("src/a.php") && !built("README.md"));
 }
 
 #[test]

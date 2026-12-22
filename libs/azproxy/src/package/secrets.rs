@@ -465,8 +465,12 @@ fn is_in_sentence(line: &[u8], end: usize, value: &[u8]) -> bool {
     word.iter().all(|byte| is_letter(byte)) && spaces > 0 && next > 0 && rest[spaces] != b'-' && !matches!(rest.get(after), Some(b'=' | b':'))
 }
 
-/// Whether a word without quotes is a value of a script that stands in a text of PHP: `response.token`, `self.symbols_[token]`.
+/// Whether a word without quotes is a value of a script that stands in a text of PHP: `response.token`, `self.symbols_[token]`. What a
+/// machine made, as the three parts of a signed token, has digits in it.
 fn is_member(value: &[u8]) -> bool {
+    if value.iter().filter(|byte| byte.is_ascii_digit()).count() > 2 {
+        return false;
+    }
     let is_name = |part: &[u8]| part.first().is_some_and(|&byte| byte.is_ascii_lowercase() || byte == b'_') && part.iter().all(|&byte| byte.is_ascii_alphanumeric() || b"_[]".contains(&byte));
     value.contains(&b'.') && value.split(|&byte| byte == b'.').all(is_name)
 }

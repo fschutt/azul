@@ -293,6 +293,8 @@ fn places_that_were_not_read() {
 fn a_password_inside_a_text_a_comment_or_a_file_of_settings() {
     let (word, dotted) = (joined(&["Sommer", "urlaub"]), joined(&["Sommer", ".2024"]));
     let bot = joined(&["123456789:", "AAH", &body(30)]);
+    let signed = joined(&["eyJhbGciOiJIUzI1NiJ9.", "eyJzdWIiOiIxMjM0In0.", &body(20)]);
+    assert!(is_live("hook.php", &format!("<?php\n$u = 'https://api.example.test/hook?token={signed}';\n")));
     for value in [&word, &dotted] {
         for line in [
             format!("pg_connect(\"host=localhost dbname=shop user=shop password={value}\");"),

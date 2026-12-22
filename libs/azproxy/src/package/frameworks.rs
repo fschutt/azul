@@ -571,11 +571,12 @@ pub fn is_env_file(path: &str) -> bool {
 /// Endings of copies and dumps.
 static COPY_ENDINGS: [&str; 18] = ["~", ".bak", ".orig", ".save", ".swp", ".swo", ".old", ".sql", ".dump", ".mysql", ".pgdump", "-db.gz", "-db.zip", ".htpasswd", ".wpress", ".jpa", ".jps", "_archive.zip"];
 /// Files of a person and of tools: they hold how to sign in somewhere.
-static PRIVATE_FILES: [&str; 17] = [
-    ".npmrc", ".yarnrc", ".yarnrc.yml", ".netrc", "_netrc", ".pgpass", ".my.cnf", ".git-credentials", ".dockercfg", ".s3cfg", "auth.json", "sitemanager.xml", "recentservers.xml", "filezilla.xml", ".ds_store", "error_log", "php_errorlog",
+static PRIVATE_FILES: [&str; 34] = [
+    ".bash_profile", ".bashrc", ".profile", ".zshrc", ".mylogin.cnf", ".boto", ".ftppass", ".ftpconfig", ".vault_pass", ".remote-sync.json", "sftp-config.json", "sftp.json", "ws_ftp.ini", "winscp.ini", "terraform.tfstate", "terraform.tfstate.backup",
+    ".php_cs.cache", ".npmrc", ".yarnrc", ".yarnrc.yml", ".netrc", "_netrc", ".pgpass", ".my.cnf", ".git-credentials", ".dockercfg", ".s3cfg", "auth.json", "sitemanager.xml", "recentservers.xml", "filezilla.xml", ".ds_store", "error_log", "php_errorlog",
 ];
-/// Folders of version control, of keys, and of backups that WordPress plugins make.
-static PRIVATE_FOLDERS: [&str; 13] = [".git", ".svn", ".hg", ".bzr", "cvs", ".ssh", ".aws", ".gnupg", ".docker", "updraft", "ai1wm-backups", "backups-dup-lite", "wp-snapshots"];
+/// Folders of version control, of keys, of the programs that a person writes with, and of backups that WordPress plugins make.
+static PRIVATE_FOLDERS: [&str; 19] = [".git", ".svn", ".hg", ".bzr", "cvs", ".ssh", ".aws", ".gnupg", ".docker", ".kube", ".config", ".composer", ".idea", ".vscode", ".azure", "updraft", "ai1wm-backups", "backups-dup-lite", "wp-snapshots"];
 
 /// Whether a file is packed, so that nothing in it is looked at.
 #[must_use]
@@ -603,10 +604,13 @@ pub fn stays_here(path: &str) -> bool {
     // `site_backup.tar.gz`, `uploads/backwpup-1a2b-backups/a.tar.gz`.
     let dump = name.contains(".sql.") || name.contains(".mysql.") || (is_archive(&lower) && ["backup", "dump", "sicherung"].iter().any(|word| lower.contains(word)));
     let history = name.starts_with('.') && name.ends_with("_history");
+    // `core.1234`: the memory of a program that broke down, with every password in it.
+    let core = name.strip_prefix("core.").is_some_and(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()));
     is_env_file(&lower)
         || copied_script
         || dump
         || history
+        || core
         || name.starts_with(".htpasswd")
         || PRIVATE_FILES.contains(&name)
         || COPY_ENDINGS.iter().any(|end| name.ends_with(end))
