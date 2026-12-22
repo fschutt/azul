@@ -30,7 +30,6 @@ pub const MOST_FILES: usize = 500_000;
 pub const MOST_FILE_BYTES: u64 = 64 << 20;
 /// The most records of one node; the oldest go.
 const MOST_RECORDS: usize = 5000;
-const WORKFLOWS: &str = ".github/workflows/";
 
 // ---------------------------------------------------------------------------------------------------------------
 // the print of a job
@@ -78,6 +77,21 @@ impl Reads {
 }
 
 impl Tree {
+    /// The files of the commit that the checkout is at, whatever its folder and its index hold: for jobs that run the commit.
+    pub fn of_commit(root: &Path, sha: &str) -> Result<Tree, String> {
+        let listed = crate::own_lane::git(root, &["ls-tree", "-r", "-z", "--full-tree", sha])?;
+        let mut files = BTreeMap::new();
+        for record in listed.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+            let text = String::from_utf8_lossy(record);
+            let Some((head, path)) = text.split_once('\t') else { continue };
+            files.insert(path.to_string(), format!("b:{}", head.rsplit(' ').next().unwrap_or("")));
+        }
+        if files.is_empty() || files.len() > MOST_FILES {
+            return Err(format!("{} files in the commit {sha}", files.len()));
+        }
+        Ok(Tree::of(files))
+    }
+
     pub fn read(root: &Path) -> Result<Tree, String> {
         let git = |args: &[&str]| -> Result<Vec<u8>, String> {
             let out = Command::new("git").arg("-C").arg(root).args(args).output().map_err(|e| format!("git: {e}"))?;
@@ -114,7 +128,7 @@ impl Tree {
         let mut workflows = BTreeMap::new();
         let mut others = BTreeMap::new();
         for (path, id) in files {
-            if path.starts_with(WORKFLOWS) {
+            if crate::workflow::is_workflow_path(&path) {
                 workflows.insert(path, id);
             } else {
                 others.insert(path, id);

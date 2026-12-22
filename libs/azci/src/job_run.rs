@@ -38,7 +38,7 @@ use crate::{
     repo_steps,
     said,
     lanes::{LaneModel, Reason},
-    native_linux, runner, secrets,
+    native_linux, own_lane, runner, secrets,
     shell::{self, Shell},
     step_class::{self, Class, Context as ClassContext, PathState},
     step_place, step_plan,
@@ -534,6 +534,11 @@ pub trait Exec {
     fn known(&self) -> Vec<(String, azlin_secrets::Zeroizing<String>)> {
         Vec::new()
     }
+    /// What of this machine does for an action that sets up the programs `tools` in the version `asked`: their names, or why nothing does.
+    /// `None`: the place has no programs of the machine.
+    fn stands_in(&mut self, _tools: &[&str], _asked: &str) -> Option<Result<String, String>> {
+        None
+    }
     /// The values that the last command asked to blank, in what it printed. They are told once.
     fn blanked(&self) -> Vec<String> {
         Vec::new()
@@ -778,11 +783,44 @@ pub struct NativeExec {
     owner: crate::landlock::JobOwner,
     /// The store that takes the log of a step that failed, as a job of its own.
     logs: Option<Store>,
+    /// The own lane (`own_lane.rs`): the job of the store that shows this one, its place and its variables.
+    own: Option<own_lane::Own>,
+    /// The exit code of the last step, for the line about it.
+    last_exit: Option<i32>,
 }
 
 impl NativeExec {
     pub fn new(work: PathBuf) -> NativeExec {
-        NativeExec { work, count: 0, told: false, jobserver: None, owner: crate::landlock::JobOwner::Own, logs: None }
+        NativeExec { work, count: 0, told: false, jobserver: None, owner: crate::landlock::JobOwner::Own, logs: None, own: None, last_exit: None }
+    }
+
+    /// In the place of the own lane, with a job of the store that shows the log while the steps run.
+    pub fn in_own_place(own: own_lane::Own) -> NativeExec {
+        NativeExec { own: Some(own), ..NativeExec::new(PathBuf::new()) }.at_its_place()
+    }
+
+    fn at_its_place(mut self) -> NativeExec {
+        if let Some(own) = &self.own {
+            self.work.clone_from(&own.place.dir);
+        }
+        self
+    }
+
+    /// Runs a step in the own lane: what it prints goes into the log of the job as it comes, and from there into the file `log` for the report.
+    fn run_own(own: &own_lane::Own, process: &mut Command, log: &Path, limit_s: u64) -> Result<Ended, String> {
+        let whole = own.record.job.log_path();
+        let open = || crate::private::append(&whole).map_err(|e| format!("{}: {e}", whole.display()));
+        let (out, errors) = (open()?, open()?);
+        let from = out.metadata().map_err(|e| crate::fsio::io_error(&whole, &e))?.len();
+        process.stdout(out).stderr(errors);
+        let ended = own_lane::run_noted(&own.record.job, process, Duration::from_secs(limit_s)).map_err(|e| format!("starting bash: {e}"))?;
+        let copied = (|| {
+            let mut all = fs::File::open(&whole)?;
+            std::io::Seek::seek(&mut all, std::io::SeekFrom::Start(from))?;
+            std::io::copy(&mut all, &mut fs::File::create(log)?)
+        })();
+        copied.map_err(|e| crate::fsio::io_error(log, &e))?;
+        Ok(ended)
     }
 
     /// The log of a step that fails becomes a job of `store`, so that `azci logs CODE` shows the whole of it.
@@ -802,7 +840,7 @@ impl NativeExec {
     }
 }
 
-/// `--native` runs the steps in this folder, which only a CI runner may do. The runner says so in the environment of this
+/// `--native` without `--at` runs the steps in this folder, which only a CI runner may do. The runner says so in the environment of this
 /// process (`var` reads it); the variables of a job are not asked.
 fn native_gate(var: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
     if var("GITHUB_ACTIONS").is_some_and(|v| v == "true") {
@@ -902,18 +940,25 @@ impl Exec for NativeExec {
             eprintln!("{}", left_out_text(&left));
         }
         self.told = true;
+        if let Some(own) = &self.own {
+            kept = own_lane::merged(kept, &own.variables, &own.programs);
+        }
         let mut process = Command::new("bash");
         process.arg("-c").arg(command).env_clear().envs(kept).env(step_plan::IN_A_STEP, "1");
         let began = Instant::now();
         let started_ms = crate::clock::now_ms();
         process.current_dir(&self.work).stdin(Stdio::null()).stdout(file).stderr(errors);
         crate::private::like_the_user(&mut process);
-        let ended = crate::system::run_limited_how(&mut process, Duration::from_secs(limit_s), Duration::from_secs(10)).map_err(|e| format!("starting bash: {e}"))?;
+        let ended = match &self.own {
+            Some(own) => NativeExec::run_own(own, &mut process, &log, limit_s)?,
+            None => crate::system::run_limited_how(&mut process, Duration::from_secs(limit_s), Duration::from_secs(10)).map_err(|e| format!("starting bash: {e}"))?,
+        };
         let ms = began.elapsed().as_millis() as u64;
         let tail = tail_of(&log);
         let said = said::read(&log);
         let (exit, stopped) = match ended {
             Ended::Code(code) => (Some(code), None),
+            Ended::Limit if self.own.as_ref().is_some_and(|own| own.record.job.cancel_requested()) => (Some(130), Some("it was cancelled".to_string())),
             Ended::Limit => (Some(LIMIT_EXIT), Some(limit_text(limit_s))),
             Ended::Signal(signal) => (None, Some(signal_stop(signal))),
             Ended::Unknown => (None, Some(unknown_stop())),
@@ -923,7 +968,8 @@ impl Exec for NativeExec {
             Ended::Signal(signal) => Some(signal),
             _ => None,
         };
-        let kept = self.logs.as_ref().filter(|_| exit != Some(0)).map(|store| crate::log_keep::keep_step(store, command, &log, exit, signal, started_ms));
+        self.last_exit = exit;
+        let kept = self.logs.as_ref().filter(|_| exit != Some(0) && self.own.is_none()).map(|store| crate::log_keep::keep_step(store, command, &log, exit, signal, started_ms));
         let _ = fs::remove_file(&log);
         let log = match kept {
             Some(Ok(code)) => Some(code),
@@ -933,7 +979,25 @@ impl Exec for NativeExec {
             }
             None => None,
         };
+        let log = log.or_else(|| self.own.as_ref().map(|own| own.record.job.code));
         Ok(Ran { exit, stopped, ms, tail, log, said })
+    }
+
+    fn stands_in(&mut self, tools: &[&str], asked: &str) -> Option<Result<String, String>> {
+        self.own.as_mut().map(|own| own.stand_in(tools, asked))
+    }
+
+    fn begin(&mut self, total: usize) {
+        if let Some(own) = &self.own {
+            own.record.total(total);
+        }
+    }
+
+    fn progress(&mut self, report: &StepReport) {
+        let exit = self.last_exit.take();
+        if let Some(own) = &self.own {
+            own.record.step(report, exit);
+        }
     }
 }
 
@@ -1675,11 +1739,19 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                 let version = if asked.is_empty() { String::new() } else { format!(" ({asked} is asked for)") };
                 report.reason = format!("{} of the tool store stands in{version}", tools.join(" and "));
             }
-            (Act::StandIn { action, .. }, _) => {
-                report.state = StepState::NotRun;
-                report.reason = format!("the action {action} is not run here");
-                stopped = halt(options, format!("step {} could not run", planned.number));
-            }
+            (Act::StandIn { action, tools, asked, .. }, _) => match exec.stands_in(tools, asked) {
+                Some(Ok(found)) => {
+                    report.state = StepState::Provided;
+                    report.guess = !asked.is_empty();
+                    let version = if asked.is_empty() { String::new() } else { format!(" ({asked} is asked for)") };
+                    report.reason = format!("{found} of this machine stands in{version}");
+                }
+                other => {
+                    report.state = StepState::NotRun;
+                    report.reason = other.and_then(Result::err).unwrap_or_else(|| format!("the action {action} is not run here"));
+                    stopped = halt(options, format!("step {} could not run", planned.number));
+                }
+            },
             (Act::Toolchain { command }, _) => match place {
                 Place::Guest if options.tools.iter().any(|tool| tool == "cargo") => {
                     report.state = StepState::Provided;
@@ -2409,6 +2481,8 @@ fn run_with_step_cache(
 pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let (mut file, mut job_name, mut cell) = (None, None, None);
     let (mut native, mut as_json, mut unknown) = (false, false, Unknown::Block);
+    // `--at SHA`, of `azci run --native`: the commit that the own lane puts into the place of the job
+    let mut own_at: Option<String> = None;
     let mut json_to: Option<PathBuf> = None;
     let mut metrics_to: Option<String> = None;
     // `--forge NODE`: the job runs on the runner of a forge, with the options of this list
@@ -2441,6 +2515,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
                 options.collect = Some(PathBuf::from(dir));
             }
             "--native" => native = true,
+            "--at" => own_at = Some(it.next().ok_or(USAGE)?.clone()),
             "--no-cache" => {
                 options.no_cache = true;
                 forward.push(arg.clone());
@@ -2499,7 +2574,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         }
     }
     let (Some(file), Some(job_name)) = (file, job_name) else { return Err(USAGE.to_string()) };
-    if native {
+    if own_at.is_some() && !native {
+        return Err("--at goes with --native".to_string());
+    }
+    if native && own_at.is_none() {
         native_gate(&|name| std::env::var(name).ok())?;
     }
     let root = runner::checkout_root()?;
@@ -2558,6 +2636,9 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         let secrets = crate::offload::secrets_named(&workflow, job);
         return crate::offload::command(store, node, offer, &secrets, &publishers, job.reusable.is_some());
     }
+    if let Some(why) = own_at.as_ref().and_then(|_| own_lane::unmet(job)) {
+        return Err(format!("the job {}: {why}", job.id));
+    }
     if job.services && !native {
         return Err(format!("the job {} has services:, which azci does not start yet: its steps would run without them", job.id));
     }
@@ -2574,9 +2655,17 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         let checkout = std::env::current_dir().map_err(|e| e.to_string())?;
         // the command line of the user of this node started it here, in a git folder or not: the job is the owner's
         let owner = crate::landlock::owner_of_job(crate::landlock::Arrival::Local, None, &[]);
-        let mut exec = NativeExec::new(checkout).with_owner(owner).with_jobserver(jobserver).with_logs(store.clone());
+        let exec = match &own_at {
+            Some(sha) => NativeExec::in_own_place(own_lane::Own::enter(store, &root, sha, &job.id, &plan.job_env)?),
+            None => NativeExec::new(checkout),
+        };
+        let mut exec = exec.with_owner(owner).with_jobserver(jobserver).with_logs(store.clone());
         options.seed_out = Some(store.root.join("seed-out"));
-        run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?
+        let report = run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted);
+        if let Some(own) = &exec.own {
+            own.finish(report.as_ref().is_ok_and(|report| report.exit_code() == 0));
+        }
+        report?
     } else {
         let wasmer = runner::announced(store)?;
         if tool_files.is_empty() {

@@ -1212,3 +1212,45 @@ fn a_call_with_an_argument_outside_utf8_runs_the_compiler_with_the_argument_as_i
     assert_eq!(uncached(&[]), 1);
     assert_eq!(uncached(&[std::ffi::OsString::from("/nonexistent-folder/rustc")]), 1);
 }
+
+#[test]
+fn a_primary_package_is_looked_up_and_kept_only_where_a_job_asks_for_it() {
+    let mut bench = Bench::new("primary-kept");
+    bench.config.env.push(("CARGO_PRIMARY_PACKAGE".to_string(), "1".to_string()));
+    let before = bench.compiles();
+    assert_eq!((bench.run(), bench.run()), (0, 0));
+    assert_eq!(bench.compiles() - before, 2, "a person who builds the package compiles it each time");
+    bench.config.env.push((PRIMARY_VARIABLE.to_string(), "1".to_string()));
+    let before = bench.compiles();
+    assert_eq!((bench.run(), bench.run()), (0, 0));
+    let more = bench.compiles() - before;
+    // the first call lists the inputs and compiles, the second lists the inputs and takes the files of the first
+    let events = bench.events();
+    assert!(events.iter().any(|line| line.contains("miss")) && events.last().unwrap().contains("hit"), "{events:?} ({more} calls)");
+    // a changed source is another crate: it is compiled
+    fs::write(&bench.source, "pub fn b() {}\n").unwrap();
+    assert_eq!(bench.run(), 0);
+    assert!(bench.events().last().unwrap().contains("miss"));
+}
+
+#[test]
+fn a_job_says_what_its_cache_did_and_why_a_unit_is_never_kept() {
+    assert_eq!(said(""), None);
+    let line = |event: &str, note: &str| format!("1\t{event}\tx\t5\t{note}\n");
+    let log = [
+        line("hit", "from local saved_ms=40"),
+        line("hit", "from local saved_ms=10"),
+        line("miss", "kept 5 bytes"),
+        line("skip", "not a compile"),
+        line("skip", "crate type bin"),
+        line("skip", "crate type bin"),
+        line("skip", "the compile took 40 ms, under the 100 ms a hit costs: not kept"),
+        line("verify-ok", "run 2 of this entry"),
+        line("error", "the entry holds a"),
+    ]
+    .concat();
+    assert_eq!(
+        said(&log).unwrap(),
+        "rustc: 7 units, 2 from the cache, 1 compiled and kept, 3 compiled and not kept (2 crate type bin, 1 too quick for an entry), 1 from the cache compiled again to compare, 0 differed, 1 entries could not be used"
+    );
+}

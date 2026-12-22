@@ -16,7 +16,11 @@
 //! The crate you build is compiled directly; its dependencies come from the cache. Cargo sets
 //! `CARGO_PRIMARY_PACKAGE=1` for the packages it was asked to build (named with `-p`, or chosen by the
 //! current folder), and the wrapper hands such a compile to rustc as it is: no key, no lookup, no entry,
-//! no row. The exception is its `--test` compile (see `rustc_test_bin.rs`).
+//! no row. The exception is its `--test` compile (see `rustc_test_bin.rs`), and a job that sets `AZCI_CACHE_PRIMARY=1`: a CI job builds every
+//! package of a workspace by name, and another checkout or another machine has compiled the same ones.
+//!
+//! `AZCI_RUSTC_THROUGH=PROGRAM` starts the compiler as `PROGRAM <rustc> <arguments>`: the wrapper that a machine had before this one, for
+//! example one that limits how many compilers run. It is asked for a compile only, never for a hit.
 
 use std::{
     collections::BTreeSet,
@@ -847,7 +851,14 @@ pub(crate) fn run_real_added(
     let mut command = match &measure {
         Some(plan) => plan.command(program, rest, extra),
         None => {
-            let mut command = Command::new(program);
+            let mut command = match through() {
+                Some(first) => {
+                    let mut command = Command::new(first);
+                    command.arg(program);
+                    command
+                }
+                None => Command::new(program),
+            };
             command.args(rest).args(extra);
             command
         }
@@ -1156,6 +1167,51 @@ pub fn is_primary(get: &dyn Fn(&str) -> Option<String>) -> bool {
     get("CARGO_PRIMARY_PACKAGE").is_some_and(|v| v == "1")
 }
 
+/// Whether the packages that cargo was asked to build are looked up and kept like the others.
+fn primary_too(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    get(PRIMARY_VARIABLE).is_some_and(|v| v == "1")
+}
+
+/// The variable that says so.
+pub static PRIMARY_VARIABLE: &str = "AZCI_CACHE_PRIMARY";
+/// The variable that names the program that every compiler is started through.
+pub static THROUGH_VARIABLE: &str = "AZCI_RUSTC_THROUGH";
+
+/// The program that the compiler is started through, when the machine names one that is there.
+fn through() -> Option<PathBuf> {
+    std::env::var_os(THROUGH_VARIABLE).filter(|name| !name.is_empty()).map(PathBuf::from).filter(|program| program.is_absolute() && program.is_file())
+}
+
+/// What a job says of its compiles at its end, from the lines of its own log: how many the cache answered, how many ran, and why the
+/// others are never kept. `None` when no compiler was asked for.
+pub fn said(log: &str) -> Option<String> {
+    let t = tally(log);
+    let mut t = t;
+    // a question to the compiler (its version, its targets) is no unit
+    t.skips -= t.skip_reasons.remove("not a compile").unwrap_or(0);
+    let all = t.hits + t.misses + t.skips + t.verified_ok + t.verified_bad + t.bad_keys;
+    if all == 0 {
+        return None;
+    }
+    let mut reasons: Vec<(&String, &u64)> = t.skip_reasons.iter().collect();
+    reasons.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    let reasons: Vec<String> = reasons.into_iter().map(|(why, count)| {
+        let why = if why == "the compile took" { "too quick for an entry" } else if why.ends_with(" ended with") { "with an error" } else { why };
+        format!("{count} {why}")
+    }).collect();
+    let mut text = format!("rustc: {all} units, {} from the cache, {} compiled and kept", t.hits, t.misses);
+    if t.skips > 0 {
+        text.push_str(&format!(", {} compiled and not kept ({})", t.skips, reasons.join(", ")));
+    }
+    if t.verified_ok + t.verified_bad > 0 {
+        text.push_str(&format!(", {} from the cache compiled again to compare, {} differed", t.verified_ok + t.verified_bad, t.verified_bad));
+    }
+    if t.errors > 0 {
+        text.push_str(&format!(", {} entries could not be used", t.errors));
+    }
+    Some(text)
+}
+
 /// The wrapper, for a command line `<rustc> <arguments>`. Returns the exit code of rustc.
 pub fn wrapper(args: &[String]) -> u8 {
     // a compiler that refuses LTO gets the call without it, also for the cache and the list of inputs
@@ -1280,12 +1336,15 @@ fn macro_compile(config: &Config, args: &[String]) -> u8 {
 
 /// The wrapper with its stores given.
 pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
-    if is_primary(&|name| config.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())) {
+    let get = |name: &str| config.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+    if is_primary(&get) {
         // the test binary of a primary package is kept, after a green run of its tests; its other compiles are as they were
         if args.get(1..).is_some_and(test_bin::is_test_compile) {
             return test_bin::run_test_binary(config, chain, args);
         }
-        return passthrough(args);
+        if !primary_too(&get) {
+            return passthrough(args);
+        }
     }
     let started = Instant::now();
     let name = args.iter().position(|a| a == "--crate-name").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
