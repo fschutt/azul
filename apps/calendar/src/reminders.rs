@@ -25,6 +25,9 @@ pub const BUDGET: usize = 64;
 pub const TIMED_DEFAULT: u32 = 15;
 /// The reminder of a new all-day event: 9:00 on the day before (minutes before its midnight).
 pub const ALL_DAY_DEFAULT: u32 = 15 * 60;
+/// How long after its time Windows still shows a toast it was given (the machine slept or was off);
+/// after that it drops it.
+const TOAST_MS: i64 = 5 * 60 * 1000;
 /// The longest a reminder reaches ahead: a year.
 const LONGEST_MINUTES: u32 = 366 * 24 * 60;
 /// How long after an event's start its reminder still rings when nobody was told before (an event
@@ -251,6 +254,46 @@ pub fn changes(
 
 // ---- what rang ----
 
+/// Who keeps a notification until its time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Keeper {
+    /// The running app: a closed one rings nothing.
+    #[default]
+    Process,
+    /// The system, also over a sleep.
+    System,
+    /// Windows: the system, but a toast is dropped some minutes after its time ([`TOAST_MS`]).
+    SystemForMinutes,
+}
+
+/// Whether the user was told of a reminder that is due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    Yes,
+    No,
+    /// By the system or by nobody: AzCalendar was closed, and the computer was on or was not.
+    Perhaps,
+}
+
+/// Whether the reminder for `at_ms` has rung when AzCalendar finds it due at `now_ms`. `given`: it
+/// was handed over for that time; `running`: by this run of AzCalendar, which looks every few
+/// seconds, so a time that is minutes past was slept through.
+#[must_use]
+pub fn told(given: bool, keeper: Keeper, running: bool, at_ms: i64, now_ms: i64) -> Told {
+    match keeper {
+        _ if !given => Told::No,
+        Keeper::Process if !running => Told::No,
+        Keeper::SystemForMinutes if now_ms - at_ms > TOAST_MS => {
+            if running {
+                Told::No
+            } else {
+                Told::Perhaps
+            }
+        }
+        _ => Told::Yes,
+    }
+}
+
 /// A notification the system was given.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Held {
@@ -297,6 +340,18 @@ impl Memory {
     #[must_use]
     pub fn says_the_same(&self, other: &Memory) -> bool {
         self.held == other.held && self.rung == other.rung
+    }
+
+    /// Some reminder is still to come.
+    #[must_use]
+    pub fn awaits_any(&self, now_ms: i64) -> bool {
+        self.held.iter().any(|h| h.at_ms > now_ms)
+    }
+
+    /// The notification `id` is still to come: it rang, and its event was put off to later that day.
+    #[must_use]
+    pub fn awaits(&self, id: &str, now_ms: i64) -> bool {
+        self.held.iter().any(|h| h.id == id && h.at_ms > now_ms)
     }
 
     fn has_rung(&self, ring: &Ring) -> bool {

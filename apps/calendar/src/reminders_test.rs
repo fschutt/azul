@@ -298,9 +298,55 @@ fn the_memory_outlives_the_app_and_a_broken_file() {
     // The file is no event.
     let (events, skipped) = event::load(&drive);
     assert!(events.is_empty() && skipped.is_empty());
-    // What cannot ring any more is forgotten.
-    memory.rang(&ring, at(10, 9, 0, 0));
-    assert_eq!(memory.rung.len(), 1);
+    // What cannot ring any more is forgotten when the next one rings.
+    let next = Ring {
+        event: String::from("another"),
+        ..ring.clone()
+    };
+    memory.rang(&next, now);
+    assert_eq!(memory.rung.len(), 2);
+    memory.rang(&next, at(10, 9, 0, 0));
+    assert_eq!(memory.rung.len(), 1, "the first is over for days");
+}
+
+/// The bar of 8:45 stands, the event is put off to the afternoon, then the bar is dismissed.
+#[test]
+fn a_reminder_that_was_put_off_outlives_the_dismissal_of_the_first() {
+    let mut events = vec![event(1, "Sync", day(2026, 9, 30), 9, Some(15))];
+    let now = at(9, 30, 8, 50);
+    let mut memory = Memory {
+        held: held(&planned(&events, at(9, 30, 7, 0))),
+        ..Memory::default()
+    };
+    let id = ring_id(&events[0].id, day(2026, 9, 30));
+    assert!(!memory.awaits(&id, now), "it rang: a dismissal may take it away");
+    assert!(!memory.awaits_any(now), "nothing left to stay running for");
+    let time = |h| NaiveTime::from_hms_opt(h, 0, 0).unwrap();
+    events[0].start = time(14);
+    events[0].end = time(15);
+    memory.held.extend(held(&planned(&events, now)));
+    assert!(memory.awaits(&id, now), "13:45 is still to come");
+    assert!(memory.awaits_any(now));
+}
+
+#[test]
+fn a_reminder_counts_as_told_only_where_somebody_rang_it() {
+    let (ring, soon, late) = (at(9, 30, 8, 45), at(9, 30, 8, 46), at(9, 30, 9, 30));
+    for (keeper, running, now, expected) in [
+        // The app itself keeps them: while it runs, also after a sleep.
+        (Keeper::Process, true, late, Told::Yes),
+        (Keeper::Process, false, soon, Told::No),
+        (Keeper::System, false, late, Told::Yes),
+        (Keeper::System, true, late, Told::Yes),
+        // Windows drops a toast that is minutes late: slept through, or the computer was off.
+        (Keeper::SystemForMinutes, true, soon, Told::Yes),
+        (Keeper::SystemForMinutes, false, soon, Told::Yes),
+        (Keeper::SystemForMinutes, true, late, Told::No),
+        (Keeper::SystemForMinutes, false, late, Told::Perhaps),
+    ] {
+        assert_eq!(told(true, keeper, running, ring, now), expected, "{keeper:?} {running}");
+        assert_eq!(told(false, keeper, running, ring, now), Told::No, "never handed over");
+    }
 }
 
 #[test]
@@ -310,6 +356,9 @@ fn a_reminder_of_any_length_is_no_crash() {
         event(2, "First day", NaiveDate::MIN, 9, Some(1440)),
         event(3, "Last day", NaiveDate::MAX, 9, Some(1440)),
     ];
+    assert!(Ring::of(&events[1], NaiveDate::MIN, &Utc).is_none(), "no day before the first");
+    let _ = Ring::of(&events[2], NaiveDate::MAX, &Utc);
+    let _ = Ring::of(&events[2], NaiveDate::MAX, &FixedOffset::west_opt(12 * 3600).unwrap());
     let _ = planned(&events, at(9, 1, 0, 0));
     let _ = planned(&events, i64::MAX);
     let _ = due(&events, i64::MIN / 2, &Berlin, &Memory::default(), |_| true);

@@ -617,14 +617,15 @@ impl CalState {
 
 /// Where a new appointment goes: on a view that shows today, the next full hour after now (an
 /// hour long, tomorrow at 09:00 late at night); else the view's first day (the anchor in the
-/// day views) at 09:00.
+/// day views, the Monday in the week views) at 09:00.
 pub(crate) fn new_slot(s: &CalState, now: NaiveTime) -> (NaiveDate, NaiveTime, NaiveTime) {
     let at = |h: u32| NaiveTime::from_hms_opt(h, 0, 0).unwrap_or(NaiveTime::MIN);
     let (first, last) = s.visible_range();
     if s.today < first || s.today > last {
         let day = match s.view {
             ViewKind::Day | ViewKind::Schedule => s.anchor,
-            _ => first,
+            ViewKind::Week | ViewKind::WorkWeek => week::work_week_start(s.anchor, s.week_first),
+            ViewKind::Month | ViewKind::Agenda => first,
         };
         return (day, at(9), at(10));
     }
@@ -1057,9 +1058,8 @@ pub(crate) extern "C" fn on_dismiss_reminder(mut data: RefAny, mut info: Callbac
     let Some(mut s) = data.downcast_mut::<CalState>() else {
         return Update::DoNothing;
     };
-    // Seen in the window: the system's notification has nothing more to say.
     if let Some((id, day)) = &s.reminder {
-        info.withdraw_notification(reminders::ring_id(id, *day).as_str());
+        ringing::seen(&s, &mut info, id, *day);
     }
     dismiss_reminder(&mut s);
     Update::RefreshDom

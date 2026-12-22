@@ -14,7 +14,7 @@ use azul::{
 use chrono::{Local, Utc};
 
 use crate::{
-    reminders::{self, Held, Memory, Planned},
+    reminders::{self, Held, Keeper, Memory, Planned, Told},
     settings, CalState,
 };
 
@@ -38,8 +38,8 @@ pub(crate) struct Ringer {
     pub(crate) dirty: bool,
     /// Notifications can be posted (or recorded, in a headless run).
     can_notify: bool,
-    /// The system rings while AzCalendar is closed.
-    os_keeps: bool,
+    /// Who rings while AzCalendar is closed.
+    keeper: Keeper,
     /// The right to show notifications was asked for in this run.
     asked: bool,
     /// Mod+Q: the close that follows closes.
@@ -61,7 +61,13 @@ impl Ringer {
     fn ask_the_platform(&mut self) {
         let shows = PlatformCapability::notifications();
         self.can_notify = shows.available || shows.backend.as_str().starts_with("headless");
-        self.os_keeps = PlatformCapability::scheduled_notifications().available;
+        self.keeper = if !PlatformCapability::scheduled_notifications().available {
+            Keeper::Process
+        } else if cfg!(target_os = "windows") {
+            Keeper::SystemForMinutes
+        } else {
+            Keeper::System
+        };
     }
 }
 
@@ -94,24 +100,24 @@ pub(crate) fn look(s: &mut CalState, info: &mut CallbackInfo) -> bool {
 }
 
 /// Every reminder that is due: a line in the window, one after the other, and a notification
-/// unless the system was given it (it rang there).
+/// unless it rang already (`reminders::told`).
 fn ring_what_is_due(s: &mut CalState, info: &mut CallbackInfo, now: i64) -> bool {
     let due = reminders::due(&s.events, now, &Local, &s.ringer.memory, |e| s.shows(e));
-    // Given in an earlier run: only a system that keeps notifications rang it.
-    let kept = s.ringer.posted.is_some() || s.ringer.os_keeps;
+    let running = s.ringer.posted.is_some();
     let mut notifications = 0;
     for d in due {
         let Some(event) = s.events.iter().find(|e| e.id == d.ring.event) else {
             continue;
         };
         println!("AZCAL_REMINDER {}", event.title);
-        let rang = kept && s.ringer.memory.holds(&d.ring);
-        if !rang && s.ringer.can_notify && notifications < reminders::BUDGET {
+        let given = s.ringer.memory.holds(&d.ring);
+        let told = reminders::told(given, s.ringer.keeper, running, d.ring.at_ms, now);
+        if told == Told::No && s.ringer.can_notify && notifications < reminders::BUDGET {
             notifications += 1;
             info.post_notification(notification(&reminders::said(&d.ring, event, s.today)));
         }
         // The system said it while nobody was here: the line would say it late a second time.
-        if !(rang && d.late) {
+        if !(told == Told::Yes && d.late) {
             s.reminders_waiting.push_back((d.ring.event.clone(), d.ring.day));
         }
         s.ringer.memory.rang(&d.ring, now);
@@ -190,8 +196,8 @@ fn remember(s: &mut CalState) {
 /// The window is asked to close and nothing waits to be written: whether AzCalendar goes on
 /// running, minimized, because coming reminders would ring nowhere else.
 pub(crate) fn stays(s: &mut CalState, info: &mut CallbackInfo) -> bool {
-    let coming = s.ringer.posted.as_ref().is_some_and(|p| !p.is_empty());
-    if s.ringer.quitting || s.ringer.os_keeps || !s.ringer.can_notify || !coming || !s.keep_running {
+    let nobody_else = s.ringer.keeper == Keeper::Process && s.ringer.memory.awaits_any(now_ms());
+    if s.ringer.quitting || !s.ringer.can_notify || !nobody_else || !s.keep_running {
         return false;
     }
     let mut state = info.get_current_window_state();
@@ -249,6 +255,15 @@ pub(crate) extern "C" fn on_notification(mut data: RefAny, mut info: CallbackInf
             }
             Update::DoNothing
         }
+    }
+}
+
+/// The reminder in the window was dismissed: the system's notification has nothing more to say. One
+/// that is still to come under the same id (the event was put off to later that day) stays.
+pub(crate) fn seen(s: &CalState, info: &mut CallbackInfo, event: &str, day: chrono::NaiveDate) {
+    let id = reminders::ring_id(event, day);
+    if !s.ringer.memory.awaits(&id, now_ms()) {
+        info.withdraw_notification(id.as_str());
     }
 }
 
