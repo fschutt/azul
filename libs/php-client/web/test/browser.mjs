@@ -117,9 +117,10 @@ export class Browser {
   }
 
   /** A request of a tab: through the worker when the tab has one. */
-  async request(tab, path, { mode = "no-cors", headers = {}, method = "GET", target } = {}) {
+  async request(tab, path, { mode = "no-cors", headers = {}, method = "GET", target, destination = "" } = {}) {
     const request = new Request(new URL(path, ORIGIN).href, { method, headers });
     Object.defineProperty(request, "mode", { value: mode });
+    Object.defineProperty(request, "destination", { value: destination });
     if (this.worker && (mode === "navigate" || tab?.controlled)) {
       const answer = await this.fire(this.worker, "fetch", { request, clientId: mode === "navigate" ? "" : tab.client.id, resultingClientId: target?.client.id || "" });
       if (answer) return answer;
@@ -167,20 +168,22 @@ export class Browser {
         tab.reloads += 1;
       },
     };
+    tab.toWorker = { postMessage: (data, ports = []) => browser.fire(browser.worker, "message", { data, source: tab.client, ports }) };
     tab.run = async (php) => {
       const container = {
         addEventListener: (name, handler) => listeners.set(name, handler),
         startMessages() {},
         get controller() {
-          return browser.worker && tab.controlled ? { postMessage: (data) => browser.fire(browser.worker, "message", { data, source: tab.client, ports: [] }) } : null;
+          return browser.worker && tab.controlled ? tab.toWorker : null;
         },
         register: async () => {
           await browser.update();
           tab.controlled = true;
         },
         get ready() {
-          return Promise.resolve({ active: browser.worker && { postMessage: (data) => browser.fire(browser.worker, "message", { data, source: tab.client, ports: [] }) } });
+          return Promise.resolve({ active: browser.worker && tab.toWorker });
         },
+        getRegistration: async () => (browser.worker ? { active: tab.toWorker } : undefined),
         getRegistrations: async () => (browser.worker ? [{ active: { scriptURL: `${ORIGIN}/_azl/sw.js` }, unregister: async () => void (browser.worker = null) }] : []),
       };
       const document = { readyState: "complete", visibilityState: "visible", cookie: "", addEventListener: (name, handler) => listeners.set(name, handler) };
@@ -188,7 +191,7 @@ export class Browser {
       const version = tab.answer.headers.get("Azl-Version");
       const context = vm.createContext({
         navigator: { serviceWorker: container, locks: { request: async (name, options, work) => browser.lock(name, work) }, userAgent: "test", languages: ["en"] },
-        document, caches: browser.caches, fetch: (path, init) => tab.fetch(path, init), Response, Headers, URL, TextDecoder, crypto: globalThis.crypto, Date: tab.Date || Date, setTimeout, performance: { getEntriesByType: () => [{ serverTiming: version ? [{ name: "azl", description: version }] : [] }] },
+        MessageChannel, document, caches: browser.caches, fetch: (path, init) => tab.fetch(path, init), Response, Headers, URL, TextDecoder, crypto: globalThis.crypto, Date: tab.Date || Date, setTimeout, performance: { getEntriesByType: () => [{ serverTiming: version ? [{ name: "azl", description: version }] : [] }] },
         location: { origin: ORIGIN, href: ORIGIN + tab.path, reload: () => (tab.reloads += 1) },
         sessionStorage: { getItem: (name) => session.get(name) ?? null, setItem: (name, value) => session.set(name, value) },
         console: { debug: (...words) => tab.log.push(words.join(" ")) },

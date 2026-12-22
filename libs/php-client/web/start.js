@@ -70,7 +70,6 @@
     await write(`/_azl/m/${version}.json`, next);
     const flipped = { cur: version, prev: now?.cur ?? null };
     await write("/_azl/state", flipped);
-    navigator.serviceWorker.controller?.postMessage({ azl: "changed" });
     return flipped;
   }
 
@@ -86,7 +85,7 @@
     }
     const files = await caches.open(FILES);
     for (const request of await files.keys()) if (!named.has(request.url.slice(request.url.lastIndexOf("/") + 1))) await files.delete(request);
-    navigator.serviceWorker.controller?.postMessage({ azl: "tabs" });
+    (await worker())?.postMessage({ azl: "tabs" });
   }
 
   /** Takes everything away that a site keeps here. The next page comes from the server. */
@@ -104,8 +103,24 @@
     return answer.json();
   }
 
-  /** The version that this page was made from: the server writes it into the answer (Server-Timing), the worker's pages say it too. */
-  const mine = () => performance.getEntriesByType("navigation")[0]?.serverTiming?.find((entry) => entry.name === "azl")?.description || null;
+  /** The worker that is there, also when this page was loaded past it (a hard reload). */
+  const worker = async () => navigator.serviceWorker.controller || (await navigator.serviceWorker.getRegistration("/"))?.active;
+
+  /** The version that this page is of. The worker knows it for every page that it saw; the server writes it into the answer (Server-Timing) for
+   *  the first page of a visitor. `null`: nobody knows. */
+  let version = null;
+  async function whichVersion() {
+    const said = performance.getEntriesByType("navigation")[0]?.serverTiming?.find((entry) => entry.name === "azl")?.description || null;
+    const target = navigator.serviceWorker.controller;
+    if (!target) return said;
+    const { port1, port2 } = new MessageChannel();
+    const answer = new Promise((done) => {
+      port1.onmessage = ({ data }) => done(data.version || said);
+      setTimeout(done, 1000, said);
+    });
+    target.postMessage({ azl: "hello", version: said }, [port2]);
+    return answer.finally(() => port1.close());
+  }
 
   let php = null; // the PHP of this tab: { version, worker, busy }
 
@@ -113,9 +128,9 @@
   async function startPhp(version) {
     const own = version && (await read(`/_azl/m/${version}.json`));
     if (!own?.php || php) return;
-    const worker = new Worker(own.php.host, { type: "module" });
-    php = { version, worker, ready: false, waiting: new Map(), next: 1 };
-    worker.onmessage = ({ data }) => {
+    const engine = new Worker(own.php.host, { type: "module" });
+    php = { version, worker: engine, ready: false, waiting: new Map(), next: 1 };
+    engine.onmessage = ({ data }) => {
       if (data.ready) php.ready = true;
       const port = php.waiting.get(data.id);
       if (!port) return;
@@ -123,12 +138,12 @@
       for (const cookie of data.cookies || []) document.cookie = cookie;
       port.postMessage(data, data.body ? [data.body] : []);
     };
-    worker.onerror = () => {
-      worker.terminate();
+    engine.onerror = () => {
+      engine.terminate();
       for (const port of php.waiting.values()) port.postMessage({ no: true });
       php = { version, worker: null, ready: false, waiting: new Map() }; // once is enough for this page: the server goes on
     };
-    worker.postMessage({ start: own.php, origin: location.origin });
+    engine.postMessage({ start: own.php, origin: location.origin });
   }
 
   function answerWorker({ data, ports }) {
@@ -142,7 +157,8 @@
 
   async function check(force) {
     const asked = await read("/_azl/asked");
-    if (!force && asked && Date.now() - asked.at < EVERY) return;
+    // The clock of a visitor may have been wrong when the time was written down.
+    if (!force && asked && Math.abs(Date.now() - asked.at) < EVERY) return;
     await write("/_azl/asked", { at: Date.now() });
     const { v, kill } = await ask();
     if (kill?.do === "off") {
@@ -150,7 +166,7 @@
       return;
     }
     const failed = await read("/_azl/failed");
-    if (failed?.v === v && Date.now() - failed.at < TOO_LATE) return;
+    if (failed?.v === v && Math.abs(Date.now() - failed.at) < TOO_LATE) return;
     let now;
     try {
       now = await prepare(v);
@@ -160,7 +176,7 @@
     }
     await sweep(now);
     // The owner took a version back that is broken: a tab that shows another version than the current one loads its page again, once.
-    if (kill?.do === "reload" && mine() && mine() !== v && sessionStorage.getItem("azl-reload") !== v) {
+    if (kill?.do === "reload" && version && version !== v && sessionStorage.getItem("azl-reload") !== v) {
       sessionStorage.setItem("azl-reload", v);
       location.reload();
     }
@@ -171,6 +187,7 @@
     if (!serviceWorker || !self.caches || !navigator.locks || !self.isSecureContext) return;
     serviceWorker.addEventListener("message", answerWorker);
     serviceWorker.startMessages();
+    version = await whichVersion(); // before anything changes
     const first = !(await read("/_azl/state"));
     const once = (force) => navigator.locks.request("azl-version", { ifAvailable: true }, (lock) => (lock ? check(force) : undefined));
     if (first) await once(true); // the files first: a worker without a version has nothing to answer from
@@ -180,8 +197,10 @@
       await serviceWorker.register("/_azl/sw.js", { scope: "/", updateViaCache: "none" });
       await serviceWorker.ready;
     }
-    const version = mine() || (await read("/_azl/state")).cur;
-    (serviceWorker.controller || (await serviceWorker.ready).active)?.postMessage({ azl: "hello", version });
+    if (first) {
+      version ??= (await read("/_azl/state")).cur; // a browser without Server-Timing: the page is seconds old
+      (await serviceWorker.ready).active?.postMessage({ azl: "hello", version });
+    }
     await startPhp(version);
     if (!first) await once(false);
     let hidden = 0;
