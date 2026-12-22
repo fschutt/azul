@@ -511,14 +511,15 @@ impl People {
                 let ids = [Some(hex(by.as_bytes())), Some(hex(root.as_bytes())), member_of(own, by).map(|member| hex(member.as_bytes()))];
                 ids.into_iter().flatten().any(|id| gone.contains(&id))
             };
-            let takes = own.lost.is_some_and(|lost| lost >= two.first) || own.code_replaced_since(two.first);
+            // Nobody can say again that the code is another one: that takes the old code.
+            let grade = if own.code_replaced_since(two.first) { 2 } else { u8::from(own.lost.is_some_and(|lost| lost >= two.first)) };
             Side {
                 is_there: !entries.is_empty(),
                 heavy: heavy.fold(Heavy::None, |most, one| if most == Heavy::In || one == Heavy::In { Heavy::In } else { Heavy::Out }),
                 is_tainted: entries.iter().any(|(by, _)| is_gone(by)),
                 key: 0,
                 has_first: false,
-                grade: u8::from(takes),
+                grade,
                 hash: Hash32::ZERO,
             }
         };

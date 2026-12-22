@@ -1018,6 +1018,12 @@ impl Chain {
                 continue;
             }
             if let Some(device) = self.behind.as_ref().and_then(|behind| behind.cut) {
+                if device == keys.id {
+                    self.take_back(drive, people, &keys.id)?;
+                    if self.behind.as_ref().is_none_or(|behind| behind.cut != Some(device)) {
+                        continue;
+                    }
+                }
                 return Err(places::cut_short(&self.key(self.next), &device));
             }
             if self.next > 0 {

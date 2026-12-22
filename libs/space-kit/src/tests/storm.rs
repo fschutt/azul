@@ -47,8 +47,10 @@ fn storm(seed: u64) {
     let anna = pcs[1].join(&owner.invite_member("anna").unwrap()).unwrap();
     pcs[2].join(&owner.invite_member("carl").unwrap()).unwrap();
     let ben = Computer::new(dir.path(), "ben").join(&owner.invite_member("ben").unwrap()).unwrap();
-    owner.set_rank("anna", Rank::Administrator).unwrap();
-    owner.set_rank("ben", Rank::Administrator).unwrap();
+    // In some of them Anna is an owner, too, and in some Ben was one.
+    let rank = |is_owner: bool| if is_owner { Rank::Owner } else { Rank::Administrator };
+    owner.set_rank("anna", rank(seed % 4 > 1)).unwrap();
+    owner.set_rank("ben", rank(seed % 2 == 1)).unwrap();
     let space = owner.space("books", true).unwrap();
     for (name, role) in [("anna", Role::Manager), ("carl", Role::Editor), ("ben", Role::Manager)] {
         space.grant(name, role).unwrap();
@@ -98,7 +100,10 @@ fn storm(seed: u64) {
             1 => std::fs::write(&at, format!("rubbish {step}")).unwrap(),
             2 => (place.max(1)..all.len() as u64).for_each(|place| drop(std::fs::remove_file(file(place)))),
             3 => {
-                let what = PeopleOp::Invite { invite: crate::keys::SecretKeys::generate().unwrap().public, member: own.clone(), name: None, until: now() + 60, with_keys: false };
+                let what = match dice.roll(3) {
+                    0 => PeopleOp::RemoveMember { member: hex(owner.inner.me.member.as_bytes()) },
+                    _ => PeopleOp::Invite { invite: crate::keys::SecretKeys::generate().unwrap().public, member: own.clone(), name: None, until: now() + 60, with_keys: false },
+                };
                 people_test::append_at(&drive, &people, &ben.inner.me.keys, now(), what);
             }
             4 => {
@@ -140,11 +145,23 @@ fn storm(seed: u64) {
         Ok::<_, DriveError>(service)
     };
     // Twice: one can only say again what it had said when the others have taken away what they left.
-    for pc in pcs.iter().chain(&pcs) {
-        let _ = go(pc);
-    }
-    let owner = go(&pcs[0]).unwrap_or_else(|e| panic!("seed {seed}: {e} after {done:?}"));
-    owner.invite_member("the last one").unwrap_or_else(|e| panic!("seed {seed}: {e} after {done:?}"));
+    let all_start = || pcs.iter().chain(&pcs).for_each(|pc| drop(go(pc)));
+    all_start();
+    let mut deleted = 0;
+    let owner = loop {
+        let owner = go(&pcs[0]).unwrap_or_else(|e| panic!("seed {seed}: {e} after {done:?}"));
+        match owner.invite_member("the last one").map(|_| ()) {
+            Ok(()) => break owner,
+            // Ben was an owner, and put the owner out who put him out. The message says what to do: delete the file.
+            Err(e) if e.to_string().contains("delete the file") && seed % 2 == 1 && deleted < 9 => {
+                let file = e.to_string().split('"').nth(1).unwrap().to_string();
+                std::fs::remove_file(dir.path().join(file)).unwrap();
+                deleted += 1;
+                all_start();
+            }
+            Err(e) => panic!("seed {seed}: {e} after {done:?}"),
+        }
+    };
     owner.space("books", false).unwrap().grant("carl", Role::Editor).unwrap_or_else(|e| panic!("seed {seed}: {e} after {done:?}"));
     let web = owner.space("books", false).unwrap();
     web.log("web").and_then(|log| log.append("last")).unwrap_or_else(|e| panic!("seed {seed}: {e} after {done:?}\n{}", lines_of(&web, &owner)));

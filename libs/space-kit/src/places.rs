@@ -26,7 +26,7 @@
 //!    somebody who is out by the other one is out with him. What was refused is no word, and a recovery code has none;
 //! 3. when both have such a word: not the one with an entry of somebody whom such a word of the other one put out; then, in a space, the one with the
 //!    newer key, because the files are sealed under it; then the one that has an entry at the first place where the other has only damage; one that
-//!    takes a right from somebody; the one whose first entry has the lower hash;
+//!    replaces the recovery code; one that takes a right from somebody; the one whose first entry has the lower hash;
 //! 4. when none has such a word, nobody decides by himself, or a member could write the list anew. Every device goes on with what it has read and adds
 //!    nothing. The next program of an owner (in a space also of a manager) that finds it settles it with a word of his own;
 //! 5. when those who could decide it have put each other out, nobody can tell who was first. It stays so until somebody deletes the wrong file.
@@ -570,7 +570,14 @@ pub(crate) fn take_back<L: Places>(
     for (key, bytes) in behind.iter().flat_map(|behind| &behind.files).filter(|(key, bytes)| is_left(key, bytes)) {
         any |= clear(drive, key, bytes)?;
     }
-    let end = behind.map_or(log.next(), |behind| behind.log.next());
+    let mut end = behind.map_or(log.next(), |behind| behind.log.next());
+    // It names a state that this device has given up. While it lies there nobody can go on.
+    while behind.is_some_and(|behind| behind.cut.is_some()) {
+        let key = log.key(end);
+        let Some(bytes) = place(drive, &key, RECORD_LIMIT)?.filter(|bytes| is_left(&key, bytes)) else { break };
+        any |= clear(drive, &key, &bytes)?;
+        end += 1;
+    }
     for key in behind_a_gap(drive, folder, end, true, |number| log.key(number))?.into_iter().map(|number| log.key(number)) {
         if let Some(bytes) = place(drive, &key, RECORD_LIMIT)?.filter(|bytes| is_left(&key, bytes)) {
             any |= clear(drive, &key, &bytes)?;

@@ -1071,9 +1071,8 @@ impl Log<'_> {
             let (drive, key) = (self.space.bucket.as_ref(), self.key_of(number));
             // A drive that sends a write again can refuse the second one because the first is there.
             if create(drive, &key, &bytes)? || place(drive, &key, LINE_LIMIT)?.as_ref() == Some(&bytes) {
-                // This device remembers its own line like any other.
-                let known = self.known()?;
-                self.walk(&known, known.seen, number, Leaves::Copies, &mut |_, _, _| Ok(true))?;
+                // This device remembers its own line like any other. If that fails, the next look does it: the line is there.
+                let _ = self.known().and_then(|known| self.walk(&known, known.seen, number, Leaves::Copies, &mut |_, _, _| Ok(true)));
                 return Ok(number);
             }
         }
