@@ -253,7 +253,7 @@ fn an_archive_is_sorted_by_folder_and_then_by_name() {
     items.insert("b/named.css".to_string(), Item::Named(7));
     let bytes = archive(&items);
     let text = String::from_utf8(bytes).unwrap();
-    assert_eq!(text, "AZLPAK1 92\n1767225600\n5 0 a.php\n5 5 b.php\n9 10 b-c/x.php\n7 - b/named.css\n7 19 b/z.php\n9 26 b/c/d.php\na.phpb.phpb-c/x.phpb/z.phpb/c/d.php");
+    assert_eq!(text, "AZLPAK1 90\n1767225600\n5 0 a.php\n5 5 b.php\n9 10 b-c/x.php\n7 - b/named.css\n7 19 b/z.php\n9 26 b/c/d.php\na.phpb.phpb-c/x.phpb/z.phpb/c/d.php");
 }
 
 #[test]
