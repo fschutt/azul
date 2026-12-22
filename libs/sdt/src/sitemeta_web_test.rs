@@ -288,7 +288,8 @@ fn the_title_the_icon_and_the_languages() {
 fn every_older_proxy_says_update_and_not_that_a_key_is_unknown() {
     let site = sitefile::parse(EXAMPLE, "0.3.0").unwrap();
     assert!(site.signed.starts_with("format = 2\nmin_azproxy = \"0.3.0\"\n"), "{}", site.signed);
-    // An older proxy looked at the names of the top tables first: the new keys are none of them. (The live 0.2.0 knows `relay`.)
+    // An older proxy looked at the names of the top tables first: the new keys are none of them. (`relay` is
+    // a table of its own from before: a proxy that does not know it says so, and serves the site as little.)
     let top: Vec<&str> = site.signed.lines().filter(|line| line.starts_with('[')).collect();
     assert_eq!(top, ["[site]", "[run]", "[routes]", "[relay]"]);
     let old = Options { mode: Mode::Author, program_version: "0.2.0".to_string() };

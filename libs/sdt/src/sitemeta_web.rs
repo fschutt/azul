@@ -313,6 +313,12 @@ impl Web {
         self.functions.iter().find(|function| function.name == name)
     }
 
+    /// Whether the browser makes at least one page of a PHP site: then the package holds the PHP runtime for it.
+    #[must_use]
+    pub fn php_in_browser(&self) -> bool {
+        self.php.is_some_and(|php| php.runs == Runs::Browser || self.pages.iter().any(|page| page.runs == Some(Runs::Browser)))
+    }
+
     /// Every entry of `pages` with what a deploy renders for it, in the order of the file. None is left out because a closer one stands
     /// beside it.
     #[must_use]
