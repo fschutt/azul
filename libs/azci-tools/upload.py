@@ -430,15 +430,22 @@ def conformance_refusal(t, out):
     wasm, engine = t.get("target", TARGET) == TARGET, t["name"] == "wasmer"
     if (not wasm and not engine) or t["name"].startswith("wasix-sysroot-"):
         return None  # a program of a release, a signed text, a sysroot
-    file = out / "conformance.json"
+    target = t.get("target", TARGET)
+    other = engine and target != "x86_64-unknown-linux-gnu"  # the platform of the suite; an engine for another one has a record of its own
+    file = out / (f"conformance-{target}.json" if other else "conformance.json")
+    if other and not file.is_file():
+        pin = engine_pin(target)
+        if pin is None:
+            return None  # check_engine refuses it
+        if pin.get("untried"):
+            print(f"NOT TRIED: {t['name']} {t['version']} ({target}): {pin['untried']}")
+            return None
+        return f"there is no {file}, and its pin in tools.json does not say why nobody could run the suite (untried)"
     if not file.is_file():
         return f"there is no {file}: run libs/azci-tools/conformance/run.py --files DIR --out {file}"
     record = json.loads(file.read_text())
     digest = "sha384:" + hashlib.sha384((out / t["file"]).read_bytes()).hexdigest()
     if engine:
-        if t.get("target") != "x86_64-unknown-linux-gnu":
-            print(f"note: {t['name']} {t['version']} ({t.get('target')}): the conformance suite ran on another platform, if at all")
-            return None
         counts = record.get("counts", {})
         if record.get("engine_sha384") != digest or not record.get("complete") or {"FALSE PASS", "NOT RUN", "GAP CHANGED"} & set(counts) or not counts.get("ok"):
             return "the conformance suite has no complete run without a false pass on this engine file"
@@ -499,13 +506,17 @@ def patch_set_of(spec):
     return "sha384:" + hashlib.sha384("".join(p["sha384"] + "\n" for p in row.get("patches", [])).encode()).hexdigest()
 
 
+def engine_pin(target):
+    """What tools.json pins for the engine of a target (engines), or None."""
+    return next((p for p in tools_spec()["tools"] if p["name"] == "wasmer"), {}).get("engines", {}).get(target)
+
+
 def store_version(t):
     """The version of a tool in the store. The engine has one for each set of patches (engines.<target>.store_version of tools.json), and says 7.6.0 of
     itself in all of them: an azci from before asks for the version it knows and still finds the file that it pins."""
     if t["name"] != "wasmer" or t.get("source") != "build":
         return t["version"]
-    row = next((p for p in tools_spec()["tools"] if p["name"] == "wasmer"), {})
-    return row.get("engines", {}).get(t.get("target", TARGET), {}).get("store_version", t["version"])
+    return (engine_pin(t.get("target", TARGET)) or {}).get("store_version", t["version"])
 
 
 def check_engine(t, data):
@@ -515,7 +526,7 @@ def check_engine(t, data):
         return
     target = t.get("target", TARGET)
     spec = tools_spec()
-    pinned = next((p for p in spec["tools"] if p["name"] == "wasmer"), {}).get("engines", {}).get(target)
+    pinned = engine_pin(target)
     if pinned is None:
         sys.exit(f"wasmer {t['version']} for {target}: tools.json pins no engine for this target (engines). Nothing was uploaded.")
     now = patch_set_of(spec)

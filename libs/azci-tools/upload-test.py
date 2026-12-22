@@ -346,6 +346,18 @@ r = subprocess.run([sys.executable, UPLOAD, "--dry-run", str(eng)], capture_outp
                    env={**{k: v for k, v in os.environ.items() if not k.startswith("AZCI_")}, **pinned})
 check(r.returncode != 0 and "pins no engine for this target" in r.stderr, "an engine for a target without a pin is refused")
 
+# 7a. an engine for another platform: the suite ran on it, or its pin says why nobody could
+arm = {**row, "target": "aarch64-unknown-linux-gnu", "sha256": hashlib.sha256(engine).hexdigest()}
+(eng / "files" / row["file"].split("/")[1]).write_bytes(engine)
+(eng / "ingest.json").write_text(json.dumps({"tools": [arm]}))
+arm_pin = WORK / "tools-pin-arm.json"
+for untried, stops in ((None, True), ("there is no machine with this processor", False)):
+    entry = {**ENGINE_PIN, "patch_set": PATCH_SET, **({"untried": untried} if untried else {})}
+    arm_pin.write_text(json.dumps({"tools": [{"name": "wasmer", "patches": PATCHES, "engines": {"aarch64-unknown-linux-gnu": entry}}]}))
+    code, said = result("--dry-run", str(eng), env={"AZCI_TOOLS_JSON": str(arm_pin), "AZCI_POLICY": str(identity)})
+    check((code != 0) == stops and ("does not say why" if stops else "NOT TRIED: wasmer") in said,
+          f"an engine for ARM that the suite did not run on is {'refused' if stops else 'listed with the reason of its pin'}")
+
 # 7b. a pin of another patch set (a patch file was added after the engine was built) stops the upload of bytes that match its sha384
 (eng / "files" / row["file"].split("/")[1]).write_bytes(engine)
 (eng / "ingest.json").write_text(json.dumps({"tools": [row]}))

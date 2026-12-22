@@ -6,7 +6,7 @@
 A case of cases.json is a script that runs in the guest the way azci runs a step: the pinned bash and coreutils as the base, the tools of the case by
 name, the files of the case in /work. Its exit code has to be the documented one.
   ok           the documented code
-  FALSE PASS   a failure that ended with 0: the tool is not to be used and not to be uploaded
+  FALSE PASS   a failure that ended with 0, or a wrong output with 0: the tool is not to be used and not to be uploaded
   WRONG CODE   a failure with another code than the documented one
   KNOWN GAP    the case names the gap and the code that it gives today (today_code, and in today what it prints); it is counted and printed at every run
   GAP CLOSED   the case passes now: take the gap out of it. It fails the run until that is done
@@ -149,6 +149,8 @@ class Suite:
             return "KNOWN GAP", code, case["gap"]
         if "gap" in case:
             return "GAP CHANGED", code, last
+        if code == 0:  # the job goes on with the wrong output
+            return "FALSE PASS", code, last
         if code == 79 and any(isinstance(w, int) and w > 79 for w in want):
             return "WRONG CODE", code, ENGINE_GAP
         return "WRONG CODE", code, last

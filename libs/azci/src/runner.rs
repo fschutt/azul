@@ -169,7 +169,8 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
     if spec.variables.iter().any(|(name, _)| name == "GITHUB_ENV") {
         command = format!("{}\n{command}", github::CREATE_FILES);
     }
-    if base.is_none() {
+    // with a package of the registry, Wasmer takes the newest wasmer/bash of all it finds, so the base is not sure to be the shell
+    if base.is_none() || spec.packages.iter().any(|package| registry_name(package)) {
         command = format!("{}{command}", tool_use::SHELL_CHECK);
     }
     // A traced job: Wasmer logs to stderr, so the command's own errors go to stdout.

@@ -206,8 +206,8 @@ if not engines:
 patch_set_now = "sha384:" + hashlib.sha384("".join(p["sha384"] + "\n" for p in wasmer["patches"]).encode()).hexdigest()
 stale_targets = []
 for target, e in engines.items():
-    if not {"size", "sha384", "patch_set"} <= set(e) or not set(e) <= {"size", "sha384", "patch_set", "store_version", "stale", "built_in_run", "regress_run", "note"} or ("built_in_run" in e) != ("regress_run" in e):
-        fail(f"tools.json wasmer engines {target}: needs size, sha384 and patch_set (null when the patch files of that build are not known), the two run ids together, and may have stale and a note")
+    if not {"size", "sha384", "patch_set"} <= set(e) or not set(e) <= {"size", "sha384", "patch_set", "store_version", "stale", "built_in_run", "regress_run", "untried", "note"} or ("built_in_run" in e) != ("regress_run" in e):
+        fail(f"tools.json wasmer engines {target}: needs size, sha384 and patch_set (null when the patch files of that build are not known), the two run ids together, and may have stale, untried and a note")
         continue
     if e["patch_set"] is not None and (not isinstance(e["patch_set"], str) or not e["patch_set"].startswith("sha384:") or len(e["patch_set"]) != 103
                                        or any(c not in hexdigits for c in e["patch_set"][7:])):
@@ -223,6 +223,8 @@ for target, e in engines.items():
         fail(f"tools.json wasmer engines {target}: sha384 is not 96 lower-case hex characters")
     if not isinstance(e["size"], int) or e["size"] < 1_000_000:
         fail(f"tools.json wasmer engines {target}: size is not a byte count")
+    if "untried" in e and not (isinstance(e["untried"], str) and len(e["untried"]) > 20):
+        fail(f"tools.json wasmer engines {target}: untried says why nobody could run the suite on this engine")
     for k in ("built_in_run", "regress_run"):
         if k in e and not (isinstance(e[k], int) and e[k] >= 1_000_000_000 or isinstance(e[k], str) and len(e[k]) > 20):
             fail(f"tools.json wasmer engines {target}: {k} is not a run id, and no text that says where and when it ran")

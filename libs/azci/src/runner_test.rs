@@ -151,10 +151,13 @@ fn a_package_of_the_registry_is_not_offline_and_a_file_is() {
     let args = wasmer_args(None, &named("python/python"), Some(&base()));
     assert_eq!(flag_values(&args, "--include-webc").len(), 1);
     assert!(!args.iter().any(|a| a == "--offline"));
-    assert_eq!(without_base(&args, 2), from_registry(None, &named("python/python")));
+    // Wasmer takes the newest shell that it finds then, so the job looks at it first
+    assert_eq!(without_base(&args, 2), wasmer_args(None, &named("python/python"), None));
+    assert!(args.last().unwrap().starts_with(tool_use::SHELL_CHECK));
     for local in ["/store/ready/grep-1.webc", "./grep.webc", "grep.webc", "/some/folder"] {
         let args = wasmer_args(None, &named(local), Some(&base()));
         assert!(args.iter().any(|a| a == "--offline"), "{local}");
+        assert!(!args.last().unwrap().starts_with(tool_use::SHELL_CHECK), "{local}");
         assert_eq!(flag_values(&args, "--use"), [local]);
     }
 }
