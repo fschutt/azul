@@ -1190,6 +1190,7 @@ dependencies = [
  "azlin-appkit-config",
  "azlin-contract",
  "azlin-crypto",
+ "azlin-linkkit",
  "azlin-srcgate",
  "azlin-storage",
  "base64 0.22.1",
@@ -1722,10 +1723,22 @@ name = "azlin-lan"
 version = "0.1.0"
 
 [[package]]
+name = "azlin-link-page"
+version = "0.1.0"
+dependencies = [
+ "azlin-cloud-kit",
+ "azlin-crypto",
+ "azlin-linkkit",
+ "azlin-storage",
+ "serde_json",
+]
+
+[[package]]
 name = "azlin-linkkit"
 version = "0.1.0"
 dependencies = [
  "azlin-crypto",
+ "azlin-linkpass",
  "azlin-links",
  "base64 0.22.1",
  "thiserror 2.0.21",
@@ -2428,7 +2441,6 @@ dependencies = [
  "crc32fast",
  "flate2",
  "futures",
- "getrandom 0.2.17",
  "hmac 0.12.1",
  "http",
  "libc",
@@ -9893,9 +9905,9 @@ checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
 name = "lepton_jpeg"
-version = "0.5.8"
+version = "0.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "540c312fa0f528f4cad6c7dbffb0b29d39f34026e133a4c79d23d95f2863e46e"
+checksum = "69003b209d96151ec62e8d819623682d6eea5317aac38829356799a504d33caa"
 dependencies = [
  "bytemuck",
  "byteorder",
@@ -15363,15 +15375,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
-name = "safe_arch"
-version = "0.9.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "629516c85c29fe757770fa03f2074cf1eac43d44c02a3de9fc2ef7b0e207dfdd"
-dependencies = [
- "bytemuck",
-]
-
-[[package]]
 name = "saffron"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -17207,16 +17210,16 @@ dependencies = [
 
 [[package]]
 name = "thread-priority"
-version = "1.2.0"
+version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cfe075d7053dae61ac5413a34ea7d4913b6e6207844fd726bdd858b37ff72bf5"
+checksum = "8d2e834949be5111506bb252643498af1514f600d9e1dceedaa42afae155b67f"
 dependencies = [
  "bitflags 2.13.2",
  "cfg-if 1.0.5",
  "libc",
  "log",
  "rustversion",
- "winapi",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -19478,12 +19481,11 @@ dependencies = [
 
 [[package]]
 name = "wide"
-version = "0.8.3"
+version = "1.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13ca908d26e4786149c48efcf6c0ea09ab0e06d1fe3c17dc1b4b0f1ca4a7e788"
+checksum = "bbd369bff78f02972ae98b7c4f78e737b626266f55d779fb1e40e91babb72a09"
 dependencies = [
  "bytemuck",
- "safe_arch",
 ]
 
 [[package]]

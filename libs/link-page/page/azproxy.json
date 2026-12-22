@@ -1,0 +1,16 @@
+{
+  "format": 3,
+  "site": { "name": "Shared files", "hosts": ["open.azlin.io"], "kind": "static" },
+  "headers": [
+    {
+      "match": "/*",
+      "set": {
+        "Content-Security-Policy": "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; connect-src 'self' https://*.azlin.io; img-src blob:; media-src blob:; frame-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "Referrer-Policy": "no-referrer",
+        "Cross-Origin-Opener-Policy": "same-origin",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+      }
+    }
+  ],
+  "cache": [{ "match": "/*", "ttl": "5m" }]
+}

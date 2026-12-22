@@ -69,6 +69,7 @@ members = [
     "libs/sync-node", # Azlin sync: space heads, compare-and-swap, append logs and the device's head guard (W1-S16a)
     "libs/spaces", # Azlin spaces: space chains, grants and authorized key epochs (W1-S16b)
     "libs/links", # Azlin links: the server side of links: options, bounds, resolving, counters and credentials (W1-S16c1)
+    "libs/link-page", # azlin-link-page: what the page behind a link does in the browser, as a wasm32 module that imports nothing: opens the sealed list of a share and its files piece by piece
     "libs/linkkit", # Azlin linkkit: the client side of links: URLs, keys and 'Only this person can open it' (W1-S16d)
     "libs/linkpass", # Azlin linkpass: the password of a link: proof, record and guess ledger
     "libs/space-kit", # Azlin space-kit: members, roles, keys, versions, links and logs of spaces, over any azlin-storage drive (the Sync SDK is made of it)
@@ -285,8 +286,6 @@ opt-level = 2
 [profile.dev.package.lepton_jpeg]
 opt-level = 2
 [profile.dev.package.wide]
-opt-level = 2
-[profile.dev.package.safe_arch]
 opt-level = 2
 # The source gates (libs/srcgate) lex every file of the tree: unoptimised that takes minutes.
 [profile.dev.package.azlin-srcgate]
