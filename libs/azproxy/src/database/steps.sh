@@ -6,6 +6,7 @@ export LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
 cd /
 BASE=/var/lib/azproxy-database
 LIB=/usr/local/lib/azproxy-database
+DATA=/var/lib/mysql
 fail() { echo "AZ-ERROR=$1" >&2; exit "$2"; }
 note() { [ -z "${2:-}" ] || printf 'AZ-NOTE=%s\n' "$(printf '%s' "$2" | tr '\n' ' ' | cut -c1-280)" >&2; fail "$1" 60; }
 sql() { mariadb --protocol=socket -N -B; }
@@ -19,8 +20,18 @@ have() { # the version of the MariaDB package that is installed, or of another s
     rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\n' 'mariadb*-server' 'mysql*-server' 'Percona-Server-server*' 2>/dev/null | sort | tail -n 1
   fi
 }
-left_data() { # whether data lies here that neither azproxy made nor a package that is installed belongs to
-  [ ! -f "$BASE/made" ] && [ ! -f "$BASE/left" ] && [ -z "$(have)" ] && ls -A /var/lib/mysql 2>/dev/null | grep -qv '^lost+found$'
+stamp() { stat -c '%i %Y %s' "$DATA/ibdata1" 2>/dev/null || echo none; }
+has_data() { ls -A "$DATA" 2>/dev/null | grep -qv '^lost+found$'; }
+left_data() { # whether data lies here that no installed package belongs to and that azproxy did not make: its mark names the very file, so
+  # data that a server of somebody else has worked on since is not taken for it
+  [ ! -f "$BASE/made" ] && [ -z "$(have)" ] && has_data && [ "$(cat "$BASE/left" 2>/dev/null)" != "$(stamp)" ]
+}
+leave() { # azproxy's server is gone: what is in the folder of data is azproxy's, and the next set-up may take it
+  if has_data; then stamp > "$BASE/left"; fi
+  rm -f "$BASE/made"
+}
+undone() { # an install that failed: without a package a server that comes later is not azproxy's
+  [ -n "$(have)" ] || leave
 }
 quiet() { # runs a command as a unit of its own, so that it ends also when this connection breaks
   LOG=$(systemd-run --quiet --wait --pipe --collect --setenv=DEBIAN_FRONTEND=noninteractive --setenv=NEEDRESTART_MODE=l --setenv=LC_ALL=C "$@" 2>&1 < /dev/null) || return 1
@@ -68,6 +79,7 @@ packages() {
   [ -d /run/systemd/system ] || fail no-systemd 42
   BEFORE=$(have)
   if [ -n "$BEFORE" ] && [ ! -f "$BASE/made" ]; then fail not-ours 43; fi
+  if systemctl is-active -q mariadb; then RAN=1; else RAN=0; fi
   # The package would start on it, and what follows takes accounts away.
   if left_data; then fail data-left 52; fi
   install -d -m 0755 "$BASE" "$BASE/sites" "$BASE/status" "$LIB" "$(conf_dir)"
@@ -90,10 +102,10 @@ AZ_CONF
     # Written first: what follows is ours also when it breaks off.
     echo packages > "$BASE/made"
     if [ "$(manager)" = apt ]; then
-      quiet apt-get -q -o DPkg::Lock::Timeout=600 update || note packages "$(printf '%s' "$LOG" | grep '^E:' | head -n 2)"
-      quiet apt-get -q -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --no-remove --no-install-recommends install mariadb-server || note packages "$(printf '%s' "$LOG" | grep '^E:' | head -n 2)"
+      quiet apt-get -q -o DPkg::Lock::Timeout=600 update || { undone; note packages "$(printf '%s' "$LOG" | grep '^E:' | head -n 2)"; }
+      quiet apt-get -q -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold --no-remove --no-install-recommends install mariadb-server || { undone; note packages "$(printf '%s' "$LOG" | grep '^E:' | head -n 2)"; }
     elif [ "$(manager)" = dnf ]; then
-      quiet dnf -q -y install mariadb-server || note packages "$(printf '%s' "$LOG" | tail -n 2)"
+      quiet dnf -q -y install mariadb-server || { undone; note packages "$(printf '%s' "$LOG" | tail -n 2)"; }
     else
       rm -f "$BASE/made"; fail no-packages 44
     fi
@@ -111,8 +123,8 @@ FLUSH PRIVILEGES;
 AZ_SQL
   fi
   if cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk '$4 == "0A" {print $2}' | grep ':0CEA$' | grep -qv '^0100007F:'; then
-    # One that was installed a moment ago does not stay open; one that was here goes on as it was.
-    [ -n "$BEFORE" ] || systemctl disable --now mariadb > /dev/null 2>&1
+    # It does not stay open; only one that ran before this call goes on as it was.
+    [ "$RAN" = 1 ] || systemctl disable --now mariadb > /dev/null 2>&1
     fail listens-wide 46
   fi
   rm -f "$BASE/left"
@@ -191,6 +203,7 @@ AZ_SQL
   # The file is read as the user of the site, by a program that may do nothing on this machine: what stands in it reaches this one database.
   LOGIN=$(mktemp) || fail disk 41
   trap 'rm -f "$LOGIN"' EXIT
+  trap 'exit 53' HUP INT TERM
   { echo '[client]'; printf 'password=%s\n' "$(runuser -u "$GROUP" -- cat "$SECRET")"; } > "$LOGIN"; chown nobody "$LOGIN"
   WHY=$($READ "$FILE" | gzip -dc | runuser -u nobody -- mariadb --defaults-file="$LOGIN" --protocol=tcp -h 127.0.0.1 -P 3306 -u "$USER" --default-character-set=utf8mb4 "$DB" 2>&1 > /dev/null | head -c 280)
   rm -f "$LOGIN"
@@ -241,8 +254,12 @@ AZ_SQL
   else
     quiet dnf -q -y remove mariadb-server || note packages "$(printf '%s' "$LOG" | tail -n 2)"
   fi
-  # The package leaves its folder of data: what is in it is azproxy's, and the next set-up may take it.
-  echo "/var/lib/mysql" > "$BASE/left"
-  rm -f "$(conf_dir)/90-azproxy.cnf" "$BASE/made"
+  leave
+  rm -f "$(conf_dir)/90-azproxy.cnf"
   echo SERVER=removed
+}
+
+remove_backups() { # HOST: of a database that was removed before
+  rm -r "$BASE/backups/${HOST:?}" 2>/dev/null
+  return 0
 }

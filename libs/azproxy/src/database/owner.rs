@@ -473,8 +473,18 @@ impl Owner<'_> {
         on(step(1, "backup"));
         let servers = self.servers(to)?;
         let look = self.look(&to.server)?;
-        let own = look.sites.iter().find(|own| own.site == to.site).ok_or_else(|| Failure::new(exit::REFUSED, "database-none", format!("{} has no database of {}", to.server, to.site)))?;
         let mut done = Done::default();
+        let Some(own) = look.sites.iter().find(|own| own.site == to.site) else {
+            // The database went before; a server that was off then may still have copies.
+            if with_backups {
+                on(step(3, "remove"));
+                self.run(&to.server, &[("HOST", to.site.clone())], "remove_backups", STEP_SECONDS, "deleting the backups")?;
+                done.servers.clone_from(&servers);
+                self.forget(to, &servers, &mut done);
+                return Ok(done);
+            }
+            return Err(Failure::new(exit::REFUSED, "database-none", format!("{} has no database of {}", to.server, to.site)));
+        };
         if !with_backups {
             done.backup = Some(self.back_up(&to.server, &to.site, true)?);
         }
@@ -492,19 +502,27 @@ impl Owner<'_> {
         let values = [("HOST", to.site.clone()), ("DB", own.database.clone()), ("USER", names_of(&to.site).user), ("WITH_BACKUPS", u8::from(with_backups).to_string())];
         let output = self.run(&to.server, &values, "remove", PACKAGES_SECONDS, "removing the database")?;
         if with_backups {
-            for server in &servers {
-                // Copies are the rows of people too: a server that keeps them is named.
-                if let Err(failure) = ask(self.ssh, self.home, server, &["database", "forget", "--site", &to.site, "--json"], None, None) {
-                    done.servers.retain(|name| name != server);
-                    if !done.missed.iter().any(|(name, _)| name == server) {
-                        done.missed.push((server.clone(), failure.message));
-                    }
-                }
-            }
+            self.forget(to, &servers, &mut done);
         }
         done.server_gone = pick(&output, "SERVER").as_deref() == Some("removed");
         done.kept = pick(&output, "KEPT").filter(|folder| folder.starts_with(BASE));
         Ok(done)
+    }
+}
+
+impl Owner<'_> {
+    /// Deletes the copies of the backups on the servers. They are the rows of people too: a server that keeps them is one of the missed. A
+    /// server whose site is linked to a database on another server by now holds copies of that one, and keeps them.
+    fn forget(&self, to: &Ask, servers: &[String], done: &mut Done) {
+        for server in servers {
+            let result = self.bound(server, &to.site).and_then(|bound| if bound.tls.starts_with("link:") && bound.tls != format!("link:{}", to.server) { Ok(()) } else { ask(self.ssh, self.home, server, &["database", "forget", "--site", &to.site, "--json"], None, None).map(|_| ()) });
+            if let Err(failure) = result {
+                done.servers.retain(|name| name != server);
+                if !done.missed.iter().any(|(name, _)| name == server) {
+                    done.missed.push((server.clone(), failure.message));
+                }
+            }
+        }
     }
 }
 

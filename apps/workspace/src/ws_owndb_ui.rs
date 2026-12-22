@@ -130,7 +130,7 @@ pub(crate) fn part(st: &OwnDbUi, model: &Workspace, f: &Facts<'_>, app: &RefAny)
             children.push(pieces::flex_row("gap: 6px; align-items: center;", vec![dot(Level::Warn), muted(&format!("{}: {}", seen.server, say(words)))]));
         }
     }
-    if st.looked.is_none() {
+    if st.looking {
         children.push(muted(&t("azworkspace-owndb-looking")));
     }
     Some(pieces::column("gap: 8px; min-width: 0px;", children).with_id("workspace-owndb"))

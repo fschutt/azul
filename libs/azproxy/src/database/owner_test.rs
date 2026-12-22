@@ -89,7 +89,7 @@ impl Fake {
                     state.installed = false;
                     good(format!("KEPT={BASE}/backups/{SITE}\nSERVER=removed\n"))
                 }
-                "timer" => good(String::new()),
+                "timer" | "remove_backups" => good(String::new()),
                 other => panic!("no such step: {other}"),
             };
         }
@@ -411,6 +411,68 @@ fn the_copies_on_the_other_servers_go_only_when_the_backups_are_to_go() {
         bed.owner().remove(&both(), all, &mut |_| {}).unwrap();
         assert_eq!(bed.state().forgot.len(), if all { 2 } else { 0 });
     }
+}
+
+/// The site of `one` has moved to a database on `two`: `one` holds copies of that one's backups by now, and `two` the old copies of `one`.
+#[test]
+fn the_copies_of_another_database_stay_when_the_backups_of_the_old_one_go() {
+    let bed = Bed::new();
+    bed.set_up().unwrap();
+    for (server, way) in [("one", "link:two"), ("two", "loopback")] {
+        bed.state().bound.get_mut(server).unwrap().insert("--tls".to_string(), way.to_string());
+    }
+    let done = bed.owner().remove(&both(), true, &mut |_| {}).unwrap();
+    assert!(done.missed.is_empty());
+    assert_eq!(bed.state().forgot, BTreeSet::from(["two".to_string()]));
+}
+
+#[test]
+fn a_server_that_was_off_loses_its_copies_at_the_next_call() {
+    let bed = Bed::new();
+    bed.set_up().unwrap();
+    bed.state().away.insert("two".to_string());
+    let done = bed.owner().remove(&both(), true, &mut |_| {}).unwrap();
+    assert_eq!((done.missed.len(), done.missed[0].0.as_str()), (1, "two"));
+    bed.state().away.clear();
+    assert!(bed.state().database.is_none());
+    let done = bed.owner().remove(&both(), true, &mut |_| {}).unwrap();
+    assert!(done.missed.is_empty() && bed.state().forgot.contains("two"));
+    assert_eq!(bed.owner().remove(&both(), false, &mut |_| {}).unwrap_err().code, "database-none");
+}
+
+/// The functions of `steps.sh` about data that lies there, run by a real shell on folders of the test. `PACKAGE` stands for what is installed.
+#[cfg(target_os = "linux")]
+#[test]
+fn data_is_taken_only_when_azproxy_made_it_and_nobody_worked_on_it_since() {
+    let dir = TempDir::new("db-data");
+    let (base, data) = (dir.path().join("base"), dir.path().join("mysql"));
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    let steps = STEPS.replace("/var/lib/azproxy-database", &base.display().to_string()).replace("DATA=/var/lib/mysql", &format!("DATA={}", data.display()));
+    let ask = |package: &str, calls: &str| {
+        let ran = crate::shells::run(&format!("{steps}\nhave() {{ printf '%s' '{package}'; }}\n{calls}\nif left_data; then echo foreign; else echo free; fi\n"));
+        assert_eq!(ran.status, 0, "{}", ran.stderr);
+        ran.stdout.trim().to_string()
+    };
+    assert_eq!(ask("", ""), "free", "an empty folder");
+    std::fs::create_dir(data.join("lost+found")).unwrap();
+    assert_eq!(ask("", ""), "free");
+    std::fs::write(data.join("ibdata1"), "rows of somebody").unwrap();
+    assert_eq!(ask("", ""), "foreign");
+    assert_eq!(ask("mariadb-server 1:10.11", ""), "free", "a package that is there is another question");
+    // azproxy's own server was removed.
+    std::fs::write(base.join("made"), "packages").unwrap();
+    assert_eq!(ask("", "leave"), "free");
+    assert!(!base.join("made").exists());
+    // Somebody ran a server of his own on it afterwards, and removed it.
+    std::fs::write(data.join("ibdata1"), "more rows of somebody else").unwrap();
+    assert_eq!(ask("", ""), "foreign");
+    // An install that failed leaves no word that a server which comes later is azproxy's; one that is there keeps it.
+    std::fs::write(base.join("made"), "packages").unwrap();
+    assert_eq!(ask("mariadb-server 1:10.11", "undone"), "free");
+    assert!(base.join("made").exists());
+    assert_eq!(ask("", "undone"), "free");
+    assert!(!base.join("made").exists());
 }
 
 /// apt takes no package away to make room, and nobody's data is started on.

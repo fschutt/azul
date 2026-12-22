@@ -4,7 +4,6 @@ use super::*;
 use crate::{
     ws::{Sheet, Ws},
     ws_e2e_owndb::{act, fresh, site, start},
-    ws_owndb_backend::SampleOwnDb,
 };
 
 fn window(has: bool, failing: &'static str) -> Ws {
@@ -116,17 +115,16 @@ fn an_answer_about_another_page_is_dropped() {
 #[test]
 fn the_servers_are_asked_once_by_themselves_and_only_on_the_page() {
     let mut ws = window(false, "");
-    assert!(!crate::ws_host_owndb::due(&ws), "they were asked");
-    ws.owndb_ui = OwnDbUi::default();
-    ws.sheet = Sheet::None;
-    assert!(crate::ws_host_owndb::due(&ws));
-    ws.open_section(crate::ws_nav::Section::Pages);
-    assert!(!crate::ws_host_owndb::due(&ws));
+    let stage = crate::screen::Stage::new("");
+    let f = stage.facts();
+    let fresh = OwnDbUi::default();
+    assert!(due(&fresh, &ws.workspace, &f));
+    assert!(!due(&fresh, &ws.workspace, &Facts { shown: false, ..f }) && !due(&fresh, &ws.workspace, &Facts { calm: false, ..f }) && !due(&fresh, &ws.workspace, &Facts { running: 1, ..f }));
+    assert!(!due(&OwnDbUi { looking: true, ..OwnDbUi::default() }, &ws.workspace, &f));
+    assert!(!due(&ws.owndb_ui, &ws.workspace, &f), "they were asked");
     // A company with no server of its own has nothing to ask and no such part.
-    ws.open_section(crate::ws_nav::Section::Databases);
     ws.workspace.servers.iter_mut().for_each(|server| server.programs.clear());
-    assert!(!crate::ws_host_owndb::due(&ws));
-    ws.services.backends.own_databases = std::sync::Arc::new(SampleOwnDb::new(0));
+    assert!(!due(&fresh, &ws.workspace, &f));
 }
 
 #[test]
