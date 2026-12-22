@@ -141,6 +141,8 @@ pub(crate) struct AccountEditor {
     pub(crate) bridge: crate::ui_bridge::BridgeView,
     /// The address discovery was last started for (once per address).
     discovery_asked: String,
+    /// The address no server was found for.
+    not_found: String,
     /// The person chose the account type: what discovery finds then leaves it alone.
     kind_chosen: bool,
 }
@@ -169,6 +171,7 @@ impl AccountEditor {
             azlin_marker_sent: false,
             bridge: crate::ui_bridge::BridgeView::default(),
             discovery_asked: String::new(),
+            not_found: String::new(),
             kind_chosen: false,
         }
     }
@@ -944,6 +947,9 @@ fn server_fields(s: &MailApp, editor: &AccountEditor, app: &RefAny) -> Dom {
             input(app, TextInput::create(), Field::ImapHost, &f.imap_host, &d.imap_host, ids::ACCT_IMAP_HOST),
             input(app, TextInput::create(), Field::ImapPort, &f.imap_port, &d.imap_port, ids::ACCT_IMAP_PORT),
         ));
+    if !editor.not_found.is_empty() && editor.not_found.eq_ignore_ascii_case(f.email.trim()) && f.imap_host.is_empty() {
+        page.add_child(note("azmail-acct-server-not-found"));
+    }
     if f.incoming == Incoming::Jmap {
         page.add_child(label("azmail-acct-jmap-url"));
         page.add_child(input(
@@ -1549,6 +1555,7 @@ pub(crate) fn discovered(s: &mut MailApp, email: &str, found: Option<azmail_core
         return;
     };
     let Some(found) = found else {
+        editor.not_found = email.to_string();
         return;
     };
     if editor.form.email.trim().eq_ignore_ascii_case(email) {

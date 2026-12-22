@@ -246,6 +246,7 @@ fn header(ws: &Ws, app: &RefAny, view: &DomainView, records: &[azworkspace_core:
     if view.looked_at > 0 {
         children.push(muted(&look_line(view)));
     }
+    children.push(ws_look::asked_dns());
     card("workspace-names-header", children)
 }
 

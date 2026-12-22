@@ -35,8 +35,8 @@
 //!    itself, 5.1.x / 5.2.x. The relay fallback later reads where it is needed from there.
 //!
 //! The MIME builder and DKIM are micromail's (the user's crate; the same client azul's crash
-//! mail uses), and so is the SMTP client of direct delivery and the relay; submission's signed-in
-//! client is lettre's (`crate::submit`). None of them is AzMail's own.
+//! mail uses); the SMTP client is lettre's, for direct delivery and an SMTP server without a sign-in
+//! (`crate::direct`) and for submission (`crate::submit`).
 //!
 //! Files next to `account.json` (`<AzMail folder>/<account>/`): `sending.json` (the
 //! [`SendSettings`], never a secret), `send_policy.json`, `outbox/`. The DKIM private key is
@@ -119,8 +119,8 @@ pub enum SendRoute {
 }
 
 /// How a sending connection is encrypted: the one policy of every mail client of the tree (TLS
-/// required by default, `off` the explicit opt-out). The routes through micromail, which speaks
-/// STARTTLS only, take `implicit` as required STARTTLS.
+/// required by default, `off` the explicit opt-out). The routes without a sign-in
+/// (`crate::direct`) take `implicit` as required STARTTLS.
 ///
 /// The same three words, in the same settings-file form, as azul-core's `tls::MailTls` (the crash
 /// reporter's mail connects by that one); a test pins that the two cannot drift. It is defined HERE
@@ -196,6 +196,9 @@ pub struct SendSettings {
     /// first hybrid group again. A copy of the settings shares it. Never saved.
     #[serde(skip)]
     pub tls_memory: crate::tls::TlsMemory,
+    /// The network an Android device is on, for the question which server takes a recipient's mail. Never saved.
+    #[serde(skip)]
+    pub network: Option<azlin_dns::Network>,
     /// The port direct delivery connects to; 0 is 25. Only a test MX on this computer needs
     /// another one.
     pub direct_port: u16,
@@ -1271,8 +1274,8 @@ pub(crate) trait Transport {
     ) -> Result<Vec<RecipientOutcome>, SubmitFailure>;
 }
 
-/// The real transport: micromail for direct delivery and the relay, lettre
-/// (`crate::submit`) for submission.
+/// The real transport: `crate::direct` for direct delivery and an SMTP server without a sign-in,
+/// `crate::submit` for submission.
 struct Network<'a> {
     settings: &'a SendSettings,
 }
@@ -1285,23 +1288,8 @@ impl Transport for Network<'_> {
         recipients: &[String],
         message: &[u8],
     ) -> Vec<RecipientOutcome> {
-        match micromail_config(self.settings, from, relay) {
-            Ok(config) => micromail::Mailer::new(config).send_raw(from, recipients, message),
-            Err(why) => {
-                // A setting that cannot work: retrying will not help until it is changed.
-                let reply = Reply::local(554, "5.3.5", &why);
-                recipients
-                    .iter()
-                    .map(|address| RecipientOutcome {
-                        address: micromail::message::address_spec(address),
-                        status: RecipientStatus::Rejected {
-                            reply: reply.clone(),
-                            server: String::new(),
-                        },
-                    })
-                    .collect()
-            }
-        }
+        let dns = crate::dkim::own_dns(self.settings.network);
+        crate::direct::deliver(self.settings, relay, from, recipients, message, &|domain| dns.mx(domain))
     }
 
     fn probe_port_25(&mut self) -> Port25Probe {
@@ -1331,7 +1319,7 @@ impl Transport for Network<'_> {
 }
 
 /// The name this computer gives in `EHLO`: the settings' name, else the From address's domain.
-fn helo_name(settings: &SendSettings, from: &str) -> String {
+pub(crate) fn helo_name(settings: &SendSettings, from: &str) -> String {
     if settings.helo_name.trim().is_empty() {
         micromail::message::address_domain(from).unwrap_or_else(|| "localhost".to_string())
     } else {
@@ -1473,36 +1461,6 @@ pub fn relay_target(
         extra_ca_file: settings.extra_ca_file.clone(),
         trusted_roots: settings.trusted_roots.clone(),
     })
-}
-
-/// micromail's configuration for these settings.
-fn micromail_config(
-    settings: &SendSettings,
-    from: &str,
-    relay: Option<(&str, u16)>,
-) -> Result<micromail::Config, String> {
-    let mut config = micromail::Config::new(helo_name(settings, from));
-    // micromail speaks STARTTLS only: it must succeed (implicit TLS, submission's, asks for
-    // encryption all the same), unless the account opted out.
-    config = if settings.tls.allows_plaintext() {
-        config.use_tls(false)
-    } else {
-        config.use_tls(true).require_tls(true)
-    };
-    config = match relay {
-        Some((host, port)) => config.relay(host, port),
-        None => config.ports(vec![settings.direct_port()]),
-    };
-    // A relay is a host we know; direct delivery goes to the recipient's mail server, which no
-    // allowance can name before the connection (only one for every host applies to it).
-    let host = relay.map_or(crate::tls::ANY_HOST, |(host, _)| host);
-    let tls = crate::tls::client_config_remembering(
-        host,
-        settings.trusted_roots.as_deref(),
-        settings.extra_ca_file.as_deref(),
-        &settings.tls_memory,
-    )?;
-    Ok(config.tls_config(tls))
 }
 
 #[cfg(test)]
@@ -5590,7 +5548,7 @@ mod trust_roots_tests {
 
     use azul_core::tls_testing::{pems, serve_tls_with, Protocol, TestCa};
 
-    use super::{micromail_config, SendSettings, TlsPolicy};
+    use super::{Network, SendSettings, TlsPolicy, Transport as _};
 
     /// What the relay saw of one mail sent through it trusting `roots`.
     fn relay_saw(server: &TestCa, roots: Vec<String>) -> Result<String, String> {
@@ -5600,13 +5558,8 @@ mod trust_roots_tests {
             trusted_roots: Some(roots),
             ..SendSettings::default()
         };
-        let from = "ada@example.org";
-        let config = micromail_config(&settings, from, Some(("127.0.0.1", port))).expect("config");
-        let _ = micromail::Mailer::new(config).send_raw(
-            from,
-            &[String::from("ben@example.net")],
-            b"Subject: x\r\n\r\nhi\r\n",
-        );
+        let to = [String::from("ben@example.net")];
+        let _ = Network { settings: &settings }.deliver(Some(("127.0.0.1", port)), "ada@example.org", &to, b"Subject: x\r\n\r\nhi\r\n");
         seen.recv_timeout(Duration::from_secs(30)).expect("the relay saw the attempt")
     }
 

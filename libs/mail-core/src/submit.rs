@@ -7,7 +7,12 @@
 //! XOAUTH2); the message is AzMail's own (micromail's builder, DKIM-signed by `send` when the
 //! account signs) and goes as it is.
 
-use std::{path::PathBuf, str::FromStr, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    str::FromStr,
+    sync::atomic::{AtomicU8, Ordering},
+    time::Duration,
+};
 
 use lettre::{
     transport::smtp::{
@@ -15,6 +20,7 @@ use lettre::{
         client::{Certificate, CertificateStore, SmtpConnection, TlsParameters},
         commands::{Data, Mail, Rcpt},
         extension::{ClientId, Extension, MailBodyParameter, MailParameter},
+        response::{Response, Severity},
         Error as SmtpError,
     },
     Address,
@@ -127,7 +133,8 @@ pub fn submit_remembering(
     let tls = match target.security {
         SubmitSecurity::Plain => None,
         SubmitSecurity::ImplicitTls | SubmitSecurity::StartTls => {
-            Some(tls_parameters(target, memory).map_err(SubmitFailure::Waits)?)
+            let roots = target.trusted_roots.as_deref();
+            Some(tls_parameters(&target.host, roots, target.extra_ca_file.as_deref(), memory).map_err(SubmitFailure::Waits)?)
         }
     };
     let implicit = match target.security {
@@ -172,7 +179,7 @@ pub fn submit_remembering(
         })?;
     }
     sign_in(&mut connection, target, &server)?;
-    let outcomes = hand_over(&mut connection, &target.host, from, recipients, message);
+    let outcomes = hand_over(&mut connection, &target.host, from, recipients, message, &Handing::default());
     let _ = connection.quit();
     outcomes
 }
@@ -191,51 +198,50 @@ fn install_crypto_provider() {
     });
 }
 
-/// TLS for the target: its trusted roots (the Mozilla roots without them), plus the extra
+/// TLS for the server `host`: the trusted `roots` (the Mozilla roots without them), plus the extra
 /// certificate the settings name. The parameters come from `memory` when it made them for the
 /// same roots before.
-fn tls_parameters(target: &SubmitTarget, memory: &TlsMemory) -> Result<TlsParameters, String> {
-    if !memory.tls().is_strict_for(&target.host, azlin_tls::unix_now()) {
+pub(crate) fn tls_parameters(
+    host: &str,
+    roots: Option<&[String]>,
+    extra_ca_file: Option<&Path>,
+    memory: &TlsMemory,
+) -> Result<TlsParameters, String> {
+    if !memory.tls().is_strict_for(host, azlin_tls::unix_now()) {
         // The process-wide provider has the hybrid groups only (see `install_crypto_provider`).
         return Err(format!(
-            "{}: the policy allows a classical key exchange group for this host, and signed-in \
-             submission cannot take one for a single host (lettre builds its configuration from \
-             the process default): the connection is not made",
-            target.host
+            "{host}: the policy allows a classical key exchange group for this host, and sending \
+             cannot take one for a single host (lettre builds its configuration from the process \
+             default): the connection is not made"
         ));
     }
     install_crypto_provider();
-    let extra_ca = match &target.extra_ca_file {
+    let extra_ca = match extra_ca_file {
         Some(path) => Some(
             std::fs::read(path)
                 .map_err(|e| format!("the certificate file {}: {e}", path.display()))?,
         ),
         None => None,
     };
-    memory.submission_parameters(
-        &target.host,
-        target.trusted_roots.as_deref(),
-        extra_ca.as_deref(),
-        || {
-            let mut builder = TlsParameters::builder(target.host.clone());
-            if let Some(pems) = &target.trusted_roots {
-                builder = builder.certificate_store(CertificateStore::None);
-                for cert in crate::tls::certificates(pems)? {
-                    let cert = Certificate::from_der(cert.to_vec())
-                        .map_err(|e| format!("TLS for {}: {e}", target.host))?;
-                    builder = builder.add_root_certificate(cert);
-                }
+    memory.submission_parameters(host, roots, extra_ca.as_deref(), || {
+        let mut builder = TlsParameters::builder(host.to_string());
+        if let Some(pems) = roots {
+            builder = builder.certificate_store(CertificateStore::None);
+            for cert in crate::tls::certificates(pems)? {
+                let cert = Certificate::from_der(cert.to_vec())
+                    .map_err(|e| format!("TLS for {host}: {e}"))?;
+                builder = builder.add_root_certificate(cert);
             }
-            if let (Some(path), Some(pem)) = (&target.extra_ca_file, &extra_ca) {
-                let certificate = Certificate::from_pem(pem)
-                    .map_err(|e| format!("the certificate file {}: {e}", path.display()))?;
-                builder = builder.add_root_certificate(certificate);
-            }
-            builder
-                .build_rustls()
-                .map_err(|e| format!("TLS for {}: {e}", target.host))
-        },
-    )
+        }
+        if let (Some(path), Some(pem)) = (extra_ca_file, &extra_ca) {
+            let certificate = Certificate::from_pem(pem)
+                .map_err(|e| format!("the certificate file {}: {e}", path.display()))?;
+            builder = builder.add_root_certificate(certificate);
+        }
+        builder
+            .build_rustls()
+            .map_err(|e| format!("TLS for {host}: {e}"))
+    })
 }
 
 /// Signs in with the one mechanism `auth::choose_submission` picks from the EHLO's AUTH line.
@@ -293,13 +299,44 @@ fn sign_in(
     })
 }
 
+/// Whether the text of a mail is on its way to a server: from then on the server may have it, whatever is heard of it.
+#[derive(Debug, Default)]
+pub(crate) struct Handing(AtomicU8);
+
+impl Handing {
+    const BEGUN: u8 = 1;
+    const STOPPED: u8 = 2;
+
+    /// The text goes out now; `false` when somebody stopped it.
+    fn begin(&self) -> bool {
+        self.0.compare_exchange(0, Self::BEGUN, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    }
+
+    /// Ends it. `true`: the text had not begun to go out, and never will.
+    pub(crate) fn stop(&self) -> bool {
+        self.0.compare_exchange(0, Self::STOPPED, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    }
+}
+
+/// The answer to a step, when it is the kind this step has. Another one belongs to another step: the server and we are out
+/// of step, and its next answers would be taken for ones they are not.
+fn in_step(answer: Result<Response, SmtpError>, kind: Severity, host: &str) -> Result<Result<Response, SmtpError>, SubmitFailure> {
+    match answer {
+        Ok(response) if response.code().severity != kind => {
+            Err(SubmitFailure::Unreachable(format!("{host} gave an answer that does not fit ({})", response.code())))
+        }
+        other => Ok(other),
+    }
+}
+
 /// MAIL, one RCPT per recipient, DATA: each recipient's outcome, in the recipients' order.
-fn hand_over(
+pub(crate) fn hand_over(
     connection: &mut SmtpConnection,
     host: &str,
     from: &str,
     recipients: &[String],
     message: &[u8],
+    handing: &Handing,
 ) -> Result<Vec<RecipientOutcome>, SubmitFailure> {
     let everyone = |status: RecipientStatus| {
         recipients
@@ -328,7 +365,7 @@ fn hand_over(
     {
         parameters.push(MailParameter::Body(MailBodyParameter::EightBitMime));
     }
-    if let Err(e) = connection.command(Mail::new(Some(sender), parameters)) {
+    if let Err(e) = in_step(connection.command(Mail::new(Some(sender), parameters)), Severity::PositiveCompletion, host)? {
         return Ok(everyone(answer(&e, host)?));
     }
     // `None`: taken at RCPT, its outcome is the data's.
@@ -339,20 +376,21 @@ fn hand_over(
                 reply: Reply::local(553, "5.1.3", &format!("{recipient} is not an address")),
                 server: String::new(),
             }),
-            Ok(address) => match connection.command(Rcpt::new(address, Vec::new())) {
+            Ok(address) => match in_step(connection.command(Rcpt::new(address, Vec::new())), Severity::PositiveCompletion, host)? {
                 Ok(_) => None,
                 Err(e) => Some(answer(&e, host)?),
             },
         });
     }
     if statuses.iter().any(Option::is_none) {
-        let data = match connection.command(Data) {
+        let data = match in_step(connection.command(Data), Severity::PositiveIntermediate, host)? {
             Err(e) => answer(&e, host)?,
+            Ok(_) if !handing.begin() => return Err(SubmitFailure::Unreachable(format!("{host} took too long"))),
             Ok(_) => {
                 // lettre ends the data with CRLF . CRLF itself: the message's own last line
                 // end is not sent twice, so the server stores the bytes as they are.
                 let body = message.strip_suffix(b"\r\n").unwrap_or(message);
-                match connection.message(body) {
+                match in_step(connection.message(body), Severity::PositiveCompletion, host)? {
                     Ok(_) => RecipientStatus::Accepted {
                         server: host.to_string(),
                     },
@@ -396,7 +434,7 @@ fn answer(e: &SmtpError, host: &str) -> Result<RecipientStatus, SubmitFailure> {
 
 /// The server's answer inside a lettre error (4xx / 5xx), as micromail's `Reply` (the type
 /// the outbox records for every route).
-fn reply_of(e: &SmtpError) -> Option<Reply> {
+pub(crate) fn reply_of(e: &SmtpError) -> Option<Reply> {
     use std::error::Error as _;
     let code = e.status()?;
     let text = e.source().map(|s| s.to_string()).unwrap_or_default();

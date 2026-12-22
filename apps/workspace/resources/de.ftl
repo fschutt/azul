@@ -215,6 +215,7 @@ azworkspace-storage-drive-invalid = Eine Team-Laufwerk-ID hat Buchstaben, Ziffer
 
 ## Probleme des Verwaltungskerns (libs/workspace-core): Namen nachschlagen
 azworkspace-dns-name-invalid = "{ $name }" ist kein gültiger Name. Ein Name hat Buchstaben, Ziffern und Bindestriche, in Teilen mit Punkten dazwischen.
+azworkspace-dns-asked = Gefragte öffentliche DNS-Server: { $servers }
 azworkspace-dns-unreachable = Keine Antwort vom Namensserver { $server }.
 azworkspace-dns-server-error = Der Namensserver antwortete mit dem Fehlercode { $code }.
 azworkspace-dns-truncated = Die Antwort für { $name } war zu groß zum Lesen.

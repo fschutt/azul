@@ -32,7 +32,7 @@ members = [
     "libs/azlin-secrets", # azlin-secrets: the secret stores of AzCI and AzWorkspace (a local SQLite file, libsql, Vault), keys in the system keyring, sealing through azlin-crypto; no azul types
     "libs/qr-read", # azlin-qr-read: QR codes in the camera's picture (rqrr 0.11.0, MIT or Apache-2.0 and ISC, vendored with a bound on its work and without its panics) for AzCompanion; no dependencies
     "libs/readcode", # azlin-readcode: readable codes (abc-defg-hij): the alphabet without look-alikes, a generator with the group sizes as parameters, the reading of typed codes; AzMeet room codes and AzCI job codes; no dependencies
-    "libs/dns", # azlin-dns: one question to the DNS of this computer, the TXT records at a name, by the system's own means and never at a public service; AzMail asks it for the key of a sender's domain
+    "libs/dns", # azlin-dns: a question to the DNS of this computer (TXT, MX, SRV), by the system's own means and never at a public service: the key of a sender's domain, a recipient's mail server, the servers of a new account
     "libs/lookalike", # azlin-lookalike: does a domain only look like one the person knows (Public Suffix List, Unicode TR39, typing errors, a list of often imitated companies), and where does a link really go; no dependencies, no network; AzMail and AzCI
     "libs/lan", # azlin-lan: "who is there?" on the local network (UDP 47317), asked and answered by azproxy, azci and AzWorkspace; the standard library only
     "libs/mesh-requests", # azlin-mesh-requests: the folder of the requests to join the AzCI mesh (open requests, decisions, answers), shared by AzCI and AzWorkspace

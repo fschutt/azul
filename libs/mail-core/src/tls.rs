@@ -90,10 +90,6 @@ fn preset_policy() -> ClientTls {
     })
 }
 
-/// The host name a connection takes when the server is not known before it (direct delivery to the
-/// recipient's mail server): only an allowance for every host (`*`) applies to it.
-pub const ANY_HOST: &str = "*";
-
 /// The lettre parameters of one outgoing server, and what they were made from.
 struct Submission {
     host: String,
@@ -289,9 +285,8 @@ pub fn root_store(
 }
 
 /// A rustls client configuration trusting [`root_store`], with the pure-Rust crypto provider
-/// (the one azul's HTTP client uses) and the hybrid key exchange groups only: what the IMAP sync
-/// and micromail's STARTTLS take. It has the memory rustls gives every configuration, which ends
-/// with the configuration: use [`client_config_remembering`] where a [`TlsMemory`] is at hand.
+/// (the one azul's HTTP client uses) and the hybrid key exchange groups only: what the IMAP sync takes.
+/// It has the memory rustls gives every configuration, which ends with the configuration: use [`client_config_remembering`] where a [`TlsMemory`] is at hand.
 ///
 /// # Errors
 ///
@@ -311,7 +306,7 @@ pub fn client_config(
 /// next configuration made with it starts the handshake with the group each host took in the last
 /// connection, whichever configuration that connection used. The groups are the hybrid ones, and
 /// the classical groups of an allowance of the memory's policy that names `host` (logged on every
-/// use). Pass [`ANY_HOST`] where the server is not known before the connection.
+/// use).
 ///
 /// # Errors
 ///

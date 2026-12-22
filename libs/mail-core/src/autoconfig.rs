@@ -15,6 +15,7 @@
 //! take the password unencrypted is no answer, and the document's size is capped by the transport. The
 //! fetches and the lookups are blocking: call from a worker thread. No azul types.
 
+use azlin_dns::Srv;
 use azul_storage::{CallLimits, ExpectedBody, HttpCall, Method, RequestTimeout, Transport};
 
 use crate::account::{self, Security, Server};
@@ -100,15 +101,6 @@ impl Probe {
 pub struct Options {
     /// Ask Mozilla's database as the last step.
     pub isp_database: bool,
-}
-
-/// One SRV record.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Srv {
-    pub priority: u16,
-    pub weight: u16,
-    pub port: u16,
-    pub target: String,
 }
 
 /// Whether `host` is a name a mail server can have: dot-separated labels of letters, digits and hyphens.
@@ -288,84 +280,6 @@ pub fn parse_config(xml: &str, email: &str, source: Source) -> Option<Found> {
     })
 }
 
-/// The SRV records an answer packet of DNS holds (what UDP gives: at most 512 bytes). Names are followed
-/// through their compression pointers; a malformed packet gives what was read before the fault.
-#[must_use]
-pub fn parse_srv_answers(packet: &[u8]) -> Vec<Srv> {
-    fn name_end(packet: &[u8], mut at: usize) -> Option<usize> {
-        loop {
-            let len = *packet.get(at)?;
-            if len & 0xC0 == 0xC0 {
-                return Some(at + 2);
-            }
-            if len == 0 {
-                return Some(at + 1);
-            }
-            at += 1 + len as usize;
-        }
-    }
-    fn name_at(packet: &[u8], mut at: usize) -> Option<String> {
-        let mut out = String::new();
-        let mut jumps = 0;
-        loop {
-            let len = *packet.get(at)? as usize;
-            if len & 0xC0 == 0xC0 {
-                jumps += 1;
-                if jumps > 8 {
-                    return None;
-                }
-                at = ((len & 0x3F) << 8) | usize::from(*packet.get(at + 1)?);
-                continue;
-            }
-            if len == 0 {
-                return Some(out);
-            }
-            let label = packet.get(at + 1..at + 1 + len)?;
-            if !out.is_empty() {
-                out.push('.');
-            }
-            out.push_str(&String::from_utf8_lossy(label).to_ascii_lowercase());
-            at += 1 + len;
-        }
-    }
-    let be16 = |at: usize| -> Option<u16> { Some(u16::from_be_bytes([*packet.get(at)?, *packet.get(at + 1)?])) };
-    let mut found = Vec::new();
-    let (Some(questions), Some(answers)) = (be16(4), be16(6)) else {
-        return found;
-    };
-    let mut at = 12;
-    for _ in 0..questions {
-        let Some(end) = name_end(packet, at) else {
-            return found;
-        };
-        at = end + 4;
-    }
-    for _ in 0..answers {
-        let Some(end) = name_end(packet, at) else {
-            return found;
-        };
-        let (Some(kind), Some(length)) = (be16(end), be16(end + 8)) else {
-            return found;
-        };
-        let data = end + 10;
-        if kind == 33 {
-            let (Some(priority), Some(weight), Some(port), Some(target)) =
-                (be16(data), be16(data + 2), be16(data + 4), name_at(packet, data + 6))
-            else {
-                return found;
-            };
-            found.push(Srv {
-                priority,
-                weight,
-                port,
-                target,
-            });
-        }
-        at = data + length as usize;
-    }
-    found
-}
-
 /// The usable target of a service's SRV records: the lowest priority, the highest weight, its host a name
 /// (a target of `.` says the service is not offered).
 fn best(mut records: Vec<Srv>) -> Option<Server> {
@@ -527,8 +441,8 @@ fn discover_servers(
     None
 }
 
-/// [`discover_with`] over the network: documents through `transport`, SRV records over DNS (UDP).
-pub fn discover(email: &str, options: Options, transport: &dyn Transport) -> Option<Found> {
+/// [`discover_with`] over the network: documents through `transport`, SRV records from `dns`, this computer's own.
+pub fn discover(email: &str, options: Options, transport: &dyn Transport, dns: &azlin_dns::Dns) -> Option<Found> {
     let mut get = |url: &str| {
         let call = HttpCall {
             method: Method::Get,
@@ -564,15 +478,12 @@ pub fn discover(email: &str, options: Options, transport: &dyn Transport) -> Opt
             Err(_) => Probe::default(),
         }
     };
+    // DNS that was silent once is not asked again: a wizard that waits for it seven times is worse than none.
+    let mut silent = false;
     let mut srv = |name: &str| {
-        // Two seconds a server: a wizard that waits for a name server that is down is worse than none.
-        let dns = microdns::DnsConfig {
-            timeout: 2,
-            ..microdns::DnsConfig::default()
-        };
-        microdns::lookup_dns_records(name, 33, Some(dns))
-            .map(|packet| parse_srv_answers(&packet))
-            .unwrap_or_default()
+        let answer = if silent { Ok(Vec::new()) } else { dns.srv(name) };
+        silent |= answer.is_err();
+        answer.unwrap_or_default()
     };
     discover_with(email, options, &mut get, &mut srv, &mut probe)
 }

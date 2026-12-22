@@ -105,6 +105,21 @@ impl NetworkState {
         NetworkState::HEADLESS
     }
 
+    /// The handle of the network an Android device is on now (`net_handle_t`), which a program names when it asks the
+    /// system's DNS (`android_res_nquery`).
+    ///
+    /// # Returns
+    ///
+    /// The handle; 0 without a network, on every other system and in a headless run.
+    #[must_use]
+    pub fn android_handle() -> u64 {
+        #[cfg(target_os = "android")]
+        if !super::headless_run() {
+            return platform::handle().unwrap_or(0);
+        }
+        0
+    }
+
     /// Whether big transfers that can wait may run now: connected, neither metered nor
     /// constrained.
     ///

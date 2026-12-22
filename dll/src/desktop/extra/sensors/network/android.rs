@@ -115,6 +115,23 @@ fn reading() -> Option<NetworkState> {
     with_activity(read_with)
 }
 
+/// `Network.getNetworkHandle()` of the network in use now (`net_handle_t` of `<android/multinetwork.h>`); `None` without one.
+pub(super) fn handle() -> Option<u64> {
+    let handle = with_activity(|env, activity| {
+        let manager = system_service(env, activity, "connectivity")?;
+        let network = env
+            .call_method(&manager, "getActiveNetwork", "()Landroid/net/Network;", &[])
+            .and_then(|v| v.l())
+            .ok()?;
+        if network.is_null() {
+            return None;
+        }
+        env.call_method(&network, "getNetworkHandle", "()J", &[]).and_then(|v| v.j()).ok()
+    })?;
+    // The header says to take Java's signed number bit by bit.
+    Some(u64::from_ne_bytes(handle.to_ne_bytes()))
+}
+
 /// Starts the monitor thread once.
 fn start() {
     static STARTED: OnceLock<()> = OnceLock::new();

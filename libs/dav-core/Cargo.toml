@@ -33,8 +33,8 @@ iana-time-zone = { version = "0.1", features = ["fallback"] }
 # The answers of a server: no DTD, no entities, a cap on the nodes (in Cargo.lock already: azlin-storage).
 roxmltree = { version = "0.21.1", default-features = false, features = ["std"] }
 base64 = "0.22"
-# The service records of a domain (in Cargo.lock already: azlin-mail-core).
-microdns = { version = "0.2.1", optional = true }
+# The service records of a domain, from this device's own DNS.
+azlin-dns = { path = "../dns", optional = true }
 # HTTPS (in Cargo.lock already: the bridge's client).
 ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"], optional = true }
@@ -45,7 +45,7 @@ azlin-calendar-core = { path = "../calendar-core", optional = true }
 [features]
 default = ["net", "contacts", "calendar"]
 # HTTPS through ureq (`net`); without it the caller brings its own `Http`.
-net = ["dep:azlin-tls", "dep:ureq", "dep:rustls", "dep:microdns"]
+net = ["dep:azlin-tls", "dep:ureq", "dep:rustls", "dep:azlin-dns"]
 # The view of a card as AzContacts' contact, and a contact's change as a change of the card.
 contacts = ["dep:azlin-contacts-core"]
 # The view of an event as AzCalendar's event, and an event's change as a change of its text.

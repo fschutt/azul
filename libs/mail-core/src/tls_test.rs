@@ -175,9 +175,9 @@ fn a_new_memory_names_the_preset_servers_without_a_hybrid_group_and_no_other_hos
     for host in ["outlook.office365.com", "imap.mail.me.com"] {
         assert!(!memory.tls().is_strict_for(host, now), "{host} is named");
     }
-    // The outgoing servers cannot be named (signed-in submission takes no classical group for one
-    // host), and neither can a host the account has not got, nor every host.
-    for host in ["imap.gmail.com", "smtp.office365.com", "smtp.mail.me.com", "127.0.0.1", ANY_HOST] {
+    // The outgoing servers cannot be named (sending takes no classical group for one host), and neither can a host
+    // the account has not got.
+    for host in ["imap.gmail.com", "smtp.office365.com", "smtp.mail.me.com", "127.0.0.1"] {
         assert!(memory.tls().is_strict_for(host, now), "{host} is not named");
     }
     assert_eq!(memory.tls().allowances().len(), 2);
@@ -197,10 +197,8 @@ fn a_host_the_policy_names_is_reached_with_a_classical_group_and_another_host_is
     let config = client_config_remembering("127.0.0.1", Some(&roots_of(&ca)), None, &memory).expect("config");
     connect_io(config, port).expect("a host the policy names is reached");
     assert!(seen.recv().expect("seen").is_ok());
-    // The allowance is for that host: the server of another name, and a server not known before the
-    // connection, are offered the hybrid groups only.
+    // The allowance is for that host: the server of another name is offered the hybrid groups only.
     assert!(memory.tls().is_strict_for("other.example", azlin_tls::unix_now()));
-    assert!(memory.tls().is_strict_for(ANY_HOST, azlin_tls::unix_now()));
 }
 
 /// The last line of the reply the SMTP server `reader` reads: a line `250-...` goes on, a line

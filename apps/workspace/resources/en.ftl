@@ -215,6 +215,7 @@ azworkspace-storage-drive-invalid = A team drive ID has letters, digits, hyphens
 
 ## Problems of the administration core (libs/workspace-core): looking up names
 azworkspace-dns-name-invalid = “{ $name }” is not a valid name. A name has letters, digits and hyphens, in parts separated by dots.
+azworkspace-dns-asked = Public DNS servers asked: { $servers }
 azworkspace-dns-unreachable = No answer from the name server { $server }.
 azworkspace-dns-server-error = The name server answered with the error code { $code }.
 azworkspace-dns-truncated = The answer for { $name } was too big to read.

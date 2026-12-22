@@ -39,6 +39,7 @@ pub mod auth;
 pub mod autoconfig;
 pub mod azlin;
 pub mod categories;
+mod direct;
 pub mod dkim;
 pub mod emlheader;
 pub mod folders;

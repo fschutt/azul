@@ -2372,6 +2372,7 @@ fn run_outgoing(job: &OutgoingJob) -> OutgoingDone {
     };
     settings.trusted_roots = Some(azul_appkit::ui::trusted_roots_pem());
     settings.tls_memory = job.tls_memory.clone();
+    settings.network = crate::network_in_use();
     settings.jmap = Some(crate::sources::jmap_link());
     // Without an account (Local Folders) it leaves from this computer: their `sending.json`,
     // else straight to the recipients' mail servers.

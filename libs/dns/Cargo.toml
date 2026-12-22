@@ -5,9 +5,9 @@ edition = "2021"
 authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
 license = "MIT"
 description = """
-    One question to the DNS of this computer: the TXT records at a name, asked of the servers the system uses, with the
-    system's own means (resolv.conf, DnsQuery_W, android_res_nquery). Never a public service of our choice: who is asked
-    learns whose mail arrives here. Where the system gives no way, there is no answer.
+    A question to the DNS of this computer: the TXT, MX or SRV records at a name, asked of the servers the system uses, with the
+    system's own means (resolv.conf, res_query, DnsQuery_W, android_res_nquery). Never a public service of our choice: who is asked
+    learns whom a person writes to and hears from. Where the system gives no way, there is no answer.
 """
 publish = false
 

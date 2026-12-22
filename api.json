@@ -289020,6 +289020,20 @@
                             }
                         },
                         "functions": {
+                            "android_handle": {
+                                "doc": [
+                                    "The handle of the network an Android device is on now (`net_handle_t`), which a program names when it asks the",
+                                    "system's DNS (`android_res_nquery`)."
+                                ],
+                                "fn_args": [],
+                                "returns": {
+                                    "type": "u64",
+                                    "doc": [
+                                        "The handle; 0 without a network, on every other system and in a headless run."
+                                    ]
+                                },
+                                "fn_body": "azul_dll::unified::network::NetworkState::android_handle()"
+                            },
                             "allows_background_transfer": {
                                 "doc": [
                                     "Whether big transfers that can wait may run now: connected, neither metered nor",

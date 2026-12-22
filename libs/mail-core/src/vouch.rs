@@ -85,8 +85,7 @@ impl Dns {
     /// nothing is asked there.
     #[must_use]
     pub fn new(network: Option<Network>) -> Dns {
-        let asked = azlin_dns::Dns::of_this_computer(network).with_servers(crate::dkim::named_servers());
-        Dns { asked, known: HashMap::new(), silent: HashMap::new(), until: Instant::now() + PATIENCE }
+        Dns { asked: crate::dkim::own_dns(network), known: HashMap::new(), silent: HashMap::new(), until: Instant::now() + PATIENCE }
     }
 }
 

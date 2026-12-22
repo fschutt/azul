@@ -392,6 +392,7 @@ azmail-acct-asking-drive = Frage den Tokenserver nach einem neuen Laufwerk…
 azmail-acct-new-drive-what = Ein neues, leeres Laufwerk bei diesem Tokenserver (dem eines Entwicklungs-Tokenservers: ein echtes kommt vom Azlin-Anbieter).
 azmail-acct-local-folder = Lokaler E-Mail-Ordner:
 azmail-acct-imap-server = Posteingangsserver (IMAP) und Port:
+azmail-acct-server-not-found = Der Server wurde nicht gefunden. Geben Sie ihn ein.
 azmail-acct-user-name = Benutzername:
 azmail-acct-unencrypted = Unverschlüsselte Verbindung (nur für einen Testserver auf diesem Computer)
 azmail-acct-send-mail = E-Mails senden:
