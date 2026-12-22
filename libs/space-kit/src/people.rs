@@ -9,15 +9,19 @@
 //! | entry | who signs it |
 //! |---|---|
 //! | `found` | the first device, about itself |
-//! | `invite` | an owner; a member for a further device of its own |
+//! | `invite` | an owner; an administrator for a new member; a member for a further device of its own |
 //! | `join` | the new device, and the key of the invitation |
-//! | `withdraw` | takes an invitation back: an owner, its maker, the member it is for; anyone when it is too old |
+//! | `withdraw` | takes an invitation back: an owner, its maker, the member it is for; an administrator when it is for a plain member; anyone when it is too old |
 //! | `space` | an owner: a space, with the hash of the first entry of its chain |
-//! | `remove_member` | an owner, never the last owner. Ends the open invitations it made and those for it |
-//! | `remove_device` | an owner; a member for its own device; never the last one of a member, who could not come back. Ends the open invitations the device made |
+//! | `rank` | an owner: makes a member an owner, an administrator or a plain member, never the last owner anything else. A lower rank ends the open invitations it made for others |
+//! | `remove_member` | an owner, never the last owner; an administrator for a plain member. Ends the open invitations it made and those for it |
+//! | `remove_device` | an owner; an administrator for one of a plain member; a member for its own device; never the last one of a member, who could not come back. Ends the open invitations the device made |
 //! | `recovery` | an owner, once; to change the code, the key of the old code too |
 //! | `lockdown` | an owner's device |
 //! | `lockdown_cancel` | the key of the recovery code |
+//!
+//! An administrator lets members in and out, and has no say over an owner, over another administrator, over a space or over the recovery code: it
+//! makes no code for a device of somebody else, for whoever joins as an owner is one.
 //!
 //! Entries are judged in the order of the log, so a device that was removed adds none: there is no
 //! older state it could name. A time in an entry is the clock of its signer and orders nothing: one
@@ -42,7 +46,9 @@ const PEOPLE_DOMAIN: Domain = Domain::new("azlin-space-kit-people-v1");
 const PEOPLE_HASH: &str = "azlin-space-kit people entry v1";
 /// The most entries of the log.
 const ENTRIES_MAX: u64 = 100_000;
-/// The most members of an account.
+/// The last of them are for owners.
+const OWNERS_ENTRIES: u64 = 1_000;
+/// The most members of an account, without those who were removed.
 const MEMBERS_MAX: usize = 10_000;
 /// The most devices of one member.
 const DEVICES_MAX: usize = 100;
@@ -52,6 +58,18 @@ pub const SPACES_MAX: usize = 100_000;
 pub const INVITE_SECS: u64 = 7 * 86_400;
 /// How far the clocks of two devices may be apart.
 const CLOCK_SECS: u64 = 86_400;
+
+/// What a member may do with the account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Rank {
+    /// Its own devices, and nothing else of the account.
+    Member,
+    /// Lets members in, and plain members out.
+    Administrator,
+    /// Everything: the ranks, the spaces, the recovery code, a lockdown.
+    Owner,
+}
 
 /// What an entry says.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +83,7 @@ pub(crate) enum PeopleOp {
     /// `tag` is the name under a keyed hash, `name` the name sealed, `first` the hash of the first entry
     /// of the chain.
     Space { space: String, tag: String, name: String, first: String },
+    Rank { member: String, rank: Rank },
     RemoveMember { member: String },
     RemoveDevice { device: String },
     Recovery { keys: PublicKeys },
@@ -97,7 +116,8 @@ struct Entry {
 pub(crate) struct Member {
     /// The name, sealed under the account's name key.
     pub(crate) name: String,
-    pub(crate) owner: bool,
+    /// The ranks it was given, each with the number of the entry. Before the first one it is a plain member.
+    ranks: Vec<(u64, Rank)>,
     since: u64,
     removed: Option<u64>,
 }
@@ -127,6 +147,26 @@ pub(crate) struct Invite {
     seq: u64,
     with_keys: bool,
     pub(crate) state: InviteState,
+}
+
+impl Member {
+    pub(crate) fn rank(&self) -> Rank {
+        self.ranks.last().map_or(Rank::Member, |(_, rank)| *rank)
+    }
+
+    pub(crate) fn is_owner(&self) -> bool {
+        self.rank() == Rank::Owner
+    }
+
+    /// The rank when the log had `len` entries.
+    pub(crate) fn rank_as_of(&self, len: u64) -> Rank {
+        self.ranks.iter().rev().find(|(seq, _)| *seq < len).map_or(Rank::Member, |(_, rank)| *rank)
+    }
+
+    /// Whether it was an owner at any time from when the log had `len` entries on.
+    pub(crate) fn was_owner_since(&self, len: u64) -> bool {
+        self.rank_as_of(len) == Rank::Owner || self.ranks.iter().any(|(seq, rank)| *seq >= len && *rank == Rank::Owner)
+    }
 }
 
 impl Invite {
@@ -170,6 +210,8 @@ pub(crate) struct People {
     pub(crate) founder: DeviceId,
     pub(crate) next: u64,
     pub(crate) head: Hash32,
+    /// The hash of each entry, as it was checked.
+    hashes: Vec<Hash32>,
     pub(crate) members: BTreeMap<MemberId, Member>,
     pub(crate) devices: BTreeMap<DeviceId, Device>,
     pub(crate) invites: BTreeMap<DeviceId, Invite>,
@@ -177,7 +219,9 @@ pub(crate) struct People {
     /// The spaces by the keyed hash of their names.
     tags: BTreeMap<String, SpaceId>,
     pub(crate) recovery: Option<PublicKeys>,
-    /// The number of the newest entry that put another recovery code in place of one.
+    /// Who set it. It ends when that one is no owner any more.
+    recovery_by: Option<MemberId>,
+    /// The number of the newest entry that put another recovery code in place of one, or ended one.
     code_replaced: Option<u64>,
     /// The number of the newest entry that took something away from somebody. What it leaves to do in
     /// the spaces, an owner does.
@@ -234,12 +278,14 @@ impl People {
             founder: device,
             next: 1,
             head,
-            members: BTreeMap::from([(member_id, Member { name: name.clone(), owner: true, since: 0, removed: None })]),
+            hashes: vec![head],
+            members: BTreeMap::from([(member_id, Member { name: name.clone(), ranks: vec![(0, Rank::Owner)], since: 0, removed: None })]),
             devices: BTreeMap::from([(device, Device { member: member_id, keys: keys.clone(), joined: body.at, since: 0, removed: None })]),
             invites: BTreeMap::new(),
             spaces: BTreeMap::new(),
             tags: BTreeMap::new(),
             recovery: None,
+            recovery_by: None,
             code_replaced: None,
             taken: None,
             locks: Vec::new(),
@@ -256,7 +302,8 @@ impl People {
         Ok(grew)
     }
 
-    /// The hash of the entry `seq` as the drive holds it, for the check against a remembered head.
+    /// The hash of the entry `seq` as the drive holds it, for the check against a remembered head. Never for anything that is decided: the
+    /// drive could answer another thing than when the entry was checked ([`People::head_as_of`]).
     pub(crate) fn hash_at(drive: &dyn Drive, seq: u64) -> Result<Option<Hash32>> {
         let key = key_of(seq);
         read(drive, &key, RECORD_LIMIT)?
@@ -279,8 +326,14 @@ impl People {
         self.check_signer(&key, &body, &raw, &sig, second.as_deref())?;
         self.apply(&key, &body)?;
         self.head = hash_of(&raw);
+        self.hashes.push(self.head);
         self.next += 1;
         Ok(())
+    }
+
+    /// The hash of the newest entry when the log had `len` entries.
+    pub(crate) fn head_as_of(&self, len: u64) -> Option<Hash32> {
+        self.hashes.get(usize::try_from(len.checked_sub(1)?).ok()?).copied()
     }
 
     /// The signatures of an entry, and whether its signer may sign it.
@@ -308,20 +361,30 @@ impl People {
             .filter(|_| self.is_active(&signer, self.next))
             .ok_or_else(|| corrupt(key, "a device that is not active signed it"))?;
         device.keys.verify(key, PEOPLE_DOMAIN, raw, sig)?;
-        let owner = self.members.get(&device.member).is_some_and(|m| m.owner);
+        let rank = self.members.get(&device.member).map_or(Rank::Member, Member::rank);
+        let owner = rank == Rank::Owner;
+        // Whoever fills the log takes nobody the last entries: with them an owner takes him out.
+        if !owner && self.next >= ENTRIES_MAX - OWNERS_ENTRIES {
+            return Err(denied("the log of the account is nearly full: only an owner writes in it"));
+        }
+        // What an administrator does to somebody, it does to a plain member only.
+        let over = |member: &MemberId| rank == Rank::Administrator && self.members.get(member).is_some_and(|m| m.rank() == Rank::Member);
         let allowed = match &body.what {
-            PeopleOp::Invite { member, name, .. } => {
-                owner || (*member == hex(device.member.as_bytes()) && name.is_none())
-            }
+            // A device of somebody is let in by that one alone: it is him in everything that is signed.
+            PeopleOp::Invite { member, name, .. } => match name {
+                Some(_) => rank > Rank::Member,
+                None => *member == hex(device.member.as_bytes()),
+            },
             PeopleOp::Withdraw { invite } => {
                 let invite = self.invite_of(invite)?;
                 let maker = self.devices.get(&invite.by).map(|d| d.member);
-                owner || invite.member == device.member || maker == Some(device.member) || invite.is_over(body.at)
+                owner || invite.member == device.member || maker == Some(device.member) || over(&invite.member) || invite.is_over(body.at)
             }
             PeopleOp::RemoveDevice { device: other } => {
                 let other = DeviceId::from_bytes(id16(key, other)?);
-                owner || self.devices.get(&other).is_some_and(|d| d.member == device.member)
+                owner || self.devices.get(&other).is_some_and(|d| d.member == device.member || over(&d.member))
             }
+            PeopleOp::RemoveMember { member } => owner || over(&MemberId::from_bytes(id16(key, member)?)),
             PeopleOp::Recovery { .. } => {
                 if let Some(old) = &self.recovery {
                     old.verify(key, PEOPLE_DOMAIN, raw, second.unwrap_or_default())?;
@@ -382,9 +445,8 @@ impl People {
                 let id = MemberId::from_bytes(id16(key, member)?);
                 match (self.members.get(&id), name) {
                     (Some(m), None) if m.removed.is_none() => {}
-                    (None, Some(name)) if self.members.len() < MEMBERS_MAX => {
-                        let member = Member { name: name.clone(), owner: false, since: seq, removed: None };
-                        self.members.insert(id, member);
+                    (None, Some(name)) if self.members.values().filter(|m| m.removed.is_none()).count() < MEMBERS_MAX => {
+                        self.members.insert(id, Member { name: name.clone(), ranks: Vec::new(), since: seq, removed: None });
                     }
                     (None, Some(_)) => return Err(denied(format!("an account has at most {MEMBERS_MAX} members"))),
                     _ => return Err(corrupt(key, "an invitation for a member that is not there, or is there already")),
@@ -440,18 +502,44 @@ impl People {
                 self.tags.insert(tag.clone(), id);
                 self.spaces.insert(id, record);
             }
+            PeopleOp::Rank { member, rank } => {
+                let id = MemberId::from_bytes(id16(key, member)?);
+                let owners = self.owners();
+                let has_joined = self.devices.values().any(|device| device.member == id);
+                let before = self.members.get(&id).filter(|m| m.removed.is_none()).ok_or_else(|| crate::util::missing("the member"))?.rank();
+                // Else an account could be left with an owner who never comes.
+                if *rank > Rank::Member && !has_joined {
+                    return Err(denied("this member has not joined yet"));
+                }
+                if before == Rank::Owner && *rank != Rank::Owner && owners <= 1 {
+                    return Err(denied("the last owner of an account stays one"));
+                }
+                if before == Rank::Owner && *rank != Rank::Owner {
+                    self.end_code_of(&id, seq)?;
+                }
+                if let Some(member) = self.members.get_mut(&id) {
+                    member.ranks.push((seq, *rank));
+                }
+                if *rank < before {
+                    self.taken = Some(seq);
+                    let devices = &self.devices;
+                    let made_by = |device: &DeviceId| devices.get(device).is_some_and(|d| d.member == id);
+                    close(&mut self.invites, |invite| invite.member != id && made_by(&invite.by));
+                }
+            }
             PeopleOp::RemoveMember { member } => {
                 let id = MemberId::from_bytes(id16(key, member)?);
-                let owners = self.members.values().filter(|m| m.owner && m.removed.is_none()).count();
-                let gone = self
-                    .members
-                    .get_mut(&id)
-                    .filter(|m| m.removed.is_none())
-                    .ok_or_else(|| crate::util::missing("the member"))?;
-                if gone.owner && owners <= 1 {
-                    return Err(denied("the last owner of an account stays"));
+                let owners = self.owners();
+                let gone = self.members.get(&id).filter(|m| m.removed.is_none()).ok_or_else(|| crate::util::missing("the member"))?;
+                if gone.is_owner() {
+                    if owners <= 1 {
+                        return Err(denied("the last owner of an account stays"));
+                    }
+                    self.end_code_of(&id, seq)?;
                 }
-                gone.removed = Some(seq);
+                if let Some(gone) = self.members.get_mut(&id) {
+                    gone.removed = Some(seq);
+                }
                 self.taken = Some(seq);
                 for device in self.devices.values_mut().filter(|d| d.member == id && d.removed.is_none()) {
                     device.removed = Some(seq);
@@ -477,6 +565,8 @@ impl People {
             }
             PeopleOp::Recovery { keys } => {
                 keys.id()?;
+                let signer = DeviceId::from_bytes(id16(key, &body.by)?);
+                self.recovery_by = self.devices.get(&signer).map(|device| device.member);
                 if self.recovery.replace(keys.clone()).is_some() {
                     self.code_replaced = Some(seq);
                     self.taken = Some(seq);
@@ -496,6 +586,24 @@ impl People {
                 None => return Err(conflict("the account is not locked down")),
             },
         }
+        Ok(())
+    }
+
+    /// How many owners there are. Each has a device: nobody is one before joining, and the only device of a member stays.
+    fn owners(&self) -> usize {
+        self.members.values().filter(|m| m.is_owner() && m.removed.is_none()).count()
+    }
+
+    /// The owner `id` is none from the entry `seq` on: the recovery code that he set ends, or he would open with it what comes after him.
+    fn end_code_of(&mut self, id: &MemberId, seq: u64) -> Result<()> {
+        if self.recovery_by != Some(*id) {
+            return Ok(());
+        }
+        if self.locked_by().is_some() {
+            return Err(denied("the account is locked down, and only the recovery code of this owner ends that"));
+        }
+        (self.recovery, self.recovery_by) = (None, None);
+        self.code_replaced = Some(seq);
         Ok(())
     }
 
@@ -540,6 +648,11 @@ impl People {
             .iter()
             .any(|l| l.from < len && before(l.to) && l.device != *device);
         d.since < len && before(d.removed) && !locked_out && self.is_member(&d.member, len)
+    }
+
+    /// Whether `device` had joined when the log had `len` entries.
+    pub(crate) fn has_joined(&self, device: &DeviceId, len: u64) -> bool {
+        self.devices.get(device).is_some_and(|d| d.since < len)
     }
 
     /// Whether `device` or its member was removed: it comes back with a new code only.

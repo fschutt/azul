@@ -39,7 +39,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_seams::{DeviceId, MemberId, SpaceId};
+use azlin_seams::{DeviceId, Hash32, MemberId, SpaceId};
 use azlin_spaces::{role_caps, RekeyReason, SpaceRole};
 use azul_crypto::kdf::{blake3_derive_key, blake3_keyed};
 use azul_storage::{
@@ -78,7 +78,9 @@ const READY_WAIT: Duration = Duration::from_millis(400);
 const KEY_LIMIT: Limit = Limit::new("a sealed key", 16 * 1024);
 /// The older keys: 32 bytes for each epoch. The people log is full before this is.
 const OLDER_LIMIT: Limit = Limit::new("the older keys of a space", 4 << 20);
-/// The most logs of a space whose newest epoch is remembered.
+/// The most places of one log at which it is remembered what the lines before it reach.
+const LOG_PLACES_MAX: usize = 64;
+/// The most logs of a space of which that is remembered.
 const LOGS_KNOWN_MAX: usize = 1_000;
 const COMMITMENT: &str = "azlin-space-kit space key commitment v1";
 const UPLOADS_SEED: &str = "azlin-space-kit space key: uploads v1";
@@ -126,6 +128,8 @@ impl Role {
 /// A member of a space and its role.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpaceMember {
+    /// The id of the member, in hexadecimal digits: it is never given again, a name is.
+    pub id: String,
     /// The name of the member.
     pub name: String,
     /// What it may do.
@@ -249,6 +253,20 @@ fn look(svc: &Inner, id: &SpaceId, live: &mut Live) -> Result<Option<Role>> {
     Ok(live.chain.role(&svc.me.member).map(Role::from))
 }
 
+/// The state of a space and of its account.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Moment {
+    /// How many entries the chain of the space has, and the hash of the newest one.
+    pub(crate) chain: u64,
+    pub(crate) chain_head: Hash32,
+    /// How many it had after the last one that gave somebody another role, or ended one; 0 without one.
+    pub(crate) chain_loss: u64,
+    /// The same of the people log, and of the last entry that took something away.
+    pub(crate) people: u64,
+    pub(crate) people_head: Hash32,
+    pub(crate) people_loss: u64,
+}
+
 /// Asked before each write of a drive that was handed out: whether what it was made for still holds.
 pub(crate) struct Gate {
     svc: Arc<Inner>,
@@ -334,7 +352,7 @@ pub struct Space {
     /// The uploads that were looked at and stay, and the numbers of the two logs then.
     left: Mutex<Left>,
     /// How far the lines of each log were looked at, by its folder.
-    logs: Mutex<BTreeMap<String, Reached>>,
+    logs: Mutex<BTreeMap<String, BTreeMap<u64, Reached>>>,
     /// The files that are held, as far as they were looked at.
     pub(crate) held: Mutex<Looked>,
 }
@@ -440,7 +458,7 @@ impl Space {
             if people.space_tagged(&inner.space_tag(name)).is_some() {
                 return Err(conflict(format!("the space \"{name}\"")));
             }
-            if !people.members.get(&inner.me.member).is_some_and(|m| m.owner) {
+            if !people.members.get(&inner.me.member).is_some_and(crate::people::Member::is_owner) {
                 return Err(denied("only an owner of the account makes a space"));
             }
             for (device, keys) in people.active_devices(&inner.me.member) {
@@ -505,20 +523,48 @@ impl Space {
         self.current(&mut self.lock())
     }
 
-    pub(crate) fn log_known(&self, folder: &str) -> Option<Reached> {
-        self.logs.lock().unwrap_or_else(PoisonError::into_inner).get(folder).copied()
+    /// The state of the space and of the account, read from the drive now, however short ago that was.
+    pub(crate) fn moment(&self) -> Result<Moment> {
+        drop(self.svc.people_now()?);
+        self.lock().checked = None;
+        self.known_moment()
     }
 
-    /// Notes the newest epoch among the first lines of a log.
+    /// The same, as this device knows it.
+    pub(crate) fn known_moment(&self) -> Result<Moment> {
+        self.with_chain(|chain, people| {
+            let is_loss = |done: &crate::chain::Done| matches!(done.what, ChainOp::Grant { .. } | ChainOp::Revoke { .. });
+            let chain_loss = chain.done.iter().rposition(is_loss).map_or(0, |at| at as u64 + 1);
+            Ok(Moment { chain: chain.next, chain_head: chain.head, chain_loss, people: people.next, people_head: people.head, people_loss: people.taken.map_or(0, |at| at + 1) })
+        })
+    }
+
+    /// What was read of a log before, up to the line `lines` at most.
+    pub(crate) fn log_known(&self, folder: &str, lines: u64) -> Option<Reached> {
+        let logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
+        logs.get(folder)?.range(..=lines).next_back().map(|(_, reached)| *reached)
+    }
+
+    /// Notes what the first lines of a log reach.
     pub(crate) fn log_reached(&self, folder: &str, reached: Reached) {
         let mut logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
         if logs.len() >= LOGS_KNOWN_MAX {
             logs.clear();
         }
         let known = logs.entry(folder.to_string()).or_default();
-        if known.0 <= reached.0 {
-            *known = reached;
+        if known.len() >= LOG_PLACES_MAX {
+            known.pop_first();
         }
+        known.insert(reached.lines, reached);
+    }
+
+    /// The newest line of a log that this device has seen in any run, and its hash.
+    pub(crate) fn seen_log(&self, folder: &str) -> Result<Option<(u64, String)>> {
+        self.svc.log_pin(&self.id, folder)
+    }
+
+    pub(crate) fn remember_log(&self, folder: &str, reached: &Reached) -> Result<()> {
+        self.svc.remember_log(&self.id, folder, reached.lines, &reached.hash)
     }
 
     /// Whether an upload was looked at and stays.
@@ -676,7 +722,8 @@ impl Space {
         let role = self.look(&mut live)?;
         let owner = self.svc.is_owner()?;
         if role.is_none() && !owner {
-            return Ok(false);
+            // It has no say here. What is left to do waits for one of the managers, and the caller hears of it.
+            return self.with_people(&live, |chain, people| chain.waits_for_a_manager(people));
         }
         let role = self.put_in_order(&mut live, role)?;
         if let Some(role) = role.filter(|role| *role != Role::Uploader) {
@@ -1105,7 +1152,7 @@ impl Space {
             .roles()
             .into_iter()
             .filter(|(id, _)| people.is_member(id, people.next))
-            .map(|(id, role)| Ok(SpaceMember { name: self.svc.name_of(&people, &id)?, role: role.into() }))
+            .map(|(id, role)| Ok(SpaceMember { id: hex(id.as_bytes()), name: self.svc.name_of(&people, &id)?, role: role.into() }))
             .collect()
     }
 

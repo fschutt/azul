@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     keys::{id16, policy, PublicKeys, SecretKeys},
-    people::{Device, People},
+    people::{Device, People, Rank},
     uploads::{name_of, BOXES},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, now, read, unb64, unhex, Result, RECORD_LIMIT},
 };
@@ -152,6 +152,8 @@ pub(crate) struct Chain {
     pub(crate) space: SpaceId,
     pub(crate) next: u64,
     pub(crate) head: Hash32,
+    /// The hash of each entry, as it was checked.
+    hashes: Vec<Hash32>,
     /// The hash of the first entry: what the people log calls this space.
     pub(crate) first: Hash32,
     last_people: u64,
@@ -208,7 +210,8 @@ impl View<'_> {
             member_kind: MemberKind::Person,
             device_active: self.people.is_active(device, self.len),
             member_active: self.people.is_member(&d.member, self.len),
-            account_role: if m.owner { AccountRole::Owner } else { AccountRole::Member },
+            // As of the entry: an owner who is none any more made his spaces while he was one.
+            account_role: if m.rank_as_of(self.len) == Rank::Owner { AccountRole::Owner } else { AccountRole::Member },
         })
     }
 }
@@ -308,6 +311,7 @@ impl Chain {
             space,
             next: 0,
             head: Hash32::ZERO,
+            hashes: Vec::new(),
             first: Hash32::ZERO,
             last_people: 0,
             state: SpaceState::new(space, account),
@@ -341,7 +345,12 @@ impl Chain {
         Ok(grew)
     }
 
-    /// The hash of the entry `seq` as the drive holds it.
+    /// The hash of the newest entry when the chain had `len` entries.
+    pub(crate) fn head_as_of(&self, len: u64) -> Option<Hash32> {
+        self.hashes.get(usize::try_from(len.checked_sub(1)?).ok()?).copied()
+    }
+
+    /// The hash of the entry `seq` as the drive holds it, for the check against a remembered head only.
     pub(crate) fn hash_at(drive: &dyn Drive, space: &SpaceId, seq: u64) -> Result<Option<Hash32>> {
         let key = Chain::key_of(space, seq);
         let Some(bytes) = read(drive, &key, RECORD_LIMIT)? else { return Ok(None) };
@@ -443,6 +452,7 @@ impl Chain {
             _ => {}
         }
         self.head = hash;
+        self.hashes.push(hash);
         self.last_people = body.people;
         self.next += 1;
         self.done.push(Done { at: body.at, by: who.member, what: body.what });
@@ -592,6 +602,13 @@ impl Chain {
         self.state.key_epoch().map_or(1, Epoch::get)
     }
 
+    /// The newest epoch when the chain had `len` entries.
+    pub(crate) fn epoch_as_of(&self, len: u64) -> u32 {
+        let len = usize::try_from(len).unwrap_or(usize::MAX);
+        let epoch = |done: &Done| if let ChainOp::Rekey { epoch, .. } = &done.what { Some(*epoch) } else { None };
+        self.done.iter().take(len).rev().find_map(epoch).unwrap_or(1)
+    }
+
     /// What the signed entry of the newest epoch says of its key.
     pub(crate) fn commitment(&self) -> Option<[u8; 32]> {
         let epoch = self.state.key_epoch()?;
@@ -635,15 +652,22 @@ impl Chain {
         }
     }
 
-    /// Whether a device that may not act any more could still sign an entry here, as of when it could: a
-    /// device of an owner or of a member with a role, and the chain has no entry from after its removal.
+    /// Whether somebody who lost a right in the account could still sign an entry here, as of when it had it: a
+    /// device of an owner or of a member with a role that may not act any more, or an owner who is none any more. Then the chain has no
+    /// entry from after the loss.
     pub(crate) fn seen_due(&self, people: &People) -> bool {
-        people.devices.iter().any(|(id, d)| {
-            let owner = people.members.get(&d.member).is_some_and(|m| m.owner);
-            (owner || self.role(&d.member).is_some())
-                && !people.is_active(id, people.next)
-                && people.was_active_since(id, self.last_people)
-        })
+        let since = self.last_people;
+        let was_owner = |id: &MemberId| people.members.get(id).is_some_and(|m| m.was_owner_since(since));
+        let lost_rank = people.members.values().any(|m| m.was_owner_since(since) && !m.is_owner());
+        lost_rank
+            || people.devices.iter().any(|(id, d)| {
+                (was_owner(&d.member) || self.role(&d.member).is_some()) && !people.is_active(id, people.next) && people.was_active_since(id, since)
+            })
+    }
+
+    /// Whether something is left to do that only a manager of the space does: somebody who is out has a role or the key, or could still sign.
+    pub(crate) fn waits_for_a_manager(&self, people: &People) -> bool {
+        self.known_outside(people).is_some() || self.seen_due(people) || self.roles().iter().any(|(id, _)| !people.is_member(id, people.next))
     }
 
     /// Whether the space has no manager that is a member of the account.

@@ -127,6 +127,7 @@ pub use folder::ServiceFolder;
 pub use held::HeldFile;
 pub use links::{Audience, LinkDesk, LinkEvent, LinkInfo, LinkSettings, Notify, SharedFile, SharedLink, Visitor};
 pub use log::{Line, Log};
+pub use people::Rank;
 pub use service::{AccountInfo, DeviceInfo, Host, Invitation, MemberInfo, Service, JOIN_PREFIX};
 pub use space::{Role, Space, SpaceMember, Stamp};
 pub use uploads::UPLOAD_MAX;

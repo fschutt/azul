@@ -22,7 +22,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     keys::{id16, SecretKeys, StoredKeys},
-    people::{InviteState, People, PeopleOp, INVITE_SECS},
+    people::{InviteState, People, PeopleOp, Rank, INVITE_SECS},
     space::{Ended, KeyNote, Space},
     uploads,
     util::{b64, conflict, corrupt, denied, hex, invalid, missing, now, of_the_drive, random, read, seal, unb64, unhex, unseal, Result},
@@ -89,6 +89,9 @@ struct Seen {
     /// The newest epoch this device has read the index of a space in, sealed under its key.
     #[serde(default)]
     indexes: BTreeMap<String, u32>,
+    /// The newest line of each log, under `space/log`.
+    #[serde(default)]
+    logs: BTreeMap<String, (u64, String)>,
     /// How many entries of the people log this device has gone over the spaces for.
     #[serde(default)]
     passed: u64,
@@ -124,10 +127,14 @@ impl std::fmt::Debug for Service {
 /// A member, as an app lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberInfo {
+    /// The id, in hexadecimal digits: it is never given again, a name is.
+    pub id: String,
     /// The name.
     pub name: String,
     /// Whether it is an owner of the account.
     pub owner: bool,
+    /// What it may do with the account; `owner` says the highest one.
+    pub rank: Rank,
     /// The ids of its devices that may act now.
     pub devices: Vec<String>,
 }
@@ -191,6 +198,13 @@ struct JoinText {
 struct Package {
     names: String,
     spaces: BTreeMap<String, KeyNote>,
+}
+
+/// The most logs whose newest line a device remembers.
+const LOGS_SEEN_MAX: usize = 10_000;
+
+fn log_place(space: &SpaceId, log: &str) -> String {
+    format!("{}/{log}", hex(space.as_bytes()))
 }
 
 pub(crate) fn entry_of(service: &str) -> String {
@@ -291,6 +305,12 @@ impl Me {
     fn open_name(&self, member: &MemberId, sealed: &str) -> Result<String> {
         open_name(&self.names, member, sealed)
     }
+
+    /// The name of a member, or the id where the name does not open. Whoever lets a member in writes its name, and one that nobody can read must
+    /// not keep the others from being listed, or that one from being removed.
+    fn shown_name(&self, member: &MemberId, sealed: &str) -> String {
+        self.open_name(member, sealed).unwrap_or_else(|_| hex(member.as_bytes()))
+    }
 }
 
 fn seal_name(names: &[u8; 32], member: &MemberId, name: &str) -> Result<String> {
@@ -378,7 +398,7 @@ impl Service {
         let due = || -> Result<bool> {
             // A device that is out, or locked out, has nothing to do here.
             let Ok(people) = self.inner.people() else { return Ok(false) };
-            let owner = people.members.get(&self.inner.me.member).is_some_and(|m| m.owner);
+            let owner = people.members.get(&self.inner.me.member).is_some_and(crate::people::Member::is_owner);
             Ok(owner && people.taken.is_some_and(|seq| Some(seq) >= load_seen(&self.inner.host).ok().map(|seen| seen.passed)))
         };
         if due().unwrap_or(false) {
@@ -554,7 +574,7 @@ impl Service {
     ///
     /// # Errors
     ///
-    /// `Conflict` for a name that is taken, `Denied` for a device whose member is no owner.
+    /// `Conflict` for a name that is taken, `Denied` for a device whose member is a plain member.
     pub fn invite_member(&self, name: &str) -> Result<Zeroizing<String>> {
         check_name(name)?;
         if self.members()?.iter().any(|m| m.name == name) {
@@ -643,20 +663,46 @@ impl Service {
             .filter(|(id, _)| people.is_member(id, people.next))
             .map(|(id, m)| {
                 Ok(MemberInfo {
-                    name: self.inner.me.open_name(id, &m.name)?,
-                    owner: m.owner,
+                    id: hex(id.as_bytes()),
+                    name: self.inner.me.shown_name(id, &m.name),
+                    owner: m.is_owner(),
+                    rank: m.rank(),
                     devices: people.active_devices(id).iter().map(|(d, _)| hex(d.as_bytes())).collect(),
                 })
             })
             .collect()
     }
 
+    /// Makes the member called `name` an owner, an administrator or a plain member; the id of the member serves for the name, here and in every call
+    /// that takes one. A lower rank ends the join codes it made for others, and the recovery code when it was the owner who set it: make a new one
+    /// ([`AccountInfo::recovery`]). Its roles in the spaces are another thing: they stay.
+    ///
+    /// Answers as [`Service::remove_member`]. Called again, it goes on where it stopped.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` for a name that is no member, `Conflict` for one that several have, `Denied` for a device whose member is no owner, for the last
+    /// owner, and for a member that has not joined yet.
+    pub fn set_rank(&self, name: &str, rank: Rank) -> Result<Vec<String>> {
+        let id = self.inner.member_named(name)?;
+        let before = self.inner.people()?.members.get(&id).map(crate::people::Member::rank);
+        if before != Some(rank) {
+            self.inner.append(&PeopleOp::Rank { member: hex(id.as_bytes()), rank }, None)?;
+        }
+        if before.is_none_or(|before| rank <= before) {
+            return self.settle();
+        }
+        Ok(Vec::new())
+    }
+
     /// Takes a member out of the account: its devices are refused, its roles and links end, the join codes
     /// it made and those made for it are over, and every space it could read gets a new key.
     ///
     /// Answers the names of the spaces that did not get one yet, because this member does not manage them.
-    /// In those nobody writes until one of their managers has opened the space. An owner that finds a
-    /// space without any manager left becomes its manager.
+    /// In those nobody writes until one of their managers has opened the space, and until then the chain of the space can still get an entry
+    /// that the removed member signed as of before. An owner that finds a space without any manager left becomes its manager.
+    ///
+    /// The recovery code of an owner who goes ends: make a new one.
     ///
     /// First it looks that nobody who stays loses anything: uploads that wait are taken into the spaces, and
     /// it refuses, and does nothing, when nobody else could open some spaces any more, or when files wait
@@ -667,7 +713,7 @@ impl Service {
     ///
     /// # Errors
     ///
-    /// `NotFound` for a name that never was a member, `Denied` for a device whose member is no owner, and
+    /// `NotFound` for a name that never was a member, `Denied` for a device whose member may not remove it, and
     /// for the refusal above: it names the spaces. After any other error call it again.
     pub fn remove_member(&self, name: &str, at_once: bool) -> Result<Vec<String>> {
         match self.inner.member_named(name) {
@@ -1099,6 +1145,25 @@ impl Inner {
         })
     }
 
+    /// The newest line of a log of `space` that this device has seen.
+    pub(crate) fn log_pin(&self, space: &SpaceId, log: &str) -> Result<Option<(u64, String)>> {
+        Ok(load_seen(&self.host)?.logs.get(&log_place(space, log)).cloned())
+    }
+
+    pub(crate) fn remember_log(&self, space: &SpaceId, log: &str, line: u64, hash: &Hash32) -> Result<()> {
+        if line == 0 || self.log_pin(space, log)?.is_some_and(|(seen, _)| seen >= line) {
+            return Ok(());
+        }
+        change_seen(&self.host, |seen| {
+            let place = log_place(space, log);
+            // Another window of this device may be ahead. A device that saw more logs than this goes on without the memory of the others.
+            let has_room = seen.logs.len() < LOGS_SEEN_MAX || seen.logs.contains_key(&place);
+            if has_room && seen.logs.get(&place).is_none_or(|(have, _)| *have < line) {
+                seen.logs.insert(place, (line, hex(hash.as_bytes())));
+            }
+        })
+    }
+
     /// The newest epoch in which this device has read the index of `space`; 0 for none.
     pub(crate) fn index_seen(&self, space: &SpaceId) -> Result<u32> {
         Ok(load_seen(&self.host)?.indexes.get(&hex(space.as_bytes())).copied().unwrap_or(0))
@@ -1116,14 +1181,14 @@ impl Inner {
 
     /// Whether the member of this device is an owner of the account.
     pub(crate) fn is_owner(&self) -> Result<bool> {
-        Ok(self.people()?.members.get(&self.me.member).is_some_and(|m| m.owner))
+        Ok(self.people()?.members.get(&self.me.member).is_some_and(crate::people::Member::is_owner))
     }
 
     /// Whether somebody called `name` was a member and is out.
     fn was_member(&self, name: &str) -> Result<bool> {
         let people = self.people()?;
         for (id, member) in &people.members {
-            if !people.is_member(id, people.next) && self.me.open_name(id, &member.name)? == name {
+            if !people.is_member(id, people.next) && (hex(id.as_bytes()) == name || self.me.shown_name(id, &member.name) == name) {
                 return Ok(true);
             }
         }
@@ -1202,21 +1267,26 @@ impl Inner {
         Ok(Zeroizing::new(format!("{JOIN_PREFIX}{}", b64(&json))))
     }
 
-    /// The id of the member called `name`.
+    /// The member with the id `name`, else the one called so. Two of one name are an error: a changed program of an administrator lets a second
+    /// one in under a name that is there, and what is meant for the first must not go to it.
     pub(crate) fn member_named(&self, name: &str) -> Result<MemberId> {
         let people = self.people()?;
-        for (id, member) in &people.members {
-            if people.is_member(id, people.next) && self.me.open_name(id, &member.name)? == name {
-                return Ok(*id);
-            }
+        let here = || people.members.iter().filter(|(id, _)| people.is_member(id, people.next));
+        if let Some((id, _)) = here().find(|(id, _)| hex(id.as_bytes()) == name) {
+            return Ok(*id);
         }
-        Err(missing(format!("the member {name}")))
+        let mut named = here().filter(|(id, member)| self.me.shown_name(id, &member.name) == name).map(|(id, _)| *id);
+        match (named.next(), named.next()) {
+            (Some(id), None) => Ok(id),
+            (None, _) => Err(missing(format!("the member {name}"))),
+            (Some(_), Some(_)) => Err(conflict(format!("the name \"{name}\" (several members have it: say which one by its id)"))),
+        }
     }
 
     /// The name of a member, one that was removed too.
     pub(crate) fn name_of(&self, people: &People, id: &MemberId) -> Result<String> {
         let member = people.members.get(id).ok_or_else(|| missing("the member"))?;
-        self.me.open_name(id, &member.name)
+        Ok(self.me.shown_name(id, &member.name))
     }
 
     pub(crate) fn device_id(&self) -> DeviceId {
