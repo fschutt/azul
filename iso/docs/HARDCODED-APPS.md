@@ -1,12 +1,12 @@
-# Hard-coded values (azul: the Azlin apps and the engine pieces they use)
+# Hard-coded values (the Azlin apps and the engine pieces they use)
 
 An audit (HARDCODE15, 2026-10-08) of every value fixed in code that matters when the apps run
 against the **fully local stack** - sqld as Turso on `http://127.0.0.1:8080`, the token server on
 `http://127.0.0.1:8081`, the S3 balancer on `http://127.0.0.1:9000`, the meet Worker on
 `http://127.0.0.1:8790`, an iroh relay on `http://127.0.0.1:3340` - or must keep out of the user's
-real folders during an end-to-end run. The server side (azul-apps `iso/`) has its own
-`iso/docs/HARDCODED.md`; the local stack and its profile are azul-apps
-`iso/docs/GETTING-STARTED.md`, "The fully local stack" (`local/mkprofile.py`, `local/azlin-local.env`).
+real folders during an end-to-end run. The servers have their own
+[HARDCODED.md](HARDCODED.md); the local stack and its profile are in
+[GETTING-STARTED.md](GETTING-STARTED.md), "The fully local stack" (`local/mkprofile.py`, `local/azlin-local.env`).
 
 Test-only values (`#[cfg(test)]`, sample content shown to the user, `example.org` addresses) are
 left out.

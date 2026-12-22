@@ -4193,7 +4193,7 @@ jobs:
           ls -la dist-pyext
 
       - name: Test the native Python types
-        # Option, Vec, slice and Result cross as plain Python values (docs/python_native_types.md).
+        # Option, Vec, slice and Result cross as plain Python values (doc/python_native_types.md).
         # The macOS entry builds an arm64 module on the Intel runner, which cannot load it: a module built for another target is not run here.
         # For a module taken from the store this step is the proof that it loads and works.
         if: runner.os != 'Windows' && matrix.target == ''

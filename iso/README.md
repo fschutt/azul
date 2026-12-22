@@ -120,7 +120,7 @@ Every suite: [docs/TESTING.md](docs/TESTING.md); the v1 store's catalogue: [docs
 | [VM-DRILLS.md](docs/VM-DRILLS.md) | the VM drills on the Linux PC |
 | [STORE-V2-P0.md](docs/STORE-V2-P0.md) | what to measure on the real server before the store's defaults are fixed |
 | [FULLSIM.md](docs/FULLSIM.md) | the whole product on one machine: buying, storing and reading back with AzDrive |
-| [HARDCODED.md](docs/HARDCODED.md) | values fixed in code, and what replaces them on the local stack |
+| [HARDCODED.md](docs/HARDCODED.md), [HARDCODED-APPS.md](docs/HARDCODED-APPS.md) | values fixed in code, on the servers and in the apps, and what replaces them on the local stack |
 | [PRICES.md](docs/PRICES.md) | everything with money: the signed price table, price locks, the capacity gate, costs, payment providers and methods, setting them up, the checkout, VAT, the tax rules per jurisdiction behind `jurisdictions.toml`, returns and the books |
 | [REVIEW27-TESTS.md](docs/REVIEW27-TESTS.md) | the storage v1 review's findings and their regression tests |
 | [REVIEW-2026-10.md](docs/REVIEW-2026-10.md) | the October security and privacy review (F1-F37), each finding with its fix |

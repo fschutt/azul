@@ -126,7 +126,7 @@ def self_test():
         "scripts/X.PROGRESS.md": b"notes\n",
         "scripts/run_e2e.py": b"print('ok')\n",
         "audit/A1.md": b"findings\n",
-        "docs/python_native_types.md": b"design\n",
+        "doc/python_native_types.md": b"design\n",
     }
     got = check(list(fake), lambda p: fake[p])
     want = {"a.py", "b.md", "c.rs", "e.txt", "scripts/NEW_AGENT_2026_10_09.md", "scripts/X.PROGRESS.md",
