@@ -28,3 +28,33 @@ fn the_reading_pane_opens_480_wide_on_a_desktop_and_keeps_what_the_person_left_i
     assert_eq!(reading_size(600.0, true), 600.0);
     assert_eq!(reading_size(f32::NAN, false), READING_DEFAULT, "a number that is no size is no kept size");
 }
+
+fn view(from: &str, doubt: Option<Doubt>) -> MessageView {
+    MessageView { from: from.to_string(), doubt, ..MessageView::default() }
+}
+
+#[test]
+fn a_sender_that_is_not_certain_is_named_in_the_warning_and_not_as_the_sender() {
+    let forged = view("", Some(Doubt::Sender(vec![String::from("news@shop.example"), String::from("boss@bank.example")])));
+    let text = doubt_text(&forged).expect("a warning");
+    assert!(text.contains("news@shop.example, boss@bank.example"), "{text}");
+    assert_eq!(sender_line(&forged), t("azmail-unclear-sender"));
+    assert_eq!(doubt_text(&view("", Some(Doubt::Sender(Vec::new())))), Some(t("azmail-doubt-sender")));
+    let header = view("Ada <ada@example.org>", Some(Doubt::Header));
+    assert_eq!((doubt_text(&header), sender_line(&header)), (Some(t("azmail-doubt-header")), String::from("Ada <ada@example.org>")));
+    let plain = view("Ada <ada@example.org>", None);
+    assert_eq!((doubt_text(&plain), sender_line(&plain)), (None, String::from("Ada <ada@example.org>")));
+    assert_eq!(sender_line(&view("", None)), t("azmail-no-sender"));
+}
+
+#[test]
+fn a_name_in_the_list_is_never_an_address_of_somebody_else() {
+    let name = ui_main::display_name;
+    assert_eq!(name("\"Lovelace, Ada\" <ada@example.org>"), "Lovelace, Ada");
+    assert_eq!(name("Ada <ada@example.org>, Ben <ben@example.org>"), "Ada");
+    assert_eq!(name("ada@example.org"), "ada@example.org");
+    // A line of the list from before the header was read strictly.
+    assert_eq!(name("\"boss@bank.example\" <news@shop.example>"), "news@shop.example");
+    assert_eq!(name("boss@bank.example <news@shop.example>"), "news@shop.example");
+    assert_eq!(name("The Boss <boss@bank.example> <news@shop.example>"), "news@shop.example");
+}

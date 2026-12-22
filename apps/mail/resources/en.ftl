@@ -191,6 +191,11 @@ azmail-add-account = Add Account…
 azmail-list-to = To: { $name }
 azmail-no-sender = (no sender)
 azmail-no-subject = (no subject)
+azmail-unclear-sender = (sender unclear)
+# Above a message whose header can be read in two ways: the mail server may have checked another sender than the one named.
+azmail-doubt-sender = The sender may be forged.
+azmail-doubt-sender-named = The sender may be forged. The message names: { $names }
+azmail-doubt-header = Recipients, subject or date may be forged.
 # A list row's name for a screen reader, and the tooltip of its date.
 azmail-row-name-unread = unread, { $who }, { $subject }, { $date }
 azmail-row-name-read = { $who }, { $subject }, { $date }

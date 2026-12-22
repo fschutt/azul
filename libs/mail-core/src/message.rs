@@ -1,9 +1,13 @@
 //! What AzMail reads out of a message (with `mail-parser`): the index line, the message view,
-//! quoted lines, and dates.
+//! quoted lines, and dates. Which header field counts is decided in [`crate::head`].
 
-use mail_parser::{Address, Message, MessageParser, MimeHeaders};
+use azul_pim::mail_address::is_email_any_host;
+use mail_parser::{Addr, Message, MessageParser, MimeHeaders};
 
-use crate::store::IndexEntry;
+use crate::{
+    head::{names_an_address, shown_text, Head, Sender},
+    store::IndexEntry,
+};
 
 /// `secs` since 1970 as RFC 3339 in UTC (`2026-09-30T08:42:00Z`), written by azlin-storage's
 /// one formatter (the dates of every app's files); empty before 1970 and past
@@ -45,76 +49,123 @@ pub fn index_entry(
     internal_date: Option<i64>,
     path: &str,
 ) -> IndexEntry {
-    let parsed = MessageParser::default().parse(bytes);
-    let message = parsed.as_ref();
-    let date = message
-        .and_then(header_date)
-        .or(internal_date)
-        .map(rfc3339_utc)
-        .unwrap_or_default();
+    let head = Head::read(bytes);
+    let mut references = references(&head);
+    if let Some(parent) = in_reply_to(&head) {
+        if references.last() != Some(&parent) {
+            references.retain(|id| *id != parent);
+            references.push(parent);
+        }
+    }
     IndexEntry {
         uid,
-        message_id: message
-            .and_then(|m| m.message_id())
-            .unwrap_or_default()
-            .to_string(),
-        date,
-        from: message.map(|m| addresses(m.from())).unwrap_or_default(),
-        to: message.map(|m| addresses(m.to())).unwrap_or_default(),
-        subject: message
-            .and_then(|m| m.subject())
-            .unwrap_or_default()
-            .to_string(),
+        message_id: message_id(&head),
+        date: header_date(&head).or(internal_date).map(rfc3339_utc).unwrap_or_default(),
+        from: sender(&head).0,
+        to: addresses(&head, "to"),
+        subject: subject(&head),
         flags: flags.to_vec(),
         size: bytes.len() as u64,
         path: path.to_string(),
         remote: String::new(),
         on_drive_since: None,
-        references: message.map(answered_ids).unwrap_or_default(),
+        // The mail it answers is the last one, also when its References leave it out.
+        references,
     }
 }
 
-/// The Message-IDs a message answers: its References, then its In-Reply-To when that is not among them.
-fn answered_ids(message: &Message<'_>) -> Vec<String> {
-    let mut ids: Vec<String> = message
-        .references()
-        .as_text_list()
-        .map(|ids| ids.iter().map(|id| id.trim().to_string()).collect())
-        .unwrap_or_default();
-    if let Some(parent) = message.in_reply_to().as_text().map(str::trim) {
-        if !parent.is_empty() && ids.last().map(String::as_str) != Some(parent) {
-            ids.retain(|id| id != parent);
-            ids.push(parent.to_string());
-        }
-    }
+/// Why a message carries a warning: programs read its header differently, so what is shown need not be what the mail
+/// server checked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Doubt {
+    /// Who it is from. The addresses it names, at most five; none when it names no whole one.
+    Sender(Vec<String>),
+    /// To whom, about what or when; the sender is certain.
+    Header,
+}
+
+/// What `read` finds in the header field `name`, which it gets as a message of its own.
+fn field<T>(head: &Head<'_>, name: &str, read: impl FnOnce(&Message<'_>) -> Option<T>) -> Option<T> {
+    let alone = head.alone(name)?;
+    read(&MessageParser::default().parse(&alone)?)
+}
+
+fn subject(head: &Head<'_>) -> String {
+    field(head, "subject", |m| m.subject().map(shown_text)).unwrap_or_default()
+}
+
+fn message_id(head: &Head<'_>) -> String {
+    field(head, "message-id", |m| m.message_id().map(str::to_string)).unwrap_or_default()
+}
+
+/// The ids of the References field, oldest first.
+fn references(head: &Head<'_>) -> Vec<String> {
+    let mut ids: Vec<String> =
+        field(head, "references", |m| m.references().as_text_list().map(|ids| ids.iter().map(|id| id.trim().to_string()).collect()))
+            .unwrap_or_default();
     ids.retain(|id| !id.is_empty());
     ids
 }
 
-/// The Date header, in seconds since 1970, when it is a date.
-fn header_date(message: &Message<'_>) -> Option<i64> {
-    message
-        .date()
-        .filter(|d| d.is_valid())
-        .map(|d| d.to_timestamp())
+fn in_reply_to(head: &Head<'_>) -> Option<String> {
+    field(head, "in-reply-to", |m| m.in_reply_to().as_text().map(|id| id.trim().to_string())).filter(|id| !id.is_empty())
 }
 
-/// An address header as `Name <address>, address, ...`.
-fn addresses(address: Option<&Address<'_>>) -> String {
-    let Some(address) = address else {
-        return String::new();
+/// The Date header, in seconds since 1970, when it is a date.
+fn header_date(head: &Head<'_>) -> Option<i64> {
+    field(head, "date", |m| m.date().filter(|d| d.is_valid()).map(|d| d.to_timestamp()))
+}
+
+/// The sender as `Name <address>`, and the doubt about the header. An unclear sender is not shown as one: the text is
+/// empty then, so that no rule, no list of known senders and no key takes it for somebody.
+fn sender(head: &Head<'_>) -> (String, Option<Doubt>) {
+    let rest = || head.has_unclear().then_some(Doubt::Header);
+    let address = match head.sender() {
+        Sender::Missing => return (String::new(), rest()),
+        Sender::Unclear(named) => return (String::new(), Some(Doubt::Sender(named))),
+        Sender::One(address) => address,
     };
-    address
-        .iter()
-        .map(|a| match (a.name().map(str::trim), a.address()) {
-            (Some(name), Some(addr)) if !name.is_empty() => format!("{name} <{addr}>"),
-            (_, Some(addr)) => addr.to_string(),
-            (Some(name), None) => name.to_string(),
+    // The library must find the same address. An unquoted comma in the name makes two entries of it, one of them
+    // without an address: both are the name.
+    let read = field(head, "from", |m| {
+        let entries: Vec<&Addr<'_>> = m.from()?.iter().collect();
+        let mut found = entries.iter().filter_map(|a| a.address());
+        let same = found.next().is_some_and(|a| a.trim().eq_ignore_ascii_case(&address)) && found.next().is_none();
+        same.then(|| entries.iter().filter_map(|a| a.name()).map(str::trim).collect::<Vec<_>>().join(", "))
+    });
+    match read {
+        Some(name) => (entry(&name, &address), rest()),
+        None => (String::new(), Some(Doubt::Sender(vec![address]))),
+    }
+}
+
+/// `Name <address>`, the name in quotes when it has a character that separates entries, so that nobody who takes the
+/// line apart again finds another address in it. A name that says an address is left out: the list shows names alone.
+fn entry(name: &str, address: &str) -> String {
+    let name = shown_text(name);
+    if name.is_empty() || names_an_address(&name) {
+        return address.to_string();
+    }
+    if name.contains([',', ';', ':', '"', '<', '>', '(', ')', '\\']) {
+        return format!("\"{}\" <{address}>", name.replace('\\', "\\\\").replace('"', "\\\""));
+    }
+    format!("{name} <{address}>")
+}
+
+/// An address field as `Name <address>, address, ...`.
+fn addresses(head: &Head<'_>, name: &'static str) -> String {
+    // What is no address stays readable, but cannot be taken for more than one entry.
+    let text = |text: &str| shown_text(text).replace([',', ';', '"', '<', '>', '\\'], "");
+    field(head, name, |m| {
+        let entries = m.header(name)?.as_address()?.iter().map(|a| match (a.name(), a.address()) {
+            (name, Some(address)) if is_email_any_host(address) => entry(name.unwrap_or_default(), address.trim()),
+            (_, Some(address)) => text(address),
+            (Some(name), None) => text(name),
             (None, None) => String::new(),
-        })
-        .filter(|a| !a.is_empty())
-        .collect::<Vec<_>>()
-        .join(", ")
+        });
+        Some(entries.filter(|entry| !entry.trim().is_empty()).collect::<Vec<_>>().join(", "))
+    })
+    .unwrap_or_default()
 }
 
 /// An attachment's name and size.
@@ -137,7 +188,8 @@ pub struct AttachmentPart {
 /// Every attachment of a message's bytes with its contents, in the order of
 /// [`MessageView::attachments`]; none when the bytes are not a message.
 pub fn attachment_parts(bytes: &[u8]) -> Vec<AttachmentPart> {
-    let Some(message) = MessageParser::default().parse(bytes) else {
+    let bytes = Head::read(bytes).whole(bytes);
+    let Some(message) = MessageParser::default().parse(&bytes[..]) else {
         return Vec::new();
     };
     message
@@ -171,7 +223,8 @@ pub struct InlinePicture {
 /// Every picture part of a message's bytes that has a Content-ID, in the message's order;
 /// none when the bytes are not a message.
 pub fn inline_pictures(bytes: &[u8]) -> Vec<InlinePicture> {
-    let Some(message) = MessageParser::default().parse(bytes) else {
+    let bytes = Head::read(bytes).whole(bytes);
+    let Some(message) = MessageParser::default().parse(&bytes[..]) else {
         return Vec::new();
     };
     message
@@ -229,11 +282,15 @@ pub struct MessageView {
     pub bcc: String,
     /// The In-Reply-To header's id, bare; empty without one.
     pub in_reply_to: String,
+    /// Why the message carries a warning. With [`Doubt::Sender`] the sender is empty.
+    pub doubt: Option<Doubt>,
 }
 
 /// The message view of a message's bytes; `None` when they are not a message.
 pub fn parse_view(bytes: &[u8]) -> Option<MessageView> {
-    let message = MessageParser::default().parse(bytes)?;
+    let head = Head::read(bytes);
+    let bytes = head.whole(bytes);
+    let message = MessageParser::default().parse(&bytes[..])?;
     // A plain-text message lists its text part as its HTML body too (converted); only a real
     // text/html part is HTML.
     let has_html = message.html_bodies().any(|part| part.is_text_html());
@@ -253,28 +310,24 @@ pub fn parse_view(bytes: &[u8]) -> Option<MessageView> {
             size: part.len(),
         })
         .collect();
+    let (from, doubt) = sender(&head);
+    // Where an answer goes: to the sender, when programs read the Reply-To differently.
+    let reply_to = if head.is_unclear("reply-to") { String::new() } else { addresses(&head, "reply-to") };
     Some(MessageView {
-        subject: message.subject().unwrap_or_default().to_string(),
-        from: addresses(message.from()),
-        to: addresses(message.to()),
-        cc: addresses(message.cc()),
-        date: header_date(&message).map(rfc3339_utc).unwrap_or_default(),
+        subject: subject(&head),
+        from,
+        to: addresses(&head, "to"),
+        cc: addresses(&head, "cc"),
+        date: header_date(&head).map(rfc3339_utc).unwrap_or_default(),
         text,
         html,
         attachments,
-        message_id: message.message_id().unwrap_or_default().to_string(),
-        reply_to: addresses(message.reply_to()),
-        references: message
-            .references()
-            .as_text_list()
-            .map(|ids| ids.iter().map(|id| id.trim().to_string()).collect())
-            .unwrap_or_default(),
-        bcc: addresses(message.bcc()),
-        in_reply_to: message
-            .in_reply_to()
-            .as_text()
-            .map(|id| id.trim().to_string())
-            .unwrap_or_default(),
+        message_id: message_id(&head),
+        reply_to,
+        references: references(&head),
+        bcc: addresses(&head, "bcc"),
+        in_reply_to: in_reply_to(&head).unwrap_or_default(),
+        doubt,
     })
 }
 
@@ -323,6 +376,10 @@ pub fn quote_lines(text: &str) -> Vec<QuotedLine> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "message_sender_test.rs"]
+mod message_sender_test;
 
 #[cfg(test)]
 mod tests {

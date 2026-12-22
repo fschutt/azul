@@ -604,7 +604,7 @@ fn print_dom(owner: &str, view: &MessageView, sent: &str) -> Dom {
     };
     // The header lines in the window's language (the keys of the resources).
     let mut rows: Vec<(&str, String)> = vec![
-        ("azmail-print-from", view.from.clone()),
+        ("azmail-print-from", crate::ui_preview::sender_line(view)),
         ("azmail-print-sent", sent.to_string()),
     ];
     if !view.to.is_empty() {

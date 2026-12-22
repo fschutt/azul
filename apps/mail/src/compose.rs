@@ -343,7 +343,7 @@ pub fn forward_quote(original: &MessageView, date: &str) -> RichTextDoc {
     let mut blocks = vec![
         paragraph(0, ""),
         paragraph(0, &t("azmail-forward-separator")),
-        paragraph(0, &header_line("azmail-forward-from", &original.from)),
+        paragraph(0, &header_line("azmail-forward-from", &crate::ui_preview::sender_line(original))),
     ];
     if !date.is_empty() {
         blocks.push(paragraph(0, &header_line("azmail-forward-date", date)));
