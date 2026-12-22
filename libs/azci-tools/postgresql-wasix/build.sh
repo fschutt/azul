@@ -82,7 +82,7 @@ configure)
   WASIXCC_AUTOCONF_WORKAROUNDS=yes CC=wcc AR=wasixar RANLIB=wasixranlib CFLAGS="-O2 -pthread -ffile-prefix-map=$TOP=. -ffile-prefix-map=$HERE=." CPPFLAGS="$FLAGS" \
     LDFLAGS="-pthread -L$ZLIB -L$L/lib" BISON="$NATIVE/bin/bison" FLEX="$NATIVE/bin/flex" ZIC="$(command -v zic || echo /usr/sbin/zic)" \
     run configure ./configure --host=wasm32-wasmer-wasi --build="$(env -u CC CC_FOR_BUILD=gcc sh config/config.guess)" --prefix="$PRE" --with-template=linux --disable-rpath \
-    --without-readline --without-icu --with-openssl --without-zstd --without-lz4 --with-zlib
+    --without-readline --without-icu --with-openssl --without-zstd --without-lz4 --with-zlib ${PG_CONFIGURE:-}
   ;;
 server)
   printf 'azci-objs: $(or $(OBJS),$(addsuffix .o,$(MODULES)))\n' > "$TOP/objs.mk"; printf 'azci-list: ; @echo $(or $(OBJS),$(addsuffix .o,$(MODULES)))\n' > "$TOP/objlist.mk"
