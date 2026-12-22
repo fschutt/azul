@@ -293,8 +293,6 @@ pub(crate) struct SettingsView {
     /// The relay in use in words, shown while it cannot be changed.
     pub relay_shown: String,
     pub name: String,
-    /// "Video: H.264 (VideoToolbox)".
-    pub codec: String,
     /// Where a meeting's files (its recording, later) go: `<data root>/meet/<meeting>/`, or why
     /// none are kept.
     pub recordings: String,

@@ -450,8 +450,8 @@ try {
 
   // The week view shows the event with its Join button.
   await until('the week view to show the event', () => shows(debugCal, TITLE));
-  await until('the event to offer "Join meeting"', () => shows(debugCal, 'Join meeting'));
-  log('the week view shows the event with "Join meeting"');
+  await until('the event to offer "Join"', () => shows(debugCal, 'Join'));
+  log('the week view shows the event with "Join"');
 
   // A second AzMeet joins with the shared link.
   const ben = start('ben', meetBin, [], {
@@ -467,8 +467,8 @@ try {
   await until('the dev server to list Ben\'s announcement in the room', async () => (await peersOf(room)).length >= 1);
   log('Ben entered the meeting with the minted link; the dev server lists his signed announcement');
 
-  // "Join meeting" in AzCalendar starts AzMeet with the link.
-  await click(debugCal, 'Join meeting');
+  // "Join" in AzCalendar starts AzMeet with the link.
+  await click(debugCal, 'Join');
   const pid = await until('AzCalendar to start AzMeet (AZCAL_JOIN_PID on stdout)', async () =>
     printed(calApp.out, 'AZCAL_JOIN_PID'),
   );

@@ -504,14 +504,14 @@ pub fn reannounce_polls(ttl_secs: f64, poll_ms: u64) -> u32 {
 /// How a start is typed, as the empty field shows it.
 pub const START_FORM: &str = "2027-01-15 14:00";
 
-/// The next full hour after `now` (seconds since 1970) in the time zone `offset_secs` east of UTC, as [`parse_local_start`] reads
-/// it: what the form of a meeting at a set time begins with.
+/// The next full hour of the clock after `now` (seconds since 1970) in the time zone `offset_secs` east of UTC, as
+/// [`parse_local_start`] reads it: what the form of a meeting at a set time begins with.
 #[must_use]
 pub fn next_full_hour(now: u64, offset_secs: i32) -> String {
-    use chrono::{FixedOffset, TimeZone};
-    let zone = FixedOffset::east_opt(offset_secs);
-    let at = i64::try_from((now / 3600 + 1) * 3600).ok();
-    zone.zip(at).and_then(|(zone, at)| zone.timestamp_opt(at, 0).single()).map_or_else(String::new, |at| at.format("%Y-%m-%d %H:%M").to_string())
+    use chrono::DateTime;
+    // (the wall's time as if it were UTC: an hour of a zone at :30 or :45 begins on that zone's clock)
+    let wall = i64::try_from(now).unwrap_or(0) + i64::from(offset_secs);
+    DateTime::from_timestamp((wall.div_euclid(3600) + 1) * 3600, 0).map_or_else(String::new, |at| at.format("%Y-%m-%d %H:%M").to_string())
 }
 
 /// A start typed as `YYYY-MM-DD HH:MM` in the time zone `offset_secs` east of UTC, as seconds
@@ -626,6 +626,10 @@ mod tests {
         // what the form begins with is read back as the next full hour
         assert_eq!(next_full_hour(t - 60, 7200), "2026-10-09 16:00");
         assert_eq!(parse_local_start(&next_full_hour(t, 7200), 7200), Some(t + 3600));
+        // India and Nepal: their own full hour, and the next day after 23:00
+        assert_eq!(next_full_hour(t, 19_800), "2026-10-09 20:00");
+        assert_eq!(next_full_hour(t, 20_700), "2026-10-09 20:00");
+        assert_eq!(next_full_hour(t + 9 * 3600 + 1800, 0), "2026-10-10 00:00");
         assert_eq!(parse_local_start("2026-02-30 10:00", 0), None);
     }
 
