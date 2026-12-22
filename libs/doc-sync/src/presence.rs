@@ -180,6 +180,12 @@ impl Replica {
         let id = |index: u64| index.checked_sub(1).and_then(|i| seq?.id_at(i));
         Spot::Text { place: place.clone(), caret: id(caret), anchor: id(anchor) }
     }
+
+    /// Where a spot is now, the person's own one too: it stays at its character whatever others change.
+    #[must_use]
+    pub fn find(&self, spot: &Spot) -> Cursor {
+        cursor(self.state(), spot)
+    }
 }
 
 #[cfg(test)]

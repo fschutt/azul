@@ -327,6 +327,7 @@ impl Space {
                         ChainOp::Rekey { epoch, .. } => format!("changed the key (key {epoch})"),
                         ChainOp::LinkEnd { link, .. } => format!("ended the link {link}"),
                         ChainOp::Accept { number, .. } => format!("let a log go on that has lost lines, up to the line {number}"),
+                        ChainOp::Link { right, .. } => format!("made a link to a document ({right})"),
                         ChainOp::Sealed { .. }
                         | ChainOp::Seen
                         | ChainOp::Arrived { .. }

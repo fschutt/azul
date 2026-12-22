@@ -1,0 +1,31 @@
+[package]
+name = "azlin-together"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.100"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = "Several people in one document at once: carets and typing over peer connections, the document through its signed log"
+publish = false
+
+[dependencies]
+# The merge: text, formats, blocks, undo of one's own steps.
+azlin-doc-sync = { path = "../doc-sync" }
+# The document's folder: its signed list of who may, its key, its log, who has it open.
+azlin-space-kit = { path = "../space-kit" }
+# The places of devices and who dials whom.
+azlin-room-core = { path = "../room-core" }
+azlin-storage = { path = "../storage" }
+
+[dev-dependencies]
+azlin-storage = { path = "../storage", features = ["encryption", "testing"] }
+# together-sim (examples/): real connections as azul's own endpoint makes them, without libazul.
+iroh = { version = "1.2", default-features = false, features = ["tls-ring"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros"] }
+
+[lib]
+name = "azlin_together"
+
+[[example]]
+name = "together-sim"
+path = "examples/together-sim/main.rs"

@@ -70,6 +70,12 @@ pub trait Log {
     ///
     /// It was not added, or it is not known whether it was.
     fn add(&mut self, line: &[u8]) -> Result<(), LinkError>;
+    /// Whether so many lines are missing from `from` on that a snapshot is quicker, where the log knows that
+    /// without reading them. (A session also goes on from one when a page is full.)
+    fn is_far(&mut self, from: u64) -> bool {
+        let _ = from;
+        false
+    }
 }
 
 /// The sealed connections to the others who have the document open. Messages may be lost, doubled or late.
@@ -279,6 +285,9 @@ impl Session {
             return Ok(());
         }
         let most = self.pace.page;
+        if links.log.is_far(self.replica.line() + 1) {
+            *changed |= self.from_snapshot(links)?;
+        }
         let mut page = links.log.read(self.replica.line() + 1, most)?;
         if page.len() == most {
             // Far behind: a snapshot is quicker than all those lines.

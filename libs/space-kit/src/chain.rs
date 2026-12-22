@@ -23,6 +23,7 @@
 //! | `seen` | nothing: the chain has an entry from after a removal | here: a manager, an owner |
 //! | `arrived` | files that landed in the moment somebody's right to send ended, each with the hash of its bytes | here: a manager |
 //! | `taken` | the notes of these files are used up: they are in the space, are held, are not there, or may not come in | here: a manager |
+//! | `link` | a permission link to one document (`documents`): its public key, the document, the right, the end | here: who shares in the space, for a document that was begun |
 //! | `link_end` | a link that takes files takes none any more, but those it names with their hash | here: who writes in the space. It counts when a manager or the maker of the link signed it |
 //! | `logs` | these logs begin, or were there in version 1. A line of a log is judged as of this entry at least | here: who writes in the space |
 //! | `accept` | some lines of a log are gone for good: it goes on with those that are there | here: an owner |
@@ -47,6 +48,7 @@ use azul_storage::{Drive, DriveError};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    documents::{Right, DOCUMENT_LINKS_MAX},
     keys::{id16, policy, PublicKeys, SecretKeys},
     people::{is_newer, Device, People, PeopleOp, Rank},
     places::{self, Behind, Kept, Places, Step},
@@ -81,6 +83,21 @@ pub(crate) enum ChainOp {
     Accept { log: String, number: u64, hash: String },
     /// The lines in these files name a state of this chain that never was.
     Never { files: Vec<String> },
+    /// A permission link to one document: whoever holds its secret may do `right` there (`documents`). `keys`: its
+    /// public keys. `until`: when it is to end, in seconds since 1970; 0: when somebody ends it.
+    Link { link: String, doc: String, keys: PublicKeys, right: String, until: u64 },
+}
+
+/// A permission link, as the chain says it.
+#[derive(Clone, Debug)]
+pub(crate) struct Door {
+    pub(crate) doc: String,
+    pub(crate) keys: PublicKeys,
+    pub(crate) right: String,
+    pub(crate) until: u64,
+    /// Who made it, and with which entry.
+    pub(crate) by: MemberId,
+    pub(crate) seq: u64,
 }
 
 /// How often a state of the people log that is not there is looked for, and how long between: a file server can answer from a moment ago.
@@ -221,6 +238,8 @@ pub(crate) struct Chain {
     never: BTreeMap<String, u64>,
     /// How many entries there were with the newest one that took a role from somebody, or a part of it; 0 without one.
     pub(crate) lost: u64,
+    /// The permission links to documents, by their ids.
+    pub(crate) doors: BTreeMap<String, Door>,
 }
 
 /// A log that goes on with what lies there.
@@ -360,7 +379,7 @@ fn to_op(key: &str, op: &ChainOp) -> Result<Option<SpaceOp>> {
             key_id: KeyId::from_bytes(unhex::<32>(key, commitment)?),
             reason: why.parse::<RekeyReason>().map_err(|_| corrupt(key, format!("\"{why}\" is no reason")))?,
         },
-        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::LinkEnd { .. } | ChainOp::Logs { .. } | ChainOp::Accept { .. } | ChainOp::Never { .. } => {
+        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::LinkEnd { .. } | ChainOp::Logs { .. } | ChainOp::Accept { .. } | ChainOp::Never { .. } | ChainOp::Link { .. } => {
             return Ok(None)
         }
     }))
@@ -445,6 +464,7 @@ impl Chain {
             arrived: BTreeMap::new(),
             notes: 0,
             link_ends: BTreeMap::new(),
+            doors: BTreeMap::new(),
             logs: BTreeMap::new(),
             has_noted_logs: false,
             made: 0,
@@ -709,6 +729,11 @@ impl Chain {
                     self.never.entry(file.clone()).or_insert(self.next);
                 }
             }
+            ChainOp::Link { link, doc, keys, right, until } => {
+                let (doc, keys, right) = (doc.clone(), keys.clone(), right.clone());
+                let door = Door { doc, keys, right, until: *until, by: who.member, seq: self.next };
+                self.doors.insert(link.clone(), door);
+            }
             _ => {}
         }
         Ok(())
@@ -782,6 +807,16 @@ impl Chain {
             ChainOp::LinkEnd { link, boxes } if self.role(&who.member).is_some_and(shares) => {
                 if link.len() > LINK_ID_MAX || !self.may_note(key, boxes) {
                     return Err(corrupt(key, "it ends a link as nobody does"));
+                }
+                Ok(())
+            }
+            ChainOp::Link { link, doc, keys, right, .. } if self.role(&who.member).is_some_and(shares) => {
+                let is_named = unhex::<16>(key, link).is_ok() && self.logs.contains_key(doc) && keys.id().is_ok();
+                // (An id is used once, or the end of a link could be undone.)
+                let is_new = !self.doors.contains_key(link) && !self.link_ends.contains_key(link);
+                let open = self.doors.iter().filter(|(id, door)| !self.link_ended(id, &door.by, self.next)).count();
+                if !is_named || !is_new || Right::of_word(right).is_none() || open >= DOCUMENT_LINKS_MAX {
+                    return Err(corrupt(key, "it makes a link as nobody does"));
                 }
                 Ok(())
             }
