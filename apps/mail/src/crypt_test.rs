@@ -15,8 +15,10 @@ use azul_storage::keyring::MemoryKeyring;
 
 use super::*;
 use crate::{
+    compose::ComposeKind,
     send::{self, SendRoute, SendSettings, SendStatus, TlsPolicy},
     testutil::{MailFolder, TempDir},
+    ui_crypt::{hold, Hold, Tone},
 };
 
 const NOW: i64 = 1_790_000_000;
@@ -185,12 +187,14 @@ fn a_first_mail_brings_the_key_and_the_answer_is_encrypted() {
     let sealed = seal(&ben.order(&answer, true, true), &answer, NOW).unwrap();
     let text = String::from_utf8(sealed.copies[0].bytes.clone()).unwrap();
     assert!(!text.contains(SECRET) && !text.contains(SUBJECT) && text.contains("Subject: ...\r\n"), "{text}");
-    // Ada has never seen a key of Ben: it is in this very mail.
+    // Ada has never seen a key of Ben: it is in this very mail, so the signature proves nothing yet and is not green.
     let opened = ada.opens(&sealed.copies[0].bytes, BEN);
     assert_eq!(
         (bar_of(&opened).lock, bar_of(&opened).seal),
         (Lock::Encrypted, Signed::Signed { address: "ben@example.net".into(), verified: false })
     );
+    let _words = crate::l10n::in_english();
+    assert!(crate::ui_crypt::lines(&bar_of(&opened)).iter().all(|line| line.tone == Tone::Plain));
     let view = view_of(&opened);
     assert_eq!(view.subject, SUBJECT);
     assert!(view.text.contains(SECRET));
@@ -316,7 +320,10 @@ fn a_recovery_file_brings_the_key_to_another_computer() {
     let letter = mail(BEN, ADA);
     let sealed = seal(&ben.order(&letter, true, true), &letter, NOW).unwrap();
     let fingerprint = ada.own().fingerprint;
-    let Ok(KeyDone::Recovery { file, code }) = ada.does(&KeyWork::Recovery(fingerprint.clone())) else { panic!() };
+    let Ok(KeyDone::Recovery { key, file, code }) = ada.does(&KeyWork::Recovery(fingerprint.clone())) else { panic!() };
+    assert_eq!(key, fingerprint);
+    assert!(!ada.known().own[0].saved, "the file is made and not saved yet: the page still says that there is none");
+    ada.does(&KeyWork::Saved(key)).unwrap();
     assert!(ada.known().own[0].saved);
     assert!(ada.files_with(code.expose()).is_empty());
     let elsewhere = Person::new("crypt-recovery-new", ADA);
@@ -358,4 +365,112 @@ fn the_real_subject_is_only_in_memory() {
     crypt.remember_subject("1@x", SUBJECT);
     crypt.remember_subject("", "nothing");
     assert_eq!((crypt.subject("1@x", "..."), crypt.subject("", "...")), (SUBJECT, "..."));
+}
+
+/// The sender as the window shows it: read by the reader that shows the message.
+fn shown_sender(raw: &[u8]) -> String {
+    message::parse_view(raw).unwrap().from
+}
+
+/// A stranger writes the boss's address into From, puts a key of his own into the mail and signs with it.
+#[test]
+fn a_forged_first_mail_is_never_green() {
+    let _words = crate::l10n::in_english();
+    let ada = Person::with_key("crypt-forged-ada", ADA);
+    let (mallory, boss) = (Person::with_key("crypt-forged-mallory", BEN), Person::with_key("crypt-forged-boss", BEN));
+    let signed_by = |person: &Person| {
+        let letter = mail(BEN, ADA);
+        seal(&person.order(&letter, true, false), &letter, NOW).unwrap().copies[0].bytes.clone()
+    };
+    let said = |raw: &[u8]| crate::ui_crypt::lines(&bar_of(&ada.opens(raw, BEN)));
+    let forged = said(&signed_by(&mallory));
+    assert_eq!(forged.len(), 1);
+    assert_eq!((forged[0].tone, forged[0].text.as_str()), (Tone::Plain, "Signed. Key of ben@example.net not verified"));
+    // The real one afterwards is a warning, and green for nobody until Ada has compared a fingerprint.
+    let real = signed_by(&boss);
+    assert!(said(&real).iter().all(|line| line.tone == Tone::Warning));
+    ada.does(&KeyWork::Decide { address: "ben@example.net".into(), take: true }).unwrap();
+    assert_eq!(said(&real)[0].tone, Tone::Plain);
+    ada.does(&KeyWork::Verify { address: "ben@example.net".into(), fingerprint: boss.own().fingerprint, on: true }).unwrap();
+    assert_eq!((said(&real)[0].tone, said(&real)[0].text.as_str()), (Tone::Good, "Signed by ben@example.net, verified"));
+    assert!(said(&signed_by(&mallory)).iter().all(|line| line.tone == Tone::Warning));
+}
+
+/// `Fr om:` is a sender for the reader that shows the message and nothing for the one that looks for keys.
+#[test]
+fn a_mail_teaches_no_key_of_somebody_it_is_not_shown_from() {
+    let (ada, mallory) = (Person::with_key("crypt-planted-ada", ADA), Person::with_key("crypt-planted-mallory", BEN));
+    let hello = mail(BEN, ADA);
+    let honest = seal(&mallory.order(&hello, false, false), &hello, NOW).unwrap().copies[0].bytes.clone();
+    let raw = String::from_utf8(honest.clone()).unwrap().replacen("\r\nTo: ", "\r\nFr om: Shop <news@shop.example>\r\nTo: ", 1).into_bytes();
+    assert!(shown_sender(&raw).contains("news@shop.example"), "{}", shown_sender(&raw));
+    let opened = ada.opens(&raw, &shown_sender(&raw));
+    assert_eq!((opened.offer, ada.known().book.contacts().filter(|(_, c)| c.key.is_some()).count()), (None, 0));
+    // The same mail without the trick teaches it.
+    assert_eq!(ada.opens(&honest, &shown_sender(&honest)).offer, Some(Offer::First));
+}
+
+/// Fields around a signed part do not change how the signed text is read.
+#[test]
+fn nothing_outside_changes_or_hides_a_signed_text() {
+    let (ada, ben) = friends("crypt-outside");
+    let mut letter = mail(ADA, BEN);
+    (letter.text_body, letter.html_body) = ("Pay 10 =\n000 to Ben\n".into(), None);
+    let raw = String::from_utf8(seal(&ada.order(&letter, true, false), &letter, NOW).unwrap().copies[0].bytes.clone()).unwrap();
+    let shown = |raw: &str| {
+        let opened = ben.opens(raw.as_bytes(), ADA);
+        assert!(matches!(bar_of(&opened).seal, Signed::Signed { .. }));
+        let view = view_of(&opened);
+        (view.text, view.html, view.attachments.len())
+    };
+    let honest = shown(&raw);
+    assert!(honest.0.contains("Pay 10 =") && honest.2 == 0, "{honest:?}");
+    for field in [
+        "Con tent-Transfer-Encoding: quoted-printable",
+        "\u{c}Content-Transfer-Encoding: quoted-printable",
+        "Con tent-Type: text/html",
+        "Con tent-Disposition: attachment; filename=a.txt",
+        "\u{c}Content-Disposition: attachment; filename=a.txt",
+        "X: =?utf-8?B?",
+        "X: \"",
+        "X\0: a\r\nCon\0tent-Type: text/html",
+    ] {
+        assert_eq!(shown(&format!("{field}\r\n{raw}")), honest, "{field:?}");
+    }
+}
+
+/// A draft or a mail of the Outbox that does not open is not edited: an empty window over it would replace it.
+#[test]
+fn a_draft_that_stays_closed_opens_no_window() {
+    let _words = crate::l10n::in_english();
+    let ada = Person::with_key("crypt-draft-ada", ADA);
+    let keep = crate::ui_crypt::Keep::Sealed(Box::new(ada.own()));
+    let draft = keep.bytes(crate::compose::draft_bytes(&mail(ADA, BEN), NOW), NOW).unwrap();
+    // The keyring has lost the key, or the person said no to it.
+    let lost = Person { dir: TempDir::new("crypt-draft-lost"), desk: Desk { ring: Arc::new(MemoryKeyring::new()), ..ada.desk.clone() }, from: ADA };
+    let shown = lost.opens(&draft, ADA).shown.unwrap();
+    for kind in [ComposeKind::Draft, ComposeKind::Again] {
+        let Hold::Closed(why) = hold(&shown, kind) else { panic!("{kind:?} opens over a message that is closed") };
+        assert!(!why.is_empty() && !why.contains("azmail-"), "{why}");
+    }
+    assert_eq!((hold(&shown, ComposeKind::New), hold(&shown, ComposeKind::Reply)), (Hold::Go, Hold::Go));
+    // Being opened, or only scrolled past: the window waits for the text.
+    for busy in [true, false] {
+        let shown = closed(&draft, busy).unwrap();
+        for kind in [ComposeKind::Draft, ComposeKind::Again, ComposeKind::Reply] {
+            assert_eq!(hold(&shown, kind), Hold::Open, "{kind:?} {busy}");
+        }
+    }
+    // With its key it opens, whole.
+    let opened = ada.opens(&draft, ADA);
+    assert_eq!(hold(opened.shown.as_ref().unwrap(), ComposeKind::Draft), Hold::Go);
+    assert!(view_of(&opened).text.contains(SECRET));
+    // A signed message that nobody encrypted, and a message of two texts of which only one could be quoted.
+    let (ben, letter) = (Person::with_key("crypt-draft-ben", BEN), mail(BEN, ADA));
+    let signed = seal(&ben.order(&letter, true, false), &letter, NOW).unwrap().copies[0].bytes.clone();
+    assert_eq!(hold(&ada.opens(&signed, BEN).shown.unwrap(), ComposeKind::Draft), Hold::Go);
+    let mixed = [&b"From: Ada <ada@example.org>\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/plain\r\n\r\nin front\r\n--m\r\n"[..], draft.split(|b| *b == b'\n').skip_while(|l| !l.starts_with(b"Content-Type")).collect::<Vec<_>>().join(&b'\n').as_slice(), b"\r\n--m--\r\n"].concat();
+    let mixed = ada.opens(&mixed, ADA).shown.unwrap();
+    assert!(mixed.parts.len() == 2, "{}", mixed.parts.len());
+    assert!(matches!(hold(&mixed, ComposeKind::Draft), Hold::Closed(_)));
 }

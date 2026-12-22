@@ -91,7 +91,10 @@ fn a_message_to_be_encrypted_is_on_the_disk_as_ciphertext_only() {
     let _words = crate::l10n::in_english();
     let dir = TempDir::new("window-crypt");
     let desk = desk(&dir);
-    crypt::work(&desk, "ada@example.org", &KeyWork::Create { user_id: String::from("Ada <ada@example.org>") }, NOW, &mut Nobody).0.map(|_| ()).unwrap();
+    crypt::work(&desk, "ada@example.org", &KeyWork::Create { user_id: String::from("Ada <ada@example.org>") }, NOW, &mut Nobody)
+        .0
+        .map(|_| ())
+        .unwrap();
     let own = crypt::load(&desk.root, "ada").own[0].cert.clone();
     let other = |id: &str| ENGINE.create(&NewKey { user_id: id.into(), created: NOW, expires: None }, &mut OsRng).unwrap().cert;
     let party = |address: &str, cert: Cert| Party { address: address.into(), cert: Some(cert) };
@@ -152,4 +155,19 @@ fn without_a_key_a_message_to_be_encrypted_is_not_written() {
     c.to = String::from("no address");
     assert!(matches!(run_outgoing(&job(&c, &desk, OutgoingStep::Send, ui_crypt::Keep::Nowhere, None)), OutgoingDone::Problem(_)));
     assert_sealed(&dir, 0);
+}
+
+#[test]
+fn encrypt_without_a_key_takes_the_clear_copy_away() {
+    let dir = TempDir::new("window-crypt-switched");
+    let desk = desk(&dir);
+    let recovery = Recovery::create(&desk.root, "ada", "test", 1);
+    let job = |keep| RecoveryJob { keep, recovery: recovery.clone(), fields: letter().fields(), attachments: Vec::new() };
+    let copies = || files(&dir.0).into_iter().filter(|(_, text)| text.contains(SECRET)).count();
+    write_copy(&job(ui_crypt::Keep::Plain));
+    assert_eq!(copies(), 1, "the copy of an ordinary message");
+    write_copy(&job(ui_crypt::Keep::Nowhere));
+    assert_eq!(copies(), 0, "it would be a draft after a crash, on the server too");
+    write_copy(&job(ui_crypt::Keep::Plain));
+    assert_eq!(copies(), 1, "Encrypt is off again");
 }

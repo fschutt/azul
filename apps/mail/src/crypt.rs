@@ -563,6 +563,8 @@ pub(crate) enum KeyWork {
     },
     /// The recovery file of an own key, with its code.
     Recovery(Fingerprint),
+    /// The person has saved that file: the page does not remind them any more.
+    Saved(Fingerprint),
     /// The own key expires at this time (`None`: never).
     Expiry(Fingerprint, Option<i64>),
     Revoke(Fingerprint),
@@ -597,6 +599,7 @@ pub(crate) enum KeyDone {
     },
     /// The file to save, and the code to show once.
     Recovery {
+        key: Fingerprint,
         file: String,
         code: SecretText,
     },
@@ -631,13 +634,13 @@ fn do_work(desk: &Desk, own_address: &str, work: &KeyWork, now: i64, fetch: &mut
         }
         KeyWork::Import { file, passphrase } => import(desk, own_address, file, passphrase.as_deref(), now),
         KeyWork::Recovery(fingerprint) => {
+            let made = desk.with_custody(|custody| recovery::make(&custody.open(fingerprint)?, &ENGINE, &mut OsRng))?;
+            Ok(KeyDone::Recovery { key: fingerprint.clone(), file: made.file, code: made.code })
+        }
+        KeyWork::Saved(fingerprint) => {
             let _one = one_writer();
-            let made = desk.with_custody(|custody| {
-                let made = recovery::make(&custody.open(fingerprint)?, &ENGINE, &mut OsRng)?;
-                custody.mark_saved(fingerprint)?;
-                Ok(made)
-            })?;
-            Ok(KeyDone::Recovery { file: made.file, code: made.code })
+            desk.with_custody(|custody| custody.mark_saved(fingerprint))?;
+            Ok(KeyDone::Nothing)
         }
         KeyWork::Expiry(fingerprint, expires) => {
             let _one = one_writer();

@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use azmail_crypt::{
-    display::{Bar, Lock, Remote, Seal as Signed},
+    display::{Bar, Lock, Quote, Remote, Seal as Signed},
     engine::{Cert, Validity},
     keybook::{Held, Offer},
     read::Closed,
@@ -187,14 +187,61 @@ pub(crate) fn may_fetch(open: &OpenMessage) -> bool {
     open.crypt.as_ref().is_none_or(|shown| shown.rules.remote == Remote::Usual)
 }
 
-/// Whether what the person wants with the open message has to wait until it is open. It is done then.
-pub(crate) fn waits(s: &mut MailApp, kind: ComposeKind) -> bool {
-    let busy = s.open.as_ref().and_then(|open| open.crypt.as_ref()).is_some_and(|shown| shown.busy && !shown.rules.keep_text);
-    if busy && kind != ComposeKind::New {
-        s.crypt.then = Some(kind);
-        return true;
+/// What happens when the person answers, forwards or edits the open message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Hold {
+    /// The window opens now.
+    Go,
+    /// The message has to be opened first.
+    Open,
+    /// It stays closed, and why. A draft or a mail of the Outbox that cannot be read must not open as an empty one:
+    /// saving or sending that would replace it, here and on the server.
+    Closed(String),
+}
+
+/// Whether the message window for `kind` opens over an encrypted message in this state.
+#[must_use]
+pub(crate) fn hold(shown: &crypt::Shown, kind: ComposeKind) -> Hold {
+    if kind == ComposeKind::New || shown.rules.keep_text {
+        return Hold::Go;
     }
-    false
+    // Being opened, or only scrolled past so far.
+    if shown.busy || (shown.bar.is_none() && shown.parts.is_empty()) {
+        return Hold::Open;
+    }
+    if !matches!(kind, ComposeKind::Draft | ComposeKind::Again) {
+        return Hold::Go;
+    }
+    match shown.bar.as_ref().map(|bar| &bar.lock) {
+        Some(Lock::Closed(why)) => Hold::Closed(closed_text(why)),
+        // Not the whole message, or not one text: what the window would show is less than what is there.
+        _ if shown.parts.is_empty() || shown.rules.quote == Quote::Nothing => Hold::Closed(error_text(&Error::Refused("draft-parts"))),
+        _ => Hold::Go,
+    }
+}
+
+/// Whether the message window for `kind` does not open now: the open message is opened first and the window comes with
+/// its text, or it stays closed and the notice says why.
+pub(crate) fn waits(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, kind: ComposeKind) -> bool {
+    let Some(shown) = s.open.as_ref().and_then(|open| open.crypt.as_ref()) else {
+        return false;
+    };
+    let busy = shown.busy;
+    match hold(shown, kind) {
+        Hold::Go => false,
+        Hold::Open => {
+            if !busy {
+                open_message(s, info, app.clone());
+            }
+            s.crypt.then = Some(kind);
+            true
+        }
+        Hold::Closed(why) => {
+            println!("AZMAIL_CRYPT_NOT_OPENED {}", kind.name());
+            s.notice = why;
+            true
+        }
+    }
 }
 
 /// How serious a line of the bar is.
@@ -214,14 +261,17 @@ pub(crate) struct Line {
     pub(crate) tone: Tone,
 }
 
-/// The words of the bar, in the order they are shown: encryption, then the signature, then what warns.
+/// The words of the bar, in the order they are shown: encryption, then the signature, then what warns. Green is only what
+/// the person confirmed: a signature by a key whose fingerprint they compared, or by their own. The first key that
+/// comes with a mail may be a stranger's who writes somebody else's address.
 #[must_use]
 pub(crate) fn lines(bar: &Bar) -> Vec<Line> {
     let line = |icon, text, tone| Line { icon, text, tone };
     let mut out = Vec::new();
     match &bar.lock {
         Lock::None => {}
-        Lock::Encrypted => out.push(line("lock", t("azmail-crypt-encrypted"), Tone::Good)),
+        // No green: a stranger can encrypt to anybody.
+        Lock::Encrypted => out.push(line("lock", t("azmail-crypt-encrypted"), Tone::Plain)),
         Lock::Partly => out.push(line("lock_open", t("azmail-crypt-partly-encrypted"), Tone::Warning)),
         Lock::Closed(why) => out.push(line("lock", closed_text(why), Tone::Danger)),
     }
@@ -229,7 +279,7 @@ pub(crate) fn lines(bar: &Bar) -> Vec<Line> {
     match &bar.seal {
         Signed::None => {}
         Signed::Signed { address, verified: true } => out.push(line("verified", named("azmail-crypt-signed-verified", address), Tone::Good)),
-        Signed::Signed { address, verified: false } => out.push(line("draw", named("azmail-crypt-signed", address), Tone::Good)),
+        Signed::Signed { address, verified: false } => out.push(line("draw", named("azmail-crypt-signed", address), Tone::Plain)),
         Signed::KeyChanged { address, .. } => out.push(line("key", named("azmail-crypt-key-changed", address), Tone::Warning)),
         Signed::Other { address } => out.push(line("person_alert", named("azmail-crypt-signed-by-other", address), Tone::Warning)),
         Signed::NotValid => out.push(line("gpp_bad", t("azmail-crypt-not-valid"), Tone::Danger)),
@@ -265,6 +315,7 @@ pub(crate) fn error_text(error: &Error) -> String {
         Error::Refused("no-integrity" | "weak-cipher") => t("azmail-crypt-not-safe"),
         Error::Refused("key-too-weak" | "key-not-usable" | "no-self-signature") => t("azmail-crypt-key-not-usable"),
         Error::Refused("user-id") => t("azmail-crypt-key-other-address"),
+        Error::Refused("own-key-incomplete") => t("azmail-crypt-own-incomplete"),
         Error::Refused("key-book-version" | "own-keys-version" | "own-key-version") => t("azmail-crypt-newer-files"),
         Error::Keyring(_) | Error::Refused("keyring-lost-the-entry") => t("azmail-crypt-no-keyring"),
         other => t_args("azmail-crypt-error", &[("why", Arg::from(other.code()))]),
@@ -525,14 +576,36 @@ pub(crate) fn take_changed(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAn
 
 // ==== File > Info > Encryption ====
 
+/// A recovery file that was just made, on the screen until the person leaves it.
+struct NewRecovery {
+    key: Fingerprint,
+    file: String,
+    code: SecretText,
+    /// It was handed to a phone's share sheet, which does not say whether the person kept it.
+    shared: bool,
+}
+
+impl NewRecovery {
+    /// The key that has a recovery file now, when this answer of saving proves it: a dialog that was cancelled does not,
+    /// and a share sheet that came up does not either.
+    fn saved(&mut self, answer: bool, sheet: bool) -> Option<Fingerprint> {
+        self.shared |= answer && sheet;
+        (answer && !sheet).then(|| self.key.clone())
+    }
+
+    /// The person is done with it: with a share sheet their word is all there is.
+    fn done(self) -> Option<Fingerprint> {
+        self.shared.then_some(self.key)
+    }
+}
+
 /// The page's state.
 #[derive(Default)]
 pub(crate) struct Page {
     pub(crate) account: String,
     pub(crate) busy: bool,
     pub(crate) notice: String,
-    /// A recovery file that was just made: the file, and the code that is shown until the person leaves it.
-    recovery: Option<(String, SecretText)>,
+    recovery: Option<NewRecovery>,
     /// The key file that is being imported.
     importing: Option<Vec<u8>>,
     /// A key file that needs its passphrase, and what is typed.
@@ -742,7 +815,7 @@ pub(crate) fn page(s: &MailApp, app: &RefAny) -> Dom {
     if !state.notice.is_empty() {
         children.push(note(&state.notice));
     }
-    if let Some((_, code)) = &state.recovery {
+    if let Some(NewRecovery { code, .. }) = &state.recovery {
         children.push(
             block(ids::CRYPT_RECOVERY)
                 .with_child(line(&t("azmail-crypt-code-title"), "font-weight: 700;"))
@@ -853,15 +926,21 @@ fn run_act(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny, act: Act) {
         }
         Act::Recovery(fpr) => KeyWork::Recovery(fpr),
         Act::SaveRecovery => {
-            if let Some((file, _)) = &s.crypt.page.recovery {
-                let bytes = file.clone().into_bytes();
-                save(s, info, "azmail-recovery.asc", bytes);
-            }
-            return;
+            let Some(bytes) = s.crypt.page.recovery.as_ref().map(|made| made.file.clone().into_bytes()) else {
+                return;
+            };
+            let answer = save(s, info, "azmail-recovery.asc", bytes);
+            let sheet = s.can_share;
+            let Some(key) = s.crypt.page.recovery.as_mut().and_then(|made| made.saved(answer, sheet)) else {
+                return;
+            };
+            KeyWork::Saved(key)
         }
         Act::RecoveryDone => {
-            s.crypt.page.recovery = None;
-            return;
+            let Some(key) = s.crypt.page.recovery.take().and_then(NewRecovery::done) else {
+                return;
+            };
+            KeyWork::Saved(key)
         }
         Act::SavePublic(fpr) => {
             let account = s.crypt.page.account.clone();
@@ -903,12 +982,13 @@ fn start_work(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, work: KeyWo
     spawn_io(info, app, IoJob::Crypt { desk: desk(s, &account_id), job: Job::Keys { address, work } });
 }
 
-/// Saves a file where the person says, or offers it to the phone's share sheet.
-fn save(s: &mut MailApp, info: &mut CallbackInfo, name: &str, bytes: Vec<u8>) {
+/// Saves a file where the person says, or offers it to the phone's share sheet. Whether it was saved, or the sheet is up.
+fn save(s: &mut MailApp, info: &mut CallbackInfo, name: &str, bytes: Vec<u8>) -> bool {
     let saved =
         if s.can_share { crate::ui_share::share_file(s, info, name, bytes) } else { FileDialog::save_bytes(name, "application/pgp-keys", bytes) };
     s.crypt.page.notice =
         if saved { t_args("azmail-notice-attachment-saved", &[("name", Arg::from(name))]) } else { t("azmail-notice-attachment-not-saved") };
+    saved
 }
 
 /// A key file was picked.
@@ -938,7 +1018,9 @@ fn finished(s: &mut MailApp, account_id: &str, done: Result<KeyDone, Error>) {
     println!("AZMAIL_CRYPT_KEYS {account_id} {}", done.as_ref().map_or_else(Error::code, |_| "ok"));
     let counted = |key: &str, count: usize| t_args(key, &[("count", Arg::from(count))]);
     let notice = match &done {
-        Ok(KeyDone::Nothing | KeyDone::Recovery { .. }) => String::new(),
+        // What the page said meanwhile (a file was saved) stays.
+        Ok(KeyDone::Nothing) => s.crypt.page.notice.clone(),
+        Ok(KeyDone::Recovery { .. }) => String::new(),
         Ok(KeyDone::Imported { own, contacts }) => counted("azmail-crypt-imported", own + contacts),
         Ok(KeyDone::Found { found, asked }) => t_args("azmail-crypt-found", &[("found", Arg::from(*found)), ("asked", Arg::from(*asked))]),
         Err(why) => error_text(why),
@@ -956,8 +1038,8 @@ fn finished(s: &mut MailApp, account_id: &str, done: Result<KeyDone, Error>) {
     if matches!(done, Err(Error::WrongPassphrase)) {
         s.crypt.page.locked = file.map(|file| (file, Secret::new(String::new())));
     }
-    if let Ok(KeyDone::Recovery { file, code }) = done {
-        s.crypt.page.recovery = Some((file, code));
+    if let Ok(KeyDone::Recovery { key, file, code }) = done {
+        s.crypt.page.recovery = Some(NewRecovery { key, file, code, shared: false });
     }
 }
 

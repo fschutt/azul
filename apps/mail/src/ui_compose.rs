@@ -413,8 +413,8 @@ fn target_of(data: &mut RefAny) -> Option<(RefAny, u64)> {
 /// in the reading pane) from the account shown - or, without an account, from this computer
 /// (Local Folders, the From line typed): writing never needs an account.
 pub(crate) fn open_compose(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny, kind: ComposeKind) {
-    // An encrypted message that is being opened: the window comes when its text is there.
-    if ui_crypt::waits(s, kind) {
+    // An encrypted message that is being opened: the window comes when its text is there. One that stays closed: no window.
+    if ui_crypt::waits(s, info, &app, kind) {
         return;
     }
     open_compose_from(s, info, app, kind, None);
@@ -717,6 +717,11 @@ extern "C" fn recovery_thread(mut init: RefAny, _sender: ThreadSender, _receiver
     else {
         return;
     };
+    write_copy(&job);
+}
+
+/// Writes the copy a crash leaves (blocking).
+fn write_copy(job: &RecoveryJob) {
     // A file that is gone by now is left out: the text is what must not be lost.
     let attachments = job
         .attachments
@@ -730,6 +735,8 @@ extern "C" fn recovery_thread(mut init: RefAny, _sender: ThreadSender, _receiver
         Ok(bytes) => bytes,
         Err(why) => {
             eprintln!("[azmail] no copy is kept of an encrypted message being written: {why}");
+            // Nor the one from before Encrypt was switched on: after a crash it would become a draft, on the server too.
+            job.recovery.clear();
             return;
         }
     };
@@ -1861,6 +1868,9 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                 c.edited = true;
                 // What was answered about sending it unencrypted was about the other setting.
                 c.send_accepted.retain(|doubt| matches!(doubt, SendDoubt::NoSubject | SendDoubt::NoAttachment));
+                if matches!(keep_of(s, at), ui_crypt::Keep::Nowhere) {
+                    s.composes[at].recovery.clear();
+                }
                 Update::RefreshDom
             }
             ComposeAction::FindKeys => {

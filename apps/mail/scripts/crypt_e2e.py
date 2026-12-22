@@ -117,7 +117,7 @@ class CryptRun(azmail_e2e.SampleRun):
         if self.shows(SUBJECT):
             raise Failure('the subject shows before the message is opened')
         self.open_first(ORIGINAL)
-        for want in ('Encrypted', 'Signed by ben@example.org', SUBJECT):
+        for want in ('Encrypted', 'Signed. Key of ben@example.org not verified', SUBJECT):
             self.check(f'the opened message shows {want!r}', self.shows(want))
         self.shot('1-opened')
         window = self.compose('Reply', 'reply')

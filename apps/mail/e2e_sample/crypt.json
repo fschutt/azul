@@ -85,7 +85,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Signed by ben@example.org"
+        "text": "Signed. Key of ben@example.org not verified"
       },
       {
         "op": "assert_response",
@@ -137,7 +137,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Signed by ben@example.org"
+        "text": "Signed. Key of ben@example.org not verified"
       },
       {
         "op": "assert_response",
@@ -185,7 +185,7 @@
       },
       {
         "op": "assert_dom",
-        "not_contains": "Signed by"
+        "not_contains": "Signed. Key of"
       },
       {
         "op": "print",
@@ -225,7 +225,7 @@
       },
       {
         "op": "assert_dom",
-        "not_contains": "Signed by"
+        "not_contains": "Signed. Key of"
       },
       {
         "op": "click",
@@ -258,7 +258,7 @@
       },
       {
         "op": "assert_dom",
-        "not_contains": "Signed by"
+        "not_contains": "Signed. Key of"
       },
       {
         "op": "print",

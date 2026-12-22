@@ -30,7 +30,7 @@ fn every_state_has_its_own_words_and_a_bad_one_never_looks_good() {
     let ada = || String::from("ada@example.org");
     let seals = [
         (Signed::Signed { address: ada(), verified: true }, Tone::Good),
-        (Signed::Signed { address: ada(), verified: false }, Tone::Good),
+        (Signed::Signed { address: ada(), verified: false }, Tone::Plain),
         (Signed::KeyChanged { address: ada(), key: cert("x@example.org").fingerprint }, Tone::Warning),
         (Signed::Other { address: ada() }, Tone::Warning),
         (Signed::NotValid, Tone::Danger),
@@ -47,7 +47,7 @@ fn every_state_has_its_own_words_and_a_bad_one_never_looks_good() {
         texts.push(lines[0].text.clone());
     }
     let locks = [
-        (Lock::Encrypted, Tone::Good),
+        (Lock::Encrypted, Tone::Plain),
         (Lock::Partly, Tone::Warning),
         (Lock::Closed(Closed::NoKey(Vec::new())), Tone::Danger),
         (Lock::Closed(Closed::Error(Error::Damaged)), Tone::Danger),
@@ -69,7 +69,7 @@ fn every_state_has_its_own_words_and_a_bad_one_never_looks_good() {
 fn what_is_only_partly_signed_or_names_another_sender_is_said_as_well() {
     let _words = crate::l10n::in_english();
     let both = Bar { partly_signed: true, other_sender: true, ..bar(Lock::Encrypted, Signed::Weak) };
-    assert_eq!(lines(&both).iter().map(|l| l.tone).collect::<Vec<_>>(), [Tone::Good, Tone::Warning, Tone::Warning, Tone::Danger]);
+    assert_eq!(lines(&both).iter().map(|l| l.tone).collect::<Vec<_>>(), [Tone::Plain, Tone::Warning, Tone::Warning, Tone::Danger]);
 }
 
 #[test]
@@ -166,4 +166,31 @@ fn a_changed_key_is_asked_about_and_no_other_answer_passes_it() {
     assert_eq!(bench.decide("ben@example.net", "", &BOTH, &everything), Err(SendDoubt::KeyChanged));
     bench.known.book.take_changed("ben@example.net");
     assert_eq!(bench.decide("ben@example.net", "", &BOTH, &[]), Ok(Some((true, true))));
+}
+
+/// The words of a key nobody compared say so, in both languages.
+#[test]
+fn a_key_that_was_not_verified_is_named_as_that() {
+    let seal = Signed::Signed { address: "ada@example.org".into(), verified: false };
+    let (en, de) = (include_str!("../resources/en.ftl"), include_str!("../resources/de.ftl"));
+    let text = |catalog: &str| catalog.lines().find_map(|l| l.strip_prefix("azmail-crypt-signed = ").map(str::to_string)).unwrap();
+    assert!(text(en).contains("not verified") && text(de).contains("nicht geprüft"));
+    let _words = crate::l10n::in_english();
+    assert_eq!(lines(&bar(Lock::None, seal))[0].text, "Signed. Key of ada@example.org not verified");
+}
+
+/// The page says "No recovery file" until the file is really somewhere.
+#[test]
+fn only_a_saved_recovery_file_ends_the_reminder() {
+    let made = || NewRecovery { key: cert("ada@example.org").fingerprint, file: String::new(), code: SecretText::new(String::new()), shared: false };
+    let mut cancelled = made();
+    assert_eq!(cancelled.saved(false, false), None);
+    assert_eq!(cancelled.done(), None, "Code Noted after a cancelled dialog");
+    let mut saved = made();
+    assert_eq!(saved.saved(true, false), Some(saved.key.clone()));
+    // A phone's share sheet came up: whether the file was kept only the person knows.
+    let (mut shared, mut refused) = (made(), made());
+    assert_eq!((shared.saved(true, true), refused.saved(false, true)), (None, None));
+    let key = shared.key.clone();
+    assert_eq!((shared.done(), refused.done()), (Some(key), None));
 }
