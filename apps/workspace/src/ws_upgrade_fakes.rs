@@ -208,7 +208,7 @@ impl State {
             }
             "rollback" => {
                 if self.trouble == Trouble::RollbackFails {
-                    return failed(32, "AZ-ERROR=no-old-program\n");
+                    return failed(33, "AZ-ERROR=backup-count\n");
                 }
                 if let Some(file) = &mut self.marker {
                     file.rollback = true;

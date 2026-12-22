@@ -56,6 +56,8 @@ struct State {
     place: String,
     /// The old release has lost the second DKIM key (somebody changed it).
     old_lost_key: bool,
+    /// The old release does not answer the questions for its domains and keys.
+    old_says_nothing: bool,
     /// How full the disk is, in percent (0: 20).
     disk: u8,
     /// The next this many health looks find the server not ready.
@@ -124,6 +126,9 @@ impl State {
         let mut text = format!("SERVICE=active\nREADY=200\nVERSION=stalwart {version}\nDISK_PCT={disk}\nCERT_SELF=1\nCERT_FRESH=1\n");
         for port in [25, 587, 465, 993, 80, 443] {
             text.push_str(&format!("LISTEN=[::]:{port} users:((\"stalwart\",pid=1,fd=9))\n"));
+        }
+        if self.old_says_nothing && self.link == OLD {
+            return text;
         }
         text.push_str("DOMAIN={\"name\":\"example.org\",\"id\":\"b\"}\n");
         text.push_str(&format!("DKIM={RSA_LINE}\n"));
@@ -210,7 +215,7 @@ impl State {
             }
             "rollback" => {
                 if self.rollback_fails {
-                    return failed(32, "AZ-ERROR=no-old-program\n");
+                    return failed(33, "AZ-ERROR=backup-count\n");
                 }
                 if let Some(file) = &mut self.marker {
                     file.rollback = true;
@@ -543,9 +548,9 @@ fn a_rollback_that_fails_leaves_the_marker_and_keeps_port_25_closed() {
         s.rollback_fails = true;
     });
     let finish = run_upgrade(&server).0.unwrap();
-    let Finish::RollbackFailed { why, rollback, backup } = &finish else { panic!("{finish:?}") };
+    let Finish::RollbackFailed { why, rollback, backup, touched: true } = &finish else { panic!("{finish:?}") };
     assert_eq!(why.key, "azworkspace-upgrade-differs-service");
-    assert_eq!(rollback.key, "azworkspace-upgrade-no-old-program");
+    assert_eq!(rollback.key, "azworkspace-upgrade-backup-count");
     assert_eq!(backup, "/var/backups/azlin/v1.2.0-v2.0.1");
     assert!(!finish.server_runs());
     assert!(!server.read(|s| s.port25_open));
@@ -670,6 +675,39 @@ fn a_step_that_could_not_begin_takes_nothing_back() {
         assert_eq!(go_back(&server).0.unwrap_err().key, key);
         assert!(matches!(go_back(&server).0.unwrap(), Finish::RolledBack { .. }));
     }
+}
+
+#[test]
+fn a_way_back_that_was_refused_says_what_to_put_right_and_works_after_that() {
+    for (code, error, key) in [
+        (39, "AZ-ERROR=no-room:900:100\n", "azworkspace-upgrade-space"),
+        (38, "AZ-ERROR=place:/var/lib/stalwart\n", "azworkspace-upgrade-place"),
+        (35, "AZ-ERROR=no-copy:/x\n", "azworkspace-upgrade-no-copy"),
+        (32, "AZ-ERROR=no-old-program\n", "azworkspace-upgrade-no-old-program"),
+    ] {
+        let server = Server::healthy().with(|s| {
+            s.new_loses_key = true;
+            s.fail_at = Some(("rollback", code, error));
+        });
+        let finish = run_upgrade(&server).0.unwrap();
+        let Finish::RollbackFailed { rollback, touched: false, .. } = &finish else { panic!("{finish:?}") };
+        assert_eq!((rollback.key.as_str(), finish.lines()[0].key.as_str()), (key, "azworkspace-upgrade-rollback-refused"));
+        assert!(marker_of(&server).is_some() && !server.read(|s| s.port25_open));
+        assert!(matches!(go_back(&server).0.unwrap(), Finish::RolledBack { .. }));
+    }
+    // the same code of another step is a failure of that step
+    let server = Server::healthy().with(|s| s.fail_at = Some(("backup", 38, "AZ-ERROR=place:/var/lib/stalwart\n")));
+    assert!(matches!(run_upgrade(&server).0.unwrap(), Finish::RolledBack { .. }));
+}
+
+#[test]
+fn an_old_server_that_does_not_name_its_domains_does_not_make_an_empty_baseline() {
+    let server = Server::healthy().with(|s| s.lose_at = Some("download"));
+    run_upgrade(&server).0.unwrap_err();
+    // the old server is in use again; the question for its domains is not answered, and the new one has lost a key
+    server.with_state(|s| (s.running, s.old_says_nothing, s.new_loses_key) = (true, true, true));
+    let Finish::RolledBack { why, .. } = resume_upgrade(&server).0.unwrap() else { panic!("the loss is seen") };
+    assert_eq!(why.key, "azworkspace-upgrade-differs-key");
 }
 
 #[test]

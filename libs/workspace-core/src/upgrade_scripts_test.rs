@@ -57,11 +57,15 @@ impl Bed {
         );
         // a disk without room, when the file `full` is there
         program(&bed.at("bin/df"), &format!("#!/bin/sh\nif [ -e '{at}/full' ]; then echo head; echo 'disk 1000 990 10 99% /'; else exec /bin/df \"$@\"; fi\n"));
-        // `breaks` names the call that breaks off: `cp 2` is the second copy, after its first file
+        // a disk of its own for the folder that `mounted` names
+        program(&bed.at("bin/stat"), &format!("#!/bin/sh\nif [ \"$1 $2\" = '-c %d' ] && [ \"$3\" = \"$(cat '{at}/mounted' 2>/dev/null)\" ]; then echo 99; else exec /usr/bin/stat \"$@\"; fi\n"));
+        // the server answers while it runs
+        program(&bed.at("bin/curl"), &format!("#!/bin/sh\nif [ \"$(cat '{at}/service')\" = active ]; then printf 200; else printf 000; exit 7; fi\n"));
+        // `breaks` names the call that breaks off: `cp 2` is the second copy, after its first file; `after mv 2` ends when that is done
         for name in ["cp", "mv"] {
             program(
                 &bed.at("bin").join(name),
-                &format!("#!/bin/sh\nN=$(($(cat '{at}/n-{name}' 2>/dev/null || echo 0) + 1)); echo $N > '{at}/n-{name}'\nif [ \"$(cat '{at}/breaks' 2>/dev/null)\" = \"{name} $N\" ]; then\n  rm -f '{at}/breaks'\n  if [ {name} = cp ]; then for T; do :; done; mkdir -p \"$T/data\"; echo half > \"$T/data/a\"; fi\n  kill -9 $PPID; exit 1\nfi\nexec /bin/{name} \"$@\"\n"),
+                &format!("#!/bin/sh\nN=$(($(cat '{at}/n-{name}' 2>/dev/null || echo 0) + 1)); echo $N > '{at}/n-{name}'\nif [ \"$(cat '{at}/breaks' 2>/dev/null)\" = \"{name} $N\" ]; then\n  rm -f '{at}/breaks'\n  if [ {name} = cp ]; then for T; do :; done; mkdir -p \"$T/data\"; echo half > \"$T/data/a\"; fi\n  kill -9 $PPID; exit 1\nfi\nif [ \"$(cat '{at}/breaks' 2>/dev/null)\" = \"after {name} $N\" ]; then\n  rm -f '{at}/breaks'; /bin/{name} \"$@\"; kill -9 $PPID; exit 1\nfi\nexec /bin/{name} \"$@\"\n"),
             );
         }
         bed
@@ -253,7 +257,9 @@ fn going_back_puts_the_copy_in_place_and_keeps_the_data_of_the_failed_try() {
 #[test]
 fn a_way_back_that_breaks_off_anywhere_is_finished_by_the_next_press() {
     // the marker does not say that the new server ran, but its program is in place, and it changed the data
-    for broken in ["cp 1", "cp 2", "cp 3", "mv 1", "mv 2", "mv 3", "mv 4", "mv 5", "mv 6"] {
+    let before = ["cp 1", "cp 2", "cp 3", "mv 1", "mv 2", "mv 3", "mv 4", "mv 5", "mv 6"].map(str::to_string);
+    let after = before.clone().map(|call| format!("after {call}"));
+    for broken in before.iter().chain(&after) {
         let bed = Bed::copied();
         bed.link(NEW);
         bed.marker("backed-up", &format!("BACKUP={}\n", bed.at("backups").join(OLD).display()));
@@ -274,6 +280,10 @@ fn a_way_back_that_breaks_off_anywhere_is_finished_by_the_next_press() {
         assert_eq!(bed.starts().last().unwrap(), &format!("start {OLD} oldoldold"), "{broken}");
         assert_eq!(fs::read_to_string(bed.at("backups").join(format!("failed-{NEW}-{STARTED}/var-lib-stalwart/data/a"))).unwrap(), "new", "{broken}: the data of the failed try is kept");
         assert!(!bed.at("lib.azlin-partial").exists() && !bed.at("etc.azlin-partial").exists(), "{broken}");
+        // the answer of the second press was lost as well, and mail came in: a third press puts nothing back over it
+        fs::write(bed.at("lib/data/d"), "later").unwrap();
+        bed.ok(&rollback("0"));
+        assert_eq!(bed.mail(), "a=old b=old c=old d=later", "{broken}");
     }
 }
 
@@ -340,10 +350,44 @@ fn a_way_back_that_cannot_work_is_refused_before_anything_is_touched() {
     symlink(bed.at("lib"), bed.at("backups").join(OLD).join("var-lib-stalwart")).unwrap();
     assert_eq!(bed.run(&rollback("1")).code, 35);
     untouched(&bed, "a copy that is a link");
+    // a disk was mounted on the folder of the mail: it cannot be renamed
+    let bed = ready();
+    fs::write(bed.at("mounted"), bed.at("lib").display().to_string()).unwrap();
+    let ran = bed.run(&rollback("1"));
+    assert!(ran.code == 38 && ran.said.contains("AZ-ERROR=place:"), "{}", ran.said);
+    untouched(&bed, "a disk of its own");
     let bed = ready();
     fs::rename(bed.at("opt/releases").join(OLD), bed.at("gone")).unwrap();
     assert!(bed.run(&rollback("0")).said.contains("AZ-ERROR=no-old-program"));
     untouched(&bed, "no old program");
+}
+
+#[test]
+fn a_copy_that_was_deleted_after_it_was_put_back_is_not_missed() {
+    let bed = Bed::copied();
+    bed.link(NEW);
+    bed.marker("started", &bed.backup_line());
+    bed.ok(&rollback("1"));
+    // the answer was lost; the user sees the old server run and makes room
+    fs::remove_dir_all(bed.at("backups").join(OLD)).unwrap();
+    fs::write(bed.at("lib/data/d"), "later").unwrap();
+    bed.ok(&rollback("1"));
+    assert_eq!((bed.linked(), bed.mail()), (OLD.to_string(), "a=old b=old c=old d=later".to_string()));
+}
+
+#[test]
+fn the_baseline_is_written_again_in_one_step_whatever_is_in_it() {
+    let bed = Bed::new();
+    bed.marker("held", "");
+    let odd = Baseline { version: "1|2&3\\4\"'5".to_string(), domains: vec!["example.org".to_string()], ..Baseline::default() };
+    let line = baseline_again(&serde_json::to_string(&odd).unwrap());
+    assert_eq!(line.lines().count(), 1, "nothing can break off in between: {line}");
+    bed.ok(&Upgrade::script(STOP, &[("BASELINE_AGAIN", &line)]));
+    let text = bed.marker_text();
+    assert_eq!(text.lines().filter(|l| l.starts_with("BASELINE=")).count(), 1, "{text}");
+    let shown: String = text.lines().map(|l| format!("M_{l}\n")).collect();
+    let marker = parse_marker(&shown, &Limits::default()).unwrap().unwrap();
+    assert_eq!((marker.baseline, marker.stage), (odd, Stage::Stopped));
 }
 
 #[test]
@@ -380,4 +424,20 @@ fn a_way_back_that_an_older_app_left_half_done_is_finished() {
     bed.ok(&rollback("1"));
     assert_eq!((bed.linked(), bed.mail()), (OLD.to_string(), "a=old b=old c=old".to_string()));
     assert_eq!(fs::read_to_string(kept.join("var-lib-stalwart/data/a")).unwrap(), "new", "the data of the failed try is still there");
+}
+
+#[test]
+fn a_way_back_that_an_older_app_had_finished_is_not_done_again() {
+    // the older app called its way back failed, although the old server ran: the marker stayed, and mail came in for days
+    let bed = Bed::copied();
+    let kept = bed.at("backups").join(format!("failed-{NEW}-{STARTED}"));
+    fs::create_dir_all(kept.join("var-lib-stalwart/data")).unwrap();
+    fs::write(kept.join(".moved"), "").unwrap();
+    bed.service("active");
+    fs::write(bed.at("lib/data/d"), "later").unwrap();
+    bed.marker("started", &format!("{}ROLLBACK=1\n", bed.backup_line()));
+    for press in 1..=2 {
+        bed.ok(&rollback("1"));
+        assert_eq!((bed.linked(), bed.mail()), (OLD.to_string(), "a=old b=old c=old d=later".to_string()), "press {press}");
+    }
 }

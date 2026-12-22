@@ -299,8 +299,9 @@ pub enum Finish {
     /// with the data of the failed try (empty when the data was not touched).
     RolledBack { why: Words, back_at: String, kept: String, differences: Vec<Words> },
     /// Something failed, and the rollback did not work either. Port 25 stays closed. The marker is
-    /// on the server, and the backup is where `backup` says (empty when there was none yet).
-    RollbackFailed { why: Words, rollback: Words, backup: String },
+    /// on the server, and the backup is where `backup` says (empty when there was none yet). Not `touched`: the way back was refused
+    /// before it changed anything (no room, no copy, no old program), and works when that is put right.
+    RollbackFailed { why: Words, rollback: Words, backup: String, touched: bool },
     /// The new version had run before this press, and now it does not. Nothing was put back: mail may have come in since the copy.
     /// The marker stays, and the user continues or goes back.
     Undecided { why: Words, backup: String },
@@ -330,8 +331,8 @@ impl Finish {
                     out.push(Words::new("azworkspace-upgrade-backup-kept").arg("backup", backup));
                 }
             }
-            Finish::RollbackFailed { backup, .. } => {
-                out.push(Words::new("azworkspace-upgrade-rollback-failed"));
+            Finish::RollbackFailed { backup, touched, .. } => {
+                out.push(Words::new(if *touched { "azworkspace-upgrade-rollback-failed" } else { "azworkspace-upgrade-rollback-refused" }));
                 if !backup.is_empty() {
                     out.push(Words::new("azworkspace-upgrade-backup-kept").arg("backup", backup));
                 }
@@ -368,6 +369,8 @@ pub struct Upgrade<'a> {
 enum Fail {
     /// A script or the health said no: roll back.
     No(Words),
+    /// The way back was refused before it touched anything.
+    Refused(Words),
     /// The connection broke: nothing can be done from here, the marker is on the server.
     Lost(Words),
 }
@@ -503,11 +506,17 @@ hold_again() {
   # firewalld forgets the closed port when the computer starts again
   if [ "$($SUDO sed -n 's/^HELD=//p' "$STATE" 2>/dev/null | head -1)" = firewalld ]; then $SUDO firewall-cmd --remove-port=25/tcp >/dev/null 2>&1 || true; fi
 }
+is_put() { $SUDO grep -q "^PUT=$1\$" "$STATE"; }
 put_back() {
   # put_back <copy> <folder> <name>: the copy takes the place of the folder by two renames, so a run that breaks off leaves the one or
   # the other whole. The folder of the failed try waits beside it, and a second run goes on where the first one stopped
   ASIDE="$2.failed-$STARTED"
-  if $SUDO grep -q "^PUT=$3\$" "$STATE" || { $SUDO test -e "$ASIDE" && $SUDO test -d "$2"; }; then return 0; fi
+  if is_put "$3"; then return 0; fi
+  if $SUDO test -e "$ASIDE" && $SUDO test -d "$2"; then
+    # it broke off between the second rename and the line that says so; the line has to be there before the folder is moved away
+    printf 'PUT=%s\n' "$3" | $SUDO tee -a "$STATE" >/dev/null
+    return 0
+  fi
   $SUDO rm -rf "$2.azlin-partial"
   $SUDO cp -a "$1" "$2.azlin-partial"
   if [ "$($SUDO find "$1" | wc -l)" != "$($SUDO find "$2.azlin-partial" | wc -l)" ]; then echo 'AZ-ERROR=backup-count' >&2; exit 33; fi
@@ -612,7 +621,10 @@ FROM=@@FROM@@
 TO=@@TO@@
 RESTORE=@@RESTORE@@
 B=@@ROOT@@/$FROM
-@@LOCK@@@@LOOKS@@@@HELPERS@@if ! $SUDO test -f "$STATE"; then echo 'AZ-ERROR=no-marker' >&2; exit 37; fi
+@@LOCK@@@@LOOKS@@@@HELPERS@@old_answers() {
+  ! is_down && [ "$(curl -s -o /dev/null --max-time 10 -w '%{http_code}' http://127.0.0.1:8080/healthz/ready 2>/dev/null || true)" = 200 ]
+}
+if ! $SUDO test -f "$STATE"; then echo 'AZ-ERROR=no-marker' >&2; exit 37; fi
 STARTED=$($SUDO sed -n 's/^STARTED=//p' "$STATE" | head -1)
 FAILED=@@ROOT@@/failed-$TO-$STARTED
 # everything that can be refused is refused here, before the marker, the server or a file is touched
@@ -624,19 +636,26 @@ if [ ! -d "$OLD" ]; then echo 'AZ-ERROR=no-old-program' >&2; exit 32; fi
 D=$($SUDO sed -n 's/^RESTORE=//p' "$STATE" | head -1)
 if [ -n "$D" ]; then
   RESTORE="$D"
+elif $SUDO grep -q '^ROLLBACK=1' "$STATE" && $SUDO test -f "$FAILED/.moved" && [ "$(readlink /opt/stalwart/bin 2>/dev/null || true)" = "$OLD" ] && old_answers; then
+  # an app of before had finished its way back and did not say so: the old server is in use, with the data that was put back
+  RESTORE=0
 elif [ "$(readlink /opt/stalwart/bin 2>/dev/null || true)" = "/opt/stalwart/releases/$TO" ] && $SUDO grep -q '^BACKUP=' "$STATE"; then
   RESTORE=1
 fi
 if [ "$RESTORE" = 1 ]; then
-  for d in "$B/var-lib-stalwart" "$B/var-lib-stalwart/data" "$B/etc-stalwart"; do
-    if ! $SUDO test -d "$d" || $SUDO test -L "$d"; then echo "AZ-ERROR=no-copy:$B" >&2; exit 35; fi
+  # a folder that is in its place already needs no copy any more
+  NEEDED=''
+  if ! is_put var-lib-stalwart; then NEEDED='var-lib-stalwart var-lib-stalwart/data'; fi
+  if ! is_put etc-stalwart; then NEEDED="$NEEDED etc-stalwart"; fi
+  for d in $NEEDED; do
+    if ! $SUDO test -d "$B/$d" || $SUDO test -L "$B/$d"; then echo "AZ-ERROR=no-copy:$B" >&2; exit 35; fi
   done
   for d in /var/lib/stalwart /etc/stalwart; do
     if $SUDO test -L "$d" || { $SUDO test -d "$d" && [ "$($SUDO stat -c %d "$d")" != "$($SUDO stat -c %d "$(dirname "$d")")" ]; }; then echo "AZ-ERROR=place:$d" >&2; exit 38; fi
   done
   # an unfinished copy of an earlier run goes first: it may be what fills the disk
   $SUDO rm -rf /var/lib/stalwart.azlin-partial /etc/stalwart.azlin-partial
-  if ! $SUDO grep -q '^PUT=var-lib-stalwart$' "$STATE" && ! $SUDO test -e "/var/lib/stalwart.failed-$STARTED"; then
+  if ! is_put var-lib-stalwart && ! $SUDO test -e "/var/lib/stalwart.failed-$STARTED"; then
     NEED=$(( $($SUDO du -sk "$B/var-lib-stalwart" | awk '{ print $1 }') + @@ROOM_KB@@ ))
     FREE=$(df -Pk /var/lib | awk 'NR==2 { print $4 }')
     if [ "$FREE" -lt "$NEED" ]; then echo "AZ-ERROR=no-room:$((NEED / 1024)):$((FREE / 1024))" >&2; exit 39; fi
@@ -652,7 +671,7 @@ if [ "$RESTORE" = 1 ]; then
   $SUDO ln -sfn /opt/stalwart/releases/none-while-going-back /opt/stalwart/bin
   put_back "$B/var-lib-stalwart" /var/lib/stalwart var-lib-stalwart
   put_back "$B/etc-stalwart" /etc/stalwart etc-stalwart
-  $SUDO cp -a "$B/stalwart.service" /etc/systemd/system/stalwart.service
+  if $SUDO test -f "$B/stalwart.service"; then $SUDO cp -a "$B/stalwart.service" /etc/systemd/system/stalwart.service; fi
   $SUDO systemctl daemon-reload
 fi
 # the program: the old one again; the folder of the new one stays
@@ -712,6 +731,8 @@ impl<'a> Upgrade<'a> {
             Ok(output)
         } else if matches!(output.code, 34 | 36 | 37) {
             Err(Fail::Lost(self.failure(step, &output)))
+        } else if step == UpStep::Rollback && matches!(output.code, 32 | 35 | 38 | 39) {
+            Err(Fail::Refused(self.failure(step, &output)))
         } else {
             Err(Fail::No(self.failure(step, &output)))
         }
@@ -883,8 +904,10 @@ impl<'a> Upgrade<'a> {
             // the old server was in use since: what it is like now is what the new one is compared with
             if let Some(release) = release_of_dir(&marker.from) {
                 let report = self.health_now(&Spec { release, ..to.clone() })?;
-                if report.service == "active" && report.ready == 200 {
-                    marker.baseline = Baseline::of(&report);
+                let now = Baseline::of(&report);
+                // a list that came back empty is a question that was not answered
+                if report.service == "active" && report.ready == 200 && (!now.domains.is_empty() || marker.baseline.domains.is_empty()) {
+                    marker.baseline = now;
                 }
             }
         }
@@ -917,7 +940,7 @@ impl<'a> Upgrade<'a> {
         let baseline_json = serde_json::to_string(&marker.baseline).map_err(|_| Words::new("azworkspace-upgrade-marker-unreadable"))?;
         let backup_secs = (pre.data_kb / 10_000).clamp(300, MAX_BACKUP_SECS);
         let mut after_start: Option<(HealthReport, Vec<Words>)> = None;
-        let baseline_again = format!("$SUDO sed -i '/^BASELINE=/d' \"$STATE\"\nprintf 'BASELINE=%s\\n' {} | $SUDO tee -a \"$STATE\" >/dev/null\n", sh_quote(&baseline_json));
+        let baseline_again = baseline_again(&baseline_json);
         let mut failure: Option<Words> = None;
         for step in [UpStep::Hold, UpStep::Stop, UpStep::Backup, UpStep::Replace, UpStep::Start, UpStep::Health] {
             // a step that was done is not done again; the start and the health are always run:
@@ -958,7 +981,7 @@ impl<'a> Upgrade<'a> {
             };
             match result {
                 Ok(state) => on_event(step, &Event::Done(state)),
-                Err(Fail::No(why)) => {
+                Err(Fail::No(why) | Fail::Refused(why)) => {
                     on_event(step, &Event::Failed(why.clone()));
                     failure = Some(why);
                     break;
@@ -982,7 +1005,7 @@ impl<'a> Upgrade<'a> {
         let result = format!("upgraded {} -> {}", marker.from, marker.to);
         match self.exec_ok(UpStep::Open, &Upgrade::script(OPEN, &[("RESULT", &sh_quote(&result))]), 120) {
             Ok(_) => on_event(UpStep::Open, &Event::Done(StepState::Changed)),
-            Err(Fail::No(why) | Fail::Lost(why)) => {
+            Err(Fail::No(why) | Fail::Refused(why) | Fail::Lost(why)) => {
                 on_event(UpStep::Open, &Event::Failed(why.clone()));
                 return Err(why);
             }
@@ -1001,9 +1024,9 @@ impl<'a> Upgrade<'a> {
         let restore = if marker.backup.is_some() && marker.data_may_have_changed() { "1" } else { "0" };
         let script = Upgrade::script(ROLLBACK, &[("FROM", &sh_quote(&marker.from)), ("TO", &sh_quote(&marker.to)), ("RESTORE", restore)]);
         let backup = marker.backup.clone().unwrap_or_default();
-        let broken = |rollback: Words, on_event: &mut dyn FnMut(UpStep, &Event)| {
+        let broken = |rollback: Words, touched: bool, on_event: &mut dyn FnMut(UpStep, &Event)| {
             on_event(UpStep::Rollback, &Event::Failed(rollback.clone()));
-            Ok(Finish::RollbackFailed { why: why.clone(), rollback, backup: backup.clone() })
+            Ok(Finish::RollbackFailed { why: why.clone(), rollback, backup: backup.clone(), touched })
         };
         let output = match self.exec_ok(UpStep::Rollback, &script, MAX_BACKUP_SECS) {
             Ok(output) => output,
@@ -1011,7 +1034,8 @@ impl<'a> Upgrade<'a> {
                 on_event(UpStep::Rollback, &Event::Failed(lost.clone()));
                 return Err(lost);
             }
-            Err(Fail::No(rollback)) => return broken(rollback, on_event),
+            Err(Fail::Refused(rollback)) => return broken(rollback, false, on_event),
+            Err(Fail::No(rollback)) => return broken(rollback, true, on_event),
         };
         let kept = values(&output.stdout, "KEPT", 300).first().map(|k| (*k).to_string()).unwrap_or_default();
         let (report, differences) = match self.health_after_start(&from_spec, &marker.baseline, &from_spec.release.stalwart, false) {
@@ -1020,12 +1044,12 @@ impl<'a> Upgrade<'a> {
                 on_event(UpStep::Rollback, &Event::Failed(lost.clone()));
                 return Err(lost);
             }
-            Err(Fail::No(rollback)) => return broken(rollback, on_event),
+            Err(Fail::No(rollback) | Fail::Refused(rollback)) => return broken(rollback, true, on_event),
         };
         let result = format!("rolled back {} <- {}", marker.from, marker.to);
         match self.exec_ok(UpStep::Open, &Upgrade::script(OPEN, &[("RESULT", &sh_quote(&result))]), 120) {
             Ok(_) => {}
-            Err(Fail::No(rollback)) => return broken(rollback, on_event),
+            Err(Fail::No(rollback) | Fail::Refused(rollback)) => return broken(rollback, true, on_event),
             Err(Fail::Lost(lost)) => {
                 on_event(UpStep::Rollback, &Event::Failed(lost.clone()));
                 return Err(lost);
@@ -1034,6 +1058,13 @@ impl<'a> Upgrade<'a> {
         on_event(UpStep::Rollback, &Event::Done(StepState::Changed));
         Ok(Finish::RolledBack { why, back_at: report.version, kept, differences })
     }
+}
+
+/// The line of the Stop step that writes the baseline into the marker again. `sed` writes a new file and renames it: a script that
+/// breaks off here leaves a marker with the one baseline or the other, never one without.
+fn baseline_again(json: &str) -> String {
+    let text = json.replace('\\', "\\\\").replace('&', "\\&").replace('|', "\\|");
+    format!("$SUDO sed -i {} \"$STATE\"\n", sh_quote(&format!("s|^BASELINE=.*|BASELINE={text}|")))
 }
 
 /// The stage "Continue" goes on from: the one of the marker, unless the server says otherwise.
