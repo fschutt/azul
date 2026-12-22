@@ -26,7 +26,7 @@
 //! | preview only, no resharing, the watermark | the program of the visitor |
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, PoisonError},
 };
 
@@ -779,7 +779,7 @@ impl LinkDesk {
         let bucket = self.bucket(&doc.made.space)?;
         let key = object_id.bucket_key();
         let size = bucket.head(&key)?.size;
-        self.step(id, visit, |doc, record, ctx, _| {
+        let used_up = self.step(id, visit, |doc, record, ctx, _| {
             let now = ctx.now.as_secs();
             doc.marks.visits.retain(|_, from| now.saturating_sub(*from) < VISIT_SECS);
             let this = hex(&blake3_256(&visit.visit));
@@ -797,7 +797,7 @@ impl LinkDesk {
             }
             if goes_on {
                 count_bytes_served(record, bytes);
-                return Ok(());
+                return Ok(false);
             }
             match count_download_complete(record, bytes, ctx.now) {
                 Completed::Counted { .. } => {
@@ -806,16 +806,20 @@ impl LinkDesk {
                         oldest.map(|visit| doc.marks.visits.remove(&visit));
                     }
                     doc.marks.visits.insert(this, now);
-                    if record.revoked_at().is_some() && doc.made.write {
+                    let used_up = record.revoked_at().is_some() && doc.made.write;
+                    if used_up {
                         // This download used the link up. What visitors sent through it before is still taken.
                         let waiting = list_all(&bucket, BOXES)?;
                         doc.marks.arrived = waiting.into_iter().map(|o| o.key).take(ARRIVED_MAX).collect();
                     }
-                    Ok(())
+                    Ok(used_up)
                 }
                 Completed::Refused(why) => Err(refusal(&why)),
             }
         })?;
+        if used_up {
+            note_arrived(self.drive.as_ref(), &bucket, id)?;
+        }
         bucket.get_limited(&key, Limit::new("a shared file", size))
     }
 
@@ -1105,17 +1109,20 @@ impl Space {
             write: matches!(role, Role::Manager | Role::Editor),
             manage: role == Role::Manager,
         };
-        let mut arrived = Vec::new();
-        if doc.made.write {
-            // Its visitors were told that these had arrived. What cannot be taken in now is noted with the end.
-            if !self.take_in_uploads()? {
-                arrived = waiting_boxes(self)?;
-            }
-            if arrived.len() > ARRIVED_MAX {
-                return Err(denied("too many files wait in the space: open it on a device that has its key first"));
-            }
+        if !doc.made.write {
+            return end(self, &id, &actor, &[]);
         }
-        end(self, &id, &actor, &arrived)
+        // Its visitors were told that these had arrived. What cannot be taken in now is noted with the end.
+        self.take_in_uploads()?;
+        let arrived = waiting_boxes(self)?;
+        if arrived.len() > ARRIVED_MAX {
+            return Err(denied("too many files wait in the space: open it on a device that has its key first"));
+        }
+        let ended = end(self, &id, &actor, &arrived);
+        ended.and(note_arrived(self.svc.host.drive.as_ref(), self.bucket.as_ref(), &id))?;
+        // What came in the last moment is noted, so another device takes it in when this one does not.
+        let _ = self.take_in_uploads();
+        Ok(())
     }
 
     /// Lets the member called `name` open the link `id`, which it asked for.
@@ -1187,6 +1194,28 @@ fn links_of(space: &Space) -> Result<Vec<(PublicLinkId, Doc)>> {
         }
     }
     Ok(out)
+}
+
+/// Notes the uploads that are there once a link has ended: they are still taken. Called after the end is
+/// written, because a list from before misses a file that lands in between. A visitor hears that its file
+/// arrived only when it finds the link alive after the file is there: so the file is there before the end
+/// is, and in this list.
+fn note_arrived(drive: &dyn Drive, bucket: &dyn Drive, id: &PublicLinkId) -> Result<()> {
+    let at = at_of(id);
+    let there: Vec<String> = list_all(bucket, BOXES)?.into_iter().map(|object| object.key).collect();
+    let Some(bytes) = read(drive, &at, LINK_LIMIT)? else { return Ok(()) };
+    let marks = parse_doc(id, &bytes)?.marks;
+    let known: BTreeSet<&String> = marks.arrived.iter().collect();
+    if marks.revoked.is_none() || there.iter().all(|key| known.contains(key)) {
+        return Ok(());
+    }
+    update(drive, &at, LINK_LIMIT, |bytes| {
+        let mut doc = parse_doc(id, bytes)?;
+        let known: BTreeSet<String> = doc.marks.arrived.iter().cloned().collect();
+        let room = ARRIVED_MAX.saturating_sub(known.len());
+        doc.marks.arrived.extend(there.iter().filter(|key| !known.contains(*key)).take(room).cloned());
+        Ok((to_bytes(&doc)?, ()))
+    })
 }
 
 /// Ends a link. `arrived` are the uploads that wait and are still taken.

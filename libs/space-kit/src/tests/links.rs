@@ -1,3 +1,6 @@
+use std::sync::Mutex;
+
+use azul_storage::Precondition;
 use zeroize::Zeroizing;
 
 use super::*;
@@ -135,14 +138,15 @@ fn dates_and_counts_end_a_link() {
     let later = lab.link("private.txt", LinkSettings { not_before: Some(now + day), ..LinkSettings::default() });
     assert!(refused(lab.open(&later, &anyone())).contains("opens later"));
 
-    let short = LinkSettings { expires_at: Some(now + 2), ..LinkSettings::default() };
-    let short = lab.link("private.txt", short);
-    let after_open = LinkSettings { expires_after_open: Some(1), ..LinkSettings::default() };
-    let after_open = lab.link("private.txt", after_open);
-    let idle = lab.link("private.txt", LinkSettings { idle_expiry: Some(1), ..LinkSettings::default() });
-    for link in [&short, &after_open, &idle] {
-        lab.open(link, &anyone()).unwrap();
-    }
+    // Each is opened as soon as it is made: its time runs, and a busy computer is slow.
+    let soon = || LinkSettings { expires_at: Some(crate::util::now() + 2), ..LinkSettings::default() };
+    let after_open = || LinkSettings { expires_after_open: Some(1), ..LinkSettings::default() };
+    let idle = || LinkSettings { idle_expiry: Some(2), ..LinkSettings::default() };
+    let [short, after_open, idle] = [&soon as &dyn Fn() -> LinkSettings, &after_open, &idle].map(|settings| {
+        let link = lab.link("private.txt", settings());
+        lab.open(&link, &anyone()).unwrap();
+        link
+    });
     std::thread::sleep(Duration::from_millis(3100));
     for link in [&short, &after_open, &idle] {
         assert!(refused(lab.open(link, &anyone())).contains("expired"));
@@ -329,4 +333,83 @@ fn the_audit_keeps_the_links_that_ended_and_those_of_somebody_who_is_gone() {
     ] {
         assert!(audit.contains(&(by.to_string(), text.clone())), "{text}: {audit:?}");
     }
+}
+
+type Then = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+
+/// A folder where something happens right before the next change of the record of a link: after everything
+/// was looked at, and before it is written.
+struct Meanwhile {
+    below: ServiceFolder,
+    then: Then,
+}
+
+impl azul_storage::DriveDelegate for Meanwhile {
+    fn below(&self) -> &dyn Drive {
+        &self.below
+    }
+    fn put_if(&self, key: &str, bytes: &[u8], condition: &Precondition) -> Result<Option<String>> {
+        if key.starts_with("links/") && matches!(condition, Precondition::Matches(_)) {
+            let then = self.then.lock().unwrap().take();
+            if let Some(then) = then {
+                then();
+            }
+        }
+        self.below().put_if(key, bytes, condition)
+    }
+}
+
+azul_storage::delegate_drive!(Meanwhile);
+
+fn meanwhile(root: &Path) -> (Arc<Meanwhile>, Then) {
+    let then = Then::default();
+    (Arc::new(Meanwhile { below: ServiceFolder::new(root), then: Arc::clone(&then) }), then)
+}
+
+/// A file that is sent at the very moment a link ends is in the space, or its sender hears that it is not.
+#[test]
+fn a_file_that_lands_while_a_link_is_revoked_is_in_the_space() {
+    for asked_before in [false, true] {
+        let dir = folder();
+        let pc = Computer::new(dir.path(), "owner");
+        let space = pc.connect().unwrap().space("books", true).unwrap();
+        space.drive().unwrap().put("in/form.txt", b"form").unwrap();
+        let link = space.create_link("in/", &LinkSettings { write: true, ..LinkSettings::default() }).unwrap();
+        let visit = || SharedLink::open(Computer::new(dir.path(), "x").desk(), &link.url, &anyone()).unwrap();
+        let (open, after) = (visit(), visit());
+
+        let (drive, then) = meanwhile(dir.path());
+        let revoking = Service::connect(Host { drive, ..pc.host() }, "owner").unwrap().space("books", false).unwrap();
+        let answer = Arc::new(Mutex::new(None));
+        let said = Arc::clone(&answer);
+        *then.lock().unwrap() = Some(Box::new(move || {
+            *said.lock().unwrap() = Some(if asked_before {
+                // The visitor asked whether the link takes files a moment ago. Now the file is there.
+                crate::links::links_test::leave_past_the_desk(&open, b"last");
+                Ok(())
+            } else {
+                open.upload("file", b"last")
+            });
+        }));
+        revoking.revoke_link(&link.id).unwrap();
+        answer.lock().unwrap().take().expect("nothing was sent meanwhile").unwrap();
+        denied(after.upload("late.txt", b"late"));
+        // Another start of the program finds it, too: nothing of this is in the memory of the one that revoked.
+        let drive = pc.connect().unwrap().space("books", false).unwrap().drive().unwrap();
+        assert_eq!(names(drive.as_ref()), ["in/file", "in/form.txt"], "asked before: {asked_before}");
+        assert_eq!(drive.get("in/file").unwrap(), b"last");
+    }
+}
+
+#[test]
+fn a_file_that_lands_while_a_download_uses_the_link_up_is_in_the_space() {
+    let lab = Lab::new();
+    let link = lab.link("out/", LinkSettings { one_time: true, write: true, ..LinkSettings::default() });
+    let (drive, then) = meanwhile(lab.dir.path());
+    let first = SharedLink::open(LinkDesk::new(drive), &link.url, &anyone()).unwrap();
+    let second = lab.open(&link, &anyone()).unwrap();
+    *then.lock().unwrap() = Some(Box::new(move || crate::links::links_test::leave_past_the_desk(&second, b"letter")));
+    assert_eq!(first.download("out/report.pdf").unwrap(), b"the report");
+    assert!(then.lock().unwrap().is_none(), "nothing was sent meanwhile");
+    assert_eq!(lab.space.drive().unwrap().get("out/file").unwrap(), b"letter");
 }
