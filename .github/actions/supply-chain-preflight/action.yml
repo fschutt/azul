@@ -76,6 +76,7 @@ runs:
         meta=(); for f in sc-metadata-*.json; do meta+=(--metadata "$f"); done
         python3 scripts/supply-chain/env_guard.py \
           --vendor vendor "${meta[@]}" \
+          --exceptions scripts/supply-chain/env-exceptions.txt \
           --json sc-reports/env.json
 
     - name: Build-time code execution policy (build.rs / proc-macro)

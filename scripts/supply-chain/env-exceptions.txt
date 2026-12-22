@@ -1,0 +1,12 @@
+# env-exceptions.txt — environment reads of build-time code that look like a credential and are none, one per line:
+#
+#   <crate> <variable> <reason>
+#
+# env_guard.py forbids every `AWS_*` name, because AWS_ACCESS_KEY_ID and its like are credentials. aws-lc-rs names the switches
+# of its own build `AWS_LC_RS_*`. An exception holds for this crate AND this variable. Every other forbidden read whose name is written out
+# in the source fails the gate, also a new AWS_* name in aws-lc-rs. A name that the code puts together at run time is not seen here
+# (aws-lc-sys does that with AWS_LC_SYS_*). A secret of this repository's workflows cannot be excepted.
+# Before you add a line, read the build script. The bytes that were read are pinned in build-script-policy.toml.
+# The storage server and AzCtl have a list of their own (iso/scripts/supply-chain/env-exceptions.txt).
+aws-lc-rs AWS_LC_RS_DEV_TESTS_ONLY build.rs of 1.20.0: "1" sets the cfg dev_tests_only in a debug build and stops a release build; a flag
+aws-lc-rs AWS_LC_RS_DISABLE_SLOW_TESTS build.rs of 1.20.0: "1" sets the cfg disable_slow_tests, which leaves out the crate's slow tests; a flag

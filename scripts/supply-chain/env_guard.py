@@ -34,6 +34,7 @@ already been read. This is a preflight, not a post-check.
 Usage:
     env_guard.py --vendor vendor/ [--workflows .github/workflows]
                  [--scope compile-time|all] [--strict] [--json OUT]
+                 [--exceptions env-exceptions.txt]
     env_guard.py --emit-env-allowlist      # `env -i` prefix for a hardened build
     env_guard.py --print-classes           # the classification table
 
@@ -98,9 +99,11 @@ CI_DETECT = [
     r'^SEMAPHORE', r'^CODEBUILD_', r'^BITBUCKET_', r'^WOODPECKER_',
 ]
 
-# FORBIDDEN — a read of any of these from build-time code fails the build,
-# unconditionally. There is no configuration in which a dependency's build
-# script has business reading a credential.
+# FORBIDDEN — a read of any of these from build-time code fails the build. There
+# is no configuration in which a dependency's build script has business reading a
+# credential. The patterns go by the shape of a name, so a crate whose own
+# switches look like one (aws-lc-rs: `AWS_LC_RS_*`) needs a line in
+# env-exceptions.txt: this crate, this variable, and why it is no credential.
 FORBIDDEN = [
     r'TOKEN', r'SECRET', r'PASSWORD', r'PASSWD', r'CREDENTIAL', r'API_?KEY',
     r'PRIVATE_?KEY', r'ACCESS_?KEY', r'AUTH', r'SESSION', r'COOKIE', r'BEARER',
@@ -166,6 +169,21 @@ def workflow_secret_names(workflow_dir: Path) -> set[str]:
     names.discard("GITHUB_TOKEN")   # re-added below; it is always available
     names.add("GITHUB_TOKEN")
     return names
+
+
+def load_exceptions(path: Path) -> dict[tuple[str, str], str]:
+    """`<crate> <variable> <reason>` per line. A line without a reason is an error:
+    an exception that nobody explained is one that nobody looked at."""
+    out: dict[tuple[str, str], str] = {}
+    for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 2)
+        if len(parts) < 3:
+            raise SystemExit(f"{path}:{n}: expected `<crate> <variable> <reason>`")
+        out[(parts[0], parts[1])] = parts[2]
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -257,6 +275,9 @@ def main() -> int:
                     help="also fail on CI-provider detection and whole-env enumeration")
     ap.add_argument("--allow-enumerate", action="append", default=[], metavar="CRATE",
                     help="crate permitted to call env::vars() (repeatable)")
+    ap.add_argument("--exceptions", type=Path, metavar="FILE",
+                    help="reads that look forbidden and are no credential: `<crate> <variable> <reason>` "
+                         "per line; never applies to a secret of this repository's workflows")
     ap.add_argument("--json", type=Path)
     ap.add_argument("--report-only", action="store_true")
     ap.add_argument("--emit-env-allowlist", action="store_true",
@@ -284,6 +305,7 @@ def main() -> int:
             f"'{kv}'" for kv in keep) + " \\\n  cargo build --locked")
         return 0
 
+    exceptions = load_exceptions(args.exceptions) if args.exceptions else {}
     secret_names = workflow_secret_names(args.workflows)
     live_names = set(os.environ)
 
@@ -309,7 +331,9 @@ def main() -> int:
             rec = {**{k: f[k] for k in ("name", "version", "kind")},
                    "var": name, "class": cls, "sites": sites,
                    "live_in_this_env": name in live_names}
-            if cls == "forbidden":
+            if cls == "forbidden" and name not in secret_names and (f["name"], name) in exceptions:
+                notices.append({**rec, "class": "forbidden (documented exception)"})
+            elif cls == "forbidden":
                 violations.append(rec)
             elif cls in ("ci-detect", "unknown"):
                 (violations if (args.strict and cls == "ci-detect") else notices).append(rec)

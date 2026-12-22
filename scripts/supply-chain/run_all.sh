@@ -73,7 +73,7 @@ python3 scripts/supply-chain/lockfile_guard.py \
 
 step "2/4  Environment access from build-time code"
 python3 scripts/supply-chain/env_guard.py \
-  --vendor "$VENDOR" "${meta_args[@]}" || rc=1
+  --vendor "$VENDOR" "${meta_args[@]}" --exceptions scripts/supply-chain/env-exceptions.txt || rc=1
 
 step "3/4  Build-time code execution policy (build.rs / proc-macro)"
 python3 scripts/supply-chain/scan_build_scripts.py \
