@@ -1515,10 +1515,20 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
     let mut status = exit::OK;
     // The certificates come after all the sites: one with several names is proven by the sites of all of them.
     let mut orders: Vec<(String, String)> = Vec::new();
-    for step in crate::bring::plan(&listing, new, network, &kept) {
+    let approved = |host: &str| crate::approval::remembered(home, host);
+    for step in crate::bring::plan(&listing, new, network, &kept, &|host| approved(host).map(|build| crate::approval::word_of(&build))) {
         // What the commands inside say goes to the error output only when the step fails.
         let mut quiet: Vec<u8> = Vec::new();
+        let approval = match approved(step.host()).filter(|_| !matches!(step, Step::Skip { .. })) {
+            Some(build) => args::parse(deploy, &["--proxy".to_string(), new.to_string()]).and_then(|scoped| {
+                let aims = aims_of("install", &scoped, home)?;
+                send_records_each(&scoped, env, &aims, home, &[Body::Approval { host: step.host().to_string(), build: Some(build) }], false, &mut quiet, err)
+            }),
+            None => Ok(exit::OK),
+        };
         let done: Result<String, Failure> = match &step {
+            // without its approval the new server would take any version
+            _ if !matches!(approval, Ok(exit::OK)) => Err(approval.err().unwrap_or_else(|| Failure::new(exit::FAILED, "approval", format!("{new} did not take the approval of its versions")))),
             Step::Have { host, version, .. } => Ok(format!("{host}: version {version} is live on {new} already")),
             Step::Skip { host, why } => Ok(format!("{host}: not brought to {new}: {why}")),
             Step::Follow { host, link, from } => crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err).and_then(|_| args::parse(deploy, &[link.clone(), "--proxy".to_string(), new.to_string(), "--site".to_string(), host.clone()]))
@@ -2158,10 +2168,11 @@ fn site_command(parsed: &Parsed, env: &Env, ask: &mut dyn FnMut(&str) -> bool, o
         ["remove", rest @ ..] => site_remove(parsed, env, rest, ask, out, err),
         ["mode", rest @ ..] => site_mode(parsed, env, rest, out, err),
         ["pin", rest @ ..] => site_pin(parsed, env, rest, out, err),
+        ["approve", rest @ ..] => site_approve(parsed, env, rest, out, err),
         ["pinned"] => site_pinned(parsed, env, out),
         ["pinned", ..] => Err(Failure::usage("site pinned: it takes no extra word: azproxy site pinned. Try: azproxy help site")),
-        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, pin or pinned. Try: azproxy help site"))),
-        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site remove HOST, site mode HOST staged, site pin HOST on|off, or site pinned. Try: azproxy help site")),
+        [other, ..] => Err(Failure::usage(format!("site: {other:?} is not something it does: list, show, remove, mode, approve, pin or pinned. Try: azproxy help site"))),
+        [] => Err(Failure::usage("site: say what to do: site list, site show HOST, site remove HOST, site mode HOST staged, site approve HOST FILE.sdt, site pin HOST on|off, or site pinned. Try: azproxy help site")),
     }
 }
 
@@ -2555,6 +2566,34 @@ fn preview_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dy
     if parsed.value("out").is_none() {
         next_line(out, &format!("azproxy site list{}", scope_words(parsed)))?;
     }
+    Ok(status)
+}
+
+/// `site approve HOST FILE.sdt` and `site approve HOST off`: which build an admin lets on a site ([`crate::approval`]).
+fn site_approve(parsed: &Parsed, env: &Env, rest: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let [host, what] = rest else {
+        return Err(Failure::usage("site approve: say the host and the file: site approve HOST FILE.sdt (or off). Try: azproxy help site"));
+    };
+    let host = host_of_site("site approve", host)?;
+    let build = if *what == "off" {
+        if parsed.has("later") {
+            return Err(Failure::usage("site approve: --later goes with a file"));
+        }
+        None
+    } else {
+        let Subject::File(file) = look_at(what, &Limits::default())? else {
+            return Err(Failure::usage("site approve: give the .sdt file of the build, not a folder"));
+        };
+        if !file.meta.site.hosts.iter().any(|named| named == host) {
+            return Err(Failure::new(exit::REFUSED, "other-host", format!("site approve: {what} is a page of {}, not of {host}", file.meta.site.hosts.join(", "))));
+        }
+        Some(records::ApprovedBuild { publisher: file.sig.publisher, root: file.build_id, later: parsed.has("later") })
+    };
+    let home = home_of(env)?;
+    let aims = aims_of("site approve", parsed, &home)?;
+    let status = send_records_all(parsed, env, &aims, &home, &[Body::Approval { host: host.to_string(), build: build.clone() }], false, out, err)?;
+    // a server that joins the network gets it before it gets a file, and AzWorkspace sees who the site was given to last
+    crate::approval::remember(&home, host, build.as_ref())?;
     Ok(status)
 }
 

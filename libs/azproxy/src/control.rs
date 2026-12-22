@@ -39,7 +39,7 @@ pub const LIMITS_HEADER: &str = "azproxy-limits 1";
 /// What `apply` says when settings were written: the sentence a person reads, and the words the owner's side looks for to
 /// restart the service.
 pub const RESTART_HINT: &str = "sudo systemctl restart azproxy";
-/// The most counters the proxy remembers: one for the proxy and three for each site.
+/// The most counters the proxy remembers: one for the proxy and up to five for each site.
 pub const MAX_SEEN: usize = 4096;
 /// The most bytes of the files of this folder that are read.
 const MAX_FILE_BYTES: u64 = 256 * 1024;
@@ -343,6 +343,7 @@ fn one(store: &Store, owner: &VerifyKeys, proxy: &str, seen: &Seen, now: u64, re
         Body::Rollout { host, new, old, percent } => (set_rollout(store, host, &Rollout { new: *new, old: *old, percent: *percent, issued: record.issued })?, false),
         Body::Preview { host, grants } => (set_grants(store, host, grants, now)?, false),
         Body::Pin { host, pinned } => (set_pin(store, host, *pinned, now)?, false),
+        Body::Approval { host, build } => (crate::approval::set(store, host, build.as_ref(), &azlin_sdt::Limits::default()).map_err(apply_failed)?, false),
     };
     Ok((record, said, restart))
 }

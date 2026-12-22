@@ -20,6 +20,7 @@ fn site(host: &str, live: Option<(u64, char)>, follows: Option<&str>, mode: &str
         certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 80, ended: false, renewal: acme.then(|| "renews by itself".to_string()), failing: false, shares: None }),
         problem: None,
         publisher: None,
+        approval: None,
         pinned: false,
         memory_index_bytes: 0,
         memory_body_bytes: 0,
@@ -47,7 +48,7 @@ fn a_new_server_follows_links_gets_the_live_build_and_is_told_what_is_left_out()
         ("sfo1", Err("did not answer".to_string())),
         ("new1", Ok(Vec::new())),
     ]);
-    let steps = plan(&picture, "new1", "main", &kept);
+    let steps = plan(&picture, "new1", "main", &kept, &|_| None);
     assert_eq!(steps[0], Step::Follow { host: "link.test".to_string(), link: "https://drive.example.org/l/abc#pk=00".to_string(), from: "fra1".to_string() });
     assert_eq!(steps[1], Step::Push { host: "files.test".to_string(), file: PathBuf::from("/b/files.test.sdt"), version: 7, from: "fra1".to_string(), staged: true, acme: true, shares: None });
     let Step::Skip { why, .. } = &steps[2] else { panic!("{steps:?}") };
@@ -64,14 +65,14 @@ fn a_second_run_finds_the_site_in_place_and_a_site_with_nothing_live_is_named_on
         ("sfo1", Ok(vec![site("wait.test", None, None, "staged", false)])),
         ("new1", Ok(vec![site("files.test", Some((7, 'a')), None, "auto", false)])),
     ]);
-    let steps = plan(&picture, "new1", "main", &kept);
+    let steps = plan(&picture, "new1", "main", &kept, &|_| None);
     assert_eq!(steps, vec![Step::Have { host: "files.test".to_string(), version: 7, acme: None }, Step::Skip { host: "wait.test".to_string(), why: "no server of the network has a version of it live".to_string() }]);
 }
 
 #[test]
 fn a_drive_place_is_not_followed_by_hand() {
     let picture = listing(vec![("fra1", Ok(vec![site("d.test", Some((1, 'a')), Some("bucket s3.example.org pages"), "auto", false)])), ("new1", Ok(Vec::new()))]);
-    let steps = plan(&picture, "new1", "main", &kept);
+    let steps = plan(&picture, "new1", "main", &kept, &|_| None);
     assert!(matches!(&steps[0], Step::Skip { why, .. } if why.contains("a place of a drive")), "{steps:?}");
 }
 
@@ -101,17 +102,17 @@ fn a_site_that_has_the_certificate_of_another_one_is_not_put_on_acme_and_one_tha
     };
     let kept = |host: &str| Some((PathBuf::from(format!("/b/{host}")), root('a')));
     let here = vec![with("shop.test", Some("www.test"), "comes with www.test"), with("www.test", None, "renews by itself")];
-    let steps = plan(&listing(vec![("fra1", Ok(here.clone())), ("new1", Ok(Vec::new()))]), "new1", "main", &kept);
+    let steps = plan(&listing(vec![("fra1", Ok(here.clone())), ("new1", Ok(Vec::new()))]), "new1", "main", &kept, &|_| None);
     let orders: Vec<(&str, bool, Option<&str>)> = steps.iter().map(|step| match step { Step::Push { host, acme, shares, .. } => (host.as_str(), *acme, shares.as_deref()), other => panic!("{other:?}") }).collect();
     assert_eq!(orders, [("shop.test", false, Some("www.test")), ("www.test", true, None)]);
     assert_eq!(steps.iter().filter_map(Step::certificate).collect::<Vec<_>>(), [("www.test".to_string(), "fra1".to_string())]);
     // A second run after one that brought the files and not the certificate.
     let mut lacks = with("www.test", None, "asking for the first certificate");
     lacks.certificate.as_mut().unwrap().state = "self-signed".to_string();
-    let steps = plan(&listing(vec![("fra1", Ok(vec![here[1].clone()])), ("new1", Ok(vec![lacks]))]), "new1", "main", &kept);
+    let steps = plan(&listing(vec![("fra1", Ok(vec![here[1].clone()])), ("new1", Ok(vec![lacks]))]), "new1", "main", &kept, &|_| None);
     assert_eq!(steps, [Step::Have { host: "www.test".to_string(), version: 7, acme: Some("fra1".to_string()) }]);
     assert_eq!(steps[0].certificate(), Some(("www.test".to_string(), "fra1".to_string())));
-    let steps = plan(&listing(vec![("fra1", Ok(vec![here[1].clone()])), ("new1", Ok(vec![here[1].clone()]))]), "new1", "main", &kept);
+    let steps = plan(&listing(vec![("fra1", Ok(vec![here[1].clone()])), ("new1", Ok(vec![here[1].clone()]))]), "new1", "main", &kept, &|_| None);
     assert_eq!(steps, [Step::Have { host: "www.test".to_string(), version: 7, acme: None }]);
     assert_eq!(steps[0].certificate(), None);
 }
@@ -127,4 +128,21 @@ fn a_certificate_is_ordered_for_the_network_when_every_server_with_the_site_rene
     assert_eq!(doubts(vec![("web2", Ok(renews(true))), ("web1", Ok(shared))]), ["web1"], "it has the certificate of another site there");
     assert_eq!(doubts(vec![("web2", Ok(renews(true))), ("web1", Err("did not answer".to_string()))]), ["web1"], "nobody knows what it has");
     assert!(doubts(vec![("web2", Ok(renews(true))), ("web1", Ok(renews(true))), ("web3", Ok(Vec::new())), ("new1", Ok(renews(false)))]).is_empty());
+}
+
+#[test]
+fn a_site_with_an_approval_is_brought_only_with_the_one_of_this_computer() {
+    let word = format!("{} {} single", root('1'), root('a'));
+    let approved = |approval: Option<&str>| SiteInfo { approval: approval.map(str::to_string), ..site("link.test", Some((3, 'c')), Some("https://drive.example.org/l/abc#pk=00"), "auto", false) };
+    let step = |held: Option<&str>, ours: Option<&str>| plan(&listing(vec![("fra1", Ok(vec![approved(held)])), ("new1", Ok(Vec::new()))]), "new1", "main", &kept, &|_| ours.map(str::to_string)).remove(0);
+    assert!(matches!(step(Some(&word), Some(&word)), Step::Follow { .. }));
+    // a server that names another approval, or none, does not get its word signed
+    let other = word.replace("single", "later");
+    for (held, ours) in [(Some(word.as_str()), None), (Some(other.as_str()), Some(word.as_str())), (None, Some(word.as_str())), (Some("damaged"), Some(word.as_str()))] {
+        assert!(matches!(step(held, ours), Step::Skip { why, .. } if why.contains("need an approval")), "{held:?} {ours:?}");
+    }
+    // the first server missed the record, the second one holds it
+    let two = |ours: Option<&str>| plan(&listing(vec![("fra1", Ok(vec![approved(None)])), ("sfo1", Ok(vec![approved(Some(&word))])), ("new1", Ok(Vec::new()))]), "new1", "main", &kept, &|_| ours.map(str::to_string)).remove(0);
+    assert!(matches!(two(None), Step::Skip { why, .. } if why.contains("what sfo1 holds")));
+    assert!(matches!(two(Some(&word)), Step::Follow { .. }));
 }

@@ -182,6 +182,9 @@ pub struct SiteInfo {
     /// The key of the publisher the site is pinned to, in hexadecimal; `None` before the first version, and from a server of an
     /// earlier version of this program.
     pub publisher: Option<String>,
+    /// The build that an admin approved, as [`crate::approval::word_of`] writes it, `damaged` for a file that cannot be read; `None` where
+    /// versions need no approval, and from a server of an earlier version of this program.
+    pub approval: Option<String>,
     /// Whether this host is pinned in memory (`control/pinned.txt`).
     pub pinned: bool,
     /// Resident index bytes (live telemetry from `memory.txt`, or measured fallback).
@@ -360,6 +363,13 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
             (idx, if pinned { bodies } else { 0 }, 0)
         }
     };
+    let approval = match crate::approval::load(&Store::new(store.proxy_root()), host) {
+        Ok(approval) => approval.map(|approval| crate::approval::word_of(&approval.build)),
+        Err(failure) => {
+            problems.push(failure.message);
+            Some("damaged".to_string())
+        }
+    };
     let services = crate::service_state::Services::load(store);
     problems.extend(services.problems());
     SiteInfo {
@@ -379,6 +389,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
         certificate,
         problem: if problems.is_empty() { None } else { Some(problems.join("; ")) },
         publisher: crate::status::load_publisher(store).ok().flatten().map(|key| azlin_sdt::text::hex(&key)),
+        approval,
         pinned,
         memory_index_bytes,
         memory_body_bytes,
@@ -423,6 +434,7 @@ impl SiteInfo {
             "certificate": self.certificate.as_ref().map(CertificateInfo::to_json),
             "problem": self.problem,
             "publisher": self.publisher,
+            "approval": self.approval,
             "pinned": self.pinned,
             "memory_index_bytes": self.memory_index_bytes,
             "memory_body_bytes": self.memory_body_bytes,
@@ -457,6 +469,7 @@ impl SiteInfo {
             certificate: value.get("certificate").filter(|row| row.is_object()).and_then(CertificateInfo::from_json),
             problem: value.get("problem").and_then(Value::as_str).map(str::to_string),
             publisher: value.get("publisher").and_then(Value::as_str).filter(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit())).map(str::to_string),
+            approval: value.get("approval").and_then(Value::as_str).filter(|text| text.len() <= 160 && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b' ')).map(str::to_string),
             pinned: value.get("pinned").and_then(Value::as_bool).unwrap_or(false),
             memory_index_bytes: value.get("memory_index_bytes").and_then(Value::as_u64).unwrap_or(0),
             memory_body_bytes: value.get("memory_body_bytes").and_then(Value::as_u64).unwrap_or(0),
@@ -492,6 +505,9 @@ impl SiteInfo {
         }
         if self.previews.count != other.previews.count {
             return Some(format!("{} preview grants where the others have {}", self.previews.count, other.previews.count));
+        }
+        if self.approval != other.approval {
+            return Some(if self.approval.is_some() { "another approval than the others" } else { "no approval where the others have one" }.to_string());
         }
         if self.pinned != other.pinned {
             return Some(if self.pinned { "pinned in memory where the others are not" } else { "not pinned in memory where the others are" }.to_string());
