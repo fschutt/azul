@@ -74,6 +74,12 @@
         "sha384": "95518edfe2a5ae8daa12073ec5408e8bd048dee8c2710bbf5279846179830ef5d18f658c803f38af0dfb833d19a4b2ff",
         "upstream": null,
         "why": "The standard library of Go has no child processes, no pipes and no outgoing sockets on wasip1. The patch adds them on the calls of WASIX. It started from the sources in the package icedcoffee/go 1.25.8 (BSD-3-Clause) and corrects them: the exit status of a child was always 0, cmd.Dir was ignored, an argument with a newline became two, a wait for a child stopped every goroutine, a program that waits for signals read no pipe, sockets were blocking and had no address, and debug text went to stdout."
+      },
+      {
+       "file": "libs/azci-tools/go-wasip1/0005-net-names-from-the-engine.patch",
+       "sha384": "86f9435139afc7a15fc9bc6ff5fac9536decc58d1fd48d9202f57e6185cc446e646a3cdabce08e38b95b26868aa041f3",
+       "upstream": null,
+       "why": "Go asks a DNS server by UDP for the address of a name, and a guest has none to ask: a program behind the door of azci ended with \"error connecting\". The patch asks the engine with its call resolve, as curl and Node do. A resolver with a Dial of its own asks as before, and so does Go when the engine answers that it cannot. A program built with it starts on engines that have the call."
       }
     ]
   },
@@ -1590,7 +1596,83 @@
     { "name": "clang-23", "get": "no", "why": "icedcoffee/cc 23.0.1 (172.7 MB, clang 23.0.0git built with assertions, with its sysroot) runs `clang --version` and `clang --print-targets` without network (run 49366796285). No C file was compiled with it. The store has clang 0.160000.1. Take it when a job needs clang 23." },
     { "name": "openssh-server", "get": "no", "why": "A system service. Needs a real host." },
     { "name": "gix", "get": "no", "why": "gitoxide (gix) does not build for WASIX and cannot replace git anyway (no checkout, apply, add, commit or push). Three stops: it always enables gix/interrupt, which needs libc::sigaction (the WASIX libc fork has it, stock libc does not); the crossterm crate is unix-only; the open crate refuses wasi. grit is our git." },
-    { "name": "gh", "env": ["GH_TOKEN", "GITHUB_TOKEN"], "get": "no", "why": "Does not build for WASI. Tried gh 2.106.1 with Go 1.26 (GOOS=wasip1) and gh 2.83.0 with the WASIX fork of Go 1.25.5: both stop in dependencies that have no wasip1 code (survey terminal, termenv, clipboard, tcell, logrus, in-toto, and gh's own internal/flock). Use curl and the REST API instead." },
+    {
+      "name": "gh",
+      "version": "2.106.1",
+      "env": [
+        "GH_TOKEN",
+        "GITHUB_TOKEN"
+      ],
+      "license": {
+        "spdx": "MIT",
+        "files": "the licence file of the tag",
+        "sha256": {
+          "LICENSE": "6da4adc42392c8485e40b4251c7e332fc3352df1947c9ffade71dd60b14a7a4f"
+        }
+      },
+      "needed_by": "workflows that ask GitHub: one in seven of 7,624 public ones, and ours (2.107.0 and 2.108.0 are too young for the cooldown)",
+      "why": "In a job its calls end at the door of azci, which answers them from the runs, the artifacts and the releases of this machine. It asks nothing of a terminal: a question to a person ends with the message that gh has for a script. Two gh at the same time do not wait for each other: Go has no file locks on wasip1.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/cli/cli",
+        "ref": "v2.106.1",
+        "commit": "9171e63e7e6028db976bd064d9f65ce62c93d2ff"
+      },
+      "module_patches": [
+        {
+          "module": "github.com/atotto/clipboard",
+          "version": "v0.1.4",
+          "file": "libs/azci-tools/gh/patches/clipboard-0.1.4-no-clipboard-on-wasip1.patch",
+          "sha384": "adc63f05fa49ea5e088cb90d32380df0005f97e776d49ca86515524046037a8ebbf9061fb37ad88517b5ed8068a53ab3",
+          "upstream": null,
+          "why": "it has a file for each system and none for WASI. There it says that the system has no clipboard."
+        },
+        {
+          "module": "github.com/AlecAivazis/survey/v2",
+          "version": "v2.3.7",
+          "file": "libs/azci-tools/gh/patches/survey-2.3.7-no-terminal-modes-on-wasip1.patch",
+          "sha384": "0c12a8acd608f76b7e828fe319aec36758676db540ab11d2ccfb2c327c43702291865d8713b19d3a6c13415687fa53fc",
+          "upstream": null,
+          "why": "it sets the modes of a terminal with ioctl, which WASI does not have. A line is read as it comes."
+        },
+        {
+          "module": "github.com/muesli/termenv",
+          "version": "v0.16.0",
+          "file": "libs/azci-tools/gh/patches/termenv-0.16.0-other-on-wasip1.patch",
+          "sha384": "7af5351720d9dc45061c5fe2a11d7be2c26571c549104c0855f540826482b605ffaed6eed86e736786c1c0f726455bf3",
+          "upstream": null,
+          "why": "it asks the terminal for its colours on the systems it knows. WASI takes the file that it has for the others."
+        },
+        {
+          "module": "github.com/in-toto/in-toto-golang",
+          "version": "v0.11.0",
+          "file": "libs/azci-tools/gh/patches/in-toto-golang-0.11.0-no-access-on-wasip1.patch",
+          "sha384": "4b83d65559d6b5f602f07a21327768c903670b169a868179775bcef76db264c5cf49bf66e50bbaa2fcb2ee62180af394",
+          "upstream": null,
+          "why": "it asks access(2) whether a file can be written. On WASI the mode of the file says it, as in its file for Windows."
+        }
+      ],
+      "patches": [
+        {
+          "file": "libs/azci-tools/gh/patches/0001-wasip1.patch",
+          "sha384": "e14f0d98f04190278832466565c0f5a46cd952f5880603ae6791a75ba8d5e2b9f5abf5f18ac95a8815b9434cc680efed",
+          "upstream": null,
+          "why": "gh locks its files with flock and starts its count of calls in a process group of its own. On WASI a lock is taken as given, and there is no group to set."
+        }
+      ],
+      "go": {
+        "package": "./cmd/gh",
+        "flags": [
+          "-ldflags=-s -w -X github.com/cli/cli/v2/internal/build.Version=2.106.1 -X github.com/cli/cli/v2/internal/build.Date=2026-12-04"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "gh version 2.106.1"
+      }
+    },
     { "name": "cross", "get": "no", "why": "Drives Docker. Needs a real host." },
     { "name": "grcov", "get": "no", "why": "Reads native coverage data. Not tried." },
     { "name": "chrome", "get": "no", "why": "No browser under WASIX." },
