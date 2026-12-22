@@ -16394,6 +16394,162 @@
    "programs": [
     "bison"
    ]
+  },
+  {
+   "id": "envsubst-control",
+   "judged": [
+    "gettext"
+   ],
+   "tools": [
+    "gettext"
+   ],
+   "script": "echo '$A there' | A=hi envsubst",
+   "want": 0,
+   "stdout": "hi there\n",
+   "programs": [
+    "envsubst"
+   ]
+  },
+  {
+   "id": "envsubst-unknown-option",
+   "judged": [
+    "gettext"
+   ],
+   "tools": [
+    "gettext"
+   ],
+   "script": "envsubst --nosuch < /dev/null",
+   "want": 1,
+   "programs": [
+    "envsubst"
+   ]
+  },
+  {
+   "id": "envsubst-full-disk",
+   "judged": [
+    "gettext"
+   ],
+   "tools": [
+    "gettext"
+   ],
+   "script": "echo x | envsubst > /dev/full",
+   "want": 1,
+   "programs": [
+    "envsubst"
+   ]
+  },
+  {
+   "id": "jaq-control",
+   "judged": [
+    "jaq"
+   ],
+   "tools": [
+    "jaq"
+   ],
+   "script": "jaq -c .a a.json",
+   "want": 0,
+   "stdout": "[1,2]\n",
+   "files": {
+    "a.json": "{\"a\":[1,2]}\n"
+   },
+   "programs": [
+    "jaq"
+   ]
+  },
+  {
+   "id": "jaq-false",
+   "judged": [
+    "jaq"
+   ],
+   "tools": [
+    "jaq"
+   ],
+   "script": "echo false | jaq -e .",
+   "want": 1,
+   "programs": [
+    "jaq"
+   ]
+  },
+  {
+   "id": "jaq-bad-json",
+   "judged": [
+    "jaq"
+   ],
+   "tools": [
+    "jaq"
+   ],
+   "script": "echo '{' | jaq .",
+   "want": [
+    2,
+    5
+   ],
+   "programs": [
+    "jaq"
+   ]
+  },
+  {
+   "id": "yarn-control",
+   "judged": [
+    "node-tools"
+   ],
+   "tools": [
+    "node",
+    "node-tools"
+   ],
+   "script": "yarn -s g",
+   "want": 0,
+   "stdout": "good\n",
+   "files": {
+    "package.json": "{\"name\":\"a\",\"version\":\"1.0.0\",\"scripts\":{\"t\":\"exit 3\",\"g\":\"echo good\"}}\n"
+   },
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "yarn"
+   ]
+  },
+  {
+   "id": "yarn-script-fails",
+   "judged": [
+    "node-tools"
+   ],
+   "tools": [
+    "node",
+    "node-tools"
+   ],
+   "script": "yarn -s t",
+   "want": 3,
+   "files": {
+    "package.json": "{\"name\":\"a\",\"version\":\"1.0.0\",\"scripts\":{\"t\":\"exit 3\",\"g\":\"echo good\"}}\n"
+   },
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "yarn"
+   ]
+  },
+  {
+   "id": "yarn-no-script",
+   "judged": [
+    "node-tools"
+   ],
+   "tools": [
+    "node",
+    "node-tools"
+   ],
+   "script": "yarn -s nosuch",
+   "want": 1,
+   "files": {
+    "package.json": "{\"name\":\"a\",\"version\":\"1.0.0\",\"scripts\":{\"t\":\"exit 3\",\"g\":\"echo good\"}}\n"
+   },
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "yarn"
+   ]
   }
  ]
 }
