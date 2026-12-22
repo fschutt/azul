@@ -24,7 +24,7 @@
 //! | `taken` | the notes of these files are used up: they are in the space, are held, are not there, or may not come in | here: a manager |
 //! | `link_end` | a link that takes files takes none any more, but those it names with their hash | here: who writes in the space. It counts when a manager or the maker of the link signed it |
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use azlin_keys::DirectoryError;
 use azlin_policy::Policy;
@@ -67,7 +67,12 @@ pub(crate) enum ChainOp {
     /// `link`: the id of the link. `boxes` as in `Arrived`: files that were there when it ended. The end is the
     /// first such entry of its signer, a second one adds files that landed in that very moment.
     LinkEnd { link: String, boxes: BTreeMap<String, String> },
+    /// The place `number` of the log in the folder `log` does not count, whatever lies there.
+    Skip { log: String, number: u64 },
 }
+
+/// The most places that are taken out of the logs of a space.
+const SKIPS_MAX: usize = 10_000;
 
 /// The most files one entry notes: with more of them it would be too long to read.
 pub(crate) const NOTED_MAX: usize = 256;
@@ -179,6 +184,8 @@ pub(crate) struct Chain {
     notes: usize,
     /// The ends of links, by the id of the link: the first one of each signer.
     link_ends: BTreeMap<String, Vec<LinkEnd>>,
+    /// The places that were taken out of the logs: the folder of the log and the number.
+    skips: BTreeSet<(String, u64)>,
 }
 
 /// Why somebody who must not read any more has the newest key ([`Chain::known_outside`]).
@@ -297,7 +304,7 @@ fn to_op(key: &str, op: &ChainOp) -> Result<Option<SpaceOp>> {
             key_id: KeyId::from_bytes(unhex::<32>(key, commitment)?),
             reason: why.parse::<RekeyReason>().map_err(|_| corrupt(key, format!("\"{why}\" is no reason")))?,
         },
-        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::LinkEnd { .. } => return Ok(None),
+        ChainOp::Sealed { .. } | ChainOp::Seen | ChainOp::Arrived { .. } | ChainOp::Taken { .. } | ChainOp::LinkEnd { .. } | ChainOp::Skip { .. } => return Ok(None),
     }))
 }
 
@@ -325,6 +332,7 @@ impl Chain {
             arrived: BTreeMap::new(),
             notes: 0,
             link_ends: BTreeMap::new(),
+            skips: BTreeSet::new(),
         }
     }
 
@@ -449,6 +457,9 @@ impl Chain {
                 });
                 self.note(boxes, &Whose::Link(link.clone()), as_of, (signer, who.member));
             }
+            ChainOp::Skip { log, number } => {
+                self.skips.insert((log.clone(), *number));
+            }
             _ => {}
         }
         self.head = hash;
@@ -487,6 +498,13 @@ impl Chain {
             }
             ChainOp::Sealed { .. } if manages => Ok(()),
             ChainOp::Seen if manages || who.account_role == AccountRole::Owner => Ok(()),
+            // Not a manager: whoever may take lines out decides what the log says.
+            ChainOp::Skip { log, number } if who.account_role == AccountRole::Owner => {
+                if unhex::<16>(key, log).is_err() || *number == 0 || self.skips.len() >= SKIPS_MAX {
+                    return Err(corrupt(key, "it takes a line out as nobody does"));
+                }
+                Ok(())
+            }
             ChainOp::Arrived { boxes, people, before, .. } => {
                 if boxes.is_empty() || !self.may_note(key, boxes) || *people > view.len || *before > self.next {
                     return Err(corrupt(key, "it notes files as nobody does"));
@@ -600,6 +618,11 @@ impl Chain {
 
     pub(crate) fn epoch(&self) -> u32 {
         self.state.key_epoch().map_or(1, Epoch::get)
+    }
+
+    /// The places that were taken out of the log in the folder `log`.
+    pub(crate) fn skipped(&self, log: &str) -> BTreeSet<u64> {
+        self.skips.range((log.to_string(), 0)..=(log.to_string(), u64::MAX)).map(|(_, number)| *number).collect()
     }
 
     /// The newest epoch when the chain had `len` entries.

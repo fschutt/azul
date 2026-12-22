@@ -539,10 +539,21 @@ impl Space {
         })
     }
 
-    /// What was read of a log before, up to the line `lines` at most.
-    pub(crate) fn log_known(&self, folder: &str, lines: u64) -> Option<Reached> {
+    /// The points of a log that were read before, up to the place `lines` at most, the newest first.
+    pub(crate) fn log_points(&self, folder: &str, lines: u64) -> Vec<Reached> {
         let logs = self.logs.lock().unwrap_or_else(PoisonError::into_inner);
-        logs.get(folder)?.range(..=lines).next_back().map(|(_, reached)| *reached)
+        logs.get(folder).map(|points| points.range(..=lines).rev().map(|(_, reached)| *reached).collect()).unwrap_or_default()
+    }
+
+    /// Whether this device writes in the state `moment` under the key `epoch`: it is the state that is known now, the key is still the newest one and
+    /// known to nobody outside, and the role and the device are still there.
+    pub(crate) fn writes_in(&self, moment: &Moment, epoch: u32) -> Result<bool> {
+        let me = &self.svc.me;
+        self.with_chain(|chain, people| {
+            let is_now = chain.next == moment.chain && people.next == moment.people;
+            let writes = chain.role(&me.member).map(Role::from).is_some_and(|role| matches!(role, Role::Manager | Role::Editor));
+            Ok(is_now && writes && chain.epoch() == epoch && chain.known_outside(people).is_none() && people.is_active(&me.keys.id, people.next))
+        })
     }
 
     /// Notes what the first lines of a log reach.
@@ -558,13 +569,13 @@ impl Space {
         known.insert(reached.lines, reached);
     }
 
-    /// The newest line of a log that this device has seen in any run, and its hash.
-    pub(crate) fn seen_log(&self, folder: &str) -> Result<Option<(u64, String)>> {
-        self.svc.log_pin(&self.id, folder)
+    /// The last place of a log that this device has seen in any run.
+    pub(crate) fn seen_log(&self, folder: &str) -> Result<Option<crate::log::Seen>> {
+        self.svc.seen_log(&self.id, folder)
     }
 
-    pub(crate) fn remember_log(&self, folder: &str, reached: &Reached) -> Result<()> {
-        self.svc.remember_log(&self.id, folder, reached.lines, &reached.hash)
+    pub(crate) fn remember_log(&self, folder: &str, seen: crate::log::Seen) -> Result<()> {
+        self.svc.remember_log(&self.id, folder, seen)
     }
 
     /// Whether an upload was looked at and stays.
@@ -734,7 +745,10 @@ impl Space {
             }
         }
         self.note_seen(&mut live, role.unwrap_or(Role::Uploader))?;
-        self.with_people(&live, |chain, people| chain.known_outside(people).is_some())
+        if owner || role == Some(Role::Manager) {
+            return self.with_people(&live, |chain, people| chain.known_outside(people).is_some());
+        }
+        self.with_people(&live, |chain, people| chain.waits_for_a_manager(people))
     }
 
     /// Asks the chain something about the people as they are now.

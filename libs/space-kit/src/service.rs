@@ -89,9 +89,9 @@ struct Seen {
     /// The newest epoch this device has read the index of a space in, sealed under its key.
     #[serde(default)]
     indexes: BTreeMap<String, u32>,
-    /// The newest line of each log, under `space/log`.
+    /// The last place of each log, under `space/log`.
     #[serde(default)]
-    logs: BTreeMap<String, (u64, String)>,
+    logs: BTreeMap<String, crate::log::Seen>,
     /// How many entries of the people log this device has gone over the spaces for.
     #[serde(default)]
     passed: u64,
@@ -1145,21 +1145,21 @@ impl Inner {
         })
     }
 
-    /// The newest line of a log of `space` that this device has seen.
-    pub(crate) fn log_pin(&self, space: &SpaceId, log: &str) -> Result<Option<(u64, String)>> {
+    /// The last place of a log of `space` that this device has seen.
+    pub(crate) fn seen_log(&self, space: &SpaceId, log: &str) -> Result<Option<crate::log::Seen>> {
         Ok(load_seen(&self.host)?.logs.get(&log_place(space, log)).cloned())
     }
 
-    pub(crate) fn remember_log(&self, space: &SpaceId, log: &str, line: u64, hash: &Hash32) -> Result<()> {
-        if line == 0 || self.log_pin(space, log)?.is_some_and(|(seen, _)| seen >= line) {
+    pub(crate) fn remember_log(&self, space: &SpaceId, log: &str, place: crate::log::Seen) -> Result<()> {
+        if self.seen_log(space, log)?.is_some_and(|seen| seen.number >= place.number) {
             return Ok(());
         }
         change_seen(&self.host, |seen| {
-            let place = log_place(space, log);
+            let name = log_place(space, log);
             // Another window of this device may be ahead. A device that saw more logs than this goes on without the memory of the others.
-            let has_room = seen.logs.len() < LOGS_SEEN_MAX || seen.logs.contains_key(&place);
-            if has_room && seen.logs.get(&place).is_none_or(|(have, _)| *have < line) {
-                seen.logs.insert(place, (line, hex(hash.as_bytes())));
+            let has_room = seen.logs.len() < LOGS_SEEN_MAX || seen.logs.contains_key(&name);
+            if has_room && seen.logs.get(&name).is_none_or(|have| have.number < place.number) {
+                seen.logs.insert(name, place);
             }
         })
     }
