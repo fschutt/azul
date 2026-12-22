@@ -513,7 +513,7 @@ fn hover(lw: &mut LayoutWindow, state: &mut FullWindowState, node: usize, positi
             NodeId::new(node),
             HitTestItem {
                 point_in_viewport: position,
-                point_relative_to_item: LogicalPosition::zero(),
+                point_relative_to_item: Default::default(),
                 is_focusable: false,
                 is_virtual_view_hit: None,
                 hit_depth: 0,
