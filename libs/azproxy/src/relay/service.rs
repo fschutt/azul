@@ -166,6 +166,10 @@ impl Keeper {
                             if let Some(target) = target.as_ref().filter(|_| visitors && answer.is_ok()) {
                                 *found.against.lock().unwrap_or_else(PoisonError::into_inner) = target.against_visitors();
                             }
+                            // Every server asks for itself: this is about the way from here.
+                            if let Some(answers) = relay.answers() {
+                                answers.set_down(answer.is_err());
+                            }
                             *found.health.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
                         }
                         if Instant::now() >= next_flush {
@@ -384,6 +388,9 @@ impl Service {
             self.offered.clear();
         }
         self.offer(shared);
+        if let Some(line) = shared.kept.set_down(shared.relay().and_then(|relay| relay.answers()).is_some_and(|answers| answers.is_down())) {
+            log(line);
+        }
         let (mut state, key) = self.state(shared, now);
         if self.counted.as_ref().is_none_or(|(at, _)| at.elapsed() >= COUNT_EVERY) {
             self.counted = Some((Instant::now(), shared.relay().and_then(|relay| relay.answers()).and_then(|answers| answers.counts().words())));

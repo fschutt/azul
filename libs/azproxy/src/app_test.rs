@@ -101,7 +101,7 @@ fn fake_runner(socket: &Path) -> Fake {
                     0 => {}
                     number => headers.push(("X-Azrun-Version", number.to_string())),
                 }
-                let _ = raw::write_answer(&mut stream, 200, &headers, format!("page {count}").as_bytes());
+                let _ = raw::write_answer(&mut stream, 200, &headers, if request.target.starts_with("/page/html") { format!("<html><body><p>page {count}</p></body></html>") } else { format!("page {count}") }.as_bytes());
             } else if request.header("X-Azrun-Site").is_some() {
                 seen.lock().unwrap().push(format!(
                     "{} {} site={} version={} proto={} for={} host={} body={body}",
@@ -573,6 +573,43 @@ fn a_version_that_is_starting_asks_for_a_look_within_a_second() {
 fn renderer(dir: &TempDir, sites: &Arc<Sites>, clock: &Clock) -> crate::kept::run::Renderer {
     let around = Arc::new(Here::new(&proxy_of(dir), &Config { port: 80, ..Config::default() }));
     crate::kept::run::Renderer::new(Arc::clone(sites), around, Arc::clone(clock))
+}
+
+/// While the database is away: kept pages with a line on top, for the signed-in too; a page that is not kept is made by the app from kept answers; and
+/// everything else is a 503 that the app never hears of, the installation of a WordPress above all.
+#[test]
+fn without_its_database_a_site_shows_its_kept_pages_and_refuses_the_rest() {
+    let dir = TempDir::new("app-outage");
+    let text = format!("{}\n[app_cache]\nttl = \"60s\"\nbypass = [\"/page/admin/*\"]\n", wasix_text());
+    let site = version_of(&dir, 1, &text);
+    let fake = fake_runner(&dir.path().join("r/azrun.sock"));
+    let shared = Arc::new(Shared::new(Some(site)));
+    let sites = Arc::new(Sites::with_runner(dir.path().join("r/azrun.sock")));
+    sites.add(HOST, Arc::clone(&shared));
+    let clock: Clock = Arc::new(|| 1_000);
+    let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap();
+    let (addr, stop) = (server.addr(), server.stop_handle());
+    let handle = thread::spawn(move || server.run());
+    let ask = |method: &str, path: &str, more: &str| talk(addr, &format!("{method} {path} HTTP/1.1\r\nHost: {HOST}\r\n{more}Connection: close\r\n\r\n"));
+    assert!(ask("GET", "/page/html/1", "").contains("<p>page 1</p>"));
+    assert!(shared.kept.set_down(true).is_some() && shared.kept.set_down(true).is_none());
+    for more in ["", "Cookie: wordpress_logged_in_x=1\r\n"] {
+        let page = ask("GET", "/page/html/1", more);
+        assert!(page.starts_with("HTTP/1.1 200") && page.contains("cannot reach its database") && page.contains("<p>page 1</p>") && page.contains("no-store"), "{page}");
+    }
+    assert!(ask("GET", "/page/html/2", "").contains("<p>page 2</p>"), "the app makes it of the answers that are kept");
+    let before = fake.seen().len();
+    for (method, path, more) in [("GET", "/page/admin/x", ""), ("POST", "/page/html/1", "Content-Length: 3\r\n")] {
+        let page = ask(method, path, more);
+        assert!(page.starts_with("HTTP/1.1 503") && page.contains("Retry-After: 30") && page.contains("no-store"), "{method} {path}: {page}");
+        assert_eq!(page.contains("was not saved"), method == "POST", "{page}");
+    }
+    assert_eq!(fake.seen().len(), before, "{:?}", fake.seen());
+    assert!(ask("GET", "/static/a.css", "").ends_with("body{}"), "a file needs no database");
+    assert!(shared.kept.set_down(false).is_some());
+    assert!(ask("POST", "/page/html/1", "Content-Length: 0\r\n").contains("page 3"));
+    stop.stop();
+    handle.join().unwrap();
 }
 
 /// A page of the app is kept for the visitors who are not logged in: it is asked for once by the server itself, given with its `Age`, and

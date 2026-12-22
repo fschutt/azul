@@ -164,6 +164,10 @@ pub struct Answers {
     /// The tables themselves were changed: what stands behind the names is asked again.
     look: AtomicBool,
     most: usize,
+    /// The database does not answer.
+    down: AtomicBool,
+    /// How many questions of pages got no answer.
+    missed: AtomicU64,
     given: AtomicU64,
     asked: AtomicU64,
     again: AtomicU64,
@@ -189,7 +193,7 @@ impl Answers {
     #[must_use]
     pub fn new(most: usize) -> Answers {
         Answers {
-            written: written::Written::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most,
+            written: written::Written::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most, down: AtomicBool::new(false), missed: AtomicU64::new(0),
             given: AtomicU64::new(0), asked: AtomicU64::new(0), again: AtomicU64::new(0), same: AtomicU64::new(0), started: Instant::now(),
         }
     }
@@ -230,6 +234,39 @@ impl Answers {
             let left = end.checked_duration_since(now).filter(|left| !left.is_zero())?;
             inner = self.turned.wait_timeout(inner, left).unwrap_or_else(PoisonError::into_inner).0;
         }
+    }
+
+    /// The answer for `key`, however old it is: for the time in which the database does not answer.
+    #[must_use]
+    pub fn get_any(&self, key: &Key) -> Option<Said> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        let said = self.lock().entries.get(key).map(|entry| entry.said.clone())?;
+        self.given.fetch_add(1, Ordering::Relaxed);
+        Some(said)
+    }
+
+    /// Whether the database does not answer.
+    #[must_use]
+    pub fn is_down(&self) -> bool {
+        self.down.load(Ordering::SeqCst)
+    }
+
+    /// Notes whether the database answers. When it is back nobody knows what was written meanwhile, or whether it is an older copy: everything is asked
+    /// again.
+    pub fn set_down(&self, down: bool) {
+        if self.down.swap(down, Ordering::SeqCst) && !down {
+            let _ = self.heard(&Tables::Unknown);
+        }
+    }
+
+    /// A page asked something and got no answer: what the app makes of that is no page to keep or to show.
+    pub fn miss(&self) {
+        self.missed.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[must_use]
+    pub fn missed(&self) -> u64 {
+        self.missed.load(Ordering::SeqCst)
     }
 
     /// Whether an answer over these tables may be kept.

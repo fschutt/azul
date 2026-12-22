@@ -105,7 +105,10 @@ fn what_was_written_and_is_the_same_is_good_again_without_a_page_that_waits() {
     let first = bed.page(EVERYBODY);
     bed.page(EVERYBODY);
     bed.app(APP_USER).query("INSERT INTO wp_options (option_name, option_value) VALUES ('_transient_x', '1')", 1);
-    until("the options were asked again", || bed.answers.counts().same >= 1 && bed.asked().is_empty() && bed.answers.take_old(1).is_empty());
+    until("the options were asked again", || bed.answers.counts().same >= 1);
+    // The write is told before and after it, and one answer is asked again once a second.
+    thread::sleep(Duration::from_millis(1_300));
+    bed.asked();
     assert_eq!(bed.page(EVERYBODY), first);
     assert_eq!(bed.asked(), Vec::<String>::new());
 }
@@ -143,6 +146,32 @@ fn what_a_connection_has_for_itself_is_asked_of_the_database_in_the_settings_of_
     // The first settings of a page are other ones, so this statement is not the kept one.
     assert_eq!(texts.iter().filter(|text| *text == OPTIONS).count(), 2, "{texts:?}");
     assert_eq!(texts.iter().position(|text| text == "SET NAMES utf8mb4").map(|at| at < texts.iter().position(|text| text == "START TRANSACTION").unwrap()), Some(true));
+}
+
+/// The database is gone: what was kept is given however old it is, everything else is an error and no empty answer, and nobody asks the database.
+#[test]
+fn without_the_database_a_page_gets_what_is_kept_and_an_error_for_the_rest() {
+    let bed = bed();
+    bed.says(OPTIONS, "My shop");
+    let first = bed.page(EVERYBODY);
+    bed.page(EVERYBODY);
+    bed.answers.set_down(true);
+    bed.answers.ran("UPDATE wp_options SET option_value = 1");
+    bed.asked();
+    assert_eq!(bed.page(EVERYBODY), first);
+    assert_eq!(bed.answers.missed(), 0);
+    let mut app = bed.app(EVERYBODY);
+    let code = |packets: &Packets| (packets[0][0], u16::from_le_bytes([packets[0][1], packets[0][2]]));
+    assert_eq!(code(&app.query("INSERT INTO wp_options VALUES (1)", 1)), (0xFF, 1105));
+    assert_eq!(code(&app.query("START TRANSACTION", 1)), (0xFF, 1105));
+    assert_eq!(bed.answers.missed(), 0, "nothing of a page is missing because of these");
+    assert_eq!(code(&app.query("SELECT option_value FROM wp_options WHERE option_name = 'siteurl' LIMIT 1", 1)), (0xFF, 1105));
+    assert_eq!(code(&app.query("SELECT * FROM wp_users", 1)), (0xFF, 1105));
+    assert_eq!(bed.answers.missed(), 2);
+    assert_eq!(bed.asked(), Vec::<String>::new());
+    bed.answers.set_down(false);
+    bed.says(OPTIONS, "Restored");
+    assert!(String::from_utf8_lossy(&bed.page(EVERYBODY)[3].concat()).contains("Restored"), "nobody knows what happened to it meanwhile");
 }
 
 #[test]

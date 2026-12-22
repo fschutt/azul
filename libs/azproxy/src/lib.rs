@@ -97,6 +97,7 @@ pub mod migrate;
 pub mod networks;
 pub mod numbers;
 pub mod orderer;
+pub mod outage;
 pub mod package;
 pub mod packager;
 pub mod pagefile;

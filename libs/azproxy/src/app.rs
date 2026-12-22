@@ -647,6 +647,31 @@ impl Write for Capped {
     }
 }
 
+/// How many questions of the pages of a site got no answer ([`crate::answers::Answers::missed`]).
+pub(crate) fn missed(shared: &Shared) -> u64 {
+    shared.relay().and_then(|relay| relay.answers()).map_or(0, |answers| answers.missed())
+}
+
+/// The answer to a visitor while the database of the site does not answer ([`crate::outage`]). Whoever is signed in gets the page of everybody: his own
+/// cannot be made.
+fn in_outage(claim: &Claim, site: &Arc<Site>, head: &[u8], private: bool, secure: bool, now: u64) -> http::Response {
+    let kept = &claim.shared.kept;
+    let language = claim.request.header("Accept-Language");
+    let head_only = claim.request.method == "HEAD";
+    let copy = Ask::read(head).filter(|_| !private).and_then(|ask| {
+        let ask = Ask { cookie: "", ..ask };
+        let id = kept::serve::page_of(kept, site, &ask, secure, now)?;
+        let own = OwnApp { shared: Arc::clone(&claim.shared), socket: claim.socket.clone(), hub: claim.hub.clone() };
+        match kept::serve::first(kept, &own, &id, &ask, wait_of(site), kept.times(now)) {
+            Found::Copy { copy, .. } if !copy.parts.no_plain => Some(copy),
+            _ => None,
+        }
+    });
+    let headers = |copy: &kept::copy::Copy| copy.parts.headers.iter().chain(&copy.parts.added).cloned().collect::<Vec<_>>();
+    copy.and_then(|copy| crate::outage::copy(&copy.parts.plain, &copy.parts.content_type, &headers(&copy), language, head_only, now))
+        .unwrap_or_else(|| crate::outage::refusal(language, kept::changes(&claim.request.method), head_only, now))
+}
+
 /// The app of a site, asked by the server itself for the pages that it keeps ([`crate::kept`]).
 struct OwnApp {
     shared: Arc<Shared>,
@@ -670,8 +695,13 @@ impl App for OwnApp {
         let version = (own.as_deref() == Some(host.as_str())).then_some(site.version);
         let passed = Passed { site: &host, version, peer: NOBODY, https: secure, body_cap: 0, wait: wait_of(site), add_headers: &added, error_page: None };
         let mut answer = Capped { bytes: Vec::new(), most, judged: false, why: None };
+        let missed = missed(&self.shared);
         let Ran { relayed, same } = run_app(self.hub.as_ref(), &self.socket, site, request, false, &mut io::empty(), &mut answer, &passed);
         let why = answer.why.take();
+        if missed != self::missed(&self.shared) {
+            // A question of the page got no answer: whatever the app made of that, a part is missing or wrong.
+            return Answer { whole: false, refused: true, bytes: Vec::new(), added, why };
+        }
         // The page of another version is none of this one, whoever answered.
         let refused = relayed.refused || !same || (version.is_some() && !is_of(&relayed, site.version));
         Answer { whole: relayed.whole && why.is_none() && !answer.bytes.is_empty(), refused, bytes: if why.is_some() { Vec::new() } else { answer.bytes }, added, why }
@@ -930,6 +960,17 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
     let (site, cookies, between) = (Arc::clone(&claim.site), claim.cookies.clone(), claim.between);
     let Some(run) = site.meta.as_ref().and_then(|meta| meta.run.as_ref()) else { return true };
     let Some(host) = claim.shared.app_name().or_else(|| host_of(&site)) else { return true };
+    if claim.shared.kept.is_down() {
+        let mut response = in_outage(claim, &site, head, private, secure, now);
+        if secure && crate::certs::vouched(site.dir()) {
+            http::add_hsts(&mut response);
+        }
+        claim.shared.traffic.count(site.version, response.status, started.elapsed(), Way::Cache, Fault::None, address);
+        numbers::of_app(claim, address, response.status, None, 0, started.elapsed(), numbers::Made::Before);
+        // What the visitor still sends is not read: the connection ends.
+        let _ = http::write_response(wire, &response, None);
+        return true;
+    }
     let count = |version: u64, status: u16, way: Way, fault: Fault| claim.shared.traffic.count(version, status, started.elapsed(), way, fault, address);
     let live = claim.shared.get().map(|live| live.version);
     // A page for everybody: from memory, or by the one render that all who ask for it wait for. What a visitor sees because he has signed in is

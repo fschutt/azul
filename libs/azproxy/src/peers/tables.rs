@@ -51,6 +51,11 @@ impl Hub {
         self.pages(name).iter().filter_map(|shared| shared.relay()?.answers()).collect()
     }
 
+    /// How many questions of the pages of an app got no answer on this server.
+    pub(super) fn missed(&self, name: &str) -> u64 {
+        self.answers_of(name).iter().map(|answers| answers.missed()).sum()
+    }
+
     fn all_names(&self) -> Vec<String> {
         self.sites().map(|sites| sites.hosts()).unwrap_or_default()
     }

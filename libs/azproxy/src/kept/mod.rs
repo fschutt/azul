@@ -305,6 +305,8 @@ pub struct Kept {
     told: AtomicBool,
     /// The app wrote while it answered nobody.
     by_itself: AtomicBool,
+    /// The database of the app does not answer: the pages stay as they are, and each is given with a word about it ([`crate::outage`]).
+    down: AtomicBool,
     flights: Flights<Id, End>,
     pub counts: Counts,
     /// See [`Kept::steps`].
@@ -324,6 +326,7 @@ impl Default for Kept {
             marks: Marks::default(),
             told: AtomicBool::new(false),
             by_itself: AtomicBool::new(false),
+            down: AtomicBool::new(false),
             flights: Flights::default(),
             counts: Counts::default(),
             steps: AtomicU64::new(0),
@@ -353,7 +356,7 @@ impl Kept {
 
     /// Makes the view of what `inner` holds the one that the threads read.
     fn publish(&self, inner: &Inner) {
-        let mut view = View { gate: self.gate(), host: Arc::clone(&inner.host), older: Arc::clone(&inner.older), ports: Arc::clone(&inner.ports), open: inner.open, ..View::default() };
+        let mut view = View { gate: self.gate(), host: Arc::clone(&inner.host), older: Arc::clone(&inner.older), ports: Arc::clone(&inner.ports), open: inner.open && !self.is_down(), ..View::default() };
         if let Some(set) = inner.live() {
             view.root = set.site.root;
             view.version = set.site.version;
@@ -414,6 +417,24 @@ impl Kept {
             inner.open = open;
             self.publish(&inner);
         }
+    }
+
+    /// Whether the database of the app does not answer.
+    #[must_use]
+    pub fn is_down(&self) -> bool {
+        self.down.load(Ordering::SeqCst)
+    }
+
+    /// Notes whether the database of the app answers; a line for the log when that is news. While it does not, every request is looked at by itself.
+    pub fn set_down(&self, down: bool) -> Option<&'static str> {
+        if self.down.swap(down, Ordering::SeqCst) == down {
+            return None;
+        }
+        self.publish(&self.lock());
+        if !down {
+            self.marks.all_changed();
+        }
+        Some(if down { "relay: the database does not answer: visitors get the kept pages with a word about it" } else { "relay: the database answers again: every page is made again" })
     }
 
     /// Makes room for the pages of a version that is loaded, once. Returns whether it keeps pages.
@@ -848,6 +869,10 @@ impl Kept {
     /// The pages that are to be made now, the ones that visitors ask for first: at most `room` of them. Pages whose time is over for good go.
     /// While a share of two versions is on, the pages of both are looked after.
     pub fn due(&self, now: u64, now_ms: u64, room: usize) -> Vec<Due> {
+        // No page is made again without the database, and none goes because of its age.
+        if self.is_down() {
+            return Vec::new();
+        }
         // The gate belongs to somebody else: it is asked outside the lock.
         let closed: HashSet<Arc<str>> = self.gate().map(|gate| self.texts().into_iter().filter(|text| !gate(path_of(text))).collect()).unwrap_or_default();
         let mut inner = self.lock();

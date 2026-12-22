@@ -303,7 +303,11 @@ fn pass(hub: &Arc<Hub>, channel: &mut Channel, app: &str, text: &str, limits: &L
         Ok(passed) => {
             let visit = Visit { site: app, version: passed.version, peer: passed.address, https: passed.https, body_cap: passed.body_cap, wait: passed.wait, add_headers: &passed.add, error_page: None };
             hub.app(app).taken.fetch_add(1, Ordering::Relaxed);
-            run_here(hub, app, &passed.request, &mut reader, &mut back, &visit).map_err(|(refused, _)| refused)
+            let missed = hub.missed(app);
+            let ran = run_here(hub, app, &passed.request, &mut reader, &mut back, &visit).map_err(|(refused, _)| refused);
+            // A page for everybody that lacks an answer of the database is none: the other server hears that it broke off.
+            back.failed |= passed.address == azrun::bridge::RENDERER && hub.missed(app) != missed;
+            ran
         }
         Err(refused) => Err(refused.clone()),
     };

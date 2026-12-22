@@ -206,6 +206,32 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         let key = key_of([&flags[..], &own[..]].into_iter().chain(sets.iter().map(String::as_bytes)).chain([&b"|"[..], text.as_bytes()]));
         let does = judge::does(&text);
         match &does {
+            // Without its database the app gets what is kept, and an error for everything else. An answer without rows would say that there are none, and a
+            // WordPress without settings offers its installation.
+            _ if answers.is_down() => {
+                count_it();
+                let is_set = matches!(does, Does::Sets) && answers.knows_set(&key) && sets.len() < MOST_SETS;
+                let said = match (&does, &before) {
+                    (Does::Reads { .. }, _) => answers.get_any(&key),
+                    (Does::FoundRows, Before::Given(Some(count))) => Some(Said { rows: Arc::clone(count), count: None }),
+                    _ => None,
+                };
+                before = Before::Given(said.as_ref().and_then(|said| said.count.clone()));
+                if is_set {
+                    sets.push(text);
+                    say(out, &ok_packet())?;
+                } else if let Some(said) = said {
+                    out.write_all(&said.rows)?;
+                    out.flush()?;
+                } else {
+                    // What it cannot write or set is missing in no page.
+                    if text.trim_start_matches(['(', ' ', '\n', '\t', '\r']).get(..6).is_some_and(|word| word.eq_ignore_ascii_case("select")) {
+                        answers.miss();
+                    }
+                    say(out, &error_packet(1105, "HY000", "the database of this site does not answer"))?;
+                }
+                continue;
+            }
             Does::Own => break (last, message),
             Does::Sets if sets.len() >= MOST_SETS => break (last, message),
             Does::Sets if answers.knows_set(&key) => {
@@ -241,6 +267,7 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
         let fail = |out: &mut BufWriter<&UnixStream>, why: Option<RelayError>| -> io::Result<()> {
             shared.failed.fetch_add(1, Relaxed);
             target.has_failed();
+            answers.miss();
             // An error is sent only when nothing of an answer was, else the app would read it as a row.
             match why {
                 Some(why) => say(out, &error_packet(2006, "HY000", &format!("MySQL server has gone away: {why}"))),
@@ -307,11 +334,14 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
     if let Err(why) = line.ready(target, &sets) {
         shared.failed.fetch_add(1, Relaxed);
         target.has_failed();
+        answers.miss();
         return out.write_all(&frame(begun.0.wrapping_add(1), &error_packet(2006, "HY000", &format!("MySQL server has gone away: {why}")))).and_then(|()| out.flush());
     }
     let Some(conn) = line.used.as_mut().and_then(|used| used.conn.as_mut()) else { return Ok(()) };
     if commands(input, out, conn, target, login, (shared, stream), Some(begun)).unwrap_or(false) {
         line.rest(target);
+    } else {
+        answers.miss();
     }
     Ok(())
 }
@@ -324,6 +354,9 @@ pub(super) fn attend(target: &Arc<Target>) {
     let started = thread::Builder::new().name("azl-answers".to_string()).spawn(move || loop {
         answers.wait(Duration::from_millis(500));
         let Some(target) = weak.upgrade() else { return };
+        if answers.is_down() {
+            continue;
+        }
         if Instant::now() >= look_at && answers.take_look() {
             let behind = behind(&target).ok();
             if behind.is_none() {
