@@ -13,7 +13,7 @@ use azul_storage::{
     testing::TempDir,
 };
 use azworkspace_core::{
-    connect::{CertKind, ConnectBackend, Points, Serve, Shown, CERTIFICATE_LATER, NO_OWNER_KEY},
+    connect::{CertKind, ConnectBackend, Points, Serve, Shown, CERTIFICATE_LATER, CERTIFICATE_NAMES, NO_OWNER_KEY},
     stalwart_plan::Secret,
     words::Words,
 };
@@ -181,6 +181,10 @@ fn a_limit_of_the_authority_is_later_and_not_a_failed_proof() {
     assert_eq!(ordered(&ran(0), "wp.example.org"), Ok(()));
     assert_eq!(ordered(&ran(75), "wp.example.org").unwrap_err().key, CERTIFICATE_LATER);
     assert_eq!(ordered(&ran(1), "wp.example.org").unwrap_err().key, "azworkspace-connect-cert-failed");
+    // port 80 that is closed and names that differ have the same status: only the first one is a reason for the proof over DNS
+    let refused = |why: &str| ordered(&Ran { why: format!("azproxy: cert: {why}"), ..ran(2) }, "wp.example.org").unwrap_err().key;
+    assert_eq!(refused("1 of 2 servers cannot take the request"), "azworkspace-connect-cert-failed");
+    assert_eq!(refused(&format!("{} wp.example.org: www.example.org is in its certificate only on vps2", azproxy::acme_owner::NAMES_DIFFER)), CERTIFICATE_NAMES);
 }
 
 #[test]

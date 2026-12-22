@@ -753,6 +753,10 @@ fn unfinished(kinds: &[(String, CertKind)]) -> Option<Stop> {
 /// authority that cannot be reached now. The request stays on the servers. No other proof changes that.
 pub const CERTIFICATE_LATER: &str = "azworkspace-connect-cert-later";
 
+/// The key of the words of a backend for a certificate that was not ordered because the servers have different names in it: a person
+/// decides which are right. No other proof changes that, so nobody is asked for a token.
+pub const CERTIFICATE_NAMES: &str = "azworkspace-connect-cert-names";
+
 /// What the person said yes to on the Certificate row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Yes {
@@ -783,7 +787,7 @@ pub fn certify(backend: &dyn ConnectBackend, serve: &Serve, host: &str, port_80_
     let http = if proof_for(port_80_reached) == Proof::Http { Some(order(Proof::Http, None)) } else { None };
     let proof = match http {
         Some(Ok(())) => Proof::Http,
-        Some(Err(words)) if words.key == NO_OWNER_KEY || words.key == CERTIFICATE_LATER => return Err(refused(words)),
+        Some(Err(words)) if [NO_OWNER_KEY, CERTIFICATE_LATER, CERTIFICATE_NAMES].contains(&words.key.as_str()) => return Err(refused(words)),
         failed => {
             let why = failed.and_then(Result::err).unwrap_or_else(|| Words::new("azworkspace-connect-port-80-closed").arg("host", host));
             let Some(token) = token else { return Err(Stop::new(Step::Certificate, why, ConnectFix::UseDnsProof)) };

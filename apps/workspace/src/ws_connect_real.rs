@@ -23,7 +23,7 @@ use azproxy::{
 };
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
-    connect::{cert_args, deploy_args, CertKind, ConnectBackend, Points, Proof, Serve, Shown, CERTIFICATE_LATER, NO_OWNER_KEY, OWN_PAIR},
+    connect::{cert_args, deploy_args, CertKind, ConnectBackend, Points, Proof, Serve, Shown, CERTIFICATE_LATER, CERTIFICATE_NAMES, NO_OWNER_KEY, OWN_PAIR},
     secret_stores::Zeroizing,
     page_file::PushStep,
     ssh::{HostKey, Output, SshTransport, Target},
@@ -262,6 +262,7 @@ pub(crate) fn ordered(ran: &Ran, host: &str) -> Result<(), Words> {
     let key = match ran.status {
         0 => return Ok(()),
         LATER => CERTIFICATE_LATER,
+        _ if ran.why.contains(azproxy::acme_owner::NAMES_DIFFER) => CERTIFICATE_NAMES,
         _ => "azworkspace-connect-cert-failed",
     };
     Err(Words::new(key).arg("host", host).arg("why", reason_of(ran)))

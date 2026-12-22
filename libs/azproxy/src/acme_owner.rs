@@ -455,6 +455,10 @@ pub struct Before {
     pub dns_wait: Option<u64>,
 }
 
+/// How the refusal `acme-names-differ` begins, after `cert: `. AzWorkspace tells it from a proof that did not work: another proof, and
+/// the token it needs, would change nothing about it.
+pub static NAMES_DIFFER: &str = "the servers do not agree about";
+
 /// The refusal for further names that only some of the `count` servers of a network (`flag`) say they have, and that the person did not type. A
 /// certificate goes with its key to every server, whichever of them proved the names: one that was broken into could name a site of another
 /// server and so come to the key of that. Two servers that say the same, with no other that has settings and says otherwise, are believed.
@@ -479,7 +483,7 @@ fn unconfirmed(ask: &Ask<'_>, before: &[Before], count: usize, flag: &str) -> Op
     // A shell takes the star of a wildcard for a pattern: every name stands in quotes.
     let flags = ask.names.iter().chain(odd.iter().map(|(name, _)| *name)).map(|name| format!("--name \"{name}\"")).collect::<Vec<_>>().join(" ");
     let authority = if ask.staging { " --staging".to_string() } else { ask.directory.map_or_else(String::new, |directory| format!(" --acme-directory {directory}")) };
-    Some(Failure::new(exit::REFUSED, "acme-names-differ", format!("cert: the servers do not agree about {host}: {said}. Nothing was changed. When these names are yours: azproxy cert {host} --acme {flag}{authority} --accept-terms {flags}. When they are not, look at that server, and azproxy acme off {host} --proxy NAME takes its settings away")))
+    Some(Failure::new(exit::REFUSED, "acme-names-differ", format!("cert: {NAMES_DIFFER} {host}: {said}. Nothing was changed. When these names are yours: azproxy cert {host} --acme {flag}{authority} --accept-terms {flags}. When they are not, look at that server, and azproxy acme off {host} --proxy NAME takes its settings away")))
 }
 
 /// The authority of a request and its terms, which the person has read and accepted.
