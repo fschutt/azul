@@ -23,7 +23,7 @@ use crate::{home::Home, limits::Limits, packager};
 pub use crate::packager::{Built, FolderRequest as PackRequest};
 
 /// Packs a folder, signed with the owner key of this computer, and writes the build in the list of the builds of each of its hosts,
-/// so that [`rollout`] names it by its number. The hosts, the name and the kind of the site are in the `sdt.toml` of the folder. A
+/// so that [`rollout`] names it by its number. The hosts, the name and the kind of the site are in the `azproxy.json` of the folder. A
 /// secret that is not named is refused, with the path.
 ///
 /// # Errors

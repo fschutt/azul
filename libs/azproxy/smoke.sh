@@ -25,8 +25,8 @@ install_args=(--ssh "$(id -un)@127.0.0.1" --key "$base/key" --name here --port "
 has() { # text, file
   grep -qF -- "$1" "$2" || { echo "FAIL: \"$1\" is not in $2:"; cat "$2"; return 1; }
 }
-site_toml() { # folder, host: the sdt.toml that names the host of the folder
-  printf 'format = 2\nmin_azproxy = "0.2.0"\n\n[site]\nname = "%s"\nhosts = ["%s"]\nkind = "static"\n' "$2" "$2" > "$1/sdt.toml"
+site_file() { # folder, host: the azproxy.json that names the host of the folder
+  printf '{ "format": 3, "site": { "name": "%s", "hosts": ["%s"], "kind": "static" } }\n' "$2" "$2" > "$1/azproxy.json"
 }
 expect_code() { # path, status
   local got
@@ -74,7 +74,7 @@ printf '<h1>one</h1>' > "$base/site/index.html"
 printf 'in a folder' > "$base/site/docs/a.txt"
 printf 'docs page' > "$base/site/docs/index.html"
 printf 'azproxy-place 1\nfolder %s\nobject pages/site.sdt\nfollow latest\n' "$drive" > "$base/place.txt"
-site_toml "$base/site" "$site"
+site_file "$base/site" "$site"
 "$azproxy" package "$base/site" "$drive/pages/site.sdt" --version 1 | tee "$base/package.log"
 has 'packaged' "$base/package.log"
 "$azproxy" connect "$base/place.txt" --proxy here --site "$site" 2>&1 | tee "$base/connect.log"
@@ -212,7 +212,7 @@ has 'version 4' "$base/status.log"
 echo "== a second site: its own page, a certificate only for the host it names, and a 421 for every other host"
 mkdir -p "$base/site2"
 printf '<h1>second</h1>' > "$base/site2/index.html"
-site_toml "$base/site2" two.test
+site_file "$base/site2" two.test
 "$azproxy" package "$base/site2" "$base/second.sdt" --version 1 | tee "$base/package6.log"
 # a certificate that names another host is refused, and no folder is made for the site
 if "$azproxy" cert --proxy here --site two.test --cert "$base/two.pem" --key "$base/two.key" > "$base/cert4.log" 2>&1; then echo "FAIL: a certificate for smoke.test was taken for two.test"; exit 1; fi
@@ -309,12 +309,12 @@ mktree() { # folder, number of folders, files in each
 }
 measure() { # label, folder
   local started finished plain
-  site_toml "$2" "$site"
+  site_file "$2" "$site"
   started="$(date +%s%N)"
   if "$azproxy" package "$2" "$base/measure.sdt" > "$base/measure.log" 2>&1; then
     finished="$(date +%s%N)"
-    plain="$(find "$2" -type f ! -name sdt.toml -print0 | xargs -0 cat | wc -c | tr -d ' ')"
-    echo "SIZE $1: files $(find "$2" -type f ! -name sdt.toml | wc -l | tr -d ' '), folders $(find "$2" -mindepth 1 -type d | wc -l | tr -d ' '), plain bytes $plain, file bytes $(wc -c < "$base/measure.sdt" | tr -d ' '), $(sed -n 's/^packaged [^:]*: //p' "$base/measure.log" | head -n 1), $(( (finished - started) / 1000000 )) ms"
+    plain="$(find "$2" -type f ! -name azproxy.json -print0 | xargs -0 cat | wc -c | tr -d ' ')"
+    echo "SIZE $1: files $(find "$2" -type f ! -name azproxy.json | wc -l | tr -d ' '), folders $(find "$2" -mindepth 1 -type d | wc -l | tr -d ' '), plain bytes $plain, file bytes $(wc -c < "$base/measure.sdt" | tr -d ' '), $(sed -n 's/^packaged [^:]*: //p' "$base/measure.log" | head -n 1), $(( (finished - started) / 1000000 )) ms"
   else
     echo "SIZE $1: refused, exit $?: $(tail -n 2 "$base/measure.log" | tr '\n' ' ')"
   fi

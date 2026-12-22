@@ -1002,7 +1002,7 @@ pub fn database_of(relay_dir: &Path) -> Option<String> {
     DbAddress::parse(cfg.engine, cfg.address.as_deref()?).ok().map(|address| address.database)
 }
 
-/// Approves one statement in the folder of a site: `statements.toml` and `statements.text.toml` beside its `sdt.toml`. The rows that cannot run
+/// Approves one statement in the folder of a site: `statements.toml` and `statements.text.toml` beside its `azproxy.json`. The rows that cannot run
 /// stay as they are written, for these files are the only copy of their SQL, and are named.
 ///
 /// # Errors

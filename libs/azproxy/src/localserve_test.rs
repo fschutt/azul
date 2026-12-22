@@ -11,7 +11,7 @@ fn bench() -> (TempDir, Home, std::path::PathBuf) {
     let home = Home::new(dir.path().join("home"));
     let folder = dir.path().join("site");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("sdt.toml"), "format = 2\nmin_azproxy = \"0.2.0\"\n\n[site]\nname = \"Local\"\nhosts = [\"local.test\"]\nkind = \"static\"\n").unwrap();
+    std::fs::write(folder.join("azproxy.json"), "{\"format\": 3, \"site\": {\"name\": \"Local\", \"hosts\": [\"local.test\"], \"kind\": \"static\"}}").unwrap();
     std::fs::write(folder.join("index.html"), b"<h1>local</h1>").unwrap();
     (dir, home, folder)
 }
@@ -83,7 +83,7 @@ fn a_file_that_another_key_signed_is_served_for_a_look_and_a_file_of_the_first_f
 }
 
 #[test]
-fn a_folder_without_an_sdt_toml_is_refused_with_the_command_that_writes_one() {
+fn a_folder_without_a_site_file_is_refused_with_the_command_that_writes_one() {
     let (dir, home, _folder) = bench();
     let plain = dir.path().join("plain");
     std::fs::create_dir_all(&plain).unwrap();

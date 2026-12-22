@@ -143,13 +143,13 @@ impl Adopter<'_> {
     fn foreign_host(&self, hosts: &[String], publisher: &[u8; 32]) -> Result<Option<String>, Failure> {
         let Some(own) = self.store.site_name() else { return Ok(None) };
         if !hosts.contains(&own) {
-            return Ok(Some(format!("the file is an app for {} and this site is {own}: name {own} in hosts of its sdt.toml and package it again (sdt-foreign-host)", hosts.join(", "))));
+            return Ok(Some(format!("the file is an app for {} and this site is {own}: name {own} in site.hosts of its azproxy.json and package it again (sdt-foreign-host)", hosts.join(", "))));
         }
         let proxy = Store::new(self.store.proxy_root());
         for host in hosts.iter().filter(|host| **host != own && crate::store::valid_site_name(host)) {
             let other = proxy.site(host)?;
             if publisher_of(&other).is_some_and(|key| key != *publisher) {
-                return Ok(Some(format!("the file names {host}, which is a site of another publisher on this server: take it out of hosts in its sdt.toml (sdt-foreign-host)")));
+                return Ok(Some(format!("the file names {host}, which is a site of another publisher on this server: take it out of site.hosts in its azproxy.json (sdt-foreign-host)")));
             }
         }
         Ok(None)

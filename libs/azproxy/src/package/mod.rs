@@ -1,11 +1,11 @@
-//! `azproxy package <repo>` for a folder without `sdt.toml` (DESIGN 2): detect the site, scan it for secrets (the working tree and
+//! `azproxy package <repo>` for a folder without `azproxy.json` (DESIGN 2): detect the site, scan it for secrets (the working tree and
 //! the git history), translate `.htaccess`, find the SQL, and write what the packager needs into `<repo>/.azproxy/`:
 //!
 //! - `report.txt`: what was found, translated, refused (the terminal shows it too);
-//! - `sdt.toml` (kept when it is there: the person may edit it) and `sdt.generated.toml` (what this run detected);
+//! - `azproxy.json` (kept when it is there: the person may edit it) and `azproxy.generated.json` (what this run detected);
 //! - `relay/statements.toml` (the manifest: handles, no SQL), `relay/statements.text.toml` (the SQL by id, never packaged),
 //!   `relay/migration.md` (every SQL site and the offered rewrite), `relay/mode.toml`;
-//! - `build/`: `sdt.toml` and `app/`, the files of the app (rewritten to handles with `--sql handles`), the overlay, `azrun.ini`
+//! - `build/`: `azproxy.json` and `app/`, the files of the app (rewritten to handles with `--sql handles`), the overlay, `azrun.ini`
 //!   and the router. Written only when nothing was refused; `azproxy package <repo> FILE.sdt` then packs it.
 //!
 //! The files of the repository are read and never run, and never changed: everything goes into `.azproxy/`.
@@ -23,6 +23,7 @@ pub mod sdtwrite;
 pub mod secrets;
 pub mod serverside;
 pub mod serverside_sets;
+pub mod sitejson;
 pub mod walk;
 
 use std::{
@@ -361,7 +362,7 @@ pub fn prepare(request: &Request<'_>) -> Result<Outcome, Failure> {
             }
         }
         for note in &rules.refused {
-            refusals.push(Refusal { code: "pkg-htaccess", text: format!("{}: {}", note.place, note.text), fix: "write the rule in .azproxy/sdt.toml, or remove it from .htaccess".to_string() });
+            refusals.push(Refusal { code: "pkg-htaccess", text: format!("{}: {}", note.place, note.text.replace("sdt.toml", "azproxy.json")), fix: "write the rule in .azproxy/azproxy.json, or remove it from .htaccess".to_string() });
         }
         for relative in &detection.php_files {
             let path = format!("{app_prefix}{relative}");
@@ -452,17 +453,13 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
         allow: frameworks::allowed_names(tree, detection),
         set_up,
     };
-    let generated = sdtwrite::sdt_toml(&spec);
-    write(&out_dir.join("sdt.generated.toml"), generated.as_bytes())?;
-    let edited = out_dir.join("sdt.toml");
-    if !edited.exists() {
-        write(&edited, generated.as_bytes())?;
-    }
+    let generated = sitejson::of_tables(&sdtwrite::sdt_toml(&spec))?;
+    outcome.warnings.extend(sitejson::write_both(&out_dir, &generated)?);
     let mut written = 0usize;
     if outcome.refusals.is_empty() {
         let app_dir = build_dir.join("app");
         write(&build_dir.join(BUILD_MARKER), b"azproxy package\n")?;
-        let mut sdt_text = fs::read(&edited).map_err(|error| io(&edited, &error))?;
+        let mut sdt_text = sitejson::edited(&out_dir)?.signed.into_bytes();
         let include_relay = outcome.sql == SqlMode::Handles || !outcome.planner.entries.is_empty();
         if include_relay {
             // Copy only the handle-only manifest into build/; statements.text.toml stays strictly outside build/ and .sdt.
@@ -474,7 +471,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
             }
             sdt_text = sdtwrite::for_relay(&String::from_utf8_lossy(&sdt_text)).into_bytes();
         }
-        write(&build_dir.join("sdt.toml"), &sdt_text)?;
+        write(&build_dir.join(azlin_sdt::sitefile::FILE), sitejson::of_tables(&String::from_utf8_lossy(&sdt_text))?.as_bytes())?;
         let rewrite = outcome.sql == SqlMode::Handles;
         // Only the release's own files may be dumps: the tables of an installer.
         let left_out = |path: &str| frameworks::stays_here(path) && !path.strip_prefix(&docroot_tree).is_some_and(|inside| frameworks::is_own_file(&detection.framework, inside));
@@ -530,7 +527,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
             let tag = azlin_sdt::browser_check::tag(&script, "/");
             write(&app_dir.join("azrun-prepend.php"), sdtwrite::prepend_php(&tag, old.as_deref()).as_bytes())?;
             ini.push_str("auto_prepend_file = /app/azrun-prepend.php\n");
-            outcome.warnings.push(format!("the bars for old browsers and for a busy database are in the HTML of the app: {name} (browser_check = false and busy_banner = false in .azproxy/sdt.toml turn them off)"));
+            outcome.warnings.push(format!("the bars for old browsers and for a busy database are in the HTML of the app: {name} (\"browser_check\": false and \"busy_banner\": false under package in .azproxy/azproxy.json turn them off)"));
         }
         write(&app_dir.join("azrun.ini"), ini.as_bytes())?;
         let meta = author_part(&sdt_text);
@@ -545,7 +542,7 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
     Ok(())
 }
 
-/// The `sdt.toml` as the packer reads it; `None` when it does not read (the packaging of the build names the error).
+/// The site file as the packer reads it; `None` when it does not read (the packaging of the build names the error).
 fn author_part(sdt_text: &[u8]) -> Option<azlin_sdt::sitemeta::SiteMeta> {
     let options = azlin_sdt::sitemeta::Options { mode: azlin_sdt::sitemeta::Mode::Author, program_version: azlin_sdt::pack::AZPROXY_VERSION.to_string() };
     azlin_sdt::sitemeta::parse(std::str::from_utf8(sdt_text).ok()?, &options, &azlin_sdt::Limits::default()).ok()
@@ -588,7 +585,7 @@ fn settle(app_dir: &Path, tree: &Tree, overlay: Option<&Tree>, detection: &Detec
         let text = match (set_up, settings.written) {
             (true, _) if path.is_file() => fs::read(&path).map_err(|error| io(&path, &error))?,
             (false, Some(written)) => {
-                warnings.push(format!("{}: written into the build, it reads the database from the environment (DB_HOST, DB_NAME, DB_USER in [run.env], the secret DB_PASSWORD)", settings.path));
+                warnings.push(format!("{}: written into the build, it reads the database from the environment (DB_HOST, DB_NAME, DB_USER in run.env, the secret DB_PASSWORD)", settings.path));
                 written.as_bytes().to_vec()
             }
             _ => continue,
@@ -600,7 +597,7 @@ fn settle(app_dir: &Path, tree: &Tree, overlay: Option<&Tree>, detection: &Detec
         let written = |name: &str| platform.env.iter().chain(platform.database).any(|(known, _)| *known == name) || platform.secrets.contains(&name);
         let names: Vec<String> = frameworks::env_names(&text).into_iter().filter(|name| !written(name)).collect();
         if !names.is_empty() {
-            warnings.push(format!(".env is not packaged. The names in it that [run.env] does not have yet: {}", names.join(", ")));
+            warnings.push(format!(".env is not packaged. The names in it that run.env of azproxy.json does not have yet: {}", names.join(", ")));
         }
     }
     for patch in platform.patches {
@@ -618,7 +615,7 @@ fn settle(app_dir: &Path, tree: &Tree, overlay: Option<&Tree>, detection: &Detec
     Ok(())
 }
 
-/// The script of the browser check that `sdt.toml` asks for (DESIGN 5.10), `None` when it is off or the text does not read
+/// The script of the browser check that the site file asks for (DESIGN 5.10), `None` when it is off or the text does not read
 /// (the packaging of the build names the error).
 fn browser_check_script(sdt_text: &[u8]) -> Option<String> {
     let meta = author_part(sdt_text)?;
@@ -653,7 +650,7 @@ pub fn site_key(home: &Home, host: &str, rng: &mut dyn Rng) -> Result<Vec<u8>, F
     Ok(key)
 }
 
-/// `azproxy package REPO [FILE.sdt] --site HOST` for a folder without `sdt.toml`.
+/// `azproxy package REPO [FILE.sdt] --site HOST` for a folder without `azproxy.json`.
 ///
 /// # Errors
 ///
@@ -662,7 +659,7 @@ pub fn site_key(home: &Home, host: &str, rng: &mut dyn Rng) -> Result<Vec<u8>, F
 pub fn repo_command(parsed: &Parsed, env: &Env, home: &Home, limits: &Limits, (from, to): (&str, Option<&str>), out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     let hosts = parsed.values("site");
     let &[host] = hosts.as_slice() else {
-        return Err(Failure::usage(format!("package: {from} has no sdt.toml: name the one host it will serve with --site HOST (for example --site pages.example.org), and azproxy detects the site")));
+        return Err(Failure::usage(format!("package: {from} has no azproxy.json: name the one host it will serve with --site HOST (for example --site pages.example.org), and azproxy detects the site")));
     };
     if !crate::store::valid_site_name(host) {
         return Err(Failure::usage(format!("{host:?} is not a host name: use lower case letters, digits, - and . (for example pages.example.org)")));

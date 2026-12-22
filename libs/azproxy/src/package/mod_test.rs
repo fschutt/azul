@@ -1,9 +1,6 @@
 use std::fs;
 
-use azlin_sdt::{
-    sitemeta::{self, Mode, Options},
-    Limits as SdtLimits,
-};
+use azlin_sdt::{sitefile, Limits as SdtLimits};
 
 use super::*;
 use crate::package::walk::tests::fixture;
@@ -50,14 +47,14 @@ fn a_raw_php_site_is_detected_and_its_build_is_written() {
     assert_eq!(outcome.planner.entries.len(), 1);
     assert!(outcome.warnings.iter().any(|warning| warning.contains("_htaccess: not active")));
     let build = &outcome.build_dir;
-    for path in ["sdt.toml", ".azproxy-build", "app/index.php", "app/php/core/init.php", "app/azrun.ini", "app/css/site.css"] {
+    for path in ["azproxy.json", ".azproxy-build", "app/index.php", "app/php/core/init.php", "app/azrun.ini", "app/css/site.css"] {
         assert!(build.join(path).is_file(), "{path}");
     }
     assert_eq!(fs::read_to_string(build.join("app/account.php")).unwrap(), SITE[1].1, "the text mode leaves the SQL as it is");
     let ini = fs::read_to_string(build.join("app/azrun.ini")).unwrap();
     assert!(ini.contains("short_open_tag = On") && ini.ends_with("\nauto_prepend_file = /app/azrun-prepend.php\n"), "{ini}");
-    let sdt = fs::read_to_string(build.join("sdt.toml")).unwrap();
-    let meta = sitemeta::parse(&sdt, &Options { mode: Mode::Author, program_version: env!("CARGO_PKG_VERSION").to_string() }, &SdtLimits::default()).unwrap();
+    let sdt = fs::read_to_string(build.join("azproxy.json")).unwrap();
+    let meta = sitefile::parse(&sdt, env!("CARGO_PKG_VERSION")).unwrap().meta;
     assert_eq!(meta.package.browser_baseline, Some(vec!["es2020".to_string()]));
     let script = azlin_sdt::browser_check::script(&["es2020"]);
     let name = azlin_sdt::browser_check::file_name(&script);
@@ -65,7 +62,7 @@ fn a_raw_php_site_is_detected_and_its_build_is_written() {
     let prepend = fs::read_to_string(build.join("app/azrun-prepend.php")).unwrap();
     assert!(prepend.contains(&format!("'<script src=\"/{name}\" integrity=\"{}\" defer></script>'", azlin_sdt::browser_check::hash_source(&script))), "{prepend}");
     assert!(sdt.contains("\"/azrun-*\""), "the prepend file is not served");
-    assert!(sdt.contains("prefix = \"/css/\"") && sdt.contains("prefix = \"/img/\""));
+    assert!(sdt.contains("\"prefix\": \"/css/\"") && sdt.contains("\"prefix\": \"/img/\""));
     let out = &outcome.out_dir;
     let manifest = fs::read_to_string(out.join("relay/statements.toml")).unwrap();
     assert!(!manifest.contains("SELECT") && manifest.contains("handle = "));
@@ -76,6 +73,30 @@ fn a_raw_php_site_is_detected_and_its_build_is_written() {
     assert!(out.join("report.txt").is_file());
     let repo_files: Vec<String> = walk::walk(repo.path(), WalkLimits::default()).unwrap().files.into_iter().map(|file| file.path).collect();
     assert_eq!(repo_files.len(), SITE.len(), "the repository itself is not changed");
+}
+
+#[test]
+fn the_edited_file_is_kept_and_one_of_before_is_taken_over() {
+    let repo = fixture("pkg-repo-edited", &[("index.php", "<?php echo 1;")]);
+    let first = prepare(&request(repo.path(), None, &[], SqlMode::Text)).unwrap();
+    let edited = first.out_dir.join("azproxy.json");
+    let text = fs::read_to_string(&edited).unwrap();
+    assert_eq!(text, fs::read_to_string(first.out_dir.join("azproxy.generated.json")).unwrap());
+    fs::write(&edited, text.replacen("\"memory_mb\": 768", "\"memory_mb\": 900", 1)).unwrap();
+    let second = prepare(&request(repo.path(), None, &[], SqlMode::Text)).unwrap();
+    let memory = |outcome: &Outcome| sitefile::parse(&fs::read_to_string(outcome.build_dir.join("azproxy.json")).unwrap(), "0.3.0").unwrap().meta.run.unwrap().limits.memory_mb;
+    assert_eq!(memory(&second), 900, "what the person wrote is packaged");
+    assert!(fs::read_to_string(second.out_dir.join("azproxy.generated.json")).unwrap().contains("\"memory_mb\": 768"));
+    // An .azproxy/ of before has the edited text as sdt.toml.
+    let old = sitefile::parse(&text, "0.3.0").unwrap().signed.replacen("memory_mb = 768", "memory_mb = 800", 1);
+    fs::remove_file(&edited).unwrap();
+    fs::write(second.out_dir.join("sdt.toml"), &old).unwrap();
+    let third = prepare(&request(repo.path(), None, &[], SqlMode::Text)).unwrap();
+    assert_eq!(memory(&third), 800);
+    assert!(third.warnings.iter().any(|warning| warning.contains("azproxy.json is new: it says what sdt.toml says")), "{:?}", third.warnings);
+    fs::write(&edited, text.replacen("\"memory_mb\"", "\"memory\"", 1)).unwrap();
+    let failure = prepare(&request(repo.path(), None, &[], SqlMode::Text)).unwrap_err();
+    assert!(failure.message.contains("azproxy.json line ") && failure.message.contains("run.limits.memory: the key memory is not known here"), "{}", failure.message);
 }
 
 #[test]

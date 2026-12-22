@@ -1,11 +1,11 @@
-//! The files the packager writes for the app runner (DESIGN 2.5, server mode): `sdt.toml` of the kind `wasix`, the PHP settings
+//! The files the packager writes for the app runner (DESIGN 2.5, server mode): the tables of the site (`sitejson.rs` makes the `azproxy.json` of them), the PHP settings
 //! file `azrun.ini`, and the router `azrun-router.php` that does what the `.htaccess` files did, for the PHP built-in server: the rules
 //! of the site as data, and `compat/azrun-route.php`, which reads them.
 //!
 //! The browser mode (`kind = "client-php"`, the relay and the service worker) needs the new tables of DESIGN 2.5 in `sitemeta`;
 //! until they are there, the server mode is what the packager writes, and the modes of DESIGN 3A go to `.azproxy/relay/mode.toml`.
 
-use azlin_sdt::{browser_check, templates};
+use azlin_sdt::{browser_check, pack::AZPROXY_VERSION, sitefile, sitemeta_run::Program, templates};
 
 use crate::sqlgate::allowlist::toml_string;
 
@@ -22,10 +22,14 @@ const FALLBACK_RUNTIME: &str = "runtime = { tool = \"php\", version = \"8.3.2102
 #[must_use]
 pub fn runtime_line() -> String {
     templates::find("php")
-        .and_then(|template| template.files.iter().find(|file| file.path == "sdt.toml"))
-        .and_then(|file| file.text.lines().find(|line| line.starts_with("runtime = ")))
-        .unwrap_or(FALLBACK_RUNTIME)
-        .to_string()
+        .and_then(|template| template.files.iter().find(|file| file.path == sitefile::FILE))
+        .and_then(|file| sitefile::parse(&templates::fill(file.text, "php", "php"), AZPROXY_VERSION).ok())
+        .and_then(|site| site.meta.run)
+        .and_then(|run| match run.program {
+            Program::Package { tool, version, sha256 } => Some(format!("runtime = {{ tool = {}, version = {}, sha256 = {} }}", toml_string(&tool), toml_string(&version), toml_string(&sha256))),
+            Program::Module(_) => None,
+        })
+        .unwrap_or_else(|| FALLBACK_RUNTIME.to_string())
 }
 
 /// What the files are written from.
@@ -60,14 +64,14 @@ pub fn docroot_guest(detection: &Detection) -> String {
     }
 }
 
-/// The text of `sdt.toml`.
+/// The tables of the site, as text.
 #[must_use]
 pub fn sdt_toml(spec: &Spec<'_>) -> String {
     let detection = spec.detection;
     let platform = detection.framework.platform();
     let docroot = docroot_guest(detection);
     let mut text = format!(
-        "# Written by azproxy package ({}). Change it and package again: a second run keeps .azproxy/sdt.toml and writes what it\n# detects to .azproxy/sdt.generated.toml. See .azproxy/report.txt for what was found and translated.\nformat = 2\nmin_azproxy = \"0.2.0\"\n\n[site]\nname = {}\nhosts = [{}]\nkind = \"wasix\"\n\n",
+        "# {}\nformat = 2\nmin_azproxy = \"0.2.0\"\n\n[site]\nname = {}\nhosts = [{}]\nkind = \"wasix\"\n\n",
         detection.framework.name(),
         toml_string(spec.name),
         toml_string(spec.host)
@@ -231,7 +235,7 @@ pub const ROUTER_NAME: &str = "azrun-router.php";
 pub const ROUTE_LIBRARY_NAME: &str = "azrun-route.php";
 pub static ROUTE_LIBRARY: &str = include_str!("../../compat/azrun-route.php");
 
-/// The router for the PHP built-in server: the rules of the site as data. `routes` are the ones of the `sdt.toml` that is packed, so the
+/// The router for the PHP built-in server: the rules of the site as data. `routes` are the ones of the `azproxy.json` that is packed, so the
 /// router and the proxy refuse the same paths.
 #[must_use]
 pub fn router_php(rules: &Rules, deny: &[String], preview_only: &[String], scripts: &[&str], docroot: &str) -> String {
@@ -277,7 +281,7 @@ return require __DIR__ . '{up}/{ROUTE_LIBRARY_NAME}';
     )
 }
 
-/// The `[relay]` table appended to `build/sdt.toml` when packaging a site that uses the SQL relay.
+/// The `[relay]` table added to the site when packaging a site that uses the SQL relay.
 #[must_use]
 pub fn relay_toml(sql: super::SqlMode) -> String {
     format!(

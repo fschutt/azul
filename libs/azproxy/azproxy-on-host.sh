@@ -64,7 +64,7 @@ step "install on $target (the host key is asked on this terminal)"
 step "a network of this one server, and the first version"
 "$azproxy" network create main "$name"
 printf '<h1>one</h1>' > "$base/page/index.html"
-printf 'format = 2\nmin_azproxy = "0.2.0"\n\n[site]\nname = "try"\nhosts = ["%s"]\nkind = "static"\n' "$site" > "$base/page/sdt.toml"
+printf '{ "format": 3, "site": { "name": "try", "hosts": ["%s"], "kind": "static" } }\n' "$site" > "$base/page/azproxy.json"
 "$azproxy" deploy "$base/page" --site "$site" "${key_args[@]}"
 sleep 3
 test "$(body)" = '<h1>one</h1>' || { echo "the proxy did not answer the first version"; exit 1; }

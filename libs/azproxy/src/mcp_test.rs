@@ -199,8 +199,8 @@ fn proxy_here(dir: &TempDir) -> (Env, std::path::PathBuf, std::path::PathBuf) {
     run(&["trust", &at(&key), "--root", &at(&root)]);
     let site = dir.path().join("site");
     run(&["template", "init", "static", &at(&site)]);
-    let toml = std::fs::read_to_string(site.join("sdt.toml")).unwrap().replace("site.example.org", "pages.test");
-    std::fs::write(site.join("sdt.toml"), toml).unwrap();
+    let text = std::fs::read_to_string(site.join("azproxy.json")).unwrap().replace("site.example.org", "pages.test");
+    std::fs::write(site.join("azproxy.json"), text).unwrap();
     (env, root, site)
 }
 

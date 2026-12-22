@@ -1,6 +1,6 @@
 //! What a repository is (DESIGN 2.2): the detector chain, first match wins, and the facts that every PHP site is checked for.
 //!
-//! The chain: already packaged (`sdt.toml`), WordPress, the frameworks that are known by their files (Drupal, Joomla, phpBB, see
+//! The chain: already packaged (`azproxy.json`, or an older `sdt.toml`), WordPress, the frameworks that are known by their files (Drupal, Joomla, phpBB, see
 //! `frameworks.rs`), Laravel, Symfony, another composer app, raw PHP, static files, a JS project. A detector
 //! says where the app is (`app_root`) and the folder the web server served (`docroot`).
 //!
@@ -39,7 +39,7 @@ impl Framework {
     pub fn name(&self) -> String {
         let with = |name: &str, version: &Option<String>| version.as_ref().map_or_else(|| name.to_string(), |version| format!("{name} {version}"));
         match self {
-            Framework::Packaged => "a folder with sdt.toml".to_string(),
+            Framework::Packaged => "a folder with azproxy.json".to_string(),
             Framework::WordPress => "WordPress".to_string(),
             Framework::Laravel { version } => with("Laravel", version),
             Framework::Symfony => "Symfony".to_string(),
@@ -259,7 +259,7 @@ pub fn detect(tree: &Tree, overlay: &[String]) -> Detection {
         inner: None,
         missing_includes: Vec::new(),
     };
-    if tree.has("sdt.toml") {
+    if tree.has(azlin_sdt::sitefile::FILE) || tree.has(azlin_sdt::sitefile::OLD_FILE) {
         found.framework = Framework::Packaged;
         return found;
     }

@@ -65,6 +65,7 @@ fn raw_php_with_short_tags_old_functions_and_a_missing_include() {
 
 #[test]
 fn the_chain_knows_wordpress_static_js_and_a_packaged_folder() {
+    assert_eq!(detected(&[("azproxy.json", "x"), ("index.php", "<?php")], &[]).framework, Framework::Packaged);
     assert_eq!(detected(&[("sdt.toml", "x"), ("index.php", "<?php")], &[]).framework, Framework::Packaged);
     let wordpress = detected(&[("wp/wp-config-sample.php", "<?php"), ("wp/wp-includes/version.php", "<?php"), ("wp/index.php", "<?php")], &[]);
     assert_eq!((wordpress.framework, wordpress.app_root.as_str()), (Framework::WordPress, "wp"));

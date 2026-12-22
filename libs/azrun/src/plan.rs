@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 use azlin_sdt::{
     limits::Limits as SdtLimits,
+    sitefile,
     sitemeta::{self, Kind, Mode as SdtMode, Options, SiteMeta, Source},
     sitemeta_run::{Health, Run},
 };
@@ -227,6 +228,11 @@ impl Plan {
     ///
     /// As [`Plan::load`].
     pub fn load_as(announce: &Announce, options: &Options) -> Result<Plan, String> {
+        // The folder of an author has an azproxy.json; a version that the proxy adopted has the signed text.
+        if options.mode == SdtMode::Author && announce.dir.join(sitefile::FILE).is_file() {
+            let site = sitefile::read(&announce.dir, &options.program_version, &SdtLimits::default()).map_err(|error| error.to_string())?;
+            return Plan::from_meta(announce, &site.meta);
+        }
         let file = announce.dir.join("sdt.toml");
         let text = std::fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
         let meta = sitemeta::parse(&text, options, &SdtLimits::default()).map_err(|error| error.to_string())?;

@@ -97,7 +97,7 @@ fn init_leaves_a_link_that_is_in_the_way_as_it_is() {
     let text = String::from_utf8(out).unwrap();
     assert!(text.contains(&format!("kept {} (it is there already)", folder.join("index.html").display())), "{text}");
     assert_eq!(std::fs::read(&target).unwrap(), b"keep", "nothing was written through the link");
-    assert!(folder.join("sdt.toml").is_file());
+    assert!(folder.join("azproxy.json").is_file());
 }
 
 #[test]
