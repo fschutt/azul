@@ -82,21 +82,19 @@ pub const fn frame_may_reuse_previous_pixels(
 /// May a frame that has damage repaint that damage alone (the flat walk over its rects)?
 ///
 /// Only while the previous frame's pixels can be reused (`can_reuse_previous_frame`), and not
-/// for a list with a group only the layered compositor paints right - a blur or another
-/// filter the walk does not apply, a backdrop filter (`cpurender::full_repaint_needs_layers`):
+/// while a group shows that only the layered compositor paints right - a blur or another
+/// filter the walk does not apply, a backdrop filter (`cpurender::frame_needs_layers`):
 /// the walk paints such a group UNFILTERED inside every rect it repaints, so "damaged ==
 /// full" does not hold for it (A1-38, A2-cpu-R08: a caret blinking in a blurred panel left a
-/// sharp patch per blink). Not for the frame after such a list either: what its layers put
+/// sharp patch per blink). Not for the frame after such a one either: what the layers put
 /// on screen is not what the walk would have. Those frames are full repaints.
 #[must_use]
-pub fn frame_may_repaint_its_damage_alone(
+pub const fn frame_may_repaint_its_damage_alone(
     can_reuse_previous_frame: bool,
-    list: &crate::solver3::display_list::DisplayList,
-    previous: Option<&crate::solver3::display_list::DisplayList>,
+    needs_layers: bool,
+    previous_was_layered: bool,
 ) -> bool {
-    can_reuse_previous_frame
-        && !cpurender::full_repaint_needs_layers(list)
-        && !previous.is_some_and(cpurender::full_repaint_needs_layers)
+    can_reuse_previous_frame && !needs_layers && !previous_was_layered
 }
 
 /// What a frame reports for presenting it by moves: the moves, and the rects to copy from the
@@ -224,6 +222,9 @@ pub struct CpuBackend {
     /// needs layers (`cpurender::full_repaint_needs_layers`), `None` until then and after a
     /// resize.
     pub compositor: Option<cpurender::CompositorState>,
+    /// Was the frame on screen painted through layers (`cpurender::frame_needs_layers`)? Its
+    /// pixels are not those of the walk that repaints damage, so the next frame is whole, too.
+    pub last_frame_layered: bool,
     /// The frame's size in device pixels at the last `render_frame`, to tell a resize.
     pub last_frame_px: Option<(u32, u32)>,
     /// Glyph cache — persists across frames for text rendering.
@@ -412,6 +413,7 @@ impl CpuBackend {
             applied_shape: None,
             last_frame: None,
             compositor: None,
+            last_frame_layered: false,
             last_frame_px: None,
             glyph_cache: crate::glyph_cache::GlyphCache::new(),
             force_full_repaint: false,
@@ -1248,6 +1250,16 @@ impl CpuBackend {
             layout_move: patch_moved_union.is_some(),
         }
         .is_idle();
+        // Does a blur or another filter of the layered compositor show in this frame? (A frame that
+        // paints nothing does not read the list for it. `previous_gpu_values` are this frame's by now.)
+        let paints_nothing = frame_is_idle && dl_damage.is_some();
+        let needs_layers = !paints_nothing
+            && cpurender::frame_needs_layers(
+                display_list,
+                &scroll_offsets,
+                &self.previous_gpu_values.transforms,
+                azul_core::geom::LogicalSize::new(width, height),
+            );
         match dl_damage {
             Some(_) if frame_is_idle => {
                 // A resize is never "nothing" (`FrameChanges::resized`): skipping
@@ -1294,7 +1306,7 @@ impl CpuBackend {
             // forced to `None`, the match fell through to `_`, the buffer was
             // filled white and everything was repainted — `FrameDamage::Full`
             // for a window that only grew by a strip.
-            // Not for a list with a group only the layered compositor paints right (a blur or
+            // Not while a group shows that only the layered compositor paints right (a blur or
             // another filter, a backdrop filter): the walk that repaints damage paints such a
             // group UNFILTERED inside every rect it repaints - a caret blinking in a blurred
             // panel left a sharp patch per blink. Those frames are full repaints through the
@@ -1302,8 +1314,8 @@ impl CpuBackend {
             Some(mut rects)
                 if frame_may_repaint_its_damage_alone(
                     can_reuse_previous_frame,
-                    display_list,
-                    self.previous_display_list.as_deref(),
+                    needs_layers,
+                    self.last_frame_layered,
                 ) =>
             {
                 // Incremental: changed items + (scroll strips added below)
@@ -1340,7 +1352,8 @@ impl CpuBackend {
                 // alone (the first frame of a window is no resize).
                 || (needs_resize && old_pw > 0 && old_ph > 0)
                 || dpi_changed
-                // The layered compositor paints its own way.
+                // The layered compositor paints its own way, and a surface is painted ahead of
+                // what shows: a list with a blur anywhere is not promoted.
                 || cpurender::full_repaint_needs_layers(display_list)
                 || self
                     .previous_display_list
@@ -1854,8 +1867,7 @@ impl CpuBackend {
             // frame and every frame of a live resize are full repaints. The layered
             // compositor is for a list whose filters only it applies (a blur), and for
             // `AZ_CPU_FULL=layers` (the path before, for comparing the two).
-            let layered = cpurender::full_repaint_needs_layers(display_list)
-                || render.full_in_layers;
+            let layered = needs_layers || render.full_in_layers;
             if layered {
                 let compositor = self
                     .compositor
@@ -2003,6 +2015,7 @@ impl CpuBackend {
         self.previous_gpu_values_generation = painted_generation;
         self.previous_zombie_rects = zombie_rects;
         self.previous_display_list = Some(display_list.clone());
+        self.last_frame_layered = needs_layers;
         self.last_consumed_build_seq = layout_window.layout_cache.build_seq;
         self.presented_layout_seq = Some(layout_window.layout_cache.layout_seq);
         // Full render paints EVERY frame at its current offset → baseline is
@@ -2195,12 +2208,14 @@ mod audit_a1_tests {
             };
             DisplayList { items, ..Default::default() }
         };
-        let (blurred, plain) = (boxed(true), boxed(false));
-        assert!(frame_may_repaint_its_damage_alone(true, &plain, Some(&plain)));
-        assert!(frame_may_repaint_its_damage_alone(true, &plain, None));
-        assert!(!frame_may_repaint_its_damage_alone(true, &blurred, Some(&blurred)), "the walk does not blur");
-        assert!(!frame_may_repaint_its_damage_alone(true, &plain, Some(&blurred)), "the frame after it");
-        assert!(!frame_may_repaint_its_damage_alone(false, &plain, Some(&plain)));
+        let needs_layers = |list: &DisplayList| {
+            cpurender::frame_needs_layers(list, &std::collections::HashMap::new(), &std::collections::HashMap::new(), LogicalSize::new(300.0, 200.0))
+        };
+        let (blurred, plain) = (needs_layers(&boxed(true)), needs_layers(&boxed(false)));
+        assert!(frame_may_repaint_its_damage_alone(true, plain, plain));
+        assert!(!frame_may_repaint_its_damage_alone(true, blurred, blurred), "the walk does not blur");
+        assert!(!frame_may_repaint_its_damage_alone(true, plain, blurred), "the frame after it");
+        assert!(!frame_may_repaint_its_damage_alone(false, plain, plain));
     }
 }
 

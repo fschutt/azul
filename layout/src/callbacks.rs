@@ -6281,7 +6281,12 @@ impl CallbackInfo {
         let mut pixmap = crate::cpurender::AzulPixmap::new(pixel_w, pixel_h)
             .ok_or_else(|| AzString::from("pixmap alloc failed"))?;
         pixmap.fill(255, 255, 255, 255);
-        if crate::cpurender::full_repaint_needs_layers(display_list)
+        if crate::cpurender::frame_needs_layers(
+            display_list,
+            &render_state.scroll_offsets,
+            &render_state.transforms,
+            LogicalSize::new(width, height),
+        )
             || layout_window.settings.render.full_in_layers
         {
             let mut compositor = crate::cpurender::CompositorState::new(pixel_w, pixel_h);

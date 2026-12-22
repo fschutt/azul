@@ -102,6 +102,48 @@ fn a_shrunk_frames_paint_damage_lies_inside_the_frame() {
     }
 }
 
+/// A frosted box under the window's edge costs the window nothing: a change repaints its damage. While
+/// the box shows, a frame is whole, and so is the first one after it. Every frame has the pixels of a
+/// window that is painted for the first time.
+///
+/// Mutation: the list asked whether it HOLDS a backdrop filter (the rule before) repaints the whole
+/// window for the box nobody sees; `last_frame_layered` never set repaints a part of a layered frame.
+#[test]
+fn a_frosted_box_nobody_sees_does_not_repaint_the_window() {
+    let frosted_at = |y: u32, color: &str| {
+        parse(&format!(
+            "<html><head><style>\
+             body {{ position: relative; }} \
+             .box {{ width: 60px; height: 40px; background: {color}; }} \
+             .glass {{ position: absolute; left: 30px; top: {y}px; width: 80px; height: 50px; \
+             backdrop-filter: invert(100%); }}\
+             </style></head>\
+             <body><div class=\"box\"/><div class=\"glass\"/></body></html>"
+        ))
+    };
+    let mut lw = LayoutWindow::new(FcFontCache::default()).expect("a layout window");
+    let resources = RendererResources::default();
+    let mut backend = CpuBackend::new();
+    let mut frame = |y: u32, color: &str| {
+        lay_out_page(&mut lw, frosted_at(y, color), 300.0, 200.0);
+        backend.render_frame(&lw, &resources, 300.0, 200.0, 1.0);
+        let mut fresh = CpuBackend::new();
+        fresh.render_frame(&lw, &resources, 300.0, 200.0, 1.0);
+        assert!(shown(&backend) == shown(&fresh), "glass at {y}, {color}: the pixels of a fresh frame");
+        backend.last_frame_damage.clone()
+    };
+    let part = |damage: &FrameDamage| matches!(damage, FrameDamage::Rects(rects) if !rects.is_empty());
+
+    assert_eq!(frame(500, "blue"), FrameDamage::Full, "the first frame");
+    let hidden = frame(500, "red");
+    assert!(part(&hidden), "the box alone is repainted: {hidden:?}");
+    assert_eq!(frame(20, "red"), FrameDamage::Full, "the glass comes into view");
+    assert_eq!(frame(20, "blue"), FrameDamage::Full, "and shows");
+    assert_eq!(frame(500, "blue"), FrameDamage::Full, "the frame after it");
+    let hidden = frame(500, "red");
+    assert!(part(&hidden), "the box alone again: {hidden:?}");
+}
+
 /// What the window's settings ask of the frame reaches it: where the dumps go, the bound of the
 /// kept surfaces and the thread budget. A backend reads them from the window at every frame, so
 /// a window that was given other settings changes the next frame, and a window that was given
