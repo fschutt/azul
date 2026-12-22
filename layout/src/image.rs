@@ -128,13 +128,33 @@ pub mod decode {
     /// How many decoded `data:` URI pictures [`data_uri_image`] remembers.
     pub const DATA_URI_MEMO: usize = 64;
 
-    /// Synchronously decodes a `RawImage` from `bytes` by inspecting its file header (for asynchronous hardware-accelerated decoding on web, prefer `decode_image_bytes`).
+    /// Decodes a file of `format` and turns the picture upright: a phone writes its photos the way
+    /// the sensor lies and says in the file (the EXIF orientation) how to turn them.
+    pub(crate) fn load_upright(
+        image_bytes: &[u8],
+        format: image::ImageFormat,
+    ) -> Result<DynamicImage, ImageError> {
+        use image::{metadata::Orientation, ImageDecoder as _};
+
+        let mut decoder =
+            image::ImageReader::with_format(std::io::Cursor::new(image_bytes), format)
+                .into_decoder()?;
+        // The bound `ImageReader::decode` puts on the picture's memory.
+        image::Limits::default().reserve(decoder.total_bytes())?;
+        // An EXIF block that cannot be read turns nothing.
+        let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+        let mut decoded = DynamicImage::from_decoder(decoder)?;
+        decoded.apply_orientation(orientation);
+        Ok(decoded)
+    }
+
+    /// Synchronously decodes a `RawImage` from `bytes` by inspecting its file header, upright as its EXIF orientation says (for asynchronous hardware-accelerated decoding on web, prefer `decode_image_bytes`).
     #[must_use]
     pub fn decode_raw_image_from_any_bytes(image_bytes: &[u8]) -> ResultRawImageDecodeImageError {
         use azul_core::resources::RawImageData;
 
         let decoded = match image::guess_format(image_bytes) {
-            Ok(image_format) => image::load_from_memory_with_format(image_bytes, image_format),
+            Ok(image_format) => load_upright(image_bytes, image_format),
             // TGA has no magic number (the `image` crate says "TGA is not supported" of
             // `guess_format`), so a file that nothing else claims is read as TGA: its header is
             // checked field by field, and a file that is not one fails with the error it had
@@ -1585,3 +1605,7 @@ mod formats_tests;
 #[cfg(test)]
 #[path = "image_extra_formats_test.rs"]
 mod extra_formats_tests;
+
+#[cfg(all(test, feature = "std", feature = "jpeg"))]
+#[path = "image_upright_test.rs"]
+mod image_upright_test;

@@ -407,6 +407,8 @@ pub mod resources;
 pub mod run_mode;
 /// Scaling of raw images and video frames (thumbnails, consumer cuts).
 pub mod image_scale;
+/// Quarter turns and mirroring of raw images and video frames.
+pub mod image_turn;
 /// Screen-capture POD types (`ScreenCaptureSource`, `ScreenCaptureConfig`), sharing capture status types with `camera`.
 pub mod screencap;
 /// Text selection and cursor positioning for inline content.

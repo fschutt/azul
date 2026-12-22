@@ -1151,7 +1151,8 @@ fn decode_data_uri_image(uri: &str) -> Option<AzulPixmap> {
     }
     #[cfg(feature = "image_decoding")]
     {
-        let rgba = image::load_from_memory(&bytes).ok()?.to_rgba8();
+        let format = image::guess_format(&bytes).ok()?;
+        let rgba = crate::image::decode::load_upright(&bytes, format).ok()?.to_rgba8();
         let (w, h) = rgba.dimensions();
         let mut p = AzulPixmap::new(w, h)?;
         p.data_mut().copy_from_slice(rgba.as_raw());
