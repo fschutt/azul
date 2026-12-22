@@ -43,8 +43,12 @@ const FILES_ROUTE: &str = "[[routes.static]]\nprefix = \"/files/\"\nfrom = \"mou
 
 /// A runner with one live version whose site reads `/files/` from its persistent folder `db`.
 fn live_with_files(rig: &Rig) -> Arc<Runner> {
+    live_with_plan(rig, plan_with_toml(rig, 1, "memory_mb = 64", FILES_ROUTE))
+}
+
+fn live_with_plan(rig: &Rig, plan: crate::plan::Plan) -> Arc<Runner> {
     let runner = runner(rig);
-    runner.add(plan_with_toml(rig, 1, "memory_mb = 64", FILES_ROUTE)).unwrap();
+    runner.add(plan).unwrap();
     runner.lookup("blog.test", Some(1)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
     for _ in 0..200 {
         if runner.lookup("blog.test", None).is_ok() {
@@ -147,6 +151,29 @@ fn what_the_runner_will_not_serve_goes_to_the_app_as_it_came() {
     for target in ["/files/missing.png", "/files/dir", "/files/dir/", "/files/", "/files/.hidden", "/files/run.php", "/files/shell.PHTML", "/files/../outside.txt", "/files/%2e%2e/outside.txt", "/files/a/../../outside.txt", "/files//run.txt", "/files/link.txt", "/files/a%00b", "/files/bad%zz", "/file/a.png"] {
         let (head, body, _) = visit(&runner, &request("GET", target, &[]), b"");
         assert!(status_of(&head) == 404 && body == b"no such path", "{target} went to the app, which has no such path: {head} {}", String::from_utf8_lossy(&body));
+    }
+    runner.shutdown();
+}
+
+/// A picture that was sent to another server a moment ago: the app here knows nothing of it either.
+#[test]
+fn a_file_that_every_server_has_and_this_one_not_yet_is_left_to_another_server() {
+    let rig = rig(test_limits());
+    let mut plan = plan_with_toml(&rig, 1, "memory_mb = 64", FILES_ROUTE);
+    for mount in &mut plan.run.mounts {
+        if let azlin_sdt::sitemeta_run::MountSource::Persist { everywhere, exclusive, .. } = &mut mount.source {
+            (*everywhere, *exclusive) = (true, false);
+        }
+    }
+    let runner = live_with_plan(&rig, plan);
+    std::fs::write(files_folder(&rig).join("here.png"), b"abc").unwrap();
+    let ask = |target: &str| visit(&runner, &request("GET", target, &[]), b"");
+    assert!(ask("/files/here.png").1 == b"abc");
+    let (head, _, _) = ask("/files/2026/12/new.png");
+    assert!(status_of(&head) == 404 && header_of(&head, REFUSAL_HEADER) == Some("yes"), "the mark lets the proxy ask the next server: {head}");
+    for target in ["/files/", "/files/dir/", "/files/run.php", "/other.png"] {
+        let (head, body, _) = ask(target);
+        assert!(body == b"no such path" && header_of(&head, REFUSAL_HEADER).is_none(), "{target} is for the app: {head}");
     }
     runner.shutdown();
 }

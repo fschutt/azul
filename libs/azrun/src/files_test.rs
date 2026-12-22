@@ -1,0 +1,146 @@
+use std::io::Cursor;
+
+use super::*;
+use crate::testkit::{running, test_limits, Scratch};
+
+fn folder(scratch: &Scratch) -> Folder {
+    let path = scratch.path().join("uploads");
+    fs::create_dir_all(&path).unwrap();
+    Folder { path, old: scratch.path().join("old") }
+}
+
+fn write(folder: &Folder, path: &str, was: Was, text: &str, date: u64) -> Result<(), ApiError> {
+    put(folder, path, was, date, 1, text.len() as u64, &mut Cursor::new(text.as_bytes().to_vec()), date)
+}
+
+/// The files of the listing, without its mark.
+fn named(folder: &Folder) -> String {
+    let text = list(&folder.path).unwrap();
+    let (mark, files) = text.split_once('\n').unwrap();
+    assert!(mark.starts_with("mark ") && mark.len() > 10, "{mark}");
+    files.to_string()
+}
+
+/// Every file among the old ones, with its text.
+fn old(folder: &Folder) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut pending = vec![folder.old.clone()];
+    while let Some(at) = pending.pop() {
+        for entry in fs::read_dir(at).into_iter().flatten().flatten() {
+            if entry.path().is_dir() {
+                pending.push(entry.path());
+            } else {
+                found.push((entry.file_name().into_string().unwrap(), fs::read_to_string(entry.path()).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_file_is_written_with_its_date_named_read_and_put_away() {
+    let scratch = Scratch::new("files");
+    let folder = folder(&scratch);
+    write(&folder, "2026/12/a b.png", Was::None, "hello", 5_000_000_007).unwrap();
+    assert_eq!(named(&folder), "5 5000000007 2026/12/a%20b.png\n");
+    let mut text = String::new();
+    open(&folder.path, "2026/12/a b.png").unwrap().read_to_string(&mut text).unwrap();
+    assert_eq!(text, "hello");
+    write(&folder, "2026/12/a b.png", Was::File(5, 5_000_000_007), "second", 6).unwrap();
+    remove(&folder, "2026/12/a b.png", Was::File(6, 6)).unwrap();
+    remove(&folder, "2026/12/a b.png", Was::File(6, 6)).unwrap();
+    assert_eq!(named(&folder), "");
+    assert!(!folder.path.join("2026").exists(), "the folders that are empty go too");
+    assert_eq!(old(&folder), [("a b.png".to_string(), "hello".to_string()), ("a b.png.1".to_string(), "second".to_string())], "nothing is deleted");
+}
+
+/// What the app wrote while a copy was on its way stays.
+#[test]
+fn a_file_that_is_another_one_by_now_is_neither_replaced_nor_taken_away() {
+    let scratch = Scratch::new("files");
+    let folder = folder(&scratch);
+    write(&folder, "a", Was::None, "of the app", 9).unwrap();
+    for was in [Was::None, Was::File(10, 8), Was::File(9, 9)] {
+        assert_eq!(write(&folder, "a", was, "a copy", 3).unwrap_err().status, 409, "{was:?}");
+        if was != Was::None {
+            assert_eq!(remove(&folder, "a", was).unwrap_err().status, 409, "{was:?}");
+        }
+    }
+    assert_eq!(write(&folder, "b", Was::File(1, 1), "a copy", 3).unwrap_err().status, 409, "the app took it away");
+    assert_eq!((named(&folder).as_str(), old(&folder).len()), ("10 9 a\n", 0));
+}
+
+/// Files that cannot be read must never look like files that are gone: the other servers would take theirs away.
+#[test]
+fn a_part_that_cannot_be_read_is_an_error_and_another_folder_has_another_mark() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("files");
+    let folder = folder(&scratch);
+    write(&folder, "2026/a", Was::None, "x", 1).unwrap();
+    let first = list(&folder.path).unwrap();
+    assert_eq!(list(&folder.path).unwrap(), first, "the mark stays");
+    // An administrator reads what nobody may.
+    if fs::metadata("/proc/self").is_ok_and(|meta| meta.uid() != 0) {
+        fs::set_permissions(folder.path.join("2026"), fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(list(&folder.path).is_err());
+        fs::set_permissions(folder.path.join("2026"), fs::Permissions::from_mode(0o750)).unwrap();
+    }
+    assert!(list(&folder.path.join("none")).is_err());
+    fs::rename(&folder.path, scratch.path().join("elsewhere")).unwrap();
+    fs::create_dir(&folder.path).unwrap();
+    assert_ne!(list(&folder.path).unwrap().lines().next(), first.lines().next(), "an empty folder in the place of the disk that is not mounted");
+}
+
+#[test]
+fn a_path_that_leaves_the_folder_or_goes_through_a_link_is_refused() {
+    let scratch = Scratch::new("files");
+    let folder = folder(&scratch);
+    fs::create_dir_all(scratch.path().join("secret")).unwrap();
+    fs::write(scratch.path().join("secret/key"), "k").unwrap();
+    std::os::unix::fs::symlink(scratch.path().join("secret"), folder.path.join("way")).unwrap();
+    for path in ["", "/etc/passwd", "../secret/key", "a/../b", "a//b", "./a", "a\nb", &"x".repeat(MOST_PATH + 1), "way/key", ".azrun-part-1-1", MARK, quota::FULL_MARKER] {
+        assert!(write(&folder, path, Was::None, "x", 1).is_err(), "{path:?}");
+        assert!(open(&folder.path, path).is_none(), "{path:?}");
+        assert!(remove(&folder, path, Was::File(1, 1)).is_err() || path == "way/key", "{path:?}");
+    }
+    assert!(remove(&folder, "way/key", Was::File(1, 1)).is_err());
+    assert_eq!(fs::read_to_string(scratch.path().join("secret/key")).unwrap(), "k");
+    assert_eq!(named(&folder), "", "a link is not named");
+}
+
+#[test]
+fn a_file_over_the_quota_or_cut_short_leaves_nothing_behind() {
+    let scratch = Scratch::new("files");
+    let folder = folder(&scratch);
+    write(&folder, "kept", Was::None, "old", 1).unwrap();
+    assert_eq!(put(&folder, "kept", Was::File(3, 1), 2, 1, 2 * 1024 * 1024, &mut Cursor::new(Vec::new()), 1).unwrap_err().status, 413);
+    assert!(put(&folder, "kept", Was::File(3, 1), 2, 1, 10, &mut Cursor::new(b"abc".to_vec()), 2).is_err());
+    assert_eq!(fs::read_dir(&folder.path).unwrap().count(), 1, "no part of a file stays");
+    assert_eq!(fs::read_to_string(folder.path.join("kept")).unwrap(), "old");
+    fs::write(folder.path.join(quota::FULL_MARKER), "full").unwrap();
+    assert_eq!(write(&folder, "more", Was::None, "x", 1).unwrap_err().status, 507);
+    assert_eq!(write(&folder, "kept", Was::File(3, 1), "larger", 1).unwrap_err().status, 507);
+    write(&folder, "kept", Was::File(3, 1), "sm", 1).unwrap();
+}
+
+#[test]
+fn a_file_goes_in_and_out_and_away_over_the_socket_before_the_app_is_there() {
+    let running = running(test_limits());
+    let call = |method: &str, target: &str, body: &[u8]| crate::client::call(&running.socket, method, target, &[], body, Duration::from_secs(10)).unwrap();
+    let file = "/v1/file?site=blog.test&folder=uploads&path=2026/a%20b.png";
+    assert_eq!(call("GET", file, b"").status, 404);
+    assert_eq!(call("PUT", &format!("{file}&modified=7000000001&quota=1&was=none"), b"picture").status, 200);
+    let got = call("GET", file, b"");
+    assert_eq!((got.status, got.body.as_slice(), got.header("X-Modified")), (200, &b"picture"[..], Some("7000000001")));
+    assert!(call("GET", "/v1/files?site=blog.test&folder=uploads", b"").text().ends_with("\n7 7000000001 2026/a%20b.png\n"));
+    for bad in ["&modified=x&quota=1&was=none", "&modified=1&quota=1&was=never", "&modified=1&was=none", "&modified=1&quota=1"] {
+        assert_eq!(call("PUT", &format!("{file}{bad}"), b"y").status, 400, "{bad}");
+    }
+    assert_eq!(call("PUT", &format!("{file}&modified=1&quota=1&was=none"), b"y").status, 409);
+    assert_eq!(call("DELETE", &format!("{file}&was=7-7000000001"), b"").status, 200);
+    assert_eq!(call("GET", "/v1/files?site=blog.test&folder=uploads", b"").text().lines().count(), 1);
+    for bad in ["site=..&folder=uploads", "site=blog.test&folder=../x", "site=blog.test&folder=", "folder=uploads"] {
+        assert_eq!(call("GET", &format!("/v1/files?{bad}"), b"").status, 400, "{bad}");
+    }
+}

@@ -10,7 +10,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+    sync::{atomic::AtomicU64, Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
 };
@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 
 use crate::{
     engine::Engine,
+    files::Folder,
     functions::{
         direct::Direct,
         host::Sandboxes,
@@ -84,10 +85,17 @@ impl Drop for Switching<'_> {
     }
 }
 
+/// Whether a word may be the name of a site or of one of its folders, in a path.
+fn plain_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 253 && !name.starts_with('.') && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'.'))
+}
+
 /// The sites of one runner.
 pub struct Runner {
     ctx: Arc<Context>,
     sdt_mode: SdtMode,
+    /// Numbers for the files that are being written ([`crate::files`]).
+    file_numbers: AtomicU64,
     sites: Mutex<BTreeMap<String, Site>>,
     /// The log of each site that has an app or server functions: one for both.
     books: Mutex<BTreeMap<String, Arc<Logs>>>,
@@ -112,7 +120,7 @@ impl Runner {
     /// files the proxy has checked, `Author` for a folder that is not packaged.
     #[must_use]
     pub fn start(ctx: Arc<Context>, sdt_mode: SdtMode) -> Arc<Runner> {
-        let runner = Arc::new(Runner { ctx, sdt_mode, sites: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), pools: Mutex::new(None), no_functions: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new() });
+        let runner = Arc::new(Runner { ctx, sdt_mode, file_numbers: AtomicU64::new(0), sites: Mutex::new(BTreeMap::new()), books: Mutex::new(BTreeMap::new()), pools: Mutex::new(None), no_functions: Mutex::new(None), stopped: Mutex::new(false), wake: Condvar::new() });
         let housekeeping = Arc::clone(&runner);
         let _ = thread::Builder::new().name("azrun-housekeeping".to_string()).spawn(move || housekeeping.housekeeping());
         runner
@@ -518,6 +526,25 @@ impl Runner {
         }))
     }
 
+    /// The numbers for the files that are being written.
+    #[must_use]
+    pub fn file_numbers(&self) -> &AtomicU64 {
+        &self.file_numbers
+    }
+
+    /// A folder of a site for the calls of [`crate::files`]. The site need not be announced: a server that joins has its files before its app
+    /// starts.
+    ///
+    /// # Errors
+    ///
+    /// 400 for a name that is no folder of a site.
+    pub fn folder(&self, site_name: &str, folder: &str) -> Result<Folder, ApiError> {
+        if !plain_name(site_name) || !plain_name(folder) {
+            return Err(ApiError::new(400, "the call names no folder of a site"));
+        }
+        Ok(Folder { path: mounts::live_folder(&self.ctx.home, site_name, folder, 0, false), old: mounts::old_folder(&self.ctx.home, site_name, folder) })
+    }
+
     /// Whether a persistent folder of a site holds a file. The site need not be announced: a server that joins a network says so of the
     /// apps it ran before.
     ///
@@ -525,8 +552,7 @@ impl Runner {
     ///
     /// 400 for a name that is no folder of a site, 500 for a folder that cannot be read.
     pub fn has_files(&self, site_name: &str, folder: &str) -> Result<Value, ApiError> {
-        let plain = |name: &str| !name.is_empty() && name.len() <= 253 && !name.starts_with('.') && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'.'));
-        if !plain(site_name) || !plain(folder) {
+        if !plain_name(site_name) || !plain_name(folder) {
             return Err(ApiError::new(400, "the call names no folder of a site"));
         }
         let path = mounts::live_folder(&self.ctx.home, site_name, folder, 0, false);
