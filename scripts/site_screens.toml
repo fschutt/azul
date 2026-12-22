@@ -308,7 +308,7 @@ steps = [
 platform = "desktop"
 name = "Sidebar"
 key = "sidebar"
-alt = "Two open workbooks in the sidebar, with their sheets and names, and the sheet tabs below the grid."
+alt = "Two open workbooks in the sidebar, with the sheets and names of the shown one."
 steps = [
   { op = "click", selector = "#__azsheets_grid" },
   { op = "key_down", key = "Home", modifiers = { ctrl = true } },
@@ -615,7 +615,7 @@ platform = "desktop"
 name = "Tabs"
 key = "tabs"
 strip = false
-alt = "Two folder tabs and the command line at the foot with the output of a command."
+alt = "A folder with two tabs open and the output of a command at the foot of the window."
 args = ["--home", "{data}/home", "--downloads", "{data}/downloads", "--drives", "{data}/drives.json", "--cache-dir", "{data}/cache"]
 app_state_file = "scripts/site_screens/states/drive-tabs.json"
 
@@ -692,7 +692,7 @@ steps = [
 platform = "desktop"
 name = "Mail with pictures"
 key = "html-mail"
-alt = "A mail with a picture that waits, and the bar above it with the button Download pictures."
+alt = "A mail with pictures that wait, and the bar above it that says how many are held back."
 steps = [
   { op = "click", text = "bulbs, frost and a sale" },
 ]
@@ -1201,7 +1201,7 @@ steps = [
 platform = "desktop"
 name = "First setup"
 key = "first-setup"
-alt = "The first page of the setup of a workspace, titled Your own mail, your own address."
+alt = "The first page of the setup of a workspace, titled Mail on your own address."
 steps = [
   { op = "azworkspace_scene", name = "onboarding-1" },
   { op = "wait_settled" },

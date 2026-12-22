@@ -14,7 +14,7 @@ What is encrypted where:
 
 Each space has its own keys. A device gets a key for a space when it joins the account. A device without a key for a space gets kind `Locked`; a device whose key does not open the space gets `KeyRefused`.
 
-Three things identify you: a profile (cluster and account), device keys (the system keychain, or a file or secret store on servers), and a paper recovery code. The SDK shares them with AzDrive and the `azlin` CLI.
+Three things identify you: a profile (cluster and account), device keys (the system keychain, or a file or secret store on servers), and a paper recovery code. The SDK shares them with AzDrive and the `azdrive` CLI.
 
 ## Set up
 
