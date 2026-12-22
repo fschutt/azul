@@ -2375,7 +2375,7 @@ fn checkout_at(
         "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_ref, provider_method, recurring, claim_key, approved_at) values('ck_routes', '1TB', 'card', {months}, {amount}, 'DE', 190, '{status}', {}, 'EUR', '{provider}', '{REF}', '{method}', {}, '{}', {})",
         T0 - 86_400,
         i64::from(recurring),
-        azlin_proto::b64(&public),
+        crate::claim_key_tests::row("ck_routes", &public),
         approved_at.map_or("null".to_string(), |d| d.to_string())
     ));
     secret
@@ -2701,7 +2701,12 @@ fn pool_slot(db: &crate::sqlite_db::Sqlite) {
 fn handed_out(db: &crate::sqlite_db::Sqlite, secret: &[u8; 32]) -> Value {
     let sealed = db.column("select sealed from signup_handoff where checkout_id = 'ck_routes'");
     let sealed = sealed[0].clone().expect("a sealed signup");
-    let plain = azlin_proto::claim::open(secret, "ck_routes", &sealed).expect("it opens");
+    let plain = azlin_proto::claim::open(
+        secret,
+        "ck_routes",
+        &crate::claim_key_tests::sealed("ck_routes", &sealed),
+    )
+    .expect("it opens");
     serde_json::from_slice(&plain).expect("the signup")
 }
 
@@ -5777,7 +5782,7 @@ fn approved_cash_paying(
     db.exec(&format!(
         "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, claim_key) values('ck_routes', '1TB', 'cash', 12, 5999, 'DE', 190, 'awaiting_cash', {}, 'EUR', '{}')",
         T0 - 10 * 86_400,
-        azlin_proto::b64(&public)
+        crate::claim_key_tests::row("ck_routes", &public)
     ));
     svc.cfg.lock().unwrap().webhook_secret = Some("whsec_cash".into());
     let body = json!({"event": "paid", "event_id": "cash-ck_routes", "created_at": T0,
@@ -5960,7 +5965,7 @@ fn two_renewals_of_one_lock(
         db.exec(&format!(
             "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, provider, provider_ref, provider_method, recurring, claim_key, renews) values('{id}', '1TB', 'card', 12, 5999, 'DE', 190, 'pending', {}, 'EUR', 'stripe', '{reference}', 'card', 0, '{}', 'ck_earlier')",
             T0 - 3_600,
-            azlin_proto::b64(&public)
+            crate::claim_key_tests::row(id, &public)
         ));
     }
     (svc, db)
@@ -7395,7 +7400,7 @@ fn x_delta_money5_2_another_approval_does_not_post_a_card_sale_that_still_waits_
         db.exec(&format!(
             "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, claim_key, tokens_only) values('ck_cash', '1TB', 'cash', 1, 599, 'DE', 190, 'awaiting_cash', {}, 'EUR', '{}', 1)",
             T0 - 10 * 86_400,
-            azlin_proto::b64(&public)
+            crate::claim_key_tests::row("ck_cash", &public)
         ));
         db.exec(&format!(
             "insert into tax_evidence(checkout_id, item, country, day) values('ck_cash', 'declared', 'DE', {day})"

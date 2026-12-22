@@ -136,3 +136,68 @@ create index if not exists mirror_outbox_page on mirror_outbox(tries, id);
 create index if not exists mirror_outbox_step on mirror_outbox(step, since);
 -- the lapse sweeps read signed columns only (ARCH29 9.12.2 A1, A4)
 create index if not exists drives_lapse on drives(status, period_until);
+
+-- Credits (version 6): prepaid credit of a network of machines for CI minutes and metered storage (libs/credits of azul). No payer here (D37): a deposit's source is a name only the
+-- payer side can tie to a checkout, and only with the token server's secret. Amounts are millionths of the account's currency, never a fraction.
+create table if not exists credit_accounts (
+  account text primary key,             -- the short id of the network
+  owner text not null,                  -- the whole id: a hash of its owner's keys; the account is this owner's for good
+  epoch integer not null,               -- of the member list it has
+  version integer not null default 0,   -- one more with every change: what a movement compares and sets
+  seq integer not null default 0,       -- the last row of its journal
+  head text not null,                   -- that row's hash
+  state text not null,                  -- the ledger as it stands (azlin_credits::server::snapshot)
+  balance_micros integer not null default 0, held_micros integer not null default 0, owed_micros integer not null default 0,
+  auto_state integer not null default 0, -- the automatic top-up: 0 nothing to do, 1 due, 2 a charge is under way (the tick)
+  auto_day integer not null default 0,  -- the first day it may be due: the next month's once this one's maximum is used
+  unpaid integer not null default 0,    -- 1: storage without credit, whose days the tick counts
+  counted_day integer,                  -- the last day it counted
+  mac text not null);                   -- a token master's MAC of everything above but the columns the tick finds rows by
+create index if not exists credit_accounts_auto on credit_accounts(auto_state) where auto_state > 0;       -- the tick
+create index if not exists credit_accounts_unpaid on credit_accounts(counted_day) where unpaid = 1;        -- the tick
+create table if not exists credit_devices (    -- the machines of an account's member list, as its owner signed it
+  account text not null, device text not null,
+  owner integer not null,               -- 1: the machine that holds the owner key
+  suite integer not null, keys text not null, -- its public keys, hex
+  epoch integer not null,               -- of the list: a row of another epoch than the account's counts for nothing
+  mac text not null,                    -- a token master's MAC of the row
+  primary key (account, device));
+create table if not exists credit_journal (    -- the movements of an account: append-only and hash-chained; the balance is their sum
+  account text not null, seq integer not null, -- 1, 2, 3 ... without gaps
+  day integer not null,                 -- unix seconds / 86400 (UTC)
+  source text not null,                 -- what made it: each counts once
+  kind text not null,                   -- azlin_credits::RowKind::name
+  subject text not null, project text not null,
+  amount_micros integer not null, extra_micros integer not null,
+  balance_micros integer not null, held_micros integer not null, owed_micros integer not null, -- after the row
+  prev_hash text not null, hash text not null,
+  primary key (account, seq));
+create unique index if not exists credit_journal_source on credit_journal(account, source);  -- two requests at once never apply one source twice
+create index if not exists credit_journal_runs on credit_journal(account, seq) where kind = 'settle';
+create trigger if not exists credit_journal_no_update before update on credit_journal begin select raise(abort, 'credit_journal is append-only: book another row instead'); end;
+create trigger if not exists credit_journal_no_delete before delete on credit_journal begin select raise(abort, 'credit_journal is append-only: book another row instead'); end;
+create table if not exists credit_holds (      -- the holds by the name their ticket carries
+  hold text primary key,
+  account text not null, job text not null,
+  n integer not null,                   -- its number in the ledger
+  class text not null, cap_micros integer not null, cpu_s integer not null,
+  currency text not null, cpu_nanos integer not null, egress_micros integer not null, -- the prices it was made at: the receipt is counted with them
+  expires_at integer not null,          -- unix seconds: the end of the lease
+  node text,                            -- the machine of Azlin that runs the job: the first that asked
+  state text not null default 'open',   -- open | settled | released
+  receipt text,                         -- what closed it: the same receipt again gets the same answer
+  cost_micros integer, released_micros integer,
+  closed_by text);                      -- the node, or 'expired'
+create unique index if not exists credit_holds_job on credit_holds(account, job);   -- a job has one hold
+create index if not exists credit_holds_open on credit_holds(expires_at) where state = 'open';  -- the tick
+create table if not exists credit_storage (    -- the largest count of a namespace's day, by the storage service's reports
+  account text not null, project text not null, namespace text not null,
+  day integer not null, bytes integer not null,
+  booked integer not null default 0,    -- 1: charged
+  primary key (account, project, namespace, day));
+create index if not exists credit_storage_due on credit_storage(day, account) where booked = 0;   -- the tick
+create table if not exists credit_checks (     -- how far the nightly check added a journal up
+  account text primary key, day integer not null, seq integer not null,
+  balance_micros integer not null, held_micros integer not null, owed_micros integer not null,
+  hash text not null,                   -- of the row it stopped at
+  mac text not null);                   -- a token master's MAC of the row

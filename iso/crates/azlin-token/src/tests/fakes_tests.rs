@@ -204,6 +204,7 @@ fn gc() -> GoCardless {
 fn request(method: &'static str, surface: SurfaceKind, recurring: bool) -> SessionRequest<'static> {
     SessionRequest {
         provider_ref: REF,
+        key: None,
         method,
         provider_type: method,
         convert: false,
@@ -365,6 +366,7 @@ fn a_sepa_debit_settles_on_the_compressed_timeline_and_a_returned_one_fails() {
     let pay = |iban: &str, key: &'static str| {
         let r = SessionRequest {
             provider_ref: key,
+            key: None,
             ..request("sepa_debit", SurfaceKind::Browser, false)
         };
         let s = ready(stripe().create_session(&local, &stripe_keys(), &r)).expect("a session");
@@ -648,6 +650,7 @@ fn a_returned_gocardless_debit_fails_and_a_recurring_plan_debits_each_month() {
     );
     let r = SessionRequest {
         provider_ref: "pr_recurringrecurringrecurr",
+        key: None,
         ..gc_request(SurfaceKind::Page, true)
     };
     let s = ready(gc().create_session(&local, &gc_keys(), &r)).expect("a session");
@@ -680,6 +683,7 @@ fn the_dev_switches_drop_repeat_and_delay_webhooks() {
         &stripe_keys(),
         &SessionRequest {
             provider_ref: "pr_switchesswitchesswitchess",
+            key: None,
             ..request("card", SurfaceKind::Page, false)
         },
     ))
@@ -705,6 +709,7 @@ fn the_dev_switches_drop_repeat_and_delay_webhooks() {
         &stripe_keys(),
         &SessionRequest {
             provider_ref: "pr_secondsecondsecondsecond",
+            key: None,
             ..request("card", SurfaceKind::Page, false)
         },
     ))
@@ -750,6 +755,7 @@ fn a_duplicated_sandbox_delivery_books_one_sale() {
         &stripe_keys(),
         &SessionRequest {
             provider_ref: reference,
+            key: None,
             ..request("card", SurfaceKind::Page, false)
         },
     ))

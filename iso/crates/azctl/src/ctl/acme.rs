@@ -571,6 +571,7 @@ mod tests {
         };
         let req = SessionRequest {
             provider_ref: "pr_hangs",
+            key: None,
             method: "card",
             provider_type: "card",
             convert: false,

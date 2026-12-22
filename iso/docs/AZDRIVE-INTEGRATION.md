@@ -140,14 +140,25 @@ The image binaries are built with the `iroh` feature from now on (`azctl build -
 A paid drive is handed to the app that paid for it, and to nothing else. The token server never keeps
 the drive token in plaintext, and nothing it stores names the drive next to the checkout (D37).
 
-1. **The claim key.** For every checkout the app makes a fresh X25519 key pair and keeps the secret
-   until the drive is saved (with the checkout id, in the keyring or the app's own state: the user may
-   close the app and come back). `POST /v1/checkout` carries the public half:
-   `{"tier", "method", "months", "claim_key": "<standard padded base64 of 32 bytes>"}`. Without it, or
-   with a malformed or low-order key, the answer is `400 {"error": "claim_key_required", "message"}`.
+1. **The claim key.** For every checkout the app makes a fresh key pair and keeps the secret until the
+   drive is saved (with the checkout id, in the keyring or the app's own state: the user may close the
+   app and come back). `POST /v1/checkout` carries the public half, in exactly one of two fields:
+   - `claim_kem`: a suite 3 key (P-384 and ML-KEM-1024). The standard padded base64 of the suite number
+     (2 bytes, big endian) and the 1,665-byte public bundle. Every app built now sends it.
+   - `claim_key`: an X25519 key (claim contract v1), the standard padded base64 of its 32 bytes. The
+     AzDrive published on 9 December 2026 sends it; it goes once no published app does.
+
+   The server checks the key in full before anybody pays: the suite, the length, both public keys.
+   None, both, or one that is no key: `400 {"error": "claim_key_required", "message"}`. The names are
+   `azlin_contract::{CLAIM_KEM_FIELD, CLAIM_KEY_FIELD}`, used by both sides.
 2. **The seal.** On approval the server builds the signup response (exactly the old `signup` field:
    `drive`, `credentials`, `failover`, `nodes`, `quota_bytes`, `read_only`, `period_until`,
-   `drive_token`, `tier`, `map`) and seals its JSON bytes to the claim key:
+   `drive_token`, `tier`, `map`) and seals its JSON bytes to the claim key. To a suite 3 key:
+   ```text
+   sealed  = standard padded base64(azul_crypto::seal::seal_to(key, context, the signup JSON))
+   context = "azlin-claim-v2", a zero byte, the checkout id (azlin_contract::claim_context)
+   ```
+   To an X25519 key, as claim contract v1 has it:
    ```text
    eph     = a fresh X25519 secret
    shared  = X25519(eph, claim_pk)
@@ -156,13 +167,14 @@ the drive token in plaintext, and nothing it stores names the drive next to the 
    ct      = ChaCha20Poly1305(key, nonce, plaintext = the signup JSON, aad = the checkout id)
    sealed  = standard padded base64(eph_pk[32] || nonce[12] || ct)
    ```
-   It stores only `signup_handoff(checkout_id, sealed, day)`; the day is retention only.
+   It stores only `signup_handoff(checkout_id, sealed, day)`; the day is retention only. The orders of
+   the app and the server's answers are `libs/contract/fixtures/purchase.json` in azul; the tests of
+   both sides read it, and `azlin-token`'s `app_purchase_tests` buys a drive with the app's client.
 3. **The poll.** `GET /v1/checkout/{id}` answers `pending`, `declined`, `reversed`, or `approved`
    with `"sealed_signup": "<sealed>"`. The plaintext `signup` field is gone. The row is not deleted
    on read: polling again (after a crash, or days later with the app closed meanwhile) returns the
-   same sealed text until it is purged 30 days after its day. `azlin_proto::claim::open(secret,
-   checkout_id, sealed)` opens it (Rust); any X25519 + HKDF-SHA256 + ChaCha20Poly1305 implementation
-   does too (the crates are x25519-dalek 2.0.1, hkdf 0.12.4, sha2 0.10.9, chacha20poly1305 0.10.1).
+   same sealed text until it is purged 30 days after its day. The app's `azcloud_kit::ClaimKey::open`
+   opens both forms.
 
 4. **The period tokens (AZLINSEC17 F24, 2026-10-10).** The sealed signup of a paid checkout also
    carries

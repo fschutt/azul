@@ -64,7 +64,7 @@ pub enum Access {
 }
 
 /// Every table that does not live in `ctl`, and where it lives (ARCH29 9.12.1): the 39 tables that moved, the five
-/// new ones, and the two that every database has. A table not listed lives in `ctl`.
+/// new ones, the ten of the credits (version 6), and the two that every database has. A table not listed lives in `ctl`.
 pub const HOMES: &[(&str, Home)] = &[
     ("assets", Home::One(Db::Ops)),
     ("authority_requests", Home::One(Db::Ops)),
@@ -110,6 +110,16 @@ pub const HOMES: &[(&str, Home)] = &[
     ("books_journal", Home::One(Db::Biz)),
     ("payer_answers", Home::One(Db::Biz)),
     ("credit_spends", Home::One(Db::Biz)),
+    ("credit_accounts", Home::One(Db::Accounts)),
+    ("credit_devices", Home::One(Db::Accounts)),
+    ("credit_journal", Home::One(Db::Accounts)),
+    ("credit_holds", Home::One(Db::Accounts)),
+    ("credit_storage", Home::One(Db::Accounts)),
+    ("credit_checks", Home::One(Db::Accounts)),
+    ("credit_topups", Home::One(Db::Biz)),
+    ("credit_refunds", Home::One(Db::Biz)),
+    ("credit_methods", Home::One(Db::Biz)),
+    ("credit_marks", Home::One(Db::Biz)),
     ("schema_meta", Home::Every),
     ("leases", Home::Every),
 ];
@@ -1176,6 +1186,77 @@ pub const TABLES: &[Table] = &[
     ),
     row(
         "credit_spends",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    // ---- version 6: credits
+    row(
+        "credit_accounts",
+        GRANTS_NONE_NONE,
+        Auth::MasterMac,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "credit_devices",
+        GRANTS_NONE_NONE,
+        Auth::MasterMac,
+        &[],
+        &[Use::Authorize],
+    ),
+    row(
+        "credit_journal",
+        GRANTS_NONE_NONE,
+        Auth::AppendOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "credit_holds",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "credit_storage",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "credit_checks",
+        GRANTS_NONE_NONE,
+        Auth::MasterMac,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "credit_topups",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "credit_refunds",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "credit_methods",
+        GRANTS_NONE_NONE,
+        Auth::RoleOnly,
+        &[],
+        &[Use::Money],
+    ),
+    row(
+        "credit_marks",
         GRANTS_NONE_NONE,
         Auth::RoleOnly,
         &[],

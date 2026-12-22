@@ -36,6 +36,15 @@ pub mod archive;
 pub mod ban;
 pub mod blind;
 pub mod cash;
+mod claim_key;
+pub mod credits;
+mod credits_auto;
+mod credits_book;
+mod credits_money;
+mod credits_page;
+mod credits_refund;
+mod credits_tick;
+pub mod credits_topup;
 pub mod drives;
 pub mod idempotent;
 pub mod latch;
@@ -635,6 +644,15 @@ pub struct Config {
     /// `token.json`: `--cash-key` / `--cash-mail-to`, the Worker's `CASH_KEY` / `CASH_MAIL_TO`.
     #[serde(default, skip_serializing)]
     pub cash: Option<cash::CashConfig>,
+    /// The credits' prices, the machines of Azlin that settle holds, and the refund's fee: the JSON
+    /// of `azlin_credits::server::Config` (the Worker's `CREDITS`). Without it, or without the key
+    /// below, this server has no credits.
+    #[serde(default, skip_serializing)]
+    pub credits: Option<String>,
+    /// The key the hold tickets are signed with, `<suite>:<hex>` (the Worker's
+    /// `CREDITS_TICKET_KEY`).
+    #[serde(default, skip_serializing)]
+    pub credits_ticket_key: Option<azlin_proto::Secret<String>>,
 }
 
 /// No issuer year set: the clock's ([`Config::issuer_year`]).
@@ -838,6 +856,10 @@ impl Config {
                     log_err(&format!("CASH_MAIL_TO: {e}; cash payments are off"));
                     None
                 }),
+            credits: get("CREDITS").filter(|t| !t.trim().is_empty()),
+            credits_ticket_key: get("CREDITS_TICKET_KEY")
+                .filter(|t| !t.trim().is_empty())
+                .map(Into::into),
         })
     }
 
@@ -971,6 +993,8 @@ impl Config {
                     year: default_year(),
                     webhook_secret: None,
                     cash: None,
+                    credits: None,
+                    credits_ticket_key: None,
                 };
                 fresh.adopt_flags(dir, masters, newest, dev, long_lived);
                 between(&p);
@@ -1536,6 +1560,8 @@ pub struct Service<H: HttpPost> {
     /// (a member's removal: `drives::remove_member`, EDGE2-3); none: the request's own second, and
     /// no second row.
     pub clock: Option<Box<dyn Fn() -> i64 + Send + Sync>>,
+    /// The credits' settings, read from [`Config`] at the first request that needs them.
+    pub(crate) credits: std::sync::OnceLock<Option<credits::Settings>>,
 }
 
 /// What only the scheduler holds: the hosts' periodic loops (the native server's 5-second loop,
@@ -1584,6 +1610,7 @@ impl<H: HttpPost> Service<H> {
             provider_http: None,
             limiter: None,
             clock: None,
+            credits: std::sync::OnceLock::new(),
         }
     }
 
@@ -2067,6 +2094,13 @@ impl<H: HttpPost> Service<H> {
             fail(page.what);
             noted.extend(page.noted);
         }
+        // before the look: what an earlier token master proved is proven by the one in use
+        if let Err(e) = claim_key::prove_again(self, azlin_proto::units::UnixSecs::new(now)).await {
+            fail(format!("the waiting orders: {}", error_code(&e)));
+        }
+        if let Some(what) = claim_key::problem(self, azlin_proto::units::UnixSecs::new(now)).await {
+            fail(what);
+        }
         payments::purge_handoffs(self, now).await;
         blind::purge_issues(self, now).await;
         pool::ensure_pools(self, now).await;
@@ -2136,6 +2170,10 @@ impl<H: HttpPost> Service<H> {
         // pending provider checkouts read back hourly: a lost webhook only delays a drive
         for p in providers::routes::reconcile(self, now).await {
             problems.push(Problem::new(EVENT_TICK, p));
+        }
+        // the credits, behind everything the drives need: they may wait for a payment provider
+        for what in credits_tick::run(self, azlin_proto::units::UnixSecs::new(now)).await {
+            problems.push(Problem::new(EVENT_TICK, what));
         }
         self.record_noted(&problems, &noted, azlin_proto::units::UnixSecs::new(now))
             .await;
@@ -2249,7 +2287,12 @@ impl<H: HttpPost> Service<H> {
                 .limited(scope, class, req.client_ip.as_deref(), now)
                 .await
             {
-                return limits::refused(scope);
+                let r = limits::refused(scope);
+                return if scope.starts_with("credits") {
+                    credits::worded(r)
+                } else {
+                    r
+                };
             }
         }
         let r: ApiResult = match (req.method.as_str(), segs.as_slice()) {
@@ -2260,6 +2303,9 @@ impl<H: HttpPost> Service<H> {
             ("POST", ["v1", "drives"]) => drives::create_dev(self, &req, now).await,
             ("POST", ["v1", "recovery", "challenge"]) => recovery::challenge(self, now),
             ("POST", ["v1", "recovery", "lookup"]) => recovery::lookup(self, &req, now).await,
+            (_, ["v1", "credits", ..]) => {
+                Ok(credits::handle(self, &req, azlin_proto::units::UnixSecs::new(now)).await)
+            }
             ("POST", ["v1", "checkout"]) => payments::create_checkout(self, &req, now).await,
             // before `checkout/{id}`: the offers of the provider adapters
             ("GET", ["v1", "checkout", "options"]) => {
@@ -2629,6 +2675,52 @@ mod key_rights_tests;
 #[cfg(test)]
 #[path = "tests/repeats_sqlite_tests.rs"]
 mod repeats_sqlite_tests;
+
+#[cfg(test)]
+#[path = "tests/claim_key_tests.rs"]
+mod claim_key_tests;
+
+#[cfg(test)]
+#[path = "tests/app_purchase_tests.rs"]
+mod app_purchase_tests;
+
+#[cfg(test)]
+#[path = "tests/credits_world.rs"]
+pub(crate) mod credits_world;
+
+#[cfg(test)]
+#[path = "tests/credits_list_tests.rs"]
+mod credits_list_tests;
+
+#[cfg(test)]
+#[path = "tests/credits_races_tests.rs"]
+mod credits_races_tests;
+
+#[cfg(test)]
+#[path = "tests/credits_cuts_tests.rs"]
+mod credits_cuts_tests;
+
+#[cfg(test)]
+#[path = "tests/credits_refund_tests.rs"]
+mod credits_refund_tests;
+
+#[cfg(test)]
+#[path = "tests/credits_check_tests.rs"]
+mod credits_check_tests;
+
+#[cfg(test)]
+#[path = "tests/credits_azci_tests.rs"]
+mod credits_azci_tests;
+
+// azci's own credits client, from the sibling azul checkout, compiled as it is there: it names four
+// modules of its crate's root, which `credits_azci_tests` stands in for.
+#[cfg(test)]
+use credits_azci_tests::{agent, clock, follow, https};
+#[cfg(test)]
+#[allow(unexpected_cfgs, dead_code)]
+#[rustfmt::skip] // azul's file, in azul's style
+#[path = "../../../../libs/azci/src/credits.rs"]
+mod azci_credits;
 
 #[cfg(test)]
 #[path = "tests/cuts.rs"]
@@ -3226,6 +3318,8 @@ mod tests {
             year: 2026,
             webhook_secret: None,
             cash: None,
+            credits: None,
+            credits_ticket_key: None,
         };
         Service::new(Client::new(NoDb, "http://127.0.0.1:1", None), cfg)
     }
@@ -3385,6 +3479,8 @@ mod tests {
             year: 2026,
             webhook_secret: None,
             cash: None,
+            credits: None,
+            credits_ticket_key: None,
         };
         let scoped = trial.clone().dev_scoped();
         assert!(!scoped.dev, "DEV=1 on a public hostname");
@@ -3410,6 +3506,8 @@ mod tests {
             year: 0,
             webhook_secret: None,
             cash: None,
+            credits: None,
+            credits_ticket_key: None,
         };
         let (before, after) = (jan_2027 - 10, jan_2027 + 10);
         assert_eq!(worker.issuer_year(before), 2026);
@@ -3445,6 +3543,8 @@ mod tests {
             year: 2026,
             webhook_secret: Some("whsec_x".into()),
             cash: None,
+            credits: None,
+            credits_ticket_key: None,
         };
         let saved = serde_json::to_string(&cfg).expect("json");
         assert!(

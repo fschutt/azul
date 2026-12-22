@@ -9,7 +9,7 @@
 use azlin_proto::hrana::{Check, Client, HranaError, HttpPost, Stmt, StmtKind, Tx, TxError};
 use azlin_proto::outcome::MayHaveApplied;
 use azlin_proto::units::Days;
-use azlin_proto::{args, claim, voucher};
+use azlin_proto::{args, voucher};
 use serde_json::json;
 
 use azlin_proto::prices::TierState;
@@ -20,6 +20,7 @@ use azlin_contract::{
 };
 use serde::Serialize;
 
+use crate::claim_key::{self, ClaimKey};
 use crate::idempotent::{Committed, Guard, Kept, Once};
 use crate::{
     cash, db_err, drives, log_err, pool, tiers, tx_err, ApiResult, Request, Response, Service,
@@ -490,7 +491,7 @@ async fn claim_lock<H: HttpPost>(
     }
 }
 
-/// `POST /v1/checkout {"tier", "method", "months", "claim_key", "vat_country"?, "renews"?}`: a new
+/// `POST /v1/checkout {"tier", "method", "months", "claim_kem", "vat_country"?, "renews"?}`: a new
 /// customer buys from the active signed ladder while the tier fits the capacity; a renewal names
 /// its earlier checkout (`renews`: `checkout_id`, `issue_key`) and keeps that checkout's price.
 ///
@@ -509,13 +510,8 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
         }
     }
     let body = req.json();
-    // CLAIM CONTRACT v1: the app's X25519 key for this checkout; the signup is sealed to it
-    let claim_key = body
-        .get("claim_key")
-        .and_then(|k| k.as_str())
-        .ok_or(claim::ClaimError::BadKey)
-        .and_then(claim::parse_key)
-        .map_err(|e| Response::error(400, "claim_key_required", e.to_string()))?;
+    // the app's key for this checkout, checked now: the signup is sealed to it once it is paid
+    let claim_key = ClaimKey::of_order(&body)?;
     let tier_id =
         azlin_proto::prices::normalize_id(body.get("tier").and_then(|t| t.as_str()).unwrap_or(""));
     let view = tiers::view(svc, now).await;
@@ -658,7 +654,7 @@ pub async fn create_checkout<H: HttpPost>(svc: &Service<H>, req: &Request, now: 
     let provider_ref = choice.as_ref().map(|_| azlin_proto::random_id("pr_"));
     let insert = Stmt::new(
         "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, business_vat_id, claim_key, ladder_version, currency, renews, provider, provider_ref, provider_method, recurring, tokens_only) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat.entry.rate_permille, status, day, business_vat, azlin_proto::b64(&claim_key), priced.version, priced.currency.clone(), priced.renews.clone(), choice.as_ref().map(|c| c.provider.clone()), provider_ref.clone(), choice.as_ref().map(|c| c.method.clone()), recurring, i64::from(tokens_only)],
+        args![id.clone(), tier_id.clone(), method.clone(), months, amount, vat_country.clone(), vat.entry.rate_permille, status, day, business_vat, claim_key.to_row(&svc.current_master().await?, &id), priced.version, priced.currency.clone(), priced.renews.clone(), choice.as_ref().map(|c| c.provider.clone()), provider_ref.clone(), choice.as_ref().map(|c| c.method.clone()), recurring, i64::from(tokens_only)],
     );
     // no `alter table` in a purchase's way: a database `schema apply` has not reached is behind
     // the code (503 and a page from the tick), REVIEW28 X-AR3-N6
@@ -897,7 +893,7 @@ pub fn new_issue_key() -> (String, String) {
 }
 
 /// What a checkout keeps of its issue key.
-fn issue_key_hash(key: &str) -> String {
+pub(crate) fn issue_key_hash(key: &str) -> String {
     azlin_proto::hex(&azlin_proto::sha256(
         format!("azlin issue key v1:{key}").as_bytes(),
     ))
@@ -1057,12 +1053,21 @@ pub(crate) async fn approve_noted<H: HttpPost>(
         // a sale in another currency: its euros come with the money (providers::routes)
         paid.extend(fx_row(&currency, amount, None, day));
     }
-    let claim_key = row
-        .opt_str("claim_key")
-        .and_then(|k| claim::parse_key(&k).ok());
+    let claim_key = match row.opt_str("claim_key") {
+        None => None,
+        // a key that is there and does not read is no order without one: the money is not booked
+        // for a drive that cannot be handed out
+        Some(kept) => {
+            let masters = svc.verifying_masters(now).await?;
+            let key = ClaimKey::of_row(&masters, id, &kept);
+            Some(key.ok_or_else(|| claim_key::unproven("the claim key"))?)
+        }
+    };
     let Some(claim_key) = claim_key else {
         // a checkout from before CLAIM CONTRACT v1: no key to seal a drive to, so none is made
-        log_err("approve: a checkout without a claim key is approved without a drive");
+        if row.str("tier") != crate::credits_topup::TIER {
+            log_err("approve: a checkout without a claim key is approved without a drive");
+        }
         let mut tx = Tx::new();
         tx.extend(note.clone())
             .push(approval)
@@ -1125,10 +1130,13 @@ pub(crate) async fn approve_noted<H: HttpPost>(
         if let Some(p) = &picked {
             signup["claim"] = pool::claim_fields(p.token.expose());
         }
-        let plain = serde_json::to_vec(&signup)
-            .map_err(|e| Response::error(500, "internal", e.to_string()))?;
-        let sealed = claim::seal(&claim_key, id, &plain)
-            .map_err(|e| Response::error(500, "internal", e.to_string()))?;
+        let plain = zeroize::Zeroizing::new(
+            serde_json::to_vec(&signup)
+                .map_err(|e| Response::error(500, "internal", e.to_string()))?,
+        );
+        let sealed = claim_key.seal(id, &plain)?;
+        let master = svc.current_master().await?;
+        let sealed = claim_key::kept(&master, claim_key::SEALED, id, &sealed);
         let mut stmts = Tx::new();
         if let Some(p) = &picked {
             p.claim(&mut stmts);
@@ -1330,19 +1338,6 @@ pub async fn purge_handoffs<H: HttpPost>(svc: &Service<H>, now: i64) {
     }
 }
 
-/// The sealed signup of an approved checkout, if its handoff row is still there.
-async fn sealed_signup<H: HttpPost>(
-    svc: &Service<H>,
-    id: &str,
-) -> Result<Option<String>, Response> {
-    let sql = "select sealed from signup_handoff where checkout_id = ?";
-    // a database without the table (or with its shape from before) is behind the code: the poll
-    // of a paid checkout says so (503) instead of an approved checkout with no drive to open
-    // (REVIEW28 X-AR3-N6)
-    let rows = svc.dbs.biz.query(sql, args![id]).await.map_err(db_err)?;
-    Ok(rows.first().map(|r| r.str("sealed")))
-}
-
 /// `GET /v1/checkout/{id}`: the contract's `CheckoutAnswer` - pending | awaiting_cash |
 /// approved (+ `sealed_signup`, the signup response sealed to the checkout's claim key, CLAIM
 /// CONTRACT v1) | declined | reversed | rejected | expired. It reads and writes the checkout's
@@ -1453,7 +1448,8 @@ pub async fn get_checkout<H: HttpPost>(svc: &Service<H>, id: &str, now: i64) -> 
         // the sealed text only; the row stays for the next poll (the app may crash before it
         // saves the drive) until purge_handoffs removes it
         "approved" => CheckoutStatusWire::Approved {
-            sealed_signup: sealed_signup(svc, id).await?,
+            sealed_signup: claim_key::sealed_text(svc, id, azlin_proto::units::UnixSecs::new(now))
+                .await?,
         },
         "declined" => CheckoutStatusWire::Declined {
             decline,
@@ -2781,6 +2777,7 @@ pub async fn redeem_voucher<H: HttpPost>(svc: &Service<H>, req: &Request, now: i
 mod tests {
     use super::*;
     use crate::tests::{post, ready, service};
+    use azlin_proto::claim;
 
     #[test]
     fn a_checkout_under_a_stopped_mandate_is_declined_and_gets_no_drive() {
@@ -2791,7 +2788,10 @@ mod tests {
             ("tier", json!("100GB")),
             ("amount_cents", json!(99)),
             ("mandate_ref", json!("MD1")),
-            ("claim_key", json!(azlin_proto::b64(&public))),
+            (
+                "claim_key",
+                json!(crate::claim_key_tests::row("ck_1", &public)),
+            ),
         ];
         let stopped: crate::tests::Row = vec![("stopped", json!(1))];
         let (svc, seen) = crate::tests::scripted(vec![
@@ -2873,7 +2873,10 @@ mod tests {
             ("amount_cents", json!(5999)),
             ("mandate_ref", serde_json::Value::Null),
             ("renews", serde_json::Value::Null),
-            ("claim_key", json!(azlin_proto::b64(&public))),
+            (
+                "claim_key",
+                json!(crate::claim_key_tests::row("ck_1", &public)),
+            ),
         ];
         let sealed = crate::pool::seal_slot(&crate::pool::pool_key(&master), "p_1", "d_x", FIRST);
         let slot: crate::tests::Row = vec![

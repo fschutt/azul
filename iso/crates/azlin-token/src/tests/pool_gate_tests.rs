@@ -36,7 +36,7 @@ fn today() -> i64 {
 }
 
 /// `d_x`, a pool drive of 1TB made today, in slot `p_1`.
-fn pool_x(db: &Sqlite) {
+pub(crate) fn pool_x(db: &Sqlite) {
     seed_drive(db, "pool", pool::pool_period_until(today()), T0);
     db.exec("update drives set tier = '1TB' where id = 'd_x'");
     let sealed = pool::seal_slot(&pool::pool_key(&master()), "p_1", "d_x", TOKEN);
@@ -87,7 +87,7 @@ fn checkout(db: &Sqlite) -> [u8; 32] {
     db.exec(&format!(
         "insert into checkouts(id, tier, method, months, amount_cents, vat_country, vat_rate_permille, status, created_at, currency, claim_key) values('ck_pool', '1TB', 'card', 12, 5999, 'DE', 190, 'pending', {}, 'EUR', '{}')",
         T0 - 86_400,
-        azlin_proto::b64(&public)
+        crate::claim_key_tests::row("ck_pool", &public)
     ));
     secret
 }
@@ -96,7 +96,12 @@ fn checkout(db: &Sqlite) -> [u8; 32] {
 fn handed_out(db: &Sqlite, secret: &[u8; 32]) -> serde_json::Value {
     let sealed = db.column("select sealed from signup_handoff where checkout_id = 'ck_pool'");
     let sealed = sealed[0].clone().expect("a sealed signup");
-    let plain = azlin_proto::claim::open(secret, "ck_pool", &sealed).expect("it opens");
+    let plain = azlin_proto::claim::open(
+        secret,
+        "ck_pool",
+        &crate::claim_key_tests::sealed("ck_pool", &sealed),
+    )
+    .expect("it opens");
     serde_json::from_slice(&plain).expect("the signup")
 }
 

@@ -1,0 +1,3 @@
+-- 006: credits, schema version 6: nothing for this step to run beyond the schema files' additive apply. The ten new tables, their indexes and the two triggers of credit_journal
+-- come from accounts.sql and biz.sql (create ... if not exists); no table that exists changes.
+-- A reader of the previous release never selects them: a database of version 6 runs it as it ran.

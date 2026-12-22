@@ -237,6 +237,8 @@ fuzz_target!(|call: Call| {
         year: 2026,
         webhook_secret: Some(WEBHOOK_SECRET.into()),
         cash: None,
+        credits: None,
+        credits_ticket_key: None,
     };
     let db = EmptyDb {
         affected: u64::from(call.affected),

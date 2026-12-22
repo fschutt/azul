@@ -359,7 +359,10 @@ fn a_renewal_gets_its_period_tokens_without_a_new_drive() {
         ("amount_cents", json!(5999)),
         ("mandate_ref", Value::Null),
         ("renews", json!("ck_old")),
-        ("claim_key", json!(azlin_proto::b64(&public))),
+        (
+            "claim_key",
+            json!(crate::claim_key_tests::row("ck_new", &public)),
+        ),
     ];
     let (svc, sent) = priced(vec![("from checkouts where id", vec![checkout])]);
     let done = ready(crate::payments::approve(&svc, "ck_new", T0));
@@ -431,7 +434,12 @@ fn opened_signup(sent: &[Value], checkout_id: &str, secret: &[u8; 32]) -> Value 
         })
         .expect("the sign-up is handed over");
     let sealed = handoff["args"][1]["value"].as_str().expect("sealed");
-    let plain = azlin_proto::claim::open(secret, checkout_id, sealed).expect("opens");
+    let plain = azlin_proto::claim::open(
+        secret,
+        checkout_id,
+        &crate::claim_key_tests::sealed(checkout_id, sealed),
+    )
+    .expect("opens");
     serde_json::from_slice(&plain).expect("JSON")
 }
 
@@ -450,7 +458,10 @@ fn a_tokens_only_checkout_gets_its_period_tokens_without_a_new_drive() {
         ("renews", Value::Null),
         ("tokens_only", json!(1)),
         ("recurring", json!(0)),
-        ("claim_key", json!(azlin_proto::b64(&public))),
+        (
+            "claim_key",
+            json!(crate::claim_key_tests::row("ck_tok", &public)),
+        ),
     ];
     let (svc, sent) = priced(vec![("from checkouts where id", vec![checkout])]);
     let done = ready(crate::payments::approve(&svc, "ck_tok", T0));
@@ -485,7 +496,10 @@ fn a_monthly_plans_signup_says_it_recurs() {
         ("mandate_ref", Value::Null),
         ("renews", json!("ck_old")),
         ("recurring", json!(1)),
-        ("claim_key", json!(azlin_proto::b64(&public))),
+        (
+            "claim_key",
+            json!(crate::claim_key_tests::row("ck_plan", &public)),
+        ),
     ];
     let (svc, sent) = priced(vec![("from checkouts where id", vec![checkout])]);
     assert!(ready(crate::payments::approve(&svc, "ck_plan", T0)).is_ok());

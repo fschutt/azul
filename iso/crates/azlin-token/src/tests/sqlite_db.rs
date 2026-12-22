@@ -15,6 +15,9 @@ use serde_json::{json, Value as J};
 
 use crate::Service;
 
+/// What a test does between two requests of an operation.
+type Work = Box<dyn FnOnce() + Send>;
+
 /// One in-memory database; clones share it. Every statement it ran, in order, in `sent`.
 #[derive(Clone)]
 pub(crate) struct Sqlite {
@@ -46,6 +49,10 @@ pub(crate) struct Sqlite {
     requests: Arc<Mutex<usize>>,
     /// The request, by its ordinal, that is cut as `How` says (once): RF16's cut matrix.
     cut: Arc<Mutex<Option<(usize, How)>>>,
+    /// From the request of this ordinal on, none arrives ([`Sqlite::dies_at`]).
+    dead: Arc<Mutex<Option<usize>>>,
+    /// What runs right before the request of this ordinal, once ([`Sqlite::before_request`]).
+    before: Arc<Mutex<Option<(usize, Work)>>>,
     /// The cuts that fired, in order: a matrix that cut nothing proves nothing.
     fired: Arc<Mutex<Vec<How>>>,
     /// The size of the largest answer the database gave, in bytes of JSON, since it was made or since
@@ -97,6 +104,8 @@ impl Sqlite {
             commit_lies: Arc::default(),
             requests: Arc::default(),
             cut: Arc::default(),
+            before: Arc::default(),
+            dead: Arc::default(),
             fired: Arc::default(),
             largest: Arc::default(),
         }
@@ -149,6 +158,28 @@ impl Sqlite {
     pub(crate) fn cut_request(&self, n: usize, how: How) {
         let at = self.requests() + n;
         *self.cut.lock().unwrap() = Some((at, how));
+    }
+
+    /// The `n`th request from now and all after it never arrive, until [`Sqlite::revive`]: the run
+    /// that sends them is dead, and it cleans nothing up.
+    pub(crate) fn dies_at(&self, n: usize) {
+        *self.dead.lock().unwrap() = Some(self.requests() + n);
+    }
+
+    pub(crate) fn revive(&self) {
+        *self.dead.lock().unwrap() = None;
+    }
+
+    /// Right before the `n`th request from now, `work` runs whole: another isolate's operation
+    /// between two requests of this one.
+    pub(crate) fn before_request(&self, n: usize, work: impl FnOnce() + Send + 'static) {
+        let at = self.requests() + n;
+        *self.before.lock().unwrap() = Some((at, Box::new(work)));
+    }
+
+    /// Whether the work of [`Sqlite::before_request`] ran; one that did not is dropped.
+    pub(crate) fn met(&self) -> bool {
+        self.before.lock().unwrap().take().is_none()
     }
 
     /// The cuts that fired since the database was made, in order.
@@ -617,6 +648,17 @@ impl HttpPost for Sqlite {
             *n += 1;
             *n
         };
+        if self.dead.lock().unwrap().is_some_and(|at| ordinal >= at) {
+            return Box::pin(async { Err("injected: this run is dead".to_string()) });
+        }
+        let work = {
+            let mut before = self.before.lock().unwrap();
+            let due = before.as_ref().is_some_and(|(at, _)| *at == ordinal);
+            before.take_if(|_| due).map(|(_, work)| work)
+        };
+        if let Some(work) = work {
+            work();
+        }
         let cut_by_ordinal = {
             let mut cut = self.cut.lock().unwrap();
             match *cut {

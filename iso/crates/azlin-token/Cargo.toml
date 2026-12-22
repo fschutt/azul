@@ -11,7 +11,11 @@ description = "Azlin Storage token server logic, shared by `azctl token` and the
 azlin-proto = { workspace = true }
 # the client's hello every app request carries
 azlin-contract = { workspace = true }
+# the credits' ledger, and the server half the payment sandbox's stand-in uses too
+azlin-credits = { workspace = true, features = ["server"] }
 azlin-tax = { workspace = true }
+# the key an order names, and the seal of its sign-up (claim_key.rs)
+azul-crypto = { workspace = true, features = ["os-rng", "wasm-js"] }
 # the payment methods registry: what each country pays with, which provider carries it, and how
 azul-pay-methods = { workspace = true }
 serde = { workspace = true }
@@ -25,6 +29,7 @@ sha2 = { workspace = true }
 hmac = { workspace = true }
 ed25519-dalek = { workspace = true }
 getrandom = { workspace = true }
+zeroize = { workspace = true }
 blind-rsa-signatures = { workspace = true }
 
 # wasm32-unknown-unknown (the Workers): both getrandom generations need the JavaScript backend; 0.3 also
@@ -45,6 +50,11 @@ sha1 = "=0.11.0"
 azul-pay-sandbox = { workspace = true }
 # the app's bridge parser, which the pay site's card pages are checked against
 azul-pay = { workspace = true }
+# the list of cases the stand-in of the payment sandbox answers too
+azlin-credits = { workspace = true, features = ["testlist"] }
+# the app's own client, as AzDrive ships it, against this server's router (tests/app_purchase_tests.rs)
+azlin-cloud-kit = { workspace = true, features = ["testing"] }
+azul-storage = { workspace = true, features = ["testing"] }
 # a real SQLite under the tests (tests/sqlite_db.rs): the guards in the SQL run, as on Turso
 # (TESTREVIEW27); already in the lock through azinit and azctl
 rusqlite = { workspace = true }

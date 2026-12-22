@@ -780,6 +780,9 @@ pub struct SessionRequest<'a> {
     /// The checkout's opaque reference (`pr_<base32>`): the provider's metadata and the root of
     /// every idempotency key, so a retried POST never makes two sessions.
     pub provider_ref: &'a str,
+    /// The idempotency key of the session, when it is not `provider_ref`: a request that is made
+    /// again with a later `expires_at` needs another one.
+    pub key: Option<&'a str>,
     /// The registry's method id (`card`, `sepa_debit`, `blik`, ...).
     pub method: &'a str,
     /// The provider's own id for the method, which the session names (Stripe's
@@ -1226,6 +1229,10 @@ pub struct Outcome {
     /// expiry of the session the checkout is on now (REVIEW28 T1-1); none: the adapter has one
     /// session per checkout.
     pub session: Option<String>,
+    /// A reversal that is one for good: booked under its key once, and not again after it was
+    /// undone. An event that only says again that the money of a dispute left may come late, behind
+    /// the one that says the merchant won it.
+    pub once: bool,
 }
 
 impl Outcome {
@@ -1247,6 +1254,7 @@ impl Outcome {
             fetch: None,
             reason_text: ev.reason_text.clone(),
             session: None,
+            once: false,
         }
     }
 }
@@ -1334,6 +1342,19 @@ impl AdapterError {
         AdapterError::Answer(azlin_proto::scrub::serde_message(&e.to_string()))
     }
 
+    /// Whether the provider judged this very request: nothing came of it, and nothing will. A
+    /// conflict or an idempotency error is about another request under the same key, 401 and 403
+    /// are about our own key, and an answer that did not come says nothing.
+    pub fn judged(&self) -> bool {
+        match self {
+            AdapterError::Refused { status, code } => {
+                !matches!(status, 401 | 403 | 409) && !code.contains("idempotency")
+            }
+            AdapterError::Unsupported(_) => true,
+            _ => false,
+        }
+    }
+
     /// Whether the same call may work later.
     pub fn retryable(&self) -> bool {
         matches!(
@@ -1355,6 +1376,48 @@ impl azlin_proto::outcome::MayHaveApplied for AdapterError {
             AdapterError::Refused { .. } | AdapterError::Unsupported(_) => false,
         }
     }
+}
+
+/// A charge of a way to pay its payer kept (the automatic top-up of the credits).
+#[derive(Debug, Clone, Copy)]
+pub struct KeptCharge<'a> {
+    /// Our reference: what the provider's event names, and its idempotency key.
+    pub provider_ref: &'a str,
+    /// What [`ProviderAdapter::kept_method`] gave.
+    pub kept: &'a str,
+    pub amount_cents: i64,
+    pub currency: &'a str,
+    pub description: &'a str,
+}
+
+/// A refund with a name of ours, so that the provider can be asked later what became of it.
+#[derive(Debug, Clone, Copy)]
+pub struct NamedRefund<'a> {
+    /// Our reference of the checkout; with `n` the refund's name and its idempotency key.
+    pub provider_ref: &'a str,
+    /// The provider's payment it goes back from.
+    pub payment: &'a str,
+    pub n: i64,
+    pub cents: i64,
+    pub currency: &'a str,
+}
+
+/// What a provider has of a [`NamedRefund`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefundState {
+    /// It is made, under this id: on its way, or arrived.
+    Made(String),
+    /// It was made, under this id, and nothing went out: the money is ours again.
+    Failed(String),
+}
+
+/// What a provider has of a [`KeptCharge`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChargeState {
+    /// It is made, under this id: paid, or on its way.
+    Made(String),
+    /// It was tried and nothing was charged.
+    Failed,
 }
 
 /// One payment provider. Every network call goes through `http`, the host's
@@ -1399,6 +1462,93 @@ pub trait ProviderAdapter: Shared {
         s: &'a Secrets,
         req: &'a SessionRequest<'a>,
     ) -> BoxFut<'a, Result<Session, AdapterError>>;
+    /// Whether an [`OutcomeKind::Authorized`] of a prepaid checkout says that the money is there: a
+    /// card's session completed and paid. Default: it says that the payer agreed, and the money is
+    /// an [`OutcomeKind::Paid`] of its own (a debit, a card that is captured later).
+    fn authorized_is_paid(&self) -> bool {
+        false
+    }
+    /// Whether this adapter makes and finds refunds by a name of ours
+    /// ([`ProviderAdapter::refund_named`], [`ProviderAdapter::find_refund`]).
+    fn refunds_by_name(&self) -> bool {
+        false
+    }
+    /// Makes a refund under its name, once.
+    fn refund_named<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _r: &'a NamedRefund<'a>,
+    ) -> BoxFut<'a, Result<RefundState, AdapterError>> {
+        Box::pin(async { Err(AdapterError::Unsupported("no refunds by name")) })
+    }
+    /// What became of a refund by its name; none when the provider never made it.
+    fn find_refund<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _r: &'a NamedRefund<'a>,
+    ) -> BoxFut<'a, Result<Option<RefundState>, AdapterError>> {
+        Box::pin(async { Err(AdapterError::Unsupported("no refunds by name")) })
+    }
+    /// Whether a payment by `method` can keep it for later charges without the payer.
+    fn keeps_method(&self, _method: &str) -> bool {
+        false
+    }
+    /// [`ProviderAdapter::create_session`] whose payer agrees that the way to pay is charged again
+    /// by [`ProviderAdapter::charge_kept`].
+    fn create_session_kept<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _req: &'a SessionRequest<'a>,
+    ) -> BoxFut<'a, Result<Session, AdapterError>> {
+        Box::pin(async {
+            Err(AdapterError::Unsupported(
+                "this provider keeps no way to pay",
+            ))
+        })
+    }
+    /// The provider's names of the way to pay that the paid checkout with these `objects` kept;
+    /// none when it kept none.
+    fn kept_method<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _objects: &'a [String],
+    ) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
+        Box::pin(async { Ok(None) })
+    }
+    /// Charges a kept way to pay, once for each reference. The provider's objects of the payment;
+    /// whether it was paid is its webhook's word. A payment the payer's bank wants confirmed is
+    /// refused: nobody is there to confirm it.
+    fn charge_kept<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _c: &'a KeptCharge<'a>,
+    ) -> BoxFut<'a, Result<Vec<String>, AdapterError>> {
+        Box::pin(async {
+            Err(AdapterError::Unsupported(
+                "this provider keeps no way to pay",
+            ))
+        })
+    }
+    /// What became of a [`ProviderAdapter::charge_kept`] that was asked for after `from`; none when
+    /// the provider never made it.
+    fn find_charge<'a>(
+        &'a self,
+        _http: &'a dyn Http,
+        _s: &'a Secrets,
+        _c: &'a KeptCharge<'a>,
+        _from: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+    ) -> BoxFut<'a, Result<Option<ChargeState>, AdapterError>> {
+        Box::pin(async {
+            Err(AdapterError::Unsupported(
+                "this provider keeps no way to pay",
+            ))
+        })
+    }
     /// The same checkout on another surface (`req.surface`): returns the new session when the
     /// provider needs one. The old session is not expired here: the route expires it once the
     /// checkout names the new one, so the expiry's event finds the checkout on the new session

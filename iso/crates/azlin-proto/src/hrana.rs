@@ -436,8 +436,9 @@ pub const SCHEMA_EPOCH: i64 = 1;
 /// batch of round 30 (ARCH28 Q35: the receipts, the signed `bucket_frozen`, the key of
 /// `canary_runs`, `drives`' version and MAC, an id of `nodes` that is never reused). Version 4 is the restore latch
 /// (ARCH31-4R: `restore_outcomes`, the leader's signed report columns, two indexes of `restore_requests`). Version 5 is the
-/// private databases (ARCH31-4P, ARCH29 9.12): the schema in five files, five new tables, three new columns.
-pub const SCHEMA_VERSION: i64 = 5;
+/// private databases (ARCH31-4P, ARCH29 9.12): the schema in five files, five new tables, three new columns. Version 6 is
+/// the credits: ten new tables in `accounts` and `biz`.
+pub const SCHEMA_VERSION: i64 = 6;
 
 /// The answer of a read of a table an older database may lack (REVIEW28 X-AR3-N6, ARCH28 RF14
 /// step 5): found, absent - the table is not there, so no row of it was ever written - or

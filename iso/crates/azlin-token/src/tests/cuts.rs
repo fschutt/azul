@@ -87,6 +87,50 @@ pub(crate) fn every_cut<W>(
     Ran { requests, runs }
 }
 
+/// Runs the operation `op` until each of its requests in turn, where its run dies: no request of it
+/// arrives any more, and nothing is cleaned up. `later` is what goes on without the one who asked
+/// (the tick, over time); after it the state is the one a run that lived leaves.
+/// Only a death before anything of the operation was written may leave the state as it was.
+pub(crate) fn every_death<W>(
+    name: &'static str,
+    world: impl Fn() -> (Sqlite, W),
+    op: impl Fn(&W),
+    later: impl Fn(&W),
+    conserved: impl Fn(&Sqlite, &W) -> String,
+) -> Ran {
+    let (db, w) = world();
+    let untouched = {
+        let (db, w) = world();
+        later(&w);
+        conserved(&db, &w)
+    };
+    let before = db.requests();
+    op(&w);
+    let requests = db.requests() - before;
+    later(&w);
+    let clean = conserved(&db, &w);
+    assert!(requests >= 2, "{name}: {requests} request(s)");
+    let mut begun = false;
+    for at in 1..=requests {
+        let (db, w) = world();
+        db.dies_at(at);
+        op(&w);
+        db.revive();
+        later(&w);
+        let left = conserved(&db, &w);
+        // once something of it was written, every later death ends as the whole run does
+        assert!(
+            left == clean || (!begun && left == untouched),
+            "{name}: dead at request {at} of {requests}:\n  left  {left}\n  clean {clean}"
+        );
+        begun |= left != untouched;
+    }
+    Ran {
+        requests,
+        runs: requests,
+    }
+}
+
 /// The matrix itself, proved on a toy operation (a pair written as two statements): a matrix
 /// that cannot fail is no oracle (K13). The pair `a`, `b` must be whole or absent in every state.
 #[cfg(test)]

@@ -189,6 +189,7 @@ one-node 4+2 layout, and of `local/up.sh` without `--stage0`. It goes once the s
 |---|---|
 | Price ladders (signed, versioned, price locks, the capacity gate, AzCtl's Prices page) | proven on the process stack |
 | Payments without a provider: vouchers, cash by post, chargebacks and SEPA returns, refunds | proven on the process stack (money 8 of 8) |
+| Credits: top-up, holds, settling, limits, refunds, the automatic top-up, the nightly check ([PRICES.md](docs/PRICES.md) §12.15) | proven against a SQLite and a Stripe in its own shapes, in process; no node or storage service asks for them yet |
 | Providers (Stripe with its card page, GoCardless, dLocal, EBANX, KOMOJU), the payment sandbox, prices in the payer's currency | proven against the sandbox only; no provider's test mode was ever called (no accounts, M33) |
 | Bookkeeping (SKR04 ledger, year-end, UStVA / ZM / OSS, DATEV, the asset register), sales tax abroad | built, unit-tested; never used for a real filing; ELSTER submission needs the `eric-sdk` dependency and the owner's ELSTER account |
 

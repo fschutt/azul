@@ -173,7 +173,7 @@ check them, plus the computed view:
 ### 2.5 Checkouts and price locks
 
 The checkout API is the payments service's, on `pay.azlin.io`.
-- **A new customer** (`POST /v1/checkout {"tier", "method", "months", "claim_key", ...}`) pays the active version's
+- **A new customer** (`POST /v1/checkout {"tier", "method", "months", "claim_kem", ...}`) pays the active version's
   price: a year's price per 12 months, the month's for the rest.
   - A yearly-only tier takes 12 or 24 months; the tier must take the method.
   - A closed tier answers 409 `{"error": "tier_unavailable", "message": "temporarily unavailable", "waitlist": true,
@@ -1112,7 +1112,7 @@ withdrawal consent of §11.5 shown before the voucher is issued.
 
 | Source | Kept (payment side, `checkouts` / `payment_events`) | Dropped unread |
 |---|---|---|
-| the app (`POST /v1/checkout`) | tier, months, method, provider, amount, VAT country (from the app's region, cross-checked with the country of the request's address, looked up in memory, the code only), `claim_key` until sealed | IP address (never stored; RAM-only logs, S12) |
+| the app (`POST /v1/checkout`) | tier, months, method, provider, amount, VAT country (from the app's region, cross-checked with the country of the request's address, looked up in memory, the code only), `claim_kem` until sealed | IP address (never stored; RAM-only logs, S12) |
 | the provider session | `provider_ref`, the provider's session / payment id, `mandate_ref` | - |
 | the webhook | event id (8 days), kind, amount, the instrument's country (second VAT evidence, §19), mandate / subscription id | names, email, addresses, IBAN / card details (last 4, BIN), IP, device data |
 | the app, for a method whose provider's API wants the payer in our request (`payer` of `POST /v1/checkout`) | nothing | the payer's name, email, national id, tax id, phone: handed to the adapter for the one session request, then dropped |
@@ -1327,14 +1327,14 @@ sequenceDiagram
     T-->>A: offers (pills), gross price + VAT, legal texts
     U->>A: tick consent, "Zahlungspflichtig bestellen"
     A->>A: claim key pair (secret -> keyring)
-    A->>T: POST /v1/checkout {provider, method, surface, claim_key, issue_hash}
+    A->>T: POST /v1/checkout {provider, method, surface, claim_kem, issue_hash}
     T->>P: create session (amount, provider_ref; no drive, no payer data)
     T-->>A: checkout_id + surface (fields page + client secret / page URL)
     A->>U: popover: native frame + provider fields in the webview
     U->>P: card / IBAN into the provider's fields (3-D Secure inside)
     P-->>A: bridge result=succeeded (or the success return URL)
     P->>T: signed webhook: authorised / mandate accepted
-    T->>T: approve: drive from the pool, signup sealed to claim_key
+    T->>T: approve: drive from the pool, signup sealed to claim_kem
     A->>T: GET /v1/checkout/{id} (poll)
     T-->>A: approved + sealed_signup
     A->>A: open with the claim secret: drive into drives.json + keyring
@@ -1553,7 +1553,7 @@ flowchart LR
     ui --> pay
     pay --> kit
     pay --> wv
-    kit -->|"POST /v1/checkout {provider, method, claim_key}<br/>GET /v1/checkout/{id}"| tok
+    kit -->|"POST /v1/checkout {provider, method, claim_kem}<br/>GET /v1/checkout/{id}"| tok
     wv -->|"loads"| page
     page -->|"provider's fields (iframes)"| prov
     wv -->|"hosted page / redirects"| prov
@@ -1866,16 +1866,17 @@ Two ways to pay, both D37-clean:
      in AzDrive at signup and before each change (§19).
 
 **Token issuance needs more than the checkout id** (an extension of CLAIM CONTRACT v1): today
-`POST /v1/tokens/issue` accepts anyone who knows the checkout id. The claim key can't sign (X25519), so
+`POST /v1/tokens/issue` accepts anyone who knows the checkout id. The claim key can't sign, so
 the app derives `issue_secret = HKDF(claim_secret, "azlin-issue-v1")` and sends `issue_hash =
 SHA-256(issue_secret)` with `POST /v1/checkout`; `tokens/issue` then wants `issue_secret`. Unlike
-`claim_key`, `issue_hash` stays on the checkout for the life of a recurring checkout (it is not payer data
+`claim_kem`, `issue_hash` stays on the checkout for the life of a recurring checkout (it is not payer data
 and links nothing to a drive). The app keeps `issue_secret` with the drive's other Azlin secrets in the
 keyring (`azul-storage/azlin-issue/<checkout_id>`), because recurring tokens keep coming for years.
 
 ### 12.10 The API: CLAIM CONTRACT v1, extended (not replaced)
 
-Everything of v1 stays: `claim_key` is required on `POST /v1/checkout`, `sealed_signup` comes with every
+Everything of v1 stays, but the key is a suite 3 key: `claim_kem` is required on `POST /v1/checkout` (`claim_key`, X25519, only from
+an app published before it; AZDRIVE-INTEGRATION.md section 4), `sealed_signup` comes with every
 approved poll for 30 days, `pay_url` stays for older apps (it becomes the system-browser surface). New:
 
 ```
@@ -1891,7 +1892,7 @@ GET  /v1/checkout/options?tier=1TB&months=12&country=DE&currency=EUR&surfaces=sh
          "legal": {"withdrawal_consent": "<text id + text>", "sepa_prenotification": "<text>",
                    "terms_url": "https://azlin.io/terms", "order_button": "Zahlungspflichtig bestellen"}}
 
-POST /v1/checkout {"tier", "months", "provider", "method", "surface", "claim_key", "issue_hash",
+POST /v1/checkout {"tier", "months", "provider", "method", "surface", "claim_kem", "issue_hash",
                    "recurring": false, "vat_country", "withdrawal_consent": true}
      -> {"checkout_id", "pay_url",                        (v1, unchanged)
          "provider", "method",
@@ -2151,6 +2152,83 @@ code with your phone", "Enter the 6-digit BLIK code from your bank app", "Approv
 "Pay this reference at an ATM or in home banking within 3 days", "Finish in your browser"), and `expires_minutes`
 drives its countdown.
 
+### 12.15 Credits: a balance for CI minutes and metered storage
+
+A network of machines (azci's) tops up once and pays each CI run and each day of metered storage from its balance. The
+ledger, the checks of a request and the answers are azul's `libs/credits`; the routes are `/v1/credits/...`
+(`libs/contract/src/credits.rs`), served by `azlin-token`'s `credits*.rs`.
+
+**Who asks.** Every request is signed by a machine's device key. The account is the network's short id, a hash of its
+owner's key; `POST /v1/credits/devices` brings the member list that key signed. Only a machine of Azlin named in the
+settings settles a hold or reports stored bytes: a customer's machine that could settle could settle for nothing.
+
+**Money in.** A top-up is a checkout of tier `credits` with a hosted page (5, 10, 20, 50 or 100 in EUR or USD). It is
+credited by the provider's verified webhook and by nothing else:
+
+| The provider says | A drive's months | Credits |
+|---|---|---|
+| the card was charged | approved | credited |
+| a debit was submitted, a bank agreed (`Pending`, GoCardless's `fulfilled`) | approved in good faith | nothing yet: credit is spent within minutes, a debit fails within days |
+| the money arrived | settled | credited |
+| less, or another currency | nothing | nothing |
+| the page ran out, then the money came | booked for a refund | credited |
+| a chargeback, a returned debit | the checkout is reversed | taken out of the balance; what was spent of it is owed, and the next credit that is free pays it |
+| the payer's bank asks a question (Stripe's `warning_...`) | nothing | nothing, until the money leaves (`charge.dispute.funds_withdrawn`) or the dispute is lost |
+| the merchant won the dispute | the checkout stands again | credited again |
+| the operator refunds a part in the dashboard | booked | taken out of the balance |
+
+**The two databases.** `biz` has the checkout and a `credit_topups` row with the account sealed in it; `accounts` has the
+ledger, whose rows name no checkout. No transaction spans them, so `credit_topups.intent_micros` says what the ledger is
+about to do before it does it; whoever finds an intent finishes it under the same source, which counts once.
+
+**A movement** is one transaction: the journal row, the account at the version it was read at, and what goes with it.
+Two requests at once never spend the same credit; the second starts again from what the first left. `credit_journal` is
+append-only and hash-chained, the account's row carries a token master's MAC, and every night each journal is added up
+and compared with its account.
+
+**Holds.** A job starts with a hold of 1.5 times its estimate (2 times without earlier runs), at most the balance and
+what is left of the limits (5.00 a month for the account, each project and each member, on by default; only the owner's
+machine raises one). A node takes the job with `POST /v1/credits/start`, which is answered to one node only (any node gives back a hold that none has started) and names the
+moment the job has to stop. That node's receipt settles the hold, never above it; without a receipt it comes back an hour
+after its lease, Azlin bears the run, and the log names the node. A receipt that comes later is refused.
+
+**Storage** is charged once for each day that is over, from the bytes the storage service reported. The answer to a report
+counts what the days not charged yet cost, the reported one included, so nobody stores on credit that is not there. An
+account stores under at most 1,000 names; each of its days is one movement with a charge for each project.
+
+**Storage without credit** follows the days of an unpaid drive (`azlin_contract::UNPAID_DAYS`): writes stop at once, reads
+go on for 14 + 90 days, then the files go to one offline copy. A used-up limit stops writes and archives nothing.
+
+**Money out.** `POST /v1/credits/refund` sends what is left of a top-up back the way it was paid, less the fee of the
+settings, one refund at a time. The credit leaves the balance before the provider is asked. The refund carries a name
+(`metadata[credits_refund]`): when an answer is lost, the provider is asked for that name before anything is sent again.
+A refund the provider refuses, or takes and cannot deliver (`refund.failed`), puts the credit back, once; for 45 days
+the provider is asked once a day, since a bank may send money back weeks later and the event may be lost. Only Stripe
+finds a refund by its name, so for the other providers the route answers `by_hand` and the operator refunds in the
+dashboard; the ledger follows the webhook.
+
+**The automatic top-up** is off until the owner's machine sets it, charges a card the payer let us keep (Stripe), one
+charge at a time, within its monthly maximum, and is off again after one charge that failed; the account's status says so.
+Switched off, nothing is charged that the provider was not asked for yet. A refund or a chargeback switches it off too:
+whoever takes money back is not charged for the gap. A provider that does not answer is asked again, after the charge was
+looked up by its reference.
+
+**Stripe's events** the webhook needs, beside those of the drives: `refund.created`, `refund.updated`, `refund.failed`,
+`charge.dispute.created`, `charge.dispute.closed`, `charge.dispute.funds_withdrawn`.
+
+**The settings** (`azlin_token::Config`): `CREDITS`, a JSON text, and the secret `CREDITS_TICKET_KEY`, `<suite>:<hex>`, which signs
+the hold tickets. Without both the server has no credits (404 `no_credits`).
+
+```json
+{"currency": "EUR",
+ "prices": {"EUR": {"classes": [{"class": "linux-x86-64", "nanos_per_cpu_s": 0}], "egress_micros_per_gib": 0,
+                    "storage_micros_per_gib_month": 0, "min_hold_cpu_s": 60}},
+ "services": [{"id": "<64 hex>", "role": "node", "suite": 3, "keys": "<hex>"}],
+ "refund_fee": {"permille": 0, "fixed_micros": 0}}
+```
+
+The zeros are the operator's to fill: a price of 0 is refused. A currency without a price table is not offered.
+
 ## 13. Setting up and operating the providers
 
 What the operator configures so the payments service sells through Stripe and GoCardless (and, by contract,
@@ -2233,7 +2311,8 @@ They are on the operator's list in notes/USER-TODO.md.
   (live), API version `2026-09-30.endive`, events `checkout.session.completed`,
   `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`,
   `payment_intent.processing`, `payment_intent.succeeded`, `payment_intent.payment_failed`, `charge.succeeded`,
-  `charge.dispute.created`, `charge.dispute.closed`, `refund.created`, `refund.updated`, `refund.failed`,
+  `charge.dispute.created`, `charge.dispute.closed`, `charge.dispute.funds_withdrawn` (a bank's question that became a
+  dispute: without it the money is booked weeks later, for drives as for credits), `refund.created`, `refund.updated`, `refund.failed`,
   `invoice.paid`, `invoice.payment_failed`, `invoice.payment_action_required`, `payment_intent.requires_action`,
   `customer.subscription.deleted`. The two that say the issuer wants the payer (3-D Secure, 13.4.1) write nothing and
   are not required: an endpoint without them changes no booking, the app asks the provider itself. Three of them undo a booking

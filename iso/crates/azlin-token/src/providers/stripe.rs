@@ -194,11 +194,35 @@ fn euros_of(b: Option<&BalanceRef>) -> Option<i64> {
 /// keeps its own kind.
 fn status_kind(kind: &str, status: Option<&str>) -> String {
     match (kind, status) {
+        // a bank's question about a payment is reported as a dispute whose status starts with
+        // `warning_`: no money moves until it becomes a chargeback, whose withdrawal has an event
+        // of its own (https://docs.stripe.com/disputes/how-disputes-work, inquiries)
+        ("charge.dispute.created", Some(s)) if s.starts_with("warning_") => {
+            "charge.dispute.inquiry"
+        }
+        // the money of a dispute left, or stays away: the chargeback also of one that began as an
+        // inquiry (one dispute is booked once, by its id)
+        ("charge.dispute.funds_withdrawn", _) | ("charge.dispute.closed", Some("lost")) => {
+            "charge.dispute.withdrawn"
+        }
         ("refund.updated", Some("failed" | "canceled")) => "refund.failed",
         ("charge.dispute.closed", Some("won")) => "charge.dispute.won",
         _ => kind,
     }
     .to_string()
+}
+
+/// The metadata a credits refund carries beside our reference: its number.
+const REFUND_N: &str = "credits_refund";
+
+/// What a refund object says: `failed` and `canceled` sent nothing; `pending`, `requires_action` and
+/// `succeeded` are out or on their way.
+fn refund_state(v: &Value) -> Option<super::RefundState> {
+    let id = clean_id(v.get("id").and_then(Value::as_str))?;
+    Some(match v.get("status").and_then(Value::as_str) {
+        Some("failed" | "canceled") => super::RefundState::Failed(id),
+        _ => super::RefundState::Made(id),
+    })
 }
 
 /// An event as we read it: the envelope and [`Object`].
@@ -556,6 +580,37 @@ impl Stripe {
             .map(|(_, v)| v)
     }
 
+    /// The PaymentIntent of a paid checkout, with the customer and the way to pay it kept
+    /// (https://docs.stripe.com/payments/save-during-payment, `setup_future_usage`).
+    async fn kept(
+        &self,
+        http: &dyn Http,
+        s: &Secrets,
+        pi: &str,
+    ) -> Result<Option<String>, AdapterError> {
+        let v = self
+            .send(
+                http,
+                s,
+                "GET",
+                &format!("/v1/payment_intents/{pi}"),
+                None,
+                None,
+            )
+            .await?;
+        let id = |k: &str, start: &str| {
+            let v = v.get(k)?;
+            // an id, or the object it was expanded into
+            let text = v.as_str().or_else(|| v.get("id")?.as_str());
+            clean_id(text).filter(|t| t.starts_with(start))
+        };
+        let ids = (id("customer", "cus_"), id("payment_method", "pm_"));
+        Ok(match ids {
+            (Some(customer), Some(method)) => Some(format!("{customer} {method}")),
+            _ => None,
+        })
+    }
+
     /// The session's form (one line item at the checkout's price).
     fn session_form(
         &self,
@@ -711,6 +766,18 @@ impl Stripe {
         req: &SessionRequest<'_>,
         key: String,
     ) -> Result<Session, AdapterError> {
+        self.create_with(http, s, req, key, &[]).await
+    }
+
+    /// [`Stripe::create`] with `more` in the form.
+    async fn create_with(
+        &self,
+        http: &dyn Http,
+        s: &Secrets,
+        req: &SessionRequest<'_>,
+        key: String,
+        more: &[(&str, &str)],
+    ) -> Result<Session, AdapterError> {
         if req.surface == SurfaceKind::Fields && self.fields_page.is_none() {
             return Err(AdapterError::Unsupported(
                 "no fields page for this provider",
@@ -723,7 +790,8 @@ impl Stripe {
         } else {
             None
         };
-        let form = self.session_form(req, customer.as_deref())?;
+        let mut form = self.session_form(req, customer.as_deref())?;
+        form.extend(more.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         let v = self
             .send(
                 http,
@@ -845,8 +913,231 @@ impl ProviderAdapter for Stripe {
         req: &'a SessionRequest<'a>,
     ) -> BoxFut<'a, Result<Session, AdapterError>> {
         Box::pin(async move {
-            self.create(http, s, req, req.provider_ref.to_string())
-                .await
+            self.create(
+                http,
+                s,
+                req,
+                req.key.unwrap_or(req.provider_ref).to_string(),
+            )
+            .await
+        })
+    }
+
+    fn refunds_by_name(&self) -> bool {
+        true
+    }
+
+    fn refund_named<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        r: &'a super::NamedRefund<'a>,
+    ) -> BoxFut<'a, Result<super::RefundState, AdapterError>> {
+        Box::pin(async move {
+            let amount = to_stripe(r.currency, r.cents)
+                .ok_or(AdapterError::Unsupported("an amount too large for Stripe"))?;
+            let n = r.n.to_string();
+            let form = vec![
+                ("payment_intent".to_string(), r.payment.to_string()),
+                ("amount".to_string(), amount.to_string()),
+                (
+                    "metadata[provider_ref]".to_string(),
+                    r.provider_ref.to_string(),
+                ),
+                (format!("metadata[{REFUND_N}]"), n.clone()),
+            ];
+            let key = bounded_key(&[r.provider_ref, REFUND_N, &n]);
+            let v = self
+                .send(http, s, "POST", "/v1/refunds", Some(form), Some(key))
+                .await?;
+            refund_state(&v).ok_or_else(|| AdapterError::Answer("a refund without an id".into()))
+        })
+    }
+
+    /// The refunds of the payment, and among them the one with our name
+    /// (https://docs.stripe.com/api/refunds/list). A payment has a handful of them; a list that goes on
+    /// behind its hundredth is not read as "never made".
+    fn find_refund<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        r: &'a super::NamedRefund<'a>,
+    ) -> BoxFut<'a, Result<Option<super::RefundState>, AdapterError>> {
+        Box::pin(async move {
+            let pi = clean_id(Some(r.payment))
+                .ok_or(AdapterError::Unsupported("not a PaymentIntent"))?;
+            let path = format!("/v1/refunds?payment_intent={pi}&limit=100");
+            let v = self.send(http, s, "GET", &path, None, None).await?;
+            let list = v
+                .get("data")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AdapterError::Answer("no list of refunds".into()))?;
+            let n = r.n.to_string();
+            let ours = |o: &&Value| {
+                let named = |k: &str| o.pointer(&format!("/metadata/{k}")).and_then(Value::as_str);
+                named("provider_ref") == Some(r.provider_ref) && named(REFUND_N) == Some(n.as_str())
+            };
+            match list.iter().find(ours) {
+                Some(o) => refund_state(o)
+                    .map(Some)
+                    .ok_or_else(|| AdapterError::Answer("a refund without an id".into())),
+                None if v.get("has_more").and_then(Value::as_bool) == Some(true) => {
+                    Err(AdapterError::Answer("more refunds than one page".into()))
+                }
+                None => Ok(None),
+            }
+        })
+    }
+
+    /// A session completes as paid once the card was charged; one whose money is still on its way
+    /// says `unpaid` and is an [`OutcomeKind::Pending`].
+    fn authorized_is_paid(&self) -> bool {
+        true
+    }
+
+    fn keeps_method(&self, method: &str) -> bool {
+        method == "card"
+    }
+
+    fn create_session_kept<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        req: &'a SessionRequest<'a>,
+    ) -> BoxFut<'a, Result<Session, AdapterError>> {
+        // a customer that holds nothing of the payer but the card, for charges without the payer
+        const KEEP: [(&str, &str); 2] = [
+            ("customer_creation", "always"),
+            ("payment_intent_data[setup_future_usage]", "off_session"),
+        ];
+        Box::pin(async move {
+            if req.recurring || !self.keeps_method(req.provider_type) {
+                return Err(AdapterError::Unsupported(
+                    "only a card's single payment keeps it",
+                ));
+            }
+            self.create_with(
+                http,
+                s,
+                req,
+                req.key.unwrap_or(req.provider_ref).to_string(),
+                &KEEP,
+            )
+            .await
+        })
+    }
+
+    fn kept_method<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        objects: &'a [String],
+    ) -> BoxFut<'a, Result<Option<String>, AdapterError>> {
+        Box::pin(async move {
+            match super::one_payment(objects, |o| o.starts_with("pi_"))? {
+                Some(pi) => self.kept(http, s, &pi).await,
+                None => Ok(None),
+            }
+        })
+    }
+
+    fn charge_kept<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        c: &'a super::KeptCharge<'a>,
+    ) -> BoxFut<'a, Result<Vec<String>, AdapterError>> {
+        Box::pin(async move {
+            let ids = c
+                .kept
+                .split_once(' ')
+                .filter(|(a, b)| a.starts_with("cus_") && b.starts_with("pm_"));
+            let (customer, method) =
+                ids.ok_or(AdapterError::Unsupported("not a kept card of Stripe"))?;
+            let amount = to_stripe(c.currency, c.amount_cents)
+                .ok_or(AdapterError::Unsupported("an amount too large for Stripe"))?;
+            let form = [
+                ("amount", amount.to_string()),
+                ("currency", c.currency.to_ascii_lowercase()),
+                ("customer", customer.to_string()),
+                ("payment_method", method.to_string()),
+                ("off_session", "true".to_string()),
+                ("confirm", "true".to_string()),
+                ("description", c.description.to_string()),
+                ("metadata[provider_ref]", c.provider_ref.to_string()),
+            ];
+            let form = form.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+            let key = bounded_key(&[c.provider_ref, "charge"]);
+            let v = self
+                .send(
+                    http,
+                    s,
+                    "POST",
+                    "/v1/payment_intents",
+                    Some(form),
+                    Some(key),
+                )
+                .await?;
+            let id = clean_id(v.get("id").and_then(Value::as_str));
+            let status = v.get("status").and_then(Value::as_str).unwrap_or("");
+            match (id, status) {
+                (Some(id), "succeeded" | "processing") => Ok(vec![id]),
+                // it waits for a payer who is not there; Stripe charges nothing for it
+                (
+                    Some(_),
+                    "requires_action"
+                    | "requires_payment_method"
+                    | "requires_confirmation"
+                    | "canceled",
+                ) => Err(AdapterError::Refused {
+                    status: 402,
+                    code: status.to_string(),
+                }),
+                _ => Err(AdapterError::Answer(
+                    "a charge without an id or a state".into(),
+                )),
+            }
+        })
+    }
+
+    /// The customer's payments since `from`, and among them the one with our reference
+    /// (https://docs.stripe.com/api/payment_intents/list).
+    fn find_charge<'a>(
+        &'a self,
+        http: &'a dyn Http,
+        s: &'a Secrets,
+        c: &'a super::KeptCharge<'a>,
+        from: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+    ) -> BoxFut<'a, Result<Option<super::ChargeState>, AdapterError>> {
+        Box::pin(async move {
+            let customer = c.kept.split_once(' ').and_then(|(c, _)| clean_id(Some(c)));
+            let customer =
+                customer.ok_or(AdapterError::Unsupported("not a kept card of Stripe"))?;
+            let path = format!(
+                "/v1/payment_intents?customer={customer}&created%5Bgte%5D={}&limit=100",
+                from.get()
+            );
+            let v = self.send(http, s, "GET", &path, None, None).await?;
+            let list = v
+                .get("data")
+                .and_then(Value::as_array)
+                .ok_or_else(|| AdapterError::Answer("no list of payments".into()))?;
+            let ours = |o: &&Value| {
+                o.pointer("/metadata/provider_ref").and_then(Value::as_str) == Some(c.provider_ref)
+            };
+            let Some(o) = list.iter().find(ours) else {
+                return if v.get("has_more").and_then(Value::as_bool) == Some(true) {
+                    Err(AdapterError::Answer("more payments than one page".into()))
+                } else {
+                    Ok(None)
+                };
+            };
+            let id = clean_id(o.get("id").and_then(Value::as_str))
+                .ok_or_else(|| AdapterError::Answer("a payment without an id".into()))?;
+            Ok(Some(match o.get("status").and_then(Value::as_str) {
+                Some("succeeded" | "processing") => super::ChargeState::Made(id),
+                _ => super::ChargeState::Failed,
+            }))
         })
     }
 
@@ -979,7 +1270,11 @@ impl ProviderAdapter for Stripe {
                 ("checkout.session", "complete") => "checkout.session.completed".to_string(),
                 ("checkout.session", "expired") => "checkout.session.expired".to_string(),
                 ("refund", _) => "refund.created".to_string(),
-                ("dispute", _) => "charge.dispute.created".to_string(),
+                // one that is over is not opened again by a read
+                ("dispute", st @ ("won" | "lost")) => {
+                    status_kind("charge.dispute.closed", Some(st))
+                }
+                ("dispute", st) => status_kind("charge.dispute.created", Some(st)),
                 (obj, st) => format!("{obj}.{st}"),
             };
             // the payment's state is part of the read's id (TESTREVIEW27): a session read once as
@@ -1024,7 +1319,7 @@ impl ProviderAdapter for Stripe {
                 (OutcomeKind::Failed { reason: failed() }, ev.payment.clone())
             }
             "charge.succeeded" => (OutcomeKind::Linked, None),
-            "charge.dispute.created" => (
+            "charge.dispute.created" | "charge.dispute.withdrawn" => (
                 OutcomeKind::Reversal(Reversal::Chargeback),
                 ev.object_id.clone(),
             ),
@@ -1067,6 +1362,7 @@ impl ProviderAdapter for Stripe {
             _ => None,
         };
         o.key = key;
+        o.once = ev.kind == "charge.dispute.withdrawn";
         Some(o)
     }
 

@@ -21,7 +21,7 @@ create table if not exists checkouts (         -- payment side: §18.2 fields on
   status text not null default 'pending',                  -- pending | approved | declined | reversed
   created_at integer not null, approved_at integer, tokens_issued integer not null default 0,
   provider_ref text, mandate_ref text, business_vat_id text,
-  claim_key text,                                          -- CLAIM CONTRACT v1: the app's X25519 key, until approval
+  claim_key text,                                          -- the public half of the app's key for this checkout, until approval: suite 3, or X25519 (azlin_token::claim_key)
   issue_key_hash text,                                     -- AZLINSEC17 F24: the period tokens' key (sealed to the app), hashed
   ladder_version integer,                                  -- the signed price ladder it bought from: renewals keep its price
   currency text,                                           -- the currency of amount_cents (EUR)
@@ -152,3 +152,52 @@ create table if not exists credit_spends (
   take integer not null,
   at integer not null);                 -- unix seconds, this database's clock
 create index if not exists credit_spends_at on credit_spends(at);
+
+-- Credits (version 6): the payer side of a top-up. Its checkout is an ordinary one (tier `credits`); the account it is for stands here only sealed, under the token server's secret.
+create table if not exists credit_topups (
+  topup text primary key,               -- the id the app sees; never the checkout's
+  checkout_id text not null unique,
+  request text not null unique,         -- a keyed hash of the order's key: asked again, it is the same top-up
+  said text not null,                   -- a hash of what the order said: its key names one order
+  account_tag text not null,            -- a keyed hash of the account
+  code_tag text not null unique,        -- a keyed hash of its redeem code
+  link text not null,                   -- sealed: the account, the name of its deposits, its redeem code and the machine that is told it, and the way to pay an automatic charge was asked with
+  gen integer not null,                 -- the token-master generation of the tags and the seal
+  currency text not null, amount_micros integer not null,
+  page text,                            -- the payer's page, while it is open
+  auto integer not null default 0,      -- 1: made by the automatic top-up
+  keep_method integer not null default 0, -- 1: the payer let us charge this way to pay again
+  charge text,                          -- an automatic charge: tried (asked for, no answer that says) | asked (the provider took it) | refused; null before
+  moves integer not null default 0,     -- the movements it made in the ledger
+  credited_micros integer not null default 0, -- what they come to
+  intent_micros integer,                -- the next one, written before the ledger moves: whoever finds it finishes it
+  day integer not null);
+create index if not exists credit_topups_tag on credit_topups(account_tag);
+create index if not exists credit_topups_intent on credit_topups(topup) where intent_micros is not null;  -- the tick
+create table if not exists credit_refunds (    -- the refunds an account's owner asked for: one at a time for a top-up, another only after one that came back
+  topup text not null, n integer not null,
+  request text not null,                -- the signed request that asked: sent again, it gets this row's answer
+  amount_micros integer not null,       -- what leaves the balance
+  paid_cents integer not null,          -- what goes back, in the currency's smallest unit
+  payment text not null,                -- the provider's payment it goes back from, found before the credit leaves
+  state text not null,                  -- asked | debited | sent | returning | returned | refused
+  tried integer not null default 0,     -- 1: the provider was asked at least once, so it is looked up before it is asked again
+  provider_refund text,                 -- the provider's name of the refund, once it answered
+  before_event integer not null,        -- the checkout's newest payment event when it was asked
+  event_id integer,                     -- the provider's event about this refund (payment_events.id): counted here and not as money taken back
+  busy_until integer,                   -- one run carries it at a time (unix seconds)
+  asked_day integer not null,
+  checked_day integer not null,         -- the last day its rows in the ledger were compared, and the provider asked whether a sent one arrived
+  primary key (topup, n));
+create unique index if not exists credit_refunds_one on credit_refunds(topup) where state in ('asked', 'debited', 'sent', 'returning');
+create index if not exists credit_refunds_open on credit_refunds(state) where state in ('asked', 'debited', 'returning');  -- the tick
+create index if not exists credit_refunds_watch on credit_refunds(checked_day);  -- the tick
+create table if not exists credit_methods (    -- the way to pay an account keeps for its automatic top-up
+  account_tag text primary key,
+  provider text not null, method text not null,
+  kept text not null,                   -- sealed: the account and the provider's names of it
+  paid_event integer not null,          -- the payment it came from (payment_events.id): a later one replaces it, an earlier one never
+  gen integer not null,                 -- the token-master generation of the tag and the seal
+  day integer not null);
+create table if not exists credit_marks (      -- what the tick keeps between its runs: `events`, how far it read payment_events for top-ups; `day`, the last day it checked
+  name text primary key, value integer not null);
