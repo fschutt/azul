@@ -4,6 +4,7 @@
     demo_build.py desktop --leg linux|macos-arm64|macos-intel|windows --apps "AzA AzB" --lib <libazul.a|azul.lib>
                           --out <dir> --results <dir> [--target <triple>] [--deployment-target 11.0] [--run-check]
                           [--runtime <dir>]          macOS: the folder with localai-runtime-<leg>.dylib, for the .app of an app with on-device AI
+                          [--speech <dir>]           macOS: the folder of scripts/speech_engine.py fetch, for the .app of an app that ships the speech engine
                           [--variant desktop-e2e]    the QA build against the artifact-only lib, staged as <Name>-e2e-<platform>
     demo_build.py android --target <triple> --apps "..." --libs <dir of lib artifacts> --out <dir> --results <dir> [--runtime <dir>]
     demo_build.py ios     --target <triple> --apps "..." --libs <dir of lib artifacts> --out <dir> --results <dir> [--runtime <dir>]
@@ -50,6 +51,7 @@ import app_meta  # noqa: E402
 import check_localai_bundle  # noqa: E402  (the runtime library of the on-device AI: where a bundle keeps it, and the check of it)
 import demo_apps  # noqa: E402
 import demo_gate  # noqa: E402
+import speech_engine  # noqa: E402  (the speech engine inside the .app of an app that ships it)
 import release_keys  # noqa: E402  (the public key AzWorkspace checks azci and azproxy with)
 
 
@@ -304,11 +306,12 @@ def desktop_command(app, target, features, link_args=()):
     return cmd + (["--", *link_args] if link_args else [])
 
 
-def stage_macos_app(app, program, dst, runtime, deployment_target, ver):
-    """<dst>.app.tar.gz: the .app of a macOS program, with its icon, id, names and (for on-device AI) the runtime library, signed ad hoc."""
+def stage_macos_app(app, program, dst, runtime, deployment_target, ver, speech=((), ())):
+    """<dst>.app.tar.gz: the .app of a macOS program, with its icon, id, names, (for on-device AI) the runtime library and (`speech`) the speech engine,
+    signed ad hoc."""
     libs = [(runtime, check_localai_bundle.SHIPPED_NAME["macos-arm64"])] if runtime else []
     with tempfile.TemporaryDirectory(prefix="macos-app-") as work:
-        made = app_bundle.macos_app(app["meta"], program, work, libs, ver["name"], ver["build"], deployment_target)
+        made = app_bundle.macos_app(app["meta"], program, work, [*libs, *speech[0]], ver["name"], ver["build"], deployment_target, resources=speech[1])
         app_bundle.pack_app(made, dst)
 
 
@@ -356,6 +359,7 @@ def desktop(args, job):
             continue
         # what the package of this system needs beside the program, before the build: a missing icon costs seconds here
         runtime = None
+        speech = ((), ())
         try:
             meta = app_meta.of(pkg)
             link_args = []
@@ -370,6 +374,11 @@ def desktop(args, job):
                     runtime = pathlib.Path(args.runtime) / check_localai_bundle.staged_name(leg)
                     if not args.runtime or not runtime.is_file():
                         raise app_meta.MetaError(f"the runtime library {runtime.name} did not arrive: the on-device AI of {pkg} would not find it")
+                if demo_apps.ships_speech(job.manifest, app):
+                    speech = speech_engine.in_app(leg, pathlib.Path(args.speech) / leg)
+        except speech_engine.SpeechError as e:
+            job.result(app, leg, args.target, "failed", "the speech engine did not arrive", first_error=str(e)[:300], variant=variant)
+            continue
         except (app_meta.MetaError, app_icons.IconError) as e:
             job.result(app, leg, args.target, "failed", "the app has no whole identity", first_error=str(e)[:300], variant=variant)
             continue
@@ -419,7 +428,7 @@ def desktop(args, job):
             continue
         if leg.startswith("macos") and not variant:
             try:
-                stage_macos_app(app, dst, job.out / demo_apps.macos_app_name(app, leg), runtime, args.deployment_target, ver)
+                stage_macos_app(app, dst, job.out / demo_apps.macos_app_name(app, leg), runtime, args.deployment_target, ver, speech)
             except (app_meta.MetaError, app_icons.IconError, OSError, subprocess.CalledProcessError) as e:
                 job.result(app, leg, args.target, "failed", "the .app could not be made", seconds=time.time() - started, gate=gate,
                            first_error=str(e)[:300], variant=variant)
@@ -646,6 +655,7 @@ def main(argv):
     d.add_argument("--run-check", action="store_true")
     d.add_argument("--variant", default="")
     d.add_argument("--runtime", default="")
+    d.add_argument("--speech", default="")
     for name in ("android", "ios"):
         p = sub.add_parser(name)
         p.add_argument("--target", required=True)

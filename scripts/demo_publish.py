@@ -43,6 +43,7 @@ import app_icons  # noqa: E402
 import app_meta  # noqa: E402
 import check_localai_bundle  # noqa: E402  (where the runtime library of the on-device AI lives in a bundle)
 import demo_apps  # noqa: E402
+import speech_engine  # noqa: E402  (the speech engine beside the apps that ship it)
 
 UNQUARANTINE = """#!/bin/bash
 # Double-click me - I live next to "{app}". I clear the macOS
@@ -95,11 +96,11 @@ def add_bytes(tar, name, data, mode):
     tar.addfile(info, io.BytesIO(data))
 
 
-def tar_desktop(app, col, src, dst, runtime=None):
+def tar_desktop(app, col, src, dst, runtime=None, speech=None):
     """<Name>-<os>[.exe] -> <same>.tar.gz with what makes it an app of its system: on Linux the desktop file, the metainfo and the icons in
     share/, on macOS the .app that the build job packed beside the program (<src>.app.tar.gz) and the script that clears its quarantine; a
     Windows program carries its icon and names itself. `runtime`: the runtime library of the on-device AI (a path), for an app that offers
-    it: it goes next to the program, where the app looks first."""
+    it: it goes next to the program, where the app looks first. `speech`: {path: (bytes, mode)} of the speech engine, for an app that ships it."""
     name = src.name
     beside = {}
     if col == "linux":
@@ -131,6 +132,21 @@ def tar_desktop(app, col, src, dst, runtime=None):
             add_bytes(tar, path, data, 0o644)
         if runtime is not None:
             add_bytes(tar, check_localai_bundle.path_in_bundle(col, app["package"]), pathlib.Path(runtime).read_bytes(), 0o755)
+        for path, (data, mode) in sorted((speech or {}).items()):
+            add_bytes(tar, path, data, mode)
+
+
+def speech_for(manifest, app, col, speech_dir):
+    """The speech engine to pack with the desktop build of `app` for `col`: nothing for an app that does not ship it, and for a macOS app, which
+    has it inside its .app. An app that ships it and finds none stops the publication."""
+    if col.startswith("macos") or not demo_apps.ships_speech(manifest, app):
+        return None
+    try:
+        if not speech_dir:
+            raise speech_engine.SpeechError("no --speech: scripts/speech_engine.py fetches it")
+        return speech_engine.beside(col, pathlib.Path(speech_dir) / col)
+    except speech_engine.SpeechError as e:
+        raise SystemExit(f"demo_publish: {app['package']} ships the speech engine: {e}") from e
 
 
 def runtime_for(app, col, runtime_dir):
@@ -194,12 +210,13 @@ def companion_json(files, manifest, version, sha):
     }
 
 
-def assemble(in_dir, out_dir, version, sha, consume=False, runtime_dir=None):
+def assemble(in_dir, out_dir, version, sha, consume=False, runtime_dir=None, speech_dir=None):
     """The release assets of the files of a run, in `out_dir`. `consume`: the input of a file is gone when its asset is made (a desktop
     binary is deleted after it was packed, a phone file is moved), so the publish job never holds the run twice on its disk: 34 apps are
     about 8 GB of binaries and 5 GB of assets, on a runner with 14 to 20 GB free. `runtime_dir`: the folder of the
     localai-runtime-<column> files (scripts/ci/localai_runtime.sh), packed next to the program of every desktop app that offers on-device
-    AI; the phone files carry the library already (they were built with it)."""
+    AI; the phone files carry the library already (they were built with it). `speech_dir`: the folder of the speech engine
+    (scripts/speech_engine.py fetch), packed beside every desktop app that ships it."""
     manifest = demo_apps.load()
     files = staged_files(in_dir, manifest)
     out = pathlib.Path(out_dir)
@@ -209,7 +226,7 @@ def assemble(in_dir, out_dir, version, sha, consume=False, runtime_dir=None):
     for name, (app, col, path) in sorted(files.items()):
         if col in demo_apps.DESKTOP:
             dst = out / demo_apps.release_name(app, col)
-            tar_desktop(app, col, path, dst, runtime_for(app, col, runtime_dir))
+            tar_desktop(app, col, path, dst, runtime_for(app, col, runtime_dir), speech_for(manifest, app, col, speech_dir))
             if consume:
                 path.unlink()
                 path.with_name(demo_apps.macos_app_name(app, col)).unlink(missing_ok=True)
@@ -271,6 +288,7 @@ def main(argv):
     ap.add_argument("--version", default=demo_apps.azul_version())
     ap.add_argument("--sha", default="")
     ap.add_argument("--runtime", default="", help="assemble: the folder of the localai-runtime-<column> files, packed into the desktop builds of the apps that offer on-device AI")
+    ap.add_argument("--speech", default="", help="assemble: the folder of scripts/speech_engine.py fetch, packed beside the desktop builds of the apps that ship the speech engine")
     ap.add_argument("--consume", action="store_true", help="assemble: delete or move every input file once its asset is made (the publish job's disk)")
     args = ap.parse_args(argv)
     if args.command == "list":
@@ -286,7 +304,7 @@ def main(argv):
         ap.error(f"{args.command} needs --in")
     if args.command == "assemble":
         try:
-            listing = assemble(args.in_dir, args.out, args.version, args.sha, consume=args.consume, runtime_dir=args.runtime or None)
+            listing = assemble(args.in_dir, args.out, args.version, args.sha, consume=args.consume, runtime_dir=args.runtime or None, speech_dir=args.speech or None)
         except (app_meta.MetaError, app_icons.IconError) as e:
             raise SystemExit(f"demo_publish: {e}") from e
         total = sum(x["size"] for x in listing)

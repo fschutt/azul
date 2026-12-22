@@ -112,6 +112,7 @@ def load(path=MANIFEST):
         app.setdefault("desktop_lib", DEFAULT_DESKTOP_LIB)
         app.setdefault("iroh", False)
         app.setdefault("local_ai", False)
+        app.setdefault("speech", False)
     # An app that says `qa_only = true` is no app of the release: it is built only as a QA build, when a run asks for them, and it is no
     # row or link of the page, no release asset, no cell of the status table and no entry of the shipped plan. It is kept apart HERE, in
     # m["qa_app"], so that everything that reads m["app"] (the page, the asset list, the status table, the shipped plan, the publish step)
@@ -153,6 +154,12 @@ def staged_name(app, column, e2e=False):
 def macos_app_name(app, column):
     """The file a macOS job stages beside the bare program: its .app, packed. The publish job ships the .app of it."""
     return staged_name(app, column) + ".app.tar.gz"
+
+
+def ships_speech(m, app):
+    """Whether the desktop downloads of `app` carry the speech engine (scripts/speech_engine.py): the app says `speech = true`, and the one switch
+    for all of them, `ship` under [speech_engine], is on."""
+    return bool(app.get("speech")) and m.get("speech_engine", {}).get("ship") is True
 
 
 def local_ai_use(app):
@@ -500,6 +507,10 @@ def check(m=None):
                         f"traffic of an app without NSLocalNetworkUsageDescription and NSBonjourServices _irohv1._udp")
         # An app that opens the runtime library of the on-device AI says so (`local_ai = true`) and its bundles carry the library; an app that
         # says so and does not open it would carry ten megabytes it never loads (scripts/ci/check_localai_bundle.py holds the bundles to this).
+        if not isinstance(a.get("speech"), bool):
+            err(f"{where} speech must be true or false, not {a.get('speech')!r}")
+        elif a["speech"] and not set(a["platforms"]) & set(DESKTOP):
+            err(f"{where} says speech = true and has no desktop build: the speech engine comes with those only")
         if not isinstance(a.get("local_ai"), bool):
             err(f"{where} local_ai must be true or false, not {a.get('local_ai')!r}")
         elif a["local_ai"] != local_ai_use(a):
