@@ -104,7 +104,53 @@ pub struct Request<'a> {
     pub generator: &'a str,
     /// The version of the program, for `min_azproxy` (`0.2.0`).
     pub program_version: &'a str,
+    /// What makes the files with which a browser runs the PHP of the site. Without it the pages of such a site come from the server, and a
+    /// warning says so.
+    pub browser: Option<&'a dyn ForBrowser>,
 }
+
+/// Makes the files that a package holds for the browser of a visitor besides the ones of the folder: the PHP runtime and the archive of the
+/// site's code. It is asked for a site whose PHP runs in the browser ([`crate::sitemeta_web::Web::php_in_browser`]).
+pub trait ForBrowser: std::fmt::Debug {
+    /// The files to add, below `/_azl/`.
+    ///
+    /// # Errors
+    ///
+    /// Whatever must not go into a package, with the file and the way out.
+    fn add(&self, meta: &SiteMeta, files: &[crate::pack_walk::Walked], limits: &Limits) -> Result<Added>;
+}
+
+/// What [`ForBrowser::add`] made.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Added {
+    pub files: Vec<Extra>,
+    /// One sentence each.
+    pub warnings: Vec<String>,
+    /// The script, by its path as the app sees it, that PHP runs before each script on the server. The command of `[run]` gets it as a setting.
+    pub prepend: Option<String>,
+}
+
+/// A file that is in the package and not in the folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Extra {
+    /// Its path in the site, below `/_azl/`.
+    pub path: String,
+    pub bytes: Vec<u8>,
+    /// The brotli form of the same bytes, when there is one; the package is read back, so a wrong one is found.
+    pub br: Option<Vec<u8>>,
+}
+
+/// The signed text with the setting `auto_prepend_file` in the command of `[run]`; `None` when the command does not start `php`.
+fn with_prepend(text: &str, prepend: &str) -> Option<String> {
+    let head = "command = [\"php\"";
+    let table = text.find("\n[run]\n")? + 1;
+    let end = text[table + 1..].find("\n[").map_or(text.len(), |at| table + 1 + at);
+    let at = table + text[table..end].find(&format!("\n{head}"))? + 1 + head.len();
+    Some(format!("{}, \"-d\", {}{}", &text[..at], sdtfile::quote(&format!("auto_prepend_file={prepend}")), &text[at..]))
+}
+
+/// The tag of the page script in the HTML of a site that a browser keeps.
+pub static START_TAG: &str = "<script src=\"/_azl/start.js\" defer></script>";
 
 /// What [`pack`] made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -326,6 +372,43 @@ fn browser_check_of(meta: &SiteMeta, files: &[crate::pack_walk::Walked]) -> Resu
     Ok(Changed { pages, script: (!there).then(|| (path, script.into_bytes())), hash: Some(hash) })
 }
 
+/// The page script ([`START_TAG`]) in every HTML page that does not name it yet.
+fn start_tag_into(files: &[crate::pack_walk::Walked], changed: &mut Changed) -> Result<()> {
+    for file in files.iter().filter(|file| browser_check::is_page(&file.path) && file.len <= VARIANT_MAX_BYTES) {
+        let at = changed.pages.binary_search_by(|(have, _)| have.as_str().cmp(&file.path));
+        let bytes = match at {
+            Ok(at) => std::mem::take(&mut changed.pages[at].1),
+            Err(_) => read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)?,
+        };
+        let with = browser_check::insert(&bytes, START_TAG, b"/_azl/start.js");
+        match (at, with) {
+            (Ok(at), with) => changed.pages[at].1 = with.unwrap_or(bytes),
+            (Err(at), Some(with)) => changed.pages.insert(at, (file.path.clone(), with)),
+            (Err(_), None) => {}
+        }
+    }
+    Ok(())
+}
+
+/// Two service workers cannot have one address: the one that registers last takes the place of the other. A script of the site that registers
+/// its own is refused, unless `allow` names the file.
+fn check_own_worker(ctx: &Ctx<'_>, files: &[crate::pack_walk::Walked], allow: &[String]) -> Result<()> {
+    for file in files.iter().filter(|file| file.len <= VARIANT_MAX_BYTES && !crate::pack_walk::is_allowed(&file.path, allow)) {
+        let lower = file.path.to_ascii_lowercase();
+        if ![".js", ".mjs", ".html", ".htm"].iter().any(|end| lower.ends_with(end)) {
+            continue;
+        }
+        let bytes = read_plain_file(&file.disk, Some(file.len), VARIANT_MAX_BYTES)?;
+        if browser_check::find_ci(&bytes, b"serviceWorker.register(").is_some() {
+            return Err(SdtError::input(
+                "sdt-pack-service-worker",
+                format!("{} registers a service worker of its own, and a site whose pages run in the browser has the one of azproxy: take the line out, or name the file in [package] allow when it is never run for the whole site", ctx.shown(&file.path)),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The text of the site that is signed: without the keys of the browser check, and with the hash of its script in each
 /// Content-Security-Policy that restricts scripts. A policy written with an escape in it is left as it is, with a warning.
 fn built_text(authored: &str, meta: &SiteMeta, changed: &Changed, warnings: &mut Vec<String>) -> String {
@@ -482,8 +565,26 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], ledg
         return Err(SdtError::input("sdt-pack-version", format!("version {version} is above {MAX_VERSION}, the largest number a package carries")));
     }
     let site_id = ledger.site_id(meta)?;
-    let changed = browser_check_of(meta, &found.files)?;
-    let built = built_text(&site.signed, meta, &changed, &mut warnings);
+    let mut changed = browser_check_of(meta, &found.files)?;
+    let mut added = Added::default();
+    if meta.web.php_in_browser() {
+        match request.browser {
+            Some(browser) => added = browser.add(meta, &found.files, limits)?,
+            None => warnings.push("the PHP of this site runs on the server: this program has no PHP runtime for the browser".to_string()),
+        }
+        warnings.append(&mut added.warnings);
+    }
+    if meta.web.app || !added.files.is_empty() {
+        check_own_worker(&ctx, &found.files, &allow)?;
+        start_tag_into(&found.files, &mut changed)?;
+    }
+    let mut built = built_text(&site.signed, meta, &changed, &mut warnings);
+    if let Some(prepend) = &added.prepend {
+        match with_prepend(&built, prepend) {
+            Some(text) => built = text,
+            None => warnings.push(format!("run.command does not start php, so {prepend} is not run before the pages: put {START_TAG} into the head of each page")),
+        }
+    }
     let variants = make_variants(meta, &found.files, &changed, &wanted, &mut warnings)?;
     let plains: Vec<crate::pack_walk::Plain> = found.files.iter().map(|file| file.content(limits)).collect();
     let mut inputs: Vec<FileInput<'_>> = Vec::with_capacity(plains.len() + variants.len());
@@ -503,6 +604,15 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], ledg
     if let Some(bytes) = &listed {
         inputs.push(FileInput { name: statements::ENTRY.to_string(), content: bytes, compress: Compress::Smallest });
     }
+    for extra in &added.files {
+        if !extra.path.starts_with(statements::RESERVED) {
+            return Err(SdtError::input("sdt-pack-own-path", format!("{} is not below {}", extra.path, statements::RESERVED)));
+        }
+        inputs.push(FileInput { name: format!("files{}", extra.path), content: &extra.bytes, compress: Compress::Smallest });
+        if let Some(br) = &extra.br {
+            inputs.push(FileInput { name: format!("variants/{}{}", Variant::Br.dir(), extra.path), content: br, compress: Compress::Stored });
+        }
+    }
     for variant in &variants {
         inputs.push(FileInput { name: variant.name.clone(), content: &variant.bytes, compress: Compress::Stored });
     }
@@ -518,9 +628,9 @@ fn pack_site(request: &Request<'_>, site: &Site, own: &[(String, Vec<u8>)], ledg
         kind: meta.site.kind,
         version,
         site_id,
-        files: found.files.len() + own.len() + usize::from(changed.script.is_some()) + usize::from(listed.is_some()),
-        variants: variants.len(),
-        unpacked_bytes: found.total,
+        files: found.files.len() + own.len() + usize::from(changed.script.is_some()) + usize::from(listed.is_some()) + added.files.len(),
+        variants: variants.len() + added.files.iter().filter(|extra| extra.br.is_some()).count(),
+        unpacked_bytes: found.total + added.files.iter().map(|extra| extra.bytes.len() as u64).sum::<u64>(),
         size: written.size,
         build_id: written.build_id,
         publisher: written.publisher,

@@ -200,14 +200,14 @@ pub fn ini_text(detection: &Detection, rules: &Rules) -> String {
     lines.join("\n") + "\n"
 }
 
-/// The file that PHP runs before each script (`auto_prepend_file`): it puts the tag of the browser check before `</head>` of a
-/// response that is HTML, then runs the prepend file of the old server, if `.htaccess` named one.
+/// The file that PHP runs before each script (`auto_prepend_file`): it puts a tag (the one of the browser check, or the page script) before
+/// `</head>` of a response that is HTML and does not hold `mark` yet, then runs the prepend file of before, if there was one.
 #[must_use]
-pub fn prepend_php(tag: &str, old_prepend: Option<&str>) -> String {
+pub fn prepend_php(tag: &str, mark: &str, old_prepend: Option<&str>) -> String {
     let old = old_prepend.map_or_else(String::new, |path| format!("require {};\n", php_string(path)));
     format!(
         "<?php
-// Written by azproxy package: the bar for old browsers (DESIGN 5.10) in the HTML that PHP writes.
+// Written by azproxy package: a script of the proxy in the HTML that PHP writes.
 ob_start(static function (string $azHtml): string {{
     static $azDone = false;
     if ($azDone) {{
@@ -219,13 +219,14 @@ ob_start(static function (string $azHtml): string {{
         }}
     }}
     $azAt = stripos($azHtml, '</head');
-    if ($azAt === false || stripos($azHtml, 'azl-check.') !== false) {{
+    if ($azAt === false || stripos($azHtml, {}) !== false) {{
         return $azHtml;
     }}
     $azDone = true;
     return substr($azHtml, 0, $azAt) . {} . substr($azHtml, $azAt);
 }});
 {old}",
+        php_string(mark),
         php_string(tag)
     )
 }
