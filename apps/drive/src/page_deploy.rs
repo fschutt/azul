@@ -4,7 +4,7 @@
 //! The work is the shared packager of `azlin-sdt` ([`azlin_sdt::pack`]): the same file `azproxy package` makes
 //! from the same folder, signed with the same key, with the same id of the site and the next number of the version
 //! (the list of builds that the command line keeps is the one AzDrive reads and writes, [`azlin_sdt::builds`]). The
-//! host of the page is the one `sdt.toml` of the folder names. What this module adds is AzDrive's side of it: which
+//! host of the page is the one `azproxy.json` of the folder names. What this module adds is AzDrive's side of it: which
 //! proxy (the records azproxy keeps on this computer, [`azlin_sdt::proxy`]), where the file goes, the owner key (the
 //! system keyring behind the app's gate, [`azlin_sdt::custody`]) and the words for the person. The words are keys of
 //! the resources with their arguments ([`Phrase`]); nothing here reads a window.
@@ -152,7 +152,7 @@ pub(crate) fn azproxy_home() -> Option<PathBuf> {
     proxy::home_dir(read("AZPROXY_HOME").as_deref(), read("XDG_CONFIG_HOME").as_deref(), user.as_deref())
 }
 
-/// What is typed after `/deploy`: the proxy, when one is named. The site is the host that `sdt.toml` of the folder names.
+/// What is typed after `/deploy`: the proxy, when one is named. The site is the host that `azproxy.json` of the folder names.
 ///
 /// # Errors
 ///
@@ -286,6 +286,9 @@ impl Made {
         if more > 0 {
             said.push(Phrase::new("azdrive-page-warnings-more").arg("count", more));
         }
+        if self.packaged.made.is_some() {
+            said.push(Phrase::new("azdrive-page-file-made"));
+        }
         said.extend(self.notes.iter().cloned());
         said
     }
@@ -357,7 +360,7 @@ fn error_words(error: &SdtError) -> Text {
 /// # Errors
 ///
 /// The words for what could not be done: the keyring, an owner key of an earlier azproxy that is still a file, a
-/// folder the packager refuses (no `sdt.toml`, a cap, a link, a name that looks like a secret), the disk.
+/// folder the packager refuses (no `azproxy.json`, a cap, a link, a name that looks like a secret), the disk.
 pub(crate) fn package(plan: &Plan, owner: &dyn KeyringStore, now: u64, rng: &mut dyn Rng) -> Result<Made, Text> {
     let shelf = Ring(owner);
     match shelf.get() {
@@ -402,7 +405,7 @@ pub(crate) fn send(made: &Made, drive: Option<&dyn Drive>) -> Result<(), Text> {
 }
 
 /// The files a template makes: its folder (`key` ends in `/`) and each file in it, by the drive's own calls, so a
-/// cloud drive gets them as well as a folder of this computer. The title and the example host in `sdt.toml` come from the name of
+/// cloud drive gets them as well as a folder of this computer. The title and the example host in `azproxy.json` come from the name of
 /// the folder. Nothing that is there is overwritten.
 ///
 /// # Errors

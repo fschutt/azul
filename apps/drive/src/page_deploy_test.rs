@@ -43,18 +43,18 @@ struct Bench {
     bridge: BridgeKey,
 }
 
-/// The `sdt.toml` of the folder of the bench: the host of the page is in it.
-const SITE_TOML: &str = "format = 2\nmin_azproxy = \"0.2.0\"\n\n[site]\nname = \"Site\"\nhosts = [\"site.test\"]\nkind = \"static\"\n";
+/// The `azproxy.json` of the folder of the bench: the host of the page is in it.
+const SITE_FILE: &str = "{ \"format\": 3, \"site\": { \"name\": \"Site\", \"hosts\": [\"site.test\"], \"kind\": \"static\" } }";
 const HOST: &str = "site.test";
 
-/// A folder `site` of a drive with an `sdt.toml` and a front page, a home folder of azproxy without a proxy, and the key of a proxy.
+/// A folder `site` of a drive with an `azproxy.json` and a front page, a home folder of azproxy without a proxy, and the key of a proxy.
 fn bench() -> Bench {
     let dir = TempDir::new("azdrive-page");
     let home = dir.path().join("home");
     let drive_root = dir.path().join("drive");
     fs::create_dir_all(drive_root.join("site")).unwrap();
     fs::write(drive_root.join("site/index.html"), b"<h1>front</h1>").unwrap();
-    fs::write(drive_root.join("site/sdt.toml"), SITE_TOML).unwrap();
+    fs::write(drive_root.join("site/azproxy.json"), SITE_FILE).unwrap();
     Bench { dir, home, drive_root, bridge: BridgeKey::generate(Suite::DEFAULT, &mut OsRng).unwrap() }
 }
 
@@ -322,19 +322,36 @@ fn a_folder_the_packager_refuses_has_words_and_no_half_written_file() {
 }
 
 #[test]
-fn a_folder_without_an_sdt_toml_or_with_a_wrong_one_says_so_and_no_file_or_id_is_made() {
+fn a_folder_without_an_azproxy_json_or_with_a_wrong_one_says_so_and_no_file_or_id_is_made() {
     let bench = bench();
     install(&bench, "web", Some("pages/site.sdt"));
     let keyring = MemoryKeyring::new();
-    fs::remove_file(bench.drive_root.join("site/sdt.toml")).unwrap();
+    fs::remove_file(bench.drive_root.join("site/azproxy.json")).unwrap();
     let said = package(&plan(&ask(&bench, true)).unwrap(), &keyring, 1_800_000_000, &mut OsRng).unwrap_err();
     assert_eq!(said.keys(), ["azdrive-page-err-toml"]);
-    assert!(said.phrase("azdrive-page-err-toml").is_some_and(|phrase| arg(phrase, "detail").contains("has no sdt.toml")));
-    fs::write(bench.drive_root.join("site/sdt.toml"), "format = 2\n[site]\nname = \"T\"\nkind = \"static\"\n").unwrap();
+    assert!(said.phrase("azdrive-page-err-toml").is_some_and(|phrase| arg(phrase, "detail").contains("has no azproxy.json")));
+    fs::write(bench.drive_root.join("site/azproxy.json"), "{ \"format\": 3, \"site\": { \"name\": \"T\", \"kind\": \"static\" } }").unwrap();
     let said = package(&plan(&ask(&bench, true)).unwrap(), &keyring, 1_800_000_000, &mut OsRng).unwrap_err();
     assert_eq!(said.keys(), ["azdrive-page-err-toml"], "a site without a host");
     assert!(!bench.drive_root.join("pages/site.sdt").exists());
     assert!(!bench.home.join("sites").exists() && !bench.home.join("builds").exists(), "no id of a site and no list of builds was made");
+}
+
+#[test]
+fn a_page_of_before_gets_its_azproxy_json_and_the_answer_says_so_once() {
+    let _words = crate::l10n::in_english();
+    let bench = bench();
+    install(&bench, "web", None);
+    let keyring = MemoryKeyring::new();
+    let folder = bench.drive_root.join("site");
+    fs::remove_file(folder.join("azproxy.json")).unwrap();
+    fs::write(folder.join("sdt.toml"), "format = 2\n[site]\nname = \"Site\"\nhosts = [\"site.test\"]\nkind = \"static\"\n").unwrap();
+    let says_so = |made: &Made| made.text().keys().iter().any(|key| *key == "azdrive-page-file-made");
+    let first = package(&plan(&ask(&bench, false)).unwrap(), &keyring, 1_800_000_000, &mut OsRng).unwrap();
+    assert!(says_so(&first), "{:?}", first.text());
+    assert!(folder.join("azproxy.json").is_file() && folder.join("sdt.toml").is_file());
+    let second = package(&plan(&ask(&bench, false)).unwrap(), &keyring, 1_800_000_100, &mut OsRng).unwrap();
+    assert!(!says_so(&second), "{:?}", second.text());
 }
 
 #[test]
@@ -362,8 +379,8 @@ fn a_template_makes_its_folder_and_its_files_and_overwrites_nothing() {
     let index = fs::read_to_string(dir.path().join("drive/My page/index.html")).unwrap();
     assert!(index.contains("<h1>My page</h1>"), "{index}");
     assert!(dir.path().join("drive/My page/assets/site.css").is_file(), "a file in a folder of the template");
-    let toml = fs::read_to_string(dir.path().join("drive/My page/sdt.toml")).unwrap();
-    assert!(toml.contains("name = \"My page\"") && toml.contains("hosts = [\"my-page.example.org\"]") && !toml.contains('@'), "{toml}");
+    let text = fs::read_to_string(dir.path().join("drive/My page/azproxy.json")).unwrap();
+    assert!(text.contains("\"name\": \"My page\"") && text.contains("\"hosts\": [\"my-page.example.org\"]") && !text.contains('@'), "{text}");
     fs::write(dir.path().join("drive/My page/index.html"), "mine").unwrap();
     let again = make_template(&drive, 0, "My page/");
     assert!(again.is_err(), "a file that is there is not written over");
@@ -371,8 +388,8 @@ fn a_template_makes_its_folder_and_its_files_and_overwrites_nothing() {
     assert!(make_template(&drive, 99, "Missing/").is_err(), "a template that is none makes no folder");
     assert!(!dir.path().join("drive/Missing").exists());
     assert!(make_template(&drive, 1, "Inside/Deeper app/").is_ok(), "a folder in a folder is named by its last part");
-    let deeper = fs::read_to_string(dir.path().join("drive/Inside/Deeper app/sdt.toml")).unwrap();
-    assert!(deeper.contains("name = \"Deeper app\"") && deeper.contains("hosts = [\"deeper-app.example.org\"]"), "{deeper}");
+    let deeper = fs::read_to_string(dir.path().join("drive/Inside/Deeper app/azproxy.json")).unwrap();
+    assert!(deeper.contains("\"name\": \"Deeper app\"") && deeper.contains("\"hosts\": [\"deeper-app.example.org\"]"), "{deeper}");
 }
 
 #[test]
@@ -388,8 +405,8 @@ fn a_folder_made_from_a_template_is_a_page_after_the_host_is_written_into_it() {
     assert_eq!(made.packaged.hosts, ["fresh.example.org"]);
     let warned = made.notes();
     assert!(warned.iter().any(|note| arg(note, "text").contains("fresh.example.org is the example host of the templates")), "the example host is said: {warned:?}");
-    let toml = fs::read_to_string(bench.drive_root.join("Fresh/sdt.toml")).unwrap().replace("fresh.example.org", "fresh.test");
-    fs::write(bench.drive_root.join("Fresh/sdt.toml"), toml).unwrap();
+    let text = fs::read_to_string(bench.drive_root.join("Fresh/azproxy.json")).unwrap().replace("fresh.example.org", "fresh.test");
+    fs::write(bench.drive_root.join("Fresh/azproxy.json"), text).unwrap();
     let written = package(&plan(&asked).unwrap(), &keyring, 1_800_000_000, &mut OsRng).unwrap();
     assert_eq!((written.packaged.hosts.clone(), written.packaged.version), (vec!["fresh.test".to_string()], 1));
     assert!(written.notes().iter().all(|note| !arg(note, "text").contains("example host")), "{:?}", written.notes());
