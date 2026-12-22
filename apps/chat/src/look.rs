@@ -251,7 +251,7 @@ const SHEET: &str = r"
 .c-row .c-ic { margin-right: 7px; color: $faint; }
 .c-row.on { background: $picked; color: $strong; }
 .c-row.new { color: $strong; font-weight: 700; }
-.c-row.quiet { opacity: 0.55; }
+.c-row.quiet { opacity: 0.65; }
 .c-row.talk { height: 42px; }
 .c-row .c-mark { left: -8px; top: 13px; }
 .c-row .c-facebox { margin-right: 10px; }
@@ -411,7 +411,7 @@ const SHEET: &str = r"
 .c-group { padding: 14px 8px 4px 8px; font-size: 0.75rem; font-weight: 600; color: $muted; flex-shrink: 0; }
 .c-person { display: flex; flex-direction: row; align-items: center; height: 42px; padding: 0px 8px; border-radius: 7px; flex-shrink: 0; cursor: pointer; }
 .c-person:hover { background: $picked; }
-.c-person.away { opacity: 0.45; }
+.c-person.away { opacity: 0.65; }
 .c-person .c-facebox { margin-right: 11px; }
 .c-personname { font-weight: 500; }
 .c-hit { display: flex; flex-direction: row; align-items: flex-start; margin: 0px 8px 6px 8px; padding: 8px 10px; border-radius: 8px; background: $field; flex-shrink: 0;

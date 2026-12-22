@@ -223,6 +223,11 @@
         "equals": "nothing"
       },
       {
+        "op": "assert_response",
+        "path": "result.last",
+        "equals": "Wrong window"
+      },
+      {
         "op": "mouse_move",
         "x": 600,
         "y": 700
@@ -316,6 +321,11 @@
         "op": "assert_response",
         "path": "result.over",
         "equals": "nothing"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.last",
+        "equals": "(deleted)"
       },
       {
         "op": "print",

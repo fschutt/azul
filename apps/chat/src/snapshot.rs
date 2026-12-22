@@ -27,6 +27,13 @@ pub(crate) struct Snapshot {
     pub at_end: bool,
     /// The rows that are built fill all that is seen of the list.
     pub filled: bool,
+    /// The open thread shows its last answer.
+    pub thread_at_end: bool,
+    /// The newest message of the open conversation (`(deleted)` when it was), and whether it quotes another.
+    pub last: String,
+    pub last_quotes: bool,
+    /// The people who are blocked.
+    pub blocked: usize,
     /// The message the tools belong to, as `thread` names one.
     pub hovered: String,
     /// Unread messages over every conversation that is not muted.
@@ -113,6 +120,10 @@ impl Snapshot {
             format!("\"first\":{}", self.first),
             format!("\"at_end\":{}", self.at_end),
             format!("\"filled\":{}", self.filled),
+            format!("\"thread_at_end\":{}", self.thread_at_end),
+            format!("\"last\":{}", quoted(&self.last)),
+            format!("\"last_quotes\":{}", self.last_quotes),
+            format!("\"blocked\":{}", self.blocked),
             format!("\"hovered\":{}", quoted(&self.hovered)),
             format!("\"unread\":{}", self.unread),
             format!("\"reading\":{}", quoted(self.reading)),

@@ -192,6 +192,11 @@
         "op": "assert_response",
         "path": "result.reading",
         "equals": "conversation"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.blocked",
+        "equals": 1
       }
     ]
   }

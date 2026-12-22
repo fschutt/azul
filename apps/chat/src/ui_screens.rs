@@ -14,6 +14,7 @@ use azul_appkit::{
     pieces::{block, clickable_as, text},
     ui as kit,
 };
+use azul_chat_core::space::SpaceKind;
 
 use crate::{
     actions::{self, Action},
@@ -244,10 +245,15 @@ fn invite(s: &ChatApp, app: &RefAny) -> Vec<Dom> {
     let Some(link) = actions::invite_link(s) else {
         return vec![words("c-text", t("azchat-invite-none"))];
     };
+    // a message to somebody: nothing tells them of it but this link
+    let picked = s.current_space().filter(|sp| sp.kind != SpaceKind::Channel);
+    let names: Vec<String> =
+        picked.into_iter().flat_map(|sp| &sp.people).filter(|p| p.device != s.me && !p.name.is_empty()).take(4).map(|p| p.name.clone()).collect();
+    let note = if names.is_empty() { t("azchat-invite-note") } else { t_args("azchat-invite-send", &[("name", Arg::from(names.join(", ")))]) };
     vec![
         words("c-label", place),
         div("c-input", vec![words("c-grow c-cut", link.as_str()).with_id(ids::MEMBERS_LINK)]),
-        words("c-time", t("azchat-invite-note")).with_css("margin: 8px 0px 0px 0px;"),
+        words("c-time", note).with_css("margin: 8px 0px 0px 0px;"),
         div(
             "c-answers",
             vec![button(app, if s.link_copied { "azchat-link-copied" } else { "azchat-copy-link" }, "go", ids::MEMBERS_COPY, Action::CopyLink)],

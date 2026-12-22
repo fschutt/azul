@@ -238,6 +238,12 @@ pub struct ChatApp {
     pub team: Option<String>,
     /// The conversation last open in a team (or, under the empty id, among the direct messages).
     pub(crate) last_open: HashMap<String, String>,
+    /// The open thread is to be scrolled to its last answer once the window is built.
+    pub(crate) thread_to_end: bool,
+    /// The people are shown in a window that is too narrow to have them there by itself.
+    pub(crate) people_narrow: bool,
+    /// Whether the microphone was on when the sound was switched off: it is then what it is again.
+    pub(crate) mic_before: bool,
     /// The message the composer edits.
     pub editing: Option<String>,
     pub draft: String,
@@ -432,6 +438,9 @@ impl ChatApp {
             quote: None,
             team: None,
             last_open: HashMap::new(),
+            thread_to_end: false,
+            people_narrow: false,
+            mic_before: true,
             editing: None,
             draft: String::new(),
             thread_draft: String::new(),
@@ -660,6 +669,7 @@ impl ChatApp {
             self.keep_draft(&before, text);
         }
         self.thread_draft = root.as_ref().and_then(|id| self.drafts.remove(id)).unwrap_or_default();
+        self.thread_to_end = root.is_some();
         self.thread = root;
         self.fields_changed = true;
     }
@@ -710,6 +720,27 @@ impl ChatApp {
             && matches!(self.reading, Reading::Conversation)
             && self.query.trim().is_empty()
             && !kit::settings_open(&self.kit)
+    }
+
+    /// The open conversation is left for another: it is read, unless the person had scrolled up and new messages came below. Those stay
+    /// new: nobody saw them.
+    pub(crate) fn leave_behind(&mut self) {
+        if self.at_end {
+            self.mark_read();
+        }
+    }
+
+    /// Whether nobody but this person is in the open conversation, as the service says, and it needs an invitation: a channel of a team
+    /// fills by itself.
+    pub(crate) fn is_alone(&self) -> bool {
+        let Some(sp) = self.current_space() else { return false };
+        let fills = !sp.team.is_empty() && sp.team != sp.id;
+        !fills && self.net.was_read(&sp.id) && self.net.people(&sp.id).iter().all(|p| p.device == self.me)
+    }
+
+    /// Whether something is to be scrolled or to get the focus once the window is built (`scroll_later`).
+    pub(crate) fn wants_scroll(&self) -> bool {
+        self.scroll.is_some() || self.focus.is_some() || self.thread_to_end
     }
 
     /// Where the line of the new messages stands: it goes when the conversation is left (`mark_read`).
@@ -863,7 +894,9 @@ impl ChatApp {
 
     /// Whether the people (or the pinned messages) stand at the right: asked for, and there is room.
     pub(crate) fn shows_people(&self) -> bool {
-        !self.phone && self.current.is_some() && (self.side == Side::Pins || (self.people_open && self.window.0 >= 1_000.0))
+        // a narrow window keeps its room for the messages until the people are asked for
+        let people = if self.window.0 >= 1_000.0 { self.people_open } else { self.people_narrow };
+        !self.phone && self.current.is_some() && (self.side == Side::Pins || people)
     }
 }
 
@@ -1069,7 +1102,7 @@ extern "C" fn on_window_in_front(mut data: RefAny, mut info: CallbackInfo) -> Up
     with_app_if(&mut data, &mut info, |s, _info, _| {
         let Some(room) = s.current.clone() else { return false };
         let before = s.current_space().map(|sp| sp.read.clone());
-        if s.is_reading(&room, true) {
+        if s.is_reading(&room, true) && s.at_end {
             s.keep_read();
         }
         s.current_space().map(|sp| sp.read.clone()) != before
@@ -1113,7 +1146,7 @@ pub(crate) fn with_app_if(
     }
     if changed {
         stay_at_end(&mut guard);
-        if guard.scroll.is_some() || guard.focus.is_some() {
+        if guard.wants_scroll() {
             scroll_later(info, &handle);
         }
         Update::RefreshDom
@@ -1150,7 +1183,14 @@ pub(crate) fn scroll_later(info: &mut CallbackInfo, app: &RefAny) {
 }
 
 extern "C" fn on_scroll(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
-    let (target, focus) = data.downcast_mut::<ChatApp>().map(|mut s| (s.scroll.take(), s.focus.take())).unwrap_or_default();
+    let (target, focus, thread) =
+        data.downcast_mut::<ChatApp>().map(|mut s| (s.scroll.take(), s.focus.take(), std::mem::take(&mut s.thread_to_end))).unwrap_or_default();
+    if thread {
+        let node = info.callback_info.get_node_id_by_id_attribute(ROOT, ids::THREAD_END);
+        if node.into_raw() != 0 {
+            info.callback_info.scroll_node_into_view(DomNodeId { dom: ROOT, node }, ScrollIntoViewOptions::end().with_instant());
+        }
+    }
     if let Some(id) = focus {
         let field = id == ids::COMPOSER_FIELD || id == ids::THREAD_FIELD;
         let node = info.callback_info.get_node_id_by_id_attribute(ROOT, id);
@@ -1309,6 +1349,13 @@ fn tend_list(s: &mut ChatApp, app: &RefAny, info: &mut CallbackInfo) -> bool {
             Some(Want::Above(first)) => {
                 // a jump needs more than a step: as many rows as reach over what is seen
                 let first = with_rows!(|rows, win| win.reach_above(first, offset - view, |i| guess(rows[i])));
+                // their pictures are measured as tall as they will be drawn: looked at first
+                let ChatApp { logs, current, win, pictures, .. } = &mut *s;
+                if let Some(log) = current.as_ref().and_then(|room| logs.get(room)) {
+                    for m in log.top_level(limits::MAX_LISTED).iter().take(win.first).skip(first) {
+                        pictures.keep_files(&m.id, &m.files);
+                    }
+                }
                 let place = info.get_node_size(DomNodeId { dom: ROOT, node: list_id }).into_option().map_or(400.0, |size| size.width);
                 let height = info.measure_dom(ui_messages::measured(s, app, first, s.win.first), LogicalSize::create(place, f32::INFINITY)).height;
                 let wrong = with_rows!(|rows, win| win.extend_above(first, height, |i| rows[i].id.as_str()));
@@ -1333,7 +1380,16 @@ const AT_END_PX: f32 = 80.0;
 
 /// Whether the message list stands at its end (a list that is not there, or does not scroll, does).
 pub(crate) fn list_at_end(info: &CallbackInfo) -> bool {
-    let node = info.get_node_id_by_id_attribute(ROOT, ids::MESSAGES);
+    stands_at_end(info, ids::MESSAGES)
+}
+
+/// The same for the answers of the open thread.
+pub(crate) fn thread_at_end(info: &CallbackInfo) -> bool {
+    stands_at_end(info, ids::THREAD)
+}
+
+fn stands_at_end(info: &CallbackInfo, list: AzString) -> bool {
+    let node = info.get_node_id_by_id_attribute(ROOT, list);
     let Some(index) = node.into_raw().checked_sub(1) else { return true };
     info.get_scroll_node_info(ROOT, NodeId::create(index))
         .into_option()

@@ -62,6 +62,7 @@ fn inside(s: &ChatApp, app: &RefAny, root: &Message) -> Vec<Dom> {
     for (m, p) in answers.iter().zip(plan.iter()) {
         rows.push(message(s, app, m, p.head, Pane::Thread, p.index + 1));
     }
+    rows.push(div("c-gap", Vec::new()).with_css("height: 1px;").with_id(ids::THREAD_END));
     let mut talk = vec![div("c-panelist flush", rows).with_id(ids::THREAD)];
     talk.extend(crate::tool_bar::bar(s, app, true));
     let list = div("c-talk", talk).with_callback(crate::tool_bar::LEFT, app.clone(), crate::tool_bar::on_left);
@@ -81,7 +82,10 @@ fn inside(s: &ChatApp, app: &RefAny, root: &Message) -> Vec<Dom> {
             icon_button(app, "send", "azchat-send", ready, ids::THREAD_SEND, Action::SendThread),
         ],
     );
-    vec![list, div("c-foot", vec![write]).with_css("padding-bottom: 14px;")]
+    // a phone's page covers the composer, where the window says what it has to say
+    let said = crate::ui_composer::notice_words(s).filter(|_| s.phone);
+    let foot = said.into_iter().chain([write]).collect();
+    vec![list, div("c-foot", foot).with_css("padding-bottom: 14px;")]
 }
 
 /// The answer field was typed in: the text is kept.

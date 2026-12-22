@@ -176,8 +176,143 @@
         "equals": 4
       },
       {
+        "op": "assert_response",
+        "path": "result.last",
+        "equals": "The inset is in."
+      },
+      {
         "op": "print",
         "text": "SHOT The answer stands at the end of the thread"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azchat_fill",
+        "count": 20,
+        "thread": true
+      },
+      {
+        "op": "wait",
+        "ms": 150,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.thread_answers",
+        "equals": 24
+      },
+      {
+        "op": "assert_response",
+        "path": "result.thread_at_end",
+        "equals": true
+      },
+      {
+        "op": "text_input",
+        "text": "And the last one"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.thread_answers",
+        "equals": 25
+      },
+      {
+        "op": "assert_response",
+        "path": "result.thread_at_end",
+        "equals": true
+      },
+      {
+        "op": "print",
+        "text": "SHOT A long thread shows its last answer"
       },
       {
         "op": "take_screenshot"
@@ -214,6 +349,56 @@
       {
         "op": "assert_not_exists",
         "selector": "#__azchat_thread-field"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_nested-0"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.side",
+        "equals": "thread"
+      },
+      {
+        "op": "click",
+        "selector": "#__azchat_head-people"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.side",
+        "equals": "people"
       }
     ]
   }

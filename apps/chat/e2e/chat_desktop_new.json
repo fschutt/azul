@@ -476,6 +476,22 @@
         "op": "assert_response",
         "path": "result.kind",
         "equals": "group"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.reading",
+        "equals": "members"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__azchat_members-link"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The link to send to them"
+      },
+      {
+        "op": "take_screenshot"
       }
     ]
   }

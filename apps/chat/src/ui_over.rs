@@ -132,6 +132,9 @@ fn row_items(s: &ChatApp, id: &str) -> Vec<Vec<Item>> {
         },
     ]];
     let of_team = !sp.team.is_empty() && s.index.team(&sp.team).is_some();
+    if !of_team {
+        groups.insert(0, vec![item("person_add", "azchat-invite", Action::InviteTo(id.to_string()))]);
+    }
     if of_team && sp.id != sp.team {
         groups.push(vec![danger("delete", "azchat-remove-channel", Action::RemoveChannel(id.to_string()))]);
     } else if !of_team {

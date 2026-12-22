@@ -453,6 +453,16 @@
         "equals": false
       },
       {
+        "op": "assert_response",
+        "path": "result.last",
+        "equals": "On my way\nin five minutes"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.last_quotes",
+        "equals": true
+      },
+      {
         "op": "print",
         "text": "SHOT The reply quotes the message it answers"
       },
@@ -481,12 +491,16 @@
         "op": "wait_frame"
       },
       {
-        "op": "key_down",
-        "key": "Escape"
+        "op": "azchat_state"
       },
       {
-        "op": "key_up",
-        "key": "Escape"
+        "op": "assert_response",
+        "path": "result.editing",
+        "equals": true
+      },
+      {
+        "op": "text_input",
+        "text": " or ten"
       },
       {
         "op": "wait_frame"
@@ -500,6 +514,63 @@
       },
       {
         "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azchat_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.editing",
+        "equals": false
+      },
+      {
+        "op": "assert_response",
+        "path": "result.draft",
+        "equals": ""
+      },
+      {
+        "op": "assert_response",
+        "path": "result.last",
+        "equals": "On my way\nin five minutes or ten"
       }
     ]
   }

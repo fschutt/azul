@@ -112,6 +112,8 @@ azchat-call-not-opened = AzMeet could not be opened. Install AzMeet to join the 
 ## People of a conversation
 
 azchat-invite-note = Anyone with this link can join.
+azchat-invite-send = Send this link to { $name }.
+azchat-alone = Nobody else has joined yet.
 azchat-copy-link = Copy link
 azchat-link-copied = Link copied
 azchat-leave = Leave conversation
@@ -137,7 +139,7 @@ azchat-storage-device-note = Chats are kept sealed on this device.
 azchat-storage-sample = (sample data — changes are not saved)
 azchat-storage-drive = Team drive
 azchat-drive-signed-in = Your team drive is signed in.
-azchat-drive-not-signed-in = No team drive is signed in. Your chats stay on your devices and sync between them.
+azchat-drive-not-signed-in = No team drive is signed in. Your chats stay on this device.
 azchat-storage-no-drive-note = With a team drive, chats are also backed up there, sealed. A new device can restore them.
 azchat-backup-choose = A backup needs a key. Start a backup, or enter the key of another device to restore.
 azchat-backup-start-new = Start a backup
@@ -238,7 +240,7 @@ azchat-invite = Invite people
 azchat-invite-none = This conversation has no invite link.
 azchat-leave-team = Leave the team
 azchat-remove-channel = Delete the channel
-azchat-remove-channel-ask = Delete this channel for the team?
+azchat-remove-channel-ask = Delete this channel for the team, and your copy of it?
 azchat-channel-out = { $name } is no longer in the team. You keep its messages.
 azchat-call-video = Video call
 azchat-pins = Pinned messages

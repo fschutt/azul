@@ -111,7 +111,7 @@ extern "C" fn on_answer(mut data: RefAny, mut info: CallbackInfo, result: RefAny
     let sent = engine::settle_unsent(s, &room);
     s.net.reap();
     let changed = engine::apply(s, &mut info, &room, &changes) || sent;
-    if s.scroll.is_some() {
+    if s.wants_scroll() {
         scroll_later(&mut info, &handle);
     }
     if changed {

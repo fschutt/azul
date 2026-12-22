@@ -9,7 +9,7 @@ message that arrives went over a direct connection between the two apps. Each Az
 on this machine). Ada's debug port is --debug-port, Ben's the next one.
 
     1. Ada makes a team and reads the invite link of its first channel (`azchat_link`); the stand-in lists her chat-only ticket on the
-       rendezvous of the room, signed by her device;
+       rendezvous of the room, signed by her device; her window says that nobody else has joined, until Ben has;
     2. Ben pastes the link into Join by link; both devices connect (`AZCHAT_PEER_CONNECTED`, `peers` of `azchat_state` is 1), and Ben's
        window shows the team by its name: Ada's device told it to the newcomer; each sees the other as here;
     3. Ada writes: Ben's list shows it and his log has `AZCHAT_PEER_TOOK` (a record taken in from the connection; it shows when the
@@ -137,6 +137,7 @@ def body(args, logs, out):
         for peer in standin_peers(url, room):
             if not (peer.get("chat_only") and peer.get("device") and peer.get("sig")):
                 raise Failure("the announcement is not chat-only and signed: %s" % json.dumps(peer))
+        ada.until("Ada: she is told that nobody else is there, with the way to invite", lambda: ada.has(P + "alone") and ada.has(P + "alone-invite"))
         log("Ada's chat-only ticket is on the rendezvous of %s, signed by her device" % room[:8])
 
         # 2. Ben joins by the link.
@@ -155,6 +156,7 @@ def body(args, logs, out):
         ben.until("Ben: the team has its name", lambda: state(ben)["team"] == "p2p-proof" and state(ben)["current"] == "general")
         for app in (ada, ben):
             app.until("%s: the other one is here" % app.tag, lambda app=app: state(app)["here"] == 1)
+        ada.until("Ada: the word that nobody is there is gone", lambda: not ada.has(P + "alone"))
         log("Ben has the team by its name, each sees the other as here")
 
         # 3. Ada writes, Ben answers.

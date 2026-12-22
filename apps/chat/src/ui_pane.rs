@@ -177,5 +177,5 @@ pub(crate) fn search_page(s: &ChatApp, app: &RefAny) -> Option<Dom> {
     let field = ui_head::search(s, app).with_css("flex-grow: 1; height: 38px; margin: 0px 8px 0px 0px;");
     let head = div("c-head", vec![icon_button(app, "arrow_back", "azchat-back", "", ids::SEARCH_CLOSE, Action::CloseSearch), field]);
     let below = if s.query.trim().is_empty() { none("search", "azchat-search-placeholder") } else { found(s, app) };
-    Some(div("p-page", vec![head, below]))
+    Some(div("p-page", [vec![head, below], crate::ui_composer::notice_words(s).into_iter().collect()].concat()))
 }

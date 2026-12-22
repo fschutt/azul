@@ -1,8 +1,7 @@
 //! The line over the messages: what is open, what it is about, and what can be done with it.
 
 use azul::{
-    callbacks::{TextInputOnTextInputCallbackType, TextInputOnVirtualKeyDownCallbackType},
-    dom::VirtualKeyCode,
+    callbacks::TextInputOnTextInputCallbackType,
     prelude::*,
     widgets::{OnTextInputReturn, TextInputState, TextInputValid},
 };
@@ -10,7 +9,7 @@ use azul_appkit::l10n::t;
 use azul_chat_core::space::{Space, SpaceKind, SpaceState};
 
 use crate::{
-    actions::{self, Action},
+    actions::Action,
     field, ids,
     look::{count, div, face, face_with_dot, icon, icon_button, words},
     ui::{ChatApp, Facts, Side},
@@ -57,6 +56,9 @@ pub(crate) fn head(s: &ChatApp, app: &RefAny, space: &Space) -> Dom {
     }
     if s.phone {
         tools.push(icon_button(app, "search", "azchat-search-placeholder", "", ids::HEAD_SEARCH, Action::Find));
+    } else if live && space.team.is_empty() {
+        // a team's link is in the team's menu
+        tools.push(icon_button(app, "person_add", "azchat-invite", "", ids::HEAD_INVITE, Action::ShowMembers));
     }
     let people = if !s.phone && s.shows_people() && s.side == Side::People { "on" } else { "" };
     tools.push(icon_button(app, "group", "azchat-people", people, ids::HEAD_PEOPLE, Action::TogglePeople));
@@ -76,11 +78,10 @@ pub(crate) fn drawer_button(s: &ChatApp, app: &RefAny) -> Vec<Dom> {
     std::iter::once(button).chain(number).collect()
 }
 
-/// The search field: what it finds stands in the pane at the right.
+/// The search field: what it finds stands in the pane at the right. Escape is the window's.
 pub(crate) fn search(s: &ChatApp, app: &RefAny) -> Dom {
     let input = field::line(s, &s.query, "azchat-search-placeholder", 0.8125)
         .with_on_text_input(app.clone(), on_text as TextInputOnTextInputCallbackType)
-        .with_on_virtual_key_down(app.clone(), on_key as TextInputOnVirtualKeyDownCallbackType)
         .dom()
         .with_class("c-field")
         .with_id(ids::SEARCH);
@@ -103,9 +104,3 @@ extern "C" fn on_text(mut data: RefAny, _info: CallbackInfo, state: TextInputSta
     OnTextInputReturn { update: if changed { Update::RefreshDom } else { Update::DoNothing }, valid: TextInputValid::Yes }
 }
 
-/// Escape empties the search.
-extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo, _state: TextInputState) -> OnTextInputReturn {
-    let escape = info.get_current_keyboard_state().current_virtual_keycode.into_option() == Some(VirtualKeyCode::Escape);
-    let update = if escape { actions::run(&mut data, &mut info, Action::CloseSearch) } else { Update::DoNothing };
-    OnTextInputReturn { update, valid: TextInputValid::Yes }
-}
