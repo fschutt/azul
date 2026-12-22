@@ -1,7 +1,7 @@
 // Three pages, one of them with a value in its address. On the desktop they are the views of
 // one window; `AZ_BACKEND=target/Routes.sdt ./routes` writes them as a web app.
 
-use azul::prelude::*;
+use azul::{dom::SmallAriaInfo, prelude::*, str::StringPair, vec::StringPairVec};
 
 struct Team {
     names: Vec<&'static str>,
@@ -33,9 +33,9 @@ extern "C" fn on_link(mut data: RefAny, mut info: CallbackInfo) -> Update {
     match goto.to.strip_prefix("/team/") {
         Some(id) => {
             let id = StringPair { key: "id".into(), value: id.into() };
-            info.switch_route("/team/:id".into(), vec![id].into());
+            info.switch_route("/team/:id", vec![id].into());
         }
-        None => info.switch_route(goto.to.as_str().into(), StringPairVec::create()),
+        None => info.switch_route(goto.to.as_str(), StringPairVec::create()),
     }
     Update::RefreshDom
 }
@@ -65,7 +65,7 @@ extern "C" fn about(data: RefAny, _: LayoutCallbackInfo) -> Dom {
 }
 
 extern "C" fn member(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
-    let id = info.get_route_param("id".into());
+    let id = info.get_route_param("id");
     let name = data
         .downcast_ref::<Team>()
         .and_then(|team| team.names.get(id.as_str().parse::<usize>().ok()?.checked_sub(1)?).copied())
@@ -75,7 +75,7 @@ extern "C" fn member(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 
 fn main() {
     let mut config = AppConfig::create();
-    config.set_app_id("org.example.routes".into());
+    config.set_app_id("org.example.routes");
     config.add_route("/", home);
     config.add_route("/team/:id", member);
     config.add_route("/about", about);
