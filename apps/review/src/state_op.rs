@@ -109,20 +109,7 @@ pub fn state_json(s: &AppState) -> String {
         "conversations": {
             "open": s.open_conv,
             "bar_all": s.bar_all,
-            "notes": s.notes.iter().map(|n| serde_json::json!({
-                "id": n.id,
-                "page": n.page,
-                "phase": n.talk.phase.name(),
-                "asked": n.talk.asked,
-                "pending": n.talk.pending(),
-                "accepted": n.talk.accepted().count(),
-                "logged": n.talk.logged,
-                "patch": n.talk.patch,
-                "turns": n.talk.turns.len(),
-                "said": n.talk.said.len(),
-                "heard_as": n.talk.heard_as,
-                "problem": n.talk.problem,
-            })).collect::<Vec<_>>(),
+            "notes": notes_json(s),
             "agents": {
                 "running": s.hub.running(),
                 "late": s.hub.late.len(),
@@ -153,6 +140,29 @@ pub fn state_json(s: &AppState) -> String {
 
 /// The op that lists and opens every folder of the tree (for the scripts that measure a whole workspace).
 pub const OP_EXPAND_ALL: &str = "azreview_expand_all";
+
+/// The conversations of the open file.
+fn notes_json(s: &AppState) -> serde_json::Value {
+    s.notes
+        .iter()
+        .map(|n| {
+            serde_json::json!({
+                "id": n.id,
+                "page": n.page,
+                "phase": n.talk.phase.name(),
+                "asked": n.talk.asked,
+                "pending": n.talk.pending(),
+                "accepted": n.talk.accepted().count(),
+                "logged": n.talk.logged,
+                "patch": n.talk.patch,
+                "turns": n.talk.turns.len(),
+                "said": n.talk.said.len(),
+                "heard_as": n.talk.heard_as,
+                "problem": n.talk.problem,
+            })
+        })
+        .collect()
+}
 
 /// What has been looked at: the open file's pages seen and whether it is reviewed, and the workspace's totals.
 fn progress_json(s: &AppState) -> serde_json::Value {
