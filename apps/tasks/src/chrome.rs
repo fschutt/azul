@@ -598,6 +598,58 @@ pub fn move_to_dropdown(s: &Tasks, app: &RefAny) -> DropDown {
         .with_on_choice_change(app.clone(), on_ribbon_move as DropDownOnChoiceChangeCallbackType)
 }
 
+/// What the ribbon's "Repeat" offers, and which entry shows: the presets of [`schedule::RIBBON_REPEATS`], after them the
+/// selected task's own rule `now` when it is another one. Of several tasks (`None`) no rule is shown: the first entry is the
+/// control's name.
+#[must_use]
+pub fn repeat_choices(now: Option<usize>) -> (Vec<Option<usize>>, usize) {
+    let mut choices: Vec<Option<usize>> = schedule::RIBBON_REPEATS.iter().map(|&n| Some(n)).collect();
+    let Some(now) = now else {
+        choices.insert(0, None);
+        return (choices, 0);
+    };
+    let at = choices.iter().position(|&c| c == Some(now)).unwrap_or_else(|| {
+        choices.push(Some(now));
+        choices.len() - 1
+    });
+    (choices, at)
+}
+
+/// The rule of the one selected task, as a preset.
+fn repeat_now(s: &Tasks) -> Option<usize> {
+    s.selected_task().map(|t| schedule::repeat_preset(t.repeat.as_ref()))
+}
+
+/// The "Repeat" drop-down of the ribbon ([`repeat_choices`]).
+#[must_use]
+pub fn repeat_dropdown(s: &Tasks, app: &RefAny) -> DropDown {
+    let (choices, at) = repeat_choices(repeat_now(s));
+    let names: Vec<AzString> = choices
+        .iter()
+        // ("Repeat: Weekly": the ribbon has no word beside the control)
+        .map(|c| c.map_or_else(|| label("aztasks-group-repeat"), |n| Command::Repeat(n).label().into()))
+        .collect();
+    DropDown::create(StringVec::from(names))
+        .with_selected(at)
+        .with_accessibility_name(label("aztasks-group-repeat"))
+        .with_on_choice_change(app.clone(), on_ribbon_repeat as DropDownOnChoiceChangeCallbackType)
+}
+
+extern "C" fn on_ribbon_repeat(mut data: RefAny, mut info: CallbackInfo, index: usize) -> Update {
+    crate::with_tasks(&mut data, &mut info, |info, app, s| {
+        if let Some(command) = repeat_command(repeat_now(s), index) {
+            run(info, app, s, command);
+        }
+    })
+}
+
+/// What entry `index` of the drop-down does while the task's rule is `now`: the entry that shows does nothing, so that a rule of the
+/// task's own stays as it is.
+fn repeat_command(now: Option<usize>, index: usize) -> Option<Command> {
+    let (choices, at) = repeat_choices(now);
+    choices.get(index).copied().flatten().filter(|_| index != at).map(Command::Repeat)
+}
+
 // ==== To-Do bar ====
 
 /// The tasks the To-Do bar lists for its day: due that day (and, on today, the overdue

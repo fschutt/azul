@@ -1,7 +1,7 @@
 [
   {
-    "name": "aztasks_desktop_the_ribbon_holds_the_views_the_sorting_the_sharing_and_the_recurring_rules",
-    "description": "The ribbon over the full width: Home (New, Manage, Due, Repeat - the recurring rules, Arrange, Share), View (the layout of the main view: List, Board, Month; the sorting; what to show; the appearance). A button that needs a task or a list says why it waits.",
+    "name": "aztasks_desktop_the_ribbon_holds_the_views_the_sorting_and_the_recurring_rules",
+    "description": "The ribbon over the full width: Home (New, Manage, Due, Repeat - the recurring rules, Arrange), each button with its word at 1280 px, View (the layout of the main view: List, Board, Month; the sorting; what to show; the appearance). A button that needs a task or a list says why it waits.",
     "only_on": [
       "linux",
       "windows",
@@ -110,14 +110,6 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Share"
-      },
-      {
-        "op": "assert_response",
-        "contains": "\"found\":true"
-      },
-      {
-        "op": "find_node_by_text",
         "text": "Arrange"
       },
       {
@@ -126,31 +118,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Home: New, Manage, Due, Repeat (the recurring rules), Arrange, Share"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "click",
-        "text": "Weekly"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Weekly chosen for the selected task: the rule shows as a repeat on its row"
+        "text": "SHOT Home: New, Manage, Due, Repeat (the rule of the selected task, a drop-down), Arrange"
       },
       {
         "op": "take_screenshot"
@@ -174,7 +142,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Sort by"
+        "text": "Due date"
       },
       {
         "op": "assert_response",
@@ -182,7 +150,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Layout"
+        "text": "Board"
       },
       {
         "op": "assert_response",

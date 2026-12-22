@@ -1,7 +1,7 @@
 [
   {
     "name": "aztasks_phone_a_small_phone_and_files_old_items_in_the_quick_action_sheet",
-    "description": "A small phone (360 x 640): the frame keeps its places. The `...` of the location opens File's old items as the quick-action sheet; the row Keyboard shortcuts opens the File pages inside the frame, every page in one column under its name.",
+    "description": "A small phone (360 x 640): the frame keeps its places. The `...` of the location opens File's old items as the quick-action sheet; the row About opens the File pages inside the frame, every page in one column under its name.",
     "only_on": [
       "linux",
       "windows",
@@ -148,7 +148,7 @@
       },
       {
         "op": "click",
-        "text": "Keyboard shortcuts"
+        "text": "About"
       },
       {
         "op": "wait_frame"
@@ -165,7 +165,7 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#__aztasks_backstage-shortcuts"
+        "selector": "#__aztasks_backstage-about"
       },
       {
         "op": "assert_exists",

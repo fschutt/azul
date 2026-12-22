@@ -36,11 +36,10 @@ Each file in this folder is ONE test; every `take_screenshot` step is preceded b
 0. The rail: navigation icons at the top, the quick-access buttons at the bottom (New task last, nearest the thumb), the pies and the toggle
 1. The sidebar open again
 
-## tasks_desktop_ribbon_views_sorting_sharing
-0. Home: New, Manage, Due, Repeat (the recurring rules), Arrange, Share
-1. Weekly chosen for the selected task: the rule shows as a repeat on its row
-2. View: the layout (List, Board, Month), the sorting, what to show, the appearance
-3. Sorted by due date (shown in a list)
+## tasks_desktop_ribbon_views_sorting_repeat
+0. Home: New, Manage, Due, Repeat (the rule of the selected task, a drop-down), Arrange
+1. View: the layout (List, Board, Month), the sorting, what to show, the appearance
+2. Sorted by due date (shown in a list)
 
 ## tasks_desktop_sidebar_lists
 0. Upcoming chosen: the tasks of the next seven days by day, the row lit
@@ -130,3 +129,10 @@ On a phone the Home band has the name of the shown list (or the title of the sel
 No window has a standing status line: while every write is saved the window ends with its main view and has no footer. The footer shows only while a write is failing.
 
 0. The window with no line at the foot
+
+## tasks_desktop_empty_start
+
+An empty folder: what is typed at once goes into the line for a new task. It runs without the sample.
+
+0. The first start: the caret is in the line for a new task
+1. Typed at once and Return: the first task

@@ -89,13 +89,6 @@ fn line(text: impl Into<String>, css: &str) -> Dom {
     Dom::create_p_with_text(t_label(&text.into())).with_css(css)
 }
 
-fn row(control: Dom, text: &str) -> Dom {
-    Dom::create_div()
-        .with_css("display: flex; flex-direction: row; align-items: center; gap: 8px;")
-        .with_child(control)
-        .with_child(line(text, SOFT))
-}
-
 /// A section of the settings: its title (a key of the resources) and what it holds. A desktop shows
 /// them as the sections of `ShellSettingsLayout`, a phone one under the other.
 struct Part {
@@ -118,7 +111,9 @@ pub fn shown(s: &Tasks) -> bool {
 /// pages and the page beside it; a phone every page under its name in one scroll (the settings' categories one under the other). While
 /// the band's line holds a word the list shows the pages the word finds, by their names and by the names of their settings.
 pub fn backstage(s: &Tasks, app: &RefAny, page: Page, theme: &str, dark: bool) -> Dom {
-    let rows: Vec<PageRow> = Page::ALL
+    // a phone has no keyboard to name keys for
+    let shown: Vec<Page> = Page::ALL.into_iter().filter(|p| !(s.phone && *p == Page::Shortcuts)).collect();
+    let rows: Vec<PageRow> = shown
         .iter()
         .map(|&p| {
             let content = match p {
@@ -143,7 +138,7 @@ pub fn backstage(s: &Tasks, app: &RefAny, page: Page, theme: &str, dark: bool) -
             }
         })
         .collect();
-    let at = Page::ALL.iter().position(|p| *p == page).unwrap_or(0);
+    let at = shown.iter().position(|p| *p == page).unwrap_or(0);
     let (rows, at) = found_pages(rows, at, azul_appkit::pages_view::needle_of(&s.bar, s.phone));
     Dom::create_div().with_id(ids::BACKSTAGE).with_css(PAGE_BOX).with_child(pages_view(rows, at, s.phone))
 }
@@ -210,15 +205,12 @@ fn general(s: &Tasks, app: &RefAny) -> Vec<Part> {
     vec![
         section(
             "aztasks-settings-default-list",
-            row(
-                DropDown::create(StringVec::from(names))
-                    .with_selected(selected)
-                    .with_accessibility_name(label("aztasks-settings-default-list"))
-                    .with_on_choice_change(app.clone(), on_default_list as DropDownOnChoiceChangeCallbackType)
-                    .dom()
-                    .with_id(ids::SETTINGS_DEFAULT_LIST),
-                "aztasks-settings-default-list-what",
-            ),
+            DropDown::create(StringVec::from(names))
+                .with_selected(selected)
+                .with_accessibility_name(label("aztasks-settings-default-list"))
+                .with_on_choice_change(app.clone(), on_default_list as DropDownOnChoiceChangeCallbackType)
+                .dom()
+                .with_id(ids::SETTINGS_DEFAULT_LIST),
         ),
         section(
             "aztasks-settings-week-starts",
@@ -230,14 +222,11 @@ fn general(s: &Tasks, app: &RefAny) -> Vec<Part> {
         ),
         section(
             "aztasks-settings-completed",
-            row(
-                Switch::create(s.settings.show_completed)
-                    .with_accessibility_name(label("aztasks-settings-completed-name"))
-                    .with_on_toggle(app.clone(), on_show_completed as SwitchOnToggleCallbackType)
-                    .dom()
-                    .with_id(ids::SETTINGS_SHOW_COMPLETED),
-                "aztasks-settings-completed-what",
-            ),
+            Switch::create(s.settings.show_completed)
+                .with_accessibility_name(label("aztasks-settings-completed-name"))
+                .with_on_toggle(app.clone(), on_show_completed as SwitchOnToggleCallbackType)
+                .dom()
+                .with_id(ids::SETTINGS_SHOW_COMPLETED),
         ),
     ]
 }
@@ -254,39 +243,30 @@ fn reminder_settings(s: &Tasks, app: &RefAny) -> Vec<Part> {
     vec![
         section(
             "aztasks-settings-reminder-time",
-            row(
-                TimePicker::create(time.hour(), time.minute())
-                    .with_24h(true)
-                    .with_accessibility_name(label("aztasks-settings-reminder-time"))
-                    .with_on_change(app.clone(), on_reminder_time as TimePickerOnChangeCallbackType)
-                    .dom()
-                    .with_id(ids::SETTINGS_REMINDER_TIME),
-                "aztasks-settings-reminder-time-what",
-            ),
+            TimePicker::create(time.hour(), time.minute())
+                .with_24h(true)
+                .with_accessibility_name(label("aztasks-settings-reminder-time"))
+                .with_on_change(app.clone(), on_reminder_time as TimePickerOnChangeCallbackType)
+                .dom()
+                .with_id(ids::SETTINGS_REMINDER_TIME),
         ),
         section(
             "aztasks-settings-sounds",
-            row(
-                Switch::create(s.settings.sounds)
-                    .with_accessibility_name(label("aztasks-settings-sounds-name"))
-                    .with_on_toggle(app.clone(), on_sounds as SwitchOnToggleCallbackType)
-                    .dom()
-                    .with_id(ids::SETTINGS_SOUNDS),
-                "aztasks-settings-sounds-what",
-            ),
+            Switch::create(s.settings.sounds)
+                .with_accessibility_name(label("aztasks-settings-sounds-name"))
+                .with_on_toggle(app.clone(), on_sounds as SwitchOnToggleCallbackType)
+                .dom()
+                .with_id(ids::SETTINGS_SOUNDS),
         ),
         section(
             "aztasks-settings-notifications",
             Dom::create_div()
                 .with_css("display: flex; flex-direction: column; gap: 4px;")
-                .with_child(row(
-                    Switch::create(s.settings.notifications)
-                        .with_accessibility_name(label("aztasks-settings-notifications-name"))
-                        .with_on_toggle(app.clone(), on_notifications as SwitchOnToggleCallbackType)
-                        .dom()
-                        .with_id(ids::SETTINGS_NOTIFICATIONS),
-                    "aztasks-settings-notifications-what",
-                ))
+                .with_child(Switch::create(s.settings.notifications)
+                    .with_accessibility_name(label("aztasks-settings-notifications-name"))
+                    .with_on_toggle(app.clone(), on_notifications as SwitchOnToggleCallbackType)
+                    .dom()
+                    .with_id(ids::SETTINGS_NOTIFICATIONS))
                 .with_child(line(os_line, SOFT)),
         ),
     ]
@@ -353,20 +333,16 @@ fn data(s: &Tasks, app: &RefAny) -> Vec<Part> {
             "aztasks-settings-data-folder",
             Dom::create_div()
                 .with_css("display: flex; flex-direction: column; gap: 4px;")
-                .with_child(line(s.root.display().to_string(), TEXT))
-                .with_child(line("aztasks-settings-data-folder-what", SOFT)),
+                .with_child(line(s.root.display().to_string(), TEXT)),
         ),
         section("aztasks-settings-contents-title", contents),
         section("aztasks-settings-import-export", import_export(s, app)),
         section(
             "aztasks-settings-sample",
-            row(
-                Button::create(label("aztasks-settings-add-sample"))
-                    .with_on_click(app.clone(), on_sample as ButtonOnClickCallbackType)
-                    .dom()
-                    .with_id(ids::SETTINGS_SAMPLE),
-                "aztasks-settings-sample-what",
-            ),
+            Button::create(label("aztasks-settings-add-sample"))
+                .with_on_click(app.clone(), on_sample as ButtonOnClickCallbackType)
+                .dom()
+                .with_id(ids::SETTINGS_SAMPLE),
         ),
     ]
 }
@@ -378,8 +354,11 @@ fn import_export(s: &Tasks, app: &RefAny) -> Dom {
         .with_css("display: flex; flex-direction: column; gap: 6px;")
         .with_child(
             Dom::create_div()
-                .with_css("display: flex; flex-direction: row; align-items: center; gap: 8px;")
-                .with_child(
+                .with_css("display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px;")
+                .with_child(if s.phone {
+                    // a phone has no paths to type: the name of the file that was chosen
+                    Dom::create_span_with_text(s.import_field_text()).with_css("flex-grow: 1; min-width: 0px; overflow-wrap: anywhere;")
+                } else {
                     TextInput::create()
                         .with_text(s.import_field_text().as_str())
                         .with_placeholder("/path/to/tasks.ics")
@@ -390,8 +369,8 @@ fn import_export(s: &Tasks, app: &RefAny) -> Dom {
                         )
                         .dom()
                         .with_id(ids::SETTINGS_IMPORT_PATH)
-                        .with_css("flex-grow: 1; min-width: 200px;"),
-                )
+                        .with_css("flex-grow: 1; min-width: 200px;")
+                })
                 .with_child(
                     Button::create(label("aztasks-settings-browse"))
                         .with_on_click(app.clone(), on_import_browse as ButtonOnClickCallbackType)
@@ -405,14 +384,11 @@ fn import_export(s: &Tasks, app: &RefAny) -> Dom {
                         .with_id(ids::SETTINGS_IMPORT),
                 ),
         )
-        .with_child(line("aztasks-settings-import-what", SOFT))
-        .with_child(row(
-            Button::create(label("aztasks-settings-export"))
-                .with_on_click(app.clone(), on_export as ButtonOnClickCallbackType)
-                .dom()
-                .with_id(ids::SETTINGS_EXPORT),
-            "aztasks-settings-export-what",
-        ));
+        .with_child(Button::create(label("aztasks-settings-export"))
+            .with_on_click(app.clone(), on_export as ButtonOnClickCallbackType)
+            .dom()
+            .with_id(ids::SETTINGS_EXPORT)
+            .with_css("align-self: flex-start;"));
     if !s.io_message.is_empty() {
         out.add_child(line(s.io_message.as_str(), TEXT).with_id(ids::SETTINGS_IO_MESSAGE));
     }

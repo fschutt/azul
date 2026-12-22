@@ -156,9 +156,8 @@ pub fn statuses(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Vec<SidebarStatu
     let state = save_state(s);
     let (fraction, tone) = save_pie(state);
     let line = save_text(state);
-    let mut pie = SidebarStatus::create(t("aztasks-status-save"), fraction, tone)
-        .with_text(line.as_str())
-        .with_detail(line.as_str());
+    // the state is its own name: "Saved", "Saving..."
+    let mut pie = SidebarStatus::create(line.as_str(), fraction, tone).with_detail(line.as_str());
     if matches!(state, SaveState::Failed(_)) {
         pie = pie.with_popover(
             Dom::create_div()

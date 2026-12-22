@@ -298,6 +298,11 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
                     if first || news.changed {
                         crate::check_reminders(&mut info, &handle, s);
                     }
+                    // the first start: there is nothing but the line for a new task, so the keyboard is in it (with tasks the
+                    // single keys of the list work at once instead)
+                    if first && s.tasks.is_empty() && !s.phone {
+                        crate::chrome::focus_id(&mut info, crate::ids::QUICK_ADD);
+                    }
                 }
                 Err(why) if s.read_once => {
                     // The folder is away (a disk, a share): the window keeps what it has.

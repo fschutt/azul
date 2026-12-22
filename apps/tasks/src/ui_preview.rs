@@ -20,7 +20,10 @@ use azul::{
     shells::ShellEmptyState,
     widgets::{Preview, PreviewDetail, PreviewEvent, PreviewEventKind},
 };
-use azul_appkit::l10n::{label, t, t_args, Arg};
+use azul_appkit::{
+    l10n::{label, t, t_args, Arg},
+    shell::titled_pane,
+};
 use chrono::NaiveDateTime;
 
 use crate::{
@@ -51,15 +54,16 @@ pub fn preview(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Option<Preview> {
         return None;
     }
     let open = nav::preview_open(s.show_preview, s.phone, s.selection.len(), s.editing_list.is_some());
-    let mut preview = Preview::create(Dom::create_div(), pane(s, app, now))
-        .with_title(title(s).as_str())
+    // the (?) buttons belong to the one task in the pane
+    let one_task = s.editing_list.is_none() && s.selection.len() <= 1;
+    let buttons = if one_task && s.selected_task().is_some() { nav::DETAILS.len() } else { 0 };
+    let mut preview = titled_pane(Preview::create(Dom::create_div(), pane(s, app, now)), &title(s), buttons, s.phone)
         .with_size(clamped_preview_size(s.preview_size))
         .with_form(s.form)
         .with_dom_id(ids::PREVIEW)
         .with_open(open)
         .with_on_event(app.clone(), on_preview as PreviewOnEventCallbackType);
-    // the (?) buttons belong to the one task in the pane
-    if s.editing_list.is_none() && s.selection.len() <= 1 {
+    if one_task {
         if let Some(task) = s.selected_task() {
             let today = now.date();
             for row in &nav::DETAILS {
@@ -99,7 +103,6 @@ fn pane(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
     } else {
         ShellEmptyState::create(label("aztasks-no-task-selected"))
             .with_icon("checklist")
-            .with_detail(label("aztasks-select-task-see-details"))
             .dom()
     }
 }

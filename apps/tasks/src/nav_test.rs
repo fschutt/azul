@@ -385,6 +385,9 @@ fn the_complete_and_flag_rows_say_what_a_tap_does_now() {
 
 #[test]
 fn files_old_items_are_all_behind_the_more_button_once_each() {
+    // (a phone has no keys to name and no window to close: those two are the menu's alone)
+    let named = |a| MORE.iter().any(|r| matches!(r, MoreRow::Item { action, .. } if *action == a));
+    assert!(named(MoreAction::Shortcuts) && named(MoreAction::Close));
     let actions: Vec<MoreAction> = more_sheet_rows().into_iter().map(|row| row.2).collect();
     assert_eq!(
         actions,
@@ -394,9 +397,7 @@ fn files_old_items_are_all_behind_the_more_button_once_each() {
             MoreAction::ImportOther,
             MoreAction::Export,
             MoreAction::Settings,
-            MoreAction::Shortcuts,
             MoreAction::About,
-            MoreAction::Close,
         ]
     );
     // a separator never opens or closes the menu and never stands twice in a row

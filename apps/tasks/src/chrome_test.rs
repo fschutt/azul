@@ -54,3 +54,31 @@ fn a_repeat_command_names_its_rule() {
     assert_eq!(Command::Repeat(1).label(), "Repeat: Daily");
     assert_eq!(Command::Repeat(0).label(), "Repeat: Never");
 }
+
+#[test]
+fn the_ribbons_repeat_shows_the_rule_of_the_task_also_one_it_does_not_offer() {
+    let (choices, at) = repeat_choices(Some(3));
+    assert_eq!((choices.len(), choices[at]), (RIBBON_REPEATS.len(), Some(3)));
+    let custom = schedule::REPEATS.len() - 1;
+    let (choices, at) = repeat_choices(Some(custom));
+    assert_eq!((choices.len(), choices[at]), (RIBBON_REPEATS.len() + 1, Some(custom)));
+    let (choices, at) = repeat_choices(None);
+    assert_eq!((choices[at], choices[1]), (None, Some(0)), "several tasks: the name first, then the rules");
+}
+
+#[test]
+fn an_entry_of_the_ribbons_repeat_sets_its_rule_and_the_one_that_shows_does_nothing() {
+    let weekly = RIBBON_REPEATS.iter().position(|&n| schedule::REPEATS[n] == "aztasks-repeat-weekly").expect("weekly is offered");
+    let rule = Command::Repeat(RIBBON_REPEATS[weekly]);
+    assert_eq!(repeat_command(Some(0), weekly), Some(rule), "a task without a repeat");
+    assert_eq!(repeat_command(Some(RIBBON_REPEATS[weekly]), weekly), None, "it is weekly already");
+    assert_eq!(repeat_command(Some(RIBBON_REPEATS[weekly]), 0), Some(Command::Repeat(0)), "Never takes it away");
+    // several tasks: the name of the control stands first and does nothing
+    assert_eq!(repeat_command(None, 0), None);
+    assert_eq!(repeat_command(None, weekly + 1), Some(rule));
+    // a rule of the task's own shows as the last entry
+    let custom = schedule::REPEATS.len() - 1;
+    assert_eq!(repeat_command(Some(custom), RIBBON_REPEATS.len()), None);
+    assert_eq!(repeat_command(Some(custom), weekly), Some(rule));
+    assert_eq!(repeat_command(Some(0), 99), None);
+}

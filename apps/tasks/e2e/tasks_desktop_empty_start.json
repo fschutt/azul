@@ -1,0 +1,100 @@
+[
+  {
+    "name": "aztasks_desktop_on_a_first_start_the_keyboard_is_in_the_line_for_a_new_task",
+    "description": "AzTasks with an empty folder: what is typed at once goes into the line for a new task, Return makes the task.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "wait",
+        "ms": 800,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The first start: the caret is in the line for a new task"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "text_input",
+        "text": "Buy milk"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "Return"
+      },
+      {
+        "op": "key_up",
+        "key": "Return"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Buy milk"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "assert_exists",
+        "selector": ".__aztasks_task-row"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Typed at once and Return: the first task"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

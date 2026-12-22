@@ -195,10 +195,6 @@ pub fn bulk(s: &Tasks, app: &RefAny) -> Dom {
                         .with_id(ids::BULK_DELETE),
                 ),
         )
-        .with_child(
-            Dom::create_span_with_text(l10n::label("aztasks-ctrl-cmd-click-adds"))
-                .with_css(LABEL),
-        )
 }
 
 // ==== Callbacks ====

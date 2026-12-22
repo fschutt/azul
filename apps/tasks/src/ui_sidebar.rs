@@ -116,7 +116,8 @@ pub fn sidebar(s: &Tasks, app: &RefAny, now: NaiveDateTime, dark: bool) -> Sideb
         tools: tools(s),
         // the save pie of a failed write holds a popover (a `Dom`), which a plan's status cannot say: the statuses are added below
         statuses: Vec::new(),
-        help: "aztasks-help".to_string(),
+        // (Help is the page of the keys: a phone has none)
+        help: if s.phone { String::new() } else { "aztasks-help".to_string() },
         user: User::default(),
     };
     let place = Place { state: s.sidebar, form: s.form, surface: SidebarSurface::Theme };

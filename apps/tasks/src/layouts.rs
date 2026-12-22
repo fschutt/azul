@@ -428,13 +428,12 @@ const COLUMN_TITLE: &str = "font-size: 0.75rem; font-weight: bold; letter-spacin
 const COLUMN_COUNT: &str = "font-size: 0.75rem; color: system:secondary-text;";
 const COLUMN_EMPTY: &str = "font-size: 0.75rem; color: system:tertiary-text; padding: 8px 2px;";
 const CARD_BODY: &str = "display: flex; flex-direction: column; gap: 4px; min-width: 0px;";
-const CARD_BODY_SELECTED: &str = "display: flex; flex-direction: column; gap: 4px; min-width: \
-                                  0px; margin: -4px; padding: 4px; border-radius: 4px; \
-                                  background: var(--az-accent-soft, #e1e6e1); @media \
-                                  (prefers-color-scheme: dark) { background: \
-                                  var(--az-accent-soft, #2f4c39); } @theme(flora) { \
-                                  border-radius: 3px; background: \
-                                  system:selection-background; }";
+/// The selected task's whole card has the selection's ground: a `Card` keeps its own colour, so what it holds goes out to its
+/// edges (its padding is 12px, 14px in Flora).
+const CARD_BODY_SELECTED: &str = "display: flex; flex-direction: column; gap: 4px; min-width: 0px; margin: -12px; padding: 12px; \
+                                  border-radius: 7px; background: var(--az-accent-soft, #e1e6e1); @media \
+                                  (prefers-color-scheme: dark) { background: var(--az-accent-soft, #2f4c39); } @theme(flora) { \
+                                  margin: -14px; padding: 14px; border-radius: 4px; background: system:selection-background; }";
 const CARD_TITLE: &str = "font-size: 0.8125rem; min-width: 0px; overflow-wrap: anywhere;";
 const CARD_TITLE_DONE: &str = "font-size: 0.8125rem; min-width: 0px; overflow-wrap: anywhere; color: system:secondary-text; text-decoration: \
                                line-through;";

@@ -640,13 +640,14 @@ pub static MORE: [MoreRow; 11] = [
     MoreRow::Item { label: "aztasks-close", icon: "close", action: MoreAction::Close },
 ];
 
-/// The rows of the phone's sheet: the same list flat, the lines left out.
+/// The rows of the phone's sheet: the same list without the lines, the page of the keys (a phone has no keyboard to name them
+/// for) and Close (the system closes an app there).
 #[must_use]
 pub fn more_sheet_rows() -> Vec<(&'static str, &'static str, MoreAction)> {
     MORE.iter()
         .filter_map(|row| match row {
+            MoreRow::Item { action: MoreAction::Shortcuts | MoreAction::Close, .. } | MoreRow::Separator => None,
             MoreRow::Item { label, icon, action } => Some((*label, *icon, *action)),
-            MoreRow::Separator => None,
         })
         .collect()
 }

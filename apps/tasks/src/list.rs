@@ -255,11 +255,13 @@ fn quick_add(s: &Tasks, app: &RefAny) -> Dom {
                 .with_css("flex-grow: 1; min-width: 0px;"),
         )
         .with_child(
-            Button::with_type(label("aztasks-add"), ButtonType::Primary)
+            // a phone's line has room for what is typed or for the word, not for both
+            Button::with_type(if s.phone { "".into() } else { label("aztasks-add") }, ButtonType::Primary)
                 .with_icon("add")
                 .with_on_click(app.clone(), on_quick_add_click as ButtonOnClickCallbackType)
                 .dom()
-                .with_id(ids::QUICK_ADD_BUTTON),
+                .with_id(ids::QUICK_ADD_BUTTON)
+                .with_accessibility_name(label("aztasks-add")),
         )
 }
 
@@ -339,37 +341,35 @@ fn body(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Dom {
 /// What an empty view says.
 fn empty_state(s: &Tasks, app: &RefAny) -> Dom {
     if s.tasks.is_empty() {
-        return ShellEmptyState::create(label("aztasks-no-tasks-yet"))
-            .with_icon("task_alt")
-            .with_detail(label("aztasks-type-one-above-like"))
+        let state = ShellEmptyState::create(label("aztasks-no-tasks-yet")).with_icon("task_alt");
+        // a desktop's line above says the example itself
+        let state = if s.phone { state.with_detail(label("aztasks-type-one-above-like")) } else { state };
+        return state
             .with_action_label(label("aztasks-settings-add-sample"))
             .with_on_action(app.clone(), on_load_sample as ButtonOnClickCallbackType)
             .dom();
     }
-    let (icon, title, detail) = match &s.view {
-        View::Smart(Smart::Today) => ("wb_sunny", t("aztasks-empty-today"), "aztasks-empty-today-what"),
-        View::Smart(Smart::Upcoming) => ("date_range", t("aztasks-empty-upcoming"), "aztasks-empty-upcoming-what"),
-        View::Smart(Smart::Scheduled) => ("event", t("aztasks-empty-scheduled"), "aztasks-empty-scheduled-what"),
-        View::Smart(Smart::Flagged) => ("flag", t("aztasks-empty-flagged"), "aztasks-empty-flagged-what"),
-        View::Smart(Smart::All) => ("inbox", t("aztasks-empty-all"), "aztasks-empty-all-what"),
-        View::Smart(Smart::Completed) => ("task_alt", t("aztasks-empty-completed"), "aztasks-empty-completed-what"),
+    let (icon, title) = match &s.view {
+        View::Smart(Smart::Today) => ("wb_sunny", t("aztasks-empty-today")),
+        View::Smart(Smart::Upcoming) => ("date_range", t("aztasks-empty-upcoming")),
+        View::Smart(Smart::Scheduled) => ("event", t("aztasks-empty-scheduled")),
+        View::Smart(Smart::Flagged) => ("flag", t("aztasks-empty-flagged")),
+        View::Smart(Smart::All) => ("inbox", t("aztasks-empty-all")),
+        View::Smart(Smart::Completed) => ("task_alt", t("aztasks-empty-completed")),
         View::List(id) => (
             "checklist",
             t_args("aztasks-empty-list", &[("list", Arg::from(s.list_name(id)))]),
-            "aztasks-empty-list-what",
         ),
         View::Tag(tag) => (
             "sell",
             t_args("aztasks-empty-tag", &[("tag", Arg::from(tag.as_str()))]),
-            "aztasks-empty-tag-what",
         ),
         View::Search(q) => (
             "search",
             t_args("aztasks-empty-search", &[("query", Arg::from(q.as_str()))]),
-            "aztasks-empty-search-what",
         ),
     };
-    ShellEmptyState::create(title).with_icon(icon).with_detail(label(detail)).dom()
+    ShellEmptyState::create(title).with_icon(icon).dom()
 }
 
 /// A section's title row (a fold button for "Completed (n)"): a direct child of the scroll box.

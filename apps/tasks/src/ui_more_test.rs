@@ -13,8 +13,9 @@ fn every_row_of_the_more_button_runs_one_command_and_no_two_run_the_same() {
 }
 
 #[test]
-fn the_menu_has_a_line_where_the_rows_have_one_and_the_same_number_of_rows_as_the_sheet() {
+fn the_menu_has_a_line_where_the_rows_have_one_and_two_rows_more_than_the_sheet() {
     let rows = nav::MORE.len();
     let lines = nav::MORE.iter().filter(|r| matches!(r, MoreRow::Separator)).count();
-    assert_eq!(rows - lines, nav::more_sheet_rows().len());
+    // (the keys and Close: `nav::more_sheet_rows`)
+    assert_eq!(rows - lines, nav::more_sheet_rows().len() + 2);
 }

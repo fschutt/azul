@@ -23,6 +23,7 @@ AzDrive | azlin-drive+test-hooks | apps/drive/e2e/*.json | | | sh=apps/drive/scr
 
 AzNotes | azlin-notes | apps/notes/e2e/notes_phone_*.json | --sample | AZNOTES_FORM=phone | -
 AzNotes | azlin-notes | apps/notes/e2e/*.json | --sample | | -
+AzTasks | azlin-tasks | apps/tasks/e2e/tasks_desktop_empty_start.json | | | -
 AzTasks | azlin-tasks | apps/tasks/e2e/tasks_phone_*.json | --sample | AZTASKS_FORM=phone | -
 AzTasks | azlin-tasks | apps/tasks/e2e/*.json | --sample | | -
 # the buttons of a desktop's window lie over the last pill
