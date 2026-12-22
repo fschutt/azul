@@ -8889,6 +8889,9 @@ mod assert_caret_tests;
 // ==== The caret of a typed text ====
 // `assert_caret`, and the keys that move the caret from where typing leaves it.
 #[cfg(test)]
+#[path = "animation_batch_tests.rs"]
+mod animation_batch_tests;
+#[cfg(test)]
 #[path = "caret_ops_tests.rs"]
 mod caret_ops_tests;
 
