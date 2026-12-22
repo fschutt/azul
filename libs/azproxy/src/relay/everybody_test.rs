@@ -196,7 +196,7 @@ fn a_page_of_a_person_that_was_opened_before_has_its_answers_when_it_asks() {
     assert!(String::from_utf8_lossy(&third[3].concat()).contains("renamed"));
     let own: Vec<String> = texts().into_iter().map(|(_, text)| text).collect();
     assert_eq!(own.iter().filter(|text| text.starts_with("* FROM wp_users")).count(), 2, "after its own write it asks the database: {own:?}");
-    assert_eq!(own.iter().filter(|text| text.starts_with("option_value")).count(), 1, "what it did not write is as before: {own:?}");
+    assert_eq!(own.iter().filter(|text| text.starts_with("option_value")).count(), 2, "once ahead, and the second time it asks the database: {own:?}");
     // The name of a request that is over opens nothing: it is one as any other.
     let mut late = bed.app("azl.c3");
     late.query(OPTIONS, 5);
@@ -230,7 +230,7 @@ fn at_a_tidb_a_page_that_writes_finds_the_answers_from_after_its_write() {
     save("b2");
     let texts: Vec<String> = bed.asked().iter().filter_map(|line| line.split_once(":03 ").map(|(_, text)| text.to_string())).collect();
     let of = |start: &str| texts.iter().filter(|text| text.starts_with(start)).count();
-    assert_eq!((bed.answers.ahead.counts(), of(USERS), of(OPTIONS), of("UPDATE")), ((3, 3), 2, 1, 1), "{texts:?}");
+    assert_eq!((bed.answers.ahead.counts(), of(USERS), of(OPTIONS), of("UPDATE")), ((3, 3), 2, 2, 1), "{texts:?}");
     let written = texts.iter().position(|text| text.starts_with("UPDATE")).unwrap();
     assert!(texts[..written].iter().filter(|text| text.starts_with("SET NAMES")).count() <= 1, "one connection is new, the other one is ready: {texts:?}");
 }
