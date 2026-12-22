@@ -24,7 +24,8 @@ fn the_jobs_of_the_owner_run_as_before_and_a_third_party_job_is_refused_whatever
     assert!(jail_for_job(JobOwner::Own, false, &none).unwrap().is_none());
     assert!(jail_for_job(JobOwner::Own, true, &none).unwrap().is_none());
     let home = |name: &str| (name == "AZCI_HOME").then(|| "/nonexistent-folder".to_string());
-    for (accepts, get) in [(false, &none as &dyn Fn(&str) -> Option<String>), (true, &none), (true, &home)] {
+    type Get<'a> = &'a dyn Fn(&str) -> Option<String>;
+    for (accepts, get) in [(false, &none as Get<'_>), (true, &none as Get<'_>), (true, &home as Get<'_>)] {
         let line = jail_for_job(JobOwner::ThirdParty, accepts, get).err().expect("a refusal");
         assert!(line.starts_with("AzCI: third-party job") && line.contains("refused: ") && !line.contains('\n'), "{line}");
     }
