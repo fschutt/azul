@@ -180,3 +180,71 @@ fn a_version_that_waits_for_a_rollout_is_fetched_once() {
     let files = net.asked.lock().unwrap().iter().filter(|url| url.ends_with(&format!("/file/{HOST}/2"))).count();
     assert_eq!(files, 1, "the file is fetched once, not at every look");
 }
+
+/// [`Net`] in which something happens to the server that asks while the file is on its way.
+struct Meanwhile<'a> {
+    net: Net,
+    happens: &'a (dyn Fn() + Sync),
+}
+
+impl Transport for Meanwhile<'_> {
+    fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+        let reply = self.net.send(call);
+        if call.url.contains("/file/") {
+            (self.happens)();
+        }
+        reply
+    }
+}
+
+/// A member that a stranger took over says it has a new version, sends slowly, and ends with a file of its own when the owner has removed the
+/// site: without a pin the first publisher that comes would own the site.
+#[test]
+fn a_site_that_is_removed_while_its_file_is_on_the_way_stays_removed() {
+    let dir = TempDir::new("azproxy-catchup");
+    let (a, b) = two(&dir);
+    deploy(&dir, &b, &keyset(), 1, b"<h1>mine</h1>");
+    deploy(&dir, &a, &keyset(), 5, b"<h1>stranger</h1>");
+    let site = b.site(HOST).unwrap();
+    let net = || Net { servers: vec![(A.parse().unwrap(), a.clone())], from: B.parse().unwrap(), asked: Mutex::new(Vec::new()) };
+    let removed = dir.path().join("removed");
+    let remove = || std::fs::rename(site.root(), &removed).unwrap();
+    let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &Meanwhile { net: net(), happens: &remove } }.look(NOW);
+    assert!(lines.len() == 1 && lines[0].contains("was taken away while the file was on its way"), "{lines:?}");
+    assert!(!site.root().exists(), "no folder is made for a site that is gone");
+    // Removed and made again, empty: it has no pin yet, and a peer is not the one who says whose it is.
+    std::fs::rename(&removed, site.root()).unwrap();
+    let away = dir.path().join("away");
+    let again = || {
+        std::fs::rename(site.root(), &away).unwrap();
+        site.ensure().unwrap();
+    };
+    let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &Meanwhile { net: net(), happens: &again } }.look(NOW);
+    assert!(lines.len() == 1 && lines[0].contains("made again"), "{lines:?}");
+    assert!(live_of(&site).is_none() && crate::status::load_publisher(&site).unwrap().is_none(), "nothing is live and nobody is pinned");
+}
+
+/// A peer names one site in line after line and never sends its file.
+#[test]
+fn a_peer_is_asked_for_a_site_once_in_a_look() {
+    struct Again {
+        key: Vec<u8>,
+        files: Mutex<usize>,
+    }
+    impl Transport for Again {
+        fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+            if call.url.contains("/file/") {
+                *self.files.lock().unwrap() += 1;
+                return Err("nothing comes".to_string());
+            }
+            let text = format!("{HOST} 7\n").repeat(50) + &format!("{HOST} 8\n");
+            Ok(HttpReply { status: 200, headers: Vec::new(), body: seal(&self.key, "main", "live", text.as_bytes(), &mut OsRng).unwrap() })
+        }
+    }
+    let dir = TempDir::new("azproxy-catchup");
+    let (_, b) = two(&dir);
+    deploy(&dir, &b, &keyset(), 1, b"<h1>one</h1>");
+    let net = Again { key: b.bridge_public().unwrap(), files: Mutex::new(0) };
+    let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW);
+    assert_eq!((*net.files.lock().unwrap(), lines.len()), (1, 1), "{lines:?}");
+}

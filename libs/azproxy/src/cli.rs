@@ -1544,17 +1544,20 @@ fn network_command_with(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &
     };
     let status = networks::run(parsed, &home, out)?;
     let Some(name) = name.filter(|_| status == exit::OK) else { return Ok(status) };
-    // Compared with the list that was signed last, not with the members before: a list that could not be signed the last time is made up for.
-    let mut members = home.network(name)?.members;
+    // Compared with the list that was signed last, not with the members before: a list that could not be signed, or that no server took, is
+    // made up for. A server is its name and its key: one that was installed anew under its old name is another one.
+    let network = home.network(name)?;
+    let mut members: Vec<(String, Option<String>)> = network.members.iter().map(|member| (member.clone(), home.record(member).ok().map(|record| records::fingerprint(&record.bridge_public)))).collect();
     members.sort();
-    let signed: Vec<String> = crate::proxylist::saved(&home, name)?.map(|list| list.members.into_iter().map(|member| member.name).collect()).unwrap_or_default();
-    if members == signed {
+    let signed: Vec<(String, Option<String>)> = crate::proxylist::saved(&home, name)?.map(|list| list.members.into_iter().map(|member| (member.name, Some(member.id))).collect()).unwrap_or_default();
+    if members == signed && !crate::proxylist::undelivered(&home, name) {
         return Ok(status);
     }
     let done = network_changed(&home, ssh, env, name, &crate::steer::DnsAsk::default(), None, out, err);
-    if let (Err(_), Some(member)) = (&done, members.first()) {
-        // The members are saved already, so the same command would only say so: this one signs the list that is missing.
-        let _ = writeln!(err, "azproxy: the servers do not have the new list of {name} yet\nNext: azproxy network add {name} {member}");
+    let open = crate::proxylist::undelivered(&home, name) || crate::proxylist::saved(&home, name)?.map_or(0, |list| list.members.len()) != members.len();
+    if let (true, Some((member, _))) = (open, members.first()) {
+        // The members are saved already, so the same command would only say so: this one signs and gives the list that is missing.
+        let _ = writeln!(err, "azproxy: no server has the new list of {name} yet: a server that was taken out keeps its access\nNext: azproxy network add {name} {member}   (until this command ends with 0)");
     }
     done
 }

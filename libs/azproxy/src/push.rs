@@ -56,6 +56,24 @@ pub fn accept(store: &Store, limits: &Limits, now: u64, file: &Path, staged: boo
         Err(failure) if failure.code == "not-connected" => None,
         Err(failure) => return Err(failure),
     };
+    take_in(store, limits, now, file, publisher, staged)
+}
+
+/// [`accept`] for a file that a peer sent ([`crate::catchup`]), which may take minutes. `publisher` is the one the site was pinned to when the
+/// file was asked for. When the site was taken away meanwhile, or made again for somebody else, the file is refused and no folder is made:
+/// a site with no pin takes the publisher of the first file it sees, and that would be whoever the peer lets speak.
+///
+/// # Errors
+///
+/// `site-gone` (2) for that case; otherwise as [`accept`].
+pub fn accept_from_peer(store: &Store, limits: &Limits, now: u64, file: &Path, publisher: [u8; 32]) -> Result<Accepted, Failure> {
+    if !store.root().is_dir() || crate::status::load_publisher(store)? != Some(publisher) {
+        return Err(Failure::new(exit::REFUSED, "site-gone", "the site was taken away, or made again, while the file was on its way"));
+    }
+    take_in(store, limits, now, file, Some(publisher), false)
+}
+
+fn take_in(store: &Store, limits: &Limits, now: u64, file: &Path, publisher: Option<[u8; 32]>, staged: bool) -> Result<Accepted, Failure> {
     // The live version is known by its head, not by its files: a version whose files were damaged on the disk is what a pushed file
     // repairs, so the push must not stop at it. A head that cannot be read counts as none, and the floor stands in for it.
     let current = match store.current()? {

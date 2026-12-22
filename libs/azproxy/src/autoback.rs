@@ -183,6 +183,10 @@ impl Back {
 ///
 /// An IO failure (74) when the numbers of the day cannot be written; the version was judged all the same.
 pub fn tick(run: &SiteRun, memory: &MemoryStatus, now: u64, log: &mut dyn FnMut(&str)) -> Result<(), Failure> {
+    // The site was taken away in this very second: the numbers would make its folder again, and it would go on being served.
+    if !run.store.root().is_dir() {
+        return Ok(());
+    }
     let bytes = memory.sites.iter().find(|site| site.host == run.host).map_or(0, |site| site.index_bytes + site.body_bytes + site.app_cache_bytes);
     run.shared.traffic.sample(now, bytes);
     match look(run, now) {

@@ -2150,6 +2150,7 @@ mod deploy_acme {
         // Only web1 is scripted: a word to web2 would be a failure of the test's ssh, and the last lines say so.
         let ssh = Scripted::on("192.0.2.10", 22, 1).answering((0..3).map(|_| output(0, "AZ-RC=0\nAZ-STATE=changed\n", "")).collect());
         azworkspace_core::ssh::pin(&bed.home.known_hosts(), &ssh.key).unwrap();
+        bed.home.control_keys(true).unwrap();
         let run = |line: &str| {
             let (mut out, mut err) = (Vec::new(), Vec::new());
             let status = network_command_with(&ssh, &args::parse(help::find("network").unwrap(), &words(line)).unwrap(), &bed.env, &mut out, &mut err).unwrap();
@@ -2171,6 +2172,52 @@ mod deploy_acme {
         assert!(out.contains("proxy list of main: serial 3, 1 server; given to web1"), "{out}");
         let scripts = ssh.scripts();
         assert!(scripts.len() == 3 && scripts[1].contains("proxy web2 ") && scripts[2].contains("serial 3\n") && !scripts[2].contains("proxy web2 "), "the server that stays gets the list without the one that left");
+    }
+
+    /// The owner takes a server out while no server can be reached. The list is signed and lies on this computer only: the command must not
+    /// say that the others hand it on, and must give it when it is typed again.
+    #[cfg(feature = "install")]
+    #[test]
+    fn a_list_that_no_server_took_is_given_again_and_the_command_does_not_say_that_all_is_well() {
+        use crate::scripted::{output, Scripted};
+
+        let bed = bed(HOST, "--proxy web1");
+        bed.home.save_record(&ProxyRecord { bridge_public: vec![5; 32], ..record("web2", "deploy@192.0.2.20") }).unwrap();
+        let taken = || output(0, "AZ-RC=0\nAZ-STATE=changed\n", "");
+        let ssh = Scripted::on("192.0.2.10", 22, 1).answering(vec![taken(), taken()]);
+        azworkspace_core::ssh::pin(&bed.home.known_hosts(), &ssh.key).unwrap();
+        let run = |line: &str| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let status = network_command_with(&ssh, &args::parse(help::find("network").unwrap(), &words(line)).unwrap(), &bed.env, &mut out, &mut err);
+            let (out, err) = texts(out, err);
+            (status, out, err)
+        };
+        // Without a control key nothing is signed, and none is made: no server would trust it.
+        let (status, _, err) = run("create main web1");
+        assert!(status.is_err() && !bed.home.control_key_file().exists() && ssh.scripts().is_empty(), "{err}");
+        assert!(err.contains("Next: azproxy network add main web1"), "{err}");
+        bed.home.control_keys(true).unwrap();
+        assert_eq!(run("add main web1").0.unwrap(), 0, "what could not be signed is made up for");
+        assert_eq!(run("add main web2").0.unwrap(), exit::TRY_LATER, "web2 is not reached, web1 has the list");
+        assert!(!crate::proxylist::undelivered(&bed.home, "main"));
+        // Now web1 does not answer either (the script has no answer left).
+        let (status, out, err) = run("remove main web2");
+        assert_eq!(status.unwrap(), exit::TRY_LATER);
+        assert!(out.contains("no server has this list, and a server that was taken out keeps its access") && !out.contains("gets it from the others"), "{out}");
+        assert!(err.contains("Next: azproxy network add main web1"), "{err}");
+        assert_eq!(run("add main web1").0.unwrap(), exit::TRY_LATER, "still nobody has it: not 0");
+        ssh.answers.lock().unwrap().push(taken());
+        assert_eq!(run("add main web1").0.unwrap(), 0);
+        let scripts = ssh.scripts();
+        let last = scripts.last().unwrap();
+        assert!(last.contains("proxy web1 ") && !last.contains("proxy web2 "), "{last}");
+        assert_eq!(run("add main web1").0.unwrap(), 0);
+        assert_eq!(ssh.scripts().len(), scripts.len(), "delivered: nothing more to give");
+        // A server that was installed anew under its name has another key: the list with the old one lets the old one in.
+        bed.home.save_record(&ProxyRecord { bridge_public: vec![6; 32], ..record("web1", "deploy@192.0.2.10") }).unwrap();
+        ssh.answers.lock().unwrap().push(taken());
+        assert_eq!(run("add main web1").0.unwrap(), 0);
+        assert_eq!(ssh.scripts().len(), scripts.len() + 1);
     }
 
     #[test]

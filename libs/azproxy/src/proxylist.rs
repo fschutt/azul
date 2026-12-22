@@ -491,7 +491,7 @@ impl ListPuller<'_> {
 }
 
 #[cfg(feature = "install")]
-pub use owner::{build, publish, saved, Published};
+pub use owner::{build, publish, saved, undelivered, Published};
 
 #[cfg(feature = "install")]
 mod owner {
@@ -526,6 +526,18 @@ mod owner {
         let text = String::from_utf8(bytes).map_err(|_| Failure::config("list-damaged", format!("{} is not text", path.display())))?;
         let (body, _) = split_signed(&text).map_err(|refusal| Failure::config("list-damaged", format!("{}: {refusal}", path.display())))?;
         ProxyList::parse_body(body).map(Some).map_err(|refusal| Failure::config("list-damaged", format!("{}: {refusal}", path.display())))
+    }
+
+    /// The file that says that no server took the list signed last. It goes when one does.
+    fn undelivered_file(home: &Home, network: &str) -> std::path::PathBuf {
+        home.dir().join("lists").join(format!("{network}.undelivered"))
+    }
+
+    /// Whether no server took the list of `network` that was signed last. The next change of the network signs and gives one, and so does
+    /// `network add` with a server that is a member already.
+    #[must_use]
+    pub fn undelivered(home: &Home, network: &str) -> bool {
+        undelivered_file(home, network).is_file()
     }
 
     /// The list of `network` as this computer knows it now: each member with the fingerprint of its key, the addresses of the host of its
@@ -568,7 +580,11 @@ mod owner {
                 line.push_str(&format!("; given to {}", self.given.join(", ")));
             }
             for (name, why) in &self.failed {
-                line.push_str(&format!("; {name} did not take it ({why}), and gets it from the others"));
+                line.push_str(&format!("; {name} did not take it ({why}){}", if self.given.is_empty() { "" } else { ", and gets it from the others" }));
+            }
+            // Nobody has it, so nobody can hand it on: what the list says is not so on any server.
+            if self.given.is_empty() && !self.failed.is_empty() {
+                line.push_str("; no server has this list, and a server that was taken out keeps its access until one has");
             }
             line.push('\n');
             line
@@ -585,12 +601,16 @@ mod owner {
     #[allow(clippy::too_many_arguments)]
     pub fn publish(ssh: &dyn SshTransport, home: &Home, network: &Network, resolve: Resolve, now: u64, rng: &mut dyn Rng, err: &mut dyn Write) -> Result<Published, Failure> {
         let list = build(home, network, resolve, now)?;
-        let keys = home.control_keys(true)?;
+        // Never made here: a key that no server trusts signs a list that every server refuses. `install` makes the key and brings it along.
+        let keys = home.control_keys(false)?;
         let text = sign(&list, &keys.keys, now, rng).map_err(|refusal| Failure::new(exit::FAILED, refusal.code, refusal.text))?;
         let path = file(home, &network.name);
         if let Some(parent) = path.parent() {
             perm::make_private_dir(parent)?;
         }
+        // Written before the list: a command that is stopped between the two, or before a server took it, is made up for by the next one.
+        let open = undelivered_file(home, &network.name);
+        perm::write_file(&open, format!("serial {}\n", list.serial).as_bytes(), 0o600, true)?;
         perm::write_file(&path, text.as_bytes(), 0o600, true)?;
         let (mut given, mut failed) = (Vec::new(), Vec::new());
         for name in &network.members {
@@ -599,6 +619,9 @@ mod owner {
                 Ok(_) => given.push(name.clone()),
                 Err(failure) => failed.push((name.clone(), failure.message)),
             }
+        }
+        if !given.is_empty() {
+            std::fs::remove_file(&open).map_err(|error| Failure::io(&open.display().to_string(), &error))?;
         }
         Ok(Published { list, given, failed })
     }

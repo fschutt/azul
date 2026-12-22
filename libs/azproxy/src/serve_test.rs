@@ -130,6 +130,32 @@ fn a_proxy_that_serves_opens_its_listeners_first_and_loads_each_live_version_in_
     lazy.stop();
 }
 
+/// The numbers of a site are written every few seconds by the loop of the server, which looks at the folders after that.
+#[test]
+fn the_numbers_of_a_site_that_was_taken_away_do_not_make_its_folder_again() {
+    let dir = TempDir::new("azproxy-serve");
+    let keys = keyset();
+    let proxy = proxy_with_key(&dir, &keys);
+    let store = proxy.ensure_site("pages.test").unwrap();
+    let limits = Limits::default();
+    let (bytes, _) = container(&keys, SITE, 1, &small_site());
+    let file = dir.path().join("one.sdt");
+    std::fs::write(&file, bytes).unwrap();
+    crate::push::accept(&store, &limits, 1, &file, false).unwrap();
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let started = start(&proxy, &local(0), &limits, &clock, &mut |_| {}).unwrap();
+    assert!(get(started.addr, "/").starts_with("HTTP/1.1 200 "));
+    let run = started.fleet.run("pages.test").expect("the site runs");
+    let memory = started.fleet.sites.memory().snapshot(1_800_000_000);
+    crate::autoback::tick(&run, &memory, 1_800_000_000, &mut |_| {}).unwrap();
+    assert!(store.traffic_file().is_file(), "a site that is there has its numbers written");
+    std::fs::rename(store.root(), dir.path().join("away")).unwrap();
+    // Much later, so that the numbers are due again.
+    crate::autoback::tick(&run, &memory, 1_800_100_000, &mut |_| {}).unwrap();
+    assert!(!store.root().exists());
+    started.stop();
+}
+
 #[test]
 fn a_proxy_with_no_site_yet_says_so_and_answers_503() {
     let dir = TempDir::new("azproxy-serve");

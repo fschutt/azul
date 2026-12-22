@@ -232,6 +232,8 @@ azproxy status --network main
 * `network remove NAME PROXY` takes a proxy out and raises the epoch of the network. A proxy that is out gets no further
   file from a deploy. It keeps the files it has and still answers with them. Take the site off it with
   `azproxy site remove HOST --proxy PROXY`.
+  A list that no server took ends the command with a status that is not 0, and the last line says what to type: until a server has the
+  list, the proxy that was taken out keeps its access.
 * `network add NAME PROXY` puts a proxy in. The next deploy to the network puts the file on that proxy too.
 * A file is made in one suite (suite 3, P-384 and ML-KEM-1024 together, for the signature that names the publisher, is the
   default), and the pinned publisher of a proxy is the hash of the public keys of that suite. A mix is refused with a sentence
