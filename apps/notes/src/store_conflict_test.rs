@@ -107,6 +107,27 @@ fn a_moved_page_keeps_the_text_written_elsewhere_at_its_old_place() {
     assert!(matches!(saved, Outcome::Saved { result: Ok(()), other_kept: true, .. }), "{saved:?}");
     assert_eq!(drive.get(&versions(&drive)[0].key).expect("the version"), b"from the phone");
     assert_eq!(drive.get("notes/Home/a.md").expect("the page"), b"two");
+    assert!(drive.get(KEY).is_err());
+}
+
+/// Two devices moved the page to one notebook, each with an edit: the later one keeps the other's text.
+#[test]
+fn a_page_moved_onto_another_devices_copy_keeps_that_text() {
+    let temp = Temp::new("moved-onto");
+    let drive = LocalDrive::new(&temp.0);
+    let _ = run_job(&drive, save("", "one"));
+    drive.put("notes/Home/a.md", b"moved on the phone").expect("the other device's move");
+    let mut job = match save("one", "two") {
+        Job::Save(job) => job,
+        other => panic!("a save: {other:?}"),
+    };
+    job.key = "notes/Home/a.md".to_string();
+    job.old_key = Some(KEY.to_string());
+    let saved = run_job(&drive, Job::Save(job));
+    assert!(matches!(saved, Outcome::Saved { result: Ok(()), other_kept: true, .. }), "{saved:?}");
+    assert_eq!(drive.get("notes/Home/a.md").expect("the note"), b"two");
+    assert!(drive.get(KEY).is_err());
+    assert_eq!(drive.get(&versions(&drive)[0].key).expect("the version"), b"moved on the phone");
 }
 
 /// The disk is full after the page was written and before its version was: the page says that it is written, so that the next save does
