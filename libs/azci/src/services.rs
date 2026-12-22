@@ -170,6 +170,11 @@ fn title(kind: &Kind, image: &Image) -> String {
     format!("{} for {}{other}", kind.title, image.text)
 }
 
+/// What runs in the place of the images of a job, a line for each service: said at the start of a run.
+pub fn told(services: &[Service]) -> Vec<String> {
+    services.iter().filter_map(|service| kind_of(service).ok().map(|(kind, image)| format!("the service {} is {}", service.key, title(kind, &image)))).collect()
+}
+
 /// The network inside of a job: a folder for its steps, and one for each service.
 pub struct Loopback {
     folder: PathBuf,
@@ -184,7 +189,6 @@ impl Loopback {
         let above = own.unwrap_or_else(std::env::temp_dir);
         let above = above.canonicalize().map_err(|e| crate::fsio::io_error(&above, &e))?;
         let folder = above.join(crate::door_secrets::word("azci-")?.chars().take(17).collect::<String>());
-        std::fs::create_dir(&folder).map_err(|e| crate::fsio::io_error(&folder, &e))?;
         for inner in [folder.clone(), folder.join("job")] {
             crate::private::make_folder(&inner).map_err(|e| crate::fsio::io_error(&inner, &e))?;
         }
@@ -221,7 +225,7 @@ pub fn by_name(services: &[Service], loopback: &Loopback) -> BTreeMap<String, Pa
 /// Starts the services and waits until each one answers. `like`: what every guest of the job has. `via`: the way of a service to the door, which
 /// is closed to it.
 #[cfg(unix)]
-pub fn start(store: &Store, like: &Spec, services: &[Service], in_container: bool, loopback: &Loopback, via: &mut dyn FnMut(&str) -> Result<crate::door_guest::Via, String>) -> Result<Running, String> {
+pub fn start(store: &Store, like: &Spec, services: &[Service], in_container: bool, loopback: &Loopback, via: &mut dyn FnMut(&str) -> Result<crate::door_guest::Via, String>, say: &dyn Fn(&str)) -> Result<Running, String> {
     let mut running = Running { jobs: Vec::new() };
     for (at, service) in services.iter().enumerate() {
         let (kind, image) = kind_of(service)?;
@@ -261,13 +265,13 @@ pub fn start(store: &Store, like: &Spec, services: &[Service], in_container: boo
         }
         let at_job: Vec<String> = if in_container { vec![format!("{}:{}", service.key, kind.port)] } else { service.ports().iter().map(|(at_job, _)| format!("localhost:{at_job}")).collect() };
         let place = if at_job.is_empty() { "no port of it is open to the job".to_string() } else { at_job.join(", ") };
-        crate::say(&format!("service {said}: ready after {:.1} s, {place} (azci logs {})", began.elapsed().as_secs_f64(), job.code));
+        say(&format!("the service {said}: ready after {:.1} s, {place} (azci logs {})", began.elapsed().as_secs_f64(), job.code));
     }
     Ok(running)
 }
 
 #[cfg(not(unix))]
-pub fn start(_: &Store, _: &Spec, _: &[Service], _: bool, _: &Loopback, _: &mut dyn FnMut(&str) -> Result<crate::door_guest::Via, String>) -> Result<Running, String> {
+pub fn start(_: &Store, _: &Spec, _: &[Service], _: bool, _: &Loopback, _: &mut dyn FnMut(&str) -> Result<crate::door_guest::Via, String>, _: &dyn Fn(&str)) -> Result<Running, String> {
     Err("services: need Unix sockets, which this system does not have for azci".to_string())
 }
 

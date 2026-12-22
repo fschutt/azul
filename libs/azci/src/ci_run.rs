@@ -1819,6 +1819,11 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
         });
         let verdicts = verdict::judge(&workflow, &report, &table, &catalogue, None);
         uploads |= workflow.jobs.iter().any(ci_pages::uploads);
+        if loopback {
+            for job in workflow.jobs.iter().filter(|job| job.condition != crate::expr::Tri::False) {
+                crate::services::told(&job.services).iter().for_each(|line| eprintln!("AzCI: {}: {}", job.id, plain(line)));
+            }
+        }
         let from = entries.len();
         entries.extend(entries_of(file, &workflow, &report, &verdicts, &catalogue, &listing));
         if native.is_some() {

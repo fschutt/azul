@@ -2829,7 +2829,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         if let Some(keeper) = keeper.as_mut().filter(|keeper| keeper.has_a_door() && crate::door_guest::engine_has_loopback(&*engine)) {
             // a step reaches the servers that another step has left running, and the services
             let loopback = crate::services::Loopback::new()?;
-            let running = crate::services::start(store, &like, &job.services, job.container, &loopback, &mut |label| keeper.for_a_service(label))?;
+            let running = crate::services::start(store, &like, &job.services, job.container, &loopback, &mut |label| keeper.for_a_service(label), &|text| crate::ci_log::line(&workspace.job, text))?;
             let names = if job.container { crate::services::by_name(&job.services, &loopback) } else { Default::default() };
             keeper.join(loopback.of_the_job(), names);
             // in this order: the servers end, and then their network goes
