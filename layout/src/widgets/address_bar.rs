@@ -1070,7 +1070,7 @@ pub(crate) fn build(bar: AddressBar, look: &AddressBarLook) -> Dom {
             } else {
                 OptionButtonOnClick::None
             },
-            AzString::from_const_str(name),
+            AzString::tr(name),
         );
         let mut classes: Vec<IdOrClass> = NAV_CLASS.to_vec();
         if let Some(kind) = kind {
