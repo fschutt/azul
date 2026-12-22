@@ -32,30 +32,21 @@ azwriter-tab-home = HOME
 azwriter-tab-insert = INSERT
 azwriter-tab-layout = LAYOUT
 azwriter-tab-review = REVIEW
-azwriter-file = File: { $path }
 azwriter-no-doc-open = No document is open.
 azwriter-blank-document = Blank document
 azwriter-info-counts = { $words } words, { $pages ->
     [one] 1 page
    *[other] { $pages } pages
  }
-azwriter-info-counts-unsaved = { $words } words, { $pages ->
-    [one] 1 page
-   *[other] { $pages } pages
- } - unsaved changes
 azwriter-delete = Delete
 azwriter-delete-question = Delete “{ $title }”?
 azwriter-delete-forever = The document cannot be restored.
-azwriter-new-what = A blank document, or a Markdown, Word or OpenDocument file to import as a new document.
-azwriter-import-file = Import a file
 azwriter-no-documents = There are no documents yet.
-azwriter-doc-row = { $title }  ({ $words } words)
-azwriter-your-documents = Your documents, in { $folder }
-azwriter-save-what = Documents are saved locally as Markdown files.
-azwriter-export-what = PDF exports preserve the A4 layout; Word and Markdown exports keep text and structure. Exported files save to your storage folder.
+azwriter-doc-words = { $words } words
+azwriter-format-pdf = PDF
+azwriter-format-word = Word
+azwriter-format-markdown = Markdown
 azwriter-exports-go-to = Exports go to { $folder }
-azwriter-export-markdown = Export as Markdown
-azwriter-export-word = Export as Word
 azwriter-save-copy-word = Save a Word file...
 azwriter-word-failed = The Word file could not be made: { $why }
 azwriter-empty = No document is open

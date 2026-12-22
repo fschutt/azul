@@ -32,30 +32,21 @@ azwriter-tab-home = START
 azwriter-tab-insert = EINFÜGEN
 azwriter-tab-layout = LAYOUT
 azwriter-tab-review = ÜBERPRÜFEN
-azwriter-file = Datei: { $path }
 azwriter-no-doc-open = Kein Dokument ist geöffnet.
 azwriter-blank-document = Leeres Dokument
 azwriter-info-counts = { $words } Wörter, { $pages ->
     [one] 1 Seite
    *[other] { $pages } Seiten
  }
-azwriter-info-counts-unsaved = { $words } Wörter, { $pages ->
-    [one] 1 Seite
-   *[other] { $pages } Seiten
- } - nicht gespeicherte Änderungen
 azwriter-delete = Löschen
 azwriter-delete-question = „{ $title }“ löschen?
 azwriter-delete-forever = Das Dokument lässt sich nicht wiederherstellen.
-azwriter-new-what = Ein leeres Dokument, oder eine Markdown-, Word- oder OpenDocument-Datei, die als neues Dokument importiert wird.
-azwriter-import-file = Eine Datei importieren
 azwriter-no-documents = Es gibt noch keine Dokumente.
-azwriter-doc-row = { $title }  ({ $words } Wörter)
-azwriter-your-documents = Dokumente, in { $folder }
-azwriter-save-what = Dokumente werden lokal als Markdown-Dateien gespeichert.
-azwriter-export-what = PDF-Exporte behalten das A4-Layout; Word und Markdown behalten Text und Struktur. Exportierte Dateien landen im Speicherordner.
+azwriter-doc-words = { $words } Wörter
+azwriter-format-pdf = PDF
+azwriter-format-word = Word
+azwriter-format-markdown = Markdown
 azwriter-exports-go-to = Exporte kommen nach { $folder }
-azwriter-export-markdown = Als Markdown exportieren
-azwriter-export-word = Als Word exportieren
 azwriter-save-copy-word = Word-Datei speichern...
 azwriter-word-failed = Das Word-Dokument konnte nicht erstellt werden: { $why }
 azwriter-empty = Kein Dokument ist geöffnet

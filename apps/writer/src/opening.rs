@@ -569,7 +569,7 @@ fn finish_placing(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, open
     }
     st.notice = t_args("azwriter-imported", &[("name", Arg::from(name.as_str()))]);
     if let Some(lost) = lost {
-        st.notice = format!("{} {lost}", st.notice);
+        st.notice = format!("{}. {lost}", st.notice);
     }
     println!("AZWRITER_IMPORTED {name}");
 }

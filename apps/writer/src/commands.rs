@@ -389,7 +389,7 @@ pub fn finish_import(
                 st.notice = azul_appkit::l10n::t_args("azwriter-imported", &[("name", azul_appkit::l10n::Arg::from(name))]);
                 // "Imported X." and, when the file has more than the editor keeps, what it is
                 if let Some(lost) = imported.lost {
-                    st.notice = format!("{} {lost}", st.notice);
+                    st.notice = format!("{}. {lost}", st.notice);
                 }
                 println!("AZWRITER_IMPORTED {name}");
             }

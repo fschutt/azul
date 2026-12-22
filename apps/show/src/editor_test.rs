@@ -21,6 +21,17 @@ fn a_new_title_is_one_undo_step_and_marks_the_deck_changed() {
 }
 
 #[test]
+fn a_version_of_its_own_keeps_its_title_through_undo_until_the_person_names_it() {
+    let mut ed = editor();
+    assert!(ed.rename("Plan") && ed.rename("Plan B") && ed.undo());
+    assert_eq!(ed.part_as("own", "Plan (14:05)"), "Plan");
+    assert!(ed.undo() && ed.redo());
+    assert_eq!((ed.deck.id.as_str(), ed.deck.title.as_str()), ("own", "Plan (14:05)"), "a step from before says the title without the mark");
+    assert!(ed.rename("Plan") && ed.rename("Plan C") && ed.undo());
+    assert_eq!(ed.deck.title, "Plan", "the person took the mark away");
+}
+
+#[test]
 fn the_title_the_deck_has_already_is_no_change() {
     let mut ed = editor();
     assert!(!ed.rename("Azlin Workspace"));

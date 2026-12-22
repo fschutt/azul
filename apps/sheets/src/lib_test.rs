@@ -745,3 +745,12 @@ fn a_chart_alone_is_a_change_that_gets_written() {
     assert!(dirty_after_save(s.last_change, 4), "a write that was on its way does not have it");
     assert!(!dirty_after_save(s.last_change, 5), "the next one has");
 }
+
+#[test]
+fn black_text_is_the_themes_text_on_the_plain_grid_and_black_on_a_fill() {
+    let black = CellStyle { font_color: Some(String::from("#000000")), ..CellStyle::default() };
+    assert!(matches!(grid_style(&black).ink, OptionColorU::None), "it cannot be read on the dark grid");
+    assert!(matches!(grid_style(&CellStyle { fill: Some(String::from("#F2E8DA")), ..black }).ink, OptionColorU::Some(_)));
+    let red = CellStyle { font_color: Some(String::from("#C00000")), ..CellStyle::default() };
+    assert!(matches!(grid_style(&red).ink, OptionColorU::Some(_)));
+}

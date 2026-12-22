@@ -109,13 +109,14 @@ use azul::{
         CellGridCellKind, CellGridCellRef, CellGridCellStyle, CellGridEditMode, CellGridEvent,
         CellGridEventKind, CellGridHorizontalAlign, CellGridRange, CellGridSize,
         CellGridVerticalAlign, CellGridView, OnTextInputReturn, Ribbon,
-        RibbonGroup, RibbonItem, RibbonTab, StatusBar,
+        RibbonGroup, RibbonItem, RibbonTab,
         FindReplaceDialog, SidebarState, StandardDialogEvent, StandardDialogEventKind, StatusBarSegment,
         TextInput, TextInputState,
         TextInputValid,
     },
 };
 use azul_appkit::{
+    file_pages::{self, actions, line, FileRow},
     pages_view::{found_pages, pages_view, Page, SETTINGS_TERMS},
     home_band::{Binding, HomeBand, Row},
     job::{Board, JobId, Outcome, Stop, Token},
@@ -884,7 +885,8 @@ pub fn grid_style(s: &CellStyle) -> CellGridCellStyle {
             VAlign::Top => CellGridVerticalAlign::Top,
         },
         fill: color_of(&s.fill),
-        ink: color_of(&s.font_color),
+        // files say black for the automatic text: on the plain grid it is the theme's (black cannot be read on the dark one)
+        ink: if s.fill.is_none() && s.font_color.as_deref() == Some("#000000") { OptionColorU::None } else { color_of(&s.font_color) },
         border_top: color_of(&s.borders.top),
         border_right: color_of(&s.borders.right),
         border_bottom: color_of(&s.borders.bottom),
@@ -2491,7 +2493,7 @@ fn grid(s: &AppState, app: &RefAny) -> Dom {
     let source = RefAny::new(GridSource {
         cache: Arc::clone(&s.cache),
     });
-    CellGrid::create(
+    let grid = CellGrid::create(
         u32::try_from(LAST_ROW).unwrap_or(1_048_576),
         u32::try_from(LAST_COLUMN).unwrap_or(16_384),
     )
@@ -2532,7 +2534,9 @@ fn grid(s: &AppState, app: &RefAny) -> Dom {
     .with_data_source(source.clone(), cell_data as CellGridDataSourceCallbackType)
     .with_style_source(source, cell_look as CellGridStyleSourceCallbackType)
     .with_on_event(app.clone(), on_grid_event as CellGridOnEventCallbackType)
-    .dom()
+    .dom();
+    // the keyboard is the grid's as soon as it is there: a person types into a new workbook without a click (a phone would open its keyboard)
+    if s.phone { grid } else { grid.with_attribute(AttributeType::Autofocus) }
 }
 
 // ==== The ribbon ====
@@ -2676,10 +2680,6 @@ fn ribbon(s: &AppState, app: &RefAny, strip: &shell::Strip) -> Dom {
                     column(vec![
                         small(app, "content_cut", "azsheets-cut", Action::Cut),
                         small(app, "content_copy", "azsheets-copy", Action::Copy),
-                        row(vec![
-                            icon_button(app, "undo", "azsheets-undo", Action::Undo, false),
-                            icon_button(app, "redo", "azsheets-redo", Action::Redo, false),
-                        ]),
                     ]),
                 ],
             ),
@@ -2743,6 +2743,14 @@ fn ribbon(s: &AppState, app: &RefAny, strip: &shell::Strip) -> Dom {
                     ]),
                     large(app, "search", "azsheets-find", Action::Find),
                 ],
+            ),
+            // the last ones, as in the other document apps
+            group(
+                "azsheets-steps",
+                vec![column(vec![
+                    icon_button(app, "undo", "azsheets-undo", Action::Undo, false),
+                    icon_button(app, "redo", "azsheets-redo", Action::Redo, false),
+                ])],
             ),
         ],
     );
@@ -3144,7 +3152,7 @@ fn message_bar(s: &AppState, app: &RefAny) -> Dom {
         spoken.push_str(&s.message);
     }
     // a live region: a screen reader hears that a calculation or a save runs, and every message, as the bar shows it
-    StatusBar::create(segments).dom().with_accessibility_info(AccessibilityInfo {
+    azul_appkit::notice::strip(segments).with_accessibility_info(AccessibilityInfo {
         is_live_region: true,
         ..AccessibilityInfo::named(AzString::from(spoken), AccessibilityRole::StatusBar)
     })
@@ -3299,131 +3307,80 @@ static BACKSTAGE_ICONS: [&str; 9] = ["info", "note_add", "folder_open", "save", 
 
 /// One page of the File pages: its content under the list (desktop) or under its heading (phone).
 fn backstage_page(s: &AppState, app: &RefAny, name: &str) -> Dom {
-    // A key said, plain words as they are.
-    let line = |text: &str| Dom::create_p_with_text(label(text)).with_css("font-size: 13px; margin: 4px 0px;");
-    let button = |name: &str, action: Action| {
-        Button::create(label(name))
-            .with_on_click(
-                RefAny::new(ActionRef {
-                    app: app.clone(),
-                    action,
-                }),
-                on_action as ButtonOnClickCallbackType,
-            )
-            .dom()
-            .with_css("flex-grow: 0; margin: 4px 0px; width: 220px;")
-    };
-    let mut pane = Dom::create_div().with_id(ids::backstage_page(name)).with_css("display: flex; flex-direction: column; flex-grow: 1;");
-    match name {
+    let button = |name: &str, main: bool, action: Action| file_pages::button(name, main, action_ref(app, action), on_action as ButtonOnClickCallbackType);
+    let of_app = |name: &str, main: bool, run: ButtonOnClickCallbackType| file_pages::button(name, main, app.clone(), run);
+    let saved = || line(if s.doc.dirty { file_pages::CHANGED_KEY } else { file_pages::SAVED_KEY });
+    // the file the workbook was opened from is written as well: the person has to know
+    let origin = || s.doc.origin.as_ref().map(|path| line(&t_args("azsheets-save-origin", &[("path", Arg::from(path.as_str()))])));
+    let parts = match name {
         "Info" => {
-            pane.add_child(line(&t_args("azsheets-info-workbook", &[("title", Arg::from(&s.doc.title))])));
-            pane.add_child(line(&t_args("azsheets-info-file", &[("file", Arg::from(format!("sheets/{}.xlsx", s.doc.id)))])));
-            pane.add_child(line(&t_args("azsheets-info-folder", &[("folder", Arg::from(s.data_root.display().to_string()))])));
-            pane.add_child(line(&t_args("azsheets-info-sheets", &[("count", Arg::from(s.cache.snapshot.sheets.len()))])));
-            pane.add_child(line(if s.doc.dirty { "azsheets-info-changed" } else { "azsheets-info-saved" }));
+            let count = s.cache.snapshot.sheets.len();
+            let mut parts = vec![file_pages::title(&s.doc.title), line(&t_args("azsheets-info-sheets", &[("count", Arg::from(count))])), saved()];
+            parts.extend(origin());
+            parts.push(actions(vec![button("azsheets-save", true, Action::Save)]));
+            parts
         }
-        "New" => {
-            pane.add_child(
-                Button::create(label("azsheets-blank-workbook"))
-                    .with_on_click(app.clone(), on_new_blank as ButtonOnClickCallbackType)
-                    .dom()
-                    .with_id(ids::NEW_BLANK)
-                    .with_css("flex-grow: 0; margin: 4px 0px; width: 220px;"),
-            );
-            pane.add_child(
-                Button::create(label("azsheets-sample-workbook"))
-                    .with_on_click(app.clone(), on_new_sample as ButtonOnClickCallbackType)
-                    .dom()
-                    .with_id(ids::NEW_SAMPLE)
-                    .with_css("flex-grow: 0; margin: 4px 0px; width: 220px;"),
-            );
-        }
+        "New" => vec![actions(vec![
+            of_app("azsheets-blank-workbook", true, on_new_blank).with_id(ids::NEW_BLANK),
+            of_app("azsheets-sample-workbook", false, on_new_sample).with_id(ids::NEW_SAMPLE),
+        ])],
         "Open" => {
-            pane.add_child(
-                Button::create(label("azsheets-browse"))
-                    .with_on_click(app.clone(), on_browse as ButtonOnClickCallbackType)
-                    .dom()
-                    .with_css("flex-grow: 0; margin: 4px 0px 12px 0px; width: 260px;"),
-            );
+            let mut parts = vec![actions(vec![of_app(file_pages::OPEN_FILE_KEY, true, on_browse)])];
             if s.workbooks.is_empty() {
-                pane.add_child(line("azsheets-no-workbooks"));
+                parts.push(line("azsheets-no-workbooks"));
+            } else {
+                let row = |(index, (id, sidecar)): (usize, &(String, Sidecar))| {
+                    let title = if sidecar.title.is_empty() { id.as_str() } else { sidecar.title.as_str() };
+                    FileRow::create("table_chart", title, RefAny::new(OpenRef { app: app.clone(), index }), on_open_entry as ButtonOnClickCallbackType)
+                        .with_id(ids::open_row(index))
+                };
+                parts.push(file_pages::rows(s.workbooks.iter().enumerate().map(row).collect()));
             }
-            for (i, (id, sidecar)) in s.workbooks.iter().enumerate() {
-                let title = if sidecar.title.is_empty() { id.as_str() } else { sidecar.title.as_str() };
-                pane.add_child(
-                    Button::with_type(AzString::from(title), azul::widgets::ButtonType::Link)
-                        .with_on_click(
-                            RefAny::new(OpenRef {
-                                app: app.clone(),
-                                index: i,
-                            }),
-                            on_open_entry as ButtonOnClickCallbackType,
-                        )
-                        .dom()
-                        .with_id(ids::open_row(i)),
-                );
-            }
+            parts
         }
         "Save" => {
-            pane.add_child(line(&t_args(
-                "azsheets-save-pane",
-                &[("title", Arg::from(&s.doc.title)), ("file", Arg::from(format!("sheets/{}.xlsx", s.doc.id)))],
-            )));
-            if let Some(origin) = &s.doc.origin {
-                pane.add_child(line(&t_args("azsheets-save-origin", &[("path", Arg::from(origin.as_str()))])));
-            }
-            pane.add_child(button("azsheets-save", Action::Save));
+            let mut parts = vec![saved()];
+            parts.extend(origin());
+            parts.push(actions(vec![button("azsheets-save", true, Action::Save)]));
+            parts
         }
-        "Save As" => {
-            pane.add_child(line("azsheets-save-as-pane"));
-            pane.add_child(
-                Button::create(label("azsheets-save-copy"))
-                    .with_on_click(app.clone(), on_save_as as ButtonOnClickCallbackType)
-                    .dom()
-                    .with_css("flex-grow: 0; margin: 4px 0px; width: 220px;"),
-            );
-            pane.add_child(button("azsheets-save-copy-file", Action::SaveCopyFile));
-        }
+        "Save As" => vec![actions(vec![
+            button("azsheets-save-copy-file", true, Action::SaveCopyFile),
+            of_app("azsheets-save-copy", false, on_save_as),
+        ])],
         "Export" => {
-            pane.add_child(line("azsheets-export-pane"));
-            pane.add_child(button("azsheets-export-csv", Action::ExportCsv));
-            pane.add_child(button("azsheets-export-pdf", Action::ExportPdf));
+            let row = |icon: &str, title: &str, action: Action| FileRow::create(icon, title, action_ref(app, action), on_action as ButtonOnClickCallbackType);
+            vec![
+                line("azsheets-export-pane"),
+                file_pages::rows(vec![
+                    row("table_rows", "azsheets-format-csv", Action::ExportCsv),
+                    row("picture_as_pdf", "azsheets-format-pdf", Action::ExportPdf),
+                ]),
+            ]
         }
-        "Close" => {
-            pane.add_child(line("azsheets-close-pane"));
-            pane.add_child(
-                Button::create(label("azsheets-close-workbook"))
-                    .with_on_click(app.clone(), on_close_workbook as ButtonOnClickCallbackType)
-                    .dom()
-                    .with_css("flex-grow: 0; margin: 4px 0px; width: 220px;"),
-            );
-        }
+        "Close" => vec![actions(vec![of_app("azsheets-close-workbook", true, on_close_workbook)])],
         "Options" => match s.kit.as_ref().filter(|&k| kit::settings_open(k)) {
             // the kit's settings page, built only where it shows (it reads the kit's snapshot of the settings)
-            Some(kit_ref) => pane.add_child(kit::settings_page(kit_ref, Vec::new())),
-            None if s.kit.is_some() => pane.add_child(
-                Button::create(label(&backstage_word("Options")))
-                    .with_on_click(RefAny::new(NavRef { app: app.clone(), index: OPTIONS_PANE }), on_nav_row as ButtonOnClickCallbackType)
-                    .dom()
-                    .with_css("flex-grow: 0; margin: 4px 0px; width: 220px;"),
-            ),
-            None => pane.add_child(line("azsheets-no-settings")),
+            Some(kit_ref) => vec![kit::settings_page(kit_ref, Vec::new())],
+            None if s.kit.is_some() => {
+                let open = RefAny::new(NavRef { app: app.clone(), index: OPTIONS_PANE });
+                vec![actions(vec![file_pages::button(&backstage_word("Options"), true, open, on_nav_row as ButtonOnClickCallbackType)])]
+            }
+            None => vec![line("azsheets-no-settings")],
         },
         _ => {
             // The standard About box (DEDUP_OFFICE D12); OK goes back.
-            pane.add_child(
-                AboutDialog::create(AzString::from(ABOUT.name), AzString::from(ABOUT.version))
+            vec![AboutDialog::create(AzString::from(ABOUT.name), AzString::from(ABOUT.version))
                     .with_icon(AzString::from("grid_on"))
                     .with_description(AzString::from(azul_appkit::l10n::app_word(ABOUT.name, "about-summary", ABOUT.summary)))
                     .with_copyright(label("azsheets-copyright"))
                     .with_credit(AzString::from("IronCalc 0.9.1"), AzString::from("MIT OR Apache-2.0"))
                     .with_credit(AzString::from("azul"), AzString::from("MIT"))
                     .with_on_event(app.clone(), on_about_event as StandardDialogOnEventCallbackType)
-                    .dom(),
-            );
+                    .dom()]
         }
-    }
-    pane
+    };
+    file_pages::page(parts).with_id(ids::backstage_page(name))
 }
 
 extern "C" fn on_nav_row(mut data: RefAny, mut info: CallbackInfo) -> Update {

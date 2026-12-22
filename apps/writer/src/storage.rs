@@ -252,6 +252,10 @@ mod tests {
             assert_eq!(entries[0].title, "Report (from Laptop, 14:05)");
             assert_eq!(entries[0].words, 2);
         }
+        // as an older version of the program writes it back
+        let older = file_text("# Report\n\nWords\n", false, Some("14:05")).replace("<!--", "\\<!--");
+        let read = from_file_text(&older);
+        assert_eq!((read.own, read.markdown.contains('\\')), (Some("14:05"), false));
         let plain = "# Report\n\n<!-- own version: x --> in the text\n";
         assert_eq!(from_file_text(plain).own, None, "a line of the person's own text stays");
         assert_eq!(from_file_text(plain).markdown, plain);

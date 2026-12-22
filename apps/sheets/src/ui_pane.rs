@@ -13,6 +13,9 @@ use azul_appkit::l10n::label;
 
 use crate::{ids, ui_chart, AppState, Panel};
 
+/// Find and Replace opens this wide: the buttons of the dialog stand in rows of their own length, and the pane's usual width cut them.
+const FIND_WIDTH: f32 = 440.0;
+
 /// The pane for the panel that is asked for; `None` while none is.
 #[must_use]
 pub(crate) fn pane(s: &AppState, app: &RefAny) -> Option<Preview> {
@@ -21,7 +24,7 @@ pub(crate) fn pane(s: &AppState, app: &RefAny) -> Option<Preview> {
     let close = azul_appkit::drawer::close_button("azsheets-close", app.clone(), crate::on_panel_close as ButtonOnClickCallbackType, s.phone);
     let pane = Preview::create(Dom::create_div(), content)
         .with_dom_id(ids::PREVIEW)
-        .with_size(s.pane_size)
+        .with_size(if s.pane_size <= 0.0 && s.panel == Panel::Find && !s.phone { FIND_WIDTH } else { s.pane_size })
         .with_open(true)
         .with_on_event(app.clone(), on_preview as PreviewOnEventCallbackType);
     if s.panel != Panel::Chart {

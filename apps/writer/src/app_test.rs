@@ -291,4 +291,9 @@ fn two_versions_of_a_document_have_two_titles_until_the_person_names_one() {
     assert_eq!(st.own_mark("b"), Some(mark.as_str()));
     st.keep_unwritten("b", "# Budget\n");
     assert_eq!(st.doc_by_id("b").and_then(|d| d.own_mark().map(str::to_string)), Some(mark));
+    // another title tells the two apart: the mark goes, from the lists and from the file
+    let doc = st.open.iter_mut().find(|d| d.id == "b").expect("open");
+    let named = crate::model::retitled(doc.doc(), "Budget 2028").expect("another title");
+    doc.editor.doc = named;
+    assert_eq!((doc.shown_title().as_str(), doc.own_mark()), ("Budget 2028", None));
 }
