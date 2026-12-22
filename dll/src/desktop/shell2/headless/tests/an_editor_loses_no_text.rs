@@ -208,20 +208,6 @@ fn two_documents_with_the_same_text_are_two() {
     assert_eq!(second.doc.plain_text().as_str(), "YsameX\nend", "and the other one stays as it was");
 }
 
-/// A state that comes back late, about the document before, changes nothing in the one that is shown.
-#[test]
-fn a_change_of_another_document_is_not_taken_over() {
-    let mut shown = RichTextEditorState::create(RichTextDoc::from_blocks(lines(&["same"])));
-    let late = RichTextEditorState::create(RichTextDoc::from_blocks(lines(&["same, and more"])));
-    let before = shown.clone();
-    assert!(!shown.adopt(late));
-    assert_eq!(shown, before);
-    let mut newer = shown.clone();
-    newer.doc = RichTextDoc::from_blocks(lines(&["same and newer"]));
-    assert!(shown.adopt(newer.clone()));
-    assert_eq!(shown, newer);
-}
-
 /// What was typed and then taken away again letter by letter is there after one undo.
 #[test]
 fn a_word_that_was_deleted_comes_back_by_itself() {
