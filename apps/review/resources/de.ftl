@@ -568,7 +568,6 @@ azreview-category-session = Gemeinsames Review
 azreview-peers-when = Andere dürfen diesen Rechner finden und beitreten
 azreview-peers-name = Name dieses Rechners
 azreview-peers-note = Wer im lokalen Netz dasselbe Projekt reviewt, sieht den Namen dieses Rechners und Ihren Git-Namen. Einen Beitritt bestätigen beide Seiten.
-azreview-peers-status-off = Aus
 azreview-peers-status-starting = Wartet auf einen Ordner und das Netzwerk...
 azreview-peers-status-alone = An. Niemand ist beigetreten.
 azreview-peers-status-on = { $count ->

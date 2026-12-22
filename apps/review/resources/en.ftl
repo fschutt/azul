@@ -568,7 +568,6 @@ azreview-category-session = Review together
 azreview-peers-when = Others may find and join
 azreview-peers-name = This computer's name
 azreview-peers-note = Others on the local network who review the same project see this computer's name and your git name. Both sides confirm a join.
-azreview-peers-status-off = Off
 azreview-peers-status-starting = Waiting for a folder and the network...
 azreview-peers-status-alone = On. Nobody has joined.
 azreview-peers-status-on = { $count ->

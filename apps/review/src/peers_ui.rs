@@ -305,7 +305,7 @@ static SWITCH_LABELS: [&str; 2] = ["azreview-companion-off", "azreview-companion
 
 fn status_text(status: &Status) -> String {
     match status {
-        Status::Off => t("azreview-peers-status-off"),
+        Status::Off => String::new(),
         Status::Starting => t("azreview-peers-status-starting"),
         Status::On(0) => t("azreview-peers-status-alone"),
         Status::On(n) => t_args("azreview-peers-status-on", &[("count", Arg::from(*n))]),
@@ -336,14 +336,16 @@ pub fn settings_section(s: &AppState, app: &RefAny) -> kit::AppSection {
                     .with_on_focus_lost(app.clone(), on_name as TextInputOnFocusLostCallbackType)
                     .dom()
                     .with_id(ids::PEERS_NAME)
-                    .with_css("width: 220px;"),
-            ))
-            .with_child(
+                    .with_css("width: 220px; flex-grow: 0;"),
+            ));
+        if g.status() != Status::Off {
+            content.add_child(
                 Dom::create_span_with_text(status_text(&g.status()).as_str())
                     .with_id(ids::PEERS_STATUS)
                     .with_css("padding: 8px 0px 0px 0px; font-size: 11px; color: system:secondary-text;"),
-            )
-            .with_child(kit::note("azreview-peers-note"));
+            );
+        }
+        content.add_child(kit::note("azreview-peers-note"));
         for (i, known) in g.stored.known.iter().enumerate() {
             let kind = t(if known.group == TrustGroup::MyDevices { "azreview-peers-mine" } else { "azreview-peers-person" });
             let name = if known.name.is_empty() { t("azreview-peers-somebody") } else { known.name.clone() };
