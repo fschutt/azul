@@ -542,7 +542,8 @@ time it was issued.
 * `azproxy apply FILE` (on the server) checks each record: the signature, the proxy, the counter, the date (at most a
   day ahead) and its age (see below). A record that fails a check leaves the proxy as it was and keeps its counter, and the others go
   on. Exit status 0 when every record was applied or was applied before, 2 when one was refused.
-* A `page` record with state `removed` moves the folder of the site to `sites/.removed/HOST-TIME`. Nothing is deleted.
+* A `page` record with state `removed` moves the folder of the site to `sites/.removed/HOST-TIME`. Nothing is deleted
+  but the token of its DNS zone (`acme-dns.txt`): the proxy does that within seconds, or when it starts.
   The proxy stops serving the site within a second. A site that is not there is taken away already.
 * A `proxy` record writes the settings of `limits.txt`. They are read when the proxy starts again: over the built-in
   settings and the settings file, under the `--limit` flags of the person at the server. Each setting is checked the way a

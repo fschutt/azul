@@ -1106,7 +1106,7 @@ fn a_site_is_taken_away_only_after_the_answer_yes_and_the_folder_is_kept() {
     let failure = result.unwrap_err();
     assert_eq!((failure.exit, failure.code.as_str()), (2, "not-confirmed"));
     assert_eq!(asked.len(), 1, "it asks once");
-    assert!(asked[0].contains("a.example.org") && asked[0].contains("nothing is deleted"), "{asked:?}");
+    assert!(asked[0].contains("a.example.org") && asked[0].contains("only a token of its DNS zone is deleted"), "{asked:?}");
     assert_eq!(store.site_names(), ["a.example.org"], "nothing changed");
     assert!(!dir.path().join("home").join("issued").exists(), "nothing was signed");
     let (result, out, asked) = site_with(&env, &format!("remove a.example.org {root_flag}"), true);

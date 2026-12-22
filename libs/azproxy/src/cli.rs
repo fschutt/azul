@@ -2101,7 +2101,7 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
     let aims = aims_of("site remove", parsed, &home)?;
     if !parsed.has("yes") && parsed.value("out").is_none() {
         let labels: Vec<&str> = aims.iter().map(|aim| aim.label.as_str()).collect();
-        let question = format!("Take the site {host} away from {}? Its folder is kept in sites/.removed there; nothing is deleted.", labels.join(", "));
+        let question = format!("Take the site {host} away from {}? Its folder is kept in sites/.removed there; only a token of its DNS zone is deleted.", labels.join(", "));
         if !ask(&question) {
             return Err(Failure::new(exit::REFUSED, "not-confirmed", "nothing was changed: it was not confirmed. Run it again and answer y, or give --yes (needed when there is no terminal to ask on)"));
         }

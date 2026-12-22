@@ -75,7 +75,8 @@ fn holds_nothing(site: &Store) -> bool {
 /// Undoes what the proxy did at every start before the count of the connections had its own file: the proxy wrote
 /// `state/connections.txt` in its own folder, so a start saw a `state/` of the first version there and moved it into the site
 /// [`NO_HOST`]. This drops that count (the proxy writes it again in [`Store::connections_file`]), the `state/` that is empty
-/// then, and a site [`NO_HOST`] that [`holds_nothing`]. Runs before [`run`]; a second call finds nothing. Returns one line for each
+/// then, and a site [`NO_HOST`] that [`holds_nothing`]. It also deletes the tokens of sites that were removed while the proxy did not run
+/// ([`crate::acme_dns::forget_removed`]). Runs before [`run`]; a second call finds nothing. Returns one line for each
 /// thing it dropped.
 ///
 /// # Errors
@@ -99,6 +100,7 @@ pub fn heal(proxy: &Store) -> Result<Vec<String>, Failure> {
         fs::remove_dir_all(localhost.root()).map_err(|error| io(localhost.root(), &error))?;
         said.push(format!("dropped the site {NO_HOST}: an earlier start made it from the count of the connections, and it holds no site"));
     }
+    said.extend(crate::acme_dns::forget_removed(proxy, true));
     Ok(said)
 }
 

@@ -230,3 +230,29 @@ fn the_command_of_the_person_gets_its_words_and_its_variables() {
     assert_eq!(std::fs::read_to_string(said).unwrap(), "present wp.example.org v1 k 1\ncleanup wp.example.org v1 k 1\n");
 }
 
+#[test]
+fn the_token_of_a_removed_site_is_deleted_and_nothing_else_of_it() {
+    let dir = TempDir::new("azproxy-acme-dns");
+    let proxy = Store::new(dir.path().join("state"));
+    let live = proxy.ensure_site(HOST).unwrap();
+    cloudflare(TOKEN).save(&live).unwrap();
+    assert!(forget_removed(&proxy, true).is_empty(), "no site was removed");
+    let graveyard = proxy.sites_dir().join(".removed");
+    for name in ["a.test-1", "a.test-2", "b.test-3"] {
+        std::fs::create_dir_all(graveyard.join(name)).unwrap();
+        std::fs::write(graveyard.join(name).join("acme.txt"), "x").unwrap();
+    }
+    for name in ["a.test-1", "b.test-3"] {
+        std::fs::write(graveyard.join(name).join("acme-dns.txt"), "x").unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(live.root(), graveyard.join("link-4")).unwrap();
+    assert_eq!(forget_removed(&proxy, false).len(), 2);
+    assert!(!graveyard.join("a.test-1/acme-dns.txt").exists() && !graveyard.join("b.test-3/acme-dns.txt").exists());
+    assert!(["a.test-1", "a.test-2", "b.test-3"].iter().all(|name| graveyard.join(name).join("acme.txt").exists()));
+    assert!(file(&live).exists(), "a site that is served keeps its token, also when a link in the folder leads to it");
+    // One that cannot be deleted (a folder of that name) is said at the start and not at every pass.
+    std::fs::create_dir(graveyard.join("a.test-2/acme-dns.txt")).unwrap();
+    assert!(forget_removed(&proxy, false).is_empty());
+    assert!(forget_removed(&proxy, true)[0].contains("cannot be deleted"));
+}
