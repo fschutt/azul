@@ -96,7 +96,6 @@ impl AppIdentity {
         let mut config = with_shared_trust(config.with_app_id(self.id()));
         let icon = shows_its_own_icon() && self.register_icon(&mut config);
         let mut app = App::create(data, config);
-        azlin_contain::window_created();
         if icon {
             app.set_app_icon(ICON);
         }
