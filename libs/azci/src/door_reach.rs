@@ -117,22 +117,33 @@ pub struct Reach {
     shut: bool,
     /// The run brings its pages somewhere itself (`ci_pages.rs`).
     pages: bool,
+    /// The engine has a network inside of a job (`services.rs`).
+    services: bool,
 }
 
 impl Reach {
     /// What azci.json opens, as far as the owner of this machine approved it.
     pub fn new(rules: Rules) -> Reach {
-        Reach { rules, shut: false, pages: false }
+        Reach { rules, shut: false, pages: false, services: false }
     }
 
     /// Of a machine whose jobs have no door: every command that goes out is one too many.
     pub fn none() -> Reach {
-        Reach { rules: Rules::default(), shut: true, pages: false }
+        Reach { rules: Rules::default(), shut: true, pages: false, services: false }
     }
 
     pub fn with_pages(mut self, pages: bool) -> Reach {
         self.pages = pages;
         self
+    }
+
+    pub fn with_services(mut self, services: bool) -> Reach {
+        self.services = services;
+        self
+    }
+
+    pub fn has_services(&self) -> bool {
+        self.services
     }
 
     /// Whether the run deploys pages itself: then nothing of `actions/deploy-pages` runs.

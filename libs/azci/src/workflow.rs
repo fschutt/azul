@@ -237,7 +237,7 @@ pub struct Job {
     pub container: bool,
     /// The image of the container with its flags, as `docker run` takes them.
     pub image: Option<Image>,
-    pub services: bool,
+    pub services: Vec<crate::services::Service>,
     pub env: BTreeMap<String, String>,
     /// The `env` of the job and of the workflow whose value needs the run, as written.
     pub env_open: BTreeMap<String, String>,
@@ -730,6 +730,36 @@ impl Reader<'_> {
     }
 }
 
+/// `services:` of a job, with what is known filled in. A service without an image is left out, as at GitHub.
+fn services_of(yaml: Option<&Yaml>, context: &Context) -> Vec<crate::services::Service> {
+    let mut next = crate::services::first_port();
+    let mut out = Vec::new();
+    let odd = |why: &str| crate::services::Service { odd: Some(why.to_string()), ..Default::default() };
+    if yaml.is_some_and(|yaml| !yaml.is_mapping() && !yaml.is_null()) {
+        return vec![odd("its services: are known when GitHub runs the job")];
+    }
+    for (key, one) in yaml.and_then(Yaml::as_mapping).into_iter().flatten().take(MOST_ENV) {
+        let is_name = |key: &&str| key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+        let Some(key) = key.as_str().filter(is_name) else {
+            out.push(odd("a service has a name of letters, digits, - and _"));
+            continue;
+        };
+        let Some(Image { name, .. }) = image_of(one, context) else { continue };
+        let fill = |yaml: &Yaml| text_of(yaml).map(|text| expr::fill(&text, context));
+        let env = get(one, "env").and_then(Yaml::as_mapping).into_iter().flatten().take(MOST_ENV);
+        let texts: Vec<String> = get(one, "ports").and_then(Yaml::as_sequence).into_iter().flatten().take(MOST_ENV).filter_map(fill).collect();
+        out.push(crate::services::Service {
+            key: key.to_string(),
+            image: name,
+            env: env.filter_map(|(name, value)| Some((name.as_str()?.to_string(), fill(value)?))).collect(),
+            ports: crate::services::Service::ports_of(&texts, &mut next),
+            options: get(one, "options").and_then(fill).unwrap_or_default(),
+            odd: None,
+        });
+    }
+    out
+}
+
 /// The container of a job.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Image {
@@ -1099,6 +1129,8 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
             if let Some(arch) = platform.runner_arch() {
                 context.set("runner.arch", Value::Text(arch.to_string()));
             }
+            let services = services_of(get(job, "services"), &context);
+            services.iter().for_each(|service| service.put(&mut context));
             let job_env_yaml = get(job, "env");
             let job_env = env_of(job_env_yaml, &context);
             let job_env_open = env_open_of(job_env_yaml, &context);
@@ -1173,7 +1205,7 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
                 reusable: get(job, "uses").and_then(text_of),
                 container: image.is_some(),
                 image,
-                services: get(job, "services").is_some(),
+                services,
                 env,
                 env_open,
                 outputs,

@@ -10,7 +10,7 @@
 //! A step that holds the value of a secret has no door and no network at all.
 
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::{self, BufReader, Read, Write},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     sync::{
@@ -181,6 +181,9 @@ struct Shared {
     steps: Mutex<HashMap<String, Arc<Step>>>,
     open: AtomicUsize,
     ended: AtomicBool,
+    /// The services of a job in a container by their names, each with the folder of its ports.
+    services: Mutex<BTreeMap<String, std::path::PathBuf>>,
+    has_services: AtomicBool,
 }
 
 pub struct Door {
@@ -206,7 +209,7 @@ impl Door {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|e| format!("the door of the job: {e}"))?;
         let address = listener.local_addr().map_err(|e| format!("the door of the job: {e}"))?;
         let ca = RunCa::new(name, azlin_tls::unix_now(), seconds)?;
-        let shared = Arc::new(Shared { setup, ca, steps: Mutex::default(), open: AtomicUsize::new(0), ended: AtomicBool::new(false) });
+        let shared = Arc::new(Shared { setup, ca, steps: Mutex::default(), open: AtomicUsize::new(0), ended: AtomicBool::new(false), services: Mutex::default(), has_services: AtomicBool::new(false) });
         let inside = shared.clone();
         thread::Builder::new().name("door".to_string()).spawn(move || listen(&listener, &inside)).map_err(|e| format!("the door of the job: {e}"))?;
         Ok(Door { shared, address })
@@ -214,6 +217,12 @@ impl Door {
 
     pub fn address(&self) -> SocketAddr {
         self.address
+    }
+
+    /// The services that the steps reach by name.
+    pub fn serves(&self, services: BTreeMap<String, std::path::PathBuf>) {
+        self.shared.has_services.store(!services.is_empty(), Ordering::Release);
+        *self.shared.services.lock().unwrap_or_else(PoisonError::into_inner) = services;
     }
 
     /// The certificate that the programs of the guest have to trust.
@@ -270,7 +279,7 @@ fn listen(listener: &TcpListener, shared: &Arc<Shared>) {
             thread::sleep(Duration::from_millis(50));
             continue;
         };
-        if shared.open.load(Ordering::Acquire) >= if shared.setup.straight { MOST_STRAIGHT } else { MOST_CONNECTIONS } {
+        if shared.open.load(Ordering::Acquire) >= if shared.setup.straight || shared.has_services.load(Ordering::Acquire) { MOST_STRAIGHT } else { MOST_CONNECTIONS } {
             continue;
         }
         let inside = shared.clone();
@@ -356,6 +365,10 @@ fn serve(shared: &Shared, step: &Arc<Step>, head: &Head, stream: TcpStream, writ
         return refuse_greeting(writer, 403, "azci stopped this");
     }
     let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let service = shared.services.lock().unwrap_or_else(PoisonError::into_inner).get(bare).cloned();
+    if let Some(folder) = service {
+        return to_a_service(&folder, port, &stream, writer);
+    }
     if shared.setup.straight && !(port == 443 && ANSWERED.contains(&bare)) {
         if !shared.setup.rules.opens(bare) {
             visit.refused(bare, "CONNECT", "", NOT_OPEN);
@@ -463,6 +476,34 @@ fn straight_on(shared: &Shared, host: &str, port: u16, near: &TcpStream, writer:
             carry(&far, near);
         }
     });
+}
+
+/// Takes a connection to a service of the job, whose ports are Unix sockets in its folder.
+#[cfg(unix)]
+fn to_a_service(folder: &std::path::Path, port: u16, near: &TcpStream, writer: &mut TcpStream) {
+    use std::os::unix::net::UnixStream;
+    let Some(far) = [port.to_string(), format!("{port}.6")].iter().find_map(|name| UnixStream::connect(folder.join(name)).ok()) else {
+        return refuse_greeting(writer, 502, "azci: the service does not listen on this port");
+    };
+    let _ = (near.set_read_timeout(None), near.set_write_timeout(None));
+    if writer.write_all(b"HTTP/1.1 200 OK\r\n\r\n").is_err() {
+        return;
+    }
+    thread::scope(|scope| {
+        let there = thread::Builder::new().name("door-service".to_string()).stack_size(1 << 18).spawn_scoped(scope, || {
+            let _ = io::copy(&mut &*near, &mut &far);
+            let _ = far.shutdown(std::net::Shutdown::Write);
+        });
+        if there.is_ok() {
+            let _ = io::copy(&mut &far, &mut &*near);
+            let _ = near.shutdown(std::net::Shutdown::Write);
+        }
+    });
+}
+
+#[cfg(not(unix))]
+fn to_a_service(_: &std::path::Path, _: u16, _: &TcpStream, writer: &mut TcpStream) {
+    refuse_greeting(writer, 502, "azci: this system has no services");
 }
 
 /// One connection of a step.

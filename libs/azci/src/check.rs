@@ -1383,8 +1383,14 @@ impl Checker<'_> {
                 Err(why) => self.add(&site, Need::Runner, "container", Verdict::Missing, why),
             }
         }
-        if job.services {
-            self.add(&site, Need::Runner, "services", Verdict::Missing, "unsupported: docker".to_string());
+        match crate::services::tools(&job.services) {
+            Ok(_) if job.services.is_empty() => {}
+            Ok(_) if !self.reach.has_services() => self.add(&site, Need::Runner, "services", Verdict::Missing, crate::services::NO_NETWORK.to_string()),
+            Ok(tools) => tools.iter().for_each(|tool| {
+                let (verdict, note) = self.tool(tool);
+                self.add(&site, Need::Runner, "services", verdict, note);
+            }),
+            Err(why) => self.add(&site, Need::Runner, "services", Verdict::Missing, why),
         }
         self.artifacts = job.steps.iter().any(|s| matches!(&s.what, What::Uses { action, .. } if action.contains("download-artifact")));
         self.scope = Scope::of_in(workflow, job);
@@ -2213,7 +2219,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
                         notes.push(line);
                     }
                 }
-                if doors { Reach::new(opened.rules) } else { Reach::none() }
+                if doors { Reach::new(opened.rules).with_services(crate::door_guest::machine_has(store, "net-loopback", false)) } else { Reach::none() }
             }
             _ => Reach::none(),
         };

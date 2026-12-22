@@ -767,6 +767,11 @@ fn end_job(job: &Job, before: Option<crate::speculate::Tree>, mut state: State, 
         }
     }
     job.mark_log();
+    // a server that ends with the job it was for has done its work
+    if state.status == Status::Cancelled && job.is_for_another() {
+        state.status = Status::Passed;
+        let _ = fs::remove_dir_all(job.work());
+    }
     let failed = state.status != Status::Passed;
     // a log that is shortened is shortened before the state says the job has ended; the copy goes after it
     stream.finish(job, failed, || {

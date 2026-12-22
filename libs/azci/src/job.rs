@@ -476,6 +476,9 @@ pub struct Job {
     pub dir: PathBuf,
 }
 
+/// In the folder of a job that is for another one: the lock that the other one holds.
+static OWNER: &str = "owner";
+
 impl Job {
     /// Which of two jobs is older: when it was queued, in milliseconds, then when its folder was made, in nanoseconds.
     pub fn order_key(&self) -> (u64, u128) {
@@ -647,7 +650,23 @@ impl Job {
     }
 
     pub fn cancel_requested(&self) -> bool {
-        self.dir.join("cancel").exists()
+        self.dir.join("cancel").exists() || self.has_lost_its_owner()
+    }
+
+    /// The job is for somebody who holds the lock at `lock`, and ends when nobody holds it any more.
+    pub fn ends_with(&self, lock: &Path) -> io::Result<()> {
+        crate::private::write(&self.dir.join(OWNER), lock.as_os_str().as_encoded_bytes())
+    }
+
+    pub fn is_for_another(&self) -> bool {
+        self.dir.join(OWNER).is_file()
+    }
+
+    fn has_lost_its_owner(&self) -> bool {
+        let Ok(lock) = crate::fsio::read_text_capped(&self.dir.join(OWNER), 4096) else { return false };
+        let lock = Path::new(&lock);
+        // the lock file goes with the folder of its owner
+        !lock.is_file() || matches!(crate::fsio::lock_file(lock), Ok(Some(_)))
     }
 
     /// The files of the work folder, by path. Symbolic links are left out.

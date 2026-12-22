@@ -175,6 +175,11 @@ impl Workspace {
     }
 }
 
+/// The last lines of a log as one text.
+pub fn last_lines(log: &Path) -> String {
+    tail_of(log).join("\n")
+}
+
 #[cfg(test)]
 #[path = "stepwise_test.rs"]
 mod tests;

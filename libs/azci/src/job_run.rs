@@ -712,8 +712,9 @@ impl Exec for GuestExec<'_> {
         let closed = self.keeper.as_ref().is_some_and(|keeper| keeper.has_a_door() || keeper.vault.is_sealed(&self.named));
         self.workspace.hosts = if closed { Vec::new() } else { grant.hosts };
         let run = self.workspace.run_step_limited(self.store, command, &self.like, limit_s);
-        if let (Some(keeper), Some(pass)) = (&self.keeper, &pass) {
-            self.said = keeper.end(pass);
+        if let Some(keeper) = &self.keeper {
+            self.said = pass.as_ref().map(|pass| keeper.end(pass)).unwrap_or_default();
+            self.said.notes.extend(keeper.told_of_the_loopback(&self.named));
         }
         let mut run = run?;
         drop(weave);
@@ -2755,8 +2756,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     if let Some(why) = own_at.as_ref().and_then(|_| own_lane::unmet(job)) {
         return Err(format!("the job {}: {why}", job.id));
     }
-    if job.services && !native {
-        return Err(format!("the job {} has services:, which azci does not start yet: its steps would run without them", job.id));
+    if !native {
+        crate::services::tools(&job.services).map_err(|why| format!("the job {}: {why}", job.id))?;
     }
     let set = crate::workaround_cmd::load(Some(store))?;
     let facts = workaround::Facts::new(Some(root.clone()));
@@ -2829,11 +2830,38 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         if let Some(file) = std::env::var_os("AZCI_CI_CODE_FILE") {
             let _ = fs::write(file, workspace.job.code.to_string());
         }
+        let engine = crate::engine::select_from_env(like.engine, runner::announced(store)?, store)?;
+        let mut join = |keeper: &mut crate::door_guest::Keeper| -> Result<(crate::services::Running, crate::services::Loopback), String> {
+            // the programs of a step reach each other on localhost, and the services
+            let loopback = crate::services::Loopback::new()?;
+            let running = crate::services::start(store, &like, &job.services, job.container, &loopback, &mut |label| keeper.for_a_service(label), &|text| crate::ci_log::line(&workspace.job, text))?;
+            let names = if job.container { crate::services::by_name(&job.services, &loopback) } else { Default::default() };
+            keeper.join(loopback.of_the_job(), names, !job.services.is_empty());
+            // in this order: the servers end, and then their network goes
+            Ok((running, loopback))
+        };
+        let joined = match keeper.as_mut().filter(|keeper| keeper.has_a_door() && crate::door_guest::engine_has_loopback(&*engine)) {
+            Some(keeper) => join(keeper).map(Some),
+            None if job.services.is_empty() => Ok(None),
+            None => Err(format!("it has services:, and {}", crate::services::NO_NETWORK)),
+        };
+        let services = match joined {
+            Ok(services) => services,
+            Err(why) if job.services.is_empty() => {
+                eprintln!("AzCI: the programs of a step do not reach each other on localhost: {why}");
+                None
+            }
+            Err(why) => {
+                workspace.finish(false);
+                return Err(format!("the job {}: {why}", job.id));
+            }
+        };
         let mut exec = GuestExec { store, workspace, like, secrets, last: None, grant: action_js::Grant::default(), keeper, named: std::collections::BTreeSet::new(), said: crate::door::Said::default() };
         options.seed_out = Some(store.root.join("seed-out"));
         let report = run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?;
         // a job that did not run completely did not pass, for `azci wait CODE` too
         exec.workspace.finish(report.exit_code() == 0);
+        drop(services);
         counting.measured(crate::stats::usage(store, &exec.workspace.job));
         report
     };

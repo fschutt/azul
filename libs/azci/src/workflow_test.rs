@@ -314,7 +314,7 @@ fn a_reusable_workflow_and_a_container_are_noted() {
     assert_eq!(job(&workflow, "r").reusable.as_deref(), Some("./.github/workflows/demos.yml"));
     assert!(job(&workflow, "r").steps.is_empty());
     assert!(job(&workflow, "c").container);
-    assert!(job(&workflow, "c").services);
+    assert_eq!(job(&workflow, "c").services.len(), 1);
 }
 
 #[test]
