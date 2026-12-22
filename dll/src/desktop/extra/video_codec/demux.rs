@@ -7,6 +7,7 @@
 
 use std::io::{Cursor, Read, Seek};
 
+use azul_core::image_turn::Turn;
 use mp4::{MediaType, Mp4Reader};
 
 // Shared AVCC -> Annex-B conversion used by both this demuxer and the VideoToolbox encoder.
@@ -40,6 +41,8 @@ pub(crate) enum ChunkError {
 pub(crate) struct H264Index {
     pub width: u32,
     pub height: u32,
+    /// What puts a decoded picture upright: the track's matrix (`tkhd`).
+    pub turn: Turn,
     pub fps: f32,
     pub sps: Vec<u8>,
     pub pps: Vec<u8>,
@@ -111,10 +114,14 @@ impl H264Index {
                 track.frame_rate() as f32,
                 !track.trafs.is_empty(),
                 table,
+                {
+                    let m = &track.trak.tkhd.matrix;
+                    Turn::of_matrix(m.a, m.b, m.c, m.d)
+                },
             ));
             break;
         }
-        let (track_id, width, height, sps, pps, sample_count, timescale, fps, fragmented, table) =
+        let (track_id, width, height, sps, pps, sample_count, timescale, fps, fragmented, table, turn) =
             found.ok_or_else(|| String::from("no H.264/AVC video track in MP4"))?;
         if sps.is_empty() || pps.is_empty() {
             return Err(String::from("H.264 track has no SPS/PPS in its avcC box"));
@@ -147,6 +154,7 @@ impl H264Index {
             return Ok(H264Index {
                 width,
                 height,
+                turn,
                 fps,
                 sps,
                 pps,
@@ -159,6 +167,7 @@ impl H264Index {
         Ok(H264Index {
             width,
             height,
+            turn,
             fps,
             sps,
             pps,
@@ -344,6 +353,8 @@ pub struct DemuxedH264 {
     pub width: u32,
     /// Coded picture height in pixels.
     pub height: u32,
+    /// What puts a decoded picture upright: the track's matrix (`tkhd`).
+    pub turn: Turn,
     /// Nominal frame rate (fps), best-effort from the track.
     pub fps: f32,
     /// Sequence parameter set (raw NAL bytes, no start code).
@@ -384,10 +395,14 @@ pub fn demux_mp4_h264(mp4_bytes: &[u8]) -> Result<DemuxedH264, String> {
             track.sample_count(),
             track.timescale(),
             track.frame_rate() as f32,
+            {
+                    let m = &track.trak.tkhd.matrix;
+                    Turn::of_matrix(m.a, m.b, m.c, m.d)
+                },
         ));
         break;
     }
-    let (track_id, width, height, sps, pps, sample_count, timescale, fps) =
+    let (track_id, width, height, sps, pps, sample_count, timescale, fps, turn) =
         found.ok_or_else(|| String::from("no H.264/AVC video track in MP4"))?;
     if sps.is_empty() || pps.is_empty() {
         return Err(String::from("H.264 track has no SPS/PPS in its avcC box"));
@@ -422,6 +437,7 @@ pub fn demux_mp4_h264(mp4_bytes: &[u8]) -> Result<DemuxedH264, String> {
     Ok(DemuxedH264 {
         width,
         height,
+        turn,
         fps,
         sps,
         pps,
@@ -452,6 +468,43 @@ mod demux_tests {
                 0, 0, 0, 1, 0xDD, 0xEE, // second NAL
             ]
         );
+    }
+
+    /// A film whose track asks for a quarter turn is indexed and demuxed with it.
+    #[test]
+    fn a_film_made_upright_on_a_phone_names_its_quarter_turn() {
+        let mut file = twelve_frames();
+        let source = |file: &[u8]| {
+            let bytes: Arc<dyn ByteSource> =
+                Arc::new(crate::desktop::extra::byte_source::MemorySource::new(file.to_vec()));
+            H264Index::read(SourceReader::new(bytes, Wait::Yes), file.len() as u64).expect("indexed")
+        };
+        assert_eq!(source(&file).turn, Turn::default(), "the muxer's own films are not turned");
+        // The matrix of the only track header (version 0: 40 bytes after the box's version).
+        let tkhd = file.windows(4).position(|w| w == b"tkhd").expect("a track header");
+        let at = tkhd + 4 + if file[tkhd + 4] == 1 { 52 } else { 40 };
+        assert_eq!(file[at..at + 4], [0, 1, 0, 0], "the matrix starts with 1.0");
+        file[at..at + 4].fill(0);
+        file[at + 4..at + 8].copy_from_slice(&[0, 1, 0, 0]);
+        file[at + 12..at + 16].copy_from_slice(&[0xff, 0xff, 0, 0]);
+        file[at + 16..at + 20].fill(0);
+        let index = source(&file);
+        let quarter = Turn {
+            quarters: 1,
+            mirror: false,
+        };
+        assert_eq!((index.width, index.height, index.turn), (320, 180, quarter));
+        assert_eq!(demux_mp4_h264(&file).expect("demuxed").turn, quarter);
+        // Flipped left to right: [-1 0; 0 1]. The film stands, it is not upside down.
+        file[at..at + 4].copy_from_slice(&[0xff, 0xff, 0, 0]);
+        file[at + 4..at + 8].fill(0);
+        file[at + 12..at + 16].fill(0);
+        file[at + 16..at + 20].copy_from_slice(&[0, 1, 0, 0]);
+        let flipped = Turn {
+            quarters: 0,
+            mirror: true,
+        };
+        assert_eq!(source(&file).turn, flipped);
     }
 
     /// Verifies `ctts` composition offsets adjust presentation time relative to decode time for B-frames.

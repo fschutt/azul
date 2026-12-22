@@ -189191,7 +189191,7 @@
                             },
                             "decode_image_bytes_any": {
                                 "doc": [
-                                    "Synchronously decodes a `RawImage` from `bytes` by inspecting its file header (for asynchronous hardware-accelerated decoding on web, prefer `decode_image_bytes`)."
+                                    "Synchronously decodes a `RawImage` from `bytes` by inspecting its file header, upright as its EXIF orientation says (for asynchronous hardware-accelerated decoding on web, prefer `decode_image_bytes`)."
                                 ],
                                 "priority": 90.0,
                                 "fn_args": [
@@ -283498,6 +283498,25 @@
                                 },
                                 "fn_body": "object.height()"
                             },
+                            "rotation": {
+                                "doc": [
+                                    "The clockwise turn that puts a decoded frame upright: 0, 90, 180 or 270 degrees (a phone",
+                                    "held upright films with its sensor lying). At 90 and 270 the upright picture is `height`",
+                                    "wide and `width` high. A film that is also mirrored names its turn only."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "u32",
+                                    "doc": [
+                                        "Computed `u32` result (for example `0` or `90`)."
+                                    ]
+                                },
+                                "fn_body": "object.rotation()"
+                            },
                             "fps": {
                                 "doc": [
                                     "Frames per second, from the presentation times."
@@ -289358,9 +289377,9 @@
                                         "Scheduled delivery timestamp in UTC milliseconds since the Unix epoch (`None` or timestamps",
                                         "under 1 second away deliver immediately).",
                                         "",
-                                        "- OS-scheduled even after exit on macOS/iOS (`UNTimeIntervalNotificationTrigger`) and",
-                                        "  Windows (scheduled toast, ~5-minute window); held in-process on Linux, Android, and",
-                                        "  Windows balloons.",
+                                        "- OS-scheduled even after exit on macOS/iOS (`UNTimeIntervalNotificationTrigger`),",
+                                        "  Windows (scheduled toast, ~5-minute window) and Android (`AlarmManager`); held",
+                                        "  in-process on Linux and Windows balloons.",
                                         "- Withdrawing the notification ID cancels delivery; repeating notifications must be",
                                         "  scheduled per occurrence."
                                     ]

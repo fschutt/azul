@@ -109,6 +109,8 @@ pub fn decode_mp4_h264_file(path: &str) -> Result<DecodedVideo, String> {
 /// Demux + decode an in-memory MP4.
 pub fn decode_mp4_h264_bytes(mp4: &[u8]) -> Result<DecodedVideo, String> {
     let demuxed = demux_mp4_h264(mp4)?;
+    // A film made on a phone held upright: its pictures are turned as they come out.
+    let upright = |frame| azul_core::image_turn::turned_frame(frame, demuxed.turn);
     // Decode synchronously on the calling thread rather than spawning a codec thread.
     let decoder = VideoDecoder::open_on_this_thread(false /* h264 */);
 
@@ -119,7 +121,7 @@ pub fn decode_mp4_h264_bytes(mp4: &[u8]) -> Result<DecodedVideo, String> {
         let _accepted = decoder.decode(U8Vec::from_vec(chunk.annexb.clone()));
         let mut f = decoder.next_frame();
         while let OptionVideoFrame::Some(frame) = f {
-            frames.push(frame);
+            frames.push(upright(frame));
             f = decoder.next_frame();
         }
         access_units_fed += 1;
@@ -127,13 +129,14 @@ pub fn decode_mp4_h264_bytes(mp4: &[u8]) -> Result<DecodedVideo, String> {
     // End of stream: flush frames held back for reordering.
     let mut f = decoder.flush();
     while let OptionVideoFrame::Some(frame) = f {
-        frames.push(frame);
+        frames.push(upright(frame));
         f = decoder.next_frame();
     }
 
+    let (width, height) = demuxed.turn.size(demuxed.width, demuxed.height);
     Ok(DecodedVideo {
-        width: demuxed.width,
-        height: demuxed.height,
+        width,
+        height,
         fps: demuxed.fps,
         frames: VideoFrameVec::from_vec(frames),
         access_units_fed,

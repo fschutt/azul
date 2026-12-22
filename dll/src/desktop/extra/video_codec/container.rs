@@ -155,6 +155,8 @@ pub(crate) fn keyframe_at_or_before(chunks: &[VideoChunk], index: usize) -> usiz
 struct DemuxerInner {
     width: u32,
     height: u32,
+    /// Degrees clockwise: 0, 90, 180 or 270.
+    rotation: u32,
     fps: f32,
     duration_ms: f64,
     chunks: Vec<VideoChunk>,
@@ -167,6 +169,7 @@ impl DemuxerInner {
         Self {
             width: 0,
             height: 0,
+            rotation: 0,
             fps: 0.0,
             duration_ms: 0.0,
             chunks: Vec::new(),
@@ -206,6 +209,7 @@ impl DemuxerInner {
         Self {
             width: d.width,
             height: d.height,
+            rotation: u32::from(d.turn.quarters) * 90,
             fps,
             duration_ms,
             chunks,
@@ -325,6 +329,17 @@ impl Mp4Demuxer {
     /// Computed `u32` result (for example `0` or `1`).
     pub fn height(&self) -> u32 {
         self.inner().map_or(0, |i| i.height)
+    }
+
+    /// The clockwise turn that puts a decoded frame upright: 0, 90, 180 or 270 degrees (a phone
+    /// held upright films with its sensor lying). At 90 and 270 the upright picture is `height`
+    /// wide and `width` high. A film that is also mirrored names its turn only.
+    ///
+    /// # Returns
+    ///
+    /// Computed `u32` result (for example `0` or `90`).
+    pub fn rotation(&self) -> u32 {
+        self.inner().map_or(0, |i| i.rotation)
     }
 
     /// Frames per second, from the presentation times.

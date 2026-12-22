@@ -251,7 +251,7 @@ fn open_stream(
 fn decode_stream(mut init: RefAny, mut sender: ThreadSender, mut recv: ThreadReceiver) {
     use std::time::{Duration, Instant};
 
-    use azul_core::video::{OptionVideoFrame, VideoFrame};
+    use azul_core::video::OptionVideoFrame;
     use azul_css::{AzString, U8Vec};
     use azul_layout::widgets::video::{VideoDecodeInit, VideoTransport};
 
@@ -527,14 +527,7 @@ fn decode_stream(mut init: RefAny, mut sender: ThreadSender, mut recv: ThreadRec
                     // Scale to the pixels the picture covers in the widget's box, in its own
                     // aspect ratio, on THIS thread: the UI does no interpolation (the `<img>`
                     // shows it 1:1).
-                    let natural = (frame.width, frame.height);
-                    let target = requested
-                        .target_size
-                        .map(|bounds| video_fit::frame_pixels(natural, bounds));
-                    let frame: VideoFrame = match target {
-                        Some((tw, th)) if (tw, th) != natural => scale_frame_bilinear(frame, tw, th),
-                        _ => frame.clone(),
-                    };
+                    let frame = shown(frame, stream.index.turn, requested.target_size);
                     let sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::new(
                         WriteBackCallback::new(video_writeback),
                         RefAny::new(frame),
@@ -588,6 +581,32 @@ fn keyframe_at_or_before(
         .find(|&i| samples[i].is_keyframe && chunk_pts[i] <= target_s + frame_s * 0.5)
         .unwrap_or(0)
 }
+
+/// A decoded frame as the widget shows it: upright, as large as the picture is in the widget's box
+/// `bounds` (none yet: its own size).
+#[cfg(feature = "video-native")]
+fn shown(
+    frame: &azul_core::video::VideoFrame,
+    turn: azul_core::image_turn::Turn,
+    bounds: Option<(u32, u32)>,
+) -> azul_core::video::VideoFrame {
+    let lying = (frame.width, frame.height);
+    let target = bounds.map_or(lying, |bounds| {
+        let (w, h) = video_fit::frame_pixels(turn.size(lying.0, lying.1), bounds);
+        turn.size(w, h)
+    });
+    // Scaled as it lies: the smaller picture is the one that is turned.
+    let scaled = if target == lying {
+        frame.clone()
+    } else {
+        scale_frame_bilinear(frame, target.0, target.1)
+    };
+    azul_core::image_turn::turned_frame(scaled, turn)
+}
+
+#[cfg(all(test, feature = "video-native"))]
+#[path = "stream_shown_test.rs"]
+mod stream_shown_test;
 
 /// Resizes a decoded `VideoFrame` to `tw` x `th` on the decode thread via
 /// `image_scale::resample_frame`, preserving pixel format and area-averaging downscales.
