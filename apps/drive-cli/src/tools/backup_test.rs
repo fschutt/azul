@@ -705,7 +705,9 @@ fn the_last_good_backup_is_taken_and_not_the_damaged_copy() {
     assert_eq!(restored.code, 65, "{}", restored.stderr);
     assert!(restored.stderr.contains(&good) && restored.stderr.contains(&damaged), "{}", restored.stderr);
     assert!(!w.path("back.db").exists());
-    assert_eq!(w.run(&["restore", "db", "sqlite", &good, "--to", &to], b"").code, 0);
+    w.program("sqlite3", sqlite3(b"ok\n", pages));
+    let named = w.run(&["restore", "db", "sqlite", &good, "--to", &to], b"");
+    assert_eq!(named.code, 0, "{}", named.stderr);
     let by_name = w.run(&["backup", "verify", &damaged], b"");
     assert!(by_name.stderr.contains(&format!("backup verify {damaged}")), "{}", by_name.stderr);
 }
