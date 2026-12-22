@@ -8,13 +8,13 @@ use std::sync::{
 
 use crate::{
     crypto::{share::note_key, DriveKey, ObjectId as DataId},
-    encrypted::{EncryptedDrive, NameIndex},
+    encrypted::{EncryptedDrive, IndexProvider, NameIndex},
     meta::{
         gone_objects, keys,
         leaving::{keep, leaves, Found, Leaving, FILES_MAX, LIST},
         merge::keep_both,
         reclaim::{reclaim, DeleteLicence, Hold},
-        Change, MemoryBucket, MetaError, MetaIndex, MetaRepo, NotYet, ReclaimMode, ReclaimOptions,
+        Change, IndexProfile, Maintenance, MemoryBucket, MetaError, MetaIndex, MetaIndexProvider, MetaRepo, NotYet, ReclaimMode, ReclaimOptions,
         ReclaimReport, RepoOptions, RestoreSource, ServerClock, RETENTION,
     },
     restore::RestoreNotice,
@@ -643,7 +643,7 @@ fn a_program_that_only_marks_deletes_nothing_and_its_days_count() {
         lab.day(day);
         let report = reclaim(
             &mut lab.device("desktop"),
-            &ReclaimOptions::shadow(),
+            &ReclaimOptions::mark(),
             Err(Hold::Configured),
         )
         .unwrap();
@@ -654,6 +654,32 @@ fn a_program_that_only_marks_deletes_nothing_and_its_days_count() {
     assert_eq!((list.listed.len(), list.going.len()), (1, 0));
     assert_eq!(lab.rounds(121..=121), 1);
     assert!(!lab.there(&old));
+}
+
+/// What AzDrive and the command line run: the upkeep of a provider that marks writes down the state it saw.
+#[test]
+fn the_upkeep_of_a_provider_that_marks_counts_the_days() {
+    let bucket = MemoryBucket::new();
+    bucket.set_server_clock(crate::time::now_unix);
+    let shared: Arc<dyn Drive> = Arc::new(bucket.clone());
+    let key = DriveKey::generate().unwrap();
+    let provider = MetaIndexProvider::new(IndexProfile {
+        reclaim: ReclaimOptions::mark(),
+        ..IndexProfile::in_memory("Laptop")
+    });
+    let index = provider.open_index("d_1", Arc::clone(&shared), &key).unwrap();
+    let drive = EncryptedDrive::new(Arc::clone(&shared), key.clone(), index);
+    drive.put("a.txt", b"a file").unwrap();
+    let done = provider
+        .upkeep("d_1", shared, &key, &Maintenance::default())
+        .unwrap()
+        .expect("nobody else holds the lease");
+    let report = done.reclaim.expect("a round is due").unwrap();
+    assert_eq!((report.held, report.deleted), (Some(Hold::Configured), 0), "{}", report.line());
+    let Found::Here(list, _) = Leaving::find(&bucket, &key).unwrap() else {
+        panic!("a list of a newer program");
+    };
+    assert_eq!(list.seen.len(), 1, "{}", report.line());
 }
 
 /// An upload that no change named waits two weeks, and two weeks more when the drive is put back meanwhile.

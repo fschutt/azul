@@ -203,7 +203,7 @@ pub(super) fn index_provider(
             packing: true,
             restore,
             // As AzDrive's own profile: the days are counted and listed, and nothing is deleted yet.
-            reclaim: azul_storage::meta::ReclaimOptions::shadow(),
+            reclaim: azul_storage::meta::ReclaimOptions::mark(),
         },
     ))
 }

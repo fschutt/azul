@@ -1286,8 +1286,8 @@ impl MetaIndexProvider {
                     let standing = Standing { at: now, evidence };
                     // The switch is read when the run asks, after the minutes the analysis took.
                     let gate = gate_of_round(mode, &standing, bucket.as_ref(), now);
-                    if let (Err(hold), ReclaimMode::Delete) = (&gate, mode) {
-                        report.held = Some(*hold);
+                    if mode.keeps_the_list() {
+                        report.held = gate.as_ref().err().copied();
                     }
                     gate
                 })

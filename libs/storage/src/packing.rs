@@ -81,7 +81,7 @@ use crate::{
     limits::{Declared, Limit, LimitError},
     meta::reclaim::{
         ask_retired_delete, delete_reclaimable, drop_new_object_after, Deleted, Gate, History,
-        LiveObjects, ReclaimMode, Released,
+        LiveObjects, Released,
     },
     time::now_unix,
     BatchPut, ByteRange, Drive, DriveError, ObjectInfo,
@@ -1967,7 +1967,7 @@ impl<D: Drive> EncryptedDrive<D> {
         }
         let mut cleared = named.len();
         let Some(gate) = gate else {
-            if self.reclaim == ReclaimMode::Delete && !unnamed.is_empty() {
+            if self.reclaim.keeps_the_list() && !unnamed.is_empty() {
                 self.index.give_up(&unnamed)?;
                 for id in &unnamed {
                     self.packs.journal.end(id);

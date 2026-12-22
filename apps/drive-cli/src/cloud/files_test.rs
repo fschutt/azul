@@ -21,7 +21,7 @@ fn the_drives_pack_small_files_and_count_the_days_of_old_versions() {
     );
     assert_eq!(
         provider.reclaim_mode("d_1"),
-        azul_storage::meta::ReclaimMode::Shadow
+        azul_storage::meta::ReclaimMode::Mark
     );
     let packing = provider.packing("d_1").expect("small files are packed");
     let journal = packing.journal.expect("a journal beside the drive index");

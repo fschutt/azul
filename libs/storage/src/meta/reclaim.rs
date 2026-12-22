@@ -266,14 +266,24 @@ pub(crate) fn delete_released<D: Drive + ?Sized>(
 pub enum ReclaimMode {
     /// It does not run: the kill switch.
     Off,
-    /// It runs, says "would delete N objects, M bytes" and deletes nothing: how it ships first.
+    /// It runs, says "would delete N objects, M bytes" and changes nothing.
     Shadow,
-    /// It deletes what it proved.
+    /// It counts the drive's days and keeps the list of what leaves ([`leaving`]), and deletes nothing.
+    Mark,
+    /// It does what [`ReclaimMode::Mark`] does, and deletes what it proved.
     Delete,
 }
 
+impl ReclaimMode {
+    /// Whether the drive's list of what leaves is kept.
+    #[must_use]
+    pub fn keeps_the_list(self) -> bool {
+        matches!(self, ReclaimMode::Mark | ReclaimMode::Delete)
+    }
+}
+
 /// The mode of a drive nobody said a mode for: it reports and deletes nothing. AzDrive, whose
-/// maintenance round is the one that runs the reclaimer, says [`ReclaimOptions::delete`].
+/// maintenance round is the one that runs the reclaimer, says [`ReclaimOptions::mark`].
 pub const DEFAULT_MODE: ReclaimMode = ReclaimMode::Shadow;
 
 /// How the reclaimer knows that a commit is old.
@@ -365,9 +375,19 @@ impl ReclaimOptions {
         }
     }
 
+    /// The reclaimer counts the days and keeps the list, and deletes nothing. A program that says
+    /// [`ReclaimOptions::delete`] later goes on from there.
+    #[must_use]
+    pub fn mark() -> ReclaimOptions {
+        ReclaimOptions {
+            mode: ReclaimMode::Mark,
+            ..ReclaimOptions::shadow()
+        }
+    }
+
     /// The reclaimer runs, says what it would delete and deletes nothing. There is no `Default`: an
     /// app that builds an index provider says which it wants ([`ReclaimOptions::delete`],
-    /// [`ReclaimOptions::shadow`] or [`ReclaimOptions::off`]), and a reader of its code sees it
+    /// [`ReclaimOptions::mark`], [`ReclaimOptions::shadow`] or [`ReclaimOptions::off`]), and a reader of its code sees it
     /// (X-DELTA-AZDRIVE-SYNC-3).
     #[must_use]
     pub fn shadow() -> ReclaimOptions {
@@ -498,7 +518,7 @@ pub enum Hold {
 impl fmt::Display for Hold {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Hold::Configured => f.write_str("configured as a shadow run"),
+            Hold::Configured => f.write_str("this version of the program deletes nothing"),
             Hold::Rounds { have, need } => {
                 write!(f, "{have} clean rounds in a row, {need} wanted")
             }
@@ -559,7 +579,7 @@ pub enum Go {
 pub fn go(mode: ReclaimMode, e: &GoEvidence) -> Go {
     match mode {
         ReclaimMode::Off => Go::Off,
-        ReclaimMode::Shadow => Go::Shadow(Hold::Configured),
+        ReclaimMode::Shadow | ReclaimMode::Mark => Go::Shadow(Hold::Configured),
         ReclaimMode::Delete => {
             if !e.restore_source {
                 return Go::Shadow(Hold::NoRestoreSource);
@@ -779,7 +799,7 @@ pub(crate) fn ask_retired_delete(history: History<'_>, now: u64) -> Gate {
     };
     match mode {
         ReclaimMode::Off => return Err(Hold::Off),
-        ReclaimMode::Shadow => return Err(Hold::Configured),
+        ReclaimMode::Shadow | ReclaimMode::Mark => return Err(Hold::Configured),
         ReclaimMode::Delete => {}
     }
     // The kill switch outranks every piece of evidence: a hold, or a switch nobody could read, is no delete.
@@ -2082,7 +2102,7 @@ impl ReclaimReport {
     pub fn line(&self) -> String {
         let how = match self.mode {
             ReclaimMode::Off => return String::from("reclaim: switched off"),
-            ReclaimMode::Shadow => "reclaim (shadow): would delete",
+            ReclaimMode::Shadow | ReclaimMode::Mark => "reclaim (shadow): would delete",
             ReclaimMode::Delete => "reclaim: deleted",
         };
         let (count, bytes) = if self.mode == ReclaimMode::Delete {
@@ -2163,7 +2183,7 @@ fn digest_of<'a>(ids: impl Iterator<Item = &'a ObjectId>) -> String {
 
 /// One run of the reclaimer over `repo`'s drive. The copy is read fresh and whole first. A run that is
 /// configured as [`ReclaimMode::Shadow`] says what is past its time and that is all. One that is configured
-/// as [`ReclaimMode::Delete`] counts the drive's days, keeps the list of what leaves, and with a licence in
+/// as [`ReclaimMode::Mark`] or [`ReclaimMode::Delete`] counts the drive's days, keeps the list of what leaves, and with a licence in
 /// `gate` (the answer of [`ask_retired_delete`]) deletes what stood on the list long enough
 /// ([`leaving::round`] says how). Nothing is deleted from reads that are old.
 ///
@@ -2213,7 +2233,7 @@ pub(crate) fn reclaim_pulled<B: Bucket, S: Sealer>(
         report.stopped = Some(NotYet::Off);
         return Ok(report);
     }
-    if options.mode == ReclaimMode::Delete && options.purge_after.is_none() {
+    if options.mode.keeps_the_list() && options.purge_after.is_none() {
         return leaving::round(repo, options, judge);
     }
     let Some(head) = repo.head() else {
