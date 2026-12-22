@@ -1131,6 +1131,7 @@ impl Together {
     /// The signed lists say something else: whoever may nothing any more is put out, here and now.
     fn take_table(&mut self, table: Table) {
         self.roles.number = table.state.map_or(0, |s| s.chain);
+        let before = std::mem::take(&mut self.roles.now);
         self.roles.now = table.writers.values().map(|(person, right)| (Person(*person), role_of(*right))).collect();
         let mut gone = Vec::new();
         for peer in &mut self.peers {
@@ -1139,6 +1140,13 @@ impl Together {
                     Some((_, right)) => peer.who = Some((by, person, *right)),
                     None => gone.push(peer.handle),
                 }
+            }
+        }
+        // Whoever may not write any more: what the log does not have of them goes.
+        let writes = |now: &BTreeMap<Person, Role>, who: &Person| now.get(who).is_some_and(|r| *r >= Role::Comment);
+        for who in before.keys().filter(|who| writes(&before, who) && !writes(&self.roles.now, who)) {
+            if let Some(session) = self.session.as_mut().filter(|_| Some(*who) != self.person) {
+                session.put_out(*who);
             }
         }
         self.table = table;

@@ -277,7 +277,7 @@ pub fn run(args: &Args) {
     // How long what was written waited until it was in the log.
     let mut waited: Vec<u64> = Vec::new();
     let mut session = 0u64;
-    let (mut was_away, mut back) = (false, 0u64);
+    let (mut newest, mut unlogged) = (0u64, std::collections::VecDeque::<(u64, u64)>::new());
     let (mut most_kb, mut told, mut standing) = (0u64, 0u64, String::new());
     let mut handles: BTreeMap<u64, [u8; 32]> = BTreeMap::new();
     println!("PLACE {}", place.word());
@@ -317,14 +317,24 @@ pub fn run(args: &Args) {
             first = Some(now);
             hands.say(format!("# first {} {now}", now - begun));
         }
-        if report.standing == Standing::Saved || it.document().is_none_or(|d| d.is_saved()) {
-            if first.is_some() && !is_away && !(was_away && now < back + 30_000) {
-                waited.push(now - saved_at.max(start));
-            }
+        if report.standing == Standing::Saved {
             saved_at = now;
         }
-        if is_away {
-            (was_away, back) = (true, now);
+        if let Some((logged, made)) = it.document().map(|d| d.logged()) {
+            if made < newest {
+                // Another session: its steps have numbers of their own.
+                unlogged.clear();
+            }
+            if made != newest && !is_away {
+                unlogged.push_back((made, now));
+            }
+            newest = made;
+            while unlogged.front().is_some_and(|(n, _)| *n <= logged) {
+                waited.extend(unlogged.pop_front().map(|(_, at)| now - at));
+            }
+            if is_away {
+                unlogged.clear();
+            }
         }
         standing = format!("{:?}", report.standing);
         if changed && now - looked >= 50 {
@@ -408,9 +418,9 @@ pub fn run(args: &Args) {
         "bad {}\ndropped {}\nnot_allowed {}\nput_out {}\npassed_over {}\n",
         counts.bad, counts.dropped, counts.not_allowed, counts.put_out, counts.passed_over
     ));
-    waited.retain(|w| *w > 0 && *w < 3_600_000);
     waited.sort_unstable();
-    out.push_str(&format!("waited {} {}\n", waited.get(waited.len() * 95 / 100).unwrap_or(&0), waited.last().unwrap_or(&0)));
+    let part = |of: usize| waited.get(waited.len() * of / 100).unwrap_or(&0);
+    out.push_str(&format!("waited {} {} {}\n", part(50), part(95), waited.last().unwrap_or(&0)));
     if let Some(doc) = it.document() {
         let all = elements(doc);
         let text: Vec<String> = all.iter().map(|c| c.and_then(number).map_or("|".into(), |n| n.to_string())).collect();

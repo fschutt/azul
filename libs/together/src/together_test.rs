@@ -228,6 +228,7 @@ fn offline_and_killed_loses_nothing_and_a_reader_and_whoever_is_put_out_change_n
     again.ready(Place { node: hex(&w.sites[b].node), relay: None });
     w.sites[b] = Site { it: Some(again), up: true, ..w.sites[b] };
     w.all_have("zero one two ", &[a, b]);
+    w.until("his words are in the log", |w| w.it(b).document().unwrap().is_saved());
     // He may only read from now on.
     let space = anna.space("team", false).unwrap();
     space.grant("Ben", SpaceRole::Viewer).unwrap();

@@ -47,6 +47,8 @@ impl Default for Pace {
 const HERE_EVERY: u64 = 4_000;
 /// The own steps are sent again to those who miss some at most so often.
 const ANSWER_EVERY: u64 = 1_000;
+/// After so long without an answer the log counts as gone.
+const LOG_GONE_AFTER: u64 = 10_000;
 /// Own steps that somebody else's need wait no longer than this for more.
 const NEEDED_AFTER: u64 = 2_000;
 /// Snapshots that stay in the store.
@@ -185,6 +187,8 @@ pub struct Session {
     waiting_since: Option<u64>,
     /// Since when the log can be read.
     log_since: Option<u64>,
+    /// Since when it cannot.
+    log_gone: Option<u64>,
     /// When somebody was last sent the own steps again.
     answered: u64,
     /// Somebody misses the own steps from this id on.
@@ -242,6 +246,7 @@ impl Session {
             marked: 0,
             waiting_since: None,
             log_since: None,
+            log_gone: None,
             answered: 0,
             asked: None,
             needed: false,
@@ -251,6 +256,13 @@ impl Session {
             hurry: false,
             floor: None,
         })
+    }
+
+    /// Somebody may not write any more: what they sent and the log does not have goes from the screen now, and not
+    /// when it has not come for long enough. `true`: the document changed.
+    pub fn put_out(&mut self, person: Person) -> bool {
+        self.roster.forget(person);
+        self.replica.forget_live_of(Some(person))
     }
 
     /// Reads, saves and sends what there is.
@@ -276,7 +288,12 @@ impl Session {
         changed |= self.hear(links, now);
         self.replica.set_floor(self.floor);
         // Steps of peers that do not come in the log go, once the log was reachable for long enough.
-        self.log_since = if read.is_ok() { Some(self.log_since.unwrap_or(now)) } else { None };
+        // (While an own line is on its way the log cannot be read for a moment. That is no log that is gone.)
+        if read.is_ok() {
+            (self.log_since, self.log_gone) = (Some(self.log_since.unwrap_or(now)), None);
+        } else if now.saturating_sub(*self.log_gone.get_or_insert(now)) > LOG_GONE_AFTER {
+            self.log_since = None;
+        }
         if let (Some(came), Some(log)) = (self.replica.oldest_live(), self.log_since) {
             if now.saturating_sub(came.max(log)) > self.pace.patience {
                 changed |= self.replica.forget_live();

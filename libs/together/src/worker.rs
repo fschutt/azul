@@ -178,7 +178,12 @@ impl Worker {
                 let done = self.do_job(&mut desk, job);
                 if is_look {
                     // Nothing is given to this device any more: the link is over, or the person was put out.
-                    self.over = matches!(done, Err(DriveError::Denied { .. }));
+                    // (That it cannot be reached says nothing about it.)
+                    match &done {
+                        Ok(()) => self.over = false,
+                        Err(DriveError::Denied { .. }) => self.over = true,
+                        Err(_) => {}
+                    }
                 }
                 self.tell_table(desk.document(), Some(before));
                 if is_question {

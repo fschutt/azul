@@ -546,13 +546,25 @@ impl Replica {
     /// Takes off the screen what peers sent and the log does not have, and does the own steps that need it
     /// again without it. Called when the log does not get it for too long.
     pub(crate) fn forget_live(&mut self) -> bool {
-        if self.live.is_empty() && self.waiting.is_empty() {
+        self.forget_live_of(None)
+    }
+
+    /// The same for the steps of one person; `None`: of everybody.
+    pub(crate) fn forget_live_of(&mut self, person: Option<Person>) -> bool {
+        let goes = |c: &Change| person.is_none_or(|p| c.actor.person == p);
+        self.waiting.retain(|w| !goes(&w.0.change));
+        if !self.live.iter().any(|l| goes(&l.change)) {
             return false;
         }
-        self.waiting.clear();
         let before = self.settled.clone();
-        self.rebase(&before, |_| false);
+        self.rebase(&before, |c| !goes(c));
         true
+    }
+
+    /// How many ids of the own steps are in the log, and how many there are.
+    #[must_use]
+    pub fn logged(&self) -> (u64, u64) {
+        (self.settled.next.get(&self.me).copied().unwrap_or(0), self.next())
     }
 
     /// When the first of the peers' changes came that are not in the log, or that wait. (By this device's

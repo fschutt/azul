@@ -509,3 +509,19 @@ fn steps_that_others_build_on_go_into_the_log_soon() {
     assert_eq!(last(&w)[..2], [true, true], "the two that somebody built on");
     assert_eq!(text(w.replica(2)), "abc");
 }
+
+#[test]
+fn what_somebody_sent_who_is_put_out_goes_at_once() {
+    let mut w = World::new(36, 3);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    write(&mut w, 2, 5, " X");
+    tick(&mut w.sites[2]);
+    tick(&mut w.sites[0]);
+    write(&mut w, 0, 0, "a ");
+    assert_eq!(text(w.replica(0)), "a hello X");
+    set_role(&w, 2, Role::None);
+    assert!(w.sites[0].session.put_out(person(2)));
+    assert_eq!(text(w.replica(0)), "a hello");
+    assert!(!w.sites[0].session.put_out(person(2)));
+}
