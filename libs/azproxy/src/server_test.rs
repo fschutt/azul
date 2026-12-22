@@ -776,11 +776,15 @@ fn a_preview_link_is_a_302_with_a_cookie_and_the_cookie_shows_the_version_of_its
     let running = Running::start(shared, Limits::default());
     let link = talk(running.addr, b"GET /?azp-preview=abc123&x=1 HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");
     assert!(link.starts_with("HTTP/1.1 302 Found\r\n"), "{link}");
-    assert!(link.contains("Location: /?x=1\r\n") && link.contains("Set-Cookie: azp-preview=abc123; Max-Age=600; Path=/; HttpOnly; SameSite=Lax\r\n") && link.contains("Cache-Control: no-store\r\n"), "{link}");
+    assert!(link.contains("Location: /?x=1\r\n") && link.contains("Set-Cookie: azp-preview=abc123; Max-Age=87000; Path=/; HttpOnly; SameSite=Lax\r\n") && link.contains("Cache-Control: no-store\r\n"), "{link}");
     let seen = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nCookie: azp-preview=abc123\r\n\r\n");
     assert!(seen.starts_with("HTTP/1.1 200 OK\r\n") && seen.ends_with("<h1>draft</h1>") && seen.contains("Vary: Cookie\r\n"), "{seen}");
-    let other = talk(running.addr, b"GET /?azp-preview=wrong HTTP/1.1\r\nConnection: close\r\n\r\n");
-    assert!(other.starts_with("HTTP/1.1 200 OK\r\n") && other.ends_with("<h1>live</h1>") && !other.contains("azp-preview"), "{other}");
+    let other = talk(running.addr, b"GET /?azp-preview=wrong HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");
+    assert!(other.starts_with("HTTP/1.1 200 OK\r\n") && other.contains("not available") && !other.contains("<h1>live</h1>"), "a token that matches nothing never shows the live site: {other}");
+    let gone = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\nCookie: azp-preview=wrong\r\n\r\n");
+    assert!(gone.contains("not available") && !gone.contains("<h1>live</h1>"), "a cookie that matches nothing never shows the live site: {gone}");
+    let exit = talk(running.addr, b"GET /?azp-exit=1 HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\nCookie: azp-preview=wrong\r\n\r\n");
+    assert!(exit.starts_with("HTTP/1.1 302 ") && exit.contains("Location: /\r\n") && exit.contains("azp-preview=; Max-Age=0"), "go to the site clears the cookie: {exit}");
     running.finish();
 }
 
