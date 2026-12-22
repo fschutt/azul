@@ -39,7 +39,7 @@ pub struct Runs {
 /// tool store does not hold such settings yet; when it does, they move into its entries.
 ///
 /// git takes the output of a step for a terminal (the engine says so of every output of a guest) and starts the pager `less`, which is not there.
-static RUNS: [Runs; 5] = [
+static RUNS: [Runs; 4] = [
     Runs {
         name: "git",
         variables: &[("GIT_PAGER", "cat")],
