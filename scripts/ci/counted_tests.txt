@@ -7,12 +7,13 @@
 # this file, with the reason in the commit.
 # 0 is a number that nobody has measured yet: the row is red until `--note` has run once with every test green.
 # `libazul`: the crate links the library, so AZ_LINK_PATH has to name its folder. Without it the row is red and not left out.
+# sim: its tests are the files in tests/; the library and the program have none, and an empty test binary is red.
 storage     | 1700 | -       | -p azlin-storage --features encryption,sealed-stream,index-cache,testing
 cloud-kit   | 0 | -       | -p azlin-cloud-kit --features encryption,state-db
 drive       | 0 | libazul | -p azlin-drive --lib
 drive-cli   | 0 | -       | -p azlin-drive-cli
 bridge      | 0 | -       | -p azlin-bridge --lib
 content     | 0 | -       | -p azlin-content
-sim         | 0 | -       | -p azlin-sim
+sim         | 0 | -       | -p azlin-sim --test '*'
 storage-azul| 0 | libazul | -p azlin-storage-azul --lib --features memory-keyring,link-dynamic
 storage-sdk | 0 | -       | -p azlin-storage-sdk

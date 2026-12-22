@@ -32,7 +32,7 @@ class Row:
         if len(parts) != 4 or not re.fullmatch(r"[a-z0-9-]+", parts[0]) or not parts[1].isdigit() or parts[2] not in ("-", "libazul") or not parts[3]:
             sys.exit(f"counted_tests: line {number} is not `name | number | libazul or - | arguments`: {line}")
         self.name, self.least, self.libazul, self.args = parts[0], int(parts[1]), parts[2] == "libazul", shlex.split(parts[3])
-        self.passed, self.ignored, self.why = 0, 0, ""
+        self.passed, self.ignored, self.why, self.said = 0, 0, "", []
 
 
 def rows(text):
@@ -45,6 +45,12 @@ def rows(text):
 
 def has_libazul(folder):
     return bool(folder) and any((pathlib.Path(folder) / name).is_file() for name in ("libazul.so", "libazul.dylib", "azul.dll"))
+
+
+def failures(text):
+    """What a red log says: the tests that failed and the errors of the compiler, else its last lines."""
+    found = [line for line in text.splitlines() if re.match(r"test .* \.\.\. FAILED$|error(\[|:)|testrun: ", line)]
+    return found[:40] or text.splitlines()[-20:]
 
 
 def run(row, out, jobs):
@@ -61,6 +67,7 @@ def run(row, out, jobs):
     guard = subprocess.run(["bash", str(GUARD), "--strict", str(log)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if failed or code != 0:
         row.why = f"cargo ended with {code}, {failed} failed"
+        row.said = failures(text)
     elif guard.returncode != 0:
         row.why = "a test binary ran no test (zero_test_guard.sh)"
     elif row.least == 0:
@@ -91,6 +98,8 @@ def main():
         run(row, out, options.jobs)
         more = f" ({row.passed - row.least} more than noted)" if row.least and row.passed > row.least else ""
         print(f"{row.name:<12} {row.passed:>6} {row.least:>6} {row.ignored:>8} {time.monotonic() - began:>8.0f}  {'RED: ' + row.why if row.why else 'ok' + more}", flush=True)
+        for line in row.said:
+            print(f"    {line[:300]}", flush=True)
     red = [row for row in chosen if row.why and not (options.note and row.why in ("no number is noted for it",))]
     if options.note and not red:
         for row in chosen:

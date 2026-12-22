@@ -4,10 +4,12 @@
 #
 #   scripts/ci/nightly.sh WORK [REF]     fetch REF (master) into WORK/src and run its own copy of this script
 #
-# In a crontab, with a copy of this file outside of WORK/src:
-#   30 1 * * *  bash /home/USER/nightly.sh /home/USER/warm/nightly >> /home/USER/warm/nightly/cron.txt 2>&1
+# In a crontab, with a copy of this file outside of WORK:
+#   30 1 * * *  bash /home/USER/nightly.sh /home/USER/warm/nightly >> /home/USER/nightly.txt 2>&1
 #
-# WORK/out/DAY-COMMIT has the logs and results.txt; its last line, and the one of WORK/last.txt, is `VERDICT ok SHA` or `VERDICT red SHA`.
+# WORK is a folder of this script alone. A WORK/src that it did not make itself is never touched: the run is red.
+# WORK/out/DAY-COMMIT has the logs and results.txt; its last line, and the one of WORK/last.txt, is `VERDICT ok SHA ...` or `VERDICT red ...`.
+# From its start to its end a run says `VERDICT red, started DAY and not finished` there, so a night that hung is not taken for the one before.
 # A part that could not run is red: nothing is left out in silence. Needs Rust as rust-toolchain says, git, python3 and 45 GB of free disk
 # (NIGHTLY_FREE_GB). AZUL_DOC may name a finished azul-doc program for the generated bindings; without it one is built. LIBAZUL_SH may name a
 # program that prints the folder of a finished libazul with the test hooks for a source folder; without it one is built. JOBS: cargo -j.
@@ -15,10 +17,12 @@ set -uo pipefail
 
 if [ "${1:-}" != --run ]; then
   WORK=${1:?usage: nightly.sh WORK [REF]}; REF=${2:-master}
-  mkdir -p "$WORK/out" || exit 1
+  [ ! -e "$WORK" ] || [ -e "$WORK/nightly-made-this" ] || { echo "nightly: $WORK is there and is not a folder of this script; nothing was touched"; exit 1; }
+  mkdir -p "$WORK/out" && : > "$WORK/nightly-made-this" || exit 1
   # beside the folder: the clean-up of our hosts leaves a slot alone whose lock is held
   exec 9> "${WORK%/}.lock"
   flock -n 9 || { echo "nightly: a run is still going in $WORK"; exit 1; }
+  echo "VERDICT red, started $(date -u +%FT%TZ) and not finished" > "$WORK/last.txt" || exit 1
   if [ ! -d "$WORK/src/.git" ]; then
     git clone -q --filter=blob:none --no-checkout https://github.com/fschutt/azul "$WORK/src" 9>&- || { echo "VERDICT red clone" | tee "$WORK/last.txt"; exit 1; }
   fi

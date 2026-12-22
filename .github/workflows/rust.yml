@@ -277,6 +277,7 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
     runs-on: ubuntu-22.04
     timeout-minutes: 15
+    # Node ends with 0 when a pattern matches no file, so each step looks for a test that passed.
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -289,19 +290,31 @@ jobs:
 
       - name: The signing service of AzWorkspace
         working-directory: apps/workspace-signer/worker
-        run: npm test
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee tests.txt
+          grep -qE '^(ℹ|#) pass [1-9]' tests.txt
 
       - name: The downloads
         working-directory: doc/workers/downloads
-        run: npm test
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee tests.txt
+          grep -qE '^(ℹ|#) pass [1-9]' tests.txt
 
       - name: The news form
         working-directory: doc/workers/notify
-        run: npm test
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee tests.txt
+          grep -qE '^(ℹ|#) pass [1-9]' tests.txt
 
       - name: The scripts that deploy them
         working-directory: scripts/workers
-        run: node --test test/*.test.mjs
+        run: |
+          set -o pipefail
+          node --test test/*.test.mjs 2>&1 | tee tests.txt
+          grep -qE '^(ℹ|#) pass [1-9]' tests.txt
 
   documentation_paths:
     # Checks documented paths using docproof.
@@ -1172,21 +1185,18 @@ jobs:
           cargo test -p azlin-calendar --lib --no-fail-fast 2>&1 | tee azul-calendar-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-calendar-tests.txt
 
-      - name: Run azlin-storage tests (and the local S3 test server's)
+      # The tests of the nine crates of storage and sync run in storage_sync_tests, with their numbers.
+      - name: Check the plain build of azlin-storage, test the local S3 test server
         run: |
           set -o pipefail
-          # With the encryption (AZL1, the keys, the drive index's wiring, drops, shares,
-          # rotation): what every app ships. The plain build must still compile.
-          python3 scripts/ci/counted_tests.py storage
           cargo check -p azlin-storage --tests
           python3 apps/drive/scripts/test_s3_server.py
 
-      - name: Run AzDrive tests
+      - name: Check AzDrive without its default features
         env:
           AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
         run: |
           set -o pipefail
-          python3 scripts/ci/counted_tests.py drive
           # The encryption is a default feature; the build without it must still compile.
           cargo check -p azlin-drive --lib --tests --no-default-features
 
@@ -1269,12 +1279,8 @@ jobs:
           cargo test -p azlin-contract --test '*' --no-fail-fast 2>&1 | tee azlin-contract-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-contract-tests.txt
 
-      - name: Run azlin-cloud-kit tests
-        run: |
-          set -o pipefail
-          # state-db: the sync's SQLite base and the azsync CLI the sync chaos harness drives.
-          python3 scripts/ci/counted_tests.py cloud-kit
-          cargo check -p azlin-cloud-kit --tests
+      - name: Check azlin-cloud-kit without its features
+        run: cargo check -p azlin-cloud-kit --tests
 
       # The source gates: each reads the shipped code of the storage, sync and AzDrive crates and
       # fails when a rule is broken where it must not be (the durable write path, the name policy,
@@ -1320,10 +1326,6 @@ jobs:
           set -o pipefail
           cargo test -p azlin-drop -p azlin-drop-wasm -p azlin-room-wasm -p azlin-deliver -p azlin-drive-cli --no-fail-fast 2>&1 | tee azlin-deliver-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-deliver-tests.txt
-
-      # Three of the crates above alone, with the number of their tests (scripts/ci/counted_tests.txt): fewer is red.
-      - name: The counted tests of the drive's command line, the content store and the simulation
-        run: python3 scripts/ci/counted_tests.py drive-cli content sim
 
       # The Email Worker seals a hybrid drive's mail with the Rust code of azlin-drop, built as a
       # WebAssembly module (libs/drop-wasm). This builds the module as the Worker's deploy
@@ -1441,6 +1443,44 @@ jobs:
           set -o pipefail
           cargo test --profile e2e-dll -p azlin-azci --no-fail-fast 2>&1 | tee azlin-azci-window-tests.txt
           ./scripts/zero_test_guard.sh --strict azlin-azci-window-tests.txt
+
+  storage_sync_tests:
+    # The nine crates of storage and sync, each with its features and the least number of tests that have to pass
+    # (scripts/ci/counted_tests.txt): fewer is red. A job of its own, so that a red row stops no other test.
+    name: Storage and sync tests, counted
+    needs: [dll_tests]
+    if: github.event_name != 'workflow_dispatch' || github.event.inputs.run_mode == 'ci' || github.event.inputs.run_mode == 'deploy' || github.event.inputs.run_mode == 'website'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0 # master, 2026-09-03; the toolchain itself is pinned via with:
+        with:
+          toolchain: 1.100.1
+
+      - name: Install dependencies (Ubuntu)
+        run: sudo apt-get update -qq || true && sudo apt-get install -y libv4l-dev fonts-dejavu-core
+
+      - name: Download generated bindings (built once by codegen_linux)
+        uses: ./.github/actions/codegen-tree
+        with:
+          os: ${{ runner.os }}
+
+      - name: Download the C-ABI libazul.so
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: azul-cabi
+          path: ${{ runner.temp }}/azul-cabi
+
+      - name: The counted tests
+        env:
+          AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
+        run: python3 scripts/ci/counted_tests.py
 
   app_tests:
     # The example apps link the libazul.so that dll_tests builds, so they run after it
@@ -1711,12 +1751,6 @@ jobs:
           cargo test -p azlin-room-core --no-fail-fast 2>&1 | tee azul-room-core-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-room-core-tests.txt
 
-      - name: Run azlin-storage-sdk tests
-        run: |
-          set -o pipefail
-          # The facade of the Sync SDK: the repr(C) handles and their layout against a C struct, the conversions from the engine.
-          python3 scripts/ci/counted_tests.py storage-sdk
-
       - name: Run azlin-chat-core tests
         # It takes azlin-room-core, which links against the libazul of this job (see the room-core step).
         env:
@@ -1763,15 +1797,6 @@ jobs:
           cargo test -p azlin-appkit --features azul,test-hooks --no-fail-fast 2>&1 | tee azul-appkit-azul-test-hooks-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-appkit-azul-test-hooks-tests.txt
 
-      - name: Run azlin-storage-azul tests
-        # The adapters are its default feature and link the libazul of this job.
-        env:
-          AZ_LINK_PATH: ${{ runner.temp }}/azul-cabi
-        run: |
-          set -o pipefail
-          # Its tests are those of the in-memory keyring (`memory-keyring`: the keyring of the tests, a map of the process).
-          python3 scripts/ci/counted_tests.py storage-azul
-
       - name: Run azlin-workspace-core tests
         run: |
           set -o pipefail
@@ -1799,8 +1824,6 @@ jobs:
       - name: Run azul-bridge tests
         run: |
           set -o pipefail
-          # The bin is the entry point and has no tests; the lib is the test surface.
-          python3 scripts/ci/counted_tests.py bridge
           cargo check -p azlin-bridge --tests --no-default-features
           AZ_LINK_PATH="$RUNNER_TEMP/azul-cabi" cargo test -p azlin-bridge --features os-keyring --no-fail-fast 2>&1 | tee azul-bridge-os-keyring-tests.txt
 
@@ -6254,6 +6277,7 @@ jobs:
       - widget_snippets
       - sdk_snippets
       - dll_tests
+      - storage_sync_tests
       - azlin_tests
       - azci_tests
       - app_tests
