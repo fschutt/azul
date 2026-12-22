@@ -62,13 +62,18 @@ fn an_error_says_its_last_lines() {
 
 #[test]
 fn the_filter_closes_what_docker_closes() {
-    let text = r#"{"defaultAction": "SCMP_ACT_ERRNO", "syscalls": [
-        {"names": ["read", "unshare", "clone", "clone3", "mount", "keyctl"], "action": "SCMP_ACT_ALLOW", "includes": {}, "excludes": {}},
+    let text = r#"{"defaultAction": "SCMP_ACT_ERRNO", "archMap": [{"architecture": "SCMP_ARCH_X86_64", "subArchitectures": ["SCMP_ARCH_X86", "SCMP_ARCH_X32"]}], "syscalls": [
+        {"names": ["read", "unshare", "clone", "clone3", "mount", "keyctl", "io_uring_setup", "syslog"], "action": "SCMP_ACT_ALLOW", "includes": {}, "excludes": {}},
         {"names": ["setns"], "action": "SCMP_ACT_ALLOW", "includes": {}},
+        {"names": ["socket"], "action": "SCMP_ACT_ALLOW", "args": [{"index": 0, "value": 38, "op": "SCMP_CMP_NE"}]},
         {"names": ["bpf", "setns"], "action": "SCMP_ACT_ALLOW", "includes": {"caps": ["CAP_SYS_ADMIN"]}}]}"#;
     let filter: serde_json::Value = serde_json::from_str(&filter_of(text).unwrap()).unwrap();
     let rules = filter["syscalls"].as_array().unwrap();
-    assert_eq!(rules.len(), 3, "{filter}");
+    assert_eq!(rules.len(), 7, "{filter}");
+    assert_eq!(filter["archMap"][0]["subArchitectures"], serde_json::json!([]));
+    let sockets: Vec<Vec<u64>> = rules[3..].iter().map(|rule| rule["args"].as_array().unwrap().iter().map(|one| one["value"].as_u64().unwrap()).collect()).collect();
+    assert_eq!((sockets, rules[6]["args"][1]["index"].as_u64()), (vec![vec![1], vec![2], vec![10], vec![16, 0]], Some(2)));
+    assert!(rules[3..].iter().all(|rule| rule["names"] == serde_json::json!(["socket"]) && rule["args"].as_array().unwrap().iter().all(|one| one["op"] == "SCMP_CMP_EQ")));
     assert_eq!(rules[0]["names"], serde_json::json!(["read"]));
     assert_eq!(rules[1]["includes"]["caps"][0], "CAP_SYS_ADMIN");
     assert_eq!((&rules[2]["names"][0], &rules[2]["args"][0]["value"]), (&serde_json::json!("clone"), &serde_json::json!(2_114_060_288u64)));
@@ -95,4 +100,25 @@ fn sudo_of_a_box_runs_what_it_is_asked_and_never_nothing() {
     }
     assert_eq!(run(&["-s", "echo", "two", "words"], ""), (0, "two words\n".to_string()));
     assert_eq!((run(&[], "").0, run(&["-E"], "").0, run(&["-v"], "").0), (1, 1, 0));
+}
+
+#[test]
+fn the_versions_of_podman_and_crun_are_compared_as_numbers() {
+    assert_eq!(version_in("podman version 4.9.3\n"), Some([4, 9, 3]));
+    assert_eq!(version_in("crun version 1.14.1\ncommit: de537a\n"), Some([1, 14, 1]));
+    assert_eq!((version_in("crun version 1.32"), version_in("podman version 5.10.0-rc1"), version_in("nothing")), (Some([1, 32, 0]), Some([5, 10, 0]), None));
+    assert!([1, 32, 0] > [1, 14, 1] && [5, 10, 0] > [5, 9, 9]);
+}
+
+#[test]
+fn the_crun_of_azci_waits_for_its_day_and_is_then_the_one_that_makes_the_box() {
+    let base = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-box-crun-{}", std::process::id())));
+    fs::create_dir_all(&*base).unwrap();
+    // nothing is fetched before the day: this test has no network
+    bring_crun(&base, CRUN_FROM_S - 1).unwrap();
+    assert_eq!(runtime(&base), PathBuf::from("crun"));
+    fs::write(base.join("crun-1.32"), "x").unwrap();
+    bring_crun(&base, CRUN_FROM_S).unwrap();
+    assert_eq!(runtime(&base), base.join("crun-1.32"));
+    assert_eq!((CRUN.1.len(), CRUN_FROM_S % 86_400), (64, 0));
 }

@@ -850,7 +850,7 @@ impl NativeExec {
         let from = out.metadata().map_err(|e| crate::fsio::io_error(&whole, &e))?.len();
         process.stdout(out).stderr(errors);
         own.sealed.wake()?;
-        let ended = own_lane::run_noted(&own.record.job, process, Duration::from_secs(limit_s)).map_err(|e| format!("podman: {e}"))?;
+        let ended = own_lane::run_noted(&own.record.job, process, Duration::from_secs(limit_s).min(own.sealed.left()), Some(own.sealed.watch(whole.clone()))).map_err(|e| format!("podman: {e}"))?;
         // only podman ended with the limit, a cancel or a signal: the programs of the step are still there
         if !matches!(ended, Ended::Code(_)) {
             own.sealed.end_all();
@@ -1257,6 +1257,10 @@ fn take_artifact(work: &Path, source: &Path, to: &Path) -> Result<(), String> {
         let real = if meta.file_type().is_symlink() { from.canonicalize().map_err(failed)? } else { from.to_path_buf() };
         if meta.file_type().is_symlink() && !(real.starts_with(inside) && real.is_file()) {
             return Err(format!("{} is a link that leads out of the job's folder or to a folder", from.display()));
+        }
+        // a pipe or a device would hold azci for ever
+        if !fs::metadata(&real).map_err(failed)?.is_file() {
+            return Err(format!("{} is no file and no folder", from.display()));
         }
         fs::copy(&real, to).map(|_| ()).map_err(failed)
     }
@@ -2143,8 +2147,9 @@ fn cache_step(
 fn run_script(exec: &mut dyn Exec, plan: &Plan, image: Option<&workflow::Image>, planned: &Planned, report: &mut StepReport, script: &str, interpreter: &str, env: &[(String, String)], dir: Option<&str>, limit_s: u64) {
     let work = exec.work();
     let number = planned.number;
-    // a native step that runs cargo test names its run: the test binaries it compiles wait in the cache until the tests have passed
-    let pending = (exec.place() == Place::Native && crate::rustc_cache::runs_tests(script)).then(crate::rustc_cache::new_run_id);
+    // a native step that runs cargo test names its run: the test binaries it compiles wait in the cache until the tests have passed. Then azci
+    // starts them on this machine to list their tests: never those of a box
+    let pending = (exec.place() == Place::Native && !exec.has_own_place() && crate::rustc_cache::runs_tests(script)).then(crate::rustc_cache::new_run_id);
     let mut step_env = env.to_vec();
     if let Some(run) = &pending {
         step_env.push((crate::rustc_cache::PENDING_VARIABLE.to_string(), run.clone()));
