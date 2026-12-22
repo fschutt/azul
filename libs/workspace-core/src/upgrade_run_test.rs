@@ -959,11 +959,12 @@ fn nothing_the_user_owns_is_deleted_by_an_upgrade() {
     // the backup is moved aside, the data of a failed try is moved to a folder of its own
     let backup = Upgrade::script(BACKUP, &[("FROM", "'v1.2.0-v2.0.1'")]);
     let deletes = |text: &str| text.lines().filter(|l| l.contains("rm ") && !l.contains("rm -rf \"$T\"")).map(|l| l.trim().to_string()).collect::<Vec<_>>();
-    // a copy that was not finished is the only thing any of them deletes, besides its own lock
-    assert_eq!(deletes(&backup), ["$SUDO rm -rf \"$2.azlin-partial\"", "$SUDO rm -rf \"$B.partial\""]);
+    // a copy that was not finished is the only thing any of them deletes, besides its own lock: before the copy, and when it breaks off
+    let unfinished = "$SUDO rm -rf \"$B.partial\"";
+    assert_eq!(deletes(&backup), ["$SUDO rm -rf \"$2.azlin-partial\"", unfinished, unfinished]);
     assert!(backup.contains("mv \"$B\" \"$B-$(date +%s)\""));
     let rollback = Upgrade::script(ROLLBACK, &[("FROM", "'a'"), ("TO", "'b'"), ("RESTORE", "1")]);
-    assert_eq!(deletes(&rollback), ["$SUDO rm -rf \"$2.azlin-partial\"", "$SUDO rm -rf /var/lib/stalwart.azlin-partial /etc/stalwart.azlin-partial"]);
+    assert_eq!(deletes(&rollback), ["$SUDO rm -rf \"$2.azlin-partial\"", "$SUDO rm -rf /var/lib/stalwart.azlin-partial /etc/stalwart.azlin-partial", unfinished]);
     // and the old program stays in its folder: the replace step only flips the link
     let replace = replace_script(&to_spec(), "x86_64-unknown-linux-musl", &Upgrade::script(MAY_REPLACE, &[])).unwrap().script;
     assert!(replace.contains("\nREPLACE=1\n"), "the upgrade may take the place of the old release");
