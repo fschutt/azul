@@ -373,8 +373,10 @@ impl Glue {
             return;
         }
         if let Some(text) = companion_io::look(&self.path).text {
-            let (kept, _problems) = Stored::parse(&text);
-            self.stored = Stored { enabled: self.stored.enabled, name: std::mem::take(&mut self.stored.name), ..kept };
+            let (mut kept, _problems) = Stored::parse(&text);
+            kept.enabled = self.stored.enabled;
+            kept.name = std::mem::take(&mut self.stored.name);
+            self.stored = kept;
         }
     }
 
