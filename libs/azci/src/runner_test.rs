@@ -300,6 +300,20 @@ fn a_job_with_seeded_files_gets_the_folder_at_seed_read_only_and_a_job_without_g
     assert!(!spec.to_text().contains("seed-out"));
 }
 
+#[test]
+fn the_steps_of_a_job_share_tmp_and_their_home() {
+    let shared = Some(PathBuf::from("/job/shared"));
+    let folders = ["/job/shared/tmp:/tmp", "/job/shared/home:/home/runner"];
+    let home = |args: &[String]| flag_values(args, "--env").iter().filter(|value| value.starts_with("HOME=")).map(|value| value.to_string()).collect::<Vec<_>>();
+    let args = wasmer_args(None, &Spec { shared: shared.clone(), ..Spec::default() }, None);
+    assert_eq!(flag_values(&args, "--volume"), folders);
+    assert_eq!(home(&args), ["HOME=/home/runner"]);
+    // the home that the job names stays
+    let own = Spec { shared, variables: vec![("HOME".to_string(), "/work/own".to_string())], ..Spec::default() };
+    assert_eq!(home(&wasmer_args(None, &own, None)), ["HOME=/work/own"]);
+    assert!(home(&wasmer_args(None, &Spec::default(), None)).is_empty());
+}
+
 /// A program that stands for the engine: a shell script in a scratch folder.
 #[cfg(unix)]
 fn fake_engine(name: &str, script: &str) -> Held<PathBuf> {

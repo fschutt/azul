@@ -259,6 +259,9 @@ pub fn engine_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Opt
         args.extend(guest_ca::volumes(trust, spec));
         args.extend(guest_ca::variables(trust, spec).into_iter().flat_map(|(name, value)| ["--env".to_string(), format!("{name}={value}")]));
     }
+    if let Some(shared) = &spec.shared {
+        args.extend(runner::shared_volumes(shared));
+    }
     if let Some(work) = work {
         args.extend(["--volume".to_string(), format!("{}:{GUEST_ROOT}", work.display()), "--cwd".to_string(), GUEST_ROOT.to_string()]);
     }

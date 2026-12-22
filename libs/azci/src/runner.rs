@@ -151,6 +151,15 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
             None => variables.push((name, value)),
         }
     }
+    if let Some(shared) = &spec.shared {
+        // the home of the tools (`HOME=/tmp` of cargo) is for a guest that has none of its own
+        match variables.iter_mut().find(|(name, _)| name == "HOME") {
+            Some(home) if spec.variables.iter().all(|(name, _)| name != "HOME") => home.1 = GUEST_HOME.to_string(),
+            Some(_) => {}
+            None => variables.push(("HOME".to_string(), GUEST_HOME.to_string())),
+        }
+        args.extend(shared_volumes(shared));
+    }
     if !variables.iter().any(|(name, _)| name == "PATH") {
         variables.insert(0, ("PATH".to_string(), GUEST_PATH.to_string()));
     }
@@ -183,6 +192,12 @@ pub fn wasmer_args(work: Option<&Path>, spec: &Spec, base: Option<&Base>) -> Vec
     }
     args.extend(["--".to_string(), "-c".to_string(), command]);
     args
+}
+
+/// `/tmp` and the home folder of the guest: a step finds there what the steps before it left.
+pub(crate) fn shared_volumes(shared: &Path) -> Vec<String> {
+    let folder = |name: &str, at: &str| ["--volume".to_string(), format!("{}:{at}", shared.join(name).display())];
+    [folder("tmp", "/tmp"), folder("home", GUEST_HOME)].concat()
 }
 
 /// Compiles bash and coreutils once, so that parallel jobs do not all do it
