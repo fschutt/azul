@@ -5,7 +5,8 @@ Checks: every .sh passes `bash -n`; every .py parses; tools.json and patches.jso
 sha384 equals the one in tools.json (crate_patches too: one crate and one exact version per entry, cargo rows only); every file that patches.json names under wasmer-bugs/ or experiments/ exists; the cases of tools match tools.json
 (gen_tool_cases.py --check); every row of a package of a third party ("publisher") is complete, names the file that its sha256 pins, and is past the 14-day floor
 of the supply chain (or has an owner's entry in scripts/supply-chain/cooldown-approved.toml); every row name is unique; every `guards` id of a case is a patch of patches.json, a tool or patch of tools.json or a `learnings:` reference
-(an id that is none of them is only listed: workarounds.toml is another file, kept by the app agent). Exit 1 when a check fails."""
+(an id that is none of them is only listed: workarounds.toml is another file, kept by the app agent); the CA file is the one of its row and holds no
+authority that was dropped (ca-bundle/dropped.json). Exit 1 when a check fails."""
 import ast, datetime, hashlib, importlib.util, json, pathlib, re, subprocess, sys
 try:
     import tomllib
@@ -161,6 +162,7 @@ for t in tools["tools"]:
             fail(f"tools.json {t['name']}: sha384 of {a['file']} differs")
 print(f"tools.json: {n} patch and added files exist with the sha384 they carry")
 # A patch file is known by its sha384, so no checkout may change its line ends. A Windows checkout did (run 49324470522: all nine had CRLF), unless .gitattributes says `-text`.
+patch_paths += [t["ca"]["file"] for t in tools["tools"] if "ca" in t]
 attrs = subprocess.run(["git", "check-attr", "text", "--", *patch_paths], cwd=repo, capture_output=True, text=True)
 if attrs.returncode:
     print(f"patch files: line ends not checked ({attrs.stderr.strip()[:100]})")
@@ -196,6 +198,15 @@ for key in ("linux_amd64",):
 if not isinstance(node22.get("floor"), int):
     fail("tools.json node22: floor is the lowest major version, a number")
 print("tools.json: node22 has an archive of nodejs.org with a sha256 for linux_amd64")
+wasmer = next(t for t in tools["tools"] if t["name"] == "wasmer")
+for t in tools["tools"]:
+    need = re.fullmatch(r"7\.6\.0-p(\d+)", str(t.get("needs_engine", "7.6.0-p0")))
+    if not need or int(need[1]) > len(wasmer["patches"]) or ("needs_engine" in t and t.get("get") != "build"):
+        fail(f"tools.json {t['name']}: needs_engine is the store version of the engine that a built row was proven with (7.6.0-p{len(wasmer['patches'])} is the newest)")
+    if t.get("wasixcc_pin") == "azlin9" and "needs_engine" not in t:
+        fail(f"tools.json {t['name']}: a program with the libc azlin9 does not start in an engine before 7.6.0-p64: say so (needs_engine)")
+    if "revision" in t and not (isinstance(t["revision"], int) and t["revision"] >= 2 and t.get("get") == "build"):
+        fail(f"tools.json {t['name']}: revision counts the builds of one version, from 2 on, and only of a row that is built")
 # the engines: the sha384 of the patched Wasmer of each target that the store holds (upload.py refuses other bytes). The regress run is a run id, or says where and when it ran.
 hexdigits = "0123456789abcdef"
 wasmer = next(t for t in tools["tools"] if t["name"] == "wasmer")
@@ -206,8 +217,8 @@ if not engines:
 patch_set_now = "sha384:" + hashlib.sha384("".join(p["sha384"] + "\n" for p in wasmer["patches"]).encode()).hexdigest()
 stale_targets = []
 for target, e in engines.items():
-    if not {"size", "sha384", "patch_set"} <= set(e) or not set(e) <= {"size", "sha384", "patch_set", "store_version", "stale", "built_in_run", "regress_run", "note"} or ("built_in_run" in e) != ("regress_run" in e):
-        fail(f"tools.json wasmer engines {target}: needs size, sha384 and patch_set (null when the patch files of that build are not known), the two run ids together, and may have stale and a note")
+    if not {"size", "sha384", "patch_set"} <= set(e) or not set(e) <= {"size", "sha384", "patch_set", "store_version", "stale", "built_in_run", "regress_run", "untried", "note"} or ("built_in_run" in e) != ("regress_run" in e):
+        fail(f"tools.json wasmer engines {target}: needs size, sha384 and patch_set (null when the patch files of that build are not known), the two run ids together, and may have stale, untried and a note")
         continue
     if e["patch_set"] is not None and (not isinstance(e["patch_set"], str) or not e["patch_set"].startswith("sha384:") or len(e["patch_set"]) != 103
                                        or any(c not in hexdigits for c in e["patch_set"][7:])):
@@ -223,6 +234,8 @@ for target, e in engines.items():
         fail(f"tools.json wasmer engines {target}: sha384 is not 96 lower-case hex characters")
     if not isinstance(e["size"], int) or e["size"] < 1_000_000:
         fail(f"tools.json wasmer engines {target}: size is not a byte count")
+    if "untried" in e and not (isinstance(e["untried"], str) and len(e["untried"]) > 20):
+        fail(f"tools.json wasmer engines {target}: untried says why nobody could run the suite on this engine")
     for k in ("built_in_run", "regress_run"):
         if k in e and not (isinstance(e[k], int) and e[k] >= 1_000_000_000 or isinstance(e[k], str) and len(e[k]) > 20):
             fail(f"tools.json wasmer engines {target}: {k} is not a run id, and no text that says where and when it ran")
@@ -247,6 +260,28 @@ for t in tools["tools"]:
         if one in seen:
             fail(f"tools.json: the row {one} is there twice")
         seen.add(one)
+# ca-bundle: the file of certificate authorities is the one of the row, and it holds no authority of ca-bundle/dropped.json
+spec_ca = importlib.util.spec_from_file_location("ca_bundle_make", here / "ca-bundle" / "make.py")
+ca_make = importlib.util.module_from_spec(spec_ca)
+spec_ca.loader.exec_module(ca_make)
+for t in (t for t in tools["tools"] if "ca" in t):
+    ca, data = t["ca"], (repo / t["ca"]["file"]).read_bytes()
+    if set(ca) != {"url", "sha256", "without", "file", "sha384", "note"} or ca["url"] != f"https://curl.se/ca/cacert-{t['version']}.pem" or not re.fullmatch(r"[0-9a-f]{64}", ca["sha256"]):
+        fail(f"tools.json {t['name']}: ca has url (the dated file of curl.se, with the date that is the version), sha256, without, file, sha384 and note")
+    if hashlib.sha384(data).hexdigest() != ca["sha384"]:
+        fail(f"{ca['file']}: its sha384 differs from the one in tools.json")
+    if not ca["without"] and hashlib.sha256(data).hexdigest() != ca["sha256"]:
+        fail(f"{ca['file']}: the row takes nothing out, and the file is not the source")
+    never = ca_make.dropped()
+    if not all(re.fullmatch(r"[0-9a-f]{64}", d) for d in never) or len(never) < 4:
+        fail("ca-bundle/dropped.json: each entry has the sha256 of a certificate, 64 lower-case hex characters")
+    for one in ca["without"]:
+        if set(one) != {"sha256", "name", "why"} or one["sha256"] not in never:
+            fail(f"tools.json {t['name']}: an entry of ca.without has sha256, name and why, and stands in ca-bundle/dropped.json: {one.get('name')}")
+    for why in ca_make.faults(data, never):
+        fail(f"{ca['file']}: {why}")
+    age = (datetime.date.today() - datetime.date.fromisoformat(t["version"])).days
+    print(f"{t['name']} {t['version']}: {len(ca_make.authorities(data.decode('utf-8')))} authorities, none of the {len(never)} of dropped.json; the list is {age} days old")
 # the lines of patched sysroots: a row takes one (pin_wasixcc.sh, rows wasix-sysroot-<line>) with "wasixcc_pin": "<line>"; each line has a row
 # and its pin in pin_wasixcc.sh
 lines = sorted(t["name"][len("wasix-sysroot-"):] for t in tools["tools"] if isinstance(t.get("sysroot"), dict))
@@ -376,5 +411,26 @@ if any(choice != "identity" for choice in policy.get("kinds", {}).values()):
     if not isinstance(measured.get("run"), int) or len(measured.get("text", "")) < 40:
         fail("store-encoding.json: a packed kind needs measured.run (a run id) and measured.text")
 print("store-encoding.json: " + ", ".join(f"{k} {v}" for k, v in sorted(policy.get("kinds", {}).items())) + f"; default {policy.get('default')}")
+# The base packages that tool_use.rs pins (BASE) must be real: a digest that is sha384 and not
+# all zeros, and an engine target that matches the store engine of these patches (a stale -eNN or a
+# placeholder digest would stop every job, or let one run from an unpinned registry build).
+base_rs = (here / ".." / "azci" / "src" / "tool_use.rs").resolve()
+if base_rs.exists():
+    text = base_rs.read_text()
+    block = re.search(r"pub static BASE:.*?\n\];", text, re.S)
+    engine_target = f"wasm32-wasix-e{len(wasmer['patches'])}"
+    if not block:
+        fail("tool_use.rs: the BASE array was not found to check its pins")
+    else:
+        entries = re.findall(r"tool:\s*\"([^\"]+)\".*?target:\s*\"([^\"]+)\".*?digest:\s*\"sha384:([0-9a-f]*)\"", block.group(0), re.S)
+        if len(entries) != 4:
+            fail(f"tool_use.rs BASE: found {len(entries)} packages, expected 4")
+        for tool, target, hexd in entries:
+            if len(hexd) != 96 or set(hexd) <= {"0"}:
+                fail(f"tool_use.rs BASE {tool}: digest is not a real sha384 (96 hex, not all zeros) — build the base row and set it")
+            if target != engine_target and target != "wasm32-wasix":
+                fail(f"tool_use.rs BASE {tool}: target {target} is neither the registry wasm32-wasix nor the engine's {engine_target}")
+        print(f"tool_use.rs BASE: 4 packages, digests real, engine target {engine_target}")
+
 print("check.py:", "FAILED" if bad else "ok")
 sys.exit(1 if bad else 0)

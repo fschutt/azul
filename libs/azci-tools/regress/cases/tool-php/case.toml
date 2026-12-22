@@ -7,15 +7,16 @@ engine_patch = false
 
 [needs]
 tools = ["php"]
-network = true
+network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_PHP\" --entrypoint php -- -v"
+setup = "printf '%s\\n' '<?php' '$db = new PDO(\"sqlite::memory:\");' '$db->exec(\"PRAGMA temp_store = FILE\");' '$db->exec(\"PRAGMA cache_size = 2\");' '$db->exec(\"CREATE TABLE t(x)\");' '$db->exec(\"WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM c WHERE i<20000) INSERT INTO t SELECT randomblob(200) FROM c\");' '$db->query(\"SELECT x FROM t ORDER BY x\")->fetchAll();' 'echo \"done\\n\";' > repro.php"
+command = "\"{wasmer}\" run --volume '{work}:/w' \"$AZCI_TOOL_PHP\" --entrypoint php -- /w/repro.php"
 timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["PHP 8.3.21"]
+stdout_has = ["done"]
 
 [stock]
 result = "unknown"

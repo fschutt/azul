@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""lto = "thin" in a profile, nothing changed: the rustc of the store (LLVM 21) cannot read the bitcode of its std (LLVM 22) and refuses.
-This case passes only when a rustc builds it, which is the day the workaround lto-refusal can go."""
+"""lto = "thin" in a profile, nothing changed: rustc reads the bitcode of its std, which has the same LLVM."""
 import os, sys
 sys.path.insert(0, os.path.join(os.environ["AZCI_CASE"], "..", "..", "lib"))
 import wasmcargo as w

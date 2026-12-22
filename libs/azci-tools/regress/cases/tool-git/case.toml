@@ -1,5 +1,5 @@
 id = "tool-git"
-title = "the smoke test of tools.json for git 2.51.0 still gives what it expects"
+title = "the smoke test of tools.json for git 2.56.1 still gives what it expects"
 guards = ["git"]
 kind = "tool"
 owner = "tools"
@@ -10,8 +10,7 @@ tools = ["git"]
 network = false
 
 [run]
-setup = "cp \"$AZCI_TOOL_GIT\" git"
-command = "\"{wasmer}\" run \"{work}/git\" -- --version"
+command = "\"{wasmer}\" run \"$AZCI_TOOL_GIT\" --entrypoint git -- --version"
 timeout = 180
 
 [pass]

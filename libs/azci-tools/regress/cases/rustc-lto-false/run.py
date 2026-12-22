@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The workaround lto-refusal: a profile with lto = "thin" is turned into lto = false through the environment of cargo, and the build works."""
+"""A profile with lto = "thin" is turned into lto = false through the environment of cargo, and the build works."""
 import os, sys
 sys.path.insert(0, os.path.join(os.environ["AZCI_CASE"], "..", "..", "lib"))
 import wasmcargo as w

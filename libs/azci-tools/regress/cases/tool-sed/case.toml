@@ -1,5 +1,5 @@
 id = "tool-sed"
-title = "the smoke test of tools.json for sed 4.9.0 still gives what it expects"
+title = "the smoke test of tools.json for sed 4.10 still gives what it expects"
 guards = ["sed"]
 kind = "tool"
 owner = "tools"
@@ -7,7 +7,7 @@ engine_patch = false
 
 [needs]
 tools = ["sed"]
-network = true
+network = false
 
 [run]
 command = "\"{wasmer}\" run \"$AZCI_TOOL_SED\" --entrypoint sed -- --version"
@@ -15,7 +15,7 @@ timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["sed"]
+stdout_has = ["sed (GNU sed) 4.10"]
 
 [stock]
 result = "passes"

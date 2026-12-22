@@ -1,5 +1,5 @@
 id = "tool-diffutils"
-title = "the smoke test of tools.json for diffutils 3.12.0 still gives what it expects"
+title = "the smoke test of tools.json for diffutils 3.12 still gives what it expects"
 guards = ["diffutils"]
 kind = "tool"
 owner = "tools"
@@ -7,7 +7,7 @@ engine_patch = false
 
 [needs]
 tools = ["diffutils"]
-network = true
+network = false
 
 [run]
 command = "\"{wasmer}\" run \"$AZCI_TOOL_DIFFUTILS\" --entrypoint diff -- --version"

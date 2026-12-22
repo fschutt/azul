@@ -8,15 +8,15 @@ engine_patch = true
 [needs]
 arch = ["aarch64"]
 tools = ["rustc"]
-network = true
+network = false
 
 [run]
-command = '"{wasmer}" run --cranelift --stack-size 33554432 --volume "$AZCI_TOOL_RUSTC:/rust" --env RUSTC_SYSROOT=/rust "$AZCI_TOOL_RUSTC/bin/rustc.wasm" -- --version'
+command = '"{wasmer}" run --cranelift --stack-size 33554432 "$AZCI_TOOL_RUSTC" --entrypoint rustc -- --version'
 timeout = 1200
 
 [pass]
 exit = 0
-stdout_has = ["rustc 1.9"]
+stdout_has = ["rustc 1.100.1"]
 
 [stock]
 result = "fails"

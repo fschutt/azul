@@ -10,7 +10,7 @@ tools = ["perl"]
 network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_PERL\" --entrypoint perl -- -e 'open my $f, \"<\", \"/perl/bin/perl\" or die \"open: $!\"; flock($f, 2) or die \"flock: $!\"; flock($f, 8) or die \"unlock: $!\"; print 6*7, \" flock ok\"'"
+command = "\"{wasmer}\" run \"$AZCI_TOOL_PERL\" --entrypoint perl -- -e 'open my $f, \"<\", \"/perl/bin/perl\" or die \"open: $!\"; flock($f, 2) or die \"flock: $!\"; flock($f, 8) or die \"unlock: $!\"; pipe(my $r, my $w); syswrite $w, \"x\"; my $bits = \"\"; vec($bits, fileno $r, 1) = 1; select($bits, undef, undef, 5) == 1 && vec($bits, fileno $r, 1) or die \"select: $!\"; print 6*7, \" flock ok\"'"
 timeout = 180
 
 [pass]

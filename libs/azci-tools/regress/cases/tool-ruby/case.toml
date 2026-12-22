@@ -1,5 +1,5 @@
 id = "tool-ruby"
-title = "the smoke test of tools.json for ruby 4.0.0 still gives what it expects"
+title = "the smoke test of tools.json for ruby 3.4.13 still gives what it expects"
 guards = ["ruby"]
 kind = "tool"
 owner = "tools"
@@ -15,7 +15,7 @@ timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["4.0.0"]
+stdout_has = ["3.4.13"]
 
 [stock]
 result = "unknown"

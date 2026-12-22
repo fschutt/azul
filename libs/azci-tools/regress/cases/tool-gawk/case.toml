@@ -1,5 +1,5 @@
 id = "tool-gawk"
-title = "the smoke test of tools.json for gawk 5.3.2 still gives what it expects"
+title = "the smoke test of tools.json for gawk 5.4.2 still gives what it expects"
 guards = ["gawk"]
 kind = "tool"
 owner = "tools"
@@ -7,15 +7,15 @@ engine_patch = false
 
 [needs]
 tools = ["gawk"]
-network = true
+network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_GAWK\" --entrypoint gawk -- 'BEGIN { print 6*7 }'"
+command = "\"{wasmer}\" run \"$AZCI_TOOL_GAWK\" --entrypoint gawk -- 'BEGIN { n = split(\"a b c\", x); printf \"gawk %d %s\\n\", 6 * 7, toupper(x[n]) }'"
 timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["42"]
+stdout_has = ["gawk 42 C"]
 
 [stock]
 result = "unknown"

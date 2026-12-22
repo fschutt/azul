@@ -1,5 +1,5 @@
 id = "tool-rustc"
-title = "the smoke test of tools.json for rustc 1.98.1 still gives what it expects"
+title = "the smoke test of tools.json for rustc 1.100.1 still gives what it expects"
 guards = ["rustc"]
 kind = "tool"
 owner = "tools"
@@ -7,16 +7,15 @@ engine_patch = false
 
 [needs]
 tools = ["rustc"]
-network = true
+network = false
 
 [run]
-command = "\"{wasmer}\" run --stack-size 33554432 --volume \"$AZCI_TOOL_RUSTC:/rust\" --env RUSTC_SYSROOT=/rust \"$AZCI_TOOL_RUSTC/bin/rustc.wasm\" -- --version"
+command = "\"{wasmer}\" run --stack-size 33554432 \"$AZCI_TOOL_RUSTC\" --entrypoint rustc -- --version"
 timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["rustc 1.9"]
+stdout_has = ["rustc 1.100.1 (20ddd0171 2026-11-25)"]
 
 [stock]
-result = "passes"
-seen = "stock Wasmer 7.6.0, 2026-12-12, run 48985102790 (ubuntu-24.04 runner)"
+result = "unknown"

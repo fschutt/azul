@@ -7,15 +7,15 @@ engine_patch = false
 
 [needs]
 tools = ["m4"]
-network = true
+network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_M4\" --entrypoint m4 -- --version"
+command = "\"{wasmer}\" run \"$AZCI_TOOL_M4\" --entrypoint m4 -- /src/libs/azci-tools/m4-wasix/smoke.m4"
 timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["m4 (GNU M4) 1.4.21"]
+stdout_has = ["m4 42 b"]
 
 [stock]
 result = "unknown"

@@ -1,0 +1,21 @@
+id = "tool-gettext"
+title = "the smoke test of tools.json for gettext 1.0 still gives what it expects"
+guards = ["gettext"]
+kind = "tool"
+owner = "tools"
+engine_patch = false
+
+[needs]
+tools = ["gettext"]
+network = false
+
+[run]
+command = "\"{wasmer}\" run \"$AZCI_TOOL_GETTEXT\" --entrypoint envsubst -- --version"
+timeout = 180
+
+[pass]
+exit = 0
+stdout_has = ["1.0"]
+
+[stock]
+result = "unknown"

@@ -2,7 +2,7 @@
 """The checks of the regress suite itself, which need no engine and no network:  python3 -I regress/selftest.py <work folder>
 
 1. the verdict words of run_case.verdict for every role and kind of case,
-2. wasmcargo.cargo puts every --config pair in front of the subcommand (the fault of run 49018135578),
+2. wasmcargo.build starts the package of cargo with the arguments of the caller,
 3. wasmcargo.failed_command prints the failed compiler call without the --extern and -L pairs,
 4. the relabel of regress-run.sh: a case that fails on both engines gets FAILS-ON-BOTH on both lines, nothing else changes,
 5. every case.toml loads and names a script or command that exists.
@@ -43,26 +43,19 @@ expect("verdict candidate fails (not a patch case)", run_case.verdict(plain, "ca
 expect("verdict known gap fails", run_case.verdict(gap, "patched", False)[0], "known-gap")
 expect("verdict known gap passes", run_case.verdict(gap, "patched", True)[0], "NEWS")
 
-# 2. --config in front of the subcommand
+# 2. the call of cargo
 seen = {}
 
 
 def fake_wrun(module, args, **kw):
-    seen["args"] = list(args)
+    seen["module"], seen["args"] = str(module), list(args)
     return 0, "", 0.0
 
 
 wasmcargo.wrun = fake_wrun
 wasmcargo.build(["--config", "/work/.cargo/config.toml", "-p", "app"])
-args = seen["args"]
-sub = args.index("build")
-configs = [i for i, a in enumerate(args) if a == "--config"]
-expect("every --config is in front of build", all(i < sub for i in configs), True)
-expect("the config of the caller is kept", "/work/.cargo/config.toml" in args[:sub], True)
-expect("the flags of the helper are kept", 'host.rustflags=["--target","wasm32-wasip1"]' in args[:sub] and "target-applies-to-host=false" in args[:sub], True)
-expect("the other arguments stay after build", args[sub:].count("-p") == 1 and "--manifest-path" in args[sub:], True)
-wasmcargo.cargo(["build", "--config"])
-expect("a --config without a value stays where it is", seen["args"][-2:], ["build", "--config"])
+expect("the program is the package of cargo", seen["module"], os.environ["AZCI_TOOL_CARGO"])
+expect("the arguments of the caller stay after build", seen["args"][0] == "build" and seen["args"][-4:] == ["--config", "/work/.cargo/config.toml", "-p", "app"], True)
 
 # 3. the failed command
 text = ("error: could not compile `x`\nCaused by:\n  process didn't exit successfully: `/rust/bin/rustc.wasm --crate-name a --edition=2021 "

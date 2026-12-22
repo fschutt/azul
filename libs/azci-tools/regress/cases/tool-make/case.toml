@@ -1,5 +1,5 @@
 id = "tool-make"
-title = "the smoke test of tools.json for make 4.4.2 still gives what it expects"
+title = "the smoke test of tools.json for make 4.4.1 still gives what it expects"
 guards = ["make"]
 kind = "tool"
 owner = "tools"
@@ -7,15 +7,15 @@ engine_patch = false
 
 [needs]
 tools = ["make"]
-network = true
+network = false
 
 [run]
-command = "\"{wasmer}\" run \"$AZCI_TOOL_MAKE\" --entrypoint make -- --version"
+command = "\"{wasmer}\" run \"$AZCI_TOOL_MAKE\" --entrypoint make -- -n -f /src/libs/azci-tools/make-wasix/smoke.mk"
 timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["GNU Make 4.4.1"]
+stdout_has = ["echo made 42"]
 
 [stock]
 result = "unknown"

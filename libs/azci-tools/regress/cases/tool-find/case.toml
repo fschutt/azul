@@ -1,5 +1,5 @@
 id = "tool-find"
-title = "the smoke test of tools.json for find 0.10.1 still gives what it expects"
+title = "the smoke test of tools.json for find 4.11.0 still gives what it expects"
 guards = ["find"]
 kind = "tool"
 owner = "tools"
@@ -7,7 +7,7 @@ engine_patch = false
 
 [needs]
 tools = ["find"]
-network = true
+network = false
 
 [run]
 command = "\"{wasmer}\" run \"$AZCI_TOOL_FIND\" --entrypoint find -- --version"
@@ -15,7 +15,7 @@ timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["find"]
+stdout_has = ["find (GNU findutils) 4.11.0"]
 
 [stock]
 result = "passes"

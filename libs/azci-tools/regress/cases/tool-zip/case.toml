@@ -1,5 +1,5 @@
 id = "tool-zip"
-title = "the smoke test of tools.json for zip 3.0.0 still gives what it expects"
+title = "the smoke test of tools.json for zip 3.0 still gives what it expects"
 guards = ["zip"]
 kind = "tool"
 owner = "tools"
@@ -7,7 +7,7 @@ engine_patch = false
 
 [needs]
 tools = ["zip"]
-network = true
+network = false
 
 [run]
 command = "\"{wasmer}\" run \"$AZCI_TOOL_ZIP\" --entrypoint zip -- -v"
@@ -15,7 +15,7 @@ timeout = 180
 
 [pass]
 exit = 0
-stdout_has = ["Info-ZIP"]
+stdout_has = ["This is Zip 3.0"]
 
 [stock]
 result = "unknown"
