@@ -7527,6 +7527,10 @@
       ],
       "smoke": {
         "in": "node",
+        "flags": [
+          "--env",
+          "HOME=/tmp"
+        ],
         "entrypoint": "node",
         "args": [
           "/node-tools/yarn/bin/yarn.js",
