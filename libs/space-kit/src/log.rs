@@ -51,7 +51,7 @@ use crate::{
     keys::id16,
     links::history_of,
     people::{People, PeopleOp, Rank},
-    places::{self, damaged, file_hash, numbers, place, LOOKED_AT_MAX},
+    places::{self, damaged, file_hash, numbers, place, BLOCK, LOOKED_AT_MAX},
     space::{Moment, Ready, Role, Space},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, now, seal, unb64, unhex, unseal, Result},
 };
@@ -73,8 +73,6 @@ const PLACE_HASH: &str = "azlin-space-kit place of a log v2";
 const GONE: &str = "azlin-space-kit place of a log that is gone v2";
 /// The version of the form of a line.
 const LINE_VERSION: u32 = 2;
-/// How many places one listing asks for when only the end of a log is looked at.
-const BLOCK: u64 = 1_000;
 
 /// A line of a log.
 #[derive(Clone, Debug, PartialEq, Eq)]

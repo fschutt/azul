@@ -115,6 +115,52 @@ fn a_program_that_runs_puts_back_what_is_cut_under_it() {
     office.goes_on_without_ben("while it runs");
 }
 
+/// A computer that has read nothing yet meets a damaged list: it says so, each time, until one that has read it puts it right. And a computer that has
+/// read only a part of it writes nothing into the gap.
+#[test]
+fn who_has_not_read_the_list_is_told_that_it_is_damaged() {
+    for which in ["people", "chain"] {
+        for how in ["gone", "rubbish"] {
+            let case = format!("{which}: {how}");
+            let office = office();
+            let books = office.owner.space("books", false).unwrap();
+            let phone_pc = Computer::new(office.dir.path(), "phone");
+            let code = office.owner.invite_device().unwrap();
+            let folder = if which == "people" { String::from("people") } else { office.chain_folder() };
+            let count = office.files(&folder).len();
+            // What Anna's computer has read by now ends here.
+            let annas = office.annas_pc.connect().unwrap();
+            let hers = annas.space("books", false).unwrap();
+            hers.role().unwrap();
+            for role in [Role::Viewer, Role::Editor] {
+                office.owner.invite_member(&format!("{role:?}")).unwrap();
+                books.grant("ben", role).unwrap();
+            }
+            let file = office.files(&folder)[count].clone();
+            let real = std::fs::read(&file).unwrap();
+            match how {
+                "gone" => std::fs::remove_file(&file).unwrap(),
+                _ => std::fs::write(&file, b"rubbish").unwrap(),
+            }
+            for _ in 0..2 {
+                let looked = phone_pc.join(&code).and_then(|phone| phone.space("books", false).map(|_| ()));
+                assert!(matches!(looked, Err(DriveError::Corrupt { .. } | DriveError::Conflict { .. })), "{case}: {looked:?}");
+                if which == "chain" {
+                    assert!(matches!(phone_pc.connect().unwrap().space("books", false), Err(DriveError::Corrupt { .. })), "{case}");
+                }
+            }
+            let refused = if which == "people" { annas.invite_device().map(|_| ()) } else { hers.log("new").unwrap().append("x").map(|_| ()) };
+            assert!(matches!(refused, Err(DriveError::Corrupt { .. })), "{case}: {refused:?}");
+            assert_eq!(hers.drive().unwrap().get("a.txt").unwrap(), b"one", "{case}");
+            office.owners_pc.connect().unwrap().space("books", false).unwrap();
+            assert_eq!(std::fs::read(&file).unwrap(), real, "{case}");
+            hers.log("new").unwrap().append("x").unwrap();
+            let phone = if which == "people" { phone_pc.join(&code) } else { phone_pc.connect() }.unwrap();
+            assert_eq!(phone.space("books", false).unwrap().drive().unwrap().get("a.txt").unwrap(), b"one", "{case}");
+        }
+    }
+}
+
 /// Rubbish at the next number, from anybody who can write into the folder: before, it stopped the account for good.
 #[test]
 fn rubbish_behind_the_list_stops_nobody() {

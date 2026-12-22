@@ -357,15 +357,23 @@ impl People {
                 return Ok(Some(people));
             }
             None => {
-                people.kept = kept;
+                people.kept = kept.for_the_first_time();
                 people.kept.put(&key, first);
             }
         }
         people.refresh(drive)?;
         people.check_loose(&[])?;
-        let end = people.behind.as_ref().map_or(people.next, |behind| behind.log.next);
-        places::check_gap(&people, end, "people/", drive, |number, bytes| people.signed_here(number, bytes).is_some())?;
+        people.check_gap(drive, false)?;
+        if copy.is_none() {
+            kept.take_over(&people.kept);
+            people.kept = kept;
+        }
         Ok(Some(people))
+    }
+
+    fn check_gap(&self, drive: &dyn Drive, near: bool) -> Result<()> {
+        let end = self.behind.as_ref().map_or(self.next, |behind| behind.log.next);
+        places::check_gap(self, end, "people/", near, drive, |number, bytes| self.signed_here(number, bytes).is_some())
     }
 
     /// This log with the copies of the places before `to`. Ends with the last entry that holds.
@@ -1025,7 +1033,9 @@ impl People {
                 return Err(places::forked(key));
             }
             self.check_loose(&self.taken_out(what))?;
-            let mut after = self.behind.as_ref().map_or(&*self, |behind| &behind.log).clone();
+            self.check_gap(drive, true)?;
+            let after = self.behind.as_ref().map_or(&*self, |behind| &behind.log).clone();
+            let mut after = People { kept: self.kept.clone(), ..after };
             let body = Body { v, seq: after.next, prev: hex(after.head.as_bytes()), at: now(), by: hex(keys.id.as_bytes()), what: what.clone() };
             let (key, bytes) = (key_of(after.next), sign_entry(&body, keys, second)?);
             if let Some(refused) = after.take(&bytes)? {

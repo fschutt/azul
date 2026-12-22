@@ -464,17 +464,24 @@ impl Chain {
             if !places::place(drive, &key, RECORD_LIMIT)?.is_some_and(|bytes| is_first(&bytes)) {
                 return Ok(None);
             }
+            chain.kept = people.kept.for_the_first_time();
             chain.refresh(drive, people)?;
             chain.check_loose()?;
-            let end = chain.behind.as_ref().map_or(chain.next, |behind| behind.log.next);
-            let folder = format!("s/{}/c/", hex(space.as_bytes()));
-            places::check_gap(&chain, end, &folder, drive, |number, bytes| chain.signed_here(people, number, bytes).is_some())?;
+            chain.check_gap(drive, people, false)?;
+            people.kept.take_over(&chain.kept);
+            chain.kept = people.kept.clone();
         } else {
             chain = chain.replayed(drive, people, u64::MAX)?;
             chain.fork = chain.mend(drive, people)?;
             chain.refresh(drive, people)?;
         }
         Ok((chain.next > 0 && chain.first == *first).then_some(chain))
+    }
+
+    fn check_gap(&self, drive: &dyn Drive, people: &People, near: bool) -> Result<()> {
+        let end = self.behind.as_ref().map_or(self.next, |behind| behind.log.next);
+        let folder = format!("s/{}/c/", hex(self.space.as_bytes()));
+        places::check_gap(self, end, &folder, near, drive, |number, bytes| self.signed_here(people, number, bytes).is_some())
     }
 
     /// This chain with the copies of the places before `to`. Ends with the last entry that holds.
@@ -845,7 +852,11 @@ impl Chain {
                 return Err(places::forked(key));
             }
             self.check_loose()?;
-            let mut after = self.behind.as_ref().map_or(&*self, |behind| &behind.log).clone();
+            if self.next > 0 {
+                self.check_gap(drive, people, true)?;
+            }
+            let after = self.behind.as_ref().map_or(&*self, |behind| &behind.log).clone();
+            let mut after = Chain { kept: self.kept.clone(), ..after };
             let body = Body {
                 v: 1,
                 space: hex(self.space.as_bytes()),

@@ -23,7 +23,11 @@
 //! something is wrong when an entry was signed by a device that acts and does not follow what lies before it ([`Behind::loose`]), and refuses such a
 //! log until another device has mended it. Whoever can delete on the drive can show such a device an older log; nothing on the drive can tell it.
 
-use std::path::PathBuf;
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use azlin_seams::{hash32, DeviceId, Hash32};
 use azul_crypto::hash::blake3_256;
@@ -73,22 +77,44 @@ pub(crate) fn numbers(drive: &dyn Drive, folder: &str, prefix: &str, from: u64, 
 /// The copies of the places that this device has read, under the keys that they have on the drive. A copy is never the reason of a failure: one that
 /// cannot be written is not there, and one that was damaged is none.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Kept(Option<PathBuf>);
+pub(crate) struct Kept {
+    folder: Option<PathBuf>,
+    /// The copies of a log that is read for the first time: they are written when nothing in it looks wrong. A device with a part of them would take
+    /// that part for all there was.
+    first: Option<Arc<Mutex<BTreeMap<String, Vec<u8>>>>>,
+}
 
 impl Kept {
     pub(crate) fn at(folder: PathBuf) -> Kept {
-        Kept(Some(folder))
+        Kept { folder: Some(folder), first: None }
+    }
+
+    /// The same, for the first time a log is read.
+    pub(crate) fn for_the_first_time(&self) -> Kept {
+        Kept { folder: None, first: Some(Arc::default()) }
+    }
+
+    /// Writes what `first` has read.
+    pub(crate) fn take_over(&self, first: &Kept) {
+        let copies = first.first.as_ref().map(|first| std::mem::take(&mut *first.lock().unwrap_or_else(PoisonError::into_inner)));
+        copies.into_iter().flatten().for_each(|(key, bytes)| self.put(&key, &bytes));
     }
 
     /// The hash of the bytes in front, then the bytes.
     pub(crate) fn get(&self, key: &str) -> Option<Vec<u8>> {
-        let file = std::fs::read(self.0.as_ref()?.join(key)).ok()?;
+        if let Some(first) = &self.first {
+            return first.lock().unwrap_or_else(PoisonError::into_inner).get(key).cloned();
+        }
+        let file = std::fs::read(self.folder.as_ref()?.join(key)).ok()?;
         let (hash, bytes) = file.split_at_checked(32)?;
         (blake3_256(bytes) == *hash).then(|| bytes.to_vec())
     }
 
     pub(crate) fn put(&self, key: &str, bytes: &[u8]) {
-        let Some(path) = self.0.as_ref().map(|folder| folder.join(key)) else { return };
+        if let Some(first) = &self.first {
+            first.lock().unwrap_or_else(PoisonError::into_inner).insert(key.to_string(), bytes.to_vec());
+        }
+        let Some(path) = self.folder.as_ref().map(|folder| folder.join(key)) else { return };
         let file = [blake3_256(bytes).as_slice(), bytes].concat();
         let _ = path.parent().map(std::fs::create_dir_all);
         let _ = std::fs::write(path, file);
@@ -96,7 +122,7 @@ impl Kept {
 
     /// How long the bytes are, without reading them.
     pub(crate) fn size(&self, key: &str) -> Option<u64> {
-        std::fs::metadata(self.0.as_ref()?.join(key)).ok()?.len().checked_sub(32)
+        std::fs::metadata(self.folder.as_ref()?.join(key)).ok()?.len().checked_sub(32)
     }
 }
 
@@ -284,9 +310,14 @@ pub(crate) fn is_whole<L: Places>(log: &L, drive: &dyn Drive, kept: &Kept) -> Re
     Ok(there.is_some() && kept.get(&key).is_none_or(|copy| there == Some(copy)))
 }
 
-/// Whether something that `is_signed` takes for an entry of this log lies behind its end: then a place is missing. For a device that has no copies.
-pub(crate) fn check_gap<L: Places>(log: &L, end: u64, folder: &str, drive: &dyn Drive, is_signed: impl Fn(u64, &[u8]) -> bool) -> Result<()> {
-    let behind = numbers(drive, folder, folder, end, |number| log.key(number))?;
+/// How many places one listing asks for when only the next ones are looked at.
+pub(crate) const BLOCK: u64 = 1_000;
+
+/// Refuses a log with something behind its end that `is_signed` takes for an entry of it: then a place is missing, and nobody adds an entry in the gap.
+/// `near`: only as far as one listing goes.
+pub(crate) fn check_gap<L: Places>(log: &L, end: u64, folder: &str, near: bool, drive: &dyn Drive, is_signed: impl Fn(u64, &[u8]) -> bool) -> Result<()> {
+    let prefix = if near { format!("{folder}{:09}", end / BLOCK) } else { folder.to_string() };
+    let behind = numbers(drive, folder, &prefix, end, |number| log.key(number))?;
     if behind.first().is_some_and(|(number, _)| *number == end) {
         // It came just now.
         return Ok(());
