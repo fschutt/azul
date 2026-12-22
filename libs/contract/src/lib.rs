@@ -23,6 +23,7 @@
 //! - [`ReadOnlyWhy`]: why a drive takes no writes, each reason with its node code; what each
 //!   state of a drive takes ([`DriveAccess::permits`]); the service's own object metadata
 //!   ([`MOVED_HEADER`]); the cluster map's epoch in [`MAP_HEADER`].
+//! - Withdrawing from an order in its first days ([`WithdrawalView`], [`WithdrawalRequest`]).
 //! - A locked drive ([`ArchiveWire`]): unpaid past its read-only time, its files in one offline
 //!   copy ([`unpaid_promise`]); its owner gets it back with a signed [`ArchiveProof`] of an [`ArchiveChallenge`]
 //!   (its [`archive_statement`])
@@ -63,6 +64,7 @@ mod renewal;
 mod sca;
 mod time;
 mod vat;
+mod withdrawal;
 
 pub mod credits;
 pub mod dbtokens;
@@ -124,6 +126,11 @@ pub use sca::{
 };
 pub use time::{Deadline, DeadlineKind, Rfc3339};
 pub use vat::{NotAVatId, VatId, BUSINESS_VAT_ID_FIELD};
+pub use withdrawal::{
+    withdrawal_in_time, withdrawal_last_day, withdrawal_name, DaysUsed, WithdrawalReceipt,
+    WithdrawalRefusal, WithdrawalRequest, WithdrawalView, WITHDRAWAL_CODE_PREFIX, WITHDRAWAL_DAYS,
+    WITHDRAWAL_GRACE_DAYS, WITHDRAWAL_NAME_MAX, WITHDRAWAL_REFUND_DAYS,
+};
 
 /// The version of this contract. It goes up when a request or an answer changes in a way an
 /// app built for the previous version cannot read.

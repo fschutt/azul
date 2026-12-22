@@ -132,7 +132,7 @@ pub struct Tiers {
     pub tiers: Vec<Tier>,
     /// The payment methods a checkout takes: `sepa`, `card`, ...
     pub methods: Vec<String>,
-    /// The sentence a buyer agrees to (the right of withdrawal ends when the service starts).
+    /// The sentence a buyer agrees to: the service starts before the days to withdraw are over.
     pub withdrawal_consent: Option<String>,
 }
 
@@ -432,10 +432,20 @@ impl<'a> TokenServer<'a> {
         Ok(answer)
     }
 
+    /// The tier list of `value`, its consent in the language of the app.
+    fn tier_list(&self, value: &Value) -> Result<TierNews, TokenError> {
+        let mut news = TierNews::parse(&value.to_string())?;
+        let legal = serde_json::from_value::<azlin_contract::Legal>(value["legal"].clone());
+        if let Ok(legal) = legal {
+            news.tiers.withdrawal_consent = legal.consent(&self.language).map(str::to_string);
+        }
+        Ok(news)
+    }
+
     /// The storage tiers and their prices.
     pub fn tiers(&self) -> Result<Tiers, TokenError> {
         let value = self.signed_prices(self.call(Method::Get, "/v1/tiers", None, None)?)?;
-        Tiers::parse(&value.to_string())
+        self.tier_list(&value).map(|news| news.tiers)
     }
 
     /// The storage tiers priced for a buyer in `country` (ISO alpha-2, any case): the signed
@@ -448,7 +458,7 @@ impl<'a> TokenServer<'a> {
         }
         let path = format!("/v1/tiers?country={}", uri_encode(&country, true));
         let value = self.signed_prices(self.call(Method::Get, &path, None, None)?)?;
-        Tiers::parse(&value.to_string())
+        self.tier_list(&value).map(|news| news.tiers)
     }
 
     /// The tier list with its news ([`TierNews`]).
@@ -473,7 +483,7 @@ impl<'a> TokenServer<'a> {
             format!("/v1/tiers?country={}", uri_encode(&country, true))
         };
         let value = self.signed_prices(self.call(Method::Get, &path, None, None)?)?;
-        TierNews::parse(&value.to_string())
+        self.tier_list(&value)
     }
 
     /// A drive named `name` of tier `tier` without payment - a development token server only;
