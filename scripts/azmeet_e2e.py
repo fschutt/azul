@@ -87,14 +87,15 @@ Phase `crypto` (three devices in one encrypted chat room; CRYPTO.md):
        `AZMEET_VERIFIED`, the badge, and `meet/rooms.json` keeps it);
     6. Ben clicks "Leave room" (`AZMEET_LEFT_ROOM`): Ada and Cleo see him leave, Ada's next
        message is under key 3 for the two of them (`members=2`), Cleo reads it, Ben does not;
-    7. the database (the dev server's file, --db-file, or the sqld at --sqld-url): the
-       messages are under keys 1, 1, 2, 3; key 1 is sealed to Ada and Ben, key 2 to the three,
+    7. the database (the dev server's file, --db-file, or the sqld at --sqld-url): of the four
+       messages, written under keys 1, 1, 2, 3, only those a member did not confirm to their
+       author in time; key 1 is sealed to Ada and Ben, key 2 to the three,
        key 3 to Ada and Cleo only; Ben's record says left, Cleo's name is sealed now; and no
        text value of any table - nor what it decodes to as base64 or hex - holds a message, a
        name, the invite secret or a device seed. Each device's rooms.json holds its invite
        secret sealed only;
     8. Cleo restarts on the same identity file and data tree: the same device, the room in
-       "Your rooms" (`#__azmeet_room_<room>`), and its history read back from the ciphertext
+       "Your rooms" (`#__azmeet_room_<room>`), and its history read back from her own file
        (`AZMEET_HISTORY`): the two messages sealed to her, not the two before her;
     9. a meeting with times: Ada goes Back and fills "Schedule" (a start in two hours, local
        time; the form's 60 minutes): her waiting room prints `AZMEET_TIMES <start> <end>` (UTC) and shows
@@ -1128,6 +1129,16 @@ def envelopes_of(db, room, key):
         "SELECT recipient FROM key_envelope WHERE room_id = ? AND key_id = ?", (room, key))}
 
 
+def kept_under(db, room, keys):
+    """How many messages of `room` the database holds. The devices send them to each other, and the service gets one only for a member
+    who does not confirm it in time: so any of the messages written under `keys` may be there, in their order, and no other."""
+    rows = [r["key_id"] for r in db.query("SELECT key_id FROM message WHERE room_id = ? ORDER BY seq", (room,))]
+    left = iter(keys)
+    if not all(any(key == written for written in left) for key in rows):
+        raise Failure("the database's messages are under keys %s, the room's were written under %s" % (rows, keys))
+    return len(rows)
+
+
 def utc_iso(moment):
     return moment.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -1206,12 +1217,7 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
     if any(k["by"] == "me" for k in keys_of(ben, room)):
         raise Failure("Ben made a room key although key 1 holds the same members")
     if db is not None:
-        def two_sealed():
-            rows = db.query("SELECT key_id FROM message WHERE room_id = ? ORDER BY seq", (room,))
-            return rows if len(rows) >= 2 else None
-        rows = until("the two messages in the database", two_sealed, deadline, procs)
-        if [r["key_id"] for r in rows] != [key1, key1]:
-            raise Failure("the database's messages are under keys %s, not key 1 twice" % [r["key_id"] for r in rows])
+        kept_under(db, room, [key1, key1])
         if envelopes_of(db, room, key1) != {who["ada"]["device"], who["ben"]["device"]}:
             raise Failure("key 1 is sealed to %s, not to Ada and Ben" % envelopes_of(db, room, key1))
 
@@ -1279,10 +1285,7 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
         log("crypto phase: no database to read (--worker-url without --sqld-url / --db-file): "
             "its checks are skipped")
     else:
-        rows = db.query("SELECT key_id FROM message WHERE room_id = ? ORDER BY seq", (room,))
-        if [r["key_id"] for r in rows] != [key1, key1, key2, key3]:
-            raise Failure("the database's messages are under keys %s, not 1, 1, 2, 3 (%s)"
-                          % ([r["key_id"] for r in rows], [key1, key2, key3]))
+        kept = kept_under(db, room, [key1, key1, key2, key3])
         devices = {tag: who[tag]["device"] for tag in ("ada", "ben", "cleo")}
         expected = {key1: {"ada", "ben"}, key2: {"ada", "ben", "cleo"}, key3: {"ada", "cleo"}}
         for key, tags in expected.items():
@@ -1313,8 +1316,8 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
             if computed != who[tag]["code"]:
                 raise Failure("%s's safety code from the database's keys is %s, the app printed %s"
                               % (tag, computed, who[tag]["code"]))
-        log("database: messages under keys 1, 1, 2, 3; key 3 sealed to Ada and Cleo only; Ben's "
-            "record left; every name sealed; every safety code matches the public keys")
+        log("database: %d of the 4 messages, under their keys; key 3 sealed to Ada and Cleo only; Ben's "
+            "record left; every name sealed; every safety code matches the public keys" % kept)
         needles = {"message %d" % (i + 1): text.encode("utf-8") for i, text in enumerate(SEALED)}
         needles.update({"the name %r" % n: n.encode("utf-8") for n in CRYPTO_NAMES})
         needles["the invite secret"] = secret.encode("utf-8")
@@ -1329,7 +1332,7 @@ def crypto_phase(args, binary, worker, logs, out, capped, procs):
                                                    else "does not list the room"))
     log("each device's rooms.json lists the room with its invite secret sealed")
 
-    # 8. Cleo restarts on the same identity file and data tree: the history from the ciphertext.
+    # 8. Cleo restarts on the same identity file and data tree: the history from her own file.
     stop(procs, cleo, ben)
     cleo_device = who["cleo"]["device"]
     cleo = start("cleo-again", cleo_name, ports[2], [], files="cleo")
