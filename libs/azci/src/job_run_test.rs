@@ -466,6 +466,23 @@ fn memory_reason_of_the_flow() -> String {
     format!("memory: {name} ({peak} MiB)")
 }
 
+#[cfg(unix)]
+#[test]
+fn a_script_that_nobody_may_execute_is_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let top = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-x-bit-{}", std::process::id())));
+    fs::create_dir_all(top.join("ci")).unwrap();
+    for (file, mode) in [("a.sh", 0o644), ("b.sh", 0o755), ("ci/c.sh", 0o600)] {
+        fs::write(top.join(file), "exit 0\n").unwrap();
+        fs::set_permissions(top.join(file), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let named = |script: &str| started_without_x(script, Shell::Bash, &top);
+    assert_eq!(named("./a.sh && ./b.sh\ntimeout 5 'ci/c.sh' x"), ["./a.sh", "ci/c.sh"]);
+    // an interpreter in front needs no bit, and a file that is not there yet is not known
+    assert!(named("bash ./a.sh; sh ci/c.sh; ./made-later.sh; a.sh; /bin/ls; ./ci").is_empty());
+    assert_eq!(x_bit_sentence(2, "./a.sh"), "step 2 starts ./a.sh, which nobody may execute: on Linux the step would end with 126. `git update-index --chmod=+x a.sh` repairs it (or chmod +x)");
+}
+
 fn memory_sentence_of(number: usize) -> String {
     let (name, peak, cap) = over_cap_of_the_flow();
     format!("step {number} needs about {peak} MiB ({name}); a wasm guest has {cap} MiB: it runs on a native node, or as the step `@linux cargo ...` once the node ran `azci native allow linux cargo`")

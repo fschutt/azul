@@ -1512,6 +1512,28 @@ pub fn memory_sentence(number: usize, script: &str, kind: Shell, lanes: &LaneMod
     ))
 }
 
+/// The files of `folder` that a script starts by their path (`./build.sh`) although nobody may execute them. Linux ends such a step with 126.
+/// The engine starts them, because older programs in a guest lose the bit when they copy or unpack a file.
+#[cfg(unix)]
+fn started_without_x(script: &str, kind: Shell, folder: &Path) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let named = |command: shell::Command| shell::unquote(&command.program).to_string();
+    let by_path = |program: &String| program.contains('/') && !program.starts_with(['/', '~', '$']);
+    let cannot = |program: &String| fs::metadata(folder.join(program)).is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 == 0);
+    shell::commands(script, kind).into_iter().map(named).filter(by_path).filter(cannot).collect()
+}
+
+#[cfg(not(unix))]
+fn started_without_x(_script: &str, _kind: Shell, _folder: &Path) -> Vec<String> {
+    Vec::new()
+}
+
+/// The sentence for a file that [`started_without_x`] names.
+fn x_bit_sentence(number: usize, program: &str) -> String {
+    let file = program.strip_prefix("./").unwrap_or(program);
+    format!("step {number} starts {program}, which nobody may execute: on Linux the step would end with 126. `git update-index --chmod=+x {file}` repairs it (or chmod +x)")
+}
+
 /// Whether the reason of a step is the sentence of `memory_sentence`: the step is the cause, not a consequence of an earlier one.
 fn is_memory_sentence(step: &StepReport) -> bool {
     step.reason.starts_with(&format!("step {} needs about ", step.number))
@@ -1542,6 +1564,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
     let mut saves: Vec<(String, Vec<String>, usize)> = Vec::new();
     // the variables that point the tools of the steps to the seeded files, found before the first step that runs a program
     let mut seeded: Option<Vec<(String, String)>> = None;
+    let mut told_x_bit = std::collections::BTreeSet::new();
     // the folder of this run below `options.seed_out`; it is removed unread when the steps are done
     let mut seed_folder: Option<PathBuf> = None;
     let mut live = action_live::Live::new(plan, job, options, place, &work, actions);
@@ -1761,6 +1784,14 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
                             }
                             seed_note = lines.join("; ");
                             seeded = Some(found);
+                        }
+                        if place == Place::Guest {
+                            let folder = dir.as_deref().map_or_else(|| work.clone(), |dir| work.join(dir));
+                            for program in started_without_x(script, kind_of(interpreter), &folder) {
+                                if told_x_bit.insert(program.clone()) {
+                                    crate::say(&x_bit_sentence(planned.number, &program));
+                                }
+                            }
                         }
                         let merged: Vec<(String, String)> = env.iter().cloned().chain(seeded.iter().flatten().cloned()).collect();
                         run_script(exec, plan, live.image(), planned, &mut report, script, interpreter, &merged, dir.as_deref(), limit_s);
