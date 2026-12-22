@@ -2163,6 +2163,114 @@ def peers(args, logs, out, binary):
     apps[0].log("PASS: two AzReviews find each other, join with a yes on both sides, one drives the other and is sent back, one follows, both leave")
 
 
+RELEASE_020 = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "apps", "review", "tests", "earlier-0.2.0")
+
+
+def earlier_marks(args, logs, out, binary):
+    """The marks AzReview 0.2.0 has kept of a folder opened as `AzReview .` (its own files, `apps/review/tests/earlier-0.2.0`): nothing of
+    them is shown before the person has said whose they are, a stroke drawn meanwhile stays, a yes brings the marks, the read pages and
+    the whiteboard, the old files stay as they are, this folder is not asked again at the next start, and another folder with such a file is asked for itself."""
+    import shutil
+    data_dir, folder, other = (os.path.join(logs, name) for name in ("data-earlier", "project", "other"))
+    shutil.copytree(os.path.join(RELEASE_020, "one", "data"), data_dir)
+    for root in (folder, other):
+        os.makedirs(os.path.join(root, "src"))
+        with open(os.path.join(root, "README.md"), "w", encoding="utf-8") as f:
+            f.write("# A project\n\nThree lines.\n")
+        with open(os.path.join(root, "src", "lib.rs"), "w", encoding="utf-8") as f:
+            f.write("".join("pub fn step_%d(x: u32) -> u32 { x + %d }\n" % (i, i) for i in range(60)))
+    review = os.path.join(data_dir, "review")
+
+    def files():
+        found = {}
+        for path in glob.glob(os.path.join(review, "**", "*"), recursive=True):
+            if os.path.isfile(path):
+                with open(path, "rb") as f:
+                    found[os.path.relpath(path, review)] = f.read()
+        return found
+
+    old = {name: data for name, data in files().items() if name != "settings.json"}
+    argv = ["--data-dir", data_dir, "--size", "%dx%d" % (WIDTH, HEIGHT), "--language", "en", "--dwell-input", "off", "--standby", "off",
+            "--agent", "mock", "--agent-auto", "off"]
+    here = os.getcwd()
+
+    def start(name, cwd, named, port):
+        os.chdir(cwd)
+        try:
+            return e2e.App(name, binary, [named] + argv, port, logs, args.timeout)
+        finally:
+            os.chdir(here)
+
+    def is_open(app, name):
+        app.until("%s open" % name, lambda: state(app)["tree"]["open"] == name)
+        app.frame(5)
+
+    app = start("review-earlier", folder, ".", args.debug_port + 19)
+    try:
+        app.until("AzReview's window", lambda: app.has_id(STRIP))
+        app.until("the question", lambda: state(app)["earlier"]["asked"])
+        asked = state(app)["earlier"]["asked"]
+        if (asked["marks"], asked["boards"], asked["read"], asked["certain"]) != (3, 1, 2, False):
+            raise Failure("it is asked about something else: %s" % asked)
+        is_open(app, "README.md")
+        if state(app)["strokes"] or state(app)["chips"] or state(app)["whiteboard"]["board"]["boards"] != 1:
+            raise Failure("marks are shown before the answer: %s" % state(app))
+        app.screenshot(os.path.join(out, "41-earlier-asked.png"))
+        # drawn before the answer
+        draw_loop(app, line_box(app, app.rect(STRIP), 3, 3))
+        app.until("the stroke", lambda: state(app)["strokes"] == 1)
+        app.frame(5)
+        app.click(selector="#__azreview_earlier-yes", every_dom=True)
+        app.until("the line that they are here", lambda: state(app)["earlier"]["said"])
+        said = state(app)["earlier"]["said"]
+        if said != "Your 3 marks and 1 whiteboard from the earlier version are here.":
+            raise Failure("it says: %s" % said)
+        app.until("the open file with its old loop and the new one", lambda: state(app)["strokes"] == 2)
+        app.screenshot(os.path.join(out, "41-earlier-here.png"))
+        app.click(selector="#__azreview_earlier-dismiss", every_dom=True)
+        app.until("the line to go", lambda: not state(app)["earlier"]["said"])
+        show_files(app)
+        pick(app, "src", "lib.rs")
+        is_open(app, os.path.join("src", "lib.rs"))
+        app.until("its loop and its question", lambda: state(app)["strokes"] == 1 and state(app)["chips"] == 1)
+        if state(app)["whiteboard"]["board"]["boards"] != 2:
+            raise Failure("the whiteboard is not in the list: %s" % state(app)["whiteboard"]["board"])
+        no_lint(app, "the marks of an earlier version")
+        app.frame(10)
+        time.sleep(1.0)
+    except Failure:
+        print("---- stdout ----\n%s---- stderr ----\n%s" % (e2e.tail(app.out_path), e2e.tail(app.err_path)))
+        raise
+    finally:
+        app.stop()
+    now = files()
+    changed = [name for name in old if now.get(name) != old[name]]
+    if changed:
+        raise Failure("the old files are not what they were: %s" % changed)
+    # the next start: by its whole path, and no question; the whiteboard opens. Another folder is asked, and shows nothing before
+    for name, root, strokes in (("review-earlier-2", folder, 2), ("review-earlier-3", other, 0)):
+        app = start(name, root, root, args.debug_port + 20)
+        try:
+            app.until("AzReview's window", lambda: app.has_id(STRIP))
+            app.until("the board is read", lambda: state(app)["whiteboard"]["started"])
+            is_open(app, "README.md")
+            time.sleep(1.0)
+            app.frame(5)
+            if bool(state(app)["earlier"]["asked"]) != (root == other) or state(app)["earlier"]["said"]:
+                raise Failure("%s: asked again, or not asked: %s" % (name, state(app)["earlier"]))
+            if state(app)["strokes"] != strokes:
+                raise Failure("%s: README.md has %s strokes, not %d" % (name, state(app)["strokes"], strokes))
+            if root == folder:
+                app.click(selector="#__azreview_whiteboard-boards", every_dom=True)
+                app.until("the list of boards", lambda: "Board 2" in app.texts_within("#__azreview_whiteboard-board-b2"))
+                app.click(selector="#__azreview_whiteboard-board-b2", every_dom=True)
+                app.until("the cutout of the old whiteboard", lambda: [c["picture"] for c in state(app)["whiteboard"]["cutouts"]] == ["ready"])
+                app.screenshot(os.path.join(out, "41-earlier-board.png"))
+        finally:
+            app.stop()
+    app.log("PASS: the marks of 0.2.0 are asked about, come with a yes beside what was drawn since, stay at the next start, and the old files are as they were")
+
+
 def notes_in(path):
     with zipfile.ZipFile(path) as z:
         return json.loads(z.read("session.json").decode("utf-8")).get("notes", [])
@@ -2170,7 +2278,7 @@ def notes_in(path):
 
 def run_all(args, logs, out):
     binary = e2e.find_binary("AzReview", args.bin, "AZREVIEW_BIN")
-    # AZREVIEW_E2E_ONLY=body (the first nine checks of the docstring), slash, progress, growth, ink, whiteboard, companion, review, dictation, stream, mic (by hand: it opens the microphone), peers (by name: two programs and a network with multicast) or conversations runs that step alone (the others each take minutes).
+    # AZREVIEW_E2E_ONLY=body (the first nine checks of the docstring), slash, progress, growth, ink, whiteboard, companion, earlier, review, dictation, stream, mic (by hand: it opens the microphone), peers (by name: two programs and a network with multicast) or conversations runs that step alone (the others each take minutes).
     only = os.environ.get("AZREVIEW_E2E_ONLY", "")
     if only == "body":
         body(args, logs, out)
@@ -2198,6 +2306,9 @@ def run_all(args, logs, out):
         return True
     if only == "companion":
         companion_view(args, logs, out, binary)
+        return True
+    if only == "earlier":
+        earlier_marks(args, logs, out, binary)
         return True
     if only == "peers":
         peers(args, logs, out, binary)
@@ -2243,6 +2354,7 @@ def run_all(args, logs, out):
     ink_to_agent(args, logs, out, binary)
     whiteboard(args, logs, out, binary)
     companion_view(args, logs, out, binary)
+    earlier_marks(args, logs, out, binary)
     restore(args, logs, out, binary)
     return True
 

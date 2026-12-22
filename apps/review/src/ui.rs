@@ -399,6 +399,9 @@ fn main_column(s: &AppState, data: &RefAny, solved: &crate::layout::Solved) -> D
     if let Some(bar) = crate::companion_ui::pairing_bar(s, data) {
         column.add_child(bar);
     }
+    if let Some(bar) = crate::earlier_ui::bar(s, data) {
+        column.add_child(bar);
+    }
     // who else reviews this, who asks to join or to drive this screen, and who is there
     for bar in crate::peers_ui::bars(s, data) {
         column.add_child(bar);

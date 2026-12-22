@@ -692,6 +692,22 @@ impl Whiteboard {
         self.loading = loading;
     }
 
+    /// A board that was made before comes into the list ([`BoardIndex::bring_in`]): its id and the name of the file it is to have. The list is
+    /// written by the next [`Self::brought_in`].
+    pub fn bring_in(&mut self, name: &str, fresh: &str, created_ms: u64, modified_ms: u64) -> Option<(String, String)> {
+        let id = self.boards.bring_in(name, fresh, created_ms, modified_ms).ok()?;
+        let file = self.boards.get(&id)?.file.clone();
+        Some((id, file))
+    }
+
+    /// The files of the boards that came in are there, but for the ones of `missing` (ids): the list, to be written.
+    pub fn brought_in(&mut self, missing: &[String]) -> Plan {
+        for id in missing {
+            self.boards.withdraw(id);
+        }
+        self.list_plan()
+    }
+
     /// The plan of a change of the list alone: the list, to be written.
     fn list_plan(&mut self) -> Plan {
         self.index_dirty = false;

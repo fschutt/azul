@@ -238,3 +238,16 @@ fn the_names_of_the_files_are_the_boards_own_and_nothing_in_an_id_can_lead_out_o
         assert!(!valid_id(bad), "{bad:?}");
     }
 }
+
+/// A board of an earlier version comes in at the end of the list, with its times, under a name that no other board has.
+#[test]
+fn a_board_from_before_comes_into_the_list_and_can_go_again() {
+    let mut index = BoardIndex::fresh("/work", "Board 1", 5);
+    let one = index.bring_in("Board 1", "Board 2", 1, 2).expect("room");
+    let two = index.bring_in("Login", "Board 3", 3, 4).expect("room");
+    let names: Vec<(&str, u64, u64)> = index.boards().map(|b| (b.name.as_str(), b.created_ms, b.modified_ms)).collect();
+    assert_eq!(names, vec![("Board 1", 5, 5), ("Board 2", 1, 2), ("Login", 3, 4)]);
+    assert_eq!(index.get(&one).map(|b| b.file.clone()), Some(file_name("/work", &one)));
+    index.withdraw(&two);
+    assert_eq!((index.boards().count(), index.active().name.as_str()), (2, "Board 1"));
+}

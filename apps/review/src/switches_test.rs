@@ -186,6 +186,8 @@ fn a_fixture_run_never_takes_the_folder_the_user_reviewed_last() {
 fn an_empty_remembered_folder_is_no_folder() {
     assert_eq!(pick_root(None, Some("  "), true, |_| true), PathBuf::new());
     assert_eq!(pick_root(None, Some(""), true, |_| true), PathBuf::new());
+    // AzReview 0.2.0 kept `.` for `AzReview .`: that is no folder any more once the program is started from somewhere else
+    assert_eq!(pick_root(None, Some("."), true, |_| true), PathBuf::new());
 }
 
 #[test]
