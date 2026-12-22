@@ -269,7 +269,10 @@ pub fn extras(head: &[u8]) -> Extras {
         }
     }
     extras.session = cookies.as_deref().and_then(|cookies| crate::rollout::cookie_value(cookies, crate::visitor::SESSION_COOKIE)).map(str::to_string);
-    extras.cookie = cookies.map(|cookies| cookies.chars().take(MAX_COOKIE_CHARS).collect());
+    // The one of a preview comes first, or the cut would take it from a browser with many cookies, and he would be on the live site.
+    let preview = cookies.as_deref().filter(|cookies| cookies.len() > MAX_COOKIE_CHARS).and_then(|cookies| crate::rollout::cookie_value(cookies, crate::rollout::PREVIEW_COOKIE));
+    let first = preview.map_or_else(String::new, |token| format!("{}={token}; ", crate::rollout::PREVIEW_COOKIE));
+    extras.cookie = cookies.map(|cookies| first.chars().chain(cookies.chars()).take(MAX_COOKIE_CHARS).collect());
     extras
 }
 
@@ -556,7 +559,7 @@ pub fn no_release(request: &Request, now: u64) -> Response {
 }
 
 /// What a preview link gets: a 302 to the same address without the parameter of the link, and the cookie that holds the token
-/// for as long as the grant lasts. The answer is `no-store`.
+/// a day longer than the grant lasts ([`PREVIEW_COOKIE_EXTRA`]). The answer is `no-store`.
 #[must_use]
 pub fn preview_redirect(request: &Request, token: &str, until: u64, secure: bool, now: u64) -> Response {
     let rest: Vec<&str> = request.query.as_deref().map_or_else(Vec::new, |query| query.split('&').filter(|part| !part.is_empty() && !part.starts_with("azp-preview=")).collect());
@@ -564,27 +567,28 @@ pub fn preview_redirect(request: &Request, token: &str, until: u64, secure: bool
     let mut response = plain(302, "this browser sees the preview now", now);
     // The path starts with one slash (`parse` makes it so); a `//` here would be another host.
     response.headers.push(("Location", format!("/{}{query}", encode_path(request.path.trim_start_matches('/')))));
-    // The cookie lives a day longer than the grant, so that a request after the grant ends meets the "preview is over" page, not the live site.
     response.headers.push(("Set-Cookie", format!("azp-preview={token}; Max-Age={}; Path=/; HttpOnly; SameSite=Lax{}", until.saturating_sub(now).saturating_add(PREVIEW_COOKIE_EXTRA), if secure { "; Secure" } else { "" })));
     response.send_body = request.method == Method::Get;
     response
 }
 
-/// The seconds the preview cookie outlives its grant ([`preview_redirect`]).
+/// The seconds that the cookie of a preview lives longer than its grant: a browser without it would be on the live site at the next click.
 pub const PREVIEW_COOKIE_EXTRA: u64 = 86_400;
 
-/// The page for a request that carries a preview token which no grant has open: it is not loaded yet, or it is over, revoked or replaced. It is
-/// never the live site; the app path ([`crate::rollout::holds_dead_preview`]) refuses a write with such a cookie before it would reach the live
-/// version. "Go to the site" clears the cookie (`?azp-exit=1`).
+/// The answer for a preview link, or its cookie, that no open grant has: it is not loaded yet, or it is over, taken back or replaced. It is said
+/// in place of the site, so nobody takes the live site for the preview: 404 for a page, and 409 for a request that `writes`, which nobody gets.
 #[must_use]
-pub fn preview_unavailable(request: &Request, now: u64) -> Response {
-    let here = encode_path(request.path.trim_start_matches('/'));
-    let body = format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">         <title>Preview not available</title><style>body{{font-family:sans-serif;max-width:40em;margin:3em auto;padding:0 1em;line-height:1.5}}a{{display:inline-block;margin-right:1em}}</style></head><body>         <h1>This preview is not available</h1><p>The preview link is not ready yet, or it is over. You are not seeing the site itself.</p>         <p>Diese Vorschau ist nicht verfügbar. Der Vorschaulink ist noch nicht bereit oder abgelaufen. Sie sehen nicht die Website selbst.</p>         <p><a href=\"/{here}\">Try again</a><a href=\"/?azp-exit=1\">Go to the site</a></p></body></html>"
+pub fn preview_unavailable(path: &str, writes: bool, now: u64) -> Response {
+    let here = encode_path(path.trim_start_matches('/'));
+    let (not_sent, nicht_gesendet) = if writes { ("<p><b>What you sent was not saved.</b></p>", "<p><b>Was Sie abgeschickt haben, wurde nicht gespeichert.</b></p>") } else { ("", "") };
+    let page = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Preview not available</title>\
+         <style>body{{font-family:sans-serif;max-width:40em;margin:3em auto;padding:0 1em;line-height:1.5}}a{{margin-right:1.5em}}</style></head><body>\
+         <h1>This preview is not available</h1><p>The link is not ready yet, or its time is over. This is not the site itself.</p>{not_sent}\
+         <div lang=\"de\"><p>Diese Vorschau ist nicht verfügbar: Der Link ist noch nicht bereit oder abgelaufen. Dies ist nicht die Website selbst.</p>{nicht_gesendet}</div>\
+         <p><a href=\"/{here}\">Try again / Erneut versuchen</a> <a href=\"/?azp-exit=1\">Go to the site / Zur Website</a></p></body></html>\n"
     );
-    let mut response = html(200, body.into_bytes(), now);
-    response.send_body = request.method == Method::Get;
-    response
+    html(if writes { 409 } else { 404 }, page.into_bytes(), now)
 }
 
 /// Clears the preview cookie and sends the visitor to the live site.

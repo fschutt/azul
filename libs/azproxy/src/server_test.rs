@@ -779,12 +779,28 @@ fn a_preview_link_is_a_302_with_a_cookie_and_the_cookie_shows_the_version_of_its
     assert!(link.contains("Location: /?x=1\r\n") && link.contains("Set-Cookie: azp-preview=abc123; Max-Age=87000; Path=/; HttpOnly; SameSite=Lax\r\n") && link.contains("Cache-Control: no-store\r\n"), "{link}");
     let seen = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nCookie: azp-preview=abc123\r\n\r\n");
     assert!(seen.starts_with("HTTP/1.1 200 OK\r\n") && seen.ends_with("<h1>draft</h1>") && seen.contains("Vary: Cookie\r\n"), "{seen}");
-    let other = talk(running.addr, b"GET /?azp-preview=wrong HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");
-    assert!(other.starts_with("HTTP/1.1 200 OK\r\n") && other.contains("not available") && !other.contains("<h1>live</h1>"), "a token that matches nothing never shows the live site: {other}");
-    let gone = talk(running.addr, b"GET / HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\nCookie: azp-preview=wrong\r\n\r\n");
-    assert!(gone.contains("not available") && !gone.contains("<h1>live</h1>"), "a cookie that matches nothing never shows the live site: {gone}");
-    let exit = talk(running.addr, b"GET /?azp-exit=1 HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\nCookie: azp-preview=wrong\r\n\r\n");
-    assert!(exit.starts_with("HTTP/1.1 302 ") && exit.contains("Location: /\r\n") && exit.contains("azp-preview=; Max-Age=0"), "go to the site clears the cookie: {exit}");
+    // A link or a cookie that no grant has: a page that says so, whatever the method and the path, and nothing of the live site.
+    let head = |first: &str, cookie: &str| format!("{first} HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n{cookie}Content-Length: 0\r\n\r\n");
+    let dead = "Cookie: a=b; azp-preview=wrong\r\n";
+    for path in ["/", "/index.html", "/wp-admin/", "/wp-json/wp/v2/posts", "/?rest_route=/wp/v2/posts", "/wp-content/uploads/a.png", "/_azl/sql", "/_azl/line", "/_azl/auth/me"] {
+        for (method, status) in [("GET", "404"), ("POST", "409"), ("PUT", "409"), ("DELETE", "409"), ("PATCH", "409")] {
+            let answer = talk(running.addr, head(&format!("{method} {path}"), dead).as_bytes());
+            assert!(answer.starts_with(&format!("HTTP/1.1 {status} ")) && answer.contains("This preview is not available") && answer.contains("no-store") && !answer.contains("<h1>live</h1>"), "{method} {path}: {answer}");
+            assert_eq!(answer.contains("was not saved"), method != "GET", "{method} {path}");
+        }
+    }
+    let answer = talk(running.addr, head("HEAD /", dead).as_bytes());
+    assert!(answer.starts_with("HTTP/1.1 404 ") && answer.ends_with("\r\n\r\n"), "{answer}");
+    let answer = talk(running.addr, head("POST /?azp-preview=wrong", "").as_bytes());
+    assert!(answer.starts_with("HTTP/1.1 409 "), "{answer}");
+    // Behind more cookies than are kept the one of the preview is still seen.
+    let many = format!("Cookie: {}azp-preview=abc123\r\n", "filler=0123456789; ".repeat(300));
+    let answer = talk(running.addr, head("GET /", &many).as_bytes());
+    assert!(answer.ends_with("<h1>draft</h1>"), "{answer}");
+    // The way out takes the cookie away. Whoever has none is on the live site.
+    let answer = talk(running.addr, head("GET /?azp-exit=1", dead).as_bytes());
+    assert!(answer.starts_with("HTTP/1.1 302 ") && answer.contains("\r\nLocation: /\r\n") && answer.contains("Set-Cookie: azp-preview=; Max-Age=0; "), "{answer}");
+    assert!(talk(running.addr, head("GET /", "").as_bytes()).ends_with("<h1>live</h1>"));
     running.finish();
 }
 

@@ -6,7 +6,8 @@
 //! an answer is never cut in two versions. The rule, in this order:
 //!
 //! 1. A preview link (`?azp-preview=TOKEN`) whose token a grant holds gets a 302 that sets the cookie `azp-preview`.
-//! 2. A request with that cookie, and a grant that has not run out, gets the version of the grant.
+//! 2. A request with that cookie, and a grant that has not run out, gets the version of the grant. A link or a cookie that no grant holds (now,
+//!    or any more) gets a page that says so, and never the live version ([`turned_away`]): a form that is filled in there would change it.
 //! 3. While a share is on (more than 0 and less than 100 percent), the bucket of the visitor decides: from 0 to 9999, the
 //!    new version when the bucket is under the share times 100, the old one else. The bucket is in the cookie `azp-bucket`
 //!    when the visitor sends one for this rollout. Else it is a hash of the site, the new version, the address of the
@@ -31,8 +32,9 @@ use crate::{
     http,
     limits::Limits,
     plan::{self, Mode, Plan, HASH_BYTES},
-    server::Shared,
+    server::{Mode as Listener, Shared},
     site::Site,
+    sites::{Route, Sites},
     store::Store,
 };
 
@@ -186,24 +188,51 @@ pub fn holds_preview_of_key(shared: &Shared, cookie: Option<&str>, now: u64) -> 
     !active.is_empty() && cookie.and_then(|header| cookie_value(header, PREVIEW_COOKIE)).is_some_and(|token| find_grant(&picture.host, &active, token).is_some())
 }
 
-/// Whether the query asks to leave the preview (`?azp-exit=1`): the cookie is cleared and the visitor goes to the live site.
-fn asks_to_exit(query: Option<&str>) -> bool {
-    query.is_some_and(|query| query.split('&').any(|part| part == "azp-exit=1"))
+/// The preview token of a request: the one of the link, else the one of the cookie.
+fn preview_token<'a>(query: Option<&'a str>, cookie: Option<&'a str>) -> Option<&'a str> {
+    preview_parameter(query).or_else(|| cookie.and_then(|header| cookie_value(header, PREVIEW_COOKIE)))
 }
 
-/// The preview token a request carries, in its link or its cookie; `None` when it carries none.
-fn preview_token<'a>(request: &'a http::Request, visit: &'a Visit<'_>) -> Option<&'a str> {
-    preview_parameter(request.query.as_deref()).or_else(|| visit.extras.cookie.as_deref().and_then(|header| cookie_value(header, PREVIEW_COOKIE)))
-}
-
-/// Whether the `Cookie` header holds a preview token that no grant of the site has open now: such a request must get the "not available" page,
-/// never the live version. The app path ([`crate::line`]) asks this to refuse a write that would otherwise reach the live site.
+/// The answer for a request with a preview link, or its cookie, that no open grant of the site has: a page that says so, and never the live
+/// version, whatever the method and the path. `None` for every other request. The listener asks before anything else looks at the request, so
+/// there is no way round it: the app, the files, the memory, the sign-in, the database and the sockets come after it.
 #[must_use]
-pub fn holds_dead_preview(shared: &Shared, cookie: Option<&str>, now: u64) -> bool {
-    let Some(token) = cookie.and_then(|header| cookie_value(header, PREVIEW_COOKIE)) else { return false };
-    let picture = shared.picture();
-    let active: Vec<&Preview> = picture.previews.iter().filter(|preview| preview.until > now).collect();
-    token_ok(token) && find_grant(&picture.host, &active, token).is_none()
+pub fn turned_away(head: &[u8], mode: &Listener, sites: &Sites, server_name: Option<&str>, now: u64) -> Option<http::Response> {
+    // Nearly every request ends here.
+    if matches!(mode, Listener::Redirect { .. }) || !head.windows(4).any(|part| part == b"azp-") {
+        return None;
+    }
+    let line = head.split(|byte| *byte == b'\n').next().and_then(|line| std::str::from_utf8(line).ok())?;
+    let (method, target) = line.trim_end().split_once(' ')?;
+    let target = target.rsplit_once(' ').map_or(target, |(target, _)| target);
+    let extras = http::extras(head);
+    let query = target.split('#').next().and_then(|target| target.split_once('?')).map(|(_, query)| query);
+    let token = preview_token(query, extras.cookie.as_deref())?;
+    let text = String::from_utf8_lossy(head);
+    let named = text.split('\n').skip(1).filter_map(|line| line.split_once(':')).find(|(name, _)| name.eq_ignore_ascii_case("host"));
+    let host = named.and_then(|(_, value)| value.split(':').next()).map(|host| host.trim().to_ascii_lowercase());
+    let shared = match mode {
+        Listener::Tls { .. } => sites.get(server_name?)?,
+        _ => match sites.route_plain(host.as_deref()) {
+            Route::Site(shared) => shared,
+            _ => return None,
+        },
+    };
+    let head_only = method == "HEAD";
+    let mut answer = if query.is_some_and(|query| query.split('&').any(|part| part == "azp-exit=1")) {
+        http::preview_exit(mode.is_tls(), now)
+    } else {
+        let picture = shared.picture();
+        let active: Vec<&Preview> = picture.previews.iter().filter(|preview| preview.until > now).collect();
+        if find_grant(&picture.host, &active, token).is_some() {
+            return None;
+        }
+        // The path as it was sent, for the link to try it again; one that is none leads to the front page.
+        let path = http::parse(format!("GET {target} HTTP/1.1\r\nHost: x").as_bytes()).map_or_else(|_| "/".to_string(), |request| request.path);
+        http::preview_unavailable(&path, !matches!(method, "GET" | "HEAD" | "OPTIONS"), now)
+    };
+    answer.send_body = !head_only;
+    Some(answer)
 }
 
 /// Which version answers this request, and what goes with the answer.
@@ -212,22 +241,18 @@ pub fn choose(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: 
     let live = shared.get();
     let picture = shared.picture();
     let active: Vec<&Preview> = picture.previews.iter().filter(|preview| preview.until > now).collect();
-    if asks_to_exit(request.query.as_deref()) && preview_token(request, visit).is_some() {
-        return Chosen::Answer(http::preview_exit(visit.secure, now));
+    if let Some(token) = preview_parameter(request.query.as_deref()) {
+        return Chosen::Answer(match find_grant(&picture.host, &active, token) {
+            Some(grant) => http::preview_redirect(request, token, grant.until, visit.secure, now),
+            None => http::preview_unavailable(&request.path, false, now),
+        });
     }
-    if let Some(token) = preview_parameter(request.query.as_deref()).filter(|_| !active.is_empty()) {
-        if let Some(grant) = find_grant(&picture.host, &active, token) {
-            return Chosen::Answer(http::preview_redirect(request, token, grant.until, visit.secure, now));
-        }
-    }
-    if let Some(token) = visit.extras.cookie.as_deref().and_then(|header| cookie_value(header, PREVIEW_COOKIE)).filter(|_| !active.is_empty()) {
-        if let Some(grant) = find_grant(&picture.host, &active, token) {
-            return Chosen::Serve { site: Some(Arc::clone(&grant.site)), cookies: Vec::new(), between: true, unreleased: false };
-        }
-    }
-    // A token that no open grant matches never falls through to the live version: not loaded yet, over, revoked or replaced.
-    if preview_token(request, visit).is_some() {
-        return Chosen::Answer(http::preview_unavailable(request, now));
+    if let Some(token) = visit.extras.cookie.as_deref().and_then(|header| cookie_value(header, PREVIEW_COOKIE)) {
+        // The listener has turned a token away that no open grant has ([`turned_away`]); whoever else asks gets no live version for it either.
+        return match find_grant(&picture.host, &active, token) {
+            Some(grant) => Chosen::Serve { site: Some(Arc::clone(&grant.site)), cookies: Vec::new(), between: true, unreleased: false },
+            None => Chosen::Answer(http::preview_unavailable(&request.path, false, now)),
+        };
     }
     if let Some(split) = &picture.split {
         let tag = tag_of(&split.new);
@@ -239,6 +264,23 @@ pub fn choose(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: 
     }
     let unreleased = live.is_none() && picture.staged;
     Chosen::Serve { site: live, cookies: Vec::new(), between: !active.is_empty(), unreleased }
+}
+
+/// Writes down which preview links work from now on: `azproxy preview` gives a link out when every server says so. Without the file it says that
+/// the server has not loaded it.
+fn note_loaded(store: &Store, open: &[[u8; HASH_BYTES]]) {
+    let text: String = open.iter().map(|token| format!("{}\n", hex(token))).collect();
+    let file = store.loaded_previews_file();
+    if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+        let _ = azdrive_cli::tools::perm::write_file(&file, text.as_bytes(), 0o600, true);
+    }
+}
+
+/// How many of the grants of `plan` that are on at `now` the running proxy has loaded ([`note_loaded`]).
+#[must_use]
+pub fn loaded_previews(store: &Store, plan: &Plan, now: u64) -> usize {
+    let text = std::fs::read_to_string(store.loaded_previews_file()).unwrap_or_default();
+    plan.grants.iter().filter(|grant| grant.until > now && text.lines().any(|line| line == hex(&grant.token))).count()
 }
 
 /// Loads the version with this root from the folder of the site.
@@ -414,7 +456,9 @@ pub fn take_with_memory(store: &Store, limits: &Limits, shared: &Shared, memory:
         }
         _ => shared.traffic.judge_nobody(),
     }
+    let open: Vec<[u8; HASH_BYTES]> = previews.iter().map(|preview| preview.token).collect();
     shared.set_picture(Picture { plan: plan.clone(), complete, staged: plan.mode == Mode::Staged, host, split, previews });
+    note_loaded(store, &open);
     if complete {
         None
     } else {

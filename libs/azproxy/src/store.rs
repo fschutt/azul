@@ -162,6 +162,12 @@ impl Store {
         self.state_dir().join("app.txt")
     }
 
+    /// The preview links that the running proxy has loaded ([`crate::rollout::loaded_previews`]).
+    #[must_use]
+    pub fn loaded_previews_file(&self) -> PathBuf {
+        self.state_dir().join("previews.txt")
+    }
+
     /// How the SQL relay of the site stands ([`crate::service_state`]).
     #[must_use]
     pub fn relay_state_file(&self) -> PathBuf {
