@@ -231,6 +231,16 @@ static NUMBERS_FLAGS: [Flag; 7] = [
     JSON_FLAG,
 ];
 
+static CHANGES_FLAGS: [Flag; 7] = [
+    Flag { name: "site", value: Some("HOST"), help: "only the changes of this site" },
+    Flag { name: "proxy", value: Some("NAME"), help: "ask this server, installed from this computer, over ssh" },
+    Flag { name: "network", value: Some("NAME"), help: "ask every server of this network, one after the other, and show the changes as one list" },
+    Flag { name: "root", value: Some("DIR"), help: "on the server itself: the state folder of the proxy" },
+    Flag { name: "limit", value: Some("N"), help: "how many changes of each server, the newest: from 1 to 5000; default 200" },
+    Flag { name: "csv", value: None, help: "a CSV file on the standard output" },
+    JSON_FLAG,
+];
+
 static PACKAGE_FLAGS: [Flag; 12] = [
     Flag { name: "version", value: Some("N"), help: "the number of this build (default: one more than the highest build of the site that this computer made, 1 for a new site); a number that is given has to be above every build of the site" },
     Flag { name: "allow", value: Some("PATH"), help: "a path that looks like a secret (.env, *.pem, id_*, .git/) and goes into the page on purpose, as /PATH; can be given more than once" },
@@ -343,7 +353,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 39] = [
+pub static COMMANDS: [Command; 40] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -487,6 +497,15 @@ pub static COMMANDS: [Command; 39] = [
         flags: &NUMBERS_FLAGS,
         positionals: 0,
         examples: &["azproxy numbers --site pages.example.org --network main", "azproxy numbers --site pages.example.org --proxy web1 --days 365 --csv rows"],
+    },
+    Command {
+        name: "changes",
+        summary: "what was changed on the servers, by whom and when",
+        usage: "changes [--site HOST] [--limit N] [--json | --csv] (--proxy NAME | --network NAME | --root DIR)",
+        details: "Each server writes a line for every change: a version that goes live or waits, the share of the visitors that gets it, its way back, the mode of a site, its previews, a page that is taken away, the settings of the server, the database of a site, its approved statements, and a secret by its name. Who is the control key or the publisher key that signed the change, or the login that ran the command on the server. A line carries the hash of the one before it: a line that was changed or taken out is reported, and the command ends with status 2. The log keeps the newest 16 MiB, about 30000 changes. The times are UTC.",
+        flags: &CHANGES_FLAGS,
+        positionals: 0,
+        examples: &["azproxy changes --network main", "azproxy changes --site pages.example.org --network main --csv"],
     },
     Command {
         name: "control-link",

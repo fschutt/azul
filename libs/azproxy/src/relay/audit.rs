@@ -752,7 +752,7 @@ pub fn export_json(path: &Path, until: Option<u64>) -> Result<String, String> {
     serde_json::to_string_pretty(&arr).map_err(|e| format!("cannot format audit JSON: {e}"))
 }
 
-fn csv_cell(value: &str) -> String {
+pub(crate) fn csv_cell(value: &str) -> String {
     // Defend against spreadsheet formula injection (=, +, -, @, tab, CR).
     let needs_prefix = value.starts_with(['=', '+', '-', '@', '\t', '\r']);
     let escaped_inner = if needs_prefix {

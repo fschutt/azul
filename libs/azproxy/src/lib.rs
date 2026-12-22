@@ -38,6 +38,7 @@ pub mod args;
 pub mod bring;
 pub mod builds;
 pub mod catchup;
+pub mod changes;
 pub mod check;
 pub mod certs;
 pub mod cli;

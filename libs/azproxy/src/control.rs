@@ -298,6 +298,9 @@ pub fn apply_with(store: &Store, bundle: &str, now: u64, record_days: u64) -> Re
                 report.applied += 1;
                 report.restart |= restart;
                 report.lines.push(format!("applied {} seq {}: {said}", record.kind(), record.seq));
+                if let Err(failure) = crate::changes::note_record(store, now, &owner, &record) {
+                    report.lines.push(format!("the record {} is applied and not in the log of changes: {}", record.seq, failure.message));
+                }
             }
             Err(refusal) => {
                 report.refused += 1;

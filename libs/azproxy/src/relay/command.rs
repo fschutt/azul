@@ -22,6 +22,7 @@ use super::{
 };
 use crate::{
     args::Parsed,
+    changes::{self, Change},
     cli::{say, Env},
     store::{valid_site_name, Store},
 };
@@ -63,7 +64,7 @@ pub(crate) fn root_of(parsed: &Parsed, what: &str) -> Result<PathBuf, Failure> {
 }
 
 /// The user this program runs as, and its name; `None` on a system without `/proc`.
-fn own_user() -> Option<u32> {
+pub(crate) fn own_user() -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata("/proc/self").ok().map(|meta| meta.uid())
 }
@@ -76,7 +77,7 @@ fn user_name(uid: u32) -> String {
 
 /// Refuses to write in the folder of a proxy as another user than the one it belongs to. What root wrote there the proxy could not read,
 /// and a link that the user of the proxy put there would lead root to a file of its choice.
-fn as_owner(root: &Path, user: Option<u32>) -> Result<(), Failure> {
+pub(crate) fn as_owner(root: &Path, user: Option<u32>) -> Result<(), Failure> {
     use std::os::unix::fs::MetadataExt;
     let owner = std::fs::metadata(root).map_err(|error| Failure::io(&root.display().to_string(), &error))?.uid();
     match user {
@@ -138,6 +139,7 @@ pub fn set_secret(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32
     }
     let root = root_of(parsed, "set --secret")?;
     write_secret(&root, host, name, &secret_input(parsed, env)?)?;
+    changes::note_or_say(&root, env.now, &Change { who: &changes::login(env), what: changes::what::SECRET, site: host, name, more: "" });
     let text = format!("secret {name} written for {host}");
     say(out, &if parsed.has("json") { format!("{}\n", json!({ "ok": true, "message": text })) } else { format!("{text}\n") })?;
     Ok(exit::OK)
@@ -557,10 +559,25 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         }
         Ok(exit::OK)
     };
+    let note = |what: &str, name: &str, more: &str| changes::note_or_say(&root, env.now, &Change { who: &changes::login(env), what, site: host, name, more });
     match sub {
-        "topology" | "nodes" | "promote" => super::topology::command::run(sub, parsed, env, &root, host, out),
+        "topology" | "nodes" | "promote" => {
+            let load = || super::topology::config::Topology::load(&relay_dir).ok().flatten();
+            let before = load();
+            let result = super::topology::command::run(sub, parsed, env, &root, host, out);
+            // Also after a failure: a switch can fail at its last step.
+            if let Some(now) = load().filter(|now| before.as_ref() != Some(now)) {
+                let primaries: Vec<&str> = now.nodes.iter().filter(|node| node.role == super::topology::config::Role::Primary).map(|node| node.name.as_str()).collect();
+                note(changes::what::DATABASE_SERVERS, &primaries.join(" "), &format!("{} servers, epoch {}", now.nodes.len(), now.epoch));
+            }
+            result
+        }
         "settings" => {
-            let text = super::settings::run(&parsed.positionals[1..], &relay_dir, parsed.has("json")).map_err(refused)?;
+            let words = &parsed.positionals[1..];
+            let text = super::settings::run(words, &relay_dir, parsed.has("json")).map_err(refused)?;
+            if !words.is_empty() {
+                note(changes::what::DATABASE_SETTINGS, "", &words.join(" "));
+            }
             say(out, &text)?;
             Ok(exit::OK)
         }
@@ -577,11 +594,13 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
             if let Some(single) = single {
                 single.save(&relay_dir).map_err(refused)?;
             }
+            note(changes::what::DATABASE, &cfg.alias, &format!("{}, {}, TLS {}", cfg.engine.word(), cfg.who_may_write.word(), cfg.tls.word()));
             let changes = if first && cfg.mode == RelayMode::Text { format!(". {FIRST_BIND}") } else { String::new() };
             done(out, format!("{host} uses {} ({}, TLS {}){changes}", cfg.address.as_deref().unwrap_or("the address in its secret"), cfg.who_may_write.word(), cfg.tls.word()))
         }
         "unbind" => {
             let unsure = unbind(&root, &relay_dir, host)?;
+            note(changes::what::NO_DATABASE, "", "");
             // What is left may be the password of a configuration that named another secret: the owner sees the names.
             let left: Vec<String> = std::fs::read_dir(root.join("secrets").join(host)).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().to_string()).collect();
             let damaged = if unsure { "; its configuration was damaged, so the password may be one of the secrets that stay" } else { "" };
@@ -600,6 +619,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
             let versions = site.versions().into_iter().filter_map(|name| crate::site::Site::load(&site.versions_dir().join(name)).ok());
             let listed = versions.filter_map(|version| super::service::list_in(&version)).flat_map(|text| store::handles_in(&text)).collect();
             let (count, kept) = store::push_keeping(&relay_dir, manifest.as_bytes(), text.as_bytes(), &listed).map_err(refused)?;
+            note(changes::what::STATEMENTS, &count.to_string(), "");
             let kept = if kept == 0 { String::new() } else { format!(", {kept} of them for versions that are still here") };
             // The list is in place; what this database does not run is said now.
             let failing = store::load_config(&relay_dir).map(|cfg| look(&cfg, &root, host).failing).unwrap_or_default();
@@ -614,6 +634,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         "approve" | "enable" => {
             let id = &statement_of(&store::list_statements(&relay_dir).map_err(refused)?, need(parsed, "id", sub)?, host)?;
             store::enable_statement(&relay_dir, id).map_err(refused)?;
+            note(changes::what::STATEMENT_ON, id, "");
             done(out, format!("statement {id} of {host} runs"))
         }
         "disable" => {
@@ -625,6 +646,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
                 Err(why) => return Err(refused(format!("the list of {host} cannot be read, so give the id of the statement and not its handle: {why}"))),
             };
             store::disable_statement(&relay_dir, id).map_err(refused)?;
+            note(changes::what::STATEMENT_OFF, id, "");
             done(out, format!("statement {id} of {host} is refused from now on"))
         }
         "audit" => audit_command(parsed, &relay_dir, out),

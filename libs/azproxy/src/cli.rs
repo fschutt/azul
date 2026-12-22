@@ -22,7 +22,9 @@ use azlin_sdt::{
 
 use crate::{
     args::{self, Parsed},
-    acme, acme_dns, acme_owner, builds, certs, clock, commands,
+    acme, acme_dns, acme_owner, builds, certs,
+    changes::{self, Change},
+    clock, commands,
     config::{valid_bind, Config},
     connect::{self, connect_local, prepare},
     control, folders, help,
@@ -1853,11 +1855,15 @@ fn accept_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32
     Ok(exit::OK)
 }
 
-fn trust_command(parsed: &Parsed, out: &mut dyn Write) -> Result<i32, Failure> {
+fn trust_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failure> {
     let file = parsed.positionals.first().ok_or_else(|| Failure::usage("trust: the file with the public control key is needed. Try: azproxy help trust"))?;
     let (_, store) = resolve(parsed)?;
     let text = Store::read_text(Path::new(file))?;
-    let said = match control::trust(&store, &text, parsed.has("replace"))? {
+    let trusted = control::trust(&store, &text, parsed.has("replace"))?;
+    if let Some(key) = control::read_trusted(&store)?.filter(|_| trusted != control::Trusted::Unchanged) {
+        changes::note_or_say(store.proxy_root(), env.now, &Change { who: &changes::login(env), what: changes::what::OWNER_KEY, name: &changes::owner(&key), ..Change::default() });
+    }
+    let said = match trusted {
         control::Trusted::Set => "this proxy takes records signed by that owner key from now on",
         control::Trusted::Unchanged => "this proxy takes records from that owner key already: nothing changed",
         control::Trusted::Replaced => "the owner key is replaced: this proxy takes records signed by the new key only",
@@ -1873,6 +1879,9 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
     // A signed proxy list of a network comes the same way as a bundle of records.
     if bundle.starts_with(crate::proxylist::LIST_HEADER) {
         let taken = crate::proxylist::accept(&store, &bundle, env.now)?;
+        if let crate::proxylist::Taken::New { network, serial, .. } = &taken {
+            changes::note_or_say(store.proxy_root(), env.now, &Change { who: &changes::login(env), what: changes::what::NETWORK, name: network, more: &format!("list {serial}"), ..Change::default() });
+        }
         say(out, &format!("{}\n", taken.line()))?;
         return Ok(exit::OK);
     }
@@ -2714,9 +2723,13 @@ fn control_link_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &m
             match link {
                 Some(text) => {
                     let found = pull::set_link(&store, text)?;
+                    changes::note_or_say(store.proxy_root(), env.now, &Change { who: &changes::login(env), what: changes::what::CONTROL_LINK, name: "on", ..Change::default() });
                     say(out, &format!("this proxy takes records from the bundle at {}\nNext: azproxy status --root {}\n", found.endpoint(), store.root().display()))?;
                 }
-                None if pull::clear_link(&store)? => say(out, "this proxy follows no control link now; what it applied stays applied\n")?,
+                None if pull::clear_link(&store)? => {
+                    changes::note_or_say(store.proxy_root(), env.now, &Change { who: &changes::login(env), what: changes::what::CONTROL_LINK, name: "off", ..Change::default() });
+                    say(out, "this proxy follows no control link now; what it applied stays applied\n")?;
+                }
                 None => say(out, "this proxy followed no control link\n")?,
             }
             Ok(exit::OK)
@@ -2990,7 +3003,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "connect" => connect_command(&parsed, env, out, err),
         "follow" => follow_command(&parsed, env, out, err),
         "accept" => accept_command(&parsed, env, out),
-        "trust" => trust_command(&parsed, out),
+        "trust" => trust_command(&parsed, env, out),
         "apply" => apply_command(&parsed, env, out),
         "control-key" => control_key_command(env, out, err),
         "control-link" => control_link_command(&parsed, env, out, err),
@@ -3002,6 +3015,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "access" => crate::visitor::command::run(&parsed, env, out, err),
         "line" => crate::line::command::run(&parsed, env, out),
         "numbers" => crate::numbers::command::run(&parsed, env, out),
+        "changes" => changes::run(&parsed, env, out),
         "package" => packager::package_command(&parsed, env, out, err),
         "template" => packager::template_command(&parsed, out),
         "cert" => cert_command(&parsed, env, out, err),

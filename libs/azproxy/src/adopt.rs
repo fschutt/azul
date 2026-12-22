@@ -385,6 +385,10 @@ impl Adopter<'_> {
         self.remember(seen)?;
         self.store.prune(self.limits.versions_kept, &name);
         drop(lock);
+        let (who, number) = (crate::changes::publisher(&file.sig.publisher), generated.version.to_string());
+        let kind = if staged { crate::changes::what::WAITING } else { crate::changes::what::VERSION };
+        let digest: String = azlin_sdt::text::hex(&file.build_id).chars().take(12).collect();
+        crate::changes::note_or_say(self.store.proxy_root(), self.now, &crate::changes::Change { who: &who, what: kind, site: host.as_deref().unwrap_or(""), name: &number, more: &digest });
         Ok(if staged { Outcome::Staged(site) } else { Outcome::Switched(site) })
     }
 }
