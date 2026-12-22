@@ -793,6 +793,10 @@ fn a_preview_link_is_a_302_with_a_cookie_and_the_cookie_shows_the_version_of_its
     assert!(answer.starts_with("HTTP/1.1 404 ") && answer.ends_with("\r\n\r\n"), "{answer}");
     let answer = talk(running.addr, head("POST /?azp-preview=wrong", "").as_bytes());
     assert!(answer.starts_with("HTTP/1.1 409 "), "{answer}");
+    // "Try again" is the same address, with its token: another one would be the live site. The only other way on is the exit.
+    let answer = talk(running.addr, head("GET /?x=1&azp-preview=wrong", "").as_bytes());
+    let links: Vec<&str> = answer.split("href=\"").skip(1).filter_map(|rest| rest.split('"').next()).collect();
+    assert_eq!(links, ["", "/?azp-exit=1"], "{answer}");
     // Behind more cookies than are kept the one of the preview is still seen.
     let many = format!("Cookie: {}azp-preview=abc123\r\n", "filler=0123456789; ".repeat(300));
     let answer = talk(running.addr, head("GET /", &many).as_bytes());

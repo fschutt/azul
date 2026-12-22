@@ -577,16 +577,16 @@ pub const PREVIEW_COOKIE_EXTRA: u64 = 86_400;
 
 /// The answer for a preview link, or its cookie, that no open grant has: it is not loaded yet, or it is over, taken back or replaced. It is said
 /// in place of the site, so nobody takes the live site for the preview: 404 for a page, and 409 for a request that `writes`, which nobody gets.
+/// "Try again" asks for the same address, with the token in it: the page sets no cookie, and any other address would be the live site.
 #[must_use]
-pub fn preview_unavailable(path: &str, writes: bool, now: u64) -> Response {
-    let here = encode_path(path.trim_start_matches('/'));
+pub fn preview_unavailable(writes: bool, now: u64) -> Response {
     let (not_sent, nicht_gesendet) = if writes { ("<p><b>What you sent was not saved.</b></p>", "<p><b>Was Sie abgeschickt haben, wurde nicht gespeichert.</b></p>") } else { ("", "") };
     let page = format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Preview not available</title>\
          <style>body{{font-family:sans-serif;max-width:40em;margin:3em auto;padding:0 1em;line-height:1.5}}a{{margin-right:1.5em}}</style></head><body>\
          <h1>This preview is not available</h1><p>The link is not ready yet, or its time is over. This is not the site itself.</p>{not_sent}\
          <div lang=\"de\"><p>Diese Vorschau ist nicht verfügbar: Der Link ist noch nicht bereit oder abgelaufen. Dies ist nicht die Website selbst.</p>{nicht_gesendet}</div>\
-         <p><a href=\"/{here}\">Try again / Erneut versuchen</a> <a href=\"/?azp-exit=1\">Go to the site / Zur Website</a></p></body></html>\n"
+         <p><a href=\"\">Try again / Erneut versuchen</a> <a href=\"/?azp-exit=1\">Go to the site / Zur Website</a></p></body></html>\n"
     );
     html(if writes { 409 } else { 404 }, page.into_bytes(), now)
 }

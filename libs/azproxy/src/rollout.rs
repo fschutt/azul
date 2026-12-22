@@ -227,9 +227,7 @@ pub fn turned_away(head: &[u8], mode: &Listener, sites: &Sites, server_name: Opt
         if find_grant(&picture.host, &active, token).is_some() {
             return None;
         }
-        // The path as it was sent, for the link to try it again; one that is none leads to the front page.
-        let path = http::parse(format!("GET {target} HTTP/1.1\r\nHost: x").as_bytes()).map_or_else(|_| "/".to_string(), |request| request.path);
-        http::preview_unavailable(&path, !matches!(method, "GET" | "HEAD" | "OPTIONS"), now)
+        http::preview_unavailable(!matches!(method, "GET" | "HEAD" | "OPTIONS"), now)
     };
     answer.send_body = !head_only;
     Some(answer)
@@ -244,14 +242,14 @@ pub fn choose(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: 
     if let Some(token) = preview_parameter(request.query.as_deref()) {
         return Chosen::Answer(match find_grant(&picture.host, &active, token) {
             Some(grant) => http::preview_redirect(request, token, grant.until, visit.secure, now),
-            None => http::preview_unavailable(&request.path, false, now),
+            None => http::preview_unavailable(false, now),
         });
     }
     if let Some(token) = visit.extras.cookie.as_deref().and_then(|header| cookie_value(header, PREVIEW_COOKIE)) {
         // The listener has turned a token away that no open grant has ([`turned_away`]); whoever else asks gets no live version for it either.
         return match find_grant(&picture.host, &active, token) {
             Some(grant) => Chosen::Serve { site: Some(Arc::clone(&grant.site)), cookies: Vec::new(), between: true, unreleased: false },
-            None => Chosen::Answer(http::preview_unavailable(&request.path, false, now)),
+            None => Chosen::Answer(http::preview_unavailable(false, now)),
         };
     }
     if let Some(split) = &picture.split {
