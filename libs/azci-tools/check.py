@@ -196,6 +196,9 @@ for key in ("linux_amd64",):
 if not isinstance(node22.get("floor"), int):
     fail("tools.json node22: floor is the lowest major version, a number")
 print("tools.json: node22 has an archive of nodejs.org with a sha256 for linux_amd64")
+for t in tools["tools"]:
+    if "revision" in t and not (isinstance(t["revision"], int) and t["revision"] >= 2 and t.get("get") == "build"):
+        fail(f"tools.json {t['name']}: revision counts the builds of one version, from 2 on, and only of a row that is built")
 # the engines: the sha384 of the patched Wasmer of each target that the store holds (upload.py refuses other bytes). The regress run is a run id, or says where and when it ran.
 hexdigits = "0123456789abcdef"
 wasmer = next(t for t in tools["tools"] if t["name"] == "wasmer")

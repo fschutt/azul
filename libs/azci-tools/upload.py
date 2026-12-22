@@ -513,8 +513,12 @@ def engine_pin(target):
 
 def store_version(t):
     """The version of a tool in the store. The engine has one for each set of patches (engines.<target>.store_version of tools.json), and says 7.6.0 of
-    itself in all of them: an azci from before asks for the version it knows and still finds the file that it pins."""
-    if t["name"] != "wasmer" or t.get("source") != "build":
+    itself in all of them: an azci from before asks for the version it knows and still finds the file that it pins. Another tool that is built again
+    from the same source (a new libc under it) has a "revision", and its version ends with -r<revision>: a signed version never gets other bytes."""
+    if t["name"] != "wasmer":
+        row = next((p for p in tools_spec()["tools"] if p["name"] == t["name"] and p.get("version") == t["version"]), {})
+        return f"{t['version']}-r{row['revision']}" if "revision" in row else t["version"]
+    if t.get("source") != "build":
         return t["version"]
     return (engine_pin(t.get("target", TARGET)) or {}).get("store_version", t["version"])
 

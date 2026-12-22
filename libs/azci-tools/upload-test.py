@@ -460,6 +460,11 @@ check(code != 0 and "is not in this repository" in said, "an added file outside 
 code, said = added_run([])
 check(code != 0 and "non-empty list" in said, "an empty list of added files is refused")
 
+# a tool that is built again from the same source has a revision in its version
+(WORK / "tools-revision.json").write_text(json.dumps({"tools": [{"name": "make", "version": tool["version"], "get": "build", "revision": 3}]}))
+(pub_dir / "ingest.json").write_text(json.dumps({"tools": [tool]}))
+check(f"make {tool['version']}-r3" in run("--dry-run", str(pub_dir), env={"AZCI_POLICY": str(identity), "AZCI_TOOLS_JSON": str(WORK / "tools-revision.json")}), "a second build of a version is stored as a revision")
+
 # the conformance record: without it, for other bytes, for a tool without a case and after a false pass nothing is listed or sent
 (pub_dir / "ingest.json").write_text(json.dumps({"tools": [tool]}))
 prove([str(pub_dir)])

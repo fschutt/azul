@@ -557,6 +557,7 @@
     {
       "name": "git",
       "version": "2.51.0",
+      "revision": 2,
       "needed_by": "checkout and scripts (83 calls)",
       "get": "build",
       "wasixcc_pin": "azlin9",
@@ -579,6 +580,7 @@
     {
       "name": "awk",
       "version": "20261106",
+      "revision": 2,
       "needed_by": "run: steps and scripts (26 calls): the one true awk, POSIX awk with -F, -v and printf",
       "get": "build",
       "wasixcc_pin": "azlin9",
@@ -590,6 +592,7 @@
     {
       "name": "jq",
       "version": "1.8.1",
+      "revision": 2,
       "needed_by": "scripts (18 calls)",
       "get": "build",
       "wasixcc_pin": "azlin9",
@@ -601,6 +604,7 @@
     {
       "name": "lua5.4",
       "version": "5.4.9",
+      "revision": 2,
       "needed_by": "Lua 5.4 scripts: the apt package lua5.4 of scripts/check_widget_snippets.sh (azci check, item 12 of 17 Dec 2026); the interpreter next to luac5.4",
       "get": "build",
       "wasixcc_pin": "azlin9",
@@ -612,6 +616,7 @@
     {
       "name": "luac5.4",
       "version": "5.4.9",
+      "revision": 2,
       "needed_by": "luac -p, the Lua syntax check of doc/widget_snippets/check_snippets.py and scripts/check.sh when luajit is missing; the apt package lua5.4 (azci check, item 12 of 17 Dec 2026)",
       "get": "build",
       "wasixcc_pin": "azlin9",
@@ -1793,6 +1798,7 @@
     {
       "name": "wasix-bison",
       "version": "3.8.2",
+      "revision": 2,
       "license": "GPL-3.0-or-later",
       "needed_by": "PostgreSQL and other C builds in the engine that generate their parsers (gram.y); ticket BISONWASM5: the output on PostgreSQL 18.7 gram.y equals native bison 3.8.2. Built by libs/azci-tools/bison-wasix/build.sh into a tree (bin/bison, share/bison) that the package mounts at /bison; bison runs m4 by name, so a job adds the m4 package",
       "get": "build",
@@ -1827,6 +1833,7 @@
     {
       "name": "wasix-flex",
       "version": "2.6.4",
+      "revision": 2,
       "license": "BSD-3-Clause-flex",
       "needed_by": "PostgreSQL and other C builds in the engine that generate their scanners (scan.l); ticket FLEXWASM4: the output on PostgreSQL 18.7 scan.l equals native flex 2.6.4. Built by libs/azci-tools/flex-wasix/build.sh; the bison release is a dependency only for its newer config.sub. flex runs m4 by name: a job sets M4=m4 and adds the m4 package",
       "get": "build",
@@ -1935,6 +1942,7 @@
     {
       "name": "wasix-valkey",
       "version": "9.2.1",
+      "revision": 2,
       "license": {
         "spdx": "BSD-3-Clause AND MIT AND BSD-2-Clause AND BSL-1.0",
         "files": "COPYING and the folder LICENSES of the release (Lua: deps/lua/COPYRIGHT)",
@@ -1973,6 +1981,7 @@
     {
       "name": "wasix-diffutils",
       "version": "3.12",
+      "revision": 2,
       "license": "GPL-3.0-or-later",
       "needed_by": "configure scripts and libtool in the engine (AUTOTOOLS11: libtool calls diff and cmp) and jobs that need GNU diff3 or sdiff. GNU diffutils 3.12 (ftp.gnu.org, signed by Jim Meyering), built by libs/azci-tools/diffutils-wasix/build.sh into a tree (bin/diff, cmp, diff3, sdiff) that the package mounts at /diffutils; diff3 and sdiff run /diffutils/bin/diff. Ticket DIFFUTILS3: two builds pack to one sha256, smoke 10/10",
       "get": "build",
@@ -2074,6 +2083,7 @@
     {
       "name": "wasix-ruff",
       "version": "0.17.5",
+      "revision": 2,
       "license": {
         "spdx": "MIT",
         "files": "LICENSE of the tag (it also carries the notices of the code that ruff took from other projects)",
@@ -2141,6 +2151,7 @@
     {
       "name": "wasix-coreutils",
       "version": "9.12",
+      "revision": 2,
       "license": "GPL-3.0-or-later",
       "needed_by": "configure scripts, Makefiles and shell jobs in the engine that call the POSIX utilities (ls, cp, mv, mkdir -p, install, chmod, sort, cut, tr, sha256sum, date, touch, stat). GNU coreutils 9.12 (ftp.gnu.org, signed by Padraig Brady), built by libs/azci-tools/coreutils-wasix/build.sh against the azlin3 sysroots into a tree (bin/ with 103 commands, NOT-BUILT.txt names chcon, chroot, nice, runcon and stdbuf) that the package mounts at /coreutils; bin/[ is in the tree, test is its command. Ticket COREUTILS6: two builds pack to one sha256",
       "get": "build",
@@ -3553,6 +3564,7 @@
     {
       "name": "wasix-libxml2",
       "version": "2.15.4",
+      "revision": 2,
       "license": {
         "spdx": "MIT",
         "files": "Copyright of the release",
@@ -3615,6 +3627,7 @@
     {
       "name": "wasix-bc",
       "version": "1.08.2",
+      "revision": 2,
       "license": {
         "spdx": "GPL-3.0-or-later AND LGPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -3677,6 +3690,7 @@
     {
       "name": "wasix-cpio",
       "version": "2.15",
+      "revision": 2,
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -3729,6 +3743,7 @@
     {
       "name": "wasix-dash",
       "version": "0.5.13.6",
+      "revision": 2,
       "license": {
         "spdx": "BSD-3-Clause AND GPL-2.0-or-later",
         "files": "COPYING of the release",
@@ -3782,6 +3797,7 @@
     {
       "name": "wasix-gperf",
       "version": "3.3",
+      "revision": 2,
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -3834,6 +3850,7 @@
     {
       "name": "wasix-nasm",
       "version": "3.02",
+      "revision": 2,
       "license": {
         "spdx": "BSD-2-Clause",
         "files": "LICENSE of the release",
@@ -3896,6 +3913,7 @@
     {
       "name": "wasix-re2c",
       "version": "4.6",
+      "revision": 2,
       "license": {
         "spdx": "Public-Domain",
         "files": "LICENSE of the release",
