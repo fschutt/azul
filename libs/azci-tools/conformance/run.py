@@ -8,7 +8,8 @@ name, the files of the case in /work. Its exit code has to be the documented one
   ok           the documented code
   FALSE PASS   a failure that ended with 0, or a wrong output with 0: the tool is not to be used and not to be uploaded
   WRONG CODE   a failure with another code than the documented one
-  KNOWN GAP    the case names the gap and the code that it gives today (today_code, and in today what it prints); it is counted and printed at every run
+  KNOWN GAP    the case names the gap and the code that it gives today (today_code, and in today what it prints); it is counted and printed at every run. A gap that
+               ends with 0 needs "accepted" as well: who decided it, and when
   GAP CLOSED   the case passes now: take the gap out of it. It fails the run until that is done
   GAP CHANGED  another failure than the known one. It fails the run
   NOT RUN      the guest did not start, or a program of the case is not in it. It fails the run: a case that wants 1 or 127 would count this as ok
@@ -331,7 +332,7 @@ class Suite:
         good = code in want and all(line in said for line in case.get("says", "").split("\n")) and case.get("stdout") in (None, out)
         if good:
             return ("GAP CLOSED" if "gap" in case else "ok"), code, last
-        if code == 0 and 0 not in want:  # whatever the case knows
+        if code == 0 and 0 not in want and not ("gap" in case and "accepted" in case):  # whatever the case knows, unless somebody has decided it
             return "FALSE PASS", code, last
         if "gap" in case and code in aslist(case.get("today_code", code)) and all(line in said for line in case.get("today", "").split("\n")):
             return "KNOWN GAP", code, case["gap"]
