@@ -318,21 +318,41 @@ pub(crate) fn guard(shared: &Shared, request: &http::Request, method: &str, extr
     if visitor.is_broken() {
         return refused(closed(now));
     }
-    let Some(site) = visitor.site().filter(|site| site.settings().mode != Mode::Anonymous) else { return Guard::Open };
-    // What the proxy answers under this folder it has answered before it asks here. Nothing of the site and no app is there.
-    if request.path == "/_azl" || request.path.starts_with("/_azl/") {
-        return refused(error(404, "not-found", now));
+    let closed_site = |visitor: &Visitor| visitor.site().filter(|site| site.settings().mode != Mode::Anonymous);
+    let (own, others) = (closed_site(visitor), shared.beside());
+    if own.is_none() && others.is_empty() {
+        return Guard::Open;
     }
     let (files, pages) = files_of(shared, request);
-    if !Visitor::needs_sign_in(&site, request, &files, &pages) {
+    let under_azl = request.path == "/_azl" || request.path.starts_with("/_azl/");
+    let query = || request.query.as_deref().map(|query| format!("?{query}")).unwrap_or_default();
+    let Some(site) = own.filter(|site| under_azl || Visitor::needs_sign_in(site, request, &files, &pages)) else {
+        // `www.example.org` beside `example.org`: the same pages, and settings for each host. What closes a page at one of them closes it at all
+        // of them, or whoever closed the one would show it at the other. A session belongs to its host, so the visitor signs in there.
+        for other in others {
+            if other.visitor.is_broken() {
+                return refused(closed(now));
+            }
+            let Some(site) = closed_site(&other.visitor) else { continue };
+            if under_azl {
+                return refused(error(404, "not-found", now));
+            }
+            if Visitor::needs_sign_in(&site, request, &files, &pages) {
+                let there = format!("https://{}{}", site.ring().access().site, own_path(Some(&format!("{}{}", request.sent, query()))));
+                return refused(if method == "GET" && extras.page { go(&there, now) } else { error(401, "sign-in", now) });
+            }
+        }
         return Guard::Open;
+    };
+    // What the proxy answers under this folder it has answered before it asks here. Nothing of the site and no app is there.
+    if under_azl {
+        return refused(error(404, "not-found", now));
     }
     match visitor.current(&site, extras.session.as_deref(), now) {
         Ok(Some(_)) => Guard::Private,
         // A person who opens a page is sent to the sign-in; a script, a picture or a form is told that there is none.
         Ok(None) if method == "GET" && extras.page => {
-            let query = request.query.as_deref().map(|query| format!("?{query}")).unwrap_or_default();
-            refused(go(&format!("/_azl/auth/sign-in?to={}", idp::encoded(&own_path(Some(&format!("{}{query}", request.sent))))), now))
+            refused(go(&format!("/_azl/auth/sign-in?to={}", idp::encoded(&own_path(Some(&format!("{}{}", request.sent, query()))))), now))
         }
         Ok(None) => refused(error(401, "sign-in", now)),
         Err(trouble) => {

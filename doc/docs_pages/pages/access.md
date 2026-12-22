@@ -139,6 +139,7 @@ HTTPS: TLS 1.3 only, HTTP/1.1 only. Every HTTPS answer carries `Strict-Transport
 - A wrong password can be tried 5 times in 15 minutes from one address on one account, on each server of a network.
 - A new password or a deleted user ends the sessions of that person within 5 minutes. Who is switched off at the identity provider stays signed in until the session ends: sign everybody out, or take the person off the list.
 - Visitors sign in at the name of the site, on port 443 or on the HTTPS port of the proxy.
+- A site with several hosts, such as `example.org` and `www.example.org`, needs settings at one of them. What they close is closed at all of its hosts on that server, and a visitor is led to the host with the settings to sign in.
 - The settings, the passkeys and the accounts belong to the host of the site. A new host starts with new ones.
 - The servers of a network hand settings and sign-outs to each other on port 80. A server that has left the network knows the keys until you run `azproxy access sign-out` and change the client secret and the mail password. Passkeys that were added while it was one of them stay.
 - A site that had settings is closed while they cannot be read. A deploy sends the settings to a new server before the site. A computer that has not seen the settings asks the other servers of the network for them, and says so when none answers. A server that was off while you closed a site shows it until it has asked the others, about a minute.

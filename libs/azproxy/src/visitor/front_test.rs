@@ -13,7 +13,7 @@ use crate::{
     store::Store,
     visitor::{
         owner::Change,
-        testbed::{person, provider, talk_as, users, Bed, Browser, Reply, BCRYPT, NOW, ORIGIN, PHPASS, VISITOR},
+        testbed::{person, provider, talk_as, users, Bed, Browser, Reply, BCRYPT, NOW, ORIGIN, PHPASS, VISITOR, WWW},
         Refused, DATABASE_AWAY_SECONDS, RECHECK_SECONDS, TOKEN_SECONDS,
     },
 };
@@ -982,6 +982,53 @@ fn a_version_of_files_beside_an_app_is_private_behind_the_gate_too() {
     let page = browser.open("/members/");
     assert!(page.body.contains("<h1>members</h1>") && bed.app.lock().unwrap().is_empty(), "the visitor has the version of files: {page:?}");
     assert_eq!(page.header("Cache-Control"), Some("private, max-age=600"), "{page:?}");
+}
+
+/// The site of `main` at its host and the one of `www` at the other host that both name, on the proxy of `www`.
+fn both_hosts(main: &Bed, www: &Bed) {
+    let node = &www.nodes[0];
+    node.sites.remove(HOST);
+    node.sites.add(WWW, Arc::clone(&node.shared));
+    node.sites.add(HOST, Arc::clone(&main.nodes[0].shared));
+}
+
+#[test]
+fn what_is_closed_at_one_host_of_a_site_is_closed_at_the_other_one() {
+    let anonymous = json!({"mode": "anonymous"});
+    let page = |bed: &Bed, method: &str, path: &str| talk_as(bed.nodes[0].addr, VISITOR, format!("{method} {path} HTTP/1.1\r\nHost: {WWW}\r\nAccept: text/html\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n").as_bytes());
+    for app in [false, true] {
+        for never_had_settings in [false, true] {
+            let main = Bed::new(1, &users());
+            let mut www = if app { Bed::app(&anonymous) } else { Bed::new(1, &anonymous) };
+            if never_had_settings {
+                std::fs::remove_file(crate::visitor::access::file(&www.nodes[0].store)).unwrap();
+                let _ = std::fs::remove_file(www.nodes[0].store.access_state_file());
+                let node = www.start(Store::new(www.nodes[0].store.proxy_root()));
+                assert!(node.shared.visitor.site().is_none() && !node.shared.visitor.is_broken());
+                www.nodes[0] = node;
+            }
+            assert!(page(&www, "GET", "/members/").starts_with("HTTP/1.1 200"), "alone it is a site for everybody");
+            www.app.lock().unwrap().clear();
+            both_hosts(&main, &www);
+            // A person is led to the host with the settings, a session belongs to it; everybody else is told that there is none.
+            let answer = page(&www, "GET", "/members/x?a=1");
+            assert!(answer.starts_with("HTTP/1.1 303") && answer.contains(&format!("Location: https://{HOST}/members/x?a=1\r\n")), "{answer}");
+            for (method, path) in [("HEAD", "/members/"), ("POST", "/members/"), ("GET", "/MEMBERS/"), ("GET", "//members/x"), ("GET", "/_azl/x")] {
+                let answer = page(&www, method, path);
+                assert!(!answer.starts_with("HTTP/1.1 200") && !answer.contains("<h1>members</h1>") && !answer.contains("secret of the app"), "{method} {path}: {answer}");
+            }
+            assert!(www.app.lock().unwrap().is_empty(), "{:?}", www.app.lock().unwrap());
+            assert!(page(&www, "GET", "/style.css").starts_with("HTTP/1.1 200"), "what is open there is open here");
+            // Settings that cannot be read close both.
+            let broken = Bed::new(1, &users());
+            let file = crate::visitor::access::file(&broken.nodes[0].store);
+            std::fs::write(&file, "nonsense").unwrap();
+            www.nodes[0].sites.add(HOST, Arc::clone(&broken.start(Store::new(broken.nodes[0].store.proxy_root())).shared));
+            assert!(page(&www, "GET", "/style.css").starts_with("HTTP/1.1 503"));
+            www.nodes[0].sites.remove(HOST);
+            assert!(page(&www, "GET", "/members/").starts_with("HTTP/1.1 200"), "a host that does not run here closes nothing");
+        }
+    }
 }
 
 #[test]

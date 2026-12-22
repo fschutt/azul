@@ -154,6 +154,7 @@ impl Transport for Reached {
 pub struct Node {
     pub store: Store,
     pub shared: Arc<Shared>,
+    pub sites: Arc<Sites>,
     pub addr: SocketAddr,
     stop: Stop,
     thread: Option<JoinHandle<()>>,
@@ -266,7 +267,7 @@ impl Bed {
         let folder = self.dir.path().join(format!("version-{}", azlin_sdt::text::hex(&blake(store.root().display().to_string().as_bytes()))));
         if !folder.exists() {
             let keys = keyset();
-            let text = crate::fixtures::authored(&self.more).replace("kind = \"static\"", &format!("kind = \"{}\"", self.kind));
+            let text = crate::fixtures::authored(&self.more).replace("kind = \"static\"", &format!("kind = \"{}\"", self.kind)).replace(&format!("hosts = [\"{HOST}\"]"), &format!("hosts = [\"{HOST}\", \"{WWW}\"]"));
             let files: [(&str, &[u8]); 5] = [("index.html", b"<h1>front</h1>"), ("members/index.html", b"<h1>members</h1>"), ("style.css", b"body{}"), ("static/a.css", b"a{}"), ("index.php", b"<?php")];
             let (bytes, _) = container_with(&keys, &text, SITE, 1, &files);
             crate::fixtures::decode(&open(bytes, &keys), &folder).unwrap();
@@ -283,9 +284,9 @@ impl Bed {
         sites.add(HOST, Arc::clone(&shared));
         let time = Arc::clone(&self.clock);
         let clock: Clock = Arc::new(move || time.load(Ordering::SeqCst));
-        let server = Server::bind("127.0.0.1", 0, sites, Limits::default(), clock).unwrap().with_trusted(crate::proxy_protocol::Trusted::parse("127.0.0.1").unwrap());
+        let server = Server::bind("127.0.0.1", 0, Arc::clone(&sites), Limits::default(), clock).unwrap().with_trusted(crate::proxy_protocol::Trusted::parse("127.0.0.1").unwrap());
         let (addr, stop) = (server.addr(), server.stop_handle());
-        Node { store: site, shared, addr, stop, thread: Some(std::thread::spawn(move || server.run())) }
+        Node { store: site, shared, sites, addr, stop, thread: Some(std::thread::spawn(move || server.run())) }
     }
 
     pub fn now(&self) -> u64 {
@@ -356,6 +357,9 @@ impl Reply {
         serde_json::from_str(&self.body).unwrap_or(Value::Null)
     }
 }
+
+/// The other host that every site of the bed names. Nothing runs there until a test puts it there.
+pub const WWW: &str = "www.site.example.org";
 
 /// The address of a visitor.
 pub const VISITOR: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 9);

@@ -25,7 +25,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        Arc, Mutex, RwLock,
+        Arc, Mutex, OnceLock, RwLock, Weak,
     },
     thread,
     time::{Duration, Instant},
@@ -67,6 +67,8 @@ pub struct Shared {
     app_name: RwLock<Option<String>>,
     /// The requests, errors and times of this site ([`crate::traffic`]).
     pub traffic: Arc<crate::traffic::SiteTraffic>,
+    /// The table of the sites of this proxy that this one is in ([`Sites::add`]), for [`Shared::beside`].
+    pub(crate) table: OnceLock<Weak<crate::sites::Table>>,
 }
 
 impl Shared {
@@ -82,7 +84,27 @@ impl Shared {
             pinned: AtomicBool::new(false),
             app_name: RwLock::new(None),
             traffic: Arc::default(),
+            table: OnceLock::new(),
         }
+    }
+
+    /// The other hosts of this site that run on this proxy: the ones that a version of it names beside its own (`hosts` in `sdt.toml`).
+    #[must_use]
+    pub(crate) fn beside(&self) -> Vec<Arc<Shared>> {
+        let mut hosts: Vec<String> = Vec::new();
+        for version in self.held() {
+            if let Some(meta) = version.meta.as_ref().filter(|meta| meta.site.hosts.len() > 1) {
+                hosts.extend(meta.site.hosts.iter().map(|host| host.to_ascii_lowercase()));
+            }
+        }
+        if hosts.is_empty() {
+            return Vec::new();
+        }
+        hosts.sort_unstable();
+        hosts.dedup();
+        let Some(table) = self.table.get().and_then(Weak::upgrade) else { return Vec::new() };
+        let table = table.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        hosts.iter().filter_map(|host| table.get(host)).filter(|other| !std::ptr::eq(Arc::as_ptr(other), self)).cloned().collect()
     }
 
     /// Notes a request hit at `now` (monotonic max for LRU ordering).
