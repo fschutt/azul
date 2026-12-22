@@ -17,7 +17,7 @@
       { "op": "wait_frame" },
       { "op": "wait_frame" },
       { "op": "wait_settled", "timeout_ms": 8000 },
-      { "op": "assert_dom", "contains": "The link asked for more than a message takes" },
+      { "op": "assert_dom", "contains": "The link contained more text than a message allows" },
       { "op": "simulate_open", "files": ["/etc/hostname"] },
       { "op": "wait_frame" },
       { "op": "wait_frame" },
