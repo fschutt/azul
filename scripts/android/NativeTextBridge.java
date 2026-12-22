@@ -36,6 +36,7 @@ import android.os.Build;
 import android.text.Editable;
 import android.text.SpannableStringBuilder;
 import android.view.InputDevice;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -881,8 +882,8 @@ public final class NativeTextBridge {
     private static native void nativeOnRawMotion(long nativePtr, int deviceId, float dx, float dy);
 
     /**
-     * A key the IME and the native input queue passed by: its character and meta state go to Rust,
-     * which decides whether it types (a key-down without Ctrl/Alt/Meta, not a control character).
+     * A key the IME and the native input queue passed by: its characters and meta state go to Rust,
+     * which decides what it types (android_core::keys).
      * Called from AzulActivity.dispatchKeyEvent for a hardware keyboard's letters and for the keys
      * {@code adb shell input text} injects: the native queue cannot read a character off a key.
      */
@@ -890,9 +891,27 @@ public final class NativeTextBridge {
         if (nativePtr == 0L || event == null) {
             return;
         }
-        nativeOnKeyText(nativePtr, event.getUnicodeChar(), event.getMetaState(),
+        int meta = event.getMetaState();
+        int character = event.getUnicodeChar();
+        int accent = pendingAccent;
+        int composed = 0;
+        if (event.getAction() == KeyEvent.ACTION_DOWN && character != 0) {
+            // The accent of a dead key goes to the next key that has a character: Shift in between does not end it.
+            boolean dead = (character & KeyCharacterMap.COMBINING_ACCENT) != 0;
+            int next = character & KeyCharacterMap.COMBINING_ACCENT_MASK;
+            if (!dead && accent != 0) {
+                composed = KeyCharacterMap.getDeadChar(accent, character);
+            }
+            pendingAccent = dead && next != accent ? next : 0;
+        }
+        nativeOnKeyText(nativePtr, character,
+                event.getUnicodeChar(meta & ~(KeyEvent.META_ALT_MASK)), meta, accent, composed,
                 event.getAction() == KeyEvent.ACTION_DOWN ? 1 : 0);
     }
 
-    private static native void nativeOnKeyText(long nativePtr, int unicode, int metaState, int down);
+    /** The accent of a dead key that waits for its letter; 0 for none. The UI thread's. */
+    private static int pendingAccent;
+
+    private static native void nativeOnKeyText(long nativePtr, int character, int withoutAlt,
+                                               int metaState, int accent, int composed, int down);
 }

@@ -14,7 +14,7 @@ use std::sync::{
 use super::accessibility::AndroidAccessibilityAdapter;
 use crate::desktop::shell2::android_core::{
     ime::pack_rect,
-    keys::typed_text,
+    keys::{typed_text, Key},
     ui_bridge::{RawGesture, UiEvent, UiQueues},
 };
 
@@ -516,18 +516,29 @@ pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeOnRawMot
     }
 }
 
-/// `AzulActivity.dispatchKeyEvent`: converts key character/meta state (`KeyEvent.getUnicodeChar()`) into committed text events (`android_core::keys`).
+/// `AzulActivity.dispatchKeyEvent`: what a key of a hardware keyboard types, as committed text (`android_core::keys`).
 #[no_mangle]
 pub unsafe extern "system" fn Java_com_azul_text_NativeTextBridge_nativeOnKeyText(
     _env: *mut core::ffi::c_void,
     _class: *mut core::ffi::c_void,
     native_ptr: i64,
-    unicode: i32,
-    meta_state: i32,
+    character: i32,
+    without_alt: i32,
+    modifiers: i32,
+    accent: i32,
+    composed: i32,
     down: i32,
 ) {
     if let Some(bridge) = from_cookie(native_ptr) {
-        if let Some(text) = typed_text(down != 0, unicode, meta_state) {
+        let key = Key {
+            down: down != 0,
+            character,
+            without_alt,
+            modifiers,
+            accent,
+            composed,
+        };
+        if let Some(text) = typed_text(key) {
             bridge.push(UiEvent::Commit(text));
         }
     }

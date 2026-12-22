@@ -1,31 +1,78 @@
-//! Unit tests for Android key-to-text mapping.
+//! What the keys of a hardware keyboard type: characters and modifiers as Android's key character maps say them for a
+//! German (T1), a Spanish and a French keyboard.
 
-use super::*;
+use super::{typed_text, Key, COMBINING_ACCENT, META_ALT_LEFT_ON, META_ALT_ON, META_ALT_RIGHT_ON, META_CTRL_ON, META_META_ON};
 
 const SHIFT: i32 = 0x1;
+const ALT: i32 = META_ALT_ON | META_ALT_LEFT_ON;
+const ALT_GR: i32 = META_ALT_ON | META_ALT_RIGHT_ON;
 
-/// Printable character key-down events produce the expected character string.
-#[test]
-fn a_letter_types() {
-    assert_eq!(typed_text(true, 'a' as i32, 0).as_deref(), Some("a"));
-    assert_eq!(typed_text(true, 'A' as i32, SHIFT).as_deref(), Some("A"), "shift is not a shortcut");
-    assert_eq!(typed_text(true, 'Ä' as i32, 0).as_deref(), Some("Ä"));
-    assert_eq!(typed_text(true, '€' as i32, 0).as_deref(), Some("€"));
-    assert_eq!(typed_text(true, ' ' as i32, 0).as_deref(), Some(" "));
-    assert_eq!(typed_text(true, '😀' as i32, 0).as_deref(), Some("😀"), "a code point beyond the BMP");
+fn press(character: char, modifiers: i32) -> Key {
+    Key { down: true, character: character as i32, without_alt: character as i32, modifiers, ..Key::default() }
 }
 
-/// Key releases, shortcuts, control characters, unmapped keys, and dead keys produce `None`.
+/// A key with AltGr: `plain` is what it types without.
+fn alt_gr(plain: char, character: char) -> Key {
+    Key { without_alt: plain as i32, ..press(character, ALT_GR) }
+}
+
+fn dead(accent: char) -> Key {
+    Key { character: accent as i32 | COMBINING_ACCENT, without_alt: accent as i32 | COMBINING_ACCENT, ..press(accent, 0) }
+}
+
+fn after(accent: char, character: char, composed: Option<char>) -> Key {
+    Key { accent: accent as i32, composed: composed.map_or(0, |c| c as i32), ..press(character, 0) }
+}
+
+fn types(key: Key) -> Option<String> {
+    typed_text(key)
+}
+
 #[test]
-fn a_release_a_shortcut_a_control_character_and_a_dead_key_type_nothing() {
-    assert_eq!(typed_text(false, 'a' as i32, 0), None, "the release");
-    assert_eq!(typed_text(true, 'c' as i32, 0x1000), None, "Ctrl+C");
-    assert_eq!(typed_text(true, 'x' as i32, 0x2), None, "Alt+x");
-    assert_eq!(typed_text(true, 'v' as i32, 0x10000), None, "Meta+v");
-    assert_eq!(typed_text(true, '\n' as i32, 0), None, "Enter has its own path");
-    assert_eq!(typed_text(true, '\t' as i32, 0), None);
-    assert_eq!(typed_text(true, 0x08, 0), None, "backspace");
-    assert_eq!(typed_text(true, 0, 0), None, "a key with no character");
-    assert_eq!(typed_text(true, i32::MIN | 0x60, 0), None, "a dead key's accent waits for the next key");
-    assert_eq!(typed_text(true, 0xD800, 0), None, "a lone surrogate is no character");
+fn a_letter_types() {
+    for (character, modifiers) in [('a', 0), ('A', SHIFT), ('Ä', 0), ('€', 0), (' ', 0), ('😀', 0)] {
+        assert_eq!(types(press(character, modifiers)), Some(character.to_string()));
+    }
+}
+
+#[test]
+fn a_release_a_shortcut_and_a_control_character_type_nothing() {
+    assert_eq!(types(Key { down: false, ..press('a', 0) }), None, "the release");
+    for modifiers in [META_CTRL_ON, META_META_ON, ALT, META_CTRL_ON | ALT_GR, ALT | META_ALT_RIGHT_ON] {
+        assert_eq!(types(press('x', modifiers)), None, "{modifiers:#x}");
+    }
+    for control in ['\n', '\t', '\u{8}', '\u{1b}', '\u{7f}'] {
+        assert_eq!(types(press(control, 0)), None, "{control:?} has its own path");
+    }
+    assert_eq!(types(Key { down: true, ..Key::default() }), None, "a key with no character");
+    assert_eq!(types(Key { character: 0xD800, ..press('a', 0) }), None, "a lone surrogate is no character");
+}
+
+/// AltGr is not Alt: without it nobody writes an e-mail address on a German keyboard.
+#[test]
+fn alt_gr_types_the_third_character_of_a_key() {
+    for (plain, third) in [('q', '@'), ('e', '€'), ('7', '{'), ('8', '['), ('9', ']'), ('0', '}'), ('ß', '\\'), ('+', '~'), ('<', '|'), ('m', 'µ')] {
+        assert_eq!(types(alt_gr(plain, third)), Some(third.to_string()), "AltGr+{plain}");
+    }
+    assert_eq!(types(alt_gr('x', 'x')), None, "no third character there: a shortcut, as with the left Alt");
+}
+
+#[test]
+fn a_dead_key_waits_and_the_next_letter_has_its_accent() {
+    assert_eq!(types(dead('´')), None);
+    assert_eq!(types(after('´', 'e', Some('é'))).as_deref(), Some("é"));
+    assert_eq!(types(after('^', 'o', Some('ô'))).as_deref(), Some("ô"));
+    assert_eq!(types(after('~', 'n', Some('ñ'))).as_deref(), Some("ñ"));
+    assert_eq!(types(after('¨', 'E', Some('Ë'))).as_deref(), Some("Ë"));
+}
+
+#[test]
+fn an_accent_that_fits_no_letter_is_typed_before_it_and_alone_with_a_space() {
+    assert_eq!(types(after('´', 'x', None)).as_deref(), Some("´x"));
+    assert_eq!(types(after('^', ' ', None)).as_deref(), Some("^"));
+    assert_eq!(types(after('^', ' ', Some('^'))).as_deref(), Some("^"));
+    let twice = Key { accent: '`' as i32, ..dead('`') };
+    assert_eq!(types(twice).as_deref(), Some("`"));
+    let another = Key { accent: '`' as i32, ..dead('^') };
+    assert_eq!(types(another), None, "the new accent waits, the old one is forgotten");
 }

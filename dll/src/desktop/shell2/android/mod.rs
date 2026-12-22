@@ -3173,7 +3173,9 @@ fn map_keycode(k: Keycode) -> Option<azul_core::window::VirtualKeyCode> {
         Keycode::CtrlLeft => V::LControl,
         Keycode::CtrlRight => V::RControl,
         Keycode::AltLeft => V::LAlt,
-        Keycode::AltRight => V::RAlt,
+        // AltGr on most layouts: reported as Alt, `@` of a German keyboard would press the shortcut Alt+Q as well. (The same
+        // key is no Alt under Linux.)
+        Keycode::AltRight => return None,
         _ => return None,
     })
 }
