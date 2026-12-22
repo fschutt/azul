@@ -990,7 +990,7 @@ dependencies = [
 
 [[package]]
 name = "azlin-azproxy"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "azlin-agent-kit",
  "azlin-azrun",
