@@ -50,6 +50,17 @@ fn every_change_has_words_in_both_languages() {
     }
 }
 
+/// The second line of a name is never shown, and a word list with one is reported as broken.
+#[test]
+fn no_message_is_there_twice() {
+    for (language, text) in [("en", include_str!("../resources/en.ftl")), ("de", include_str!("../resources/de.ftl"))] {
+        let mut seen = std::collections::BTreeSet::new();
+        let names = text.lines().filter(|line| line.starts_with(|c: char| c.is_ascii_alphabetic())).filter_map(|line| line.split_once(" =").map(|(name, _)| name));
+        let twice: Vec<&str> = names.filter(|name| !seen.insert(*name)).collect();
+        assert!(twice.is_empty(), "{language}: {twice:?}");
+    }
+}
+
 #[test]
 fn a_site_and_everything_are_two_questions() {
     let mut st = ChangesUi::default();
