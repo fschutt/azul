@@ -178,7 +178,7 @@ fn an_event_of_the_kind_has_a_name_that_reads_back() {
 fn the_folder_of_entries_is_in_the_store() {
     let store = Store { root: PathBuf::from("/nowhere/azci") };
     assert_eq!(folder_of(&store), PathBuf::from("/nowhere/azci/workarounds"));
-    assert_eq!(load(Some(&store)).unwrap().entries.len(), 9, "a folder that is not there adds nothing");
+    assert_eq!(load(Some(&store)).unwrap().entries.len(), 8, "a folder that is not there adds nothing");
 }
 
 fn row(id: &str, keeps: &str, step: usize) -> Row {

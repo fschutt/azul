@@ -61,6 +61,9 @@ fn a_program_is_found_by_the_tool_that_installs_it() {
     assert_eq!(Catalogue::name_for("createrepo"), Some("createrepo-c"));
     assert_eq!(Catalogue::name_for("perl"), Some("perl"));
     assert_eq!(Catalogue::name_for("cpanm"), Some("perl"));
+    for program in ["clippy-driver", "rustfmt", "cargo-clippy", "cargo-fmt"] {
+        assert_eq!(Catalogue::name_for(program), Some("rustc"), "{program}");
+    }
     assert_eq!(Catalogue::name_for("brew"), None);
 }
 

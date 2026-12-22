@@ -58,7 +58,7 @@ command = ["node"]
 [[image]]
 match = ["rust", "cimg/rust"]
 tools = ["cargo", "rustc"]
-version = "1.98"
+version = "1.100"
 command = ["bash"]
 
 [[image]]

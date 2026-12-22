@@ -47,7 +47,7 @@ fn the_built_in_entries_load_and_every_one_has_a_proof() {
     let ids: Vec<&str> = set.entries.iter().map(|e| e.id.as_str()).collect();
     assert_eq!(
         ids,
-        ["apt-from-store", "rustc-wrapper-cache", "rustc-readonly-check", "proc-macro-process", "lto-refusal", "codegen-units-native-lane", "path-from-store", "cxx-link-line", "open-crate-on-wasi"]
+        ["apt-from-store", "rustc-wrapper-cache", "rustc-readonly-check", "proc-macro-process", "codegen-units-native-lane", "path-from-store", "cxx-link-line", "open-crate-on-wasi"]
     );
     for entry in &set.entries {
         assert!(!entry.proof.fixture.is_empty() && !entry.proof.matches.is_empty() && !entry.proof.applied.is_empty(), "{}", entry.id);
@@ -88,6 +88,7 @@ fn the_one_that_waits_matches_only_a_rustc_of_another_origin_and_does_nothing() 
 fn proc_macros_work_with_the_rustc_of_the_store_and_the_entry_changes_nothing() {
     let set = set();
     assert!(set.get("proc-macro-dl").is_none(), "the entry that said not available yet is gone");
+    assert!(set.get("lto-refusal").is_none(), "rustc 1.100.1 of the store builds with LTO");
     let entry = set.get("proc-macro-process").unwrap();
     assert!(entry.available && entry.keeps == Keeps::Same && !entry.to_confirm);
     assert_eq!(entry.does, Does::Nothing);
@@ -95,6 +96,30 @@ fn proc_macros_work_with_the_rustc_of_the_store_and_the_entry_changes_nothing() 
     assert_eq!(applied.summary, "no change: works with the store rustc for wasm32 targets; other targets wait for our own rustc build");
     assert!(applied.command.is_none() && applied.env.is_empty() && applied.tools.is_empty());
 }
+
+/// The entry that a rustc needed whose LLVM was older than the one of its std (the store had it until rustc 1.100.1). It shows what `lto = "profile"` finds.
+const NO_LTO: &str = r#"
+format = 1
+[[workaround]]
+id = "no-lto"
+keeps = "approximate"
+note = "the binary differs a little"
+until_text = "a rustc whose LLVM matches its std is there"
+[workaround.when]
+programs = ["cargo"]
+args_any = ["build", "rustc", "test", "bench", "install"]
+tool = "rustc"
+tool_origin = "store"
+lto = "profile"
+[workaround.does]
+kind = "set_env"
+[workaround.does.env]
+"CARGO_PROFILE_{PROFILE}_LTO" = "false"
+[workaround.proof]
+fixture = "none.yml"
+matches = ["prod:0"]
+applied = "set CARGO_PROFILE_PROD_RELEASE_LTO=false"
+"#;
 
 fn lto_facts() -> Facts {
     let mut facts = facts();
@@ -105,12 +130,12 @@ fn lto_facts() -> Facts {
 }
 
 #[test]
-fn lto_refusal_matches_the_rustc_of_the_store_with_lto_in_the_profile_or_in_the_flags() {
-    let set = set();
-    let entry = set.get("lto-refusal").unwrap();
+fn an_entry_for_the_lto_of_the_profile_matches_the_rustc_of_the_store() {
+    let set = entry(NO_LTO).unwrap();
+    let entry = set.get("no-lto").unwrap();
     assert_eq!(entry.keeps, Keeps::Approximate);
-    assert!(entry.available && !entry.to_confirm, "confirmed by a runner test");
-    assert!(entry.until_text.as_deref().is_some_and(|t| t.contains("our own rebuild")));
+    assert!(entry.available && !entry.to_confirm);
+    assert!(entry.until_text.is_some());
     let facts = lto_facts();
     let why = matches(entry, &subject("cargo build --profile prod-release -p azul-dll --features=dist"), &facts).unwrap();
     assert!(why.iter().any(|w| w.contains("profile prod-release has lto = thin")), "{why:?}");
@@ -268,8 +293,8 @@ fn the_lto_of_a_profile_follows_inherits_in_the_manifest_of_the_checkout() {
     assert_eq!(facts.profile_lto("test"), None);
     assert_eq!(facts.profile_lto("loop-a"), None, "profiles that inherit in a circle end");
     assert_eq!(facts.profile_lto("nope"), None);
-    let set = set();
-    let entry = set.get("lto-refusal").unwrap();
+    let set = entry(NO_LTO).unwrap();
+    let entry = set.get("no-lto").unwrap();
     assert!(matches(entry, &subject("cargo build --profile dist"), &facts).is_some());
     assert!(matches(entry, &subject("cargo build --profile size"), &facts).is_none());
     assert!(matches(entry, &subject("cargo bench"), &facts).is_some());
@@ -345,7 +370,7 @@ fn a_file_of_entries_replaces_a_built_in_one_with_its_id() {
     fs::write(dir.join("a.toml"), &text).unwrap();
     fs::write(dir.join("notes.txt"), "not read").unwrap();
     let loaded = Set::load(Some(&dir)).unwrap();
-    assert_eq!(loaded.entries.len(), 10);
+    assert_eq!(loaded.entries.len(), 9);
     assert_eq!(loaded.get("rustc-wrapper-cache").unwrap().keeps, Keeps::Approximate);
     assert_eq!(loaded.sources.len(), 2);
     // a file that cannot be read is an error, not a missing entry

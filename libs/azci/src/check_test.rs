@@ -210,8 +210,9 @@ fn cargo_subcommands_ask_for_what_they_need() {
     let report = of(
         "      - run: cargo fmt --check\n      - run: cargo clippy\n      - run: cargo deny check\n      - run: cargo +nightly miri test\n      - run: cargo test\n",
     );
-    assert_eq!(finding(&report, "rustfmt").verdict, Verdict::Missing);
-    assert_eq!(finding(&report, "clippy-driver").verdict, Verdict::Missing);
+    // both come with the tool rustc
+    assert_eq!(finding(&report, "rustfmt").verdict, Verdict::Ok);
+    assert_eq!(finding(&report, "clippy-driver").verdict, Verdict::Ok);
     assert_eq!(finding(&report, "cargo-deny").verdict, Verdict::Missing);
     let miri = finding(&report, "cargo-miri");
     assert_eq!(miri.verdict, Verdict::Missing);

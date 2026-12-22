@@ -40,7 +40,7 @@
   "python": ["pip", "python", "python3", "python3.13"],
   "rg": ["rg"],
   "rsync": ["rsync"],
-  "rustc": ["rustc"],
+  "rustc": ["cargo-clippy", "cargo-fmt", "clippy-driver", "rustc", "rustfmt"],
   "sed": ["sed"],
   "sqlite3": ["sqlite3"],
   "tar": ["tar"],
