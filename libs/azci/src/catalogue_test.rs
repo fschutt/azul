@@ -48,7 +48,8 @@ fn a_program_is_found_by_the_tool_that_installs_it() {
     assert_eq!(catalogue.tool_of("tee").unwrap().name, "coreutils");
     assert_eq!(catalogue.tool_of("python3").unwrap().name, "python");
     assert_eq!(catalogue.tool_of("xargs").unwrap().name, "find");
-    assert_eq!(catalogue.tool_of("cmp").unwrap().name, "diff");
+    assert_eq!(Catalogue::name_for("cmp"), Some("diffutils"));
+    assert_eq!(Catalogue::name_for("awk"), Some("gawk"));
     assert_eq!(catalogue.tool_of("gh").unwrap().name, "gh");
     assert!(catalogue.tool_of("no-such-program").is_none());
     assert_eq!(Catalogue::name_for("sha256sum"), Some("coreutils"));
@@ -63,7 +64,8 @@ fn a_program_is_found_by_the_tool_that_installs_it() {
     assert_eq!(Catalogue::name_for("brew"), None);
 }
 
-/// The commands of the packages of the tool store, read from the packages of the signed list 2026122103; `null` is a file that is one program.
+/// The commands of the packages of the tool store: the packages of the signed list 2026122103, and for a row that we build ourselves its `commands` in
+/// tools.json; `null` is a file that is one program.
 fn packages() -> BTreeMap<String, Option<Vec<String>>> {
     serde_json::from_str(include_str!("../testdata/tool-commands.json")).unwrap()
 }
@@ -91,7 +93,7 @@ fn a_tool_is_not_said_to_have_a_program_that_its_package_lacks() {
             assert!(commands.iter().any(|command| command == program), "{program} is not a command of the package {tool}");
         }
     }
-    for absent in ["cc", "gcc", "g++", "npx", "pip3", "egrep"] {
+    for absent in ["cc", "gcc", "g++", "npx", "pip3", "locate"] {
         assert_eq!(Catalogue::name_for(absent), None, "{absent}");
     }
 }
