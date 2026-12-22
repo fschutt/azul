@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     chain::ChainOp,
     keys::id16,
+    links::history_of,
     space::{Ready, Role, Space},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, now, read, seal, unb64, unseal, Result},
 };
@@ -111,7 +112,8 @@ impl Space {
         Ok(Log { space: self, name: name.to_string(), folder: hex(folder.get(..16).unwrap_or(&folder)) })
     }
 
-    /// Who did what with the members, the keys and the links of the space, oldest first.
+    /// Who did what with the members, the keys and the links of the space, oldest first. The members and the
+    /// keys, and who made a link, are signed. When a link was opened or ended is the word of the service.
     ///
     /// # Errors
     ///
@@ -145,11 +147,10 @@ impl Space {
                 })
                 .collect::<Result<_>>()
         })?;
-        for link in self.links()? {
-            out.push((link.created, link.created, link.by.clone(), format!("made the link {}", link.id)));
-            for open in link.opens {
-                out.push((open.at, open.at, open.who.unwrap_or_default(), format!("opened the link {}", link.id)));
-            }
+        for link in history_of(self)? {
+            out.push((link.created, link.created, link.by, format!("made the link {}", link.id)));
+            out.extend(link.opens.into_iter().map(|(at, who)| (at, at, who, format!("opened the link {}", link.id))));
+            out.extend(link.ended.map(|at| (at, at, String::new(), format!("the link {} ended", link.id))));
         }
         out.sort_by_key(|(place, ..)| *place);
         Ok(out

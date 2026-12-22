@@ -19,7 +19,7 @@ use azlin_seams::{DeviceId, Domain, SpaceId};
 use azlin_spaces::role_caps;
 use azul_crypto::{ct::ct_eq, hash::blake3_256, kdf::blake3_keyed};
 use azul_storage::{
-    key::check_key, ops::list_all, ByteRange, Drive, DriveError, Limit, ListPage, ListRequest, ObjectInfo, Precondition,
+    key::check_key, names::Protected, ops::list_all, ByteRange, Drive, DriveError, Limit, ListPage, ListRequest, ObjectInfo, Precondition,
 };
 use serde::{Deserialize, Serialize};
 
@@ -73,7 +73,7 @@ fn context(space: &SpaceId, name: &str) -> Vec<u8> {
     format!("space/{}/upload/{name}", hex(space.as_bytes())).into_bytes()
 }
 
-/// Seals `data` for the space and leaves it in its box folder.
+/// Seals `data` for the space and leaves it in its box folder. Answers where.
 pub(crate) fn leave(
     bucket: &dyn Drive,
     space: &SpaceId,
@@ -82,8 +82,11 @@ pub(crate) fn leave(
     data: &[u8],
     from: Sender,
     prove: impl FnOnce(&[u8]) -> Result<Vec<u8>>,
-) -> Result<()> {
+) -> Result<String> {
     check_key(path)?;
+    if Protected::in_bookkeeping(path) {
+        return Err(denied(format!("\"{path}\" is a name of the synchronisation")));
+    }
     if data.len() > UPLOAD_MAX {
         return Err(invalid(format!("an upload has at most {UPLOAD_MAX} bytes, this one has {}", data.len())));
     }
@@ -107,8 +110,9 @@ pub(crate) fn leave(
     plain.extend_from_slice(data);
     let name = format!("{epoch:08}-{}", hex(&random::<16>()?));
     let sealed = to.seal(what, &context(space, &name), &plain)?;
-    if create(bucket, &format!("d/{name}.box"), &sealed)? {
-        Ok(())
+    let at = format!("{BOXES}{name}.box");
+    if create(bucket, &at, &sealed)? {
+        Ok(at)
     } else {
         Err(conflict("an upload"))
     }
@@ -152,8 +156,17 @@ fn open(space: &Space, ready: &Ready, name: &str, sealed: &[u8]) -> Result<Opene
     Ok(Opened { proof: unb64(what, &proved.proof)?, raw, data: data.to_vec(), note })
 }
 
-/// Where the file goes and whether it may replace one, when its sender may add it.
+/// Where the file goes and whether it may replace one, when its sender may add it. Never into the record that
+/// a synced folder keeps inside itself.
 fn target(space: &Space, ready: &Ready, at: &str, opened: &Opened) -> Result<(String, bool)> {
+    let (path, replace) = target_of(space, ready, at, opened)?;
+    if Protected::in_bookkeeping(&path) {
+        return Err(denied("this name belongs to the synchronisation"));
+    }
+    Ok((path, replace))
+}
+
+fn target_of(space: &Space, ready: &Ready, at: &str, opened: &Opened) -> Result<(String, bool)> {
     match &opened.note.from {
         Sender::Member { device } => {
             let device = DeviceId::from_bytes(id16("an upload", device)?);
@@ -293,13 +306,15 @@ pub(crate) struct UploadDrive {
 impl UploadDrive {
     /// `Denied` while the space waits for a manager: somebody who is gone opens what is sealed now.
     pub(crate) fn of_member(space: &Space) -> Result<UploadDrive> {
+        // First the gate, then the key it stands for: a change in between closes the gate.
+        let gate = Gate::of(space)?;
         let (epoch, to) = space.with_chain(|chain, people| {
             if let Some(why) = chain.known_outside(people) {
                 return Err(waiting(space.name(), &Waits::Outside(why)));
             }
             chain.uploads_key().ok_or_else(|| corrupt("the space", "it has no uploads key"))
         })?;
-        let (bucket, keys, gate) = (Arc::clone(&space.bucket), Arc::clone(&space.svc), Gate::of(space)?);
+        let (bucket, keys) = (Arc::clone(&space.bucket), Arc::clone(&space.svc));
         Ok(UploadDrive { bucket, space: space.id, epoch, to, keys, gate })
     }
 
@@ -340,6 +355,7 @@ impl Drive for UploadDrive {
         leave(self.bucket.as_ref(), &self.space, (self.epoch, &self.to), key, bytes, from, |raw| {
             self.keys().sign(UPLOAD_DOMAIN, raw)
         })
+        .map(|_| ())
     }
 
     fn put_from(&self, key: &str, body: &mut dyn Read) -> Result<u64> {

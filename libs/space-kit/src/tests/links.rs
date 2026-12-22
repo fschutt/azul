@@ -268,3 +268,65 @@ fn a_link_that_takes_files_adds_to_its_folder_only() {
     let there = names(lab.space.drive().unwrap().as_ref());
     assert!(there.contains(&"out/last.txt".to_string()) && !there.iter().any(|n| n.contains("late")), "{there:?}");
 }
+
+/// A folder that somebody syncs has the record of the sync inside. Nobody who has a link is given it or writes it.
+#[test]
+fn the_record_of_a_synced_folder_is_in_no_link_and_nobody_sends_one() {
+    let lab = Lab::new();
+    let record = "out/.azlin/sync/record.json";
+    lab.space.drive().unwrap().put(record, b"what was deleted here").unwrap();
+    let link = lab.link("out/", LinkSettings { write: true, ..LinkSettings::default() });
+    let open = lab.open(&link, &anyone()).unwrap();
+    assert_eq!(open.files().len(), 2, "{:?}", open.files());
+    for name in [".azlin/sync/record.json", "data/.azlin/sync/record.json", ".AZLIN/sync/record.json"] {
+        denied(open.upload(name, b"rubbish"));
+    }
+    // Past the program of a visitor, and of a member that only sends files.
+    let ulla = lab.member("ulla");
+    lab.space.grant("ulla", Role::Uploader).unwrap();
+    denied(ulla.space("books", false).unwrap().drive().unwrap().put("new/.azlin/sync/record.json", b"rubbish"));
+    crate::uploads::uploads_test::leave_unchecked(&lab.space, &ulla, "new/.azlin/sync/record.json");
+    let drive = lab.space.drive().unwrap();
+    assert_eq!(drive.get(record).unwrap(), b"what was deleted here");
+    assert!(!names(drive.as_ref()).iter().any(|name| name.starts_with("new/")));
+}
+
+#[test]
+fn a_download_that_uses_a_link_up_loses_no_file_that_was_sent_before() {
+    let lab = Lab::new();
+    let link = lab.link("out/", LinkSettings { one_time: true, write: true, ..LinkSettings::default() });
+    let (first, second) = (lab.open(&link, &anyone()).unwrap(), lab.open(&link, &anyone()).unwrap());
+    first.upload("cv.txt", b"cv").unwrap();
+    second.upload("letter.txt", b"letter").unwrap();
+    first.download("out/report.pdf").unwrap();
+    denied(second.upload("late.txt", b"late"));
+    crate::links::links_test::leave_past_the_desk(&second, b"late");
+    let there = names(lab.space.drive().unwrap().as_ref());
+    assert!(there.contains(&"out/cv.txt".into()) && there.contains(&"out/letter.txt".into()), "{there:?}");
+    assert!(!there.contains(&"out/file".into()), "what is sent past the end is not taken: {there:?}");
+}
+
+#[test]
+fn the_audit_keeps_the_links_that_ended_and_those_of_somebody_who_is_gone() {
+    let lab = Lab::new();
+    let anna = lab.member("anna");
+    lab.space.grant("anna", Role::Editor).unwrap();
+    let logged = LinkSettings { audience: Audience::SignedIn, open_log: true, ..LinkSettings::default() };
+    let hers = anna.space("books", false).unwrap();
+    let ended = hers.create_link("private.txt", &logged).unwrap();
+    lab.open(&ended, &as_member(&lab.owner)).unwrap();
+    hers.revoke_link(&ended.id).unwrap();
+    let left = hers.create_link("private.txt", &LinkSettings::default()).unwrap();
+    lab.owner.remove_member("anna", false).unwrap();
+    assert!(lab.space.links().unwrap().is_empty());
+    let audit: Vec<_> = lab.space.audit().unwrap().into_iter().map(|l| (l.by, l.text)).collect();
+    for (by, text) in [
+        ("anna", format!("made the link {}", ended.id)),
+        ("owner", format!("opened the link {}", ended.id)),
+        ("", format!("the link {} ended", ended.id)),
+        ("anna", format!("made the link {}", left.id)),
+        ("", format!("the link {} ended", left.id)),
+    ] {
+        assert!(audit.contains(&(by.to_string(), text.clone())), "{text}: {audit:?}");
+    }
+}

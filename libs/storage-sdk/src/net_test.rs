@@ -70,6 +70,20 @@ fn a_server_without_bucket_names_gets_the_bucket_in_the_path() {
 }
 
 #[test]
+fn a_bucket_elsewhere_is_reached_encrypted_or_not_at_all() {
+    let kind = |endpoint: &str| {
+        let seams = Seams::new(std::env::temp_dir()).with_http(Client { asked: Asked::default(), answer: ok(b"") });
+        StorageDrive::s3_with(seams, &config(endpoint)).err().map(|e| e.kind)
+    };
+    for elsewhere in ["http://s3.example.org", "HTTP://minio.lan:9000", "http://10.0.0.5:9000", "http://localhost.example.org"] {
+        assert_eq!(kind(elsewhere), Some(SyncErrorKind::InvalidConfig), "{elsewhere}");
+    }
+    for fine in ["https://s3.example.org", "http://localhost:9000", "http://127.0.0.1:9000", "http://[::1]:9000"] {
+        assert_eq!(kind(fine), None, "{fine}");
+    }
+}
+
+#[test]
 fn what_a_client_says_of_a_failure_names_no_secret() {
     let url = "https://app-files.s3.example.org/a?X-Amz-Signature=abcdef0123";
     for (failure, says) in [

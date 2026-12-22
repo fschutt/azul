@@ -238,8 +238,8 @@ pub fn local(path: AzString) -> Result<StorageDrive, SyncError> {
 /// A drive over an S3-compatible bucket. Nothing is sent until the first call on the drive. The files are in
 /// the bucket as they are, under their names: a program that writes the bucket another way sees the same.
 ///
-/// The connection needs a server with a hybrid (post-quantum) key exchange. One without is refused, and the
-/// error names it.
+/// The connection is encrypted and needs a server with a hybrid (post-quantum) key exchange. One without is
+/// refused, and the error names it. `http://` is taken for a server on this computer only.
 ///
 /// # Errors
 ///

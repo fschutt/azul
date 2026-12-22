@@ -302422,8 +302422,8 @@
                                     "A drive over an S3-compatible bucket. Nothing is sent until the first call on the drive. The files are in",
                                     "the bucket as they are, under their names: a program that writes the bucket another way sees the same.",
                                     "",
-                                    "The connection needs a server with a hybrid (post-quantum) key exchange. One without is refused, and the",
-                                    "error names it.",
+                                    "The connection is encrypted and needs a server with a hybrid (post-quantum) key exchange. One without is",
+                                    "refused, and the error names it. `http://` is taken for a server on this computer only.",
                                     "",
                                     "# Errors",
                                     "",
@@ -305747,7 +305747,7 @@
                                 "endpoint": {
                                     "type": "String",
                                     "doc": [
-                                        "The endpoint URL, `https://s3.eu-central-1.amazonaws.com`."
+                                        "The endpoint URL, `https://s3.eu-central-1.amazonaws.com`. `http://` is for a server on this computer."
                                     ]
                                 },
                                 "region": {
@@ -306708,7 +306708,7 @@
                                 "notify": {
                                     "type": "StorageLinkNotify",
                                     "doc": [
-                                        "When you are told of an open. The audit of the space lists them."
+                                        "When you are told of an open. The audit of the space lists them, as the service counted them."
                                     ]
                                 },
                                 "open_log": {

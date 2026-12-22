@@ -398,7 +398,7 @@ impl StoragePutOptions {
 #[repr(C)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct StorageS3Config {
-    /// The endpoint URL, `https://s3.eu-central-1.amazonaws.com`.
+    /// The endpoint URL, `https://s3.eu-central-1.amazonaws.com`. `http://` is for a server on this computer.
     pub endpoint: AzString,
     /// The region. R2 takes `auto`.
     pub region: AzString,
@@ -615,7 +615,7 @@ pub struct StorageLinkOptions {
     pub allow_reshare: bool,
     /// Whether previews carry the name of the visitor.
     pub watermark: bool,
-    /// When you are told of an open. The audit of the space lists them.
+    /// When you are told of an open. The audit of the space lists them, as the service counted them.
     pub notify: StorageLinkNotify,
     /// Whether the audit says who opened it. Not for the audience `Anyone`.
     pub open_log: bool,

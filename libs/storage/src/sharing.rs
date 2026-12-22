@@ -67,6 +67,7 @@ use crate::{
     sigv4::uri_encode,
     time::now_unix,
     Drive, DriveError, S3Drive,
+    names::Protected,
 };
 
 /// What S3 takes as a presigned URL's lifetime at most: seven days.
@@ -141,7 +142,8 @@ pub fn share<D: Drive>(
         if path.ends_with('/') {
             let folder = last_part(path);
             for (inside, entry) in drive.all_entries(path)? {
-                if entry.object.is_some() {
+                // What a sync keeps in the folder says which files were deleted there, and by which device.
+                if entry.object.is_some() && !Protected::in_bookkeeping(&inside[path.len()..]) {
                     files.push((inside.clone(), format!("{folder}/{}", &inside[path.len()..])));
                 }
             }

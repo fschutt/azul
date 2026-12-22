@@ -2,7 +2,7 @@
 
 ## What it is
 
-The Sync SDK is a C library, `azlin_sync`. In five steps you link it, connect with a login, open a space, and upload a file. Everything you upload is encrypted on your device first.
+The Sync SDK is a C library, `azlin_sync`. In five steps you link it, connect with a login, open a space, and upload a file. Everything you upload to a space is encrypted on your device first.
 
 ## How it works
 

@@ -22,6 +22,13 @@ pub(crate) struct DriveInner {
 }
 
 
+/// Whether nobody on the way reads what goes to `endpoint`: it is encrypted, or does not leave this computer.
+fn is_private(endpoint: &str) -> bool {
+    let http = endpoint.trim().get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"));
+    let here = |host: &str| host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    !http || azul_storage::trust::host_of_url(endpoint.trim()).is_some_and(|host| here(&host))
+}
+
 impl StorageDrive {
     /// A drive over an engine drive. For the host's own glue.
     #[must_use]
@@ -60,6 +67,13 @@ impl StorageDrive {
             ("the secret access key", config.secret_access_key.as_str()),
         ] {
             limits::text(what, value, limits::LOGIN_BYTES_MAX)?;
+        }
+        if !is_private(config.endpoint.as_str()) {
+            return Err(SyncError::new(
+                SyncErrorKind::InvalidConfig,
+                "the address of a bucket begins with https://. Without it files and session tokens travel readable: http:// is \
+                 for a server on this computer",
+            ));
         }
         let Some(transports) = seams.transports.as_ref() else {
             return Err(SyncError::new(

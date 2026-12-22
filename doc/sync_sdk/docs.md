@@ -56,9 +56,9 @@ Both hosted Azlin storage and self-hosted clusters expose the same API, selected
 
 ## Encryption and keys
 
-Data encrypts on-device before upload, with no unencrypted upload path. Encryption keys stay on member devices, so servers store only unreadable chunks.
+Files in a space of an account encrypt on-device before upload. Encryption keys stay on member devices, so servers store only unreadable chunks. A `StorageDrive` over your own folder or S3 bucket stores files as they are.
 
-Join each server as a device of its own. If a host is compromised, `lockdown()` refuses all other devices and gives every space a new key (files already downloaded locally remain on disk).
+Join each server as a device of its own. If a host is compromised, `lockdown()` refuses all other devices and gives every space you manage a new key (files already downloaded locally remain on disk).
 
 ## Spaces and devices
 
@@ -86,7 +86,7 @@ Each space has its own members, with one of four roles:
 
 `grant(principal, role)` assigns a role to a member and `members()` lists them. `revoke(principal)` ends the role, ends the links the member made, and gives the space a new encryption key, so the member cannot read future writes. Files the member already had stay readable to it.
 
-`open_log(name)` opens an append-only log: `append(line)` adds a line of up to 64 KiB, `read(from, count)` returns numbered lines in one order for every device. The log named `audit` lists who changed members, keys, and links.
+`open_log(name)` opens an append-only log: `append(line)` adds a line of up to 64 KiB, `read(from, count)` returns numbered lines in one order for every device. The log named `audit` lists who changed members and keys and who made links, and when the service saw a link opened or ended.
 
 Single sign-on, groups, quotas, and retention policies are managed in AzWorkspace.
 
@@ -162,12 +162,13 @@ Share links place the decryption key in the URL fragment after `#` so servers ne
 
 Options enforced by keys:
 
-- `password`: verified without revealing it to the server, with 5 wrong attempts per hour.
+- `password`: at least 4 characters, verified without revealing it to the server.
 - `audience` `People` (named members) and `Approval` (members approved with `approve_link` after `ask_for_link`): the URL alone opens nothing.
 - `title` and `message`: readable to visitors only.
 
 Options enforced by the service:
 
+- The number of wrong passwords: 5 per hour. In a shared folder the visitor has the folder, so give a link there a long password.
 - `audience` `SignedIn` and `SpaceMembers`.
 - `not_before`, `expires`, `expires_after_open_seconds`, and `idle_seconds`.
 - `one_time`, `max_downloads`, `max_bytes`, and `max_devices`.

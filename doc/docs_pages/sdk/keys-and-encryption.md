@@ -2,7 +2,7 @@
 
 ## What it is
 
-Every file is encrypted on your device before it is uploaded. The SDK has no unencrypted upload call. Keys stay on the devices of the members, so the servers hold only unreadable chunks.
+Every file in a space of your account is encrypted on your device before it is uploaded. Keys stay on the devices of the members, so the servers hold only unreadable chunks. A `StorageDrive` over a folder or an S3 bucket of your own stores the files as they are ([Own server](/sdk/docs/own-server)).
 
 ## How it works
 
@@ -24,7 +24,7 @@ Two things identify you: the keys of your device (in the system keyring, or in t
 
 ## Use it
 
-If a login leaks, lock the account down from a device you trust. Every other device is refused, and every space gets a new key, until you cancel the lockdown with the recovery code:
+If a login leaks, lock the account down from a device you trust. Every other device is refused until you cancel the lockdown with the recovery code. Every space you manage gets a new key:
 
 ```c
 AzResultStringVecSyncError r = AzSyncClient_lockdown(client);

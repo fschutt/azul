@@ -130,9 +130,10 @@ impl FolderInner {
         let Holder::Kit { space, service } = &self.holder else {
             return Ok(self.last());
         };
+        // First the stamp, then the drive: when the key changes in between, the next pass opens a new one.
+        let stamp = space.stamp().map_err(|e| of_service(service, e))?;
         // This takes uploads in and looks for what other devices wrote, too.
         let drive = self.holder.drive()?;
-        let stamp = space.stamp().map_err(|e| of_service(service, e))?;
         let mut opened = locked(&self.session);
         if opened.stamp != Some(stamp) {
             *opened = Opened { stamp: Some(stamp), session: Arc::new((self.make)(drive)) };

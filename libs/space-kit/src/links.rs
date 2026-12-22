@@ -64,7 +64,7 @@ use crate::{
     people::People,
     service::{Inner, Service},
     space::{Ready, Role, Space},
-    uploads::{leave, link_proof, waiting_boxes, Sender},
+    uploads::{leave, link_proof, waiting_boxes, Sender, BOXES},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, key32, missing, now, of_the_drive, random, read, seal, unb64, unhex, unseal, update, Result},
 };
 
@@ -806,6 +806,11 @@ impl LinkDesk {
                         oldest.map(|visit| doc.marks.visits.remove(&visit));
                     }
                     doc.marks.visits.insert(this, now);
+                    if record.revoked_at().is_some() && doc.made.write {
+                        // This download used the link up. What visitors sent through it before is still taken.
+                        let waiting = list_all(&bucket, BOXES)?;
+                        doc.marks.arrived = waiting.into_iter().map(|o| o.key).take(ARRIVED_MAX).collect();
+                    }
                     Ok(())
                 }
                 Completed::Refused(why) => Err(refusal(&why)),
@@ -1219,6 +1224,37 @@ pub(crate) fn end_links_of(space: &Space, member: &MemberId) -> Result<()> {
     Ok(())
 }
 
+/// What the audit says of a link: also of one that ended, and of one whose maker is gone.
+pub(crate) struct LinkHistory {
+    pub(crate) id: PublicLinkId,
+    pub(crate) by: String,
+    pub(crate) created: u64,
+    /// When it was opened, and by whom when it keeps an open log.
+    pub(crate) opens: Vec<(u64, String)>,
+    pub(crate) ended: Option<u64>,
+}
+
+/// Every link that was made in the space and whose record is there, signed by the device of its maker.
+pub(crate) fn history_of(space: &Space) -> Result<Vec<LinkHistory>> {
+    let all = links_of(space)?;
+    let people = space.svc.people()?;
+    let name = |text: &str| {
+        let id = id16("a link", text).map(MemberId::from_bytes).ok()?;
+        space.svc.name_of(&people, &id).ok()
+    };
+    Ok(all
+        .into_iter()
+        .filter(|(_, doc)| doc.maker(&people).is_ok())
+        .map(|(id, doc)| LinkHistory {
+            id,
+            by: name(&doc.made.by).unwrap_or_default(),
+            created: doc.made.created,
+            opens: doc.marks.opens.iter().map(|e| (e.at, e.who.as_deref().and_then(name).unwrap_or_default())).collect(),
+            ended: doc.marks.revoked,
+        })
+        .collect())
+}
+
 /// The links of the space that take files, made by this member on `device`: what each one signed. Asked
 /// before the device is removed. Afterwards whoever has it can sign more.
 pub(crate) fn links_made_on(space: &Space, device: &DeviceId) -> Result<Vec<(PublicLinkId, [u8; 32])>> {
@@ -1490,9 +1526,17 @@ impl SharedLink {
         let space = SpaceId::from_bytes(id16("a link", &self.made.space)?);
         let key = blake3_derive_key(UPLOAD_KEY, self.key.as_bytes());
         let bucket = self.desk.bucket(&self.made.space)?;
-        leave(&bucket, &space, (epoch, &to), name, data, Sender::Link { id: self.id.to_string() }, |raw| {
-            Ok(link_proof(&key, raw))
-        })
+        let from = Sender::Link { id: self.id.to_string() };
+        let at = leave(&bucket, &space, (epoch, &to), name, data, from, |raw| Ok(link_proof(&key, raw)))?;
+        // The link may have ended while the file was on its way: then nobody takes it, and it is not said to
+        // have arrived.
+        let marks = self.desk.doc(&self.id)?.marks;
+        if marks.revoked.is_some() && !marks.arrived.contains(&at) && bucket.head(&at).is_ok() {
+            // What matters is the refusal. A box that stays is one nobody takes in.
+            let _ = bucket.delete(&at);
+            return Err(denied("the link ended while the file was sent"));
+        }
+        Ok(())
     }
 
     /// Asks the sharer for a link that opens by approval.

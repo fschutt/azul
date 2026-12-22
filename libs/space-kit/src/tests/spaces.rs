@@ -71,9 +71,11 @@ fn an_uploader_adds_files_and_reads_none() {
     assert_eq!(mine.get("in/scan (2).pdf").unwrap(), b"hers");
 
     // Paths that cannot be a file here, and a box of rubbish, stop nobody.
-    for path in [".azlin/keys/x.key", ".azlin/policy.toml", "in/scan.pdf/below"] {
-        drive.put(path, b"hostile").unwrap();
+    for path in [".azlin/keys/x.key", ".azlin/policy.toml"] {
+        denied(drive.put(path, b"hostile"));
+        crate::uploads::uploads_test::leave_unchecked(&space, &anna, path);
     }
+    drive.put("in/scan.pdf/below", b"hostile").unwrap();
     space.bucket.put(&format!("d/00000001-{}.box", "0".repeat(32)), b"rubbish").unwrap();
     space.bucket.put("d/odd", b"rubbish").unwrap();
     drive.put("in/good.pdf", b"good").unwrap();

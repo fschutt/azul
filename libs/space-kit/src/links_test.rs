@@ -10,7 +10,7 @@ pub(crate) fn leave_past_the_desk(open: &SharedLink, data: &[u8]) {
     let key = super::blake3_derive_key(super::UPLOAD_KEY, open.key.as_bytes());
     let bucket = open.desk.bucket(&open.made.space).unwrap();
     let from = super::Sender::Link { id: open.id.to_string() };
-    super::leave(&bucket, &space, (to.0, &to.1), "file", data, from, |raw| Ok(super::link_proof(&key, raw))).unwrap();
+    super::leave(&bucket, &space, (to.0, &to.1), "file", data, from, |raw| Ok(super::link_proof(&key, raw))).map(|_| ()).unwrap();
 }
 
 /// The record of a link, signed again by a device of `by` for the space `into`, without its limits.

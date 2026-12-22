@@ -6,7 +6,7 @@ The SDK talks to Azlin storage at `storage.azlin.io`, or to your own Storage Ser
 
 ## How it works
 
-`SyncClient.connect` takes a service name and a login. A service is a host name, or `folder:<path>` for a folder that stands in for the service. The first connection makes an account in it, and everything in the folder is encrypted. A local test folder needs no network.
+`SyncClient.connect` takes a service name and a login. A service is a host name, or `folder:<path>` for a folder that stands in for the service. The first connection makes an account in it. Contents, names and paths in the folder are encrypted; the options of links and who has which role, by id, are readable. A local test folder needs no network.
 
 `StorageDrive.local(path)` is a drive over one folder of this computer, and `StorageDrive.s3(config)` one over a bucket of any S3 server. `StorageDrive.space(name)` opens a space in it: the files below `name/`, stored as they are, so your other S3 tools read them. A space of a `SyncClient` is encrypted.
 
@@ -53,7 +53,7 @@ For a server that has no host name for each bucket, such as MinIO on your comput
 
 ## Use it
 
-Every call of the SDK works on a folder service: spaces, files, synced folders, versions, roles, links, logs, and `lockdown`. A second device joins with a code from `invite`. A shared folder lets several computers use one account; dates and limits of links hold for visitors who open them through the SDK. Run your tests against `folder:` and your program against the cluster with the same code.
+Every call of the SDK works on a folder service: spaces, files, synced folders, versions, roles, links, logs, and `lockdown`. A second device joins with a code from `invite`. A shared folder lets several computers use one account; dates, limits and the count of wrong passwords of links hold for visitors who open them through the SDK, so give a link there a long password. Run your tests against `folder:` and your program against the cluster with the same code.
 
 ## Reference
 
@@ -71,7 +71,7 @@ The keys of a device are kept in the system keyring. On a server without a keyri
 
 ## Limits
 
-- An S3 server needs TLS with a hybrid post-quantum key exchange. The error names a server without one.
+- An S3 server needs TLS with a hybrid post-quantum key exchange. The error names a server without one. `http://` works for a server on your own computer.
 - On a folder service `info` reports tier `folder` and a quota of 0.
 - A service name or login of more than 4096 bytes returns `LimitExceeded`; an empty one returns `InvalidConfig`.
 

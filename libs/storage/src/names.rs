@@ -459,6 +459,14 @@ impl Protected {
         Protected::kind(component) == Some(ProtectedKind::Bookkeeping)
     }
 
+    /// Whether a name of `path` is the bookkeeping folder's, at any depth. A folder that is synced keeps
+    /// its record in an `.azlin` of its own (`out/.azlin/sync/record.json`): nobody outside is given it, and
+    /// nobody outside writes it.
+    #[must_use]
+    pub fn in_bookkeeping(path: &str) -> bool {
+        path.split('/').any(Protected::is_bookkeeping)
+    }
+
     /// Whether `component` is a version-control folder's name.
     #[must_use]
     pub fn is_vcs(component: &str) -> bool {
