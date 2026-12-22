@@ -51,7 +51,9 @@ pub struct Env {
 pub fn target_of(server: &Server, known_hosts: &Path) -> Option<Target> {
     server.host_key.as_ref()?;
     let key = server.key.as_ref()?;
-    Some(Target { host: server.host.clone(), port: server.port, user: server.user.clone(), key_path: PathBuf::from(&key.path), known_hosts: known_hosts.to_path_buf() })
+    // a key that the app keeps has no file: the transport reads it by its name
+    let key_path = key.store_name().map_or_else(|| PathBuf::from(&key.path), |name| PathBuf::from(format!("store:{name}")));
+    Some(Target { host: server.host.clone(), port: server.port, user: server.user.clone(), key_path, known_hosts: known_hosts.to_path_buf() })
 }
 
 /// The servers whose history timers can be read, with the way in to each.

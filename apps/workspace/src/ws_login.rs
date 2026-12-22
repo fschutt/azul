@@ -115,9 +115,10 @@ impl LoginUi {
         if now < expires_at {
             return false;
         }
-        let _ = account::forget(dir);
+        let forgotten = account::forget(dir);
         self.session_expires_at = None;
-        self.step = Step::Refused(Words::new("azworkspace-login-session-expired"));
+        // a marker that stays would sign the next start in: the person hears of it
+        self.step = Step::Refused(forgotten.err().unwrap_or_else(|| Words::new("azworkspace-login-session-expired")));
         true
     }
 
@@ -126,9 +127,9 @@ impl LoginUi {
         if !self.required || !self.signed_in() {
             return false;
         }
-        let _ = account::forget(dir);
+        let forgotten = account::forget(dir);
         self.session_expires_at = None;
-        self.step = Step::Idle;
+        self.step = forgotten.map_or_else(Step::Refused, |()| Step::Idle);
         true
     }
 

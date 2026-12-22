@@ -72,6 +72,8 @@ impl Source for ServerSource {
         let answer = self.ssh.run(&self.target, &host::script(&units), LOOK_TIMEOUT);
         let ms = started.elapsed().as_secs_f64() * 1000.0;
         match answer {
+            // the key could not be read here: that says nothing of the server
+            Err(why) if why.key.starts_with("azworkspace-key-store") => out.gaps.push(Gap::not_available(Part::Servers, &self.id(), "all", why)),
             Err(why) => {
                 out.put(&ctx.limits, "server.reach.down", &[("server", &self.id)], Kind::State, 2.0);
                 out.gaps.push(Gap::unreachable(Part::Servers, &self.id(), "all", why));

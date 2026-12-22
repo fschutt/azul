@@ -107,7 +107,7 @@ fn the_levels_of_the_sections_follow_where_the_lines_belong() {
 fn the_tiles_name_the_sections_and_count_what_they_hold() {
     let ws = sample();
     let found = lines(&ws, 0);
-    let tiles = tiles(&ws, &found, 0);
+    let tiles = tiles(&ws, &found, 0, Some(0));
     assert_eq!(tiles.len(), 6);
     assert_eq!((tiles[4].section, tiles[4].words), (Section::People, "azworkspace-tile-people"));
     assert_eq!((tiles[5].section, tiles[5].words), (Section::Pages, "azworkspace-tile-pages"));
@@ -115,6 +115,14 @@ fn the_tiles_name_the_sections_and_count_what_they_hold() {
     assert_eq!(tiles[0].count, 1);
     assert_eq!(tiles[2].words, "azworkspace-tile-mail-works");
     assert_eq!(tiles[3].words, "azworkspace-tile-updates-none");
+    // "Up to date" is only said when somebody looked, and a server counts as well as an app
+    let updates = |ready: usize, servers: Option<usize>| {
+        let tile = super::tiles(&ws, &found, ready, servers).swap_remove(3);
+        (tile.words, tile.count)
+    };
+    assert_eq!(updates(0, None), ("azworkspace-fleet-not-looked", 0));
+    assert_eq!(updates(1, Some(2)), ("azworkspace-tile-updates", 3));
+    assert_eq!(updates(1, None), ("azworkspace-tile-updates", 1));
 }
 
 #[test]

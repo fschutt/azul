@@ -170,7 +170,7 @@ fn server_of(ws: &Ws, domain: &str) -> Option<Target> {
 pub(crate) fn monitor_sources(ws: &Ws) -> Vec<Arc<dyn Source>> {
     let relays: Vec<String> = ws.workspace.domains.iter().filter(|d| ws.mail_ui.relay.settings.for_domain(&d.name).is_some()).map(|d| d.name.clone()).collect();
     let dns: Arc<dyn DnsLookup> = Arc::from(ws.services.reverse_dns());
-    metrics::source_reputation::sources(&ws.workspace, &ws.known_hosts(), &ws.services.ssh, &dns, &relays)
+    metrics::source_reputation::sources(&crate::ws_monitor::readable(ws), &ws.known_hosts(), &crate::ws_monitor::ssh_of(ws), &dns, &relays)
 }
 
 /// `act` on the state.

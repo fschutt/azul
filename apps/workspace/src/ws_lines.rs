@@ -357,7 +357,8 @@ pub(crate) struct Tile {
 }
 
 /// The cards of the Overview: one per section that holds things to count (the first four keep their places).
-pub(crate) fn tiles(workspace: &Workspace, lines: &[Line], updates_ready: usize) -> Vec<Tile> {
+pub(crate) fn tiles(workspace: &Workspace, lines: &[Line], updates_ready: usize, servers_outdated: Option<usize>) -> Vec<Tile> {
+    let updates = updates_ready + servers_outdated.unwrap_or(0);
     let levels = section_levels(lines);
     let level = |s: Section| Section::all().position(|x| x == s).map_or(Level::Ok, |i| levels[i]);
     vec![
@@ -376,8 +377,12 @@ pub(crate) fn tiles(workspace: &Workspace, lines: &[Line], updates_ready: usize)
         },
         Tile {
             section: Section::Updates,
-            words: if updates_ready == 0 { "azworkspace-tile-updates-none" } else { "azworkspace-tile-updates" },
-            count: updates_ready,
+            words: match (updates, servers_outdated) {
+                (0, None) => "azworkspace-fleet-not-looked",
+                (0, Some(_)) => "azworkspace-tile-updates-none",
+                _ => "azworkspace-tile-updates",
+            },
+            count: updates,
             level: level(Section::Updates),
         },
         Tile { section: Section::People, words: "azworkspace-tile-people", count: workspace.groups.groups.len(), level: level(Section::People) },

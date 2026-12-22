@@ -17,6 +17,7 @@ use std::{
 
 use azul::prelude::*;
 use azworkspace_core::{
+    admin_model::Workspace,
     checks::Level,
     metrics::{
         alerts::{self, Event, EventKind},
@@ -41,6 +42,7 @@ use crate::{
     ws::Ws,
     ws_actions::Effect,
     ws_jobs::{Next, WsJob},
+    ws_keyssh::KeySsh,
     ws_lines::{Line, Place},
     ws_nav::{Section, View},
 };
@@ -282,9 +284,29 @@ impl MonitorState {
 // ---- looking ----
 
 /// The world the sources look at.
+/// The way to the servers for what the monitor does by itself: a key that the app keeps is read from the keyring that never asks the
+/// person, a key file goes where it always went.
+pub(crate) fn ssh_of(ws: &Ws) -> Arc<dyn SshTransport> {
+    if ws.services.is_real() {
+        Arc::new(KeySsh::new(Some(ws.services.timer_keyring.clone())).with_files(ws.services.ssh.clone()))
+    } else {
+        ws.services.ssh.clone()
+    }
+}
+
+/// The workspace as the monitor may look at it now. While nobody opened the keyring, a server whose key is in it is left out: a look
+/// that has no key would call it dead.
+pub(crate) fn readable(ws: &Ws) -> Workspace {
+    let mut workspace = ws.workspace.clone();
+    if ws.servers_wait_for_keys() {
+        workspace.servers.retain(|server| server.key.as_ref().and_then(|key| key.store_name()).is_none());
+    }
+    workspace
+}
+
 fn env_of(ws: &Ws) -> Env {
     Env {
-        ssh: ws.services.ssh.clone(),
+        ssh: ssh_of(ws),
         reach: ws.services.reach.clone(),
         dns: Arc::from(ws.services.discovery_dns()),
         expiry: ws.monitor.expiry.clone(),
@@ -358,7 +380,8 @@ pub(crate) fn run(job: Job) -> Answer {
 /// The job of a look at `now`: `all` looks at every source, else only those that are due.
 fn look_job(ws: &Ws, now: Time, all: bool) -> Option<Job> {
     let m = &ws.monitor;
-    let sources = gather::sources(&ws.workspace, &env_of(ws));
+    let workspace = readable(ws);
+    let sources = gather::sources(&workspace, &env_of(ws));
     let mut sources = if all { sources } else { gather::due(sources, &m.last, now, step_of(ws)) };
     // the reputation looks are slow and ask other people's block lists: they keep their own step, also for "look now"
     sources.extend(gather::due(crate::ws_mail_reputation::monitor_sources(ws), &m.last, now, step_of(ws)));
@@ -367,7 +390,7 @@ fn look_job(ws: &Ws, now: Time, all: bool) -> Option<Job> {
     }
     let mut fetches = Vec::new();
     let mut checks = Vec::new();
-    for (server, target) in gather::reachable(&ws.workspace, &ws.known_hosts()) {
+    for (server, target) in gather::reachable(&workspace, &ws.known_hosts()) {
         if !m.fetched.contains(&server) {
             let since = m.engine.since(&server);
             fetches.push(Fetch { server, target, since });
@@ -375,7 +398,7 @@ fn look_job(ws: &Ws, now: Time, all: bool) -> Option<Job> {
             checks.push((server, target));
         }
     }
-    Some(Job::Look { sources, fetches, checks, ssh: ws.services.ssh.clone(), now })
+    Some(Job::Look { sources, fetches, checks, ssh: ssh_of(ws), now })
 }
 
 /// Starts a look (when none runs and the history is real).
@@ -828,7 +851,8 @@ fn install(ws: &mut Ws, server: &str, out: &mut Vec<Effect>) {
     if !ws.monitor.installing.insert(server.to_string()) {
         return;
     }
-    let job = Job::Install { server: server.to_string(), target, ssh: ws.services.ssh.clone() };
+    let ssh: Arc<dyn SshTransport> = if ws.services.is_real() { Arc::new(KeySsh::new(Some(ws.services.keyring.clone())).with_files(ws.services.ssh.clone())) } else { ws.services.ssh.clone() };
+    let job = Job::Install { server: server.to_string(), target, ssh };
     out.push(Effect::Job(Box::new(WsJob::Monitor(Box::new(job)))));
 }
 

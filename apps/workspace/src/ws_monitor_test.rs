@@ -442,3 +442,22 @@ fn an_answer_with_nothing_in_it_ends_the_look_and_changes_nothing_else() {
     assert!(!ws.monitor.busy && !next.save && next.jobs.is_empty());
     assert_eq!(ws.monitor.engine.looked_at, at);
 }
+
+/// Found with three real servers: a key that the app keeps has no file, so every server whose key was pasted or made here "did not
+/// answer", also right after its update.
+#[test]
+fn a_server_whose_key_the_app_keeps_is_looked_at_with_that_key_or_not_at_all() {
+    let mut ws = window();
+    let id = ws.workspace.servers[0].id.clone();
+    let server = ws.workspace.server_mut(&id).expect("a server");
+    server.host_key = Some("SHA256:c2FtcGxl".to_string());
+    server.key = Some(azworkspace_core::ssh_keys::KeyRef { label: "web".to_string(), path: String::new(), algorithm: String::new(), public_line: None, fingerprint: None, key_id: Some("ab12".to_string()), generated: true });
+    let name = server.key.as_ref().and_then(|key| key.store_name()).expect("a key of the app");
+    let target = gather::target_of(ws.workspace.server(&id).expect("the server"), &ws.known_hosts()).expect("a way in");
+    assert_eq!(target.key_path, std::path::PathBuf::from(format!("store:{name}")));
+    // the keyring is closed: it is left out, and nothing is said of it
+    assert!(!ws.services.keys_ready());
+    assert!(readable(&ws).server(&id).is_none());
+    let _opened = ws.services.gate.open("a press");
+    assert!(readable(&ws).server(&id).is_some());
+}

@@ -25,11 +25,18 @@ pub(crate) struct KeySsh {
     keyring: Option<Arc<dyn KeyringStore>>,
     /// The keys that one piece of work holds, by their names ([`KeySsh::holding`]).
     held: BTreeMap<String, Arc<StoreSsh>>,
+    /// Where a key file goes, when not to the ssh of this computer with the policy of the app ([`KeySsh::with_files`]).
+    files: Option<Arc<dyn SshTransport>>,
 }
 
 impl KeySsh {
     pub(crate) fn new(keyring: Option<Arc<dyn KeyringStore>>) -> KeySsh {
-        KeySsh { keyring, held: BTreeMap::new() }
+        KeySsh { keyring, held: BTreeMap::new(), files: None }
+    }
+
+    /// The same, with `files` for the servers whose key is a file.
+    pub(crate) fn with_files(self, files: Arc<dyn SshTransport>) -> KeySsh {
+        KeySsh { files: Some(files), ..self }
     }
 
     /// The same for one piece of work that must reach its end: the kept keys among `keys` are read now and stay in memory as long as
@@ -48,7 +55,7 @@ impl KeySsh {
                 held.insert(name.to_string(), Arc::new(ssh));
             }
         }
-        Ok(KeySsh { keyring: self.keyring.clone(), held })
+        Ok(KeySsh { keyring: self.keyring.clone(), held, files: self.files.clone() })
     }
 
     /// The transport for one target.
@@ -56,6 +63,9 @@ impl KeySsh {
         let kept = azproxy::sshkey::store_name(&target.key_path);
         if let Some(ssh) = kept.and_then(|name| self.held.get(name)) {
             return Ok(ssh.clone());
+        }
+        if let (None, Some(files)) = (kept, &self.files) {
+            return Ok(files.clone());
         }
         match (kept, &self.keyring) {
             (Some(name), Some(keyring)) => Ok(Arc::new(StoreSsh::device(keyring.clone(), name.to_string()))),

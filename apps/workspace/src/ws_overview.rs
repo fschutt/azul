@@ -77,7 +77,7 @@ pub(crate) fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         let steps: Vec<Dom> = left.iter().enumerate().map(|(place, step)| guide_card(app, *step, place == 0)).collect();
         children.push(cards("workspace-guide", steps));
     }
-    let tiles = ws_lines::tiles(&ws.workspace, lines, ws.updates_ready);
+    let tiles = ws_lines::tiles(&ws.workspace, lines, ws.updates_ready, crate::ws_fleet::outdated_servers(&ws.fleet_ui, &ws.workspace));
     children.push(cards("workspace-tiles", tiles.iter().map(|tile| tile_card(app, tile)).collect()));
     if !lines.is_empty() {
         children.push(heading(&t("azworkspace-overview-things")));
