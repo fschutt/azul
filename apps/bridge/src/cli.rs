@@ -387,7 +387,13 @@ pub fn run(options: &Options) -> Result<(), String> {
     } = open_state(options)?;
     match options.command.as_str() {
         "init" => init(options, &state, &*secrets, choice),
-        "password" => new_password(&*secrets),
+        "password" => {
+            new_password(&*secrets)?;
+            if crate::single::running(&state).is_some() {
+                say("The bridge that runs keeps the old password until it is started again.");
+            }
+            Ok(())
+        }
         "signup" => {
             let (token_url, _) = endpoints(options);
             let token_url = token_url.ok_or("no token server: pass --token-url or set AZLIN_TOKEN_URL")?;
@@ -559,11 +565,15 @@ fn init(
     let mut config = BridgeConfig::load(state)
         .map_err(|e| e.to_string())?
         .unwrap_or_else(|| BridgeConfig::new(&address));
+    // `init` again (a new port) keeps the account it was set up with: the mails waiting in the
+    // spool are that account's, and under another name nobody sends them.
+    let same_address = config.address == address.trim();
     config.address = address.trim().to_string();
-    config.account = options
-        .account
-        .clone()
-        .unwrap_or_else(|| config.address.clone());
+    config.account = match &options.account {
+        Some(account) => account.clone(),
+        None if same_address => config.account,
+        None => config.address.clone(),
+    };
     if !options.aliases.is_empty() {
         config.aliases = options.aliases.clone();
     }
@@ -914,6 +924,25 @@ mod tests {
     /// The folder a drive's records are in: `<state>/dav-swaps/` and the first 32 hex digits of the SHA-256 of the drive's
     /// label - written here a second time on purpose, so that a change of the scheme (which would strand the records of a
     /// bridge that was killed before the upgrade) is a red test and not a silent move.
+    /// `init` with a new port alone put the account back to the address: the spool of the account
+    /// named at the first `init` was left behind with its unsent mail.
+    #[test]
+    fn a_second_init_keeps_the_account_unless_the_address_changes() {
+        let dir = azul_storage::testing::TempDir::new("bridge-cli-init");
+        let secrets = FileKeyring(azcloud_kit::secrets::FileSecrets::new(dir.0.join("secrets.json")));
+        let run = |line: &str| {
+            let options = parse_args(&args(line)).unwrap();
+            init(&options, &dir.0, &secrets, KeyringChoice::File).unwrap();
+            BridgeConfig::load(&dir.0).unwrap().unwrap()
+        };
+        let first = run("init --address ada@example.org --account work");
+        assert_eq!(first.account, "work");
+        let again = run("init --address ada@example.org --imap-port 2143");
+        assert_eq!((again.account.as_str(), again.imap_port), ("work", 2143));
+        let moved = run("init --address ben@example.org");
+        assert_eq!(moved.account, "ben@example.org");
+    }
+
     fn swaps_of(state: &Path, label: &str) -> PathBuf {
         let hash = azul_storage::sigv4::sha256_hex(label.as_bytes());
         state.join("dav-swaps").join(&hash[..32])

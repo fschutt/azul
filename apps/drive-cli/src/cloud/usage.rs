@@ -56,7 +56,8 @@ commands:
                                  another format, a bucket that hides its key files) is refused:
                                  the bucket stays as it was
                                  (up, down, ls, rm)
-  down <key> <file>              downloads an object (decrypted, a segment at a time)
+  down <key> <file> [--yes]      downloads an object (decrypted, a segment at a time); a file that
+                                 is there stays unless --yes replaces it
   ls [prefix]                    lists the files under a prefix
   rm <key>                       deletes a file
   sync, share                    refused: AzDrive's sync and Share take an Azlin drive through

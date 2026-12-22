@@ -114,7 +114,8 @@ pub fn menu(
         (Serve::Serving, None) => words.serving.to_string(),
     };
     let mut out = vec![(status, Entry::Status)];
-    if serve == Serve::Idle {
+    // A bridge that could not serve (a port taken, no network) is started again from here too.
+    if serve != Serve::Serving {
         out.push((words.start.to_string(), Entry::StartServing));
     }
     out.push((String::new(), Entry::Separator));
@@ -191,6 +192,7 @@ mod tests {
         }
         assert!(!entries.contains(&&Entry::StartServing), "a bridge that serves has nothing to start: {menu:?}");
         let stopped = super::menu(None, Serve::Stopped("port 1143 is taken"), true, false);
+        assert_eq!(stopped[1].1, Entry::StartServing, "a stopped bridge can be started again");
         assert_eq!(stopped[0].0, "Azlin Bridge: not serving (port 1143 is taken)");
         assert!(stopped.iter().all(|(_, entry)| *entry != Entry::CopyMail && *entry != Entry::CopyPassword));
         assert!(stopped.iter().any(|(_, entry)| *entry == Entry::StartAtLogin(false)));

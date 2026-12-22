@@ -350,6 +350,7 @@ extern "C" fn on_background_menu(mut data: RefAny, mut info: CallbackInfo) -> Up
     };
     with_state(&mut app, &mut info, |info, app, s| {
         s.selection.clear();
+        s.selected_drive = None;
         let menu = actions::context_menu(app, s);
         info.open_menu_for_hit_node(menu);
     })
@@ -460,6 +461,23 @@ extern "C" fn on_place_click(mut data: RefAny, mut info: CallbackInfo) -> Update
     })
 }
 
+/// A right click on a drive of This PC: it is selected, and its menu opens (the menu of the empty
+/// ground opened, which can do nothing here).
+extern "C" fn on_drive_menu(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let Some((mut app, Some(index))) = data
+        .downcast_ref::<PlaceRef>()
+        .map(|r| (r.app.clone(), r.drive))
+    else {
+        return Update::DoNothing;
+    };
+    info.stop_propagation();
+    with_state(&mut app, &mut info, |info, app, s| {
+        actions::select_drive(s, index);
+        let menu = actions::context_menu(app, s);
+        info.open_menu_for_hit_node(menu);
+    })
+}
+
 extern "C" fn on_place_open(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some((mut app, place)) = data
         .downcast_ref::<PlaceRef>()
@@ -489,9 +507,14 @@ fn drive_tile(s: &DriveState, app: &RefAny, index: usize) -> Dom {
     let place = Place::folder(&slot.entry.id, "");
     let data = place_ref(app, Some(index), None, place);
     tile.with_on_click(data.clone(), on_place_click as TileOnClickCallbackType)
-        .with_on_double_click(data, on_place_open as TileOnClickCallbackType)
+        .with_on_double_click(data.clone(), on_place_open as TileOnClickCallbackType)
         .dom()
         .with_class(ids::DRIVE_CLASS)
+        .with_callback(
+            EventFilter::Hover(HoverEventFilter::RightMouseUp),
+            data,
+            on_drive_menu,
+        )
         .with_css(tile_css(260, s.selected_drive == Some(index)))
 }
 
@@ -1219,6 +1242,17 @@ fn content_row(s: &DriveState, app: &RefAny, entry: &Entry) -> Dom {
     interactive(s, app, entry, row)
 }
 
+/// "3 items" in the window's language: a folder's Size cell.
+fn items_text(count: usize) -> String {
+    t_args(
+        "azdrive-status-items",
+        &[
+            ("count", Arg::from(count)),
+            ("n", Arg::from(azul_appkit::l10n::grouped(count as u64))),
+        ],
+    )
+}
+
 /// What the Size column says: a file's size once its stat is in, a folder's item count once it
 /// is counted (one `read_dir`, no stat per item), else nothing yet.
 pub(crate) fn size_text(s: &DriveState, entry: &Entry) -> String {
@@ -1226,7 +1260,7 @@ pub(crate) fn size_text(s: &DriveState, entry: &Entry) -> String {
         return s
             .counts
             .get(&entry.key)
-            .map(|n| browse::counted(*n, "item", "items"))
+            .map(|n| items_text(*n))
             .unwrap_or_default();
     }
     model::cell_text(entry, Column::Size, s.settings.show_extensions, s.outside.now())
@@ -1857,6 +1891,8 @@ fn folder_view(s: &DriveState, app: &RefAny) -> Dom {
             return ShellEmptyState::create(azul_appkit::l10n::label("azdrive-folder-unreadable"))
                 .with_icon(AzString::from("folder_off"))
                 .with_detail(azul_appkit::l10n::label("azdrive-folder-unreadable-detail"))
+                .with_action_label(azul_appkit::l10n::label("azdrive-menu-refresh"))
+                .with_on_action(action_ref(app, Action::Refresh), on_action as ButtonOnClickCallbackType)
                 .dom()
                 .with_id(ids::EMPTY_FOLDER);
         }
@@ -2089,3 +2125,7 @@ extern "C" fn on_grid_event(
         }
     })
 }
+
+#[cfg(test)]
+#[path = "ui_view_test.rs"]
+mod ui_view_test;

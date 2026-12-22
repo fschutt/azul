@@ -49,7 +49,7 @@ use std::{
 
 use azcal_core::{calendars::Calendar, event::Event};
 use azul_pim::task::{Task, TaskList};
-use azul_storage::{Drive, DriveError, ObjectInfo};
+use azul_storage::{BatchDelete, Drive, DriveError, ObjectInfo, Precondition};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -485,6 +485,44 @@ pub fn version_of(info: &ObjectInfo) -> String {
     }
 }
 
+/// Writes `key` while the drive still has what `seen` says (`None`: nothing). What is written was made
+/// from that version, or for that empty name: over another one it would take a change away. The new
+/// version, when the drive tells it.
+///
+/// # Errors
+///
+/// [`DriveError::Conflict`] when it was changed or made meanwhile (nothing is written), or the drive's.
+pub(crate) fn write_as_seen(
+    drive: &dyn Drive,
+    key: &str,
+    bytes: &[u8],
+    seen: Option<&ObjectInfo>,
+) -> Result<Option<String>, DriveError> {
+    let condition = match seen.map(|info| info.etag.clone()) {
+        None => Precondition::Absent,
+        Some(Some(tag)) => Precondition::Matches(tag),
+        // A drive that names no version cannot be asked about one.
+        Some(None) => return drive.put(key, bytes).map(|()| None),
+    };
+    match drive.put_if(key, bytes, &condition) {
+        Err(DriveError::Unsupported(_)) => drive.put(key, bytes).map(|()| None),
+        written => written,
+    }
+}
+
+/// Deletes the file `seen` while it is still that version.
+///
+/// # Errors
+///
+/// As [`write_as_seen`].
+pub(crate) fn delete_as_seen(drive: &dyn Drive, seen: &ObjectInfo) -> Result<(), DriveError> {
+    let Some(tag) = &seen.etag else {
+        return drive.delete(&seen.key);
+    };
+    let item = BatchDelete::new(&seen.key).of_version(tag);
+    drive.delete_many(&[item]).into_iter().next().unwrap_or(Ok(()))
+}
+
 /// A collection's CTag: a hash of `text` (its members' names and versions, and whatever else
 /// shows in the collection).
 fn ctag_of(text: &str) -> String {
@@ -791,6 +829,9 @@ pub struct Pim {
     /// The events read so far, by key, with the version they were read at: a listing reads a
     /// file again only when it changed.
     events: Mutex<HashMap<String, (String, Event)>>,
+    /// The occurrences programs moved ([`events::occurrence_id`]), by key, with the version this bridge
+    /// wrote: a program that sends its series again may replace that version and no other.
+    moved: Mutex<HashMap<String, String>>,
     /// The sync tokens given out, per collection href, with what they name.
     sync: Mutex<HashMap<String, Vec<(String, Snapshot)>>>,
     /// The tasks read so far, as the events are ([`todos`]).
@@ -816,6 +857,7 @@ impl Pim {
             names,
             address: address.trim().to_string(),
             events: Mutex::new(HashMap::new()),
+            moved: Mutex::new(HashMap::new()),
             sync: Mutex::new(HashMap::new()),
             tasks: Mutex::new(HashMap::new()),
         }

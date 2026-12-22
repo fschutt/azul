@@ -25,7 +25,7 @@ use azul_pim::{
 use azul_storage::{ops, DriveError, ObjectInfo};
 use chrono::{NaiveDateTime, TimeZone, Timelike};
 
-use super::{dav_error, precondition, version_of, Item, Kind, Patched, Pim, APPLE};
+use super::{dav_error, delete_as_seen, precondition, version_of, write_as_seen, Item, Kind, Patched, Pim, APPLE};
 use crate::{
     dates,
     dav::DAV,
@@ -247,8 +247,14 @@ impl Pim {
                     }
                 }
                 KeyKind::Task { list, task: id } => {
-                    let Some(mut task) = self.read_task(&info, &id) else {
-                        continue;
+                    let mut task = match self.read_task_checked(&info, &id) {
+                        Ok(Some(task)) => task,
+                        Ok(None) => continue,
+                        // Left out of this listing, and still there: its name stays the program's.
+                        Err(_) => {
+                            ids.insert(id);
+                            continue;
+                        }
                     };
                     // The folder says which list a task is in.
                     task.list = list;
@@ -474,7 +480,7 @@ impl Pim {
                 new.started = old.started.or(new.started);
             }
         }
-        self.contacts.put(&key, task::task_to_json(&new).as_bytes())?;
+        write_as_seen(&*self.contacts, &key, task::task_to_json(&new).as_bytes(), current.as_ref())?;
         if id != name {
             self.names.set(Kind::Todo, name, &id);
         }
@@ -495,7 +501,7 @@ impl Pim {
         if self.task_store()?.damaged.contains(&task.list) {
             return Ok(damaged_refusal(&task.list));
         }
-        self.contacts.delete(&info.key)?;
+        delete_as_seen(&*self.contacts, &info)?;
         self.names.forget(Kind::Todo, name);
         self.names.forget(Kind::TaskUid, &task.id);
         Ok(Response::new(Status::NO_CONTENT))

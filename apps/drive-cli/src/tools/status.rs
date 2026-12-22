@@ -40,6 +40,12 @@ pub struct RunRecord {
     /// Backups removed by the retention, and backups kept.
     pub pruned: u64,
     pub kept: u64,
+    /// The database the set is of: two databases never share a set they did not name.
+    pub source: Option<String>,
+    /// Where the set is: the login and the folder.
+    pub place: Option<String>,
+    /// What the user should change, although the run went well.
+    pub warning: Option<String>,
 }
 
 impl RunRecord {
@@ -65,6 +71,9 @@ impl RunRecord {
             "error": self.error,
             "pruned": self.pruned,
             "kept": self.kept,
+            "source": self.source,
+            "place": self.place,
+            "warning": self.warning,
             "last_success": last_success,
         })
     }
@@ -93,6 +102,31 @@ pub fn last_success_in(path: &Path) -> Option<u64> {
     let bytes = std::fs::read(path).ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     value.get("last_success").and_then(Value::as_u64)
+}
+
+/// The status file at `path`, when it is of the set at `place`: two sets of one name in two folders, or
+/// on two drives, have one status file and nothing else in common.
+fn of_place(path: &Path, place: &str) -> Option<Value> {
+    let bytes = std::fs::read(path).ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    (value.get("place").and_then(Value::as_str) == Some(place)).then_some(value)
+}
+
+/// The database the set at `place` in the status file at `path` is of, when it says one.
+#[must_use]
+pub fn source_in(path: &Path, place: &str) -> Option<String> {
+    of_place(path, place)?.get("source").and_then(Value::as_str).map(str::to_string)
+}
+
+/// Whether the status file at `path` tells of a good backup of `source` at `place`. A file of an older
+/// version names neither: the set is this computer's all the same.
+#[must_use]
+pub fn kept_here(path: &Path, place: &str, source: &str) -> bool {
+    let Some(value) = std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()) else {
+        return false;
+    };
+    let same = |name: &str, wanted: &str| value.get(name).and_then(Value::as_str).is_none_or(|text| text == wanted);
+    value.get("last_success").is_some_and(Value::is_u64) && same("place", place) && same("source", source)
 }
 
 /// Writes `<dir>/<set>.json`. The time of the last good run is this run's end when it went well,

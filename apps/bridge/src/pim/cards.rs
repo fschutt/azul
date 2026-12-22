@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 use azul_storage::{ops, DriveError, ObjectInfo};
 
-use super::{dav_error, precondition, version_of, Item, Kind, Pim};
+use super::{dav_error, delete_as_seen, precondition, version_of, write_as_seen, Item, Kind, Pim};
 use crate::{
     dates,
     http::{Head, Response, Status},
@@ -150,7 +150,7 @@ impl Pim {
         if let Some(refusal) = precondition(head, current.as_ref().map(version_of).as_deref()) {
             return Ok(refusal);
         }
-        self.contacts.put(&key, body)?;
+        write_as_seen(&*self.contacts, &key, body, current.as_ref())?;
         if uid != name {
             self.names.set(Kind::Contact, name, &uid);
         }
@@ -169,7 +169,7 @@ impl Pim {
         if let Some(refusal) = precondition(head, Some(version_of(&info).as_str())) {
             return Ok(refusal);
         }
-        self.contacts.delete(&info.key)?;
+        delete_as_seen(&*self.contacts, &info)?;
         self.names.forget(Kind::Contact, name);
         Ok(Response::new(Status::NO_CONTENT))
     }

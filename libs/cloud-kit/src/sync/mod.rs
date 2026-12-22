@@ -4239,6 +4239,7 @@ fn run_pass<R: SyncRemote + ?Sized>(
     local::settle(&root.path, &root.rules, opts.settle, SETTLE_MAX, &|| {
         hooks.cancelled()
     });
+    let read_at = written_at(index_path);
     // D5: a base that cannot be read (damaged, from a newer version) is no reason to delete
     // anything: the run pairs afresh, a union of both sides, and says so.
     let mut index = match LocalIndex::load(index_path) {
@@ -4929,14 +4930,21 @@ fn run_pass<R: SyncRemote + ?Sized>(
             }
         }
     }
-    index.files = base;
+    let before = std::mem::replace(&mut index.files, base);
     index.generation = committed.generation;
     index.restore_epoch = restore_epoch;
     index.kept = kept;
     index.scanned_at_ns = scan.started_ns;
     index.remote_etag = etag.clone().filter(|e| !e.is_empty());
     hooks.point("before-base-save");
-    index.save(index_path)?;
+    {
+        // collapse-ok: a lock that cannot be had is no reason to lose the pass's base.
+        let _held = base_lock(index_path).ok();
+        if written_at(index_path) != read_at {
+            keep_opened(root, index_path, &scan, &before, &mut index.files);
+        }
+        index.save(index_path)?;
+    }
     // The base knows what this pass sent now.
     let _ = fs::remove_file(sending_path(index_path));
     save_cache(index_path, index.remote_etag.as_deref(), &committed);
@@ -4948,6 +4956,57 @@ fn run_pass<R: SyncRemote + ?Sized>(
         .collect();
     report.remote = Some(committed);
     Ok(report)
+}
+
+/// When the base at `index_path` was last put in place, and its size: whether it is the one a pass read.
+fn written_at(index_path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = fs::metadata(index_path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Takes into the base a pass is about to save (`files`) the files that were opened from the cloud while
+/// it ran: their entries are in the base on disk, and the files here. The pass knows such a file as a
+/// cloud-only one of the version it met on the drive, or as one the drive deleted. Saved so beside the
+/// version that was opened, the next pass took that version for an edit made here and sent it over a
+/// newer one of another device. An entry that is as the pass read it at its start (`before`) is of no
+/// opened file: the old entry of a file that was away and came back would send it into the trash.
+fn keep_opened(
+    root: &LocalRoot,
+    index_path: &Path,
+    scan: &Scan,
+    before: &BTreeMap<String, BaseEntry>,
+    files: &mut BTreeMap<String, BaseEntry>,
+) {
+    // collapse-ok: a base that cannot be read holds nothing to keep; the pass's own is saved.
+    let Ok(Some(on_disk)) = LocalIndex::load(index_path) else {
+        return;
+    };
+    for (key, opened) in on_disk.files {
+        let known = files.get(&key).is_some_and(|entry| !entry.cloud_only);
+        if opened.cloud_only || known || scan.files.contains_key(&key) || before.get(&key) == Some(&opened) {
+            continue;
+        }
+        if matches!(local::stat_now(&root.path, &key), Ok(Some(st)) if st.kind == Kind::File) {
+            files.insert(key, opened);
+        }
+    }
+}
+
+/// How long a change of the base waits for another one: each holds the lock for a read and a write
+/// of one file ("Free up space" for a hash of the file it frees as well).
+const BASE_LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// Held while the base at `index_path` is read, changed and written back. A pass holds the pairing's
+/// pass lock for as long as it runs, and opening a cloud-only file cannot wait for that; this short
+/// lock keeps the open's own entry and what a pass or "Free up space" writes from undoing each other.
+pub(crate) fn base_lock(index_path: &Path) -> CloudResult<azul_storage::lock::HeldLock> {
+    let dir = index_path.parent().unwrap_or_else(|| Path::new("."));
+    let name = index_path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(azul_storage::lock::LockDir::new(dir.join("locks"))
+        .lock_best_effort(&format!("sync-base-{name}"), BASE_LOCK_WAIT)?)
 }
 
 /// The local index of `root`, which must have been synced.
@@ -5011,7 +5070,7 @@ fn fetch_one<R: SyncRemote + ?Sized>(
     opts: &SyncOptions,
     key: &str,
 ) -> CloudResult<PathBuf> {
-    let mut index = synced_index(root, index_path)?;
+    let index = synced_index(root, index_path)?;
     // The name policy of a pass holds for a file opened from the cloud too (AZ-W1, X2): a
     // `.GIT/...` entry of the base is not written into `.git` because the user opened it.
     if let Err(e) = remote::check_key(key) {
@@ -5095,10 +5154,18 @@ fn fetch_one<R: SyncRemote + ?Sized>(
         quarantine::mark_downloaded(&path);
     }
     root.drive().note_written(key);
-    if let Some(entry) = local::entry_now(&root.path, key, &hash) {
-        index.files.insert(key.to_string(), entry);
+    // Into the base as it is NOW, never the one read before the download: "Free up space" made
+    // another file a cloud-only one meanwhile, and the old base would say that file is here - the
+    // next pass reads its empty name as the user's delete and deletes it on the drive.
+    // collapse-ok: a base that is busy for all that time keeps its cloud-only entry beside the file
+    // that is here, which the next pass reads as present and makes whole.
+    if let Ok(_held) = base_lock(index_path) {
+        let mut index = synced_index(root, index_path)?;
+        if let Some(entry) = local::entry_now(&root.path, key, &hash) {
+            index.files.insert(key.to_string(), entry);
+        }
+        index.save(index_path)?;
     }
-    index.save(index_path)?;
     Ok(path)
 }
 
@@ -5131,6 +5198,9 @@ pub(crate) fn evict_file_with(
     key: &str,
     point: &dyn Fn(&str),
 ) -> CloudResult<()> {
+    // From the read of the base to the file's leaving: a file opened from the cloud meanwhile writes
+    // its entry before or after, never over this one.
+    let _held = base_lock(index_path)?;
     let mut index = synced_index(root, index_path)?;
     let Some(entry) = index.files.get(key).cloned() else {
         fail!("{key} is not synced yet: its only copy is on this device");

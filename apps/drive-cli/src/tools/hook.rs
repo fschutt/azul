@@ -20,13 +20,14 @@ use std::{
 use serde_json::{json, Value};
 
 use super::{
-    config,
+    args, config, engines,
     exit::{self, Failure},
     perm,
     platform::Os,
     proc::ProcSpec,
     schedule::{self, Schedule},
-    snippets, timefmt,
+    server,
+    snippets, spec, timefmt,
     units::{self, Change, Scope, UnitInput},
     Ctx,
 };
@@ -514,7 +515,16 @@ fn read_crontab(cx: &Ctx<'_, '_>) -> Result<String, Failure> {
     let spec = ProcSpec::new("crontab", &["-l"]);
     let captured = cx.parts.runner.capture(&spec).map_err(|e| missing_program("crontab", &e))?;
     if captured.exit.success() {
-        return Ok(String::from_utf8_lossy(&captured.stdout).to_string());
+        // The text goes back whole with the job's block in it: a part of it, or letters that were
+        // replaced, would take the rest of the crontab away.
+        let whole = (!captured.cut).then(|| String::from_utf8(captured.stdout).ok()).flatten();
+        return whole.ok_or_else(|| {
+            Failure::new(
+                exit::CANNOT_CREATE,
+                "crontab-unreadable",
+                "the crontab is longer than 64 KiB or is not UTF-8 text, so it is left as it is. Edit it with crontab -e; azdrive hook print shows the lines of a job",
+            )
+        });
     }
     if captured.exit.stderr_tail.to_ascii_lowercase().contains("no crontab") {
         return Ok(String::new());
@@ -776,9 +786,9 @@ fn is_file_flag(arg: &str) -> Option<(&str, Option<&str>)> {
 }
 
 /// The arguments after `--` of an install: a backup command, with absolute paths for files.
-fn check_job_args(args: &[String]) -> Result<(), Failure> {
-    let ok = args.first().map(String::as_str) == Some("backup")
-        && matches!(args.get(1).map(String::as_str), Some("db" | "command" | "prune" | "verify"));
+fn check_job_args(words_of_job: &[String]) -> Result<(), Failure> {
+    let ok = words_of_job.first().map(String::as_str) == Some("backup")
+        && matches!(words_of_job.get(1).map(String::as_str), Some("db" | "command" | "prune" | "verify"));
     if !ok {
         return Err(Failure::usage(
             "the job after -- starts with backup db, backup command, backup prune or backup verify, for example: -- backup db postgres shop --keep-daily 7",
@@ -793,7 +803,7 @@ fn check_job_args(args: &[String]) -> Result<(), Failure> {
             )))
         }
     };
-    let mut words = args.iter();
+    let mut words = words_of_job.iter();
     while let Some(arg) = words.next() {
         if arg == "--" {
             break;
@@ -808,12 +818,27 @@ fn check_job_args(args: &[String]) -> Result<(), Failure> {
             None => {}
         }
     }
-    if args.get(1).map(String::as_str) == Some("db")
-        && args.get(2).map(String::as_str) == Some("sqlite")
-        && args.get(3).is_some_and(|p| !p.starts_with('-') && !Path::new(p).is_absolute())
-    {
+    // The job file is readable by everyone, so a password is refused here and not first when it runs. Read
+    // as the run will read it: a flag may stand before the engine.
+    let what = words_of_job.get(1).map(String::as_str);
+    let command = match what {
+        Some("db") => spec::find("backup db"),
+        Some("command") => spec::find("backup command"),
+        _ => None,
+    };
+    let Some(command) = command else {
+        return Ok(());
+    };
+    let parsed = args::parse(command, words_of_job.get(2..).unwrap_or(&[]))?;
+    if what == Some("command") {
+        return engines::check_command(&parsed.rest);
+    }
+    let engine = parsed.positionals.first().and_then(|word| engines::engine_of(word)).unwrap_or("");
+    let database = parsed.positionals.get(1);
+    if engine == "sqlite" && database.is_some_and(|p| !Path::new(p).is_absolute()) {
         return Err(Failure::usage("the job runs from another folder than this one, so the sqlite file takes an absolute path"));
     }
+    engines::check_extra(engine, &parsed.rest)?;
     Ok(())
 }
 
@@ -927,10 +952,22 @@ fn print_snippet(cx: &mut Ctx<'_, '_>, kind: &str, job: &str) -> Result<(), Fail
     }
     if cx.parsed.rest.is_empty() {
         return Err(Failure::usage(format!(
-            "--{kind} needs the backup after --, for example: azdrive hook print {job} --{kind} -- backup db postgres shop"
+            "--{kind} needs the backup after --, for example: azdrive hook print {job} --{kind} -- backup db postgres shop --set shop"
         )));
     }
     check_job_args(&cx.parsed.rest)?;
+    let args = &cx.parsed.rest;
+    let word = args.get(1).map(String::as_str);
+    let named = args.iter().take_while(|a| *a != "--").any(|a| a == "--set" || a.starts_with("--set="));
+    if word == Some("db") && !named {
+        return Err(Failure::usage(format!(
+            "--{kind}: the container keeps nothing between two runs, so name the set of its backups: --set NAME"
+        )));
+    }
+    let server = match server::given_id(cx.settings)? {
+        None if matches!(word, Some("db" | "command")) => Some(server::new_id(&mut *cx.parts.entropy)?),
+        given => given,
+    };
     let schedule = schedule::parse(cx.parsed.value("every"), cx.parsed.value("at"), cx.parsed.value("on"))?;
     let input = snippets::SnippetInput {
         job,
@@ -938,6 +975,7 @@ fn print_snippet(cx: &mut Ctx<'_, '_>, kind: &str, job: &str) -> Result<(), Fail
         schedule: &schedule,
         image: cx.parsed.value("image").unwrap_or("azdrive:latest"),
         secret_name: cx.parsed.value("secret-name").unwrap_or("azdrive-login"),
+        server: server.as_deref(),
     };
     let text = match kind {
         "kubernetes-cronjob" => snippets::kubernetes_cronjob(&input)?,
@@ -1561,3 +1599,7 @@ pub fn status(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     }
     cx.print(&text)
 }
+
+#[cfg(test)]
+#[path = "hook_test.rs"]
+mod hook_test;

@@ -259,10 +259,10 @@ bucket that hides its key files) is refused, and the bucket stays as it was.",
     CommandSpec {
         name: "cloud down",
         summary: "download a file, decrypted",
-        usage: "cloud down <key> <file>",
+        usage: "cloud down <key> <file> [--yes]",
         details: "Downloads the file of the drive that has the name <key> into <file>. It is \
-decrypted a segment at a time.",
-        flags: &[],
+decrypted a segment at a time. A file that is there stays: only --yes replaces it.",
+        flags: &[switch("yes", "replace the file that is there")],
         examples: &["azdrive cloud down reports/2026.pdf ./report.pdf"],
     },
     CommandSpec {

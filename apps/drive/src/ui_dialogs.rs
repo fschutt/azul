@@ -10,7 +10,9 @@ use azul::{
         ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType,
         DropDownOnChoiceChangeCallbackType, StandardDialogOnEventCallbackType,
         TabOnClickCallbackType, TextInputOnTextInputCallbackType,
+        TextInputOnVirtualKeyDownCallbackType,
     },
+    dom::VirtualKeyCode,
     prelude::*,
     str::String as AzString,
     vec::StringVec,
@@ -138,14 +140,74 @@ pub(crate) fn source_rows(
     rows
 }
 
-/// "Choose location"'s typed path (the Add drive dialog's fields are `ui_add_drive`'s).
-fn input(app: &RefAny, value: &str, placeholder: &str, id: AzString) -> Dom {
-    TextInput::create()
+/// What Enter in a dialog's field presses: a button's callback and its data.
+struct EnterRef {
+    data: RefAny,
+    press: ButtonOnClickCallbackType,
+}
+
+/// `field` with Enter pressing the dialog's main button (`press` with `data`). A dialog whose
+/// field starts filled in and whose button cannot be taken back (Restore as of...) has none.
+pub(crate) fn enter_presses(
+    field: TextInput,
+    data: RefAny,
+    press: ButtonOnClickCallbackType,
+) -> TextInput {
+    field.with_on_virtual_key_down(
+        RefAny::new(EnterRef { data, press }),
+        on_field_key as TextInputOnVirtualKeyDownCallbackType,
+    )
+}
+
+/// Whether `key` is Enter (the keypad's too).
+pub(crate) fn is_enter(key: Option<VirtualKeyCode>) -> bool {
+    matches!(key, Some(VirtualKeyCode::Return | VirtualKeyCode::NumpadEnter))
+}
+
+extern "C" fn on_field_key(
+    mut data: RefAny,
+    mut info: CallbackInfo,
+    _state: TextInputState,
+) -> OnTextInputReturn {
+    let key = info
+        .get_current_keyboard_state()
+        .current_virtual_keycode
+        .into_option();
+    let pressed = data
+        .downcast_ref::<EnterRef>()
+        .map(|enter| (enter.data.clone(), enter.press))
+        .filter(|_| is_enter(key));
+    let update = match pressed {
+        Some((data, press)) => {
+            info.stop_propagation();
+            press(data, info)
+        }
+        None => Update::DoNothing,
+    };
+    OnTextInputReturn {
+        update,
+        valid: TextInputValid::Yes,
+    }
+}
+
+/// The one field of "Choose location", the voucher and "Restore as of..." (the Add drive dialog's
+/// fields are `ui_add_drive`'s); Enter in it presses `enter`.
+fn input(
+    app: &RefAny,
+    value: &str,
+    placeholder: &str,
+    id: AzString,
+    enter: Option<ButtonOnClickCallbackType>,
+) -> Dom {
+    let field = TextInput::create()
         .with_text(AzString::from(value))
         .with_placeholder(l10n::label(placeholder))
-        .with_on_text_input(app.clone(), on_form_text as TextInputOnTextInputCallbackType)
-        .dom()
-        .with_id(id)
+        .with_on_text_input(app.clone(), on_form_text as TextInputOnTextInputCallbackType);
+    let field = match enter {
+        Some(press) => enter_presses(field, app.clone(), press),
+        None => field,
+    };
+    field.dom().with_id(id)
 }
 
 extern "C" fn on_form_text(
@@ -297,6 +359,29 @@ pub(crate) fn popup_parts(popup: &Popup, s: &DriveState, app: &RefAny) -> (Strin
             )
         }
         Popup::Conflict { id, apply_all } => conflict_dialog(s, app, *id, *apply_all),
+        Popup::PickReplace { key } => {
+            let title = t("azdrive-pick-replace-title");
+            let question = t_args(
+                "azdrive-conflict-taken",
+                &[("name", Arg::from(key::last_segment(key)))],
+            );
+            (
+                title.clone(),
+                MessageBox::create(MessageBoxKind::Warning, title, question)
+                    .with_buttons(
+                        vec![
+                            l10n::label("kit-button-cancel"),
+                            l10n::label("azdrive-pick-replace-button"),
+                        ],
+                        DELETE_DEFAULT,
+                    )
+                    .with_on_event(
+                        app.clone(),
+                        on_pick_replace_event as StandardDialogOnEventCallbackType,
+                    )
+                    .dom(),
+            )
+        }
         Popup::Properties(props) => properties_dialog(s, app, props),
         Popup::ChooseLocation { kind, text, error } => {
             let moves = *kind == crate::fileops::TransferKind::Move;
@@ -304,7 +389,13 @@ pub(crate) fn popup_parts(popup: &Popup, s: &DriveState, app: &RefAny) -> (Strin
                 .with_id(ids::CHOOSE_LOCATION)
                 .with_css("display: flex; flex-direction: column; min-width: 360px;")
                 .with_child(label("azdrive-location-folder"))
-                .with_child(input(app, text, "Home/docs", ids::LOCATION_PATH));
+                .with_child(input(
+                    app,
+                    text,
+                    "Home/docs",
+                    ids::LOCATION_PATH,
+                    Some(on_location_done),
+                ));
             if !error.is_empty() {
                 body.add_child(text_line(error).with_css("color: system:danger;"));
             }
@@ -336,7 +427,13 @@ pub(crate) fn popup_parts(popup: &Popup, s: &DriveState, app: &RefAny) -> (Strin
                         .into(),
                 ))
                 .with_child(label("azdrive-voucher-code"))
-                .with_child(input(app, code, "AZ-XXXX-XXXX", ids::VOUCHER_CODE));
+                .with_child(input(
+                    app,
+                    code,
+                    "AZ-XXXX-XXXX",
+                    ids::VOUCHER_CODE,
+                    Some(crate::vouchers::on_redeem),
+                ));
             if *busy {
                 body.add_child(line("azdrive-voucher-redeeming"));
             }
@@ -382,6 +479,8 @@ pub(crate) fn popup_parts(popup: &Popup, s: &DriveState, app: &RefAny) -> (Strin
                     text,
                     "azdrive-restore-default-as-of",
                     ids::RESTORE_TIME,
+                    // The field opens filled in: Enter would put the whole drive back an hour.
+                    None,
                 ));
             if *busy {
                 body.add_child(line("azdrive-restore-restoring"));
@@ -899,6 +998,21 @@ extern "C" fn on_confirm_delete_event(
     with_state(&mut data, &mut info, |info, app, s| {
         if yes {
             actions::confirm_delete(info, app, s);
+        } else {
+            actions::close_popup(info, app, s);
+        }
+    })
+}
+
+extern "C" fn on_pick_replace_event(
+    mut data: RefAny,
+    mut info: CallbackInfo,
+    event: StandardDialogEvent,
+) -> Update {
+    let yes = confirmed(&event);
+    with_state(&mut data, &mut info, |info, app, s| {
+        if yes {
+            crate::picker::replace_confirmed(info, app, s);
         } else {
             actions::close_popup(info, app, s);
         }

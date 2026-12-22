@@ -173,6 +173,9 @@ mod actions;
 mod transfer_actions;
 #[cfg(test)]
 mod delete_tests;
+/// Which actions a picker and a browsed source refuse, and what a removed drive takes with it.
+#[cfg(test)]
+mod actions_test;
 /// The copies of an older AzDrive that stay on the computer, and what the start says about them (X-DELTA-SYNC9-11).
 #[cfg(test)]
 mod legacy_copies_tests;
@@ -495,7 +498,7 @@ pub(crate) fn write_settings(drive: &LocalDrive, text: &str) -> Result<(), azul_
 
 /// How the entries of the settings' lists are told apart when two windows' versions are merged:
 /// a pinned folder by its drive and folder, a pairing by its drive and folder, a recovery by its
-/// drive, a held share by its key, a saved search by its name, a plain string by itself.
+/// drive, a held share by its key and its split, a saved search by its name, a plain string by itself.
 pub(crate) fn settings_key(path: &str, item: &serde_json::Value) -> Option<String> {
     let text = |field: &str| item.get(field).and_then(serde_json::Value::as_str);
     match path {
@@ -507,7 +510,11 @@ pub(crate) fn settings_key(path: &str, item: &serde_json::Value) -> Option<Strin
         )),
         ".saved_searches" => text("name").map(str::to_string),
         ".recovery.drives" | ".recovery.pending" => text("drive_id").map(str::to_string),
-        ".recovery.held" => text("key_id").map(str::to_string),
+        ".recovery.held" => Some(format!(
+            "{}\u{0}{}",
+            text("key_id")?,
+            text("split").unwrap_or("")
+        )),
         ".indexed_drives" | ".recent_searches" => item.as_str().map(str::to_string),
         _ => None,
     }
@@ -1063,6 +1070,17 @@ pub(crate) enum UndoOp {
 }
 
 impl UndoOp {
+    /// The drive it happened on.
+    #[must_use]
+    pub fn drive(&self) -> &str {
+        match self {
+            UndoOp::Rename { drive, .. }
+            | UndoOp::Trash { drive, .. }
+            | UndoOp::Move { drive, .. }
+            | UndoOp::Create { drive, .. } => drive,
+        }
+    }
+
     /// "Undo rename of "a.txt"" (the ribbon's Undo, the message while it runs).
     #[must_use]
     pub fn label(&self) -> Text {
@@ -1145,6 +1163,10 @@ pub(crate) enum Popup {
     Conflict {
         id: u64,
         apply_all: bool,
+    },
+    /// Another app saves under the name of a file that is there (`picker`): replace it?
+    PickReplace {
+        key: String,
     },
     Properties(PropertiesState),
     /// "Move to / Copy to > Choose location": a typed path.
@@ -2638,7 +2660,9 @@ pub(crate) fn go(
     s.recent.insert(0, place.clone());
     s.recent.truncate(RECENT_PLACES);
     s.place = place;
-    s.clear_notice();
+    // The notices stay (each leaves by itself in a few seconds): what was said just before the
+    // window moves - a drive added, a drive removed whose keys stay here, the copies an older
+    // AzDrive left, told once - was never on the screen.
     s.editing_path = false;
     s.location_text.clear();
     s.sheet = None;
@@ -2894,12 +2918,37 @@ pub(crate) fn reload_settings(
 }
 
 /// The settings the Options' Cancel leaves: those the Options found when they opened, with
-/// the recovery as it is now. The recovery is no page setting but the record of what was done
+/// what was done meanwhile as it is now: a drive paired with a folder (or stopped) from the
+/// sidebar or the Options, a pin, a search. Putting those back forgot a pairing whose files were
+/// already syncing. A pairing's own settings are the page's: they come back. The recovery is no
+/// page setting but the record of what was done
 /// with the codes and the contacts (a recovery noted or finished, a drill, a share made), at the
 /// token server as on this computer: putting it back would forget a drive this computer holds.
 pub(crate) fn settings_after_cancel(found: model::Settings, now: &model::Settings) -> model::Settings {
+    let synced = now
+        .synced
+        .iter()
+        .map(|pair| {
+            found
+                .synced
+                .iter()
+                .find(|was| {
+                    was.drive_id == pair.drive_id
+                        && was.prefix == pair.prefix
+                        && was.folder == pair.folder
+                })
+                .unwrap_or(pair)
+                .clone()
+        })
+        .collect();
     model::Settings {
+        synced,
         recovery: now.recovery.clone(),
+        pinned: now.pinned.clone(),
+        saved_searches: now.saved_searches.clone(),
+        recent_searches: now.recent_searches.clone(),
+        indexed_drives: now.indexed_drives.clone(),
+        residence_country: now.residence_country.clone(),
         ..found
     }
 }
@@ -3330,6 +3379,16 @@ fn scanned(
             s.entries.len()
         );
     }
+    // The item being renamed is gone (deleted elsewhere): its field shows nowhere, and the
+    // keyboard would wait for it.
+    if s.find.is_none()
+        && s
+            .renaming
+            .as_ref()
+            .is_some_and(|r| !s.entries.iter().any(|e| e.key == r.key))
+    {
+        s.renaming = None;
+    }
     // A new folder waiting for its name is scrolled into view (it may sort far down).
     if let Some(key) = s.renaming.as_ref().map(|r| r.key.clone()) {
         ui_view::reveal_item(info, s, &key);
@@ -3600,9 +3659,12 @@ pub(crate) extern "C" fn on_job_done(
                     from,
                     to: to.clone(),
                 });
-                s.selection.set(vec![to]);
-                let prefix = s.prefix().to_string();
-                changed(&mut info, &handle, s, &drive_id, &prefix);
+                // The folder it is in, which need not be the one the window shows by now.
+                let folder = fileops::parent_of(&to);
+                if s.find.is_some() || showing(s, &drive_id, &folder) {
+                    s.selection.set(vec![to]);
+                }
+                changed(&mut info, &handle, s, &drive_id, &folder);
             }
             Err(e) => s.error(
                 Phrase::new("azdrive-rename-failed")
@@ -3622,15 +3684,22 @@ pub(crate) extern "C" fn on_job_done(
                     drive: drive_id.clone(),
                     key: key.clone(),
                 });
-                s.selection.set(vec![key.clone()]);
-                // Explorer: the new item waits for its name.
-                println!("AZDRIVE_RENAMING {key}");
-                s.renaming = Some(Renaming {
-                    text: key::last_segment(&key).to_string(),
-                    key,
-                });
-                let prefix = s.prefix().to_string();
-                changed(&mut info, &handle, s, &drive_id, &prefix);
+                let folder = fileops::parent_of(&key);
+                // Explorer: the new item waits for its name - where it is shown. The window may
+                // have gone to another folder while the drive made it.
+                if showing(s, &drive_id, &folder) {
+                    s.selection.set(vec![key.clone()]);
+                    println!("AZDRIVE_RENAMING {key}");
+                    s.renaming = Some(Renaming {
+                        text: browse::shown_name(
+                            key::last_segment(&key),
+                            key.ends_with('/'),
+                            s.settings.show_extensions,
+                        ),
+                        key,
+                    });
+                }
+                changed(&mut info, &handle, s, &drive_id, &folder);
             }
             Err(e) => s.error(
                 Phrase::new("azdrive-create-failed")

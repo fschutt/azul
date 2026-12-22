@@ -1745,7 +1745,7 @@ impl SyncSession {
     /// Deletes `keys` (files, and folders ending in `/` with every file in them) from the drive
     /// with the next pass: a file kept in the cloud only is taken as deleted here (the next pass
     /// deletes it there - unless it changed there meanwhile: an edit beats a delete), a file on
-    /// this device goes from here at once. With encrypted local copies the drive's file is
+    /// this device goes into the folder's trash at once. With encrypted local copies the drive's file is
     /// deleted at once (no pass syncs such a drive). The files it took.
     ///
     /// # Errors
@@ -1771,10 +1771,12 @@ impl SyncSession {
         // The base below is edited: the pass's turn first.
         let _single_flight = self.edit_lock()?;
         let index_path = self.index_path();
+        let _base = super::base_lock(&index_path)?;
         let mut index = LocalIndex::load(&index_path)?;
         // Each file is reached from the folder's root without a link: a delete never removes
         // a file in a folder a link below the synced folder points at.
         let here = self.root().drive().contained();
+        let stamp = super::root::trash_stamp(crate::now());
         for key in &targets {
             if let Some(entry) = index.as_mut().and_then(|i| i.files.get_mut(key)) {
                 // Not on this device, at the version the drive has: the next pass deletes it
@@ -1785,7 +1787,7 @@ impl SyncSession {
                 }
             }
             // A file that is not there is no error.
-            here.delete(key)?;
+            self.move_to_trash(key, &stamp)?;
         }
         // A folder the user deleted goes as a folder. Left empty it stays a folder with every
         // synced file taken out of it, which the next pass reads as an emptied folder (SYNC-F2)
@@ -1802,6 +1804,43 @@ impl SyncSession {
         }
         self.forget_files(&targets)?;
         Ok(targets)
+    }
+
+    /// Moves this device's file `key`, when there is one, into the folder's trash of `stamp`, as a pass
+    /// does with a delete (D2: never an unlink). It may be a file no pass has sent yet, or hold an
+    /// edit none has: these bytes are nowhere else, and "Restore" finds them in the trash.
+    fn move_to_trash(&self, key: &str, stamp: &str) -> CloudResult<()> {
+        use azul_storage::beneath::{BeneathError, Kind, Root};
+        let blame = |e: BeneathError| CloudError::from(e).context(key.to_string());
+        let tree = match Root::open(&self.setup.folder).map_err(BeneathError::from) {
+            Ok(tree) => tree,
+            Err(e) => return Err(blame(e)),
+        };
+        let (dir, name) = match super::names::walk_record(&tree, key) {
+            Ok(found) => found,
+            Err(e) if e.is_not_found() => return Ok(()),
+            Err(e) => return Err(blame(e)),
+        };
+        match dir.lstat(&name) {
+            Ok(st) if st.kind == Kind::Dir => fail!("{key} is a folder"),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(blame(e.into())),
+        }
+        let (trash, target, rel) = super::root::trash_target(&tree, key, stamp).map_err(blame)?;
+        dir.rename(&name, &trash, &target).map_err(blame)?;
+        trash.sync();
+        dir.sync();
+        self.root().drive().note_deleted(key);
+        // The log only describes what the folders show ([`super::trash`]).
+        let _ = super::oplog::OpLog::new(&self.dir).record(&super::oplog::Op {
+            t: crate::now() as f64,
+            op: super::oplog::OpKind::Trash,
+            key: key.to_string(),
+            to: Some(rel),
+            hash: None,
+        });
+        Ok(())
     }
 
     /// The files of `keys` are gone from the states.
@@ -1824,6 +1863,7 @@ impl SyncSession {
     pub fn send_kept(&self, keys: &[String]) -> CloudResult<()> {
         let _single_flight = self.edit_lock()?;
         let path = self.index_path();
+        let _base = super::base_lock(&path)?;
         let Some(mut index) = LocalIndex::load(&path)? else {
             return Ok(());
         };
@@ -1901,6 +1941,7 @@ impl SyncSession {
         }
         if !delete_too {
             let path = self.index_path();
+            let _base = super::base_lock(&path)?;
             if let Some(mut index) = LocalIndex::load(&path)? {
                 for key in &asked.keys {
                     let Some(entry) = index.files.get_mut(key) else {
@@ -1981,7 +2022,10 @@ impl SyncSession {
         for key in &cloud {
             self.open(key)?;
         }
-        if fs::symlink_metadata(local::path_of(&self.setup.folder, to)).is_ok() {
+        // A new spelling of the same name is no taken name: a disk that ignores case finds the file itself under
+        // it. The rename below looks which it is, and never goes over another file.
+        let respelled = from.to_lowercase() == to.to_lowercase();
+        if !respelled && fs::symlink_metadata(local::path_of(&self.setup.folder, to)).is_ok() {
             fail!("{} is there already", to.trim_end_matches('/'));
         }
         // One rename, both names reached from the folder's root without a link (the target's
@@ -2108,6 +2152,7 @@ impl SyncSession {
 
     fn set_base(&self, key: &str, entry: BaseEntry) -> CloudResult<()> {
         let path = self.index_path();
+        let _base = super::base_lock(&path)?;
         let Some(mut index) = LocalIndex::load(&path)? else {
             fail!("{} was never synced", self.setup.folder.display());
         };
@@ -2413,3 +2458,7 @@ fn is_disk_full(error: &str) -> bool {
         || error.contains("there is not enough space on the disk")
         || error.contains("os error 112)")
 }
+
+#[cfg(test)]
+#[path = "session_test.rs"]
+mod session_test;

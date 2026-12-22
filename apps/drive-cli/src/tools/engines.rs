@@ -68,6 +68,11 @@ pub struct DumpPlan {
     pub output_file: Option<PathBuf>,
     /// Prints the version of the tool; `None` when there is nothing to ask.
     pub probe: Option<ProcSpec>,
+    /// What a whole dump of the tool ends with, for a tool that ends well after a dump it broke off.
+    pub ends_with: Option<&'static str>,
+    /// Asked about the file the tool wrote: a whole one answers `ok` ([`super::backup`] says what
+    /// becomes of another).
+    pub check: Option<ProcSpec>,
 }
 
 impl std::fmt::Debug for DumpPlan {
@@ -129,19 +134,163 @@ pub(super) fn plain_name(what: &str, value: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Arguments after `--` must not carry a password.
-fn check_extra(extra: &[String]) -> Result<(), Failure> {
+/// Whether all that sqlite3's check of a file `said` is about rows that break a rule of their table (a
+/// NULL where the table says NOT NULL by now): the file itself is whole.
+#[must_use]
+pub fn only_rows_break_rules(said: &str) -> bool {
+    !said.is_empty()
+        && said
+            .lines()
+            .all(|line| line.contains(" value in ") || line.starts_with("CHECK constraint failed in "))
+}
+
+/// Whether sqlite3's `error` about a "malformed database schema" is that it does not know the words of the
+/// schema: the program of the database has a newer SQLite (a STRICT table). The file is whole, and this
+/// sqlite3 cannot say so. A wrong root page or an index without its table is damage.
+#[must_use]
+pub fn schema_is_newer(error: &str) -> bool {
+    error.contains("malformed database schema") && ["syntax error", "unknown table option"].iter().any(|why| error.contains(why))
+}
+
+/// Whether `arg` is the short flag that carries a password for the tool of `engine`: `-pSECRET` of
+/// mysqldump, `-p SECRET` of mongodump, `-a SECRET` of redis-cli (`-P` and pg_dump's `-p` are ports).
+fn short_password(engine: &str, arg: &str) -> bool {
+    // The short flags of the tool that take the rest of the word, or the next word, as their value.
+    let with_value = match engine {
+        "mysql" | "mariadb" => "hPuSTrw#",
+        "mongodb" => "hudcqoj",
+        "redis" => return arg == "-a" || arg == "--pass",
+        _ => return false,
+    };
+    let Some(letters) = arg.strip_prefix('-').filter(|rest| !rest.starts_with('-')) else {
+        return false;
+    };
+    // Several flags may share one dash: `-vpSECRET`.
+    letters.chars().take_while(|c| !with_value.contains(*c)).any(|c| c == 'p')
+}
+
+/// Whether `arg` is `--password` or a beginning of it that mysql's tools take for it (`--passw=SECRET`).
+fn long_password(lower: &str) -> bool {
+    let name = lower.split('=').next().unwrap_or(lower);
+    // A file with the password, or a command that prints it, is the right way (restic, borg).
+    if matches!(name, "--password-file" | "--password-command") {
+        return false;
+    }
+    lower.starts_with("--password") || (name.len() >= 4 && "--password".starts_with(name))
+}
+
+/// The engine whose dump tool `program` is: `backup command` may start one, too.
+#[must_use]
+pub fn engine_of_tool(program: &str) -> &'static str {
+    match Path::new(program).file_stem().and_then(|s| s.to_str()).unwrap_or("") {
+        "mysqldump" | "mariadb-dump" | "mysql" | "mariadb" | "mysqlpump" => "mysql",
+        "mongodump" | "mongoexport" => "mongodb",
+        "redis-cli" => "redis",
+        "pg_dump" | "pg_dumpall" | "pg_basebackup" | "psql" => "postgres",
+        _ => "",
+    }
+}
+
+/// Whether a word of a command gives a variable of the environment a secret: `env PGPASSWORD=SECRET
+/// pg_dump`. A value that is read when the job runs (`$(cat /etc/pw)`, `$PW`) and the name of a file are
+/// none.
+fn secret_in_a_variable(word: &str) -> bool {
+    let Some((name, value)) = word.trim_start_matches(QUOTES).split_once('=') else {
+        return false;
+    };
+    let value = value.trim_start_matches(QUOTES);
+    let is_name = !name.is_empty() && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    let names_a_place = ["_FILE", "_PATH", "_COMMAND", "_DIR", "_FD"].iter().any(|end| name.ends_with(end)) || value.starts_with(['/', '.']);
+    let secret = name == "PASS"
+        || ["PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN"].iter().any(|part| name.contains(part))
+        || ["_PWD", "_PASS", "_AUTH", "_KEY"].iter().any(|end| name.ends_with(end));
+    is_name && secret && !names_a_place && !value.is_empty() && !value.starts_with(['$', '`'])
+}
+
+/// What may stand around a word in the script of `sh -c`.
+static QUOTES: [char; 5] = ['"', '\'', '(', '`', '{'];
+
+/// The commands in the words of a command line, also those inside the script of `sh -c`, as words.
+fn commands_in(words: &[String]) -> Vec<Vec<String>> {
+    let mut all = vec![Vec::new()];
+    for word in words {
+        for (index, part) in word.split([';', '|', '&', '\n']).enumerate() {
+            if index > 0 {
+                all.push(Vec::new());
+            }
+            if let Some(last) = all.last_mut() {
+                last.extend(part.split_whitespace().map(str::to_string));
+            }
+        }
+    }
+    all
+}
+
+/// The words of `backup command` for a new job must not carry a password, also not for a variable.
+///
+/// # Errors
+///
+/// A usage failure (64).
+pub fn check_command(words: &[String]) -> Result<(), Failure> {
+    check_extra(words.first().map_or("", |program| engine_of_tool(program)), words.get(1..).unwrap_or(&[]))?;
+    for command in commands_in(words) {
+        if command.iter().any(|word| secret_in_a_variable(word)) {
+            return Err(password_refused());
+        }
+        // The dump tool may stand behind another program: `docker exec db mysqldump -pSECRET`.
+        let tools = command.iter().enumerate().filter(|(_, word)| !engine_of_tool(word.trim_matches(QUOTES)).is_empty());
+        for (at, tool) in tools {
+            check_extra(engine_of_tool(tool.trim_matches(QUOTES)), command.get(at + 1..).unwrap_or(&[]))?;
+        }
+    }
+    Ok(())
+}
+
+fn password_refused() -> Failure {
+    Failure::new(
+        exit::USAGE,
+        "password-on-command-line",
+        "a password is never put on a command line. Give it to azdrive backup db with --password-file, or put the command into a script that only its user can read".to_string(),
+    )
+}
+
+/// What a run refuses in the arguments after `--`, since the first version: a password in its plain
+/// forms. A job that ran every night with another form goes on ([`check_extra`] tells them all, and the
+/// run warns); a new job with one is refused.
+fn check_run(extra: &[String]) -> Result<(), Failure> {
     for arg in extra {
         let lower = arg.to_ascii_lowercase();
-        let uri_with_password = lower
+        let uri = lower
             .split_once("://")
             .is_some_and(|(_, rest)| rest.split('/').next().unwrap_or("").split_once('@').is_some_and(|(auth, _)| auth.contains(':')));
-        if lower.starts_with("--password") || lower.starts_with("--pass=") || lower == "-w" || uri_with_password {
-            return Err(Failure::new(
-                exit::USAGE,
-                "password-on-command-line",
-                "a password is never put on a command line. Give it with --password-file".to_string(),
-            ));
+        if lower.starts_with("--password") || lower.starts_with("--pass=") || arg == "-W" || uri {
+            return Err(password_refused());
+        }
+        if arg.chars().any(char::is_control) {
+            return Err(refuse("flags of the dump tool", "no control characters"));
+        }
+    }
+    Ok(())
+}
+
+/// Arguments after `--` must not carry a password, in any form the tool of `engine` reads.
+///
+/// # Errors
+///
+/// A usage failure (64) that names the flag to use.
+pub fn check_extra(engine: &str, extra: &[String]) -> Result<(), Failure> {
+    for arg in extra {
+        let lower = arg.to_ascii_lowercase();
+        // In `redis://NAME@host` the name is a password.
+        let uri_with_password = lower
+            .split_once("://")
+            .is_some_and(|(_, rest)| rest.split('/').next().unwrap_or("").rsplit_once('@').is_some_and(|(auth, _)| engine == "redis" || auth.contains(':')));
+        // libpq takes `--dbname="host=db1 password=SECRET"`.
+        let in_words = engine == "postgres" && lower.contains("password=");
+        // pg_dump's -W asks for one, and nobody answers a job.
+        let asks = engine == "postgres" && arg == "-W";
+        if long_password(&lower) || asks || uri_with_password || in_words || short_password(engine, arg) {
+            return Err(password_refused());
         }
         if arg.chars().any(char::is_control) {
             return Err(refuse("flags of the dump tool", "no control characters"));
@@ -185,6 +334,8 @@ fn base_plan(engine: &'static str, kind: &'static str, program: &str, args: Vec<
         secret_files: Vec::new(),
         output_file: None,
         probe: Some(ProcSpec::new(program, &["--version"])),
+        ends_with: None,
+        check: None,
     }
 }
 
@@ -293,9 +444,16 @@ fn sqlite(o: &DbOptions) -> Result<DumpPlan, Failure> {
     }
     match o.method {
         Method::Dump => {
-            let mut args = vec!["-readonly".to_string(), "-bail".to_string(), path.to_string(), ".dump".to_string()];
+            let mut args: Vec<String> = ["-readonly", "-bail", path, ".timeout 30000", ".dump"]
+                .iter()
+                .map(|a| (*a).to_string())
+                .collect();
             args.extend(o.extra.iter().cloned());
-            Ok(base_plan("sqlite", "sql", "sqlite3", args))
+            let mut plan = base_plan("sqlite", "sql", "sqlite3", args);
+            // A locked or a damaged database ends the text with ROLLBACK, and sqlite3 with 0. With
+            // more commands after it, the text may end with anything.
+            plan.ends_with = o.extra.is_empty().then_some("COMMIT;");
+            Ok(plan)
         }
         Method::Backup => {
             let out = o.work_dir.join("sqlite.db");
@@ -312,6 +470,10 @@ fn sqlite(o: &DbOptions) -> Result<DumpPlan, Failure> {
             ];
             args.extend(o.extra.iter().cloned());
             let mut plan = base_plan("sqlite", "sqlite", "sqlite3", args);
+            // `.backup` copies the pages as they are, the damaged ones too, and ends with 0.
+            // Not `-readonly`: the sqlite3 of a Mac opens no copy of a database in WAL mode so, and the
+            // copy is this run's own file.
+            plan.check = Some(ProcSpec::new("sqlite3", &["-list", "-noheader", &text, "PRAGMA quick_check"]));
             plan.output_file = Some(out);
             Ok(plan)
         }
@@ -388,7 +550,7 @@ fn redis(o: &DbOptions) -> Result<DumpPlan, Failure> {
 /// A usage failure (64) for an engine this version does not know, a missing database, a name that
 /// is not safe on a command line, or a password in the arguments after `--`.
 pub fn plan(options: &DbOptions, runner: &dyn Runner) -> Result<DumpPlan, Failure> {
-    check_extra(&options.extra)?;
+    check_run(&options.extra)?;
     match options.engine.as_str() {
         "postgres" => postgres(options),
         "mysql" | "mariadb" => mysql_like(options, runner),

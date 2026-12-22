@@ -133,6 +133,8 @@ pub(crate) enum Action {
     Undo,
     /// The selected items of the local trash (`.azdrive-trash/`) back where they were deleted from.
     RestoreFromTrash,
+    /// The trash of the open drive (a drive on this computer).
+    OpenTrash,
     Go(Place),
     /// The window's history one step back, one forward, and the folder above (the Home tab's
     /// Navigate group).
@@ -280,6 +282,78 @@ pub(crate) fn open_menu_below(info: &mut CallbackInfo, items: Vec<MenuItem>) {
     }
 }
 
+/// What does not run while the window is another app's file picker: everything that changes a
+/// file, a drive or the clipboard.
+pub(crate) fn refused_while_picking(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::Cut
+            | Action::Paste
+            | Action::MoveToMenu
+            | Action::CopyToMenu
+            | Action::MoveTo(_)
+            | Action::CopyTo(_)
+            | Action::ChooseLocation(_)
+            | Action::DeleteMenu
+            | Action::Delete
+            | Action::DeletePermanently
+            | Action::Rename
+            | Action::HideSelected
+            | Action::RestoreFromTrash
+            | Action::NewItemMenu
+            | Action::NewTextDocument
+            | Action::NewEmptyFile
+            | Action::Edit
+            | Action::Share
+            | Action::Email
+            | Action::Zip
+            | Action::NewFromTemplate(_)
+            | Action::PackageAsPage
+            | Action::Deploy(_)
+            | Action::Download
+            | Action::Upload
+            | Action::AddDrive
+            | Action::AddLocalDrive
+            | Action::RemoveDrive
+            | Action::Undo
+            | Action::NewWindow
+            | Action::OpenTerminal { .. }
+    )
+}
+
+/// What a source that is only browsed (a database, a web server) refuses: every write to it, and
+/// every way of taking an item out of it.
+pub(crate) fn refused_read_only(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::NewFolder
+            | Action::NewItemMenu
+            | Action::NewTextDocument
+            | Action::NewEmptyFile
+            | Action::Paste
+            | Action::Cut
+            | Action::Rename
+            | Action::HideSelected
+            | Action::Delete
+            | Action::DeletePermanently
+            | Action::DeleteMenu
+            | Action::MoveToMenu
+            | Action::MoveTo(_)
+            | Action::ChooseLocation(TransferKind::Move)
+            | Action::Upload
+            | Action::Zip
+            | Action::NewFromTemplate(_)
+            | Action::PackageAsPage
+            | Action::Deploy(_)
+    )
+}
+
+/// Why a drive whose names come from an encrypted index has no links: a presigned URL names an
+/// object of the bucket, and the bucket holds none under the file's name.
+pub(crate) fn link_refusal(encrypted: bool) -> Option<String> {
+    encrypted.then(|| String::from("azdrive-why-link-encrypted"))
+}
+
 /// Why `action` cannot run now, or `None` when it can (the ribbon greys the
 /// control and says why).
 pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
@@ -290,67 +364,13 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
     }
     // Another app's file picker changes nothing and goes nowhere else: it picks (a new folder
     // to save into is the one change it makes, as a system's dialog).
-    if s.picker.is_some()
-        && matches!(
-            action,
-            Action::Cut
-                | Action::Paste
-                | Action::MoveToMenu
-                | Action::CopyToMenu
-                | Action::MoveTo(_)
-                | Action::CopyTo(_)
-                | Action::ChooseLocation(_)
-                | Action::DeleteMenu
-                | Action::Delete
-                | Action::DeletePermanently
-                | Action::Rename
-                | Action::NewItemMenu
-                | Action::NewTextDocument
-                | Action::NewEmptyFile
-                | Action::Edit
-                | Action::Share
-                | Action::Email
-                | Action::Zip
-                | Action::NewFromTemplate(_)
-                | Action::PackageAsPage
-                | Action::Deploy(_)
-                | Action::Download
-                | Action::Upload
-                | Action::AddDrive
-                | Action::AddLocalDrive
-                | Action::RemoveDrive
-                | Action::Undo
-                | Action::NewWindow
-                | Action::OpenTerminal { .. }
-        )
-    {
+    if s.picker.is_some() && refused_while_picking(action) {
         return Some(String::from("azdrive-why-picking"));
     }
     // A source AzDrive browses but does not write (a database, a web server).
     let read_only = s.current_drive().is_some_and(|i| s.slots[i].read_only());
-    if read_only
-        && matches!(
-            action,
-            Action::NewFolder
-                | Action::NewItemMenu
-                | Action::NewTextDocument
-                | Action::NewEmptyFile
-                | Action::Paste
-                | Action::Rename
-                | Action::Delete
-                | Action::DeletePermanently
-                | Action::DeleteMenu
-                | Action::MoveToMenu
-                | Action::Upload
-                | Action::Zip
-                | Action::NewFromTemplate(_)
-                | Action::PackageAsPage
-                | Action::Deploy(_)
-        )
-    {
-        return Some(String::from(
-            "azdrive-why-read-only",
-        ));
+    if read_only && refused_read_only(action) {
+        return Some(String::from("azdrive-why-read-only"));
     }
     let in_folder = s.current_drive().is_some();
     let selected = !s.selection.is_empty() && in_folder;
@@ -373,7 +393,13 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
         Action::CopyPath => need_folder(),
         Action::Copy | Action::Cut | Action::MoveToMenu | Action::CopyToMenu
         | Action::DeleteMenu | Action::Delete | Action::DeletePermanently | Action::Zip
-        | Action::Share | Action::Email => need_selection(),
+        | Action::Email => need_selection(),
+        Action::Share => need_selection().or_else(|| {
+            link_refusal(
+                s.current_drive()
+                    .is_some_and(|i| crate::names_from_drive_index(&s.slots[i])),
+            )
+        }),
         Action::Paste => need_folder().or_else(|| {
             s.clipboard
                 .is_none()
@@ -407,14 +433,14 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
             Some(_) => Some(String::from("azdrive-why-edit-folder")),
             None => Some(String::from("azdrive-why-edit-one")),
         }),
-        Action::RemoveDrive => match s.selected_drive.or(s.current_drive()) {
+        Action::RemoveDrive => match drive_in_view(s) {
             Some(i) if s.slots.get(i).is_some_and(Slot::is_built_in) => {
                 Some(String::from("azdrive-why-built-in-drive"))
             }
             Some(_) => None,
             None => Some(String::from("azdrive-why-select-drive")),
         },
-        Action::DriveProperties => (s.selected_drive.or(s.current_drive()).is_none())
+        Action::DriveProperties => (drive_in_view(s).is_none())
             .then(|| String::from("azdrive-why-select-drive")),
         Action::Back => (!s.history.can_go_back()).then(|| String::from("azdrive-why-no-back")),
         Action::Forward => {
@@ -429,6 +455,9 @@ pub(crate) fn why_not(s: &DriveState, action: &Action) -> Option<String> {
             .then(|| String::from("azdrive-why-nothing-to-undo")),
         Action::RestoreFromTrash => (!selection_in_trash(s))
             .then(|| String::from("azdrive-why-restore-trash")),
+        Action::OpenTrash => trash_place(s)
+            .is_none()
+            .then(|| String::from("azdrive-why-no-trash")),
         Action::SortMenu | Action::GroupMenu | Action::ColumnsMenu | Action::FitColumns => {
             need_folder()
         }
@@ -512,9 +541,16 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
     }
     match action {
         Action::Pin => toggle_pin(info, app, s),
-        Action::Copy => copy_selected(s, false),
+        Action::Copy => {
+            copy_selected(s, false);
+            offer_files(info, s);
+        }
         Action::Cut => copy_selected(s, true),
-        Action::Paste => paste(info, app, s),
+        Action::Paste => {
+            if !paste_from_system(info, app, s) {
+                paste(info, app, s);
+            }
+        }
         Action::CopyPath => copy_path(info, s),
         Action::MoveToMenu => destination_menu(info, app, s, TransferKind::Move),
         Action::CopyToMenu => destination_menu(info, app, s, TransferKind::Copy),
@@ -635,14 +671,14 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
             );
         }
         Action::RemoveDrive => {
-            if let Some(index) = s.selected_drive.or(s.current_drive()) {
+            if let Some(index) = drive_in_view(s) {
                 let drive_id = s.slots[index].entry.id.clone();
                 s.popups_opened += 1;
                 s.popup.open(Popup::ConfirmForget { drive_id });
             }
         }
         Action::DriveProperties => {
-            if let Some(index) = s.selected_drive.or(s.current_drive()) {
+            if let Some(index) = drive_in_view(s) {
                 open_properties(info, app, s, Vec::new(), Some(index));
             }
         }
@@ -652,6 +688,11 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
         Action::Up => run_command(info, app, s, Command::Up),
         Action::Undo => undo(info, app, s),
         Action::RestoreFromTrash => restore_from_trash(info, app, s),
+        Action::OpenTrash => {
+            if let Some(place) = trash_place(s) {
+                go(info, app, s, place, true);
+            }
+        }
         Action::Go(place) => go(info, app, s, place, true),
         Action::CloseWindow => info.close_window(),
         Action::ShowTransfers => {
@@ -672,6 +713,11 @@ pub(crate) fn run_action(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveSta
             }
             if back_forward {
                 s.history.clear();
+            }
+            // "Everything" takes the recent searches too: they are kept over a restart.
+            if recent && back_forward && !s.settings.recent_searches.is_empty() {
+                s.settings.recent_searches.clear();
+                save_settings(info, app, s);
             }
             println!("AZDRIVE_DONE history {recent} {back_forward}");
             s.info(Text::key(match (recent, back_forward) {
@@ -1181,6 +1227,11 @@ fn hide_selected(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     };
     let mut renamed = 0;
     for entry in entries {
+        // The trash is found by its name: shown under another one, every delete in it is lost to
+        // Restore and to Undo.
+        if fileops::is_in_trash(&entry.key) {
+            continue;
+        }
         let name = if unhide {
             entry.name.trim_start_matches('.').to_string()
         } else if entry.is_hidden() {
@@ -1398,6 +1449,13 @@ pub(crate) extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -
         return Update::DoNothing;
     }
     if s.renaming.is_some() {
+        // The field lost the keyboard with a name that was refused: Escape gives the name up from
+        // anywhere, or the window would take no key until the field is clicked again.
+        if command == Command::Escape {
+            s.renaming = None;
+            info.prevent_default();
+            return Update::RefreshDom;
+        }
         return Update::DoNothing;
     }
     // The repository's page over the rows takes Escape (it closes) and F5 (it reads again); the keys of the rows wait,
@@ -1545,7 +1603,12 @@ pub(crate) fn run_command(
         Command::DeletePermanently => run_action(info, app, s, Action::DeletePermanently),
         Command::Copy => run_action(info, app, s, Action::Copy),
         Command::Cut => run_action(info, app, s, Action::Cut),
-        Command::Paste => run_action(info, app, s, Action::Paste),
+        Command::Paste => {
+            // Nothing was copied here: files copied in another app are pasted, if there are any.
+            if s.clipboard.is_some() || !paste_from_system(info, app, s) {
+                run_action(info, app, s, Action::Paste);
+            }
+        }
         Command::SelectAll => run_action(info, app, s, Action::SelectAll),
         Command::Undo => run_action(info, app, s, Action::Undo),
         Command::NewFolder => run_action(info, app, s, Action::NewFolder),
@@ -1891,6 +1954,93 @@ fn copy_selected(s: &mut DriveState, cut: bool) {
     s.clipboard = Some(ClipboardItems { drive, items, cut });
 }
 
+/// The paths of the items `keys` of the drive in the folder `root`, as the system's clipboard takes
+/// files.
+pub(crate) fn file_paths(root: &Path, keys: &[String]) -> Vec<String> {
+    keys.iter()
+        .map(|key| {
+            crate::jobs::path_in(root, key)
+                .to_string_lossy()
+                .trim_end_matches('/')
+                .to_string()
+        })
+        .collect()
+}
+
+/// Copy of items on this computer: other apps can paste them too (a mail, Finder, Explorer). The
+/// items of a cloud drive have no file here, and a cut is this window's own.
+fn offer_files(info: &mut CallbackInfo, s: &DriveState) {
+    let Some(root) = s.current_drive().and_then(|index| s.local_root(index)) else {
+        return;
+    };
+    let keys: Vec<String> = s.selected_items().into_iter().map(|item| item.key).collect();
+    let paths = file_paths(&root, &keys);
+    if paths.is_empty() {
+        return;
+    }
+    let files: Vec<AzString> = paths.iter().map(|path| AzString::from(path.as_str())).collect();
+    info.set_clipboard_content(ClipboardContent {
+        plain_text: AzString::from(paths.join("\n")),
+        styled_runs: StyledTextRunVec::create(),
+        html: OptionString::None,
+        files: azul::vec::StringVec::from(files),
+        image: azul::option::OptionU8Vec::None,
+        link: azul::option::OptionString::None,
+        concealed: false,
+    });
+}
+
+/// The files of the system's clipboard that a paste takes instead of what was copied here:
+/// `system` are their paths, `own` the clipboard of this window as `(cut, paths on this computer)`.
+/// A cut here is meant; a copy here that the system's clipboard still names is the same files; other
+/// files there were copied since.
+pub(crate) fn system_files_to_paste(
+    own: Option<(bool, Vec<String>)>,
+    system: Vec<String>,
+) -> Option<Vec<String>> {
+    if system.is_empty() {
+        return None;
+    }
+    match own {
+        Some((cut, paths)) if cut || paths.is_empty() || paths == system => None,
+        _ => Some(system),
+    }
+}
+
+/// Pastes the files copied in another app (Finder, Explorer) into the open folder, when they are
+/// what a paste means now. Whether it did.
+fn paste_from_system(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) -> bool {
+    if why_not(s, &Action::Upload).is_some() {
+        return false;
+    }
+    let system: Vec<String> = info
+        .get_system_clipboard()
+        .into_option()
+        .map(|content| {
+            content
+                .files
+                .as_slice()
+                .iter()
+                .map(|path| path.as_str().trim_end_matches('/').to_string())
+                .filter(|path| !path.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let own = s.clipboard.as_ref().map(|clip| {
+        let root = s.slot_index(&clip.drive).and_then(|index| s.local_root(index));
+        let keys: Vec<String> = clip.items.iter().map(|item| item.key.clone()).collect();
+        (
+            clip.cut,
+            root.map_or_else(Vec::new, |root| file_paths(&root, &keys)),
+        )
+    });
+    let Some(files) = system_files_to_paste(own, system) else {
+        return false;
+    };
+    upload_paths(info, app, s, files.into_iter().map(PathBuf::from).collect());
+    true
+}
+
 /// Ctrl+V: the clipboard's items into the open folder (a cut moves them).
 fn paste(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState) {
     let Some(clip) = s.clipboard.clone() else {
@@ -2161,8 +2311,7 @@ pub(crate) fn transfer_planned(
 ) {
     if is_cancelled(s, id) {
         // Told to stop while it was planned: no thread runs for it any more.
-        s.transfers.remove(&id);
-        s.queue.stopped(id);
+        transfer_stopped(s, id);
         pump_queue(info, app, s);
         return;
     }
@@ -2206,7 +2355,8 @@ pub(crate) fn transfer_planned(
     } else if conflicts > 0 {
         println!("AZDRIVE_TRANSFER {id} conflict {conflicts}");
         s.popups_opened += 1;
-        s.popup.open(Popup::Conflict {
+        // Never in place of the dialog the user is in (a form, a question): after it.
+        s.popup.open_when_free(Popup::Conflict {
             id,
             apply_all: false,
         });
@@ -2269,8 +2419,7 @@ pub(crate) fn cancel_transfer(info: &mut CallbackInfo, app: &RefAny, s: &mut Dri
     if let Some(job) = s.transfers.get(&id) {
         job.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
     }
-    let asking =
-        matches!(s.popup.as_ref(), Some(Popup::Conflict { id: asked, .. }) if *asked == id);
+    let asking = s.popup.drop_conflict(id);
     let waiting = s
         .queue
         .jobs()
@@ -2280,16 +2429,21 @@ pub(crate) fn cancel_transfer(info: &mut CallbackInfo, app: &RefAny, s: &mut Dri
     if asking || waiting {
         // No thread runs for it (it waits, or waits for the answer of a conflict): it is
         // cancelled now.
-        s.queue.stopped(id);
-        if asking {
-            s.popup.close();
-        }
-        let job = s.transfers.remove(&id);
-        println!("AZDRIVE_TRANSFER {id} cancelled 0");
-        if let Some(job) = job {
-            action_ended(s, job.action, transfer_actions::Ended::Cancelled);
-        }
+        transfer_stopped(s, id);
         pump_queue(info, app, s);
+        // A close that waited for it alone goes on: no job's answer comes to do it.
+        crate::closing::after_job(info, s);
+    }
+}
+
+/// Transfer `id` is cancelled and no thread runs for it (any more): it leaves the queue, and its
+/// action's notice says so instead of "Copying …".
+pub(crate) fn transfer_stopped(s: &mut DriveState, id: u64) {
+    s.queue.stopped(id);
+    let job = s.transfers.remove(&id);
+    println!("AZDRIVE_TRANSFER {id} cancelled 0");
+    if let Some(job) = job {
+        action_ended(s, job.action, transfer_actions::Ended::Cancelled);
     }
 }
 
@@ -2823,18 +2977,20 @@ pub(crate) fn commit_rename(info: &mut CallbackInfo, app: &RefAny, s: &mut Drive
     let Some(entry) = s.entry(&renaming.key).cloned() else {
         return;
     };
-    let mut name = renaming.text.trim().to_string();
-    if !s.settings.show_extensions && !entry.is_folder {
-        if let Some(ext) = browse::extension_of(&entry.name) {
-            name = format!("{name}.{ext}");
+    let name = match fileops::typed_name(
+        &entry.name,
+        entry.is_folder,
+        &renaming.text,
+        s.settings.show_extensions,
+    ) {
+        Ok(name) => name,
+        Err(why) => {
+            s.error(why);
+            s.renaming = Some(renaming);
+            return;
         }
-    }
+    };
     if name == entry.name {
-        return;
-    }
-    if let Err(why) = fileops::check_name(&name) {
-        s.error(why);
-        s.renaming = Some(renaming);
         return;
     }
     let parent = fileops::parent_of(&entry.key);
@@ -3798,6 +3954,14 @@ pub(crate) fn context_menu(app: &RefAny, s: &DriveState) -> Menu {
             item("azdrive-menu-open", Action::Open),
             item("azdrive-menu-open-file-location", Action::OpenFileLocation),
         ]
+    } else if s.place == Place::ThisPc && s.find.is_none() && s.selected_drive.is_some() {
+        // A drive of This PC.
+        vec![
+            item("azdrive-menu-open", Action::Open),
+            item("azdrive-menu-drive-properties", Action::DriveProperties),
+            MenuItem::Separator,
+            item("azdrive-ribbon-remove-drive", Action::RemoveDrive),
+        ]
     } else if s.current_drive().is_some() && !s.selection.is_empty() {
         let one_folder = s.single_selected().is_some_and(|e| e.is_folder);
         let mut items = vec![item("azdrive-menu-open", Action::Open)];
@@ -3951,6 +4115,21 @@ pub(crate) fn open_drive_form(s: &mut DriveState, editing: Option<usize>) {
     }
 }
 
+/// The drives on this computer: each one's id and folder.
+fn local_roots(s: &DriveState) -> Vec<(String, PathBuf)> {
+    (0..s.slots.len())
+        .filter_map(|i| Some((s.slots[i].entry.id.clone(), s.local_root(i)?)))
+        .collect()
+}
+
+/// The drive whose own folder `folder` is (a folder inside a drive is none).
+pub(crate) fn drive_of_root(folder: &Path, roots: &[(String, PathBuf)]) -> Option<String> {
+    match browse::place_of_path(folder, roots) {
+        Some(Place::Folder { drive, prefix }) if prefix.is_empty() => Some(drive),
+        _ => None,
+    }
+}
+
 /// "Add a folder as a drive": the OS's folder dialog picked one.
 extern "C" fn on_local_drive_picked(
     mut data: RefAny,
@@ -3969,6 +4148,12 @@ extern "C" fn on_local_drive_picked(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| root.display().to_string());
+        // A folder that is a drive already (Home among them) opens; it is not added twice.
+        if let Some(existing) = drive_of_root(&root, &local_roots(s)) {
+            s.info(Phrase::new("azdrive-is-a-drive-already").arg("name", name.as_str()));
+            go(info, app, s, Place::folder(&existing, ""), true);
+            return;
+        }
         let id = config::new_drive_id(&name);
         let entry = DriveEntry {
             id: id.clone(),
@@ -4020,10 +4205,7 @@ extern "C" fn on_destination_picked(
     };
     let path = PathBuf::from(path.inner.as_str());
     with_state(&mut app, &mut info, |info, app, s| {
-        let roots: Vec<(String, PathBuf)> = (0..s.slots.len())
-            .filter_map(|i| Some((s.slots[i].entry.id.clone(), s.local_root(i)?)))
-            .collect();
-        match browse::place_of_path(&path, &roots) {
+        match browse::place_of_path(&path, &local_roots(s)) {
             Some(place) => transfer_selection_to(info, app, s, kind, place),
             None => {
                 s.popups_opened += 1;
@@ -4116,9 +4298,23 @@ pub(crate) fn drive_forgotten(
     s.rescues.remove(drive_id);
     s.archives.remove(drive_id);
     s.settings.forget_drive(drive_id, !keys_kept);
-    s.history.clear();
+    forget_places(s, drive_id);
     save_settings(info, app, s);
     go(info, app, s, Place::ThisPc, false);
+}
+
+/// What the window remembers of places on the removed drive `drive_id` goes: the Back and Forward
+/// lists, the other tabs, the recent places, what was copied there and what could be undone there -
+/// each led to a folder that shows nothing.
+pub(crate) fn forget_places(s: &mut DriveState, drive_id: &str) {
+    s.history.clear();
+    s.tabs.forget_drive(drive_id);
+    s.recent
+        .retain(|p| !matches!(p, Place::Folder { drive, .. } if drive == drive_id));
+    if s.clipboard.as_ref().is_some_and(|c| c.drive == drive_id) {
+        s.clipboard = None;
+    }
+    s.undo.retain(|op| op.drive() != drive_id);
 }
 
 /// The "Choose location" dialog's path: the transfer goes there.
@@ -4138,6 +4334,13 @@ pub(crate) fn choose_location_done(info: &mut CallbackInfo, app: &RefAny, s: &mu
             });
         }
     }
+}
+
+/// The drive "Remove drive" and "Drive properties" are for: the open one, else the one selected on
+/// This PC. The selection of This PC stays while another drive is open, and it won: the
+/// properties shown, and the drive offered for removal, were the other drive's.
+pub(crate) fn drive_in_view(s: &DriveState) -> Option<usize> {
+    s.current_drive().or(s.selected_drive)
 }
 
 /// A drive tile's or pin's selection (This PC, Quick access).

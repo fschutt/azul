@@ -49,7 +49,9 @@ impl PopupSlot {
 
     /// Shows `popup` in place of the dialog showing. A dialog that must be seen is not replaced:
     /// `popup` waits behind it, unless it only reports progress (that work answers on its own,
-    /// and a progress shown after its work ended would never close).
+    /// and a progress shown after its work ended would never close). The question of a transfer's
+    /// conflict is not lost to another dialog either: it comes back after it, or its transfer
+    /// (and every one queued behind it) would wait for an answer nobody can give.
     pub(crate) fn open(&mut self, popup: Popup) {
         match &self.shown {
             Some(shown) if shown.must_be_seen() => {
@@ -57,7 +59,19 @@ impl PopupSlot {
                     self.waiting.push(popup);
                 }
             }
-            _ => self.shown = Some(popup),
+            _ => {
+                let before = self.shown.replace(popup);
+                let asked = |p: &Popup| match p {
+                    Popup::Conflict { id, .. } => Some(*id),
+                    _ => None,
+                };
+                if let Some(question) = before {
+                    let id = asked(&question);
+                    if id.is_some() && id != self.shown.as_ref().and_then(asked) {
+                        self.waiting.insert(0, question);
+                    }
+                }
+            }
         }
     }
 
@@ -92,6 +106,20 @@ impl PopupSlot {
     /// it goes, whatever it is.
     pub(crate) fn user_closed(&mut self) {
         self.shown = None;
+    }
+
+    /// The conflict question of transfer `id`, showing or waiting to show, goes: its transfer is
+    /// cancelled. Whether there was one.
+    pub(crate) fn drop_conflict(&mut self, id: u64) -> bool {
+        let of_it = |p: &Popup| matches!(p, Popup::Conflict { id: asked, .. } if *asked == id);
+        let before = self.waiting.len();
+        self.waiting.retain(|p| !of_it(p));
+        let mut found = self.waiting.len() < before;
+        if self.shown.as_ref().is_some_and(of_it) {
+            self.shown = None;
+            found = true;
+        }
+        found
     }
 
     /// Shows the oldest waiting dialog when none shows. Returns whether one showed. Run after

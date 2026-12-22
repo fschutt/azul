@@ -268,6 +268,34 @@ fn job_word(text: &str) -> String {
     word.trim_matches('-').to_string()
 }
 
+/// The job of each sqlite file, and the `--set` it needs (empty for one whose name is its own): two
+/// files of one name would share a job and a set, and only one of them would be backed up.
+fn sqlite_names(files: &[PathBuf]) -> Vec<(String, String)> {
+    let word = |name: Option<&std::ffi::OsStr>| job_word(name.and_then(|s| s.to_str()).unwrap_or("db"));
+    let stems: Vec<String> = files.iter().map(|f| word(f.file_stem())).collect();
+    let alone = |stem: &String| stems.iter().filter(|s| *s == stem).count() < 2;
+    let mut taken: Vec<String> = stems.iter().filter(|s| alone(s)).map(|s| format!("sqlite-{s}")).collect();
+    files
+        .iter()
+        .zip(&stems)
+        .map(|(file, stem)| {
+            if alone(stem) {
+                return (format!("sqlite-{stem}"), String::new());
+            }
+            let folder = word(file.parent().and_then(|p| p.file_name()));
+            let base: String = format!("sqlite-{folder}-{stem}").chars().take(56).collect();
+            let mut name = base.clone();
+            let mut n = 2;
+            while taken.contains(&name) {
+                name = format!("{base}-{n}");
+                n += 1;
+            }
+            taken.push(name.clone());
+            (name.clone(), format!(" --set {name}"))
+        })
+        .collect()
+}
+
 fn gather(cx: &Ctx<'_, '_>, notes: &mut Vec<String>) -> Vec<Found> {
     let runner = &cx.parts.runner;
     let services_text = if runner.find("systemctl").is_some() {
@@ -356,7 +384,7 @@ fn container_line(engine: &Engine, container: &Container) -> String {
     match container.host_port {
         Some(port) => format!("azdrive {} --host 127.0.0.1 --port {port}", engine.backup),
         None => format!(
-            "no port is published. Put azdrive in a sidecar: azdrive hook print JOB --compose-sidecar -- {} --host {}",
+            "no port is published. Put azdrive in a sidecar: azdrive hook print JOB --compose-sidecar -- {} --host {} --set NAME",
             engine.backup, container.name
         ),
     }
@@ -454,10 +482,9 @@ pub fn run(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         if sqlite_files.is_empty() {
             text.push_str("  none found\n");
         }
-        for file in &sqlite_files {
+        for (file, (job, set)) in sqlite_files.iter().zip(sqlite_names(&sqlite_files)) {
             let path = file.display();
-            let job = format!("sqlite-{}", job_word(file.file_stem().and_then(|s| s.to_str()).unwrap_or("db")));
-            text.push_str(&format!("  {path}\n    azdrive backup db sqlite {path}\n    azdrive hook install {job} --yes -- backup db sqlite {path} --keep-daily 7\n"));
+            text.push_str(&format!("  {path}\n    azdrive backup db sqlite {path}{set}\n    azdrive hook install {job} --yes -- backup db sqlite {path}{set} --keep-daily 7\n"));
         }
     }
     for note in &notes {
@@ -465,3 +492,7 @@ pub fn run(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
     }
     cx.print(&text)
 }
+
+#[cfg(test)]
+#[path = "detect_test.rs"]
+mod detect_test;
