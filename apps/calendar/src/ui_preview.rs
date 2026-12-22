@@ -23,7 +23,10 @@ use azul::{
         PreviewEventKind,
     },
 };
-use azul_appkit::l10n::{label, t, t_args, t_said, Arg, DateStyle};
+use azul_appkit::{
+    l10n::{label, t, t_args, t_said, Arg, DateStyle},
+    shell::titled_pane,
+};
 use chrono::Duration;
 
 use crate::{
@@ -71,8 +74,11 @@ pub(crate) fn preview(s: &CalState, app: &RefAny, phone: bool) -> Option<Preview
         return None;
     }
     let selected = selected_event(s);
-    let mut preview = Preview::create(Dom::create_div(), pane(s, app, selected))
-        .with_title(title(selected.map(|(e, _)| e)).as_str())
+    // (Edit and Delete stand at the header's end)
+    let buttons = selected.map_or(0, |(e, _)| {
+        2 + [!e.attendees.is_empty(), !e.notes.trim().is_empty(), e.reminder.is_some(), e.meeting.is_some()].iter().filter(|has| **has).count()
+    });
+    let mut preview = titled_pane(Preview::create(Dom::create_div(), pane(s, app, selected)), &t("azcalendar-preview-title"), buttons, phone)
         .with_open(is_open(phone, selected.is_some()))
         .with_size(clamped_preview_size(s.preview_size))
         .with_form(s.form)
@@ -109,12 +115,12 @@ pub(crate) fn preview(s: &CalState, app: &RefAny, phone: bool) -> Option<Preview
     Some(preview)
 }
 
-/// The Preview's title: the selected event's, else "Event".
-fn title(event: Option<&Event>) -> String {
-    match event {
-        Some(e) if !e.title.trim().is_empty() => e.title.clone(),
-        Some(_) => t(crate::UNTITLED),
-        None => t("azcalendar-preview-title"),
+/// What the event is called, as the pane's first line says it (all of it: the header would cut a long one).
+fn title(event: &Event) -> String {
+    if event.title.trim().is_empty() {
+        t(crate::UNTITLED)
+    } else {
+        event.title.trim().to_string()
     }
 }
 
@@ -184,6 +190,9 @@ fn pane(s: &CalState, app: &RefAny, selected: Option<(&Event, chrono::NaiveDate)
     };
     let mut column = Dom::create_div()
         .with_css("display: flex; flex-direction: column; gap: 6px; padding: 8px 14px; min-width: 0px;")
+        .with_child(
+            Dom::create_span_with_text(title(event).as_str()).with_css("font-size: 1.125rem; margin-bottom: 2px; overflow-wrap: anywhere;"),
+        )
         .with_child(fact("schedule", &when_text(event, day)));
     if !event.location.trim().is_empty() {
         column.add_child(fact("place", event.location.trim()));

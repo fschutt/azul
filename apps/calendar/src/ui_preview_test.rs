@@ -52,9 +52,9 @@ fn a_reminder_is_said_as_the_list_of_the_editor_says_it() {
 }
 
 #[test]
-fn the_title_is_the_events_else_untitled_else_event() {
+fn the_name_is_the_events_else_untitled() {
     let _words = crate::l10n::in_english();
     let named = Event::create(ID, "Review", day(2026, 11, 28), at(10, 0), at(11, 0), None).unwrap();
-    assert_eq!(title(Some(&named)), "Review");
-    assert_eq!(title(None), t("azcalendar-preview-title"));
+    assert_eq!(title(&named), "Review");
+    assert_eq!(title(&Event { title: " ".to_string(), ..named }), t(crate::UNTITLED));
 }
