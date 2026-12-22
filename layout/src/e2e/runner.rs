@@ -1928,11 +1928,7 @@ impl Runner {
             let new_focus = self.layout_window.focus_manager.get_focused_node().copied();
 
             // Collapse any selection: standard UI behaviour on focus change.
-            if let Some(mc) = self.layout_window.text_edit_manager.multi_cursor.as_mut() {
-                if let Some(cursor) = mc.get_primary_cursor() {
-                    mc.set_single_cursor(cursor);
-                }
-            }
+            self.layout_window.collapse_the_selection_beside_the_focus();
 
             let now = self.now();
             let mut focus_events = Vec::new();
@@ -3265,8 +3261,8 @@ impl Runner {
                     .reset_editor_content(*host, *caret_at_end);
                 ProcessEventResult::ShouldRegenerateDomCurrentWindow
             }
-            CallbackChange::PlaceCaretAfterRebuild { dom, block, text_byte } => {
-                self.layout_window.place_caret_after_rebuild(*dom, block.clone(), *text_byte);
+            CallbackChange::PlaceCaretAfterRebuild { dom, block, bytes } => {
+                self.layout_window.place_caret_after_rebuild(*dom, block.clone(), bytes.clone());
                 ProcessEventResult::DoNothing
             }
 

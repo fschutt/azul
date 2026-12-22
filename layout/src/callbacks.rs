@@ -793,13 +793,14 @@ pub enum CallbackChange {
         caret_at_end: bool,
     },
     /// A widget rebuilt its editing host's blocks (`Update::RefreshDom`) and
-    /// wants the caret at `text_byte` of the text of the block with the DOM id
-    /// `block` once the rebuild is laid out
+    /// wants the caret at the end of `bytes` in the text of the block with the
+    /// DOM id `block`, and what is between them selected, once the rebuild is
+    /// laid out
     /// (`LayoutWindow::place_caret_after_rebuild`).
     PlaceCaretAfterRebuild {
         dom: DomId,
         block: AzString,
-        text_byte: u32,
+        bytes: core::ops::Range<u32>,
     },
 
     // Cursor Movement Operations
@@ -3771,6 +3772,16 @@ impl CallbackInfo {
         self.get_layout_window().document_caret().into()
     }
 
+    /// The caret and the selection an editor had when the focus went away from it, for a command that a
+    /// button gives it ([`crate::left_editing`]). None while a text is edited.
+    pub(crate) fn get_left_document_caret(&self) -> Option<azul_core::selection::DocumentPosition> {
+        self.get_layout_window().left_document_caret()
+    }
+
+    pub(crate) fn get_left_document_selection(&self) -> Vec<azul_core::selection::DocumentSelectionSpan> {
+        self.get_layout_window().left_document_selection()
+    }
+
     /// The place in the text under a point of the window, without moving the caret or the selection (a right click asks what word it is on).
     ///
     /// # Arguments
@@ -4345,14 +4356,19 @@ impl CallbackInfo {
         self.push_change(CallbackChange::ResetEditorContent { host, caret_at_end });
     }
 
-    /// Place the caret at `text_byte` of the text of the block with the DOM id
-    /// `block`, once the DOM the callback asks for (`Update::RefreshDom`) is
+    /// Place the caret at the end of `bytes` in the text of the block with the
+    /// DOM id `block` (and select what is between them), once the DOM the callback asks for (`Update::RefreshDom`) is
     /// laid out: a block that changes KIND (a list item becoming a paragraph)
     /// is a new node, and the caret that was on the old one goes with it. By
     /// its id, because the block may stand in another host then (the next page
     /// of a paged editor); a block that is not there leaves the caret alone.
-    pub(crate) fn place_caret_after_rebuild(&mut self, dom: DomId, block: AzString, text_byte: u32) {
-        self.push_change(CallbackChange::PlaceCaretAfterRebuild { dom, block, text_byte });
+    pub(crate) fn place_caret_after_rebuild(
+        &mut self,
+        dom: DomId,
+        block: AzString,
+        bytes: core::ops::Range<u32>,
+    ) {
+        self.push_change(CallbackChange::PlaceCaretAfterRebuild { dom, block, bytes });
     }
 
     // === Multi-Cursor Operations ===

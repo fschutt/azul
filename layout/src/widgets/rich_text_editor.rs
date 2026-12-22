@@ -1987,6 +1987,8 @@ impl RichTextEditorState {
 
     /// Applies a ribbon or toolbar `command` to the document after flushing pending typed text.
     ///
+    /// - A button takes the focus from the text. The command is for the caret and the selection as they were
+    ///   then, and the focus goes back to them: the app does not have to put it there.
     /// - Returns `Update::RefreshDom` when the document changes so the editor rebuilds from this state.
     ///
     /// # Arguments
@@ -2000,6 +2002,11 @@ impl RichTextEditorState {
     pub fn apply_command(&mut self, mut info: CallbackInfo, command: RichTextCommand) -> Update {
         let host = self.host_node(&info);
         let _ = self.sync_text(&mut info, false);
+        if live_caret(&info, self.host_id.as_str()).is_none() {
+            if let Some(left) = caret_host(&info, self.host_id.as_str()) {
+                info.set_focus(FocusTarget::Id(left));
+            }
+        }
         self.run_command(&mut info, host, &command, true)
     }
 }
@@ -2195,10 +2202,21 @@ fn block_of(info: &CallbackInfo, host_id: &str, node: DomNodeId) -> Option<usize
         .map(|b| *b as usize)
 }
 
+/// The caret, or the place it had when a button took the focus from the text: that button's command is
+/// meant for it.
+fn caret_position(info: &CallbackInfo, host_id: &str) -> Option<azul_core::selection::DocumentPosition> {
+    live_caret(info, host_id).or_else(|| info.get_left_document_caret())
+}
+
+/// The caret while a text of this editor is edited.
+fn live_caret(info: &CallbackInfo, host_id: &str) -> Option<azul_core::selection::DocumentPosition> {
+    info.get_document_caret().into_option().filter(|caret| host_of(info, host_id, caret.node).is_some())
+}
+
 /// The caret as `(block, byte in the block's text)`, when there is one in
 /// a host of this editor.
 fn caret_in(info: &CallbackInfo, host_id: &str) -> Option<(usize, usize)> {
-    let position = info.get_document_caret().into_option()?;
+    let position = caret_position(info, host_id)?;
     let block = block_of(info, host_id, position.node)?;
     let (from, _) = part_bounds(info, host_id, position.node, block);
     Some((block, from + position.text_byte as usize))
@@ -2216,7 +2234,7 @@ fn caret_path(info: &CallbackInfo, host_id: &str) -> Option<(Vec<u32>, usize)> {
 
 /// The host of this editor the caret is in (a page's, in a paged editor).
 fn caret_host(info: &CallbackInfo, host_id: &str) -> Option<DomNodeId> {
-    let position = info.get_document_caret().into_option()?;
+    let position = caret_position(info, host_id)?;
     host_of(info, host_id, position.node).map(|(host, _)| host)
 }
 
@@ -2225,6 +2243,7 @@ fn selection_in(info: &CallbackInfo, host_id: &str) -> Vec<(usize, usize, usize)
     info.get_document_selection()
         .as_ref()
         .iter()
+        .chain(info.get_left_document_selection().iter())
         .filter(|s| s.end_byte > s.start_byte)
         .filter_map(|s| {
             block_of(info, host_id, s.node).map(|b| {
@@ -2360,6 +2379,7 @@ impl RichTextEditorState {
         let mut max_revision = 0u64;
         let mut changed = false;
         let mut rebuild = false;
+        let mut placed = false;
         for edit in edits {
             max_revision = max_revision.max(edit.revision);
             let Some(path) = model_path(info, &host_id, edit.node) else {
@@ -2445,13 +2465,20 @@ impl RichTextEditorState {
                         // one's caret is in another block, and stays there.
                         if let Some((at, byte)) = caret_in(info, &host_id).filter(|(at, _)| *at == block) {
                             self.put_caret(info, None, at, byte.saturating_sub(shortcut.strip));
+                            placed = true;
                         }
                         self.history.break_group();
                         rebuild = true;
                     }
                 }
             }
-            self.caret_block = block;
+            if !placed {
+                self.caret_block = block;
+            }
+        }
+        // The caret of the person at this computer: a second one may have typed in another block.
+        if !placed {
+            self.track_caret(info);
         }
         if max_revision > 0 {
             info.mark_text_revision_synced(max_revision);
@@ -2582,6 +2609,20 @@ impl RichTextEditorState {
     /// The block is named by its DOM id, so it is found on whatever page of a paged editor it stands. A
     /// block without a text of its own (a table, a picture) has no caret to give.
     fn put_caret(&mut self, info: &mut CallbackInfo, host: Option<DomNodeId>, block: usize, byte: usize) {
+        self.put_selection(info, host, block, byte..byte);
+    }
+
+    /// The same with the text from the start of `bytes` up to the caret at their end selected (backwards when
+    /// the start is the greater one): what a command changed is selected for the next one, whatever runs its
+    /// text has now.
+    fn put_selection(
+        &mut self,
+        info: &mut CallbackInfo,
+        host: Option<DomNodeId>,
+        block: usize,
+        bytes: core::ops::Range<usize>,
+    ) {
+        let core::ops::Range { start: anchor, end: byte } = bytes;
         self.caret_block = block;
         self.caret_byte = byte;
         if !self.doc.block(block).is_some_and(|b| b.kind.has_text()) {
@@ -2594,11 +2635,12 @@ impl RichTextEditorState {
         let tail = host_of(info, self.host_id.as_str(), node)
             .map(|(_, place)| place)
             .filter(|place| place.first == block && place.start_byte > 0 && byte >= place.start_byte);
-        let (suffix, byte) = tail.map_or(("", byte), |place| ("-cont", byte - place.start_byte));
+        let (suffix, before) = tail.map_or(("", 0), |place| ("-cont", place.start_byte));
+        let in_the_element = |byte: usize| u32::try_from(byte.saturating_sub(before)).unwrap_or(u32::MAX);
         info.place_caret_after_rebuild(
             node.dom,
             AzString::from(format!("{}-{block}{suffix}", self.host_id.as_str())),
-            u32::try_from(byte).unwrap_or(u32::MAX),
+            in_the_element(anchor)..in_the_element(byte),
         );
     }
 
@@ -2917,8 +2959,30 @@ impl RichTextEditorState {
         if !matches!(command, RichTextCommand::ToggleFormat(_)) {
             self.typing = OptionRichTypingStyle::None;
         }
+        // One selected stretch of one block, seen from the caret at one of its ends.
+        let selected = match spans[..] {
+            [(at, start, end)] if at == block => Some(if byte == start { end..start } else { start..end }),
+            _ => None,
+        };
         match command {
-            // The block of the caret is another element now ...
+            // What was selected stays so, for the next button ...
+            RichTextCommand::ToggleKind(_)
+            | RichTextCommand::ToggleQuote
+            | RichTextCommand::Indent
+            | RichTextCommand::Outdent
+            | RichTextCommand::ToggleFormat(_)
+            | RichTextCommand::SetAlign(_)
+            | RichTextCommand::SetLink(_)
+            | RichTextCommand::RemoveLink
+            | RichTextCommand::SetFontFamily(_)
+            | RichTextCommand::SetFontSize(_)
+            | RichTextCommand::SetFontColor(_)
+            | RichTextCommand::SetHighlight(_)
+                if selected.is_some() =>
+            {
+                self.put_selection(info, host, block, selected.unwrap_or(byte..byte));
+            }
+            // ... the block of the caret is another element now ...
             RichTextCommand::ToggleKind(_) | RichTextCommand::Indent | RichTextCommand::Outdent => {
                 let kinds = before.block(block).zip(self.doc.block(block));
                 if kinds.is_some_and(|(was, is)| !keeps_its_element(&was.kind, &is.kind)) {
@@ -2973,8 +3037,6 @@ extern "C" fn on_text_changed(mut data: RefAny, mut info: CallbackInfo) -> Updat
     };
     let editor = &mut *guard;
     let shortcuts = editor.markdown_shortcuts;
-    // Before the text goes in: a typed mark (`- `) leaves the caret behind the mark it takes away.
-    editor.state.track_caret(&info);
     let (changed, rebuild) = editor.state.sync_text(&mut info, shortcuts);
     let mut update = if rebuild {
         Update::RefreshDom

@@ -761,6 +761,12 @@ impl LayoutWindow {
     pub fn open_session(&mut self, block: TextBlock, range: SelectionRange) {
         // A caret placed anew: no format toggled at the old one carries over.
         self.text_edit_manager.typing_style = None;
+        if self.is_node_contenteditable_inherited_internal(block.dom(), block.container()) {
+            self.left_editing = None;
+        } else {
+            // Words that can only be selected (those on a button): the editing is left, not replaced.
+            self.leave_editing();
+        }
         let key = self.contenteditable_session_key(block.dom(), block.container());
         let scope = self.find_focusable_ancestor(block.container_dom_node());
         self.text_edit_manager.enter_focus_scope(scope);

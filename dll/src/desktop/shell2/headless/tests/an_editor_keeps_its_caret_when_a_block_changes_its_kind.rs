@@ -6,7 +6,7 @@
 //! no app saved them (`AzNotes`, `AzWriter`, `AzMail`).
 
 use azul_core::{
-    callbacks::{FocusTarget, Update},
+    callbacks::Update,
     dom::{DomId, DomNodeId, NodeId},
     selection::{CursorAffinity, GraphemeClusterId, TextCursor},
     styled_dom::NodeHierarchyItemId,
@@ -25,11 +25,13 @@ use super::*;
 use crate::desktop::shell2::common::event::PlatformWindow;
 
 /// The commands of the ribbon over the editor: a button for each, side by side.
-const RIBBON: [RichTextCommand; 4] = [
+const RIBBON: [RichTextCommand; 6] = [
     RichTextCommand::ToggleKind(RichBlockKind::Bullet(0)),
     RichTextCommand::ToggleKind(RichBlockKind::Heading(2)),
     RichTextCommand::InsertRule,
     RichTextCommand::Outdent,
+    RichTextCommand::ToggleFormat(RichFormat::Bold),
+    RichTextCommand::ToggleFormat(RichFormat::Italic),
 ];
 
 struct Press {
@@ -37,20 +39,23 @@ struct Press {
     command: usize,
 }
 
-/// A button of the ribbon, as an app writes one: the command, and the keyboard back to the editor.
-extern "C" fn on_press(mut data: RefAny, mut info: CallbackInfo) -> Update {
+/// A button of the ribbon, as an app writes one: the command and nothing else. The editor puts the caret,
+/// the selection and the keyboard back by itself.
+extern "C" fn on_press(mut data: RefAny, info: CallbackInfo) -> Update {
     let Some((mut app, command)) = data.downcast_ref::<Press>().map(|p| (p.app.clone(), p.command)) else {
         return Update::DoNothing;
     };
     let Some(mut app) = app.downcast_mut::<NotesEditor>() else {
         return Update::DoNothing;
     };
-    let update = app.editor.apply_command(info, RIBBON[command].clone());
-    if let Some(host) = info.get_node_id_by_id_attribute(DomId::ROOT_ID, app.editor.host_id.as_str()) {
-        let node = NodeHierarchyItemId::from_crate_internal(Some(host));
-        info.set_focus(FocusTarget::Id(DomNodeId { dom: DomId::ROOT_ID, node }));
-    }
-    update
+    let Some(command) = RIBBON.get(command) else {
+        // The button behind the ribbon: another document in the same place.
+        let mut other = RichTextEditorState::create(RichTextDoc::from_blocks(["Four", "", "Six"].map(RichBlock::paragraph).to_vec()));
+        other.host_id = app.editor.host_id.clone();
+        app.editor = other;
+        return Update::RefreshDom;
+    };
+    app.editor.apply_command(info, command.clone())
 }
 
 /// The ribbon over the editor.
@@ -74,7 +79,7 @@ fn editor_of(data: &mut RefAny) -> RichTextEditor {
 
 fn under_the_ribbon(data: &RefAny, below: Vec<Dom>) -> Dom {
     let mut ribbon = Dom::create_div().with_css("display: flex; flex-direction: row;");
-    for command in 0..RIBBON.len() {
+    for command in 0..=RIBBON.len() {
         ribbon.add_child(
             Button::create("B".into())
                 .with_on_click(RefAny::new(Press { app: data.clone(), command }), on_press as ButtonOnClickCallbackType)
@@ -133,12 +138,13 @@ impl Editor {
         Self { window, app }
     }
 
+    /// The turns of the loop after an event: what was typed is told, the page is built again.
     fn settle(&mut self) {
         for _ in 0..4 {
-            if !self.window.common.take_regeneration() {
-                break;
+            let _ = self.window.process_timers_and_threads();
+            if self.window.common.take_regeneration() {
+                self.window.regenerate_layout().expect("the rebuild");
             }
-            self.window.regenerate_layout().expect("the rebuild");
         }
     }
 
@@ -154,6 +160,36 @@ impl Editor {
         step(&mut self.window, HeadlessEvent::KeyUp { virtual_keycode: key });
         self.settle();
         self
+    }
+
+    /// Letters, or marks, that come before the window has drawn anything new.
+    fn typed_ahead(mut self, texts: &[&str]) -> Self {
+        for text in texts {
+            let _ = self.window.apply_user_change(&azul_layout::callbacks::CallbackChange::CreateTextInput {
+                text: (*text).into(),
+            });
+            let _ = self.window.process_timers_and_threads();
+        }
+        self.settle();
+        self
+    }
+
+    fn select(mut self, start: usize, end: usize) -> Self {
+        let lw = self.window.common.layout_window.as_mut().expect("laid out");
+        assert!(lw.set_focused_selection_from_byte_range(start, end), "premise: something is selected");
+        self
+    }
+
+    fn selected(&self) -> Vec<(u32, u32)> {
+        let lw = self.window.common.layout_window.as_ref().expect("laid out");
+        lw.document_selection_spans().iter().map(|span| (span.start_byte, span.end_byte)).collect()
+    }
+
+    /// Whether all of the bytes `start..end` of block `block` have `format`.
+    fn has(&self, block: usize, start: usize, end: usize, format: RichFormat) -> bool {
+        let mut app = self.app.borrow_mut();
+        let app = app.downcast_ref::<NotesEditor>().expect("the app's state");
+        app.editor.doc.has_format(block, start, end, format)
     }
 
     fn clicked(mut self, button: usize) -> Self {
@@ -258,6 +294,98 @@ fn an_item_moved_in_or_out_keeps_its_caret() {
     assert_eq!(heard[1], (RichBlockKind::Bullet(1), "egXgs".to_string()));
     let heard = Editor::open(items(), 1, 0, 2).clicked(3).typed("X").heard();
     assert_eq!(heard[1], (RichBlockKind::Paragraph, "egXgs".to_string()));
+}
+
+/// A button takes the focus from the text, and its command is meant for the text all the same: for the
+/// block the caret stands in, though no letter was typed there, and for what is selected. The bullets went
+/// to the first block of the page, and Bold did nothing.
+#[test]
+fn a_button_changes_the_block_the_caret_is_in_and_what_is_selected() {
+    let blocks = || ["One", "Two", "Three", "Four"].map(RichBlock::paragraph).to_vec();
+    let mut editor = Editor::open(blocks(), 2, 0, 1).clicked(0);
+    let kinds: Vec<RichBlockKind> = editor.heard().into_iter().map(|(kind, _)| kind).collect();
+    let paragraph = RichBlockKind::Paragraph;
+    assert_eq!(kinds, [paragraph.clone(), paragraph.clone(), RichBlockKind::Bullet(0), paragraph]);
+
+    // Two buttons one after the other, for a word inside the text: its runs are others after the first.
+    editor = Editor::open(blocks(), 1, 0, 0).select(1, 3).clicked(4);
+    assert!(editor.has(1, 1, 3, RichFormat::Bold) && !editor.has(1, 0, 1, RichFormat::Bold), "\"wo\" and nothing else");
+    assert_eq!(editor.selected(), [(1, 3)], "still selected, for the next button");
+    editor = editor.clicked(5);
+    assert!(editor.has(1, 1, 3, RichFormat::Bold) && editor.has(1, 1, 3, RichFormat::Italic), "both");
+    assert!(!editor.has(1, 0, 1, RichFormat::Italic));
+}
+
+/// A mark and the letters behind it, all before the window draws again: the mark goes, the letters stand in
+/// their order.
+#[test]
+fn letters_typed_before_the_next_picture_keep_their_order() {
+    for (mark, kind) in [("- ", RichBlockKind::Bullet(0)), ("# ", RichBlockKind::Heading(1))] {
+        let heard = Editor::open(one(), 1, 0, 0).typed_ahead(&[mark, "X", "Y", "Z"]).heard();
+        assert_eq!(heard[1], (kind, "XYZ".to_string()), "after {mark:?}");
+    }
+}
+
+/// Bold pressed with nothing selected is for the letters typed next.
+#[test]
+fn a_format_pressed_at_a_caret_is_for_what_is_typed_next() {
+    let editor = Editor::open(vec![RichBlock::paragraph("One")], 0, 0, 3).clicked(4).typed("X");
+    assert_eq!(editor.heard()[0].1, "OneX");
+    assert!(editor.has(0, 3, 4, RichFormat::Bold) && !editor.has(0, 0, 3, RichFormat::Bold), "X and nothing else");
+}
+
+/// After Escape no word is shown as selected, and none is: a button changes no text nobody sees marked.
+#[test]
+fn a_selection_that_was_dropped_is_not_used_any_more() {
+    let editor = Editor::open(vec![RichBlock::paragraph("One two")], 0, 0, 0).select(4, 7).pressed(VirtualKeyCode::Escape);
+    assert!(editor.selected().is_empty(), "premise: Escape drops it");
+    let editor = editor.clicked(4);
+    assert!(!editor.has(0, 4, 7, RichFormat::Bold), "\"two\" stays as it was");
+}
+
+/// Another document in the same place, with an empty line where the caret stood: a button changes nothing in
+/// the middle of it.
+#[test]
+fn a_caret_left_in_one_document_is_none_in_the_next() {
+    let texts = |all: [&str; 3]| all.map(RichBlock::paragraph).to_vec();
+    let editor = Editor::open(texts(["One", "", "Three"]), 1, 0, 0);
+    // The last button shows the other document, and does not put the keyboard into it.
+    let editor = editor.clicked(RIBBON.len());
+    assert_eq!(editor.heard()[2].1, "Six", "premise: the other document");
+    let kinds: Vec<RichBlockKind> = editor.clicked(0).heard().into_iter().map(|(kind, _)| kind).collect();
+    assert_eq!(kinds, [RichBlockKind::Bullet(0), RichBlockKind::Paragraph, RichBlockKind::Paragraph]);
+}
+
+/// A plain field starts at the end of its text when it gets the focus back: a word selected in it before is
+/// not selected again, or the next letter would replace it.
+#[test]
+fn a_field_that_gets_the_focus_back_has_nothing_selected() {
+    let state = Arc::new(RefCell::new(RefAny::new(())));
+    let mut window = make_window_with(&state, a_button_and_a_field);
+    window.regenerate_layout().expect("the first layout");
+    let _ = window.common.take_regeneration();
+    let middle = |window: &HeadlessWindow, class: &str| {
+        let place = rects_by_class(window, class)[0];
+        (place.origin.x + place.size.width / 2.0, place.origin.y + place.size.height / 2.0)
+    };
+    let (x, y) = middle(&window, "__azul-native-text-input-container");
+    click_at(&mut window, x, y);
+    let lw = window.common.layout_window.as_mut().expect("laid out");
+    assert!(lw.set_focused_selection_from_byte_range(0, 3), "premise: the first word is selected");
+    let (x, y) = middle(&window, "__azul-native-button");
+    click_at(&mut window, x, y);
+    step(&mut window, HeadlessEvent::KeyDown { virtual_keycode: VirtualKeyCode::Tab });
+    step(&mut window, HeadlessEvent::KeyUp { virtual_keycode: VirtualKeyCode::Tab });
+    let lw = window.common.layout_window.as_ref().expect("laid out");
+    assert!(lw.focus_is_editable(), "premise: Tab goes from the button to the field");
+    let selected: Vec<(u32, u32)> =
+        lw.document_selection_spans().iter().map(|span| (span.start_byte, span.end_byte)).collect();
+    assert_eq!(selected, [], "nothing is selected");
+}
+
+extern "C" fn a_button_and_a_field(_data: RefAny, _info: LayoutCallbackInfo) -> Dom {
+    let field = azul_layout::widgets::text_input::TextInput::create().with_text("One two".into()).dom();
+    Dom::create_body().with_child(Button::create("B".into()).dom()).with_child(field)
 }
 
 /// A line put in leaves the caret in the paragraph below it, also when that one is on the next page.
