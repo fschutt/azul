@@ -17,7 +17,7 @@ fn resources() -> Vec<(&'static str, String)> {
     [("en", EN), ("de", DE)].into_iter().map(|(tag, own)| (tag, azlin_together_ui::share::with_words(tag, own))).collect()
 }
 
-fn borrowed(all: &[(&'static str, String)]) -> Vec<(&'static str, &str)> {
+fn borrowed<'a>(all: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
     all.iter().map(|(tag, words)| (*tag, words.as_str())).collect()
 }
 
