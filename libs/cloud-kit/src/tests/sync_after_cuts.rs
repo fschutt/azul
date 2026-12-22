@@ -101,6 +101,51 @@ fn paired_again_after_a_cut_pass_a_file_gone_here_stays_on_the_drive() {
     assert_eq!(two.there(), ["one.txt", "three.txt", "two.txt"], "the drive lost a file");
 }
 
+/// Many small files come down together. A pass that ends when they have their names and before anything calls
+/// them here leaves them to the next one as files that came down: what the user changed since is his edit
+/// (never a conflict with the version he edited), and what he renamed or removed is on the drive still.
+#[test]
+fn a_file_changed_after_a_cut_in_the_middle_of_a_group_is_an_edit_and_no_conflict() {
+    let two = Two::new();
+    for i in 0..20 {
+        two.put(&two.a, &format!("many/{i:02}.txt"), &format!("version one of {i}"));
+    }
+    pass(&two.on_a()).unwrap();
+    two.cut(&two.on_b(), &two.b, "group-renamed");
+    let came: Vec<String> = (0..20)
+        .map(|i| format!("many/{i:02}.txt"))
+        .filter(|key| two.b.path().join(key).exists())
+        .collect();
+    assert!(!came.is_empty(), "the pass was cut after files had their names");
+    // Written over in place, as most programs do.
+    two.put(&two.b, &came[0], "edited on b");
+    let report = pass(&two.on_b()).unwrap().report.expect("a report");
+    assert!(report.conflicts.is_empty() && report.held.is_empty(), "{:?} {:?}", report.conflicts, report.held);
+    pass(&two.on_a()).unwrap();
+    assert_eq!(fs::read_to_string(two.a.path().join(&came[0])).unwrap(), "edited on b");
+    assert_eq!(two.there().len(), 20, "no copy and nothing lost: {:?}", two.there());
+    for i in 0..20 {
+        assert!(two.b.path().join(format!("many/{i:02}.txt")).exists(), "{i} did not come");
+    }
+}
+
+/// The same cut, and another file is put under the name of one that came down, as an editor that saves
+/// through a new file does: that one is compared with the drive's, and both versions are kept.
+#[test]
+fn a_new_file_under_the_name_after_a_cut_in_a_group_never_goes_over_the_drives_version() {
+    let two = Two::new();
+    two.put(&two.a, "report.txt", "from a");
+    pass(&two.on_a()).unwrap();
+    two.cut(&two.on_b(), &two.b, "group-renamed");
+    let path = two.b.path().join("report.txt");
+    fs::write(path.with_extension("new"), "another file").unwrap();
+    fs::rename(path.with_extension("new"), &path).unwrap();
+    let report = pass(&two.on_b()).unwrap().report.expect("a report");
+    assert_eq!(report.conflicts.len() + report.held.len(), 1, "both versions are kept");
+    let index = index_of(&two.store);
+    assert_eq!(index.files["report.txt"].hash, crate::sync::local::hash_bytes(b"from a"));
+}
+
 /// The same, and the drive deleted a file while the pairing was off (D5: kept here).
 #[test]
 fn paired_again_after_a_cut_pass_a_file_the_drive_deleted_stays_here() {

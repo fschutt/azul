@@ -19,9 +19,9 @@ use crate::{
     beneath::{Dir, Fingerprint, Root},
     ctl::{Ctl, Quiet},
     durable::{
-        publish, publish_probed, publish_staged, replace, replace_cache, replace_keeping,
-        replace_probed, stage, Blob, Durability, Expect, Mode, Probe, Publish, PublishError, Step,
-        TrashSlot,
+        publish, publish_group_probed, publish_probed, publish_staged, replace, replace_cache, replace_keeping,
+        replace_probed, stage, Blob, Durability, Expect, Member, Mode, Probe, Publish, PublishError,
+        Step, TrashSlot,
     },
 };
 
@@ -135,6 +135,89 @@ fn the_steps_of_a_publish_come_in_the_order_stage_write_sync_check_rename_syncdi
         probe.seen(),
         vec![Step::Stage, Step::Write, Step::Check, Step::Rename]
     );
+}
+
+/// The steps of a group, from every thread; can fail the sync of folders.
+#[derive(Default)]
+struct GroupOrder {
+    seen: std::sync::Mutex<Vec<Step>>,
+    folder_sync_fails: bool,
+}
+
+impl Probe for GroupOrder {
+    fn before(&self, step: Step) -> io::Result<()> {
+        self.seen.lock().unwrap().push(step);
+        if self.folder_sync_fails && step == Step::SyncDir {
+            return Err(io::Error::other("cut"));
+        }
+        Ok(())
+    }
+}
+
+fn member<'a>(dir: &'a Dir, name: &'a str, body: &'a [u8], expect: Expect) -> Member<'a> {
+    Member { dir, name, body, expect, mode: Mode::Shared, mtime: None }
+}
+
+/// The promise of a group is the one of each of its files: every file is on the disk before the first takes
+/// its name, and every folder is synced - once - after the last one did, before anything is told landed.
+#[test]
+fn a_group_syncs_every_file_before_the_first_rename_and_each_folder_once_after_the_last() {
+    let tmp = TempDir::new("durable-group");
+    fs::create_dir(tmp.path().join("one")).unwrap();
+    fs::create_dir(tmp.path().join("two")).unwrap();
+    // Each member with a handle of its own, as a sync opens them.
+    let dirs: Vec<Dir> = (0..20)
+        .map(|i| Dir::open_following(&tmp.path().join(if i % 2 == 0 { "one" } else { "two" })).unwrap())
+        .collect();
+    let names: Vec<String> = (0..20).map(|i| format!("{i}.txt")).collect();
+    let members: Vec<Member<'_>> =
+        dirs.iter().zip(&names).map(|(dir, name)| member(dir, name, name.as_bytes(), Expect::Absent)).collect();
+    let probe = GroupOrder::default();
+    let mut told = 0;
+    let mut renamed = |files: &[Option<Fingerprint>]| {
+        told = files.iter().flatten().count();
+        let synced = probe.seen.lock().unwrap().contains(&Step::SyncDir);
+        assert!(!synced, "the names are told before the folders are synced");
+    };
+    let landed = publish_group_probed(&members, 8, &mut renamed, &probe);
+    assert_eq!(told, 20);
+    for (i, landed) in landed.iter().enumerate() {
+        let landed = landed.as_ref().unwrap();
+        let folder = if i % 2 == 0 { "one" } else { "two" };
+        assert_eq!(landed.at(), names[i], "the answers are in the members' order");
+        assert_eq!(landed.blake3, Some(azul_crypto::hash::blake3_256(names[i].as_bytes())));
+        assert_eq!(fs::read(tmp.path().join(folder).join(&names[i])).unwrap(), names[i].as_bytes());
+    }
+    let seen = probe.seen.lock().unwrap().clone();
+    let first = |step| seen.iter().position(|s| *s == step).unwrap();
+    let last = |step| seen.iter().rposition(|s| *s == step).unwrap();
+    assert!(last(Step::SyncFile) < first(Step::Rename), "{seen:?}");
+    assert!(last(Step::Rename) < first(Step::SyncDir), "{seen:?}");
+    #[cfg(unix)]
+    assert_eq!(seen.iter().filter(|s| **s == Step::SyncDir).count(), 2, "each folder once");
+}
+
+/// One file of a group that may not go in (another one has the name) leaves the others as they are, and a
+/// folder whose sync fails says so for its files: none of them is told landed.
+#[test]
+fn a_member_that_fails_and_a_folder_that_cannot_be_made_durable_are_told_each_for_its_own() {
+    let tmp = TempDir::new("durable-group-fails");
+    fs::write(tmp.path().join("taken.txt"), b"the user's").unwrap();
+    let dir = Dir::open_following(tmp.path()).unwrap();
+    let members = [
+        member(&dir, "a.txt", b"a", Expect::Absent),
+        member(&dir, "taken.txt", b"the drive's", Expect::Absent),
+        member(&dir, "b.txt", b"b", Expect::Absent),
+    ];
+    let landed = publish_group_probed(&members, 4, &mut |_| {}, &GroupOrder::default());
+    assert!(landed[0].is_ok() && landed[2].is_ok());
+    assert!(matches!(landed[1], Err(PublishError::Changed)));
+    assert_eq!(fs::read(tmp.path().join("taken.txt")).unwrap(), b"the user's");
+    assert_eq!(names(tmp.path()), ["a.txt", "b.txt", "taken.txt"], "no temporary file is left");
+    let failing = GroupOrder { folder_sync_fails: true, ..GroupOrder::default() };
+    let members = [member(&dir, "c.txt", b"c", Expect::Absent), member(&dir, "d.txt", b"d", Expect::Absent)];
+    let landed = publish_group_probed(&members, 4, &mut |_| {}, &failing);
+    assert!(landed.iter().all(|l| matches!(l, Err(PublishError::Io(_)))), "{landed:?}");
 }
 
 #[test]

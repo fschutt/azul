@@ -20,6 +20,9 @@
 //! - [`publish`]: a new version from a reader; [`publish_staged`]: from a complete file of
 //!   another folder of the same disk (a download spooled beside the folder's bookkeeping).
 //! - [`stage`] + [`commit`]: the same in two steps, for a caller that has work to do between.
+//! - [`publish_group`]: many small files, the disk syncs of all of them side by side and one sync per
+//!   folder. No file takes its name before its bytes are on the disk, none is told landed before its
+//!   folder is.
 //! - [`replace`] / [`replace_cache`]: a document from bytes, by path (settings, state, caches).
 //! - [`replace_keeping`]: the new version in place and the old one kept in a slot of the
 //!   caller's, the new version staged whole BEFORE the old one leaves its place.
@@ -33,13 +36,14 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use azul_crypto::hash::Blake3Hasher;
 
 use crate::{
-    beneath::{self, BeneathError, Dir, Fingerprint, Kind, Stat, Tri},
+    beneath::{self, BeneathError, Dir, FileId, Fingerprint, Kind, Stat, Tri},
     ctl::{Ctl, Quiet, Stopped},
     DriveError,
 };
@@ -711,6 +715,109 @@ pub(crate) fn publish_probed(
     beneath::check_file_name(name)?;
     let staged = stage_probed(dir, name, body, &o, probe)?;
     commit_probed(staged, dir, name, o.expect, o.durability, o.ctl, probe)
+}
+
+/// One new version of a group ([`publish_group`]): the file `name` of `dir` is to hold `body`.
+pub struct Member<'a> {
+    pub dir: &'a Dir,
+    pub name: &'a str,
+    pub body: &'a [u8],
+    pub expect: Expect,
+    pub mode: Mode,
+    /// The modification time to give the new file; `None`: now.
+    pub mtime: Option<SystemTime>,
+}
+
+/// Puts small files in place together, each with the promise of a [`publish`] of [`Durability::State`]:
+///
+/// ```text
+/// [Stage, Write, SyncFile] of every file, up to `threads` at a time
+/// [Check, Rename] of every file that is on the disk, one after the other
+/// [SyncDir] of every folder, once
+/// ```
+///
+/// A disk sync waits for the disk, and a file system answers many that wait at once together: a group takes
+/// the time of a few files. `renamed` is told between the renames and the sync of the folders, with the
+/// file of each member that has its name now (`None`: it failed). The answers are in the members' order; a
+/// member that failed changes nothing for the others.
+pub fn publish_group(
+    members: &[Member<'_>],
+    threads: usize,
+    renamed: &mut dyn FnMut(&[Option<Fingerprint>]),
+) -> Vec<Result<Landed, PublishError>> {
+    publish_group_probed(members, threads, renamed, &Unprobed)
+}
+
+pub(crate) fn publish_group_probed(
+    members: &[Member<'_>],
+    threads: usize,
+    renamed: &mut dyn FnMut(&[Option<Fingerprint>]),
+    probe: &(dyn Probe + Sync),
+) -> Vec<Result<Landed, PublishError>> {
+    let staged = side_by_side(members, threads, |member| {
+        let publish = Publish {
+            mtime: member.mtime,
+            ..Publish::new(member.expect, member.mode, &Quiet)
+        };
+        stage_probed(member.dir, member.name, &mut &member.body[..], &publish, probe)
+    });
+    // The renames alone: the folders are synced below, and no receipt leaves this function before.
+    let mut placed: Vec<Result<Landed, PublishError>> = members
+        .iter()
+        .zip(staged)
+        .map(|(m, staged)| commit_probed(staged?, m.dir, m.name, m.expect, Durability::Cache, &Quiet, probe))
+        .collect();
+    let prints: Vec<Option<Fingerprint>> = placed.iter().map(|p| p.as_ref().ok().map(|l| l.print)).collect();
+    renamed(&prints);
+    // Each folder once: the same one by the disk's identity, never by its name (it may have been renamed
+    // and another one made there since the first member's folder was opened).
+    let mut folders: Vec<(&Dir, FileId, Vec<usize>)> = Vec::new();
+    for (i, member) in members.iter().enumerate().filter(|(i, _)| placed[*i].is_ok()) {
+        let id = member.dir.stat().map_or(FileId::UNKNOWN, |st| st.id());
+        match folders.iter_mut().find(|(_, other, _)| other.same(&id).is_same()) {
+            Some((_, _, of)) => of.push(i),
+            None => folders.push((member.dir, id, vec![i])),
+        }
+    }
+    let synced = side_by_side(&folders, threads, |(dir, _, _)| sync_folders(probe, &[*dir]));
+    for ((_, _, of), synced) in folders.iter().zip(synced) {
+        if let Err(e) = synced {
+            let e = io::Error::from(e);
+            for &i in of {
+                placed[i] = Err(PublishError::Io(io::Error::new(e.kind(), e.to_string())));
+            }
+        }
+    }
+    placed
+}
+
+/// `work` of every item on up to `threads` threads; the results in the items' order.
+fn side_by_side<T: Sync, R: Send>(items: &[T], threads: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = threads.clamp(1, 64).min(items.len());
+    if threads <= 1 {
+        return items.iter().map(work).collect();
+    }
+    let (next, work) = (AtomicUsize::new(0), &work);
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let running: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(item) = items.get(i) else { return mine };
+                        mine.push((i, work(item)));
+                    }
+                })
+            })
+            .collect();
+        running
+            .into_iter()
+            .flat_map(|thread| thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, result)| result).collect()
 }
 
 /// Puts the complete file `blob` (in a folder of the same disk: a spool) in place as `name` of

@@ -8,6 +8,8 @@
 //! | step                                  | left open                                         |
 //! |---------------------------------------|---------------------------------------------------|
 //! | a download into a temp file           | the temp file is removed; the old version is whole|
+//! |                                       | - or, when the file has its name already          |
+//! |                                       | (`placed`), it counts as landed                   |
 //! | a conflict: this side's file renamed  | the rename is finished when the file still holds  |
 //! | to its copy (the copy is committed)   | the version that was committed as the copy        |
 //! | a move into the trash                 | nothing: the rename happened whole or not at all  |
@@ -22,7 +24,12 @@
 //! | removed                               | name): the free-up is undone, never finished      |
 //!
 //! The journal is `journal.jsonl` in the pairing's state folder (0600), one JSON line per
-//! begin and per done, each flushed to the disk before the step goes on. Recovery empties it.
+//! begin and per done, flushed to the disk before the step goes on (the lines of many small downloads
+//! that go together with one flush). Recovery empties it.
+//!
+//! A group of downloads writes a line `placed` between its renames and the sync of its folders: which
+//! file has the name now. It promises nothing and is not flushed; a program that is ended there leaves
+//! it all the same, and recovery finds by it that the file came down, also when the user changed it since.
 //!
 //! It also says what the folder got from the drive since a base was saved last. The done line of a step
 //! that happened is marked `landed` and names the base the pass worked from; a saved base adds a line
@@ -131,6 +138,16 @@ struct Line {
     /// The base was saved: it knows every step before this line.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     saved: bool,
+    /// The new file has its name (its inode), in a pass that works from `base`; its folder may not be on
+    /// the disk yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    placed: Option<u64>,
+}
+
+impl Line {
+    fn of(id: u64) -> Line {
+        Line { id, intent: None, done: false, landed: false, base: String::new(), saved: false, placed: None }
+    }
 }
 
 /// A step begun, to be marked done.
@@ -161,7 +178,7 @@ impl Journal {
     #[must_use]
     pub fn new(state_dir: &Path) -> Journal {
         let path = state_dir.join(JOURNAL_FILE);
-        let next = read_lines(&path).iter().map(|l| l.id).max().unwrap_or(0) + 1;
+        let next = read_lines(&path).map(|l| l.id).max().unwrap_or(0) + 1;
         Journal {
             path,
             next: AtomicU64::new(next),
@@ -175,16 +192,37 @@ impl Journal {
     ///
     /// When it cannot be written: the step must not start then.
     pub fn begin(&self, intent: Intent) -> CloudResult<Ticket> {
-        let id = self.next.fetch_add(1, Ordering::SeqCst);
-        self.append(&Line {
-            id,
-            intent: Some(intent),
-            done: false,
-            landed: false,
-            base: String::new(),
-            saved: false,
-        })?;
-        Ok(Ticket(id))
+        let mut tickets = self.begin_all(vec![intent])?;
+        tickets.pop().ok_or_else(|| crate::CloudError::failed("the journal gave no ticket"))
+    }
+
+    /// [`Journal::begin`] for steps that go together, with one flush.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be written: none of the steps must start then.
+    pub fn begin_all(&self, intents: Vec<Intent>) -> CloudResult<Vec<Ticket>> {
+        let lines: Vec<Line> = intents
+            .into_iter()
+            .map(|intent| Line { intent: Some(intent), ..Line::of(self.next.fetch_add(1, Ordering::SeqCst)) })
+            .collect();
+        self.append(&lines, true)?;
+        Ok(lines.iter().map(|line| Ticket(line.id)).collect())
+    }
+
+    /// The new files of these downloads have their names, each with this inode, in a pass that works from
+    /// `base`. Not flushed: it is for a program that is ended before their folders are on the disk.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be written (a pass that is cut now does not know of these files).
+    pub fn placed(&self, files: &[(Ticket, u64)], base: &str) -> CloudResult<()> {
+        let line = |&(ticket, ino): &(Ticket, u64)| Line {
+            placed: Some(ino),
+            base: base.to_string(),
+            ..Line::of(ticket.0)
+        };
+        self.append(&files.iter().map(line).collect::<Vec<_>>(), false)
     }
 
     /// The step of `ticket` is over; `landed`: it happened, in a pass that works from this base.
@@ -193,14 +231,22 @@ impl Journal {
     ///
     /// When it cannot be written (recovery then finds the step done on disk and leaves it).
     pub fn done(&self, ticket: Ticket, landed: Option<&str>) -> CloudResult<()> {
-        self.append(&Line {
-            id: ticket.0,
-            intent: None,
+        self.done_all(&[(ticket, landed)])
+    }
+
+    /// [`Journal::done`] for steps that went together, with one flush.
+    ///
+    /// # Errors
+    ///
+    /// As [`Journal::done`].
+    pub fn done_all(&self, steps: &[(Ticket, Option<&str>)]) -> CloudResult<()> {
+        let line = |&(ticket, landed): &(Ticket, Option<&str>)| Line {
             done: true,
             landed: landed.is_some(),
             base: landed.unwrap_or_default().to_string(),
-            saved: false,
-        })
+            ..Line::of(ticket.0)
+        };
+        self.append(&steps.iter().map(line).collect::<Vec<_>>(), true)
     }
 
     /// Writes down a step that happened and had nothing to say before it ([`Intent::Move`]), in a pass
@@ -211,7 +257,7 @@ impl Journal {
     /// When it cannot be written.
     pub fn happened(&self, intent: Intent, base: &str) -> CloudResult<()> {
         let id = self.next.fetch_add(1, Ordering::SeqCst);
-        self.append(&landed_line(id, intent, base))
+        self.append(&[landed_line(id, intent, base)], true)
     }
 
     /// The base was saved: it knows every step that landed before.
@@ -223,14 +269,8 @@ impl Journal {
         if self.landed_lines().is_empty() {
             return Ok(());
         }
-        self.append(&Line {
-            id: self.next.fetch_add(1, Ordering::SeqCst),
-            intent: None,
-            done: true,
-            landed: false,
-            base: String::new(),
-            saved: true,
-        })
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        self.append(&[Line { done: true, saved: true, ..Line::of(id) }], true)
     }
 
     /// Forgets the landed steps of passes that worked from another base than `base` (at a pass's start,
@@ -296,7 +336,7 @@ impl Journal {
     /// Whether a pass did something here and saved no base after it.
     #[must_use]
     pub fn left_landed(&self) -> bool {
-        !self.landed_lines().is_empty()
+        !self.landed_lines().is_empty() || !self.placed_lines().is_empty()
     }
 
     /// Every landed step since a base was saved last, with the base its pass worked from.
@@ -322,17 +362,41 @@ impl Journal {
         out
     }
 
-    fn append(&self, line: &Line) -> CloudResult<()> {
+    /// The downloads left open whose files had their names already, with their inodes and the base of their pass.
+    fn placed_lines(&self) -> Vec<(Intent, u64, String)> {
+        let mut open: std::collections::BTreeMap<u64, Intent> =
+            self.open_steps().into_iter().map(|(ticket, step)| (ticket.0, step)).collect();
+        if open.is_empty() {
+            return Vec::new();
+        }
+        read_lines(&self.path)
+            .filter(|line| !line.base.is_empty())
+            .filter_map(|line| Some((line.placed?, open.remove(&line.id)?, line.base)))
+            .map(|(ino, step, base)| (step, ino, base))
+            .collect()
+    }
+
+    /// Writes `lines` in one go; `flush`: they are on the disk when it answers.
+    fn append(&self, lines: &[Line], flush: bool) -> CloudResult<()> {
+        if lines.is_empty() {
+            return Ok(());
+        }
         let _held = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut text = serde_json::to_string(line).unwrap_or_default();
-        text.push('\n');
+        let mut text = String::new();
+        for line in lines {
+            text.push_str(&serde_json::to_string(line).unwrap_or_default());
+            text.push('\n');
+        }
         (|| {
             if let Some(dir) = self.path.parent() {
                 crate::state::create_private_dir(dir)?;
             }
             let mut file = crate::state::open_private_append(&self.path)?;
             file.write_all(text.as_bytes())?;
-            file.sync_data()
+            if flush {
+                file.sync_data()?;
+            }
+            Ok::<(), std::io::Error>(())
         })()
         .with_context(|| self.path.display())
     }
@@ -340,14 +404,15 @@ impl Journal {
     /// The steps begun and not done, oldest first.
     #[must_use]
     pub fn open_steps(&self) -> Vec<(Ticket, Intent)> {
-        let lines = read_lines(&self.path);
-        let done: std::collections::BTreeSet<u64> =
-            lines.iter().filter(|l| l.done).map(|l| l.id).collect();
-        lines
-            .into_iter()
-            .filter(|l| !done.contains(&l.id))
-            .filter_map(|l| l.intent.map(|i| (Ticket(l.id), i)))
-            .collect()
+        let mut open: std::collections::BTreeMap<u64, Intent> = std::collections::BTreeMap::new();
+        for line in read_lines(&self.path) {
+            if line.done {
+                open.remove(&line.id);
+            } else if let Some(intent) = line.intent {
+                open.insert(line.id, intent);
+            }
+        }
+        open.into_iter().map(|(id, step)| (Ticket(id), step)).collect()
     }
 
     /// Finishes or rolls back every open step in the folder `root`, then empties the journal.
@@ -383,7 +448,17 @@ impl Journal {
                 )),
             }
         }
-        let landed = self.landed_lines();
+        let mut landed = self.landed_lines();
+        // Downloads whose files had their names when the program ended: the very file is there, as it came
+        // or changed by the user since. Another file under the name, or none, says nothing for certain: the
+        // next pass compares it with the drive's as any file it does not know.
+        if let Ok(tree) = &tree {
+            landed.extend(self.placed_lines().into_iter().filter_map(|(step, ino, base)| {
+                let (dir, name) = looked_at(tree, step.key())?;
+                let is_it = dir.lstat(&name).is_ok_and(|st| st.kind == Kind::File && st.ino == ino && ino != 0);
+                is_it.then_some((step, base))
+            }));
+        }
         let _held = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
         if !landed.is_empty() {
             return self.keep_only(landed).map(|()| out);
@@ -400,25 +475,21 @@ impl Journal {
 /// The one line of a step that happened.
 fn landed_line(id: u64, intent: Intent, base: &str) -> Line {
     Line {
-        id,
         intent: Some(intent),
         done: true,
         landed: true,
         base: base.to_string(),
-        saved: false,
+        ..Line::of(id)
     }
 }
 
-fn read_lines(path: &Path) -> Vec<Line> {
-    let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
-    };
+/// The journal's lines, one at a time: a first pass over a big folder writes two for every file.
+fn read_lines(path: &Path) -> impl Iterator<Item = Line> {
     // A line cut off by the crash is no step: it never began on disk.
-    BufReader::new(file)
-        .lines()
-        .map_while(Result::ok)
+    fs::File::open(path)
+        .into_iter()
+        .flat_map(|file| BufReader::new(file).lines().map_while(Result::ok))
         .filter_map(|line| serde_json::from_str(&line).ok())
-        .collect()
 }
 
 /// The folder of a name recovery LOOKS at, removes or moves OUT of its folder - a half download's temp files, the file a
