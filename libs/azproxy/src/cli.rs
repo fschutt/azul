@@ -2692,7 +2692,7 @@ fn wait_preview_loaded(parsed: &Parsed, env: &Env, host: &str, want_open: usize)
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
-        let Ok((listing, _)) = site_listing(parsed, env, None) else { continue };
+        let Ok((listing, _, _)) = site_listing(parsed, env, None) else { continue };
         let mut answered = 0usize;
         let mut ready = 0usize;
         for proxy in &listing.proxies {
