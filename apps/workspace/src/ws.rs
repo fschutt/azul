@@ -24,7 +24,7 @@ use azworkspace_core::{
     dns_records::Expected,
     domain_connect::{Discovery, Route, UrlSigner},
     limits::Limits,
-    ssh::{HostKey, OpenSsh, SshTransport},
+    ssh::{HostKey, SshTransport},
     ssh_keys::KeyRef,
     stalwart_approved::Approved,
     stalwart_ssh::{Reach, TcpReach},
@@ -104,7 +104,7 @@ impl Services {
     /// read nothing any more, and the next sign-in makes new ones.
     fn real_behind(gate: KeyringGate) -> Services {
         // a phone has no `ssh-keyscan`: it reads a host key with the pure-Rust client
-        let ssh: Arc<dyn SshTransport> = if cfg!(any(target_os = "android", target_os = "ios")) { Arc::new(StoreSsh::scanner()) } else { Arc::new(OpenSsh::default()) };
+        let ssh: Arc<dyn SshTransport> = if cfg!(any(target_os = "android", target_os = "ios")) { Arc::new(StoreSsh::scanner()) } else { Arc::new(crate::ws_keyssh::KeySsh::new(None)) };
         let http: Arc<dyn Transport> = Arc::new(azul_storage_azul::azul_transport::AzulTransport::foreign("AzWorkspace"));
         // each belongs to the session that runs now: after a sign-out it reads nothing, also when somebody has signed in again
         let keyring = gate.for_this_session(Arc::new(azlin_keyring(&gate, Asking::User).opening_for("a workspace action")));

@@ -473,6 +473,8 @@ fn server_defaults(ws: &mut Ws) {
 /// Opens the form that adds a server, with the port and the user of most servers in it.
 pub(crate) fn open_server_form(ws: &mut Ws) {
     server_defaults(ws);
+    ws.mesh_ui.found = None;
+    ws.mesh_ui.taken_name = None;
     ws.notice = None;
     ws.sheet = Sheet::AddServer;
 }

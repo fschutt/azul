@@ -6,6 +6,11 @@ use azworkspace_core::{mesh::UpdateState, networks_sample::sample_world};
 use super::*;
 use crate::{screen::Stage, ws_backends::Backends};
 
+/// A machine whose id is its name, as the sample has them.
+fn named(id: &str) -> crate::ws_mesh::Named {
+    crate::ws_mesh::Named { id: id.to_string(), name: id.to_string() }
+}
+
 /// The sample with a network of runners, and the person who owns it.
 fn world() -> (Workspace, Stage) {
     (sample_world().0, Stage::new("anna@example.org"))
@@ -30,7 +35,7 @@ fn join(id: &str, name: &str, at: u64) -> JoinRequest {
 
 /// An answer of a worker to a look, made by hand.
 fn found(requests: Vec<JoinRequest>, at: u64) -> Answer {
-    Answer { what: What::Look, result: Ok(()), question: None, machines: Ok(Machines::default()), requests: Ok(requests), at }
+    Answer { what: What::Look, result: Ok(()), question: None, found: None, machines: Ok(Machines::default()), requests: Ok(requests), at }
 }
 
 /// What a look at the stand-in mesh of the stage finds, as the answer of a worker at the time of the stage.
@@ -40,6 +45,7 @@ fn look_of(stage: &Stage) -> Answer {
         what: What::Look,
         result: Ok(()),
         question: None,
+        found: None,
         machines: backend.machines().map_err(|e| e.words()),
         requests: backend.requests(Stage::NOW).map_err(|e| e.words()),
         at: Stage::NOW,
@@ -265,7 +271,7 @@ fn the_sheet_of_a_request_that_still_waits_stays_open() {
     let sheet = MeshSheet::Request { id: "req-1".to_string() };
     let cmds = apply(&mut st, &model, &stage.facts(), Some(&sheet), look_of(&stage));
     assert!(!shape(&cmds).contains(&"close"));
-    let remove = MeshSheet::Remove { name: "old-nuc".to_string(), kind: MachineKind::Ssh };
+    let remove = MeshSheet::Remove { machine: named("old-nuc"), kind: MachineKind::Ssh };
     let cmds = apply(&mut st, &model, &stage.facts(), Some(&remove), look_of(&stage));
     assert!(!shape(&cmds).contains(&"close"), "the question before a machine leaves is not about a request");
 }
@@ -323,7 +329,7 @@ fn a_computer_that_is_not_the_founders_passes_the_request_on_and_cannot_accept()
 fn a_machine_is_brought_up_to_date_and_taken_out_after_a_question() {
     let (mut model, stage) = world();
     let (mut st, _told) = after_a_look(&model, &stage);
-    let cmds = press(&mut st, &mut model, &stage, MeshAct::Update("old-nuc".to_string()));
+    let cmds = press(&mut st, &mut model, &stage, MeshAct::Update(named("old-nuc")));
     assert_eq!(shape(&cmds), ["quiet", "job"]);
     let (_busy, job) = job_of(cmds).expect("a job");
     let answer = run(job);
@@ -333,10 +339,10 @@ fn a_machine_is_brought_up_to_date_and_taken_out_after_a_question() {
     let nuc = st.machines.iter().find(|m| m.name == "old-nuc").expect("the machine");
     assert_eq!(nuc.update, UpdateState::Current);
     assert_ne!(nuc.state, MachineState::Silent(8));
-    let cmds = press(&mut st, &mut model, &stage, MeshAct::AskRemove("old-nuc".to_string(), MachineKind::Ssh));
+    let cmds = press(&mut st, &mut model, &stage, MeshAct::AskRemove(named("old-nuc"), MachineKind::Ssh));
     assert_eq!(shape(&cmds), ["quiet", "open"]);
-    assert!(matches!(cmds.last(), Some(Cmd::Open(MeshSheet::Remove { name, kind: MachineKind::Ssh })) if name == "old-nuc"));
-    let cmds = press(&mut st, &mut model, &stage, MeshAct::Remove("old-nuc".to_string(), MachineKind::Ssh));
+    assert!(matches!(cmds.last(), Some(Cmd::Open(MeshSheet::Remove { machine, kind: MachineKind::Ssh })) if machine.id == "old-nuc"));
+    let cmds = press(&mut st, &mut model, &stage, MeshAct::Remove(named("old-nuc"), MachineKind::Ssh));
     assert_eq!(shape(&cmds), ["quiet", "close", "job"], "the question closes before the call goes out");
     let (_busy, job) = job_of(cmds).expect("a job");
     let answer = run(job);
@@ -350,7 +356,7 @@ fn a_machine_is_brought_up_to_date_and_taken_out_after_a_question() {
 fn a_host_key_that_nobody_confirmed_is_asked_about_and_the_update_goes_on_with_it() {
     let (mut model, stage) = world();
     let (mut st, _told) = after_a_look(&model, &stage);
-    let question = MeshSheet::HostKey { name: "box1".to_string(), host: "192.0.2.55".to_string(), fingerprint: "SHA256:abc".to_string() };
+    let question = MeshSheet::HostKey { machine: named("box1"), host: "192.0.2.55".to_string(), fingerprint: "SHA256:abc".to_string(), update: true };
     let answer = Answer {
         what: What::Updated("box1".to_string()),
         result: Err(MeshError::HostKey { host: "192.0.2.55".to_string(), fingerprint: "SHA256:abc".to_string() }.words()),
@@ -360,10 +366,10 @@ fn a_host_key_that_nobody_confirmed_is_asked_about_and_the_update_goes_on_with_i
     let cmds = apply(&mut st, &model, &stage.facts(), None, answer);
     assert_eq!(said(&cmds).map(|w| w.key.as_str()), Some("azworkspace-mesh-host-key-new"));
     assert!(matches!(cmds.last(), Some(Cmd::Open(sheet)) if *sheet == question));
-    let cmds = press(&mut st, &mut model, &stage, MeshAct::UpdateTrusted("box1".to_string(), "SHA256:abc".to_string()));
+    let cmds = press(&mut st, &mut model, &stage, MeshAct::UpdateTrusted(named("box1"), "SHA256:abc".to_string()));
     assert_eq!(shape(&cmds), ["quiet", "close", "job"]);
     let (_busy, job) = job_of(cmds).expect("a job");
-    assert!(matches!(&job.call, Call::Update { name, host_key: Some(key) } if name == "box1" && key == "SHA256:abc"));
+    assert!(matches!(&job.call, Call::Update { machine, host_key: Some(key) } if machine.id == "box1" && key == "SHA256:abc"));
 }
 
 #[test]
@@ -382,7 +388,7 @@ fn machines_that_cannot_be_read_are_said_and_the_others_are_shown() {
 fn a_machine_that_is_not_there_is_said_in_words() {
     let (mut model, stage) = world();
     let mut st = MeshUi::default();
-    let (_busy, job) = job_of(press(&mut st, &mut model, &stage, MeshAct::Remove("no-such-machine".to_string(), MachineKind::Ssh))).expect("a job");
+    let (_busy, job) = job_of(press(&mut st, &mut model, &stage, MeshAct::Remove(named("no-such-machine"), MachineKind::Ssh))).expect("a job");
     let cmds = apply(&mut st, &model, &stage.facts(), None, run(job));
     assert_eq!(said(&cmds).map(|w| w.key.as_str()), Some("azworkspace-mesh-no-machine"));
 }
@@ -396,10 +402,10 @@ fn a_person_who_may_not_change_the_runners_answers_no_request() {
         MeshAct::Accept("req-1".to_string()),
         MeshAct::Refuse("req-1".to_string()),
         MeshAct::Ask("req-1".to_string()),
-        MeshAct::Update("box1".to_string()),
-        MeshAct::UpdateTrusted("box1".to_string(), "SHA256:abc".to_string()),
-        MeshAct::AskRemove("box1".to_string(), MachineKind::Ssh),
-        MeshAct::Remove("box1".to_string(), MachineKind::Ssh),
+        MeshAct::Update(named("box1")),
+        MeshAct::UpdateTrusted(named("box1"), "SHA256:abc".to_string()),
+        MeshAct::AskRemove(named("box1"), MachineKind::Ssh),
+        MeshAct::Remove(named("box1"), MachineKind::Ssh),
     ] {
         let cmds = press(&mut st, &mut model, &stage, act.clone());
         assert_eq!(shape(&cmds), ["notice"], "{act:?}");
@@ -450,6 +456,6 @@ fn the_lines_name_a_request_that_waits_and_a_machine_that_does_not_answer() {
 #[test]
 fn the_sheets_have_names_for_the_state_op() {
     assert_eq!(name(&MeshSheet::Request { id: "r".into() }), "mesh-request");
-    assert_eq!(name(&MeshSheet::Remove { name: "m".into(), kind: MachineKind::Ssh }), "mesh-remove");
-    assert_eq!(name(&MeshSheet::HostKey { name: "m".into(), host: "h".into(), fingerprint: "f".into() }), "mesh-host-key");
+    assert_eq!(name(&MeshSheet::Remove { machine: named("m"), kind: MachineKind::Ssh }), "mesh-remove");
+    assert_eq!(name(&MeshSheet::HostKey { machine: named("m"), host: "h".into(), fingerprint: "f".into(), update: true }), "mesh-host-key");
 }

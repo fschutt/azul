@@ -40,9 +40,9 @@ fn carry_answered(ws: &mut Ws, asked: Out, out: &mut Vec<Effect>) {
         Out::Job { job, .. } => out.push(Effect::Job(Box::new(WsJob::Fleet(Box::new(job))))),
         Out::PickFolder => out.push(Effect::PickFolder),
         Out::OpenApps => open_view(ws, View::Apps),
-        Out::Machine(name) => {
+        Out::Machine(machine) => {
             let before = ws.running;
-            crate::ws_host_mesh::reduce(ws, MeshAct::Update(name), out);
+            crate::ws_host_mesh::reduce(ws, MeshAct::Update(machine), out);
             // an answer's own work is counted by the one that handles it
             ws.running = before;
         }

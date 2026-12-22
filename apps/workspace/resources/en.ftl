@@ -436,8 +436,8 @@ azworkspace-record-flags = This record has a mark ({ $flags }) that this app doe
 azworkspace-rule-reason = Say why a weaker exchange is allowed for this server.
 azworkspace-rule-name = { $name } is not the name of a key exchange.
 azworkspace-ssh-weaker-kex-used = { $host } was reached with the weaker key exchange { $kex }, allowed by { $set_by }: { $reason }
-azworkspace-ssh-kex-refused = { $host } offers no key exchange that resists quantum computers. It offers: { $offer }. The connection was refused. You can allow a weaker one for this server on purpose.
-azworkspace-ssh-local-no-pq-kex = The ssh program on this computer knows no key exchange that resists quantum computers. Update it, or allow a weaker exchange on purpose.
+azworkspace-ssh-kex-refused = { $host } offers no key exchange that resists quantum computers. It offers: { $offer }. Nothing was sent. Update OpenSSH on the server to version 9.0 or later.
+azworkspace-ssh-local-no-pq-kex = The ssh program on this computer knows no key exchange that resists quantum computers. Update OpenSSH to version 9.0 or later.
 azworkspace-check-kex-strong = The connection to the server uses { $kex }, which resists quantum computers.
 azworkspace-check-kex-weak = The connection to the server uses { $kex }, which does not resist quantum computers. A rule you made allows it.
 
@@ -691,6 +691,10 @@ azworkspace-server-add = Add a server
 azworkspace-server-add-title = Add a server
 azworkspace-server-name = Name
 azworkspace-server-name-placeholder = My mail server
+azworkspace-server-find = Find in this network
+azworkspace-server-find-none = No server answered. A server answers when azci runs on it and its firewall lets UDP port 47317 through.
+azworkspace-server-find-take = Use
+azworkspace-busy-server-find = Looking in this network
 azworkspace-server-host = Its address
 azworkspace-server-host-placeholder = 203.0.113.10
 azworkspace-server-user = User name
@@ -3651,6 +3655,10 @@ azworkspace-mesh-accept = Accept
 azworkspace-mesh-refuse = Refuse
 azworkspace-mesh-ask = Ask the founder
 azworkspace-mesh-asked = Asked
+azworkspace-mesh-asked-ago = { $minutes ->
+    [0] Asked just now
+   *[other] Asked { $minutes } min ago
+}
 azworkspace-mesh-founder-only = Only the founder of the mesh may accept. The request can be passed on.
 azworkspace-mesh-machines-title = Machines
 azworkspace-mesh-machines-none = No machines in the mesh yet.
@@ -3668,9 +3676,18 @@ azworkspace-mesh-state-running = { $jobs ->
     [one] Runs one job
    *[other] Runs { $jobs } jobs
 }
-azworkspace-mesh-state-silent = Does not answer for { $minutes } minutes
-azworkspace-mesh-state-unasked = Over SSH
+azworkspace-mesh-state-silent = { $minutes ->
+    [0] Does not answer
+    [one] Does not answer for 1 minute
+   *[other] Does not answer for { $minutes } minutes
+}
+azworkspace-mesh-state-unasked = Not asked yet
+azworkspace-mesh-state-unconfirmed = Host key not confirmed
+azworkspace-mesh-asked-no-azci = azci does not run there
+azworkspace-mesh-trust = Confirm the host key
+azworkspace-mesh-trust-go = It is the same
 azworkspace-mesh-update-current = Up to date
+azworkspace-mesh-update-other = Another build than the release { $version }
 azworkspace-mesh-update-available = Update to { $version } available
 azworkspace-mesh-update-running = Updating
 azworkspace-mesh-update-failed = The last update failed
@@ -3680,6 +3697,7 @@ azworkspace-mesh-done-refused = { $name } was refused
 azworkspace-mesh-done-asked = The founder was asked about { $name }.
 azworkspace-mesh-done-updated = { $name } was brought to the newest program.
 azworkspace-mesh-done-removed = { $name } was taken out of the runners.
+azworkspace-mesh-done-trusted = The host key of { $name } is confirmed.
 azworkspace-mesh-line-request = A runner wants to join. The Runners page has the request.
 azworkspace-mesh-line-silent = A runner has not answered for { $minutes } minutes.
 azworkspace-mesh-notify-setting = Notify when a runner wants to join
@@ -4425,6 +4443,7 @@ azworkspace-fleet-all-current = Up to date
 azworkspace-fleet-outdated = Out of date
 azworkspace-fleet-count = { $count } of { $all } out of date
 azworkspace-fleet-unknown = Version not known
+azworkspace-fleet-other = Another build than the release
 azworkspace-fleet-stopped-service = A service is stopped
 azworkspace-fleet-outdated-tag = { $program }, old
 azworkspace-fleet-stopped-tag = { $program }, stopped

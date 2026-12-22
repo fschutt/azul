@@ -15,7 +15,7 @@ fn the_sample_has_three_machines_one_request_and_one_machine_on_the_network() {
     assert_eq!(requests.len(), 1);
     assert_eq!((requests[0].name.as_str(), requests[0].code.as_str(), requests[0].expires_at), ("studio-laptop", "481 927", NOW + 300));
     let found = mesh.discover(3).expect("found");
-    assert_eq!((found.len(), found[0].addable), (1, true));
+    assert_eq!((found.len(), found[0].ssh_port), (1, 22));
 }
 
 #[test]

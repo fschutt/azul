@@ -22,6 +22,11 @@ use crate::{
     ws_mesh_ui::{state_words, update_words, version_tag},
 };
 
+/// A machine whose id is its name, as the sample has them.
+fn named(id: &str) -> crate::ws_mesh::Named {
+    crate::ws_mesh::Named { id: id.to_string(), name: id.to_string() }
+}
+
 fn act(a: MeshAct) -> Act {
     ws_mesh_ui::act(a)
 }
@@ -234,7 +239,7 @@ fn a_person_who_may_not_change_the_runners_sees_the_buttons_dim_not_missing() {
 fn the_question_before_a_machine_leaves_names_it() {
     let _words = crate::l10n::in_english();
     let ws = looked();
-    let (title, dom) = sheet(&ws, &app(), &MeshSheet::Remove { name: "old-nuc".to_string(), kind: MachineKind::Ssh });
+    let (title, dom) = sheet(&ws, &app(), &MeshSheet::Remove { machine: named("old-nuc"), kind: MachineKind::Ssh });
     assert_eq!(title, "azworkspace-mesh-sheet-remove");
     assert_ids(&dom, &["workspace-mesh-remove-go", "workspace-sheet-cancel"], &[]);
     assert!(said_on(&dom).contains("old-nuc"));
@@ -245,7 +250,7 @@ fn the_question_about_a_host_key_shows_the_whole_fingerprint() {
     let _words = crate::l10n::in_english();
     let ws = looked();
     let print = "SHA256:HIZtEQv3FVtQqcVb6wfrN+Z6jPBZCB3ypH9AcjZ0KtU";
-    let (title, dom) = sheet(&ws, &app(), &MeshSheet::HostKey { name: "box1".to_string(), host: "192.0.2.55".to_string(), fingerprint: print.to_string() });
+    let (title, dom) = sheet(&ws, &app(), &MeshSheet::HostKey { machine: named("box1"), host: "192.0.2.55".to_string(), fingerprint: print.to_string(), update: true });
     assert_eq!(title, "azworkspace-mesh-sheet-host-key");
     assert_ids(&dom, &["workspace-mesh-host-key", "workspace-mesh-host-key-go", "workspace-sheet-cancel"], &[]);
     assert!(said_on(&dom).contains(print) && said_on(&dom).contains("192.0.2.55"));

@@ -7,7 +7,7 @@ use azworkspace_core::{
     checks::Level,
     groups::day_of,
     limits::Limits,
-    mesh::{JoinRequest, MachineKind, MachineState, UpdateState},
+    mesh::{JoinRequest, Machine, MachineKind, MachineState, UpdateState},
     mesh_fake::FakeMesh,
     networks_sample::{sample_world, SAMPLE_SECONDS},
 };
@@ -21,6 +21,11 @@ use crate::{
     ws_lines::Place,
     ws_mesh::{name, LOOK_EVERY_SECS},
 };
+
+/// A machine whose id is its name, as the sample has them.
+fn named(id: &str) -> crate::ws_mesh::Named {
+    crate::ws_mesh::Named { id: id.to_string(), name: id.to_string() }
+}
 
 /// The sample with a mesh of runners and the stand-in mesh of the sample: three machines and one request to join.
 fn window() -> Ws {
@@ -57,6 +62,32 @@ fn request(id: &str, name: &str, now: u64) -> JoinRequest {
 
 fn now() -> u64 {
     azul_appkit::update::unix_now()
+}
+
+#[test]
+fn a_server_of_the_house_fills_the_form_and_the_name_of_the_person_stays() {
+    let mut ws = window();
+    press(&mut ws, Act::AddServerSheet);
+    assert_eq!(ws.mesh_ui.found, None, "nobody looked yet");
+    press(&mut ws, mesh(MeshAct::Take(0)));
+    assert_eq!(ws.drafts.server_host, "", "nothing to take");
+    press(&mut ws, mesh(MeshAct::Find));
+    let list = ws.mesh_ui.found.clone().expect("somebody looked");
+    assert_eq!((list.len(), list[0].name.as_str()), (1, "linux-box"));
+    assert_eq!(ws.sheet, Sheet::AddServer, "the form stays open");
+    press(&mut ws, mesh(MeshAct::Take(7)));
+    assert_eq!(ws.drafts.server_host, "");
+    press(&mut ws, mesh(MeshAct::Take(0)));
+    assert_eq!((ws.drafts.server_name.as_str(), ws.drafts.server_host.as_str(), ws.drafts.server_port.as_str()), ("linux-box", "192.0.2.88", "22"));
+    // the second one takes the place of the first, with its name
+    ws.mesh_ui.found.as_mut().unwrap().push(azworkspace_core::mesh::Found { name: "nuc".to_string(), address: "192.0.2.99".to_string(), program: "azci 0.2.0".to_string(), ssh_port: 2222 });
+    press(&mut ws, mesh(MeshAct::Take(1)));
+    assert_eq!((ws.drafts.server_name.as_str(), ws.drafts.server_host.as_str(), ws.drafts.server_port.as_str()), ("nuc", "192.0.2.99", "2222"));
+    ws.drafts.server_name = "Office".to_string();
+    press(&mut ws, mesh(MeshAct::Take(0)));
+    assert_eq!(ws.drafts.server_name, "Office");
+    press(&mut ws, Act::AddServerSheet);
+    assert_eq!(ws.mesh_ui.found, None, "a form that opens again shows no old answers");
 }
 
 #[test]
@@ -152,14 +183,14 @@ fn a_computer_that_is_not_the_founders_passes_the_request_on_and_cannot_accept()
 fn a_machine_is_brought_up_to_date_and_taken_out_after_a_question() {
     let mut ws = window();
     press(&mut ws, mesh(MeshAct::Look));
-    press(&mut ws, mesh(MeshAct::Update("old-nuc".to_string())));
+    press(&mut ws, mesh(MeshAct::Update(named("old-nuc"))));
     assert_eq!(notice_key(&ws), Some("azworkspace-mesh-done-updated"));
     let nuc = ws.mesh_ui.machines.iter().find(|m| m.name == "old-nuc").expect("the machine");
     assert_eq!(nuc.update, UpdateState::Current);
     assert_ne!(nuc.state, MachineState::Silent(8));
-    press(&mut ws, mesh(MeshAct::AskRemove("old-nuc".to_string(), MachineKind::Ssh)));
-    assert_eq!(ws.sheet, Sheet::Mesh(MeshSheet::Remove { name: "old-nuc".to_string(), kind: MachineKind::Ssh }));
-    press(&mut ws, mesh(MeshAct::Remove("old-nuc".to_string(), MachineKind::Ssh)));
+    press(&mut ws, mesh(MeshAct::AskRemove(named("old-nuc"), MachineKind::Ssh)));
+    assert_eq!(ws.sheet, Sheet::Mesh(MeshSheet::Remove { machine: named("old-nuc"), kind: MachineKind::Ssh }));
+    press(&mut ws, mesh(MeshAct::Remove(named("old-nuc"), MachineKind::Ssh)));
     assert_eq!(ws.sheet, Sheet::None);
     assert_eq!(notice_key(&ws), Some("azworkspace-mesh-done-removed"));
     assert!(!ws.mesh_ui.machines.iter().any(|m| m.name == "old-nuc"));
@@ -168,7 +199,7 @@ fn a_machine_is_brought_up_to_date_and_taken_out_after_a_question() {
 #[test]
 fn a_machine_that_is_not_there_is_said_in_words() {
     let mut ws = window();
-    press(&mut ws, mesh(MeshAct::Remove("no-such-machine".to_string(), MachineKind::Ssh)));
+    press(&mut ws, mesh(MeshAct::Remove(named("no-such-machine"), MachineKind::Ssh)));
     assert_eq!(notice_key(&ws), Some("azworkspace-mesh-no-machine"));
 }
 
@@ -181,9 +212,9 @@ fn a_person_who_may_not_change_the_runners_answers_no_request() {
         MeshAct::Accept("req-1".to_string()),
         MeshAct::Refuse("req-1".to_string()),
         MeshAct::Ask("req-1".to_string()),
-        MeshAct::Update("box1".to_string()),
-        MeshAct::AskRemove("box1".to_string(), MachineKind::Ssh),
-        MeshAct::Remove("box1".to_string(), MachineKind::Ssh),
+        MeshAct::Update(named("box1")),
+        MeshAct::AskRemove(named("box1"), MachineKind::Ssh),
+        MeshAct::Remove(named("box1"), MachineKind::Ssh),
     ] {
         ws.notice = None;
         let effects = reduce_act(&mut ws, mesh(act.clone()));
@@ -290,8 +321,8 @@ fn a_mesh_that_is_not_connected_says_so_and_shows_no_invented_machine() {
 #[test]
 fn the_sheets_have_names_for_the_state_op() {
     assert_eq!(name(&MeshSheet::Request { id: "r".into() }), "mesh-request");
-    assert_eq!(name(&MeshSheet::Remove { name: "m".into(), kind: MachineKind::Ssh }), "mesh-remove");
-    assert_eq!(name(&MeshSheet::HostKey { name: "m".into(), host: "h".into(), fingerprint: "f".into() }), "mesh-host-key");
+    assert_eq!(name(&MeshSheet::Remove { machine: named("m"), kind: MachineKind::Ssh }), "mesh-remove");
+    assert_eq!(name(&MeshSheet::HostKey { machine: named("m"), host: "h".into(), fingerprint: "f".into(), update: true }), "mesh-host-key");
 }
 
 #[test]
@@ -301,4 +332,20 @@ fn a_close_leaves_the_sheet() {
     press(&mut ws, mesh(MeshAct::OpenRequest("req-1".to_string())));
     press(&mut ws, mesh(MeshAct::Close));
     assert_eq!(ws.sheet, Sheet::None);
+}
+
+#[test]
+fn the_host_key_of_a_machine_of_the_command_line_is_confirmed_without_an_update() {
+    let mut ws = window();
+    press(&mut ws, mesh(MeshAct::Look));
+    let id = ws.mesh_ui.machines[0].id.clone();
+    let unconfirmed = FakeMesh::new().with_machine(Machine { state: MachineState::Unconfirmed, ..ws.mesh_ui.machines[0].clone() });
+    ws.services.backends.mesh = std::sync::Arc::new(unconfirmed);
+    press(&mut ws, mesh(MeshAct::AskTrust(named(&id))));
+    let Sheet::Mesh(MeshSheet::HostKey { machine, fingerprint, update, .. }) = ws.sheet.clone() else { panic!("the question: {:?}", ws.sheet) };
+    assert!(!update && machine.id == id && fingerprint.starts_with("SHA256:"));
+    press(&mut ws, mesh(MeshAct::Trust(machine, fingerprint)));
+    assert_eq!(ws.sheet, Sheet::None);
+    assert_eq!(ws.mesh_ui.machines[0].state, MachineState::Idle, "it was asked at once");
+    assert_eq!(ws.notice.as_ref().map(|w| w.key.as_str()), Some("azworkspace-mesh-done-trusted"));
 }

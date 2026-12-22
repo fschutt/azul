@@ -36,8 +36,24 @@ pub(crate) fn lines(ws: &Ws) -> Vec<Line> {
     ws_mesh::lines(&ws.mesh_ui)
 }
 
+/// Puts a server that answered on the local network into the form that adds one. The name of the person stays when there is one.
+fn take_found(ws: &mut Ws, index: usize) {
+    let Some(found) = ws.mesh_ui.found.as_ref().and_then(|list| list.get(index)).cloned() else { return };
+    let typed = ws.drafts.server_name.trim();
+    if typed.is_empty() || ws.mesh_ui.taken_name.as_deref() == Some(typed) {
+        ws.mesh_ui.taken_name = Some(found.name.clone());
+        ws.drafts.server_name = found.name;
+    }
+    ws.drafts.server_host = found.address;
+    ws.drafts.server_port = found.ssh_port.to_string();
+}
+
 /// What the buttons of the mesh do.
 pub(crate) fn reduce(ws: &mut Ws, act: MeshAct, out: &mut Vec<Effect>) {
+    if let MeshAct::Take(index) = act {
+        take_found(ws, index);
+        return;
+    }
     let pre = Pre::of(ws);
     let shown = ws.view() == View::Runners;
     let cmds = {

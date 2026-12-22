@@ -17,7 +17,7 @@ fn request(id: &str, name: &str, code: &str, expires_at: u64) -> JoinRequest {
 }
 
 fn machine(name: &str) -> Machine {
-    Machine { kind: MachineKind::Ssh, name: name.to_string(), login: "root@192.0.2.55".to_string(), os: "Linux".to_string(), arch: "x86-64".to_string(), version: None, update: UpdateState::Unknown, state: MachineState::Idle }
+    Machine { kind: MachineKind::Ssh, id: name.to_string(), name: name.to_string(), login: "root@192.0.2.55".to_string(), os: "Linux".to_string(), arch: "x86-64".to_string(), version: None, update: UpdateState::Unknown, state: MachineState::Idle }
 }
 
 // ---- text of a machine that is not ours ----
@@ -44,7 +44,7 @@ fn text_of_a_machine_is_cut_and_says_so() {
     let cut = clean_text(&long, 10);
     assert_eq!(cut.chars().count(), 10);
     assert!(cut.ends_with('…'));
-    assert_eq!(clean_text(&"é".repeat(41), NAME_CHARS).chars().count(), NAME_CHARS);
+    assert_eq!(clean_text(&"é".repeat(NAME_CHARS + 1), NAME_CHARS).chars().count(), NAME_CHARS);
     assert_eq!(clean_text("exactly ten", 11), "exactly ten");
 }
 

@@ -436,8 +436,8 @@ azworkspace-record-flags = Dieser Eintrag hat eine Markierung ({ $flags }), die 
 azworkspace-rule-reason = Den Grund nennen, warum für diesen Server ein schwächerer Austausch erlaubt ist.
 azworkspace-rule-name = { $name } ist nicht der Name eines Schlüsselaustauschs.
 azworkspace-ssh-weaker-kex-used = { $host } wurde mit dem schwächeren Schlüsselaustausch { $kex } erreicht, erlaubt von { $set_by }: { $reason }
-azworkspace-ssh-kex-refused = { $host } bietet keinen post-quanten-sicheren Schlüsselaustausch an (angeboten: { $offer }). Verbindung abgelehnt. Für diesen Server lässt sich explizit ein älterer erlauben.
-azworkspace-ssh-local-no-pq-kex = Die lokale ssh-Version unterstützt keinen post-quanten-sicheren Schlüsselaustausch. ssh aktualisieren oder explizit einen älteren Algorithmus erlauben.
+azworkspace-ssh-kex-refused = { $host } bietet keinen post-quanten-sicheren Schlüsselaustausch an (angeboten: { $offer }). Es wurde nichts gesendet. Aktualisieren Sie OpenSSH auf dem Server auf Version 9.0 oder neuer.
+azworkspace-ssh-local-no-pq-kex = Das ssh-Programm auf diesem Computer kennt keinen post-quanten-sicheren Schlüsselaustausch. Aktualisieren Sie OpenSSH auf Version 9.0 oder neuer.
 azworkspace-check-kex-strong = Die Verbindung zum Server nutzt { $kex }, das Quantencomputern standhält.
 azworkspace-check-kex-weak = Die Verbindung zu diesem Server nutzt { $kex } (nicht post-quanten-sicher) aufgrund einer eigenen Ausnahme.
 
@@ -691,6 +691,10 @@ azworkspace-server-add = Server hinzufügen
 azworkspace-server-add-title = Server hinzufügen
 azworkspace-server-name = Name
 azworkspace-server-name-placeholder = Mein Mailserver
+azworkspace-server-find = In diesem Netzwerk suchen
+azworkspace-server-find-none = Kein Server hat geantwortet. Ein Server antwortet, wenn azci darauf läuft und seine Firewall den UDP-Port 47317 durchlässt.
+azworkspace-server-find-take = Übernehmen
+azworkspace-busy-server-find = Netzwerk wird durchsucht
 azworkspace-server-host = Seine Adresse
 azworkspace-server-host-placeholder = 203.0.113.10
 azworkspace-server-user = Benutzername
@@ -3651,6 +3655,10 @@ azworkspace-mesh-accept = Annehmen
 azworkspace-mesh-refuse = Ablehnen
 azworkspace-mesh-ask = Den Gründer fragen
 azworkspace-mesh-asked = Gefragt
+azworkspace-mesh-asked-ago = { $minutes ->
+    [0] Gerade angefragt
+   *[other] Vor { $minutes } Min. angefragt
+}
 azworkspace-mesh-founder-only = Nur der Gründer des Verbunds darf annehmen. Die Anfrage kann weitergegeben werden.
 azworkspace-mesh-machines-title = Rechner
 azworkspace-mesh-machines-none = Noch keine Rechner im Verbund.
@@ -3668,9 +3676,18 @@ azworkspace-mesh-state-running = { $jobs ->
     [one] Führt einen Auftrag aus
    *[other] Führt { $jobs } Aufträge aus
 }
-azworkspace-mesh-state-silent = Antwortet seit { $minutes } Minuten nicht
-azworkspace-mesh-state-unasked = Über SSH
+azworkspace-mesh-state-silent = { $minutes ->
+    [0] Antwortet nicht
+    [one] Antwortet seit einer Minute nicht
+   *[other] Antwortet seit { $minutes } Minuten nicht
+}
+azworkspace-mesh-state-unasked = Noch nicht gefragt
+azworkspace-mesh-state-unconfirmed = Host-Schlüssel nicht bestätigt
+azworkspace-mesh-asked-no-azci = azci läuft dort nicht
+azworkspace-mesh-trust = Host-Schlüssel bestätigen
+azworkspace-mesh-trust-go = Er ist gleich
 azworkspace-mesh-update-current = Aktuell
+azworkspace-mesh-update-other = Anderer Build als die Version { $version }
 azworkspace-mesh-update-available = Aktualisierung auf { $version } verfügbar
 azworkspace-mesh-update-running = Wird aktualisiert
 azworkspace-mesh-update-failed = Die letzte Aktualisierung ist fehlgeschlagen
@@ -3680,6 +3697,7 @@ azworkspace-mesh-done-refused = { $name } wurde abgelehnt
 azworkspace-mesh-done-asked = Der Gründer wurde zu { $name } gefragt.
 azworkspace-mesh-done-updated = { $name } wurde auf das neueste Programm gebracht.
 azworkspace-mesh-done-removed = { $name } wurde aus den Runnern genommen.
+azworkspace-mesh-done-trusted = Der Host-Schlüssel von { $name } ist bestätigt.
 azworkspace-mesh-line-request = Ein Runner möchte beitreten. Die Seite Runner zeigt die Anfrage.
 azworkspace-mesh-line-silent = Ein Runner antwortet seit { $minutes } Minuten nicht.
 azworkspace-mesh-notify-setting = Benachrichtigen, wenn ein Runner beitreten will
@@ -4425,6 +4443,7 @@ azworkspace-fleet-all-current = Aktuell
 azworkspace-fleet-outdated = Veraltet
 azworkspace-fleet-count = { $count } von { $all } veraltet
 azworkspace-fleet-unknown = Version nicht bekannt
+azworkspace-fleet-other = Anderer Build als die Version
 azworkspace-fleet-stopped-service = Ein Dienst ist angehalten
 azworkspace-fleet-outdated-tag = { $program }, alt
 azworkspace-fleet-stopped-tag = { $program }, angehalten
