@@ -41,6 +41,8 @@ pub struct Shared {
     pub share: Share,
     /// The timer runs.
     ticking: bool,
+    /// When a script was told last who is there (ms).
+    told: u64,
     /// The document that was looked at last by [`follow`].
     followed: String,
     /// Links that are wanted, until their document is open.
@@ -253,6 +255,9 @@ extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallba
         }
     }
     let now = now();
+    // Nobody sits in front of a run without a window: a script reads what it needs, and takes the network away.
+    let script = std::env::var("AZ_BACKEND").is_ok_and(|b| b == "headless");
+    let off = script.then(|| std::env::var("AZWRITER_OFFLINE_FILE").ok()).flatten().is_some_and(|file| PathBuf::from(file).exists());
     let shown = st.doc().map(|d| d.id.clone()).filter(|_| st.screen == Screen::Editor);
     for (id, right) in std::mem::take(&mut st.shared.wants) {
         match st.shared.of_mut(&id) {
@@ -266,6 +271,9 @@ extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallba
             gone.push(id.clone());
             continue;
         };
+        if off != live.live.is_off() {
+            live.live.set_off(off);
+        }
         let looked = live.look(&mut doc.editor, &mut info.callback_info, shown.as_ref() == Some(id), now);
         if looked.changed {
             doc.touch();
@@ -274,12 +282,17 @@ extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallba
             info.callback_info.set_clipboard_content(azul_appkit::secret_clipboard::content_of(&link, false));
             st.shared.share.said = Some("azshare-copied");
             refresh = true;
-            if std::env::var("AZ_BACKEND").is_ok_and(|b| b == "headless") {
-                // Nobody sits in front of such a run: a script reads the link here.
+            if script {
                 println!("AZWRITER_LINK {link}");
             }
         }
         refresh |= looked.people || looked.update != Update::DoNothing;
+        if script && now.saturating_sub(st.shared.told) >= 1_000 {
+            st.shared.told = now;
+            let place = |at: Option<((u32, u32), (u32, u32))>| at.map_or(String::from("-"), |(caret, _)| format!("{}:{}", caret.0, caret.1));
+            let people: Vec<String> = live.people().iter().map(|p| format!("{}@{}", p.name, place(p.caret))).collect();
+            println!("AZWRITER_PEOPLE {now} {:?} me@{} {}", live.says(), place(live.place()), people.join(" "));
+        }
     }
     gone.iter().for_each(|id| closed(st, id));
     if refresh {

@@ -102,6 +102,11 @@ impl Live {
         }
     }
 
+    #[must_use]
+    pub fn is_off(&self) -> bool {
+        self.off
+    }
+
     fn endpoint(&mut self, now: u64) -> Option<IrohEndpoint> {
         if self.off || (self.endpoint.is_none() && now < self.again) {
             return None;

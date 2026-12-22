@@ -198,6 +198,17 @@ impl LiveDoc {
         self.shown.as_ref().map(|s| s.doc.clone())
     }
 
+    /// Where this person said to be, as a block and a byte, and where their selection began.
+    #[must_use]
+    pub fn place(&self) -> Option<(At, At)> {
+        let replica = self.live.together.document()?;
+        let shown = self.shown.as_ref()?;
+        match replica.find(self.live.together.spot()?) {
+            Cursor::Text { caret, anchor, .. } => Some((shown.at(caret), shown.at(anchor))),
+            _ => None,
+        }
+    }
+
     /// The others, as they were told last.
     #[must_use]
     pub fn people(&self) -> &[PersonHere] {
