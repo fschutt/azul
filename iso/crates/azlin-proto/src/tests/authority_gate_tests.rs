@@ -3,7 +3,7 @@
 //! node-writable table is read to alert and to display, and today's exceptions are named findings
 //! that only go down.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use crate::authority::{
     permissions, table, tables_with, Allow, Auth, Basis, Role, Use, Verb, ADVISORY_ALLOWS, TABLES,
