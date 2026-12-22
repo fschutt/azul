@@ -457,13 +457,15 @@ fn a_no_is_right_where_the_text_is_not_all_there_is() {
         (
             "edges between two pixels",
             ".outer { display: block; } .form { display: flex; flex-direction: row; width: 400px; } \
-             .edit { display: flex; flex-grow: 1; flex-shrink: 1; flex-basis: 0px; padding: 0px 4.04px; white-space: nowrap; } \
+             .edit { display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; flex-basis: 0px; \
+             padding: 0px 4.04px; white-space: nowrap; } \
              .beside { flex-grow: 1; flex-shrink: 1; flex-basis: 0px; }",
         ),
         (
             "a basis in the place of a width",
             ".outer { display: flex; flex-direction: row; } .form { display: flex; flex-direction: row; } \
-             .edit { display: flex; width: 300px; flex-basis: 100px; flex-grow: 1; min-width: 0px; white-space: nowrap; } \
+             .edit { display: flex; flex-direction: column; width: 300px; flex-basis: 100px; flex-grow: 1; min-width: 0px; \
+             white-space: nowrap; } \
              .beside { width: 50px; } .side { width: 100px; }",
         ),
         ("a page as wide as its content", "body { width: max-content; } .edit { white-space: nowrap; }"),
