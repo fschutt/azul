@@ -1,0 +1,835 @@
+fix(virtual-fs, wasix): writes to one file at one moment lose nothing
+
+A write took the position of the descriptor before it had its turn, so the
+children of '{ a & b & } > log' wrote over each other. The position is now taken
+and moved within the turn, for reads as well. O_APPEND was a seek to the end and
+then a write; now the host file has O_APPEND itself, and a file in memory finds
+its end within the write. A writev of more than one piece is one write. A seek to
+before the start fails and no longer moves the position.
+
+Fork branch ci-wip/azci-engine-19 at 54da5ae382fb.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after mkdir-has-one-winner.patch.
+
+diff --git a/lib/virtual-fs/src/arc_box_file.rs b/lib/virtual-fs/src/arc_box_file.rs
+index 3de338c..9dfadee 100644
+--- a/lib/virtual-fs/src/arc_box_file.rs
++++ b/lib/virtual-fs/src/arc_box_file.rs
+@@ -115,6 +115,10 @@ impl VirtualFile for ArcBoxFile {
+         let mut inner = self.inner.lock().unwrap();
+         inner.set_mode(mode)
+     }
++    fn set_append(&mut self, on: bool) -> bool {
++        let mut inner = self.inner.lock().unwrap();
++        inner.set_append(on)
++    }
+     fn fs_stats(&self) -> crate::Result<crate::FsStats> {
+         let inner = self.inner.lock().unwrap();
+         inner.fs_stats()
+diff --git a/lib/virtual-fs/src/arc_file.rs b/lib/virtual-fs/src/arc_file.rs
+index fa05b62..32dfa44 100644
+--- a/lib/virtual-fs/src/arc_file.rs
++++ b/lib/virtual-fs/src/arc_file.rs
+@@ -131,6 +131,10 @@ where
+         let mut inner = self.inner.lock().unwrap();
+         inner.set_mode(mode)
+     }
++    fn set_append(&mut self, on: bool) -> bool {
++        let mut inner = self.inner.lock().unwrap();
++        inner.set_append(on)
++    }
+     fn fs_stats(&self) -> crate::Result<crate::FsStats> {
+         let inner = self.inner.lock().unwrap();
+         inner.fs_stats()
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index 4228bfe..a3b497f 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -578,6 +578,8 @@ pub struct File {
+     regular: Option<bool>,
+     /// The result of the last `start_seek` of a regular file, handed out by `poll_complete`.
+     seek_result: Option<io::Result<u64>>,
++    /// Whether the host has the file open with `O_APPEND`.
++    appends: bool,
+ }
+ 
+ impl File {
+@@ -617,6 +619,7 @@ impl File {
+             volume: None,
+             regular: None,
+             seek_result: None,
++            appends: append,
+         }
+     }
+ 
+@@ -729,6 +732,30 @@ impl VirtualFile for File {
+         crate::host_statfs::host_fstatfs(&self.inner_std).map_err(Into::into)
+     }
+ 
++    #[cfg(unix)]
++    fn set_append(&mut self, on: bool) -> bool {
++        use std::os::unix::io::AsRawFd;
++
++        if self.appends != on && self.is_regular() {
++            let fd = self.inner_std.as_raw_fd();
++            // SAFETY: the descriptor is open for as long as `inner_std` lives, and the calls only
++            // read and set its status flags.
++            let set = unsafe {
++                let flags = libc::fcntl(fd, libc::F_GETFL);
++                let wanted = if on {
++                    flags | libc::O_APPEND
++                } else {
++                    flags & !libc::O_APPEND
++                };
++                flags >= 0 && libc::fcntl(fd, libc::F_SETFL, wanted) == 0
++            };
++            if set {
++                self.appends = on;
++            }
++        }
++        self.appends && self.is_regular()
++    }
++
+     fn unlink(&mut self) -> Result<()> {
+         match &self.volume {
+             Some((volume, path)) => fs::remove_file(volume.entry(path)?),
+@@ -1385,6 +1412,39 @@ mod tests {
+         );
+     }
+ 
++    /// Two opens of one file that append in turn: each write goes to the end as it is then.
++    #[cfg(unix)]
++    #[tokio::test]
++    async fn appends_from_two_opens() {
++        use tokio::io::{AsyncSeekExt, AsyncWriteExt};
++
++        let temp = TempDir::new().unwrap();
++        let fs = FileSystem::new(Handle::current(), temp.path()).unwrap();
++        let open = || {
++            fs.new_open_options()
++                .write(true)
++                .create(true)
++                .open(Path::new("log"))
++                .unwrap()
++        };
++        let (mut one, mut two) = (open(), open());
++        assert!(one.set_append(true) && two.set_append(true));
++        for _ in 0..2 {
++            one.write_all(b"one ").await.unwrap();
++            two.write_all(b"two ").await.unwrap();
++        }
++        assert_eq!(two.stream_position().await.unwrap(), 16);
++
++        // Without it a write goes to where the file stands.
++        assert!(!two.set_append(false));
++        two.seek(std::io::SeekFrom::Start(0)).await.unwrap();
++        two.write_all(b"TWO").await.unwrap();
++        assert_eq!(
++            std::fs::read_to_string(temp.path().join("log")).unwrap(),
++            "TWO two one two "
++        );
++    }
++
+     #[tokio::test]
+     async fn test_create_dir() {
+         let temp: TempDir = TempDir::new().unwrap();
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index 33f8d0d..76c8d2a 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -35,17 +35,14 @@ pub mod combine_file;
+ pub mod cow_file;
+ pub mod dual_write_file;
+ pub mod empty_fs;
+-pub mod fs_stats;
+ mod file_key;
++pub mod fs_stats;
+ #[cfg(feature = "host-fs")]
+ pub mod host_fs;
+ #[cfg(feature = "host-fs")]
+ mod host_place;
+ #[cfg(feature = "host-fs")]
+ pub mod host_statfs;
+-#[cfg(all(test, feature = "host-fs"))]
+-#[path = "sync_dir_test.rs"]
+-mod sync_dir_tests;
+ pub mod mem_fs;
+ pub mod mount_fs;
+ pub mod null_file;
+@@ -54,6 +51,9 @@ pub mod random_file;
+ pub mod read_only_fs;
+ pub mod special_file;
+ pub mod subtree_fs;
++#[cfg(all(test, feature = "host-fs"))]
++#[path = "sync_dir_test.rs"]
++mod sync_dir_tests;
+ pub mod tmp_fs;
+ pub mod zero_file;
+ // tty_file -> see wasmer_wasi::tty_file
+@@ -558,6 +558,14 @@ pub trait VirtualFile:
+         Err(FsError::Unsupported)
+     }
+ 
++    /// From now on every write goes to the end of the file (`on`), or to where the file stands.
++    /// Finding the end and writing are one step, as `O_APPEND` has it, so two programs that
++    /// append to one file do not write over each other. Returns whether the writes do that. The
++    /// default says no, and the caller then seeks to the end before it writes.
++    fn set_append(&mut self, _on: bool) -> bool {
++        false
++    }
++
+     /// Remove the file from the filesystem namespace.
+     ///
+     /// Existing open handles may continue to operate after this call.
+diff --git a/lib/virtual-fs/src/mem_fs/file.rs b/lib/virtual-fs/src/mem_fs/file.rs
+index ee9e426..febd082 100644
+--- a/lib/virtual-fs/src/mem_fs/file.rs
++++ b/lib/virtual-fs/src/mem_fs/file.rs
+@@ -223,6 +223,23 @@ impl VirtualFile for FileHandle {
+         }
+     }
+ 
++    fn set_append(&mut self, on: bool) -> bool {
++        self.append_mode = on;
++        let appends = match self.filesystem.inner.read() {
++            Ok(fs) => match fs.storage.get(self.inode) {
++                Some(Node::File(_) | Node::OffloadedFile(_) | Node::ReadOnlyFile(_)) => Some(on),
++                Some(Node::ArcFile(_)) => None,
++                _ => Some(false),
++            },
++            Err(_) => Some(false),
++        };
++        // The file of another file system answers for itself.
++        appends.unwrap_or_else(|| {
++            self.lazy_load_arc_file_mut()
++                .is_ok_and(|file| file.set_append(on))
++        })
++    }
++
+     fn fs_stats(&self) -> Result<crate::FsStats> {
+         let fs = self.filesystem.inner.read().map_err(|_| FsError::Lock)?;
+         Ok(fs.stats())
+diff --git a/lib/virtual-fs/src/trace_fs.rs b/lib/virtual-fs/src/trace_fs.rs
+index d158e7e..6a2769e 100644
+--- a/lib/virtual-fs/src/trace_fs.rs
++++ b/lib/virtual-fs/src/trace_fs.rs
+@@ -184,6 +184,11 @@ impl VirtualFile for TraceFile {
+         self.file.size()
+     }
+ 
++    #[tracing::instrument(level = "trace", skip(self), fields(path=%self.path.display()))]
++    fn set_append(&mut self, on: bool) -> bool {
++        self.file.set_append(on)
++    }
++
+     #[tracing::instrument(level = "trace", skip(self), fields(path=%self.path.display()), err)]
+     fn set_len(&mut self, new_size: u64) -> crate::Result<()> {
+         self.file.set_len(new_size)
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index 25020b8..bc54b91 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -2366,7 +2366,10 @@ impl WasiFs {
+         // Otherwise isatty(0) stays true on a pipe, and bash's `read` takes a here-document for
+         // a terminal, reads ahead and cannot seek back.
+         let replaced_stdio = fd <= __WASI_STDERR_FILENO
+-            && self.get_fd(fd).map(|entry| !entry.is_stdio).unwrap_or(false);
++            && self
++                .get_fd(fd)
++                .map(|entry| !entry.is_stdio)
++                .unwrap_or(false);
+         match fd {
+             _ if replaced_stdio => (),
+             __WASI_STDIN_FILENO => {
+@@ -4141,8 +4144,14 @@ mod tests {
+         fs.dup2_at(__WASI_STDOUT_FILENO, 3).unwrap();
+         let replaced = fs.fdstat(3).unwrap();
+         assert_ne!(replaced.fs_filetype, Filetype::Directory);
+-        assert_eq!(replaced.fs_rights_inheriting, of_folder.fs_rights_inheriting);
+-        assert!(Arc::ptr_eq(&fs.get_dir_inode(3).unwrap().inner, &root.inner));
++        assert_eq!(
++            replaced.fs_rights_inheriting,
++            of_folder.fs_rights_inheriting
++        );
++        assert!(Arc::ptr_eq(
++            &fs.get_dir_inode(3).unwrap().inner,
++            &root.inner
++        ));
+ 
+         let next = fs.fork();
+         next.seat_folders();
+@@ -4156,7 +4165,10 @@ mod tests {
+         next.close_fd(3).unwrap();
+         next.seat_folders();
+         assert_eq!(folders_of(&next), before);
+-        assert_eq!(next.fd_map.read().unwrap().last_fd(), before.last().copied());
++        assert_eq!(
++            next.fd_map.read().unwrap().last_fd(),
++            before.last().copied()
++        );
+ 
+         // a folder itself cannot be closed, and no other directory takes its place
+         next.close_fd(3).unwrap();
+@@ -4169,7 +4181,11 @@ mod tests {
+             Fd::READ,
+             next.create_inode_with_default_stat(
+                 &env.state.inodes,
+-                Kind::Dir { parent: root.downgrade(), path: "/x".into(), entries: Default::default() },
++                Kind::Dir {
++                    parent: root.downgrade(),
++                    path: "/x".into(),
++                    entries: Default::default(),
++                },
+                 false,
+                 "x".into(),
+             ),
+@@ -4232,7 +4248,11 @@ mod tests {
+         };
+ 
+         let fd = open("/tmp/f", Oflags::CREATE, None).unwrap();
+-        fs.get_fd(fd).unwrap().inner.offset.store(2, Ordering::Relaxed);
++        fs.get_fd(fd)
++            .unwrap()
++            .inner
++            .offset
++            .store(2, Ordering::Relaxed);
+         let name = format!("/dev/fd/{fd}");
+         let again = open(&name, Oflags::empty(), None).unwrap();
+         assert!(again != fd && same_file(again, fd));
+@@ -5097,7 +5117,10 @@ mod tests {
+         // fd_readdir takes the names alone.
+         for (folder, name) in [("/", "proc"), ("/proc", "mounts"), ("/proc/self", "exe")] {
+             let listed = wasi_fs.root_fs.list_dir(Path::new(folder)).unwrap();
+-            assert!(listed.iter().any(|e| e.name == name), "{folder}: {listed:?}");
++            assert!(
++                listed.iter().any(|e| e.name == name),
++                "{folder}: {listed:?}"
++            );
+         }
+     }
+ 
+diff --git a/lib/wasix/src/journal/effector/syscalls/fd_write.rs b/lib/wasix/src/journal/effector/syscalls/fd_write.rs
+index ff071f7..4993797 100644
+--- a/lib/wasix/src/journal/effector/syscalls/fd_write.rs
++++ b/lib/wasix/src/journal/effector/syscalls/fd_write.rs
+@@ -59,7 +59,7 @@ impl JournalEffector {
+             fd,
+             fd_entry,
+             FdWriteSource::<'_, M>::Buffer(data),
+-            offset,
++            Some(offset),
+             true,
+             false,
+         )?
+diff --git a/lib/wasix/src/syscalls/wasi/fd_read.rs b/lib/wasix/src/syscalls/wasi/fd_read.rs
+index ff424e8..1160df3 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_read.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_read.rs
+@@ -42,7 +42,6 @@ pub fn fd_read<M: MemorySize>(
+         let state = env.state.clone();
+         wasi_try_ok!(state.fs.get_fd(fd))
+     };
+-    let offset = fd_entry.inner.offset.load(Ordering::Acquire) as usize;
+ 
+     ctx = wasi_try_ok!(maybe_backoff::<M>(ctx)?);
+     if fd == DeviceFile::STDIN {
+@@ -52,16 +51,8 @@ pub fn fd_read<M: MemorySize>(
+     // A signal that ends the wait on a pipe, socket or terminal runs here; the read goes
+     // on with SA_RESTART and ends with EINTR without it.
+     let res = loop {
+-        let res = fd_read_internal::<M>(
+-            &mut ctx,
+-            fd,
+-            fd_entry.clone(),
+-            iovs,
+-            iovs_len,
+-            offset,
+-            nread,
+-            true,
+-        )?;
++        let res =
++            fd_read_internal::<M>(&mut ctx, fd, fd_entry.clone(), iovs, iovs_len, None, nread)?;
+         if res == Err(Errno::Intr) && rerun_after_signals(&mut ctx)? {
+             continue;
+         }
+@@ -115,9 +106,8 @@ pub fn fd_pread<M: MemorySize>(
+             fd_entry.clone(),
+             iovs,
+             iovs_len,
+-            offset as usize,
++            Some(offset),
+             nread,
+-            false,
+         )?;
+         if res == Err(Errno::Intr) && rerun_after_signals(&mut ctx)? {
+             continue;
+@@ -155,6 +145,8 @@ pub(crate) fn fd_read_internal_handler<M: MemorySize>(
+     Ok(ret)
+ }
+ 
++/// Reads from `fd` at `position`. Without one the read starts where the file of the descriptor
++/// stands, and moves it.
+ #[allow(clippy::await_holding_lock)]
+ pub(crate) fn fd_read_internal<M: MemorySize>(
+     ctx: &mut FunctionEnvMut<'_, WasiEnv>,
+@@ -162,9 +154,8 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+     fd_entry: Fd,
+     iovs: WasmPtr<__wasi_iovec_t<M>, M>,
+     iovs_len: M::Offset,
+-    offset: usize,
++    position: Option<u64>,
+     nread: WasmPtr<M::Offset, M>,
+-    should_update_cursor: bool,
+ ) -> WasiResult<usize> {
+     let env = ctx.data();
+     let memory = unsafe { env.memory_view(&ctx) };
+@@ -179,8 +170,9 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+ 
+         let inode = fd_entry.inode;
+         let fd_flags = fd_entry.inner.flags;
++        let cursor = fd_entry.inner.offset;
+ 
+-        let (bytes_read, can_update_cursor) = {
++        {
+             let mut guard = inode.write();
+             match guard.deref_mut() {
+                 Kind::File { handle, .. } => {
+@@ -200,9 +192,12 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                             Ok(a) => a,
+                             Err(_) => return Err(Errno::Fault),
+                         };
++                        // The programs that share the descriptor take turns here: each
++                        // starts where the one before it has stopped.
++                        let offset = position.unwrap_or_else(|| cursor.load(Ordering::Acquire));
+                         if !is_stdio {
+                             handle
+-                                .seek(std::io::SeekFrom::Start(offset as u64))
++                                .seek(std::io::SeekFrom::Start(offset))
+                                 .await
+                                 .map_err(map_io_err)?;
+                         }
+@@ -249,13 +244,15 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                                 break;
+                             }
+                         }
++                        if !is_stdio && position.is_none() {
++                            cursor.store(offset + total_read as u64, Ordering::Release);
++                        }
+                         Ok(total_read)
+                     });
+-                    let read = wasi_try_ok_ok!(res?.map_err(|err| match err {
++                    wasi_try_ok_ok!(res?.map_err(|err| match err {
+                         Errno::Timedout => Errno::Again,
+                         a => a,
+-                    }));
+-                    (read, true)
++                    }))
+                 }
+                 Kind::Socket { socket } => {
+                     let socket = socket.clone();
+@@ -310,10 +307,10 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                         a => a,
+                     });
+                     match res {
+-                        Err(Errno::Connaborted) | Err(Errno::Connreset) => (0, false),
++                        Err(Errno::Connaborted) | Err(Errno::Connreset) => 0,
+                         res => {
+                             let bytes_read = wasi_try_ok_ok!(res);
+-                            (bytes_read, false)
++                            bytes_read
+                         }
+                     }
+                 }
+@@ -363,7 +360,7 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                         a => a,
+                     }));
+ 
+-                    (bytes_read, false)
++                    bytes_read
+                 }
+                 Kind::DuplexPipe { pipe } => {
+                     let mut pipe = pipe.clone();
+@@ -410,7 +407,7 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                         a => a,
+                     }));
+ 
+-                    (bytes_read, false)
++                    bytes_read
+                 }
+                 Kind::Dir { .. } | Kind::Root { .. } => {
+                     // TODO: verify
+@@ -455,7 +452,7 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                     let reader = val.to_ne_bytes();
+                     let iovs_arr = wasi_try_mem_ok_ok!(iovs.slice(&memory, iovs_len));
+                     let ret = wasi_try_ok_ok!(read_bytes(&reader[..], &memory, iovs_arr));
+-                    (ret, false)
++                    ret
+                 }
+                 Kind::Symlink { .. } | Kind::Epoll { .. } => {
+                     return Ok(Err(Errno::Notsup));
+@@ -463,20 +460,16 @@ pub(crate) fn fd_read_internal<M: MemorySize>(
+                 Kind::Buffer { buffer } => {
+                     let memory = unsafe { env.memory_view(ctx) };
+                     let iovs_arr = wasi_try_mem_ok_ok!(iovs.slice(&memory, iovs_len));
+-                    let read = wasi_try_ok_ok!(read_bytes(&buffer[offset..], &memory, iovs_arr));
+-                    (read, true)
++                    let offset = position.unwrap_or_else(|| cursor.load(Ordering::Acquire));
++                    let start = buffer.len().min(offset as usize);
++                    let read = wasi_try_ok_ok!(read_bytes(&buffer[start..], &memory, iovs_arr));
++                    if !is_stdio && position.is_none() {
++                        cursor.store(offset + read as u64, Ordering::Release);
++                    }
++                    read
+                 }
+             }
+-        };
+-
+-        if !is_stdio && should_update_cursor && can_update_cursor {
+-            fd_entry
+-                .inner
+-                .offset
+-                .fetch_add(bytes_read as u64, Ordering::AcqRel);
+         }
+-
+-        bytes_read
+     };
+ 
+     Ok(Ok(bytes_read))
+diff --git a/lib/wasix/src/syscalls/wasi/fd_seek.rs b/lib/wasix/src/syscalls/wasi/fd_seek.rs
+index 07037a9..1404fb0 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_seek.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_seek.rs
+@@ -82,12 +82,20 @@ pub(crate) fn fd_seek_internal(
+             } else if offset < 0 {
+                 let offset = offset.unsigned_abs();
+ 
+-                wasi_try_ok_ok!(
+-                    fd_offset
+-                        .fetch_sub(offset, Ordering::AcqRel)
+-                        .checked_sub(offset)
+-                        .ok_or(Errno::Inval)
+-                )
++                // A seek to before the start fails and leaves the cursor where it is.
++                let mut at = fd_offset.load(Ordering::Acquire);
++                loop {
++                    let to = wasi_try_ok_ok!(at.checked_sub(offset).ok_or(Errno::Inval));
++                    match fd_offset.compare_exchange_weak(
++                        at,
++                        to,
++                        Ordering::AcqRel,
++                        Ordering::Acquire,
++                    ) {
++                        Ok(_) => break to,
++                        Err(now) => at = now,
++                    }
++                }
+             } else {
+                 fd_offset.load(Ordering::Acquire)
+             }
+diff --git a/lib/wasix/src/syscalls/wasi/fd_write.rs b/lib/wasix/src/syscalls/wasi/fd_write.rs
+index a71d235..b70c821 100644
+--- a/lib/wasix/src/syscalls/wasi/fd_write.rs
++++ b/lib/wasix/src/syscalls/wasi/fd_write.rs
+@@ -38,14 +38,13 @@ pub fn fd_write<M: MemorySize>(
+         let state = env.state.clone();
+         wasi_try_ok!(state.fs.get_fd(fd))
+     };
+-    let offset = fd_entry.inner.offset.load(Ordering::Acquire) as usize;
+ 
+     let bytes_written = wasi_try_ok!(fd_write_internal::<M>(
+         &mut ctx,
+         fd,
+         fd_entry,
+         FdWriteSource::Iovs { iovs, iovs_len },
+-        offset as u64,
++        None,
+         true,
+         enable_journal,
+     )?);
+@@ -99,7 +98,7 @@ pub fn fd_pwrite<M: MemorySize>(
+         fd,
+         fd_entry,
+         FdWriteSource::Iovs { iovs, iovs_len },
+-        offset,
++        Some(offset),
+         false,
+         enable_snapshot_capture,
+     )?);
+@@ -137,6 +136,22 @@ const _: () = assert!(MAX_STREAM_COALESCE < 8 * 1024 * 1024);
+ const _: () = assert!(MAX_SOCKET_PAYLOAD < MAX_STREAM_COALESCE);
+ 
+ impl<'a, M: MemorySize> FdWriteSource<'a, M> {
++    /// Whether the bytes lie in more than one place of the guest's memory.
++    fn is_scattered(&self, memory: &MemoryView) -> Result<bool, Errno> {
++        match self {
++            FdWriteSource::Iovs { iovs, iovs_len } => {
++                let iovs = iovs.slice(memory, *iovs_len).map_err(mem_error_to_wasi)?;
++                let iovs = iovs.access().map_err(mem_error_to_wasi)?;
++                Ok(iovs
++                    .iter()
++                    .filter(|iov| iov.buf_len != M::ZERO)
++                    .nth(1)
++                    .is_some())
++            }
++            FdWriteSource::Buffer(_) => Ok(false),
++        }
++    }
++
+     pub(crate) fn coalesce(
+         &self,
+         memory: &MemoryView,
+@@ -239,17 +254,19 @@ impl<'a, M: MemorySize> FdWriteSource<'a, M> {
+     }
+ }
+ 
++/// Writes `data` to `fd` at `position`, or where the file of the descriptor stands without one.
+ #[allow(clippy::await_holding_lock)]
+ pub(crate) fn fd_write_internal<M: MemorySize>(
+     mut ctx: &mut FunctionEnvMut<'_, WasiEnv>,
+     fd: WasiFd,
+     fd_entry: Fd,
+     data: FdWriteSource<'_, M>,
+-    offset: u64,
++    position: Option<u64>,
+     should_update_cursor: bool,
+     should_snapshot: bool,
+ ) -> Result<Result<usize, Errno>, WasiError> {
+-    let mut offset = offset;
++    let cursor = fd_entry.inner.offset.clone();
++    let mut offset = position.unwrap_or_else(|| cursor.load(Ordering::Acquire));
+     let mut env = ctx.data();
+     let state = env.state.clone();
+     let is_stdio = fd_entry.is_stdio;
+@@ -280,23 +297,48 @@ pub(crate) fn fd_write_internal<M: MemorySize>(
+                             },
+                             async {
+                                 let mut handle = handle.write().unwrap();
++                                let append =
++                                    !is_stdio && fd_entry.inner.flags.contains(Fdflags::APPEND);
++                                // Whether the file finds its end itself, in one step with the write.
++                                let mut finds_end = false;
+                                 if !is_stdio {
+-                                    if fd_entry.inner.flags.contains(Fdflags::APPEND) {
+-                                        // `fdflags::append` means we need to seek to the end before writing.
+-                                        // The file knows its end; the size in the inode is of the last stat.
++                                    // The programs that share the descriptor take turns here:
++                                    // each starts where the one before it has stopped.
++                                    if position.is_none() {
++                                        offset = cursor.load(Ordering::Acquire);
++                                    }
++                                    finds_end = handle.set_append(append);
++                                    if append && !finds_end {
+                                         offset = handle.size();
+-                                        fd_entry.inner.offset.store(offset, Ordering::Release);
+                                     }
+-
+-                                    handle
+-                                        .seek(std::io::SeekFrom::Start(offset))
+-                                        .await
+-                                        .map_err(map_io_err)?;
++                                    if !finds_end {
++                                        handle
++                                            .seek(std::io::SeekFrom::Start(offset))
++                                            .await
++                                            .map_err(map_io_err)?;
++                                    }
+                                 }
+ 
+                                 let mut written = 0usize;
+ 
+                                 match &data {
++                                    // One write, so that no other program's bytes get between.
++                                    data if !is_stdio && data.is_scattered(&memory)? => loop {
++                                        let chunk = data.coalesce_from(
++                                            &memory,
++                                            written,
++                                            MAX_STREAM_COALESCE,
++                                        )?;
++                                        if chunk.is_empty() {
++                                            break;
++                                        }
++                                        match handle.write(&chunk).await {
++                                            Ok(0) => break,
++                                            Ok(count) => written += count,
++                                            Err(_) if written > 0 => break,
++                                            Err(err) => return Err(map_io_err(err)),
++                                        }
++                                    },
+                                     FdWriteSource::Iovs { iovs, iovs_len } => {
+                                         let iovs_arr = iovs
+                                             .slice(&memory, *iovs_len)
+@@ -329,6 +371,17 @@ pub(crate) fn fd_write_internal<M: MemorySize>(
+ 
+                                 if is_stdio {
+                                     handle.flush().await.map_err(map_io_err)?;
++                                    return Ok(written);
++                                }
++                                if finds_end && written > 0 {
++                                    let end = handle
++                                        .seek(std::io::SeekFrom::Current(0))
++                                        .await
++                                        .map_err(map_io_err)?;
++                                    offset = end.saturating_sub(written as u64);
++                                }
++                                if should_update_cursor && written > 0 {
++                                    cursor.store(offset + written as u64, Ordering::Release);
+                                 }
+                                 Ok(written)
+                             },
+@@ -654,35 +707,15 @@ pub(crate) fn fd_write_internal<M: MemorySize>(
+ 
+         // reborrow and update the size
+         if !is_stdio {
+-            let curr_offset = if is_file && should_update_cursor {
+-                let bytes_written = bytes_written as u64;
+-                fd_entry
+-                    .inner
+-                    .offset
+-                    .fetch_add(bytes_written, Ordering::AcqRel)
+-                    // fetch_add returns the previous value, we have to add bytes_written again here
+-                    + bytes_written
+-            } else {
+-                fd_entry.inner.offset.load(Ordering::Acquire)
+-            };
+-
+             // we set the size but we don't return any errors if it fails as
+             // pipes and sockets will not do anything with this
+             let (mut memory, _, inodes) =
+                 unsafe { env.get_memory_and_wasi_state_and_inodes(&ctx, 0) };
+             if is_file {
++                // If we wrote before the end, the current size is still correct. Otherwise the
++                // file ends where the write has stopped.
+                 let mut stat = fd_entry.inode.stat.write().unwrap();
+-                if should_update_cursor {
+-                    // If we wrote before the end, the current size is still correct.
+-                    // Otherwise, we only got as far as the current cursor. So, the
+-                    // max of the two is the correct new size.
+-                    stat.st_size = stat.st_size.max(curr_offset);
+-                } else {
+-                    // pwrite does not update the cursor of the file so to calculate the final
+-                    // size of the file we compute where the cursor would have been if it was updated,
+-                    // and get the max value between it and the current size.
+-                    stat.st_size = stat.st_size.max(offset + bytes_written as u64);
+-                }
++                stat.st_size = stat.st_size.max(offset + bytes_written as u64);
+             } else {
+                 // Cast is valid because we don't support 128 bit systems...
+                 fd_entry.inode.stat.write().unwrap().st_size += bytes_written as u64;
+diff --git a/lib/wasix/src/syscalls/wasix/sock_send.rs b/lib/wasix/src/syscalls/wasix/sock_send.rs
+index fab371b..1af17cf 100644
+--- a/lib/wasix/src/syscalls/wasix/sock_send.rs
++++ b/lib/wasix/src/syscalls/wasix/sock_send.rs
+@@ -36,8 +36,6 @@ pub fn sock_send<M: MemorySize>(
+     drop(guard);
+ 
+     let bytes_written = if use_write {
+-        let offset = { fd_entry.inner.offset.load(Ordering::Acquire) as usize };
+-
+         wasi_try_ok!(fd_write_internal::<M>(
+             &mut ctx,
+             fd,
+@@ -46,7 +44,7 @@ pub fn sock_send<M: MemorySize>(
+                 iovs: si_data,
+                 iovs_len: si_data_len
+             },
+-            offset as u64,
++            None,
+             true,
+             enable_journal
+         )?)
+diff --git a/lib/wasix/tests/wasm_tests/fs/write-at-once/main.c b/lib/wasix/tests/wasm_tests/fs/write-at-once/main.c
+new file mode 100644
+index 0000000..7f562c0
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/fs/write-at-once/main.c
+@@ -0,0 +1,91 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++//#MappedDirectory: $temp:/host
++//#ExpectedStdout: ok
++
++// Programs that write to one file at the same moment. With one descriptor each write
++// starts where the last one has stopped; with O_APPEND, also with a descriptor each,
++// it starts at the end. Not a line may be lost: it could be the one that says FAIL.
++// And a folder that several make is made by one, which locks are built on.
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <sys/uio.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++enum { WRITERS = 4, LINES = 400, ROUNDS = 40 };
++
++static int bad;
++
++static void lines(int fd, int who) {
++  for (int i = 0; i < LINES; i++) {
++    char start[16];
++    // Two pieces, as stdio of the C library has them.
++    struct iovec line[2] = {{start, snprintf(start, sizeof start, "%d ", who)},
++                            {"0123456789\n", 11}};
++    if (writev(fd, line, 2) != (ssize_t)line[0].iov_len + 11) _exit(1);
++  }
++  _exit(0);
++}
++
++static void all_done(void) {
++  int status;
++  while (wait(&status) > 0) bad += status != 0;
++}
++
++static void judge(const char *what, const char *path) {
++  int count[WRITERS] = {0}, who, wrong = 0;
++  char text[64];
++  FILE *file = fopen(path, "r");
++  while (file && fgets(text, sizeof text, file)) {
++    if (sscanf(text, "%d ", &who) == 1 && who >= 0 && who < WRITERS &&
++        !strcmp(text + 2, "0123456789\n"))
++      count[who]++;
++    else
++      wrong++;
++  }
++  if (file) fclose(file);
++  for (int i = 0; i < WRITERS; i++)
++    if (count[i] != LINES) bad++, printf("%s: writer %d has %d lines\n", what, i, count[i]);
++  if (wrong) bad++, printf("%s: %d broken lines\n", what, wrong);
++}
++
++int main(void) {
++  char name[32];
++  if (chdir("/host")) return 1;
++
++  int shared = open("shared", O_WRONLY | O_CREAT | O_TRUNC, 0644);
++  for (int i = 0; i < WRITERS; i++)
++    if (!fork()) lines(shared, i);
++  all_done();
++  close(shared);
++  judge("one descriptor", "shared");
++
++  close(open("own", O_WRONLY | O_CREAT, 0644));
++  for (int i = 0; i < WRITERS; i++)
++    if (!fork()) lines(open("own", O_WRONLY | O_APPEND), i);
++  all_done();
++  judge("O_APPEND", "own");
++
++  for (int round = 0; round < ROUNDS; round++) {
++    snprintf(name, sizeof name, "d%d", round);
++    for (int i = 0; i < WRITERS; i++)
++      if (!fork()) _exit(!mkdir(name, 0755) ? 3 : errno == EEXIST ? 4 : 5);
++    int status, made = 0, there = 0;
++    while (wait(&status) > 0) made += WEXITSTATUS(status) == 3, there += WEXITSTATUS(status) == 4;
++    if (made != 1 || there != WRITERS - 1)
++      bad++, printf("%s: %d made it, %d found it\n", name, made, there);
++  }
++
++  // pwrite leaves the cursor alone, and so does a seek that fails.
++  int fd = open("seek", O_RDWR | O_CREAT | O_TRUNC, 0644);
++  if (write(fd, "abcdef", 6) != 6 || pwrite(fd, "X", 1, 1) != 1) bad++;
++  if (lseek(fd, -9, SEEK_CUR) != -1 || errno != EINVAL) bad++, printf("a seek to -3\n");
++  if (lseek(fd, 0, SEEK_CUR) != 6) bad++, printf("the cursor has moved\n");
++  close(fd);
++
++  if (!bad) printf("ok\n");
++  return bad != 0;
++}

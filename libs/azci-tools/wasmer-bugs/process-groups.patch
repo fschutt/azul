@@ -20,7 +20,7 @@ no job control. The rules have unit tests (process_group.rs). The fixture
 process/setsid-group checks setsid, a group kill that reaches a grandchild,
 proc_spawn4 and the EACCES/ESRCH cases.
 
-Fork branch ci-wip/azci-engine-18 at 207405980638.
+Fork branch ci-wip/azci-engine-19 at 0d839ce0fce1.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after file-modes-and-owners.patch.
 
 diff --git a/lib/wasi-types/src/wasi/wasix_manual.rs b/lib/wasi-types/src/wasi/wasix_manual.rs

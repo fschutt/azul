@@ -103,7 +103,7 @@ rerun_after_signals asked for a rerun when no handler ran. If the signals stay
 queued (process_signals leaves them for a pending rewind, #25), the next wait
 ends at once and the call spins. It now returns EINTR in that case.
 
-Fork branch ci-wip/azci-engine-18 at b032ff7f930d.
+Fork branch ci-wip/azci-engine-19 at be583927a455.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after tests-of-the-patches.patch.
 
 diff --git a/lib/wasi-types/src/wasi/wasix_manual.rs b/lib/wasi-types/src/wasi/wasix_manual.rs

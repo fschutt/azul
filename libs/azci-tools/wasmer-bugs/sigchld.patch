@@ -15,7 +15,7 @@ that signal, not with 27.
 A SIGCHLD that waits when a new program starts is dropped: it was for the
 program before, and an old libc would end the new one with it.
 
-Fork branch ci-wip/azci-engine-18 at 794d7c1d2f14.
+Fork branch ci-wip/azci-engine-19 at e562cc1378df.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after epoll-level-triggered.patch.
 
 diff --git a/lib/wasix/src/bin_factory/exec.rs b/lib/wasix/src/bin_factory/exec.rs

@@ -17,7 +17,7 @@ Tests: a_thread_whose_host_side_panics_does_not_finish_with_success
 (wasix, a panic injected while the handle lives) and
 a_host_panic_fails_the_run_whatever_the_guest_returned (cli).
 
-Fork branch ci-wip/azci-engine-18 at 260c41c24dec.
+Fork branch ci-wip/azci-engine-19 at 3303445c3cc8.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after program-path.patch.
 
 diff --git a/lib/cli/src/commands/run/mod.rs b/lib/cli/src/commands/run/mod.rs

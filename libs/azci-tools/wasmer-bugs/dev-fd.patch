@@ -16,7 +16,7 @@ Only the streams of the engine itself may be read without the right to it. A
 spawn that opens a file and names no rights (cargo 0.99, /dev/null for rustc)
 can read it.
 
-Fork branch ci-wip/azci-engine-18 at a6e26a754018.
+Fork branch ci-wip/azci-engine-19 at 3e8ed8ff55ef.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after napi-in-spawned-programs.patch.
 
 diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs

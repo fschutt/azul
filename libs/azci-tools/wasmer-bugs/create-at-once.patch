@@ -5,7 +5,7 @@ open with EPERM. Two go commands that share a cache failed with it, and
 'package os is not in std' was all they said. It is opened now, as on Linux,
 and with O_EXCL the answer is EEXIST.
 
-Fork branch ci-wip/azci-engine-18 at dc061551b538.
+Fork branch ci-wip/azci-engine-19 at c307f599be3a.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after host-interfaces.patch.
 
 diff --git a/lib/wasix/src/syscalls/wasix/path_open2.rs b/lib/wasix/src/syscalls/wasix/path_open2.rs

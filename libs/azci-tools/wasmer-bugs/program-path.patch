@@ -28,7 +28,7 @@ listing); runner unit tests for /bin/<command> and the host-to-guest
 mapping; wasm test process/proc-self-exe (relative and absolute spawns, an
 exec after a failed exec).
 
-Fork branch ci-wip/azci-engine-18 at f0ea853aaf05.
+Fork branch ci-wip/azci-engine-19 at 2970ce2575a6.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after unix-sockets.patch.
 
 diff --git a/lib/cli/src/commands/run/mod.rs b/lib/cli/src/commands/run/mod.rs

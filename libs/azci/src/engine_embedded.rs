@@ -36,11 +36,11 @@ pub const ARG0: &str = "azci-wasmer";
 /// `host-fs-set-times.patch`, `child-env-list.patch` and `dup2-refuses-preopen.patch` of the tool store. The older chain was written beside the patch files, so its tree is not byte for byte v7.6.0 with
 /// the patch files applied (ledger row R6 of the ELF toolchain report); the eight new patch files, applied in order, give exactly the change of the eight commits.
 #[cfg(test)]
-const ENGINE_REV: &str = "dc061551b538822d5d387441fcd3bbe7da91c44b";
+const ENGINE_REV: &str = "ae60cd11f1b68709848fa016e2284fbc9f2a6dfa";
 
 /// The patch set of that commit as the artifacts of the store name it: the sha384 of the sha384 of each patch file of
 /// `tools.json`, one per line. `tools.json` with other patches than the commit has is a new commit to pin.
-pub const ENGINE_PATCH_SET: &str = "sha384:d80da40b8fe0cefb46967ae190d2621f262bdd341be0fbdd58900f71bf151686e7248519d9d0658c5bdc2450975450a2";
+pub const ENGINE_PATCH_SET: &str = "sha384:87e063e326692637697ce59585cb123bd66fee36f499166f8e571bd0d3b64f91f9e99e66f1e55797ceb2e30c752ef2cc";
 
 /// Whether this build has Wasmer in it. Wasmer ends a guest and takes a trap by unwinding, so a build that aborts on a panic has
 /// it linked and cannot use it (`--profile azci-embedded` unwinds).

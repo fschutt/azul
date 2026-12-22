@@ -2,7 +2,7 @@ fix(wasix): a trap in the default action ends by the signal, old libcs too
 
 
 
-Fork branch ci-wip/azci-engine-18 at 6734cc15a21a.
+Fork branch ci-wip/azci-engine-19 at 8c06e075be1d.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after program-starts-itself.patch.
 
 diff --git a/lib/wasix/src/os/task/signal.rs b/lib/wasix/src/os/task/signal.rs

@@ -83,7 +83,7 @@ files stays the identity the instance started as.
 Modes keep the sticky bit (0o1777). The wasm_tests harness gains
 with modes, drops to 1234:4321, and checks the owners and the EPERM cases.
 
-Fork branch ci-wip/azci-engine-18 at c875cc31d4b1.
+Fork branch ci-wip/azci-engine-19 at 62338b3abc09.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after waitpid-any-no-wait.patch.
 
 diff --git a/lib/cli/src/commands/run/mod.rs b/lib/cli/src/commands/run/mod.rs

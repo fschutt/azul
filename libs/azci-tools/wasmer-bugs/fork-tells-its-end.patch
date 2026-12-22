@@ -1,0 +1,83 @@
+fix(wasix): the child of a fork tells how it ended
+
+A trap ended the child of a fork, and its parent saw exit code 0: a program that
+crashed after fork() had passed. It ends with the code of a crashed program now, and
+says why, as a program that was spawned does. A child that only computes and is
+stopped for a signal ends by that signal, also one of vfork.
+
+Fork branch ci-wip/azci-engine-19 at c5d3a4db237e.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after macos-volumes.patch.
+
+diff --git a/lib/wasix/src/bin_factory/exec.rs b/lib/wasix/src/bin_factory/exec.rs
+index b9a5e7a..efe6a78 100644
+--- a/lib/wasix/src/bin_factory/exec.rs
++++ b/lib/wasix/src/bin_factory/exec.rs
+@@ -449,10 +449,13 @@ fn resume_vfork(
+             Some(WasiError::ThreadExit) => (None, wasmer_wasix_types::wasi::ExitCode::from(0u16)),
+             Some(WasiError::UnknownWasiVersion) => (None, Errno::Noexec.into()),
+             Some(WasiError::DlSymbolResolutionFailed(_)) => (None, Errno::Nolink.into()),
+-            None => (
+-                Some(WasiRuntimeError::from(err.clone())),
+-                Errno::Unknown.into(),
+-            ),
++            None => match ctx.data(&store).thread.exit_code_of_stop(err) {
++                Some(code) => (None, code),
++                None => (
++                    Some(WasiRuntimeError::from(err.clone())),
++                    Errno::Unknown.into(),
++                ),
++            },
+         },
+     };
+ 
+diff --git a/lib/wasix/src/syscalls/wasix/proc_fork.rs b/lib/wasix/src/syscalls/wasix/proc_fork.rs
+index 0e3ad5b..e45d53f 100644
+--- a/lib/wasix/src/syscalls/wasix/proc_fork.rs
++++ b/lib/wasix/src/syscalls/wasix/proc_fork.rs
+@@ -315,10 +315,13 @@ fn run<M: MemorySize>(
+         ContextSwitchingEnvironment::run_main_context(&ctx, store, start.into(), params)
+     };
+     if let Err(err) = err {
++        // A program that only computes was stopped for a signal: it ends by that signal.
++        let stopped = ctx.data(&store).thread.exit_code_of_stop(&err);
+         match err.downcast::<WasiError>() {
+             Ok(WasiError::Exit(exit_code)) => {
+                 ret = exit_code;
+             }
++            Ok(WasiError::ThreadExit) => {}
+             Ok(WasiError::DeepSleep(deep)) => {
+                 trace!(%pid, %tid, "entered a deep sleep");
+ 
+@@ -345,7 +348,16 @@ fn run<M: MemorySize>(
+                 };
+                 return Errno::Success.into();
+             }
+-            _ => {}
++            Ok(WasiError::UnknownWasiVersion) => ret = Errno::Noexec.into(),
++            Ok(WasiError::DlSymbolResolutionFailed(_)) => ret = Errno::Nolink.into(),
++            Err(err) => {
++                ret = stopped.unwrap_or_else(|| {
++                    let err = WasiRuntimeError::from(err).display(&mut store).to_string();
++                    error!("{err}");
++                    eprintln!("{err}");
++                    Errno::Noexec.into()
++                });
++            }
+         }
+     }
+     trace!(%pid, %tid, "child exited (code = {})", ret);
+diff --git a/lib/wasix/tests/wasm_tests/process/kill-busy-program/main.c b/lib/wasix/tests/wasm_tests/process/kill-busy-program/main.c
+index 67f52e6..b8605cb 100644
+--- a/lib/wasix/tests/wasm_tests/process/kill-busy-program/main.c
++++ b/lib/wasix/tests/wasm_tests/process/kill-busy-program/main.c
+@@ -66,6 +66,10 @@ int main(int argc, char **argv) {
+   int status = 0;
+   waitpid(child, &status, 0);
+   if (!WIFEXITED(status) || WEXITSTATUS(status) != 7) bad++, printf("exit with a thread: status %x\n", status);
++  // a child of a fork that crashes has not ended well
++  if (!(child = fork())) __builtin_trap();
++  waitpid(child, &status, 0);
++  if (status == 0) bad++, printf("a trap: status %x\n", status);
+   if (bad) return 1;
+   printf("ok");
+   return 0;

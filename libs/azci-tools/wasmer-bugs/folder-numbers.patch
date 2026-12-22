@@ -17,7 +17,7 @@ for a preopen when it was one.
 The folder is back when its number is closed: a libc that finds its folder
 under that number again needs it.
 
-Fork branch ci-wip/azci-engine-18 at 2e3942c507f6.
+Fork branch ci-wip/azci-engine-19 at 46a13921d9c6.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after file-locks.patch.
 
 diff --git a/lib/wasix/src/bin_factory/exec.rs b/lib/wasix/src/bin_factory/exec.rs

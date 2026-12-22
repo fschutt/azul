@@ -272,213 +272,327 @@
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/signals-as-on-linux.patch",
-          "sha384": "a912b071def063683e6905fc7bfb4917300cab963b79e110c63ce6e6e2e4c6ff8c4d283f04104fb9048480121b2ed797",
+          "sha384": "139f026862af9114aa9595991442da53be89262fb7c105f3f1b80d4ec4b0d762e5650332a23bd00d38a4ff574798bf89",
           "upstream": null,
           "why": "A program that a signal ended was told to its parent as an exit code (27 or 79), SIGTERM and SIGHUP were ignored, and a handler did not end a waiting call. Now waitpid sees the signal, the default actions are those of Linux, and calls end with EINTR or go on as SA_RESTART says."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/statfs-and-proc-mounts.patch",
-          "sha384": "f4e1fe6917df783f2afe51e9534c688e89c9f9bb2a0003c804dd41ca9c0a3e67a744b66a9d938eaf1ffecb8a9522e2c8",
+          "sha384": "a6db0bf621ae3e43463a4984812565994c606bca2e70e2a7cf05d6857d99683015905bba7cee8be0f8104643c007ae91",
           "upstream": null,
           "why": "statvfs and getmntent failed, so df, disk checks and the driver list of .NET did. The calls fd_statfs and path_statfs answer them, and /proc/mounts is there."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/unix-sockets.patch",
-          "sha384": "c5952daa6ee9037470c37e88bc08149ea16233f10d34bcfc2ddc649531cb37c36e62028a7346b9cbbbb3c46ca7db06b7",
+          "sha384": "98595be8d1ffa37f64a8fe4c6cdf26d00149f8bfab256467acfdc7d34b86ec1419721df907701b8e978db285c4dbe21e",
           "upstream": null,
           "why": "Unix sockets did not work: PostgreSQL, ssh-agent and every tool with a socket file. They connect the programs of one job; no socket of the machine can be reached."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/program-path.patch",
-          "sha384": "83673e0e42e2d859bff1e5b34cd636864740adce84ede51c4b1dcabc5de0b5217698b14fd027e6d13439002e17bf3e63",
+          "sha384": "77771fd4ada59a59ce3715a79174b36cc7edafcc954d68ee7f2b7cdad4f9b56e4aec18d19e8b7569f192adbfed4f65a1",
           "upstream": null,
           "why": "A program could not find itself: argv[0] was a bare name and /proc/self/exe missing, so clang, node and Go tools did not find their files."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/host-panic-fails-the-run.patch",
-          "sha384": "91d81921ee37c9146ae1e66afc0218917341254ff5550981bf99f2040603e3797119c5d64d97cc6fa9904869513d1c31",
+          "sha384": "21bd96332162506df92d847d692e6499773e6c4e9f29b9a3edb5117b3e94e464c38e4727453aa2d46ebb18096c96a7e7",
           "upstream": null,
           "why": "A panic inside of the engine could end `wasmer run` with 0 while the job was not done. The run ends with 134 now."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/setjmp-live-frames.patch",
-          "sha384": "987d857209c71587b3ae655d52b8aa77bb0064224a2b60834cc3223c4749c046c13ada5c133acf703aac8739cd86c2e9",
+          "sha384": "66ecdab1ab3a47034e0eff9268b55efd402880988d53bd3d6afc1a0d4189c2047519d14aa0a418960968b9ebf001f0aa",
           "upstream": null,
           "why": "After many setjmp the snapshot of a frame that was still in use could be dropped, and the longjmp ended the program (perl, PostgreSQL)."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/sigkill-ends-at-once.patch",
-          "sha384": "351687db7b3579a11af8381877f72f63846dc359719e6f4f9e6eb99951a6b10141af4883c309a892765fd89f1c52a26c",
+          "sha384": "dee8c3095fc8c3ef0d75e5eb0ff930165283c6647183501a19b5ab0d1251b53056b071fdc6b5795637d3585028350699",
           "upstream": null,
           "why": "A SIGKILL that came at the wrong moment was given to the handler of the program and did not end it."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/interval-timers.patch",
-          "sha384": "b640b9fdf595e0a5149f2d47fdae4d600a6ee79fb8923192e1c44d9fe2ee3345b550016161273ee35ec7e1ad1db6c20f",
+          "sha384": "858843b6eed2a8ec3d4e8a34a2695d2768b12c6548a52bfce723858e3e7d0413984af5baba5bddb5f7b0ad17dc5e37af",
           "upstream": null,
           "why": "setitimer and alarm did not wake a program that waits."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/waitpid-any-no-wait.patch",
-          "sha384": "7baf3d3cd7379e21ca89dc9ae9cf0c8bcae898cc126c1dfc82c42fef23eda0396ceed8a9096a643d4258a7b1850e819f",
+          "sha384": "6c23b82b9d3dc40bab48189d7d1883b2dc9125f0359d985ccdb82412a475f19e927ea25bc1ab30a08ad29dd0c769cccc",
           "upstream": null,
           "why": "waitpid(-1, WNOHANG) waited for a child: servers that collect their children stood still."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/file-modes-and-owners.patch",
-          "sha384": "3557b456418aa0d3e28ca56610eeb1ed66ff650f53f01b0be04107afafb2261277f41d1f97cfaa2a8e32e71271115c23",
+          "sha384": "7a0045829b0226c87a34c3ca7effc922ca576e210d5a10be207e1e5f19a026cd22ea0dbcde3dd2f3addc234e987abc48",
           "upstream": null,
           "why": "stat had no permission bits and no owner, so `[ -x f ]` was always true, chmod was lost and tools that check an owner refused their files."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/process-groups.patch",
-          "sha384": "03f67143fc6932a8798f865b98a0ed7312c9acf21032bccafcee346ba87ca55b265b9d721fd912e8c7ab24f8696225da",
+          "sha384": "9a90de182a3185b637cb2993680b52bf6f7b6e4fb400e21f830384067d52a2e08fc851fedca0d3badf62e167273abc12",
           "upstream": null,
           "why": "setsid, setpgid and a signal to a group did nothing: a timeout ended the shell and not the programs it had started."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/file-locks.patch",
-          "sha384": "0c011441fd7a953776b3676d4fb8cc4577672bd73997a46788f0cd49f33e4f280dfb492e9c34574087c8f5a21f1188c1",
+          "sha384": "6556c8c5268f3d8f8d217a09dacdc7e204eacf91b42bffdcf2a9648ddc30df8200214569a19b1d2437c7be18e798f99e",
           "upstream": null,
           "why": "flock and fcntl locks were taken as given, so two programs could write one file at once. They hold between the programs of a job."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/folder-numbers.patch",
-          "sha384": "e20cd914b93c09bcd5aad71c736be218849a3cb7ada24ad39b92e460923c524737d0da4da1c5c9a2958823e36ac186b5",
+          "sha384": "56a032c5c6616cfbc473914aa29d1c51b120a65d734eb0a6e2d0fde8edea09774cb5a7a1135d05b730f1c80e751077d4",
           "upstream": null,
           "why": "`exec 3>&1` ended a script with an error, because the number 3 belongs to the folder / (nvm, ruby-build, bats)."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/read-only-mount-open-file.patch",
-          "sha384": "3f978dce6eed1205ea8e3d237ae2885ffe48577f17d8b0bf6a42baed577a8e22ce4ec3a4c53373334b905dbaeeb2cc00",
+          "sha384": "1f4902ddf5599ca56e7802057c7d942ba3d349c03df9e025df9eb7cec52e596566596d140976f62ca35097ebfd9bc5c6",
           "upstream": null,
           "why": "A job could delete, cut and touch a file of a read-only volume on the machine when it had the file open."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/poll-zero-timeout.patch",
-          "sha384": "f1998d443af613836aa7bbb8b6185437acbd6da11dceb566501618029420bb2a3ce1acfe7b79749b85c71e3dec22541b",
+          "sha384": "43f50402d1329b1e588a113b7a9bc9b44cd8ef315c68691125aec4ffe14dcbf74ab804b80cd95c4e124a93ea3382901c",
           "upstream": null,
           "why": "A poll that must not wait did wait a moment, and a loop with it became very slow."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/open-file-size.patch",
-          "sha384": "25509fabcc0adc5a505993ee34a5736a8caf75e66a0874d90986839f83cf98558acbcc1560b04d6e1dc3427b412c6d21",
+          "sha384": "e8e4fdd913bf60c3c55c43b9ad40692985a15e04a5e4ccfc5cc8f20d0a1b2873cf1adb293c8cf13f3ce4b536170c8897",
           "upstream": null,
           "why": "stat of an open file gave the size from before the last write of another program, and an append after a truncation left zero bytes in front."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/pipe-is-a-pipe.patch",
-          "sha384": "16ee875c68bce9809f2d9dbc3000ee094ee47ef59643f0916d4c3226bfcc111cde1aaa103c4c8fe1e7e6e076bc29ebac",
+          "sha384": "204e5a468c1a7fa11d8700eb105b5b49ea3e89f59249bc02b78806c5ebee8c80645e404929d8634190d1819ba3a5bce4",
           "upstream": null,
           "why": "A pipe had no type: gawk refused to read from a command."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/file-times.patch",
-          "sha384": "d1ad9bfdc6af8a7326e7f0387d835c487fa87fcd8eb16ecd2b2dedad3dcfe3e1827d1e02290e84edbc8bd824caf07225",
+          "sha384": "3fc1031ffc8b8e823cf30879c61a81177747f8e96c8be225736b38211372bbb3d4ec057a89b35d75abb985f3f5a0dcc5",
           "upstream": null,
           "why": "touch dated an existing file to 1970, and the times of folders and links were lost: make built again or not at all."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/fchdir.patch",
-          "sha384": "6fb4b740440bf115d4b92f6aa1fab03666df52a6ec52b57abc8babca2cc0950e894b108ba3cdb473ba8f820966339932",
+          "sha384": "ac1b399a6ccbb26b02ca6831f777063ae448ed52b9cf9af11e3a2cdc065aa46e8013d19146ae7e48a3e543b15326d47d",
           "upstream": null,
           "why": "fchdir is new, and a spawn that fails gives the right error and leaves no child."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/absolute-timeouts.patch",
-          "sha384": "c1b72d2c6ab30cd922143731631ed071b6a768c2ca6c07f885ccec98806b7b68fc8bdac57545a4141ac623ae76a71a2b",
+          "sha384": "28329599438d38268e2e7894a775b552f4d09e16f3756c234140c3bd0cf57d3d3fda9d98302cf313f1b0c31ab775e6ae",
           "upstream": null,
           "why": "A wait until a time of day was compared with the clock since the start: it ended at once or never."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/command-files-can-run.patch",
-          "sha384": "ac014cdf209865261bc59f46adebc774b6873b22a21c6651a6dc9fc22f7e993e56a6b4a15850e4d439464d5e61c092c2",
+          "sha384": "eef128afdc9fbcf7d296604f583d24d35a31928cac55fc63cf4a0465d085e3b8a68884fbd106aeaae55752fbebb1dc6e",
           "upstream": null,
           "why": "The files of the tools in /bin had the mode of data, so a shell that looks at it did not start them."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/napi-in-spawned-programs.patch",
-          "sha384": "f5e80bc4f488943383dd5490071f3bda5c6d35c9fd5bef05368a6136b55336c68b9d0344af91e9fe996323d5c8b4279f",
+          "sha384": "593070ac66c247ae9968f0579f3bffbbe4f0f0190391b7bf1caa99c557fea313cc71b699599b5eba648c2970e6570440",
           "upstream": null,
           "why": "node started by a shell or by npm ended with 45: only the first program of a job got N-API and the Wasm C API."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/dev-fd.patch",
-          "sha384": "a7aaf11117a3db4bf5ffb1c5b0a072b8f00f4d3500a6c97b7bcfbde0f5b5f378579263ad3bf5259781e0d7be63f8f02b",
+          "sha384": "df37020dbdd6fb8cd4130c02233e6cac69ec32c2f2718eb5de538d3332a5c44efdadd3b476f86ddf516a8ca5865117bb",
           "upstream": null,
           "why": "`<( )`, `>( )` and /dev/stdin did not work: a program can open its own descriptors by name."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/getppid.patch",
-          "sha384": "92f8bc6bb32a41e7d831da90f9fea92e9cd368eb335ce57b47954c4121fb487114c81998e25253c0f5aa5e9f07a38a86",
+          "sha384": "34575b75ffb3ffec12466be507f55924dc6b11e0abfc441634f89d3af8ff11249344c8bdeb880487545b87fb1303d8ee",
           "upstream": null,
           "why": "getppid gave a wrong number."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/child-waited-for-once.patch",
-          "sha384": "0c7a4b763abc6d56ca402cca1956102598cdaa46a7aaa69e84c42bca45fafbdc32ed6c710d697a70c2ae31a82c4916ad",
+          "sha384": "063c0997c4ba07472a63994f15346d58d8386148946bce473e831514ddcd3505c4070faa5aad9bbd2389dea73b33a266",
           "upstream": null,
           "why": "waitpid gave the same child twice, and children of others."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/epoll-level-triggered.patch",
-          "sha384": "d913d938f24c7da67b0ca21d0690ce338ec9867db1d812560d11723925d6ab8bd8c76b8608f75c03c3160381cc3fe056",
+          "sha384": "9e64ec8c12d7dc4c8a68e01f27b77aff410680e9916c09e344c1ea7c99c44affbd95557389da2f7b3e31355306804fd6",
           "upstream": null,
           "why": "epoll told a ready descriptor once and never again: a program that read a part waited for ever."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/sigchld.patch",
-          "sha384": "eb70e136734e9e63f739da87b91156dbdd3a7ef7bdf77da284e63971c0d0ee65de6b15185e91340a150d1b1a4dab3a3c",
+          "sha384": "666d17c2f3bec9a825a63342fd4a1962e249ba0dbf380f95ab5a02c94658f968f1412a36b52c8a086a7125e28e0c902b",
           "upstream": null,
           "why": "A parent heard nothing of the end of a child, and a new program kept the handlers of the one before."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/unix-socket-names.patch",
-          "sha384": "7d9a002f5f929e4d8b92654b7e7eb80bc1afd5a7111113fb05de38e95bd091e165b6bed23b9dd091567f57060bc904d6",
+          "sha384": "0f4b306ceab37db1f85b093f5c596e3842d10557f883e8831bd4a2a2bb0fdd4babbe12995bc465db948f91a76ad34db1",
           "upstream": null,
           "why": "getsockname gave another name than the one of bind, and an abstract name could be bound twice."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/net-via.patch",
-          "sha384": "7cea65fcffb2f59fbbbbdc1ab99ccf2aa8875cf063ed7b860feb5aa0171873aede8d95ac88f8b05bbeeb8fce44fd6532",
+          "sha384": "4b0d37452ec9d78a252d15d7d905aa006d6f33cb4447da4af67cd64dda29ea566b4db63329b88ea3fa97cbe246a722a5",
           "upstream": null,
           "why": "`--net-via` leads every connection of a guest to one address of the machine, which decides; all else is closed."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/pipe-numbers.patch",
-          "sha384": "2f8ca86e7c7798ddd1b9924ec8a0991a42953637e4bdb061fab12574a8fa4998938113cd758a8145ec114b92915a8eda",
+          "sha384": "6e362d9a69901ddeb799b7149083c5833c88b888c978ecc90a309f7e7323da5a5e22a5fca5aaa4c037f2876dc50e3ecc",
           "upstream": null,
           "why": "`diff <(a) <(b)` said that any two inputs are equal, because all pipes had one number."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/program-starts-itself.patch",
-          "sha384": "651dca312dc976a0f7f46252609f5b106e98067ee482250ade6eab89a6290540026d39004ca11c4383f1003ef62e7f5e",
+          "sha384": "9fa9217699edcca0d8d881de985db2102abbcf7c51f8894692ba0d5101c2e995011b05ce59ee9bdfa99cc637ce70703f",
           "upstream": null,
           "why": "clang starts itself, and got the arguments of its package twice: every compile failed."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/abort-of-older-programs.patch",
-          "sha384": "452938959cd9ab8d44ecefc79304930ff891b31a0f92a6b15387909f0809ec8e2ff2ef3da3acb0cbd0579eee9cb720ca",
+          "sha384": "9dc4aa0adefe2b0f250fcfcad8d0986e3e33263511ef39a9537ca4ce6582239a5f100de4e989b028059b5422ac3179e7",
           "upstream": null,
           "why": "A program with an older libc that a signal ended was told as exit code 27."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/fsync-of-a-folder.patch",
-          "sha384": "ead7ef1abe13062aa292cae103e637c36dce7f362de820d8c3d55f79549a3f41e061f6ca3d51a10b0b96f8cd2fbbaf7a",
+          "sha384": "3f1eb8160dddd48c79f32de3b4bb75e587561c5ece33386181b0f3a3ea36f23d736b0c2cb774225d40334c1ae0709bb6",
           "upstream": null,
           "why": "fsync of a folder gave an error, and PostgreSQL ends at that."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/host-interfaces.patch",
-          "sha384": "179c6922814dec44fc525a1c478255742239ceb790ee9d4eee7b871715349576d2645e53f2a37af6e5ceed410d68ec1b",
+          "sha384": "6173c1965c00391e868c2200675d0e00afe80f74ff61212db2f4a3fb6ece96a9566734194dc1dcd048312e8441931659",
           "upstream": null,
           "why": "With --net a program found no network interface."
         },
         {
           "file": "libs/azci-tools/wasmer-bugs/create-at-once.patch",
-          "sha384": "9df6d6db9d42f6f6646333ecdd17c10493f0be45ff6623f7befe1b5c769ba92df3f93bfa8182b054494f74e274ac3bd2",
+          "sha384": "b50a045d4d558ddb2e150c13b5e5c628eddd01fa78119497b04cd3640dfae1c3ea4267c87484f2eb470a4b2c44f521b3",
           "upstream": null,
           "why": "Two programs that made the same file at the same moment: one ended with an error (two go commands with one cache)."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/moved-files-and-names.patch",
+          "sha384": "e528020272666789168082152ce22605f1d54853337be1b11729c34bde18c72478d7bcba23e5b911a66948e00f7e8893",
+          "upstream": null,
+          "why": "`mv a b` over a file that somebody had open went on giving the old bytes, and `rm b` could delete another file that had the name since."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/links-stay-in-the-volume.patch",
+          "sha384": "6aecc4b7c7f7597c9a269118d762a212ee7a5936389b26a83f91b3264c9966de29ddfbc71e5461768d5e837d65930c71",
+          "upstream": null,
+          "why": "Links that a job makes stay on the disk for the next step, and none of them, also one that is changed while it is looked at, leads out of the folder of the job."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/run-lasts-until-its-output-ends.patch",
+          "sha384": "82aa71a3cab8af3c32d9e70962bba515bc410f04223417e1cff550e6751fc7abbff9a1a3a4be9a797f54627ed42d6642",
+          "upstream": null,
+          "why": "What a program in the background still wrote when the script had ended was lost."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/inode-numbers.patch",
+          "sha384": "40ad6cf2a51e1aa1779af89714de65b367a9bdb648ba614dc38c7b78ce7b66fc37382445269e0fb031ed233b9cbf3023",
+          "upstream": null,
+          "why": "Two files could have one inode number: `mv` and `cp` refused them, `diff` and `cmp` called them equal, and `tar` stored one as a link to the other."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/mkdir-has-one-winner.patch",
+          "sha384": "b8f05ad07f9d56625b394ac5cea4d91c7cf4931d169c58ebbc8dfb8ecef9de16f550d3229accbeebe100f61e66eb9890",
+          "upstream": null,
+          "why": "mkdir of a folder that another program had just made said yes to both: a lock built on it let two in."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/writes-lose-nothing.patch",
+          "sha384": "deea332f266f7505a565265e213993a4b8228747a3210a9d51290cd5d78717627f252594d96017e60bf3875c0e0f18bc",
+          "upstream": null,
+          "why": "Programs that write to one log at one moment wrote over each other: lines were lost, and one of them could be the failure. The same for O_APPEND."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/first-line-of-a-script.patch",
+          "sha384": "22990e936d430533e46619a8b3e030c17dd05d67cd5ff6a96e5fb65119e833fa8d7a44548f8f8cd8f352f2255ab9d56b",
+          "upstream": null,
+          "why": "`#!/bin/sh` with a carriage return started here and ends with 127 on Linux."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/devices-and-full-disks.patch",
+          "sha384": "0bd3f8f663015988d2813239a5fe1436b1d0cde80891590b0bdadedfc890c8a1a1df4227ad697756cab60e5ac58cc341",
+          "upstream": null,
+          "why": "`set -C; echo a > /dev/null` failed, /dev/full was not there, and a full disk was told as an input/output error."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/links-in-a-moved-folder.patch",
+          "sha384": "abcdcaf5d1f3ae27bab124d1370d68680cf175867a59d0dfeee703b4c374717ded68875c602cad7a0516063b6e7fc2e0",
+          "upstream": null,
+          "why": "A link in a folder that was moved was lost: `mv d e; cat e/link`."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/variables-of-two-lines.patch",
+          "sha384": "d980c155542fe8e5cb4f2dfb2ea0022e573107b963e331a176853495a507b9df63d75d4c6790ed0a69ce018a408cc661",
+          "upstream": null,
+          "why": "php started no program as soon as one variable had a line break, and every step of a job has one: exec() gave nothing, and a check passed."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/busy-programs-end.patch",
+          "sha384": "88735a180cd259d02c46ba2a91d34c1ae450842b1a84e9b54c8d6ce66971e6643f12e8e5d58bf3e2ddffe40bfec94f45",
+          "upstream": null,
+          "why": "A program that turns in a loop makes no call, so `timeout 60 ./test`, kill -9 and alarm did not end it, and the job waited for its own limit."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/umask.patch",
+          "sha384": "00e6bdf46f587225773d3064ded2970cdb56d2949d3964d3321995593d4ecc0cae43c06f4dae65ec577dc07b17469d64",
+          "upstream": null,
+          "why": "`umask 077; mkdir d` of a shell made a folder with 755: the umask did not go over to a program that is started."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/count-of-links.patch",
+          "sha384": "5dcace6963eddcb4372f689a6a21f936bcf22ffd65d0273d61c05f311f10ac5c219a092003a3d302ab21631a8b9d5ea3",
+          "upstream": null,
+          "why": "stat said 1 for every file: cp -a and rsync -H did not see that two names are one file, and find -links found nothing."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/deleted-from-outside.patch",
+          "sha384": "2d53e7a7d1e0a73040c648a83cc56286548dbad045848c3a46af22a786ce80aaeee4a26adb35e27dab31c1c0fae34b4b",
+          "upstream": null,
+          "why": "A file that a program outside of the engine had deleted could not be made again (`File exists`): a second engine on the same folder, or the machine. The database of SQLite stayed locked."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/pipes-hold-64-kib.patch",
+          "sha384": "1f065d3a5b4d6316517948bfec00f629937219b542e7a9f9a3c477ada4f33afe5214eeb1c479346ebcb4b6ff2a7d8bab",
+          "upstream": null,
+          "why": "A pipe took all that was written: `seq 1 500000 | head -1` with pipefail was green and is 141 on Linux, and a fast writer filled the memory of the machine."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/macos-volumes.patch",
+          "sha384": "0d2c23f3c36717cf499c1736d88c1814ef239633d6c0208fb9ea73f1bd19d029abfacb4b1865df56b8236515e8b432e9",
+          "upstream": null,
+          "why": "On macOS a link that a repository brings, moved to the place of a folder while a file was opened through it, led out of the folder of the job. No call follows it now, and links can be made there as on Linux."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/fork-tells-its-end.patch",
+          "sha384": "3a30e24c326076697c26265f0b61f131f4f7ae4ad5a51565cdc6b92e859a003e6ad4ab0f2e33e857fdc03e4547118275",
+          "upstream": null,
+          "why": "A program that crashed after fork() was told to its parent with exit code 0, so the check went on and the job was green."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/remove-older-folders.patch",
+          "sha384": "ed772a411e6c62cfc5db47ae70e53f6992c76b1c1ee15d14180e4dee167f41d15ed483599dd12d5fc513aa98a8573c73",
+          "upstream": null,
+          "why": "`rmdir` of a folder that an earlier step had made said that there is none, and one that another program had emptied counted as full."
+        },
+        {
+          "file": "libs/azci-tools/wasmer-bugs/host-stop-has-its-name.patch",
+          "sha384": "6fa596eb0ad4b5a537f93d1beea02297984af0d1546213f3ea0149919f36fb67b6cda442021dfb89309002ffcccb463b",
+          "upstream": null,
+          "why": "A program that turns in a loop and was ended by `timeout` had crashed instead, one time in ten: the stop was named after the instruction it hit."
         }
       ],
       "wasixcc": true,
@@ -486,7 +600,7 @@
       "binary": "release/wasmer",
       "cache_subdir": "compiled/cranelift-opts-rkyv-v25",
       "engines": {
-        "x86_64-unknown-linux-gnu": { "size": 134335840, "sha384": "b1c43b888bc51dd506dcdd9a24ec0b0d486624a8eefe30ea93ca94b28007b1d66aed1e8ee80900cae683706696798ef7", "patch_set": "sha384:d80da40b8fe0cefb46967ae190d2621f262bdd341be0fbdd58900f71bf151686e7248519d9d0658c5bdc2450975450a2", "store_version": "7.6.0-p64", "built_in_run": "vps2 jobs/FORK/tools/neng 2026-12-22, fork commit dc061551b538", "regress_run": "vps2 jobs/FORK r10 2026-12-22, whole conformance suite" },
+        "x86_64-unknown-linux-gnu": { "size": 134335840, "sha384": "b1c43b888bc51dd506dcdd9a24ec0b0d486624a8eefe30ea93ca94b28007b1d66aed1e8ee80900cae683706696798ef7", "patch_set": "sha384:d80da40b8fe0cefb46967ae190d2621f262bdd341be0fbdd58900f71bf151686e7248519d9d0658c5bdc2450975450a2", "store_version": "7.6.0-p83", "built_in_run": "vps2 jobs/FORK/tools/neng 2026-12-22, fork commit dc061551b538", "regress_run": "vps2 jobs/FORK r10 2026-12-22, whole conformance suite" },
         "aarch64-unknown-linux-gnu": { "size": 75781224, "sha384": "882eb5ff37c361e17959008fbcd6c3a7248bacbf543cb4299329770d9ccd36738de612db574938f6033cdc8b06409175", "patch_set": "sha384:10fc0183c3235ecfd15a6b8e8eeadc80f8089f271c300b61300924f0af73d59062fc1c90e56f243c7e344699449d8e35", "stale": true, "built_in_run": 49385372055, "regress_run": 49387206036 },
         "aarch64-apple-darwin": { "size": 116517600, "sha384": "750af6c76b3344d72e469e20e815d1c718e43810487056d7f9c37afba4ca45292aaaf0e98865dc4e5ccd7e796857f801", "patch_set": null, "stale": true, "note": "the engine row of 2026-12-12 with five of the ten patches (spawn-open-fd, host-hard-link, arm64-far-call, napi-thread-env-ids, napi-busy-thread); no build run is recorded for it" }
       },
@@ -532,7 +646,7 @@
     {
       "name": "azci-bash",
       "version": "1.0.26",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": "GPL-3.0-or-later",
       "needed_by": "every run: step: the shell each guest job starts from (tool_use.rs BASE pins its digest). bash 5.1.16 of github.com/wasix-org/bash at commit fc8096485478055f4fcf31402004fdd8ff6b72b7, built by libs/azci-tools/bash-wasix/build.sh with the current wasix-libc and packed as wasmer/bash with the commands bash and sh. 1.0.25 (the package of the registry) and wasix-bash 1.0.25 hide a failure before the last command of a pipeline",
       "get": "build",
@@ -623,7 +737,7 @@
       "name": "grep",
       "version": "3.12",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release; PCRE2 is linked in: BSD-3-Clause WITH PCRE2-exception",
@@ -700,7 +814,7 @@
     {
       "name": "sed",
       "version": "4.10",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -754,7 +868,7 @@
       "name": "tar",
       "version": "1.35",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -846,7 +960,7 @@
       },
       "needed_by": "Rust builds and gate commands inside Wasm: rustc, clippy-driver, rustfmt, cargo-clippy and cargo-fmt 1.100.1 built by libs/azci-tools/rust-toolchain/build.sh into a tree that the package mounts at /rust, with the standard library of wasm32-wasip1 (built from the patched source) and that of wasm32-unknown-unknown (as Rust publishes it). Tests and build scripts are programs of wasm32-wasip1: they start programs and read files, and have no threads. rustdoc is not there: cargo test says so in one line and skips the doc tests",
       "get": "build",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "source": {
         "url": "https://static.rust-lang.org/dist/rustc-1.100.1-src.tar.xz",
         "sha256": "0478d9d8c0e462dfc51bc277c77dab80de8f93d83a39ad8f258bf92e6678a5ad"
@@ -1107,7 +1221,7 @@
       },
       "needed_by": "Rust builds and gate commands inside Wasm: the cargo of Rust 1.100.1 built by libs/azci-tools/rust-toolchain/cargo.sh; cargo clippy and cargo fmt start the programs of the row rustc. Git dependencies are not fetched",
       "get": "build",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "source": {
         "url": "https://static.rust-lang.org/dist/rustc-1.100.1-src.tar.xz",
         "sha256": "0478d9d8c0e462dfc51bc277c77dab80de8f93d83a39ad8f258bf92e6678a5ad"
@@ -1247,7 +1361,7 @@
     {
       "name": "find",
       "version": "4.11.0",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -1310,7 +1424,7 @@
     {
       "name": "git",
       "version": "2.56.1",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-2.0-only",
         "files": "COPYING of the release; the tree holds the licences of curl, OpenSSL, zlib, nghttp2 (in git-remote-http) and PCRE2",
@@ -1409,7 +1523,7 @@
     {
       "name": "curl",
       "version": "8.24.0",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "curl AND Apache-2.0 AND Zlib AND MIT",
         "files": "COPYING of the release; the tree holds the licences of OpenSSL, zlib and nghttp2",
@@ -1479,7 +1593,7 @@
       "name": "jq",
       "version": "1.8.1",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "needed_by": "scripts (18 calls)",
       "get": "build",
       "wasixcc_pin": "azlin9",
@@ -1492,7 +1606,7 @@
       "name": "lua5.4",
       "version": "5.4.9",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "needed_by": "Lua 5.4 scripts: the apt package lua5.4 of scripts/check_widget_snippets.sh (azci check, item 12 of 17 Dec 2026); the interpreter next to luac5.4",
       "get": "build",
       "wasixcc_pin": "azlin9",
@@ -1505,7 +1619,7 @@
       "name": "luac5.4",
       "version": "5.4.9",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "needed_by": "luac -p, the Lua syntax check of doc/widget_snippets/check_snippets.py and scripts/check.sh when luajit is missing; the apt package lua5.4 (azci check, item 12 of 17 Dec 2026)",
       "get": "build",
       "wasixcc_pin": "azlin9",
@@ -1549,7 +1663,7 @@
     {
       "name": "gzip",
       "version": "1.15",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -1623,7 +1737,7 @@
       "name": "perl",
       "version": "5.44.0",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "needed_by": "perl -c on the Perl binding (rust.yml, bindings_syntax_linux), cpanm of that job, the Perl scripts of dpkg-dev; shasum (52 of 7624 surveyed workflows), prove and json_pp, which come with perl. flock holds between the programs of a job",
       "get": "build",
       "artifact": "built with the sysroot line azlin9, so the digest of the tree of 2026-12-19 (e9c4d3ff2baf744d) does not hold any more; the digest of the package is in the store index",
@@ -1748,7 +1862,7 @@
       "name": "sqlite3",
       "version": "3.54.1",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "blessing",
         "files": "the header of sqlite3.c (public domain)"
@@ -1843,7 +1957,7 @@
       "name": "make",
       "version": "4.4.1",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -1925,7 +2039,7 @@
     {
       "name": "patch",
       "version": "2.8.1",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -1979,7 +2093,7 @@
       "name": "diffutils",
       "version": "3.12",
       "revision": 3,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": "GPL-3.0-or-later",
       "needed_by": "diff, cmp, diff3 and sdiff in run: steps, scripts, configure and libtool. GNU diffutils 3.12 (ftp.gnu.org, signed by Jim Meyering), built by libs/azci-tools/diffutils-wasix/build.sh into a tree (bin/diff, cmp, diff3, sdiff) that the package mounts at /diffutils; diff3 and sdiff run /diffutils/bin/diff. It takes the place of the package of the Wasmer registry and of the row diff (uutils diffutils 0.6.0: `diff -y` gave 0 for files that differ, and it knew no -r, -b, -w, -i, -N and --label)",
       "get": "build",
@@ -2079,7 +2193,7 @@
     {
       "name": "xz",
       "version": "5.8.5",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "0BSD AND LGPL-2.1-or-later",
         "files": "COPYING of the release",
@@ -2183,7 +2297,7 @@
       "name": "zip",
       "version": "3.0",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "Info-ZIP",
         "files": "LICENSE of the release",
@@ -2257,7 +2371,7 @@
       "name": "unzip",
       "version": "6.0",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "Info-ZIP",
         "files": "LICENSE of the release",
@@ -2454,7 +2568,7 @@
       "name": "m4",
       "version": "1.4.21",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -2559,7 +2673,7 @@
     {
       "name": "rsync",
       "version": "3.5.2",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -2677,7 +2791,7 @@
       "name": "gawk",
       "version": "5.4.2",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -2920,7 +3034,7 @@
     {
       "name": "ninja",
       "version": "1.13.2",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "Apache-2.0",
         "files": "COPYING of the release",
@@ -3001,7 +3115,7 @@
     {
       "name": "gh",
       "version": "2.106.1",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "env": [
         "GH_TOKEN",
         "GITHUB_TOKEN"
@@ -3278,7 +3392,7 @@
       "name": "wasix-bison",
       "version": "3.8.2",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": "GPL-3.0-or-later",
       "needed_by": "PostgreSQL and other C builds in the engine that generate their parsers (gram.y); ticket BISONWASM5: the output on PostgreSQL 18.7 gram.y equals native bison 3.8.2. Built by libs/azci-tools/bison-wasix/build.sh into a tree (bin/bison, share/bison) that the package mounts at /bison; bison runs m4 by name, so a job adds the m4 package",
       "get": "build",
@@ -3314,7 +3428,7 @@
       "name": "wasix-flex",
       "version": "2.6.4",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": "BSD-3-Clause-flex",
       "needed_by": "PostgreSQL and other C builds in the engine that generate their scanners (scan.l); ticket FLEXWASM4: the output on PostgreSQL 18.7 scan.l equals native flex 2.6.4. Built by libs/azci-tools/flex-wasix/build.sh; the bison release is a dependency only for its newer config.sub. flex runs m4 by name: a job sets M4=m4 and adds the m4 package",
       "get": "build",
@@ -3412,7 +3526,7 @@
       "name": "wasix-valkey",
       "version": "9.2.1",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "BSD-3-Clause AND MIT AND BSD-2-Clause AND BSL-1.0",
         "files": "COPYING and the folder LICENSES of the release (Lua: deps/lua/COPYRIGHT)",
@@ -3494,7 +3608,7 @@
       "name": "wasix-ruff",
       "version": "0.17.5",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "MIT",
         "files": "LICENSE of the tag (it also carries the notices of the code that ruff took from other projects)",
@@ -3563,7 +3677,7 @@
       "name": "wasix-coreutils",
       "version": "9.12",
       "revision": 3,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": "GPL-3.0-or-later",
       "needed_by": "every job: the base has it beside the shell (tool_use.rs BASE), so ls, cp, mv, install, chmod, sort, date, stat, nice and the others are the ones of a runner of GitHub. GNU coreutils 9.12 (ftp.gnu.org, signed by Padraig Brady), built by libs/azci-tools/coreutils-wasix/build.sh into a tree (bin/ with 104 commands, NOT-BUILT.txt names chcon, chroot, runcon and stdbuf) that the package mounts at /coreutils; bin/[ is in the tree, test is its command. With it come what a runner has and the programs of a job read: the time zones (tzdata 2026f of IANA, signed by Paul Eggert, at /usr/share/zoneinfo) and /etc/passwd and /etc/group with the user runner. Ticket COREUTILS6: two builds pack to one sha256",
       "get": "build",
@@ -5149,7 +5263,7 @@
       "name": "wasix-libxml2",
       "version": "2.15.4",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "MIT",
         "files": "Copyright of the release",
@@ -5213,7 +5327,7 @@
       "name": "wasix-bc",
       "version": "1.08.2",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later AND LGPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -5277,7 +5391,7 @@
       "name": "wasix-cpio",
       "version": "2.15",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -5331,7 +5445,7 @@
       "name": "wasix-dash",
       "version": "0.5.13.6",
       "revision": 3,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "BSD-3-Clause AND GPL-2.0-or-later",
         "files": "COPYING of the release",
@@ -5392,7 +5506,7 @@
       "name": "wasix-gperf",
       "version": "3.3",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -5446,7 +5560,7 @@
       "name": "wasix-nasm",
       "version": "3.02",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "BSD-2-Clause",
         "files": "LICENSE of the release",
@@ -5510,7 +5624,7 @@
       "name": "wasix-re2c",
       "version": "4.6",
       "revision": 2,
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "Public-Domain",
         "files": "LICENSE of the release",
@@ -5563,7 +5677,7 @@
     {
       "name": "cmake",
       "version": "4.5.1",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "LICENSE.rst of the release",
@@ -5691,7 +5805,7 @@
     {
       "name": "autotools",
       "version": "2.73",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later AND GPL-2.0-or-later AND (Artistic-1.0-Perl OR GPL-1.0-or-later)",
         "files": "COPYING of the autoconf release; the tree holds the COPYING files of automake, libtool, m4 and perl",
@@ -5854,7 +5968,7 @@
     {
       "name": "postgresql",
       "version": "18.7",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "PostgreSQL AND Zlib",
         "files": "COPYRIGHT of the release; the tree holds LICENSE.zlib",
@@ -6078,7 +6192,7 @@
     {
       "name": "ruby",
       "version": "3.4.13",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "(Ruby OR BSD-2-Clause) AND Apache-2.0 AND MIT AND Zlib",
         "files": "COPYING and BSDL of the release; the tree holds the licences of OpenSSL, libyaml and zlib",
@@ -6446,7 +6560,7 @@
     {
       "name": "wasix-sysroot-azlin9",
       "version": "2026-10-02.1-azlin9",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "needed_by": "every guest program that we build for our engine: the fixes of wasix-sysroot-azlin8, what the engine can do and stock Wasmer cannot (real modes, owners and ids, access, an end by a signal, EINTR, sessions and process groups, file locks, statfs, AF_UNIX names, fchdir), and libc faults of getcwd, poll, select, sigsuspend, epoll and terminal calls. The five sysroots of wasixcc 0.4.7, built from the wasix-libc tag v2026-10-02.1 with our 63 patches. The pin line azlin9 in pin_wasixcc.sh reads this row",
       "engine": "the Wasmer of the row wasmer from fschutt/wasmer azci-engine-16 on; an older engine refuses every program built with this line when it starts: unknown import wasix_32v1.<call>",
       "get": "build",
@@ -6860,7 +6974,7 @@
     {
       "name": "wasix-esbuild",
       "version": "0.28.2",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "MIT",
         "files": "the licence files of the tag",
@@ -6894,7 +7008,7 @@
     {
       "name": "wasix-yq",
       "version": "4.54.3",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "MIT",
         "files": "the licence files of the tag",
@@ -6933,7 +7047,7 @@
     {
       "name": "wasix-actionlint",
       "version": "1.7.12",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "MIT",
         "files": "the licence files of the tag",
@@ -6967,7 +7081,7 @@
     {
       "name": "wasix-shfmt",
       "version": "3.15.0",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "the licence files of the tag",
@@ -7000,7 +7114,7 @@
     {
       "name": "wasix-gofumpt",
       "version": "0.12.0",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "the licence files of the tag",
@@ -7032,7 +7146,7 @@
     {
       "name": "go",
       "version": "1.27.5",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "LICENSE and PATENTS of the release, in the package as /goroot/LICENSE and /goroot/PATENTS"
@@ -7124,7 +7238,7 @@
     {
       "name": "wasix-gotestsum",
       "version": "1.13.0",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "Apache-2.0",
         "files": "the licence files of the tag",
@@ -7164,7 +7278,7 @@
     {
       "name": "wasix-staticcheck",
       "version": "2026.2.2",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "MIT",
         "files": "the licence files of the tag",
@@ -7205,7 +7319,7 @@
     {
       "name": "wasix-govulncheck",
       "version": "1.10.0",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "the licence files of the tag",
@@ -7237,7 +7351,7 @@
     {
       "name": "wasix-goimports",
       "version": "0.53.0",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "the licence files of the tag",
@@ -7271,7 +7385,7 @@
     {
       "name": "wasix-gitleaks",
       "version": "8.30.1",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "MIT",
         "files": "the licence files of the tag",
@@ -7317,7 +7431,7 @@
     {
       "name": "wasix-golangci-lint",
       "version": "2.15.0",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "the licence files of the tag",
@@ -7375,7 +7489,7 @@
     {
       "name": "jaq",
       "version": "3.2.0",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "MIT",
         "files": "the licence files of the tag",
@@ -7411,7 +7525,7 @@
     {
       "name": "gettext",
       "version": "1.0",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -7542,7 +7656,7 @@
     {
       "name": "wasix-just",
       "version": "1.59.0",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "CC0-1.0",
         "files": "the licence files of the tag",
@@ -7587,7 +7701,7 @@
     {
       "name": "wasix-cargo-machete",
       "version": "0.10.1",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "MIT",
         "files": "the licence files of the tag",
@@ -7632,7 +7746,7 @@
     {
       "name": "wasix-cargo-sort",
       "version": "2.1.5",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "MIT OR Apache-2.0",
         "files": "the tag has no licence file: its Cargo.toml names MIT/Apache-2.0",
@@ -7668,7 +7782,7 @@
     {
       "name": "wasix-cargo-hack",
       "version": "0.6.47",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "Apache-2.0 OR MIT",
         "files": "the licence files of the tag",
@@ -7717,7 +7831,7 @@
     {
       "name": "wasix-cbindgen",
       "version": "0.29.4",
-      "needs_engine": "7.6.0-p64",
+      "needs_engine": "7.6.0-p83",
       "license": {
         "spdx": "MPL-2.0",
         "files": "the licence files of the tag",

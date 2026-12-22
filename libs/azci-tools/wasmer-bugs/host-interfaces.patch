@@ -5,7 +5,7 @@ default (Unsupported) and guests with --net saw ENOTSUP from getifaddrs.
 List the host's IPv4 and IPv6 addresses with getifaddrs, the prefix taken
 from each netmask. Tests: netmask_prefix, and ip_list holds 127.0.0.1/8.
 
-Fork branch ci-wip/azci-engine-18 at 7d38397d665f.
+Fork branch ci-wip/azci-engine-19 at 5f8a7f3459e1.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after fsync-of-a-folder.patch.
 
 diff --git a/lib/virtual-net/src/host.rs b/lib/virtual-net/src/host.rs

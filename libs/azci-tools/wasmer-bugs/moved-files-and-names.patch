@@ -1,0 +1,223 @@
+fix(wasix): a moved or deleted file is the one that has the name now
+
+A file that was moved over one that somebody had open stayed invisible: the
+name went on giving the old bytes ('mv a b; cat b', sed -i in a loop that reads
+the file). A file that was open when it was moved was deleted by its old path,
+so 'rm b' could delete another file that had the name since. Two programs that
+moved one file at the same moment ended the engine with a panic.
+
+Fork branch ci-wip/azci-engine-19 at 5dc0ccbb5c0f.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after create-at-once.patch.
+
+diff --git a/lib/wasix/src/syscalls/wasi/path_rename.rs b/lib/wasix/src/syscalls/wasi/path_rename.rs
+index 4eec954..116a0d1 100644
+--- a/lib/wasix/src/syscalls/wasi/path_rename.rs
++++ b/lib/wasix/src/syscalls/wasi/path_rename.rs
+@@ -72,10 +72,6 @@ pub fn path_rename_internal(
+         source_path,
+         true
+     ));
+-    // Create the destination inode if the file exists.
+-    let _ = state
+-        .fs
+-        .get_inode_at_path(inodes, target_fd, target_path, true);
+     let (source_parent_inode, source_owner, source_entry_name) = wasi_try_ok!(
+         state
+             .fs
+@@ -120,18 +116,12 @@ pub fn path_rename_internal(
+             }
+         }
+     };
+-    let mut need_create = true;
+     let target_guest_path = {
+         let guard = target_parent_inode.read();
+         match guard.deref() {
+-            Kind::Dir { entries, path, .. } => {
+-                if entries.contains_key(&target_entry_name) {
+-                    need_create = false;
+-                }
+-                crate::fs::PosixPath::from_path(path)
+-                    .join(&crate::fs::PosixPath::new(&target_entry_name))
+-                    .into_path_buf()
+-            }
++            Kind::Dir { path, .. } => crate::fs::PosixPath::from_path(path)
++                .join(&crate::fs::PosixPath::new(&target_entry_name))
++                .into_path_buf(),
+             Kind::Root { .. } => return Ok(Errno::Notcapable),
+             Kind::Socket { .. }
+             | Kind::PipeTx { .. }
+@@ -293,26 +283,16 @@ pub fn path_rename_internal(
+         }
+     }
+ 
+-    let source_size = source_entry.stat.read().unwrap().st_size;
+-
+-    if need_create {
+-        let mut guard = target_parent_inode.write();
+-        if let Kind::Dir { entries, .. } = guard.deref_mut() {
+-            let result = entries.insert(target_entry_name.clone(), source_entry);
+-            assert!(
+-                result.is_none(),
+-                "fatal error: race condition on filesystem detected or internal logic error"
+-            );
+-        }
++    // Somebody may have looked the old name up while the file system moved the file.
++    if let Kind::Dir { entries, .. } = source_parent_inode.write().deref_mut() {
++        entries.remove(&source_entry_name);
++    }
++    // The moved file takes the name from whatever had it. A program that has the
++    // replaced file open keeps that one, and everybody else opens the new one.
++    *source_entry.name.write().unwrap() = target_entry_name.clone().into();
++    if let Kind::Dir { entries, .. } = target_parent_inode.write().deref_mut() {
++        entries.insert(target_entry_name, source_entry);
+     }
+-
+-    // The target entry is created, one way or the other
+-    let target_inode = state
+-        .fs
+-        .get_inode_at_path(inodes, target_fd, target_path, true)
+-        .expect("Expected target inode to exist, and it's too late to safely fail");
+-    *target_inode.name.write().unwrap() = target_entry_name.into();
+-    target_inode.stat.write().unwrap().st_size = source_size;
+ 
+     // If the rename replaced an existing destination entry, clear any stale
+     // ephemeral symlink mapping for that path.
+diff --git a/lib/wasix/src/syscalls/wasi/path_unlink_file.rs b/lib/wasix/src/syscalls/wasi/path_unlink_file.rs
+index 46f9cea..c66e05a 100644
+--- a/lib/wasix/src/syscalls/wasi/path_unlink_file.rs
++++ b/lib/wasix/src/syscalls/wasi/path_unlink_file.rs
+@@ -107,8 +107,8 @@ pub(crate) fn path_unlink_file_internal(
+             }
+             return Ok(state.fs.remove_symlink_file(host_adjusted_path.as_path()));
+         };
+-        // TODO: make this a debug assert in the future
+-        assert!(inode.ino() == removed_inode.ino());
++        // Another program may have put a new file here since the look at the path:
++        // then that one goes, as with unlink(2).
+         debug_assert!(inode.stat.read().unwrap().st_nlink > 0);
+         removed_inode
+     };
+@@ -122,21 +122,12 @@ pub(crate) fn path_unlink_file_internal(
+         {
+             let mut guard = removed_inode.read();
+             match guard.deref() {
+-                Kind::File { handle, path, .. } => {
+-                    // An open file is deleted through its handle, a closed one by its path
+-                    let removed = match handle {
+-                        Some(handle) => {
+-                            let removed = handle.write().unwrap().unlink();
+-                            drop(guard);
+-                            removed.map_err(fs_error_into_wasi_err)
+-                        }
+-                        None => {
+-                            let path = path.clone();
+-                            drop(guard);
+-                            state.fs_remove_file(path)
+-                        }
+-                    };
+-                    if let Err(err) = removed {
++                Kind::File { path, .. } => {
++                    // By the path it has now, also when it is open: the handle knows
++                    // the one it was opened by, and another file may have that name.
++                    let path = path.clone();
++                    drop(guard);
++                    if let Err(err) = state.fs_remove_file(path) {
+                         // nothing was deleted: the name and the link count come back
+                         removed_inode.stat.write().unwrap().st_nlink += 1;
+                         if let Kind::Dir { entries, .. } = parent_inode.write().deref_mut() {
+diff --git a/lib/wasix/tests/wasm_tests/fs/replace-open-file/main.c b/lib/wasix/tests/wasm_tests/fs/replace-open-file/main.c
+new file mode 100644
+index 0000000..e78b819
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/fs/replace-open-file/main.c
+@@ -0,0 +1,90 @@
++//#MappedDirectory: $temp:/host
++//#ExpectedStdout: ok
++
++// A file that is moved over another one, and files that are deleted, while
++// somebody has them open: a name leads to the file that has it now, and an open
++// descriptor keeps the file it was opened for.
++#include <errno.h>
++#include <fcntl.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++static int bad;
++
++static void put(const char *path, const char *text) {
++  int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
++  if (fd < 0 || write(fd, text, strlen(text)) != (ssize_t)strlen(text)) bad++, printf("write %s: %s\n", path, strerror(errno));
++  close(fd);
++}
++
++static void holds(const char *what, int fd, const char *want) {
++  char got[32] = {0};
++  if (fd < 0 || pread(fd, got, sizeof got - 1, 0) < 0 || strcmp(got, want)) bad++, printf("%s: \"%s\", want \"%s\"\n", what, got, want);
++}
++
++static void name_holds(const char *path, const char *want) {
++  int fd = open(path, O_RDONLY);
++  holds(path, fd, want);
++  close(fd);
++}
++
++static void *swap(void *stop) {
++  while (!*(volatile int *)stop) {
++    rename("x", "y");
++    rename("y", "x");
++  }
++  return NULL;
++}
++
++int main(void) {
++  const char *folders[] = {"/tmp", "/host"};
++  for (int i = 0; i < 2; i++) {
++    mkdir(folders[i], 0755);
++    if (chdir(folders[i])) return 2;
++    // moved over a file that is open
++    put("a", "new");
++    put("b", "old");
++    int fd = open("b", O_RDONLY);
++    if (rename("a", "b")) bad++, printf("rename: %s\n", strerror(errno));
++    name_holds("b", "new");
++    holds("the open b", fd, "old");
++    close(fd);
++    // moved while open, and another file takes the old name: rm reaches the moved one
++    put("c", "one");
++    fd = open("c", O_RDONLY);
++    rename("c", "d");
++    put("c", "two");
++    if (unlink("d")) bad++, printf("unlink d: %s\n", strerror(errno));
++    name_holds("c", "two");
++    holds("the open d", fd, "one");
++    close(fd);
++    if (access("d", F_OK) == 0) bad++, printf("d is still there\n");
++    // in a folder that moved
++    mkdir("e", 0755);
++    put("e/f", "f");
++    fd = open("e/f", O_RDONLY);
++    rename("e", "g");
++    if (unlink("g/f")) bad++, printf("unlink g/f: %s\n", strerror(errno));
++    close(fd);
++    if (rmdir("g")) bad++, printf("rmdir g: %s\n", strerror(errno));
++    // two threads and one name
++    int stop = 0;
++    pthread_t thread;
++    put("x", "x");
++    pthread_create(&thread, NULL, swap, &stop);
++    for (int n = 0; n < 3000; n++) {
++      fd = open("y", O_RDONLY);
++      if (fd >= 0) close(fd);
++      rename("y", "z");
++      rename("z", "y");
++    }
++    stop = 1;
++    pthread_join(thread, NULL);
++  }
++  if (bad) return 1;
++  printf("ok");
++  return 0;
++}

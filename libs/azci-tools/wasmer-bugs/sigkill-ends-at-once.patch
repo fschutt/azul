@@ -9,7 +9,7 @@ process_signals_internal now ends the process by SIGKILL when the popped
 signals hold it, and a callback that fails while a SIGKILL is queued ends it
 the same way.
 
-Fork branch ci-wip/azci-engine-18 at a791e68a7b88.
+Fork branch ci-wip/azci-engine-19 at f89d4b7ea5a9.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after setjmp-live-frames.patch.
 
 diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs

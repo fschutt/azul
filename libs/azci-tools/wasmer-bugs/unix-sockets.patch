@@ -21,7 +21,7 @@ Tests: registry unit tests, and the wasm test process/unix-socket-path
 (two processes, both names, EADDRINUSE, ECONNREFUSED, ENOENT,
 ENAMETOOLONG, EAFNOSUPPORT).
 
-Fork branch ci-wip/azci-engine-18 at ae0cfe073057.
+Fork branch ci-wip/azci-engine-19 at 00d1759ef38f.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after statfs-and-proc-mounts.patch.
 
 diff --git a/lib/virtual-net/src/lib.rs b/lib/virtual-net/src/lib.rs

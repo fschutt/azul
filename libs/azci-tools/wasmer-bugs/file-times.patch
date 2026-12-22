@@ -8,7 +8,7 @@ file dated it to 1970, and make built it again or not at all.
 
 FileSystem::set_times does it by path, without following a last link.
 
-Fork branch ci-wip/azci-engine-18 at 4aa53777896c.
+Fork branch ci-wip/azci-engine-19 at 8951fe2bbd31.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after pipe-is-a-pipe.patch.
 
 diff --git a/lib/virtual-fs/src/arc_fs.rs b/lib/virtual-fs/src/arc_fs.rs

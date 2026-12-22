@@ -9,7 +9,7 @@ Such a program runs on the stack of its thread, without context switching. That
 was a switch of the whole run as well; the hook says it now for each program,
 so a shell started by node has its contexts.
 
-Fork branch ci-wip/azci-engine-18 at 24977117d267.
+Fork branch ci-wip/azci-engine-19 at 8f1be390e8d2.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after command-files-can-run.patch.
 
 diff --git a/lib/cli/src/commands/run/mod.rs b/lib/cli/src/commands/run/mod.rs

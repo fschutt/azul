@@ -5,7 +5,7 @@ that is no child waited for it. Both are ECHILD now. While a thread waited for
 a child, the child was off the list, so another thread heard that there is
 none.
 
-Fork branch ci-wip/azci-engine-18 at aea956bd7dfd.
+Fork branch ci-wip/azci-engine-19 at 6a1fd7911b9b.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after getppid.patch.
 
 diff --git a/lib/wasix/src/os/task/process.rs b/lib/wasix/src/os/task/process.rs

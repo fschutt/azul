@@ -8,7 +8,7 @@ failed.
 A package may start a program under the name of another command (clang runs its
 driver as clang-16): /proc/self/exe leads to that command.
 
-Fork branch ci-wip/azci-engine-18 at 8455288461ba.
+Fork branch ci-wip/azci-engine-19 at 825403624c6d.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after pipe-numbers.patch.
 
 diff --git a/lib/wasix/src/bin_factory/mod.rs b/lib/wasix/src/bin_factory/mod.rs

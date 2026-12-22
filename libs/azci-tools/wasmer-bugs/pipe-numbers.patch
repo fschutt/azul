@@ -10,7 +10,7 @@ device there, since libuv takes a descriptor without a type for no handle and
 `echo ... | node -` read nothing. Another pipe has no type, and by its name
 (/dev/fd/N) it is a file that programs can read from.
 
-Fork branch ci-wip/azci-engine-18 at 6829fe4b4776.
+Fork branch ci-wip/azci-engine-19 at 548d14a15c72.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after net-via.patch.
 
 diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs

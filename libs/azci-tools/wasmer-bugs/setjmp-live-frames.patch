@@ -21,7 +21,7 @@ Tests: unit tests of ThreadStack in thread.rs, and the wasm_tests
 fixture longjmp/outer-jump-after-deeper-checkpoints, built with
 exceptions and with asyncify (WASIXCC_WASM_EXCEPTIONS=no).
 
-Fork branch ci-wip/azci-engine-18 at 24a94878b866.
+Fork branch ci-wip/azci-engine-19 at 4c0a8a964682.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after host-panic-fails-the-run.patch.
 
 diff --git a/lib/wasix/src/os/task/thread.rs b/lib/wasix/src/os/task/thread.rs

@@ -2,7 +2,7 @@ fix(wasix): the files of commands in /bin have the mode 0755
 
 
 
-Fork branch ci-wip/azci-engine-18 at e900906f4a3f.
+Fork branch ci-wip/azci-engine-19 at 8690dc443c80.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after absolute-timeouts.patch.
 
 diff --git a/lib/wasix/src/state/env.rs b/lib/wasix/src/state/env.rs

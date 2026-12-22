@@ -23,7 +23,7 @@ Tests: FsStats arithmetic and type names, host statfs, the Fsstat layout,
 the mount table text, and the wasm tests path/statfs and
 path/proc-mounts.
 
-Fork branch ci-wip/azci-engine-18 at 8ad9f2b40e46.
+Fork branch ci-wip/azci-engine-19 at c9cd45314a8f.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after signals-as-on-linux.patch.
 
 diff --git a/Cargo.lock b/Cargo.lock
@@ -353,16 +353,16 @@ index 5c59493..7023be8 100644
      }
 diff --git a/lib/virtual-fs/src/host_statfs.rs b/lib/virtual-fs/src/host_statfs.rs
 new file mode 100644
-index 0000000..655c673
+index 0000000..44ca946
 --- /dev/null
 +++ b/lib/virtual-fs/src/host_statfs.rs
-@@ -0,0 +1,318 @@
+@@ -0,0 +1,320 @@
 +//! `statfs` of a host path: the host's own numbers for the file system that holds it.
 +
 +use std::io;
 +use std::path::Path;
 +
-+use crate::fs_stats::{DEFAULT_NAMEMAX, FsStats, flags, fs_type};
++use crate::fs_stats::{DEFAULT_NAMEMAX, FsStats, flags};
 +
 +/// Statistics of the host file system that holds `path`.
 +pub fn host_statfs(path: &Path) -> io::Result<FsStats> {
@@ -469,6 +469,7 @@ index 0000000..655c673
 +#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 +mod imp {
 +    use super::*;
++    use crate::fs_stats::fs_type;
 +    use std::ffi::{CStr, CString};
 +    use std::os::unix::ffi::OsStrExt;
 +    use std::os::unix::fs::MetadataExt;
@@ -553,6 +554,7 @@ index 0000000..655c673
 +#[cfg(windows)]
 +mod imp {
 +    use super::*;
++    use crate::fs_stats::fs_type;
 +    use std::os::windows::ffi::{OsStrExt, OsStringExt};
 +    use windows_sys::Win32::Storage::FileSystem::{
 +        GetDiskFreeSpaceExW, GetDiskFreeSpaceW, GetVolumeInformationW, GetVolumePathNameW,
@@ -666,7 +668,7 @@ index 0000000..655c673
 +    fn the_type_matches_the_host_statfs_magic() {
 +        // /proc is procfs on every Linux host.
 +        let s = host_statfs(Path::new("/proc")).unwrap();
-+        assert_eq!(s.fs_type, fs_type::PROC);
++        assert_eq!(s.fs_type, crate::fs_stats::fs_type::PROC);
 +    }
 +
 +    #[test]

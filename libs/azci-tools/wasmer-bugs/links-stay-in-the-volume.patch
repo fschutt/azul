@@ -1,0 +1,1074 @@
+fix(virtual-fs, wasix): no link leads a guest out of its volume, and links stay
+
+A path of a guest was looked at link by link, and then handed to the host as a
+path: a thread that put a link out of the volume there in between made the
+host follow it. On Linux every call of a volume now asks the kernel to stay
+below its folder (openat2), and goes to what was opened.
+
+So a guest may make links on the host. They were kept in memory only, and gone
+when the program ended: a step of a job did not see the links of the step
+before (node_modules/.bin), and an archive lacked them.
+
+An absolute target of a link is a path of the guest, as on Linux, and not one
+from the root of the volume; one that names the volume by its path on the
+host becomes the way there from the link. mv keeps the time of a file.
+
+A look at a path that somebody keeps moving ends after 128 tries.
+
+Fork branch ci-wip/azci-engine-19 at 495d4c23dc46.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after moved-files-and-names.patch.
+
+diff --git a/lib/virtual-fs/src/arc_fs.rs b/lib/virtual-fs/src/arc_fs.rs
+index 20e9375..7282fd5 100644
+--- a/lib/virtual-fs/src/arc_fs.rs
++++ b/lib/virtual-fs/src/arc_fs.rs
+@@ -97,4 +97,8 @@ impl FileSystem for ArcFileSystem {
+     fn sync_dir(&self, path: &Path) -> Result<()> {
+         self.fs.sync_dir(path)
+     }
++
++    fn links_from_own_root(&self) -> bool {
++        self.fs.links_from_own_root()
++    }
+ }
+diff --git a/lib/virtual-fs/src/host_fs.rs b/lib/virtual-fs/src/host_fs.rs
+index 63c8d29..c7bc77e 100644
+--- a/lib/virtual-fs/src/host_fs.rs
++++ b/lib/virtual-fs/src/host_fs.rs
+@@ -1,3 +1,4 @@
++use crate::host_place::{Place, Volume};
+ use crate::{
+     DirEntry, FileKey, FileType, FsError, ListedEntry, Metadata, OpenOptions, OpenOptionsConfig,
+     Owner, ReadDir, Result, VirtualFile,
+@@ -21,7 +22,7 @@ use tokio::runtime::Handle;
+ #[derive(Debug, Clone)]
+ pub struct FileSystem {
+     handle: Handle,
+-    root: PathBuf,
++    volume: Arc<Volume>,
+     /// Owners the guest recorded with `set_owner`, by host device and inode:
+     /// an engine without privileges cannot chown, and the key follows the file
+     /// through renames and hard links. Clones share the table.
+@@ -69,38 +70,35 @@ pub fn normalize_path(path: &Path) -> PathBuf {
+     ret
+ }
+ 
+-fn path_suffix_to_guest_absolute(stripped: &Path) -> PathBuf {
+-    let mut stripped = stripped.to_string_lossy().into_owned();
+-    if std::path::MAIN_SEPARATOR == '\\' {
+-        stripped = stripped.replace('\\', "/");
+-    }
+-
+-    PathBuf::from(format!("/{}", stripped.trim_start_matches('/')))
+-}
+-
+-fn strip_host_root(root: &Path, target: &Path) -> Option<PathBuf> {
+-    target
+-        .strip_prefix(root)
+-        .ok()
+-        .map(path_suffix_to_guest_absolute)
+-}
+-
+-fn host_root_relative_target(root: &Path, target: PathBuf) -> PathBuf {
++/// The target of the link at `link` (relative to the volume). A link made on the host
++/// can name a place in the volume by its host path, which a guest does not know: it
++/// becomes the way there from the link. Every other target stays as it is written, and an
++/// absolute one is a path of the guest.
++fn guest_target(root: &Path, link: &Path, target: PathBuf) -> PathBuf {
+     if root == Path::new("/") || !target.is_absolute() {
+         return target;
+     }
+-
+-    if let Some(target) = strip_host_root(root, &target) {
+-        return target;
+-    }
+-
+-    if let Ok(canonical_target) = canonicalize(&target)
+-        && let Some(target) = strip_host_root(root, &canonical_target)
+-    {
++    let inside = target.strip_prefix(root).ok().map(Path::to_owned);
++    let inside = inside.or_else(|| {
++        let canonical = canonicalize(&target).ok()?;
++        canonical.strip_prefix(root).ok().map(Path::to_owned)
++    });
++    let Some(inside) = inside else {
+         return target;
++    };
++    let up = link
++        .parent()
++        .map_or(0, |folder| folder.components().count());
++    let way: PathBuf = std::iter::repeat_n(Component::ParentDir, up)
++        .chain(inside.components())
++        .collect();
++    if way.as_os_str().is_empty() {
++        PathBuf::from(".")
++    } else if std::path::MAIN_SEPARATOR == '\\' {
++        PathBuf::from(way.to_string_lossy().replace('\\', "/"))
++    } else {
++        way
+     }
+-
+-    target
+ }
+ 
+ impl FileSystem {
+@@ -109,27 +107,44 @@ impl FileSystem {
+ 
+         Ok(FileSystem {
+             handle,
+-            root,
++            volume: Arc::new(Volume::new(&root)),
+             owners: Default::default(),
+         })
+     }
+ 
+-    fn prepare_path(&self, path: &Path) -> Result<PathBuf> {
++    /// `path` of the guest, relative to the volume.
++    fn relative(&self, path: &Path) -> Result<PathBuf> {
+         let path = normalize_path(path);
+ 
+         if matches!(path.components().next(), Some(Component::Prefix(..))) {
+             return Err(FsError::InvalidInput);
+         }
+ 
+-        if self.root != Path::new("/") && path.starts_with(&self.root) {
++        let root = self.volume.root();
++        if root != Path::new("/") && path.starts_with(root) {
+             return Err(FsError::InvalidInput);
+         }
+ 
+-        let path = path.strip_prefix("/").unwrap_or(&path);
+-        let path = self.root.join(path);
++        Ok(path.strip_prefix("/").unwrap_or(&path).to_owned())
++    }
++
++    /// The place of the last name of `path`, for a call that follows no link there.
++    fn entry(&self, path: &Path) -> Result<Place> {
++        Ok(self.volume.entry(&self.relative(path)?)?)
++    }
++
++    /// [`Self::entry`] of anything but the volume itself, which is not made, moved or removed.
++    fn below_root(&self, path: &Path) -> Result<Place> {
++        let path = self.relative(path)?;
++        if path.as_os_str().is_empty() {
++            return Err(FsError::BaseNotDirectory);
++        }
++        Ok(self.volume.entry(&path)?)
++    }
+ 
+-        debug_assert!(path.starts_with(&self.root));
+-        Ok(path)
++    /// The place that `path` leads to.
++    fn target(&self, path: &Path) -> Result<Place> {
++        Ok(self.volume.target(&self.relative(path)?)?)
+     }
+ 
+     /// `md` (made from `host`) with the owner the guest recorded, if any.
+@@ -204,33 +219,44 @@ fn file_time(nanos: u64) -> FileTime {
+ 
+ impl crate::FileSystem for FileSystem {
+     fn readlink(&self, path: &Path) -> Result<PathBuf> {
+-        let path = self.prepare_path(path)?;
++        let link = self.relative(path)?;
++        let target = fs::read_link(self.volume.entry(&link)?)?;
++        Ok(guest_target(self.volume.root(), &link, target))
++    }
+ 
+-        let target = fs::read_link(path)?;
+-        Ok(host_root_relative_target(&self.root, target))
++    /// The link is one of the host, so it is there after the program too. Only where no
++    /// call of a guest can follow it out of the volume; elsewhere WASIX keeps it in memory.
++    #[cfg(unix)]
++    fn create_symlink(&self, source: &Path, target: &Path) -> Result<()> {
++        if !self.volume.is_confined() {
++            return Err(FsError::Unsupported);
++        }
++        std::os::unix::fs::symlink(source, self.entry(target)?).map_err(Into::into)
+     }
+ 
+     #[cfg(unix)]
+     fn set_mode(&self, path: &Path, mode: u32) -> Result<()> {
+         use std::os::unix::fs::PermissionsExt;
+-        let path = self.prepare_path(path)?;
+-        fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o1777))?;
++        fs::set_permissions(
++            self.target(path)?,
++            fs::Permissions::from_mode(mode & 0o1777),
++        )?;
+         Ok(())
+     }
+ 
+     #[cfg(unix)]
+     fn set_owner(&self, path: &Path, uid: u32, gid: u32) -> Result<()> {
+-        let path = self.prepare_path(path)?;
+-        let key = file_key(&fs::symlink_metadata(path)?).ok_or(FsError::Unsupported)?;
++        let key =
++            file_key(&fs::symlink_metadata(self.entry(path)?)?).ok_or(FsError::Unsupported)?;
+         self.owners.write().unwrap().insert(key, (uid, gid));
+         Ok(())
+     }
+ 
+     fn set_times(&self, path: &Path, atime: Option<u64>, mtime: Option<u64>) -> Result<()> {
+-        let path = self.prepare_path(path)?;
+-        let old = fs::symlink_metadata(&path)?;
++        let place = self.entry(path)?;
++        let old = fs::symlink_metadata(&place)?;
+         filetime::set_symlink_file_times(
+-            &path,
++            &place,
+             atime.map_or_else(|| FileTime::from_last_access_time(&old), file_time),
+             mtime.map_or_else(|| FileTime::from_last_modification_time(&old), file_time),
+         )?;
+@@ -240,37 +266,29 @@ impl crate::FileSystem for FileSystem {
+     #[cfg(unix)]
+     fn create_dir_mode(&self, path: &Path, mode: u32) -> Result<()> {
+         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+-        let path = self.prepare_path(path)?;
+-        if path.parent().is_none() {
+-            return Err(FsError::BaseNotDirectory);
+-        }
++        let place = self.entry(path)?;
+         // The host's umask can only take bits away, so the directory never
+         // shows more than `mode`; the chmod then gives it exactly `mode`.
+-        fs::DirBuilder::new().mode(mode & 0o777).create(&path)?;
+-        fs::set_permissions(&path, fs::Permissions::from_mode(mode & 0o1777))?;
++        fs::DirBuilder::new().mode(mode & 0o777).create(&place)?;
++        fs::set_permissions(
++            self.target(path)?,
++            fs::Permissions::from_mode(mode & 0o1777),
++        )?;
+         Ok(())
+     }
+ 
+     fn read_dir(&self, path: &Path) -> Result<ReadDir> {
+-        let path = self.prepare_path(path)?;
++        let place = self.target(path)?;
++        let folder = Path::new("/").join(self.relative(path)?);
+ 
+-        let read_dir = fs::read_dir(path)?;
+-        let mut data = read_dir
++        let mut data = fs::read_dir(&place)?
+             .map(|entry| {
+                 let entry = entry?;
+-
+-                let path = entry
+-                    .path()
+-                    .strip_prefix(&self.root)
+-                    .map_err(|_| FsError::InvalidData)?
+-                    .to_owned();
+-                let path = Path::new("/").join(path);
+-
+                 let metadata = fs::symlink_metadata(entry.path())?;
+                 let converted = metadata.clone().try_into()?;
+ 
+                 Ok(DirEntry {
+-                    path,
++                    path: folder.join(entry.file_name()),
+                     metadata: Ok(self.with_recorded_owner(&metadata, converted)),
+                 })
+             })
+@@ -281,11 +299,11 @@ impl crate::FileSystem for FileSystem {
+     }
+ 
+     fn list_dir(&self, path: &Path) -> Result<Vec<ListedEntry>> {
+-        let path = self.prepare_path(path)?;
++        let place = self.target(path)?;
+ 
+         // The type of an entry comes with the entry on most systems, so this asks nothing but
+         // the folder itself.
+-        fs::read_dir(path)?
++        fs::read_dir(&place)?
+             .map(|entry| {
+                 let entry = entry?;
+                 Ok(ListedEntry {
+@@ -298,90 +316,43 @@ impl crate::FileSystem for FileSystem {
+     }
+ 
+     fn create_dir(&self, path: &Path) -> Result<()> {
+-        let path = self.prepare_path(path)?;
+-
+-        if path.parent().is_none() {
+-            return Err(FsError::BaseNotDirectory);
+-        }
+-
+-        fs::create_dir(path).map_err(Into::into)
++        fs::create_dir(self.entry(path)?).map_err(Into::into)
+     }
+ 
+     fn remove_dir(&self, path: &Path) -> Result<()> {
+-        let path = self.prepare_path(path)?;
+-
+-        if path.parent().is_none() {
+-            return Err(FsError::BaseNotDirectory);
+-        }
++        let place = self.below_root(path)?;
+ 
++        let host = fs::symlink_metadata(&place)?;
+         // https://github.com/rust-lang/rust/issues/86442
+         // DirectoryNotEmpty is not implemented consistently
+-        if path.is_dir()
+-            && fs::read_dir(&path)
+-                .map(|mut s| s.next().is_some())
+-                .unwrap_or(false)
++        if host.is_dir()
++            && self
++                .target(path)
++                .is_ok_and(|folder| fs::read_dir(&folder).is_ok_and(|mut s| s.next().is_some()))
+         {
+             return Err(FsError::DirectoryNotEmpty);
+         }
+-        let host = fs::symlink_metadata(&path).ok();
+-        fs::remove_dir(&path)?;
+-        if let Some(host) = host {
+-            self.forget_owner_if_last_link(&host);
+-        }
++        fs::remove_dir(&place)?;
++        self.forget_owner_if_last_link(&host);
+         Ok(())
+     }
+ 
+     fn rename<'a>(&'a self, from: &'a Path, to: &'a Path) -> BoxFuture<'a, Result<()>> {
+         Box::pin(async move {
+-            use filetime::{FileTime, set_file_mtime};
+-            let norm_from = normalize_path(from);
+-            let norm_to = normalize_path(to);
+-
+-            if norm_from.parent().is_none() {
+-                return Err(FsError::BaseNotDirectory);
+-            }
+-            if norm_to.parent().is_none() {
+-                return Err(FsError::BaseNotDirectory);
+-            }
+-
+-            let from = self.prepare_path(from)?;
+-            let to = self.prepare_path(to)?;
+-
+-            if !from.exists() {
+-                return Err(FsError::EntryNotFound);
+-            }
+-            let from_parent = from.parent().unwrap();
+-            let to_parent = to.parent().unwrap();
+-            if !from_parent.exists() {
+-                return Err(FsError::EntryNotFound);
+-            }
+-            if !to_parent.exists() {
+-                return Err(FsError::EntryNotFound);
+-            }
+-            fs::rename(&from, &to).map_err(FsError::from)?;
+-            let _ = set_file_mtime(&to, FileTime::now()).map(|_| ());
+-            Ok(())
++            fs::rename(self.below_root(from)?, self.below_root(to)?).map_err(Into::into)
+         })
+     }
+ 
+     // Creates the link on disk. Without this method, WASIX only keeps the link
+     // in memory, and it is lost when the program exits.
+     fn hard_link(&self, source: &Path, target: &Path) -> Result<()> {
+-        let source = self.prepare_path(source)?;
+-        let target = self.prepare_path(target)?;
+-
+-        fs::hard_link(source, target).map_err(Into::into)
++        fs::hard_link(self.entry(source)?, self.entry(target)?).map_err(Into::into)
+     }
+ 
+     fn remove_file(&self, path: &Path) -> Result<()> {
+-        let path = self.prepare_path(path)?;
+-
+-        if path.parent().is_none() {
+-            return Err(FsError::BaseNotDirectory);
+-        }
+-
+-        let host = fs::symlink_metadata(&path).ok();
+-        fs::remove_file(&path)?;
++        let place = self.below_root(path)?;
++        let host = fs::symlink_metadata(&place).ok();
++        fs::remove_file(&place)?;
+         if let Some(host) = host {
+             self.forget_owner_if_last_link(&host);
+         }
+@@ -393,38 +364,31 @@ impl crate::FileSystem for FileSystem {
+     }
+ 
+     fn lock_key_at(&self, path: &Path) -> Option<FileKey> {
+-        let path = self.prepare_path(path).ok()?;
+-        host_lock_key(&fs::metadata(path).ok()?)
++        host_lock_key(&fs::metadata(self.target(path).ok()?).ok()?)
+     }
+ 
+     fn metadata(&self, path: &Path) -> Result<Metadata> {
+-        let path = self.prepare_path(path)?;
+-
+-        self.host_metadata(fs::metadata(path)?)
++        self.host_metadata(fs::metadata(self.target(path)?)?)
+     }
+ 
+     fn symlink_metadata(&self, path: &Path) -> Result<Metadata> {
+-        let path = self.prepare_path(path)?;
+-
+-        self.host_metadata(fs::symlink_metadata(path)?)
++        self.host_metadata(fs::symlink_metadata(self.entry(path)?)?)
+     }
+ 
+     fn statfs(&self, path: &Path) -> Result<crate::FsStats> {
+-        let path = self.prepare_path(path)?;
+-
+-        crate::host_statfs::host_statfs(&path).map_err(Into::into)
++        crate::host_statfs::host_statfs(&self.target(path)?).map_err(Into::into)
+     }
+ 
+     fn sync_dir(&self, path: &Path) -> Result<()> {
+-        let path = self.prepare_path(path)?;
++        let place = self.target(path)?;
+ 
+-        if !fs::metadata(&path)?.is_dir() {
++        if !fs::metadata(&place)?.is_dir() {
+             return Err(FsError::BaseNotDirectory);
+         }
+         // A directory opened read-only flushes its entries with fsync on
+         // Unix. Windows has no handle to flush a directory through.
+         #[cfg(unix)]
+-        fs::File::open(&path)?.sync_all()?;
++        fs::File::open(&place)?.sync_all()?;
+         Ok(())
+     }
+ }
+@@ -513,7 +477,7 @@ impl crate::FileOpener for FileSystem {
+         path: &Path,
+         conf: &OpenOptionsConfig,
+     ) -> Result<Box<dyn VirtualFile + Send + Sync + 'static>> {
+-        let path = self.prepare_path(path)?;
++        let path = self.relative(path)?;
+ 
+         // TODO: handle create implying write, etc.
+         let read = conf.read();
+@@ -542,26 +506,52 @@ impl crate::FileOpener for FileSystem {
+             use std::os::unix::fs::OpenOptionsExt;
+             oo.mode(mode & 0o777);
+         }
+-        let file = oo.open(&path)?;
++        #[cfg(unix)]
++        let (flags, new_mode) = (
++            open_flags(conf, append)?,
++            create_mode.unwrap_or(0o666) & 0o777,
++        );
++        #[cfg(not(unix))]
++        let (flags, new_mode) = (0, 0);
++        let file = self.volume.open(&path, &oo, flags, new_mode)?;
+         // The host's umask may have taken bits away; give it exactly `mode`.
+         #[cfg(unix)]
+         if let Some(mode) = create_mode {
+             use std::os::unix::fs::PermissionsExt;
+             file.set_permissions(fs::Permissions::from_mode(mode & 0o1777))?;
+         }
+-        Ok(file).map(|file| {
+-            Box::new(File::new(
+-                self.handle.clone(),
+-                file,
+-                path.to_owned(),
+-                read,
+-                write,
+-                append,
+-            )) as Box<dyn VirtualFile + Send + Sync + 'static>
+-        })
++        let host_path = self.volume.root().join(&path);
++        let mut file = File::new(self.handle.clone(), file, host_path, read, write, append);
++        file.volume = Some((self.volume.clone(), path));
++        Ok(Box::new(file))
+     }
+ }
+ 
++/// `conf` as the flags of `open(2)`, as the standard library has them.
++#[cfg(unix)]
++fn open_flags(conf: &OpenOptionsConfig, append: bool) -> Result<i32> {
++    let access = match (conf.read(), conf.write(), append) {
++        (true, false, false) => libc::O_RDONLY,
++        (false, true, false) => libc::O_WRONLY,
++        (true, true, false) => libc::O_RDWR,
++        (false, _, true) => libc::O_WRONLY | libc::O_APPEND,
++        (true, _, true) => libc::O_RDWR | libc::O_APPEND,
++        (false, false, false) => return Err(FsError::InvalidInput),
++    };
++    let writes = conf.write() || append;
++    if !writes && (conf.create() || conf.create_new() || conf.truncate()) {
++        return Err(FsError::InvalidInput);
++    }
++    let made = match (conf.create(), conf.truncate(), conf.create_new()) {
++        (_, _, true) => libc::O_CREAT | libc::O_EXCL,
++        (true, true, false) => libc::O_CREAT | libc::O_TRUNC,
++        (true, false, false) => libc::O_CREAT,
++        (false, true, false) => libc::O_TRUNC,
++        (false, false, false) => 0,
++    };
++    Ok(access | made)
++}
++
+ /// A thin wrapper around `std::fs::File`
+ #[derive(Debug)]
+ pub struct File {
+@@ -569,6 +559,8 @@ pub struct File {
+     inner: tfs::File,
+     inner_std: fs::File,
+     pub host_path: PathBuf,
++    /// The volume it was opened in, and its path there.
++    volume: Option<(Arc<Volume>, PathBuf)>,
+     /// Whether this is a regular file. It is asked at the first read, write or seek, so that a
+     /// file which is only opened and closed does not pay for it. A regular file reads, writes and
+     /// seeks on the calling thread. Every other kind of file (a FIFO, a character device, a
+@@ -612,6 +604,7 @@ impl File {
+             inner_std: file,
+             inner: async_file,
+             host_path,
++            volume: None,
+             regular: None,
+             seek_result: None,
+         }
+@@ -727,7 +720,11 @@ impl VirtualFile for File {
+     }
+ 
+     fn unlink(&mut self) -> Result<()> {
+-        fs::remove_file(&self.host_path).map_err(Into::into)
++        match &self.volume {
++            Some((volume, path)) => fs::remove_file(volume.entry(path)?),
++            None => fs::remove_file(&self.host_path),
++        }
++        .map_err(Into::into)
+     }
+ 
+     fn get_special_fd(&self) -> Option<u32> {
+@@ -1799,9 +1796,10 @@ mod tests {
+         assert!(bar_metadata.ft.dir);
+         assert!(bar_metadata.accessed >= foo_metadata.accessed);
+         assert_eq!(bar_metadata.created, foo_metadata.created);
+-        assert!(bar_metadata.modified > foo_metadata.modified);
++        // as on Linux: a new name is no change of the file
++        assert_eq!(bar_metadata.modified, foo_metadata.modified);
+ 
+-        let root_metadata = fs.metadata(bar).unwrap();
++        let root_metadata = fs.metadata(Path::new("/")).unwrap();
+         assert!(
+             root_metadata.modified > foo_metadata.modified,
+             "the parent modified time was updated"
+diff --git a/lib/virtual-fs/src/host_place.rs b/lib/virtual-fs/src/host_place.rs
+new file mode 100644
+index 0000000..eb82e96
+--- /dev/null
++++ b/lib/virtual-fs/src/host_place.rs
+@@ -0,0 +1,241 @@
++//! Host paths that stay inside of a volume.
++//!
++//! A path of a guest is joined to the folder of its volume and handed to the host.
++//! A link in the volume that leads out of it must not be followed on the way, and a
++//! look at the path beforehand does not help: another thread of the guest can put
++//! such a link there between the look and the call. So on Linux the kernel is told
++//! to stay below the folder (`openat2` with `RESOLVE_BENEATH`), and the call then
++//! goes to what was opened, by its name in `/proc/self/fd`.
++//!
++//! [`Volume::entry`] is the place of a name in its folder: for calls on the name
++//! itself, which do not follow a link that stands there (lstat, rename, unlink,
++//! mkdir, link, symlink, readlink). [`Volume::target`] is what the path leads to.
++//!
++//! Elsewhere, and on a Linux without `openat2` (before 5.6), the joined path is used
++//! as it is, and [`Volume::is_confined`] says so: no links are made there.
++
++use std::{
++    fs, io,
++    ops::Deref,
++    path::{Path, PathBuf},
++    sync::Arc,
++};
++
++#[cfg(target_os = "linux")]
++use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
++
++/// The folder of a volume.
++#[derive(Debug, Clone)]
++pub(crate) struct Volume {
++    root: PathBuf,
++    /// The folder, open. `None`: the host cannot be told to stay below it, or there
++    /// is nothing to stay below (the volume is `/`, or a single file).
++    #[cfg(target_os = "linux")]
++    folder: Option<Arc<OwnedFd>>,
++}
++
++/// A path for a call of the host, valid for as long as this lives.
++#[derive(Debug)]
++pub(crate) struct Place {
++    path: PathBuf,
++    #[cfg(target_os = "linux")]
++    _open: Option<OwnedFd>,
++}
++
++impl Deref for Place {
++    type Target = Path;
++
++    fn deref(&self) -> &Path {
++        &self.path
++    }
++}
++
++impl AsRef<Path> for Place {
++    fn as_ref(&self) -> &Path {
++        &self.path
++    }
++}
++
++impl Place {
++    fn plain(path: PathBuf) -> Place {
++        Place {
++            path,
++            #[cfg(target_os = "linux")]
++            _open: None,
++        }
++    }
++}
++
++impl Volume {
++    /// `root` is a canonical path.
++    pub(crate) fn new(root: &Path) -> Volume {
++        Volume {
++            root: root.to_owned(),
++            #[cfg(target_os = "linux")]
++            folder: linux::folder_of(root).map(Arc::new),
++        }
++    }
++
++    pub(crate) fn root(&self) -> &Path {
++        &self.root
++    }
++
++    /// Whether no call can leave the volume, whatever links stand in it.
++    pub(crate) fn is_confined(&self) -> bool {
++        #[cfg(target_os = "linux")]
++        {
++            self.folder.is_some()
++        }
++        #[cfg(not(target_os = "linux"))]
++        {
++            false
++        }
++    }
++
++    /// The place of the last name of `path` (relative to the volume) in its folder.
++    pub(crate) fn entry(&self, path: &Path) -> io::Result<Place> {
++        #[cfg(target_os = "linux")]
++        if let (Some(folder), Some(name)) = (&self.folder, path.file_name()) {
++            let parent = linux::open_below(
++                folder,
++                path.parent().unwrap_or(Path::new("")),
++                libc::O_PATH | libc::O_DIRECTORY,
++                0,
++            )?;
++            return Ok(Place {
++                path: linux::path_of(&parent).join(name),
++                _open: Some(parent),
++            });
++        }
++        Ok(Place::plain(self.root.join(path)))
++    }
++
++    /// The place that `path` leads to, over links that stay in the volume.
++    pub(crate) fn target(&self, path: &Path) -> io::Result<Place> {
++        #[cfg(target_os = "linux")]
++        if let (Some(folder), Some(_)) = (&self.folder, path.file_name()) {
++            let open = linux::open_below(folder, path, libc::O_PATH, 0)?;
++            return Ok(Place {
++                path: linux::path_of(&open),
++                _open: Some(open),
++            });
++        }
++        Ok(Place::plain(self.root.join(path)))
++    }
++
++    /// Opens the file at `path`. `flags` say the same as `options`, for `openat2`.
++    pub(crate) fn open(
++        &self,
++        path: &Path,
++        options: &fs::OpenOptions,
++        flags: i32,
++        mode: u32,
++    ) -> io::Result<fs::File> {
++        #[cfg(target_os = "linux")]
++        if let (Some(folder), Some(_)) = (&self.folder, path.file_name()) {
++            // the kernel takes a mode only for a file that may be made
++            let mode = if flags & libc::O_CREAT == 0 { 0 } else { mode };
++            return linux::open_below(folder, path, flags, mode).map(fs::File::from);
++        }
++        let _ = (flags, mode);
++        options.open(self.root.join(path))
++    }
++}
++
++#[cfg(target_os = "linux")]
++mod linux {
++    use super::*;
++    use std::{ffi::CString, os::unix::ffi::OsStrExt};
++
++    /// `struct open_how` of `openat2(2)`.
++    #[repr(C)]
++    struct OpenHow {
++        flags: u64,
++        mode: u64,
++        resolve: u64,
++    }
++
++    const RESOLVE_NO_MAGICLINKS: u64 = 0x02;
++    const RESOLVE_BENEATH: u64 = 0x08;
++
++    /// The open folder of a volume, when calls can be kept below it.
++    pub(super) fn folder_of(root: &Path) -> Option<OwnedFd> {
++        if root == Path::new("/") || !root.is_dir() {
++            return None;
++        }
++        let name = CString::new(root.as_os_str().as_bytes()).ok()?;
++        // SAFETY: `name` is a C string for the length of the call.
++        let fd = unsafe {
++            libc::open(
++                name.as_ptr(),
++                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
++            )
++        };
++        if fd < 0 {
++            return None;
++        }
++        // SAFETY: the call gave a new descriptor, which belongs to nobody else.
++        let folder = unsafe { OwnedFd::from_raw_fd(fd) };
++        // the kernel has openat2, and /proc leads to the folder
++        let same = open_below(&folder, Path::new(""), libc::O_PATH | libc::O_DIRECTORY, 0)
++            .is_ok_and(|again| path_of(&again).is_dir());
++        same.then_some(folder)
++    }
++
++    /// The name of an open file in `/proc`. The kernel goes to the file itself there,
++    /// whatever has its path by now.
++    pub(super) fn path_of(open: &OwnedFd) -> PathBuf {
++        PathBuf::from(format!("/proc/self/fd/{}", open.as_raw_fd()))
++    }
++
++    pub(super) fn open_below(
++        folder: &OwnedFd,
++        path: &Path,
++        flags: i32,
++        mode: u32,
++    ) -> io::Result<OwnedFd> {
++        let path = if path.as_os_str().is_empty() {
++            Path::new(".")
++        } else {
++            path
++        };
++        let name = CString::new(path.as_os_str().as_bytes())?;
++        let how = OpenHow {
++            flags: (flags | libc::O_CLOEXEC) as u64,
++            mode: u64::from(mode),
++            resolve: RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS,
++        };
++        // EAGAIN: something was moved while the kernel looked at the path. A guest that
++        // moves things all the time does not keep the engine here for ever.
++        const TRIES: u32 = 128;
++        for tried in 1.. {
++            // SAFETY: `name` and `how` live for the length of the call, and the size
++            // is that of `how`.
++            let fd = unsafe {
++                libc::syscall(
++                    libc::SYS_openat2,
++                    folder.as_raw_fd(),
++                    name.as_ptr(),
++                    &how as *const OpenHow,
++                    std::mem::size_of::<OpenHow>(),
++                )
++            };
++            if fd >= 0 {
++                // SAFETY: the call gave a new descriptor, which belongs to nobody else.
++                return Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) });
++            }
++            let error = io::Error::last_os_error();
++            match error.raw_os_error() {
++                Some(libc::EINTR | libc::EAGAIN) if tried < TRIES => {}
++                // a link that leads out of the volume: there is nothing for a guest
++                Some(libc::EXDEV) => return Err(io::ErrorKind::NotFound.into()),
++                _ => return Err(error),
++            }
++        }
++        unreachable!("every other end is a return")
++    }
++}
++
++#[cfg(all(test, target_os = "linux"))]
++#[path = "host_place_test.rs"]
++mod tests;
+diff --git a/lib/virtual-fs/src/host_place_test.rs b/lib/virtual-fs/src/host_place_test.rs
+new file mode 100644
+index 0000000..9d38d89
+--- /dev/null
++++ b/lib/virtual-fs/src/host_place_test.rs
+@@ -0,0 +1,129 @@
++use std::{
++    path::Path,
++    sync::atomic::{AtomicBool, Ordering},
++};
++
++use tempfile::TempDir;
++use tokio::runtime::Handle;
++
++use crate::{FileOpener, FileSystem, FsError, OpenOptionsConfig, host_fs};
++
++/// A volume with a file, a folder and links, and beside it a file of the machine.
++fn beside_a_secret() -> (TempDir, host_fs::FileSystem) {
++    let top = TempDir::new().unwrap();
++    let volume = top.path().join("volume");
++    std::fs::create_dir_all(volume.join("folder")).unwrap();
++    std::fs::create_dir(top.path().join("outside")).unwrap();
++    std::fs::write(top.path().join("outside/file"), b"secret").unwrap();
++    std::fs::write(volume.join("folder/file"), b"inside").unwrap();
++    for (target, link) in [
++        ("../outside", "out"),
++        ("folder", "in"),
++        ("nowhere", "dangling"),
++    ] {
++        std::os::unix::fs::symlink(target, volume.join(link)).unwrap();
++    }
++    std::os::unix::fs::symlink(top.path().join("outside"), volume.join("absolute")).unwrap();
++    std::os::unix::fs::symlink(volume.join("folder"), volume.join("folder/host")).unwrap();
++    let fs = host_fs::FileSystem::new(Handle::current(), &volume).unwrap();
++    (top, fs)
++}
++
++fn reading() -> OpenOptionsConfig {
++    let fs = crate::empty_fs::EmptyFileSystem::default();
++    fs.new_open_options().read(true).get_config()
++}
++
++#[tokio::test]
++async fn no_call_follows_a_link_out_of_the_volume() {
++    let (top, fs) = beside_a_secret();
++    for link in ["/out", "/absolute"] {
++        let (link, file) = (Path::new(link), Path::new(link).join("file"));
++        assert!(fs.open(&file, &reading()).is_err());
++        assert!(fs.metadata(&file).is_err() && fs.metadata(link).is_err());
++        assert!(fs.symlink_metadata(&file).is_err());
++        assert!(fs.read_dir(link).is_err() && fs.list_dir(link).is_err());
++        assert!(fs.create_dir(&link.join("made")).is_err());
++        assert!(fs.remove_file(&file).is_err());
++        assert!(fs.set_mode(&file, 0o777).is_err() && fs.set_mode(link, 0o777).is_err());
++        assert!(fs.set_times(&file, None, Some(1)).is_err());
++        assert!(fs.hard_link(&file, Path::new("/stolen")).is_err());
++        assert!(fs.rename(&file, Path::new("/stolen")).await.is_err());
++        assert!(
++            fs.create_symlink(Path::new("x"), &link.join("made"))
++                .is_err()
++        );
++        assert!(fs.statfs(link).is_err() && fs.sync_dir(link).is_err());
++        // the link itself is a thing of the volume
++        assert!(fs.symlink_metadata(link).unwrap().file_type().is_symlink());
++    }
++    let left: Vec<_> = std::fs::read_dir(top.path().join("outside"))
++        .unwrap()
++        .collect();
++    assert_eq!(left.len(), 1);
++    assert_eq!(
++        std::fs::read(top.path().join("outside/file")).unwrap(),
++        b"secret"
++    );
++}
++
++#[tokio::test]
++async fn links_that_stay_inside_work_and_their_targets_are_those_of_the_guest() {
++    let (_top, fs) = beside_a_secret();
++    assert_eq!(fs.metadata(Path::new("/in/file")).unwrap().len, 6);
++    let target = |link: &str| fs.readlink(Path::new(link)).unwrap();
++    assert_eq!(target("/in"), Path::new("folder"));
++    // made on the host with a path of the host
++    assert_eq!(target("/folder/host"), Path::new("../folder"));
++    // made by a guest: as written, also when nothing is there
++    fs.create_symlink(Path::new("/work/file"), Path::new("/new"))
++        .unwrap();
++    assert_eq!(target("/new"), Path::new("/work/file"));
++    assert_eq!(
++        fs.metadata(Path::new("/new")).unwrap_err(),
++        FsError::EntryNotFound
++    );
++    // a link that leads nowhere is moved and removed like any other name
++    fs.rename(Path::new("/dangling"), Path::new("/moved"))
++        .await
++        .unwrap();
++    fs.remove_file(Path::new("/moved")).unwrap();
++}
++
++/// A thread puts a link out of the volume where the folder was, again and again.
++#[tokio::test(flavor = "multi_thread")]
++async fn a_folder_that_becomes_a_link_leads_nowhere() {
++    let (top, fs) = beside_a_secret();
++    let volume = top.path().join("volume");
++    std::os::unix::fs::symlink("../outside", volume.join("evil")).unwrap();
++    static STOP: AtomicBool = AtomicBool::new(false);
++    let swap = std::thread::spawn({
++        let volume = volume.clone();
++        move || {
++            while !STOP.load(Ordering::Relaxed) {
++                for (from, to) in [
++                    ("folder", "now"),
++                    ("now", "folder"),
++                    ("evil", "now"),
++                    ("now", "evil"),
++                ] {
++                    std::fs::rename(volume.join(from), volume.join(to)).unwrap();
++                }
++            }
++        }
++    });
++    let mut inside = 0;
++    for _ in 0..20_000 {
++        if let Ok(mut file) = fs.open(Path::new("/now/file"), &reading()) {
++            let mut text = String::new();
++            tokio::io::AsyncReadExt::read_to_string(&mut file, &mut text)
++                .await
++                .unwrap();
++            assert_eq!(text, "inside");
++            inside += 1;
++        }
++    }
++    STOP.store(true, Ordering::Relaxed);
++    swap.join().unwrap();
++    assert!(inside > 0, "the thread was never seen");
++}
+diff --git a/lib/virtual-fs/src/lib.rs b/lib/virtual-fs/src/lib.rs
+index b98e359..4f42e98 100644
+--- a/lib/virtual-fs/src/lib.rs
++++ b/lib/virtual-fs/src/lib.rs
+@@ -40,6 +40,8 @@ mod file_key;
+ #[cfg(feature = "host-fs")]
+ pub mod host_fs;
+ #[cfg(feature = "host-fs")]
++mod host_place;
++#[cfg(feature = "host-fs")]
+ pub mod host_statfs;
+ #[cfg(all(test, feature = "host-fs"))]
+ #[path = "sync_dir_test.rs"]
+@@ -189,6 +191,12 @@ pub trait FileSystem: fmt::Debug + Send + Sync + 'static + Upcastable {
+         None
+     }
+ 
++    /// Whether an absolute target of a link in this file system is a path from its own
++    /// root (a volume of a package), and not one of the guest, as on Linux.
++    fn links_from_own_root(&self) -> bool {
++        false
++    }
++
+     /// Make the entries of the directory at `path` durable, as `fsync` of
+     /// a directory does. File systems with nothing to flush succeed.
+     fn sync_dir(&self, _path: &Path) -> Result<()> {
+@@ -288,6 +296,10 @@ where
+     fn sync_dir(&self, path: &Path) -> Result<()> {
+         (**self).sync_dir(path)
+     }
++
++    fn links_from_own_root(&self) -> bool {
++        (**self).links_from_own_root()
++    }
+ }
+ 
+ pub trait FileOpener {
+diff --git a/lib/virtual-fs/src/overlay_fs.rs b/lib/virtual-fs/src/overlay_fs.rs
+index 5a215e8..e6e54c4 100644
+--- a/lib/virtual-fs/src/overlay_fs.rs
++++ b/lib/virtual-fs/src/overlay_fs.rs
+@@ -726,6 +726,15 @@ where
+         None
+     }
+ 
++    fn links_from_own_root(&self) -> bool {
++        self.primary.links_from_own_root()
++            || self
++                .secondaries
++                .filesystems()
++                .into_iter()
++                .any(|fs| fs.links_from_own_root())
++    }
++
+     fn sync_dir(&self, path: &Path) -> Result<(), FsError> {
+         // Writes go to the primary; a directory only the read-only
+         // secondaries have holds nothing to flush.
+diff --git a/lib/virtual-fs/src/passthru_fs.rs b/lib/virtual-fs/src/passthru_fs.rs
+index d2a1b24..845269d 100644
+--- a/lib/virtual-fs/src/passthru_fs.rs
++++ b/lib/virtual-fs/src/passthru_fs.rs
+@@ -100,6 +100,10 @@ impl FileSystem for PassthruFileSystem {
+     fn sync_dir(&self, path: &Path) -> Result<()> {
+         self.fs.sync_dir(path)
+     }
++
++    fn links_from_own_root(&self) -> bool {
++        self.fs.links_from_own_root()
++    }
+ }
+ 
+ #[cfg(test)]
+diff --git a/lib/virtual-fs/src/read_only_fs.rs b/lib/virtual-fs/src/read_only_fs.rs
+index 4870e15..80d9cb7 100644
+--- a/lib/virtual-fs/src/read_only_fs.rs
++++ b/lib/virtual-fs/src/read_only_fs.rs
+@@ -55,6 +55,10 @@ impl FileSystem for ReadOnlyFileSystem {
+         self.fs.statfs(path).map(FsStats::read_only)
+     }
+ 
++    fn links_from_own_root(&self) -> bool {
++        self.fs.links_from_own_root()
++    }
++
+     fn lock_key_at(&self, path: &Path) -> Option<FileKey> {
+         self.fs.lock_key_at(path)
+     }
+diff --git a/lib/virtual-fs/src/trace_fs.rs b/lib/virtual-fs/src/trace_fs.rs
+index 665794d..d158e7e 100644
+--- a/lib/virtual-fs/src/trace_fs.rs
++++ b/lib/virtual-fs/src/trace_fs.rs
+@@ -128,6 +128,10 @@ where
+     fn sync_dir(&self, path: &std::path::Path) -> crate::Result<()> {
+         self.0.sync_dir(path)
+     }
++
++    fn links_from_own_root(&self) -> bool {
++        self.0.links_from_own_root()
++    }
+ }
+ 
+ impl<F> FileOpener for TraceFileSystem<F>
+diff --git a/lib/virtual-fs/src/webc_volume_fs.rs b/lib/virtual-fs/src/webc_volume_fs.rs
+index fce2d5f..227f91b 100644
+--- a/lib/virtual-fs/src/webc_volume_fs.rs
++++ b/lib/virtual-fs/src/webc_volume_fs.rs
+@@ -180,6 +180,10 @@ impl WebcVolumeFileSystem {
+ }
+ 
+ impl FileSystem for WebcVolumeFileSystem {
++    fn links_from_own_root(&self) -> bool {
++        true
++    }
++
+     fn readlink(&self, path: &Path) -> crate::Result<PathBuf> {
+         let path = normalize(path).map_err(|_| FsError::InvalidInput)?;
+ 
+diff --git a/lib/wasix/src/fs/mod.rs b/lib/wasix/src/fs/mod.rs
+index 098e799..ae9f9a6 100644
+--- a/lib/wasix/src/fs/mod.rs
++++ b/lib/wasix/src/fs/mod.rs
+@@ -2177,6 +2177,11 @@ impl WasiFs {
+                     })
+                     .max_by_key(|entry| PosixPath::from_path(&entry.path).as_str().len())
+                     .ok_or(Errno::Perm)?;
++                // A folder of the machine or of the guest: an absolute target is a path of
++                // the guest, as on Linux.
++                if relative_posix.is_absolute() && !mount_entry.fs.links_from_own_root() {
++                    return Ok((VIRTUAL_ROOT_FD, relative_path.to_owned()));
++                }
+                 let mount_path = mount_entry.path;
+ 
+                 let symlink_relative = symlink_path
+@@ -4504,7 +4509,7 @@ mod tests {
+                 symlink_kind: SymlinkKind::Backing,
+                 relative_path,
+                 ..
+-            } if relative_path == Path::new("/dir1")
++            } if relative_path == Path::new("dir1")
+         ));
+ 
+         let followed_dir = wasi_fs

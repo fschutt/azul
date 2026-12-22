@@ -4,7 +4,7 @@ A clock subscription with timeout 0 was taken as "wait forever", so
 pselect with a zero timeout and ioctl(FIONREAD) hung. With two clocks the
 last one won; now the first one that is due ends the wait.
 
-Fork branch ci-wip/azci-engine-18 at 873a0a83a8a3.
+Fork branch ci-wip/azci-engine-19 at d57c022992f6.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after read-only-mount-open-file.patch.
 
 diff --git a/lib/wasix/src/syscalls/wasi/poll_oneoff.rs b/lib/wasix/src/syscalls/wasi/poll_oneoff.rs

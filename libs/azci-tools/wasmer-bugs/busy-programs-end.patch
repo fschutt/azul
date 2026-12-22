@@ -1,0 +1,352 @@
+fix(wasix): a signal ends a program that only computes
+
+A thread looks at its signals when it makes a call. A program that turns in a loop
+makes none, so 'timeout 60 ./test', kill -9 and alarm() did not end it, and a job
+waited until its own limit; a thread that computes went on after the end of main.
+When a signal that ends the program still waits after a second, the code of the
+thread is stopped (the host interrupt of wasmer), and the program ends by the signal.
+
+Fork branch ci-wip/azci-engine-19 at 16d3ad88427b.
+Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after variables-of-two-lines.patch.
+
+diff --git a/lib/wasix/Cargo.toml b/lib/wasix/Cargo.toml
+index 9af524c..9d22786 100644
+--- a/lib/wasix/Cargo.toml
++++ b/lib/wasix/Cargo.toml
+@@ -238,6 +238,8 @@ sys = [
+   "wasmer/js-serializable-module",
+   "wasmer/sys",
+   "wasmer/demangle",
++  # Ends a program that only computes: it makes no call in which it would see a signal.
++  "wasmer/experimental-host-interrupt",
+   # We must ensure at least one compiler backend (or `headless`) is enabled for `wasmer/sys`.
+   "wasmer/headless",
+ ]
+diff --git a/lib/wasix/src/bin_factory/exec.rs b/lib/wasix/src/bin_factory/exec.rs
+index f84925d..b9a5e7a 100644
+--- a/lib/wasix/src/bin_factory/exec.rs
++++ b/lib/wasix/src/bin_factory/exec.rs
+@@ -340,6 +340,14 @@ fn call_module(
+         };
+     };
+ 
++    // A program that only computes was stopped for a signal: it ends by that signal.
++    let call_ret = call_ret.map_err(
++        |err| match ctx.data(&store).thread.exit_code_of_stop(&err) {
++            Some(code) => RuntimeError::user(Box::new(WasiError::Exit(code))),
++            None => err,
++        },
++    );
++
+     let ret = if let Err(err) = call_ret {
+         match err.downcast::<WasiError>() {
+             Ok(WasiError::Exit(code)) if code.is_success() => Ok(Errno::Success),
+diff --git a/lib/wasix/src/os/task/thread.rs b/lib/wasix/src/os/task/thread.rs
+index 707685c..52852b8 100644
+--- a/lib/wasix/src/os/task/thread.rs
++++ b/lib/wasix/src/os/task/thread.rs
+@@ -4,7 +4,10 @@ use super::{
+ };
+ use crate::{
+     WasiRuntimeError,
+-    os::task::process::{WasiProcessId, WasiProcessInner, wake_atomic_waiters},
++    os::task::{
++        process::{WasiProcessId, WasiProcessInner, wake_atomic_waiters},
++        signal::default_action_terminates,
++    },
+     state::LinkError,
+     syscalls::HandleRewindType,
+ };
+@@ -16,6 +19,7 @@ use std::{
+     ops::DerefMut,
+     sync::{Arc, Condvar, Mutex, Weak},
+     task::Waker,
++    time::Duration,
+ };
+ use wasmer::{ExportError, InstantiationError, MemoryError};
+ use wasmer_wasix_types::{
+@@ -362,6 +366,49 @@ impl Drop for WasiThreadRunGuard {
+     }
+ }
+ 
++/// Stops a thread from outside. A thread looks at its signals when it makes a
++/// call; one that only computes makes none, so a signal that ends the program has to
++/// stop its code.
++pub(crate) struct ThreadStopper {
++    /// Ends the running code of the thread's store with `TrapCode::HostInterrupt`.
++    pub interrupt: Arc<dyn Fn() + Send + Sync>,
++    pub program: Weak<crate::state::WasiState>,
++    pub tasks: Arc<dyn crate::VirtualTaskManager>,
++}
++
++impl std::fmt::Debug for ThreadStopper {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("ThreadStopper").finish_non_exhaustive()
++    }
++}
++
++impl ThreadStopper {
++    /// How long a thread may compute on before a signal stops it.
++    const PATIENCE: Duration = Duration::from_secs(1);
++    /// How often it is stopped again: a stop can be missed when the thread is about
++    /// to enter its code (see `wasmer::Store::interrupter`).
++    const RETRY: Duration = Duration::from_millis(100);
++    const MOST_RETRIES: usize = 600;
++
++    /// Whether `signal` ends the program without a word of the program itself.
++    fn is_ended_by(&self, signal: Signal) -> bool {
++        if signal == Signal::Sigkill {
++            return true;
++        }
++        let Some(program) = self.program.upgrade() else {
++            return false;
++        };
++        let ignored = matches!(
++            program.signals.lock().unwrap().get(&signal),
++            Some(wasmer_wasix_types::wasi::Disposition::Ignore)
++        );
++        let callback = program.signal_handler_registered.load(Ordering::SeqCst);
++        !ignored
++            && default_action_terminates(signal)
++            && !(callback && program.sigactions.lock().unwrap().has_handler(signal))
++    }
++}
++
+ /// Represents the memory layout of the parts that the thread itself uses
+ pub use wasmer_wasix_types::wasix::WasiMemoryLayout;
+ 
+@@ -396,6 +443,9 @@ struct WasiThreadState {
+     #[cfg(feature = "journal")]
+     check_pointing: AtomicBool,
+     deep_sleeping: AtomicBool,
++    stopper: Mutex<Option<ThreadStopper>>,
++    /// The signal for which the thread was stopped.
++    stopped_by: Mutex<Option<Signal>>,
+ 
+     // Registers the task termination with the ControlPlane on drop.
+     // Never accessed, since it's a drop guard.
+@@ -423,6 +473,8 @@ impl WasiThread {
+                 #[cfg(feature = "journal")]
+                 check_pointing: AtomicBool::new(false),
+                 deep_sleeping: AtomicBool::new(false),
++                stopper: Mutex::new(None),
++                stopped_by: Mutex::new(None),
+                 _task_count_guard: guard,
+             }),
+             layout,
+@@ -496,10 +548,72 @@ impl WasiThread {
+         tracing::trace!(%tid, "signal-thread({:?})", signal);
+ 
+         let mut guard = self.state.signals.lock().unwrap();
+-        if !guard.0.contains(&signal) {
++        let is_new = !guard.0.contains(&signal);
++        if is_new {
+             guard.0.push(signal);
+         }
+         guard.1.drain(..).for_each(|w| w.wake());
++        drop(guard);
++        if is_new {
++            self.stop_if_it_does_not_listen(signal);
++        }
++    }
++
++    /// Says how the code of this thread is stopped. A new program in the same
++    /// thread has a store of its own and says it again.
++    pub(crate) fn set_stopper(&self, stopper: ThreadStopper) {
++        *self.state.stopper.lock().unwrap() = Some(stopper);
++    }
++
++    /// Stops the thread when `signal` ends the program and still waits after a
++    /// moment: the thread has made no call since.
++    fn stop_if_it_does_not_listen(&self, signal: Signal) {
++        let (interrupt, tasks) = match self.state.stopper.lock().unwrap().as_ref() {
++            Some(stopper) if stopper.is_ended_by(signal) => {
++                (stopper.interrupt.clone(), stopper.tasks.clone())
++            }
++            _ => return,
++        };
++        if self.state.status.status().is_finished() {
++            return;
++        }
++        let state = Arc::downgrade(&self.state);
++        let sleeper = tasks.clone();
++        let spawned = tasks.task_shared(Box::new(move || {
++            Box::pin(async move {
++                sleeper.sleep_now(ThreadStopper::PATIENCE).await;
++                for _ in 0..ThreadStopper::MOST_RETRIES {
++                    {
++                        let Some(state) = state.upgrade() else {
++                            return;
++                        };
++                        let waits = state.signals.lock().unwrap().0.contains(&signal);
++                        if !waits || state.status.status().is_finished() {
++                            return;
++                        }
++                        state.stopped_by.lock().unwrap().get_or_insert(signal);
++                    }
++                    interrupt();
++                    sleeper.sleep_now(ThreadStopper::RETRY).await;
++                }
++            })
++        }));
++        if let Err(err) = spawned {
++            tracing::warn!(
++                ?signal,
++                error = &err as &dyn std::error::Error,
++                "failed to watch a thread that was signalled"
++            );
++        }
++    }
++
++    /// The exit code of a thread whose code was stopped for a signal.
++    pub(crate) fn exit_code_of_stop(&self, err: &wasmer::RuntimeError) -> Option<ExitCode> {
++        if err.clone().to_trap() != Some(wasmer_types::TrapCode::HostInterrupt) {
++            return None;
++        }
++        let signal = (*self.state.stopped_by.lock().unwrap())?;
++        Some(self.set_or_get_exit_code_for_signal(signal))
+     }
+ 
+     /// [`WasiThread::signal`] for a host thread that unwinds from a panic: a
+@@ -675,7 +789,10 @@ impl Drop for WasiThreadHandleProtected {
+         let id = self.thread.tid();
+         if let Some(inner) = Weak::upgrade(&self.inner) {
+             // Unwinding from a panic: a poisoned lock must not panic again (abort).
+-            let mut inner = inner.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++            let mut inner = inner
++                .0
++                .lock()
++                .unwrap_or_else(|poisoned| poisoned.into_inner());
+             let panicking = std::thread::panicking();
+             if let Some(ctrl) = inner.threads.remove(&id) {
+                 // A thread whose host side panicked did not finish: its status must
+diff --git a/lib/wasix/src/state/func_env.rs b/lib/wasix/src/state/func_env.rs
+index 2f85dfb..6dc3d5c 100644
+--- a/lib/wasix/src/state/func_env.rs
++++ b/lib/wasix/src/state/func_env.rs
+@@ -1,3 +1,5 @@
++use std::sync::Arc;
++
+ use tracing::trace;
+ use wasmer::{
+     AsStoreMut, AsStoreRef, ExportError, FunctionEnv, Imports, Instance, Memory, Module, Store,
+@@ -178,11 +180,26 @@ impl WasiFunctionEnv {
+         let stack_high = main_module_handles.stack_high.clone();
+         let tls_base = main_module_handles.tls_base.clone();
+ 
++        #[cfg(all(unix, feature = "sys"))]
++        let interrupt = store.as_store_ref().engine().is_sys().then(|| {
++            let interrupter = store.objects_mut().interrupter();
++            Arc::new(move || interrupter.interrupt()) as Arc<dyn Fn() + Send + Sync>
++        });
++
+         let env = self.data_mut(store);
+         if let Some(shared_memory) = shared_memory {
+             env.process.register_memory(shared_memory);
+         }
+         env.set_inner(new_inner);
++        #[cfg(all(unix, feature = "sys"))]
++        if let Some(interrupt) = interrupt {
++            env.thread
++                .set_stopper(crate::os::task::thread::ThreadStopper {
++                    interrupt,
++                    program: Arc::downgrade(&env.state),
++                    tasks: env.tasks().clone(),
++                });
++        }
+ 
+         env.state.fs.set_is_wasix(is_wasix_module);
+ 
+diff --git a/lib/wasix/src/syscalls/wasix/thread_spawn.rs b/lib/wasix/src/syscalls/wasix/thread_spawn.rs
+index 6e396b3..76fbd8e 100644
+--- a/lib/wasix/src/syscalls/wasix/thread_spawn.rs
++++ b/lib/wasix/src/syscalls/wasix/thread_spawn.rs
+@@ -286,6 +286,10 @@ fn handle_thread_result(
+         trace!("thread exited cleanly without calling thread_exit");
+         return Ok(None);
+     };
++    if let Some(code) = env.data(&store).thread.exit_code_of_stop(&err) {
++        debug!(%tid, %pid, %code, "a signal ended a thread that only computed");
++        return Ok(Some(code));
++    }
+     match err.downcast::<WasiError>() {
+         Ok(WasiError::ThreadExit) => {
+             trace!("thread exited cleanly");
+diff --git a/lib/wasix/tests/wasm_tests/process/kill-busy-program/main.c b/lib/wasix/tests/wasm_tests/process/kill-busy-program/main.c
+new file mode 100644
+index 0000000..67f52e6
+--- /dev/null
++++ b/lib/wasix/tests/wasm_tests/process/kill-busy-program/main.c
+@@ -0,0 +1,72 @@
++//#BuildEnv: WASIXCC_WASM_EXCEPTIONS=no
++//#ExpectedStdout: ok
++
++// A program that only computes makes no call in which it would see a signal. A signal
++// that ends it ends it all the same: `timeout 60 ./test` with a test that turns for
++// ever, kill -9, and alarm() without a handler. A handler still needs a call.
++#include <pthread.h>
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <sys/wait.h>
++#include <time.h>
++#include <unistd.h>
++
++static int bad;
++
++static void turn(void) {
++  for (volatile unsigned long i = 0;; i++)
++    ;
++}
++
++static void *turn_thread(void *unused) {
++  (void)unused;
++  turn();
++  return NULL;
++}
++
++static void ends_by(const char *what, pid_t child, int sig, int want) {
++  int status = 0;
++  time_t start = time(NULL);
++  if (sig) {
++    usleep(200000);
++    kill(child, sig);
++  }
++  waitpid(child, &status, 0);
++  if (!WIFSIGNALED(status) || WTERMSIG(status) != want)
++    bad++, printf("%s: status %x\n", what, status);
++  if (time(NULL) - start > 20) bad++, printf("%s: late\n", what);
++}
++
++int main(int argc, char **argv) {
++  if (argc > 1) return 1;
++  pid_t child;
++  if (!(child = fork())) turn();
++  ends_by("SIGTERM", child, SIGTERM, SIGTERM);
++  if (!(child = fork())) turn();
++  ends_by("SIGKILL", child, SIGKILL, SIGKILL);
++  if (!(child = fork())) {
++    alarm(1);
++    turn();
++  }
++  ends_by("alarm", child, 0, SIGALRM);
++  if (!(child = fork())) {
++    pthread_t thread;
++    pthread_create(&thread, NULL, turn_thread, NULL);
++    turn();
++  }
++  ends_by("two threads", child, SIGKILL, SIGKILL);
++  // the end of main ends a thread that turns
++  if (!(child = fork())) {
++    pthread_t thread;
++    pthread_create(&thread, NULL, turn_thread, NULL);
++    usleep(100000);
++    exit(7);
++  }
++  int status = 0;
++  waitpid(child, &status, 0);
++  if (!WIFEXITED(status) || WEXITSTATUS(status) != 7) bad++, printf("exit with a thread: status %x\n", status);
++  if (bad) return 1;
++  printf("ok");
++  return 0;
++}

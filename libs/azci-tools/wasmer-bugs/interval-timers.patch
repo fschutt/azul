@@ -7,7 +7,7 @@ it, ends when the timer is replaced or the process is gone, and skips the
 ticks that it missed. A signal that a handler took lets resolve, spawn and
 sendfile go on.
 
-Fork branch ci-wip/azci-engine-18 at 8b16c20f5f53.
+Fork branch ci-wip/azci-engine-19 at 99acae31d13f.
 Applies to wasmer v7.6.0 (5684dea91d), in the order of tools.json, after sigkill-ends-at-once.patch.
 
 diff --git a/lib/wasix/src/os/task/control_plane.rs b/lib/wasix/src/os/task/control_plane.rs
