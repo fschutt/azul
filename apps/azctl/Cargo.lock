@@ -930,6 +930,7 @@ dependencies = [
 name = "azul-dll"
 version = "0.0.8"
 dependencies = [
+ "azlin-contain",
  "brotli",
  "cpal",
  "getrandom 0.2.17",

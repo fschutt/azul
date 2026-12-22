@@ -303,6 +303,33 @@ fn ignore_sigpipe_once() {
 #[cfg(not(unix))]
 fn ignore_sigpipe_once() {}
 
+/// Whether the wall around the decoders of strangers' files stands ([`panic_hooks_are_set`]). One for the process, as
+/// the panic hook is. On a phone the app and the engine share one `std`, and with it the wall, whatever features the
+/// engine has.
+#[cfg(any(feature = "storage", target_os = "android", target_os = "ios"))]
+static DECODERS_ARE_CONTAINED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Whether a panic hook may be set. Not once the wall stands: a decoder that stopped on a damaged file may sleep
+/// inside the hook, `std` holds its lock then, and setting another one would wait for ever. The hooks of the first
+/// app stay; Android makes its app a second time in the same process.
+fn may_set_panic_hooks() -> bool {
+    #[cfg(any(feature = "storage", target_os = "android", target_os = "ios"))]
+    let may = !DECODERS_ARE_CONTAINED.load(core::sync::atomic::Ordering::SeqCst);
+    #[cfg(not(any(feature = "storage", target_os = "android", target_os = "ios")))]
+    let may = true;
+    may
+}
+
+/// The engine sets no panic hook any more: from here on a decoder that panics on a stranger's file is an error
+/// of that file, and not the end of the program.
+fn panic_hooks_are_set() {
+    #[cfg(any(feature = "storage", target_os = "android", target_os = "ios"))]
+    {
+        DECODERS_ARE_CONTAINED.store(true, core::sync::atomic::Ordering::SeqCst);
+        azlin_contain::window_created();
+    }
+}
+
 impl App {
     /// Creates a new `App` runtime initialized with application state `initial_data` and configuration `app_config`.
     ///
@@ -613,6 +640,7 @@ impl App {
             self.ptr.undo_manager.services(),
             config.notification_handler.clone(),
         );
+        panic_hooks_are_set();
 
         #[cfg(target_os = "macos")]
         {
@@ -717,7 +745,9 @@ impl App {
                 ),
                 &settings.layout.telemetry,
             );
-            azul_layout::telemetry::install_panic_hook();
+            if may_set_panic_hooks() {
+                azul_layout::telemetry::install_panic_hook();
+            }
             azul_layout::telemetry::record_session_start();
             let _ = azul_layout::telemetry::spawn_uploader();
 
@@ -744,6 +774,8 @@ impl App {
                 );
             }
         }
+        // (The hook of the log was set when the app was made, the one of the telemetry just now.)
+        panic_hooks_are_set();
 
         // Crash-reporter takeover mode (`AZ_CRASH_DUMP`): show the dump in a CPU-rendered dialog instead of the app.
         #[cfg(feature = "telemetry")]
@@ -1023,7 +1055,7 @@ impl AppInternal {
 
         #[cfg(feature = "logging")]
         {
-            if app_config.enable_logging_on_panic {
+            if app_config.enable_logging_on_panic && may_set_panic_hooks() {
                 crate::desktop::logging::set_up_panic_hooks(settings.shell.unattended());
             }
 

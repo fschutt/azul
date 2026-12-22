@@ -2743,6 +2743,7 @@ dependencies = [
  "aegis",
  "android-activity",
  "android_logger",
+ "azlin-contain",
  "azlin-sdt",
  "azlin-storage-sdk",
  "azlin-tls-server",

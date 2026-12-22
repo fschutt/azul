@@ -36,6 +36,8 @@ azul-layout = { path = "../layout", version = "0.0.24", default-features = false
 # feature turns on the engine (`azlin-storage-sdk/engine`). Not in `link-dynamic`, which has no
 # azul-core either. A path dependency while the DLL is not published (SDK plan, question 4).
 azlin-storage-sdk = { path = "../libs/storage-sdk", default-features = false, features = ["std"], optional = true }
+# A panic of its decoders is an error of that file and not the end of the program: `App::run` says when the panic hooks are set.
+azlin-contain = { path = "../libs/contain", optional = true }
 # The packager of `AZ_BACKEND=App.sdt` (feature `web-package`): the description of the app, the folder of the site.
 azlin-sdt = { path = "../libs/sdt", optional = true }
 # HTTPS of the web backend (feature `web`): the certificate files, the TLS 1.3 server, the same code azproxy serves with.
@@ -423,6 +425,10 @@ objc2-core-video = { version = "0.3.0", default-features = false, optional = tru
 ] }
 dispatch2 = { version = "0.3.0", default-features = false, features = ["std", "objc2"], optional = true }
 # (objc2-avf-audio moved to the apple (ios+macos) section below.)
+
+# On a phone the app's own decoders stand behind the same wall as the engine's (one `std` for both): always there.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+azlin-contain = { path = "../libs/contain" }
 
 # AVAudioEngine audio backend (AudioSink + mic) for BOTH iOS and macOS. Pure-Rust
 # objc2 bindings (no build-time bindgen/SDK), so apple targets CROSS-COMPILE —
@@ -888,7 +894,7 @@ iroh = ["dep:iroh", "dep:iroh-tickets", "dep:iroh-mdns-address-lookup", "dep:n0-
 # `SyncFolder`). The classes are always present; without the feature each method answers
 # `Unsupported` ("built without the storage module"). Not in `link-static`, the mobile gate:
 # the engine is not built for phones yet.
-storage = ["dep:azlin-storage-sdk", "azlin-storage-sdk/engine"]
+storage = ["dep:azlin-storage-sdk", "azlin-storage-sdk/engine", "dep:azlin-contain"]
 # The iroh endpoint asks the router for a port: UPnP, NAT-PMP and PCP (iroh's `portmapper`, whose default
 # is on once the feature is). Off by default: it changes the user's router, it starts with an SSDP
 # multicast, relays and hole punching already cover the internet, and on iOS it is more multicast.
