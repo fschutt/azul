@@ -1220,3 +1220,18 @@ fn s2_renew_days_longer_than_the_certificate_lives() {
         println!("S2-A lifetime {life}, renew-days {renew_days}: {} orders in 50 seconds", orders(&authority));
     }
 }
+
+/// Review s2: the author's test of the third certificate, with a look at the log of each pass and not only at the file at its end.
+#[test]
+fn s2d_the_third_certificate_in_the_log() {
+    let dir = TempDir::new("azproxy-acme-serve");
+    let proxy = wildcard_server(&dir);
+    proxy.ensure_site("shop.example.test").unwrap();
+    let authority = authority_of(&[&proxy]);
+    pass_dns(&proxy, &authority, NOW, 1);
+    second_site(&proxy, &["shop.example.test"]);
+    for step in 0..3 {
+        let log = pass_dns(&proxy, &authority, NOW + 100 + 10 * step, 2);
+        println!("S2-D pass {step}: {:?}", log.iter().filter(|line| line.starts_with("shop.example.test")).collect::<Vec<_>>());
+    }
+}

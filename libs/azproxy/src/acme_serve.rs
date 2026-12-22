@@ -169,7 +169,7 @@ impl Renewer<'_> {
             if target.acme_file().is_file() || memory.compared.get(&other) == Some(&seen) {
                 continue;
             }
-            let had_it = Origin::of(&target, self.limits).is_some_and(|origin| origin.host == host);
+            let had_it = Origin::of(&target, self.limits).is_some();
             if had_it || acme_site::held_of_site(&target, &other, self.limits, now).is_none() {
                 match self.give(host, site, &other, &target, now) {
                     Ok(true) => log(&format!("{other}: takes the certificate of {host}, which names it")),
