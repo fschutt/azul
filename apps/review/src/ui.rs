@@ -1533,6 +1533,9 @@ struct SheetStrip {
     app: RefAny,
 }
 
+/// What the strip's scrollbars cover at its right and lower edge, px of the screen: the open conversation stands clear of them.
+const SCROLLBAR_W: f32 = 12.0;
+
 /// Which pages the strip builds for a window `viewport_w` wide scrolled `scroll_x` (px of the screen, whatever the zoom) when the pages are
 /// drawn at `zoom`, of `total` pages: the first (one before the first in view, so that a page is there before it comes in), how many, and
 /// the page that is leftmost.
@@ -1597,8 +1600,8 @@ extern "C" fn sheets_virtual_view(
         let mut row = Dom::create_div().with_css(row_css.as_str());
         for page in first..first + count {
             // how far across this page the window shows: the open conversation keeps inside it
-            let visible_right = (scrolled + viewport_w) / zoom - page as f32 * stride;
-            row.add_child(page_sheet(&cb_app, file, page, &s, &s.hidden_ranges(page), visible_right, viewport_h / zoom));
+            let visible_right = (scrolled + viewport_w - SCROLLBAR_W) / zoom - page as f32 * stride;
+            row.add_child(page_sheet(&cb_app, file, page, &s, &s.hidden_ranges(page), visible_right, (viewport_h - SCROLLBAR_W) / zoom));
         }
         (row, first, count, total, leftmost, strip_h, zoom)
     };

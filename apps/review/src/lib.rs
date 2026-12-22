@@ -1568,8 +1568,8 @@ pub fn run() {
         standby: resolved.standby,
         idle_ms: resolved.standby_idle_ms,
     });
-    // The session cannot open the microphone ahead of a dictation yet: the policy runs only under the e2e server, where
-    // what it asks is counted and no microphone is opened.
+    // The microphone is kept ready for a dictation as soon as the speech session is there (`voice::on_speech_ready` switches it on). Under
+    // the e2e server the policy runs from the start: what it asks is counted, and no microphone is opened.
     state.voice.can_arm = std::env::var_os("AZ_E2E").is_some();
     state.voice.start_standby();
     // The agents of this run: the settings file's rows, the environment as the process has it, the backend a switch names.
