@@ -499,6 +499,11 @@ fn a_script_that_nobody_may_execute_is_named() {
     assert_eq!(named("./a.sh && ./b.sh\ntimeout 5 'ci/c.sh' x"), ["./a.sh", "ci/c.sh"]);
     // an interpreter in front needs no bit, and a file that is not there yet is not known
     assert!(named("bash ./a.sh; sh ci/c.sh; ./made-later.sh; a.sh; /bin/ls; ./ci").is_empty());
+    // a path that climbs out of the work folder is never stat'd on the host
+    fs::write(top.join("../x-bit-outside.sh"), "exit 0\n").unwrap();
+    fs::set_permissions(top.join("../x-bit-outside.sh"), fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(named("../x-bit-outside.sh; ci/../../x-bit-outside.sh").is_empty());
+    let _ = fs::remove_file(top.join("../x-bit-outside.sh"));
     assert_eq!(x_bit_sentence(2, "./a.sh"), "step 2 starts ./a.sh, which nobody may execute: on Linux the step would end with 126. `git update-index --chmod=+x a.sh` repairs it (or chmod +x)");
 }
 

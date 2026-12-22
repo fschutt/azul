@@ -411,5 +411,26 @@ if any(choice != "identity" for choice in policy.get("kinds", {}).values()):
     if not isinstance(measured.get("run"), int) or len(measured.get("text", "")) < 40:
         fail("store-encoding.json: a packed kind needs measured.run (a run id) and measured.text")
 print("store-encoding.json: " + ", ".join(f"{k} {v}" for k, v in sorted(policy.get("kinds", {}).items())) + f"; default {policy.get('default')}")
+# The base packages that tool_use.rs pins (BASE) must be real: a digest that is sha384 and not
+# all zeros, and an engine target that matches the store engine of these patches (a stale -eNN or a
+# placeholder digest would stop every job, or let one run from an unpinned registry build).
+base_rs = (here / ".." / "azci" / "src" / "tool_use.rs").resolve()
+if base_rs.exists():
+    text = base_rs.read_text()
+    block = re.search(r"pub static BASE:.*?\n\];", text, re.S)
+    engine_target = f"wasm32-wasix-e{len(wasmer['patches'])}"
+    if not block:
+        fail("tool_use.rs: the BASE array was not found to check its pins")
+    else:
+        entries = re.findall(r"tool:\s*\"([^\"]+)\".*?target:\s*\"([^\"]+)\".*?digest:\s*\"sha384:([0-9a-f]*)\"", block.group(0), re.S)
+        if len(entries) != 4:
+            fail(f"tool_use.rs BASE: found {len(entries)} packages, expected 4")
+        for tool, target, hexd in entries:
+            if len(hexd) != 96 or set(hexd) <= {"0"}:
+                fail(f"tool_use.rs BASE {tool}: digest is not a real sha384 (96 hex, not all zeros) — build the base row and set it")
+            if target != engine_target and target != "wasm32-wasix":
+                fail(f"tool_use.rs BASE {tool}: target {target} is neither the registry wasm32-wasix nor the engine's {engine_target}")
+        print(f"tool_use.rs BASE: 4 packages, digests real, engine target {engine_target}")
+
 print("check.py:", "FAILED" if bad else "ok")
 sys.exit(1 if bad else 0)

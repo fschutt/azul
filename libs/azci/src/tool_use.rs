@@ -104,8 +104,8 @@ pub static BASE: [BasePackage; 4] = [
         tool: "azci-bash",
         package: Some("wasmer/bash"),
         version: "1.0.26",
-        target: "wasm32-wasix-e64",
-        digest: "sha384:dff0a51a7c3cf45f89cde64e83200aafaf5f0b939b12e95b2d20ea32b73c3dcd3d4e1ef24de03e7d38e0109200838b58",
+        target: "wasm32-wasix-e83",
+        digest: "sha384:fc098b6168c99a7ace2b93089f4db195ac746faa6a9f09dd3aeabac62d82f95923b8795af75ae3dcc900f4a723bdad10",
     },
     BasePackage {
         tool: "coreutils",
@@ -117,17 +117,17 @@ pub static BASE: [BasePackage; 4] = [
     BasePackage {
         tool: "wasix-coreutils",
         package: None,
-        version: "9.12-r2",
-        target: "wasm32-wasix-e64",
-        digest: "sha384:ccf2a01e9db31e87a369bda41430ca890d0cbc0b97e909fcfe6632631e615be6a41b164b68d78b6f73462a8e288ac96b",
+        version: "9.12-r3",
+        target: "wasm32-wasix-e83",
+        digest: "sha384:fb81bf266e87a121312f7034770dcb4682f52e31babf514de67c9972433071eaba4aeb509f99c2cc8a729cac1c3dcf91",
     },
     BasePackage {
         // sh is dash, as on a runner of GitHub; it stands in front of the sh of bash
         tool: "wasix-dash",
         package: None,
         version: "0.5.13.6-r3",
-        target: "wasm32-wasix-e64",
-        digest: "sha384:000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        target: "wasm32-wasix-e83",
+        digest: "sha384:ba635390eea512444a082ddd4ff32304fedd87c536276830fb4ccb49c2ba957a9e07ef94b6d2a230973743e48209ae9a",
     },
 ];
 

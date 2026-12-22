@@ -1680,7 +1680,15 @@ fn started_without_x(script: &str, kind: Shell, folder: &Path) -> Vec<String> {
     use std::os::unix::fs::PermissionsExt;
     let named = |command: shell::Command| shell::unquote(&command.program).to_string();
     let by_path = |program: &String| program.contains('/') && !program.starts_with(['/', '~', '$']);
-    let cannot = |program: &String| fs::metadata(folder.join(program)).is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 == 0);
+    // Only a path that stays inside the work folder is looked at, so a `../` climb or a link a step
+    // left behind cannot make azci stat a file of the machine.
+    let cannot = |program: &String| {
+        fs::canonicalize(folder.join(program))
+            .ok()
+            .filter(|real| fs::canonicalize(folder).is_ok_and(|root| real.starts_with(root)))
+            .and_then(|real| fs::metadata(real).ok())
+            .is_some_and(|file| file.is_file() && file.permissions().mode() & 0o111 == 0)
+    };
     shell::commands(script, kind).into_iter().map(named).filter(by_path).filter(cannot).collect()
 }
 
