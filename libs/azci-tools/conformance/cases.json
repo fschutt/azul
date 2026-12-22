@@ -1,5 +1,5 @@
 {
- "about": "The cases of run.py. judged: the tools a case proves something about; tools: what the script finds in the guest; want: the documented exit code, or a list when the tool documents only that it fails; says: lines of the output, each has to be there; stdout: the whole output; gap: a known failure, printed at every run; today: lines of the output of that failure (another failure is no known gap); programs: what the guest must hold before the script starts. A *-control case shows that the tool can also succeed. same_as: a tool that takes the place of another one has to pass its cases as well.",
+ "about": "The cases of run.py. judged: the tools a case proves something about; tools: what the script finds in the guest; want: the documented exit code, or a list when the tool documents only that it fails; says: lines of the output, each has to be there; stdout: the whole output; gap: a known failure, printed at every run; today: lines of the output of that failure (another failure is no known gap); programs: what the guest must hold before the script starts. ca: what the guest trusts, bundle or test (run.py says more); online: it asks a real site. A *-control case shows that the tool can also succeed. same_as: a tool that takes the place of another one has to pass its cases as well.",
  "same_as": {
   "wasix-make": "make",
   "wasix-gawk": "gawk",
@@ -9128,6 +9128,818 @@
     "git"
    ],
    "timeout": 400
+  },
+  {
+   "id": "curl-ca-known",
+   "judged": [
+    "curl",
+    "ca-bundle"
+   ],
+   "tools": [
+    "curl"
+   ],
+   "ca": "bundle",
+   "script": "curl -fsS -o /dev/null $TLS_IN/hello.txt",
+   "want": 0,
+   "programs": [
+    "curl"
+   ]
+  },
+  {
+   "id": "curl-ca-unknown",
+   "judged": [
+    "curl",
+    "ca-bundle"
+   ],
+   "tools": [
+    "curl"
+   ],
+   "ca": "bundle",
+   "script": "curl -fsS -o /dev/null $TLS_OUT/hello.txt",
+   "want": 60,
+   "programs": [
+    "curl"
+   ]
+  },
+  {
+   "id": "curl-ca-own-list",
+   "judged": [
+    "curl"
+   ],
+   "tools": [
+    "curl"
+   ],
+   "ca": "test",
+   "script": "curl -fsS -o /dev/null https://curl.se/ca/cacert.pem.sha256",
+   "want": 60,
+   "online": true,
+   "programs": [
+    "curl"
+   ]
+  },
+  {
+   "id": "curl-ca-of-the-job",
+   "judged": [
+    "curl",
+    "ca-bundle"
+   ],
+   "tools": [
+    "curl"
+   ],
+   "ca": "bundle",
+   "script": "SSL_CERT_FILE=/work/ca-out.pem curl -fsS $TLS_OUT/hello.txt",
+   "want": 0,
+   "stdout": "hello\n",
+   "programs": [
+    "curl"
+   ]
+  },
+  {
+   "id": "wget-ca-known",
+   "judged": [
+    "wget"
+   ],
+   "tools": [
+    "wget"
+   ],
+   "ca": "bundle",
+   "script": "wget -q -O /dev/null $TLS_IN/hello.txt",
+   "want": 0,
+   "programs": [
+    "wget"
+   ]
+  },
+  {
+   "id": "wget-ca-unknown",
+   "judged": [
+    "wget"
+   ],
+   "tools": [
+    "wget"
+   ],
+   "ca": "bundle",
+   "script": "wget -q -O /dev/null $TLS_OUT/hello.txt",
+   "want": 5,
+   "programs": [
+    "wget"
+   ]
+  },
+  {
+   "id": "wget-ca-own-list",
+   "judged": [
+    "wget"
+   ],
+   "tools": [
+    "wget"
+   ],
+   "ca": "test",
+   "script": "wget -q -O /dev/null https://curl.se/ca/cacert.pem.sha256",
+   "want": 5,
+   "online": true,
+   "programs": [
+    "wget"
+   ]
+  },
+  {
+   "id": "openssl-ca-known",
+   "judged": [
+    "openssl",
+    "ca-bundle"
+   ],
+   "tools": [
+    "openssl"
+   ],
+   "ca": "bundle",
+   "script": "echo | openssl s_client -brief -verify_return_error -connect ${TLS_IN#https://}",
+   "want": 0,
+   "says": "Verification: OK",
+   "programs": [
+    "openssl"
+   ]
+  },
+  {
+   "id": "openssl-ca-unknown",
+   "judged": [
+    "openssl",
+    "ca-bundle"
+   ],
+   "tools": [
+    "openssl"
+   ],
+   "ca": "bundle",
+   "script": "echo | openssl s_client -brief -verify_return_error -connect ${TLS_OUT#https://}",
+   "want": 1,
+   "says": "unable to get local issuer certificate",
+   "programs": [
+    "openssl"
+   ]
+  },
+  {
+   "id": "python-ca-known",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "ca": "bundle",
+   "script": "python3 -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=60).read()' $TLS_IN/hello.txt",
+   "want": 0,
+   "programs": [
+    "python3"
+   ]
+  },
+  {
+   "id": "python-ca-unknown",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "ca": "bundle",
+   "script": "python3 -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=60).read()' $TLS_OUT/hello.txt",
+   "want": 1,
+   "says": "CERTIFICATE_VERIFY_FAILED",
+   "programs": [
+    "python3"
+   ]
+  },
+  {
+   "id": "python-ca-own-list",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "ca": "test",
+   "script": "python3 -c 'import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=60).read()' https://curl.se/ca/cacert.pem.sha256",
+   "want": 1,
+   "online": true,
+   "says": "CERTIFICATE_VERIFY_FAILED",
+   "programs": [
+    "python3"
+   ]
+  },
+  {
+   "id": "pip-ca-known",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "ca": "bundle",
+   "script": "python3 -m pip --disable-pip-version-check download --no-deps --retries 0 -d /tmp/w -i $TLS_IN/simple azcitest",
+   "want": 0,
+   "programs": [
+    "python3"
+   ]
+  },
+  {
+   "id": "pip-ca-unknown",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "ca": "bundle",
+   "script": "python3 -m pip --disable-pip-version-check download --no-deps --retries 0 -d /tmp/w -i $TLS_OUT/simple azcitest",
+   "want": 1,
+   "says": "CERTIFICATE_VERIFY_FAILED",
+   "programs": [
+    "python3"
+   ]
+  },
+  {
+   "id": "pip-ca-own-list",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "ca": "test",
+   "script": "python3 -m pip --disable-pip-version-check download --no-deps --retries 0 -d /tmp/w -i https://pypi.org/simple six",
+   "want": 1,
+   "online": true,
+   "says": "CERTIFICATE_VERIFY_FAILED",
+   "programs": [
+    "python3"
+   ]
+  },
+  {
+   "id": "pip-ca-of-the-job",
+   "judged": [
+    "python"
+   ],
+   "tools": [
+    "python"
+   ],
+   "ca": "bundle",
+   "script": "PIP_CERT=/work/ca-out.pem python3 -m pip --disable-pip-version-check download --no-deps --retries 0 -d /tmp/w -i $TLS_OUT/simple azcitest",
+   "want": 0,
+   "programs": [
+    "python3"
+   ]
+  },
+  {
+   "id": "node-ca-known",
+   "judged": [
+    "node",
+    "ca-bundle"
+   ],
+   "tools": [
+    "node"
+   ],
+   "ca": "bundle",
+   "script": "node -e 'require(\"https\").get(process.argv[1], r => r.resume().on(\"end\", () => process.exit(0)))' $TLS_IN/hello.txt",
+   "want": 0,
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "node-ca-unknown",
+   "judged": [
+    "node",
+    "ca-bundle"
+   ],
+   "tools": [
+    "node"
+   ],
+   "ca": "bundle",
+   "script": "node -e 'require(\"https\").get(process.argv[1], r => r.resume().on(\"end\", () => process.exit(0)))' $TLS_OUT/hello.txt",
+   "want": 1,
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "node-ca-own-list",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "ca": "test",
+   "script": "node -e 'require(\"https\").get(process.argv[1], r => r.resume().on(\"end\", () => process.exit(0)))' https://curl.se/ca/cacert.pem.sha256",
+   "want": 1,
+   "flags": [
+    "--experimental-napi"
+   ],
+   "online": true,
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "node-ca-fetch-known",
+   "judged": [
+    "node",
+    "ca-bundle"
+   ],
+   "tools": [
+    "node"
+   ],
+   "ca": "bundle",
+   "script": "node -e 'fetch(process.argv[1]).then(r => r.text()).then(() => process.exit(0))' $TLS_IN/hello.txt",
+   "want": 0,
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "node-ca-fetch-unknown",
+   "judged": [
+    "node",
+    "ca-bundle"
+   ],
+   "tools": [
+    "node"
+   ],
+   "ca": "bundle",
+   "script": "node -e 'fetch(process.argv[1]).then(r => r.text()).then(() => process.exit(0))' $TLS_OUT/hello.txt",
+   "want": 1,
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "node-ca-own-list-offline",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "ca": "test",
+   "script": "node -e 'process.exit(require(\"tls\").getCACertificates(\"default\").length === 1 ? 0 : 3)'",
+   "want": 0,
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "node-ca-child",
+   "judged": [
+    "node"
+   ],
+   "tools": [
+    "node"
+   ],
+   "ca": "test",
+   "script": "node -e 'process.exit(require(\"child_process\").spawnSync(\"node\", [\"-e\", \"process.exit(require(\\\"tls\\\").getCACertificates(\\\"default\\\").length)\"]).status)'",
+   "want": 1,
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "node-ca-of-the-job",
+   "judged": [
+    "node",
+    "ca-bundle"
+   ],
+   "tools": [
+    "node"
+   ],
+   "ca": "bundle",
+   "script": "NODE_EXTRA_CA_CERTS=/work/ca-out.pem node -e 'require(\"https\").get(process.argv[1], r => r.resume().on(\"end\", () => process.exit(0)))' $TLS_OUT/hello.txt && NODE_EXTRA_CA_CERTS=/work/ca-out.pem node -e 'require(\"https\").get(process.argv[1], r => r.resume().on(\"end\", () => process.exit(0)))' $TLS_IN/hello.txt",
+   "want": 0,
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "node-quickjs-ca-known",
+   "judged": [
+    "node-quickjs"
+   ],
+   "tools": [
+    "node-quickjs"
+   ],
+   "ca": "bundle",
+   "script": "node -e 'require(\"https\").get(process.argv[1], r => r.resume().on(\"end\", () => process.exit(0)))' $TLS_IN/hello.txt",
+   "want": 0,
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "node-quickjs-ca-unknown",
+   "judged": [
+    "node-quickjs"
+   ],
+   "tools": [
+    "node-quickjs"
+   ],
+   "ca": "bundle",
+   "script": "node -e 'require(\"https\").get(process.argv[1], r => r.resume().on(\"end\", () => process.exit(0)))' $TLS_OUT/hello.txt",
+   "want": 1,
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "node-quickjs-ca-own-list",
+   "judged": [
+    "node-quickjs"
+   ],
+   "tools": [
+    "node-quickjs"
+   ],
+   "ca": "test",
+   "script": "node -e 'require(\"https\").get(process.argv[1], r => r.resume().on(\"end\", () => process.exit(0)))' https://curl.se/ca/cacert.pem.sha256",
+   "want": 1,
+   "flags": [
+    "--experimental-napi"
+   ],
+   "online": true,
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "node-quickjs-ca-fetch-known",
+   "judged": [
+    "node-quickjs"
+   ],
+   "tools": [
+    "node-quickjs"
+   ],
+   "ca": "bundle",
+   "script": "node -e 'fetch(process.argv[1]).then(r => r.text()).then(() => process.exit(0))' $TLS_IN/hello.txt",
+   "want": 0,
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "node-quickjs-ca-fetch-unknown",
+   "judged": [
+    "node-quickjs"
+   ],
+   "tools": [
+    "node-quickjs"
+   ],
+   "ca": "bundle",
+   "script": "node -e 'fetch(process.argv[1]).then(r => r.text()).then(() => process.exit(0))' $TLS_OUT/hello.txt",
+   "want": 1,
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "node-quickjs-ca-own-list-offline",
+   "judged": [
+    "node-quickjs"
+   ],
+   "tools": [
+    "node-quickjs"
+   ],
+   "ca": "test",
+   "script": "node -e 'process.exit(require(\"tls\").getCACertificates(\"default\").length === 1 ? 0 : 3)'",
+   "want": 0,
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "node-quickjs-ca-child",
+   "judged": [
+    "node-quickjs"
+   ],
+   "tools": [
+    "node-quickjs"
+   ],
+   "ca": "test",
+   "script": "node -e 'process.exit(require(\"child_process\").spawnSync(\"node\", [\"-e\", \"process.exit(require(\\\"tls\\\").getCACertificates(\\\"default\\\").length)\"]).status)'",
+   "want": 1,
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "node-quickjs-ca-of-the-job",
+   "judged": [
+    "node-quickjs"
+   ],
+   "tools": [
+    "node-quickjs"
+   ],
+   "ca": "bundle",
+   "script": "NODE_EXTRA_CA_CERTS=/work/ca-out.pem node -e 'require(\"https\").get(process.argv[1], r => r.resume().on(\"end\", () => process.exit(0)))' $TLS_OUT/hello.txt && NODE_EXTRA_CA_CERTS=/work/ca-out.pem node -e 'require(\"https\").get(process.argv[1], r => r.resume().on(\"end\", () => process.exit(0)))' $TLS_IN/hello.txt",
+   "want": 0,
+   "flags": [
+    "--experimental-napi"
+   ],
+   "programs": [
+    "node"
+   ]
+  },
+  {
+   "id": "php-stream-ca-known",
+   "judged": [
+    "php"
+   ],
+   "tools": [
+    "php"
+   ],
+   "ca": "bundle",
+   "script": "php -r 'exit(file_get_contents($argv[1]) === false ? 3 : 0);' $TLS_IN/hello.txt",
+   "want": 0,
+   "programs": [
+    "php"
+   ]
+  },
+  {
+   "id": "php-stream-ca-unknown",
+   "judged": [
+    "php"
+   ],
+   "tools": [
+    "php"
+   ],
+   "ca": "bundle",
+   "script": "php -r 'exit(file_get_contents($argv[1]) === false ? 3 : 0);' $TLS_OUT/hello.txt",
+   "want": 3,
+   "programs": [
+    "php"
+   ]
+  },
+  {
+   "id": "php-stream-ca-own-list",
+   "judged": [
+    "php"
+   ],
+   "tools": [
+    "php"
+   ],
+   "ca": "test",
+   "script": "php -r 'exit(file_get_contents($argv[1]) === false ? 3 : 0);' https://curl.se/ca/cacert.pem.sha256",
+   "want": 3,
+   "online": true,
+   "programs": [
+    "php"
+   ]
+  },
+  {
+   "id": "php-curl-ca-known",
+   "judged": [
+    "php"
+   ],
+   "tools": [
+    "php"
+   ],
+   "ca": "bundle",
+   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, C$TLS_IN/hello.txtOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' $TLS_IN/hello.txt",
+   "want": 0,
+   "programs": [
+    "php"
+   ]
+  },
+  {
+   "id": "php-curl-ca-unknown",
+   "judged": [
+    "php"
+   ],
+   "tools": [
+    "php"
+   ],
+   "ca": "bundle",
+   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, C$TLS_OUT/hello.txtOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' $TLS_OUT/hello.txt",
+   "want": 60,
+   "programs": [
+    "php"
+   ]
+  },
+  {
+   "id": "php-curl-ca-own-list",
+   "judged": [
+    "php"
+   ],
+   "tools": [
+    "php"
+   ],
+   "ca": "test",
+   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, Chttps://curl.se/ca/cacert.pem.sha256OPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' https://curl.se/ca/cacert.pem.sha256",
+   "want": 60,
+   "online": true,
+   "programs": [
+    "php"
+   ]
+  },
+  {
+   "id": "wasix-php-stream-ca-known",
+   "judged": [
+    "wasix-php"
+   ],
+   "tools": [
+    "wasix-php"
+   ],
+   "ca": "bundle",
+   "script": "php -r 'exit(file_get_contents($argv[1]) === false ? 3 : 0);' $TLS_IN/hello.txt",
+   "want": 0,
+   "programs": [
+    "php"
+   ]
+  },
+  {
+   "id": "wasix-php-stream-ca-unknown",
+   "judged": [
+    "wasix-php"
+   ],
+   "tools": [
+    "wasix-php"
+   ],
+   "ca": "bundle",
+   "script": "php -r 'exit(file_get_contents($argv[1]) === false ? 3 : 0);' $TLS_OUT/hello.txt",
+   "want": 3,
+   "programs": [
+    "php"
+   ]
+  },
+  {
+   "id": "wasix-php-stream-ca-own-list",
+   "judged": [
+    "wasix-php"
+   ],
+   "tools": [
+    "wasix-php"
+   ],
+   "ca": "test",
+   "script": "php -r 'exit(file_get_contents($argv[1]) === false ? 3 : 0);' https://curl.se/ca/cacert.pem.sha256",
+   "want": 3,
+   "online": true,
+   "programs": [
+    "php"
+   ]
+  },
+  {
+   "id": "wasix-php-curl-ca-known",
+   "judged": [
+    "wasix-php"
+   ],
+   "tools": [
+    "wasix-php"
+   ],
+   "ca": "bundle",
+   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, C$TLS_IN/hello.txtOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' $TLS_IN/hello.txt",
+   "want": 0,
+   "programs": [
+    "php"
+   ]
+  },
+  {
+   "id": "wasix-php-curl-ca-unknown",
+   "judged": [
+    "wasix-php"
+   ],
+   "tools": [
+    "wasix-php"
+   ],
+   "ca": "bundle",
+   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, C$TLS_OUT/hello.txtOPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' $TLS_OUT/hello.txt",
+   "want": 60,
+   "programs": [
+    "php"
+   ]
+  },
+  {
+   "id": "wasix-php-curl-ca-own-list",
+   "judged": [
+    "wasix-php"
+   ],
+   "tools": [
+    "wasix-php"
+   ],
+   "ca": "test",
+   "script": "php -r '$c = curl_init($argv[1]); curl_setopt($c, Chttps://curl.se/ca/cacert.pem.sha256OPT_RETURNTRANSFER, true); curl_exec($c); exit(curl_errno($c));' https://curl.se/ca/cacert.pem.sha256",
+   "want": 60,
+   "online": true,
+   "programs": [
+    "php"
+   ]
+  },
+  {
+   "id": "ruby-ca-known",
+   "judged": [
+    "wasix-ruby"
+   ],
+   "tools": [
+    "wasix-ruby"
+   ],
+   "ca": "bundle",
+   "script": "ruby -rnet/http -e 'Net::HTTP.get(URI(ARGV[0]))' $TLS_IN/hello.txt",
+   "want": 0,
+   "programs": [
+    "ruby"
+   ]
+  },
+  {
+   "id": "ruby-ca-unknown",
+   "judged": [
+    "wasix-ruby"
+   ],
+   "tools": [
+    "wasix-ruby"
+   ],
+   "ca": "bundle",
+   "script": "ruby -rnet/http -e 'Net::HTTP.get(URI(ARGV[0]))' $TLS_OUT/hello.txt",
+   "want": 1,
+   "says": "certificate verify failed",
+   "programs": [
+    "ruby"
+   ]
+  },
+  {
+   "id": "gem-ca-known",
+   "judged": [
+    "wasix-ruby"
+   ],
+   "tools": [
+    "wasix-ruby"
+   ],
+   "ca": "bundle",
+   "script": "ruby -rrubygems/remote_fetcher -e 'Gem::RemoteFetcher.fetcher.fetch_path(ARGV[0])' $TLS_IN/hello.txt",
+   "want": 0,
+   "programs": [
+    "ruby"
+   ]
+  },
+  {
+   "id": "gem-ca-unknown",
+   "judged": [
+    "wasix-ruby"
+   ],
+   "tools": [
+    "wasix-ruby"
+   ],
+   "ca": "bundle",
+   "script": "ruby -rrubygems/remote_fetcher -e 'Gem::RemoteFetcher.fetcher.fetch_path(ARGV[0])' $TLS_OUT/hello.txt",
+   "want": 1,
+   "says": "certificate verify failed",
+   "programs": [
+    "ruby"
+   ]
+  },
+  {
+   "id": "gem-ca-own-list",
+   "judged": [
+    "wasix-ruby"
+   ],
+   "tools": [
+    "wasix-ruby"
+   ],
+   "ca": "test",
+   "script": "ruby -rrubygems/request -e 'exit Gem::Request.get_cert_files.empty? ? 0 : 3'",
+   "want": 0,
+   "programs": [
+    "ruby"
+   ]
   }
  ]
 }

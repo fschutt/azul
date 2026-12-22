@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """run.py: does a failure stay a failure? The conformance suite of the tools that start or judge other programs.
 
-  run.py --engine WASMER --files DIR [--index INDEX_JSON] [--base DIR] [--tool NAME]... [--case ID]... [--out FILE] [--jobs N] [--strict]
+  run.py --engine WASMER --files DIR [--index INDEX_JSON] [--base DIR] [--tool NAME]... [--case ID]... [--out FILE] [--jobs N] [--strict] [--online]
 
 A case of cases.json is a script that runs in the guest the way azci runs a step: the pinned bash and coreutils as the base, the tools of the case by
 name, the files of the case in /work. Its exit code has to be the documented one.
@@ -16,21 +16,31 @@ name, the files of the case in /work. Its exit code has to be the documented one
 DIR holds the tools as NAME.webc or NAME.wasm. --base holds bash.webc and coreutils.webc (default: DIR). --strict: a WRONG CODE fails the run too.
 FILE gets one record for each tool: its sha384, the cases and whether it is proven, and one for the engine: its sha384, whether the run was complete
 and how it ended. upload.py takes no tool and no engine without it: put FILE as conformance.json beside ingest.json.
+A case with "ca" is about the certificate authorities of the guest. It has the network and two https servers of this program, $TLS_IN and $TLS_OUT, each under
+a root made for this run; /work/ca-out.pem is the root of $TLS_OUT. The guest gets the folder and the variables that azci gives a job (ca-bundle/guest.json), with
+  "ca": "bundle"  the file ca-bundle.pem of DIR and the root of $TLS_IN behind it
+  "ca": "test"    the root of $TLS_IN alone: a tool that still trusts others has a list of its own
+A case with "online" asks a real site. It runs with --online only, and a run without it says how many it left out.
 Before the script of a case, the guest prints a mark and looks for every program that the case needs ("programs").
 Exit codes: 0 good, 1 a false pass, a case that did not run or a gap that is not the known one (or, with --strict, a wrong code), 2 usage.
 """
 import argparse
 import concurrent.futures
 import hashlib
+import http.server
 import json
 import os
 import pathlib
 import shutil
+import ssl
 import subprocess
 import sys
 import tempfile
+import threading
+import zipfile
 
 HERE = pathlib.Path(__file__).resolve().parent
+CA = HERE.parent / "ca-bundle"
 # An engine without join-exit-code.patch gives a parent 79 for every exit code of a child from 80 to 255.
 ENGINE_GAP = "the engine gives a parent 79 for the exit codes of a child above 79 (join-exit-code.patch)"
 # What azci gives a job (GUEST_PATH in libs/azci/src/runner.rs).
@@ -62,6 +72,88 @@ def load(path):
     return cases
 
 
+class Https(http.server.ThreadingHTTPServer):
+    """An https server on a free port of 127.0.0.1 that serves a folder. A client that refuses its certificate is no error here."""
+
+    daemon_threads = True
+
+    def __init__(self, certificate, folder):
+        self.context, self.folder = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER), folder
+        self.context.load_cert_chain(certificate)
+        super().__init__(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def finish_request(self, request, client_address):
+        request.settimeout(30)
+        try:  # in the thread of the request: a client that says nothing must not hold up the others
+            with self.context.wrap_socket(request, server_side=True) as tls:
+                Quiet(tls, client_address, self, directory=self.folder)
+                tls.unwrap()  # a client that reads to the end has to see a proper one
+        except OSError:
+            pass
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+
+class Authorities:
+    """The two servers of the cases with "ca", and the folders of a guest."""
+
+    def __init__(self, work, bundle):
+        self.work, self.bundle = work, bundle
+        self.guest = json.loads((CA / "guest.json").read_text())
+        site = work / "site"
+        (site / "simple" / "azcitest").mkdir(parents=True)
+        (site / "hello.txt").write_text("hello\n")
+        (site / "simple" / "azcitest" / "index.html").write_text('<!DOCTYPE html><html><body><a href="azcitest-1.0-py3-none-any.whl">azcitest-1.0-py3-none-any.whl</a></body></html>\n')
+        with zipfile.ZipFile(site / "simple" / "azcitest" / "azcitest-1.0-py3-none-any.whl", "w") as wheel:
+            wheel.writestr("azcitest-1.0.dist-info/METADATA", "Metadata-Version: 2.1\nName: azcitest\nVersion: 1.0\n")
+            wheel.writestr("azcitest-1.0.dist-info/WHEEL", "Wheel-Version: 1.0\nGenerator: azci\nRoot-Is-Purelib: true\nTag: py3-none-any\n")
+            wheel.writestr("azcitest-1.0.dist-info/RECORD", "")
+        self.servers = {name: Https(self.certificate(name), str(site)) for name in ("in", "out")}
+        self.folders = {"test": self.folder("test", self.root("in")), "bundle": bundle and self.folder("bundle", bundle.read_bytes() + self.root("in"))}
+
+    def root(self, name):
+        return (self.work / f"{name}-root.pem").read_bytes()
+
+    def certificate(self, name):
+        """A root, and a file with a certificate for 127.0.0.1 under it and its key."""
+        at = lambda suffix: str(self.work / (name + suffix))
+        key = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes"]
+        def openssl(*args):
+            subprocess.run(["openssl", *args], check=True, capture_output=True)
+        openssl("req", "-x509", *key, "-keyout", at("-root.key"), "-out", at("-root.pem"), "-days", "30", "-subj", f"/O=azci/CN=azci test root {name}",
+                "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+        openssl("req", *key, "-keyout", at(".key"), "-out", at(".csr"), "-subj", "/O=azci/CN=localhost")
+        pathlib.Path(at(".ext")).write_text("subjectAltName=DNS:localhost,IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                                            "extendedKeyUsage=serverAuth\nauthorityKeyIdentifier=keyid\nsubjectKeyIdentifier=hash\n")
+        openssl("x509", "-req", "-in", at(".csr"), "-CA", at("-root.pem"), "-CAkey", at("-root.key"), "-CAcreateserial", "-days", "20", "-extfile", at(".ext"), "-out", at(".pem"))
+        both = pathlib.Path(at("-server.pem"))
+        both.write_text(pathlib.Path(at(".pem")).read_text() + pathlib.Path(at(".key")).read_text())
+        return both
+
+    def folder(self, name, authorities):
+        folder = self.work / f"trust-{name}"
+        for file, data in [*((n, authorities) for n in self.guest["names"]), *((n, (CA / own).read_bytes()) for n, own in self.guest["files"].items())]:
+            (folder / file).parent.mkdir(parents=True, exist_ok=True)
+            (folder / file).write_bytes(data)
+        return folder
+
+    def words(self, which, tools):
+        """The arguments of the engine, as wasmer_args of azci makes them."""
+        of_tools = lambda key: [self.guest[key][t] for t in tools if t in self.guest[key]]
+        out = ["--net"]
+        for part, place in [*self.guest["mounts"], *(m for mounts in of_tools("mounts_of") for m in mounts)]:
+            out += ["--volume-ro", f"{self.folders[which] / part}:{place}"]
+        variables = dict(self.guest["variables"])
+        for more in of_tools("variables_of"):
+            variables.update(more)
+        variables.update({f"TLS_{name.upper()}": f"https://127.0.0.1:{server.server_address[1]}" for name, server in self.servers.items()})
+        return out + [w for k, v in variables.items() for w in ("--env", f"{k}={v}")]
+
+
 class Suite:
     def __init__(self, engine, files, base, work, timeout):
         self.engine, self.files, self.work, self.timeout = engine, files.resolve(), work.resolve(), timeout
@@ -71,9 +163,10 @@ class Suite:
             place.mkdir(parents=True)
             shutil.copyfile(base / f"{name}.webc", place / f"{version}.webc")
         self.packages = {}
+        self.authorities = None
 
     def file_of(self, tool):
-        for suffix in (".webc", ".wasm"):
+        for suffix in (".webc", ".wasm", ".pem"):
             path = self.files / (tool + suffix)
             if path.is_file():
                 return path
@@ -106,7 +199,7 @@ class Suite:
     def run(self, case):
         """(verdict, exit code, last line of output)"""
         tools = [t for t in case.get("tools", []) if t not in ("bash", "coreutils")]
-        missing = [t for t in tools if self.package(t) is None]
+        missing = [t for t in tools if self.package(t) is None] + (["ca-bundle"] if case.get("ca") == "bundle" and self.file_of("ca-bundle") is None else [])
         if missing:
             return "SKIP", None, "not there: " + ", ".join(missing)
         folder = pathlib.Path(tempfile.mkdtemp(prefix="case-", dir=self.work))
@@ -119,6 +212,9 @@ class Suite:
                    "--env", PATH, "--env", "HOME=/tmp", "--env", "PWD=/work", *[w for e in case.get("env", []) for w in ("--env", e)]]
         for tool in tools:
             command += ["--use", str(self.packages[tool])]
+        if "ca" in case:
+            (folder / "ca-out.pem").write_bytes(self.authorities.root("out"))
+            command += self.authorities.words(case["ca"], tools)
         if "entry" in case:  # the program itself, without a shell around it: a package whose programs the base has as well
             at = command.index("wasmer/bash")
             command = [*command[:at], str(self.packages[case["tools"][0]]), "--entrypoint", case["entry"], "--use", str(self.registry / "wasmer/bash/1.0.26.webc"),
@@ -167,14 +263,17 @@ def main(argv=None):
     parser.add_argument("--jobs", type=int, default=2)
     parser.add_argument("--timeout", type=int, default=180)
     parser.add_argument("--strict", action="store_true")
+    parser.add_argument("--online", action="store_true")
     args = parser.parse_args(argv)
     cases = load(HERE / "cases.json")
     if len({c["id"] for c in cases}) != len(cases):
         print("cases.json has an id twice", file=sys.stderr)
         return 2
     cases = [c for c in cases if (not args.case or c["id"] in args.case) and (not args.tool or set(args.tool) & set(c["judged"]))]
+    left_out = [c["id"] for c in cases if c.get("online") and not args.online]
+    cases = [c for c in cases if c["id"] not in left_out]
     if not cases:
-        print("no case fits: nothing was proven", file=sys.stderr)
+        print("no case fits: nothing was proven" + (" (--online runs those that ask a real site)" if left_out else ""), file=sys.stderr)
         return 2
     counts, records = {}, {}
     with tempfile.TemporaryDirectory(prefix="conformance-") as work:
@@ -183,6 +282,8 @@ def main(argv=None):
             for tool in case.get("tools", []):
                 if tool not in ("bash", "coreutils"):
                     suite.package(tool)
+        if any("ca" in c for c in cases):
+            suite.authorities = Authorities(suite.work, suite.file_of("ca-bundle"))
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             for case, (verdict, code, said) in zip(cases, pool.map(suite.run, cases)):
                 counts[verdict] = counts.get(verdict, 0) + 1
@@ -191,7 +292,7 @@ def main(argv=None):
                     records.setdefault(tool, {}).setdefault(verdict, []).append(case["id"])
         engine = subprocess.run([args.engine, "--version"], capture_output=True, text=True).stdout.strip()
         if args.out:
-            out = {"engine": engine, "engine_sha384": sha384(shutil.which(args.engine) or args.engine), "complete": not args.case and not args.tool, "all_cases_of_a_tool": not args.case, "counts": counts, "tools": {}}
+            out = {"engine": engine, "engine_sha384": sha384(shutil.which(args.engine) or args.engine), "complete": not args.case and not args.tool, "all_cases_of_a_tool": not args.case, "online": args.online, "counts": counts, "tools": {}}
             for tool, by in sorted(records.items()):
                 # the base of a job is what ran, whatever the folder of the tools has under that name
                 file = (args.base or args.files) / f"{tool}.webc" if tool in ("bash", "coreutils") else suite.file_of(tool)
@@ -199,6 +300,8 @@ def main(argv=None):
                 # the shell under every case is the one of --base, which has this name in the store
                 out["tools"]["azci-bash" if tool == "bash" else tool] = {"sha384": sha384(file) if file else None, "proven": proven, "cases": by}
             args.out.write_text(json.dumps(out, indent=1, sort_keys=True) + "\n")
+    if left_out:
+        print(f"LEFT OUT | {len(left_out)} cases ask a real site and run with --online only: {', '.join(left_out)}")
     print("SUMMARY | " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
     red = {"FALSE PASS", "NOT RUN", "GAP CLOSED", "GAP CHANGED"} | ({"WRONG CODE"} if args.strict else set())
     return 1 if red & set(counts) else 0
