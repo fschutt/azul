@@ -19,23 +19,22 @@
 //! [`plan`] says up front what will happen (whether the caller must hold the whole file in
 //! memory for a transform), and [`estimate`] guesses the saving cheaply for the UI.
 //!
-//! Everything is synchronous and `Send` and touches no network. It keeps no global state but one
-//! table: which poison-pill markers (`transform/marker.rs`) this process has under way. Every
-//! decoder checks before it allocates and returns an error on any input - except where the code
-//! is not ours:
+//! Everything is synchronous and `Send` and touches no network. It keeps no global state but two
+//! tables: which poison-pill markers (`transform/marker.rs`) this process has under way, and which
+//! contents have stopped a decoder. Every decoder checks before it allocates and returns an error
+//! on any input.
 //!
-//! **Residual risk (X-DELTA-AZDRIVE-KEYS-15, ARCH28 Q24).** Lepton's decoder and the vendored
-//! preflate port still hold `unwrap`s and `assert!`s that a malformed stream can reach, and the
-//! shipped profile is `panic = "abort"`, so a `catch_unwind` around them does nothing: such a
-//! stream ends the program. What is built is the poison pill: the analysis of a file and the
-//! decode of a stored transform leave a counted marker in a folder the application names
-//! ([`Options::poison_dir`]; [`transform::sweep_markers`] drops the old ones), and a content that
-//! has ended the program three times is refused by name. The FIRST abort per content is not
-//! prevented, and a member of a drive can vary the bytes of a malformed stream without limit,
-//! each variant a new content. The cure is a process of its own for the content engines, with a
-//! time limit (AR4's option 2); ARCH28 Q24 decided it is not built now (process isolation is a
-//! product-sized change; the panics are removed first, and the fuzz targets look for the rest).
-//! A program that names no folder has no pill at all.
+//! **The decoders of others** (Lepton, the vendored preflate port, brotli) still hold `unwrap`s,
+//! `assert!`s and indices that a malformed stream can reach, and any member of a shared drive can
+//! write such a stream. Shipped programs are built with `panic = "abort"`, where `catch_unwind` does
+//! nothing. So they run behind a wall (`transform/wall.rs`, the crate azlin-contain): a panic in them is
+//! [`Error::Damaged`] for that file and the program goes on, on a phone too. Inside libazul (the Sync
+//! SDK) the wall waits until an `App` is made; before that, and in a program that makes none, such a
+//! file still ends the program. What the wall does not hold has limits of its own: the memory a record
+//! may ask for, and the work of a whole file (`transform/allowance.rs`). Ends of the program from outside (killed for its memory) are
+//! counted by the poison pill in a folder the application names ([`Options::poison_dir`];
+//! [`transform::sweep_markers`] drops the old ones): a content that has ended the program three times is
+//! refused by name.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(

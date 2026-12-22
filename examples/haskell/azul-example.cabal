@@ -3,7 +3,7 @@ cabal-version:      2.4
 name:               azul-example
 version:            0.1.0
 synopsis:           Examples for the Azul Haskell bindings
-license:            MPL-2.0
+license:            MIT
 author:             azul-doc codegen
 maintainer:         hello@azul.rs
 build-type:         Simple

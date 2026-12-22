@@ -662,8 +662,17 @@ class TheRealPatches(unittest.TestCase):
         self.assertTrue(all(r[1] == "APPLIES" for r in results), out)
         names = {r[3].rsplit("/", 1)[-1] for r in results}
         top = subprocess.run(["git", "-C", str(HERE), "rev-parse", "--show-toplevel"], capture_output=True, text=True).stdout.strip()
-        if top and (Path(top) / "iso" / "Cargo.toml").is_file():  # azul-apps (azul has no iso/): the four patches of OPS-CMD-9 and X-AR3-ND1
+        if top and (Path(top) / "iso" / "Cargo.toml").is_file():  # the four patches of OPS-CMD-9 and X-AR3-ND1
             self.assertTrue({"claim_server_refusal_deleted.patch", "page_unknown_class_resolves.patch"} <= names, names)
+
+    def test_every_patch_of_the_libraries_has_a_header_and_still_applies_to_head(self):
+        """The same for `scripts/mutants`, the patches of the crates outside iso/."""
+        patches = HERE.parent.parent / "scripts" / "mutants"
+        self.assertTrue(list(patches.glob("*.patch")), patches)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            code = mutants.main(["--all", "--dry-run", "--patch-dir", str(patches), "--workdir", str(patches.parent.parent)])
+        self.assertEqual(code, 0, buf.getvalue())
 
 
 if __name__ == "__main__":

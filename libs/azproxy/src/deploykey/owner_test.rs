@@ -1,0 +1,354 @@
+use azul_crypto::rng::OsRng;
+
+use super::*;
+use crate::{
+    deploykey::bed::{Bed, CLOSED, NOW, WIDER},
+    fixtures::HOST,
+};
+
+fn add(name: &str) -> Change {
+    Change::Add { id: Secret::generate(HOST, &mut OsRng).unwrap().id().unwrap(), wish: Wish::new(name, May::Live) }
+}
+
+#[test]
+fn the_next_list_has_the_change_and_a_number_above_every_other() {
+    let servers = vec!["0a".repeat(16)];
+    let first = next(HOST, &servers, None, &add("GitHub"), NOW).unwrap();
+    assert_eq!((first.serial, first.issued, first.keys.len(), first.keys[0].until), (NOW, NOW, 1, NOW + list::DEFAULT_DAYS * 86_400));
+    let second = next(HOST, &servers, Some(&first), &add("Forgejo"), NOW).unwrap();
+    assert_eq!((second.serial, second.keys.len()), (NOW + 1, 2), "two changes in one second have an order");
+    assert_eq!(next(HOST, &servers, Some(&second), &add("GitHub"), NOW).unwrap_err().code, "deploy-name");
+    let third = next(HOST, &servers, Some(&second), &Change::Stop("GitHub".to_string()), NOW + 9).unwrap();
+    assert_eq!((third.keys.len(), third.keys[0].name.as_str()), (1, "Forgejo"));
+    assert_eq!(next(HOST, &servers, Some(&third), &Change::Stop("GitHub".to_string()), NOW).unwrap_err().code, "deploy-no-key");
+    // A list that is made while no server says what it holds is still newer than an old one that turns up later.
+    assert!(next(HOST, &servers, None, &Change::Servers, NOW + 60).unwrap().replaces(&third));
+}
+
+#[test]
+fn a_wish_out_of_range_is_refused_and_ended_keys_make_room() {
+    for wish in [
+        Wish { name: String::new(), ..Wish::new("x", May::Live) },
+        Wish { name: "x".repeat(list::MAX_NAME + 1), ..Wish::new("x", May::Live) },
+        Wish { days: 0, ..Wish::new("x", May::Live) },
+        Wish { days: MOST_DAYS + 1, ..Wish::new("x", May::Live) },
+        Wish { previews: MOST_PREVIEWS + 1, ..Wish::new("x", May::Live) },
+        Wish { mb_day: 0, ..Wish::new("x", May::Live) },
+        Wish { mb_day: MOST_MB_DAY + 1, ..Wish::new("x", May::Live) },
+    ] {
+        assert!(new_key(HOST, wish.clone(), &mut OsRng).is_err(), "{wish:?}");
+    }
+    let servers = vec!["0a".repeat(16)];
+    let full = (0..MAX_KEYS).fold(None, |held: Option<Keys>, at| Some(next(HOST, &servers, held.as_ref(), &add(&format!("key {at}")), NOW).unwrap())).unwrap();
+    assert_eq!(next(HOST, &servers, Some(&full), &add("one more"), NOW).unwrap_err().code, "deploy-many");
+    let later = next(HOST, &servers, Some(&full), &add("one more"), NOW + 91 * 86_400).unwrap();
+    assert_eq!(later.keys.len(), 1);
+    assert_eq!(Keys::parse_body(&full.body()).unwrap(), full, "the largest list is one that a server reads");
+}
+
+fn yes(at: u8) -> Yes {
+    Yes { build: [at; 32], asks: [at; 32] }
+}
+
+#[test]
+fn a_change_starts_from_the_newest_list_without_what_anybody_knows_to_be_over() {
+    let servers = vec!["0a".repeat(16)];
+    let old = next(HOST, &servers, None, &add("GitHub"), NOW).unwrap();
+    let old = next(HOST, &servers, Some(&old), &add("Forgejo"), NOW).unwrap();
+    let stopped = next(HOST, &servers, Some(&old), &Change::Stop("GitHub".to_string()), NOW + 5).unwrap();
+    let names = |keys: Option<Keys>| keys.unwrap().keys.into_iter().map(|key| key.name).collect::<Vec<_>>();
+    assert_eq!(names(base(HOST, &[old.clone(), stopped.clone()], &[])), ["Forgejo"]);
+    // Only a server that is behind answers, and this computer remembers what it signed.
+    assert_eq!(names(base(HOST, &[old.clone()], &[])), ["GitHub", "Forgejo"], "nobody knows better");
+    assert_eq!(names(base(HOST, &[old.clone()], &[stopped.stopped[0]])), ["Forgejo"], "a server saw it stop");
+    // A list that was signed on from the old one by mistake: the stop of before still counts.
+    let mistake = next(HOST, &servers, Some(&old), &Change::Servers, NOW + 60).unwrap();
+    let found = base(HOST, &[mistake, stopped.clone()], &[]).unwrap();
+    assert_eq!((names(Some(found.clone())), found.stopped.len()), (vec!["Forgejo".to_string()], 1));
+    assert!(base(HOST, &[], &[]).is_none());
+    // No server has a list any more, and somebody still knows what is over: the next list says so.
+    let only = base(HOST, &[], &stopped.stopped).unwrap();
+    assert_eq!((only.site.as_str(), only.keys.len(), only.stopped.clone()), (HOST, 0, stopped.stopped.clone()));
+    assert_eq!(next(HOST, &servers, Some(&only), &add("Haus"), NOW + 90).unwrap().stopped, stopped.stopped);
+}
+
+#[test]
+fn the_yes_keeps_the_last_builds_only() {
+    let servers = vec!["0a".repeat(16)];
+    let keys = (0..=MAX_YES as u8).fold(None, |held: Option<Keys>, at| Some(next(HOST, &servers, held.as_ref(), &Change::Yes(yes(at)), NOW).unwrap())).unwrap();
+    assert_eq!((keys.yes.len(), keys.yes[0], keys.yes[MAX_YES - 1]), (MAX_YES, yes(1), yes(MAX_YES as u8)));
+    let again = next(HOST, &servers, Some(&keys), &Change::Yes(yes(3)), NOW).unwrap();
+    assert_eq!((again.yes.len(), again.yes[MAX_YES - 1]), (MAX_YES, yes(3)));
+}
+
+#[test]
+fn a_server_says_who_used_a_key_what_waits_and_what_is_open() {
+    let bed = Bed::new();
+    let secret = bed.key("GitHub", May::Live);
+    bed.upload(&secret, Do::Live, 2, CLOSED).unwrap();
+    bed.upload(&secret, Do::Preview, 3, CLOSED).unwrap();
+    bed.upload(&secret, Do::Ask, 4, WIDER).unwrap();
+    let id = hex(&secret.id().unwrap());
+    let said = state(&bed.site, NOW);
+    assert_eq!((said["live"].as_u64(), said["live_by"].as_str()), (Some(2), Some(id.as_str())), "{said}");
+    assert_eq!((said["previews"].as_array().unwrap().len(), said["waiting"].as_array().unwrap().len()), (1, 1), "{said}");
+    assert_eq!(said["previews"][0]["until"].as_u64(), Some(NOW + 3_600));
+    assert_eq!(crate::deploykey::ticket::read(said["waiting"][0]["ticket"].as_str().unwrap()).unwrap().ticket.version, 4);
+    assert!(said["waiting"][0]["asks"].as_str().unwrap().contains("api.example.net") && !said["let"].as_str().unwrap().contains("api.example.net"), "{said}");
+    // The secret of a preview link is not known here, and its hash is for nobody.
+    assert!(!said["previews"].to_string().contains("token"));
+}
+
+#[test]
+fn what_a_stop_needs_comes_before_what_a_key_can_fill() {
+    // The second look of the review: four versions that wait, each asking for as much as fits, made the answer too long for the ssh of the owner.
+    let bed = Bed::new();
+    let secret = bed.key("GitHub", May::Ask);
+    let gone = bed.key("old", May::Live);
+    bed.change(&Change::Stop("old".to_string()), NOW).unwrap();
+    let quotes = "\"".repeat(4_000);
+    let full: String = (0..45).map(|at| format!("\n[[header]]\nmatch = \"/{at}\"\nset = {{ Access-Control-Allow-Origin = 'h{at}{quotes}' }}\n")).collect();
+    for version in 2..6 {
+        bed.upload(&secret, Do::Ask, version, &format!("{CLOSED}{full}")).unwrap();
+    }
+    let answer = raw(Some(&bed.site), NOW);
+    assert!(answer.len() < 900 * 1024, "{} bytes", answer.len());
+    let list_of = |answer: &str| {
+        let (word, stopped, text, state) = parse_raw(answer).unwrap();
+        assert_eq!((word, stopped), ("held", vec![gone.id().unwrap()]));
+        (list::open(&bed.owner.verify_keys(), text, NOW).unwrap().keys.len(), state)
+    };
+    let (keys, state) = list_of(&answer);
+    assert_eq!((keys, state["waiting"].as_array().unwrap().len()), (1, 4), "all four are named");
+    // Cut anywhere in the state: the list is whole, and the state says that it is not.
+    let from = answer.find("\nstate\n").unwrap() + 7;
+    for cut in [from, from + 1, from + 1_000, answer.len() - 5] {
+        let (keys, state) = list_of(&answer[..cut]);
+        assert_eq!((keys, state), (1, json!({"cut": true})), "{cut}");
+    }
+    assert_eq!(parse_raw(&raw(None, NOW)).unwrap().0, "no-site");
+    assert!(parse_raw("hello").is_none() && parse_raw(&answer[..60]).is_none());
+}
+
+#[cfg(feature = "install")]
+mod on_servers {
+    use super::*;
+    use crate::{
+        deploykey::{owner, take},
+        store::Store,
+        visitor::wiring::{
+            owner_side::{owner as network, Ssh},
+            Net,
+        },
+    };
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_string()).collect()
+    }
+
+    fn site_on(ssh: &Ssh<'_>, name: &str) -> Store {
+        ssh.servers.iter().find(|(known, _)| known == name).unwrap().1.site(HOST).unwrap()
+    }
+
+    fn keys_on(ssh: &Ssh<'_>, name: &str, now: u64) -> Vec<String> {
+        list::held(&site_on(ssh, name), now).unwrap().map(|held| held.keys.into_iter().map(|key| key.name).collect()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_key_goes_to_the_servers_that_have_the_site_and_a_stop_ends_it_there() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a", "b", "c"], &["a", "b"]);
+        let all = names(&["a", "b", "c"]);
+        let change = |what: &Change, now: u64| owner::change(&ssh, &home, &all, HOST, what, now, &mut OsRng, &mut Vec::new());
+        let report = change(&add("GitHub"), net.now()).unwrap();
+        assert_eq!((report.given, report.failed.len(), report.keys.servers.len()), (names(&["a", "b"]), 0, 2));
+        assert_eq!((keys_on(&ssh, "a", net.now()), keys_on(&ssh, "b", net.now())), (names(&["GitHub"]), names(&["GitHub"])));
+        assert!(!ssh.servers[2].1.site_names().contains(&HOST.to_string()), "c gets no folder for a site that it does not have");
+        // b is off: it stays on the list, is named, and hears of the stop from a.
+        ssh.off.lock().unwrap().push("b".to_string());
+        let report = change(&Change::Stop("GitHub".to_string()), net.now() + 1).unwrap();
+        assert_eq!((report.given, report.failed.len(), report.keys.servers.len()), (names(&["a"]), 1, 2));
+        ssh.off.lock().unwrap().clear();
+        assert_eq!((keys_on(&ssh, "a", net.now()).len(), keys_on(&ssh, "b", net.now()).len()), (0, 1));
+        // The next change starts from the newest list of all, not from the one of b.
+        change(&add("Forgejo"), net.now() + 2).unwrap();
+        assert_eq!(keys_on(&ssh, "b", net.now()), names(&["Forgejo"]));
+    }
+
+    #[test]
+    fn a_new_server_of_the_site_is_told_the_keys() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a", "b"], &["a", "b"]);
+        assert!(!owner::give(&ssh, &home, &names(&["a"]), "b", HOST, net.now(), &mut OsRng, &mut Vec::new()).unwrap(), "no keys, nothing to tell");
+        owner::change(&ssh, &home, &names(&["a"]), HOST, &add("GitHub"), net.now(), &mut OsRng, &mut Vec::new()).unwrap();
+        assert!(keys_on(&ssh, "b", net.now()).is_empty());
+        assert!(owner::give(&ssh, &home, &names(&["a"]), "b", HOST, net.now(), &mut OsRng, &mut Vec::new()).unwrap());
+        assert_eq!(keys_on(&ssh, "b", net.now()), names(&["GitHub"]));
+        assert_eq!(list::held(&site_on(&ssh, "a"), net.now()).unwrap().unwrap().servers.len(), 2);
+    }
+
+    #[test]
+    fn a_third_server_takes_no_other_one_off_the_list_and_every_silent_one_is_named() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a", "b", "c"], &["a", "b", "c"]);
+        let to = |servers: &[&str], what: &Change, now: u64| owner::change(&ssh, &home, &names(servers), HOST, what, now, &mut OsRng, &mut Vec::new()).unwrap();
+        to(&["a", "b"], &add("GitHub"), net.now());
+        // c joins, and the site is brought from a: b is not asked, and stays on the list.
+        assert!(owner::give(&ssh, &home, &names(&["a"]), "c", HOST, net.now() + 1, &mut OsRng, &mut Vec::new()).unwrap());
+        assert_eq!(list::held(&site_on(&ssh, "a"), net.now()).unwrap().unwrap().servers.len(), 3);
+        assert_eq!(keys_on(&ssh, "c", net.now()), names(&["GitHub"]));
+        // b is off when the key is stopped: it is named, also when the command names a and c only.
+        ssh.off.lock().unwrap().push("b".to_string());
+        let report = to(&["a", "c"], &Change::Stop("GitHub".to_string()), net.now() + 2);
+        assert_eq!((report.failed.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), report.keys.servers.len()), (vec!["b"], 3));
+    }
+
+    #[test]
+    fn a_stopped_key_is_not_signed_again_when_only_a_server_that_is_behind_answers() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a", "b"], &["a", "b"]);
+        let change = |what: &Change, now: u64| owner::change(&ssh, &home, &names(&["a", "b"]), HOST, what, now, &mut OsRng, &mut Vec::new());
+        change(&add("GitHub"), net.now()).unwrap();
+        ssh.off.lock().unwrap().push("b".to_string());
+        change(&Change::Stop("GitHub".to_string()), net.now() + 1).unwrap();
+        // Now a is off, and b has not heard of it.
+        *ssh.off.lock().unwrap() = vec!["a".to_string()];
+        assert_eq!(keys_on(&ssh, "b", net.now()), names(&["GitHub"]));
+        change(&add("Forgejo"), net.now() + 2).unwrap();
+        assert_eq!(keys_on(&ssh, "b", net.now()), names(&["Forgejo"]));
+        // Another computer of the owner, which remembers nothing, and only b answers: b knows it too by now.
+        std::fs::remove_file(home.dir().join("deploy-keys").join(format!("{HOST}.txt"))).unwrap();
+        change(&add("Haus"), net.now() + 3).unwrap();
+        assert_eq!(keys_on(&ssh, "b", net.now()), names(&["Forgejo", "Haus"]));
+    }
+
+    #[test]
+    fn the_keys_of_a_site_that_was_taken_away_do_not_come_back_with_it() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a", "b"], &["a", "b"]);
+        let change = |what: &Change, now: u64| owner::change(&ssh, &home, &names(&["a", "b"]), HOST, what, now, &mut OsRng, &mut Vec::new());
+        change(&add("GitHub"), net.now()).unwrap();
+        let old = list::held(&site_on(&ssh, "a"), net.now()).unwrap().unwrap().keys[0].id;
+        // The site was made again on the servers; this computer still remembers the list.
+        for name in ["a", "b"] {
+            std::fs::remove_dir_all(list::dir(&site_on(&ssh, name))).unwrap();
+        }
+        assert!(!owner::give(&ssh, &home, &names(&["a"]), "b", HOST, net.now() + 1, &mut OsRng, &mut Vec::new()).unwrap(), "a server that joins brings no key back");
+        let report = change(&add("Forgejo"), net.now() + 2).unwrap();
+        assert_eq!((report.keys.keys.len(), report.keys.keys[0].name.as_str(), report.keys.stopped.contains(&old)), (1, "Forgejo", true));
+        // And `site remove` forgets the list and remembers that its keys are over.
+        let both: Vec<String> = ssh.servers.iter().map(|(_, proxy)| crate::control::proxy_fingerprint(proxy).unwrap()).collect();
+        let gone = |site: &str| owner::gone(&ssh, &home, &both, site, net.now(), &mut OsRng, &mut Vec::new());
+        gone(HOST).unwrap();
+        for name in ["a", "b"] {
+            std::fs::remove_dir_all(list::dir(&site_on(&ssh, name))).unwrap();
+        }
+        let report = change(&add("Haus"), net.now() + 3).unwrap();
+        assert_eq!((report.keys.keys.len(), report.keys.stopped.len()), (1, 2));
+        gone("other.example.org").unwrap();
+        // What is over is in a file: one that cannot be read is an error, and never "nothing is over".
+        gone(HOST).unwrap();
+        std::fs::write(home.dir().join("deploy-keys").join(format!("{HOST}.over")), "what?").unwrap();
+        assert_eq!(change(&add("Garten"), net.now() + 4).unwrap_err().code, "deploy-note");
+    }
+
+    #[test]
+    fn a_site_that_leaves_one_server_keeps_its_keys_on_the_others() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a", "b"], &["a", "b"]);
+        owner::change(&ssh, &home, &names(&["a", "b"]), HOST, &add("GitHub"), net.now(), &mut OsRng, &mut Vec::new()).unwrap();
+        let id = |at: usize| crate::control::proxy_fingerprint(&ssh.servers[at].1).unwrap();
+        // `site remove --proxy a`: its folder is gone there.
+        std::fs::remove_dir_all(site_on(&ssh, "a").root()).unwrap();
+        owner::gone(&ssh, &home, &[id(0)], HOST, net.now() + 1, &mut OsRng, &mut Vec::new()).unwrap();
+        let held = list::held(&site_on(&ssh, "b"), net.now()).unwrap().unwrap();
+        assert_eq!((held.keys.len(), held.servers.clone()), (1, vec![id(1)]), "a is off the list, and the key goes on");
+        let read = owner::read(&ssh, &home, &names(&["b"]), HOST, net.now() + 2).unwrap();
+        assert!(read.over.is_empty() && read.held.unwrap().keys.len() == 1);
+        // The last one: now they are over.
+        owner::gone(&ssh, &home, &[id(1)], HOST, net.now() + 2, &mut OsRng, &mut Vec::new()).unwrap();
+        let read = owner::read(&ssh, &home, &names(&["b"]), HOST, net.now() + 3).unwrap();
+        assert_eq!((read.over.len(), read.held.unwrap().keys.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_server_that_only_a_newer_list_names_is_asked_too() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a", "b", "c"], &["a", "b", "c"]);
+        let id = |at: usize| crate::control::proxy_fingerprint(&ssh.servers[at].1).unwrap();
+        let put = |at: usize, keys: &Keys| {
+            let text = list::sign(keys, &net.keys, net.now(), &mut OsRng).unwrap();
+            list::accept(&ssh.servers[at].1, &text, net.now() + 9).unwrap();
+        };
+        // Another computer of the owner: a knows of a and b only, and b has the newer list, which names c.
+        let first = next(HOST, &[id(0), id(1)], None, &add("GitHub"), net.now()).unwrap();
+        put(0, &first);
+        put(1, &next(HOST, &[id(0), id(1), id(2)], Some(&first), &Change::Servers, net.now() + 1).unwrap());
+        ssh.off.lock().unwrap().push("c".to_string());
+        let read = owner::read(&ssh, &home, &names(&["a"]), HOST, net.now() + 2).unwrap();
+        let asked: Vec<(&str, bool)> = read.servers.iter().map(|(name, holding)| (name.as_str(), holding.is_ok())).collect();
+        assert_eq!((asked, read.unknown.len()), (vec![("a", true), ("b", true), ("c", false)], 0));
+        let report = owner::change(&ssh, &home, &names(&["a"]), HOST, &Change::Stop("GitHub".to_string()), net.now() + 3, &mut OsRng, &mut Vec::new()).unwrap();
+        assert!(report.keys.servers.contains(&id(2)) && report.failed.iter().any(|(name, _)| name == "c"), "{:?}", report.failed);
+    }
+
+    #[test]
+    fn a_server_that_this_computer_does_not_know_stays_on_the_list_and_is_named() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a", "b"], &["a", "b"]);
+        let mut said = Vec::new();
+        owner::change(&ssh, &home, &names(&["a", "b"]), HOST, &add("GitHub"), net.now(), &mut OsRng, &mut said).unwrap();
+        let id = crate::control::proxy_fingerprint(&ssh.servers[1].1).unwrap();
+        // Another computer of the owner, which has no record of b.
+        std::fs::remove_file(home.proxies_dir().join("b")).unwrap();
+        let report = owner::change(&ssh, &home, &names(&["a"]), HOST, &Change::Stop("GitHub".to_string()), net.now() + 1, &mut OsRng, &mut said).unwrap();
+        assert!(report.keys.servers.contains(&id));
+        assert!(String::from_utf8_lossy(&said).contains(&id[..12]), "{}", String::from_utf8_lossy(&said));
+    }
+
+    #[test]
+    fn a_key_that_is_over_and_still_on_a_list_is_named_and_signed_off() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a", "b"], &["a", "b"]);
+        let all = names(&["a", "b"]);
+        owner::change(&ssh, &home, &all, HOST, &add("GitHub"), net.now(), &mut OsRng, &mut Vec::new()).unwrap();
+        let old = list::held(&site_on(&ssh, "b"), net.now()).unwrap().unwrap();
+        owner::change(&ssh, &home, &names(&["a", "b"]), HOST, &Change::Stop("GitHub".to_string()), net.now() + 1, &mut OsRng, &mut Vec::new()).unwrap();
+        // Another computer signs the old list on by mistake: a and b refuse the key, and the list has it.
+        let mistake = next(HOST, &old.servers, Some(&old), &Change::Servers, net.now() + 9).unwrap();
+        let text = list::sign(&mistake, &net.keys, net.now(), &mut OsRng).unwrap();
+        for (_, proxy) in &ssh.servers {
+            list::accept(proxy, &text, net.now() + 9).unwrap();
+        }
+        let read = owner::read(&ssh, &home, &all, HOST, net.now() + 9).unwrap();
+        assert_eq!(read.over, [("GitHub".to_string(), "a, b".to_string())]);
+        assert!(read.held.unwrap().keys.is_empty());
+        let mut said = Vec::new();
+        let report = owner::change(&ssh, &home, &all, HOST, &Change::Stop("GitHub".to_string()), net.now() + 10, &mut OsRng, &mut said).unwrap();
+        assert!(report.keys.keys.is_empty() && String::from_utf8_lossy(&said).contains("GitHub is off the list"), "{}", String::from_utf8_lossy(&said));
+    }
+
+    #[test]
+    fn a_program_from_before_is_named_and_a_site_nowhere_is_refused() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a", "b"], &["a"]);
+        let change = |servers: &[&str], site: &str| owner::change(&ssh, &home, &names(servers), site, &add("GitHub"), net.now(), &mut OsRng, &mut Vec::new());
+        assert_eq!(change(&["b"], HOST).unwrap_err().code, "deploy-no-site");
+        assert_eq!(change(&["a"], "other.example.org").unwrap_err().code, "deploy-no-site");
+        ssh.old.lock().unwrap().push("a".to_string());
+        let failure = change(&["a"], HOST).unwrap_err();
+        assert!(failure.code == "command-old" && failure.message.contains("azproxy update a"), "{}", failure.message);
+        assert!(take::tickets(&site_on(&ssh, "a")).is_empty());
+    }
+
+    #[test]
+    fn a_list_that_another_key_signed_is_not_taken_over() {
+        let net = Net::new();
+        let (home, ssh) = network(&net, &["a"], &["a"]);
+        owner::change(&ssh, &home, &names(&["a"]), HOST, &add("GitHub"), net.now(), &mut OsRng, &mut Vec::new()).unwrap();
+        // The server was given to another owner: what this computer signs is refused there, and it is no longer one of its servers.
+        let (public, _) = crate::records::generate_control_key(&mut OsRng).unwrap();
+        crate::control::trust(&ssh.servers[0].1, &crate::records::public_text(&public), true).unwrap();
+        assert_eq!(owner::change(&ssh, &home, &names(&["a"]), HOST, &add("Forgejo"), net.now() + 1, &mut OsRng, &mut Vec::new()).unwrap_err().code, "deploy-not-given");
+    }
+}

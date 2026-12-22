@@ -23,7 +23,10 @@ use azul_core::{
 use azul_css::{
     dynamic_selector::CssPropertyWithConditions,
     props::{
-        layout::{LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow, LayoutMinHeight, LayoutMinWidth},
+        layout::{
+            LayoutAlignItems, LayoutDisplay, LayoutFlexDirection, LayoutFlexGrow, LayoutFlexWrap, LayoutMinHeight,
+            LayoutMinWidth,
+        },
         property::CssProperty,
     },
     AzString,
@@ -33,7 +36,7 @@ use crate::{
     callbacks::CallbackInfo,
     widgets::{
         button::{Button, ButtonOnClickCallbackType},
-        dialog_kit::{self, DialogKitLook, FIXED_BASE, ROW_MIDDLE_BASE},
+        dialog_kit::{self, DialogKitLook, FIXED_BASE},
         text_input::{
             OnTextInputReturn, TextInput, TextInputOnTextInputCallbackType, TextInputState,
             TextInputValid,
@@ -49,8 +52,17 @@ pub const PATH_FIELD_CLASS: &str = "__azul-native-path-input-field";
 /// The class of the box around the Browse button.
 pub const PATH_BROWSE_CLASS: &str = "__azul-native-path-input-browse";
 
+/// The field and Browse in a row; where both do not fit (a dialog of a phone's width) Browse stands
+/// under the field.
+static ROW_BASE: &[CssPropertyWithConditions] = &[
+    CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
+    CssPropertyWithConditions::simple(CssProperty::const_flex_direction(LayoutFlexDirection::Row)),
+    CssPropertyWithConditions::simple(CssProperty::const_flex_wrap(LayoutFlexWrap::Wrap)),
+    CssPropertyWithConditions::simple(CssProperty::const_align_items(LayoutAlignItems::Center)),
+];
+
 /// The field's box: it takes the room Browse leaves, and never less than a
-/// path needs to be read (a narrow row squeezes what is beside it instead).
+/// path needs to be read.
 static FIELD_BOX_BASE: &[CssPropertyWithConditions] = &[
     CssPropertyWithConditions::simple(CssProperty::const_display(LayoutDisplay::Flex)),
     CssPropertyWithConditions::simple(CssProperty::const_flex_direction(
@@ -431,7 +443,7 @@ pub(crate) fn build(input: PathInput, look: &DialogKitLook) -> Dom {
         .with_child(browse);
     Dom::create_div()
         .with_ids_and_classes(dialog_kit::root_classes(PATH_INPUT_CLASS, look))
-        .with_css_props(dialog_kit::part(ROW_MIDDLE_BASE, &[]))
+        .with_css_props(dialog_kit::part(ROW_BASE, &[]))
         .with_children(DomVec::from_vec(alloc::vec![field_box, browse_box]))
 }
 

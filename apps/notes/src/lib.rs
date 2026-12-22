@@ -343,6 +343,8 @@ pub struct AppState {
     /// The notes written or deleted since the oldest of those reads started: what it read of them may
     /// be older than what the window has.
     pub touched_since_scan: BTreeSet<String>,
+    /// The second files of a page (its id, the file, its time) the notice named already.
+    pub second_files_said: BTreeSet<(String, String, u64)>,
     pub status: Status,
     /// Desktop or phone: `AZNOTES_FORM`, else the window decides.
     pub form: FormFactor,
@@ -478,6 +480,7 @@ pub fn start(args: Args) {
         retry_at: None,
         scanning: 0,
         touched_since_scan: BTreeSet::new(),
+        second_files_said: BTreeSet::new(),
         status: Status::Idle,
         form,
         phone: false,

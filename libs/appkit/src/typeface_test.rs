@@ -11,8 +11,8 @@ fn the_document_declaration_names_the_stack() {
 }
 
 #[test]
-fn a_hint_is_the_stack_in_the_italic_face() {
-    assert_eq!(HINT_TEXT_CSS, format!("font-family: {STACK}; font-style: italic;"));
+fn a_hint_is_italic_and_takes_the_stack_under_flora_only() {
+    assert_eq!(HINT_TEXT_CSS, format!("font-style: italic; @theme(flora) {{ font-family: {STACK}; }}"));
 }
 
 #[test]

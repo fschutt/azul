@@ -25,7 +25,7 @@ use crate::{
     agent_limits::Limits,
     agent_mock::MockBackend,
     agent_process::{find_program, is_program, Host},
-    agent_settings::{forbidden_arg, split_args, KeyRef, Keys, Secret, TaskSettings},
+    agent_settings::{forbidden_arg, split_args, usable_url, KeyRef, Keys, Secret, TaskSettings},
 };
 
 /// What the app wires into every backend it makes.
@@ -158,6 +158,17 @@ fn transport(wiring: &Wiring) -> Result<Arc<dyn Transport>, AgentError> {
         })
 }
 
+/// The address of an API backend: one that cannot be used is no reason to ask the usual one.
+fn api_url(settings: &TaskSettings) -> Result<String, AgentError> {
+    let url = settings.base_url.trim();
+    if url.is_empty() || usable_url(url) {
+        return Ok(url.to_string());
+    }
+    Err(AgentError::Settings {
+        why: format!("the address {url} cannot be used: https, or http on this computer"),
+    })
+}
+
 /// The model of an API backend: one must be named.
 fn api_model_name(settings: &TaskSettings) -> Result<String, AgentError> {
     let model = settings.model.trim();
@@ -182,7 +193,7 @@ pub fn anthropic_config(
 ) -> Result<AnthropicConfig, AgentError> {
     Ok(AnthropicConfig {
         model: api_model_name(settings)?,
-        base_url: settings.base_url.clone(),
+        base_url: api_url(settings)?,
         timeout_secs: settings.timeout_secs,
         max_tokens: settings.max_output_tokens,
         effort: settings.effort.trim().to_string(),
@@ -201,7 +212,7 @@ pub fn gemini_api_config(
 ) -> Result<GeminiApiConfig, AgentError> {
     Ok(GeminiApiConfig {
         model: api_model_name(settings)?,
-        base_url: settings.base_url.clone(),
+        base_url: api_url(settings)?,
         timeout_secs: settings.timeout_secs,
         max_tokens: settings.max_output_tokens,
         key: api_key(settings, wiring, "GEMINI_API_KEY")?,

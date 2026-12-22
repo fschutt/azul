@@ -209,6 +209,13 @@ fn rules() -> Vec<Rule> {
 /// Where the rules may be broken, and why. TO SHRINK.
 const ALLOWED: &[Allow] = &[
     Allow::exactly(
+        "libs/cloud-kit/src/bin/azsync_bench.rs",
+        GATE_MADE,
+        1,
+        "`azsync_bench`, the program of `scripts/sync_proof.sh` that ends passes of the sync with SIGKILL and measures it, in no \
+         package: an encrypted drive over the bucket of an S3 server on this computer, which has no account to open it",
+    ),
+    Allow::exactly(
         "libs/cloud-kit/src/drive.rs",
         BYTE_STORE,
         9,

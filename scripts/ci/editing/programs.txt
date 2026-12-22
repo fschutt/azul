@@ -1,0 +1,109 @@
+# Every text in the programs that scenes.txt is run in: scripts/ci/app_scenes.py. A program with a new text gets one block here.
+#
+#   == NAME | program | crate, or crate+feature | arguments | environment | what the text is: text, area or field, phone
+#   text ID            the editor: its lines are #ID-0, #ID-1, ...; or the field
+#   first N            the line the scenes begin with (0)
+#   window PREFIX      the text is in a window of its own
+#   before WORDS       the first line before anybody typed, when it is not empty
+#   start: STEPS       from the program's start to an empty text that has the keyboard; steps as in scenes.txt, with ; between
+#   other: / back: / away: / here: STEPS
+#   BUTTON = PRESSES   where it is when it is not the usual icon (editing_scenes.py, BUTTONS): `icon NAME`, `text WORDS` or a selector, with ;
+#                      between when it takes more than one press; `-`: this text has none and shall have none
+#   not SCENE: WHY     a scene that cannot be there
+
+== AzWriter | AzWriter | azlin-writer | --sample | | text
+text __azwriter_doc
+start: key ctrl+n; settle; wait 400; settle
+other: key ctrl+n; settle; wait 400; settle
+back: click text {first}
+here: click #__azwriter_doc-page-0
+Heading 1 = text H1
+
+== AzWriter-phone | AzWriter | azlin-writer | --sample | | text, phone
+text __azwriter_doc
+start: key ctrl+n; settle; wait 400; settle; click #__azwriter_doc-page-0
+here: click #__azwriter_doc-page-0
+not switch_documents: the open documents have no names in a phone's rail
+not switch_same_text: the open documents have no names in a phone's rail
+not escape_paste: a phone has no Escape key
+
+== AzNotes | AzNotes | azlin-notes | --sample | | text
+text __aznotes_note-body
+start: key ctrl+n; settle; wait 400; settle
+other: key ctrl+n; settle; wait 400; settle
+back: click text {first}
+here: click #__aznotes_note-body
+
+== AzNotes-phone | AzNotes | azlin-notes | --sample | AZNOTES_FORM=phone | text, phone
+text __aznotes_note-body
+start: key ctrl+n; settle; wait 400; settle; click #__aznotes_note-body
+here: click #__aznotes_note-body
+Heading 1 = icon title
+not away_and_back: a page is the only text on a phone
+not switch_documents: the pages have no names in a phone's rail
+not switch_same_text: the pages have no names in a phone's rail
+not escape_paste: a phone has no Escape key
+
+== AzShow | AzShow | azlin-show | | | text
+text __azshow_flow
+first 1
+Heading 1 = -
+start: wait 400; settle; type Title; key Return; settle
+other: key ctrl+n; settle; wait 400; settle; type Title; key Return; settle
+back: click text Presentation
+here: click #__azshow_flow
+
+== AzShow-phone | AzShow | azlin-show | | | text, phone
+text __azshow_flow
+first 1
+start: key ctrl+n; settle; wait 400; settle; type Title; key Return; settle
+here: click #__azshow_flow
+Heading 1 = -
+Bold = icon text_fields; icon format_bold
+Bullets = icon text_fields; icon format_list_bulleted
+not switch_documents: the open documents have no names in a phone's rail
+not switch_same_text: the open documents have no names in a phone's rail
+not escape_paste: a phone has no Escape key
+
+== AzMail | AzMail | azlin-mail+test-hooks | --sample --size 1280x860 --mode light --language en | AZMAIL_FORM=desktop | text
+text __azmail_compose_body
+window azmail-compose-
+start: click text New Email
+away: click #__azmail_compose_subject
+here: click #__azmail_compose_body
+Heading 1 = -
+not switch_documents: each message has a window of its own
+not switch_same_text: each message has a window of its own
+
+== AzWidgets | AzWidgets | azlin-widgets | | | text
+text az-rich-text
+start: into #az-rich-text; click #az-rich-text; key ctrl+a; settle; key Backspace; settle; press Heading 1; settle
+before Meeting notes
+away: click #form-email
+here: into #az-rich-text; click #az-rich-text
+Bold = .__azul-native-rich-text-editor-toolbar > .__azul-native-button:nth-child(1)
+Heading 1 = .__azul-native-rich-text-editor-toolbar > .__azul-native-button:nth-child(6)
+Bullets = .__azul-native-rich-text-editor-toolbar > .__azul-native-button:nth-child(9)
+Undo = .__azul-native-rich-text-editor-toolbar > .__azul-native-button:nth-child(21)
+Redo = .__azul-native-rich-text-editor-toolbar > .__azul-native-button:nth-child(22)
+not switch_documents: the page has one document
+not switch_same_text: the page has one document
+
+== AzWidgets-field | AzWidgets | azlin-widgets | | | field
+text form-full-name
+start: into #form-full-name; click #form-full-name
+away: click #form-email
+here: click #form-full-name
+
+== AzWidgets-area | AzWidgets | azlin-widgets | | | area
+text form-notes
+start: into #form-notes; click #form-notes
+away: click #form-email
+here: click #form-notes
+
+== search-field | AzWriter | azlin-writer | --sample | | field
+text __azbar_input
+start: click #__azbar_input
+away: click #__azwriter_doc-page-0
+here: click #__azbar_input
+not escape_paste: Escape empties a search

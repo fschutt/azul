@@ -85,6 +85,7 @@ pub struct PreflateStreamProcessor {
     validator: Option<RecreateStreamProcessor>,
     parser: DeflateParser,
     max_chain_length: u32,
+    max_steps: u64,
 }
 
 impl PreflateStreamProcessor {
@@ -96,6 +97,7 @@ impl PreflateStreamProcessor {
             predictor: None,
             parser: DeflateParser::new(config.plain_text_limit),
             max_chain_length: config.max_chain_length,
+            max_steps: config.max_steps,
             validator: if config.verify_compression {
                 Some(RecreateStreamProcessor::new())
             } else {
@@ -186,7 +188,7 @@ impl PreflateStreamProcessor {
 
             let mut input = PreflateInput::new(&self.parser.plain_text());
 
-            let mut token_predictor = TokenPredictor::new(&params);
+            let mut token_predictor = TokenPredictor::new(&params, self.max_steps);
 
             predict_blocks(
                 &contents.blocks,
@@ -258,21 +260,32 @@ pub struct RecreateStreamProcessor {
     plain_text: PlainText,
     /// The most bytes the rebuilt stream may take (the caller knows the original's length).
     max_output: usize,
+    /// The most steps the prediction may take ([`PreflateConfig::max_steps`]).
+    max_steps: u64,
 }
 
 impl RecreateStreamProcessor {
     pub fn new() -> Self {
-        Self::with_max_output(usize::MAX)
+        Self::with_limits(usize::MAX, u64::MAX)
     }
 
-    /// A processor whose rebuilt stream may take at most `max_output` bytes.
-    pub fn with_max_output(max_output: usize) -> Self {
+    /// A processor whose rebuilt stream may take at most `max_output` bytes and whose prediction
+    /// at most `max_steps` steps.
+    pub fn with_limits(max_output: usize, max_steps: u64) -> Self {
         Self {
             predictor: None,
             writer: DeflateWriter::new(),
             plain_text: PlainText::new(),
             max_output,
+            max_steps,
         }
+    }
+
+    /// The steps the prediction has left.
+    fn steps_left(&self) -> u64 {
+        self.predictor
+            .as_ref()
+            .map_or(self.max_steps, TokenPredictor::steps_left)
     }
 
     pub fn recompress(
@@ -316,7 +329,7 @@ impl RecreateStreamProcessor {
         } else {
             let r = ReconstructionData::read(corrections)?;
 
-            let mut predictor = TokenPredictor::new(&r.parameters);
+            let mut predictor = TokenPredictor::new(&r.parameters, self.max_steps);
 
             let mut cabac_decoder = PredictionDecoderRc::new(r.corrections);
 
@@ -348,10 +361,33 @@ pub fn recreate_whole_deflate_stream(
     prediction_corrections: &[u8],
     max_len: usize,
 ) -> Result<Vec<u8>> {
-    let mut state = RecreateStreamProcessor::with_max_output(max_len);
+    let mut unlimited = u64::MAX;
+    recreate_whole_deflate_stream_within(
+        plain_text,
+        prediction_corrections,
+        max_len,
+        &mut unlimited,
+    )
+}
 
-    let (recompressed, _) =
-        state.recompress(&mut Cursor::new(&plain_text), prediction_corrections)?;
+/// [`recreate_whole_deflate_stream`] that takes at most `steps` steps on the hash chains
+/// ([`PreflateConfig::max_steps`]) and leaves in `steps` what it did not need, for the next
+/// stream of the same file.
+pub fn recreate_whole_deflate_stream_within(
+    plain_text: &[u8],
+    prediction_corrections: &[u8],
+    max_len: usize,
+    steps: &mut u64,
+) -> Result<Vec<u8>> {
+    let mut state = RecreateStreamProcessor::with_limits(max_len, *steps);
+
+    let result = state.recompress(&mut Cursor::new(&plain_text), prediction_corrections);
+    *steps = match &result {
+        Ok(_) => state.steps_left(),
+        Err(e) if e.exit_code() == ExitCode::TooMuchWork => 0,
+        Err(_) => *steps,
+    };
+    let (recompressed, _) = result?;
 
     // The blocks are checked as they are written; the last partial byte comes with the flush.
     if recompressed.len() > max_len {
@@ -408,7 +444,11 @@ fn recreate_blocks<D: PredictionDecoder>(
             ));
         }
 
-        output_blocks.push(block);
+        // azlin-preflate: only the tests look at the blocks. They were kept in every build, and a
+        // few megabytes of corrections name a hundred million empty ones.
+        if cfg!(test) {
+            output_blocks.push(block);
+        }
 
         // end of stream normally is the last block
         let last =

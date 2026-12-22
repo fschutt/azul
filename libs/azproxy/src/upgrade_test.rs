@@ -165,7 +165,7 @@ fn write(path: &Path, text: &str) {
 /// `NOUNIT` prints no unit, `MUTE` cannot ask.
 fn fake(dir: &Path, name: &str, version: &str) -> String {
     format!(
-        "#!/bin/sh\ncase \"$1\" in\n  version) echo '{name} {version}' ;;\n  print-unit) case '{version}' in *NOUNIT*) exit 1 ;; esac; echo 'unit of {version}' ;;\n  probe) case '{version}' in *MUTE*) exit 75 ;; esac; V=$(\"{bin}\" version); case \" $* \" in *' --tls '*) cat \"{dir}/tls/$V\" 2>/dev/null ;; *) N=$(cat \"{dir}/starts/$V\" 2>/dev/null || echo 0); if [ \"$N\" -gt 0 ]; then case \" $* \" in *' --site '*) echo $((N - 1)) > \"{dir}/starts/$V\" ;; esac; echo AZ-HTTP=503; else cat \"{dir}/codes/$V\" 2>/dev/null; fi ;; esac ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1\" in\n  version) echo '{name} {version}' ;;\n  print-unit) case '{version}' in *NOUNIT*) exit 1 ;; esac; echo 'unit of {version}' ;;\n  probe) case '{version}' in *MUTE*) exit 75 ;; esac; V=$(\"{bin}\" version); D=$(cat \"{dir}/deaf/$V\" 2>/dev/null || echo 0); if [ \"$D\" -gt 0 ]; then echo $((D - 1)) > \"{dir}/deaf/$V\"; exit 1; fi; case \" $* \" in *' --tls '*) cat \"{dir}/tls/$V\" 2>/dev/null ;; *) N=$(cat \"{dir}/starts/$V\" 2>/dev/null || echo 0); if [ \"$N\" -gt 0 ]; then case \" $* \" in *' --site '*) echo $((N - 1)) > \"{dir}/starts/$V\" ;; esac; echo AZ-HTTP=503; else cat \"{dir}/codes/$V\" 2>/dev/null; fi ;; esac ;;\nesac\n",
         bin = dir.join("bin/azproxy").display(),
         dir = dir.display()
     )
@@ -184,6 +184,7 @@ impl Server {
         fs::create_dir_all(at.join("codes")).unwrap();
         fs::create_dir_all(at.join("tls")).unwrap();
         fs::create_dir_all(at.join("starts")).unwrap();
+        fs::create_dir_all(at.join("deaf")).unwrap();
         // a service whose program says DOWN in its version is not active; the file `stopped` is a service that somebody stopped
         write(
             &at.join("path/systemctl"),
@@ -210,6 +211,11 @@ impl Server {
     /// The app of the site answers 503 to this many requests while azproxy is `program`: it starts.
     fn starts_for(&self, program: &str, requests: u32) {
         fs::write(self.at("starts").join(program), requests.to_string()).unwrap();
+    }
+
+    /// While azproxy is `program` nobody listens yet when it is asked so many times.
+    fn listens_after(&self, program: &str, questions: u32) {
+        fs::write(self.at("deaf").join(program), questions.to_string()).unwrap();
     }
 
     /// While azproxy is `program` it takes connections and answers none.
@@ -325,6 +331,21 @@ fn a_service_that_does_not_come_up_brings_the_old_program_back() {
     assert!(matches!(&done, Outcome::RolledBack { why: Why::Service(name), .. } if name == "azrun.service" || name == "azproxy.service"), "{done:?}");
     assert_eq!((server.version("bin/azproxy").as_str(), server.unit("unit").as_str()), ("azproxy 0.2.0", "unit of 0.2.0"));
     assert!(!server.at("bin/azproxy.prev").exists(), "a program that failed is not kept");
+}
+
+/// On the test servers of 22 December the new program needed 13 seconds until it listened, because the disk was busy, and was asked once.
+#[test]
+fn a_program_that_listens_late_is_kept_and_one_that_never_does_is_taken_back() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    server.listens_after("azproxy 0.3.0", 6);
+    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(site(200, 200)));
+    assert_eq!(server.version("bin/azproxy"), "azproxy 0.3.0");
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    server.listens_after("azproxy 0.3.0", 1000);
+    assert!(matches!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::RolledBack { why: Why::Service(name), .. } if name == "azproxy.service"));
+    assert_eq!(server.version("bin/azproxy"), "azproxy 0.2.0");
 }
 
 #[test]

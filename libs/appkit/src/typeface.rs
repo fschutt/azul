@@ -17,9 +17,9 @@ pub const STACK: &str = azul_fonts_calmet::STACK;
 /// The `font-family` declaration of a document's text (a paper, a note, a mail being written): the stack above.
 pub const DOCUMENT_TEXT_CSS: &str = "font-family: \"Calmet UI\", \"EB Garamond\", \"Hoefler Text\", Georgia, serif;";
 
-/// The `font-family` declaration of a line that is a hint or a search: the stack above, set in the italic face.
+/// The declarations of a line that is a hint or a search: italic, under Flora in the stack above (the flat theme has a face of its own).
 pub const HINT_TEXT_CSS: &str =
-    "font-family: \"Calmet UI\", \"EB Garamond\", \"Hoefler Text\", Georgia, serif; font-style: italic;";
+    "font-style: italic; @theme(flora) { font-family: \"Calmet UI\", \"EB Garamond\", \"Hoefler Text\", Georgia, serif; }";
 
 /// Registers the faces on `config` and sets the theme's text in [`STACK`]. Every window of the app then draws its widgets, its
 /// headings and its documents in Calmet UI.

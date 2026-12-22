@@ -2784,8 +2784,9 @@ pub enum DisplayListItem {
         bounds: WindowLogicalRect,
         /// The path, in the user space `view_box` describes.
         path: azul_core::svg::SvgMultiPolygon,
-        /// `(min_x, min_y, width, height)` of the enclosing `<svg>`, or `None`
-        /// when the geometry is already in window-logical px.
+        /// `(min_x, min_y, width, height)` of the user space the path is in (an
+        /// enclosing `<svg>`'s), mapped onto `bounds`. Every builder of a list gives
+        /// one: `None` is a user unit to a px, from the corner of `bounds`.
         view_box: Option<(f32, f32, f32, f32)>,
         /// The stroke colour.
         color: ColorU,
@@ -9378,18 +9379,20 @@ where
         {
             return false;
         }
-        let point_at = |x: f32| SvgPoint {
-            x,
+        // In a user space of its own (`view_box`, as large as the bounds, from 0): a thickness in,
+        // and a thickness down to the crests. The same wave under another word has the same mask.
+        let point_at = |along: f32| SvgPoint {
+            x: along + thickness,
             y: amplitude.mul_add(
-                (core::f32::consts::TAU * (x - start_x) / wavelength).sin(),
-                centre_y,
+                (core::f32::consts::TAU * along / wavelength).sin(),
+                amplitude + thickness,
             ),
         };
-        let mut points: Vec<SvgPoint> = core::iter::successors(Some(start_x), |x| Some(x + step))
-            .take_while(|x| *x < end_x)
+        let mut points: Vec<SvgPoint> = core::iter::successors(Some(0.0), |x| Some(x + step))
+            .take_while(|x| *x < length)
             .map(point_at)
             .collect();
-        points.push(point_at(end_x));
+        points.push(point_at(length));
         let items: Vec<SvgPathElement> = points
             .windows(2)
             .map(|pair| {
@@ -9414,15 +9417,16 @@ where
             join: SvgLineJoin::Round,
             ..StrokeOutline::default()
         };
+        let view_box = Some((0.0, 0.0, bounds.size.width, bounds.size.height));
         #[cfg(feature = "cpurender")]
         let mask = self.ctx.pass_memo.svg_masks.borrow_mut().get_or_rasterise(
             crate::solver3::svg_masks::MaskKind::Stroke,
             &path,
             &bounds,
-            None,
+            view_box,
             thickness,
             outline.memo_hash(),
-            || rasterize_svg_stroke_to_r8(&path, &bounds, None, thickness, &outline),
+            || rasterize_svg_stroke_to_r8(&path, &bounds, view_box, thickness, &outline),
         );
         #[cfg(not(feature = "cpurender"))]
         let mask: Option<ImageRef> = None;
@@ -9432,7 +9436,7 @@ where
         builder.push_item(DisplayListItem::StrokedPath {
             bounds: bounds.into(),
             path,
-            view_box: None,
+            view_box,
             color,
             width: thickness,
             outline,

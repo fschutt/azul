@@ -50,7 +50,8 @@ impl Budget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// The memory a whole-file transform may need, in bytes (the input, its output, the
-    /// verifying decode, Lepton's and the deflate analysis's working sets). A piece (an image, a
+    /// verifying decode, Lepton's and the deflate analysis's working sets; the copy of the input
+    /// that the contained thread works on comes on top). A piece (an image, a
     /// deflate stream) whose estimate is over it stays as it is.
     pub max_memory: u64,
     /// Whole-file transforms run only on files up to this size.

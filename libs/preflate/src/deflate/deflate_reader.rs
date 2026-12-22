@@ -24,6 +24,12 @@ use super::{
     huffman_encoding::{HuffmanOriginalEncoding, HuffmanReader},
 };
 
+/// azlin-preflate: how many blocks a stream may have beyond one for every
+/// [`MIN_BYTES_PER_BLOCK`] bytes of its plain text. A program that flushes after every line writes
+/// two blocks a line; nothing writes more.
+const MAX_SPARE_BLOCKS: usize = 65_536;
+const MIN_BYTES_PER_BLOCK: usize = 8;
+
 struct Checkpoint {
     bit_reader: BitReader,
     plain_text: usize,
@@ -250,6 +256,12 @@ impl DeflateParser {
                 }
 
                 _ => return err_exit_code(ExitCode::InvalidDeflate, "Invalid block type"),
+            }
+
+            // azlin-preflate: a block takes about a hundred bytes of memory and an empty one ten bits
+            // of the file, so 64 MiB of them would be five gigabytes here.
+            if blocks.len() > MAX_SPARE_BLOCKS + self.plain_text.len() / MIN_BYTES_PER_BLOCK {
+                return err_exit_code(ExitCode::OutOfMemory, "too many blocks for its plain text");
             }
 
             if last {

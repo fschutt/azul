@@ -33,6 +33,13 @@ A file written today must still open in twenty years. So:
 - The writer never writes beyond what `Limits::default()` decodes (JPEG images of at most
   `MAX_JPEG_PIXELS`, 26 million; deflate plain text of at most 64 MiB per stream). A reader that
   passes smaller limits may refuse large files; with the defaults it reads every file.
+- Rebuilding a deflate stream looks for earlier places in its plain text, and Lepton writes a picture
+  once for every scan its header names. The numbers are the writer's word, so a few kilobytes can ask
+  for days. Every file has an allowance for this work (`src/transform/allowance.rs`); a reader refuses
+  what goes past it by name. The writer's check has the same allowance: what is over it is stored as
+  it is.
+- A Lepton record is refused when its packed header has no image, no parts, a length that is not there,
+  or the field `CRS`, which Lepton 0.5.8 reads and never writes.
 
 ## Segment codec bytes
 

@@ -1,0 +1,8 @@
+
+------------------------------------------------------------------------------
+
+libazul contains WebRender, which is licensed under the Mozilla Public
+License 2.0 (MPL-2.0): https://mozilla.org/MPL/2.0/
+
+Its source, with the changes made for azul:
+https://github.com/fschutt/azul/tree/master/webrender

@@ -224,6 +224,8 @@ pub struct Glue {
     pub(crate) settling: bool,
     /// Something the phone is told of moved: its state is made and sent again at the next look at the host.
     pen_dirty: bool,
+    /// The small picture of what is looked at, as it was sent last.
+    pub thumb: crate::companion_thumb::Shown,
     /// The buttons as the fields of the settings hold them (what was typed, not cut yet): what is kept and sent is this cut to its caps.
     draft: ButtonSet,
     /// The quick buttons that are being answered, and the conversations that finished (told by the agents' window, taken at a look).
@@ -255,6 +257,7 @@ impl Glue {
             pending_scroll: None,
             settling: false,
             pen_dirty: false,
+            thumb: crate::companion_thumb::Shown::default(),
             draft: ButtonSet::defaults(),
             pending: Vec::new(),
             finished: Arc::new(Mutex::new(Vec::new())),
@@ -455,6 +458,8 @@ impl Glue {
             queue.clear();
         }
         self.pending.clear();
+        // (the new host has no picture to give, whatever the one before it sent)
+        self.thumb.forget();
         self.host = Some(host);
         self.state = State::On;
         self.ticket_known = false;

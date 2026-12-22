@@ -110,6 +110,7 @@ pub use statistical_codec::{CodecCorrection, CountNonDefaultActions};
 pub use stream_processor::{
     PreflateStreamChunkResult, PreflateStreamProcessor, RecreateStreamProcessor,
     preflate_whole_deflate_stream, recreate_whole_deflate_stream,
+    recreate_whole_deflate_stream_within,
 };
 
 /// Configure the preflate stream processor
@@ -128,6 +129,11 @@ pub struct PreflateConfig {
     /// This will slow down processing is isn't necessary if you are already doing end-to-end
     /// verification of the data.
     pub verify_compression: bool,
+
+    /// azlin-preflate: the most steps the prediction may take on its hash chains (one step looks
+    /// at one earlier place in the plain text; 100 million a second and more). A stream over it is
+    /// [`ExitCode::TooMuchWork`]: a crafted one takes hours for a few kilobytes.
+    pub max_steps: u64,
 }
 
 impl Default for PreflateConfig {
@@ -136,6 +142,7 @@ impl Default for PreflateConfig {
             max_chain_length: 4096,
             plain_text_limit: 128 * 1024 * 1024,
             verify_compression: true,
+            max_steps: u64::MAX,
         }
     }
 }

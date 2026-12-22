@@ -153,17 +153,14 @@ fn a_width_that_is_none_leaves_the_plain_column_as_wide_as_its_window() {
 }
 
 #[test]
-fn the_pages_font_reaches_the_box_and_the_placeholder_and_the_lift_the_bottom_padding() {
+fn the_pages_font_reaches_the_box_and_the_lift_the_bottom_padding() {
     let o = FlowOptions {
         font_css: "font-family: 'EB Garamond', serif;".to_string(),
         phone: true,
         lift: 300.0,
-        blank: true,
         ..FlowOptions::default()
     };
     assert!(o.paper_css().contains("font-family: 'EB Garamond', serif;"));
-    assert!(o.placeholder_css().contains("font-family: 'EB Garamond', serif;"));
-    assert!(o.placeholder_css().contains(&format!("left: {MARGIN_PHONE}px")));
     // padding: top right bottom left-ish shorthand: margin margin bottom
     assert!(o.paper_css().contains(&format!("padding: {MARGIN_PHONE}px {MARGIN_PHONE}px {}px", MARGIN_PHONE + 300.0)));
 }

@@ -399,7 +399,7 @@ impl EditorForm {
         .map_err(|e| error_text(&e))
     }
 
-    /// The editor window's title: "Team sync - Appointment", "Untitled - Meeting".
+    /// The editor window's title: "Team sync - Event", "Untitled - Meeting".
     #[must_use]
     pub fn window_title(&self) -> String {
         let title = self.title.trim();
@@ -408,18 +408,30 @@ impl EditorForm {
         } else {
             title.to_string()
         };
-        let kind = if self.meeting_request
-            || !self.attendees.trim().is_empty()
-            || !self.attendees_typed.trim().is_empty()
-        {
+        t_args(
+            "azcalendar-editor-title",
+            &[("title", Arg::from(title)), ("kind", Arg::from(t(self.kind())))],
+        )
+    }
+
+    /// The name over a phone's form, beside its two buttons: the event's title, or what it is while it has none.
+    #[must_use]
+    pub fn short_title(&self) -> String {
+        let title = self.title.trim();
+        if title.is_empty() {
+            t(self.kind())
+        } else {
+            title.to_string()
+        }
+    }
+
+    /// What the form edits: a meeting is an event with other people in it.
+    fn kind(&self) -> &'static str {
+        if self.meeting_request || !self.attendees.trim().is_empty() || !self.attendees_typed.trim().is_empty() {
             "azcalendar-kind-meeting"
         } else {
             "azcalendar-kind-appointment"
-        };
-        t_args(
-            "azcalendar-editor-title",
-            &[("title", Arg::from(title)), ("kind", Arg::from(t(kind)))],
-        )
+        }
     }
 
     /// Anything the form saves differs from `opened` (the form as the window opened with it):
@@ -935,7 +947,7 @@ mod tests {
     fn the_window_says_what_it_edits() {
         let _words = crate::l10n::in_english();
         let mut f = form();
-        assert_eq!(f.window_title(), "Team sync - Appointment");
+        assert_eq!(f.window_title(), "Team sync - Event");
         f.title.clear();
         f.attendees = String::from("ana@example.com");
         assert_eq!(f.window_title(), "Untitled - Meeting");

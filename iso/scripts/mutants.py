@@ -3,7 +3,8 @@
 
 Why: a test that cannot fail proves nothing, and a fix commit used to carry its evidence as a sentence ("RED not run", "I
 removed the guard by hand and the test went red"). Now a commit that closes a MAJOR or BLOCKER row of the register adds
-`iso/mutants/<row id>.patch` (azul: `mutants/<row id>.patch`): the few lines that turn the fix's guard OFF, with the tests
+`iso/mutants/<row id>.patch` (for the libraries of the repository `scripts/mutants/<row id>.patch`, replayed with
+`--patch-dir scripts/mutants --workdir .` from the root): the few lines that turn the fix's guard OFF, with the tests
 that must notice (its KILLERS), or it says `Mutant: none (<reason>)` for a reviewer to read. This script is the machine
 that checks the claim: with the patch applied every killer must go RED, without it GREEN.
 
@@ -50,7 +51,6 @@ script. The last lines are one `RESULT<TAB>verdict<TAB>row<TAB>patch<TAB>detail`
 them). A SURVIVED patch means the register row is NOT closed: the coordinator reopens it with
 `issues_status.py --set <row>=OPEN`. The replay costs two builds of the killers' crates per patch: never run several on the Mac.
 
-The same file lives in azul-apps (iso/scripts/mutants.py) and in azul (scripts/mutants.py); keep them byte-identical.
 Python 3.9 or later, standard library only.
 """
 from __future__ import annotations

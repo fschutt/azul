@@ -899,7 +899,14 @@ fn older_copy(shared: &Shared, site: Option<&Site>, request: &http::Request, res
 
 fn from_site(shared: &Shared, request: &http::Request, visit: &Visit<'_>, now: u64) -> (http::Response, Option<Arc<Site>>) {
     let started = Instant::now();
-    let (response, site) = site_answer(shared, request, visit, now);
+    // What a preview of a deploy key gives is stored nowhere: a service worker, or a script in the cache of the browser, would answer for the site
+    // itself when the preview and its key are over. What a script writes itself (Cache storage) no header stops: a site whose worker answers from
+    // there takes previews of keys that may go live only (deploykey::take).
+    let of_key = crate::rollout::holds_preview_of_key(shared, visit.extras.cookie.as_deref(), now);
+    let (mut response, site) = if of_key && visit.extras.service_worker { (http::plain(404, "a preview has no service worker", now), None) } else { site_answer(shared, request, visit, now) };
+    if of_key {
+        http::never_stored(&mut response);
+    }
     let fault = if response.status >= 500 { crate::traffic::Fault::Version } else { crate::traffic::Fault::None };
     shared.traffic.count(site.as_ref().map_or(0, |site| site.version), response.status, started.elapsed(), crate::traffic::Way::File, fault, visit.address);
     crate::numbers::of_file(shared, request, visit, &response, started.elapsed());
@@ -1249,6 +1256,11 @@ impl Lane {
         if let Ok(head) = &head {
             let door = crate::visitor::front::Door { listener: mode, sites, server_name: server_name.as_deref(), address, port: local.map(|address| address.port()), read_seconds: limits.read_seconds, now };
             taken = crate::visitor::front::own(head, &mut rest, &mut wire, &door);
+        }
+        // An upload with a deploy key, on every site too. The connection ends after it.
+        if let (Ok(head), None) = (&head, &taken) {
+            let door = crate::deploykey::door::Door { listener: mode, sites, server_name: server_name.as_deref(), address, limits, now };
+            taken = crate::deploykey::door::own(head, &mut rest, &mut wire, &door).map(|response| (response, false));
         }
         // Everything else in the folder of the proxy (`/_azl/`) is the relay's, on every site, also before the app and the files.
         if let (Ok(head), None) = (&head, &taken) {

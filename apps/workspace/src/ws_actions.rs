@@ -442,7 +442,7 @@ fn server_fix(ws: &mut Ws, server: &str, fix: Fix, out: &mut Vec<Effect>) {
     }
 }
 
-/// "Next" on the page of the first address: the person is added (the owner) and the server makes
+/// "Next" on the page of the first address: the person is added (the owner, when there is none yet) and the server makes
 /// the mailbox. A mailbox that is made already lets the user go on.
 fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
     let domain = ws.workspace.onboarding.domain.clone();
@@ -452,6 +452,7 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
         return;
     }
     let made = ws.workspace.people.iter().find(|p| p.local_part == local && p.domain == domain).map(|p| p.mailbox == Mailbox::Yes);
+    let first = !ws.workspace.people.iter().any(|p| p.role == Role::Owner);
     match made {
         Some(true) => {
             ws.workspace.onboarding.next();
@@ -459,8 +460,13 @@ fn first_address(ws: &mut Ws, out: &mut Vec<Effect>) {
             return;
         }
         Some(false) => {}
-        None => match ws.workspace.add_person("", &local, &domain, Role::Owner, &ws.limits) {
-            Ok(added) => ws.notice = added.notes.into_iter().next(),
+        None => match ws.workspace.add_person("", &local, &domain, if first { Role::Owner } else { Role::Member }, &ws.limits) {
+            Ok(added) => {
+                if first {
+                    ws.workspace.maker_is(&added.id);
+                }
+                ws.notice = added.notes.into_iter().next();
+            }
             Err(words) => {
                 ws.notice = Some(words);
                 return;
@@ -648,6 +654,16 @@ fn lines_of(ws: &Ws, domain: &str) -> Vec<azworkspace_core::dns_records::Expecte
     ws.workspace.domain(domain).map(|d| d.records.clone()).unwrap_or_default()
 }
 
+/// Whether the app makes this repair on the server itself.
+const fn repairs_server(fix: Fix) -> bool {
+    matches!(fix, Fix::RestartService | Fix::OpenPorts | Fix::GetCertificate | Fix::InstallAgain | Fix::AddKey)
+}
+
+/// Whether pressing the line `id` starts a repair of a server. The others open the page of the line.
+pub(crate) fn repairs(ws: &Ws, id: &str) -> bool {
+    ws.lines().iter().any(|line| line.id == id && matches!(line.place, crate::ws_lines::Place::Server(_)) && line.fix.is_some_and(repairs_server))
+}
+
 /// Opens what a line is about. A fix the app can run is started; one only the server's company can
 /// make has no button, so it only opens the page.
 fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
@@ -664,7 +680,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
             }
         }
         crate::ws_lines::Place::Server(server) => match line.fix {
-            Some(fix @ (Fix::RestartService | Fix::OpenPorts | Fix::GetCertificate | Fix::InstallAgain | Fix::AddKey)) => {
+            Some(fix) if repairs_server(fix) => {
                 let server = server.clone();
                 server_fix(ws, &server, fix, out);
             }
@@ -714,6 +730,20 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
     let by_timer = matches!(act, Act::Monitor(crate::ws_monitor::MonitorAct::Tick) | Act::Deploy(crate::ws_deploy::DeployAct::Look) | Act::Site(crate::ws_site::SiteAct::Look) | Act::Times(crate::ws_times::TimesAct::Look) | Act::Mesh(crate::ws_mesh::MeshAct::Look) | Act::Runs(crate::ws_runs::RunsAct::Look) | Act::PageConnect(crate::ws_connect::ConnectAct::Poll) | Act::Requests(crate::ws_requests::RequestsAct::LookAgain));
     if !by_timer && !matches!(&act, Act::Buy(buy) if buy.by_timer()) {
         ws.notice = None;
+    }
+    if !ws.has_sign_in() {
+        crate::ws::sample_maker(&mut ws.workspace);
+    }
+    if let Some(words) = crate::ws_rights::refused(ws, &act) {
+        // a look that comes by itself is no press: nobody is told
+        if !by_timer {
+            ws.notice = Some(words);
+        }
+        return out;
+    }
+    if crate::ws_rights::asks_key(ws, &act) {
+        crate::ws_host_login::prove(ws, act, &mut out);
+        return out;
     }
     let page_before = ws.workspace.onboarding.page;
     match act {
@@ -1092,6 +1122,10 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
             };
             match ws.workspace.add_person(&name, &local, &domain, role, &ws.limits) {
                 Ok(added) => {
+                    // the first person is the one who sits here: the account is his from now on
+                    if role == azworkspace_core::admin_model::Role::Owner {
+                        ws.workspace.maker_is(&added.id);
+                    }
                     ws.drafts.person_name.clear();
                     ws.drafts.person_local.clear();
                     let local = local.trim().to_ascii_lowercase();
@@ -1279,6 +1313,10 @@ fn signed_out_by_time(ws: &mut Ws) -> bool {
 
 /// An action of the timer. What was said to the person stays: a look that starts by itself takes no words away and moves no button.
 fn reduce_timed(ws: &mut Ws, act: Act) -> Vec<Effect> {
+    // no timer asks for a key
+    if crate::ws_rights::asks_key(ws, &act) {
+        return Vec::new();
+    }
     let person = ws.services.clone();
     ws.services = person.for_timer();
     let said = ws.notice.clone();
@@ -1435,6 +1473,11 @@ pub(crate) fn releases_due(ws: &Ws, now: u64) -> bool {
     installed && now.saturating_sub(answered) >= RELEASES_EVERY_SECS && now.saturating_sub(ws.releases.asked_at) >= 60 * 60
 }
 
+/// Whether nothing happens by itself: nobody is signed in, or somebody whom the workspace does not know.
+pub(crate) fn nobody_acts(ws: &Ws) -> bool {
+    ws.login.shown() || ws.is_stranger()
+}
+
 /// The timer of the window: the lines of the open names page are read again every half minute.
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
     if let Some(mut guard) = app.downcast_mut::<Manager>() {
@@ -1442,7 +1485,7 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
         if signed_out_by_time(ws) {
             return TimerCallbackReturn::continue_and_refresh_dom();
         }
-        if ws.login.shown() {
+        if nobody_acts(ws) {
             return TimerCallbackReturn::continue_unchanged();
         }
     } else {

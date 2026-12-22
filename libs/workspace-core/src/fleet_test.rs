@@ -2,13 +2,13 @@ use super::*;
 use crate::{fleet_fake::FakeFleet, limits::Limits};
 
 fn ctx(limits: &Limits) -> PagesCtx<'_> {
-    PagesCtx { actor: "", today: 1, limits }
+    PagesCtx { actor: "account:me", today: 1, limits }
 }
 
 #[test]
 fn an_import_makes_the_servers_and_their_network_in_an_empty_workspace() {
     let limits = Limits::default();
-    let mut workspace = Workspace::default();
+    let mut workspace = Workspace::made_by("me");
     let taken = FakeFleet::new().import("/old/home").unwrap();
     assert_eq!(workspace.take_over(&ctx(&limits), None, &taken, 9).unwrap(), (2, 1));
     let network = workspace.networks_of_kind(NetworkKind::Pages)[0].clone();
@@ -24,7 +24,7 @@ fn an_import_makes_the_servers_and_their_network_in_an_empty_workspace() {
 #[test]
 fn a_server_that_was_looked_at_keeps_its_place_and_joins_the_network_it_is_in() {
     let limits = Limits::default();
-    let mut workspace = Workspace::default();
+    let mut workspace = Workspace::made_by("me");
     let id = workspace.add_server(NewServer { name: "mine".to_string(), host: "203.0.113.10".to_string(), port: 22, user: "root".to_string(), roles: vec![ServerRole::Mail] }, &limits).unwrap().id;
     let reach = Reach { server: id.clone(), login: "root@203.0.113.10".to_string(), ssh_port: 22, key: "store:x".to_string(), host_key: "SHA256:a".to_string(), name: "mine".to_string() };
     let taken = FakeFleet::new().adopt(&reach).unwrap();
@@ -38,7 +38,7 @@ fn a_server_that_was_looked_at_keeps_its_place_and_joins_the_network_it_is_in() 
 #[test]
 fn a_release_that_failed_is_not_taken_again_by_itself() {
     let limits = Limits::default();
-    let mut workspace = Workspace::default();
+    let mut workspace = Workspace::made_by("me");
     let id = workspace.add_network(&ctx(&limits), "mesh", NetworkKind::Pages).unwrap().id;
     let (third, fourth) = (Newest { version: "0.3.0".to_string(), serial: "3".to_string(), needs_newer: false, workspace: None }, Newest { version: "0.4.0".to_string(), serial: "4".to_string(), needs_newer: false, workspace: None });
     let rule = |w: &Workspace| w.network(&id).unwrap().updates.clone();
@@ -70,7 +70,7 @@ fn the_newest_release_of_the_stand_in_is_answered() {
 #[test]
 fn a_server_that_answered_the_look_at_its_programs_is_one_that_was_heard_from() {
     let limits = Limits::default();
-    let mut workspace = Workspace::default();
+    let mut workspace = Workspace::made_by("me");
     workspace.take_over(&ctx(&limits), None, &FakeFleet::new().import("/old/home").unwrap(), 9).unwrap();
     assert!(workspace.servers[0].checks.is_empty());
     workspace.note_answer("vps1", true, 20);

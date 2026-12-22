@@ -499,13 +499,16 @@ impl Service {
             sites.extend([Arc::clone(&split.old), Arc::clone(&split.new)]);
         }
         let previews: Vec<Arc<Site>> = picture.previews.iter().map(|preview| Arc::clone(&preview.site)).collect();
+        // The limits are the ones of all visitors: a preview that a deploy key made does not lower them for the live site. Its own are never above
+        // what the owner let.
+        let own: Vec<Arc<Site>> = picture.previews.iter().filter(|preview| !preview.of_key).map(|preview| Arc::clone(&preview.site)).collect();
         let roots: Vec<[u8; 32]> = sites.iter().chain(&previews).map(|site| site.root).collect();
         if roots.is_empty() || roots == self.offered {
             return;
         }
         if let Some(relay) = shared.relay().as_ref().and_then(|relay| relay.visitors()) {
             relay.set_offered(offered_by(&sites, &previews));
-            relay.set_package_limits(sites.iter().chain(&previews).filter_map(|site| site.meta.as_ref()?.relay.as_ref()).fold(PackageLimits::NONE, |most, relay| most.and(PackageLimits::of(relay))));
+            relay.set_package_limits(sites.iter().chain(&own).filter_map(|site| site.meta.as_ref()?.relay.as_ref()).fold(PackageLimits::NONE, |most, relay| most.and(PackageLimits::of(relay))));
         }
         self.offered = roots;
     }

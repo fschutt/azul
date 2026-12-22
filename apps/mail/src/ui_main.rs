@@ -2287,9 +2287,11 @@ pub(crate) fn display_name(entries: &str) -> String {
         .into_iter()
         .next()
         .unwrap_or_default();
-    match first.find('<') {
-        Some(at) if at > 0 => first[..at].trim().trim_matches('"').trim().to_string(),
-        _ => crate::compose::bare_address(&first).unwrap_or(first),
+    let mailbox = azul_pim::mail_address::parse_mailbox(&first);
+    match mailbox.name.trim() {
+        // A name that says an address would be taken for the sender: the real address stands there instead.
+        name if name.is_empty() || crate::head::names_an_address(name) => crate::compose::bare_address(&first).unwrap_or(first),
+        name => name.to_string(),
     }
 }
 
@@ -2332,7 +2334,7 @@ pub(crate) fn message_list(s: &MailApp, app: &RefAny) -> Dom {
                 let who = if outgoing {
                     t_args("azmail-list-to", &[("name", Arg::from(display_name(&entry.to)))])
                 } else if entry.from.is_empty() {
-                    t("azmail-no-sender")
+                    t("azmail-unclear-sender")
                 } else {
                     display_name(&entry.from)
                 };

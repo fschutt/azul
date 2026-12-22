@@ -618,6 +618,7 @@ name = "azlin-app-identity"
 version = "0.1.0"
 dependencies = [
  "azlin-appkit-config",
+ "azlin-contain",
  "azul-dll",
 ]
 
@@ -670,6 +671,10 @@ dependencies = [
  "serde_json",
  "unicode-normalization",
 ]
+
+[[package]]
+name = "azlin-contain"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-contract"

@@ -213,7 +213,7 @@ def calibrate(folder, plan_path, github, lanes_path=None):
 
 
 def costs(github, out_path):
-    """The cost table of the planner (the format of costs_from_runs.py) for the four jobs: the median seconds GitHub measured."""
+    """The cost table of the planner for the four jobs: the median seconds GitHub measured."""
     data = json.loads(Path(github).read_text())
     _, gh_jobs = github_medians(github)
     lines = [

@@ -378,6 +378,7 @@ impl Instance {
             "rss_kib": rss,
             "in_flight": self.in_flight(),
             "own_folders": self.on_own_folders(),
+            "dir": self.plan.dir.display().to_string(),
         });
         if let Some(relay) = &self.plan.relay {
             value["relay"] = json!(relay.id());

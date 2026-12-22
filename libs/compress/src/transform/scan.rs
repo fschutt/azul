@@ -20,6 +20,8 @@ pub(crate) struct JpegSpan {
     /// The bytes its DCT coefficients take in memory (MCU-padded, 2 bytes each): Lepton's
     /// working set grows with this, so the memory cap is checked against it.
     pub coefficient_bytes: u64,
+    /// How often the image is gone through: 1, or the scans of a progressive one.
+    pub scans: u32,
 }
 
 impl JpegSpan {
@@ -108,6 +110,7 @@ pub(crate) fn jpeg_at(data: &[u8], start: usize, work: &mut u64, cap: u64) -> Op
                     width,
                     height,
                     coefficient_bytes,
+                    scans,
                 });
             }
             0xD0..=0xD7 | 0x01 => continue,

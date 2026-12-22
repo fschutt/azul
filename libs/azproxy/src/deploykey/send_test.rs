@@ -1,0 +1,308 @@
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::AtomicBool,
+        Mutex,
+    },
+};
+
+use azul_crypto::rng::OsRng;
+
+use super::*;
+use crate::{
+    cli,
+    config::Config,
+    deploykey::{
+        bed::{live_on, Bed, NOW},
+        list::May,
+        take,
+    },
+    fixtures::HOST,
+    http::parse,
+    server::Clock,
+    store::Store,
+};
+
+const JSON: &str = "{\n  \"format\": 3,\n  \"site\": { \"name\": \"Docs\", \"hosts\": [\"site.example.org\"], \"kind\": \"static\" },\n  \"headers\": [{ \"match\": \"/*\", \"set\": { \"Content-Security-Policy\": \"default-src 'self'; form-action 'self'\" } }]\n}\n";
+
+fn folder(bed: &Bed, front: &str) -> PathBuf {
+    let folder = bed.dir.path().join("docs");
+    fs::create_dir_all(folder.join("public")).unwrap();
+    fs::write(folder.join("azproxy.json"), JSON).unwrap();
+    fs::write(folder.join("index.html"), front).unwrap();
+    folder
+}
+
+struct NoOpener;
+
+impl azdrive_cli::upload::Opener for NoOpener {
+    fn open(&self, _link: &azdrive_cli::link::DriveLink, _credentials: azul_storage::Credentials, _resume: &Path) -> Result<Box<dyn azdrive_cli::upload::Handle>, String> {
+        Err("link-bad:config".to_string())
+    }
+}
+
+/// The proxy of the bed as `azproxy serve` runs it, for as long as `run` takes.
+fn served(proxies: &[&Store], run: &dyn Fn(&[SocketAddr])) {
+    let stop = AtomicBool::new(false);
+    let clock: Clock = Arc::new(|| NOW);
+    std::thread::scope(|scope| {
+        let mut addresses = Vec::new();
+        for proxy in proxies {
+            // A port that is free: the listener of the test before it is gone.
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let config = Config { root: proxy.root().to_path_buf(), port, ..Config::default() };
+            let (stop, clock) = (&stop, &clock);
+            let root = (*proxy).clone();
+            scope.spawn(move || {
+                let transport = crate::proxylist::peer_transport();
+                let log = Mutex::new(Vec::new());
+                crate::serve::serve(&root, &config, &Limits::default(), &NoOpener, &transport, clock, stop, &mut |line| log.lock().unwrap().push(line.to_string())).unwrap();
+            });
+            addresses.push(SocketAddr::from(([127, 0, 0, 1], port)));
+        }
+        for address in &addresses {
+            let until = std::time::Instant::now() + Duration::from_secs(20);
+            while TcpStream::connect(address).is_err() || get(*address, "/", "").0 != 200 {
+                assert!(std::time::Instant::now() < until, "the proxy does not answer");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&addresses)));
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Err(panic) = outcome {
+            std::panic::resume_unwind(panic);
+        }
+    });
+}
+
+fn get(address: SocketAddr, path: &str, cookie: &str) -> (u16, String) {
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let cookie = if cookie.is_empty() { String::new() } else { format!("Cookie: {cookie}\r\n") };
+    let _ = stream.write_all(format!("GET {path} HTTP/1.1\r\nHost: {HOST}\r\n{cookie}Connection: close\r\n\r\n").as_bytes());
+    let mut out = Vec::new();
+    let _ = stream.read_to_end(&mut out);
+    let text = String::from_utf8_lossy(&out).into_owned();
+    (text.split(' ').nth(1).and_then(|code| code.parse().ok()).unwrap_or(0), text)
+}
+
+fn azproxy(bed: &Bed, line: &[&str], vars: &[(&str, &str)]) -> (i32, String, String) {
+    let words: Vec<String> = line.iter().map(|word| (*word).to_string()).collect();
+    let vars = cli::Vars::new(vars.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect());
+    let env = Env { home: Some(bed.dir.path().join("ci")), now: NOW, vars, ..Env::default() };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = cli::run(&words, &env, &mut out, &mut err);
+    (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
+}
+
+#[test]
+fn a_job_with_a_key_deploys_a_folder_and_makes_a_preview() {
+    let bed = Bed::new();
+    let secret = bed.key("GitHub", May::Live).to_text().to_string();
+    let docs = folder(&bed, "<h1>from the job</h1>");
+    let docs = docs.to_str().unwrap();
+    served(&[&bed.proxy], &|addresses| {
+        let at = format!("http://{}", addresses[0]);
+        let vars = [("AZPAGES_KEY", secret.as_str()), ("GITHUB_SHA", "0123abcd")];
+        let (code, out, err) = azproxy(&bed, &["deploy", docs, "--key-env", "AZPAGES_KEY", "--at", &at, "--json"], &vars);
+        assert_eq!(code, 0, "{out}{err}");
+        let said: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!((said["did"].as_str(), said["version"].as_u64(), said["site"].as_str(), said["link"].is_null()), (Some("live"), Some(2), Some(HOST), true), "{said}");
+        assert!(get(addresses[0], "/", "").1.contains("from the job"));
+        assert_eq!(take::uses(&bed.site).last().unwrap().commit, "0123abcd");
+        folder(&bed, "<h1>only a look</h1>");
+        let (code, out, err) = azproxy(&bed, &["deploy", docs, "--key-env", "AZPAGES_KEY", "--at", &at, "--preview", "--minutes", "60"], &vars);
+        assert_eq!(code, 0, "{out}{err}");
+        let link = out.lines().find(|line| line.starts_with("https://")).unwrap_or_else(|| panic!("{out}"));
+        let token = link.rsplit_once("azp-preview=").unwrap().1;
+        // The listener has it within a second.
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while !get(addresses[0], "/", &format!("azp-preview={token}")).1.contains("only a look") {
+            assert!(std::time::Instant::now() < until, "the preview is not shown");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // Nothing of it stays in the browser when it is over, and it gets no script that could.
+        let shown = get(addresses[0], "/", &format!("azp-preview={token}")).1;
+        assert!(shown.contains("Cache-Control: no-store") && shown.matches("Cache-Control").count() == 1, "{shown}");
+        assert_eq!(get(addresses[0], "/", &format!("azp-preview={token}\r\nService-Worker: script")).0, 404);
+        assert_eq!(get(addresses[0], "/", "a=b\r\nService-Worker: script").0, 200, "the site itself may have one");
+        let live = get(addresses[0], "/", "").1;
+        assert!(live.contains("from the job") && !live.contains("only a look"), "{live}");
+        assert!(!format!("{out}{err}").contains(&secret), "the key is in no line");
+    });
+    assert_eq!(live_on(&bed.site), 2);
+    assert!(fs::read_dir(bed.dir.path().join("ci/uploads")).unwrap().next().is_none(), "the package is gone");
+    assert!(!bed.dir.path().join("ci/owner.key").exists(), "no owner key is made on the computer of a job");
+}
+
+#[test]
+fn a_job_without_a_right_or_with_an_old_key_is_told_in_words() {
+    let bed = Bed::new();
+    let previews = bed.key("previews", May::Preview).to_text().to_string();
+    let unknown = Secret::generate(HOST, &mut OsRng).unwrap().to_text().to_string();
+    let docs = folder(&bed, "<h1>x</h1>");
+    let docs = docs.to_str().unwrap();
+    served(&[&bed.proxy], &|addresses| {
+        let at = format!("http://{}", addresses[0]);
+        let (code, _, err) = azproxy(&bed, &["deploy", docs, "--key-env", "KEY", "--at", &at, "--ask"], &[("KEY", &previews)]);
+        assert!(code == exit::REFUSED && err.contains("may preview, not ask"), "{err}");
+        let (code, _, err) = azproxy(&bed, &["deploy", docs, "--key-env", "KEY", "--at", &at], &[("KEY", &unknown)]);
+        assert!(code == exit::REFUSED && err.contains("does not take this deploy key"), "{err}");
+        // A program reads why by the code.
+        let short = bed.key_with(crate::deploykey::owner::Wish { days: 1, ..crate::deploykey::owner::Wish::new("short", May::Live) }).to_text().to_string();
+        for (key, more, word) in [(&unknown, vec![], "deploy-unknown"), (&previews, vec!["--ask"], "deploy-may-not"), (&previews, vec!["--site", "other.example.org"], "deploy-other-site"), (&short, vec![], "live")] {
+            let line: Vec<&str> = ["deploy", docs, "--key-env", "KEY", "--at", &at, "--json"].into_iter().chain(more).collect();
+            let (code, out, _) = azproxy(&bed, &line, &[("KEY", key)]);
+            let said: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+            assert_eq!(said.get("error").or_else(|| said.get("did")).and_then(Value::as_str), Some(word), "{out}");
+            assert_eq!(code, if word == "live" { exit::OK } else { exit::REFUSED });
+        }
+    });
+    let (code, _, err) = azproxy(&bed, &["deploy", docs, "--key-env", "KEY", "--at", "http://127.0.0.1:9"], &[("KEY", &previews)]);
+    assert!(code == exit::TRY_LATER && err.contains("nothing answers"), "{err}");
+}
+
+#[test]
+fn the_words_of_the_command_are_checked_before_anything_is_sent() {
+    let bed = Bed::new();
+    let key = bed.key("GitHub", May::Live).to_text().to_string();
+    let docs = folder(&bed, "<h1>x</h1>");
+    let docs = docs.to_str().unwrap();
+    let vars = [("KEY", key.as_str())];
+    for (line, word) in [
+        (vec!["deploy", docs, "--key-env", "NOPE"], "NOPE is not set"),
+        (vec!["deploy", docs, "--key-env", key.as_str()], "the history of your shell"),
+        (vec!["deploy", docs, "--key-file", key.as_str()], "the history of your shell"),
+        (vec!["deploy", docs, "--key-env", "KEY", "--key-stdin"], "one way"),
+        (vec!["deploy", docs, "--key-env", "KEY", "--network", "main"], "--network"),
+        (vec!["deploy", docs, "--key-env", "KEY", "--percent", "10"], "--percent"),
+        (vec!["deploy", docs, "--key-env", "KEY", "--preview", "--ask"], "not both"),
+        (vec!["deploy", docs, "--key-env", "KEY", "--minutes", "0"], "--minutes"),
+        (vec!["deploy", docs, "--key-env", "KEY", "--at", "http://203.0.113.1:80"], "plain HTTP"),
+        (vec!["deploy", docs, "--key-env", "KEY", "--at", "example.org"], "--at"),
+        (vec!["deploy", docs, "--key-env", "KEY", "--commit", "a b"], "--commit"),
+        (vec!["deploy", "/nowhere", "--key-env", "KEY"], "is no folder"),
+        (vec!["deploy", docs, "--preview"], "goes with a deploy key"),
+    ] {
+        let (code, out, err) = azproxy(&bed, &line, &vars);
+        assert!(code == exit::USAGE && err.contains(word), "{line:?}: {out}{err}");
+        assert!(word == "the history of your shell" || !err.contains(&key), "{err}");
+    }
+}
+
+#[test]
+fn an_answer_is_read_whole_or_not_at_all() {
+    let answer = |text: &str| parse_answer(text.as_bytes());
+    assert_eq!(answer("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"), Some((200, b"{}".to_vec())));
+    assert_eq!(answer("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{} and more"), Some((200, b"{}".to_vec())));
+    for bad in ["", "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n{}", "HTTP/1.1 200 OK\r\n\r\n{}", "SSH-2.0-x\r\n\r\n", "HTTP/1.1 abc\r\nContent-Length: 0\r\n\r\n"] {
+        assert_eq!(answer(bad), None, "{bad:?}");
+    }
+    // What a server says is shown, so it is made safe to show.
+    let no = understood(Ok((403, "{\"error\":\"x\",\"message\":\"a\\u202eb\"}".as_bytes().to_vec()))).unwrap_err();
+    assert!(!no.message.contains('\u{202e}'), "{no:?}");
+    assert!(parse(b"GET / HTTP/1.1\r\nHost: a.example").is_ok());
+}
+
+#[test]
+fn an_address_is_read_in_every_form() {
+    let at = |text: &str| At::parse(text).map(|at| (at.address.to_string(), at.plain));
+    assert_eq!(at("203.0.113.1").unwrap(), ("203.0.113.1:443".to_string(), false));
+    assert_eq!(at("203.0.113.1:8443").unwrap(), ("203.0.113.1:8443".to_string(), false));
+    assert_eq!(at("https://[2001:db8::1]/").unwrap(), ("[2001:db8::1]:443".to_string(), false));
+    assert_eq!(at("2001:db8::1").unwrap(), ("[2001:db8::1]:443".to_string(), false));
+    assert_eq!(at("http://[::1]:8080").unwrap(), ("[::1]:8080".to_string(), true));
+    assert!(at("http://10.0.0.1").is_err() && at("").is_err() && at("shop.example.org").is_err());
+}
+
+#[test]
+fn the_certificate_is_checked_for_the_name_of_the_site_whatever_address_is_asked() {
+    use crate::{
+        pki,
+        server::{Mode, Server, Shared},
+        sites::Sites,
+        tls::{self, Certificates, Policy},
+    };
+    let bed = Bed::new();
+    let secret = bed.key("GitHub", May::Live);
+    let docs = folder(&bed, "<h1>over https</h1>");
+    let good = pki::make(&[HOST], pki::LONG, 1);
+    let other = pki::make(&["other.example.org"], pki::LONG, 1);
+    let run = |shown: &pki::Pki, trusted: &pki::Pki| {
+        let certificates = Arc::new(Certificates::new());
+        certificates.set(HOST, tls::load(&shown.chain_pem, &shown.key_pem, &Limits::default(), Policy::Hybrid, NOW).unwrap());
+        let sites = Arc::new(Sites::new());
+        let live = crate::site::Site::load(&bed.site.current().unwrap().unwrap()).unwrap();
+        sites.add(HOST, Arc::new(Shared::new(Some(live))));
+        sites.uploads().open(bed.proxy.clone());
+        let config = tls::server_config(Arc::clone(&certificates), Policy::Hybrid).unwrap();
+        let server = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config, certificates }, sites, Limits::default(), Arc::new(|| NOW)).unwrap();
+        let (address, stop) = (server.addr(), server.stop_handle());
+        let thread = std::thread::spawn(move || server.run());
+        let mut roots = RootCertStore::empty();
+        roots.add(rustls::pki_types::CertificateDer::from(trusted.ca_der.clone())).unwrap();
+        let job = Job { secret: &secret, folder: &docs, what: None, minutes: 60, commit: String::new(), servers: vec![At { address, plain: false }], roots: Arc::new(roots), allow: &[], secret_ok: &[], limits: &Limits::default(), now: NOW };
+        let sent = job.send(&crate::home::Home::new(bed.dir.path().join("ci")), &mut OsRng);
+        stop.stop();
+        let _ = thread.join();
+        sent
+    };
+    let sent = run(&good, &good).unwrap();
+    assert_eq!((sent.did.as_str(), sent.version, live_on(&bed.site)), ("live", 2, 2));
+    // The certificate of another name, and one of an authority that nobody trusts.
+    assert_eq!(run(&other, &other).unwrap_err().code, "deploy-connection");
+    assert_eq!(run(&good, &pki::make(&[HOST], pki::LONG, 40)).unwrap_err().code, "deploy-connection");
+    assert_eq!(live_on(&bed.site), 2);
+}
+
+fn said(answers: &[(May, u64, u8)]) -> Vec<(At, Answer)> {
+    answers.iter().enumerate().map(|(at, (may, next, site))| (At { address: SocketAddr::from(([203, 0, 113, at as u8], 443)), plain: false }, Answer { may: *may, next: *next, site_id: [*site; 16] })).collect()
+}
+
+#[test]
+fn one_server_that_was_taken_over_decides_nothing_wherever_it_stands() {
+    // It stands first and says: another site; a smaller right; another number.
+    for lie in [(May::Live, 7, 9), (May::Preview, 7, 1), (May::Live, 90_000, 1)] {
+        for at in 0..3 {
+            let mut answers = vec![(May::Live, 7, 1), (May::Live, 8, 1)];
+            answers.insert(at, lie);
+            let agreed = agree(said(&answers)).unwrap();
+            assert_eq!((agreed.may, agreed.next, agreed.site_id, agreed.servers.len()), (May::Live, 8, [1; 16], 2), "{lie:?} at {at}");
+            assert_eq!(agreed.odd.iter().map(|(at, no)| (at.address.ip().to_string(), no.code.as_str())).collect::<Vec<_>>(), [(format!("203.0.113.{at}"), ODD)]);
+        }
+    }
+    // One of two: nobody can say which one it is, and the job ends with words.
+    for (lie, words) in [((May::Live, 7, 9), "which site this is"), ((May::Preview, 7, 1), "what the key may: 203.0.113.0 says live, 203.0.113.1 says preview"), ((May::Live, 90_000, 1), "the number of the next version: 203.0.113.0 says 7, 203.0.113.1 says 90000")] {
+        let error = agree(said(&[(May::Live, 7, 1), lie])).unwrap_err();
+        assert!(error.contains(words), "{error}");
+    }
+    let alone = agree(said(&[(May::Ask, 3, 5)])).unwrap();
+    assert_eq!((alone.may, alone.next, alone.servers.len(), alone.odd.len()), (May::Ask, 3, 1, 0));
+}
+
+#[test]
+fn what_became_of_a_version_is_the_word_of_most_servers() {
+    assert_eq!(done_by_most(&["same", "live"]).as_deref(), Some("live"), "one had it from the other already");
+    assert_eq!(done_by_most(&["preview", "live", "live"]).as_deref(), Some("live"));
+    assert_eq!(done_by_most(&["preview", "live"]), None);
+    assert_eq!(did_of(&json!({"did": "waits"})).as_deref(), Ok("waits"));
+    assert_eq!(did_of(&json!({"did": "\u{1b}[2J"})).unwrap_err().code, "deploy-answer");
+}
+
+#[test]
+fn the_number_of_most_servers_counts() {
+    let of = |numbers: &[u64]| {
+        let all = numbers.iter().enumerate().map(|(at, next)| (At { address: SocketAddr::from(([203, 0, 113, at as u8], 443)), plain: false }, *next)).collect();
+        let (near, far) = by_the_middle(all);
+        (near.iter().map(|(_, next)| *next).collect::<Vec<_>>(), far.iter().map(|(_, next)| *next).collect::<Vec<_>>())
+    };
+    assert_eq!(of(&[7]), (vec![7], vec![]));
+    assert_eq!(of(&[7, 9, 8]), (vec![7, 9, 8], vec![]));
+    // One that is far ahead or far behind is alone, whichever it is.
+    assert_eq!(of(&[1_500, 1, 1_501]), (vec![1_500, 1_501], vec![1]));
+    assert_eq!(of(&[12, 1 << 52, 13]), (vec![12, 13], vec![1 << 52]));
+    // Two that do not agree: no majority, and the job says so.
+    let (near, far) = of(&[1_500, 1]);
+    assert_eq!((near.len(), far.len()), (1, 1));
+    assert_eq!(of(&[1 << 52]).0.len(), 0, "a number that no package carries");
+}

@@ -25,7 +25,7 @@ pub fn generate_info_rkt(version: &str) -> String {
 (define version "{version}")
 (define pkg-desc "ffi/unsafe bindings for the Azul GUI framework")
 (define pkg-authors '("Azul contributors"))
-(define license '(MPL-2.0 OR MIT OR Apache-2.0))
+(define license 'MIT)
 (define deps '("base"))
 "#,
     )

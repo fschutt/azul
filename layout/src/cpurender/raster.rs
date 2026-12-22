@@ -5317,22 +5317,33 @@ pub fn render_display_list_damaged(
     Ok(rects.iter().map(|r| r.logical).collect())
 }
 
-/// Does painting `display_list` need the layered compositor? For a `filter` that the flat
-/// walk does not apply - the walk isolates `flood()` and `composite()` groups itself, and a
-/// blur (or any other filter) is applied to a layer when layers are composited - and for a
+/// Does `display_list` hold a group that only the layered compositor paints right, anywhere,
+/// shown or not? (Whether a FRAME of the list needs the layers is [`super::frame_needs_layers`].)
+/// A group with a `filter` that the flat walk does not apply - the walk isolates `flood()` and `composite()` groups itself, and a
+/// blur (or any other filter) is applied to a layer when layers are composited - and one with a
 /// `backdrop-filter`, which only the layered compositor applies at all (it filters what is
 /// composited under the group's layer; the walk's arm for it is empty).
 ///
-/// Such a list is painted through layers on EVERY frame that paints, not only on a full
+/// While such a group shows, EVERY frame that paints is painted through layers, not only a full
 /// repaint: the walk that repaints damage would paint the group unfiltered inside the rects
 /// it repaints (`CpuBackend::render_frame`).
 #[must_use]
 pub fn full_repaint_needs_layers(display_list: &DisplayList) -> bool {
-    display_list.items.iter().any(|item| match item {
-        DisplayListItem::PushFilter { filters, .. } => filters_need_a_layer(filters),
-        DisplayListItem::PushBackdropFilter { filters, .. } => !filters.is_empty(),
-        _ => false,
-    })
+    display_list.items.iter().any(|item| layered_group_box(item).is_some())
+}
+
+/// The box of the group `item` opens, if only the layered compositor paints that group right
+/// ([`full_repaint_needs_layers`]).
+pub(crate) fn layered_group_box(item: &DisplayListItem) -> Option<LogicalRect> {
+    match item {
+        DisplayListItem::PushFilter { bounds, filters } => {
+            filters_need_a_layer(filters).then_some(*bounds.inner())
+        }
+        DisplayListItem::PushBackdropFilter { bounds, filters } => {
+            (!filters.is_empty()).then_some(*bounds.inner())
+        }
+        _ => None,
+    }
 }
 
 /// A full repaint of a frame the caller has cleared: the damaged walk over the whole frame,

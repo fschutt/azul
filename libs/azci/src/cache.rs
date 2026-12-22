@@ -813,8 +813,8 @@ impl CacheStore for LocalStore {
             return Err(format!("a file of {} bytes is not cached (at most {MOST_BLOB_BYTES})", data.len()));
         }
         let path = self.blob_path(id);
-        if path.exists() {
-            Self::touch(&path);
+        // the file that is there is read: a damaged one goes, and this one takes its place
+        if path.exists() && self.blob(id)?.is_some() {
             return Ok(());
         }
         write_whole(&path, data)?;

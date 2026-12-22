@@ -192,6 +192,9 @@ pub(super) fn index_provider(
     device: &str,
     restore: azul_storage::meta::RestoreSource,
 ) -> Box<dyn azcloud_kit::encryption::IndexProvider> {
+    // The poison pill of the decoders, as AzDrive, AzMail and the bridge name theirs: a file of a
+    // member that ended this program three times is refused by name.
+    azul_storage::crypto::codec::set_analysis_marker_dir(Some(state.path().join("analysis")));
     Box::new(azul_storage::meta::MetaIndexProvider::new(
         azul_storage::meta::IndexProfile {
             device_name: device.to_string(),

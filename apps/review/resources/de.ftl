@@ -429,7 +429,7 @@ azreview-agent-problem-key-invalid = { $field }: den Schlüssel als env:NAME (ei
 azreview-agent-problem-key-secret = { $field }: das sieht nach einem Schlüssel selbst aus. Niemals einen Schlüssel in die Einstellungen legen. Ihn in einer Umgebungsvariable oder im Schlüsselbund halten und hier nur deren Namen schreiben
 azreview-agent-problem-arg-forbidden = { $field }: { $arg } ist hier nicht erlaubt, da es die Agenten-Rechte ausweiten würde
 azreview-agent-problem-model-required = { $field }: ein Modell nennen
-azreview-agent-problem-url-invalid = { $field }: { $text } ist keine gültige http://- oder https://-Adresse
+azreview-agent-problem-url-invalid = { $field }: { $text } ist keine gültige https://-Adresse (http:// geht nur für diesen Rechner)
 azreview-agent-problem-unknown-field = { $field }: keine solche Einstellung ({ $word })
 
 ## Das Layout: der Dateibaum, die rechte Leiste, die untere Leiste
@@ -549,3 +549,16 @@ azreview-review-stop = Beenden
 azreview-review-stop-name = Die Review-Sitzung beenden und das Mikrofon schließen ({ $keys })
 azreview-shortcut-review-toggle = Review-Sitzung starten oder beenden (Mikrofon bleibt vorher aus)
 azreview-shortcut-review-pause = Review-Sitzung pausieren oder fortsetzen
+
+# Einstellungen > Agenten
+azreview-category-agents = Agenten
+azreview-agent-all = Alle Agenten
+azreview-agent-more = Weitere Einstellungen
+azreview-agent-less = Weniger Einstellungen
+azreview-agent-model-default = Standard
+azreview-agent-effort-default = Standard
+azreview-agent-test = Testen
+azreview-agent-test-name = Testen: { $task }
+azreview-agent-test-asked = Wird gefragt...
+azreview-agent-test-ok = { $who } hat nach { $seconds } s geantwortet: { $words }
+azreview-whiteboard-sheet-words = Das in der Aufnahme Gesagte mit aufheben (es wird mit dem Board weitergegeben)

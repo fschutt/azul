@@ -177,8 +177,14 @@ impl KeyRef {
                 Err(ProblemKind::KeyRefInvalid)
             };
         }
-        if let Some(item) = t.strip_prefix("keychain:") {
-            return if item_name(item) {
+        if let Some(item) = t.strip_prefix("keychain:").map(str::trim) {
+            // (an item may have a long name of many words: what gives a key away is its beginning, or one long run)
+            let run = item.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| {
+                word.len() >= 20 && word.chars().any(|c| c.is_ascii_digit()) && word.chars().any(|c| c.is_ascii_alphabetic())
+            });
+            return if begins_like_a_key(item) || run {
+                Err(ProblemKind::KeyLooksLikeSecret)
+            } else if item_name(item) {
                 Ok(Some(Self::Keychain(item.to_string())))
             } else {
                 Err(ProblemKind::KeyRefInvalid)
@@ -195,16 +201,48 @@ impl KeyRef {
     }
 }
 
+/// Whether `text` begins as the keys of the services do, and is as long as one.
+fn begins_like_a_key(text: &str) -> bool {
+    text.len() >= 20
+        && ["sk-", "AIza", "ya29.", "ghp_", "github_pat_", "xox"]
+            .iter()
+            .any(|p| text.starts_with(p))
+}
+
+/// Whether a key stands in `text`, a value of a row that is for something else (a model, a program, arguments, an address).
+fn has_a_key(text: &str) -> bool {
+    text.split(|c: char| c.is_whitespace() || matches!(c, '=' | ',' | '"' | '\'' | '/' | ':'))
+        .any(begins_like_a_key)
+}
+
+/// Whether `value` is an address a request may go to: `https`, or `http` on this computer (the code and the key go there as they are); no
+/// name and password in it, no question.
+#[must_use]
+pub fn usable_url(value: &str) -> bool {
+    let (rest, plain) = match (value.strip_prefix("https://"), value.strip_prefix("http://")) {
+        (Some(rest), _) => (rest, false),
+        (None, Some(rest)) => (rest, true),
+        (None, None) => return false,
+    };
+    let authority = rest.split(['/', '#']).next().unwrap_or("");
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    let here = host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    !host.is_empty()
+        && (here || !plain)
+        && !authority.contains('@')
+        && !value.contains(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '?' | '\\'))
+        && value.len() <= MAX_TEXT
+}
+
 /// Whether `text` looks like a key itself and not the name of one: a service's token prefix, or a
 /// long run of letters and digits that is no variable name.
 #[must_use]
 pub fn looks_like_secret(text: &str) -> bool {
     let t = text.trim();
-    if t.len() >= 20
-        && ["sk-", "AIza", "ya29.", "ghp_", "github_pat_", "xox"]
-            .iter()
-            .any(|p| t.starts_with(p))
-    {
+    if begins_like_a_key(t) {
         return true;
     }
     let shaped_like_a_name = t
@@ -397,6 +435,12 @@ impl Problem {
         }
     }
 
+    /// A setting of all agents that is no number.
+    #[must_use]
+    pub fn not_a_number(field: &'static str, word: &str) -> Self {
+        Self::new(None, field, Severity::Error, ProblemKind::NotANumber { word: agent_limits::cap_chars(word, 80).0 })
+    }
+
     /// `editing.model`, or the global setting's word.
     #[must_use]
     pub fn path(&self) -> String {
@@ -480,7 +524,7 @@ impl Problem {
                 format!("{field}: {arg} is not allowed because it would widen agent permissions")
             }
             ProblemKind::ModelRequired => format!("{field}: name a model"),
-            ProblemKind::UrlInvalid { text } => format!("{field}: {text} is not a valid http:// or https:// URL"),
+            ProblemKind::UrlInvalid { text } => format!("{field}: {text} is not a valid https:// URL (http:// works only for this computer)"),
             ProblemKind::UnknownField { word } => format!("{field}: no such setting ({word})"),
         }
     }
@@ -729,7 +773,7 @@ fn field(key: &str) -> Option<&'static FieldSpec> {
 
 /// The arguments that would widen what an agent may do (tools, permissions): refused, by name, in
 /// both the `--name value` and the `--name=value` form.
-static FORBIDDEN_ARGS: [&str; 13] = [
+static FORBIDDEN_ARGS: [&str; 21] = [
     "--dangerously-skip-permissions",
     "--allow-dangerously-skip-permissions",
     "--permission-mode",
@@ -742,7 +786,15 @@ static FORBIDDEN_ARGS: [&str; 13] = [
     "--yolo",
     "-y",
     "--approval-mode",
+    "--approvalmode",
     "--settings",
+    "--setting-sources",
+    "--add-dir",
+    "--mcp-config",
+    "--plugin-dir",
+    "--plugin-url",
+    "--include-directories",
+    "--includedirectories",
 ];
 
 /// `text` as separate arguments: spaces separate, a pair of quotes holds spaces together.
@@ -897,6 +949,20 @@ impl AgentSettings {
             .entry(task)
             .or_insert_with(|| TaskSettings::defaults(task, BackendKind::ClaudePrint));
         let value = value.trim();
+        let is_key = match spec.kind {
+            FieldKind::KeyRef => false,
+            FieldKind::Program => begins_like_a_key(value),
+            _ => has_a_key(value),
+        };
+        if is_key {
+            // (typed and not pasted, the beginning of it was taken before it was long enough to be told)
+            for kept in [&mut entry.model, &mut entry.program] {
+                if !kept.is_empty() && value.starts_with(kept.as_str()) {
+                    kept.clear();
+                }
+            }
+            return Err(err(ProblemKind::KeyLooksLikeSecret));
+        }
         match spec.kind {
             FieldKind::Backend => {
                 let kind = BackendKind::from_key(value).ok_or_else(|| {
@@ -916,6 +982,12 @@ impl AgentSettings {
                     entry.budget_cents = 0;
                 } else if kind == BackendKind::ClaudePrint && entry.budget_cents == 0 {
                     entry.budget_cents = task.spec().budget_cents;
+                }
+                if kind != entry.backend {
+                    // the key, the address and the program of one service are nothing the next one is to get
+                    for of_the_old in [&mut entry.key, &mut entry.base_url, &mut entry.program, &mut entry.extra_args] {
+                        of_the_old.clear();
+                    }
                 }
                 entry.backend = kind;
                 Ok(None)
@@ -963,20 +1035,10 @@ impl AgentSettings {
                 Ok(None)
             }
             FieldKind::Url => {
-                if !value.is_empty() {
-                    let rest = value
-                        .strip_prefix("https://")
-                        .or_else(|| value.strip_prefix("http://"));
-                    let authority = rest.map(|r| r.split('/').next().unwrap_or(""));
-                    let valid = authority.is_some_and(|a| !a.is_empty() && !a.contains('@'))
-                        && !value.contains(char::is_whitespace)
-                        && !value.contains('?')
-                        && value.len() <= MAX_TEXT;
-                    if !valid {
-                        return Err(err(ProblemKind::UrlInvalid {
-                            text: agent_limits::cap_chars(value, 80).0,
-                        }));
-                    }
+                if !value.is_empty() && !usable_url(value) {
+                    return Err(err(ProblemKind::UrlInvalid {
+                        text: agent_limits::cap_chars(value, 80).0,
+                    }));
                 }
                 entry.base_url = value.trim_end_matches('/').to_string();
                 Ok(None)
@@ -989,6 +1051,20 @@ impl AgentSettings {
                     agent_limits::cap_chars(&value.replace(['\r', '\n'], " "), MAX_ARGS).0;
                 Ok(None)
             }
+        }
+    }
+
+    /// Writes a row of a task, or (with no task) a setting of all agents.
+    ///
+    /// # Errors
+    /// The [`Problem`] with the value.
+    pub fn set_row(&mut self, task: Option<Task>, key: &'static str, value: &str) -> Result<Option<Problem>, Problem> {
+        match (task, value.trim().parse::<u64>()) {
+            (Some(task), _) => self.set(task, key, value),
+            (None, Ok(n)) if key == KEY_MAX_CONCURRENT => Ok(self.set_max_concurrent(n)),
+            (None, Ok(n)) => Ok(self.set_limit_scale(n)),
+            (None, Err(_)) if has_a_key(value) => Err(Problem::new(None, key, Severity::Error, ProblemKind::KeyLooksLikeSecret)),
+            (None, Err(_)) => Err(Problem::not_a_number(key, value)),
         }
     }
 
@@ -1089,7 +1165,15 @@ impl AgentSettings {
                     };
                     match settings.set(task, spec.key, value) {
                         Ok(note) => problems.extend(note),
-                        Err(problem) => problems.push(problem),
+                        Err(problem) => {
+                            if let ("base-url", Some(entry)) = (spec.key, settings.tasks.get_mut(&task)) {
+                                // an address that cannot be used stands, and the agent is not asked: without it the code would go to
+                                // the usual one
+                                let secret = problem.kind == ProblemKind::KeyLooksLikeSecret;
+                                entry.base_url = if secret { "https://".to_string() } else { value.trim().to_string() };
+                            }
+                            problems.push(problem);
+                        }
                     }
                 }
             }
@@ -1114,6 +1198,16 @@ impl AgentSettings {
             }
             if let Err(kind) = t.key_ref() {
                 problems.push(Problem::new(Some(task), "key", Severity::Error, kind));
+            }
+            if !t.base_url.is_empty() && !usable_url(&t.base_url) {
+                problems.push(Problem::new(
+                    Some(task),
+                    "base-url",
+                    Severity::Error,
+                    ProblemKind::UrlInvalid {
+                        text: agent_limits::cap_chars(&t.base_url, 80).0,
+                    },
+                ));
             }
             if let Some(arg) = forbidden_arg(&t.extra_args) {
                 problems.push(Problem::new(

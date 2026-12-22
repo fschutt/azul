@@ -48,7 +48,7 @@ RUN cargo build --profile prod-release -p azul-dll \
 FROM gcr.io/distroless/cc-debian12
 LABEL org.opencontainers.image.source="https://github.com/fschutt/azul"
 LABEL org.opencontainers.image.description="Base image for azul web apps (in-process remill lifter)"
-LABEL org.opencontainers.image.licenses="MPL-2.0"
+LABEL org.opencontainers.image.licenses="MIT"
 COPY --from=build /libazulwithremill.so /usr/local/lib/libazulwithremill.so
 # AZ_LIFT_CACHE_DIR: where the lifted WASM cache lives (per-library + per-app),
 # warmed at build time by each per-app Dockerfile's prelift stage.

@@ -4,7 +4,7 @@ Run against a build of the extension (`azul.so`) with the standard library only:
 
     PYTHONPATH=<directory of azul.so> python3 -m unittest discover -s tests/python -v
 
-The mapping is in docs/python_native_types.md.
+The mapping is in doc/python_native_types.md.
 """
 import os
 import tempfile

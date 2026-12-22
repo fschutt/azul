@@ -137,13 +137,31 @@ pub fn valid_tag(tag: &str) -> bool {
     !tag.trim().is_empty() && tag.chars().count() <= MAX_TAG && !tag.chars().any(|c| c == ',' || c.is_control())
 }
 
-/// The message file with the category header set to `category` (and nothing else changed).
+/// `changed`, when its header still says the same as that of the message as it came: the same sender, the same fields that
+/// programs read differently ([`crate::head`]). Else `bytes`. A stranger can write a line of the name of ours and hang
+/// something on it that makes his mail doubtful; with the line the warning would go, and for good.
+fn unless_it_says_more(bytes: &[u8], changed: Vec<u8>) -> Vec<u8> {
+    use crate::head::Head;
+    if Head::read(bytes).agrees_with(&Head::read(&changed)) {
+        changed
+    } else {
+        bytes.to_vec()
+    }
+}
+
+/// The message file with the category header set to `category` and nothing else changed; the file as it came when that
+/// would change who it is from ([`category_in`] does not find the category then).
 pub fn with_category(bytes: &[u8], category: Category) -> Vec<u8> {
-    crate::emlheader::set(bytes, HEADER_CATEGORY, category.word())
+    unless_it_says_more(bytes, crate::emlheader::set(bytes, HEADER_CATEGORY, category.word()))
+}
+
+/// The message file without its category header, as [`with_category`] writes it.
+pub fn without_category(bytes: &[u8]) -> Vec<u8> {
+    unless_it_says_more(bytes, crate::emlheader::remove(bytes, &[HEADER_CATEGORY]))
 }
 
 /// The message file with its tags set to `tags` (those that are tags, at most [`MAX_TAGS`], each once); no tag at all
-/// takes the header out.
+/// takes the header out. The file as it came when that would change who it is from.
 pub fn with_tags(bytes: &[u8], tags: &[String]) -> Vec<u8> {
     let mut kept: Vec<String> = Vec::new();
     for tag in tags.iter().map(|t| t.trim()).filter(|t| valid_tag(t)) {
@@ -151,11 +169,12 @@ pub fn with_tags(bytes: &[u8], tags: &[String]) -> Vec<u8> {
             kept.push(tag.to_string());
         }
     }
-    if kept.is_empty() {
+    let changed = if kept.is_empty() {
         crate::emlheader::remove(bytes, &[HEADER_TAGS])
     } else {
         crate::emlheader::set(bytes, HEADER_TAGS, &kept.join(", "))
-    }
+    };
+    unless_it_says_more(bytes, changed)
 }
 
 /// The message file without AzMail's own headers: what is sent (and what is handed to another program) has none.

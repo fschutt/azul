@@ -19,7 +19,7 @@ pub const WINDOW_SECONDS: u64 = 900;
 /// A kind of try, with the most there may be in a window: of one address on one account, of one address, on one account.
 #[derive(Debug)]
 pub struct Action {
-    word: &'static str,
+    pub(crate) word: &'static str,
     pub pair: u32,
     pub address: u32,
     pub account: u32,

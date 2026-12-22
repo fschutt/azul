@@ -165,8 +165,12 @@ pub struct SiteInfo {
     pub live: Option<VersionRef>,
     /// The versions that are kept and are newer than the live one (all of them while nothing is live).
     pub staged: Vec<VersionRef>,
-    /// The versions that are kept and are older than the live one: the way back (`rollback`).
+    /// The versions that are kept and are older than the live one: the way back (`rollback`). None of a deploy key that is stopped, and no
+    /// preview of one.
     pub older: Vec<VersionRef>,
+    /// The highest number that any version here has or had, the previews of deploy keys too: the next one of the owner is above it. 0 from a
+    /// server of an earlier version of this program.
+    pub highest: u64,
     pub rollout: Option<RolloutInfo>,
     pub previews: PreviewInfo,
     /// The size of the files of the live version.
@@ -318,7 +322,9 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
             0
         }
     });
-    let mut kept: Vec<VersionRef> = store.versions().iter().filter_map(|name| version_of_name(name)).collect();
+    // Without the previews of the deploy keys and what waits for a person, and without what a key brought that is stopped now: a rollback never
+    // leads to one of them.
+    let mut kept: Vec<VersionRef> = crate::deploykey::take::versions_of_the_site(store, now).iter().filter_map(|name| version_of_name(name)).collect();
     kept.sort_by_key(|one| one.version);
     // While the server makes the pages of a new version, visitors get the one before: that one is live, and the way back leads to it.
     let held_back = crate::serving::held_back(store).and_then(|(now, next)| {
@@ -382,6 +388,7 @@ fn collect_site(store: &Store, host: &str, now: u64, pinned: bool, mem: Option<&
         live,
         staged,
         older,
+        highest: crate::deploykey::take::next_version(store).map_or(0, |next| next.saturating_sub(1)),
         rollout,
         previews,
         bytes,
@@ -422,6 +429,7 @@ impl SiteInfo {
             "live": self.live.as_ref().map(version_json),
             "staged": self.staged.iter().map(version_json).collect::<Vec<_>>(),
             "older": self.older.iter().map(version_json).collect::<Vec<_>>(),
+            "highest": self.highest,
             "rollout": self.rollout.as_ref().map(|rollout| json!({
                 "percent": rollout.percent,
                 "new_version": rollout.new_version,
@@ -464,6 +472,7 @@ impl SiteInfo {
             staged: value.get("staged")?.as_array()?.iter().map(version).collect::<Option<Vec<_>>>()?,
             // a server of an earlier version of this program does not say: nothing is known to be kept
             older: value.get("older").and_then(Value::as_array).map(|rows| rows.iter().filter_map(version).collect()).unwrap_or_default(),
+            highest: value.get("highest").and_then(Value::as_u64).unwrap_or(0),
             rollout,
             previews: PreviewInfo { count: usize::try_from(previews.get("count")?.as_u64()?).ok()?, open: usize::try_from(previews.get("open")?.as_u64()?).ok()?, last_end: previews.get("last_end")?.as_u64()?, ends: previews_ends(previews) },
             bytes: value.get("bytes")?.as_u64()?,
@@ -856,6 +865,12 @@ impl Listing {
         }
         found.sort_by_key(|one| one.version);
         Ok(found)
+    }
+
+    /// The highest number of a version of `host` on any of the servers, whatever the version is.
+    #[must_use]
+    pub fn highest_of(&self, host: &str) -> u64 {
+        self.proxies.iter().filter_map(|proxy| Listing::row(proxy, host)).map(|info| info.highest).max().unwrap_or(0)
     }
 
     /// The text of `azproxy site list`: for each site its first line, a line for each server, and whether the servers agree.

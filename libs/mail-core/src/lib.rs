@@ -14,6 +14,7 @@
 //!   the drive's folders.
 //! - [`dkim`]: the DKIM key pair and its DNS record, the DNS checks.
 //! - [`folders`]: which folder a mailbox is and what it is for (inbox, sent, spam, ...).
+//! - [`head`]: which field of a message's header counts, and where programs would read another one.
 //! - [`mail_drive`]: the drive an Azlin account's mail lives in - through the encryption when it
 //!   is encrypted (feature `encryption`), its incoming-mail drops filed into it.
 //! - [`message`]: MIME parsing for the index lines and the reading pane's model.
@@ -40,6 +41,7 @@ pub mod categories;
 pub mod dkim;
 pub mod emlheader;
 pub mod folders;
+pub mod head;
 pub mod jmap;
 pub mod jmap_submit;
 pub mod mail_drive;

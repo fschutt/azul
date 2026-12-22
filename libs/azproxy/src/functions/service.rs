@@ -52,6 +52,8 @@ pub struct Service {
     shown: Vec<Shown>,
     /// What the runner was told, by version: the digest of the announcement and whether it is the live one.
     told: BTreeMap<u64, (String, bool)>,
+    /// The versions whose files are laid out, each with its root: a number may come again with other files.
+    laid: BTreeMap<u64, [u8; 32]>,
     said: String,
 }
 
@@ -193,15 +195,18 @@ impl Service {
         let known: Vec<serde_json::Value> = state["functions"]["sites"][host]["versions"].as_array().cloned().unwrap_or_default();
         // A runner that was started again knows nothing.
         self.told.retain(|version, _| known.iter().any(|one| one["version"] == *version));
+        // A preview that made room for a version of the owner has no files any more.
+        self.shown.retain(|shown| Some(shown.site.root) == live || shown.site.dir().is_dir());
         for shown in &self.shown {
             let site = &shown.site;
             let is_live = Some(site.root) == live;
             // Once for each version: this looks at every file of it.
-            if !self.told.contains_key(&site.version) {
+            if !self.told.contains_key(&site.version) || self.laid.get(&site.version) != Some(&site.root) {
                 if let Some(group) = group {
                     app::open_the_way(store.proxy_root(), site.dir(), group)?;
                 }
                 bridge::materialize_tree(site.dir(), env!("CARGO_PKG_VERSION"), group).map_err(|note| format!("the files of version {} cannot be laid out: {note}", site.version))?;
+                self.laid.insert(site.version, site.root);
             }
             let names = site.meta.as_ref().and_then(|meta| meta.run.as_ref()).map(|run| run.secrets.clone()).unwrap_or_default();
             let secrets = app::secrets_of(store.proxy_root(), host, &names, relay.as_ref(), shared.hub().map(Arc::as_ref))?;
@@ -215,6 +220,7 @@ impl Service {
         for version in known.iter().filter_map(|one| one["version"].as_u64()).filter(|version| !self.shown.iter().any(|shown| shown.site.version == *version)) {
             let _ = link.stop_functions(host, version);
             self.told.remove(&version);
+            self.laid.remove(&version);
         }
         let state = link.state(None).map_err(|note| format!("app runner: {note}"))?;
         let number = self.shown.iter().find(|shown| Some(shown.site.root) == live).map(|shown| shown.site.version);

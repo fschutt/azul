@@ -16,7 +16,11 @@
 //! The crate you build is compiled directly; its dependencies come from the cache. Cargo sets
 //! `CARGO_PRIMARY_PACKAGE=1` for the packages it was asked to build (named with `-p`, or chosen by the
 //! current folder), and the wrapper hands such a compile to rustc as it is: no key, no lookup, no entry,
-//! no row. The exception is its `--test` compile (see `rustc_test_bin.rs`).
+//! no row. The exception is its `--test` compile (see `rustc_test_bin.rs`), and a job that sets `AZCI_CACHE_PRIMARY=1`: a CI job builds every
+//! package of a workspace by name, and another checkout or another machine has compiled the same ones.
+//!
+//! `AZCI_RUSTC_THROUGH=PROGRAM` starts the compiler as `PROGRAM <rustc> <arguments>`: the wrapper that a machine had before this one, for
+//! example one that limits how many compilers run. It is asked for a compile only, never for a hit.
 
 use std::{
     collections::BTreeSet,
@@ -741,6 +745,9 @@ fn prepare_kind(config: &Config, args: &[String], kind: Kind) -> Result<Prepared
     for (path, id) in inputs {
         tail.push_str(&format!("input {path} {id}\n"));
     }
+    // what the compile reads beside the files that rustc names
+    let sources: Vec<PathBuf> = info.files.iter().map(|file| absolute(&root, file)).collect();
+    tail.push_str(&unnamed::text(&unnamed::Asked { env: &config.env, items: &call.items, root: &root, cargo_home: &cargo, mapper: &mapper, sources: &sources })?);
     text.push_str(&tail);
     let key = cache::id_of(HashRole::Id, &[text.as_bytes()]);
     let cargo_key = cache::id_of(HashRole::Id, &[text.as_bytes(), format!("place cargo={cargo}\n").as_bytes()]);
@@ -847,7 +854,14 @@ pub(crate) fn run_real_added(
     let mut command = match &measure {
         Some(plan) => plan.command(program, rest, extra),
         None => {
-            let mut command = Command::new(program);
+            let mut command = match through() {
+                Some(first) => {
+                    let mut command = Command::new(first);
+                    command.arg(program);
+                    command
+                }
+                None => Command::new(program),
+            };
             command.args(rest).args(extra);
             command
         }
@@ -907,14 +921,30 @@ pub(crate) fn run_real_added(
 /// The places of this machine and the fixed names that the files get for them, the longest last: rustc takes the last
 /// `--remap-path-prefix` that fits.
 fn remaps(p: &Prepared) -> Vec<(String, String)> {
-    let profile = p.build.rsplit('/').next().unwrap_or("build");
-    let mut places = vec![(p.root.clone(), "/work".to_string()), (p.cargo_home.clone(), "/cargo".to_string())];
-    if let Some(target) = &p.target {
-        places.push((target.clone(), "/work/target".to_string()));
+    names_of(&p.root, &p.cargo_home, p.target.as_deref(), &p.build)
+}
+
+fn names_of(root: &str, cargo_home: &str, target: Option<&str>, build: &str) -> Vec<(String, String)> {
+    let profile = build.rsplit('/').next().unwrap_or("build");
+    let mut places = vec![(root.to_string(), "/work".to_string()), (cargo_home.to_string(), "/cargo".to_string())];
+    if let Some(target) = target {
+        places.push((target.to_string(), "/work/target".to_string()));
     }
-    places.push((p.build.clone(), format!("/work/target/{profile}")));
+    places.push((build.to_string(), format!("/work/target/{profile}")));
     places.retain(|(from, _)| from.len() > 1);
     places
+}
+
+/// The flags with the fixed names for a library that is compiled and never kept, such as one that holds C code. The crates above it are keyed
+/// by its file: with the path of this checkout in it they would be other crates in every other checkout. Nothing for any other kind of crate.
+fn neutral(config: &Config, args: &[String]) -> Vec<String> {
+    let Ok(items) = items_of(args.get(1..).unwrap_or_default()) else { return Vec::new() };
+    let value = |flag: &str| items.iter().find(|item| item.flag == flag).and_then(|item| item.value.as_deref());
+    let library = matches!(value("--crate-type"), Some("lib" | "rlib")) && items.iter().filter(|item| item.flag == "--crate-type").count() == 1;
+    let (Some(out_dir), Ok(root)) = (value("--out-dir").filter(|_| library), cwd_text()) else { return Vec::new() };
+    let target = config.env.iter().find(|(name, _)| name == "CARGO_TARGET_DIR").map(|(_, value)| absolute(&root, value).display().to_string());
+    let build = build_folder(&absolute(&root, out_dir).display().to_string());
+    names_of(&root, &cargo_home(&config.env), target.as_deref(), &build).into_iter().flat_map(|(from, to)| ["--remap-path-prefix".to_string(), format!("{from}={to}")]).collect()
 }
 
 /// The flags that make the files the same for everyone: the checkout, the cargo home and the build folder have fixed names.
@@ -1143,17 +1173,56 @@ pub fn cache_enabled(get: &dyn Fn(&str) -> Option<String>) -> bool {
     }
 }
 
-/// What `main` hands to [`is_wrapper_call`]: a value when the cache is on, else the measurement file when only measuring.
-pub fn switch_of(get: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    if cache_enabled(get) {
-        return Some("1".to_string());
-    }
-    get("AZCI_RUSTC_MEASURE").filter(|v| !matches!(v.as_str(), "" | "0" | "off"))
-}
-
 /// Cargo sets `CARGO_PRIMARY_PACKAGE=1` in the environment of the compile of a package it was asked to build.
 pub fn is_primary(get: &dyn Fn(&str) -> Option<String>) -> bool {
     get("CARGO_PRIMARY_PACKAGE").is_some_and(|v| v == "1")
+}
+
+/// Whether the packages that cargo was asked to build are looked up and kept like the others.
+fn primary_too(get: &dyn Fn(&str) -> Option<String>) -> bool {
+    get(PRIMARY_VARIABLE).is_some_and(|v| v == "1")
+}
+
+/// `0` in this variable: a test program is linked each time and never kept.
+pub static TESTS_VARIABLE: &str = "AZCI_CACHE_TESTS";
+/// The variable that says so.
+pub static PRIMARY_VARIABLE: &str = "AZCI_CACHE_PRIMARY";
+/// The variable that names the program that every compiler is started through.
+pub static THROUGH_VARIABLE: &str = "AZCI_RUSTC_THROUGH";
+
+/// The program that the compiler is started through, when the machine names one that is there.
+fn through() -> Option<PathBuf> {
+    std::env::var_os(THROUGH_VARIABLE).filter(|name| !name.is_empty()).map(PathBuf::from).filter(|program| program.is_absolute() && program.is_file())
+}
+
+/// What a job says of its compiles at its end, from the lines of its own log: how many the cache answered, how many ran, and why the
+/// others are never kept. `None` when no compiler was asked for.
+pub fn said(log: &str) -> Option<String> {
+    let t = tally(log);
+    let mut t = t;
+    // a question to the compiler (its version, its targets) is no unit
+    t.skips -= t.skip_reasons.remove("not a compile").unwrap_or(0);
+    let all = t.hits + t.misses + t.skips + t.verified_ok + t.verified_bad + t.bad_keys;
+    if all == 0 {
+        return None;
+    }
+    let mut reasons: Vec<(&String, &u64)> = t.skip_reasons.iter().collect();
+    reasons.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    let reasons: Vec<String> = reasons.into_iter().map(|(why, count)| {
+        let why = if why == "the compile took" { "too quick for an entry" } else if why.ends_with(" ended with") { "with an error" } else { why };
+        format!("{count} {why}")
+    }).collect();
+    let mut text = format!("rustc: {all} units, {} from the cache, {} compiled and kept", t.hits, t.misses);
+    if t.skips > 0 {
+        text.push_str(&format!(", {} compiled and not kept ({})", t.skips, reasons.join(", ")));
+    }
+    if t.verified_ok + t.verified_bad > 0 {
+        text.push_str(&format!(", {} from the cache compiled again to compare, {} differed", t.verified_ok + t.verified_bad, t.verified_bad));
+    }
+    if t.errors > 0 {
+        text.push_str(&format!(", {} entries could not be used", t.errors));
+    }
+    Some(text)
 }
 
 /// The wrapper, for a command line `<rustc> <arguments>`. Returns the exit code of rustc.
@@ -1203,7 +1272,11 @@ pub fn uncached(raw: &[std::ffi::OsString]) -> u8 {
 }
 
 fn passthrough(args: &[String]) -> u8 {
-    match run_real(args, &[], false) {
+    passthrough_with(args, &[])
+}
+
+fn passthrough_with(args: &[String], extra: &[String]) -> u8 {
+    match run_real(args, extra, false) {
         Ok((code, _)) => code,
         Err(why) => {
             eprintln!("AzCI: {why}");
@@ -1280,12 +1353,20 @@ fn macro_compile(config: &Config, args: &[String]) -> u8 {
 
 /// The wrapper with its stores given.
 pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
-    if is_primary(&|name| config.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())) {
+    let get = |name: &str| config.env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+    if is_primary(&get) {
         // the test binary of a primary package is kept, after a green run of its tests; its other compiles are as they were
         if args.get(1..).is_some_and(test_bin::is_test_compile) {
+            // a test program holds the C code of crates far below it, and the key names the nearest ones only
+            if get(TESTS_VARIABLE).is_some_and(|v| v == "0") {
+                log_event(config, "skip", &crate_of(&args[1..]).unwrap_or_default(), 0, "a test program");
+                return passthrough(args);
+            }
             return test_bin::run_test_binary(config, chain, args);
         }
-        return passthrough(args);
+        if !primary_too(&get) {
+            return passthrough(args);
+        }
     }
     let started = Instant::now();
     let name = args.iter().position(|a| a == "--crate-name").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
@@ -1296,7 +1377,7 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
         Ok(p) => p,
         Err(why) => {
             log_event(config, "skip", &name, started.elapsed().as_millis(), &why);
-            return passthrough(args);
+            return passthrough_with(args, &neutral(config, args));
         }
     };
     let crate_name = prepared.call.crate_name.clone();
@@ -1496,16 +1577,16 @@ pub fn tally(log: &str) -> Tally {
     t
 }
 
-/// Whether this command line is the wrapper being called by cargo: `AZCI_RUSTC_CACHE` is set and the
-/// first word is a compiler.
-pub fn is_wrapper_call(args: &[String], enabled: Option<&str>) -> bool {
-    if matches!(enabled, None | Some("") | Some("0") | Some("off")) {
-        return false;
-    }
+/// Whether this command line is the wrapper being called by cargo: the first word is a compiler. No command of azci has such a name.
+pub fn is_wrapper_call(args: &[String]) -> bool {
     let Some(first) = args.first() else { return false };
     let name = first.rsplit(['/', '\\']).next().unwrap_or(first);
     name == "rustc" || name == "rustc.exe" || name == "clippy-driver" || name == "miri"
 }
+
+/// What a compile reads without naming it to rustc.
+#[path = "rustc_unnamed.rs"]
+mod unnamed;
 
 /// The test binary of a primary package: key, pending entries, promote after a green run.
 #[path = "rustc_test_bin.rs"]

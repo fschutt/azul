@@ -14,8 +14,8 @@ wasm_shared_mb = 530
 memory_cap_mb = 4096
 # What a node needs for the native lane, in MB (the runner of GitHub has 16 GB), besides native steps allowed and the lockdown.
 native_memory_mb = 16384
-# The share of the compile seconds that a hit of the compile cache takes away (0 = off). Measured on the calls of
-# analysis/measure: the mean over the last 150 pairs of consecutive commits before 69a5bb23fc (analysis/cache_share/cache_share.md);
+# The share of the compile seconds that a hit of the compile cache takes away (0 = off). Measured:
+# the mean over the last 150 pairs of consecutive commits before 69a5bb23fc;
 # only lib and rlib crates are cached (82.2 percent of the rustc seconds), and a pair that changes the lock file misses everything.
 # Other readings: median of the pairs 0.82; the 11 pairs that change azul-css, azul-core, azul-layout or azul-dll 0.55 (mean);
 # repeats within one run of the six measured cargo commands 0.012 (the unit graphs of all 196 commands say 0.137 of the seconds are identical).

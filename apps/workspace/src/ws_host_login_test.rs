@@ -186,6 +186,82 @@ fn a_long_suspension_signs_out_once_and_loses_no_save() {
     assert_eq!(azworkspace_core::admin_model::load(dir.path(), &Limits::default()).expect("read").workspace.name, "two");
 }
 
+/// The folder of an owner, signed in, and the services with the key of the account.
+fn owner_of(dir: &TempDir) -> Services {
+    let (services, _gate, _person, _timer) = counted();
+    let mut ws = Ws::open(dir.path().to_path_buf(), services);
+    press(&mut ws, Act::Login(LoginAct::Create));
+    ws.workspace.add_domain("example.org", &Limits::default()).unwrap();
+    azworkspace_core::admin_model::save(dir.path(), &ws.workspace, &Limits::default()).unwrap();
+    ws.services
+}
+
+fn add(ws: &mut Ws, name: &str) {
+    ws.drafts.person_local = name.to_string();
+    press(ws, Act::AddPerson);
+}
+
+/// The files of a sign-in can be copied, the key cannot: whoever starts on a copy looks, and the first action that needs a right asks for the key.
+#[test]
+fn a_remembered_sign_in_proves_the_key_before_the_first_change() {
+    let dir = TempDir::new("login-prove");
+    let with_key = owner_of(&dir);
+
+    // the copy: no key in the key store
+    let (services, _gate, person, _timer) = counted();
+    let mut ws = Ws::open(dir.path().to_path_buf(), services);
+    assert_eq!(ws.login.step, Step::Remembered);
+    press(&mut ws, Act::Open(crate::ws_nav::Section::People));
+    assert_eq!(person.inner().operations(), 0, "a look asks for no key");
+    add(&mut ws, "anna");
+    assert!(ws.workspace.people.is_empty(), "nothing is changed without the key");
+    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-login-no-key"));
+    assert_eq!((ws.login.step.clone(), ws.proving.is_none(), ws.running), (Step::Remembered, true, 0));
+
+    // the computer of the owner: the key is asked for once, and what was pressed is done
+    let mut ws = Ws::open(dir.path().to_path_buf(), with_key);
+    let effects = reduce_act(&mut ws, Act::AddServerSheet);
+    assert_eq!(effects.len(), 1, "the key first: {effects:?}");
+    let update = Act::Fleet(crate::ws_fleet::FleetAct::Update(None));
+    assert!(!crate::ws_rights::by_itself(&ws, &update), "no timer asks for a key");
+    assert!(reduce_act(&mut ws, Act::AddServerSheet).is_empty(), "one question at a time");
+    ws.proving = None;
+    ws.running = 0;
+    add(&mut ws, "anna");
+    assert!(matches!(ws.login.step, Step::SignedIn(_)));
+    assert_eq!(ws.workspace.people.len(), 1);
+    assert!(!crate::ws_rights::asks_key(&ws, &Act::AddPerson) && crate::ws_rights::by_itself(&ws, &update));
+}
+
+/// Somebody signs out while the system still asks for the key: the late answer signs nobody in, now or at the next start.
+#[test]
+fn a_late_answer_after_a_sign_out_signs_nobody_in() {
+    let dir = TempDir::new("login-late");
+    let services = owner_of(&dir);
+    let mut ws = Ws::open(dir.path().to_path_buf(), services);
+    let mut effects = reduce_act(&mut ws, Act::AddServerSheet);
+    let Some(crate::ws_actions::Effect::Job(job)) = effects.pop() else { panic!("no job") };
+    press(&mut ws, Act::Login(LoginAct::SignOut));
+    let answer = crate::ws_jobs::run(*job, &Limits::default());
+    let next = crate::ws_jobs::apply(&mut ws, answer);
+    assert!(next.act.is_none() && ws.login.shown());
+    let (services, _gate, _person, _timer) = counted();
+    assert!(Ws::open(dir.path().to_path_buf(), services).login.shown());
+}
+
+/// The file with the public half of the account was lost, the key was not: signing in brings it back, and the owner is the owner.
+#[test]
+fn an_owner_whose_account_file_is_lost_signs_in_and_is_the_owner() {
+    let dir = TempDir::new("login-file-lost");
+    let services = owner_of(&dir);
+    std::fs::remove_file(account::path_in(dir.path())).unwrap();
+    let mut ws = Ws::open(dir.path().to_path_buf(), services);
+    assert!(ws.login.shown());
+    press(&mut ws, Act::Login(LoginAct::LogIn));
+    assert_eq!(ws.actor_role(), Some(azworkspace_core::admin_model::Role::Owner));
+    assert!(!ws.is_stranger());
+}
+
 /// A manager of a real start on `dir`, on the section `section` (or the install, opened from the Overview).
 fn manager(dir: &TempDir, section: crate::ws_nav::Section) -> crate::Manager {
     let mut m = crate::Manager::for_test(dir.path().join("config.json"), azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates);

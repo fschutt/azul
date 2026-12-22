@@ -10,9 +10,10 @@ use azul::{
     callbacks::{CallbackInfo, RefAny, TimerCallbackInfo, TimerCallbackReturn},
     prelude::*,
     time::{Duration, SystemTimeDiff},
+    widgets::SidebarState,
 };
 use azul_appkit::{
-    command_bar::{BarHost, BarState, Command, Reply, SearchStatus},
+    command_bar::{put_text, BarHost, BarState, Command, Reply, ResultRow, Results, SearchStatus},
     ui as kit,
 };
 
@@ -85,6 +86,43 @@ impl BarHost for AppState {
         }
         self.query.search = needle.to_string();
         status_of(self)
+    }
+
+    // A desktop lists the pages found in the sidebar beside the text. A phone's sidebar is shut: the pages found stand
+    // under the bar.
+    fn results(&self, limit: usize) -> Option<Results> {
+        if !self.phone || pages_shown(self) || self.query.search.trim().is_empty() || self.sidebar == SidebarState::Expanded {
+            return None;
+        }
+        let listed = ui_sidebar::pages_listed(self);
+        let rows = listed
+            .iter()
+            .take(limit)
+            .map(|&i| {
+                let note = &self.library.notes[i];
+                ResultRow {
+                    icon: "description".to_string(),
+                    name: note.shown_title(),
+                    detail: crate::model::place_label(note.home_notebook()),
+                }
+            })
+            .collect();
+        Some(Results { rows, total: listed.len(), searching: false })
+    }
+
+    fn open_result(&mut self, info: &mut CallbackInfo, app: &RefAny, row: usize) {
+        if let Some(&i) = ui_sidebar::pages_listed(self).get(row) {
+            let id = self.library.notes[i].id.clone();
+            jobs::open_note(info, app, self, &id);
+            // the search is over: the page has the window
+            self.query.search.clear();
+            put_text(info, self, "");
+        }
+    }
+
+    // all of them: the drawer, whose pages section holds the pages found
+    fn show_all(&mut self, _info: &mut CallbackInfo, _app: &RefAny) {
+        self.sidebar = SidebarState::Expanded;
     }
 
     fn step(&mut self, info: &mut CallbackInfo, app: &RefAny, forward: bool) -> SearchStatus {

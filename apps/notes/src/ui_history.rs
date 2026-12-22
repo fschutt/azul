@@ -141,10 +141,10 @@ pub(crate) fn pane(s: &AppState, app: &RefAny) -> Option<Preview> {
         .with_css("display: flex; flex-direction: row; justify-content: flex-start; flex-shrink: 0; padding: 12px 16px;")
         .with_child(restore.dom().with_id(ids::HISTORY_RESTORE));
 
-    let content = Dom::create_div()
-        .with_css("display: flex; flex-direction: column;")
-        .with_child(list)
-        .with_child(foot);
+    let mut content = Dom::create_div().with_css("display: flex; flex-direction: column;").with_child(list);
+    if !view.versions.is_empty() {
+        content.add_child(foot);
+    }
     Some(
         Preview::create(Dom::create_div(), content)
             .with_title(label("aznotes-history"))

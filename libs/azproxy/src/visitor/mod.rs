@@ -37,7 +37,7 @@ mod testbed;
 mod memory;
 #[cfg(test)]
 #[path = "wiring_test.rs"]
-mod wiring;
+pub(crate) mod wiring;
 
 use std::{
     collections::HashMap,

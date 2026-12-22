@@ -587,4 +587,4 @@ pub(crate) fn accounts(s: &CalState, app: &RefAny) -> Dom {
 
 #[cfg(test)]
 #[path = "server_events_test.rs"]
-mod server_events_test;
+pub(crate) mod server_events_test;

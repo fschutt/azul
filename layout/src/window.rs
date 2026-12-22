@@ -2093,6 +2093,8 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         drawn_titlebar: _,
         currently_dragging_thumb: _,
         pending_caret_restore: _,
+        pending_block_caret: _,
+        left_editing: _,
         pending_editor_reset: _,
         structural_history_suppression: _,
         pagination_dirty_from: _,
@@ -3129,6 +3131,11 @@ pub struct LayoutWindow {
     /// generation (resolved + cleared at the tail of
     /// `layout_and_generate_display_list`).
     pending_caret_restore: Option<crate::managers::changeset::EditResumePoint>,
+    /// The caret a widget asked for in a page it is about to build: a block, by its DOM id, and
+    /// the byte of its text ([`Self::place_caret_after_rebuild`]).
+    pending_block_caret: Option<(DomId, AzString, core::ops::Range<u32>)>,
+    /// The caret and the selection of the editor the focus went away from ([`crate::left_editing`]).
+    pub(crate) left_editing: Option<crate::left_editing::LeftEditing>,
     /// An editor whose content the app replaced from code
     /// ([`Self::reset_editor_content`]), waiting for the generation that
     /// carries the new content to put the caret at its end or start.
@@ -4948,6 +4955,8 @@ impl LayoutWindow {
             document_text_revision: 0,
             acked_text_revision: 0,
             pending_caret_restore: None,
+            pending_block_caret: None,
+            left_editing: None,
             pending_editor_reset: None,
             structural_history_suppression: None,
             pagination_dirty_from: None,
@@ -8329,6 +8338,7 @@ impl LayoutWindow {
     #[must_use]
     pub fn rebuild_must_lay_out(&self) -> bool {
         self.pending_caret_restore.is_some()
+            || self.pending_block_caret.is_some()
             || self
                 .content_overlay
                 .retires_with_a_new_generation(self.acked_text_revision)
@@ -8361,6 +8371,14 @@ impl LayoutWindow {
     /// emitted with the old caret and has to be rebuilt. A request whose
     /// host the new generation does not have is dropped.
     fn place_pending_caret(&mut self) -> Option<DomId> {
+        if let Some((dom_id, block, bytes)) = self.pending_block_caret.take() {
+            if self.open_selection_in_block(dom_id, block.as_str(), bytes) {
+                // A reset or a resume from before it would move the caret away at a later layout.
+                self.pending_editor_reset = None;
+                self.pending_caret_restore = None;
+                return Some(dom_id);
+            }
+        }
         if let Some(resume) = self.pending_caret_restore.take() {
             if let Some(dom_id) = self.restore_caret_from_resume_point(&resume) {
                 return Some(dom_id);
@@ -8389,6 +8407,57 @@ impl LayoutWindow {
             },
         );
         Some(dom_id)
+    }
+
+    /// Opens a session on the block with the DOM id `id`: from the first byte of `bytes` to the caret at the
+    /// second, a caret alone when they are equal. They are counted as [`Self::document_caret`] counts them
+    /// (line breaks and tabs are a byte each, a list's marker is none). `false`, having changed nothing, when
+    /// the page has no such editable block.
+    fn open_selection_in_block(&mut self, dom: DomId, id: &str, bytes: core::ops::Range<u32>) -> bool {
+        let Some(node) = self.layout_results.get(&dom).and_then(|lr| {
+            let nodes = lr.styled_dom.node_data.as_ref();
+            let node = NodeId::new(nodes.iter().position(|n| n.has_id(id))?);
+            solver3::getters::is_node_contenteditable_inherited(&lr.styled_dom, node).then_some(node)
+        }) else {
+            return false;
+        };
+        let Some(block) = self.text_block_of(DomNodeId {
+            dom,
+            node: NodeHierarchyItemId::from_crate_internal(Some(node)),
+        }) else {
+            return false;
+        };
+        let content = self.element_content(dom, node);
+        let Some(range) = crate::left_editing::range_of_bytes(&content, bytes.start as usize, bytes.end as usize)
+        else {
+            return false;
+        };
+        let start = self.caret_past_markers(block, range.start);
+        let end = self.caret_past_markers(block, range.end);
+        self.open_session(block, SelectionRange { start, end });
+        self.let_the_focus_follow(block);
+        true
+    }
+
+    /// The caret went to `block` and the focus is on another editing host (the page before, in an editor
+    /// of several pages): it goes to the host of the block, or what is typed next would be typed there. A
+    /// focus that is on no editable node at all stays where it is.
+    fn let_the_focus_follow(&mut self, block: TextBlock) {
+        let Some(focused) = self.focus_manager.get_focused_node().copied() else {
+            return;
+        };
+        let is_elsewhere = focused.node.into_crate_internal().is_some_and(|node| {
+            self.is_node_contenteditable_inherited_internal(focused.dom, node)
+                && !(focused.dom == block.dom()
+                    && self.node_is_self_or_descendant(focused.dom, block.container(), node))
+        });
+        if !is_elsewhere {
+            return;
+        }
+        if let Some(host) = self.find_focusable_ancestor(block.container_dom_node()) {
+            self.focus_manager.set_focused_node_with_visibility(Some(host), false);
+            self.focus_manager.clear_pending_contenteditable_focus();
+        }
     }
 
     fn restore_caret_from_resume_point(
@@ -18383,7 +18452,7 @@ impl LayoutWindow {
     /// This traverses up the DOM tree to check if the node or any ancestor
     /// has `contenteditable="true"` set, respecting `contenteditable="false"`
     /// to stop inheritance.
-    fn is_node_contenteditable_inherited_internal(&self, dom_id: DomId, node_id: NodeId) -> bool {
+    pub(crate) fn is_node_contenteditable_inherited_internal(&self, dom_id: DomId, node_id: NodeId) -> bool {
         use crate::solver3::getters::is_node_contenteditable_inherited;
 
         let Some(layout_result) = self.layout_results.get(&dom_id) else {
@@ -18670,11 +18739,15 @@ impl LayoutWindow {
                     self.text_edit_manager.mark_dirty();
                 }
             } else {
-                // Clear the cursor
+                // Clear the cursor; a button's command may still ask where it was.
+                self.leave_editing();
                 self.text_edit_manager.clear_editing();
                 // `clear_editing` drops `preedit_text`, but the composed glyphs
                 // live in the SHAPING, which only this call knows how to undo.
                 self.end_preedit_shaping();
+            }
+            if new_focus.is_none() {
+                self.forget_left_selection();
             }
             // Clear the pending focus flag
             self.focus_manager.clear_pending_contenteditable_focus();
@@ -18878,6 +18951,11 @@ impl LayoutWindow {
                     )
             });
         if session_inside_pending {
+            return true;
+        }
+        // An editor that had the focus before goes on where it was left.
+        if self.resume_left_editing(pending.dom_id, pending.container_node_id) {
+            self.request_session_reveal();
             return true;
         }
 
@@ -19838,7 +19916,7 @@ impl LayoutWindow {
     /// `cursor`, a caret of `block`, moved off the generated content in
     /// front of the block's text (a list item's `::marker`) to the text's
     /// start ([`crate::block_content::BlockContent::past_generated`]).
-    fn caret_past_markers(&self, block: TextBlock, cursor: TextCursor) -> TextCursor {
+    pub(crate) fn caret_past_markers(&self, block: TextBlock, cursor: TextCursor) -> TextCursor {
         let generated = self.block_content(block).generated();
         crate::block_content::BlockContent::past_generated(cursor, generated)
     }
@@ -19977,6 +20055,20 @@ impl LayoutWindow {
         true
     }
 
+    /// [`crate::callbacks::CallbackInfo::place_caret_after_rebuild`]: the caret goes to the end of `bytes`
+    /// in the text of the block with the DOM id `block`, and what is between them is selected, by the tail of
+    /// the next layout.
+    pub fn place_caret_after_rebuild(&mut self, dom: DomId, block: AzString, bytes: core::ops::Range<u32>) {
+        self.pending_block_caret = Some((dom, block, bytes));
+    }
+
+    /// Whether an editor waits for its next DOM to have its caret placed: a letter typed before that would
+    /// go into the element the caret leaves.
+    #[must_use]
+    pub const fn caret_waits_for_a_rebuild(&self) -> bool {
+        self.pending_block_caret.is_some()
+    }
+
     /// The app replaces the content of the editing host `host` from code
     /// (`CallbackInfo::reset_editor_content`, HTML's `innerHTML = ..` on a
     /// contenteditable): the DOM it renders next is the truth. Returns
@@ -19992,38 +20084,6 @@ impl LayoutWindow {
     /// document selection, the typing style. The caret is placed against
     /// the NEW content when that is laid out ([`Self::place_pending_caret`]):
     /// at the end of the host's last block, or at the start of its first.
-    /// [`crate::callbacks::CallbackInfo::place_caret_after_rebuild`]: the
-    /// caret goes to `position` in the node `node_path` leads to from the
-    /// editing host `host`, placed by the tail of the next layout (the same
-    /// resume a committed structural edit gets). Returns whether `host` is a
-    /// live editing host.
-    pub fn place_caret_after_rebuild(
-        &mut self,
-        host: DomNodeId,
-        node_path: azul_css::corety::U32Vec,
-        position: crate::managers::changeset::NodePosition,
-    ) -> bool {
-        let dom_id = host.dom;
-        let Some(host_node) = host.node.into_crate_internal() else {
-            return false;
-        };
-        let Some(lr) = self.layout_results.get(&dom_id) else {
-            return false;
-        };
-        if host_node.index() >= lr.styled_dom.node_data.as_container().len()
-            || !solver3::getters::is_node_contenteditable_inherited(&lr.styled_dom, host_node)
-        {
-            return false;
-        }
-        let anchor_key = self.contenteditable_session_key(dom_id, host_node);
-        self.pending_caret_restore = Some(crate::managers::changeset::EditResumePoint {
-            anchor_key,
-            node_path,
-            position,
-        });
-        true
-    }
-
     pub fn reset_editor_content(&mut self, host: DomNodeId, caret_at_end: bool) -> bool {
         let dom_id = host.dom;
         let Some(host_node) = host.node.into_crate_internal() else {
@@ -20108,6 +20168,8 @@ impl LayoutWindow {
             self.end_structural_previews();
         }
         self.pending_caret_restore = None;
+        self.pending_block_caret = None;
+        self.left_editing = None;
         for seat in stale_seats {
             self.text_edit_manager.seat_carets.remove(&seat);
         }
@@ -20141,6 +20203,10 @@ impl LayoutWindow {
     ) -> bool {
         use crate::{managers::text_edit::TypingStyle, text3::edit::FormatOverrides};
 
+        // A button took the focus: its format is for the caret as it was left.
+        if let Some(node) = target.node.into_crate_internal() {
+            let _ = self.resume_left_editing(target.dom, node);
+        }
         let Some((block, caret, base, _)) = self.caret_run_style(target) else {
             return false;
         };
@@ -29574,6 +29640,7 @@ impl LayoutWindow {
                             }
                         } else {
                             // Not editable - clear cursor
+                            self.leave_editing();
                             self.text_edit_manager.clear_editing();
                         }
                     }
@@ -29592,6 +29659,8 @@ impl LayoutWindow {
             }
             AccessibilityAction::Blur => {
                 self.focus_manager.clear_focus();
+                self.leave_editing();
+                self.forget_left_selection();
                 self.text_edit_manager.clear_editing();
             }
             AccessibilityAction::SetSequentialFocusNavigationStartingPoint => {
@@ -29602,6 +29671,7 @@ impl LayoutWindow {
                 };
                 self.focus_manager.set_focused_node(Some(dom_node_id));
                 // Clear cursor for focus navigation
+                self.leave_editing();
                 self.text_edit_manager.clear_editing();
             }
 
@@ -34872,6 +34942,7 @@ impl LayoutWindow {
                 });
             if !pressed_an_editable && self.text_edit_manager.has_active_editing() {
                 // Ends the session's document selection with it.
+                self.leave_editing();
                 self.text_edit_manager.clear_editing();
             }
             return None;
@@ -37018,6 +37089,9 @@ impl LayoutWindow {
             // that is its whole point; resolved against the new tree at the
             // layout tail, nothing to remap here.
             pending_caret_restore: _,
+            pending_block_caret: _,
+            // Places in the text; the nodes that hold them follow below.
+            left_editing,
         pending_editor_reset: _,
             // A plain routing flag, no NodeIds.
             structural_history_suppression: _,
@@ -37062,6 +37136,8 @@ impl LayoutWindow {
         }
         let _ = document_edit_notified;
         let _ = pending_document_edit;
+
+        *left_editing = left_editing.take().and_then(|left| left.remapped(dom, map));
 
         // Tracks are seeded for the ROOT dom only (like the manager anim
         // bridge), so only a root remap touches them.

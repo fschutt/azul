@@ -4,80 +4,34 @@
 
 (in-package #:azul-hello)
 
-(defun make-model () (cons :counter 5))
-(defun model-counter (m) (cdr m))
-(defun (setf model-counter) (v m) (setf (cdr m) v))
+(defstruct model (counter 5))
 
 (defun az-str (s)
-  "Copy a Lisp string into a fresh AzString and return the CLOS wrapper
-   (use AZUL:AZ-STRING-PTR to get the raw by-value struct)."
-  (let* ((bytes (sb-ext:string-to-octets s :external-format :utf-8))
-         (len   (length bytes))
-         (buf   (cffi:foreign-alloc :uint8 :count len)))
-    (dotimes (i len) (setf (cffi:mem-aref buf :uint8 i) (aref bytes i)))
-    (prog1 (azul:az-string-from-utf8 buf len)
-      (cffi:foreign-free buf))))
+  (let* ((bytes (babel:string-to-octets s :encoding :utf-8))
+         (len (length bytes)))
+    (cffi:with-foreign-object (buf :uint8 (max len 1))
+      (dotimes (i len) (setf (cffi:mem-aref buf :uint8 i) (aref bytes i)))
+      (azul:az-string-from-utf8 buf len))))
 
-(defun on-click (data-ptr info-ptr)
-  (declare (ignore info-ptr))
-  (let ((m (azul:refany-get data-ptr)))
-    (cond ((consp m) (incf (model-counter m)) 1)
-          (t 0))))
+(defun on-click (data info)
+  (declare (ignore info))
+  (incf (model-counter (azul:refany-get data)))
+  1)
 
-(defun layout-cb (data-ptr info-ptr)
-  (declare (ignore info-ptr))
-  (let ((m (azul:refany-get data-ptr)))
-    (let* ((counter-text (princ-to-string (if (consp m) (model-counter m) 5)))
-           (counter-dom  (azul:make-dom-create-text-do-not-use-without-block-level-wrapper
-                          (azul:az-string-ptr (az-str counter-text))))
-           (label-div    (azul:make-dom-create-div))
-           (label-div    (azul:dom-with-css label-div
-                                            (azul:az-string-ptr (az-str "font-size: 32px; margin: 0;"))))
-           (label-div    (azul:dom-with-child label-div (azul:dom-ptr counter-dom)))
-           (button       (azul:make-button-create (azul:az-string-ptr (az-str "Increase counter"))))
-           (button       (azul:button-with-button-type button 1))
-           (click-data   (azul:refany-create m))
-           (button       (azul:button-with-on-click button click-data #'on-click))
-           (button-dom-s (azul:button-dom button))
-           (body         (azul:make-dom-create-body))
-           (body         (azul:dom-with-child body (azul:dom-ptr label-div)))
-           (body         (azul:dom-with-child body button-dom-s)))
-      body)))
-
-(eval-when (:compile-toplevel :load-toplevel :execute)
-  (defmacro def-word-struct (name n)
-    `(cffi:defcstruct ,name
-       ,@(loop for i below n
-               collect (list (intern (format nil "W~D" i) :azul-hello) :uint64)))))
-
-(def-word-struct wco-words
-  #.(/ (cffi:foreign-type-size '(:struct azul-internal::az-window-create-options)) 8))
-
-(cffi:defcfun ("AzWindowCreateOptions_createDefault" %wco-default-words)
-    (:struct wco-words))
-
-(cffi:defcfun ("AzApp_run" %app-run-words) :void
-  (app  :pointer)
-  (root (:struct wco-words)))
+(defun layout (data info)
+  (declare (ignore info))
+  (let* ((model (azul:refany-get data))
+         (label (azul:dom-with-css
+                 (azul:make-dom-create-p-with-text (az-str (princ-to-string (model-counter model))))
+                 (az-str "font-size: 32px; margin: 0;")))
+         (button (azul:button-with-on-click
+                  (azul:make-button-create (az-str "Increase counter"))
+                  (azul:refany-create model) #'on-click)))
+    (azul:dom-with-child
+     (azul:dom-with-child (azul:make-dom-create-body) label)
+     (azul:button-dom button))))
 
 (defun run-app ()
-  (assert (zerop (mod (cffi:foreign-type-size '(:struct azul-internal::az-window-create-options)) 8)))
-  (let* ((model (make-model))
-         (data  (azul:refany-create model))
-         (cfg   (azul:make-app-config-create))
-         (app   (azul:make-app-create data (azul:app-config-ptr cfg)))
-         (wco-ptr (cffi:foreign-alloc '(:struct wco-words))))
-    (setf (cffi:mem-ref wco-ptr '(:struct wco-words)) (%wco-default-words))
-    (let* ((layout-cb-struct (azul:register-callback "LayoutCallback" #'layout-cb))
-           (ws-offset (cffi:foreign-slot-offset
-                       '(:struct azul-internal::az-window-create-options)
-                       'azul-internal::window-state))
-           (lc-offset (cffi:foreign-slot-offset
-                       '(:struct azul-internal::az-full-window-state)
-                       'azul-internal::layout-callback))
-           (lc-ptr (cffi:inc-pointer wco-ptr (+ ws-offset lc-offset))))
-      (setf (cffi:mem-ref lc-ptr '(:struct azul-internal::az-layout-callback))
-            layout-cb-struct))
-    (let ((app-buf (cffi:foreign-alloc '(:struct azul-internal::az-app))))
-      (setf (cffi:mem-ref app-buf '(:struct azul-internal::az-app)) (azul:app-ptr app))
-      (%app-run-words app-buf (cffi:mem-ref wco-ptr '(:struct wco-words))))))
+  (azul:app-run
+   (azul:make-app-create (azul:refany-create (make-model)) (azul:make-app-config-create))
+   (azul:make-window-create-options-create #'layout)))

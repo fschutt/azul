@@ -1,0 +1,18 @@
+[package]
+name = "azlin-lookalike"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT AND MPL-2.0 AND Unicode-3.0"
+description = """
+    Does a domain only look like one the person knows (paypa1.com, a Cyrillic letter, paypal.com.evil.example), and where
+    does a link really go? The registered domain by the Public Suffix List, look-alike letters by Unicode TR39, typing
+    errors with the keyboard, a list of often imitated companies. No dependencies, no network, no file.
+"""
+publish = false
+
+[dependencies]
+
+[lib]
+name = "azlin_lookalike"
+path = "src/lib.rs"

@@ -1053,3 +1053,39 @@ fn a_sleeping_display_and_a_lock_in_the_samples_do_what_their_calls_do() {
     r.rec.stop("user").unwrap();
     assert!(events_of(&started).contains(r#""k":"recorder.screen_gap""#));
 }
+
+// ---- the words of the dictation ----
+
+#[test]
+fn words_are_in_the_recording_when_they_were_said_while_it_ran() {
+    use crate::dictation::{HeardWord, Said};
+    let mut r = rig();
+    // the wall clock goes with the recording's
+    let c = r.clock.clone();
+    r.rec.deps.unix_ms = Box::new(move || 1_764_108_000_000 + c.now_us() / 1_000);
+    let said = |text: &str, at_ms: u64| Said {
+        text: text.to_string(),
+        started_unix_ms: 1_764_108_000_000 + at_ms,
+        words: vec![HeardWord { text: text.to_string(), start_ms: 0, end_ms: 300, probability: 0.9, biased: false }],
+    };
+    let mut hear = |r: &mut Rig, text: &str, at_ms: u64| r.rec.heard(&said(text, at_ms), "en-US", "native", None).map(|(_, line)| line.text);
+    assert_eq!(hear(&mut r, "early", 0), None, "nothing records");
+    let started = r.start();
+    r.run(4_000, 100);
+    assert_eq!(hear(&mut r, "loop", 3_000).as_deref(), Some("loop"));
+    r.rec.pause(PauseReason::User);
+    r.advance(1_000);
+    assert_eq!(hear(&mut r, "last", 3_500).as_deref(), Some("last"), "its text comes in the pause, it was said before it");
+    assert_eq!(hear(&mut r, "private", 4_200), None);
+    r.rec.resume("button");
+    r.advance(1_000);
+    assert_eq!(hear(&mut r, "private", 4_400), None, "its text comes after the pause, it was said in it");
+    assert_eq!(hear(&mut r, "on", 5_500).as_deref(), Some("on"));
+    wait_for("the three lines are in the file", || r.rec.writer_status().unwrap().transcript_lines == 3);
+    drop(started);
+
+    let mut r = rig_with(RecorderSettings { microphone: false, ..quiet() }, MockFactory::default());
+    r.start();
+    r.run(1_000, 100);
+    assert_eq!(hear(&mut r, "silent", 500), None, "whoever wants no voice in it wants no words of it");
+}

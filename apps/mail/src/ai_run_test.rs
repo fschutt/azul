@@ -254,3 +254,12 @@ fn the_sorting_rules_file_is_read_and_written_and_no_file_is_no_rules() {
     account_store(&root, "acct").put(RULES_FILE, b"{\"format\":\"other\",\"version\":1,\"rules\":[]}").unwrap();
     assert!(read_rules(&root, "acct").is_err(), "a file of another format says why and nothing runs");
 }
+
+#[test]
+fn the_sorter_gets_the_address_of_a_name_with_a_comma() {
+    let read = |from: &str| name_and_address(from);
+    assert_eq!(read("\"Lovelace, Ada\" <ada@example.org>"), (String::from("Lovelace, Ada"), String::from("ada@example.org")));
+    assert_eq!(read("Ada <ada@example.org>, Ben <ben@example.org>"), (String::from("Ada"), String::from("ada@example.org")));
+    assert_eq!(read("ada@example.org"), (String::new(), String::from("ada@example.org")));
+    assert_eq!(read(""), (String::new(), String::new()));
+}

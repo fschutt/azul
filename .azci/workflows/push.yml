@@ -1,0 +1,115 @@
+# What a push to master starts on our own machine: `azci run ci:push --on-push --native --let-finish`.
+#
+# GitHub does not read this folder, so no runner of GitHub starts. The jobs of one AZCI_PLACE take turns in one checkout and share its build
+# folder; the others run beside them. A job waits for the ones before it and runs whether they are red or not: each says its own result.
+# The first run of a machine builds and tests everything. After that a push costs what it changed.
+name: push
+on:
+  push:
+    branches: [master, 'own-ci/**']
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+  LC_ALL: C.UTF-8
+
+jobs:
+  gates:
+    name: Gates of the source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      AZCI_PLACE: gates
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Every gate, each one with its result
+        run: python3 scripts/ci/own_ci.py gates
+
+  workers:
+    name: Workers (node tests)
+    needs: gates
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      AZCI_PLACE: gates
+    # Node ends with 0 when a pattern matches no file, so each step looks for a test that passed.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+      - name: The Workers and the scripts that deploy them
+        run: |
+          set -o pipefail
+          failed=0
+          for folder in apps/workspace-signer/worker doc/workers/downloads doc/workers/notify scripts/workers; do
+            echo "== $folder"
+            (cd "$folder" && node --test test/*.test.*js 2>&1 | tee tests.txt && grep -qE '^(ℹ|#) pass [1-9]' tests.txt) || { echo "test $folder ... FAILED"; failed=1; }
+          done
+          exit "$failed"
+
+  check:
+    name: Every crate compiles, with its tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The generated bindings
+        run: cargo run --locked -r -p azul-doc -- codegen all
+      - name: The workspace
+        run: cargo check --locked --keep-going --workspace --all-targets --message-format short
+
+  tests:
+    name: Tests without the library
+    needs: check
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The commands whose files changed since they passed
+        run: python3 scripts/ci/own_ci.py tests --only-with no-libazul
+
+  app-tests:
+    name: Tests with the library
+    needs: tests
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The library with the test hooks
+        run: |
+          if [ -n "${AZCI_LIBAZUL_SH:-}" ]; then
+            folder=$(bash "$AZCI_LIBAZUL_SH" "$PWD")
+          else
+            cargo build --locked --profile e2e-dll -p azul-dll --features build-dll,test-hooks
+            folder=$PWD/target/e2e-dll
+          fi
+          echo "LIBAZUL=$folder" >> "$GITHUB_ENV"
+      - name: The commands whose files changed since they passed
+        run: python3 scripts/ci/own_ci.py tests --only-with libazul --library "$LIBAZUL"
+
+  site:
+    name: The website builds
+    needs: app-tests
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Every page, in every language
+        run: |
+          # the files of a release are not here: empty ones stand in, only the pages are looked at
+          folder=doc/target/deploy/release/0.2.0
+          mkdir -p "$folder" doc/target/reftest/reftest_img
+          for file in libazul.so libazul.linux.a azul.cpython.so libazul.dylib libazul.macos.a azul.macos.so azul.dll azul.lib azul.dll.lib azul.pyd; do : > "$folder/$file"; done
+          echo '[]' > doc/target/reftest/results.json
+          echo '<html><body>Placeholder</body></html>' > doc/target/reftest/index.html
+          cargo run --locked -r -p azul-doc -- deploy
+          test -f doc/target/deploy/index.html
+      - name: The texts of the languages
+        if: ${{ !cancelled() }}
+        run: cargo run --locked -r -p azul-doc -- l10n check

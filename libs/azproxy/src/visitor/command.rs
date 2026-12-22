@@ -24,15 +24,20 @@ pub const RAW_HEADER: &str = "azproxy-access-raw 1";
 /// The servers that `azproxy access` changes: the proxy or the network that was named. A server of a network is not changed alone: the others
 /// would go on with other settings.
 fn access_servers(parsed: &Parsed, home: &Home) -> Result<Vec<String>, Failure> {
+    site_servers("access", "the same settings", parsed, home)
+}
+
+/// The servers that `azproxy COMMAND` changes for a site, where every server of the site has `what`.
+pub(crate) fn site_servers(command: &str, what: &str, parsed: &Parsed, home: &Home) -> Result<Vec<String>, Failure> {
     match (parsed.value("proxy"), parsed.value("network")) {
         (Some(name), None) => {
             if let Some(network) = machines::networks_of(home, name).into_iter().find(|network| home.network(network).is_ok_and(|one| one.members.len() > 1)) {
-                return Err(Failure::usage(format!("access: {name} is a server of the network {network}, and every server of a site has the same settings: say --network {network}")));
+                return Err(Failure::usage(format!("{command}: {name} is a server of the network {network}, and every server of a site has {what}: say --network {network}")));
             }
             Ok(vec![name.to_string()])
         }
         (None, Some(network)) => Ok(networks::members_of(home, network)?.members),
-        _ => Err(Failure::usage("access: say where: --proxy NAME, --network NAME, or --root DIR for a proxy on this computer")),
+        _ => Err(Failure::usage(format!("{command}: say where: --proxy NAME, --network NAME, or --root DIR for a proxy on this computer"))),
     }
 }
 

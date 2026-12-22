@@ -280,8 +280,8 @@ pub(crate) static EVENT_SHEET: [(&str, &str, EventAction, bool); 5] = [
     ("azcalendar-delete", "delete", EventAction::Delete, true),
 ];
 
-/// Which rows of the event sheet an event has: Join and Copy link need a meeting, "Delete this
-/// occurrence" a repeating event.
+/// Which rows of the event sheet an event has: Join and Copy link need a meeting, "Delete only
+/// this event" a repeating one.
 #[must_use]
 pub(crate) fn event_sheet_rows(has_meeting: bool, repeats: bool) -> Vec<usize> {
     EVENT_SHEET

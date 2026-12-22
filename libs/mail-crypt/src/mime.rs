@@ -44,7 +44,7 @@ impl Field<'_> {
     pub fn value(&self) -> String {
         let mut one = Vec::with_capacity(self.raw_value.len());
         one.extend(self.raw_value.iter().filter(|b| !matches!(b, b'\r' | b'\n')));
-        String::from_utf8_lossy(&one).trim().to_string()
+        String::from_utf8_lossy(&one).trim_matches([' ', '\t']).to_string()
     }
 }
 

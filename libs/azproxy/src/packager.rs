@@ -13,6 +13,7 @@ use std::{
 use azdrive_cli::tools::exit::{self, Failure};
 use azlin_sdt::{
     builds::LocalLedger,
+    keys::OwnerKeys,
     convert::{self, Conversion},
     limits::{bytes_text, Limits as SdtLimits},
     pack,
@@ -191,6 +192,26 @@ pub struct Built {
 /// A refusal (2) for the first check that the folder fails (the sentence names the file and the way out), (74) for the disk,
 /// (78) for a damaged key file.
 pub fn package_folder(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, rng: &mut dyn Rng) -> Result<Built, Failure> {
+    let mut built = package_as(home, request, limits, None, &mut LocalLedger { home: home.dir() }, rng)?;
+    for host in &built.made.hosts {
+        if let Err(failure) = builds::record(home, host, Build { version: built.made.version, root: built.made.build_id, time: request.now }) {
+            built.notes.push(format!("the build is not in the list of builds of {host} ({}): azproxy deploy cannot name it", failure.message));
+        }
+    }
+    Ok(built)
+}
+
+/// Packages a folder with keys and a ledger of the caller: for a computer that has a deploy key and no owner key ([`crate::deploykey::send`]).
+///
+/// # Errors
+///
+/// As [`package_folder`].
+pub fn package_with(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, keys: &OwnerKeys, ledger: &mut dyn pack::Ledger, rng: &mut dyn Rng) -> Result<Built, Failure> {
+    package_as(home, request, limits, Some(keys), ledger, rng)
+}
+
+/// `None` as `keys`: the owner keys of this computer, which are made when there are none.
+fn package_as(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimits, keys: Option<&OwnerKeys>, ledger: &mut dyn pack::Ledger, rng: &mut dyn Rng) -> Result<Built, Failure> {
     // The folder is looked at before the owner's keys are asked for: a folder that has no azproxy.json needs no key.
     let site = sitefile::read(request.folder, PROGRAM_VERSION, limits).map_err(|error| failure(&error))?;
     let halves = crate::package::functions::prepare(request.folder, &site.meta)?;
@@ -202,18 +223,21 @@ pub fn package_folder(home: &Home, request: &FolderRequest<'_>, limits: &SdtLimi
         Some(_) => return Err(Failure::usage(format!("--valid-days is a number of days from 1 to {MAX_VALID_DAYS}"))),
         None => None,
     };
-    let owner = home.owner_keys(true)?;
     let generator = format!("azproxy {PROGRAM_VERSION}");
+    let mut notes = Vec::new();
+    let held;
+    let keys: &OwnerKeys = match keys {
+        Some(keys) => keys,
+        None => {
+            held = home.owner_keys(true)?;
+            notes.clone_from(&held.notes);
+            &held.keys
+        }
+    };
     let asked = pack::Request { folder: request.folder, out: request.out, version: request.version, allow: request.allow, now: request.now, until, generator: &generator, program_version: PROGRAM_VERSION, browser: browser.as_ref().map(|browser| browser as &dyn pack::ForBrowser) };
-    let made = pack::pack_with(&asked, &halves.own, &mut LocalLedger { home: home.dir() }, &owner.keys, limits, rng).map_err(|error| failure(&error))?;
-    let mut notes = owner.notes;
+    let made = pack::pack_with(&asked, &halves.own, ledger, keys, limits, rng).map_err(|error| failure(&error))?;
     notes.extend(halves.notes);
     notes.extend(made.made.as_deref().map(sitefile::made_text));
-    for host in &made.hosts {
-        if let Err(failure) = builds::record(home, host, Build { version: made.version, root: made.build_id, time: request.now }) {
-            notes.push(format!("the build is not in the list of builds of {host} ({}): azproxy deploy cannot name it", failure.message));
-        }
-    }
     Ok(Built { made, notes })
 }
 

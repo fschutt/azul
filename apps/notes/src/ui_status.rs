@@ -44,11 +44,10 @@ pub(crate) fn footer(s: &AppState) -> Dom {
         .with_id(ids::FOOTER)
         .with_css(
             "display: flex; flex-direction: row; align-items: center; flex-shrink: 0; min-height: 2rem; \
-             padding: 2px 12px; box-sizing: border-box; width: 100%; border-top: 1px solid system:separator;",
+             padding: 4px 12px; box-sizing: border-box; width: 100%; border-top: 1px solid system:separator;",
         )
         .with_child(Dom::create_span_with_text(said).with_css(format!(
-            "flex-shrink: 1; min-width: 0px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; \
-             font-size: 0.75rem; color: {ink};"
+            "flex-shrink: 1; min-width: 0px; overflow-wrap: anywhere; font-size: 0.8125rem; color: {ink};"
         )))
 }
 

@@ -115,7 +115,7 @@ pub(crate) fn due(ws: &Ws, now: u64) -> Option<FleetAct> {
     let mut pre = Pre::of(ws);
     pre.now = now;
     let f = facts!(ws, pre, ws.view() == View::Fleet);
-    ws_fleet::due(&ws.fleet_ui, &ws.workspace, &f)
+    ws_fleet::due(&ws.fleet_ui, &ws.workspace, &f).filter(|act| crate::ws_rights::by_itself(ws, &crate::ws_actions::Act::Fleet(act.clone())))
 }
 
 /// The lines of the servers that run an older program.

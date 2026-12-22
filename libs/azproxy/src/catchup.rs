@@ -8,6 +8,9 @@
 //!    here for a rollout (the mode staged) is live when the owner made it live for the network. An older azproxy answers 404, as to any path it
 //!    does not know, and is asked nothing more.
 //!
+//! 4. `GET .../deploys/HOST` and `GET .../build/HOST/ROOT`: the deploy keys of a site and the versions that they brought
+//!    ([`crate::deploykey::share`]).
+//!
 //! `KEY` is the public key of the server that asks, in hexadecimal. The server that answers takes the question only when the
 //! fingerprint of `KEY` is a member of its signed list of `NETWORK` (signed by the owner) and the question comes from an address of
 //! that member, and it seals the answer to `KEY`: only that member opens it. The member then takes the file as a push is taken
@@ -27,13 +30,14 @@ use std::{
 
 use azdrive_cli::tools::exit::{self, Failure};
 use azlin_sdt::{
-    text::{hex, unhex_vec},
+    text::{hex, unhex, unhex_vec},
     Suite,
 };
 use azul_crypto::Rng;
 use azul_storage::{CallLimits, ExpectedBody, HttpCall, Method, RequestTimeout, Transport};
 
 use crate::{
+    deploykey::ticket::Signed,
     http,
     limits::Limits,
     proxylist::{self, Member, ProxyList},
@@ -89,14 +93,15 @@ pub fn live_of(site: &Store) -> Option<(u64, String)> {
     Some((name.split_once('-')?.0.parse().ok()?, name))
 }
 
-/// Whether this server keeps the signed file of `version` already, live or not: a version that waits for a rollout (the mode staged) or that
+/// Whether this server keeps the signed file of the version `version` of the owner already, live or not (a preview of a deploy key may have the
+/// same number and is another one): a version that waits for a rollout (the mode staged) or that
 /// was rolled back here is not asked for at every look.
 fn keeps(site: &Store, version: u64) -> bool {
     let Ok(entries) = fs::read_dir(site.versions_dir()) else { return false };
     entries.flatten().any(|entry| {
         let name = entry.file_name();
         let Some(name) = name.to_str().filter(|name| is_version_name(name)) else { return false };
-        name.split_once('-').and_then(|(number, _)| number.parse::<u64>().ok()) == Some(version) && entry.path().join(SIGNED_FILE).is_file()
+        name.split_once('-').and_then(|(number, _)| number.parse::<u64>().ok()) == Some(version) && entry.path().join(SIGNED_FILE).is_file() && !crate::deploykey::take::is_of_key(&entry.path())
     })
 }
 
@@ -164,6 +169,10 @@ pub enum What {
     Releases,
     /// The signed release of one site.
     Release { host: String },
+    /// The deploy keys of a site and the tickets of their versions ([`crate::deploykey::share`]).
+    Deploys { host: String },
+    /// The package of one version of a deploy key, by its root.
+    Build { host: String, root: String },
 }
 
 impl What {
@@ -174,6 +183,8 @@ impl What {
             What::Access { host } => format!("access|{host}"),
             What::Releases => "releases".to_string(),
             What::Release { host } => format!("release|{host}"),
+            What::Deploys { host } => format!("deploys|{host}"),
+            What::Build { host, root } => format!("build|{host}|{root}"),
         }
     }
 }
@@ -197,6 +208,8 @@ pub fn question(path: &str) -> Option<Question> {
         ["access", host] if crate::store::valid_site_name(host) => What::Access { host: (*host).to_string() },
         ["releases"] => What::Releases,
         ["release", host] if crate::store::valid_site_name(host) => What::Release { host: (*host).to_string() },
+        ["deploys", host] if crate::store::valid_site_name(host) => What::Deploys { host: (*host).to_string() },
+        ["build", host, root] if crate::store::valid_site_name(host) && unhex::<32>(root).is_some() => What::Build { host: (*host).to_string(), root: (*root).to_string() },
         _ => return None,
     };
     Some(Question { network: (*network).to_string(), key, what })
@@ -230,6 +243,14 @@ pub fn answer(proxy: &Store, path: &str, client: Option<IpAddr>, rng: &mut dyn R
             Some(text) => text.into_bytes(),
             None => return Some(http::plain(404, "not found", now)),
         },
+        What::Deploys { host } => match proxy.site(host).ok().and_then(|site| crate::deploykey::share::export(&site, &fingerprint(&asked.key), now)) {
+            Some(bytes) => bytes,
+            None => return Some(http::plain(404, "not found", now)),
+        },
+        What::Build { host, root } => match proxy.site(host).ok().and_then(|site| crate::deploykey::share::package(&site, &fingerprint(&asked.key), &unhex(root)?, now)) {
+            Some(bytes) => bytes,
+            None => return Some(http::plain(404, "not found", now)),
+        },
     };
     match seal(&asked.key, &asked.network, &asked.what.words(), &plain, rng) {
         Ok(sealed) => Some(http::bytes(200, sealed, now)),
@@ -244,7 +265,9 @@ fn is_member_at(list: &ProxyList, key: &[u8], client: Option<IpAddr>) -> bool {
 }
 
 /// `HOST VERSION` for each site with a live version whose signed file is kept, one line each, and `access HOST DIGEST` for each site with
-/// access settings that are for the server `asker` too (a server that does not know them reads no version in such a line and goes on).
+/// access settings that are for the server `asker` too, and `deploys HOST DIGEST` for each with deploy keys (a server that does not know them
+/// reads no version in such a line and goes on). While a version of a deploy key is live, `HOST VERSION` is the last one of the owner: the
+/// other one is signed by the key, and what the owner let comes before it.
 #[must_use]
 pub fn live_text(proxy: &Store, asker: &str, now: u64) -> String {
     let mut text = String::new();
@@ -253,7 +276,10 @@ pub fn live_text(proxy: &Store, asker: &str, now: u64) -> String {
         if let Some(bytes) = crate::visitor::share::export(&site, asker, now) {
             text.push_str(&format!("access {host} {}\n", crate::visitor::share::digest(&bytes)));
         }
-        let Some((version, name)) = live_of(&site) else { continue };
+        if let Some(bytes) = crate::deploykey::share::export(&site, asker, now) {
+            text.push_str(&format!("deploys {host} {}\n", crate::deploykey::share::digest(&bytes)));
+        }
+        let Some((version, name)) = crate::deploykey::take::of_owner(&site) else { continue };
         if site.versions_dir().join(&name).join(SIGNED_FILE).is_file() {
             text.push_str(&format!("{host} {version}\n"));
         }
@@ -261,11 +287,11 @@ pub fn live_text(proxy: &Store, asker: &str, now: u64) -> String {
     text
 }
 
-/// The signed file of the live version `version` of `host`, when it is that and is kept, and not too big.
+/// The signed file of the version `version` of `host`, when it is the one that is offered and is kept, and not too big.
 fn signed_file(proxy: &Store, host: &str, version: u64) -> Option<Vec<u8>> {
     let site = proxy.site(host).ok()?;
-    let (live, name) = live_of(&site)?;
-    if live != version {
+    let (offered, name) = crate::deploykey::take::of_owner(&site)?;
+    if offered != version {
         return None;
     }
     let path = site.versions_dir().join(name).join(SIGNED_FILE);
@@ -284,6 +310,8 @@ pub fn peer_url(address: IpAddr, port: Option<u16>, question: &Question) -> Stri
         What::Access { host } => format!("access/{host}"),
         What::Releases => "releases".to_string(),
         What::Release { host } => format!("release/{host}"),
+        What::Deploys { host } => format!("deploys/{host}"),
+        What::Build { host, root } => format!("build/{host}/{root}"),
     };
     format!("{}{PREFIX}{}/{}/{what}", proxylist::peer_base(address, port), question.network, hex(&question.key))
 }
@@ -352,6 +380,12 @@ impl CatchUp<'_> {
     /// live version there is newer is taken from that peer. One line for each version taken and each one refused.
     #[must_use]
     pub fn look(&self, now: u64) -> Vec<String> {
+        self.look_and_tell(now, &mut |_| {})
+    }
+
+    /// [`CatchUp::look`], which tells `spoke` each site of which another server said what it knows of its deploy keys.
+    #[must_use]
+    pub fn look_and_tell(&self, now: u64, spoke: &mut dyn FnMut(&str)) -> Vec<String> {
         let mut lines = Vec::new();
         if self.store.site_names().is_empty() {
             return lines;
@@ -406,6 +440,14 @@ impl CatchUp<'_> {
         }
         lines.extend(released::settle_all(self.store));
         let unsettled: Vec<&String> = heard.iter().flat_map(|told| &told.shut).filter(|host| self.store.site(host).is_ok_and(|site| matches!(crate::visitor::access::held_text(&site), Ok(None)))).collect();
+        // Which keys are good is asked of all peers before the first file as well: a key that was stopped is over before a large file has come. And
+        // after the releases of all: a version that waited here and was let live and taken back meanwhile does not go live.
+        let mut wanted: Vec<Vec<Signed>> = Vec::new();
+        for Heard { network, peer, address, told, shut } in &heard {
+            let live = Question { network: (*network).to_string(), key: public.clone(), what: What::Live };
+            let shut: Vec<&str> = shut.iter().chain(unsettled.iter().copied()).map(String::as_str).collect();
+            wanted.push(self.deploy_lists(&live, peer, *address, &key.slot_secret, &own, told, &shut, now, spoke, &mut lines));
+        }
         for Heard { network, peer, address, told, shut } in &heard {
             // Each site once for each peer, whether its file came or not, so that a peer cannot hold this loop with one name said often.
             let mut asked: Vec<&str> = Vec::new();
@@ -450,6 +492,11 @@ impl CatchUp<'_> {
             }
             // After each peer, so that a slow one does not hold up what the one before it brought.
             lines.extend(released::settle_all(self.store));
+        }
+        // After the versions of the owner from all peers, and what he released of them: the ones of the keys are held against his newest one.
+        for (Heard { network, peer, address, .. }, wanted) in heard.iter().zip(&wanted) {
+            let live = Question { network: (*network).to_string(), key: public.clone(), what: What::Live };
+            lines.extend(self.deploy_versions(&live, peer, *address, &key.slot_secret, wanted, Instant::now(), now));
         }
         lines.extend(released::settle_all(self.store));
         lines.extend(released.iter().filter_map(|host| released::waits(self.store, host)));
@@ -498,6 +545,77 @@ impl CatchUp<'_> {
         }
         if let Some(first) = refused.first() {
             lines.push(format!("releases of {} that are refused: {}. {first}", peer.name, refused.len()));
+        }
+        lines
+    }
+
+    /// Asks a peer for the deploy keys of the sites where it holds something else than this server, and takes the newer lists. Gives the tickets of
+    /// the versions that the peer has. Each site once.
+    #[allow(clippy::too_many_arguments)]
+    fn deploy_lists(&self, live: &Question, peer: &Member, address: IpAddr, secret: &[u8; azlin_sdt::suite::KEY_BYTES], own: &str, told: &[String], shut: &[&str], now: u64, spoke: &mut dyn FnMut(&str), lines: &mut Vec<String>) -> Vec<Signed> {
+        let since = Instant::now();
+        let here = self.store.site_names();
+        let mut asked: Vec<&str> = Vec::new();
+        let mut tickets = Vec::new();
+        for line in told {
+            let Some((host, digest)) = line.strip_prefix("deploys ").and_then(|rest| rest.split_once(' ')) else { continue };
+            if asked.contains(&host) || shut.contains(&host) || !here.iter().any(|name| name == host) {
+                continue;
+            }
+            let Ok(site) = self.store.site(host) else { continue };
+            asked.push(host);
+            if crate::deploykey::share::export(&site, own, now).is_some_and(|ours| crate::deploykey::share::digest(&ours) == digest) {
+                spoke(host);
+                continue;
+            }
+            if since.elapsed() > Duration::from_secs(PEER_LOOK_SECONDS) {
+                lines.push(format!("{} took over {PEER_LOOK_SECONDS} seconds: its other deploy keys wait for the next look", peer.name));
+                break;
+            }
+            let question = Question { network: live.network.clone(), key: live.key.clone(), what: What::Deploys { host: host.to_string() } };
+            let Some(bytes) = self.ask(address, peer.port, &question, secret, crate::deploykey::share::MOST_BYTES, FILE_SECONDS) else { continue };
+            match crate::deploykey::share::take(self.store, host, &bytes, self.limits, now) {
+                Ok((said, found)) => {
+                    spoke(host);
+                    lines.extend(said.into_iter().map(|line| format!("{line} (from {})", peer.name)));
+                    tickets.extend(found);
+                }
+                Err(failure) => lines.push(format!("deploy keys of {host}: what {} gave is refused: {}", peer.name, failure.message)),
+            }
+        }
+        tickets
+    }
+
+    /// Fetches from a peer the versions of deploy keys that this server wants.
+    #[allow(clippy::too_many_arguments)]
+    fn deploy_versions(&self, live: &Question, peer: &Member, address: IpAddr, secret: &[u8; azlin_sdt::suite::KEY_BYTES], tickets: &[Signed], since: Instant, now: u64) -> Vec<String> {
+        let mut lines = Vec::new();
+        for signed in tickets {
+            let (host, version) = (signed.ticket.site.as_str(), signed.ticket.version);
+            let Ok(site) = self.store.site(host) else { continue };
+            match crate::deploykey::share::wants(&site, signed, now) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(failure) => {
+                    lines.push(format!("{host}: the versions of deploy keys are not looked at: {}", failure.message));
+                    continue;
+                }
+            }
+            if since.elapsed() > Duration::from_secs(PEER_LOOK_SECONDS) {
+                lines.push(format!("{} took over {PEER_LOOK_SECONDS} seconds: its other versions of deploy keys wait for the next look", peer.name));
+                break;
+            }
+            let max = signed.ticket.bytes.min(MOST_FILE_BYTES).min(self.limits.sdt.container_bytes);
+            let build = What::Build { host: host.to_string(), root: hex(&signed.ticket.build) };
+            let question = Question { network: live.network.clone(), key: live.key.clone(), what: build };
+            let Some(bytes) = self.ask(address, peer.port, &question, secret, max.saturating_add(4096), FILE_SECONDS) else {
+                lines.push(format!("{host}: version {version} of {}, uploaded with a deploy key, did not come", peer.name));
+                continue;
+            };
+            lines.push(match crate::deploykey::share::take_package(&site, &bytes, signed, self.limits, now) {
+                Ok(words) => format!("{host}: from {}, uploaded with a deploy key: {words}", peer.name),
+                Err(failure) => format!("{host}: version {version} of {}, uploaded with a deploy key, is refused: {}", peer.name, failure.message),
+            });
         }
         lines
     }

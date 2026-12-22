@@ -113,6 +113,30 @@ pub(crate) enum PeopleAct {
     PlaceOfGroup { place: azworkspace_core::access::Place, group: String, on: bool },
 }
 
+/// Whether an act only looks, or fills in a form that is not saved yet.
+pub(crate) fn only_looks(act: &PeopleAct) -> bool {
+    matches!(
+        act,
+        PeopleAct::Refresh
+            | PeopleAct::OpenPerson(_)
+            | PeopleAct::AskRole(_)
+            | PeopleAct::CancelRole
+            | PeopleAct::OpenGroup(_)
+            | PeopleAct::Fold(_)
+            | PeopleAct::ToggleInside
+            | PeopleAct::Sheet(_)
+            | PeopleAct::PickPerson(_)
+            | PeopleAct::ChangeMember { .. }
+            | PeopleAct::Back(_)
+            | PeopleAct::PickRole(_)
+            | PeopleAct::PickUntil(_)
+            | PeopleAct::PickKind(_)
+            | PeopleAct::PickTarget(_)
+            | PeopleAct::Rule(..)
+            | PeopleAct::ClearRules
+    )
+}
+
 /// Whether an act may take access away from somebody: then it is asked about first.
 fn may_take_away(act: &PeopleAct) -> bool {
     matches!(
@@ -167,17 +191,38 @@ impl Ws {
         self.groups_ui.today.unwrap_or_else(|| day_of(azul_appkit::update::unix_now()))
     }
 
-    /// The address of the person who acts: the one named, else the first owner, else the first
-    /// admin. Empty while there is nobody.
+    /// Whether this run is one for users: it was opened on the folder of a computer, and it asks for the sign-in ([`Ws::open`]). A picture of the login
+    /// screen shows the screen and has the sample behind it.
+    pub(crate) fn has_sign_in(&self) -> bool {
+        self.login.required && self.services.is_real()
+    }
+
+    /// Who acts: the person whose account key this computer holds and has proven, by address; an account that is none of the people by its id
+    /// ([`azworkspace_core::admin_model::Workspace::known_as`]). Empty while nobody is signed in.
     pub(crate) fn actor(&self) -> String {
+        if self.has_sign_in() {
+            return self.login.signed_in_id().map_or_else(String::new, |account| self.workspace.known_as(account));
+        }
+        // The samples, the pictures and the tests have no account: the one named, else the first owner, else the first admin, else the maker.
         if let Some(named) = &self.groups_ui.actor {
             return named.clone();
         }
         [Role::Owner, Role::Admin]
             .iter()
             .find_map(|role| self.workspace.people.iter().find(|p| p.role == *role))
-            .map(azworkspace_core::admin_model::Person::address)
-            .unwrap_or_default()
+            .map_or_else(|| self.workspace.known_as(crate::ws::SAMPLE_ACCOUNT), azworkspace_core::admin_model::Person::address)
+    }
+
+    /// The account that is signed in has a workspace that names no account yet ([`azworkspace_core::admin_model::Workspace::claim`]). Whether
+    /// something has to be saved.
+    pub(crate) fn claim(&mut self) -> bool {
+        if self.unreadable.is_some() || !self.has_sign_in() {
+            return false;
+        }
+        let Some(account) = self.login.signed_in_id().map(str::to_string) else { return false };
+        let new = self.workspace.is_empty();
+        // A workspace that is new is saved with the first thing that is put into it.
+        self.workspace.claim(&account) && !new
     }
 
     /// The role of the actor in the workspace.

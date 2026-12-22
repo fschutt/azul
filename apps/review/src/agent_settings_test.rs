@@ -310,6 +310,13 @@ fn an_address_is_an_http_address_without_credentials_or_a_query() {
         "https://user:pw@host.example",
         "https://h.example/?key=abc",
         "https://a b.example",
+        // the code and the key would go there as they are
+        "http://proxy.example.com",
+        "http://localhost.example.com",
+        "http://127.0.0.1@evil.example",
+        "http://192.168.1.4:8080",
+        "http://",
+        "https://:443",
     ] {
         let err = s.set(Task::Editing, "base-url", bad).expect_err(bad);
         assert!(
@@ -322,6 +329,26 @@ fn an_address_is_an_http_address_without_credentials_or_a_query() {
         "",
         "an error writes nothing"
     );
+    for here in ["http://localhost:8080", "http://[::1]:9/x", "http://127.0.0.2"] {
+        s.set(Task::Editing, "base-url", here).expect(here);
+    }
+}
+
+/// Without it the code would go to the usual address, which is not where the file says.
+#[test]
+fn an_address_of_the_file_that_cannot_be_used_stops_the_agent() {
+    let secret = format!("https://h.example/sk-{}", "a1b2".repeat(12));
+    for (bad, kept) in [("http://proxy.example.com", "http://proxy.example.com"), (secret.as_str(), "https://")] {
+        let values = BTreeMap::from([
+            ("agent-editing-backend".to_string(), "anthropic-api".to_string()),
+            ("agent-editing-base-url".to_string(), bad.to_string()),
+        ]);
+        let (s, problems) = AgentSettings::from_values(&values);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(s.task(Task::Editing).base_url, kept);
+        assert!(!usable_url(kept));
+        assert!(s.validate().iter().any(|p| p.field == "base-url"));
+    }
 }
 
 #[test]

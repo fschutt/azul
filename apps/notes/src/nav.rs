@@ -158,6 +158,8 @@ pub(crate) struct NavInput<'a> {
     pub expanded: &'a BTreeSet<String>,
     /// Whether the collapsible sections are open: notebooks, pages, tags.
     pub groups_open: [bool; 3],
+    /// A phone's window: its rail has no tooltips, so the notebooks (one and the same book each) are in the drawer only.
+    pub phone: bool,
 }
 
 /// The kind of a section of the sidebar.
@@ -282,7 +284,7 @@ pub(crate) fn plan(input: &NavInput<'_>) -> Vec<NavSection> {
                     badge: badge(nb.count),
                     disclosure: nb.has_children.then(|| input.expanded.contains(&nb.path)),
                     selected: input.shown == Shown::Notebook(i),
-                    in_rail: nb.depth == 0,
+                    in_rail: nb.depth == 0 && !input.phone,
                 }
             })
             .collect(),
@@ -567,14 +569,15 @@ pub(crate) fn needs_page(action: MoreAction) -> bool {
     )
 }
 
-/// The rows of the phone's sheet: the same list without the lines. The file picker is the system's
-/// on a phone (it hands the app a working copy), so every row of the menu works there.
+/// The rows of the phone's sheet: the same list without the lines, the page of the keys (a phone has no keyboard to
+/// name them for) and Close (the system closes an app there). The file picker is the system's on a phone (it hands the
+/// app a working copy), so every other row of the menu works there.
 #[must_use]
 pub(crate) fn more_sheet_rows() -> Vec<(&'static str, &'static str, MoreAction)> {
     MORE.iter()
         .filter_map(|row| match row {
+            MoreRow::Item { action: MoreAction::Shortcuts | MoreAction::Close, .. } | MoreRow::Separator => None,
             MoreRow::Item { label, icon, action } => Some((*label, *icon, *action)),
-            MoreRow::Separator => None,
         })
         .collect()
 }

@@ -332,7 +332,7 @@ fn a_file_of_a_named_version_is_for_this_visitor_and_only_while_the_version_may_
     let preview = Arc::new(load(dir.path(), PHP, 3, &files("three")));
     let three = preview.client().unwrap().version.clone();
     let until = NOW + 60;
-    shared.set_picture(Picture { host: "site.example.org".to_string(), previews: vec![rollout::Preview { token: [1; crate::plan::HASH_BYTES], until, site: preview }], ..Picture::default() });
+    shared.set_picture(Picture { host: "site.example.org".to_string(), previews: vec![rollout::Preview { token: [1; crate::plan::HASH_BYTES], until, site: preview, of_key: false }], ..Picture::default() });
     assert!(named(&three, "/css/b.css", until - 1).is_some() && named(&three, "/css/b.css", until).is_none());
     for word in [Switch::Reload, Switch::Off] {
         shared.desk.set_switch(word);

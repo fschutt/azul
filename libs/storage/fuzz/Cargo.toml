@@ -15,7 +15,9 @@
 # sealed with the key stop there (X-DELTA-AZDRIVE-KEYS-42) - what a member who holds the key can
 # write is reached through `pack_index` (which seals its input), `records_inverse` and
 # `container_decode` (the decoders, which authentication does not guard), `tree_decode`,
-# `list_xml` and `preflate_deflate` (the deflate analysis and rebuild, directly). `azl1_object`
+# `list_xml` and `preflate_deflate` (the deflate analysis and rebuild, directly). `lepton_header`
+# damages the packed header of a Lepton stream, which a changed byte alone never gets past the
+# unpacker: it found 916 bytes that asked for 4 GB (F-01). `azl1_object`
 # also writes its input as a file and asserts that it reads back as written. `corpus/` is not
 # committed.
 [package]
@@ -32,6 +34,9 @@ libfuzzer-sys = "0.4"
 azlin-storage = { path = "..", features = ["encryption"] }
 azlin-compress = { path = "../../compress" }
 azlin-preflate = { path = "../../preflate" }
+azlin-contain = { path = "../../contain" }
+# `lepton_header` packs the header it damages.
+flate2 = "1"
 
 # Not a member of azul's workspace: it needs nightly and libfuzzer, and keeps both out of the
 # lockfile of the apps.
@@ -103,6 +108,13 @@ bench = false
 [[bin]]
 name = "preflate_deflate"
 path = "fuzz_targets/preflate_deflate.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lepton_header"
+path = "fuzz_targets/lepton_header.rs"
 test = false
 doc = false
 bench = false

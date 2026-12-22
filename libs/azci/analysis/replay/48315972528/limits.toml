@@ -1,4 +1,4 @@
-# Replay of run 48315972528. Made by apps/azci/analysis/replay_inputs.py.
+# Replay of run 48315972528. Made from its job list.
 # The limits of the plan alone: 18 jobs at once, 5 on macOS, a runner needs 3 s to start.
 [[node]]
 name = "gh-linux"

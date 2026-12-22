@@ -321,4 +321,4 @@ pub fn version_of(text: &str) -> Option<String> {
 
 #[cfg(test)]
 #[path = "mod_test.rs"]
-mod tests;
+pub(crate) mod tests;

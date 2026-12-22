@@ -101,3 +101,6 @@ pub const REVIEW_GROUP: AzString = AzString::from_const_str("__azreview_review-g
 pub const REVIEW_STATE: AzString = AzString::from_const_str("__azreview_review-state");
 pub const REVIEW_DOT: AzString = AzString::from_const_str("__azreview_review-dot");
 pub const REVIEW_STOP: AzString = AzString::from_const_str("__azreview_review-stop");
+/// Settings > Agents: the key that shows the rarely used rows. (The rows are `__azreview_agent-<task>-<row>`, their problems
+/// `__azreview_agent-problem-<task>-<row>`, the test's key and answer `__azreview_agent-test-<task>` and `__azreview_agent-result-<task>`.)
+pub const AGENT_MORE: AzString = AzString::from_const_str("__azreview_agent-more");

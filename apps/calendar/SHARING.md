@@ -110,7 +110,7 @@ plan: opt-in per calendar, labelled, separate storage.
 
 - How a recipient's public key is found from an Azlin address (a key directory in the database,
   or the contact card AzContacts keeps).
-- Free/busy across shared calendars for meeting planning (the Schedule View) - a later feature
+- Free/busy across shared calendars for meeting planning (the Timeline) - a later feature
   on top of the same log.
 - Whether an attendee invitation (iTIP REQUEST / REPLY by mail through AzMail) goes through this
   log or stays mail; today attendees are only addresses on the event.

@@ -117,12 +117,14 @@ impl Fleet {
             }
         };
         let pinned_mtime = pinned_modified(proxy);
+        let sites = Arc::new(Sites::with_memory(crate::app::socket_for(proxy.proxy_root()), memory).with_line(Arc::new(Line::new(line::Most::within(crate::limits::open_files_limit(), limits.connections), line::Outside::default()))));
+        sites.uploads().open(proxy.clone());
         Fleet {
             proxy: proxy.clone(),
             limits: limits.clone(),
             policy: config.https.as_ref().map(|https| https.policy),
             clock: Arc::clone(clock),
-            sites: Arc::new(Sites::with_memory(crate::app::socket_for(proxy.proxy_root()), memory).with_line(Arc::new(Line::new(line::Most::within(crate::limits::open_files_limit(), limits.connections), line::Outside::default())))),
+            sites,
             certificates: config.https.as_ref().map(|_| Arc::new(Certificates::new())),
             runs: BTreeMap::new(),
             noted: BTreeSet::new(),
@@ -343,6 +345,10 @@ pub fn start_with(store: &Store, config: &Config, limits: &Limits, clock: &Clock
         log(&format!("the files of the first version are now the site {}: moved {}{}", done.host, done.moved.join(", "), if done.left.is_empty() { String::new() } else { format!("; left where they were because the site has them already: {}", done.left.join(", ")) }));
     }
     let mut fleet = Fleet::new(store, config, limits, clock, lazy, log);
+    if lazy {
+        // Before the listeners: the loop of the lists opens it.
+        fleet.sites.uploads().wait_for_the_others(clock());
+    }
     let _ = fleet.scan(log);
     if fleet.runs.is_empty() {
         log("no site yet: run azproxy follow LINK --site HOST");
@@ -419,9 +425,9 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
         });
         // The signed proxy lists of the networks of this server: one thread asks the peers of each list for a newer one.
         scope.spawn({
-            let (flag, tx) = (Arc::clone(&control_stop), tx.clone());
+            let (flag, tx, uploads) = (Arc::clone(&control_stop), tx.clone(), Arc::clone(started.fleet.sites.uploads()));
             move || {
-                ListPuller { store, limits, transport: &crate::proxylist::peer_transport() }.run(clock, &flag, &mut |line| {
+                ListPuller { store, limits, transport: &crate::proxylist::peer_transport() }.run_and_tell(clock, &flag, &mut |sites, log| uploads.heard(sites).into_iter().for_each(|line| log(&line)), &mut |line| {
                     let _ = tx.send(format!("list: {line}"));
                 });
             }
@@ -521,6 +527,9 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
                 }
             }
             if ticks.is_multiple_of(10) {
+                for line in started.fleet.sites.uploads().take_notes() {
+                    log(&line);
+                }
                 let (added, gone) = started.fleet.scan(log);
                 for run in gone {
                     if let Some(flag) = flags.remove(&run.host) {

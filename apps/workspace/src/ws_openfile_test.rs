@@ -12,11 +12,11 @@ const PATH: &str = "/home/me/sites/wordpress.sdt";
 /// An owner with the network `mesh` of two servers, and the stand-in of the pages.
 fn world() -> (Stage, Workspace, FileUi, Arc<FakePages>) {
     let pages = Arc::new(FakePages::new(Stage::NOW));
-    let mut stage = Stage::new("");
+    let mut stage = Stage::new("account:me");
     stage.backends.pages = pages.clone();
-    let mut model = Workspace::default();
+    let mut model = Workspace::made_by("me");
     let limits = azworkspace_core::limits::Limits::default();
-    let c = PagesCtx { actor: "", today: 1, limits: &limits };
+    let c = PagesCtx { actor: "account:me", today: 1, limits: &limits };
     model.take_over(&c, None, &FakeFleet::new().import("/x").unwrap(), 1).unwrap();
     (stage, model, FileUi::default(), pages)
 }
@@ -86,7 +86,7 @@ fn a_file_that_is_not_there_opens_no_sheet_and_no_servers_push_nothing() {
     let (stage, mut model, mut st, _) = world();
     let (said, _) = press(&stage, &mut st, &mut model, FileAct::Open("/x/gone.sdt".to_string()));
     assert_eq!((said.as_deref(), st.file.is_none()), (Some("azworkspace-file-missing"), true));
-    let mut empty = Workspace::default();
+    let mut empty = Workspace::made_by("me");
     press(&stage, &mut st, &mut empty, FileAct::Open(PATH.to_string()));
     let (said, _) = press(&stage, &mut st, &mut empty, FileAct::Push);
     assert_eq!((said.as_deref(), empty.pages.list.len()), (Some("azworkspace-file-no-servers"), 0));

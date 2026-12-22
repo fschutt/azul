@@ -319,6 +319,7 @@ azworkspace-model-server-exists = { $host } is already in the list.
 azworkspace-model-domain-exists = { $name } is already in the list.
 azworkspace-model-person-exists = { $address } is already there.
 azworkspace-model-last-owner = A workspace needs at least one owner.
+azworkspace-model-last-owner-account = No other owner has an account yet: nobody could open this workspace.
 azworkspace-model-local-part = The part before the @ has letters, digits and . _ - + only, at most { $max } characters.
 azworkspace-model-unknown = { $what } is not in this workspace.
 azworkspace-model-newer = The file { $path } was saved by a newer version of this app. It was not opened.
@@ -797,6 +798,7 @@ azworkspace-step-pending = Waiting
 ## Mail
 azworkspace-people-none = Nobody yet. Add the first person below.
 azworkspace-person-add-title = Add a person
+azworkspace-person-not-open-yet = The person gets a mailbox. For now, nobody but you can open this workspace.
 azworkspace-person-needs-domain = Add a domain first. The address needs one.
 azworkspace-person-name = Name
 azworkspace-person-name-placeholder = Anna Meyer
@@ -3736,6 +3738,10 @@ azworkspace-login-session-expired = Your session expired. Sign in again.
 azworkspace-login-sign-out-failed = Could not sign out: the file in { $path } could not be deleted.
 azworkspace-account-title = Account
 azworkspace-account-sign-out = Sign out
+azworkspace-who-unknown = This workspace does not know your account. Its code is { $code }.
+azworkspace-who-copy = Copy code
+azworkspace-who-restore = If it is yours, restore this folder and the keyring of the computer from a backup.
+azworkspace-not-allowed = Only admins and owners of the workspace may do this.
 
 ## SSH keys (ws_sshkeys.rs, ws_sshkeys_ui.rs, ws_sshagent.rs, ws_sshagent_ui.rs)
 

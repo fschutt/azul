@@ -36,7 +36,7 @@ pub fn generate_gemspec(version: &str) -> String {
     s.push_str("  s.authors     = ['The Azul authors']\n");
     s.push_str("  s.email       = 'hello@azul.rs'\n");
     s.push_str("  s.homepage    = 'https://azul.rs'\n");
-    s.push_str("  s.license     = 'MPL-2.0'\n");
+    s.push_str("  s.license     = 'MIT'\n");
     // Keep in sync with the guide/README claim of "Ruby 2.6+" (the ffi
     // ~> 1.15 dependency still supports 2.6).
     s.push_str("  s.required_ruby_version = '>= 2.6'\n");

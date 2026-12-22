@@ -523,10 +523,14 @@ impl Store {
         // A plan that cannot be read may name any version: none is removed then.
         let planned: Option<Vec<String>> = crate::plan::Plan::load(self).ok().map(|plan| plan.roots().iter().map(|root| format!("-{}", hex(root))).collect());
         let served = crate::serving::read(self).filter(|_| crate::serving::held(self));
-        let names = self.versions();
+        // What a deploy key put beside the site takes none of the places of the versions that the site goes back to: it stays as long as it is needed.
+        let (beside, names): (Vec<String>, Vec<String>) = self.versions().into_iter().partition(|name| crate::deploykey::take::is_beside(&self.versions_dir().join(name)));
         let surplus = if planned.is_some() { names.len().saturating_sub(keep.max(1)) } else { 0 };
-        let planned = planned.unwrap_or_default();
-        for name in names.iter().take(surplus).filter(|name| name.as_str() != live && !served.is_some_and(|served| name.split('-').next().and_then(|number| number.parse().ok()) == Some(served)) && Some(name.as_str()) != named.as_deref() && !planned.iter().any(|tail| name.ends_with(tail.as_str()))) {
+        let beside = if planned.is_some() { beside } else { Vec::new() };
+        let mut planned = planned.unwrap_or_default();
+        // The open previews of the deploy keys, and what waits for a person.
+        planned.extend(crate::deploykey::take::needed(self).iter().map(|root| format!("-{}", hex(root))));
+        for name in names.iter().take(surplus).chain(&beside).filter(|name| name.as_str() != live && !served.is_some_and(|served| name.split('-').next().and_then(|number| number.parse().ok()) == Some(served)) && Some(name.as_str()) != named.as_deref() && !planned.iter().any(|tail| name.ends_with(tail.as_str()))) {
             let _ = fs::remove_dir_all(self.versions_dir().join(name));
         }
         for entry in fs::read_dir(self.versions_dir()).into_iter().flatten().flatten() {

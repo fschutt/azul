@@ -31,6 +31,7 @@ use crate::{
     dict::{self, DictId},
     error::{damaged, Error},
     options::Options,
+    transform::{marker, wall},
 };
 
 /// A segment stays compressed only when that saves at least this many percent.
@@ -348,7 +349,7 @@ impl SegmentEncoder {
     fn compress_with(&mut self, choice: Choice, raw: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
         match choice {
             Choice::Zstd(level) => Ok(Zeroizing::new(self.zstd_compress(level, raw)?)),
-            Choice::Brotli(quality) => brotli_compress(raw, quality),
+            Choice::Brotli(quality) => brotli_encode_contained(raw, quality),
             Choice::ZstdDict(id, level) => {
                 let dictionary = dict::by_id(id)
                     .ok_or_else(|| Error::Codec(format!("no dictionary {id}")))?;
@@ -459,6 +460,47 @@ fn brotli_compress(raw: &[u8], quality: u32) -> Result<Zeroizing<Vec<u8>>, Error
     Ok(out)
 }
 
+/// [`brotli_compress`] behind the wall too: the text may be another member's, and the encoder is Rust
+/// that checks its indices. A text that makes it panic comes back as it is, which is not worth
+/// keeping, so the segment is stored.
+fn brotli_encode_contained(raw: &[u8], quality: u32) -> Result<Zeroizing<Vec<u8>>, Error> {
+    if marker::has_stopped(raw) {
+        return Ok(Zeroizing::new(raw.to_vec()));
+    }
+    wall::decode_contained(raw, move |raw| brotli_compress(raw, quality)).unwrap_or_else(|fault| {
+        if matches!(fault, azlin_contain::Fault::Panicked(_)) {
+            marker::stopped(raw, None);
+        }
+        Ok(Zeroizing::new(raw.to_vec()))
+    })
+}
+
+fn brotli_decompress(data: &[u8], expected: usize) -> Result<Zeroizing<Vec<u8>>, Error> {
+    use std::io::Read;
+    let mut plain = Zeroizing::new(Vec::with_capacity(expected));
+    brotli::Decompressor::new(data, 64 * 1024)
+        .take(expected as u64 + 1)
+        .read_to_end(&mut plain)
+        .map_err(|_| damaged("a brotli segment does not decompress"))?;
+    Ok(plain)
+}
+
+/// [`brotli_decompress`] behind the wall ([`crate::transform::wall`]): the decoder is Rust that
+/// checks its indices, so a crafted stream it does not foresee ends in a panic.
+fn brotli_contained(data: &[u8], expected: usize) -> Result<Zeroizing<Vec<u8>>, Error> {
+    if marker::has_stopped(data) {
+        return Err(damaged("a brotli segment that has stopped the decoder before"));
+    }
+    wall::decode_contained(data, move |data| brotli_decompress(data, expected)).unwrap_or_else(
+        |fault| {
+            if matches!(fault, azlin_contain::Fault::Panicked(_)) {
+                marker::stopped(data, None);
+            }
+            Err(wall::error_of(fault))
+        },
+    )
+}
+
 /// The most one segment or one pack member decodes to: AZL1's largest segment (16 MiB) is the
 /// largest of them, and a pack member is a file below a pack's size. `expected` is the word of
 /// whoever wrote the entry (a header, an index entry), and the decoders below reserve what it says -
@@ -486,15 +528,7 @@ pub fn decode_segment(
             zstd::bulk::decompress(data, expected)
                 .map_err(|_| damaged("a zstd segment does not decompress"))?,
         ),
-        Codec::Brotli => {
-            use std::io::Read;
-            let mut plain = Zeroizing::new(Vec::with_capacity(expected));
-            brotli::Decompressor::new(data, 64 * 1024)
-                .take(expected as u64 + 1)
-                .read_to_end(&mut plain)
-                .map_err(|_| damaged("a brotli segment does not decompress"))?;
-            plain
-        }
+        Codec::Brotli => brotli_contained(data, expected)?,
         Codec::ZstdDict => {
             let (id, frame) = match data {
                 [lo, hi, frame @ ..] => (u16::from_le_bytes([*lo, *hi]), frame),

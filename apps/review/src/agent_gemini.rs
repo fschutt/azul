@@ -14,7 +14,12 @@
 //!
 //! The CLI cannot be told to use no tools, so the editing and export prompts say "answer from the
 //! text, do not use tools", and those calls run in an empty folder of their own (nothing to read, no
-//! project notes of the user's to load); the exploration runs in the workspace.
+//! project notes of the user's to load).
+//!
+//! The exploration runs in that empty folder too, and gets the workspace as a folder to read
+//! (`--include-directories`). A folder the CLI runs in is a folder it trusts: it would start the servers
+//! and hooks of the workspace's `.gemini/settings.json` and take the variables of its `.env`, and what is
+//! reviewed is somebody else's.
 
 use std::path::PathBuf;
 
@@ -51,12 +56,12 @@ pub struct GeminiCli {
 
 /// The line `-p` carries: what to do with what was written on standard input.
 #[must_use]
-pub fn instruction(tools: Tools) -> &'static str {
-    match tools {
-        Tools::None => {
-            "Follow the instructions above and answer from the text given, without using any tool."
+pub fn instruction(call: &Call<'_>) -> String {
+    match (call.tools, &call.workdir) {
+        (Tools::ReadOnly, Some(workspace)) => {
+            format!("Follow the instructions above; you may read files of the workspace, which is the folder {}", workspace.display())
         }
-        Tools::ReadOnly => "Follow the instructions above; you may read files of this folder.",
+        _ => "Follow the instructions above and answer from the text given, without using any tool.".to_string(),
     }
 }
 
@@ -78,13 +83,16 @@ pub fn input_text(call: &Call<'_>) -> String {
 pub fn args(config: &GeminiConfig, call: &Call<'_>) -> Vec<String> {
     let mut a: Vec<String> = vec![
         "-p".to_string(),
-        instruction(call.tools).to_string(),
+        instruction(call),
         "-o".to_string(),
         "json".to_string(),
         "--approval-mode".to_string(),
         "plan".to_string(),
         "--skip-trust".to_string(),
     ];
+    if let (Tools::ReadOnly, Some(workspace)) = (call.tools, &call.workdir) {
+        a.extend(["--include-directories".to_string(), workspace.display().to_string()]);
+    }
     if !config.model.trim().is_empty() {
         a.extend(["-m".to_string(), config.model.trim().to_string()]);
     }
@@ -93,23 +101,38 @@ pub fn args(config: &GeminiConfig, call: &Call<'_>) -> Vec<String> {
 }
 
 /// What to run for `call`.
-#[must_use]
-pub fn spec(config: &GeminiConfig, call: &Call<'_>) -> Spec {
+///
+/// # Errors
+/// [`AgentError::Unsupported`] when the workspace cannot be given as a folder to read without running in it.
+pub fn spec(config: &GeminiConfig, call: &Call<'_>) -> Result<Spec, AgentError> {
+    if let (Tools::ReadOnly, Some(workspace)) = (call.tools, &call.workdir) {
+        let why = if config.scratch.is_none() {
+            "there is no folder of the app's own to run it in"
+        } else if workspace.to_str().is_none_or(|name| name.contains(',')) {
+            // (the CLI takes a comma for the end of a folder's name)
+            "it cannot read a folder with a comma in its name"
+        } else {
+            ""
+        };
+        if !why.is_empty() {
+            return Err(AgentError::Unsupported { why: why.to_string() });
+        }
+    }
     let mut env_set = Vec::new();
     if let Some(key) = &config.key {
         env_set.push(("GEMINI_API_KEY".to_string(), key.expose().to_string()));
     }
-    Spec {
+    Ok(Spec {
         program: config.program.clone(),
         args: args(config, call),
-        cwd: call.workdir.clone().or_else(|| config.scratch.clone()),
+        cwd: config.scratch.clone(),
         env_set,
         env_remove: Vec::new(),
         stdin: input_text(call).into_bytes(),
         timeout_ms: u64::from(config.timeout_secs) * 1_000,
         max_stdout: config.limits.max_stdout_bytes,
         max_stderr: config.limits.max_stderr_bytes,
-    }
+    })
 }
 
 /// How a failure is told apart: by the CLI's exit code, then by what it says.
@@ -323,7 +346,7 @@ impl Backend for GeminiCli {
         call: &Call<'_>,
         ctl: &mut Control<'_>,
     ) -> Result<Completion, AgentError> {
-        let spec = spec(&self.config, call);
+        let spec = spec(&self.config, call)?;
         let secrets: Vec<&str> = self.config.key.iter().map(Secret::expose).collect();
         let out = agent_process::run(&spec, ctl)
             .map_err(|failure| failure.into_error("gemini", Vec::new(), spec.timeout_ms))?;

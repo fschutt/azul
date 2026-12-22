@@ -518,6 +518,12 @@ fn rules() -> Vec<Rule> {
 
 /// Where the engine's own folder is spelled out, and who calls `parent_of`, today. TO SHRINK.
 const ALLOWED: &[Allow] = &[
+    Allow::exactly(
+        "libs/cloud-kit/src/bin/azsync_bench.rs",
+        BOOKKEEPING_NAME,
+        1,
+        "`azsync_bench`, a test program in no package: it leaves out the bookkeeping when it compares what two computers hold",
+    ),
     // ---- the one place the engine's own names are spelled; the deleted walks are held at zero here too ----
     Allow::exactly(
         "libs/storage/src/names.rs",

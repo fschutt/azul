@@ -372,10 +372,7 @@ fn start_quietly(ws: &mut Ws, job: Job, out: &mut Vec<Effect>) {
 /// Why this person may not buy, when they may not. Somebody who is not in the workspace yet is the
 /// first owner.
 fn refused(ws: &Ws) -> Option<Words> {
-    match ws.actor_role() {
-        Some(role) if !role.allows(Action::ManageServers) => Some(Words::new("azworkspace-buy-not-allowed")),
-        _ => None,
-    }
+    (!ws.actor_role().is_some_and(|role| role.allows(Action::ManageServers))).then(|| Words::new("azworkspace-buy-not-allowed"))
 }
 
 /// The words that say a purchase is open or on its way, when it is.

@@ -445,6 +445,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.dir = scratch();
     ws.domains = workspace.domains.iter().map(|d| crate::ws::DomainView::new(&d.name)).collect();
     ws.workspace = workspace;
+    crate::ws::sample_maker(&mut ws.workspace);
     // the history is invented, per scene: nothing is looked at and nothing is kept
     ws.monitor = crate::ws_monitor::MonitorState::new(&ws.workspace.monitor, false, ws.services.http.clone());
     // the sample was looked at a few minutes ago, not in the future of the run
@@ -627,6 +628,9 @@ pub(crate) fn press(ws: &mut Ws, act: Act) {
         let next = ws_jobs::apply(ws, answer);
         ws.running += next.jobs.len();
         queue.extend(next.jobs);
+        if let Some(act) = next.act {
+            queue.extend(ws_actions::reduce(ws, act).into_iter().filter_map(|effect| if let Effect::Job(job) = effect { Some(*job) } else { None }));
+        }
     }
     ws.busy = None;
 }
@@ -1575,6 +1579,8 @@ extern "C" fn on_op(mut data: RefAny, mut info: CallbackInfo, name: AzString, ar
                     Err(why) => failure(&why),
                 }
             }
+            // a run on the folder of a computer stays what it is: with a sample name server nobody would have to sign in
+            FOUND if m.ws.services.is_real() => failure("only a sample has its names found"),
             FOUND => {
                 m.ws.services.sample_dns = Some(number_of(args.as_str(), "count"));
                 "{\"success\":true}".to_string()

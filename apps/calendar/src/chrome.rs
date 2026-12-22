@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use azul::{
     callbacks::{
         ButtonOnClickCallbackType, CheckBoxOnToggleCallbackType, ResumeCallbackType,
-        RibbonOnTabClickCallbackType, TextInputOnVirtualKeyDownCallbackType,
+        RibbonOnTabClickCallbackType, TextInputOnFocusLostCallbackType, TextInputOnVirtualKeyDownCallbackType,
     },
     css::DarkLightMode,
     dialog::{FileDialog, FileOpenResult},
@@ -57,14 +57,15 @@ fn toggled(
     RibbonItem::LargeButton(callback_button(icon, label, app.clone(), cb).with_toggled(on))
 }
 
-/// Arrange: the five views, the shown one pressed in.
+/// The views, the shown one pressed in.
 fn arrange_group(s: &CalState, app: &RefAny) -> RibbonGroup {
-    let views: [(ViewKind, ButtonOnClickCallbackType); 5] = [
+    let views: [(ViewKind, ButtonOnClickCallbackType); 6] = [
         (ViewKind::Day, on_view_day),
         (ViewKind::WorkWeek, on_view_work_week),
         (ViewKind::Week, on_view_week),
         (ViewKind::Month, on_view_month),
         (ViewKind::Schedule, on_view_schedule),
+        (ViewKind::Agenda, on_view_agenda),
     ];
     views
         .into_iter()
@@ -88,7 +89,7 @@ fn home_groups(home: RibbonTab, s: &CalState, app: &RefAny) -> RibbonTab {
     .with_group(arrange_group(s, app))
     .with_group(
         RibbonGroup::create(label("azcalendar-manage-calendars"))
-            .with_item(large(app, "folder_open", "azcalendar-open-calendar", on_open_page))
+            .with_item(large(app, "folder_open", "azcalendar-file-open", on_open_page))
             .with_item(large(app, "edit_calendar", "azcalendar-file-calendars", on_calendars_page))
             .with_item(large(app, "print", "azcalendar-file-print", on_print_page)),
     )
@@ -106,23 +107,6 @@ pub(crate) fn ribbon(s: &CalState, app: &RefAny, strip: &ui_frame::Strip) -> Dom
     let home = home.with_location(ui_location::band(s, app, strip.phone, strip.width));
     let view = RibbonTab::create(label("azcalendar-tab-view"))
         .with_icon("visibility")
-        .with_group(
-            RibbonGroup::create(label("azcalendar-current-view"))
-                .with_item(toggled(
-                    app,
-                    "calendar_month",
-                    "azcalendar-module-calendar",
-                    s.view != ViewKind::Agenda,
-                    on_view_calendar,
-                ))
-                .with_item(toggled(
-                    app,
-                    ViewKind::Agenda.icon(),
-                    ViewKind::Agenda.label(),
-                    s.view == ViewKind::Agenda,
-                    on_view_agenda,
-                )),
-        )
         .with_group(arrange_group(s, app))
         .with_group(
             RibbonGroup::create(label("azcalendar-layout"))
@@ -248,10 +232,9 @@ fn primary(label: &str, id: AzString, app: &RefAny, cb: ButtonOnClickCallbackTyp
     pieces::primary(label, id, app, cb).with_css("margin-right: 8px;")
 }
 
-/// How the meeting links stand, in a sentence.
+/// How the meeting links that wait for the server stand, in a sentence.
 pub(crate) fn sync_status(s: &CalState) -> String {
     match (s.pending_links(), s.sync_error.is_empty()) {
-        (0, _) => t("azcalendar-sync-all-there"),
         (n, true) => t_args("azcalendar-sync-sending", &[("count", Arg::from(n))]),
         (n, false) => t_args(
             "azcalendar-sync-waiting",
@@ -272,9 +255,8 @@ struct CalendarRef {
 /// Info: where the calendar is, what it holds, the meeting server.
 pub(crate) fn info_page(s: &CalState, app: &RefAny) -> Dom {
     let repeating = s.events.iter().filter(|e| e.repeat.is_some()).count();
-    Dom::create_div()
+    let page = Dom::create_div()
         .with_css(PAGE)
-        .with_child(page_title("azcalendar-calendar-information"))
         .with_child(heading("azcalendar-module-calendar"))
         .with_child(note(&t_args(
             "azcalendar-info-counts",
@@ -288,16 +270,25 @@ pub(crate) fn info_page(s: &CalState, app: &RefAny) -> Dom {
         .with_child(note(&t_args(
             "azcalendar-info-data-folder",
             &[("folder", Arg::from(s.data_dir.display().to_string()))],
-        )))
-        .with_child(heading("azcalendar-meeting-server"))
+        )));
+    if s.server.is_empty() {
+        return page;
+    }
+    page.with_child(heading("azcalendar-meeting-server"))
         .with_child(note(&s.server))
+        .with_child(waiting_links(s, app, "azcalendar-sync-meeting-links-now", ids::INFO_SYNC))
+}
+
+/// While meeting links wait for the server: how they stand, and the button that sends them now (`text` in the page's
+/// words). Nothing once all of them are there.
+fn waiting_links(s: &CalState, app: &RefAny, text: &str, id: AzString) -> Dom {
+    if s.pending_links() == 0 {
+        return Dom::create_div();
+    }
+    Dom::create_div()
+        .with_css("display: flex; flex-direction: column;")
         .with_child(note(&sync_status(s)))
-        .with_child(line(vec![button(
-            "azcalendar-sync-meeting-links-now",
-            ids::INFO_SYNC,
-            app,
-            crate::on_sync_now,
-        )]))
+        .with_child(line(vec![button(text, id, app, crate::on_sync_now)]))
 }
 
 /// The calendars' names for a list, with one choice more at the end (`last`).
@@ -307,27 +298,39 @@ fn calendar_names(s: &CalState, last: &str) -> Vec<String> {
     names
 }
 
+/// The file to import on a desktop: its path, or Browse.
+fn import_file(s: &CalState, app: &RefAny) -> Dom {
+    line(vec![
+        crate::text_field(
+            &s.import_path,
+            "azcalendar-path-of-file",
+            "azcalendar-file-import",
+            ids::IMPORT_PATH,
+            app.clone(),
+            on_import_path,
+        ),
+        button("azcalendar-browse", ids::IMPORT_BROWSE, app, on_import_browse),
+    ])
+}
+
+/// The file to import on a phone, which has no paths to type: the button, then the name of the file chosen.
+fn chosen_file(s: &CalState, app: &RefAny) -> Dom {
+    let name = std::path::Path::new(s.import_path.trim())
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    line(vec![
+        button("azcalendar-choose-file", ids::IMPORT_BROWSE, app, on_import_browse),
+        Dom::create_span_with_text(name).with_css("flex-grow: 1; min-width: 0px; overflow-wrap: anywhere;"),
+    ])
+}
+
 /// Open & Export: import an .ics file (a path, or Browse), into a calendar; export one (or
 /// all) as an .ics file.
-pub(crate) fn open_page(s: &CalState, app: &RefAny) -> Dom {
+pub(crate) fn open_page(s: &CalState, app: &RefAny, phone: bool) -> Dom {
     let mut page = Dom::create_div()
         .with_css(PAGE)
-        .with_child(page_title("azcalendar-file-open"))
         .with_child(heading("azcalendar-import-icalendar-file-ics"))
-        .with_child(note(
-            "azcalendar-events-from-outlook-google",
-        ))
-        .with_child(line(vec![
-            crate::text_field(
-                &s.import_path,
-                "/path/to/calendar.ics",
-                "azcalendar-file-import",
-                ids::IMPORT_PATH,
-                app.clone(),
-                on_import_path,
-            ),
-            button("azcalendar-browse", ids::IMPORT_BROWSE, app, on_import_browse),
-        ]))
+        .with_child(if phone { chosen_file(s, app) } else { import_file(s, app) })
         .with_child(line(vec![
             Dom::create_span_with_text(label("azcalendar-into")).with_css(format!("margin-right: 8px; {SECONDARY}")),
             crate::drop_down(
@@ -384,11 +387,7 @@ pub(crate) fn open_page(s: &CalState, app: &RefAny) -> Dom {
 /// Calendars: each with its name (Enter renames), colour and Remove; and a new one.
 pub(crate) fn calendars_page(s: &CalState, app: &RefAny) -> Dom {
     let mut page = Dom::create_div()
-        .with_css(PAGE)
-        .with_child(page_title("azcalendar-file-calendars"))
-        .with_child(note(
-            "azcalendar-press-enter-name-rename",
-        ));
+        .with_css(PAGE);
     let colours: Vec<String> = Colour::ALL.iter().map(|c| c.label().to_string()).collect();
     for (index, c) in s.calendars.iter().enumerate() {
         if s.from_server.has_calendar(&c.id) {
@@ -416,9 +415,11 @@ pub(crate) fn calendars_page(s: &CalState, app: &RefAny) -> Dom {
                             "azcalendar-calendar-name-of",
                             &[("name", Arg::from(crate::calendar_name(c)))],
                         ))
+                        .with_on_text_input(target(), on_calendar_name_typed)
                         .with_on_virtual_key_down(target(), on_calendar_rename as TextInputOnVirtualKeyDownCallbackType)
+                        .with_on_focus_lost(target(), on_calendar_name_left as TextInputOnFocusLostCallbackType)
                         .dom()
-                        .with_id(ids::calendar_name(index)),
+                        .with_id(ids::calendar_name(&c.id)),
                 ),
             crate::drop_down(
                 colours.clone(),
@@ -442,6 +443,9 @@ pub(crate) fn calendars_page(s: &CalState, app: &RefAny) -> Dom {
         }
         page.add_child(line(row));
     }
+    if s.calendars.iter().any(|c| !c.is_default() && !s.from_server.has_calendar(&c.id)) {
+        page.add_child(note("azcalendar-press-enter-name-rename"));
+    }
     page.add_child(heading("azcalendar-new-calendar"));
     page.add_child(line(vec![
         crate::text_field(
@@ -460,8 +464,24 @@ pub(crate) fn calendars_page(s: &CalState, app: &RefAny) -> Dom {
     page.with_child(crate::server_events::accounts(s, app))
 }
 
+/// The theme and the mode of the window now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Shown {
+    pub flora: bool,
+    pub dark: bool,
+}
+
+/// One of several choices side by side: the one that is on is a primary button.
+fn choice(on: bool, text: &str, id: AzString, app: &RefAny, cb: ButtonOnClickCallbackType) -> Dom {
+    if on {
+        primary(text, id, app, cb)
+    } else {
+        button(text, id, app, cb)
+    }
+}
+
 /// Options: the meeting server, and the look.
-pub(crate) fn options_page(s: &CalState, app: &RefAny) -> Dom {
+pub(crate) fn options_page(s: &CalState, app: &RefAny, phone: bool, now: Shown) -> Dom {
     let mut server = Dom::create_div()
         .with_css("display: flex; flex-direction: column;")
         .with_child(line(vec![crate::text_field(
@@ -471,18 +491,13 @@ pub(crate) fn options_page(s: &CalState, app: &RefAny) -> Dom {
             ids::SETTINGS_SERVER,
             app.clone(),
             on_server_text,
-        )]))
-        .with_child(note(
-            "azcalendar-azmeet-links-are-made",
-        ))
-        .with_child(note(&sync_status(s)));
+        )]));
     if !s.server_error.is_empty() {
         server.add_child(Dom::create_span_with_text(s.server_error.as_str()).with_css(ERROR));
     }
-    let server = server.with_child(line(vec![
-        button("azcalendar-sync-now", ids::SETTINGS_SYNC, app, crate::on_sync_now),
-        primary("azcalendar-save", ids::SETTINGS_SAVE, app, on_server_save),
-    ]));
+    let server = server
+        .with_child(line(vec![primary("azcalendar-save", ids::SETTINGS_SAVE, app, on_server_save)]))
+        .with_child(waiting_links(s, app, "azcalendar-sync-now", ids::SETTINGS_SYNC));
     let check = |checked: bool, text: &str, id: AzString, cb: CheckBoxOnToggleCallbackType| {
         line(vec![
             CheckBox::create(checked)
@@ -497,18 +512,22 @@ pub(crate) fn options_page(s: &CalState, app: &RefAny) -> Dom {
         .with_css("display: flex; flex-direction: column;")
         .with_child(Dom::create_span_with_text(label("azcalendar-theme-mode")).with_css(LABEL))
         .with_child(line(vec![
-            button("kit-theme-flat", ids::SETTINGS_FLAT, app, on_flat),
-            button("kit-theme-flora", ids::SETTINGS_FLORA, app, on_flora),
-            button("kit-mode-light", ids::SETTINGS_LIGHT, app, on_light),
-            button("kit-mode-dark", ids::SETTINGS_DARK, app, on_dark),
+            choice(!now.flora, "kit-theme-flat", ids::SETTINGS_FLAT, app, on_flat),
+            choice(now.flora, "kit-theme-flora", ids::SETTINGS_FLORA, app, on_flora),
+            choice(!now.dark, "kit-mode-light", ids::SETTINGS_LIGHT, app, on_light),
+            choice(now.dark, "kit-mode-dark", ids::SETTINGS_DARK, app, on_dark),
         ]))
         .with_child(check(
             s.show_preview,
             "azcalendar-show-preview",
             ids::SETTINGS_PREVIEW,
             on_preview_checked,
-        ))
-        .with_child(check(
+        ));
+    // a phone has a drawer and no window to close
+    let look = if phone {
+        look
+    } else {
+        look.with_child(check(
             s.sidebar == azul::widgets::SidebarState::Expanded,
             "azcalendar-show-navigation-pane",
             ids::SETTINGS_NAVIGATION,
@@ -520,6 +539,8 @@ pub(crate) fn options_page(s: &CalState, app: &RefAny) -> Dom {
             ids::SETTINGS_KEEP_RUNNING,
             on_keep_running_checked,
         ))
+    };
+    let look = look
         // The language of the words: the system's, English, Deutsch (appkit's words).
         .with_child(Dom::create_span_with_text(label("kit-general-language")).with_css(LABEL))
         .with_child(line(vec![
@@ -530,7 +551,6 @@ pub(crate) fn options_page(s: &CalState, app: &RefAny) -> Dom {
     // the two sections one under the other: the page is a dialog, a sheet on a phone
     Dom::create_div()
         .with_css(PAGE)
-        .with_child(page_title("azcalendar-file-options"))
         .with_child(heading("azcalendar-meeting-server"))
         .with_child(server)
         .with_child(heading("azcalendar-appearance"))
@@ -544,11 +564,7 @@ fn language_button(s: &CalState, language: LanguagePref, id: AzString, app: &Ref
         LanguagePref::English => on_language_english,
         LanguagePref::German => on_language_german,
     };
-    if s.language == language {
-        primary(language.key(), id, app, cb)
-    } else {
-        button(language.key(), id, app, cb)
-    }
+    choice(s.language == language, language.key(), id, app, cb)
 }
 
 /// A language chosen: kept in the settings file, the windows' words switch at once.
@@ -575,7 +591,7 @@ extern "C" fn on_language_german(mut data: RefAny, mut info: CallbackInfo) -> Up
 }
 
 /// About: what this is, and its keys.
-pub(crate) fn about_page() -> Dom {
+pub(crate) fn about_page(phone: bool) -> Dom {
     let keys = [
         ("Ctrl / Cmd + N", "azcalendar-keys-new-appointment"),
         ("Ctrl / Cmd + Shift + Q", "azcalendar-keys-new-meeting"),
@@ -594,7 +610,7 @@ pub(crate) fn about_page() -> Dom {
             "azcalendar-calendar-like-outlook-s",
         ));
     // a phone has no keyboard to name shortcuts for
-    if !crate::ui_frame::touch_platform() {
+    if !phone {
         page.add_child(heading("azcalendar-keyboard-shortcuts"));
         for (key, what) in keys {
             page.add_child(line(vec![
@@ -666,18 +682,6 @@ pub(crate) extern "C" fn on_view_agenda(mut data: RefAny, _info: CallbackInfo) -
     show_view(&mut data, ViewKind::Agenda)
 }
 
-/// VIEW > Calendar: back from the list to the week.
-extern "C" fn on_view_calendar(mut data: RefAny, _info: CallbackInfo) -> Update {
-    with_state(&mut data, |s| {
-        if s.view == ViewKind::Agenda {
-            s.set_view(ViewKind::Week);
-            Update::RefreshDom
-        } else {
-            Update::DoNothing
-        }
-    })
-}
-
 /// Go To Today: the view moves to today.
 pub(crate) extern "C" fn on_today(mut data: RefAny, _info: CallbackInfo) -> Update {
     with_state(&mut data, |s| {
@@ -702,6 +706,7 @@ pub(crate) extern "C" fn on_next_seven_days(mut data: RefAny, _info: CallbackInf
 /// Shows the backstage on `page`. Print opens on what the window shows (Outlook's way): the
 /// view's print style, a page of it around the view's day.
 pub(crate) fn open_backstage(s: &mut CalState, page: BackstagePage) {
+    store_typed_name(s);
     if page == BackstagePage::Print && s.backstage != Some(BackstagePage::Print) {
         s.print = print::Settings::for_view(s.view, s.anchor, s.week_first);
         s.print_message.clear();
@@ -1289,30 +1294,84 @@ extern "C" fn on_calendar_rename(
     ) {
         return crate::typed();
     }
-    let name = state.get_text().as_str().trim().to_string();
+    OnTextInputReturn {
+        update: name_done(&mut data, &state),
+        valid: TextInputValid::Yes,
+    }
+}
+
+/// A letter in the field of a calendar's name: the name is kept, so that it is stored also when the page is shut from under the field.
+extern "C" fn on_calendar_name_typed(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    let _ = with_calendar(&mut data, |s, id| {
+        s.calendar_typed = Some((id, state.get_text().as_str().to_string()));
+        Update::DoNothing
+    });
+    crate::typed()
+}
+
+/// The field of a calendar's name is left: what stands in it is the name.
+extern "C" fn on_calendar_name_left(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> Update {
+    name_done(&mut data, &state)
+}
+
+/// Runs `f` on the app's state and the id of the calendar a row of the page is for.
+fn with_calendar(data: &mut RefAny, f: impl FnOnce(&mut CalState, String) -> Update) -> Update {
     let Some((mut app, id)) = data
         .downcast_ref::<CalendarRef>()
         .map(|r| (r.app.clone(), r.id.clone()))
     else {
-        return crate::typed();
+        return Update::DoNothing;
     };
-    let update = with_state(&mut app, |s| {
-        if name.is_empty() {
-            s.calendar_error = t("azcalendar-calendar-needs-name");
-            return Update::RefreshDom;
+    with_state(&mut app, |s| f(s, id))
+}
+
+/// The name in a calendar's field is the calendar's.
+fn name_done(data: &mut RefAny, state: &TextInputState) -> Update {
+    let text = state.get_text().as_str().to_string();
+    with_calendar(data, |s, id| {
+        s.calendar_typed = None;
+        if rename_calendar(s, &id, &text) { Update::RefreshDom } else { Update::DoNothing }
+    })
+}
+
+/// The page is shut: a name that was typed and not stored yet is stored. An empty one is left as it was, there is nobody to tell.
+pub(crate) fn store_typed_name(s: &mut CalState) {
+    if let Some((id, name)) = s.calendar_typed.take() {
+        if !name.trim().is_empty() {
+            let _ = rename_calendar(s, &id, &name);
         }
-        let Some(c) = s.calendars.iter_mut().find(|c| c.id == id) else {
-            return Update::DoNothing;
-        };
-        c.name = name;
-        let c = c.clone();
-        s.store_calendar(&c);
-        s.calendar_error.clear();
-        Update::RefreshDom
-    });
-    OnTextInputReturn {
-        update,
-        valid: TextInputValid::Yes,
+    }
+    s.calendar_error.clear();
+}
+
+/// The calendar `id` is called `name`. An empty name is refused, the same one writes nothing. Whether the page shows something new.
+pub(crate) fn rename_calendar(s: &mut CalState, id: &str, name: &str) -> bool {
+    let name = name.trim();
+    let Some(at) = s.calendars.iter().position(|c| c.id == id) else {
+        return false;
+    };
+    if name.is_empty() {
+        s.calendar_error = t("azcalendar-calendar-needs-name");
+        return true;
+    }
+    let had_error = !s.calendar_error.is_empty();
+    s.calendar_error.clear();
+    if crate::calendar_name(&s.calendars[at]) == name {
+        return had_error;
+    }
+    s.calendars[at].name = name.to_string();
+    let c = s.calendars[at].clone();
+    s.store_calendar(&c);
+    true
+}
+
+/// The calendar of an event that was just saved is shown, or the event would be nowhere on the screen.
+pub(crate) fn show_calendar_of(s: &mut CalState, event: &event::Event) {
+    let id = s.calendar_id_of(event);
+    if s.hidden.contains(&id) {
+        if let Some(index) = s.calendars.iter().position(|c| c.id == id) {
+            let _ = toggle_calendar(s, index);
+        }
     }
 }
 

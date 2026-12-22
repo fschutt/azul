@@ -184,8 +184,22 @@ fn every_step_that_names_a_path_in_the_folder_of_the_proxy_goes_through_as() {
     ));
     assert_eq!(ran.status, 0, "{}", ran.stderr);
     let seen: Vec<String> = fs::read_to_string(&log).unwrap().lines().map(str::to_string).collect();
-    assert_eq!(seen, ["install", "sh", "sh", "rm"], "the folders, the two files and the removal each went through AS");
+    assert_eq!(seen, ["sh", "sh", "sh", "rm"], "the folders, the two files and the removal each went through AS");
     assert_eq!(entries(&tree.root.join("a").join("b")), Vec::<String>::new(), "the file is gone and no half-written file is left");
+}
+
+#[test]
+fn a_folder_that_lets_the_runner_through_stays_open_and_a_new_one_is_closed() {
+    let tree = tree();
+    let (site, new) = (tree.root.join("sites").join("a.test"), tree.root.join("sites").join("a.test").join("incoming"));
+    fs::create_dir_all(&site).unwrap();
+    for folder in [site.parent().unwrap(), &site] {
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o710)).unwrap();
+    }
+    let ran = run(&format!("set -eu\nSUDO=''\nAS=''\nROOT={}\n{FILE_FUNCTIONS}az_dir \"$ROOT/sites\" \"$ROOT/sites/a.test\" \"$ROOT/sites/a.test/incoming\"\n", tree.root.display()));
+    assert_eq!(ran.status, 0, "{}", ran.stderr);
+    let mode = |folder: &Path| fs::metadata(folder).unwrap().permissions().mode() & 0o777;
+    assert_eq!((mode(site.parent().unwrap()), mode(&site), mode(&new)), (0o710, 0o710, 0o700), "an app that runs reads its files through the first two");
 }
 
 #[test]

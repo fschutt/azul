@@ -23,8 +23,10 @@ use azlin_preflate::{preflate_whole_deflate_stream, PreflateConfig};
 use zeroize::Zeroizing;
 
 use super::{
+    allowance::Allowance,
     jpeg::{self, MIN_EMBEDDED_JPEG},
-    records::{verified, write_records, Allowed, Piece, MAX_DEFLATE_PLAIN, MAX_IDAT_CHUNKS},
+    records::{verified, write_records, Allowed, Piece, MAX_DEFLATE_EXPANSION, MAX_DEFLATE_PLAIN, MAX_IDAT_CHUNKS},
+    wall::hold,
     work::{Job, Work},
     DeflateStats, JpegStats,
 };
@@ -56,12 +58,18 @@ struct Analysis {
 }
 
 fn analyze(data: &[u8], plain_limit: u64) -> Option<Analysis> {
+    let mut most = Allowance::of_a_file();
+    most.deflate(plain_limit).ok()?;
+    let largest = plain_limit.min((data.len() as u64).saturating_mul(MAX_DEFLATE_EXPANSION));
+    hold(largest * 2 + ANALYSIS_OVERHEAD).ok()?;
     let config = PreflateConfig {
         max_chain_length: MAX_CHAIN,
         plain_text_limit: usize::try_from(plain_limit).unwrap_or(usize::MAX),
         // The whole record stream is decoded and compared before it is kept; preflate's own
         // check would rebuild every stream a second time.
         verify_compression: false,
+        // What the verify of the record would refuse is not worth analysing to its end.
+        max_steps: *most.left(),
     };
     // Vendored code parsing an untrusted file: a panic is a stream we leave as it is.
     let result = catch_unwind(AssertUnwindSafe(|| preflate_whole_deflate_stream(data, &config)));

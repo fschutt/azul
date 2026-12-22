@@ -60,6 +60,7 @@ pub mod agent_pool;
 pub mod agent_process;
 pub mod agent_review;
 pub mod agent_settings;
+pub mod agent_settings_ui;
 pub mod agent_stroke;
 pub mod board_view;
 pub mod census;
@@ -74,6 +75,7 @@ pub mod companion_io;
 pub mod companion_pen;
 pub mod companion_plug;
 pub mod companion_store;
+pub mod companion_thumb;
 pub mod companion_ui;
 pub mod conv_ui;
 pub mod conversation;
@@ -116,6 +118,7 @@ pub mod recorder_export;
 pub mod recorder_export_cli;
 pub mod recorder_export_job;
 pub mod recorder_fs;
+pub mod recorder_heard;
 pub mod recorder_host;
 pub mod recorder_manifest;
 pub mod recorder_mp4;
@@ -367,6 +370,8 @@ pub struct AppState {
     pub clip_by_key: bool,
     /// The file the clip that records goes to as it is spoken (`clip_part`).
     pub clip_part: Option<clip_part::ClipPart>,
+    /// When the last clip's file began, Unix ms: its name. No two of this window's have the same.
+    clip_began_ms: u64,
     /// The files (their keys) that have nothing to tell any more once an archive with what is here now is on the disk: the finished
     /// clips' own, and the archive the disk had refused.
     pub taken_in: Vec<String>,
@@ -515,6 +520,7 @@ impl AppState {
             clips: Vec::new(),
             clip_by_key: false,
             clip_part: None,
+            clip_began_ms: 0,
             taken_in: Vec::new(),
             left_in: None,
             level_samples: 0,
@@ -621,6 +627,7 @@ impl AppState {
         self.workspace += 1;
         // the board of the workspace that was left was kept by `whiteboard_plug::leave`; this workspace has its own
         self.wb = std::cell::RefCell::new(whiteboard_plug::Glue::new(&self.root, &self.data_root));
+        self.board_tells_recorder();
         if let Some(old) = self.census_stop.take() {
             old.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -871,6 +878,12 @@ impl AppState {
         self.notes.iter().find(|n| n.id == id).map_or_else(Vec::new, |n| request_strokes::pick(n, &self.strokes))
     }
 
+    /// The pens that drew while the words of conversation `id` were said ([`request_strokes::pens_during`]).
+    #[must_use]
+    pub fn pens_of_request(&self, id: u64) -> Vec<model::Semantic> {
+        self.notes.iter().find(|n| n.id == id).map_or_else(Vec::new, |n| request_strokes::pens_during(n, &self.strokes))
+    }
+
     /// Whether the workspace has anything to show in the tree.
     #[must_use]
     pub fn has_entries(&self) -> bool {
@@ -1042,6 +1055,17 @@ impl AppState {
         }
     }
 
+    /// What happens in the window and on its whiteboard is told to `hook` from now on.
+    pub fn set_recorder(&mut self, hook: std::sync::Arc<dyn recorder_hook::RecorderHook>) {
+        self.recorder = hook;
+        self.board_tells_recorder();
+    }
+
+    fn board_tells_recorder(&mut self) {
+        let observer = recorder_wb::WbRecorder::new(self.recorder.clone());
+        self.wb.get_mut().panel.wb.board.set_observer(Box::new(observer));
+    }
+
     /// Tells the recorder (one call, the recorder's vocabulary).
     fn say(&self, kind: &str, fields: &crate::recorder_events::Fields) {
         self.recorder.event(kind, &fields.build());
@@ -1171,7 +1195,8 @@ impl AppState {
         let clip = self.recording.as_mut()?;
         if self.clip_part.is_none() && clip.samples.is_empty() {
             let file = self.open.as_ref().map_or("", |f| f.display.as_str());
-            self.clip_part = clip_part::ClipPart::begin(&self.data_root, &self.root, file, clip.sample_rate, agent_window::unix_now_ms());
+            self.clip_began_ms = agent_window::unix_now_ms().max(self.clip_began_ms.saturating_add(1));
+            self.clip_part = clip_part::ClipPart::begin(&self.data_root, &self.root, file, clip.sample_rate, self.clip_began_ms);
         }
         clip.samples.extend_from_slice(samples);
         if let Some(part) = self.clip_part.as_mut() {
@@ -1499,7 +1524,7 @@ pub fn run() {
     let start_w = args.size.map_or(WINDOW_DEFAULT.0, |size| size.0);
     // A `--shot` run is a fixture: it never takes the folder the user last reviewed.
     let remember = args.shot.is_none();
-    let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &["dictation", "phone"], args);
+    let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &["dictation", "phone", "agents"], args);
     startup::phase("kit");
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
@@ -1619,7 +1644,7 @@ pub fn run() {
     }
     recorder.refresh();
     // What the review tells a recorder reaches the recording that is going (and nobody when none is).
-    state.recorder = std::sync::Arc::new(recorder.hook());
+    state.set_recorder(std::sync::Arc::new(recorder.hook()));
     state.session_recorder = Some(recorder_ui::RecorderApp::new(recorder));
     let app = azlin_app_identity::this_app!().create_app(RefAny::new(state), config);
     startup::phase("app_created");

@@ -85,6 +85,120 @@ class AppScenes(unittest.TestCase):
         self.assertEqual([file for file in files if not any(scenes.fits(row.files, file) for row in table)], [])
 
 
+
+class EditingScenes(unittest.TestCase):
+    """scripts/ci/editing: the scenes of a text, written once, for every program that has one."""
+
+    @staticmethod
+    def cases(programs, steps, kinds="text"):
+        with tempfile.TemporaryDirectory() as folder:
+            folder = pathlib.Path(folder)
+            (folder / "programs.txt").write_text(programs)
+            (folder / "scenes.txt").write_text(f"== one | {kinds} | it holds\n{steps}\n")
+            return scenes.editing_scenes.all_cases(folder)
+
+    TEXT = "== T | AzX | azlin-x | | | {kinds}\ntext doc\nstart: click #doc\n"
+
+    def steps(self, steps, kinds="text", more=""):
+        [(_, _, tests)] = self.cases(self.TEXT.format(kinds=kinds) + more, steps, kinds)
+        return tests[-1]["steps"]
+
+    def test_every_program_has_its_scenes(self):
+        cases = scenes.editing_scenes.all_cases()
+        names = {(text.name, scene.name) for text, scene, _ in cases}
+        self.assertEqual(len(names), len(cases))
+        for name in ("AzWriter", "AzNotes", "AzShow", "AzMail", "AzWidgets"):
+            self.assertIn((name, "list_typed"), names)
+        self.assertNotIn(("AzWidgets-field", "list_typed"), names)
+        self.assertIn(("AzWidgets-field", "chinese"), names)
+
+    def test_letters_come_without_a_frame_between_them(self):
+        ops = [step.get("text") or step["op"] for step in self.steps('type "ab "\nkey ctrl+shift+z')]
+        at = ops.index("a")
+        self.assertEqual(ops[at:at + 5], ["a", "b", " ", "key_down", "key_up"])
+
+    def test_a_key_lets_go_of_everything_it_held(self):
+        steps = self.steps("key ctrl+shift+z")
+        down = next(step for step in steps if step["op"] == "key_down")
+        self.assertEqual(down["modifiers"], {"primary": True, "shift": True})
+        self.assertIn({"op": "key_up", "key": "z"}, steps)
+
+    def test_a_line_is_looked_up_from_the_line_the_scenes_begin_with(self):
+        steps = self.steps("line 1 bullet: two", more="first 3\n")
+        self.assertIn({"op": "assert_text", "selector": "#doc-4", "expected": "two"}, steps)
+        self.assertIn({"op": "assert_exists", "selector": "#doc-4.__azul-rte-bullet"}, steps)
+
+    def test_a_field_has_one_line_and_no_kinds(self):
+        steps = self.steps("line 0 p: two", "field")
+        self.assertIn({"op": "assert_text", "selector": "#doc", "expected": "two"}, steps)
+        self.assertNotIn("assert_exists", [step["op"] for step in steps])
+
+    def test_a_button_is_pressed_at_its_icon_or_where_the_program_has_it(self):
+        icons = scenes.editing_scenes.ICONS
+        self.assertIn({"op": "click", "text": icons["format_bold"]}, self.steps("press Bold"))
+        steps = self.steps("press Bold", more="Bold = icon more_horiz; text Bold; #bold\n")
+        clicks = [step for step in steps if step["op"] == "click"][1:]
+        self.assertEqual(clicks, [{"op": "click", "text": icons["more_horiz"]}, {"op": "click", "text": "Bold"}, {"op": "click", "selector": "#bold"}])
+        self.assertEqual(self.cases(self.TEXT.format(kinds="text") + "Bold = -\n", "press Bold"), [])
+        for wrong in ("press Bald", "press Bold"):
+            with self.assertRaises(SystemExit):
+                self.steps(wrong, more="Bold = icon nothing\n")
+
+    def test_the_known_reds_are_scenes_and_say_why(self):
+        known = scenes.editing_scenes.known_reds()
+        names = {f"{text.name}/{scene.name}" for text, scene, _ in scenes.editing_scenes.all_cases()}
+        self.assertEqual([case for case in known if case not in names], [])
+
+    def test_only_the_same_red_is_a_known_one(self):
+        known = {"T/one": ("expected a, got b", "the letter is lost")}
+        is_known = lambda *steps, case="T/one": scenes.editing_scenes.is_known(known, case, list(steps))  # noqa: E731
+        step = "step 7: assert_text \u2192 FAILED: text mismatch: expected a, got b"
+        self.assertTrue(is_known(step))
+        self.assertFalse(is_known(step, case="T/two"))
+        self.assertFalse(is_known("step 7: assert_text \u2192 FAILED: text mismatch: expected a, got c"))
+        self.assertFalse(is_known(step, "thread 'main' panicked at x.rs"))
+        self.assertFalse(is_known("AzX: it is not in --bins"))
+        self.assertFalse(is_known())
+        known["T/one"] = ("sometimes expected a, got b", "the letter is lost now and then")
+        self.assertTrue(is_known(step))
+        known["T/one"] = ("expected a, got", "the letter is lost")
+        self.assertTrue(is_known("step 7: assert_text \u2192 FAILED: text mismatch: expected a, got "))
+        self.assertFalse(is_known(step))
+
+    def test_a_program_that_ended_by_itself_is_ended_quietly_and_no_port_comes_twice(self):
+        running = scenes.editing_scenes.Running()
+        self.assertEqual(len({running.port() for _ in range(20)}), 20)
+        going = running.start([sys.executable, "-c", "pass"])
+        going.wait()
+        running.end(going)
+        waits = running.start([sys.executable, "-c", "import time; time.sleep(60)"])
+        running.end_all()
+        self.assertIsNotNone(waits.poll())
+        self.assertEqual(running.going, set())
+
+    def test_a_scene_that_cannot_be_there_says_why(self):
+        self.assertEqual(self.cases(self.TEXT.format(kinds="text") + "not one: it has none\n", "type a"), [])
+        for wrong in ("not two: it has none\n", "words\n"):
+            with self.assertRaises(SystemExit):
+                self.cases(self.TEXT.format(kinds="text") + wrong, "type a")
+        for wrong in ("tipe a", "line 0 h7: a", "back"):
+            with self.assertRaises(SystemExit):
+                self.cases(self.TEXT.format(kinds="text"), wrong)
+
+    def test_a_text_in_a_window_of_its_own(self):
+        [(_, _, tests)] = self.cases(self.TEXT.format(kinds="text") + "window w-\nhere: click #doc\n", "type a")
+        self.assertEqual([test.get("window") for test in tests], [None, "w-"])
+
+    def test_the_table(self):
+        cases = self.cases(self.TEXT.format(kinds="text"), "type a")
+        self.assertEqual(scenes.editing_scenes.table(cases, {"T/one": "ok"}).split(), ["T", "one", "ok"])
+        self.assertEqual(scenes.editing_scenes.table(cases, {}).split(), ["T", "one", "-"])
+
+    def test_the_answer_of_a_run_over_the_debug_server(self):
+        answer = {"status": "ok", "data": {"value": {"results": [{"name": "a", "step_count": 1, "steps": [{"step_index": 0, "status": "pass"}]}]}}}
+        self.assertEqual(len(scenes.editing_scenes.results(answer)), 1)
+
+
 if __name__ == "__main__":
     os.chdir(ROOT)
     unittest.main()

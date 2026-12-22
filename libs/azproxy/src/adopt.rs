@@ -32,7 +32,10 @@
 use std::fs;
 use std::path::Path;
 
-use azdrive_cli::tools::exit::{self, Failure};
+use azdrive_cli::tools::{
+    exit::{self, Failure},
+    perm,
+};
 use azlin_sdt::{
     sdtfile::{self, OpenOptions, SdtFile},
     sitemeta::Kind as SiteKind,
@@ -42,6 +45,10 @@ use azlin_sdt::{
 
 use crate::{
     approval::{self, Approval},
+    deploykey::{
+        self,
+        ticket::{Do, Signed},
+    },
     limits::Limits,
     plan::{Mode, Plan},
     site::{decode, index_memory, Live, Site, ETAG_BYTES},
@@ -75,6 +82,9 @@ pub struct Adopter<'a> {
     pub stage: bool,
     /// The time now, in seconds since 1970: the signed end of a file is held against it.
     pub now: u64,
+    /// The checked ticket of a file that a deploy key signed ([`crate::deploykey`]). Its key stands in for the publisher of the site and never
+    /// becomes that one, and only a ticket for live makes the version live.
+    pub key: Option<&'a Signed>,
 }
 
 fn io_failure(error: &SdtError) -> Failure {
@@ -193,7 +203,9 @@ impl Adopter<'_> {
         // another computer.
         let approval = self.approval()?;
         let approved = approval.as_ref().is_some_and(|approval| approval.waits_for(&file.build_id));
-        let named = approved || self.named(&file.build_id, approval.is_some())?;
+        // A version of a deploy key that is not to be live may have any number: a preview of a branch that is behind.
+        let beside = self.key.is_some_and(|signed| signed.ticket.what != Do::Live);
+        let named = beside || approved || self.named(&file.build_id, approval.is_some())?;
         let same = live.is_some_and(|live| generated.version == live.version && file.build_id == live.root);
         if let Some(end) = generated.valid_until.filter(|end| self.now >= *end && !same) {
             return self.refuse(seen, format!("the file was valid until {} and that is over: the owner signs it again, with a later end (sdt-expired)", crate::http::http_date(end))).map(Some);
@@ -233,8 +245,12 @@ impl Adopter<'_> {
         Ok(if strict { plan.rolls(build) } else { plan.names(build) })
     }
 
-    /// The approval of this site, when an admin approves its versions ([`crate::approval`]).
+    /// The approval of this site, when an admin approves its versions ([`crate::approval`]). A deploy key has rules of its own, which the owner
+    /// signed too ([`crate::deploykey::take`]).
     fn approval(&self) -> Result<Option<Approval>, Failure> {
+        if self.key.is_some() {
+            return Ok(None);
+        }
         match self.store.site_name() {
             Some(host) => approval::load(&Store::new(self.store.proxy_root()), &host),
             None => Ok(None),
@@ -243,6 +259,9 @@ impl Adopter<'_> {
 
     /// Whether the approval of this site lets `file` on it; the inner error is the sentence that says why not.
     fn approved(&self, proxy: &Store, file: &SdtFile, source: &FileSource) -> Result<Result<(), String>, Failure> {
+        if let Some(signed) = self.key {
+            return deploykey::take::admits(self.store, file, source, signed, &self.limits.sdt, self.now);
+        }
         let (Some(approval), Some(host)) = (self.approval()?, self.store.site_name()) else { return Ok(Ok(())) };
         let named = self.named(&file.build_id, true)?;
         approval.admits(proxy, &host, file, source, named)
@@ -274,7 +293,7 @@ impl Adopter<'_> {
         let approval = self.approval()?;
         let saved = load_publisher(self.store)?;
         // The owner's approval names the publisher; else the place file does, else the first version did.
-        let pinned = approval.as_ref().map(|approval| approval.build.publisher).or(self.publisher).or(saved);
+        let pinned = self.key.map(|signed| signed.key).or(approval.as_ref().map(|approval| approval.build.publisher)).or(self.publisher).or(saved);
         let options = OpenOptions { limits: self.limits.sdt.clone(), program_version: env!("CARGO_PKG_VERSION").to_string(), publisher: pinned };
         let file = match sdtfile::open(&source, &options) {
             Ok(file) => file,
@@ -283,6 +302,10 @@ impl Adopter<'_> {
         let Some(generated) = file.meta.generated.clone() else {
             return self.refuse(seen, "the file has no tables of azproxy package (sdt-toml-missing)".to_string());
         };
+        // Before anything else is said of the file: a ticket for one build never lets another one pass, also not the live one.
+        if let Some(signed) = self.key.filter(|signed| file.sig.publisher != signed.key || file.build_id != signed.ticket.build || generated.version != signed.ticket.version) {
+            return self.refuse(seen, format!("the file is not the one that the ticket names: version {} (deploy-other-file)", signed.ticket.version));
+        }
         if file.meta.site.kind == SiteKind::Wasix {
             if let Some(sentence) = self.foreign_host(&file.meta.site.hosts, &file.sig.publisher)? {
                 return self.refuse(seen, sentence);
@@ -342,6 +365,10 @@ impl Adopter<'_> {
             }
             Err(failure) => return Err(failure),
         }
+        if let Some(signed) = self.key {
+            // In the folder before it is a version: whose it is is known from its first moment.
+            perm::write_file(&partial.join(deploykey::take::KEY_FILE), deploykey::take::mark(signed).as_bytes(), 0o600, true)?;
+        }
         let lock = lock_adoption(self.store)?;
         let live = self.live_now()?;
         if let Some(done) = self.compare(&file, live.as_ref(), seen)? {
@@ -358,11 +385,17 @@ impl Adopter<'_> {
             let _ = fs::remove_dir_all(&partial);
             return self.refuse(seen, why);
         }
+        if self.key.is_none() {
+            deploykey::take::make_room(self.store, generated.version, &file.build_id)?;
+        }
         let site = put_in_place(&partial, &target, &self.limits, body_budget)?;
+        if let Some(signed) = self.key {
+            deploykey::take::add_mark(&target, signed, signed.ticket.what)?;
+        }
         // The signed file stays beside its version: a peer of the network that was off asks for it (`crate::catchup`) and checks it as
         // a push is checked.
         crate::catchup::keep_signed(part, &target);
-        if pinned.is_none() || (approval.is_some() && saved != Some(file.sig.publisher)) {
+        if self.key.is_none() && (pinned.is_none() || (approval.is_some() && saved != Some(file.sig.publisher))) {
             save_publisher(self.store, &file.sig.publisher)?;
         }
         if self.stage {
@@ -371,9 +404,17 @@ impl Adopter<'_> {
                 Ok(())
             })?;
         }
-        let staged = Plan::load(self.store)?.mode == Mode::Staged;
+        // The mode is for the files of the owner. What a key brings is live, or it is beside what is live.
+        let staged = match self.key {
+            Some(signed) => signed.ticket.what != Do::Live,
+            None => Plan::load(self.store)?.mode == Mode::Staged,
+        };
         if !staged {
-            self.store.set_current(&name)?;
+            if self.key.is_some() {
+                deploykey::take::put_live(self.store, &name)?;
+            } else {
+                self.store.set_current(&name)?;
+            }
             // The floor moves with a version that went live; a version that the owner named by a record, older than the floor, takes it back.
             let exact = self.named(&file.build_id, approval.is_some())? || approval.as_ref().is_some_and(|approval| approval.waits_for(&file.build_id));
             self.store.note_floor(generated.version, exact)?;
@@ -385,8 +426,11 @@ impl Adopter<'_> {
         self.remember(seen)?;
         self.store.prune(self.limits.versions_kept, &name);
         drop(lock);
-        let (who, number) = (crate::changes::publisher(&file.sig.publisher), generated.version.to_string());
-        let kind = if staged { crate::changes::what::WAITING } else { crate::changes::what::VERSION };
+        let who = self.key.map_or_else(|| crate::changes::publisher(&file.sig.publisher), |signed| deploykey::take::who_signed(self.store, signed, self.now));
+        let number = generated.version.to_string();
+        let kind = if self.key.is_some_and(|signed| signed.ticket.what == Do::Preview) {
+            crate::changes::what::KEY_PREVIEW
+        } else if staged { crate::changes::what::WAITING } else { crate::changes::what::VERSION };
         let digest: String = azlin_sdt::text::hex(&file.build_id).chars().take(12).collect();
         crate::changes::note_or_say(self.store.proxy_root(), self.now, &crate::changes::Change { who: &who, what: kind, site: host.as_deref().unwrap_or(""), name: &number, more: &digest });
         Ok(if staged { Outcome::Staged(site) } else { Outcome::Switched(site) })

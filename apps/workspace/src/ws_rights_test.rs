@@ -1,0 +1,272 @@
+use azul::{dom::Dom, prelude::RefAny, str::String as AzString};
+use azul_storage::testing::TempDir;
+use azworkspace_core::{
+    account::{self, Account, SignedInFile},
+    admin_model::{self, Role, Workspace},
+    key_store::MemoryKeyStore,
+    limits::Limits,
+};
+
+use super::*;
+use crate::{
+    ws::Services,
+    ws_actions::{reduce, Effect},
+    ws_groups::{GroupSheet, PeopleAct},
+    ws_login::{Answer, Doing, LoginAct},
+};
+
+/// A workspace with an owner and a member, each with the account that is given.
+fn team(owner: Option<&str>, member: Option<&str>) -> Workspace {
+    let limits = Limits::default();
+    let mut workspace = Workspace::default();
+    workspace.add_domain("example.org", &limits).unwrap();
+    for (name, role, account) in [("anna", Role::Owner, owner), ("ben", Role::Member, member)] {
+        workspace.add_person(name, name, "example.org", role, &limits).unwrap();
+        workspace.people.last_mut().unwrap().account = account.map(str::to_string);
+    }
+    workspace
+}
+
+/// The start of the program on the folder of a computer: the file of the workspace is read, and the sign-in of an earlier start is remembered, as
+/// in `ws::Ws::open`. No key store is asked, no network is there.
+fn start(dir: &TempDir) -> Ws {
+    Ws::open(dir.path().to_path_buf(), Services::real())
+}
+
+/// An account that was made now, and its sign-in.
+fn made_now() -> (Account, SignedInFile) {
+    account::create_with_session_now(&MemoryKeyStore::default(), azul_appkit::update::unix_now(), account::SESSION_MAX_SECONDS).unwrap()
+}
+
+/// An account of the computer with the folder `dir`, signed in there; the id of its key.
+fn account_on(dir: &TempDir) -> String {
+    let (made, session) = made_now();
+    account::save_file(dir.path(), &made.file, &Limits::default()).unwrap();
+    account::save_session(dir.path(), &session, &Limits::default()).unwrap();
+    made.key_id
+}
+
+fn save(dir: &TempDir, workspace: &Workspace) {
+    admin_model::save(dir.path(), workspace, &Limits::default()).unwrap();
+}
+
+fn key_of(words: Option<Words>) -> Option<String> {
+    words.map(|words| words.key)
+}
+
+/// The actions that somebody without the right tries, and the words of each refusal.
+fn tries() -> Vec<(Act, &'static str)> {
+    vec![
+        (Act::AddPerson, GROUPS),
+        (Act::MakeMailbox("ben@example.org".to_string()), GROUPS),
+        (Act::Password(crate::ws_password::PasswordAct::Ask("anna@example.org".to_string())), GROUPS),
+        (Act::Access(AccessAct::Remove("anna@example.org".to_string())), GROUPS),
+        (Act::AddDomain, ANY),
+        (Act::AddServerSheet, ANY),
+        (Act::RemoveServer("server-1".to_string()), ANY),
+        (Act::Sure(Box::new(Act::RemoveServer("server-1".to_string()))), ANY),
+        (Act::Vm(VmAct::AskEnd(1)), "azworkspace-vmp-end-not-allowed"),
+        (Act::Pages(PagesAct::RemovePage("page-1".to_string())), PAGES),
+        (Act::Deploy(DeployAct::Deploy), PAGES),
+        (Act::Databases(DatabasesAct::RotateSecret), DATABASES),
+        (Act::Runners(RunnersAct::SaveSecret), RUNNERS),
+        (Act::Secrets(SecretsAct::Save), KEPT),
+        (Act::Networks(NetworksAct::Create(azworkspace_core::networks::NetworkKind::Pages)), NETWORKS),
+        (Act::Vm(VmAct::Paste), "azworkspace-vmp-not-allowed"),
+        (Act::Vm(VmAct::Provider(ProviderId::BuyVm)), "azworkspace-vmp-not-allowed"),
+        (Act::Mesh(MeshAct::Notify(true)), RUNNERS),
+        (Act::Deploy(DeployAct::Memory), PAGES),
+        (Act::Next, ANY),
+    ]
+}
+
+#[test]
+fn the_program_of_a_member_refuses_what_a_member_may_not() {
+    let dir = TempDir::new("rights-member");
+    let ben = account_on(&dir);
+    save(&dir, &team(Some("anna-key"), Some(&ben)));
+    let mut ws = start(&dir);
+    assert_eq!((ws.actor(), ws.actor_role()), ("ben@example.org".to_string(), Some(Role::Member)));
+    assert!(!ws.is_stranger());
+    let before = ws.workspace.clone();
+    for (act, words) in tries() {
+        assert_eq!(key_of(refused(&ws, &act)).as_deref(), Some(words), "{act:?}");
+        let effects = reduce(&mut ws, act.clone());
+        assert!(effects.is_empty(), "{act:?} does nothing");
+        assert_eq!(key_of(ws.notice.take()).as_deref(), Some(words), "{act:?}");
+    }
+    assert_eq!(ws.workspace, before);
+    // he may look, and what his group allows is asked further on
+    for act in [Act::Open(crate::ws_nav::Section::People), Act::CheckNow, Act::People(PeopleAct::Refresh)] {
+        assert_eq!(refused(&ws, &act), None, "{act:?}");
+    }
+    reduce(&mut ws, Act::People(PeopleAct::DeleteGroup("group-1".to_string())));
+    assert_eq!(ws.workspace, before);
+}
+
+#[test]
+fn an_account_that_the_workspace_does_not_know_sees_its_code_and_nothing_else() {
+    let dir = TempDir::new("rights-stranger");
+    let carla = account_on(&dir);
+    save(&dir, &team(Some("anna-key"), Some("ben-key")));
+    let mut ws = start(&dir);
+    assert!(ws.is_stranger() && ws.actor_role().is_none());
+    assert!(crate::ws_actions::nobody_acts(&ws), "no timer works for a stranger");
+    assert_eq!(ws.stranger_words().args, [("code".to_string(), account::short_id(&carla))]);
+    for act in [Act::Open(crate::ws_nav::Section::People), Act::CheckNow, Act::AddPerson, Act::People(PeopleAct::Sheet(GroupSheet::Person { address: "anna@example.org".to_string() }))] {
+        assert!(reduce(&mut ws, act.clone()).is_empty(), "{act:?}");
+        assert_eq!(key_of(ws.notice.take()).as_deref(), Some("azworkspace-who-unknown"), "{act:?}");
+    }
+    assert_eq!(refused(&ws, &Act::CopyText(carla)), None);
+}
+
+/// A copy of the owner's folder without his key: an account that is made there stays a stranger, also after a restart.
+#[test]
+fn a_new_account_in_a_copy_of_the_folder_stays_a_stranger() {
+    let copy = TempDir::new("rights-copy");
+    save(&copy, &team(Some("anna-key"), None));
+    let mut ws = start(&copy);
+    assert!(ws.login.shown() && ws.actor().is_empty() && ws.actor_role().is_none(), "nobody is signed in");
+    reduce(&mut ws, Act::Login(LoginAct::Create));
+    let (made, session) = made_now();
+    account::save_file(copy.path(), &made.file, &Limits::default()).unwrap();
+    account::save_session(copy.path(), &session, &Limits::default()).unwrap();
+    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, result: Ok((made, session.expires_at)) });
+    assert!(ws.is_stranger());
+    let ws = start(&copy);
+    assert!(ws.is_stranger(), "after a restart too");
+    assert_eq!(ws.workspace.people[0].account.as_deref(), Some("anna-key"));
+}
+
+/// The file was saved by a newer version, or cannot be read: whoever is signed in looks, and a change is refused with what is wrong with the file.
+#[test]
+fn a_file_that_cannot_be_read_is_said_and_nothing_is_changed() {
+    let dir = TempDir::new("rights-unread");
+    account_on(&dir);
+    save(&dir, &team(None, None));
+    let path = admin_model::path_in(dir.path());
+    let mut file: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    file["format"] = serde_json::json!(60_000);
+    std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+    let mut ws = start(&dir);
+    assert!(!ws.is_stranger() && ws.actor_role().is_none() && ws.unreadable.is_some());
+    assert_eq!(refused(&ws, &Act::Open(crate::ws_nav::Section::Servers)), None);
+    assert!(reduce(&mut ws, Act::AddServerSheet).is_empty());
+    assert_eq!(ws.notice, ws.unreadable);
+}
+
+/// The Overview opens the page of a line for everybody; a line that repairs a server needs the right.
+#[test]
+fn a_member_opens_the_lines_of_the_overview_and_repairs_nothing() {
+    let dir = TempDir::new("rights-lines");
+    let ben = account_on(&dir);
+    save(&dir, &team(Some("anna-key"), Some(&ben)));
+    let ws = start(&dir);
+    assert_eq!(refused(&ws, &Act::Fix("people".to_string())), None);
+    let mut sample = Ws::with(dir.path().to_path_buf(), admin_model::sample(), Limits::default(), Services::sample(), None);
+    let repairs: Vec<String> = sample.lines().into_iter().map(|line| line.id).filter(|id| crate::ws_actions::repairs(&sample, id)).collect();
+    sample.groups_ui.actor = sample.workspace.people.iter().find(|person| person.role == Role::Member).map(admin_model::Person::address);
+    assert!(sample.groups_ui.actor.is_some());
+    for line in sample.lines() {
+        assert_eq!(refused(&sample, &Act::Fix(line.id.clone())).is_some(), repairs.contains(&line.id), "{}", line.id);
+    }
+}
+
+#[test]
+fn the_file_of_an_earlier_version_belongs_to_the_account_of_its_computer() {
+    let dir = TempDir::new("rights-old");
+    let anna = account_on(&dir);
+    save(&dir, &team(None, None));
+    let ws = start(&dir);
+    assert_eq!((ws.actor(), ws.actor_role()), ("anna@example.org".to_string(), Some(Role::Owner)));
+    assert_eq!(ws.workspace.people[0].account.as_deref(), Some(anna.as_str()));
+    let saved = admin_model::load(dir.path(), &Limits::default()).unwrap().workspace;
+    assert_eq!(saved.people[0].account.as_deref(), Some(anna.as_str()), "the file names the account from the first start on");
+    // with two owners nobody can say which one sits here: the account keeps the right and has no name
+    let mut two = team(None, None);
+    two.set_role("ben@example.org", Role::Owner).unwrap();
+    save(&dir, &two);
+    let ws = start(&dir);
+    assert_eq!((ws.actor(), ws.actor_role()), (format!("account:{anna}"), Some(Role::Owner)));
+}
+
+/// Whoever has just made a workspace is its owner, also before there is anybody in it, and the first person he adds is himself.
+#[test]
+fn whoever_makes_a_workspace_is_its_owner() {
+    let dir = TempDir::new("rights-new");
+    let mut ws = start(&dir);
+    reduce(&mut ws, Act::Login(LoginAct::Create));
+    let (made, session) = made_now();
+    let anna = made.key_id.clone();
+    crate::ws_host_login::apply(&mut ws, Answer { doing: Doing::Create, result: Ok((made, session.expires_at)) });
+    assert_eq!((ws.actor_role(), ws.workspace.maker.as_deref()), (Some(Role::Owner), Some(anna.as_str())));
+    ws.workspace.add_domain("example.org", &Limits::default()).unwrap();
+    for name in ["anna", "ben"] {
+        ws.drafts.person_local = name.to_string();
+        let effects = reduce(&mut ws, Act::AddPerson);
+        assert!(effects.iter().any(|effect| matches!(effect, Effect::Save)), "{name}");
+    }
+    assert_eq!(ws.workspace.maker, None);
+    assert_eq!(ws.workspace.people.iter().map(|person| (person.local_part.as_str(), person.role, person.account.clone())).collect::<Vec<_>>(), [("anna", Role::Owner, Some(anna)), ("ben", Role::Member, None)]);
+    assert_eq!(ws.actor(), "anna@example.org");
+}
+
+/// The node with the id `id` in `dom`.
+fn find<'a>(dom: &'a Dom, id: &str) -> Option<&'a Dom> {
+    if dom.root.has_id(AzString::from(id)) {
+        return Some(dom);
+    }
+    dom.children.as_slice().iter().find_map(|child| find(child, id))
+}
+
+/// Whether the button with this id is there and cannot be pressed (`BUTTON_DISABLED_CLASS` of the engine).
+fn is_off(dom: &Dom, id: &str) -> bool {
+    find(dom, id).unwrap_or_else(|| panic!("no button {id}")).root.has_class(AzString::from("__azul-native-button-disabled"))
+}
+
+/// The whole program on the folder of a member: its pages have the buttons, and they are off. On the folder of the owner they are on.
+#[test]
+fn the_pages_of_a_member_have_their_buttons_off() {
+    let _english = crate::l10n::in_english();
+    for member in [true, false] {
+        let dir = TempDir::new("rights-pages");
+        let account = account_on(&dir);
+        save(&dir, &if member { team(Some("anna-key"), Some(&account)) } else { team(Some(&account), Some("ben-key")) });
+        let mut manager = crate::Manager::for_test(dir.path().join("config.json"), azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates);
+        manager.ws = start(&dir);
+        crate::begin(&mut manager, Some("workspace"), false);
+        assert_eq!(crate::shows(&manager), crate::Shows::Frame);
+        let mut app = RefAny::new(manager);
+        let shared = app.clone();
+        let window = app.downcast_ref::<crate::Manager>().unwrap();
+        let pages = [
+            (crate::ws_mail::page(&window, &shared, &[]), "workspace-person-add"),
+            (crate::ws_servers::page(&window, &shared, &[]), "workspace-server-add"),
+            (crate::ws_domains::page(&window, &shared, &[]), "workspace-domain-add"),
+        ];
+        for (page, id) in &pages {
+            assert_eq!(is_off(page, id), member, "{id}");
+        }
+        assert!(find(&pages[0].0, "workspace-person-not-open-yet").is_some());
+    }
+}
+
+/// Somebody whom the workspace does not know: the window is the page with his code, whatever section was open.
+#[test]
+fn the_window_of_a_stranger_is_the_page_with_his_code() {
+    let _english = crate::l10n::in_english();
+    let dir = TempDir::new("rights-window");
+    account_on(&dir);
+    save(&dir, &team(Some("anna-key"), Some("ben-key")));
+    let mut manager = crate::Manager::for_test(dir.path().join("config.json"), azul_appkit::azlin_config::AzlinConfig::parse("{}").0.updates);
+    manager.ws = start(&dir);
+    crate::begin(&mut manager, Some("workspace"), false);
+    assert_eq!(crate::shows(&manager), crate::Shows::Login);
+    let mut app = RefAny::new(manager);
+    let shared = app.clone();
+    let window = app.downcast_ref::<crate::Manager>().unwrap();
+    let screen = crate::ws_login_ui::screen(&window.ws, &shared);
+    assert!(find(&screen, "workspace-login-unknown").is_some() && find(&screen, "workspace-login-log-in").is_none());
+    assert!(!is_off(&screen, "workspace-login-copy-code") && !is_off(&screen, "workspace-login-sign-out"));
+    assert!(find(&screen, "workspace-login-restore").is_some());
+}

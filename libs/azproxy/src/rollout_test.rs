@@ -215,7 +215,7 @@ fn previews_picture(host: &str, grants: &[(&str, &Arc<Site>, u64)]) -> Picture {
     Picture {
         complete: true,
         host: host.to_string(),
-        previews: grants.iter().map(|(token, site, until)| Preview { token: plan::token_hash(host, token), until: *until, site: Arc::clone(site) }).collect(),
+        previews: grants.iter().map(|(token, site, until)| Preview { token: plan::token_hash(host, token), until: *until, site: Arc::clone(site), of_key: false }).collect(),
         ..Picture::default()
     }
 }
@@ -282,7 +282,7 @@ fn a_preview_cookie_wins_over_the_share_and_a_visitor_with_none_follows_the_shar
     shared.set_arc(Arc::clone(&old));
     let mut picture = split_picture(&new, &old, 50);
     picture.host = "a.test".to_string();
-    picture.previews = vec![Preview { token: plan::token_hash("a.test", "tok1"), until: NOW + 600, site: Arc::clone(&old) }];
+    picture.previews = vec![Preview { token: plan::token_hash("a.test", "tok1"), until: NOW + 600, site: Arc::clone(&old), of_key: false }];
     shared.set_picture(picture);
     let tag = tag_of(&new);
     // The bucket 0 is the new version at 50%, and the grant pins this browser to the old one, with no bucket cookie set.

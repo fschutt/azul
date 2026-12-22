@@ -151,7 +151,7 @@ homepage: https://azul.rs
 
 crystal: \">= 1.10.0\"
 
-license: MPL-2.0 OR MIT OR Apache-2.0
+license: MIT
 
 libraries:
   libazul: \"{version}\"

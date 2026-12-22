@@ -1,0 +1,17 @@
+# row: X-DELTA-W1S17A-3
+# why: `VerifiedRestore::apply` re-anchors every listed chain, also one whose pinned signed head is of the restore epoch of the record already: a restore record that arrives late takes the chain back behind the progress the device already made on the restored timeline, and `Reanchored::kept` stays empty (5.13, 2.17, 6.10 V3)
+# killers: azlin-chain:restore_epoch_tests::a_late_record_cannot_reanchor_behind_a_newer_head_lib
+# replay: python3 iso/scripts/mutants.py --workdir . --patch scripts/mutants/X-DELTA-W1S17A-3-late.patch   (from the root of the repository)
+# mutant: late_record_check_off
+# guard: a chain whose pinned signed head is of the record's restore epoch or a later one is KEPT (listed in `Reanchored::kept`, its pin untouched) and the floor is raised anyway; the committed guard is `chain_restore_late_record_check_off`. The killer applies a record that arrives after such a head: that chain must be kept, the other one moved.
+--- a/libs/chain/src/restore.rs
++++ b/libs/chain/src/restore.rs
+@@ -360,7 +360,7 @@
+             // restored timeline: a record that arrives late does not take it back behind that
+             // progress. A head of an older epoch is of the lost timeline, whatever its stamp says.
+             if let Some(signed) = pin.signed_head(&head.chain) {
+-                if signed.epoch >= self.epoch && !mutant!("chain_restore_late_record_check_off") {
++                if signed.epoch >= self.epoch && false {
+                     kept.push(Kept {
+                         chain: head.chain,
+                         pinned: signed.head,

@@ -1,19 +1,13 @@
-# Azul — Common Lisp (SBCL)
+# Azul from Common Lisp
 
-⊘ **macOS NSApp threading conflict.** Codegen is correct (commit
-`744f1e90c` fixed the tagged-union tag width); `hello-world.lisp`
-runs through the host-invoker smoke layer but `App.Run` can't
-co-host with SBCL's runtime ownership of `NSApplication` on the
-main thread.
+`hello-world.lisp` is the counter example, `azul-example.asd` its ASDF system. It runs with SBCL and Quicklisp on Linux.
 
-## Status
+```sh
+# azul.lisp, azul.asd and libazul.so of the release next to these files
+LD_LIBRARY_PATH=. sbcl --dynamic-space-size 8192 --non-interactive \
+  --eval '(push (truename ".") asdf:*central-registry*)' \
+  --eval '(ql:quickload :azul-example)' --eval '(azul-hello:run-app)'
+```
 
-- Smoke test (refany round-trip) verified.
-- Full GUI blocked on libazul-side NSApp-aware event loop (the
-  same Phase C item that blocks Pascal and macOS PowerShell).
-
-## Files
-
-- `hello-world.lisp` — smoke test.
-- `azul.lisp` — generated CFFI bindings.
-- `libazul.dylib` — prebuilt native library.
+The binding is one large file, which is why SBCL gets 8 GB for the first start. CFFI needs `pkg-config` and the headers of libffi (`libffi-dev`).
+On macOS the window does not open yet: SBCL holds the main thread that AppKit asks for.

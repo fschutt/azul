@@ -58,6 +58,8 @@ pub struct Binding {
 /// The same folder written two ways is one folder: the real path when there is one, else the absolute one.
 #[must_use]
 pub fn normal(folder: &Path) -> PathBuf {
+    // The parent of a bare file name is the empty path, and that is the folder one is in.
+    let folder = if folder.as_os_str().is_empty() { Path::new(".") } else { folder };
     std::fs::canonicalize(folder).or_else(|_| std::path::absolute(folder)).unwrap_or_else(|_| folder.to_path_buf())
 }
 

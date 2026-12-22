@@ -98,7 +98,7 @@ pub(crate) fn words(fresh: &[IndexEntry], address: &str, hide_content: bool) -> 
     };
     let sender = |entry: &IndexEntry| {
         if entry.from.trim().is_empty() {
-            t("azmail-no-sender")
+            t("azmail-unclear-sender")
         } else {
             cut(&ui_main::display_name(&entry.from))
         }

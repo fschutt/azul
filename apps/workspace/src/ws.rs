@@ -630,6 +630,15 @@ pub(crate) struct Releases {
 
 /// The file of the last answer about the newest version, in the workspace folder.
 pub(crate) const RELEASES_FILE: &str = "releases.json";
+/// Without a sign-in somebody acts all the same: a workspace that has no administrator is one that the sample account has just made.
+pub(crate) fn sample_maker(workspace: &mut Workspace) {
+    if !workspace.people.iter().any(|person| person.role >= azworkspace_core::admin_model::Role::Admin) {
+        workspace.claim(SAMPLE_ACCOUNT);
+    }
+}
+
+/// The account of the samples and the pictures, which have no sign-in. No key has this id.
+pub(crate) const SAMPLE_ACCOUNT: &str = "sample";
 
 /// The longest the file of the last answer is read, in bytes.
 const RELEASES_FILE_MAX: u64 = 64 * 1024;
@@ -788,6 +797,8 @@ pub(crate) struct Ws {
     pub(crate) outbox: Vec<crate::ws_notify::Outgoing>,
     /// The login screen: before the workspace in a real run, signed in from the start in a sample run.
     pub(crate) login: crate::ws_login::LoginUi,
+    /// The action that waits until the key of a remembered sign-in is proven ([`crate::ws_rights::asks_key`]).
+    pub(crate) proving: Option<Box<crate::ws_actions::Act>>,
     /// The picture of the art panel of the login screen, decoded the first time the screen is laid out.
     pub(crate) login_art: Option<azul::image::ImageRef>,
     /// The picture was decoded once (or could not be): it is not tried again.
@@ -857,6 +868,7 @@ impl Ws {
         self.drafts = Drafts::default();
         self.field = Field::None;
         self.pending_key = None;
+        self.proving = None;
         self.connect_ui.forget();
         self.databases_ui.clear_secret();
         self.deploy_ui.forget_links();
@@ -888,7 +900,7 @@ impl Ws {
             let now = i64::try_from(azul_appkit::update::unix_now()).unwrap_or(i64::MAX);
             services.approved = Arc::new(Approved::default().with_list(crate::ws_mail_release::load(&dir, now)));
         }
-        let mut ws = Ws::with(dir, workspace, limits, services, unreadable);
+        let mut ws = Ws::on(dir, workspace, limits, services, unreadable);
         ws.releases = releases;
         // the history is kept in the folder of the workspace, but only by a run that looks at the real world
         if real && ws.unreadable.is_none() {
@@ -901,13 +913,27 @@ impl Ws {
         // keyring is reached after a press of the screen.
         if real {
             ws.login = crate::ws_login::LoginUi::at_start(&ws.dir, azul_appkit::form::touch_platform());
+            // An earlier start signed in: a file of an earlier version names its account from now on.
+            if ws.claim() {
+                if let Err(words) = admin_model::save(&ws.dir, &ws.workspace, &ws.limits) {
+                    ws.notice = Some(words);
+                }
+            }
         }
         ws
     }
 
     /// A window on `workspace`: always opens on the Overview inside the main frame; unfinished
     /// onboarding is started or continued from the Overview's setup card rather than auto-launching.
-    pub(crate) fn with(dir: PathBuf, workspace: Workspace, limits: Limits, services: Services, unreadable: Option<Words>) -> Ws {
+    ///
+    /// It has no sign-in: the samples, the pictures and the tests. One without an administrator is one that was just made. A run for users is
+    /// made by [`Ws::open`], which asks for the sign-in.
+    pub(crate) fn with(dir: PathBuf, mut workspace: Workspace, limits: Limits, services: Services, unreadable: Option<Words>) -> Ws {
+        sample_maker(&mut workspace);
+        Ws::on(dir, workspace, limits, services, unreadable)
+    }
+
+    fn on(dir: PathBuf, workspace: Workspace, limits: Limits, services: Services, unreadable: Option<Words>) -> Ws {
         let domains = workspace.domains.iter().map(|d| DomainView::new(&d.name)).collect();
         let monitor = crate::ws_monitor::MonitorState::new(&workspace.monitor, services.sample_dns.is_none(), services.http.clone());
         Ws {
@@ -980,6 +1006,7 @@ impl Ws {
             login: crate::ws_login::LoginUi::default(),
             login_art: None,
             login_art_tried: false,
+            proving: None,
         }
     }
 

@@ -1,4 +1,4 @@
-# Replay of run 48315972528. Made by apps/azci/analysis/replay_inputs.py.
+# Replay of run 48315972528. Made from its job list.
 # The limits, and the jobs of other runs of the account as spans in which they hold slots.
 [[node]]
 name = "gh-linux"

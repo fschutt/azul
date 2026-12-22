@@ -1,5 +1,5 @@
-# The jobs that ran in run 48315972528, with their seconds in that run. Made by
-# apps/azci/analysis/costs_from_runs.py --replay. The planner drops every other job.
+# The jobs that ran in run 48315972528, with their seconds in that run.
+# The planner drops every other job.
 [meta]
 runs = [48315972528]
 replay = true

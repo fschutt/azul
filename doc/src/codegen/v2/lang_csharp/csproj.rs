@@ -57,6 +57,7 @@ pub fn generate_csproj(version: &str) -> String {
          [ModuleInitializer] in Azul.cs is intentional — it installs the
          DllImportResolver that locates libazul next to the app. -->
     <NoWarn>$(NoWarn);CS1591;CA2255</NoWarn>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
   </PropertyGroup>
 
   <!-- The generated bindings file. -->
@@ -67,6 +68,7 @@ pub fn generate_csproj(version: &str) -> String {
   <!-- Native runtime payloads. .NET 6+ picks the correct one
        automatically based on the host RID at runtime. -->
   <ItemGroup>
+    <None Include="LICENSE" Condition="Exists('LICENSE')" Pack="true" PackagePath="/" />
     <None Include="runtimes/win-x64/native/azul.dll" Condition="Exists('runtimes/win-x64/native/azul.dll')">
       <Pack>true</Pack>
       <PackagePath>runtimes/win-x64/native/</PackagePath>

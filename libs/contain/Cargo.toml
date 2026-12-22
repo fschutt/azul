@@ -1,0 +1,21 @@
+[package]
+name = "azlin-contain"
+version = "0.1.0"
+edition = "2021"
+authors = ["Felix Schuett <felix.schuett@maps4print.com>"]
+license = "MIT"
+description = """
+    Runs a decoder over a stranger's bytes so that a panic in it is an error of that one piece of
+    work and not the end of the program, also in a build with `panic = "abort"` and also on a
+    phone, where no process of its own can be started. std only, no dependencies.
+"""
+publish = false
+
+[lib]
+name = "azlin_contain"
+path = "src/lib.rs"
+
+[features]
+# The storage engine inside libazul: libazul sets a panic hook of its own in App::create, and the one of this crate has to come
+# after it (`window_created`).
+waits-for-window = []

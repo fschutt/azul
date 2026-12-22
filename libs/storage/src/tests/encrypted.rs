@@ -933,7 +933,7 @@ fn data_objects_of(bucket: &MemBucket) -> usize {
         .count()
 }
 
-/// X-DELTA-DRIVEE-6 (the DRIVE-E review's finding 6; the replay of `mutants/X-DELTA-DRIVEE-6.patch`). The gate every Azlin
+/// X-DELTA-DRIVEE-6 (the DRIVE-E review's finding 6; the replay of `scripts/mutants/X-DELTA-DRIVEE-6.patch`). The gate every Azlin
 /// drive goes through sends a conditional write down WITH its condition: the test of the encrypted drive's own row
 /// (`a_conditional_write_holds_only_while_the_file_is_unchanged`), through `AutoEncrypted` over a drive it ADMITS and between
 /// two devices - the second `put_if(Absent)` and a stale `Matches` are `Conflict`, and what the other device saved stays. The

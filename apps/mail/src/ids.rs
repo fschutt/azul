@@ -91,6 +91,8 @@ pub fn crypt_own(index: usize) -> AzString {
 pub fn crypt_contact(index: usize) -> AzString {
     AzString::from(format!("__azmail_crypt_contact_{index}"))
 }
+/// The warning that the open message's header can be read in two ways.
+pub const DOUBT_BAR: AzString = AzString::from_const_str("__azmail_doubt_bar");
 /// What holds for the open message (encrypted, signed by), above its sender line.
 pub const CRYPT_BAR: AzString = AzString::from_const_str("__azmail_crypt_bar");
 /// Who of a message's recipients has no key.

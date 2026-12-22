@@ -489,7 +489,7 @@ fn open_compose_from(
         (Some(given), _, _) => given,
         (None, ComposeKind::Reply | ComposeKind::ReplyAll, Some(view)) => {
             let fields = compose::reply_fields(view, &me, kind == ComposeKind::ReplyAll);
-            let header = compose::quote_header(&header_date(&view.date), &view.from);
+            let header = compose::quote_header(&header_date(&view.date), &crate::ui_preview::sender_line(view));
             (fields, compose::reply_quote(view, &header))
         }
         (None, ComposeKind::Forward, Some(view)) => (

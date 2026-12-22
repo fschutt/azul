@@ -3,7 +3,7 @@
 //! is seen.
 //!
 //! In it: a version that goes live or waits, the share of the visitors that gets it and its way back, the approval of an admin, who may visit
-//! a site (the mode of its sign-in), the server that runs its app, its mode, its previews, what its browsers are told, a site that is taken away, the settings of the server,
+//! a site (the mode of its sign-in), its deploy keys by their names, the server that runs its app, its mode, its previews, what its browsers are told, a site that is taken away, the settings of the server,
 //! the database of a site and its approved statements, and a secret by its name. Never the value of a secret, the text of a statement, a file
 //! of a page, or anything about a visitor.
 //!
@@ -67,6 +67,10 @@ pub mod what {
     pub static RUNS_ON: &str = "runs-on";
     /// The build of a site that an admin approved; `off` for a site that needs no approval any more.
     pub static APPROVAL: &str = "approval";
+    /// A preview that a deploy key made, by the number of the version.
+    pub static KEY_PREVIEW: &str = "key-preview";
+    /// The keys that put versions on a site without a login ([`crate::deploykey`]).
+    pub static DEPLOY_KEYS: &str = "deploy-keys";
     pub static REMOVED: &str = "removed";
     /// The settings of the server, the key of its owner, the list of the servers of its network.
     pub static SETTINGS: &str = "settings";

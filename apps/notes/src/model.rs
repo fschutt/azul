@@ -478,6 +478,12 @@ pub fn notebook_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// Where a page is, on the screen: the notebooks from the outermost, `Work \u{203a} Offsite`.
+#[must_use]
+pub fn place_label(path: &str) -> String {
+    path.replace('/', " \u{203a} ")
+}
+
 /// The path `path` has once the notebook `from` is called `to`: `to` for `from` itself, `to/rest`
 /// for the notebook `from/rest` inside it, and `None` for any other path (`Work2` is not inside `Work`).
 #[must_use]

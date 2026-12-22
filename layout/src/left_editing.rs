@@ -1,0 +1,222 @@
+//! The editing the focus went away from.
+//!
+//! A press on a button takes the focus from the text, and the caret and the selection end with it. A
+//! command of that button (a ribbon's Bold, its bullets) is meant for the text it was pressed for, though:
+//! without a trace of it an editor took the last block it had heard of, and the button changed another
+//! paragraph than the one the caret had stood in; what was selected was not even looked at.
+//!
+//! So the window keeps where the editing was left, as a browser keeps the selection of an editable element
+//! that is not focused. A widget asks for it while no text is edited, and when the focus comes back it is
+//! there again. What is selected is kept only while the focus is somewhere else in the window: after Escape
+//! or a press beside the text nothing is shown as selected, and nothing is.
+//!
+//! It is kept for hosts of blocks (paragraphs, list items; the ones Enter splits). A plain field starts at
+//! the end of its text when it gets the focus.
+
+use alloc::{string::String, vec::Vec};
+
+use azul_core::{
+    dom::{DomId, DomNodeId, NodeId},
+    events::{EventFilter, FocusEventFilter},
+    selection::{CursorAffinity, DocumentPosition, DocumentSelectionSpan, SelectionRange, TextCursor},
+    styled_dom::NodeHierarchyItemId,
+};
+
+use crate::{
+    block_content::{BlockContent, FlatByte},
+    managers::NodeIdMap,
+    text_block::EditHost,
+    window::LayoutWindow,
+};
+
+/// Where the editing stood when the focus went: places in the text, not in its layout, so that they hold
+/// when the page is built again with other runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftEditing {
+    caret: DocumentPosition,
+    spans: Vec<DocumentSelectionSpan>,
+    /// What the whole host read then. When it reads otherwise (another document is shown in the same place),
+    /// the places mean nothing any more. The caret's block alone does not tell: two empty lines are equal.
+    reads: u64,
+}
+
+impl LeftEditing {
+    /// The same places in the next build of `dom`; `None` when the caret's block is gone.
+    pub(crate) fn remapped(mut self, dom: DomId, map: &NodeIdMap) -> Option<Self> {
+        let move_to = |node: &mut DomNodeId| -> bool {
+            if node.dom != dom {
+                return true;
+            }
+            let next = node.node.into_crate_internal().and_then(|id| map.resolve(id));
+            node.node = NodeHierarchyItemId::from_crate_internal(next);
+            next.is_some()
+        };
+        if !move_to(&mut self.caret.node) {
+            return None;
+        }
+        self.spans.retain_mut(|span| move_to(&mut span.node));
+        Some(self)
+    }
+}
+
+/// The caret at `byte` of `content`. At the seam of two runs it is the end of the one on the left, whose
+/// style typing goes on in.
+pub(crate) fn caret_at_byte(content: &BlockContent, byte: usize) -> Option<TextCursor> {
+    let caret = content.caret_at(FlatByte(byte))?;
+    if caret.cluster_id.start_byte_in_run != 0 || caret.affinity != CursorAffinity::Leading || byte == 0 {
+        return Some(caret);
+    }
+    let left = content.caret_at(FlatByte(byte - 1)).filter(|left| {
+        left.affinity == CursorAffinity::Leading && left.cluster_id.source_run + 1 == caret.cluster_id.source_run
+    });
+    Some(left.map_or(caret, |left| TextCursor { affinity: CursorAffinity::Trailing, ..left }))
+}
+
+/// From the byte `anchor` of `content` to the caret at `caret`. The runs may be others than when the bytes
+/// were counted (a word made bold is a run of its own), so each end lies at the text that is selected.
+pub(crate) fn range_of_bytes(content: &BlockContent, anchor: usize, caret: usize) -> Option<SelectionRange> {
+    let end_of_text = |byte| caret_at_byte(content, byte);
+    let start_of_text = |byte| content.caret_at(FlatByte(byte));
+    let (start, end) = match anchor.cmp(&caret) {
+        core::cmp::Ordering::Equal => (end_of_text(caret)?, end_of_text(caret)?),
+        core::cmp::Ordering::Less => (start_of_text(anchor)?, end_of_text(caret)?),
+        core::cmp::Ordering::Greater => (end_of_text(anchor)?, start_of_text(caret)?),
+    };
+    Some(SelectionRange { start, end })
+}
+
+impl LayoutWindow {
+    fn text_of_element(&self, node: DomNodeId) -> Option<String> {
+        let id = node.node.into_crate_internal()?;
+        Some(self.extract_text_from_inline_content(&self.get_text_before_textinput(node.dom, id)))
+    }
+
+    /// Whether `host` is one of blocks: its app applies the edits that split and join them. A field has text
+    /// alone.
+    fn is_host_of_blocks(&self, host: EditHost) -> bool {
+        self.layout_results.get(&host.dom()).is_some_and(|lr| {
+            lr.styled_dom.node_data.as_container().get(host.node()).is_some_and(|node| {
+                let edits = EventFilter::Focus(FocusEventFilter::DocumentEdit);
+                node.get_callbacks().as_ref().iter().any(|callback| callback.event == edits)
+            })
+        })
+    }
+
+    /// The text of the host of blocks `node` is in, as one number; `None` in a plain field and outside of
+    /// every host.
+    fn reading_of_the_host_of_blocks(&self, node: DomNodeId) -> Option<u64> {
+        use core::hash::{Hash, Hasher};
+
+        let host = self.find_contenteditable_host(node).filter(|host| self.is_host_of_blocks(*host))?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for block in self.text_blocks_within(host.dom_node()) {
+            block.element_dom_node().and_then(|element| self.text_of_element(element)).hash(&mut hasher);
+        }
+        Some(hasher.finish())
+    }
+
+    /// The caret of a text somebody edits. The one a press puts into a text that can only be selected (the
+    /// words on a button) is none.
+    fn editing_caret(&self) -> Option<DocumentPosition> {
+        self.document_caret().filter(|caret| {
+            let node = caret.node.node.into_crate_internal();
+            node.is_some_and(|node| self.is_node_contenteditable_inherited_internal(caret.node.dom, node))
+        })
+    }
+
+    /// The editing ends: where it was is kept ([`crate::left_editing`]). From one button to the next nothing
+    /// changes.
+    pub(crate) fn leave_editing(&mut self) {
+        let Some(caret) = self.editing_caret() else {
+            return;
+        };
+        self.left_editing = self
+            .reading_of_the_host_of_blocks(caret.node)
+            .map(|reads| LeftEditing { caret, spans: self.document_selection_spans(), reads });
+    }
+
+    /// The focus went nowhere (Escape, a press beside the text): the place of the caret stays, what was
+    /// selected does not. Nobody sees it any more, and a command must not change it.
+    pub(crate) fn forget_left_selection(&mut self) {
+        if let Some(left) = self.left_editing.as_mut() {
+            left.spans.clear();
+        }
+    }
+
+    /// What was left, while no text is edited and its host still reads as it did.
+    fn left_editing_now(&self) -> Option<&LeftEditing> {
+        let left = self.left_editing.as_ref()?;
+        (self.editing_caret().is_none() && self.reading_of_the_host_of_blocks(left.caret.node) == Some(left.reads))
+            .then_some(left)
+    }
+
+    /// The focus moved. What is selected where it is now stays (an editor that got it back); a selection
+    /// anywhere else ends as a caret.
+    pub fn collapse_the_selection_beside_the_focus(&mut self) {
+        let Some(block) = self.text_edit_manager.multi_cursor.as_ref().map(|mc| mc.block) else {
+            return;
+        };
+        let focus = self.focus_manager.get_focused_node().and_then(|focus| {
+            focus.node.into_crate_internal().map(|node| (focus.dom, node))
+        });
+        let is_edited_there = focus.is_some_and(|(dom, node)| {
+            dom == block.dom()
+                && self.is_node_contenteditable_inherited_internal(dom, node)
+                && self.node_is_self_or_descendant(dom, block.container(), node)
+        });
+        if is_edited_there {
+            return;
+        }
+        if let Some(mc) = self.text_edit_manager.multi_cursor.as_mut() {
+            if let Some(cursor) = mc.get_primary_cursor() {
+                mc.set_single_cursor(cursor);
+            }
+        }
+    }
+
+    /// The caret as it was when the focus went away from the text, `None` while a text is edited.
+    #[must_use]
+    pub fn left_document_caret(&self) -> Option<DocumentPosition> {
+        self.left_editing_now().map(|left| left.caret)
+    }
+
+    /// The selection as it was when the focus went away from the text, empty while a text is edited.
+    #[must_use]
+    pub fn left_document_selection(&self) -> Vec<DocumentSelectionSpan> {
+        self.left_editing_now().map_or_else(Vec::new, |left| left.spans.clone())
+    }
+
+    /// The focus is in `host` again: the caret, or what was selected in its block, is there again. A
+    /// selection over several blocks comes back as its caret. `false` when nothing was left in `host`.
+    pub(crate) fn resume_left_editing(&mut self, dom: DomId, host: NodeId) -> bool {
+        let Some(left) = self.left_editing_now().cloned() else {
+            return false;
+        };
+        let Some(node) = left
+            .caret
+            .node
+            .node
+            .into_crate_internal()
+            .filter(|node| left.caret.node.dom == dom && self.node_is_self_or_descendant(dom, *node, host))
+        else {
+            return false;
+        };
+        let Some(block) = self.text_block_of(left.caret.node) else {
+            return false;
+        };
+        let content = self.element_content(dom, node);
+        let caret = left.caret.text_byte;
+        let anchor = match left.spans[..] {
+            [span] if span.node == left.caret.node && span.start_byte == caret => span.end_byte,
+            [span] if span.node == left.caret.node => span.start_byte,
+            _ => caret,
+        };
+        let Some(range) = range_of_bytes(&content, anchor as usize, caret as usize) else {
+            return false;
+        };
+        let start = self.caret_past_markers(block, range.start);
+        let end = self.caret_past_markers(block, range.end);
+        self.open_session(block, SelectionRange { start, end });
+        true
+    }
+}

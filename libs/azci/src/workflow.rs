@@ -332,7 +332,7 @@ pub fn options_near(file: &Path) -> Options {
     let root = start
         .ancestors()
         .skip(1)
-        .find(|folder| folder.join(".github").is_dir())
+        .find(|folder| folder.join(".github").is_dir() || folder.join(".azci").is_dir())
         .map(Path::to_path_buf);
     Options { root, facts: Context::new() }
 }
@@ -1236,10 +1236,19 @@ fn read_path(path: &Path, options: &Options, top: bool) -> Result<Workflow, Stri
     read_inner(&text, &short, options, top)
 }
 
+/// The folders of the workflow files: the one that GitHub reads, and one that only azci reads, for what is to run on one's own machines alone.
+pub static FOLDERS: [&str; 2] = [".github/workflows", ".azci/workflows"];
+
+/// Whether a path below the checkout is a workflow file or beside one.
+pub fn is_workflow_path(path: &str) -> bool {
+    FOLDERS.iter().any(|folder| path.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/')))
+}
+
 /// The workflow files of a checkout, by name.
 pub fn find(root: &Path) -> Vec<std::path::PathBuf> {
-    let mut found: Vec<std::path::PathBuf> = fs::read_dir(root.join(".github/workflows"))
-        .into_iter()
+    let mut found: Vec<std::path::PathBuf> = FOLDERS
+        .iter()
+        .flat_map(|folder| fs::read_dir(root.join(folder)))
         .flatten()
         .flatten()
         .map(|e| e.path())

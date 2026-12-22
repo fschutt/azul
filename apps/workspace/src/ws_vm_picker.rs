@@ -250,10 +250,7 @@ fn follow_up(job: Job) -> WsJob {
 /// Why this person may not order, when they may not. Somebody who is not in the workspace yet is
 /// the first owner.
 fn refused(ws: &Ws) -> Option<Words> {
-    match ws.actor_role() {
-        Some(role) if !role.allows(Action::ManageServers) => Some(Words::new("azworkspace-vmp-not-allowed")),
-        _ => None,
-    }
+    (!ws.actor_role().is_some_and(|role| role.allows(Action::ManageServers))).then(|| Words::new("azworkspace-vmp-not-allowed"))
 }
 
 /// The same for ending a server.

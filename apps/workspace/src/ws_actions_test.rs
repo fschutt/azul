@@ -501,6 +501,7 @@ fn work_through(ws: &mut Ws, effects: Vec<Effect>) -> Vec<&'static str> {
 #[test]
 fn the_first_address_adds_the_owner_and_the_server_makes_the_mailbox_and_then_the_page_after_opens() {
     let mut ws = with_confirmed_server();
+    ws.workspace.people.clear();
     ws.onboarding_open = true;
     ws.workspace.onboarding.page = Page::FirstAddress;
     ws.drafts.first_address = "Carla@example.org".to_string();
@@ -521,6 +522,18 @@ fn the_first_address_adds_the_owner_and_the_server_makes_the_mailbox_and_then_th
         }
         other => panic!("the password is shown once, not {other:?}"),
     }
+}
+
+/// The setup is no way to make a second owner: only an owner may do that, in the People section.
+#[test]
+fn the_first_address_of_a_workspace_that_has_an_owner_adds_a_member() {
+    let mut ws = with_confirmed_server();
+    ws.onboarding_open = true;
+    ws.workspace.onboarding.page = Page::FirstAddress;
+    ws.drafts.first_address = "carla".to_string();
+    reduce(&mut ws, Act::Next);
+    let carla = ws.workspace.people.iter().find(|p| p.address() == "carla@example.org").expect("the person was added");
+    assert_eq!(carla.role, Role::Member);
 }
 
 #[test]

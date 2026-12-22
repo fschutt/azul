@@ -25,12 +25,12 @@ pkgrel=1
 pkgdesc="Cross-platform GUI framework written in Rust (C-ABI shared library)"
 arch=('x86_64' 'aarch64')
 url="https://azul.rs/"
-license=('MPL-2.0')
+license=('MIT')
 depends=('gcc-libs')
 makedepends=('rust' 'cargo' 'clang' 'git' 'libx11' 'mesa')
 provides=('libazul.so')
 options=('!lto')
-source=("$pkgname-$pkgver.tar.gz::https://github.com/maps4print/azul/archive/refs/tags/$pkgver.tar.gz")
+source=("$pkgname-$pkgver.tar.gz::https://github.com/fschutt/azul/archive/refs/tags/$pkgver.tar.gz")
 # Updated by the release workflow / `updpkgsums`. 'SKIP' lets a source build
 # proceed without a pinned checksum (acceptable for a VCS-tag tarball).
 sha256sums=('SKIP')
@@ -69,7 +69,7 @@ package() {
         fi
     done
 
-    # License.
-    install -Dm644 "LICENSE" \
+    # Licence, with the notice about WebRender.
+    cat LICENSE packaging/NOTICE.txt | install -Dm644 /dev/stdin \
         "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

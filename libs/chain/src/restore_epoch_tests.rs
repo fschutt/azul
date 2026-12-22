@@ -1,6 +1,6 @@
 //! The two attacks of the restore-epoch defect X-DELTA-W1S17A-3, told as LIB tests (the killers of
-//! the replayable patches `mutants/X-DELTA-W1S17A-3.patch` and `mutants/X-DELTA-W1S17A-3-late.patch`;
-//! the replay tool `scripts/mutants.py` runs lib tests only, and the same stories live as integration
+//! the replayable patches `X-DELTA-W1S17A-3.patch` and `X-DELTA-W1S17A-3-late.patch` of `scripts/mutants/`;
+//! the replay tool `iso/scripts/mutants.py` runs lib tests only, and the same stories live as integration
 //! tests in `tests/restore.rs`, `tests/pin.rs` and `tests/link.rs`).
 //!
 //! The stories use the crate's own public types and a small fake verifier (the one of `tests/common`,

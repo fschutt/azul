@@ -143,10 +143,9 @@ fn marks_leave_the_caret_and_the_text_alone() {
 
 #[test]
 fn a_point_names_the_place_in_the_text_and_moves_nothing() {
-    // the mock font is 0.6 em wide; the host has a padding of 14 px and text of 14 px. The point lies in "Hal": the bold text behind it may
-    // be another face, with other widths
+    // the mock font is half an em wide; the host has a padding of 14 px and text of 14 px
     let at = |x: f64, y: f64| json!({ "op": "get_document_position_at", "position": { "x": x, "y": y } });
-    let r = run(&[at(14.0 + 8.4 * 2.2, 20.0), at(390.0, 290.0), json!({ "op": "get_document_caret" })]);
+    let r = run(&[at(14.0 + 7.0 * 2.2, 20.0), at(390.0, 290.0), json!({ "op": "get_document_caret" })]);
     let byte = |v: &Value| numbers(v, "text_byte").first().copied();
     assert_eq!(byte(&answer(&r, 0)), Some(2), "{}", answer(&r, 0));
     assert_eq!(byte(&answer(&r, 2)), None, "the caret moved");

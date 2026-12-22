@@ -483,6 +483,12 @@ impl ListPuller<'_> {
     /// was refused.
     #[must_use]
     pub fn look(&self, now: u64) -> Vec<String> {
+        self.look_and_tell(now, &mut |_| {})
+    }
+
+    /// [`ListPuller::look`], which tells `heard` each site of which another server said what it knows of its deploy keys.
+    #[must_use]
+    pub fn look_and_tell(&self, now: u64, heard: &mut dyn FnMut(&str)) -> Vec<String> {
         let mut lines = Vec::new();
         let Ok(own) = control::proxy_fingerprint(self.store) else { return lines };
         for network in networks(self.store.root()) {
@@ -504,18 +510,25 @@ impl ListPuller<'_> {
             }
         }
         // Then the versions: a server that was off takes what the others went live with ([`crate::catchup`]).
-        lines.extend(crate::catchup::CatchUp { store: self.store, limits: self.limits, transport: self.transport }.look(now));
+        lines.extend(crate::catchup::CatchUp { store: self.store, limits: self.limits, transport: self.transport }.look_and_tell(now, heard));
         lines
     }
 
     /// Looks every `poll-seconds` (spread by a fifth either way) until `stop` is set, and says on `log` what each look took.
     pub fn run(&self, clock: &Clock, stop: &AtomicBool, log: &mut dyn FnMut(&str)) {
+        self.run_and_tell(clock, stop, &mut |_, _| {}, log);
+    }
+
+    /// [`ListPuller::run`], which calls `heard` after each round with the sites of which another server said what it knows of their deploy keys.
+    pub fn run_and_tell(&self, clock: &Clock, stop: &AtomicBool, heard: &mut dyn FnMut(&[String], &mut dyn FnMut(&str)), log: &mut dyn FnMut(&str)) {
         let mut round = 0u64;
         while !stop.load(Ordering::SeqCst) {
             round = round.wrapping_add(1);
-            for line in self.look(clock()) {
+            let mut spoken: Vec<String> = Vec::new();
+            for line in self.look_and_tell(clock(), &mut |host| spoken.push(host.to_string())) {
                 log(&line);
             }
+            heard(&spoken, log);
             let wait = self.limits.wait_spread(0, crate::limits::seed_of(&dir(self.store.root()), round));
             for _ in 0..wait.saturating_mul(10) {
                 if stop.load(Ordering::SeqCst) {

@@ -30,7 +30,6 @@ pub const MOST_FILES: usize = 500_000;
 pub const MOST_FILE_BYTES: u64 = 64 << 20;
 /// The most records of one node; the oldest go.
 const MOST_RECORDS: usize = 5000;
-const WORKFLOWS: &str = ".github/workflows/";
 
 // ---------------------------------------------------------------------------------------------------------------
 // the print of a job
@@ -45,6 +44,8 @@ pub struct Tree {
     workflows: BTreeMap<String, String>,
     /// Every file that is not a workflow file, for the jobs that read a part of the checkout.
     files: BTreeMap<String, String>,
+    /// The id that git has for the whole tree of a commit: it stands for every file ([`Tree::of_commit`]).
+    whole: Option<String>,
 }
 
 /// The files of the checkout that a job reads, as its steps say.
@@ -78,6 +79,14 @@ impl Reads {
 }
 
 impl Tree {
+    /// The commit `sha`, whatever the folder and the index hold: for jobs that run in a checkout of it and can read every file. The id that git has
+    /// for its whole tree stands for the content, the names and the modes, and the other workflow files are in it.
+    pub fn of_commit(root: &Path, sha: &str) -> Result<Tree, String> {
+        let out = crate::own_lane::git(root, &["rev-parse", "--verify", &format!("{sha}^{{tree}}")])?;
+        let id = String::from_utf8_lossy(&out).trim().to_string();
+        Ok(Tree { whole: Some(id), ..Tree::of(BTreeMap::new()) })
+    }
+
     pub fn read(root: &Path) -> Result<Tree, String> {
         let git = |args: &[&str]| -> Result<Vec<u8>, String> {
             let out = Command::new("git").arg("-C").arg(root).args(args).output().map_err(|e| format!("git: {e}"))?;
@@ -114,13 +123,13 @@ impl Tree {
         let mut workflows = BTreeMap::new();
         let mut others = BTreeMap::new();
         for (path, id) in files {
-            if path.starts_with(WORKFLOWS) {
+            if crate::workflow::is_workflow_path(&path) {
                 workflows.insert(path, id);
             } else {
                 others.insert(path, id);
             }
         }
-        Tree { common: Tree::digest_of(others.iter(), &Reads::Whole), workflows, files: others }
+        Tree { common: Tree::digest_of(others.iter(), &Reads::Whole), workflows, files: others, whole: None }
     }
 
     fn digest_of<'a>(files: impl Iterator<Item = (&'a String, &'a String)>, reads: &Reads) -> String {
@@ -136,6 +145,9 @@ impl Tree {
 
     /// The digest of what a job of this workflow file reads: the files its steps take, and no other workflow file.
     pub fn digest_for(&self, workflow: &str, reads: &Reads) -> String {
+        if let Some(id) = &self.whole {
+            return dircache::hex_of(format!("tree {id}\n{workflow}").as_bytes());
+        }
         let own = self.workflows.get(workflow).map_or("", String::as_str);
         let part = match reads {
             Reads::Whole => self.common.clone(),

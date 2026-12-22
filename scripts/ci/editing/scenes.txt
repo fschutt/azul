@@ -1,0 +1,285 @@
+# What a text does under a person's hands, written once and run in every program of programs.txt that has a text: scripts/ci/app_scenes.py.
+#
+#   == NAME | in what: text, area, field, phone | what must hold
+#   one step a line
+#
+# Steps:
+#   type WORDS          letter by letter, with no frame between: a fast typist; "in quotes" when a blank ends it
+#   key [mods+]KEY      ctrl is the command key on a Mac; `x20` at the end: twenty times, a frame after each
+#   press BUTTON        the program's button of that name (programs.txt says what it is called there)
+#   write A > B         an input method shows A, then commits B
+#   paste WORDS         what another program put on the clipboard
+#   two carets N, M     a second caret behind the third letter of line N, the first at the end of line M
+#   other / back        shows another document / the first one again
+#   away / here         clicks a field beside the text / the text again
+#   settle              frames, until nothing moves
+#   keyboard N          a phone's keyboard, N px high, comes up
+#   above keyboard N    line N is above it
+#   line N KIND: WORDS  the text of line N; KIND is p, h1, bullet, number or any
+#   bold / not bold     the text has bold letters / has none
+#   caret at end        the caret is painted at the end of its line
+#   empty               line 0 has no text
+#   all WORDS           the text is this one line
+#   all undone          the text is as it was when the program showed it
+
+== list_typed | text | a hyphen and a blank make a list, and no letter behind them is lost
+type - one
+key Return
+type two
+settle
+line 0 bullet: one
+line 1 bullet: two
+caret at end
+
+== number_typed | text | 1. and a blank make a numbered list
+type 1. one
+key Return
+type two
+settle
+line 0 number: one
+line 1 number: two
+
+== heading_typed | text | # and a blank make a heading, the line behind it is a paragraph
+type # Big
+key Return
+type small
+settle
+line 0 h1: Big
+line 1 p: small
+
+== list_button | text | the list button, then typing at once
+press Bullets
+type one
+key Return
+type two
+settle
+line 0 bullet: one
+line 1 bullet: two
+
+== heading_button | text | the heading button on a line that has text, then typing goes on
+type Bi
+press Heading 1
+type g
+settle
+line 0 h1: Big
+
+== empty_item | text | Return on an empty item ends the list
+type - one
+key Return
+key Return
+type after
+settle
+line 0 bullet: one
+line 1 p: after
+
+== tab_away | text, area, field | Tab away and back, then a letter
+type one
+settle
+key Tab
+settle
+key shift+Tab
+settle
+type x
+settle
+line 0 any: onex
+
+== away_and_back | text, area, field | a click beside the text and one on its end, then a letter
+type one
+settle
+away
+here
+key End
+type x
+settle
+line 0 any: onex
+
+== escape_paste | text, area, field | Escape, then Paste
+type one
+settle
+key Escape
+settle
+paste two
+settle
+line 0 any: onetwo
+
+== bold_twice | text | a word is selected, Bold, Bold again; the next letter replaces the word
+type one two
+settle
+key shift+Left x3
+press Bold
+bold
+press Bold
+not bold
+press Bold
+type three
+settle
+line 0 p: one three
+bold
+
+== bold_ahead | text | Bold with nothing selected is for the letters typed next
+type one
+press Bold
+type two
+settle
+line 0 p: onetwo
+bold
+
+== replace_all | text | everything is selected, two lines, and written over
+type one
+key Return
+type two
+settle
+line 0 p: one
+line 1 p: two
+key ctrl+a
+type x
+settle
+all x
+key Backspace
+type again
+settle
+all again
+
+== replace_all_plain | area, field | everything is selected and written over
+type one two
+settle
+line 0 any: one two
+key ctrl+a
+type x
+settle
+all x
+key Backspace
+type again
+settle
+all again
+
+== undo_redo | text | Undo to the start, Redo to the end, and typing goes on where it was
+type one
+settle
+press Bold
+type two
+settle
+key Return
+type - three
+settle
+key ctrl+z x20
+all undone
+key ctrl+shift+z x20
+settle
+line 0 p: onetwo
+line 1 bullet: three
+type x
+settle
+line 1 bullet: threex
+
+== undo_redo_plain | area, field | Undo to the start, Redo to the end, and typing goes on where it was
+type one
+settle
+key ctrl+z x9
+all undone
+key ctrl+shift+z x9
+settle
+type x
+settle
+line 0 any: onex
+
+== undo_buttons | text | the same with the buttons
+type one
+settle
+press Undo
+settle
+empty
+press Redo
+settle
+line 0 p: one
+type x
+settle
+line 0 p: onex
+
+== switch_documents | text | another document is shown and a button pressed there: the first stays as it was
+type first
+settle
+other
+type second
+press Bold
+type more
+settle
+line 0 p: secondmore
+back
+line 0 p: first
+not bold
+here
+key End
+type x
+settle
+line 0 p: firstx
+
+== switch_same_text | text | two documents with the same text are two documents
+type same
+settle
+other
+type same
+settle
+press Bold
+type b
+settle
+back
+line 0 p: same
+here
+key End
+type a
+settle
+line 0 p: samea
+key ctrl+z
+settle
+line 0 p: same
+not bold
+
+== two_carets | text | a letter goes to both carets of a line
+type one two
+settle
+two carets 0, 0
+type x
+settle
+line 0 p: onex twox
+
+== two_carets_on_two_lines | text | a letter goes to both carets
+type one
+key Return
+type two
+settle
+two carets 0, 1
+type x
+settle
+line 0 p: onex
+line 1 p: twox
+
+== accent | text, area, field | a dead key: the accent alone, then the letter
+type caf
+write ´ > é
+type s
+settle
+line 0 any: cafés
+
+== chinese | text, area, field | an input method shows letters, then commits signs
+type a
+write ni > 你
+write hao > 好
+type b
+settle
+line 0 any: a你好b
+
+== chinese_in_a_list | text | the same in a line that has just become an item
+type "- "
+write nihao > 你好
+settle
+line 0 bullet: 你好
+
+== phone_keyboard | phone | the keyboard comes up and the line that is written stays above it
+keyboard 336
+type one
+key Return x24
+type last
+settle
+above keyboard 24
+line 0 any: one

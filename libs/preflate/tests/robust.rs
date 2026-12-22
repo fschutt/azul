@@ -7,7 +7,10 @@ use std::{
     panic::{catch_unwind, AssertUnwindSafe},
 };
 
-use azlin_preflate::{preflate_whole_deflate_stream, recreate_whole_deflate_stream, PreflateConfig};
+use azlin_preflate::{
+    preflate_whole_deflate_stream, recreate_whole_deflate_stream, recreate_whole_deflate_stream_within,
+    ExitCode, PreflateConfig,
+};
 
 /// xorshift64*: seeded, so every run checks the same cases.
 struct Rng(u64);
@@ -195,4 +198,52 @@ fn every_value_of_a_parameter_byte_is_an_error_or_a_checked_rebuild_never_a_pani
             }
         }
     }
+}
+
+/// Every stream rebuilds within the steps its analysis took, an allowance goes from one stream to
+/// the next, and one that is too small is an error of its own.
+#[test]
+fn a_prediction_stops_at_its_allowance() {
+    let mut rng = Rng(0x5EED_0004);
+    let stream = deflate(&plains(&mut rng)[0], 9);
+    let (chunk, plain) = preflate_whole_deflate_stream(&stream, &config()).unwrap();
+
+    let mut steps = 1 << 40;
+    let rebuild = |steps: &mut u64| {
+        recreate_whole_deflate_stream_within(plain.text(), &chunk.corrections, stream.len(), steps)
+    };
+    assert_eq!(rebuild(&mut steps).unwrap(), stream);
+    let taken = (1 << 40) - steps;
+    assert!(taken > 1000, "a text at level 9 walks its chains: {taken} steps");
+
+    let mut enough = taken;
+    assert_eq!(rebuild(&mut enough).unwrap(), stream);
+    assert_eq!(enough, 0);
+    let mut short = taken - 1;
+    let refused = rebuild(&mut short).unwrap_err();
+    assert_eq!(refused.exit_code(), ExitCode::TooMuchWork);
+    assert_eq!(short, 0, "nothing is left for the next stream");
+
+    let little = PreflateConfig {
+        max_steps: 100,
+        ..config()
+    };
+    let refused = preflate_whole_deflate_stream(&stream, &little).err().unwrap();
+    assert_eq!(refused.exit_code(), ExitCode::TooMuchWork);
+}
+
+/// Ten bits are an empty block, and a block took a hundred bytes of memory: a file of 64 MiB took
+/// five gigabytes.
+#[test]
+fn a_stream_of_empty_blocks_is_refused() {
+    // Four blocks (not the last, static codes, end of block at once) in five bytes.
+    let mut bits = 0u64;
+    for block in 0..4 {
+        bits |= 0b010 << (block * 10);
+    }
+    let mut stream = bits.to_le_bytes()[..5].repeat(100_000);
+    // An empty last block of static codes.
+    stream.extend_from_slice(&[0b011, 0]);
+    let refused = preflate_whole_deflate_stream(&stream, &config()).err().unwrap();
+    assert_eq!(refused.exit_code(), ExitCode::OutOfMemory);
 }

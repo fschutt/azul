@@ -182,7 +182,7 @@ fn info_dom(note: &Note) -> Dom {
         .with_css("display: flex; flex-direction: column; gap: 4px;")
         .with_child(fact(&t("aznotes-info-edited"), &model::long_date(note.meta.modified, offset)))
         .with_child(fact(&t("aznotes-info-created"), &model::long_date(note.meta.created, offset)))
-        .with_child(fact(&t("aznotes-info-in"), &note.home_notebook().replace('/', " \u{203a} ")))
+        .with_child(fact(&t("aznotes-info-in"), &model::place_label(note.home_notebook())))
         .with_child(fact(&t("aznotes-info-size"), &model::status_text(note)));
     if note.meta.pinned {
         column.add_child(fact(&t("aznotes-info-pinned"), &t("aznotes-yes")));

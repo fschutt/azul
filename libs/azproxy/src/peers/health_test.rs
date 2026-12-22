@@ -12,7 +12,7 @@ fn report() -> Report {
         odd_seats: std::collections::BTreeSet::new(),
         cut: false,
         sites: vec![
-            SiteLine { host: "blog.example.org".to_string(), version: 12, root: [1; 8], app: App::Ready, places: 4, running: 3, need: Need::Files, writes: 6, secrets: vec![Told { name: "A".to_string(), made: Some((50, [3; 16])) }, Told { name: "B".to_string(), made: None }] },
+            SiteLine { host: "blog.example.org".to_string(), version: 12, root: [1; 8], app: App::Ready, places: 4, running: 3, need: Need::Files, writes: 6, secrets: vec![Told { name: "A".to_string(), made: Some((50, [3; 16])) }, Told { name: "B".to_string(), made: None }], odd_secrets: Vec::new() },
             SiteLine { host: "www.example.org".to_string(), version: 1, ..SiteLine::default() },
         ],
     }
@@ -107,5 +107,56 @@ fn a_seat_that_cannot_be_read_costs_this_seat_and_not_the_report() {
         let read = Report::parse(&text).unwrap();
         assert!(read.seats.is_empty() && read.odd_seats.contains("blog.example.org"));
         assert_eq!((read.sites, read.lists), (report().sites, report().lists));
+    }
+}
+
+/// A report of a server with a later azproxy, as it comes over the link: each place that has fixed words holds one that this version does not know,
+/// each line has more words at its end, and there are lines of a kind that is new.
+static LATER: &str = "azproxy-health 1
+version 0.9.0
+runner 0.9.0
+boot 7
+cores 8
+running 5
+weather sunny
+list main 9 since-noon
+seat blog.example.org 3:abababababababababababababababab:rota
+site blog.example.org 12 0101010101010101 asleep 4 3 some 6 A:50:03030303030303030303030303030303,B,C:sealed:9,D:50:xyz,?! later words
+site www.example.org 2 0000000000000000 ready 1 0 - 0 -
+";
+
+#[test]
+fn an_unknown_word_costs_its_own_place_and_not_the_report() {
+    let report = Report::parse(LATER).unwrap();
+    assert_eq!((report.version.as_str(), report.boot, report.cores, report.running, report.cut), ("0.9.0", 7, 8, 5, false));
+    assert!(report.seats.is_empty() && report.odd_seats.contains("blog.example.org"));
+    let blog = report.site("blog.example.org").unwrap();
+    assert_eq!((blog.version, blog.root, blog.places, blog.running, blog.writes), (12, [1; 8], 4, 3, 6));
+    assert_eq!((blog.app, blog.need), (App::Starting, Need::Unknown), "it is not ready, and nobody says that it has no files");
+    assert_eq!(blog.secrets, [Told { name: "A".to_string(), made: Some((50, [3; 16])) }, Told { name: "B".to_string(), made: None }]);
+    assert_eq!(blog.odd_secrets, ["C", "D", ""]);
+    let www = report.site("www.example.org").unwrap();
+    assert_eq!((www.app, www.need, www.is_unclear("A")), (App::Ready, Need::None, false));
+}
+
+#[test]
+fn a_word_about_a_secret_that_cannot_be_read_makes_that_one_unclear_and_one_without_a_name_makes_all() {
+    let line = |told: &str| Report::parse(&LATER.replace("A:50:03030303030303030303030303030303,B,C:sealed:9,D:50:xyz,?!", told)).unwrap().site("blog.example.org").unwrap().clone();
+    let one = line("A,C:sealed:9");
+    assert_eq!((one.is_unclear("A"), one.is_unclear("C"), one.is_unclear("D")), (false, true, false));
+    let any = line("A,?!");
+    assert!(any.is_unclear("A") && any.is_unclear("D"));
+    assert!(!line("-").is_unclear("A"));
+}
+
+/// The questions as they are written on the link: by this version, by later ones, and words that are none.
+#[test]
+fn a_question_for_a_later_form_gets_the_highest_one_that_both_know() {
+    let form = |question: &str| form_for(&question.split(' ').skip(1).collect::<Vec<_>>());
+    for question in ["health", "health 1", "health 2", "health 7 zstd brief"] {
+        assert_eq!(form(question), Some(1), "{question}");
+    }
+    for question in ["health 0", "health -1", "health two", "health  2"] {
+        assert_eq!(form(question), None, "{question}");
     }
 }

@@ -52,6 +52,8 @@ fn tokens_are_found_by_their_prefixes_and_classed() {
     assert!(kinds(&github, false).contains(&("github-token", Class::Live)));
     let slack = joined(&["SLACK=", "xo", "xb-", "1234-5678-", &body(20)]);
     assert!(kinds(&slack, false).contains(&("slack-token", Class::Live)));
+    let deploy = joined(&["AZPAGES_KEY=", "azlin-", "deploy-1:", "docs.example.org:3:", &"ab".repeat(32)]);
+    assert!(kinds(&deploy, false).contains(&("azlin-deploy-key", Class::Live)));
     let google = joined(&["<script src=\"https://maps.example.test/js?key=", "AI", "za", &body(35), "\"></script>"]);
     assert!(kinds(&google, true).contains(&("google-api-key", Class::Public)));
 }

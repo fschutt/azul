@@ -104,9 +104,10 @@ pub fn privilege_line(user: &str) -> String {
 }
 
 /// The shell functions for what a script does inside the folder of the proxy (`ROOT`); each runs as `AS`.
-/// `az_dir DIR...` makes the folders (mode 0700). `az_put MODE FILE` makes FILE from the standard input, whole or not at all, with mode
+/// `az_dir DIR...` makes the folders that are not there (mode 0700). One that is there stays as it is: `sites`, the folder of a site and its
+/// `versions` let the group of the app runner through, and to close them takes the files away from an app that runs. `az_put MODE FILE` makes FILE from the standard input, whole or not at all, with mode
 /// MODE. `az_rm FILE...` takes files away.
-pub static FILE_FUNCTIONS: &str = "az_dir() { $AS install -d -m 0700 -- \"$@\"; }\n\
+pub static FILE_FUNCTIONS: &str = "az_dir() { $AS sh -ec 'for D; do [ -d \"$D\" ] || install -d -m 0700 -- \"$D\"; done' sh \"$@\"; }\n\
 az_put() { $AS sh -c 'umask 077; cat > \"$2.part\" && chmod \"$1\" \"$2.part\" && mv -f -- \"$2.part\" \"$2\"' sh \"$1\" \"$2\"; }\n\
 az_rm() { $AS rm -f -- \"$@\"; }\n";
 

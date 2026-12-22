@@ -26,6 +26,8 @@ azlin-cloud-kit = { path = "../cloud-kit", features = ["encryption"], optional =
 azlin-space-kit = { path = "../space-kit", optional = true }
 # Where the Azlin apps keep their data (`AZLIN_DATA`, the OS data folder): the default state root.
 azlin-appkit-config = { path = "../appkit-config", optional = true }
+# The wall around the decoders of a stranger's file, inside libazul: it waits until libazul has set its own panic hook.
+azlin-contain = { path = "../contain", features = ["waits-for-window"], optional = true }
 
 [features]
 # On by default. Without it the types and handles are the same and every method answers
@@ -35,7 +37,7 @@ default = ["std", "engine"]
 # crate they expand in: with it a panic in a host callback is caught at the boundary. Always on in
 # libazul.
 std = []
-engine = ["dep:azlin-storage", "dep:azlin-cloud-kit", "dep:azlin-space-kit", "dep:azlin-appkit-config"]
+engine = ["dep:azlin-storage", "dep:azlin-cloud-kit", "dep:azlin-space-kit", "dep:azlin-appkit-config", "dep:azlin-contain"]
 
 [lib]
 name = "azul_storage_sdk"

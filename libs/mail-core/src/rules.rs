@@ -15,6 +15,7 @@
 //!
 //! No azul types, no network.
 
+use azul_pim::mail_address::{bare_address, split_address_line};
 use serde::{Deserialize, Serialize};
 
 /// The `format` of the rules file.
@@ -213,50 +214,16 @@ pub struct Facts {
 
 /// The addresses in `line` (`Name <a@b>, c@d`), lower case.
 fn addresses_of(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for part in line.split(',') {
-        let candidate = match (part.rfind('<'), part.rfind('>')) {
-            (Some(open), Some(close)) if open < close => &part[open + 1..close],
-            _ => part,
-        };
-        let candidate = candidate.trim().to_lowercase();
-        if candidate.contains('@') && !candidate.contains(char::is_whitespace) {
-            out.push(candidate);
-        }
-    }
-    out
-}
-
-/// The header lines of a message as (lower-case name, value): the part before the first blank line, folded lines
-/// joined, at most 200 headers.
-fn header_lines(bytes: &[u8]) -> Vec<(String, String)> {
-    let end = bytes
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .or_else(|| bytes.windows(2).position(|w| w == b"\n\n"))
-        .unwrap_or(bytes.len());
-    let head = String::from_utf8_lossy(&bytes[..end]).into_owned();
-    let mut out: Vec<(String, String)> = Vec::new();
-    for line in head.lines() {
-        if line.starts_with([' ', '\t']) {
-            if let Some((_, value)) = out.last_mut() {
-                value.push(' ');
-                value.push_str(line.trim());
-            }
-        } else if let Some((name, value)) = line.split_once(':') {
-            if out.len() < 200 {
-                out.push((name.trim().to_lowercase(), value.trim().to_string()));
-            }
-        }
-    }
-    out
+    split_address_line(line).iter().filter_map(|entry| bare_address(entry)).map(|address| address.to_lowercase()).collect()
 }
 
 impl Facts {
     /// The facts of a message: its index line (sender, recipients, subject as people read them) and its bytes (every
     /// header, whether it has an attachment).
     pub fn of(entry: &crate::store::IndexEntry, bytes: &[u8]) -> Facts {
-        let headers = header_lines(bytes);
+        // At most 200: a rule looks at what the mail server wrote on top, not at a flood below.
+        let headers: Vec<(String, String)> =
+            crate::head::Head::read(bytes).fields().take(200).map(|(name, value)| (name.to_string(), value)).collect();
         let value = |name: &str| headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
         let spam_score = value("x-spam-score")
             .and_then(|v| v.split_whitespace().next().map(str::to_string))

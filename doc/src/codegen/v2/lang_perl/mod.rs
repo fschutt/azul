@@ -52,9 +52,14 @@ use super::{config::CodegenConfig, generator::CodeBuilder, ir::CodegenIR};
 
 pub mod cpanfile;
 pub mod functions;
+pub(crate) mod layout;
 pub mod managed;
 pub mod types;
 pub mod wrappers;
+
+#[cfg(test)]
+#[path = "layout_test.rs"]
+mod layout_test;
 
 /// Entry point: generate the full `lib/Azul.pm` source as a String.
 pub fn generate(ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
@@ -83,12 +88,7 @@ pub fn generate(ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
     // Callback typedefs as `$ffi->type('(args)->ret' => 'AzFooCb')`.
     types::emit_callback_typedefs(&mut builder, ir, config);
 
-    // Struct + tagged-union record layouts. Interleaved by the IR
-    // builder's `sort_order` so dependencies always land before
-    // dependents — FFI::Platypus::Record raises
-    // `Use of uninitialized value $align ... Illegal modulus zero`
-    // when a layout references a record type whose `record_layout_1`
-    // call hasn't run yet.
+    // Struct + tagged-union record layouts.
     types::emit_records_in_sort_order(&mut builder, ir, config);
 
     // `$ffi->attach(...)` for every C-ABI symbol.

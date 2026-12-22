@@ -87,6 +87,28 @@ impl Standing {
         }
     }
 
+    /// The word of the standing in an answer to another machine (`runs_answer.rs`).
+    pub fn word(self) -> &'static str {
+        match self {
+            Standing::Waiting => "waiting",
+            Standing::Running => "running",
+            Standing::Passed => "passed",
+            Standing::Unchanged => "unchanged",
+            Standing::Failed => "failed",
+            Standing::Cancelled => "cancelled",
+            Standing::Skipped => "skipped",
+            Standing::Blocked => "blocked",
+            Standing::Lost => "lost",
+        }
+    }
+
+    /// The standing of a [`Standing::word`]. One that is not known here says nothing about the run: it reads as lost.
+    pub fn named(word: &str) -> Standing {
+        const ALL: [Standing; 9] =
+            [Standing::Waiting, Standing::Running, Standing::Passed, Standing::Unchanged, Standing::Failed, Standing::Cancelled, Standing::Skipped, Standing::Blocked, Standing::Lost];
+        ALL.into_iter().find(|one| one.word() == word).unwrap_or(Standing::Lost)
+    }
+
     /// Whether nothing changes any more.
     pub fn is_final(self) -> bool {
         !matches!(self, Standing::Waiting | Standing::Running)
@@ -116,6 +138,9 @@ pub struct RunRow {
     /// The repository and the branch of a CI run; empty when they are not known.
     pub repository: String,
     pub branch: String,
+    /// The commit of a CI run and the first line of its message; empty when they are not known.
+    pub commit: String,
+    pub subject: String,
     pub standing: Standing,
     /// Milliseconds since 1970.
     pub started_ms: u64,
@@ -134,7 +159,7 @@ pub struct StepRow {
     pub code: Option<String>,
 }
 
-fn short(text: &str) -> String {
+pub(crate) fn short(text: &str) -> String {
     let text = plain(text).replace(['\n', '\t'], " ");
     let text = text.trim();
     if text.chars().count() <= MOST_TEXT {
@@ -257,7 +282,8 @@ fn ci_run_row(store: &Store, code: Code, dir: &Path, made: SystemTime, now: Syst
         if quiet && !any(Standing::Running) { Standing::Lost } else { Standing::Running }
     } else if any(Standing::Failed) {
         Standing::Failed
-    } else if any(Standing::Blocked) {
+    } else if any(Standing::Blocked) || summary["exit"].as_u64().is_some_and(|exit| exit != 0) {
+        // also a job that only GitHub runs: the run said nothing about it, and it did not pass
         Standing::Blocked
     } else {
         Standing::Passed
@@ -271,6 +297,8 @@ fn ci_run_row(store: &Store, code: Code, dir: &Path, made: SystemTime, now: Syst
         title: event,
         repository: text_of(&about["repository"]),
         branch: text_of(&about["branch"]),
+        commit: text_of(&about["sha"]),
+        subject: text_of(&about["subject"]),
         standing,
         started_ms: millis(started),
         seconds,
@@ -328,6 +356,8 @@ pub fn runs(store: &Store, most: usize) -> Vec<RunRow> {
             title,
             repository: String::new(),
             branch: String::new(),
+            commit: String::new(),
+            subject: String::new(),
             standing: row.standing,
             started_ms: Some(job.state().started_ms).filter(|ms| *ms > 0).or_else(|| job.queued_ms()).unwrap_or(0),
             seconds: row.seconds,

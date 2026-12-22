@@ -17,6 +17,7 @@ use azul_crypto::rng::OsRng;
 
 use super::{
     channel::{self, Channel, Kind, MOST_QUESTION, PIECE},
+    health,
     hub::Hub,
     pass::{run_here, status_of, Refused},
     peer::{lock, HANDSHAKE_TIME},
@@ -124,7 +125,8 @@ fn answer(hub: &Arc<Hub>, channel: &mut Channel, question: &str, limits: &Limits
     let (first, rest) = question.split_once('\n').unwrap_or((question, ""));
     let words: Vec<&str> = first.split(' ').collect();
     match words.as_slice() {
-        ["health"] => say(channel, "ok", hub.report().to_text().as_bytes(), ""),
+        // There is one form; a second one is chosen here.
+        ["health", words @ ..] if health::form_for(words).is_some() => say(channel, "ok", hub.report().to_text().as_bytes(), ""),
         ["changed", app, boot, writes] => {
             let peer = channel.peer.clone();
             if let (Ok(boot), Ok(writes)) = (boot.parse(), writes.parse()) {

@@ -119,7 +119,7 @@ fn mail(from: &str, to: &str) -> OutgoingMail {
 }
 
 fn view_of(opened: &Opened) -> MessageView {
-    opened.shown.as_ref().unwrap().main_view().unwrap()
+    opened.shown.as_ref().unwrap().main_view(None).unwrap()
 }
 
 fn bar_of(opened: &Opened) -> Bar {
@@ -405,7 +405,7 @@ fn a_mail_teaches_no_key_of_somebody_it_is_not_shown_from() {
     let hello = mail(BEN, ADA);
     let honest = seal(&mallory.order(&hello, false, false), &hello, NOW).unwrap().copies[0].bytes.clone();
     let raw = String::from_utf8(honest.clone()).unwrap().replacen("\r\nTo: ", "\r\nFr om: Shop <news@shop.example>\r\nTo: ", 1).into_bytes();
-    assert!(shown_sender(&raw).contains("news@shop.example"), "{}", shown_sender(&raw));
+    assert_eq!(shown_sender(&raw), "", "programs read two senders");
     let opened = ada.opens(&raw, &shown_sender(&raw));
     assert_eq!((opened.offer, ada.known().book.contacts().filter(|(_, c)| c.key.is_some()).count()), (None, 0));
     // The same mail without the trick teaches it.
@@ -475,4 +475,29 @@ fn a_draft_that_stays_closed_opens_no_window() {
     let mixed = ada.opens(&mixed, ADA).shown.unwrap();
     assert!(mixed.parts.len() == 2, "{}", mixed.parts.len());
     assert!(matches!(hold(&mixed, ComposeKind::Draft), Hold::Closed(_)));
+}
+
+#[test]
+fn a_signature_does_not_take_the_warning_about_the_sender_away() {
+    let (ada, eve) = (Person::with_key("crypt-doubt-ada", ADA), Person::with_key("crypt-doubt-eve", "Eve <eve@evil.example>"));
+    let letter = mail("Eve <eve@evil.example>", ADA);
+    for (sign, encrypt) in [(true, false), (false, true)] {
+        let _ = eve.does(&KeyWork::Import { file: public_file(&ada.own()).into_bytes(), passphrase: None });
+        let sealed = seal(&eve.order(&letter, sign, encrypt), &letter, NOW).unwrap();
+        let raw = String::from_utf8(sealed.copies[0].bytes.clone()).unwrap();
+        for more in ["no colon here\r\n", "Fr om: Ben <ben@example.net>\r\n", "X: a\rFrom: ben@example.net\r\n"] {
+            let forged = format!("{more}{raw}").replacen("From: Eve <eve@evil.example>", &format!("From: {BEN}"), 1);
+            let outside = message::parse_view(forged.as_bytes()).unwrap();
+            assert!(outside.from.is_empty() && matches!(outside.doubt, Some(message::Doubt::Sender(_))), "{more:?}: {outside:?}");
+            let shown = ada.opens(forged.as_bytes(), &outside.from).shown.unwrap();
+            let view = shown.main_view(Some(&outside)).unwrap();
+            assert_eq!((view.from.as_str(), &view.doubt), ("", &outside.doubt), "{more:?}");
+            // An encrypted text that names another sender inside than outside is not handed to an answer.
+            assert_eq!(view.text.contains(SECRET), sign, "{more:?}");
+        }
+        // An honest one keeps its sender.
+        let outside = message::parse_view(raw.as_bytes()).unwrap();
+        let view = ada.opens(raw.as_bytes(), &outside.from).shown.unwrap().main_view(Some(&outside)).unwrap();
+        assert_eq!((view.from.as_str(), view.doubt), ("Eve <eve@evil.example>", None));
+    }
 }

@@ -34,3 +34,5 @@ t-dbf3b8a128 = Cache
 t-dd2ad44e21 = Run and watch - { -azlin }
 t-ddc28149ee = Secrets - { -azlin }
 t-efc8e08d71 = Agents
+t-973778d67b = azci.json
+t-d0b20ab3b1 = azci.json - { -azlin }

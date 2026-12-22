@@ -200,6 +200,32 @@ fn a_workspace_always_keeps_one_owner() {
 }
 
 #[test]
+fn the_last_owner_who_can_open_the_workspace_keeps_the_role() {
+    let mut workspace = workspace_with_domain();
+    let limits = Limits::default();
+    workspace.add_person("A", "anna", "example.org", Role::Owner, &limits).unwrap();
+    assert!(workspace.claim("anna-key"));
+    workspace.add_person("B", "ben", "example.org", Role::Owner, &limits).unwrap();
+    // Ben is an owner without an account: nobody could act after Anna
+    assert_eq!(workspace.set_role("anna@example.org", Role::Member).unwrap_err().key, "azworkspace-model-last-owner-account");
+    assert_eq!(workspace.remove_person("anna@example.org").unwrap_err().key, "azworkspace-model-last-owner-account");
+    workspace.set_role("ben@example.org", Role::Member).unwrap();
+    workspace.set_role("ben@example.org", Role::Owner).unwrap();
+    workspace.people[1].account = Some("ben-key".to_string());
+    workspace.set_role("anna@example.org", Role::Member).unwrap();
+    assert_eq!(workspace.acting_role("ben@example.org"), Some(Role::Owner));
+}
+
+#[test]
+fn a_workspace_that_names_an_account_is_claimed_by_nobody_else() {
+    let mut workspace = workspace_with_domain();
+    assert!(workspace.claim("anna-key"));
+    assert_eq!((workspace.maker.as_deref(), workspace.acting_role("account:anna-key")), (Some("anna-key"), Some(Role::Owner)));
+    assert!(!workspace.claim("carla-key"));
+    assert_eq!(workspace.acting_role("account:carla-key"), None);
+}
+
+#[test]
 fn the_permission_table_grows_with_the_role_and_every_action_has_a_least_role() {
     for action in [Action::Read, Action::Write, Action::ManagePeople, Action::ManageServers, Action::ManageOwners] {
         assert!(PERMISSIONS.iter().any(|(a, _)| *a == action), "{action:?} is not in the table");

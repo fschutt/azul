@@ -254,7 +254,10 @@ healthy() {{
     if ! $SUDO test -S "$SOCKET"; then WHY="service $RSERVICE"; return 1; fi
   fi
   if ! up "$SERVICE"; then WHY="service $SERVICE"; return 1; fi
-  if ! answers "$PROBE"; then WHY="service $SERVICE"; return 1; fi
+  # a busy machine takes a while until the program listens
+  OPEN=0
+  for _ in $(seq 1 10); do if answers "$PROBE"; then OPEN=1; break; fi; sleep 3; done
+  if [ "$OPEN" = 0 ]; then WHY="service $SERVICE"; return 1; fi
   LEFT=$SITES
   BEGAN=$(date +%s)
   FAULTS=0

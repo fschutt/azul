@@ -10,7 +10,12 @@ use std::{
 use lepton_jpeg::{EnabledFeatures, LeptonThreadPool};
 use zeroize::Zeroizing;
 
-use super::scan::JpegSpan;
+use super::{
+    allowance::{lepton_steps, Allowance},
+    lepton_header,
+    scan::JpegSpan,
+    wall::hold,
+};
 use crate::error::{damaged, Error};
 
 /// A thread pool that starts one short-lived thread per task: no global state, nothing left
@@ -25,8 +30,16 @@ impl LeptonThreadPool for SpawnPool {
     }
 
     fn run(&self, f: Box<dyn FnOnce() + Send + 'static>) {
-        std::thread::spawn(f);
+        // A thread behind the same wall as the one that asks for it (`super::wall`): Lepton
+        // decodes on these, and an image that makes one panic must not end the program.
+        azlin_contain::spawn(f);
     }
+}
+
+/// The memory Lepton holds for a picture: three channels of two bytes, once in parts and once put
+/// together (measured: 306 MB for 26 million pixels), and the JPEG.
+fn working_set(pixels: u64, jpeg_len: usize) -> u64 {
+    pixels * 12 + jpeg_len as u64
 }
 
 fn file_size(len: usize) -> Result<u32, Error> {
@@ -40,6 +53,7 @@ pub(crate) fn encode(jpeg: &[u8], span: &JpegSpan, threads: usize) -> Result<Vec
     features.max_jpeg_height = u32::from(span.height);
     features.max_jpeg_file_size = file_size(jpeg.len())?;
     features.max_processor_threads = u32::try_from(threads.max(1)).unwrap_or(1);
+    hold(working_set(span.pixels(), jpeg.len()))?;
     let pool = SpawnPool { threads };
     let mut out = Vec::with_capacity(jpeg.len());
     // Lepton returns errors for bad input; a panic would be its bug, and still only means
@@ -66,7 +80,13 @@ pub(crate) fn decode(
     width: u16,
     height: u16,
     threads: usize,
+    allowance: &mut Allowance,
 ) -> Result<Zeroizing<Vec<u8>>, Error> {
+    let header = lepton_header::check(lepton, jpeg_len)?;
+    let pixels = u64::from(width) * u64::from(height);
+    let steps = lepton_steps(pixels, header.scans, header.segments, header.len);
+    allowance.lepton(jpeg_len as u64, steps)?;
+    hold(working_set(pixels, jpeg_len))?;
     let mut features = EnabledFeatures::compat_lepton_vector_read();
     features.max_jpeg_width = u32::from(width);
     features.max_jpeg_height = u32::from(height);
@@ -75,9 +95,8 @@ pub(crate) fn decode(
     let pool = SpawnPool { threads };
     let mut out = Zeroizing::new(Vec::with_capacity(jpeg_len));
     // With unwinding a panic of Lepton on a malformed record means "this record does not
-    // decode"; the shipped profile is `panic = "abort"` and this catch does nothing there: the
-    // stream ends the program. `inverse_guarded` brackets the call with the poison pill, and the
-    // lib doc states the residual risk (X-DELTA-AZDRIVE-KEYS-15).
+    // decode"; the shipped profile is `panic = "abort"`, and there the wall around the whole
+    // decode holds it (`super::wall`).
     let result = catch_unwind(AssertUnwindSafe(|| {
         lepton_jpeg::decode_lepton(&mut Cursor::new(lepton), &mut *out, &features, &pool)
     }));

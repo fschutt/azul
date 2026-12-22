@@ -37,20 +37,20 @@ use crate::{
 };
 
 /// Servers of one owner, each in a folder of its own.
-struct Net {
-    dir: TempDir,
-    keys: SigningKeys,
-    site_keys: Keyset,
+pub(crate) struct Net {
+    pub(crate) dir: TempDir,
+    pub(crate) keys: SigningKeys,
+    pub(crate) site_keys: Keyset,
     clock: Arc<AtomicU64>,
 }
 
 impl Net {
-    fn new() -> Net {
+    pub(crate) fn new() -> Net {
         let (_, keys) = generate_control_key(&mut OsRng).unwrap();
         Net { dir: TempDir::new("azproxy-visitor-wiring"), keys, site_keys: keyset(), clock: Arc::new(AtomicU64::new(NOW)) }
     }
 
-    fn now(&self) -> u64 {
+    pub(crate) fn now(&self) -> u64 {
         self.clock.load(Ordering::SeqCst)
     }
 
@@ -291,7 +291,7 @@ fn the_servers_of_a_site_hear_of_settings_and_sign_outs_in_a_round_and_nobody_el
 }
 
 #[cfg(feature = "install")]
-mod owner_side {
+pub(crate) mod owner_side {
     use azworkspace_core::{
         ssh::{pin, HostKey, Output, SshTransport, Target},
         words::{Outcome, Words},
@@ -308,14 +308,14 @@ mod owner_side {
     };
 
     /// The servers of a network behind an ssh that runs what the scripts ask of azproxy in this very program.
-    struct Ssh<'a> {
+    pub(crate) struct Ssh<'a> {
         net: &'a Net,
         host: Scripted,
-        servers: Vec<(String, Store)>,
+        pub(crate) servers: Vec<(String, Store)>,
         /// Servers that do not answer now.
-        off: Mutex<Vec<String>>,
+        pub(crate) off: Mutex<Vec<String>>,
         /// Servers with a program from before the sign-in.
-        old: Mutex<Vec<String>>,
+        pub(crate) old: Mutex<Vec<String>>,
         /// How long an answer takes.
         slow: Mutex<Duration>,
         /// What was run: the server and the command.
@@ -353,7 +353,7 @@ mod owner_side {
             };
             self.ran.lock().unwrap().push(format!("{name} {words}"));
             if old {
-                return Ok(Output { code: 64, stderr: "azproxy: there is no command \"access\". Run: azproxy help\n".to_string(), ..Output::default() });
+                return Ok(Output { code: 64, stderr: format!("azproxy: there is no command {:?}. Run: azproxy help\n", words.split(' ').next().unwrap_or_default()), ..Output::default() });
             }
             let root = proxy.root().display().to_string();
             let args: Vec<String> = words.split(' ').map(|word| word.trim_matches('\'').to_string()).chain(["--root".to_string(), root]).collect();
@@ -375,7 +375,7 @@ mod owner_side {
     }
 
     /// The owner's computer with the servers `names` in the network main; the ones of `with_site` have the site.
-    fn owner<'a>(net: &'a Net, names: &[&str], with_site: &[&str]) -> (Home, Ssh<'a>) {
+    pub(crate) fn owner<'a>(net: &'a Net, names: &[&str], with_site: &[&str]) -> (Home, Ssh<'a>) {
         let home = Home::new(net.dir.path().join("owner")).with_keychain(Keychain::default());
         std::fs::create_dir_all(home.networks_dir()).unwrap();
         std::fs::write(home.control_key_file(), secret_text(&net.keys).as_bytes()).unwrap();

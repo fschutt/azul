@@ -11,7 +11,7 @@ description = '''
 homepage = "https://azul.rs/"
 keywords = ["gui", "GUI", "user-interface", "svg", "graphics" ]
 categories = ["gui"]
-repository = "https://github.com/maps4print/azul"
+repository = "https://github.com/fschutt/azul"
 edition = "2021"
 publish = false
 

@@ -1,11 +1,11 @@
-# Hard-coded values (azul-apps)
+# Hard-coded values (the servers)
 
 An audit (HARDCODE15, 2026-10-08) of every value fixed in code that matters when a **fully local
 stack** has to stand in for production - sqld as Turso on `http://127.0.0.1:8080`, the token server
 on `http://127.0.0.1:8081`, the S3 balancer on `http://127.0.0.1:9000` over three nodes (QEMU VMs or
 processes), the meet Worker on `http://127.0.0.1:8790`, an iroh relay on `http://127.0.0.1:3340` -
-or when another operator, provider or site runs Azlin. The apps' side (azul) is in azul's
-`docs/HARDCODED.md`. How to run the local stack: [GETTING-STARTED.md](GETTING-STARTED.md), "The
+or when another operator, provider or site runs Azlin. The apps' side is in
+[HARDCODED-APPS.md](HARDCODED-APPS.md). How to run the local stack: [GETTING-STARTED.md](GETTING-STARTED.md), "The
 fully local stack".
 
 Line numbers are those of branch `local/hardcode15` on 2026-10-08 and have moved since; the statuses of

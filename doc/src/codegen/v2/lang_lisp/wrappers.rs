@@ -564,6 +564,13 @@ fn emit_call_wrapper(
         .map(|s| idiomatic_class_name(&s.name));
     let call = format!("(azul-internal::{} {})", raw, call_args.join(" "));
     let call = call.replace(" )", ")");
+    // allow-api-name: the calls that stay in libazul and run the layout; the IR has no mark for them.
+    let runs_the_loop = has_self && func.class_name == "App" && func.method_name.starts_with("run");
+    let call = if runs_the_loop {
+        format!("(%without-float-traps {call})")
+    } else {
+        call
+    };
 
     builder.line(&format!("(defun {} ({})", public_name, params.join(" ")));
     builder.indent();

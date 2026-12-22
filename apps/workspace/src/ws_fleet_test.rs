@@ -15,9 +15,9 @@ fn named(id: &str) -> crate::ws_mesh::Named {
 /// A workspace that imported the folder with the two servers of the network `mesh`, and the stand-in `fleet`.
 fn imported(fleet: FakeFleet) -> (Stage, Workspace, FleetUi, Arc<FakeFleet>) {
     let fleet = Arc::new(fleet);
-    let mut stage = Stage::new("");
+    let mut stage = Stage::new("account:me");
     stage.backends.fleet = fleet.clone();
-    let (mut model, mut st) = (Workspace::default(), FleetUi::default());
+    let (mut model, mut st) = (Workspace::made_by("me"), FleetUi::default());
     let cmds = press(&stage, &mut st, &mut model, FleetAct::Import("/old/home".to_string()));
     assert!(cmds.iter().any(|cmd| matches!(cmd, Cmd::Open(FleetSheet::Keys { files }) if files.len() == 2)));
     (stage, model, st, fleet)
@@ -178,7 +178,7 @@ fn a_site_that_is_no_page_of_the_list_is_named_with_its_servers() {
     let (_, mut model, st, _) = imported(FakeFleet::new());
     let both = vec!["vps1".to_string(), "vps2".to_string()];
     assert_eq!(sites_beside(&st, &model), [("shop.example.net".to_string(), both.clone()), ("wp.example.org".to_string(), both.clone())]);
-    let stage = Stage::new("");
+    let stage = Stage::new("account:me");
     let f = stage.facts();
     let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
     let id = model.add_page(&c, "Blog", "blog.sdt", azworkspace_core::pages::PageMode::Proxy).expect("a page").id;

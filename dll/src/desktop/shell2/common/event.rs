@@ -6476,13 +6476,9 @@ pub trait PlatformWindow {
                 ProcessEventResult::ShouldRegenerateDomCurrentWindow
             }
 
-            CallbackChange::PlaceCaretAfterRebuild {
-                host,
-                node_path,
-                position,
-            } => {
+            CallbackChange::PlaceCaretAfterRebuild { dom, block, bytes } => {
                 if let Some(lw) = self.get_layout_window_mut() {
-                    let _ = lw.place_caret_after_rebuild(*host, node_path.clone(), *position);
+                    lw.place_caret_after_rebuild(*dom, block.clone(), bytes.clone());
                 }
                 ProcessEventResult::DoNothing
             }
@@ -10186,7 +10182,28 @@ pub trait PlatformWindow {
             }
         }
 
+        if depth == 0 && result >= ProcessEventResult::ShouldRegenerateDomCurrentWindow {
+            self.rebuild_for_a_waiting_caret();
+        }
+
         result
+    }
+
+    /// An editor changed the kind of the line the caret is in, which is another element in its next DOM. The
+    /// DOM is built now and not with the next frame: letters typed until then would go into the element that
+    /// is about to go, and be lost or stand in the wrong order. The frame still builds its own, as ever.
+    fn rebuild_for_a_waiting_caret(&mut self) {
+        if !self.get_layout_window().is_some_and(LayoutWindow::caret_waits_for_a_rebuild) {
+            return;
+        }
+        if let Err(e) = self.regenerate_now(azul_core::callbacks::RelayoutReason::RefreshDom) {
+            log_warn!(
+                super::debug_server::LogCategory::Layout,
+                "the rebuild for a waiting caret failed: {}",
+                e
+            );
+        }
+        self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
     }
 
     /// Inner implementation of [`Self::process_window_events`].
@@ -11871,11 +11888,7 @@ pub trait PlatformWindow {
 
             // Clear selections when focus changes (standard UI behavior)
             if let Some(layout_window) = self.get_layout_window_mut() {
-                if let Some(ref mut mc) = layout_window.text_edit_manager.multi_cursor {
-                    if let Some(cursor) = mc.get_primary_cursor() {
-                        mc.set_single_cursor(cursor);
-                    }
-                }
+                layout_window.collapse_the_selection_beside_the_focus();
             }
 
             // Dispatch focus callbacks (`FocusLost` on old node, `FocusReceived` on new node)
@@ -12196,6 +12209,7 @@ pub trait PlatformWindow {
         // only needs a repaint.
         if needs_layout_regeneration {
             self.request_regeneration(azul_core::callbacks::RelayoutReason::RefreshDom);
+            self.rebuild_for_a_waiting_caret();
         }
 
         // If changes produced a new display list (e.g. text edit), mark it dirty

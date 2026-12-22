@@ -53,10 +53,10 @@ use crate::home::Home;
 pub use azlin_sdt::custody::{OWNER_ITEM, OWNER_SERVICE};
 
 /// The commands that reach for the owner's keys: the key that signs pages (`package`, `deploy`, `connect`) and the
-/// control key that signs records (`control-key`, `site`, `set`, `deploy`, `preview`, `rollback`), and `install`, which hands the
+/// control key that signs records (`control-key`, `site`, `set`, `deploy`, `preview`, `rollback`) and the deploy keys of a site (`deploy-key`), and `install`, which hands the
 /// public half of the control key to the proxy; `network` and `remove` sign the list of the servers when its members change. `serve` is no command of this list: it reaches for the key only with `--file`
 /// (a folder is packaged for a look), see [`needs_owner_key`].
-pub static NEEDS_OWNER_KEYS: [&str; 11] = ["package", "deploy", "connect", "install", "control-key", "site", "set", "preview", "rollback", "network", "remove"];
+pub static NEEDS_OWNER_KEYS: [&str; 12] = ["package", "deploy", "connect", "install", "control-key", "site", "set", "preview", "rollback", "network", "remove", "deploy-key"];
 
 /// Whether the command that `arguments` name reaches for the owner's keys: a command of [`NEEDS_OWNER_KEYS`], and `serve` when
 /// it is given `--file`. A `serve` that runs a server asks the system for no key.

@@ -89,7 +89,7 @@ fn take_in(store: &Store, limits: &Limits, now: u64, file: &Path, publisher: Opt
     };
     let size = std::fs::metadata(file).map_err(|error| Failure::io(&file.display().to_string(), &error))?.len();
     // `--staged` sets the mode of the site when the file is taken, so a file that is refused leaves the site as it was.
-    let adopter = Adopter { store, limits, publisher, what: "the pushed file", remember: false, stage: staged, now };
+    let adopter = Adopter { store, limits, publisher, what: "the pushed file", remember: false, stage: staged, now, key: None };
     let outcome = adopter.adopt(file, &Seen { size, etag: None, modified: None }, current.as_ref())?;
     finish(store, now, current.as_ref(), outcome)
 }

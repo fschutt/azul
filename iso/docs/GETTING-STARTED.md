@@ -61,7 +61,7 @@ new objects. `aws s3api`, `rclone` and
 ## 3. The fully local stack
 
 Everything production talks to, on this machine: the apps, `azctl` and the test scripts run against it
-without Turso, a server provider or Cloudflare. [HARDCODED.md](HARDCODED.md) (and azul's `docs/HARDCODED.md`)
+without Turso, a server provider or Cloudflare. [HARDCODED.md](HARDCODED.md) (and [HARDCODED-APPS.md](HARDCODED-APPS.md) for the apps)
 lists every value that used to point elsewhere and what replaces it.
 
 | Service | Address | Started by |

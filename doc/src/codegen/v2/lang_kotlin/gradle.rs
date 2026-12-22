@@ -84,14 +84,21 @@ dependencies {{
     }}
 }}
 
+// Any JDK from 17 on builds this; the class files run on Java 17 and later.
+java {{
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}}
 kotlin {{
-    jvmToolchain(17)
+    compilerOptions {{
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }}
 }}
 
 // Sources are assembled into one directory so the generated Azul.kt (when
 // present) and HelloWorld.kt compile together without a src/main tree.
 val azulSrcDir = layout.buildDirectory.dir("generated/azul-src")
-val assembleAzulSources by tasks.registering(Copy::class) {{
+val assembleAzulSources = tasks.register<Copy>("assembleAzulSources") {{
     into(azulSrcDir)
     from("${{projectDir}}/HelloWorld.kt")
     if (azulCodegenDir != null) {{

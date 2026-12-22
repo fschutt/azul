@@ -53,9 +53,15 @@ pub mod wrappers;
 #[path = "recipe_test.rs"]
 mod recipe_test;
 
+#[cfg(test)]
+#[path = "by_value_test.rs"]
+mod by_value_test;
+
 use anyhow::Result;
 
-use super::{config::CodegenConfig, generator::CodeBuilder, ir::CodegenIR};
+use super::{
+    c_layout::sse_eightbytes, config::CodegenConfig, generator::CodeBuilder, ir::CodegenIR,
+};
 
 /// Library name used in `cffi:define-foreign-library`. Matches the
 /// prebuilt artifact name without extension. CFFI resolves
@@ -79,6 +85,7 @@ pub fn generate(ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
     builder.line("(in-package :azul-internal)");
     builder.blank();
     emit_library_load(&mut builder);
+    emit_union_descriptor(&mut builder, ir);
 
     // 4. Type declarations (enums, structs, tagged unions, callbacks)
     types::generate_types(&mut builder, ir, config)?;
@@ -117,6 +124,7 @@ pub fn generate(ir: &CodegenIR, config: &CodegenConfig) -> Result<String> {
     builder.line("  (export '(register-callback refany-create refany-get) :azul))");
     builder.blank();
 
+    emit_float_traps_macro(&mut builder);
     wrappers::generate_wrappers(&mut builder, ir, config)?;
 
     Ok(builder.finish())
@@ -154,6 +162,87 @@ fn emit_packages(builder: &mut CodeBuilder) {
     builder.line("  ;; Public symbols are exported via (export ...) calls below to keep");
     builder.line("  ;; the package definition lean and additive.");
     builder.line("  )");
+    builder.blank();
+}
+
+/// libffi has no union, and CFFI describes one to it as a struct of all its members, one behind the other. A struct with a union in it
+/// (`AzDom`) was then longer than in C, and the argument behind it was read from the wrong place on the stack.
+///
+/// A union of at most 16 bytes travels in registers, and eight bytes that hold floats only travel in a float register: the list
+/// `*float-eightbytes*` says which ([`c_layout::sse_eightbytes`]). With integer words there, the y of an `Option<LogicalPosition>` is lost.
+fn emit_union_descriptor(builder: &mut CodeBuilder, ir: &CodegenIR) {
+    builder.line(";; The unions that have eight bytes of floats only, and for each eight bytes whether they are.");
+    builder.line("(defparameter *float-eightbytes*");
+    builder.line("  '(");
+    for (name, floats) in float_unions(ir) {
+        let floats: Vec<&str> = floats
+            .iter()
+            .map(|float| if *float { "t" } else { "nil" })
+            .collect();
+        builder.line(&format!(
+            "    ({} {})",
+            to_kebab_case(name),
+            floats.join(" ")
+        ));
+    }
+    builder.line("    ))");
+    builder.blank();
+    builder.line(
+        r#";; libffi knows no union: it gets words that have the size, the alignment and the registers of the union.
+(defmethod cffi::make-libffi-type-descriptor ((type cffi::foreign-union-type))
+  (let* ((align (cffi:foreign-type-alignment type))
+         (count (ceiling (cffi:foreign-type-size type) align))
+         (floats (rest (assoc (cffi::name type) *float-eightbytes*)))
+         (elements (cffi:foreign-alloc :pointer :count (1+ count)))
+         (descriptor (cffi:foreign-alloc '(:struct cffi::ffi-type))))
+    (dotimes (i count)
+      (let ((float (nth (floor (* i align) 8) floats)))
+        (setf (cffi:mem-aref elements :pointer i)
+              (cffi::make-libffi-type-descriptor
+               (cffi::parse-type (ecase align
+                                   (1 :uint8)
+                                   (2 :uint16)
+                                   (4 (if float :float :uint32))
+                                   (8 (if float :double :uint64))))))))
+    (setf (cffi:mem-aref elements :pointer count) (cffi:null-pointer))
+    (cffi:with-foreign-slots ((cffi::size cffi::alignment cffi::type cffi::elements) descriptor (:struct cffi::ffi-type))
+      (setf cffi::size 0
+            cffi::alignment 0
+            cffi::type cffi::+type-struct+
+            cffi::elements elements))
+    descriptor))"#,
+    );
+    builder.blank();
+}
+
+/// The tagged unions with an eightbyte of floats, by their name in api.json.
+fn float_unions(ir: &CodegenIR) -> Vec<(&str, Vec<bool>)> {
+    let enums = ir
+        .enums
+        .iter()
+        .filter(|e| e.is_union)
+        .map(|e| e.name.as_str());
+    let generics = ir
+        .type_aliases
+        .iter()
+        .filter(|a| a.monomorphized_def.is_some())
+        .map(|a| a.name.as_str());
+    enums
+        .chain(generics)
+        .map(|name| (name, sse_eightbytes(name, ir)))
+        .filter(|(_, floats)| floats.contains(&true))
+        .collect()
+}
+
+/// SBCL stops a program at a division of floats by zero. A layout engine divides by zero and goes on with the infinity, so the event
+/// loop runs with these traps off.
+fn emit_float_traps_macro(builder: &mut CodeBuilder) {
+    builder.line(
+        r#";; Runs FORM without the floating-point traps of SBCL: libazul counts with infinity and NaN.
+(defmacro %without-float-traps (form)
+  #+sbcl `(sb-int:with-float-traps-masked (:divide-by-zero :invalid :overflow :inexact) ,form)
+  #-sbcl form)"#,
+    );
     builder.blank();
 }
 

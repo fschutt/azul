@@ -150,6 +150,7 @@ fn has_app(site: &Site) -> bool {
 fn wanted(shared: &Shared, now: u64) -> Vec<(Arc<Site>, AppMode)> {
     let mut list: Vec<(Arc<Site>, AppMode)> = Vec::new();
     let mut add = |site: &Arc<Site>, mode: AppMode| {
+        // The first one that names a number has it: the live version comes before a share, and that before a preview.
         if has_app(site) && !list.iter().any(|(have, _)| have.version == site.version) {
             list.push((Arc::clone(site), mode));
         }
@@ -268,6 +269,8 @@ struct Known {
     own_folders: Option<bool>,
     /// The database it was started with ([`RelayLink::id`]).
     relay: Option<String>,
+    /// The folder of the version that it runs from; `None` from a runner of an earlier version.
+    dir: Option<PathBuf>,
 }
 
 /// Whether the runner passes a database on to an app. One of an earlier version ignores it and starts the app without.
@@ -300,6 +303,7 @@ fn known(link: &Link, host: &str) -> Result<Has, String> {
             reason: entry["reason"].as_str().unwrap_or("the runner gave it up").to_string(),
             own_folders: entry["own_folders"].as_bool(),
             relay: entry["relay"].as_str().map(str::to_string),
+            dir: entry["dir"].as_str().map(PathBuf::from),
         })
     };
     let versions: Vec<Known> = site["versions"].as_array().map(|list| list.iter().filter_map(read).collect()).unwrap_or_default();
@@ -388,6 +392,13 @@ fn pass(store: &Store, shared: &Shared, link: &Link, wanted: &[(Arc<Site>, AppMo
     for (site, mode) in wanted {
         let version = site.version;
         let have = running.iter().find(|known| known.version == version);
+        // A program of another version that had this number (a preview of a deploy key that made room for it): it never answers for this one.
+        if have.is_some_and(|known| known.dir.as_deref().is_some_and(|dir| dir != site.dir()) && matches!(known.state.as_str(), "starting" | "ready")) {
+            link.stop(&host, version).map_err(|note| format!("app runner: {note}"))?;
+            done.starting = true;
+            done.lines.push(format!("app: another version {version} of {host} is stopped: its files are not the ones of this one"));
+            continue;
+        }
         let other = have.is_some_and(|known| known.relay != wanted_relay);
         if other && have.is_some_and(|known| matches!(known.state.as_str(), "starting" | "ready")) {
             // It was started with another database, or before there was one: its environment is fixed, so it starts again.

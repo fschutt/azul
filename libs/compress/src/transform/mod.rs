@@ -23,12 +23,15 @@ use crate::{
     options::{Limits, Options},
 };
 
+mod allowance;
 pub(crate) mod deflate;
 pub(crate) mod jpeg;
 mod lepton;
+mod lepton_header;
 pub(crate) mod marker;
 pub(crate) mod records;
 pub(crate) mod scan;
+pub(crate) mod wall;
 mod work;
 
 /// Removes the poison pill's markers in a folder that expired ([`marker`]'s module doc); the
@@ -171,13 +174,19 @@ pub fn codec_kind(kind: Kind, id: TransformId) -> Kind {
 
 /// The transform of `input` (a file of `kind`), already decoded and compared with `input`.
 ///
-/// With [`Options::poison_dir`] the analysis is bracketed by a marker ([`marker`]): a file whose
-/// analysis never came back [`marker::ANALYSIS_TRIES`] times (it ended the program) is not
-/// analysed again; one that was only interrupted is.
+/// The analysis runs behind a wall ([`wall`]): a file that makes it panic is stored as it is. With
+/// [`Options::poison_dir`] it is bracketed by a marker too ([`marker`]): a file whose analysis never
+/// came back [`marker::ANALYSIS_TRIES`] times (it ended the program some other way) is not analysed
+/// again; one that was only interrupted is.
 #[must_use]
 pub fn forward(input: &[u8], kind: Kind, options: &Options) -> Forward {
+    if wanted(kind, input.len() as u64, options).is_some() && marker::has_stopped(input) {
+        return Forward::NotApplied(String::from(
+            "the analysis of this file has stopped before: it is stored as it is",
+        ));
+    }
     // Held until the analysis is over, then removed; a process that ends inside it leaves it.
-    let _marker = match wanted(kind, input.len() as u64, options) {
+    let marker = match wanted(kind, input.len() as u64, options) {
         None | Some(TransformId::None) => None,
         Some(_) => match options.poison_dir.as_deref() {
             Some(dir) => match marker::Marker::enter(dir, input) {
@@ -193,6 +202,22 @@ pub fn forward(input: &[u8], kind: Kind, options: &Options) -> Forward {
             None => None,
         },
     };
+    if wanted(kind, input.len() as u64, options).is_none() {
+        return forward_here(input, kind, options);
+    }
+    match wall::forward_contained(input, kind, options) {
+        Ok(forward) => forward,
+        Err(fault) => {
+            if matches!(fault, azlin_contain::Fault::Panicked(_)) {
+                marker::stopped(input, marker);
+            }
+            Forward::NotApplied(format!("the analysis: {fault}"))
+        }
+    }
+}
+
+/// [`forward`] on this thread, without the marker.
+fn forward_here(input: &[u8], kind: Kind, options: &Options) -> Forward {
     let applied = match wanted(kind, input.len() as u64, options) {
         None | Some(TransformId::None) => {
             return Forward::NotApplied(String::from("no transform for this kind or size"))
@@ -218,11 +243,12 @@ pub fn forward(input: &[u8], kind: Kind, options: &Options) -> Forward {
     }
 }
 
-/// [`inverse`] of a stream held in memory whole, bracketed by the poison pill of the READ path
-/// when `poison_dir` is given ([`marker`]): the decoders run over bytes any member of the drive
-/// can have written, and a stream that has ended the program [`marker::DECODE_TRIES`] times is
-/// refused by name (`Error::Unsupported`) and not decoded again. No transform (`id` none) takes no
-/// marker.
+/// [`inverse`] of a stream held in memory whole, behind the wall ([`wall`]): the decoders run over
+/// bytes any member of the drive can have written, and a stream that makes one panic is a damaged
+/// one, not the end of the program. It is not decoded again while the program runs. With
+/// `poison_dir` the decode is bracketed by a marker too ([`marker`]): a stream that has ended
+/// [`marker::DECODE_TRIES`] decodes, in whatever way, is refused by name (`Error::Unsupported`)
+/// also by the next start. No transform (`id` none) needs neither.
 pub fn inverse_guarded<W: Write>(
     id: TransformId,
     input: &[u8],
@@ -231,25 +257,25 @@ pub fn inverse_guarded<W: Write>(
     threads: usize,
     poison_dir: Option<&std::path::Path>,
 ) -> Result<u64, Error> {
-    // Held until the decode is over, then removed; a process that ends inside it leaves it.
-    let _marker = match (id, poison_dir) {
-        (TransformId::None, _) | (_, None) => None,
-        (_, Some(dir)) => match marker::Marker::enter_decoding(dir, input) {
-            marker::Entered::Clear(marker) => Some(marker),
-            marker::Entered::Left => {
-                return Err(Error::Unsupported(format!(
-                    "a stored transform that has ended the program {} times is not decoded again",
-                    marker::DECODE_TRIES
-                )))
+    if id == TransformId::None {
+        return inverse(id, &mut &*input, writer, limits, threads);
+    }
+    let marker = marker::enter_decode(poison_dir, input)?;
+    match wall::inverse_contained(id, &mut &*input, writer, limits, threads) {
+        Ok(decoded) => decoded,
+        Err(fault) => {
+            if matches!(fault, azlin_contain::Fault::Panicked(_)) {
+                marker::stopped(input, marker);
             }
-            marker::Entered::Unavailable => None,
-        },
-    };
-    inverse(id, &mut &*input, writer, limits, threads)
+            Err(wall::error_of(fault))
+        }
+    }
 }
 
 /// Decodes the transformed stream of `reader` (transform `id`) into `writer`; returns the bytes
-/// written. `threads` is what Lepton may use.
+/// written. `threads` is what Lepton may use. The decoders run on the calling thread: a panic in
+/// them ends a program that aborts on panics. [`inverse_guarded`] and [`crate::decode_to`] are for
+/// bytes of others.
 pub fn inverse<R: Read, W: Write>(
     id: TransformId,
     reader: &mut R,

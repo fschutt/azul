@@ -60,6 +60,7 @@ fn s(text: &str) -> AzString {
 
 /// The whole screen: the art on the left of a desktop and at the top of a phone, the form on the other side.
 pub(crate) fn screen(ws: &Ws, app: &RefAny) -> Dom {
+    let form = || if ws.is_stranger() { stranger(ws, app) } else { form(&ws.login, app) };
     let (month, day) = ws.login.day;
     let cutout = ws_login_art::of(month, day);
     let art = ws.login_art.as_ref();
@@ -68,7 +69,7 @@ pub(crate) fn screen(ws: &Ws, app: &RefAny) -> Dom {
             "flex-grow: 1; min-height: 0px;",
             vec![
                 art_side(art, cutout, month, true).with_id("workspace-login-band"),
-                pieces::column(&format!("flex-shrink: 0; padding: 24px 24px 32px 24px; gap: 12px; {FORM_GROUND}"), form(&ws.login, app))
+                pieces::column(&format!("flex-shrink: 0; padding: 24px 24px 32px 24px; gap: 12px; {FORM_GROUND}"), form())
                     .with_id("workspace-login-form"),
             ],
         )
@@ -79,12 +80,23 @@ pub(crate) fn screen(ws: &Ws, app: &RefAny) -> Dom {
                 art_side(art, cutout, month, false).with_id("workspace-login-panel"),
                 pieces::column(
                     &format!("flex-grow: 1; min-width: 0px; justify-content: center; align-items: center; padding: 48px; {FORM_GROUND}"),
-                    vec![pieces::column("width: 100%; max-width: 320px; gap: 12px;", form(&ws.login, app)).with_id("workspace-login-form")],
+                    vec![pieces::column("width: 100%; max-width: 320px; gap: 12px;", form()).with_id("workspace-login-form")],
                 ),
             ],
         )
     };
     pieces::column("width: 100%; height: 100%; min-height: 0px;", vec![body]).with_id(s(ID))
+}
+
+/// What somebody sees whom the workspace does not know: the sentence with the code of the account, and the way out.
+fn stranger(ws: &Ws, app: &RefAny) -> Vec<Dom> {
+    let account = ws.login.signed_in_id().unwrap_or_default().to_string();
+    vec![
+        plain(&say(&ws.stranger_words())).with_id("workspace-login-unknown"),
+        muted(&t("azworkspace-who-restore")).with_id("workspace-login-restore"),
+        button(app, "azworkspace-who-copy", "workspace-login-copy-code", Act::CopyText(account)),
+        primary(app, "azworkspace-account-sign-out", "workspace-login-sign-out", Act::Login(LoginAct::SignOut)),
+    ]
 }
 
 /// The side of the art: the name of the app at the top, the figure of the month at the foot, its caption under it.

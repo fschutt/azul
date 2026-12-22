@@ -143,6 +143,23 @@ fn every_c_function_the_module_declares_is_marked_extern() {
     );
 }
 
+/// `int` has 64 bits on a 64-bit system since V 0.5.3 and had 32 before: a field, tag or enum declared with it moved every field
+/// behind it, and the first setter of the counter example freed a string at a random address. `i32` is 32 bits in both.
+#[test]
+fn no_type_of_the_module_is_the_int_of_v() {
+    let word = |line: &str| -> bool {
+        line.match_indices("int").any(|(at, _)| {
+            let before = line[..at].chars().next_back();
+            let after = line[at + 3..].chars().next();
+            let joins = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+            !joins(before) && !joins(after) && after != Some('(')
+        })
+    };
+    let wrong: Vec<&str> = generated().lines().filter(|l| word(l.split("//").next().unwrap_or(""))).collect();
+    assert!(wrong.is_empty(), "{} lines, the first: {:?}", wrong.len(), &wrong[..wrong.len().min(5)]);
+    assert!(generated().contains(" as i32 {"), "an enum of the C ABI");
+}
+
 #[test]
 fn the_example_spells_the_enum_values_it_uses_as_the_module_does() {
     let module = blocks(generated());

@@ -14,7 +14,7 @@ description = {
         loader's search path at runtime.
     ]],
     homepage = "https://azul.rs",
-    license  = "MPL-2.0 OR MIT OR Apache-2.0",
+    license  = "MIT",
     maintainer = "Azul contributors",
 }
 

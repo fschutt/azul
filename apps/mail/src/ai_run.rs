@@ -25,12 +25,12 @@ use azul_localai::{
     limits::{Limits, Note},
     sorter::{self, Action as AiAction, MailView, Rule, RuleFile, Stage, VerdictCache, Why},
 };
+use azul_pim::mail_address::{parse_mailbox, split_address_line};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     account,
     categories::{self, Category},
-    emlheader,
     rules::Facts,
     store::{self, state_key, DriveFolder, FolderState, IndexEntry, MailStore},
     sync::{self, SyncError},
@@ -138,13 +138,9 @@ pub fn watch_from_now(store: &MailStore) -> Result<State, SyncError> {
 
 /// `Name <address>` into its two parts.
 fn name_and_address(from: &str) -> (String, String) {
-    let first = from.split(',').next().unwrap_or("").trim();
-    match (first.rfind('<'), first.rfind('>')) {
-        (Some(open), Some(close)) if open < close => {
-            (first[..open].trim().trim_matches('"').to_string(), first[open + 1..close].trim().to_string())
-        }
-        _ => (String::new(), first.to_string()),
-    }
+    let first = split_address_line(from).into_iter().next().unwrap_or_default();
+    let mailbox = parse_mailbox(&first);
+    (mailbox.name, mailbox.address)
 }
 
 /// What the sorter reads of a message file.
@@ -412,7 +408,7 @@ pub fn undo(store: &MailStore, change: &Applied) -> Result<(), SyncError> {
                 let back = Category::of_word(&change.before);
                 bytes = match back {
                     Some(category) => categories::with_category(&bytes, category),
-                    None => emlheader::remove(&bytes, &[categories::HEADER_CATEGORY]),
+                    None => categories::without_category(&bytes),
                 };
                 if let Some(now) = now {
                     let keyword = categories::keyword_change(Some(now), back.unwrap_or(Category::Primary));

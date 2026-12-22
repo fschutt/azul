@@ -771,7 +771,7 @@ fn a_preview_link_is_a_302_with_a_cookie_and_the_cookie_shows_the_version_of_its
     let draft = Arc::new(decoded(&dir, "draft", 2, &[("index.html", b"<h1>draft</h1>")]));
     let shared = Arc::new(Shared::new(None));
     shared.set_arc(live);
-    let grant = crate::rollout::Preview { token: crate::plan::token_hash("example.test", "abc123"), until: 784_111_777 + 600, site: draft };
+    let grant = crate::rollout::Preview { token: crate::plan::token_hash("example.test", "abc123"), until: 784_111_777 + 600, site: draft, of_key: false };
     shared.set_picture(Picture { complete: true, host: "example.test".to_string(), previews: vec![grant], ..Picture::default() });
     let running = Running::start(shared, Limits::default());
     let link = talk(running.addr, b"GET /?azp-preview=abc123&x=1 HTTP/1.1\r\nConnection: close\r\nHost: example.test\r\n\r\n");

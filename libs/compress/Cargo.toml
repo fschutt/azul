@@ -15,6 +15,8 @@ brotli = "8"
 # Lossless JPEG recompression (Lepton), pure Rust, `forbid(unsafe_code)`. Pinned exactly: every
 # version we ever write with must stay decodable (see FORMAT.md).
 lepton_jpeg = "=0.5.8"
+# The packed header of a Lepton stream is read once before Lepton reads it (already in Cargo.lock: Lepton unpacks it with the same).
+flate2 = "1"
 # Deflate reconstruction (PDF, ZIP and Office, PNG, gzip): preflate-rs 0.7.6 vendored without its
 # LGPL dependency. Its output is stored bytes, so it lives in this repository and changes only
 # with a new transform version.
@@ -24,6 +26,8 @@ crc32fast = "1"
 # The container's end-to-end check of the decoded file: the BLAKE3 of the file, through the hash
 # role of azlin-crypto. The bytes of the end record are the ones of every container written so far.
 azlin-crypto = { path = "../crypto", default-features = false }
+# The wall around the decoders of others: a panic in one is an error of its file, also where a panic aborts.
+azlin-contain = { path = "../contain" }
 # Plaintext and buffers derived from it are wiped when dropped (they are the user's file contents).
 zeroize = "1"
 
@@ -34,7 +38,5 @@ zeroize = "1"
 real-corpus-tests = []
 
 [dev-dependencies]
-# The tests' deflate streams (gzip, zlib, ZIP members, PNG IDAT) and their CRC-32s. Both are
-# already in Cargo.lock through lepton_jpeg.
-flate2 = "1"
+# The CRC-32s of the tests' deflate streams (gzip, zlib, ZIP members, PNG IDAT). In Cargo.lock through lepton_jpeg.
 crc32fast = "1"

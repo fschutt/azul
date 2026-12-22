@@ -22,6 +22,7 @@ fuzz_target!(|data: &[u8]| {
             max_chain_length: 64,
             plain_text_limit: 1 << 22,
             verify_compression: true,
+            max_steps: u64::MAX,
         };
         if let Ok((chunk, plain)) = preflate_whole_deflate_stream(rest, &config) {
             // The oracle: a stream the analysis takes is rebuilt exactly.

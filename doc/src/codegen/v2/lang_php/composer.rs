@@ -17,7 +17,7 @@ pub fn generate_composer_json() -> String {
     "name": "azul/azul-php",
     "description": "PHP FFI bindings for the Azul GUI framework",
     "type": "library",
-    "license": ["MPL-2.0", "MIT", "Apache-2.0"],
+    "license": "MIT",
     "homepage": "https://azul.rs",
     "require": {
         "php": ">=7.4",
@@ -35,8 +35,8 @@ pub fn generate_composer_json() -> String {
         }
     ],
     "support": {
-        "source": "https://github.com/maps4print/azul",
-        "issues": "https://github.com/maps4print/azul/issues"
+        "source": "https://github.com/fschutt/azul",
+        "issues": "https://github.com/fschutt/azul/issues"
     }
 }
 "#,

@@ -334,6 +334,7 @@ dependencies = [
 name = "azlin-compress"
 version = "0.1.0"
 dependencies = [
+ "azlin-contain",
  "azlin-crypto",
  "azlin-preflate",
  "brotli",
@@ -342,6 +343,10 @@ dependencies = [
  "zeroize",
  "zstd",
 ]
+
+[[package]]
+name = "azlin-contain"
+version = "0.1.0"
 
 [[package]]
 name = "azlin-contract"

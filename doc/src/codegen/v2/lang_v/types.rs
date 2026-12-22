@@ -360,15 +360,14 @@ fn emit_monomorphized_alias(
 // ============================================================================
 
 /// Backing integer for a V enum. Rust `#[repr(C, u8)]` -> `u8`, otherwise
-/// a `#[repr(C)]` enum is C-`int` sized -> `int`. (V's default enum backing
-/// is `int`, but we always spell it explicitly for clarity + correctness.)
+/// a `#[repr(C)]` enum is as wide as a C `int` -> `i32` (V's own `int` has 64 bits since 0.5.3).
 fn enum_backing(repr: Option<&str>) -> &'static str {
     match repr {
         Some(r) if r.contains("u8") => "u8",
         Some(r) if r.contains("u16") => "u16",
         Some(r) if r.contains("u32") => "u32",
         Some(r) if r.contains("i64") || r.contains("u64") => "i64",
-        _ => "int",
+        _ => "i32",
     }
 }
 
@@ -380,7 +379,7 @@ fn tag_type(repr: Option<&str>) -> &'static str {
         Some(r) if r.contains("u8") => "u8",
         Some(r) if r.contains("u16") => "u16",
         Some(r) if r.contains("u32") => "u32",
-        _ => "int",
+        _ => "i32",
     }
 }
 

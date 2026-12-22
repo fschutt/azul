@@ -45,7 +45,7 @@ impl LinkSyncer<'_> {
         let Source::Url(link) = &self.place.source else {
             return Err(Failure::config("place-url", "this place is not a public link"));
         };
-        let adopter = Adopter { store: self.store, limits: self.limits, publisher: self.place.publisher, what: "the link", remember: true, stage: false, now: crate::clock::now() };
+        let adopter = Adopter { store: self.store, limits: self.limits, publisher: self.place.publisher, what: "the link", remember: true, stage: false, now: crate::clock::now(), key: None };
         let refused_before = Status::load(self.store).ok().flatten().is_some_and(|status| status.state == State::Refused);
         // The ETag is sent only when "nothing changed" is an answer the proxy can use: a page is live, or the last
         // file was refused and is not asked for again until it changes.

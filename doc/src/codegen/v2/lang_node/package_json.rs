@@ -47,11 +47,11 @@ pub fn generate_package_json(version: &str) -> String {
     "dependencies": {{
         "koffi": "^2.7.0"
     }},
-    "license": "MPL-2.0 OR MIT OR Apache-2.0",
+    "license": "MIT",
     "homepage": "https://azul.rs",
     "repository": {{
         "type": "git",
-        "url": "https://github.com/maps4print/azul.git"
+        "url": "https://github.com/fschutt/azul.git"
     }},
     "keywords": [
         "azul",

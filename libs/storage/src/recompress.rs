@@ -259,8 +259,8 @@ fn in_pass(state: &RecompressState, path: &str, entry: &IndexEntry) -> bool {
 /// a new pass records as its start. `save` gets the state after every file; `stop` is asked
 /// before every file. `Ok(true)` when the pass finished (the next one starts from scratch,
 /// looking only at files modified since this one started), `Ok(false)` when `stop` stopped it.
-/// A file that does not read (damaged) is counted in [`RecompressState::failed`] and left; any
-/// other error (no answer from the bucket) stops the pass, the state saved so far stays good.
+/// A file that does not read (damaged, or refused by name) is counted in
+/// [`RecompressState::failed`] and left; any other error (no answer from the bucket) stops the pass, the state saved so far stays good.
 pub fn run_pass<D: Drive>(
     drive: &EncryptedDrive<D>,
     state: &mut RecompressState,
@@ -288,7 +288,8 @@ pub fn run_pass<D: Drive>(
                 state.saved += before.saturating_sub(after);
             }
             Ok(_) => {}
-            Err(DriveError::Corrupt { .. }) => state.failed += 1,
+            // Damaged, or refused by name: it stays as it is, and the pass goes on behind it.
+            Err(DriveError::Corrupt { .. } | DriveError::Unsupported(_)) => state.failed += 1,
             Err(e) => return Err(e),
         }
         state.cursor = Some(path);

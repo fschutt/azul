@@ -14,6 +14,7 @@
 
 use azul::{
     callbacks::{ButtonOnClickCallbackType, PreviewOnEventCallbackType},
+    menu::{Menu, MenuItem, MenuPopupPosition, StringMenuItem},
     prelude::*,
     shells::ShellEmptyState,
     str::String as AzString,
@@ -179,7 +180,6 @@ fn pane(s: &CalState, app: &RefAny, selected: Option<(&Event, chrono::NaiveDate)
     let Some((event, day)) = selected else {
         return ShellEmptyState::create(label("azcalendar-select-event"))
             .with_icon("event")
-            .with_detail(label("azcalendar-select-event-detail"))
             .dom();
     };
     let mut column = Dom::create_div()
@@ -321,7 +321,39 @@ extern "C" fn on_edit(mut data: RefAny, mut info: CallbackInfo) -> Update {
     run(&mut data, &mut info, crate::nav::EventAction::Edit)
 }
 
+/// Delete. A repeating event is asked for first: only this date, or the series (a phone's action sheet, a desktop's menu).
 extern "C" fn on_delete(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    let app = data.clone();
+    if let Some(mut s) = data.downcast_mut::<CalState>() {
+        let repeating = selected_event(&s).filter(|(e, _)| e.repeat.is_some()).map(|(e, day)| (e.id.clone(), day));
+        if let Some((id, date)) = repeating {
+            if crate::ui_frame::phone_now(&s) {
+                s.sheet = Some(ui_sheet::SheetFor::Event { id, date });
+                return Update::RefreshDom;
+            }
+            drop(s);
+            let item = |text: &str, callback: azul::callbacks::CallbackType| {
+                MenuItem::String(StringMenuItem::create(label(text)).with_callback(app.clone(), callback))
+            };
+            let menu = Menu::create(vec![
+                item("azcalendar-delete-occurrence", on_delete_this),
+                item(ui_sheet::delete_label(true), on_delete_all),
+            ])
+            .with_popup_position(MenuPopupPosition::BottomOfHitRect);
+            if !info.open_menu_for_hit_node(menu.clone()) {
+                info.open_menu(menu);
+            }
+            return Update::DoNothing;
+        }
+    }
+    run(&mut data, &mut info, crate::nav::EventAction::Delete)
+}
+
+extern "C" fn on_delete_this(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    run(&mut data, &mut info, crate::nav::EventAction::DeleteOccurrence)
+}
+
+extern "C" fn on_delete_all(mut data: RefAny, mut info: CallbackInfo) -> Update {
     run(&mut data, &mut info, crate::nav::EventAction::Delete)
 }
 

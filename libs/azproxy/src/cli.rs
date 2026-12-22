@@ -496,6 +496,12 @@ fn refuse_acme_without_file(parsed: &Parsed, form: &str) -> Result<(), Failure> 
 fn deploy_command(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
     check_acme_flags(parsed)?;
     let percent_flag = parsed.value("percent").map(percent_of).transpose()?;
+    if let Some(secret) = crate::deploykey::command::secret_of(parsed, env)? {
+        return crate::deploykey::send::run(&secret, parsed, env, out, err);
+    }
+    if let Some(flag) = ["preview", "ask", "minutes", "commit", "at", "json"].iter().find(|flag| parsed.has(flag)) {
+        return Err(Failure::usage(format!("deploy: --{flag} goes with a deploy key (--key-env NAME)")));
+    }
     match parsed.positionals.first() {
         None => {
             refuse_acme_without_file(parsed, "a share (--percent)")?;
@@ -539,6 +545,8 @@ fn deploy_build(parsed: &Parsed, env: &Env, path: &str, percent_flag: Option<u8>
         if let Some(listing) = asked.listing(&scoped, env) {
             if Some(host) == meta.site.hosts.first() {
                 learned = listing.versions_of(host).map(|versions| versions.iter().map(|one| one.version).collect()).unwrap_or_default();
+                // The previews of deploy keys have numbers as well, and a number is one version.
+                learned.push(listing.highest_of(host));
             }
         }
         let certificates = asked.listing(&scoped, env).map(|listing| listing.certificate_round(host));
@@ -1614,6 +1622,7 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                 .map(|_| format!("{host}: {new} follows the link that {from} follows")),
             Step::Push { host, file, version, from, staged, shares, .. } => {
                 let given = crate::visitor::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err);
+                // The keys come after the site: a server takes none for a site that it does not have. One that misses them serves the site all the same.
                 let pushed = given.and_then(|_| push_proxy(new, Some(host), &file.display().to_string(), &limits, &[], false, env, &mut quiet, err)).and_then(|_| {
                     if *staged {
                         let scoped = args::parse(deploy, &["--proxy".to_string(), new.to_string()])?;
@@ -1621,6 +1630,11 @@ fn bring_sites(home: &Home, ssh: &CliSsh, env: &Env, network: &str, new: &str, o
                     }
                     Ok(())
                 });
+                if pushed.is_ok() {
+                    if let Err(failure) = crate::deploykey::owner::give(ssh, home, std::slice::from_ref(from), new, host, env.now, &mut azul_crypto::rng::OsRng, err) {
+                        let _ = writeln!(err, "azproxy: {host}: {new} did not get the deploy keys: {}", failure.message);
+                    }
+                }
                 pushed.map(|()| {
                     let shared = shares.as_ref().map_or_else(String::new, |with| format!("; its certificate comes with the one of {with}"));
                     format!("{host}: version {version} is live on {new}, as on {from}{}{shared}", if *staged { ", in the mode staged" } else { "" })
@@ -1964,6 +1978,15 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
     if bundle.starts_with(crate::visitor::access::HEADER) {
         let taken = crate::visitor::access::accept(&store, &bundle, crate::visitor::access::From::Owner(&limits_of(parsed, &config)?), env.now)?;
         say(out, &format!("{}\n", taken.line()))?;
+        return Ok(exit::OK);
+    }
+    // The deploy keys of a site as well.
+    if bundle.starts_with(crate::deploykey::list::HEADER) {
+        let taken = crate::deploykey::list::accept(&store, &bundle, env.now)?;
+        say(out, &format!("{}\n", taken.line()))?;
+        for line in crate::deploykey::take::settle(&store.site(&taken.site)?, &limits_of(parsed, &config)?, env.now) {
+            say(out, &format!("{line}\n"))?;
+        }
         return Ok(exit::OK);
     }
     // And so does what the owner released on a network.
@@ -2375,6 +2398,15 @@ fn site_remove(parsed: &Parsed, env: &Env, rest: &[&str], ask: &mut dyn FnMut(&s
     if status == exit::OK && parsed.value("out").is_none() {
         if let Err(failure) = folders::forget(&home, host) {
             let _ = writeln!(err, "azproxy: {}", failure.message);
+        }
+    }
+    // Its deploy keys are over, on the servers with the folder and here, also when one of the servers did not hear of it. Is the site on other
+    // servers too, the keys go on there. A folder of this computer (`--root`) has no list here.
+    #[cfg(feature = "install")]
+    if parsed.value("out").is_none() && aims.iter().all(|aim| aim.root.is_none()) {
+        let from: Vec<String> = aims.iter().map(|aim| aim.fingerprint.clone()).collect();
+        if let Err(failure) = crate::deploykey::owner::gone(&CliSsh::of(env), &home, &from, host, env.now, &mut azul_crypto::rng::OsRng, err) {
+            let _ = writeln!(err, "azproxy: the deploy keys of {host}: {}", failure.message);
         }
     }
     Ok(status)
@@ -3165,6 +3197,7 @@ fn dispatch(args: &[String], env: &Env, out: &mut dyn Write, err: &mut dyn Write
         "set" => set_command(&parsed, env, out, err),
         "relay" => relay_command(&parsed, env, out, err),
         "access" => crate::visitor::command::run(&parsed, env, out, err),
+        "deploy-key" => crate::deploykey::command::run(&parsed, env, out, err),
         "line" => crate::line::command::run(&parsed, env, out),
         "http2" => crate::http2::run(&parsed, env, out),
         "numbers" => crate::numbers::command::run(&parsed, env, out),

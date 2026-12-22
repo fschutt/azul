@@ -57,7 +57,7 @@ description:        Auto-generated Haskell bindings for Azul, a functional
                     a layout is a function @Model -> LayoutCallbackInfo -> IO Dom@
                     of your own model type, and event handlers are state
                     transitions @Model -> CallbackInfo -> (Model, Update)@.
-license:            MPL-2.0
+license:            MIT
 author:             azul-doc codegen
 maintainer:         hello@azul.rs
 build-type:         Simple

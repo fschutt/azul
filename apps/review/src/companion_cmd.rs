@@ -26,6 +26,7 @@ use crate::{
     agent_window, board_view,
     companion_pen::{self, BoardInput, PenAt},
     companion_plug::with_companion,
+    companion_thumb::{self, Due},
     model::{Note, NoteState},
     page_view::{Applied, Context, Geometry, Looking},
     symbols_source::DirEntry,
@@ -394,11 +395,57 @@ pub fn publish(app: &RefAny, info: &CallbackInfo) {
     let strip = ui::strip_now(info);
     let canvas = canvas_now(info);
     with_companion(app, |g, s| {
-        let state = pen_state_of(s, strip.as_ref(), canvas.as_ref());
+        let mut state = pen_state_of(s, strip.as_ref(), canvas.as_ref());
+        state.thumb_id = publish_picture(g, s, matches!(state.surface, Surface::Whiteboard(_)));
         if let Some(host) = g.host_mut() {
             host.publish_pen(state);
         }
     });
+}
+
+/// The small picture of the page in view, or of the board (`over_board`), goes to the phones when it is another one; its number (0: there is
+/// none of what is looked at now).
+fn publish_picture(g: &mut crate::companion_plug::Glue, s: &AppState, over_board: bool) -> u32 {
+    let now = g.now();
+    let key = if over_board {
+        s.wb.try_borrow().ok().map(|glue| {
+            companion_thumb::Key::Board { id: board_number(glue.panel.wb.active_board().0), revision: glue.panel.wb.board.content_revision() }
+        })
+    } else {
+        s.file().map(|_| companion_thumb::Key::Page(s.ink.key_with(s.visible_page, (0, 0), s.page_map(s.visible_page).signature())))
+    };
+    let Some(key) = key else {
+        return 0;
+    };
+    let id = match g.thumb.due(&key, now) {
+        Due::Same(id) => return id,
+        Due::Later(id) => {
+            // looked at again until it is due
+            g.touch();
+            return id;
+        }
+        Due::Draw(id) => id,
+    };
+    let picture = if over_board {
+        s.wb.try_borrow().ok().map(|glue| {
+            let board = &glue.panel.wb.board;
+            let geometry = board_view::Geometry { items: board_view::box_round(board.cutouts().map(|c| c.rect)), window: (1.0, 1.0), zoom: (1.0, 1.0) };
+            companion_thumb::of_board(id, geometry.items_box(), board)
+        })
+    } else {
+        s.file().map(|file| {
+            let page = s.visible_page;
+            let map = s.page_map(page);
+            let size = (ui::PAGE_W, ui::page_h_with(s.most_extra_rows()));
+            companion_thumb::of_page(id, size, &file.page(page).1, &|y| map.to_display(y), s.strokes.iter().filter(|stroke| stroke.page == page))
+        })
+    };
+    let (Some(picture), Some(host)) = (picture, g.host_mut()) else {
+        return 0;
+    };
+    host.publish_thumbnail(picture);
+    g.thumb.sent(key, id, now);
+    id
 }
 
 /// The pen state of the window: the file and the page in view, the view of it, the pen and what a button would act on, and the place to go
@@ -454,7 +501,7 @@ pub const OP_NAME: &str = "azreview_companion_viewport";
 pub fn parse_op(args: &str) -> Result<ViewportOp, String> {
     let json: serde_json::Value = serde_json::from_str(args).map_err(|e| format!("the arguments are no JSON: {e}"))?;
     let number = |key: &str, default: f32| json.get(key).and_then(serde_json::Value::as_f64).map_or(default, |v| v as f32);
-    match json.get("op").and_then(serde_json::Value::as_str) {
+    match json.get("command").and_then(serde_json::Value::as_str) {
         Some("fit") => Ok(ViewportOp::Fit),
         Some("reset") => Ok(ViewportOp::Reset),
         Some("page_step") => {
@@ -474,7 +521,7 @@ pub fn parse_op(args: &str) -> Result<ViewportOp, String> {
             let id = json.get("id").and_then(serde_json::Value::as_u64).map_or(1, |id| u32::try_from(id).unwrap_or(u32::MAX));
             Ok(ViewportOp::Gesture { id, phase, pan_x: number("pan_x", 0.0), pan_y: number("pan_y", 0.0), zoom: number("zoom", 1.0), focus })
         }
-        other => Err(format!("\"op\" is one of gesture, fit, page_step, reset, not {other:?}")),
+        other => Err(format!("\"command\" is one of gesture, fit, page_step, reset, not {other:?}")),
     }
 }
 
@@ -482,9 +529,9 @@ pub fn parse_op(args: &str) -> Result<ViewportOp, String> {
 pub fn register_ops(config: &mut AppConfig) {
     let def = format!(
         "{{\"name\":\"{OP_NAME}\",\"summary\":\"play a viewport command of the phone companion (no phone, no network)\",\
-         \"description\":\"op: gesture, fit, page_step or reset; for a gesture: id, phase (begin, update, end), pan_x and pan_y (sheet widths), \
+         \"description\":\"command: gesture, fit, page_step or reset; for a gesture: id, phase (begin, update, end), pan_x and pan_y (sheet widths), \
          zoom (a factor since the begin), focus (pen or center); for page_step: steps. Answers where the window is.\",\
-         \"args\":[{{\"name\":\"op\",\"type\":\"string\"}},{{\"name\":\"id\",\"type\":\"number\"}},{{\"name\":\"phase\",\"type\":\"string\"}},\
+         \"args\":[{{\"name\":\"command\",\"type\":\"string\"}},{{\"name\":\"id\",\"type\":\"number\"}},{{\"name\":\"phase\",\"type\":\"string\"}},\
          {{\"name\":\"pan_x\",\"type\":\"number\"}},{{\"name\":\"pan_y\",\"type\":\"number\"}},{{\"name\":\"zoom\",\"type\":\"number\"}},\
          {{\"name\":\"focus\",\"type\":\"string\"}},{{\"name\":\"steps\",\"type\":\"number\"}}],\"examples\":[]}}"
     );

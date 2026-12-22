@@ -458,6 +458,11 @@ struct PickRef {
 /// Opens the menu on the marked word under the pointer: up to five corrections, "Add to dictionary", "Ignore". `false` when no mark is there:
 /// then the press is the app's. For a right click, and for a long press on a phone.
 pub fn menu_on_word(spelling: &RefAny, info: &mut CallbackInfo, which: u32, editor: &RichTextEditorState) -> bool {
+    // A right click arrives twice: as the press, and with the release as the request for a menu, which the menu key and a
+    // screen reader raise as well. The request opens it, or there would be two menus one over the other.
+    if info.get_current_mouse_state().right_down {
+        return false;
+    }
     let Some(at) = info.get_cursor_position().into_option() else { return false };
     let Some(place) = editor.position_at(*info, at).into_option() else { return false };
     let found = with(spelling, |s| {

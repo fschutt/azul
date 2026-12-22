@@ -181,9 +181,10 @@ pub const fn grid_cells(n: usize) -> usize {
     }
 }
 
-/// The face of the search line and of the hints: Calmet UI Italic, then the stack of the apps (`typeface::HINT_TEXT_CSS` says the same).
+/// The face of the search line and of the hints: italic, under Flora Calmet UI and the stack of the apps, in the flat theme its own face
+/// (`typeface::HINT_TEXT_CSS` says the same).
 pub const SEARCH_FONT_CSS: &str =
-    "font-family: \"Calmet UI\", \"EB Garamond\", \"Hoefler Text\", Georgia, serif; font-style: italic;";
+    "font-style: italic; @theme(flora) { font-family: \"Calmet UI\", \"EB Garamond\", \"Hoefler Text\", Georgia, serif; }";
 
 /// The sizes of the search line: the text 14 px on a desktop and 16 px on a phone, the line as tall as the band's third row (30 px, 40 px
 /// on a phone, where the finger needs the room).

@@ -27,7 +27,8 @@ use azul::{
 use azul_appkit::l10n::{label, t, t_args, Arg};
 
 use crate::{
-    message::{self, MessageView},
+    ids,
+    message::{self, Doubt, MessageView},
     ui_main::{self, action_ref, on_action, Action},
     with_app, MailApp, OpenMessage,
 };
@@ -111,7 +112,7 @@ fn built(s: &MailApp, app: &RefAny, body: Dom) -> Preview {
             );
         }
         preview = preview.with_detail(
-            PreviewDetail::create(label("azmail-preview-people"), people_dom(open, &view)).with_icon("person"),
+            PreviewDetail::create(label("azmail-preview-people"), people_dom(open)).with_icon("person"),
         );
         if let Some(held) = pictures_held(s, open) {
             preview = preview.with_banner(
@@ -142,6 +143,26 @@ fn title(s: &MailApp) -> String {
     }
 }
 
+/// Who the open message is from. The line of the list is asked only while the message is not here: it may be from
+/// before the message was read as strictly as now.
+fn sender_of(open: &OpenMessage) -> String {
+    open.view.as_ref().map_or_else(|| open.entry.from.clone(), sender_line)
+}
+
+/// The sender of a message, or that nobody can say who it is.
+pub(crate) fn sender_line(view: &MessageView) -> String {
+    if view.from.is_empty() { t("azmail-unclear-sender") } else { view.from.clone() }
+}
+
+/// The warning above a message whose header programs read differently; `None` for every other one.
+pub(crate) fn doubt_text(view: &MessageView) -> Option<String> {
+    Some(match view.doubt.as_ref()? {
+        Doubt::Sender(named) if named.is_empty() => t("azmail-doubt-sender"),
+        Doubt::Sender(named) => t_args("azmail-doubt-sender-named", &[("names", Arg::from(named.join(", ")))]),
+        Doubt::Header => t("azmail-doubt-header"),
+    })
+}
+
 /// The pane: who the message is from and when, then the message. With none open, the empty state.
 fn pane(s: &MailApp, app: &RefAny) -> Dom {
     let Some(open) = &s.open else {
@@ -150,12 +171,8 @@ fn pane(s: &MailApp, app: &RefAny) -> Dom {
             .with_detail(label("azmail-select-item-detail"))
             .dom();
     };
+    let sender = sender_of(open);
     let view = open.view.clone().unwrap_or_default();
-    let sender = if view.from.is_empty() {
-        open.entry.from.clone()
-    } else {
-        view.from.clone()
-    };
     let date_source = if view.date.is_empty() {
         open.entry.date.as_str()
     } else {
@@ -172,6 +189,11 @@ fn pane(s: &MailApp, app: &RefAny) -> Dom {
                 .with_on_action(action_ref(app, Action::SendAgain), on_action as ButtonOnClickCallbackType)
                 .dom(),
         );
+    }
+    // What the person writes is not finished: nobody forged it.
+    let own = open.folder == crate::listing::OUTBOX_KEY || crate::folders::Role::of_key(&open.folder) == crate::folders::Role::Drafts;
+    if let Some(text) = open.view.as_ref().filter(|_| !own).and_then(doubt_text) {
+        column.add_child(InfoBar::create(text).with_kind(AlertKind::Warning).with_icon("warning").dom().with_id(ids::DOUBT_BAR));
     }
     if let Some(bar) = crate::ui_crypt::bar_dom(open) {
         column.add_child(bar);
@@ -276,13 +298,8 @@ fn attachments_dom(s: &MailApp, app: &RefAny, view: &MessageView) -> Dom {
 }
 
 /// Behind the people's (?): the sender, with the initials the PIM apps show.
-fn people_dom(open: &OpenMessage, view: &MessageView) -> Dom {
-    let sender = if view.from.is_empty() {
-        open.entry.from.clone()
-    } else {
-        view.from.clone()
-    };
-    let name = ui_main::display_name(&sender);
+fn people_dom(open: &OpenMessage) -> Dom {
+    let name = ui_main::display_name(&sender_of(open));
     let initials = azul_pim::initials::initials(&name);
     Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; gap: 10px;")

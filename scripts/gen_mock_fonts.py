@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the committed MOCK TEST FONTS in `assets/fonts/test/`.
+"""Generate the committed MOCK TEST FONTS in `layout/assets/fonts/test/`.
 
 Why: real system fonts have metrics we do not control, so a text test can
 only ever assert "roughly this wide". A mock font with hand-chosen metrics
@@ -38,14 +38,8 @@ import os
 import struct
 
 _ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-# The canonical copy lives in the repo-root asset tree; `layout/assets/...` is a
-# vendored copy so the *published* azul-layout crate ships the fonts inside its
-# own crate root (include_bytes! cannot reach outside it). Write both so they
-# never drift.
-OUT_DIRS = [
-    os.path.join(_ROOT, "assets", "fonts", "test"),
-    os.path.join(_ROOT, "layout", "assets", "fonts", "test"),
-]
+# Inside the crate: the published azul-layout ships them, and include_bytes! cannot reach outside it.
+OUT_DIR = os.path.join(_ROOT, "layout", "assets", "fonts", "test")
 
 
 def _pad4(b: bytes) -> bytes:
@@ -372,9 +366,8 @@ if __name__ == "__main__":
     for family, upem, advance, ascent, descent, cps, box in FONTS:
         data = build_font(family, upem, advance, ascent, descent, cps, box)
         fname = family.lower().replace(" ", "-") + ".ttf"
-        for out_dir in OUT_DIRS:
-            os.makedirs(out_dir, exist_ok=True)
-            path = os.path.join(out_dir, fname)
-            with open(path, "wb") as f:
-                f.write(data)
-            print(f"wrote {path} ({len(data)} bytes, advance={advance}/{upem} em)")
+        os.makedirs(OUT_DIR, exist_ok=True)
+        path = os.path.join(OUT_DIR, fname)
+        with open(path, "wb") as f:
+            f.write(data)
+        print(f"wrote {path} ({len(data)} bytes, advance={advance}/{upem} em)")

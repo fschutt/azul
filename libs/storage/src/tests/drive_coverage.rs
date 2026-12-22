@@ -1387,7 +1387,7 @@ fn x_delta_struct4_4_a_scoped_drive_sends_every_conditional_write_with_its_condi
 /// X-DELTA-STRUCT4-4. The encryption's gate over a NEW drive takes no write: every conditional write is refused and no
 /// write of any kind reaches the bucket below it. It is NOT the proof that the gate sends a condition down: a new drive
 /// refuses before the condition is looked at, so a gate that dropped it passed (X-DELTA-DRIVEE-6, replayed from
-/// `mutants/X-DELTA-DRIVEE-6.patch`). That is the other row of `AutoEncrypted`'s: the same writes through a gate over an
+/// `scripts/mutants/X-DELTA-DRIVEE-6.patch`). That is the other row of `AutoEncrypted`'s: the same writes through a gate over an
 /// admitted drive, between two devices (`x_delta_drivee_6_*` of tests/encrypted.rs).
 #[cfg(feature = "encryption")]
 #[test]

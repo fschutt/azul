@@ -1,6 +1,5 @@
 # The cost model of the planner: seconds a job took in a real run of GitHub Actions.
-# Made by libs/azci/analysis/costs_from_runs.py. The planner reads it as a separate input,
-# so receipts of runs on our own nodes can replace it.
+# The planner reads it as a separate input, so receipts of runs on our own nodes can replace it.
 [meta]
 runs = [48331573245, 48315972528, 48049451745, 47498704602, 47498680679, 47445997421, 47445935873]
 jobs = 189
