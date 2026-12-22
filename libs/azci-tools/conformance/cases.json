@@ -3103,9 +3103,135 @@
    "files": {
     "a.rs": "fn main(){ let x: u8 = \"\"; }\n"
    },
+   "says": "E0308",
    "timeout": 600,
    "programs": [
     "rustc"
+   ]
+  },
+  {
+   "id": "rustc-other-folder",
+   "judged": [
+    "rustc"
+   ],
+   "tools": [
+    "rustc"
+   ],
+   "script": "cd a/b && rustc ../a.rs -o a.wasm && ./a.wasm",
+   "want": 7,
+   "files": {
+    "a/a.rs": "fn main(){ let s = std::fs::read_to_string(\"in.txt\").unwrap(); std::process::exit(s.trim().parse().unwrap()) }\n",
+    "a/b/in.txt": "7\n"
+   },
+   "timeout": 600,
+   "programs": [
+    "rustc"
+   ]
+  },
+  {
+   "id": "rustc-browser-target",
+   "judged": [
+    "rustc"
+   ],
+   "tools": [
+    "rustc"
+   ],
+   "script": "rustc --crate-type cdylib --target wasm32-unknown-unknown a.rs && test -s a.wasm",
+   "want": 0,
+   "files": {
+    "a.rs": "#[unsafe(no_mangle)]\npub extern \"C\" fn f() -> i32 { vec![1, 2, 3].iter().sum() }\n"
+   },
+   "timeout": 600,
+   "programs": [
+    "rustc"
+   ]
+  },
+  {
+   "id": "rustc-no-program",
+   "judged": [
+    "rustc"
+   ],
+   "tools": [
+    "rustc"
+   ],
+   "script": "rustc nosuch.rs",
+   "want": 1,
+   "says": "nosuch.rs",
+   "timeout": 600,
+   "programs": [
+    "rustc"
+   ]
+  },
+  {
+   "id": "rustc-control",
+   "judged": [
+    "rustc"
+   ],
+   "tools": [
+    "rustc"
+   ],
+   "script": "rustc --version",
+   "want": 0,
+   "says": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+   "timeout": 900,
+   "programs": [
+    "rustc"
+   ]
+  },
+  {
+   "id": "rustfmt-unformatted",
+   "judged": [
+    "rustc"
+   ],
+   "tools": [
+    "rustc"
+   ],
+   "script": "rustfmt --check a.rs",
+   "want": 1,
+   "files": {
+    "a.rs": "fn main(){}\n"
+   },
+   "says": "Diff in",
+   "timeout": 900,
+   "programs": [
+    "rustfmt"
+   ]
+  },
+  {
+   "id": "rustfmt-clean",
+   "judged": [
+    "rustc"
+   ],
+   "tools": [
+    "rustc"
+   ],
+   "script": "rustfmt --check a.rs",
+   "want": 0,
+   "files": {
+    "a.rs": "fn main() {}\n"
+   },
+   "timeout": 900,
+   "programs": [
+    "rustfmt"
+   ]
+  },
+  {
+   "id": "rustfmt-syntax-error",
+   "judged": [
+    "rustc"
+   ],
+   "tools": [
+    "rustc"
+   ],
+   "script": "rustfmt --check a.rs",
+   "want": 1,
+   "files": {
+    "a.rs": "fn main( {}\n"
+   },
+   "says": "error",
+   "timeout": 900,
+   "programs": [
+    "rustfmt"
    ]
   },
   {
@@ -3118,6 +3244,7 @@
    ],
    "script": "cargo build",
    "want": 101,
+   "says": "could not find `Cargo.toml`",
    "timeout": 600,
    "programs": [
     "cargo"
@@ -3135,9 +3262,10 @@
    "script": "cargo build --offline",
    "want": 101,
    "files": {
-    "Cargo.toml": "[package]\nname='x'\nversion='0.1.0'\nedition='2021'\n",
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
     "src/main.rs": "fn main(){ let x: u8 = \"\"; }\n"
    },
+   "says": "E0308",
    "timeout": 900,
    "programs": [
     "cargo",
@@ -3156,10 +3284,100 @@
    "script": "cargo build --offline",
    "want": 101,
    "files": {
-    "Cargo.toml": "[package]\nname='x'\nversion='0.1.0'\nedition='2021'\n",
-    "build.rs": "fn main(){ std::process::exit(3) }\n",
-    "src/main.rs": "fn main(){}\n"
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/main.rs": "fn main(){}\n",
+    "build.rs": "fn main(){ std::process::exit(3) }\n"
    },
+   "says": "exit status: 3",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
+   "id": "cargo-build-script-starts-rustc",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo run --offline",
+   "want": 0,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/main.rs": "fn main(){ println!(\"built by {}\", env!(\"BY\")) }\n",
+    "build.rs": "fn main(){ let o = std::process::Command::new(std::env::var(\"RUSTC\").unwrap()).arg(\"--version\").output().unwrap(); assert!(o.status.success()); println!(\"cargo::rustc-env=BY={}\", String::from_utf8(o.stdout).unwrap().trim()) }\n"
+   },
+   "says": "built by rustc 1.100.1",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
+   "id": "cargo-check-type-error",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo check --offline",
+   "want": 101,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "pub fn f() -> u8 {\n    \"a\"\n}\n"
+   },
+   "says": "E0308",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
+   "id": "cargo-check-clean",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo check --offline",
+   "want": 0,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "pub fn two() -> u8 {\n    2\n}\n\n#[test]\nfn is_two() {\n    assert_eq!(two(), 2);\n}\n"
+   },
+   "says": "Finished",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
+   "id": "cargo-check-browser-target",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo check --offline --target wasm32-unknown-unknown",
+   "want": 101,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "#[cfg(target_os = \"unknown\")]\ncompile_error!(\"only for the browser\");\n"
+   },
+   "says": "only for the browser",
    "timeout": 900,
    "programs": [
     "cargo",
@@ -3178,13 +3396,406 @@
    "script": "cargo test --offline",
    "want": 101,
    "files": {
-    "Cargo.toml": "[package]\nname='x'\nversion='0.1.0'\nedition='2021'\n",
-    "src/lib.rs": "#[test] fn a(){ panic!() }\n"
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "pub fn two() -> u8 {\n    2\n}\n\n#[test]\nfn is_two() {\n    assert_eq!(two(), 3);\n}\n"
+   },
+   "says": "left: 2",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
+   "id": "cargo-test-one-of-three-fails",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo test --offline",
+   "want": 101,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "#[test]\nfn a() {}\n#[test]\nfn b() {\n    panic!(\"on purpose\")\n}\n#[test]\nfn c() {}\n"
+   },
+   "says": "2 passed; 1 failed",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
+   "id": "cargo-test-should-panic-does-not",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo test --offline",
+   "want": 101,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "#[test]\n#[should_panic]\nfn a() {}\n"
+   },
+   "says": "did not panic as expected",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
+   "id": "cargo-test-should-panic",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo test --offline",
+   "want": 0,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "#[test]\n#[should_panic(expected = \"purpose\")]\nfn a() {\n    panic!(\"on purpose\")\n}\n"
+   },
+   "says": "1 passed",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
+   "id": "cargo-run-panics",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo run --offline",
+   "want": 101,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/main.rs": "fn main() {\n    panic!(\"on purpose\")\n}\n"
+   },
+   "says": "on purpose",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
+   "id": "cargo-test-passes",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo test --offline",
+   "want": 0,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "pub fn two() -> u8 {\n    2\n}\n\n#[test]\nfn is_two() {\n    assert_eq!(two(), 2);\n}\n"
+   },
+   "says": "1 passed",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
+   "id": "cargo-test-reads-its-files",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cd src && cargo test --offline",
+   "want": 0,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "#[test]\nfn here() {\n    assert_eq!(std::fs::read_to_string(\"data/a.txt\").unwrap(), \"a\\n\");\n    assert!(std::env::current_dir().unwrap().join(\"Cargo.toml\").is_file());\n}\n",
+    "data/a.txt": "a\n"
+   },
+   "says": "1 passed",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
+   "id": "cargo-run-exit-code",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo run --offline",
+   "want": 9,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/main.rs": "fn main(){ std::process::exit(9) }\n"
    },
    "timeout": 900,
    "programs": [
     "cargo",
     "rustc"
+   ]
+  },
+  {
+   "id": "cargo-proc-macro",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo run --offline",
+   "want": 0,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nm = { path = \"m\" }\n",
+    "m/Cargo.toml": "[package]\nname = \"m\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\nproc-macro = true\n",
+    "m/src/lib.rs": "use proc_macro::TokenStream;\n#[proc_macro]\npub fn answer(_: TokenStream) -> TokenStream { \"42\".parse().unwrap() }\n#[proc_macro]\npub fn bad(_: TokenStream) -> TokenStream { panic!(\"bad input for the macro\") }\n",
+    "src/main.rs": "fn main(){ println!(\"answer {}\", m::answer!()) }\n"
+   },
+   "says": "answer 42",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
+   "id": "cargo-proc-macro-panics",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo check --offline",
+   "want": 101,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[dependencies]\nm = { path = \"m\" }\n",
+    "m/Cargo.toml": "[package]\nname = \"m\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[lib]\nproc-macro = true\n",
+    "m/src/lib.rs": "use proc_macro::TokenStream;\n#[proc_macro]\npub fn answer(_: TokenStream) -> TokenStream { \"42\".parse().unwrap() }\n#[proc_macro]\npub fn bad(_: TokenStream) -> TokenStream { panic!(\"bad input for the macro\") }\n",
+    "src/main.rs": "fn main(){ m::bad!() }\n"
+   },
+   "says": "bad input for the macro",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc"
+   ]
+  },
+  {
+   "id": "cargo-clippy-lint-fires",
+   "judged": [
+    "cargo",
+    "rustc"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo clippy --offline -- -D warnings",
+   "want": 101,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "pub fn f(v: &Vec<u8>) -> bool {\n    return v.len() == 0;\n}\n"
+   },
+   "says": "clippy::len_zero",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc",
+    "cargo-clippy",
+    "clippy-driver"
+   ]
+  },
+  {
+   "id": "cargo-clippy-clean",
+   "judged": [
+    "cargo",
+    "rustc"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo clippy --offline -- -D warnings",
+   "want": 0,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "pub fn two() -> u8 {\n    2\n}\n\n#[test]\nfn is_two() {\n    assert_eq!(two(), 2);\n}\n"
+   },
+   "says": "Finished",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc",
+    "cargo-clippy",
+    "clippy-driver"
+   ]
+  },
+  {
+   "id": "cargo-clippy-type-error",
+   "judged": [
+    "cargo",
+    "rustc"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo clippy --offline",
+   "want": 101,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "pub fn f() -> u8 {\n    \"a\"\n}\n"
+   },
+   "says": "E0308",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc",
+    "cargo-clippy",
+    "clippy-driver"
+   ]
+  },
+  {
+   "id": "cargo-clippy-tests-lint-fires",
+   "judged": [
+    "cargo",
+    "rustc"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo clippy --offline --all-targets -- -D warnings",
+   "want": 101,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "#[cfg(test)]\nmod t {\n    #[test]\n    fn a() {\n        let v: Vec<u8> = vec![];\n        assert!(v.len() == 0);\n    }\n}\n"
+   },
+   "says": "clippy::len_zero",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "rustc",
+    "cargo-clippy",
+    "clippy-driver"
+   ]
+  },
+  {
+   "id": "cargo-fmt-unformatted",
+   "judged": [
+    "cargo",
+    "rustc"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo fmt --check",
+   "want": 1,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "pub fn f(){}\n"
+   },
+   "says": "Diff in",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "cargo-fmt",
+    "rustfmt"
+   ]
+  },
+  {
+   "id": "cargo-fmt-clean",
+   "judged": [
+    "cargo",
+    "rustc"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cargo fmt --check",
+   "want": 0,
+   "files": {
+    "Cargo.toml": "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "src/lib.rs": "pub fn two() -> u8 {\n    2\n}\n\n#[test]\nfn is_two() {\n    assert_eq!(two(), 2);\n}\n"
+   },
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "cargo-fmt",
+    "rustfmt"
+   ]
+  },
+  {
+   "id": "cargo-fmt-all-in-a-folder",
+   "judged": [
+    "cargo",
+    "rustc"
+   ],
+   "tools": [
+    "cargo",
+    "rustc"
+   ],
+   "script": "cd a/src && cargo fmt --all --check",
+   "want": 1,
+   "files": {
+    "Cargo.toml": "[workspace]\nmembers = [\"a\", \"b\"]\nresolver = \"3\"\n",
+    "a/Cargo.toml": "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "a/src/lib.rs": "",
+    "b/Cargo.toml": "[package]\nname = \"b\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    "b/src/lib.rs": "pub fn f(){}\n"
+   },
+   "says": "b/src/lib.rs",
+   "timeout": 900,
+   "programs": [
+    "cargo",
+    "cargo-fmt",
+    "rustfmt"
+   ]
+  },
+  {
+   "id": "cargo-control",
+   "judged": [
+    "cargo"
+   ],
+   "tools": [
+    "cargo"
+   ],
+   "script": "cargo --version",
+   "want": 0,
+   "says": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+   "timeout": 900,
+   "programs": [
+    "cargo"
    ]
   },
   {
@@ -4445,34 +5056,6 @@
    "want": 0,
    "programs": [
     "wasix-typos"
-   ]
-  },
-  {
-   "id": "cargo-control",
-   "judged": [
-    "cargo"
-   ],
-   "tools": [
-    "cargo"
-   ],
-   "script": "cargo --version",
-   "want": 0,
-   "programs": [
-    "cargo"
-   ]
-  },
-  {
-   "id": "rustc-control",
-   "judged": [
-    "rustc"
-   ],
-   "tools": [
-    "rustc"
-   ],
-   "script": "rustc --version",
-   "want": 0,
-   "programs": [
-    "rustc"
    ]
   },
   {
