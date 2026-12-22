@@ -285,3 +285,27 @@ type last
 settle
 above keyboard 24
 line 0 any: one
+
+== join_lines | text | Backspace at the start of a line joins it to the line above
+type one
+key Return
+type two
+settle
+key Home
+key Backspace
+settle
+line 0 any: onetwo
+
+== list_of_lines_undone | text | two lines made a list and back: the next letter stands at the end of the last one
+type one
+key Return
+type two
+settle
+key ctrl+a
+press Bullets
+settle
+key ctrl+z
+settle
+type x
+settle
+line 1 p: twox
