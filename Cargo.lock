@@ -18421,6 +18421,7 @@ dependencies = [
  "virtual-mio",
  "wasmer-package",
  "webc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
