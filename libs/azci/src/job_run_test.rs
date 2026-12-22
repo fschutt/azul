@@ -468,6 +468,25 @@ fn memory_reason_of_the_flow() -> String {
 
 #[cfg(unix)]
 #[test]
+fn a_script_behind_a_link_is_read_only_inside_of_the_checkout() {
+    let top = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-script-link-{}", std::process::id())));
+    let work = top.join("work");
+    fs::create_dir_all(work.join("ci")).unwrap();
+    fs::write(top.join("outside.sh"), "npm publish\n").unwrap();
+    fs::write(work.join("ci/real.sh"), "npm publish\n").unwrap();
+    for (target, link) in [("../outside.sh", "out.sh"), ("ci/real.sh", "in.sh"), ("nowhere", "dangling.sh")] {
+        std::os::unix::fs::symlink(target, work.join(link)).unwrap();
+    }
+    assert_eq!(script_below(&work, "in.sh").as_deref(), Some("npm publish\n"));
+    for path in ["out.sh", "dangling.sh", "../outside.sh", "ci"] {
+        assert_eq!(script_below(&work, path), None, "{path}");
+    }
+    assert!(publisher_in(&work, "bash ./in.sh", Shell::Bash, 0).is_some());
+    assert!(publisher_in(&work, "bash ./out.sh", Shell::Bash, 0).is_none());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_script_that_nobody_may_execute_is_named() {
     use std::os::unix::fs::PermissionsExt;
     let top = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-x-bit-{}", std::process::id())));

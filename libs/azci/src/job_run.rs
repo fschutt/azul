@@ -200,14 +200,19 @@ struct Sends {
     gh: bool,
 }
 
+/// The text of a script of the checkout, also behind a link that stays in it. A step before can have left a link to any file of this
+/// machine: that one is not read, as the guest does not read it either.
+fn script_below(root: &Path, path: &str) -> Option<String> {
+    let real = fs::canonicalize(root.join(path)).ok()?;
+    let inside = real.starts_with(fs::canonicalize(root).ok()?);
+    inside.then(|| crate::fsio::read_text_capped(&real, shell::LARGEST_SCRIPT as u64).ok()).flatten()
+}
+
 /// [`publisher_in`] with more about it.
 fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option<Sends> {
     let functions = step_class::functions_of(script);
-    let path_state = |p: &str| match fs::read_to_string(root.join(p)) {
-        Ok(_) => PathState::Script,
-        Err(_) => PathState::Missing,
-    };
-    let read_text = |p: &str| fs::read_to_string(root.join(p)).ok();
+    let path_state = |p: &str| if script_below(root, p).is_some() { PathState::Script } else { PathState::Missing };
+    let read_text = |p: &str| script_below(root, p);
     let earlier: Vec<(usize, String, Option<Class>)> = Vec::new();
     let cx = ClassContext { path_state: &path_state, read_text: &read_text, earlier: &earlier, functions: &functions, artifacts: false, checkout: true };
     let (mut first, mut gh): (Option<String>, bool) = (None, false);
@@ -226,7 +231,7 @@ fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option
                 // `bash script.sh`, `./script.sh`
                 let word = if matches!(command.program.as_str(), "bash" | "sh") { command.args.iter().find(|a| !a.starts_with('-')) } else { Some(&command.program) };
                 if let Some(path) = word.filter(|w| plain_relative(w)) {
-                    if let Ok(text) = fs::read_to_string(root.join(path)) {
+                    if let Some(text) = script_below(root, path) {
                         match publishers_in(root, &text, kind, depth + 1) {
                             Some(sends) if sends.github => {
                                 gh |= sends.gh;
