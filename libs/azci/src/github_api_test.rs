@@ -10,7 +10,7 @@ pub struct Bed {
     pub local: Local,
 }
 
-fn git(at: &Path, args: &[&str]) -> String {
+pub fn git(at: &Path, args: &[&str]) -> String {
     let out = Command::new("git").arg("-C").arg(at).args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
     assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8_lossy(&out.stdout).trim().to_string()
@@ -64,11 +64,12 @@ impl Bed {
         let rest = url.strip_prefix("https://").unwrap();
         let (host, target) = rest.split_once('/').unwrap();
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let headers_of: Vec<(String, String)> = headers.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect();
         let headers: Vec<(String, String)> = headers.iter().map(|(name, value)| ((*name).to_string(), (*value).to_string())).collect();
         let head = Head { method: method.to_string(), target: format!("/{target}"), headers, length: Length::None, keep: false };
         let read = |text: &str| crate::door_http::decoded(text, true).unwrap();
         let query = query.split('&').filter_map(|pair| pair.split_once('=')).map(|(name, value)| (read(name), read(value))).collect();
-        let asked = Asked { host, method, parts: path.split('/').map(|part| crate::door_http::decoded(part, false).unwrap()).collect(), query, head: &head };
+        let asked = Asked { host, method, parts: path.split('/').map(|part| crate::door_http::decoded(part, false).unwrap()).collect(), query, head: &head, person: headers_of.iter().any(|(name, value)| name == "Authorization" && value.contains("person")) };
         let provided = self.local.answer(&asked, &mut &body[..])?;
         let (status, headers, body) = match provided.reply {
             Reply::Whole(answer) => (answer.status, answer.headers, answer.body),
@@ -143,18 +144,16 @@ fn the_token_of_the_run_counts_and_no_other() {
 fn what_is_not_known_is_said_by_name_and_never_made_up() {
     let bed = bed("unknown");
     for (method, path, name) in [
-        ("GET", "/pulls/12", "GET repos/{repo}/pulls/{n}"),
+        ("GET", "/pulls/12/files", "GET repos/{repo}/pulls/{n}/files"),
         ("GET", "/issues/3/events", "GET repos/{repo}/issues/{n}/events"),
         ("PUT", "/actions/secrets/X", "PUT repos/{repo}/actions/secrets"),
-        ("POST", "/pulls", "POST repos/{repo}/pulls"),
+        ("POST", "/pulls/3/reviews", "POST repos/{repo}/pulls/{n}/reviews"),
         ("GET", "/contents/.github", "the list of a folder (contents)"),
     ] {
         let got = bed.call(method, path, &json!({}));
         assert_eq!((got.status, got.unknown.clone()), (501, Some(format!("no answer for {name}"))), "{method} {path}");
         assert!(got.json()["message"].as_str().unwrap().contains("nothing was done") && got.wrote.is_none());
     }
-    let graphql = bed.ask("POST", "https://api.github.com/graphql", &[("Authorization", "Bearer ghs_run")], b"{\"query\": \"{viewer{login}}\"}").unwrap();
-    assert_eq!((graphql.status, graphql.unknown.as_deref()), (501, Some("no answer for POST graphql")));
 }
 
 #[test]
@@ -214,7 +213,7 @@ fn a_call_that_the_workflow_asked_no_right_for_is_refused() {
     // nobody knows here what GitHub does for a workflow that says nothing
     bed.local.rights = Rights::Unsaid;
     let got = release(&bed, "v3");
-    assert!(got.status == 201 && got.wrote.is_some() && got.unknown.unwrap().contains("names no permissions"));
+    assert!(got.status == 201 && got.wrote.is_some() && got.unknown.unwrap().contains("rights of the token"));
 }
 
 #[test]
@@ -282,13 +281,14 @@ fn a_list_has_pages_a_mark_and_the_number_of_calls_that_are_left() {
 }
 
 #[test]
-fn a_record_that_is_full_stays_readable() {
+fn a_record_that_is_full_makes_room_and_stays_readable() {
     let bed = bed("full");
     let file = bed.local.folder().join("comments.json");
     fs::create_dir_all(bed.local.folder()).unwrap();
     let one = json!({"id": 1, "issue": 7, "body": "x".repeat(LARGEST_RECORD - 1000)});
     fs::write(&file, json!([one]).to_string()).unwrap();
-    assert_eq!(bed.call("POST", "/issues/7/comments", &json!({"body": "y".repeat(2000)})).status, 403);
+    assert_eq!(bed.call("POST", "/issues/7/comments", &json!({"body": "y".repeat(2000)})).status, 201, "the oldest made room");
+    assert_eq!(bed.get("/issues/7/comments").as_array().unwrap().len(), 1);
     assert_eq!(bed.get("/issues/8/comments"), json!([]));
 }
 

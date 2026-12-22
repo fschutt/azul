@@ -138,7 +138,7 @@ fn every_step_of_the_job_is_planned_as_what_it_is_here() {
     assert!(matches!(acts[1], Act::Toolchain { command } if command == "rustup toolchain install 1.100.1 --profile minimal --no-self-update -c clippy && rustup default 1.100.1"));
     assert!(matches!(acts[2], Act::Download { name: Some(n), path, merge: false, .. } if n == "tool-bin" && path == "dl"));
     assert!(matches!(acts[3], Act::Run { dir: Some(d), env, .. } if d == "sub" && env == &[("LEVEL".to_string(), "high".to_string())]));
-    assert!(matches!(acts[4], Act::Never(why) if why.contains("gh release")), "{:?}", acts[4]);
+    assert!(matches!(acts[4], Act::Asks(_, why, true) if why.contains("gh release")), "{:?}", acts[4]);
     assert!(matches!(acts[5], Act::Skip(why) if why.contains("not known")), "{:?}", acts[5]);
     assert!(matches!(acts[6], Act::Upload { name, paths, must: false } if name == "out" && paths == &["out.txt".to_string()]));
     assert!(matches!(acts[7], Act::Cache { key, paths, restore: true, save: true, left_out: 0, .. } if key == "y" && paths == &["x".to_string()]), "{:?}", acts[7]);
@@ -1571,7 +1571,7 @@ fn a_step_that_writes_to_github_runs_where_azci_answers_and_nowhere_else() {
     let workflow = of(flow);
     let plan = plan_of_first(&workflow);
     // whether it runs is decided where it runs
-    assert!(matches!(&plan.steps[0].act, Act::Asks(run, _) if matches!(**run, Act::Run { .. })) && matches!(plan.steps[2].act, Act::Never(_)), "{:?}", plan.steps);
+    assert!(matches!(&plan.steps[0].act, Act::Asks(run, _, false) if matches!(**run, Act::Run { .. })) && matches!(plan.steps[2].act, Act::Asks(_, _, true)), "{:?}", plan.steps);
     let mut plain = Fake::new("asks-plain", Place::Guest, Vec::new());
     let report = run(&plan, &workflow.jobs[0], &[], &mut plain, &Options::default(), &[]);
     assert_eq!((state_of(&report, "r"), state_of(&report, "both"), plain.commands.len()), (StepState::NotRun, StepState::NotRun, 0));
@@ -1580,8 +1580,14 @@ fn a_step_that_writes_to_github_runs_where_azci_answers_and_nowhere_else() {
     let mut door = at_the_door("asks-door", vec![wrote]);
     let report = run(&plan, &workflow.jobs[0], &[], &mut door, &Options::default(), &[]);
     assert_eq!((state_of(&report, "r"), state_of(&report, "both"), door.fake.commands.len()), (StepState::Passed, StepState::NotRun, 1), "a step that publishes elsewhere too stays out");
+    assert_eq!(state_of(&report, "gh"), StepState::NotRun, "the job has no gh");
     assert_eq!(report.steps[0].reason, "written: the release v1, kept in x");
     assert!(!report.approximated() && report.asked && json(&report)["asked"] == true);
+    let mut with_gh = at_the_door("asks-gh", Vec::new());
+    let options = Options { tools: vec!["gh".to_string()], facts: crate::github::Facts::default(), ..Options::default() };
+    let said = run(&plan, &workflow.jobs[0], &[], &mut with_gh, &options, &[]);
+    assert_eq!((state_of(&said, "gh"), with_gh.fake.commands.len()), (StepState::Passed, 2), "{}", text(&said));
+    assert!(fs::read_to_string(with_gh.fake.work.join(".azci-job/step.3.sh")).unwrap().contains("export GH_TELEMETRY='false'"));
     let script = fs::read_to_string(door.fake.work.join(".azci-job/step.1.sh")).unwrap();
     assert!(script.contains("export LEVEL='high'") && script.contains("export GITHUB_ACTIONS='true'"), "a step that writes to GitHub has the variables of every step: {script}");
 }

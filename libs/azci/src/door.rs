@@ -101,6 +101,8 @@ pub struct Asked<'a> {
     pub parts: Vec<String>,
     pub query: Vec<(String, String)>,
     pub head: &'a Head,
+    /// It shows a secret of the job that is a login at GitHub: that of a person, for whom azci answers here too. The secret does not leave the machine.
+    pub person: bool,
 }
 
 impl Asked<'_> {
@@ -456,13 +458,19 @@ impl Visit<'_> {
         };
         // a HEAD is a GET whose body stays here
         let method = if head.method == "HEAD" { "GET" } else { &head.method };
-        let asked = Asked { host, method, parts, query, head };
+        // the token of a person, by its stand-in or as it is: a call that is answered here needs none of it. Another secret is none
+        let login = |value: &str| {
+            let code = value.split_once(' ').filter(|(kind, _)| kind.eq_ignore_ascii_case("basic")).and_then(|(_, code)| crate::cache_goprog::base64_decode(code.trim())).unwrap_or_default();
+            setup.vault.found_in(value.as_bytes()).or_else(|| setup.vault.found_in(&code)).is_some_and(|name| setup.vault.is_login_of_github(name))
+        };
+        let person = head.header("authorization").is_some_and(login);
+        let asked = Asked { host, method, parts, query, head, person };
         if !provider.takes(&asked) {
             return None;
         }
         let (parts, query) = (&asked.parts, &asked.query);
         // what is written here can leave the machine later
-        let texts = head.headers.iter().flat_map(|(name, value)| [name, value]).chain(parts).chain(query.iter().flat_map(|(name, value)| [name, value])).chain([&head.target]);
+        let texts = head.headers.iter().filter(|(name, _)| !(person && name.eq_ignore_ascii_case("authorization"))).flat_map(|(name, value)| [name, value]).chain(parts).chain(query.iter().flat_map(|(name, value)| [name, value])).chain([&head.target]);
         let heads = texts.into_iter().find_map(|text| setup.vault.found_in(text.as_bytes())).map(str::to_string);
         if let Some(secret) = heads {
             self.stopped(&Stop { secret, why: "it is in the request".to_string() }, host, &head.method, "");

@@ -65,12 +65,6 @@ pub fn hosts_of(command: &Command) -> Option<Vec<String>> {
     REGISTRIES.iter().find(|(names, _)| names.contains(&program)).map(|(_, hosts)| hosts.iter().map(|host| (*host).to_string()).collect())
 }
 
-/// Whether a command that writes does no more than call the API of GitHub, with a program that a guest has. `gh` is none yet: a step that writes
-/// with it is left out as before.
-pub fn is_answered(command: &Command) -> bool {
-    program_base(&command.program) != "gh" && is_github_call(command)
-}
-
 /// Whether a command does no more than call the API of GitHub.
 pub fn is_github_call(command: &Command) -> bool {
     match program_base(&command.program) {

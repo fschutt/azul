@@ -1206,6 +1206,18 @@ fn the_tools_of_a_job_are_the_ones_its_programs_and_actions_need_with_the_first_
 }
 
 #[test]
+fn a_job_that_calls_gh_gets_git_too() {
+    let text = "jobs:\n  j:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: ls\n      - run: gh pr create --fill\n";
+    let workflow = workflow::read(text, "t.yml", &Options::default()).unwrap();
+    let list = |names: &[&str]| {
+        let tools: Vec<_> = names.iter().map(|name| serde_json::json!({"name": name, "version": "1", "get": "build"})).collect();
+        Catalogue::from_manifest(&serde_json::json!({ "tools": tools }).to_string(), "tools.json").unwrap()
+    };
+    let git = |catalogue: &Catalogue| tools_of_cell(&check(&workflow, catalogue, None), catalogue, "j").get("git").copied();
+    assert_eq!((git(&list(&["coreutils", "gh", "git"])), git(&list(&["coreutils", "gh"]))), (Some(1), None));
+}
+
+#[test]
 fn a_program_that_a_python_script_starts_is_a_tool_of_the_job_and_one_the_list_lacks_is_no_blocker() {
     let root = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target").join(format!("azci-check-python-{}", std::process::id())));
     fs::create_dir_all(root.join("scripts")).unwrap();

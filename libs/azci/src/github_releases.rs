@@ -59,6 +59,20 @@ impl Local {
         Ok(found)
     }
 
+    /// The releases as `gh release list` asks for them.
+    pub fn releases_of_graphql(&self) -> Result<Vec<Value>, Answer> {
+        let latest = self.latest().ok().map(|one| one.record["id"].clone());
+        Ok(self
+            .releases()?
+            .iter()
+            .map(|one| {
+                let at = crate::clock::iso_time(one.record["at"].as_u64().unwrap_or(0));
+                let name = one.record["name"].as_str().unwrap_or("");
+                json!({"__typename": "Release", "databaseId": one.record["id"], "id": format!("RE_{}", one.record["id"]), "url": self.page(&format!("/releases/tag/{}", encoded_path(one.record["tag"].as_str().unwrap_or("")))), "name": name, "tagName": one.record["tag"], "isDraft": one.record["draft"], "isLatest": Some(&one.record["id"]) == latest.as_ref(), "isPrerelease": one.record["prerelease"], "isImmutable": false, "createdAt": at, "publishedAt": at})
+            })
+            .collect())
+    }
+
     fn release(&self, fits: impl Fn(&Value) -> bool) -> Result<Release, Answer> {
         self.releases()?.into_iter().find(|one| fits(&one.record)).ok_or_else(missing)
     }
@@ -90,7 +104,7 @@ impl Local {
         let at = crate::clock::iso_time(record["at"].as_u64().unwrap_or(0));
         let tag = encoded_path(record["tag"].as_str().unwrap_or(""));
         json!({
-            "id": id, "tag_name": record["tag"], "name": record["name"], "body": record["body"], "draft": record["draft"], "prerelease": record["prerelease"], "target_commitish": record["target"],
+            "id": id, "node_id": format!("RE_{id}"), "immutable": false, "tag_name": record["tag"], "name": record["name"], "body": record["body"], "draft": record["draft"], "prerelease": record["prerelease"], "target_commitish": record["target"],
             "created_at": at, "published_at": if record["draft"] == json!(false) { json!(at) } else { Value::Null }, "author": {"login": "github-actions[bot]"},
             "url": self.url(&format!("/releases/{id}")), "html_url": self.page(&format!("/releases/tag/{tag}")), "assets_url": self.url(&format!("/releases/{id}/assets")),
             "upload_url": format!("https://uploads.github.com/repos/{}/releases/{id}/assets{{?name,label}}", self.repository),

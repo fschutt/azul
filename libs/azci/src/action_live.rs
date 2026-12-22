@@ -559,12 +559,12 @@ impl<'a> Live<'a> {
         let act = job_run::act_of(&filled, &self.plan.root, &Listing::new(work), number)?;
         match act {
             // a step that writes to GitHub gets what every script gets
-            Act::Asks(run, why) => match *run {
+            Act::Asks(run, why, gh) => match *run {
                 Act::Run { script, interpreter, env, dir, .. } => {
                     let run = self.script_of(frame, script, interpreter, env, dir, strict)?;
-                    Ok(Act::Asks(Box::new(run), why))
+                    Ok(Act::Asks(Box::new(run), why, gh))
                 }
-                other => Ok(Act::Asks(Box::new(other), why)),
+                other => Ok(Act::Asks(Box::new(other), why, gh)),
             },
             Act::Run { script, interpreter, env, dir, .. } => self.script_of(frame, script, interpreter, env, dir, strict),
             Act::Foreign => {
@@ -625,6 +625,10 @@ impl<'a> Live<'a> {
         }
         if frame > 0 {
             out.push(pair("GITHUB_ACTION_PATH", self.frames[frame].path.clone()));
+        }
+        // gh sends nobody a count of its calls
+        if self.options.tools.iter().any(|tool| tool == "gh") {
+            out.push(pair("GH_TELEMETRY", "false".to_string()));
         }
         // tools find what an action put into the home folder (`~/.npmrc`); a job without actions keeps the home of its tools
         if self.actions_run {

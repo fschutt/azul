@@ -221,8 +221,8 @@ pub fn fate_of(workflow: &Workflow, job: &Job, verdict: Option<&JobVerdict>, lis
         Ok(plan) => {
             let publishes = plan.steps.iter().find_map(|s| match &s.act {
                 // azci answers for GitHub: the step runs
-                Act::Asks(..) if listing.answers() => None,
-                Act::Never(why) | Act::Asks(_, why) => {
+                Act::Asks(_, _, gh) if listing.answers(*gh) => None,
+                Act::Never(why) | Act::Asks(_, why, _) => {
                     // a step with no name is called `step N`: the number says it
                     let label = if s.label.starts_with("step ") { String::new() } else { format!(" {}", s.label) };
                     Some(format!("step {}{label} publishes, and a run here never publishes: {why}", s.number))
@@ -1710,7 +1710,7 @@ fn run_in(store: &Store, options: &Arguments, word: Option<&str>, root: &Path, a
     opened.notes.iter().for_each(|line| eprintln!("AzCI: {}", plain(line)));
     // with the token of the user the calls go to GitHub, and a script writes there only when azci.json says so
     let answers = doors && (!options.wanted.names.iter().any(|name| name == crate::action_context::TOKEN) || opened.rules.github() == crate::azci_json::Answer::GitHub);
-    let listing = listing.answering(answers);
+    let listing = listing.answering(answers, catalogue.get("gh").is_some_and(|tool| tool.state == crate::catalogue::State::Built));
     // nobody knows who wrote a pull request: it gets the secrets that the command line names and no other
     let from_stores = if pull { Vec::new() } else { opened.rules.from_stores() };
     let mut entries: Vec<Entry> = Vec::new();

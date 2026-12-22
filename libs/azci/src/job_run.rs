@@ -86,8 +86,9 @@ pub enum Act {
     Skip(String),
     /// A step that publishes: never run.
     Never(String),
-    /// A step that writes to GitHub and nowhere else, and what it does: it runs where azci answers for GitHub, and never elsewhere.
-    Asks(Box<Act>, String),
+    /// A step that writes to GitHub and nowhere else, what it does, and whether it starts `gh`: it runs where azci answers for GitHub, and never
+    /// elsewhere.
+    Asks(Box<Act>, String, bool),
     /// A step that cannot run here, and the reason.
     NoRun(String),
     /// A step of a local action: its own steps follow.
@@ -107,7 +108,7 @@ impl Act {
     pub(crate) fn script(&self) -> Option<(&str, &'static str)> {
         match self {
             Act::Run { script, interpreter, .. } => Some((script, interpreter)),
-            Act::Asks(run, _) => run.script(),
+            Act::Asks(run, ..) => run.script(),
             _ => None,
         }
     }
@@ -186,11 +187,21 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
 
 /// The first command of a script (or of a script of the checkout it starts) that sends data out.
 fn publisher_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option<String> {
-    publishers_in(root, script, kind, depth).map(|(why, _)| why)
+    publishers_in(root, script, kind, depth).map(|sends| sends.why)
 }
 
-/// [`publisher_in`], and whether every command of the script that sends something sends it to GitHub, where azci answers.
-fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option<(String, bool)> {
+/// What a script sends out.
+struct Sends {
+    /// The first command that does.
+    why: String,
+    /// Each of them sends it to GitHub, where azci answers.
+    github: bool,
+    /// A command of the script, or of one that it starts, is `gh`.
+    gh: bool,
+}
+
+/// [`publisher_in`] with more about it.
+fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option<Sends> {
     let functions = step_class::functions_of(script);
     let path_state = |p: &str| match fs::read_to_string(root.join(p)) {
         Ok(_) => PathState::Script,
@@ -199,13 +210,14 @@ fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option
     let read_text = |p: &str| fs::read_to_string(root.join(p)).ok();
     let earlier: Vec<(usize, String, Option<Class>)> = Vec::new();
     let cx = ClassContext { path_state: &path_state, read_text: &read_text, earlier: &earlier, functions: &functions, artifacts: false, checkout: true };
-    let mut first: Option<String> = None;
+    let (mut first, mut gh): (Option<String>, bool) = (None, false);
     for command in shell::commands(script, kind) {
+        gh |= shell::program_base(&command.program) == "gh";
         match step_class::judge(&command, &cx) {
             Some(judgement) if judgement.class == Some(Class::Publisher) => {
                 let why = format!("{}: {}", command.text(), judgement.why);
-                if !crate::door_reach::is_answered(&command) {
-                    return Some((why, false));
+                if !crate::door_reach::is_github_call(&command) {
+                    return Some(Sends { why, github: false, gh });
                 }
                 first.get_or_insert(why);
             }
@@ -216,8 +228,11 @@ fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option
                 if let Some(path) = word.filter(|w| plain_relative(w)) {
                     if let Ok(text) = fs::read_to_string(root.join(path)) {
                         match publishers_in(root, &text, kind, depth + 1) {
-                            Some((found, true)) => _ = first.get_or_insert(format!("{path}: {found}")),
-                            Some((found, false)) => return Some((format!("{path}: {found}"), false)),
+                            Some(sends) if sends.github => {
+                                gh |= sends.gh;
+                                first.get_or_insert(format!("{path}: {}", sends.why));
+                            }
+                            Some(sends) => return Some(Sends { why: format!("{path}: {}", sends.why), ..sends }),
                             None => {}
                         }
                     }
@@ -226,7 +241,7 @@ fn publishers_in(root: &Path, script: &str, kind: Shell, depth: usize) -> Option
             None => {}
         }
     }
-    first.map(|why| (why, true))
+    first.map(|why| Sends { why, github: true, gh })
 }
 
 /// The shell command that installs the toolchain a `rust-toolchain` step names, or why it cannot be said.
@@ -448,12 +463,12 @@ pub(crate) fn act_of(step: &Step, root: &Path, listing: &dircache::Listing, _num
                     (Some(Ok(step_plan::Line::Restore(spec))), _) => Act::Restore { step: spec, id: step.id.clone() },
                     (Some(Ok(step_plan::Line::Save(name))), _) => Act::SaveStep { name },
                     (Some(Err(why)), _) => Act::NoRun(why),
-                    (None, Some((why, false))) => Act::Never(why),
+                    (None, Some(Sends { why, github: false, .. })) => Act::Never(why),
                     (None, asks) => {
                         let env = step.env.iter().map(|(key, value)| Ok((export::env_name(key)?.to_string(), value.clone()))).collect::<Result<Vec<_>, String>>()?;
                         let run = Act::Run { script: script.clone(), interpreter, env, dir: step.working_directory.clone(), keep_going: step.continue_on_error };
                         match asks {
-                            Some((why, _)) => Act::Asks(Box::new(run), why),
+                            Some(sends) => Act::Asks(Box::new(run), sends.why, sends.gh),
                             None => run,
                         }
                     }
@@ -1548,8 +1563,9 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
     exec.begin(live.count());
     let mut asked = false;
     while let Some(mut planned) = live.next(&work) {
-        if let Act::Asks(run, why) = &planned.act {
-            planned.act = if exec.answers() { (**run).clone() } else { Act::Never(why.clone()) };
+        if let Act::Asks(run, why, gh) = &planned.act {
+            let runs = exec.answers() && (!gh || options.tools.iter().any(|tool| tool == "gh"));
+            planned.act = if runs { (**run).clone() } else { Act::Never(why.clone()) };
         }
         let planned = &planned;
         let halted = live.hold();
@@ -1608,7 +1624,7 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
             }
             (Act::SaveStep { name }, _) => report.reason = format!("save {name}: after the last step, when every step passed and the restore missed"),
             // a step that writes to GitHub was made one of the two above
-            (Act::Never(why) | Act::Asks(_, why), _) => {
+            (Act::Never(why) | Act::Asks(_, why, _), _) => {
                 report.state = StepState::NotRun;
                 report.reason = format!("never run here: {why}");
             }
@@ -2524,7 +2540,7 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             .steps
             .iter()
             .filter_map(|s| match &s.act {
-                Act::Never(why) | Act::Asks(_, why) => Some(format!("step {} {}: {why}", s.number, s.label)),
+                Act::Never(why) | Act::Asks(_, why, _) => Some(format!("step {} {}: {why}", s.number, s.label)),
                 _ => None,
             })
             .collect();
@@ -2574,6 +2590,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         }
         options.repository = tool_names.iter().any(|tool| tool == "git").then(|| root.clone());
         options.tools.clone_from(&tool_names);
+        // a package of the command line stands for the tool of its name: `--use gh.webc`
+        options.tools.extend(like.packages.iter().filter_map(|package| Some(Path::new(package).file_stem()?.to_str()?.to_string())));
         for (package, step) in packages_wanted(&plan, &like.packages, &tool_names) {
             crate::say(&format!("package {package} added: step {step} runs a program that it has"));
             like.packages.push(package.to_string());

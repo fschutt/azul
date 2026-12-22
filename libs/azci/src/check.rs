@@ -1890,6 +1890,10 @@ pub fn tools_of_cell(report: &Report, catalogue: &Catalogue, cell: &str) -> BTre
     if let Some(step) = out.get("cargo").copied() {
         out.entry("rustc".to_string()).or_insert(step);
     }
+    // gh starts git to learn its branch: `gh pr create` ends without it
+    if let (Some(step), Some(git)) = (out.get("gh").copied(), catalogue.tool_of("git")) {
+        out.entry(git.name.clone()).or_insert(step);
+    }
     out
 }
 

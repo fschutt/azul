@@ -90,21 +90,24 @@ pub struct Listing {
     files: OnceCell<Vec<String>>,
     digests: RefCell<BTreeMap<Vec<String>, String>>,
     answers: bool,
+    gh: bool,
 }
 
 impl Listing {
     pub fn new(root: &Path) -> Listing {
-        Listing { root: root.to_path_buf(), files: OnceCell::new(), digests: RefCell::new(BTreeMap::new()), answers: false }
+        Listing { root: root.to_path_buf(), files: OnceCell::new(), digests: RefCell::new(BTreeMap::new()), answers: false, gh: false }
     }
 
     /// For the jobs of a machine where azci answers for GitHub (`door.rs`): a step that writes there is one that runs.
-    pub fn answering(mut self, answers: bool) -> Listing {
-        self.answers = answers;
+    /// `gh`: the tool store has the program.
+    pub fn answering(mut self, answers: bool, gh: bool) -> Listing {
+        (self.answers, self.gh) = (answers, gh);
         self
     }
 
-    pub fn answers(&self) -> bool {
-        self.answers
+    /// Whether a script that writes to GitHub runs on this machine; `gh`: it starts that program.
+    pub fn answers(&self, gh: bool) -> bool {
+        self.answers && (self.gh || !gh)
     }
 
     pub fn root(&self) -> &Path {
