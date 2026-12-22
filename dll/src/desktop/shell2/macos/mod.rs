@@ -5881,6 +5881,11 @@ impl MacOSWindow {
             AzBackend::Cpu | AzBackend::Headless => RenderBackend::CPU,
             #[cfg(feature = "web")]
             AzBackend::Web(_) => RenderBackend::CPU,
+            // A menu is small and up for a moment, and making a GL context would be most of the time until it
+            // shows: `auto` draws it on the CPU.
+            AzBackend::Auto if options.window_state.flags.window_type != azul_core::window::WindowType::Normal => {
+                RenderBackend::CPU
+            }
             AzBackend::Auto => RenderBackend::OpenGL, // caller handles fallback
         }
     }
