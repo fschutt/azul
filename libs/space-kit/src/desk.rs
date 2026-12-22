@@ -22,6 +22,8 @@ use crate::{
 pub const PIECE_MAX: usize = 48 * 1024;
 /// The longest question: a line with the names around it.
 pub const QUESTION_MAX: usize = LINE_FILE_MAX as usize + 64;
+/// The most devices of one link that say at the same time that they are here.
+const WORDS_MAX: usize = 100;
 /// The most guests a desk keeps the budget of.
 const GUESTS_MAX: usize = 256;
 
@@ -207,13 +209,22 @@ impl Budget {
 pub struct Desk {
     doc: Document,
     guests: BTreeMap<[u8; 32], Budget>,
+    /// The devices that said that they are here, and the link they came by.
+    words: BTreeMap<[u8; 32], Option<[u8; 16]>>,
+}
+
+fn link_of(by: &Writer) -> Option<[u8; 16]> {
+    match by {
+        Writer::Link { link, .. } => Some(*link),
+        Writer::Device(_) => None,
+    }
 }
 
 impl Desk {
     /// Serves the folder of `doc`, opened by a member on the device it lies on.
     #[must_use]
     pub fn new(doc: Document) -> Desk {
-        Desk { doc, guests: BTreeMap::new() }
+        Desk { doc, guests: BTreeMap::new(), words: BTreeMap::new() }
     }
 
     /// The document, to read what changed.
@@ -227,10 +238,9 @@ impl Desk {
             return Answer::Refused;
         }
         if self.guests.len() >= GUESTS_MAX && !self.guests.contains_key(device) {
-            self.guests.retain(|_, budget| now.saturating_sub(budget.questions.at) < 600_000);
-            if self.guests.len() >= GUESTS_MAX {
-                return Answer::Later;
-            }
+            // Whoever was quiet for the longest time begins anew when they come back.
+            let quiet = self.guests.iter().min_by_key(|(_, budget)| budget.questions.at).map(|(device, _)| *device);
+            quiet.map(|device| self.guests.remove(&device));
         }
         let budget = self.guests.entry(*device).or_insert_with(|| Budget::new(now));
         if !budget.questions.take(1.0, now) {
@@ -283,10 +293,17 @@ impl Desk {
                 return Ok(if create(drive.as_ref(), &key, bytes)? { Answer::Done } else { Answer::Taken });
             }
             Question::SayHere(bytes) => {
+                // So many devices for one link say that they are here, and no more: the list is read by everybody.
+                let others = self.words.iter().filter(|(d, w)| *d != device && **w == link_of(by)).count();
+                if others >= WORDS_MAX {
+                    return Ok(Answer::Refused);
+                }
+                self.words.insert(*device, link_of(by));
                 drive.put(&folder(&self.doc, &format!("h/{}", note_name(device))), bytes)?;
                 return Ok(Answer::Done);
             }
             Question::SayGone => {
+                self.words.remove(device);
                 drive.delete(&folder(&self.doc, &format!("h/{}", note_name(device))))?;
                 return Ok(Answer::Done);
             }

@@ -21,6 +21,8 @@ use crate::{
 const CHANGE_FULL: usize = 24_000;
 /// Where the first element of a sequence goes.
 const START: At = At { parent: None, side: Side::Right };
+/// A step names no more sessions than this one by one, if its author's last line says the same.
+const EXTRA: usize = 32;
 /// The most runs one deletion names.
 const RUNS: usize = 400;
 
@@ -90,7 +92,13 @@ impl Edit<'_> {
         let goes_on = self.pending.open && !full && self.pending.changes.last().is_some_and(|c| self.state.knew(c, &needs));
         if !goes_on {
             let base = self.pending.floor.unwrap_or(u64::MAX).max(self.state.horizon).min(self.state.line);
+            let mut base = base;
             let mut extra = self.state.after(base, &needs);
+            if extra.len() > EXTRA {
+                // So much is new since then that naming the own last line is shorter.
+                base = self.state.line;
+                extra = self.state.after(base, &needs);
+            }
             extra.retain(|(actor, _)| *actor != self.me);
             let change = Change {
                 actor: self.me,

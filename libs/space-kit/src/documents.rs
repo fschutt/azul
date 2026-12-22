@@ -26,7 +26,9 @@
 //! hash of both ends, so nobody names a state that is not there. Whoever reads the log looks up what
 //! the writer might do in that state ([`Said::right`]). A line of somebody who may not even comment, one that does
 //! not hold, and bytes that are no line are **passed over**: they have a number and say nothing. Every reader comes
-//! to the same answer, wherever they begin. The state that lines name must not go back along a log, or somebody who
+//! to the same answer, wherever and whenever they begin. That is why a line that names a state or a key that is not
+//! there is not judged at all: it could be there tomorrow. A member's device takes the place of what it names, and
+//! from then on it is passed over by everybody. The state that lines name must not go back along a log, or somebody who
 //! was put out could go on in the name of yesterday: the merge above this keeps that rule (`State::chain` is its
 //! number of the rights), and whoever puts somebody out adds a line at once.
 //!
@@ -56,10 +58,10 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
-    chain::{Chain, ChainOp, LOOKS, LOOK_AGAIN},
+    chain::{shares, Chain, ChainOp, LOOKS, LOOK_AGAIN},
     keys::{id16, SecretKeys},
-    people::People,
-    places::Kept,
+    people::{People, PeopleOp},
+    places::{Kept, LOOKED_AT_MAX},
     service::Inner,
     space::Space,
     util::{b64, conflict, corrupt, create, denied, hex, invalid, key32, now, random, read, seal, unb64, unseal, Result},
@@ -75,6 +77,8 @@ pub const SNAPSHOT_MAX: u64 = 64 << 20;
 pub const WORD_MAX: usize = 1024;
 /// The largest file of such a word.
 pub const NOTE_FILE_MAX: u64 = 8 * 1024;
+/// A word that was written so long ago (seconds) is over, whatever it says.
+const WORD_OVER_SECS: u64 = 3 * 3600;
 /// The most such words that are read.
 pub const NOTES_MAX: usize = 256;
 /// The longest name of a document.
@@ -275,6 +279,20 @@ pub struct DocumentLinkInfo {
     pub until: u64,
 }
 
+/// What a line names and is not there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Missing {
+    People,
+    Chain,
+    Key,
+}
+
+enum Judged {
+    Line(DocumentLine),
+    /// It cannot be said yet.
+    Ahead(Missing),
+}
+
 /// One key of a document. The keys for each use are made of it.
 #[derive(Clone)]
 struct DocKey {
@@ -389,6 +407,12 @@ pub struct Document {
     boxed: BTreeSet<(u32, String)>,
     /// When the lists and the keys were read last.
     refreshed: Option<Instant>,
+    /// This call has waited for a state to appear.
+    waited: bool,
+    /// The log was looked at for a hole.
+    whole: bool,
+    /// The last [`Document::read`] ended before a line that waits.
+    cut_short: bool,
     /// The state the newest key was made in.
     key_state: State,
     /// The ends of the two logs in the states that lines named.
@@ -417,6 +441,11 @@ fn signed(keys: &SecretKeys, domain: Domain, body: &impl Serialize) -> Result<Ve
 fn parts(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
     let (len, rest) = bytes.split_first_chunk::<4>()?;
     rest.split_at_checked(u32::from_le_bytes(*len) as usize)
+}
+
+/// What an entry `never` names when it is about the key a line says it is sealed under, and not about its state.
+fn about_its_key(bytes: &[u8]) -> Vec<u8> {
+    [bytes, b"\0its key"].concat()
 }
 
 /// The number of a guest and the link as one: the person a guest is for all others.
@@ -506,6 +535,9 @@ impl Document {
             key_files: 0,
             boxed: BTreeSet::new(),
             refreshed: None,
+            waited: false,
+            whole: false,
+            cut_short: false,
             key_state: State { people: 0, chain: 0 },
             ends: BTreeMap::new(),
             files: BTreeMap::new(),
@@ -571,7 +603,7 @@ impl Document {
                 let door = self.chain.doors.get(&hex(link)).filter(|door| door.doc == hex(&self.folder))?;
                 let stands = door.seq < state.chain
                     && self.chain.shared_all_along(&door.by, door.seq, state.chain)
-                    && !self.chain.link_ended(&hex(link), &door.by, state.chain)
+                    && !self.chain.door_ended(&hex(link), state.chain)
                     && self.people.is_member(&door.by, state.people);
                 Right::of_word(&door.right).filter(|_| stands)
             }
@@ -610,41 +642,22 @@ impl Document {
 
     /// The hash of the ends of the two logs when they had so many entries. `None` when they have not, and for the
     /// chain of today with the people of yesterday: who went was put out with an entry of both.
-    fn ends(&mut self, state: State) -> Result<Option<Hash32>> {
+    fn ends(&mut self, state: State) -> Option<Hash32> {
         if state.people == 0 || state.chain == 0 || state.people > self.people.next || state.chain > self.chain.next {
-            return Ok(None);
+            return None;
         }
         if let Some(hash) = self.ends.get(&state) {
-            return Ok(Some(*hash));
+            return Some(*hash);
         }
         let (Some(people), Some(chain)) = (self.people.head_as_of(state.people), self.chain.head_as_of(state.chain)) else {
-            return Ok(None);
+            return None;
         };
-        let last = self.chain.done_before(state.chain).last().map(|done| done.seq);
-        let knew = last.map(|seq| self.people_at(seq)).transpose()?.flatten();
-        if knew.is_none_or(|knew| knew > state.people) {
-            return Ok(None);
+        if self.chain.done_before(state.chain).last().is_none_or(|done| done.people > state.people) {
+            return None;
         }
         let hash = hash32(STATE_HASH, &[people.as_bytes(), chain.as_bytes()]);
         self.ends.insert(state, hash);
-        Ok(Some(hash))
-    }
-
-    /// How many entries the people log had when the entry `seq` of the chain was signed.
-    fn people_at(&self, seq: u64) -> Result<Option<u64>> {
-        #[derive(Deserialize)]
-        struct Outer {
-            body: String,
-        }
-        #[derive(Deserialize)]
-        struct Inner {
-            people: u64,
-        }
-        let what = "an entry of a space";
-        let key = format!("s/{}/c/{seq:012}.json", hex(self.space.as_bytes()));
-        let Some(bytes) = read(self.drive.as_ref(), &key, crate::util::RECORD_LIMIT)? else { return Ok(None) };
-        let Ok(outer) = serde_json::from_slice::<Outer>(&bytes) else { return Ok(None) };
-        Ok(serde_json::from_slice::<Inner>(&unb64(what, &outer.body)?).ok().map(|inner| inner.people))
+        Some(hash)
     }
 
     /// Reads what came to the two logs, and the newest key. Makes a new key when somebody's right to read
@@ -682,7 +695,7 @@ impl Document {
     /// moment ago. A state that is still not there was never signed by anybody who may.
     fn reach(&mut self, state: State) -> Result<()> {
         for look in 0..=LOOKS {
-            if state.people <= self.people.next && state.chain <= self.chain.next {
+            if !self.is_ahead(state) || (look > 0 && self.waited) {
                 break;
             }
             if look > 0 {
@@ -691,6 +704,8 @@ impl Document {
             self.people.refresh(self.drive.as_ref())?;
             self.chain.refresh(self.drive.as_ref(), &mut self.people)?;
         }
+        // Once for each call from outside, however many such lines there are.
+        self.waited = true;
         Ok(())
     }
 
@@ -819,7 +834,12 @@ impl Document {
         let taken = self.chain.done.iter().filter(|done| done.seq >= from).any(|done| match &done.what {
             ChainOp::LinkEnd { link, .. } => self.chain.doors.get(link).is_some_and(|door| door.doc == hex(&self.folder)),
             ChainOp::Revoke { .. } | ChainOp::Rekey { .. } | ChainOp::Seen => true,
-            ChainOp::Grant { role, .. } => role == SpaceRole::Uploader.as_str(),
+            // Somebody who shared here shares no more: the links they made are over, too.
+            ChainOp::Grant { member, role } => {
+                role == SpaceRole::Uploader.as_str()
+                    || (!role.parse().is_ok_and(shares)
+                        && self.chain.doors.values().any(|door| door.doc == hex(&self.folder) && hex(door.by.as_bytes()) == *member))
+            }
             _ => false,
         });
         taken || self.links_over()
@@ -834,6 +854,7 @@ impl Document {
     /// none, is passed over: it has a number and says nothing.
     fn read_keys(&mut self) -> Result<()> {
         let mut found: Vec<KeyBody> = Vec::new();
+        let files_before = self.key_files;
         let mut before = self.key_state;
         while let Some(bytes) = read_or_big(self.drive.as_ref(), &self.at(&format!("k/{:08}.json", self.key_files + 1)), KEY_LIMIT)? {
             let number = self.key_files + 1;
@@ -846,7 +867,6 @@ impl Document {
         let mut opened: BTreeMap<u32, DocKey> = BTreeMap::new();
         // Each key opens the one before it: a guest whose link was made late opens only the newest.
         let mut after: Option<(DocKey, String)> = None;
-        let all = found.len();
         for body in found.into_iter().rev() {
             let what = format!("the key {} of a document", body.number);
             let from_after = match &after {
@@ -863,14 +883,20 @@ impl Document {
             let key = key.and_then(|key| key32(&what, &key).ok()).map(|bytes| DocKey { bytes });
             let Some(key) = key.filter(|key| hex(&key.commitment()) == body.key) else {
                 // It is read again the next time: the box for a link may come a moment later.
-                self.key_files -= u32::try_from(all).unwrap_or(0).min(self.key_files);
+                self.key_files = files_before;
                 return Err(denied("the document's key is not for this device"));
             };
             after = Some((key.clone(), body.older));
             opened.insert(body.number, key);
         }
         self.key_state = before;
+        let is_new = !opened.is_empty();
         self.keys.append(&mut opened);
+        if is_new {
+            // An entry may have said before that a line was sealed under a key that is not there. Whoever knows
+            // the key knows that, too.
+            self.chain.refresh(self.drive.as_ref(), &mut self.people)?;
+        }
         Ok(())
     }
 
@@ -886,7 +912,7 @@ impl Document {
         if state.people < since.people || state.chain < since.chain {
             return Ok(None);
         }
-        let known = self.ends(state)?.is_some_and(|ends| hex(ends.as_bytes()) == body.ends);
+        let known = self.ends(state).is_some_and(|ends| hex(ends.as_bytes()) == body.ends);
         let may = matches!(body.by, Writer::Device(_)) && self.right_of(&body.by, state) >= Some(Right::Edit);
         Ok((known && may && self.verify(&body.by, KEY_DOMAIN, raw, sig)).then_some(body))
     }
@@ -927,7 +953,7 @@ impl Document {
         }
     }
 
-    /// Makes the next key, for the members as they are now and the links that stand.
+    /// Makes the next key, for the members as they are now and the links that stand, if one is due.
     fn make_key(&mut self) -> Result<()> {
         for _ in 0..8 {
             let Me::Member(svc, _) = &self.me else { return Err(denied("the document waits for a member to give it a new key")) };
@@ -968,7 +994,7 @@ impl Document {
                 }
             }
             let state = self.state();
-            let ends = self.ends(state)?.ok_or_else(|| corrupt("a space", "its logs have no end"))?;
+            let ends = self.ends(state).ok_or_else(|| corrupt("a space", "its logs have no end"))?;
             let body = KeyBody {
                 v: 1,
                 space: hex(self.space.as_bytes()),
@@ -1003,11 +1029,16 @@ impl Document {
     // ==== the log ====
 
     /// What the file of the line `number` says, the same for everybody; `prev` is the hash of the file before it.
-    /// The state and the keys here are read again before a line is passed over because of them.
-    fn judge(&mut self, number: u64, prev: Hash32, bytes: &std::result::Result<Vec<u8>, ()>) -> Result<DocumentLine> {
+    ///
+    /// Everybody has to come to the same answer whenever they read. So a line that names a state or a key that is
+    /// not there is neither taken nor passed over: it could be there tomorrow. The log ends before it until
+    /// that is settled ([`Document::settle`]).
+    fn judge(&mut self, number: u64, prev: Hash32, bytes: &std::result::Result<Vec<u8>, ()>) -> Result<Judged> {
         let mut line = DocumentLine { number, at: 0, said: None };
-        let Some((raw, sig)) = bytes.as_ref().ok().and_then(|b| parts(b)) else { return Ok(line) };
-        let Ok(body) = serde_json::from_slice::<LineBody>(raw) else { return Ok(line) };
+        let over = |line: DocumentLine| Ok(Judged::Line(line));
+        let Ok(bytes) = bytes else { return over(line) };
+        let Some((raw, sig)) = parts(bytes) else { return over(line) };
+        let Ok(body) = serde_json::from_slice::<LineBody>(raw) else { return over(line) };
         line.at = body.at;
         if body.v != 1
             || body.space != hex(self.space.as_bytes())
@@ -1015,28 +1046,95 @@ impl Document {
             || body.number != number
             || body.prev != hex(prev.as_bytes())
         {
-            return Ok(line);
+            return over(line);
         }
         let state = body.state;
-        self.reach(state)?;
+        // The signature first: nobody waits for something anybody can write.
+        let is_known = |doc: &Document| match body.by {
+            Writer::Device(id) => doc.people.devices.contains_key(&DeviceId::from_bytes(id)),
+            Writer::Link { link, .. } => doc.chain.doors.contains_key(&hex(&link)),
+        };
+        if is_known(self) && !self.verify(&body.by, LINE_DOMAIN, raw, sig) {
+            return over(line);
+        }
+        if self.is_ahead(state) {
+            self.reach(state)?;
+        }
+        if self.people.never_was(bytes, state.people) || self.chain.never_was(bytes, state.chain) {
+            return over(line);
+        }
+        if self.is_ahead(state) {
+            return Ok(Judged::Ahead(if state.people > self.people.next { Missing::People } else { Missing::Chain }));
+        }
+        if !is_known(self) || !self.verify(&body.by, LINE_DOMAIN, raw, sig) {
+            return over(line);
+        }
+        if self.ends(state).is_none_or(|ends| hex(ends.as_bytes()) != body.ends) {
+            return over(line);
+        }
+        let right = self.right_of(&body.by, state).filter(|right| *right >= Right::Comment);
+        let (Some(right), Some(person)) = (right, self.person_of(&body.by)) else { return over(line) };
         if body.epoch > self.newest_key() {
             self.read_keys()?;
         }
-        if self.ends(state)?.is_none_or(|ends| hex(ends.as_bytes()) != body.ends) {
-            return Ok(line);
+        if self.chain.never_was(&about_its_key(bytes), u64::MAX) {
+            return over(line);
         }
-        let right = self.right_of(&body.by, state).filter(|right| *right >= Right::Comment);
-        let (Some(right), Some(person)) = (right, self.person_of(&body.by)) else { return Ok(line) };
-        let Some(key) = self.keys.get(&body.epoch) else { return Ok(line) };
+        if body.epoch > self.key_files {
+            return Ok(Judged::Ahead(Missing::Key));
+        }
+        let Some(key) = self.keys.get(&body.epoch) else { return over(line) };
         let key = key.of(LINES_KEY);
-        if !self.verify(&body.by, LINE_DOMAIN, raw, sig) {
-            return Ok(line);
-        }
         let what = "a line of a document";
         let text = unb64(what, &body.text).and_then(|sealed| unseal(what, &key, &self.context("line", number), &sealed));
-        let Ok(text) = text else { return Ok(line) };
+        let Ok(text) = text else { return over(line) };
         line.said = Some(Said { by: body.by, person, state, right, text: text.to_vec() });
-        Ok(line)
+        over(line)
+    }
+
+    fn is_ahead(&self, state: State) -> bool {
+        state.people > self.people.next || state.chain > self.chain.next
+    }
+
+    /// Takes the place of what the line `number` names and is not there: then it never was, and the line says nothing,
+    /// today and for whoever comes later. Somebody who shares in the space does it; everybody else waits.
+    fn settle(&mut self, number: u64, missing: Missing) -> Result<()> {
+        // (No refusal: this device is as welcome as before.)
+        let waits = || conflict("the document (it waits for a member: a line in it names what is not there)");
+        let Me::Member(svc, _) = &self.me else { return Err(waits()) };
+        if self.my_right() < Some(Right::Edit) {
+            return Err(waits());
+        }
+        let svc = Arc::clone(svc);
+        let mut files = Vec::new();
+        while files.len() < LOOKED_AT_MAX {
+            let at = self.line_at(number + files.len() as u64);
+            let Some(Ok(bytes)) = read_or_big(self.drive.as_ref(), &at, LINE_LIMIT)? else { break };
+            if missing == Missing::Key {
+                // This one, and what is said of it is about its key.
+                files.push(crate::places::file_hash(&about_its_key(&bytes)));
+                break;
+            }
+            files.push(crate::places::file_hash(&bytes));
+        }
+        if missing == Missing::People {
+            svc.append(&PeopleOp::Never { files }, None)?;
+        } else {
+            self.append(&ChainOp::Never { files })?;
+        }
+        self.people.refresh(self.drive.as_ref())?;
+        self.chain.refresh(self.drive.as_ref(), &mut self.people).map(|_| ())
+    }
+
+    /// [`Document::judge`], and what cannot be judged yet is settled if this device may.
+    fn judge_for_good(&mut self, number: u64, prev: Hash32, bytes: &std::result::Result<Vec<u8>, ()>) -> Result<DocumentLine> {
+        for _ in 0..4 {
+            match self.judge(number, prev, bytes)? {
+                Judged::Line(line) => return Ok(line),
+                Judged::Ahead(missing) => self.settle(number, missing)?,
+            }
+        }
+        Err(conflict("the document (what a line names kept changing)"))
     }
 
     fn line_at(&self, number: u64) -> String {
@@ -1068,10 +1166,14 @@ impl Document {
     ///
     /// # Errors
     ///
-    /// The drive cannot be read.
+    /// The drive cannot be read; there is no line before `from`; a line is missing in the middle; and `Denied` while
+    /// the next line waits for a member ([`Document::settle`]).
     pub fn read(&mut self, from: u64, most: usize) -> Result<Vec<DocumentLine>> {
         let from = from.max(1);
-        let Some(mut prev) = self.hash_of_line(from - 1)? else { return Ok(Vec::new()) };
+        (self.waited, self.cut_short) = (false, false);
+        let Some(mut prev) = self.hash_of_line(from - 1)? else {
+            return Err(corrupt("a document", format!("it has no line {}", from - 1)));
+        };
         let mut out: Vec<DocumentLine> = Vec::new();
         let mut at_once = 1;
         while out.len() < most {
@@ -1079,15 +1181,48 @@ impl Document {
             let whole = files.len() as u64 == at_once;
             for bytes in files {
                 let number = from + out.len() as u64;
-                out.push(self.judge(number, prev, &bytes)?);
+                match self.judge_for_good(number, prev, &bytes) {
+                    Ok(line) => out.push(line),
+                    // What was read counts; the rest says why the next time.
+                    Err(_) if !out.is_empty() => {
+                        self.cut_short = true;
+                        return Ok(out);
+                    }
+                    Err(e) => return Err(e),
+                }
                 prev = self.note_file(number, &bytes);
             }
             if !whole {
+                if !self.whole {
+                    self.check_end(from + out.len() as u64)?;
+                    self.whole = true;
+                }
                 break;
             }
             at_once = TOGETHER.min((most - out.len().min(most)) as u64);
         }
         Ok(out)
+    }
+
+    /// Whether the last [`Document::read`] ended before a line that cannot be judged yet, and not at the end.
+    #[must_use]
+    pub fn is_cut_short(&self) -> bool {
+        self.cut_short
+    }
+
+    /// The line `number` is not there. If one lies behind it the log has a hole, and whoever wrote into it would be
+    /// heard by some and not by others.
+    fn check_end(&self, number: u64) -> Result<()> {
+        let there = |n: u64| match self.drive.head(&self.line_at(n)) {
+            Ok(_) => Ok(true),
+            Err(DriveError::NotFound { .. }) => Ok(false),
+            Err(e) => Err(e),
+        };
+        // (Two lines may have come since: then the first of them is there now.)
+        if there(number + 1)? && !there(number)? {
+            return Err(corrupt("a document", format!("its line {number} is missing, and there are later ones")));
+        }
+        Ok(())
     }
 
     /// The files of the lines from `from` on, until one is missing, `count` at once.
@@ -1121,7 +1256,9 @@ impl Document {
         if text.len() > DOCUMENT_LINE_MAX {
             return Err(invalid(format!("a line has at most {DOCUMENT_LINE_MAX} bytes, this one has {}", text.len())));
         }
-        let mut known = known;
+        // (Everything up to the last file that was looked at here was judged.)
+        let mut known = known.max(self.files.last_key_value().map_or(0, |(n, _)| *n));
+        self.waited = false;
         for n in 0..64 {
             // Read again now and then: a key or a right that ended is not used for one more line. (Where that is a
             // moment late the line names the state of before, and nobody takes it.)
@@ -1135,10 +1272,14 @@ impl Document {
                 return Err(denied("the document waits for a member to give it a new key"));
             }
             let mut prev = self.hash_of_line(known)?.ok_or_else(|| corrupt("a document", "its last lines are gone"))?;
-            while let Some(hash) = self.hash_of_line(known + 1)? {
-                (known, prev) = (known + 1, hash);
+            while let Some(bytes) = read_or_big(self.drive.as_ref(), &self.line_at(known + 1), LINE_LIMIT)? {
+                // A line that waits is settled first: what stands behind it must not depend on what it turns out to be.
+                let _ = self.judge_for_good(known + 1, prev, &bytes)?;
+                prev = self.note_file(known + 1, &bytes);
+                known += 1;
             }
             let number = known + 1;
+            self.check_end(number)?;
             let bytes = self.line_file(number, prev, text)?;
             if create(self.drive.as_ref(), &self.line_at(number), &bytes)? {
                 self.note_file(number, &Ok(bytes));
@@ -1153,7 +1294,7 @@ impl Document {
         let (epoch, key) = (*epoch, key.of(LINES_KEY));
         let sealed = seal("a line of a document", &key, &self.context("line", number), text)?;
         let state = self.state();
-        let ends = self.ends(state)?.ok_or_else(|| corrupt("a space", "its logs have no end"))?;
+        let ends = self.ends(state).ok_or_else(|| corrupt("a space", "its logs have no end"))?;
         let body = LineBody {
             v: 1,
             space: hex(self.space.as_bytes()),
@@ -1173,12 +1314,14 @@ impl Document {
     /// Whether `bytes` is the next line of `by` behind the last one here: for a device that serves the folder
     /// and lets nothing else in.
     pub(crate) fn is_next_line(&mut self, number: u64, bytes: &[u8], by: &Writer) -> Result<bool> {
-        if number == 0 || bytes.len() as u64 > LINE_FILE_MAX {
+        if number == 0 || bytes.len() as u64 > LINE_FILE_MAX || self.right_now(by) < Some(Right::Comment) {
             return Ok(false);
         }
+        // Nobody lets this device wait: its lists were read a moment ago.
+        self.waited = true;
         let Some(prev) = self.hash_of_line(number - 1)? else { return Ok(false) };
-        let line = self.judge(number, prev, &Ok(bytes.to_vec()))?;
-        Ok(line.said.is_some_and(|said| said.by == *by) && self.right_now(by) >= Some(Right::Comment))
+        let Judged::Line(line) = self.judge(number, prev, &Ok(bytes.to_vec()))? else { return Ok(false) };
+        Ok(line.said.is_some_and(|said| said.by == *by))
     }
 
     // ==== snapshots ====
@@ -1188,10 +1331,21 @@ impl Document {
     /// # Errors
     ///
     /// The drive cannot be read.
-    pub fn snapshots(&self) -> Result<Vec<String>> {
+    pub fn snapshots(&mut self) -> Result<Vec<String>> {
         let folder = self.at("n/");
         let all = list_all(self.drive.as_ref(), &folder)?;
-        Ok(all.iter().filter_map(|o| o.key.strip_prefix(&folder)).filter(|n| is_snapshot_name(n)).map(str::to_string).collect())
+        let mut names: Vec<String> =
+            all.iter().filter_map(|o| o.key.strip_prefix(&folder)).filter(|n| is_snapshot_name(n)).map(str::to_string).collect();
+        names.sort_unstable();
+        // Whoever reads the document can put a file here. One that names lines nobody wrote is none.
+        let mut out = Vec::new();
+        for name in names.into_iter().rev().take(64) {
+            let covers = name.split('-').next().and_then(|n| n.parse::<u64>().ok()).unwrap_or(u64::MAX);
+            if self.hash_of_line(covers.saturating_add(1))?.is_some() {
+                out.push(name);
+            }
+        }
+        Ok(out)
     }
 
     /// The snapshot `name`; `None` when it is not there or not one of this document.
@@ -1284,7 +1438,14 @@ impl Document {
         let folder = self.at("h/");
         let own = note_name(device);
         let all = list_all(self.drive.as_ref(), &folder)?;
-        let names: Vec<&str> = all.iter().filter_map(|o| o.key.strip_prefix(&folder)).filter(|n| **n != own).take(NOTES_MAX).collect();
+        // The newest first: a heap of old ones hides nobody.
+        let mut words: Vec<(u64, &str)> = all.iter().filter_map(|o| Some((o.modified.unwrap_or(0), o.key.strip_prefix(&folder)?))).collect();
+        words.sort_unstable_by(|a, b| b.cmp(a));
+        let cleans = matches!(self.me, Me::Member(..)) && self.my_right() >= Some(Right::Edit);
+        for (at, name) in words.iter().filter(|(at, _)| cleans && *at > 0 && at.saturating_add(WORD_OVER_SECS) < now()).take(TOGETHER as usize) {
+            let _ = (at, self.drive.delete(&format!("{folder}{name}")));
+        }
+        let names: Vec<&str> = words.into_iter().map(|w| w.1).filter(|n| *n != own).take(NOTES_MAX).collect();
         let mut out = Vec::new();
         for some in names.chunks(TOGETHER as usize) {
             let files = std::thread::scope(|scope| {

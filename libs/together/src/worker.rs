@@ -72,7 +72,8 @@ pub(crate) enum News {
     Opened { me: Writer, person: [u8; 16] },
     Table(Table),
     Keys(FrameKeys),
-    Lines { from: u64, lines: Vec<DocumentLine>, more: bool },
+    /// `waits`: a line behind them cannot be judged yet.
+    Lines { from: u64, lines: Vec<DocumentLine>, more: bool, waits: bool },
     /// A line was added, or not and why.
     Added(Result<u64, String>),
     Snapshots(Vec<String>),
@@ -154,8 +155,14 @@ impl Worker {
                 }
             }
             // Its own work first, then a question of everybody who waits, one after the other.
+            if waiting.iter().any(|j| matches!(j, Job::Stop)) {
+                // The document is closed: what was asked for is done, a link that was stopped before all. Nobody waits
+                // for what would have been read.
+                waiting.retain(|j| matches!(j, Job::Change(_) | Job::Add { .. } | Job::PutSnapshot(..) | Job::Gone(_) | Job::Stop));
+                asked.clear();
+            }
             // Of its own, who is there comes first: others wait for the answer.
-            let first = waiting.iter().position(|j| matches!(j, Job::Prove { .. } | Job::Check { .. } | Job::Stop)).unwrap_or(0);
+            let first = waiting.iter().position(|j| matches!(j, Job::Prove { .. } | Job::Check { .. })).unwrap_or(0);
             let mut now: Vec<Job> = waiting.remove(first).into_iter().collect();
             for _ in 0..asked.len().min(8) {
                 let next = asked.range((Excluded(turn), Unbounded)).next().or_else(|| asked.iter().next()).map(|(d, _)| *d);
@@ -170,6 +177,7 @@ impl Worker {
             }
             for job in now {
                 if matches!(job, Job::Stop) {
+                    // (Everything that was asked for before was done: they are done in order.)
                     return;
                 }
                 let before = self.said(desk.document());
@@ -249,8 +257,8 @@ impl Worker {
                 }
                 // Who may do what comes before the lines that name it.
                 self.tell_table(desk.document(), None);
-                let more = lines.len() >= PAGE;
-                let _ = self.news.send(News::Lines { from, lines, more });
+                let (more, waits) = (lines.len() >= PAGE, desk.document().is_cut_short());
+                let _ = self.news.send(News::Lines { from, lines, more, waits });
             }
             Job::Others => {
                 // (Its own word is among them; the program knows its own place.)
@@ -303,6 +311,9 @@ impl Worker {
                 let before = doc.state();
                 change(doc)?;
                 doc.refresh()?;
+                // Whoever is put out hears nothing more from here on, however long the rest takes.
+                self.tell_table(desk.document(), None);
+                let doc = desk.document();
                 if doc.state() != before {
                     // From this line on nobody writes with the rights of before.
                     doc.add(0, &Line::Changes(Vec::new()).encode())?;

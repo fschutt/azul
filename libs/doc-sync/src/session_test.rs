@@ -521,7 +521,11 @@ fn what_somebody_sent_who_is_put_out_goes_at_once() {
     write(&mut w, 0, 0, "a ");
     assert_eq!(text(w.replica(0)), "a hello X");
     set_role(&w, 2, Role::None);
-    assert!(w.sites[0].session.put_out(person(2)));
+    w.sites[0].session.put_out(person(2));
+    w.shared.borrow_mut().log_up[0] = false;
+    tick(&mut w.sites[0]);
+    assert_eq!(text(w.replica(0)), "a hello X", "an own line could be on its way");
+    w.shared.borrow_mut().log_up[0] = true;
+    tick(&mut w.sites[0]);
     assert_eq!(text(w.replica(0)), "a hello");
-    assert!(!w.sites[0].session.put_out(person(2)));
 }
