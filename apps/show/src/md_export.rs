@@ -600,7 +600,7 @@ fn write_block(doc: &SlideDoc, fallback_layout: LayoutKind, writer: &mut Writer)
 pub fn export(deck: &Deck, options: &ExportOptions) -> Export {
     let mut writer = Writer::default();
     let mut text = String::from("---\n");
-    text.push_str(&format!("title: {}\n", yaml_value(&deck.title)));
+    text.push_str(&format!("title: {}\n", yaml_value(azul_appkit::own_version::without_mark(&deck.title))));
     text.push_str(&format!("size: {}\n", size_name(deck.size)));
     if let Some(template) = options.template.as_deref().filter(|t| !t.trim().is_empty()) {
         text.push_str(&format!("template: {}\n", yaml_value(template)));

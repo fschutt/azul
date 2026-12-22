@@ -219,6 +219,7 @@ fn a_document_that_was_closed_on_a_full_disk_is_open_again() {
 
 #[test]
 fn a_document_changed_on_another_device_becomes_one_of_its_own() {
+    let _words = crate::l10n::in_english();
     let mut st = AppState::new(RefAny::new(()), std::path::PathBuf::from("data"), false);
     st.open.push(DocumentModel::from_markdown(String::from("a"), "# Mine\n\ntext\n"));
     st.on_disk.insert(String::from("a"), Mark::of(b"old"));
@@ -232,6 +233,7 @@ fn a_document_changed_on_another_device_becomes_one_of_its_own() {
 
 #[test]
 fn a_document_closed_while_its_file_changed_elsewhere_comes_back_with_the_newest_text() {
+    let _words = crate::l10n::in_english();
     let mut st = AppState::new(RefAny::new(()), std::path::PathBuf::from("data"), false);
     st.pending_saves.push((String::from("a"), String::from("first\n")));
     assert!(st.queue_save("a", "second\n", 0), "it waits for the write on its way");
@@ -258,6 +260,7 @@ fn a_document_opened_again_while_it_is_being_written_has_the_newest_text_and_its
 
 #[test]
 fn a_write_that_did_not_land_brings_the_document_back_with_its_word_file() {
+    let _words = crate::l10n::in_english();
     let mut st = state();
     st.closed_origins.insert(String::from("a"), Some(DocxOrigin { bytes: std::sync::Arc::new(vec![1]), doc: None }));
     st.keep_unwritten("a", "text\n");
@@ -270,4 +273,22 @@ fn a_write_that_did_not_land_brings_the_document_back_with_its_word_file() {
     assert!(st.is_from_word("d"));
     st.keep_unwritten("d", "text\n");
     assert!(st.doc_by_id("d").is_some_and(|d| d.docx_missing) && st.is_from_word("d"));
+}
+
+#[test]
+fn two_versions_of_a_document_have_two_titles_until_the_person_names_one() {
+    let _words = crate::l10n::in_english();
+    let mut st = state();
+    st.keep_unwritten("a", "# Budget\n");
+    assert_eq!(st.part_from_file("a", "# Budget\n", "b").as_deref(), Some("Budget"), "the sentence names it as the person knows it");
+    let own = st.doc_by_id("b").expect("open");
+    assert_eq!(own.title(), "Budget");
+    assert!(own.shown_title().starts_with("Budget (") && own.shown_title().ends_with(')'), "{}", own.shown_title());
+    let mark = st.own_mark("b").expect("for its file").to_string();
+    // closed while its text is on the way: the write still says it, and a document that comes back has it
+    st.open.clear();
+    st.closed_marks.insert(String::from("b"), mark.clone());
+    assert_eq!(st.own_mark("b"), Some(mark.as_str()));
+    st.keep_unwritten("b", "# Budget\n");
+    assert_eq!(st.doc_by_id("b").and_then(|d| d.own_mark().map(str::to_string)), Some(mark));
 }

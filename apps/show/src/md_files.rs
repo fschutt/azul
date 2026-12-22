@@ -165,7 +165,7 @@ fn free_folder(drive: &dyn Drive, base: &str, text: &[u8]) -> Result<String, Str
 /// The drive fails.
 pub fn export_markdown(drive: &dyn Drive, deck: &Deck, options: &ExportOptions) -> Result<MarkdownExport, String> {
     let written = export(deck, options);
-    let base = free_folder(drive, &export_folder(&deck.title), written.markdown.as_bytes())?;
+    let base = free_folder(drive, &export_folder(azul_appkit::own_version::without_mark(&deck.title)), written.markdown.as_bytes())?;
     let mut missing = 0_usize;
     for key in &written.media {
         if !good_media_key(&deck.id, key) {

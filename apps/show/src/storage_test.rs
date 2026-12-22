@@ -355,7 +355,7 @@ fn a_write_that_fails_names_the_deck_that_was_not_written() {
     std::fs::write(&blocker, b"a file where a folder should be").expect("the file");
     let drive = local_drive(blocker);
     let deck = sample_deck("deck-9", Theme::office());
-    match run_job(&drive, Job::Save { deck: Box::new(deck) }) {
+    match run_job(&drive, Job::Save { deck: Box::new(deck), own_title: String::new() }) {
         Outcome::Saved(Err((id, why))) => {
             assert_eq!(id, "deck-9", "the app marks this deck as not written");
             assert!(!why.is_empty());
@@ -493,7 +493,7 @@ fn a_deck_that_another_device_changed_is_not_written_over() {
     let seen = Seen::default();
     let mut deck = deck_with_pictures("mine", &["media/a.png"]);
     drive.put(&media_key("mine", "media/a.png"), b"picture").expect("written");
-    let save = |deck: &Deck| run_job_seen(&drive, &seen, Job::Save { deck: Box::new(deck.clone()) }, seen.number());
+    let save = |deck: &Deck| run_job_seen(&drive, &seen, Job::Save { deck: Box::new(deck.clone()), own_title: format!("{} (mine)", deck.title) }, seen.number());
     assert!(matches!(save(&deck), Outcome::Saved(Ok(id)) if id == "mine"));
     deck.title = String::from("Second");
     assert!(matches!(save(&deck), Outcome::Saved(Ok(id)) if id == "mine"), "its own write is known");
@@ -501,7 +501,7 @@ fn a_deck_that_another_device_changed_is_not_written_over() {
     let theirs = Deck { title: String::from("Theirs"), ..deck.clone() };
     drive.put(&deck_key("mine"), theirs.to_json().as_bytes()).expect("written");
     deck.title = String::from("Third");
-    let Outcome::Parted { from, to } = save(&deck) else { panic!("two decks") };
+    let Outcome::Parted { from, to, title } = save(&deck) else { panic!("two decks") };
     assert_eq!(from, "mine");
     assert!(matches!(save(&deck), Outcome::Parted { to: again, .. } if again == to), "a save that was sent before the window knew makes no third deck");
     let read = |id: &str| match run_job_seen(&drive, &seen, Job::Load { id: id.to_string() }, 0) {
@@ -509,7 +509,8 @@ fn a_deck_that_another_device_changed_is_not_written_over() {
         other => panic!("{other:?}"),
     };
     assert_eq!(read("mine").0, "Theirs");
-    assert_eq!(read(&to), (String::from("Third"), 1), "with its pictures");
+    assert_eq!(title, "Third (mine)");
+    assert_eq!(read(&to), (title, 1), "with its pictures, and a title of its own");
     // the window that read the other one may change it
     assert!(matches!(save(&theirs), Outcome::Saved(Ok(id)) if id == "mine"));
     let _ = std::fs::remove_dir_all(root);

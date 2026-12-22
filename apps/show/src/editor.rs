@@ -54,6 +54,8 @@ pub struct Editor {
     pub steps: u64,
     /// [`Self::steps`] when the text that is edited was last reported.
     text_step: u64,
+    /// The title the deck has since it became a version of its own ([`Self::part_as`]), until the person gives it another.
+    parted: Option<String>,
 }
 
 /// A rail selection of slide `index` alone; the rail always keeps one
@@ -81,6 +83,7 @@ impl Editor {
             history: UndoHistory::new("Open").with_limit(UNDO_DEPTH),
             steps: 0,
             text_step: 0,
+            parted: None,
         }
     }
 
@@ -116,12 +119,12 @@ impl Editor {
 
     /// The flow view took its newest step back: the deck is what it was before it. The counter of the steps stays: it is the flow view's own.
     pub(crate) fn flow_undo(&mut self) -> bool {
-        self.history.undo(&mut self.deck)
+        self.walk(true)
     }
 
     /// The flow view made its step again.
     pub(crate) fn flow_redo(&mut self) -> bool {
-        self.history.redo(&mut self.deck)
+        self.walk(false)
     }
 
     /// After an edit in the flow: the deck is changed, and a slide or an object that is gone is not chosen any more.
@@ -175,25 +178,47 @@ impl Editor {
         self.dirty = true;
     }
 
-    pub fn undo(&mut self) -> bool {
-        // the deck may be saved as another one than when the step was made (`storage::Outcome::Parted`)
+    /// A step through the history. The deck may be saved as another one than when the step was made (`storage::Outcome::Parted`): it stays
+    /// that one, and has its title while the step has the title from before.
+    fn walk(&mut self, back: bool) -> bool {
         let id = self.deck.id.clone();
-        if !self.history.undo(&mut self.deck) {
+        if !(if back { self.history.undo(&mut self.deck) } else { self.history.redo(&mut self.deck) }) {
+            return false;
+        }
+        self.deck.id = id;
+        if let Some(own) = self.parted.as_ref().filter(|own| azul_appkit::own_version::is_of(own, &self.deck.title)) {
+            self.deck.title.clone_from(own);
+        }
+        true
+    }
+
+    /// The deck is saved as the deck `id` titled `title` from now on, because another device changed its file. Gives the title it had. A deck
+    /// that got another title while the write was on its way keeps that one.
+    pub fn part_as(&mut self, id: &str, title: &str) -> String {
+        self.deck.id = id.to_string();
+        if !azul_appkit::own_version::is_of(title, &self.deck.title) {
+            self.dirty = true;
+            return self.deck.title.clone();
+        }
+        let before = std::mem::replace(&mut self.deck.title, title.to_string());
+        self.parted = Some(title.to_string());
+        before
+    }
+
+    pub fn undo(&mut self) -> bool {
+        if !self.walk(true) {
             return false;
         }
         self.steps += 1;
-        self.deck.id = id;
         self.after_history();
         true
     }
 
     pub fn redo(&mut self) -> bool {
-        let id = self.deck.id.clone();
-        if !self.history.redo(&mut self.deck) {
+        if !self.walk(false) {
             return false;
         }
         self.steps += 1;
-        self.deck.id = id;
         self.after_history();
         true
     }
@@ -1036,6 +1061,7 @@ impl Editor {
         }
         self.checkpoint();
         self.deck.title = title.to_string();
+        self.parted = None;
         true
     }
 }

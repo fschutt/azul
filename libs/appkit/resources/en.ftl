@@ -24,6 +24,7 @@ kit-doc-collab-note = Real-time collaboration requires the sync kit, which is no
 kit-doc-new = New or open
 kit-doc-section = Open documents
 kit-doc-too-many = { $count } documents are open, which is the most. Close one first.
+kit-own-version = from { $device }, { $time }
 kit-file-open = Open a File…
 kit-file-changed = Not saved yet
 kit-exported = Exported to { $path }

@@ -447,15 +447,13 @@ extern "C" fn on_storage_done(mut app: RefAny, mut msg: RefAny, mut info: Callba
     st.busy = st.busy.saturating_sub(1);
     // a deck that another device changed: this one goes on as a deck of its own, and its save is a save like any other
     let (outcome, parted) = match outcome {
-        Outcome::Parted { from, to } => {
-            let title = st.open.iter_mut().find(|d| d.editor.deck.id == from).map(|d| {
-                d.editor.deck.id.clone_from(&to);
-                d.editor.deck.title.clone()
-            });
+        Outcome::Parted { from, to, title } => {
+            // said once: a save that was sent before the window knew comes back the same way
+            let before = st.open.iter_mut().find(|d| d.editor.deck.id == from).map(|d| d.editor.part_as(&to, &title));
             if st.flow_at.as_deref() == Some(from.as_str()) {
                 st.flow_at = Some(to.clone());
             }
-            (Outcome::Saved(Ok(to)), Some(title.unwrap_or_default()))
+            (Outcome::Saved(Ok(to)), before)
         }
         other => (other, None),
     };

@@ -216,6 +216,8 @@ pub mod list;
 #[cfg(feature = "azul")]
 pub mod notice;
 #[cfg(feature = "azul")]
+pub mod own_version;
+#[cfg(feature = "azul")]
 pub mod pages_view;
 #[cfg(feature = "azul")]
 pub mod phone;

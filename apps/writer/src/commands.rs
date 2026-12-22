@@ -77,7 +77,7 @@ fn write(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, id: String, m
     if st.queue_save(&id, &markdown, tag) {
         return;
     }
-    let text = storage::file_text(&markdown, st.is_from_word(&id));
+    let text = storage::file_text(&markdown, st.is_from_word(&id), st.own_mark(&id));
     st.sent.insert(id.clone(), Mark::of(text.as_bytes()));
     let job = storage::save_job(&id, text, st.known(&id));
     st.pending_saves.push((id, markdown));
@@ -294,7 +294,7 @@ pub fn import_bytes(name: &str, bytes: &[u8]) -> Result<crate::docx::Imported, S
         // a document that was copied out of the data folder says that it was made from a Word file: that one is not here
         let text = text_of(bytes);
         Ok(crate::docx::Imported {
-            doc: azul::widgets::RichTextDoc::create_from_markdown(storage::from_file_text(&text).0.to_string()),
+            doc: azul::widgets::RichTextDoc::create_from_markdown(storage::from_file_text(&text).markdown.to_string()),
             pictures: Vec::new(),
             original: None,
             lost: None,
@@ -708,13 +708,26 @@ fn rich_commands(
 }
 
 /// Renames the shown document: the text of its first heading is `text` from now on (one undo step). An empty text and the title the
-/// document has leave the title as it is.
+/// document has leave the title as it is. A device's own version loses the mark behind its title.
 fn set_title(st: &mut AppState, info: &mut CallbackInfo, handle: &RefAny, text: &str) -> Update {
     st.title_draft = None;
     sync_doc(st, info);
     let Some(doc) = st.doc_mut() else {
         return Update::DoNothing;
     };
+    let mut text = text.trim();
+    if let Some(mark) = doc.own_mark().map(|mark| format!(" ({mark})")) {
+        match text.strip_suffix(mark.as_str()) {
+            // the line shows the mark, and it is no part of the title
+            Some(title) => text = title,
+            // the mark alone was taken away: the file still has it
+            None if text == doc.title() => {
+                doc.own = None;
+                doc.saved = String::from("\n");
+            }
+            None => {}
+        }
+    }
     if let Some(next) = model::retitled(doc.doc(), text) {
         let _ = doc.editor.replace_doc(*info, next);
         doc.touch();
@@ -787,7 +800,10 @@ fn close_at(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: usi
     if st.is_saving_doc(&id) {
         if st.open[index].is_from_word() {
             let origin = st.open[index].docx_origin.clone();
-            st.closed_origins.insert(id, origin);
+            st.closed_origins.insert(id.clone(), origin);
+        }
+        if let Some(own) = st.open[index].own_mark().map(str::to_string) {
+            st.closed_marks.insert(id, own);
         }
     }
     let before = st.open.len();

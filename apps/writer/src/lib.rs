@@ -477,10 +477,13 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                         continue;
                     }
                     let text = String::from_utf8_lossy(&bytes).into_owned();
-                    let (markdown, from_word) = storage::from_file_text(&text);
+                    let storage::FileText { markdown, from_word, own } = storage::from_file_text(&text);
                     st.on_disk.insert(id.clone(), Mark::of(&bytes));
                     let mut doc = DocumentModel::from_markdown(id, markdown);
                     doc.docx_missing = original.is_none() && from_word;
+                    if let Some(own) = own {
+                        doc.mark_own(own.to_string());
+                    }
                     if let Some(file) = original.take() {
                         let was = imported.take().map(|was| azul::widgets::RichTextDoc::create_from_markdown(String::from_utf8_lossy(&was).into_owned()));
                         doc.docx_origin = Some(model::DocxOrigin { bytes: std::sync::Arc::new(file), doc: was });
@@ -523,6 +526,7 @@ pub extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Call
                         commands::after_write(st, &mut info, &handle, &id);
                         if !st.is_saving_doc(&id) {
                             st.closed_origins.remove(&id);
+                            st.closed_marks.remove(&id);
                         }
                     }
                     (Some(id), Err(e)) => {

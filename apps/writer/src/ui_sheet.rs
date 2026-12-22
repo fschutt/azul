@@ -59,7 +59,7 @@ pub(crate) fn sheet(st: &AppState, app: &RefAny, phone: bool) -> Option<Dom> {
     let doc = st.open.get(index)?;
     let sync = t(st.sync_of(index).key());
     let sheet = ActionSheet::create()
-        .with_title(doc.title(), sync)
+        .with_title(doc.shown_title(), sync)
         .with_open(true)
         .with_on_event(app.clone(), on_sheet as ActionSheetOnEventCallbackType)
         .with_item(ActionSheetItem::create(label("azwriter-sheet-show"), "description", SHOW))

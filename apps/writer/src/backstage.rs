@@ -93,7 +93,7 @@ fn info_page(app: &RefAny, st: &AppState) -> Dom {
     };
     let pages = doc.pages.starts_for(doc.doc().block_count()).len();
     pane(vec![
-        heading(&doc.title()),
+        heading(&doc.shown_title()),
         line(&azul_appkit::l10n::t_args(
             if doc.is_dirty() { "azwriter-info-counts-unsaved" } else { "azwriter-info-counts" },
             &[

@@ -398,6 +398,16 @@ impl AppState {
         }
     }
 
+    /// The workbook on screen became this device's own version, titled `title`. Gives the title it had. One that got another title while its
+    /// write was on the way keeps that one.
+    pub fn take_own_title(&mut self, title: &str) -> String {
+        let before = self.doc.title.clone();
+        if azul_appkit::own_version::is_of(title, &before) {
+            self.doc.title = title.to_string();
+        }
+        before
+    }
+
     /// Switches the collaboration icon of the workbook on screen (the command `/collaboration`; UI only). Returns the new state.
     pub fn toggle_collab(&mut self) -> bool {
         self.collab = !self.collab;

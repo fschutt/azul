@@ -23,6 +23,7 @@ use azul_appkit::{
     docs,
     flow::{self, Quick as TextTool},
     l10n::{t, t_args, Arg},
+    own_version::without_mark,
 };
 
 use crate::{
@@ -222,7 +223,8 @@ pub fn save_at(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, index: u
     d.saving = true;
     d.save_failed = false;
     d.autosaved = false;
-    spawn(info, app, s, Job::Save { deck: Box::new(deck) });
+    let own_title = azul_appkit::own_version::title_now(&deck.title);
+    spawn(info, app, s, Job::Save { deck: Box::new(deck), own_title });
 }
 
 /// The write of deck `id` landed: a Save that was asked for meanwhile is done now.
@@ -733,7 +735,7 @@ pub fn export_pdf(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> Up
                     .with_child(render::slide_dom(deck, slide, &opts)),
             );
         }
-        (body, w, h, deck.title.clone())
+        (body, w, h, without_mark(&deck.title).to_string())
     };
     let bytes = Pdf::create().from_dom_in_callback(*info, body, w, h).as_ref().to_vec();
     if bytes.is_empty() {
@@ -761,7 +763,7 @@ pub fn export_image(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> 
     };
     let (current, title) = s
         .editor()
-        .map_or((0, String::new()), |e| (e.current, e.deck.title.clone()));
+        .map_or((0, String::new()), |e| (e.current, without_mark(&e.deck.title).to_string()));
     match info.take_screenshot_of_node(node).into_result() {
         Ok(png) => {
             let name = export_name(&format!("{title} - slide {}", current + 1), "png");
@@ -938,7 +940,7 @@ pub fn export_deck(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> U
     let Some(ed) = s.editor() else {
         return Update::DoNothing;
     };
-    let name = export_name(&ed.deck.title, "show");
+    let name = export_name(without_mark(&ed.deck.title), "show");
     let deck = Box::new(ed.deck.clone());
     if !azul_appkit::form::touch_platform() {
         match crate::storage::show_copy(&*s.drive, &deck) {
@@ -962,7 +964,7 @@ pub fn export_pptx(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -> U
     let Some(ed) = s.editor() else {
         return Update::DoNothing;
     };
-    let name = export_name(&ed.deck.title, "pptx");
+    let name = export_name(without_mark(&ed.deck.title), "pptx");
     let deck = Box::new(ed.deck.clone());
     s.message = t_args("azshow-exporting", &[("name", Arg::from(&name))]);
     spawn(info, app, s, Job::ExportPptx { name, deck });
@@ -991,7 +993,7 @@ pub fn save_copy_pptx(s: &mut AppState, app: &RefAny, info: &mut CallbackInfo) -
     let Some(ed) = s.editor() else {
         return Update::DoNothing;
     };
-    let name = export_name(&ed.deck.title, "pptx");
+    let name = export_name(without_mark(&ed.deck.title), "pptx");
     let deck = ed.deck.clone();
     // the person is told before the dialog: a deck that changed is written again, and what the app does not show is not in the new file
     if crate::storage::rewritten_from_deck(&*s.drive, &deck) == Some(true) {

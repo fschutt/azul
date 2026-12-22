@@ -57,6 +57,9 @@ pub struct DocumentModel {
     pub docx_origin: Option<DocxOrigin>,
     /// The document was made from a Word file that is not beside it (a sync that is not done, a file that cannot be read): an export says so.
     pub docx_missing: bool,
+    /// Where and when the document became this device's own version of one that another device changed (`crate::storage::from_file_text`), and
+    /// the title it had then ([`Self::own_mark`]).
+    pub own: Option<(String, String)>,
     /// The number of the opening (`crate::opening`) whose whole file has not replaced this document yet: the document is the first page of
     /// a Word file that is still being read. Such a document is read-only, is not saved, and counts as clean.
     pub opening: Option<u64>,
@@ -94,6 +97,7 @@ impl DocumentModel {
             save_failed: false,
             docx_origin: None,
             docx_missing: false,
+            own: None,
             opening: None,
         }
     }
@@ -156,6 +160,23 @@ impl DocumentModel {
     #[must_use]
     pub fn title(&self) -> String {
         title_of(&self.editor.doc)
+    }
+
+    /// The document is this device's own version since now, or since its file was written (`mark`).
+    pub fn mark_own(&mut self, mark: String) {
+        self.own = Some((mark, self.title()));
+    }
+
+    /// Where and when the document became a version of its own, while it has the title it had then: another title tells the two apart.
+    #[must_use]
+    pub fn own_mark(&self) -> Option<&str> {
+        self.own.as_ref().filter(|(_, title)| *title == self.title()).map(|(mark, _)| mark.as_str())
+    }
+
+    /// The title as the window and the lists show it: a device's own version says where and when it became one.
+    #[must_use]
+    pub fn shown_title(&self) -> String {
+        crate::storage::shown_title(&self.title(), self.own_mark())
     }
 
     /// Words in the document.

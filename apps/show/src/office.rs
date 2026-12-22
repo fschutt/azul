@@ -233,7 +233,7 @@ pub fn to_office(deck: &Deck, modified_unix: u64, media: &dyn Fn(&str) -> Option
             }
         })
         .collect();
-    p::Deck { title: deck.title.clone(), width: emu(deck.size.width()), height: emu(deck.size.height()), slides, images: out.images, modified_unix }
+    p::Deck { title: azul_appkit::own_version::without_mark(&deck.title).to_string(), width: emu(deck.size.width()), height: emu(deck.size.height()), slides, images: out.images, modified_unix }
 }
 
 /// A deck read from a PowerPoint file: the deck (ids minted, pictures named by their `media/<name>` keys) and the pictures.

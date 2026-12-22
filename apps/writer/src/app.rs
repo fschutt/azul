@@ -191,6 +191,8 @@ pub struct AppState {
     /// The Word files of documents that were closed while their text was on its way (`None`: it is missing): a write that does not land brings
     /// the document back.
     pub closed_origins: std::collections::HashMap<String, Option<DocxOrigin>>,
+    /// The same for where and when they became a version of their own (`DocumentModel::own`).
+    pub closed_marks: std::collections::HashMap<String, String>,
     /// The marks of the texts that are on their way to the files of documents.
     pub sent: std::collections::HashMap<String, Mark>,
     /// What the file of each document had when it was read or written the last time. A document that is not here has no file yet.
@@ -305,6 +307,7 @@ impl AppState {
             pending_saves: Vec::new(),
             queued_saves: Vec::new(),
             closed_origins: std::collections::HashMap::new(),
+            closed_marks: std::collections::HashMap::new(),
             sent: std::collections::HashMap::new(),
             on_disk: std::collections::HashMap::new(),
             keeping: 0,
@@ -388,6 +391,7 @@ impl AppState {
         doc.id = new_id.to_string();
         doc.saved = String::new();
         doc.save_failed = false;
+        doc.mark_own(azul_appkit::own_version::mark_now());
         Some(doc.title())
     }
 
@@ -430,11 +434,20 @@ impl AppState {
         self.doc_by_id(id).map_or_else(|| self.closed_origins.contains_key(id), DocumentModel::is_from_word)
     }
 
-    /// The document that was closed gets its Word file back.
+    /// Where and when document `id` became this device's own version, for the last lines of its file.
+    #[must_use]
+    pub fn own_mark(&self, id: &str) -> Option<&str> {
+        self.doc_by_id(id).map_or_else(|| self.closed_marks.get(id).map(String::as_str), DocumentModel::own_mark)
+    }
+
+    /// The document that was closed gets its Word file back, and the mark of an own version.
     fn give_origin_back(&mut self, model: &mut DocumentModel) {
         if let Some(origin) = self.closed_origins.remove(&model.id) {
             model.docx_missing = origin.is_none();
             model.docx_origin = origin;
+        }
+        if let Some(own) = self.closed_marks.remove(&model.id) {
+            model.mark_own(own);
         }
     }
 
@@ -501,7 +514,7 @@ impl AppState {
             .iter()
             .enumerate()
             .map(|(index, doc)| DocRow {
-                name: doc.title(),
+                name: doc.shown_title(),
                 sync: self.sync_of(index),
                 collab: doc.collab,
                 selected: index == self.active,
@@ -538,7 +551,7 @@ impl AppState {
         match self.doc() {
             Some(doc) => format!(
                 "{}{} - AzWriter",
-                doc.title(),
+                doc.shown_title(),
                 if doc.is_dirty() { " *" } else { "" }
             ),
             None => "AzWriter".to_string(),

@@ -66,6 +66,10 @@ pub struct Sidecar {
     pub charts: Vec<crate::charts::ChartSpec>,
     /// The functions of the conditional formats (`crate::conditional_panel`), kept with the rules; a file written before has none.
     pub rule_texts: Vec<crate::conditional_panel::RuleText>,
+    /// What the workbook is called if it has to become one of its own, because another device changed the file. The window says it, which has
+    /// the words, and it is not written. Empty: the title it has.
+    #[serde(skip)]
+    pub own_title: String,
 }
 
 impl Default for Sidecar {
@@ -83,6 +87,7 @@ impl Default for Sidecar {
             apart: false,
             charts: Vec::new(),
             rule_texts: Vec::new(),
+            own_title: String::new(),
         }
     }
 }
@@ -108,7 +113,8 @@ pub fn now_secs() -> u64 {
 
 /// Writes the workbook and its sidecar, and gives the id they are under: `id`, or a new one when another device changed one of the two files
 /// since the window saw them (`seen`). Then both workbooks are there. The person is told so, and "Don't Save" leaves theirs
-/// ([`Sidecar::apart`]). `number`: [`Seen::number`] from when the workbook was sent.
+/// ([`Sidecar::apart`]). The one with the new id is called [`Sidecar::own_title`], which says where it is from and when; it is `sidecar`'s title
+/// then. `number`: [`Seen::number`] from when the workbook was sent.
 ///
 /// A try that failed goes on under the same new id ([`home`]).
 pub fn save(drive: &dyn Drive, seen: &Seen, id: &str, xlsx: &[u8], sidecar: &mut Sidecar, number: u64) -> Result<String, DriveError> {
@@ -117,6 +123,9 @@ pub fn save(drive: &dyn Drive, seen: &Seen, id: &str, xlsx: &[u8], sidecar: &mut
     }
     let own = seen.part(&xlsx_key(id), &new_id(), number);
     sidecar.apart = sidecar.origin.is_some();
+    if !sidecar.own_title.is_empty() {
+        sidecar.title.clone_from(&sidecar.own_title);
+    }
     if write_both(drive, seen, &own, xlsx, sidecar, number)? {
         return Ok(own);
     }
@@ -365,6 +374,7 @@ mod tests {
                 "def style(value):\n    return None",
                 false,
             )],
+            own_title: String::new(),
         };
         let json = serde_json::to_string(&sidecar).unwrap();
         assert_eq!(serde_json::from_str::<Sidecar>(&json).unwrap(), sidecar);

@@ -24,6 +24,7 @@ kit-doc-collab-note = Gemeinsames Arbeiten in Echtzeit braucht das Sync-Kit, das
 kit-doc-new = Neu oder öffnen
 kit-doc-section = Offene Dokumente
 kit-doc-too-many = { $count } Dokumente sind geöffnet, mehr geht nicht. Zuerst eines schließen.
+kit-own-version = von { $device }, { $time }
 kit-file-open = Datei öffnen …
 kit-file-changed = Noch nicht gespeichert
 kit-exported = Exportiert nach { $path }

@@ -46,7 +46,7 @@ const DOCUMENTS: usize = 1;
 /// What the band names: the title of the shown document. With nothing open it is the app's own name.
 #[must_use]
 pub(crate) fn place(st: &AppState) -> String {
-    st.doc().map_or_else(|| "AzWriter".to_string(), crate::model::DocumentModel::title)
+    st.doc().map_or_else(|| "AzWriter".to_string(), crate::model::DocumentModel::shown_title)
 }
 
 /// The location block of the File tab.

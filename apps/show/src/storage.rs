@@ -156,8 +156,8 @@ pub struct DeckSummary {
 /// What the storage thread does.
 #[derive(Debug, Clone)]
 pub enum Job {
-    /// Writes `deck.json`.
-    Save { deck: Box<Deck> },
+    /// Writes `deck.json`. `own_title`: what the deck is called if it has to become one of its own, because another device changed the file.
+    Save { deck: Box<Deck>, own_title: String },
     /// Reads a deck and every picture it uses.
     Load { id: String },
     /// Lists the decks.
@@ -220,7 +220,7 @@ pub enum Outcome {
     Saved(Result<String, (String, String)>),
     /// Another device changed the deck `from` since the app saw it. That file stays, and the deck of this device is written as `to`, a deck
     /// of its own.
-    Parted { from: String, to: String },
+    Parted { from: String, to: String, title: String },
     /// The deck and its pictures (media key, bytes), or why not.
     Loaded(Result<LoadedDeck, String>),
     /// The decks, newest first, or why not.
@@ -512,20 +512,23 @@ pub fn media_of(deck: &Deck) -> Vec<String> {
 }
 
 /// Writes `deck` when its file is still the one the app saw (`seen`), else as a deck of its own.
-fn save_seen(drive: &dyn Drive, seen: &Seen, deck: &Deck, number: u64) -> Outcome {
+fn save_seen(drive: &dyn Drive, seen: &Seen, deck: &Deck, own_title: &str, number: u64) -> Outcome {
     let failed = |e: String| Outcome::Saved(Err((deck.id.clone(), e)));
     // sent before the window knew that its deck is another one now
     if let Some(own) = seen.parted(&deck_key(&deck.id), number).and_then(|key| deck_id_of(&key).map(str::to_string)) {
-        let copy = Deck { id: own.clone(), ..deck.clone() };
+        // it was named when it became one
+        let named = drive.get(&deck_key(&own)).ok().and_then(|b| String::from_utf8(b).ok()).and_then(|j| Deck::from_json(&j).ok());
+        let title = named.map_or_else(|| own_title.to_string(), |d| d.title);
+        let copy = Deck { id: own.clone(), title: title.clone(), ..deck.clone() };
         return match seen.write(drive, &deck_key(&own), copy.to_json().as_bytes(), number) {
-            Ok(_) => Outcome::Parted { from: deck.id.clone(), to: own },
+            Ok(_) => Outcome::Parted { from: deck.id.clone(), to: own, title },
             Err(e) => failed(why(e)),
         };
     }
     match seen.write(drive, &deck_key(&deck.id), deck.to_json().as_bytes(), number) {
         Ok(Landed::Written(_)) => Outcome::Saved(Ok(deck.id.clone())),
-        Ok(Landed::Changed(_)) => match part(drive, seen, deck, number) {
-            Ok(to) => Outcome::Parted { from: deck.id.clone(), to },
+        Ok(Landed::Changed(_)) => match part(drive, seen, &Deck { title: own_title.to_string(), ..deck.clone() }, number) {
+            Ok(to) => Outcome::Parted { from: deck.id.clone(), to, title: own_title.to_string() },
             Err(e) => failed(e),
         },
         Err(e) => failed(why(e)),
@@ -571,7 +574,7 @@ fn copy_folder(drive: &dyn Drive, seen: &Seen, deck: &Deck, id: &str, number: u6
 #[must_use]
 pub fn run_job_seen(drive: &dyn Drive, seen: &Seen, job: Job, number: u64) -> Outcome {
     match job {
-        Job::Save { deck } => save_seen(drive, seen, &deck, number),
+        Job::Save { deck, own_title } => save_seen(drive, seen, &deck, &own_title, number),
         Job::Load { id } => {
             // looked at before it is read: a change between the two is a change since
             let before = drive.get(&deck_key(&id));
@@ -589,7 +592,7 @@ pub fn run_job_seen(drive: &dyn Drive, seen: &Seen, job: Job, number: u64) -> Ou
 #[must_use]
 pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
     match job {
-        Job::Save { deck } => Outcome::Saved(
+        Job::Save { deck, .. } => Outcome::Saved(
             drive
                 .put(&deck_key(&deck.id), deck.to_json().as_bytes())
                 .map(|()| deck.id.clone())
@@ -779,7 +782,7 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        match run_job(&drive, Job::Save { deck: Box::new(deck.clone()) }) {
+        match run_job(&drive, Job::Save { deck: Box::new(deck.clone()), own_title: String::new() }) {
             Outcome::Saved(Ok(id)) => assert_eq!(id, "deck-1"),
             other => panic!("{other:?}"),
         }
@@ -802,7 +805,7 @@ mod tests {
         for (id, title) in [("a", "Alpha"), ("b", "Beta")] {
             let mut deck = sample_deck(id, Theme::office());
             deck.title = title.to_string();
-            assert!(matches!(run_job(&drive, Job::Save { deck: Box::new(deck) }), Outcome::Saved(Ok(_))));
+            assert!(matches!(run_job(&drive, Job::Save { deck: Box::new(deck), own_title: String::new() }), Outcome::Saved(Ok(_))));
         }
         std::fs::create_dir_all(root.join("show/not-a-deck")).expect("a stray folder");
         match run_job(&drive, Job::List) {
@@ -851,7 +854,7 @@ mod tests {
         let drive = TwoPerPage(local_drive(root.clone()));
         for i in 0..5 {
             let deck = sample_deck(&format!("deck-{i}"), Theme::office());
-            assert!(matches!(run_job(&drive, Job::Save { deck: Box::new(deck) }), Outcome::Saved(Ok(_))));
+            assert!(matches!(run_job(&drive, Job::Save { deck: Box::new(deck), own_title: String::new() }), Outcome::Saved(Ok(_))));
         }
         let picture = Job::PutMedia {
             deck: String::from("deck-0"),

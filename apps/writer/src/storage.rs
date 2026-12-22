@@ -47,23 +47,53 @@ pub fn id_of_key(key: &str) -> Option<&str> {
 /// it may arrive later or not at all: then an export says that it is missing.
 const WORD_MARK: &str = "<!-- made from a Word file -->";
 
-/// What the file of a document holds: its Markdown and, for one that was made from a Word file, the line that says so.
+/// The start of the line in the file of a document that became one of its own, because another device changed the file it had: where and when.
+const OWN_MARK: &str = "<!-- own version: ";
+const MARK_END: &str = " -->";
+
+/// What the file of a document holds: its Markdown and, for one that was made from a Word file or is a device's own version (`own`), the
+/// lines that say so.
 #[must_use]
-pub fn file_text(markdown: &str, from_word: bool) -> String {
+pub fn file_text(markdown: &str, from_word: bool, own: Option<&str>) -> String {
+    let mut text = markdown.to_string();
+    if let Some(own) = own {
+        text = format!("{text}\n{OWN_MARK}{own}{MARK_END}\n");
+    }
     if from_word {
-        format!("{markdown}\n{WORD_MARK}\n")
-    } else {
-        markdown.to_string()
+        text = format!("{text}\n{WORD_MARK}\n");
+    }
+    text
+}
+
+/// The file of a document, read: its Markdown and what its last lines say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileText<'a> {
+    pub markdown: &'a str,
+    /// The document was made from a Word file.
+    pub from_word: bool,
+    /// Where and when it became a version of its own.
+    pub own: Option<&'a str>,
+}
+
+/// The parts of a document's file.
+#[must_use]
+pub fn from_file_text(text: &str) -> FileText<'_> {
+    let (text, from_word) = match text.trim_end().strip_suffix(WORD_MARK) {
+        Some(markdown) => (markdown, true),
+        None => (text, false),
+    };
+    let own = text.trim_end().strip_suffix(MARK_END).and_then(|t| t.rsplit_once(OWN_MARK)).filter(|(_, own)| !own.contains('\n'));
+    match own {
+        // a version of the program that does not know the line writes it back as text, with a backslash before it
+        Some((markdown, own)) => FileText { markdown: markdown.strip_suffix('\\').unwrap_or(markdown), from_word, own: Some(own) },
+        None => FileText { markdown: text, from_word, own: None },
     }
 }
 
-/// The Markdown of a document's file, and whether the document was made from a Word file.
+/// The title of a document as a person sees it: the one its text has, and for a device's own version where and when it became one.
 #[must_use]
-pub fn from_file_text(text: &str) -> (&str, bool) {
-    match text.trim_end().strip_suffix(WORD_MARK) {
-        Some(markdown) => (markdown, true),
-        None => (text, false),
-    }
+pub fn shown_title(title: &str, own: Option<&str>) -> String {
+    own.map_or_else(|| title.to_string(), |own| azul_appkit::own_version::titled(title, own))
 }
 
 /// The key of the Word file document `id` was made from: `writer/<id>/original.docx`.
@@ -131,10 +161,11 @@ pub fn entries_from(files: &[(String, Vec<u8>)]) -> Vec<DocEntry> {
         .filter_map(|(key, bytes)| {
             let id = id_of_key(key)?;
             let text = String::from_utf8_lossy(bytes);
-            let doc = azul::widgets::RichTextDoc::create_from_markdown(from_file_text(&text).0.to_string());
+            let file = from_file_text(&text);
+            let doc = azul::widgets::RichTextDoc::create_from_markdown(file.markdown.to_string());
             Some(DocEntry {
                 id: id.to_string(),
-                title: crate::model::title_of(&doc),
+                title: shown_title(&crate::model::title_of(&doc), file.own),
                 words: doc.word_count(),
             })
         })
@@ -201,13 +232,29 @@ mod tests {
 
     #[test]
     fn a_document_says_that_it_was_made_from_a_word_file_and_its_text_does_not_have_it() {
-        let text = file_text("# Report\n\nWords\n", true);
-        let (markdown, from_word) = from_file_text(&text);
+        let text = file_text("# Report\n\nWords\n", true, None);
+        let FileText { markdown, from_word, .. } = from_file_text(&text);
         assert!(from_word && !markdown.contains("<!--") && markdown.starts_with("# Report"));
-        assert_eq!(from_file_text("# Report\n"), ("# Report\n", false));
-        assert_eq!(file_text("a\n", false), "a\n");
+        assert_eq!(from_file_text("# Report\n"), FileText { markdown: "# Report\n", from_word: false, own: None });
+        assert_eq!(file_text("a\n", false, None), "a\n");
         let entries = entries_from(&[("writer/a.md".to_string(), text.into_bytes())]);
         assert_eq!((entries[0].title.as_str(), entries[0].words), ("Report", 2));
+    }
+
+    #[test]
+    fn a_devices_own_version_says_so_in_its_file_and_in_the_list_and_not_in_its_text() {
+        for from_word in [false, true] {
+            let text = file_text("# Report\n\nWords\n", from_word, Some("from Laptop, 14:05"));
+            let read = from_file_text(&text);
+            assert_eq!((read.from_word, read.own), (from_word, Some("from Laptop, 14:05")));
+            assert!(read.markdown.starts_with("# Report") && !read.markdown.contains("<!--"));
+            let entries = entries_from(&[("writer/a.md".to_string(), text.into_bytes())]);
+            assert_eq!(entries[0].title, "Report (from Laptop, 14:05)");
+            assert_eq!(entries[0].words, 2);
+        }
+        let plain = "# Report\n\n<!-- own version: x --> in the text\n";
+        assert_eq!(from_file_text(plain).own, None, "a line of the person's own text stays");
+        assert_eq!(from_file_text(plain).markdown, plain);
     }
 
     #[test]

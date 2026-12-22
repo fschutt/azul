@@ -121,6 +121,7 @@ use azul_appkit::{
     job::{Board, JobId, Outcome, Stop, Token},
     job_ui,
     l10n::{label, t, t_args, t_text, Arg, Phrase, Text},
+    own_version::without_mark,
     ribbon::{column, group, icon_button, large, large_toggle, row, small, toggle, RibbonCommand},
     safe_write::{write_new, Landed, Seen},
     shell,
@@ -973,8 +974,8 @@ struct WaitInit {
 struct Posted {
     /// The id saved, the file written, or the error.
     io: Result<String, Unwritten>,
-    /// The workbook is under this id: another device changed the one it was sent under.
-    own: Option<String>,
+    /// The workbook is under this id and has this title: another device changed the one it was sent under.
+    own: Option<(String, String)>,
 }
 
 /// A reply on its way to the UI, taken out once.
@@ -1057,9 +1058,10 @@ struct BookWrite<'a> {
 fn write_book(drive: &dyn Drive, seen: &Seen, written: &Written, write: BookWrite<'_>) -> Posted {
     let mut written = written.lock().unwrap_or_else(PoisonError::into_inner);
     let mut id = storage::home(seen, write.id, write.number);
-    let io = write_in_turn(drive, seen, &mut written, &mut id, &write);
+    let mut title = write.sidecar.title.clone();
+    let io = write_in_turn(drive, seen, &mut written, &mut id, &mut title, &write);
     // the window takes the other id also when the write failed: part of the workbook can be there already, and the next write goes there
-    Posted { io: io.map(|()| id.clone()), own: Some(id).filter(|id| id != write.id) }
+    Posted { io: io.map(|()| id.clone()), own: Some((id, title)).filter(|(id, _)| id != write.id) }
 }
 
 /// [`storage::save`]. `id` is where the workbook belongs from then on, also when the write failed: what this window knows of its file goes
@@ -1084,12 +1086,14 @@ fn put_book(
     Ok(())
 }
 
-/// [`write_book`] while no other write of the window goes on. `id`: where the write belongs, and after it, where it went.
+/// [`write_book`] while no other write of the window goes on. `id`: where the write belongs, and after it, where it went; `title`: what the
+/// workbook is called there.
 fn write_in_turn(
     drive: &dyn Drive,
     seen: &Seen,
     written: &mut std::collections::BTreeMap<String, Newest>,
     id: &mut String,
+    title: &mut String,
     write: &BookWrite<'_>,
 ) -> Result<(), Unwritten> {
     let not_saved = |e: azul_storage::DriveError| Unwritten::from(failed("azsheets-save-failed", &e));
@@ -1098,6 +1102,12 @@ fn write_in_turn(
     let newest = written.get(id.as_str());
     let before = storage::known_sidecar(drive, seen, id, newest.and_then(|newest| newest.sidecar.as_ref()));
     sidecar.origin_seen = newest.and_then(|newest| newest.file).or_else(|| storage::origin_seen(before.as_ref(), &sidecar));
+    if id != write.id {
+        // sent before the window knew that its workbook is another one now: that one has its title already
+        if let Some(named) = before.as_ref().filter(|named| azul_appkit::own_version::is_of(&named.title, &sidecar.title)) {
+            sidecar.title.clone_from(&named.title);
+        }
+    }
     let has_origin = sidecar.origin.is_some();
     // a newer version is in the data folder already and stays there
     let late = newest.map(|newest| newest.number).filter(|newest| *newest > number);
@@ -1107,7 +1117,11 @@ fn write_in_turn(
         // a workbook that went under another id is one the person was told of
         let apart = step == OriginStep::Told || id != write.id || before.as_ref().is_some_and(|before| before.apart);
         sidecar.apart = has_origin && (apart || storage::stands_apart(drive, id));
-        put_book(drive, seen, written, id, bytes, &mut sidecar, number).map_err(not_saved)?;
+        let put = put_book(drive, seen, written, id, bytes, &mut sidecar, number).map_err(not_saved);
+        title.clone_from(&sidecar.title);
+        put?;
+    } else {
+        title.clone_from(&sidecar.title);
     }
     if !has_origin || step != OriginStep::Write || (late.is_some() && before.as_ref().is_some_and(storage::origin_is_newest)) {
         return Ok(());
@@ -1135,7 +1149,9 @@ fn write_in_turn(
     sidecar.apart = back.is_err();
     if let Landed::Changed(_) = storage::save_sidecar(drive, seen, id, &sidecar, number).map_err(not_saved)? {
         // another device's arrived at this moment
-        put_book(drive, seen, written, id, bytes, &mut sidecar, number).map_err(not_saved)?;
+        let put = put_book(drive, seen, written, id, bytes, &mut sidecar, number).map_err(not_saved);
+        title.clone_from(&sidecar.title);
+        put?;
     }
     written.insert(id.clone(), Newest { number, sidecar: Some(sidecar), file: None });
     back
@@ -1627,13 +1643,15 @@ extern "C" fn on_reply(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo)
     s.finish_engine_job(reply.seq);
     let (io, own) = posted.map_or((None, None), |posted| (Some(posted.io), posted.own));
     let mut book = s.book_of(&sent, reply.seq);
-    if let Some(own) = own.as_ref().filter(|_| book == sent) {
+    let mut was_called = None;
+    if let Some((own, title)) = own.as_ref().filter(|_| book == sent) {
         // another device changed the file it had: this window's workbook is the one with the new id
         s.moved_to(&sent, own);
         book.clone_from(own);
+        was_called = s.with_book(own, |s| s.take_own_title(title));
     }
     if s.is_open(&book) {
-        let moved = own.as_ref() == Some(&book);
+        let moved = own.as_ref().is_some_and(|(own, _)| *own == book);
         if moved {
             // the window that was to close with this write stays: the person has not read yet that there are two workbooks now
             s.close_after_save = false;
@@ -1647,6 +1665,8 @@ extern "C" fn on_reply(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo)
         });
         finish_closing(&mut info, &handle, s, &book);
         if let (true, Some((title, file_left))) = (moved, said) {
+            // the sentence names the document as the person knows it
+            let title = was_called.unwrap_or(title);
             let changed = t_args("azsheets-changed-elsewhere", &[("title", Arg::from(title.as_str()))]);
             // that the file it came from was not written, or nothing at all, is said too
             s.message = if file_left { format!("{changed} {}", s.message) } else { changed };
@@ -2153,6 +2173,7 @@ fn sidecar_of(s: &AppState) -> Sidecar {
         apart: false,
         charts: s.charts.clone(),
         rule_texts: s.rule_texts.clone(),
+        own_title: azul_appkit::own_version::title_now(&s.doc.title),
     }
 }
 
@@ -4064,13 +4085,13 @@ fn act(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, action: Action) 
         Action::ExportCsv => {
             let post = Post::Csv {
                 drive: Arc::clone(&s.drive),
-                name: safe_name(&s.doc.title),
+                name: safe_name(without_mark(&s.doc.title)),
             };
             send(info, app, s, Command::ExportCsv { sheet }, Pending::Exported, post);
         }
         Action::ExportPdf => export_pdf(info, app, s),
         Action::SaveCopyFile => {
-            let name = format!("{}.xlsx", safe_name(&s.doc.title));
+            let name = format!("{}.xlsx", safe_name(without_mark(&s.doc.title)));
             send(info, app, s, Command::Save, Pending::Copy(name), Post::None);
         }
     }
@@ -4158,7 +4179,7 @@ fn pdf_of_table(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, table: 
     let doc = Dom::create_body()
         .with_css("margin: 0px; padding: 48px; background: white; color: black; font-family: sans-serif;")
         .with_child(
-            Dom::create_p_with_text(AzString::from(s.doc.title.as_str()))
+            Dom::create_p_with_text(AzString::from(without_mark(&s.doc.title)))
                 .with_css("font-size: 16px; font-weight: bold; margin: 0px 0px 12px 0px;"),
         )
         .with_child(table);
@@ -4176,7 +4197,7 @@ fn pdf_of_table(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, table: 
         &s.board,
         Job::Write {
             drive: Arc::clone(&s.drive),
-            key: storage::export_key(&safe_name(&s.doc.title), "pdf"),
+            key: storage::export_key(&safe_name(without_mark(&s.doc.title)), "pdf"),
             bytes,
         },
     );
@@ -4200,7 +4221,7 @@ fn export_chart_pdf(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
     let doc = Dom::create_body()
         .with_css("margin: 0px; padding: 48px; background: white; color: black; font-family: sans-serif;")
         .with_child(
-            Dom::create_p_with_text(AzString::from(s.doc.title.as_str()))
+            Dom::create_p_with_text(AzString::from(without_mark(&s.doc.title)))
                 .with_css("font-size: 16px; font-weight: bold; margin: 0px 0px 12px 0px;"),
         )
         .with_child(ui_chart::chart_dom(&spec, &ui_chart::title_of(&s.charts, &spec), &data, 640.0, 400.0));
@@ -4215,7 +4236,7 @@ fn export_chart_pdf(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState) {
         &s.board,
         Job::Write {
             drive: Arc::clone(&s.drive),
-            key: storage::export_key(&format!("{}-chart", safe_name(&s.doc.title)), "pdf"),
+            key: storage::export_key(&format!("{}-chart", safe_name(without_mark(&s.doc.title))), "pdf"),
             bytes,
         },
     );
@@ -4739,7 +4760,7 @@ extern "C" fn on_save_as(mut data: RefAny, mut info: CallbackInfo) -> Update {
         s.rename_shown(&storage::new_id());
         // the copy is a workbook of its own: a save does not write over the file the first one came from
         s.doc.origin = None;
-        s.doc.title = t_args("azsheets-copy-title", &[("title", Arg::from(&s.doc.title))]);
+        s.doc.title = t_args("azsheets-copy-title", &[("title", Arg::from(without_mark(&s.doc.title)))]);
         save(info, app, s);
         s.screen = Screen::Workbook;
     })

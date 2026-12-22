@@ -434,7 +434,12 @@ impl Desk {
             drive: Disk { folder: LocalDrive::new(root.join("data")), room: AtomicUsize::new(usize::MAX) },
             seen: Seen::default(),
             written: Written::default(),
-            sidecar: Sidecar { origin: Some(path.display().to_string()), origin_seen: Some(storage::mark_of(b"as opened")), ..Sidecar::titled("budget") },
+            sidecar: Sidecar {
+                origin: Some(path.display().to_string()),
+                origin_seen: Some(storage::mark_of(b"as opened")),
+                own_title: String::from("budget (from desk, 14:05)"),
+                ..Sidecar::titled("budget")
+            },
             path,
             root,
         }
@@ -587,15 +592,16 @@ fn no_write_goes_over_a_workbook_that_another_device_changed() {
         assert!(desk.write("w", b"mine", OriginStep::Write).io.is_ok());
         desk.elsewhere("w", b"theirs");
         let posted = desk.write("w", b"mine and more", step);
-        let own = posted.own.expect("a workbook of its own");
+        let (own, title) = posted.own.expect("a workbook of its own");
+        assert_eq!(title, "budget (from desk, 14:05)");
         assert_eq!(posted.io.ok().as_ref(), Some(&own));
         assert_eq!((desk.book("w"), desk.stored("w").title), (b"theirs".to_vec(), String::from("theirs")), "{step:?}");
-        assert_eq!((desk.book(&own), desk.stored(&own).title), (b"mine and more".to_vec(), String::from("budget")), "{step:?}");
+        assert_eq!((desk.book(&own), desk.stored(&own).title), (b"mine and more".to_vec(), title.clone()), "{step:?}");
         // the file is this device's: a Save writes it, nothing else does
         let expected: &[u8] = if step == OriginStep::Write { b"mine and more" } else { b"mine" };
         assert_eq!(desk.file(), expected, "{step:?}");
         // one that was sent before the window knew makes no third workbook, and is told too
-        assert_eq!(desk.write("w", b"even more", step).own, Some(own.clone()));
+        assert_eq!(desk.write("w", b"even more", step).own, Some((own.clone(), title.clone())), "with the title it has");
         assert_eq!(desk.write(&own, b"the last", step).own, None, "from here on it is a workbook like any other");
         assert_eq!((desk.book(&own), desk.books()), (b"the last".to_vec(), 2));
         // the person was told that it is here
@@ -615,7 +621,7 @@ fn what_another_device_says_about_the_file_does_not_let_a_save_write_over_it() {
     let posted = desk.write("w", b"mine and more", OriginStep::Write);
     assert!(posted.io.is_err_and(|e| e.kept));
     assert_eq!(desk.file(), b"theirs");
-    assert_eq!(desk.book(&posted.own.expect("its new id is given with the error too")), b"mine and more");
+    assert_eq!(desk.book(&posted.own.expect("its new id is given with the error too").0), b"mine and more");
 }
 
 /// The disk is full at one of the writes of a Save that finds the workbook of another device: `own.xlsx`, `own.json`, and `own.json` again
@@ -629,7 +635,7 @@ fn a_full_disk_while_the_workbooks_part_loses_nothing() {
         desk.drive.room.store(room, Ordering::SeqCst);
         let posted = desk.write("w", b"mine and more", OriginStep::Write);
         assert_eq!(posted.io.is_ok(), room == 3, "room for {room}");
-        let own = posted.own.expect("the window has its new id also when the write failed");
+        let (own, _) = posted.own.expect("the window has its new id also when the write failed");
         desk.drive.room.store(usize::MAX, Ordering::SeqCst);
         // "Don't Save" leaves what is here, unless the file has it
         assert!(desk.write(&own, b"typed since", OriginStep::Later).io.is_ok());
@@ -676,8 +682,8 @@ fn a_write_that_comes_late_goes_over_nothing_of_another_device() {
     assert_eq!((desk.book("w"), desk.file(), desk.books()), (b"theirs".to_vec(), b"newer".to_vec(), 1));
     // and one that is older than the workbook of its own leaves that alone
     let older = desk.seen.number();
-    let own = desk.write("w", b"newest", OriginStep::Later).own.unwrap();
-    assert_eq!(desk.write_as(older, "w", b"older", OriginStep::Later).own, Some(own.clone()));
+    let (own, title) = desk.write("w", b"newest", OriginStep::Later).own.unwrap();
+    assert_eq!(desk.write_as(older, "w", b"older", OriginStep::Later).own, Some((own.clone(), title)));
     assert_eq!(desk.book(&own), b"newest");
 }
 
