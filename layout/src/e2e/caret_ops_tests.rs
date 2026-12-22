@@ -385,3 +385,21 @@ fn the_caret_is_painted_on_an_empty_first_line() {
     stands_at(&["'Dear", "Home", "Return", "Up"], 0);
     stands_at(&["'Dear", "Home", "Return", "Return", "Up"], 1);
 }
+
+/// An Enter in front of a bold word, and the last plain letter in front of it taken away: the caret stands in
+/// a run without a character, beside the word, and is painted there.
+#[test]
+fn the_caret_is_painted_in_an_empty_run_in_front_of_a_bold_word() {
+    for (sequence, byte) in [
+        (&["Home", "Right", "Right", "Return"][..], 3),
+        (&["Home", "Right", "Right", "Return", "'x", "Backspace"], 3),
+        (&["Home", "Right", "Delete", "Backspace"], 0),
+    ] {
+        let _ = played(&steps_in(
+            "ab<b>word</b>",
+            sequence,
+            serde_json::json!([{ "op": "assert_caret", "byte": byte }]),
+        ));
+    }
+    assert_eq!(leaves("ab<b>word</b>", &["Home", "Right", "Right", "Return", "'x"]), "ab\nxword");
+}

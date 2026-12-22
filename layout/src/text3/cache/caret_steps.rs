@@ -78,7 +78,8 @@ impl UnifiedLayout {
 
     /// `cursor`, or - when it stands behind the last character of its run, where typing leaves it
     /// and where no cluster begins - the trailing edge of that character: the same place, named by a
-    /// cluster that can be drawn and that a step can start from.
+    /// cluster that can be drawn and that a step can start from. In a run without a character that has
+    /// others on its line (an Enter in front of a bold word leaves one) it is the edge beside it.
     pub(crate) fn on_a_cluster(&self, cursor: TextCursor) -> TextCursor {
         let at = cursor.cluster_id;
         let mut before: Option<&ShapedCluster> = None;
@@ -94,7 +95,20 @@ impl UnifiedLayout {
                 before = Some(cluster);
             }
         }
-        before.map_or(cursor, |cluster| cluster.letters().end())
+        if let Some(cluster) = before {
+            return cluster.letters().end();
+        }
+        let (all, here) = self.paragraphs(at.source_run);
+        let own = all.get(here).map_or_else(Vec::new, |paragraph| self.clusters_of(*paragraph));
+        let beside = |behind: bool| own.iter().map(|(_, c)| *c).filter(move |c| (c.source_cluster_id > at) == behind);
+        beside(false)
+            .max_by_key(|c| c.source_cluster_id)
+            .map(|c| c.letters().end())
+            .or_else(|| {
+                let next = beside(true).min_by_key(|c| c.source_cluster_id)?;
+                Some(next.letters().start())
+            })
+            .unwrap_or(cursor)
     }
 
     /// The two ends of a selection on clusters it can be drawn between, in the order of the text, and
