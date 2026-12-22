@@ -55,6 +55,12 @@ impl std::fmt::Display for Unpatchable {
 
 impl std::error::Error for Unpatchable {}
 
+impl From<crate::xlsx_patch::Unpatchable> for Unpatchable {
+    fn from(e: crate::xlsx_patch::Unpatchable) -> Self {
+        Self::Malformed(e.to_string())
+    }
+}
+
 /// One `<w:t>` of a paragraph: where its start tag and its text are.
 struct Node {
     tag_start: usize,

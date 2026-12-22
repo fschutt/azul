@@ -164,6 +164,9 @@ pub enum Kind {
     Rule,
     /// A picture: `index` into [`Document::images`], its alternative text and its size in pixels at 96 per inch.
     Image { index: usize, alt: String, width_px: u32, height_px: u32 },
+    /// A picture by its name alone (`media/image2.png` of the file the document came from, or a path): whoever writes the file has its bytes
+    /// or has not. Without them its words are written.
+    Linked { src: String, alt: String },
     /// The next block starts a new page.
     PageBreak,
     /// A table of text.
@@ -240,7 +243,7 @@ const NS_PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 const XML_HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 
 /// `text` as XML character data or attribute value: markup escaped, the characters XML 1.0 forbids dropped.
-fn esc(text: &str, out: &mut String) {
+pub(crate) fn esc(text: &str, out: &mut String) {
     for c in text.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -423,27 +426,28 @@ fn picture_emu(width_px: u32, height_px: u32) -> (u64, u64) {
     }
 }
 
-fn picture_xml(out: &mut String, ctx: &mut Ctx, index: usize, alt: &str, width_px: u32, height_px: u32, jc: Option<&str>) {
-    ctx.drawings += 1;
-    let id = ctx.drawings;
+/// The `<w:drawing>` of a picture in the line: the relationship `rel` names its file, `id` is its number among the drawings.
+pub(crate) fn drawing_xml(rel: &str, id: u32, alt: &str, width_px: u32, height_px: u32) -> String {
     let (cx, cy) = picture_emu(width_px, height_px);
     let mut descr = String::new();
     esc(alt, &mut descr);
-    out.push_str("<w:p>");
-    ppr_xml(out, &Ppr { jc, ..Ppr::default() });
-    let _ = write!(
-        out,
-        "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/>\
+    format!(
+        "<w:drawing><wp:inline xmlns:wp=\"{NS_WP}\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/>\
          <wp:docPr id=\"{id}\" name=\"Picture {id}\" descr=\"{descr}\"/>\
          <wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"{NS_A}\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>\
          <a:graphic xmlns:a=\"{NS_A}\"><a:graphicData uri=\"{NS_PIC}\"><pic:pic xmlns:pic=\"{NS_PIC}\">\
-         <pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"image{n}\" descr=\"{descr}\"/><pic:cNvPicPr/></pic:nvPicPr>\
-         <pic:blipFill><a:blip r:embed=\"rId{rid}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+         <pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"image{id}\" descr=\"{descr}\"/><pic:cNvPicPr/></pic:nvPicPr>\
+         <pic:blipFill><a:blip xmlns:r=\"{NS_R}\" r:embed=\"{rel}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
          <pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr>\
-         </pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
-        n = index + 1,
-        rid = 100 + index,
-    );
+         </pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"
+    )
+}
+
+fn picture_xml(out: &mut String, ctx: &mut Ctx, index: usize, alt: &str, width_px: u32, height_px: u32, jc: Option<&str>) {
+    ctx.drawings += 1;
+    out.push_str("<w:p>");
+    ppr_xml(out, &Ppr { jc, ..Ppr::default() });
+    let _ = write!(out, "<w:r>{}</w:r></w:p>", drawing_xml(&format!("rId{}", 100 + index), ctx.drawings, alt, width_px, height_px));
 }
 
 fn table_xml(out: &mut String, table: &Table, ctx: &mut Ctx) {
@@ -538,6 +542,7 @@ fn document_xml(doc: &Document, ctx: &mut Ctx) -> String {
                     paragraph_xml(&mut out, &Ppr::default(), &[Run::plain(alt)], ctx, false);
                 }
             }
+            Kind::Linked { src, alt } => paragraph_xml(&mut out, &Ppr::default(), &[Run::plain(if alt.is_empty() { src } else { alt })], ctx, false),
             Kind::PageBreak => out.push_str("<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>"),
             Kind::Table(table) => {
                 table_xml(&mut out, table, ctx);
@@ -593,6 +598,25 @@ fn styles_xml() -> String {
     }
     s.push_str("</w:tblBorders></w:tblPr></w:style></w:styles>");
     s
+}
+
+/// The style `id` of the files we write, as an element: for a file that has no such style.
+pub(crate) fn own_style(id: &str) -> String {
+    let all = styles_xml();
+    let key = format!("w:styleId=\"{id}\"");
+    let Some(at) = all.find(&key) else { return String::new() };
+    let start = all[..at].rfind("<w:style ").unwrap_or(at);
+    let end = all[at..].find("</w:style>").map_or(all.len(), |e| at + e + "</w:style>".len());
+    all[start..end].to_string()
+}
+
+/// The list `number` of the files we write (0 bullets, 1 numbers, 2 open check boxes, 3 checked ones), as an `<w:abstractNum>`.
+pub(crate) fn own_list(number: u32) -> String {
+    let all = numbering_xml(0);
+    let key = format!("<w:abstractNum w:abstractNumId=\"{number}\"");
+    let Some(start) = all.find(&key) else { return String::new() };
+    let end = all[start..].find("</w:abstractNum>").map_or(all.len(), |e| start + e + "</w:abstractNum>".len());
+    all[start..end].to_string()
 }
 
 /// One abstract numbering with nine levels.

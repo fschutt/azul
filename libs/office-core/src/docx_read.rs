@@ -74,6 +74,72 @@ pub fn read(bytes: &[u8], limits: &Limits) -> Result<Read, Refusal> {
     Ok(Read { document, report, blocks_cut })
 }
 
+/// Where the cells of a row stand in the columns of the editor.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RowPlaces {
+    /// The first column of each cell.
+    pub(crate) first: Vec<usize>,
+    /// The columns a cell of a row above goes on in: the column, and which cell it is (row, number).
+    pub(crate) above: Vec<(usize, (usize, usize))>,
+    /// How many columns the row has.
+    pub(crate) width: usize,
+}
+
+/// The columns of a table's cells. `rows`: how wide and how many rows high each cell is, without the cells another one covers. The columns a wide
+/// cell covers are empty, and so are the ones below a high cell.
+pub(crate) fn places_of(rows: &[Vec<(usize, usize)>]) -> Vec<RowPlaces> {
+    // where a cell of a row above goes on: its column, how many rows it still covers, how wide it is, which cell it is
+    let mut down: Vec<(usize, usize, usize, (usize, usize))> = Vec::new();
+    let mut out = Vec::with_capacity(rows.len());
+    for (r, row) in rows.iter().enumerate() {
+        let mut places = RowPlaces::default();
+        let mut below = Vec::new();
+        let mut covered = |places: &mut RowPlaces| {
+            while let Some(from_above) = down.iter_mut().find(|d| d.1 > 0 && d.0 == places.width) {
+                from_above.1 -= 1;
+                places.above.push((places.width, from_above.3));
+                places.width += from_above.2;
+            }
+        };
+        for (n, &(span, height)) in row.iter().enumerate() {
+            covered(&mut places);
+            if height > 1 {
+                below.push((places.width, height - 1, span, (r, n)));
+            }
+            places.first.push(places.width);
+            places.width += span;
+        }
+        covered(&mut places);
+        down.retain(|d| d.1 > 0);
+        down.extend(below);
+        out.push(places);
+    }
+    out
+}
+
+/// The most columns a cell is taken to cover.
+pub(crate) const MAX_SPAN: usize = 64;
+
+/// The rows of a table as the editor holds them: one text for each column ([`places_of`]).
+fn rows_of(t: &ir::Table) -> Vec<Vec<String>> {
+    let sizes: Vec<Vec<(usize, usize)>> = t
+        .rows
+        .iter()
+        .map(|row| row.cells.iter().map(|c| (usize::try_from(c.col_span).unwrap_or(1).clamp(1, MAX_SPAN), usize::try_from(c.row_span).unwrap_or(1))).collect())
+        .collect();
+    places_of(&sizes)
+        .into_iter()
+        .zip(&t.rows)
+        .map(|(places, row)| {
+            let mut cells = vec![String::new(); places.width];
+            for (first, cell) in places.first.into_iter().zip(&row.cells) {
+                cells[first] = plain_text(&cell.content);
+            }
+            cells
+        })
+        .collect()
+}
+
 /// The font and the size most of the text is in: the document's body, which the runs do not repeat.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Body {
@@ -192,6 +258,10 @@ fn plain_text(elements: &[Element]) -> String {
                     if !text.is_empty() {
                         paragraphs.push(text);
                     }
+                    let below = item.nested.as_ref().map(|list| plain_text(&[Element::List(list.clone())])).unwrap_or_default();
+                    if !below.is_empty() {
+                        paragraphs.push(below);
+                    }
                 }
             }
             _ => {}
@@ -242,21 +312,7 @@ impl Converter<'_> {
             Element::Paragraph(p) => self.paragraph(p),
             Element::List(l) => self.list(l, l.level.min(8)),
             Element::Table(t) => {
-                let rows: Vec<Vec<String>> = t
-                    .rows
-                    .iter()
-                    .map(|row| {
-                        let mut cells = Vec::new();
-                        for cell in &row.cells {
-                            cells.push(plain_text(&cell.content));
-                            // a cell that spans columns leaves the columns it covers empty
-                            for _ in 1..cell.col_span.clamp(1, 64) {
-                                cells.push(String::new());
-                            }
-                        }
-                        cells
-                    })
-                    .collect();
+                let rows = rows_of(t);
                 if !rows.is_empty() {
                     let header = t.rows.first().is_some_and(|r| r.is_header);
                     self.block(Kind::Table(Table { rows, header }), Vec::new(), Align::Left, 0);

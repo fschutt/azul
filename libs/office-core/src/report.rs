@@ -4,7 +4,12 @@
 //! a library builds, so it is true whatever library read the file. A [`Feature`] is one thing a person would miss. The kit has one
 //! sentence per feature, `kit-office-lost-<name>`, with the count.
 
-use crate::package::{count_marker, read_part, Package};
+use std::collections::BTreeMap;
+
+use crate::{
+    package::{count_marker, read_part, Package},
+    xlsx_patch::{attributes, scan, Kind},
+};
 
 /// How much of a main part the report reads to count markers (a bigger part is a book, and its counts are still true for the first 128 MiB).
 const SCAN_BYTES: u64 = 128 << 20;
@@ -65,11 +70,13 @@ pub enum Feature {
     Media,
     /// Slide masters and layouts: the look is applied, the master cannot be edited.
     Masters,
+    /// Words the editor does not show (a table in a cell, hidden text) that went with the text around them.
+    UnseenWords,
 }
 
 impl Feature {
     /// Every feature, in the order of the enum.
-    pub const ALL: [Feature; 25] = [
+    pub const ALL: [Feature; 26] = [
         Self::Notes,
         Self::Comments,
         Self::TrackedChanges,
@@ -95,6 +102,7 @@ impl Feature {
         Self::Transitions,
         Self::Media,
         Self::Masters,
+        Self::UnseenWords,
     ];
 
     /// The localization key of the sentence (`kit-office-lost-<name>`; its `count` is [`Dropped::count`]).
@@ -126,6 +134,7 @@ impl Feature {
             Self::Transitions => "kit-office-lost-transitions",
             Self::Media => "kit-office-lost-media",
             Self::Masters => "kit-office-lost-masters",
+            Self::UnseenWords => "kit-office-lost-unseen-words",
         }
     }
 }
@@ -172,26 +181,65 @@ fn main_part(bytes: &[u8], name: &str) -> Vec<u8> {
     read_part(bytes, name, SCAN_BYTES).unwrap_or_default()
 }
 
-/// What a Word file at `bytes` has that AzWriter does not keep, except what the app keeps (`kept`).
+/// What the main part `xml` of a Word file has in it, by the elements that stand for it, whatever their prefix. A shape that is written twice, once
+/// for old programs, counts once. Headers count by the sections that show them, charts and embedded objects by the places they are shown at.
+pub(crate) fn in_word_text(xml: &str) -> BTreeMap<Feature, usize> {
+    let mut found: BTreeMap<Feature, usize> = BTreeMap::new();
+    // inside the version of a shape for old programs
+    let mut old_version = 0usize;
+    // a damaged text is counted as far as it goes
+    let _ = scan(xml, |t| {
+        let local = t.name.rsplit(':').next().unwrap_or(t.name);
+        if local == "Fallback" || old_version > 0 {
+            match t.kind {
+                Kind::Open if local == "Fallback" => old_version += 1,
+                Kind::Close if local == "Fallback" => old_version = old_version.saturating_sub(1),
+                _ => {}
+            }
+            return;
+        }
+        if t.kind == Kind::Close {
+            return;
+        }
+        let has = |name: &str| attributes(t.attrs).iter().any(|(k, _)| k.rsplit(':').next() == Some(name));
+        let feature = match local {
+            "footnoteReference" | "endnoteReference" => Feature::Notes,
+            "commentReference" => Feature::Comments,
+            "ins" | "del" | "moveFrom" | "moveTo" => Feature::TrackedChanges,
+            "headerReference" | "footerReference" => Feature::HeadersFooters,
+            "txbxContent" => Feature::TextBoxes,
+            "chart" if has("id") => Feature::Charts,
+            "relIds" => Feature::Diagrams,
+            "oMath" => Feature::Equations,
+            "OLEObject" | "altChunk" => Feature::EmbeddedObjects,
+            "fldSimple" => Feature::Fields,
+            "fldChar" if t.attrs.contains("\"begin\"") || t.attrs.contains("'begin'") => Feature::Fields,
+            "sdt" => Feature::ContentControls,
+            "blip" if has("embed") || has("link") => Feature::Pictures,
+            "imagedata" if has("id") => Feature::Pictures,
+            _ => return,
+        };
+        *found.entry(feature).or_default() += 1;
+    });
+    found
+}
+
+/// What a Word file at `bytes` has that AzWriter does not show, except what the app does (`kept`).
 #[must_use]
 pub fn docx(bytes: &[u8], package: &Package, kept: &[Feature]) -> Report {
     let doc = main_part(bytes, package.docx_main().unwrap_or("word/document.xml"));
+    let text = in_word_text(&String::from_utf8_lossy(&doc));
+    let of = |feature: Feature| text.get(&feature).copied().unwrap_or(0);
     let mut r = Report::default();
-    r.add(Feature::Notes, count_marker(&doc, b"<w:footnoteReference") + count_marker(&doc, b"<w:endnoteReference"), kept);
-    r.add(Feature::Comments, count_marker(&doc, b"<w:commentReference"), kept);
-    r.add(Feature::TrackedChanges, count_marker(&doc, b"<w:ins ") + count_marker(&doc, b"<w:del "), kept);
-    let hf = package.count("word/header", ".xml") + package.count("word/footer", ".xml");
-    r.add(Feature::HeadersFooters, hf, kept);
-    r.add(Feature::TextBoxes, count_marker(&doc, b"<w:txbxContent"), kept);
+    for feature in [Feature::Notes, Feature::Comments, Feature::TrackedChanges, Feature::TextBoxes, Feature::Equations, Feature::Fields, Feature::ContentControls] {
+        r.add(feature, of(feature), kept);
+    }
+    r.add(Feature::HeadersFooters, package.count("word/header", ".xml") + package.count("word/footer", ".xml"), kept);
     r.add(Feature::Charts, package.count("word/charts/chart", ".xml"), kept);
     r.add(Feature::Diagrams, package.count("word/diagrams/data", ".xml"), kept);
-    r.add(Feature::Equations, count_marker(&doc, b"<m:oMath>") + count_marker(&doc, b"<m:oMathPara>"), kept);
     r.add(Feature::EmbeddedObjects, package.count("word/embeddings/", ""), kept);
     r.add(Feature::Macros, usize::from(package.has("word/vbaProject.bin")), kept);
     r.add(Feature::Pictures, package.count("word/media/", ""), kept);
-    let fields = count_marker(&doc, b"<w:fldSimple") + count_marker(&doc, b"w:fldCharType=\"begin\"");
-    r.add(Feature::Fields, fields, kept);
-    r.add(Feature::ContentControls, count_marker(&doc, b"<w:sdt>") + count_marker(&doc, b"<w:sdt "), kept);
     r.dropped.sort_by_key(|d| d.feature);
     r
 }

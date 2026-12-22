@@ -40,6 +40,14 @@ fn a_word_file_reports_what_the_editor_does_not_keep() {
 }
 
 #[test]
+fn what_is_in_the_text_is_counted_whatever_the_prefix_and_once() {
+    let body = b"<x:document><mc:AlternateContent><mc:Choice><wps:txbx><x:txbxContent/></wps:txbx></mc:Choice><mc:Fallback><x:txbxContent/></mc:Fallback></mc:AlternateContent><x:commentReference x:id=\"1\"/><m:oMathPara><m:oMath/></m:oMathPara></x:document>";
+    let file = zip_of(&[("word/document.xml", body)]);
+    let report = docx(&file, &open(&file, &STANDARD).unwrap(), &[]);
+    assert_eq!((report.count(Feature::TextBoxes), report.count(Feature::Comments), report.count(Feature::Equations)), (1, 1, 1));
+}
+
+#[test]
 fn what_the_app_keeps_is_not_reported() {
     let file = zip_of(&[("word/document.xml", b"<w:document><w:ins w:id=\"1\"/></w:document>"), ("word/header1.xml", b"<w:hdr/>")]);
     let package = open(&file, &STANDARD).unwrap();

@@ -166,7 +166,7 @@ pub(crate) fn unescape(text: &str) -> String {
     if !text.contains('&') {
         return text.to_string();
     }
-    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+    crate::xml_lite::unescape(text).into_owned()
 }
 
 /// The text for XML content: the three characters that mean something, and none of the ones XML 1.0 cannot hold at all.
