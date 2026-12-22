@@ -45,7 +45,7 @@ pub static SHOWN: [Task; 2] = [Task::Exploration, Task::Editing];
 static MAIN: [&str; 5] = ["backend", "model", "key", "timeout", "budget"];
 
 const FIELD: &str = "flex-grow: 1; min-width: 0px; max-width: 320px;";
-const NUMBER: &str = "width: 96px;";
+const NUMBER: &str = "width: 96px; flex-grow: 0; flex-shrink: 0;";
 
 /// The try of a task's settings that "Test" started.
 #[derive(Debug, Clone, PartialEq)]
