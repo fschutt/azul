@@ -276,8 +276,14 @@ class StorageSpace
   method add_sync_folder_with(local_path: string, path: string, mode: SyncMode, config: StorageSyncConfig) -> SyncFolder!
   method estimate(local_path: string, path: string, mode: SyncMode) -> StorageSyncReport!
 
+class StorageS3Config
+  static create(endpoint: string, region: string, bucket: string, access_key_id: string, secret_access_key: string) -> StorageS3Config
+  method with_path_style(path_style: bool) -> StorageS3Config
+  method with_session_token(token: string) -> StorageS3Config
+
 class StorageDrive
   static local(path: string) -> StorageDrive!
+  static s3(config: StorageS3Config) -> StorageDrive!
   method scoped(prefix: string, read_only: bool) -> StorageDrive!
   method space(name: string) -> StorageSpace!
 
@@ -289,9 +295,9 @@ class SyncClient
   method list_spaces() -> strings!
   method invite() -> string!
   method invite_member(name: string) -> string!
-  method remove_member(name: string, lose_files: bool) -> strings!
+  method remove_member(name: string, at_once: bool) -> strings!
   method devices() -> list StorageAccountDevice!
-  method remove_device(id: string, lose_files: bool) -> strings!
+  method remove_device(id: string, at_once: bool) -> strings!
   method invitations() -> list StorageInvitation!
   method withdraw_invitation(id: string) -> strings!
   method info() -> StorageAccountInfo!

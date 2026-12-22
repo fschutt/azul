@@ -414,6 +414,44 @@ pub struct StorageS3Config {
     pub session_token: OptionString,
 }
 
+impl StorageS3Config {
+    /// The bucket `bucket` in `region` at the server `endpoint`, with an access key. The bucket is in the
+    /// host name of each request, as AWS S3 and Cloudflare R2 want it.
+    #[must_use]
+    pub fn create(
+        endpoint: AzString,
+        region: AzString,
+        bucket: AzString,
+        access_key_id: AzString,
+        secret_access_key: AzString,
+    ) -> StorageS3Config {
+        StorageS3Config {
+            endpoint,
+            region,
+            bucket,
+            path_style: false,
+            access_key_id,
+            secret_access_key,
+            session_token: OptionString::None,
+        }
+    }
+
+    /// The same settings with the bucket in the path of the URL: a server without a name for each bucket,
+    /// such as `MinIO` on this computer.
+    #[must_use]
+    pub fn with_path_style(mut self, path_style: bool) -> StorageS3Config {
+        self.path_style = path_style;
+        self
+    }
+
+    /// The same settings with the session token of temporary credentials.
+    #[must_use]
+    pub fn with_session_token(mut self, token: AzString) -> StorageS3Config {
+        self.session_token = OptionString::Some(token);
+        self
+    }
+}
+
 /// How a drive retries a call that failed for now.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

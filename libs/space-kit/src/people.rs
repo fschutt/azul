@@ -21,10 +21,11 @@
 //!
 //! Entries are judged in the order of the log, so a device that was removed adds none: there is no
 //! older state it could name. A time in an entry is the clock of its signer and orders nothing: one
-//! wrong clock must not date what the others write. So an invitation that is too old ends for good when
-//! a device whose clock says so writes it (`withdraw`), which the next one that changes something does.
-//! One that was made in the future is of a wrong clock, or of somebody who wants it to last: it is too
-//! old at once.
+//! wrong clock must not date what the others write. So whoever joins says itself when that is, and could
+//! set its clock back: an invitation that is too old ends for good only when a device writes that
+//! (`withdraw`). Every device does so for all of them when it connects and when it lists spaces or codes.
+//! One that was made in the future is taken by nobody and ended by nobody: a clock is wrong, and it may be
+//! one's own.
 
 use std::collections::BTreeMap;
 
@@ -131,7 +132,7 @@ pub(crate) struct Invite {
 impl Invite {
     /// Whether nobody joins with it any more at the time `at`.
     pub(crate) fn is_over(&self, at: u64) -> bool {
-        at > self.until || self.made > at.saturating_add(CLOCK_SECS)
+        at > self.until
     }
 }
 
@@ -353,6 +354,12 @@ impl People {
             InviteState::Open => {}
             InviteState::Used => return Err(denied("this code was used already: a code adds one device")),
             InviteState::Closed => return Err(denied("this code was taken back: ask for a new one")),
+        }
+        if invite.made > at.saturating_add(CLOCK_SECS) {
+            return Err(denied(
+                "this code was made at a later time than the clock says: check the clock of this device, and of the one that \
+                 made it",
+            ));
         }
         if invite.is_over(at) {
             return Err(denied("this code has expired: make a new one"));

@@ -48,6 +48,8 @@ pub mod limits;
 #[cfg(feature = "engine")]
 pub mod link;
 #[cfg(feature = "engine")]
+pub mod net;
+#[cfg(feature = "engine")]
 pub mod seams;
 #[cfg(feature = "engine")]
 pub mod space;
@@ -58,6 +60,9 @@ pub use folder::EventSink;
 pub use handles::{StorageCancel, StorageDrive, StorageLog, StorageSharedLink, StorageSpace, SyncClient, SyncFolder};
 #[cfg(feature = "engine")]
 pub use seams::Seams;
+/// What a host hands its HTTP client in with ([`Seams::with_http`]).
+#[cfg(feature = "engine")]
+pub use net::{HttpAnswer, HttpFailure, HttpRequest, HttpSender};
 /// What a host writes a keyring of its own with ([`Seams::with_system_keyring`]).
 #[cfg(feature = "engine")]
 pub use azul_storage::keyring::{KeyringError, KeyringStore, Protection};
@@ -85,9 +90,9 @@ mod stub {
         pub fn list_spaces(&self) -> Result<StringVec, SyncError> { no_engine() }
         pub fn invite(&self) -> Result<AzString, SyncError> { no_engine() }
         pub fn invite_member(&self, _name: AzString) -> Result<AzString, SyncError> { no_engine() }
-        pub fn remove_member(&self, _name: AzString, _lose_files: bool) -> Result<StringVec, SyncError> { no_engine() }
+        pub fn remove_member(&self, _name: AzString, _at_once: bool) -> Result<StringVec, SyncError> { no_engine() }
         pub fn devices(&self) -> Result<StorageAccountDeviceVec, SyncError> { no_engine() }
-        pub fn remove_device(&self, _id: AzString, _lose_files: bool) -> Result<StringVec, SyncError> { no_engine() }
+        pub fn remove_device(&self, _id: AzString, _at_once: bool) -> Result<StringVec, SyncError> { no_engine() }
         pub fn invitations(&self) -> Result<StorageInvitationVec, SyncError> { no_engine() }
         pub fn withdraw_invitation(&self, _id: AzString) -> Result<StringVec, SyncError> { no_engine() }
         pub fn create_recovery_code(&self) -> Result<AzString, SyncError> { no_engine() }

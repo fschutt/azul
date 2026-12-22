@@ -54,6 +54,12 @@ pub(crate) fn of_meta(e: MetaError) -> DriveError {
         MetaError::Corrupt { key, reason } => DriveError::Corrupt { key, reason },
         MetaError::Unsupported(why) => DriveError::Unsupported(why),
         MetaError::Expired { key } => missing(format!("{key} (its bytes are no longer kept)")),
+        // The index itself: it is not under this key, is older than it was, or lacks something. The drive
+        // answered, and will answer the same the next time.
+        e @ (MetaError::Sealed { .. }
+        | MetaError::NoRepository
+        | MetaError::Rollback { .. }
+        | MetaError::MissingObject { .. }) => corrupt("the index of the space", e.to_string()),
         other => DriveError::Io(other.to_string()),
     }
 }

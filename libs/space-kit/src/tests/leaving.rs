@@ -5,6 +5,7 @@ use azul_storage::LocalDrive;
 
 use super::*;
 use crate::{
+    chain::{chain_test::forge_at, ChainOp},
     links::links_test::sign_again,
     people::{people_test::append_at, PeopleOp},
     util::{hex, now},
@@ -92,9 +93,9 @@ fn the_only_device_of_a_member_stays() {
     let dir = folder();
     let owner = Computer::new(dir.path(), "owner").connect().unwrap();
     let anna = member(&dir, &owner, "anna");
-    for lose in [false, true] {
-        assert!(denied(owner.remove_device(&id_of(&owner), lose)).contains("only device"));
-        assert!(denied(owner.remove_device(&id_of(&anna), lose)).contains("only device"));
+    for at_once in [false, true] {
+        assert!(denied(owner.remove_device(&id_of(&owner), at_once)).contains("only device"));
+        assert!(denied(owner.remove_device(&id_of(&anna), at_once)).contains("only device"));
     }
     owner.invite_member("ben").unwrap();
     // With a second one the first can go, and says goodbye itself.
@@ -221,13 +222,18 @@ fn a_wrong_clock_dates_nobody_elses_entries() {
     let ahead = now() + 365 * 86_400;
     let people = owner.inner.people().unwrap().clone();
     append_at(&drive, &people, &anna.inner.me.keys, ahead, what(ahead + 60));
-    assert!(owner.invitations().unwrap().is_empty());
-    // The next codes last a week from now, and the odd one ends.
+    let odd = owner.invitations().unwrap();
+    assert!(odd.len() == 1 && odd[0].until > ahead, "it is listed with its strange date");
+    // Nobody joins with it now, and the reason is said.
+    let device = crate::keys::SecretKeys::generate().unwrap();
+    let join = PeopleOp::Join { invite: hex(invite.id.as_bytes()), keys: device.public.clone() };
+    let refused = owner.inner.people().unwrap().clone().append(&drive, &join, &device, Some(&invite));
+    assert!(denied(refused).contains("check the clock"));
+    // The next codes last a week from now.
     owner.invite_member("ben").unwrap();
-    let open = owner.invitations().unwrap();
-    assert!(open.len() == 1 && open[0].until <= now() + 7 * 86_400);
-    owner.withdraw(&open[0].id).unwrap();
-    assert!(owner.inner.people().unwrap().too_old().is_empty(), "it was withdrawn on the way");
+    let ben = owner.invitations().unwrap().into_iter().find(|i| i.member == "ben").unwrap();
+    assert!(ben.until <= now() + 7 * 86_400);
+    owner.withdraw(&odd[0].id).unwrap();
     Computer::new(dir.path(), "carl").join(&owner.invite_member("carl").unwrap()).unwrap();
 }
 
@@ -283,4 +289,143 @@ fn a_key_change_leaves_the_boxes_of_later_keys() {
     assert_eq!(space.stamp().unwrap().epoch, 2);
     let boxes = azul_storage::ops::list_all(space.bucket.as_ref(), "k/").unwrap();
     assert!(boxes.iter().any(|o| o.key == later) && !boxes.iter().any(|o| o.key.starts_with("k/00000001")));
+}
+
+/// Whoever joins says itself when that is. A code that is too old has to be ended by somebody else.
+#[test]
+fn a_code_that_is_too_old_is_ended_by_the_next_device_that_connects() {
+    let dir = folder();
+    let owner = Computer::new(dir.path(), "owner").connect().unwrap();
+    let anna_pc = Computer::new(dir.path(), "anna");
+    anna_pc.join(&owner.invite_member("anna").unwrap()).unwrap();
+    // Eight days ago the owner made a code for Ben, with his name and nothing else in it.
+    let drive = ServiceFolder::new(dir.path());
+    let invite = crate::keys::SecretKeys::of_secret(&[9; 32]).unwrap();
+    let then = now() - 8 * 86_400;
+    let me = &owner.inner.me;
+    let ben = azlin_seams::MemberId::from_bytes([7; 16]);
+    let name = Some(crate::util::b64(&crate::util::seal("x", &me.names, ben.as_bytes(), b"ben").unwrap()));
+    let until = then + 7 * 86_400;
+    let what =
+        PeopleOp::Invite { invite: invite.public.clone(), member: hex(ben.as_bytes()), name, until, with_keys: false };
+    let people = owner.inner.people().unwrap().clone();
+    append_at(&drive, &people, &me.keys, then, what);
+    let package = format!("people/i/{}.box", hex(invite.id.as_bytes()));
+    drive.put(&package, b"sealed").unwrap();
+    // Anna's program starts. She is no owner, and does it all the same.
+    anna_pc.connect().unwrap();
+    assert!(drive.head(&package).is_err(), "its package is gone");
+    let thief = crate::keys::SecretKeys::generate().unwrap();
+    let people = owner.inner.people().unwrap().clone();
+    let join = PeopleOp::Join { invite: hex(invite.id.as_bytes()), keys: thief.public.clone() };
+    let refused = people.clone().append(&drive, &join, &thief, Some(&invite));
+    assert!(denied(refused).contains("taken back"));
+    assert!(people.invites.values().all(|i| i.state != crate::people::InviteState::Open));
+}
+
+#[test]
+fn a_stolen_device_is_out_before_anything_else_and_its_links_take_nothing() {
+    let dir = folder();
+    let laptop = Computer::new(dir.path(), "laptop").connect().unwrap();
+    let phone = Computer::new(dir.path(), "phone").join(&laptop.invite_device().unwrap()).unwrap();
+    let space = laptop.space("books", true).unwrap();
+    space.drive().unwrap().put("in/form.txt", b"form").unwrap();
+    let link = space.create_link("in/", &write()).unwrap();
+    let open = visit(&dir, &link).unwrap();
+    phone.remove_device(&id_of(&laptop), true).unwrap();
+    assert!(denied(open.upload("a.txt", b"a")).contains("is gone"));
+    assert_eq!(names(phone.space("books", false).unwrap().drive().unwrap().as_ref()), ["in/form.txt"]);
+}
+
+#[test]
+fn what_was_sent_before_a_link_or_a_role_ends_arrives() {
+    let dir = folder();
+    let owner = Computer::new(dir.path(), "owner").connect().unwrap();
+    let (anna, carl) = (member(&dir, &owner, "anna"), member(&dir, &owner, "carl"));
+    let space = owner.space("books", true).unwrap();
+    space.drive().unwrap().put("in/form.txt", b"form").unwrap();
+    space.grant("anna", Role::Editor).unwrap();
+    space.grant("carl", Role::Viewer).unwrap();
+    let hers = anna.space("books", false).unwrap();
+    let link = hers.create_link("in/", &write()).unwrap();
+    visit(&dir, &link).unwrap().upload("one.txt", b"1").unwrap();
+    // Somebody leaves by itself. Anna is no manager: she cannot take the file in now, and ends her link.
+    carl.space("books", false).unwrap().revoke("carl").unwrap();
+    hers.revoke_link(&link.id).unwrap();
+    denied(visit(&dir, &link).map(|_| ()));
+    assert_eq!(names(space.drive().unwrap().as_ref()), ["in/form.txt", "in/one.txt"]);
+
+    // The next one waits when Anna gets a role that sends nothing.
+    let link = hers.create_link("in/", &write()).unwrap();
+    visit(&dir, &link).unwrap().upload("two.txt", b"2").unwrap();
+    space.grant("anna", Role::Viewer).unwrap();
+    assert_eq!(names(space.drive().unwrap().as_ref()), ["in/form.txt", "in/one.txt", "in/two.txt"]);
+}
+
+#[test]
+fn a_drive_that_an_uploader_keeps_seals_nothing_to_a_key_that_is_known_outside() {
+    let dir = folder();
+    let owner = Computer::new(dir.path(), "owner").connect().unwrap();
+    let (ulla, carl) = (member(&dir, &owner, "ulla"), member(&dir, &owner, "carl"));
+    let space = owner.space("books", true).unwrap();
+    space.grant("ulla", Role::Uploader).unwrap();
+    space.grant("carl", Role::Viewer).unwrap();
+    let kept = ulla.space("books", false).unwrap().drive().unwrap();
+    kept.put("a.txt", b"a").unwrap();
+    carl.space("books", false).unwrap().revoke("carl").unwrap();
+    assert!(denied(kept.put("b.txt", b"b")).contains("waits"));
+    space.drive().unwrap();
+    assert!(denied(kept.put("b.txt", b"b")).contains("try again"));
+    ulla.space("books", false).unwrap().drive().unwrap().put("b.txt", b"b").unwrap();
+    assert_eq!(names(space.drive().unwrap().as_ref()), ["a.txt", "b.txt"]);
+}
+
+#[test]
+fn files_that_nobody_here_can_take_in_are_named_before_a_member_goes() {
+    let dir = folder();
+    let owner = Computer::new(dir.path(), "owner").connect().unwrap();
+    let (anna, ulla) = (member(&dir, &owner, "anna"), member(&dir, &owner, "ulla"));
+    owner.space("books", true).unwrap().grant("anna", Role::Manager).unwrap();
+    let hers = anna.space("books", false).unwrap();
+    hers.revoke("owner").unwrap();
+    hers.grant("ulla", Role::Uploader).unwrap();
+    ulla.space("books", false).unwrap().drive().unwrap().put("scan.pdf", b"scan").unwrap();
+    let said = denied(owner.remove_member("ulla", false));
+    assert!(said.contains("files that were sent wait") && said.ends_with("books"), "{said}");
+    assert_eq!(owner.members().unwrap().len(), 3);
+    hers.drive().unwrap();
+    owner.remove_member("ulla", false).unwrap();
+    assert_eq!(hers.drive().unwrap().get("scan.pdf").unwrap(), b"scan");
+}
+
+#[test]
+fn the_audit_keeps_the_order_of_the_chain_whatever_an_entry_says_of_its_time() {
+    let dir = folder();
+    let owner = Computer::new(dir.path(), "owner").connect().unwrap();
+    member(&dir, &owner, "anna");
+    let space = owner.space("books", true).unwrap();
+    space.grant("anna", Role::Viewer).unwrap();
+    let anna = hex(owner.inner.member_named("anna").unwrap().as_bytes());
+    for at in [now() - 365 * 86_400, u64::MAX] {
+        let chain = space.with_chain(|chain, _| Ok(chain.clone())).unwrap();
+        let people = owner.inner.people().unwrap().next;
+        let grant = ChainOp::Grant { member: anna.clone(), role: "editor".into() };
+        forge_at(&ServiceFolder::new(dir.path()), &chain, &owner.inner.me.keys, people, at, grant);
+    }
+    space.grant("anna", Role::Manager).unwrap();
+    let texts: Vec<_> = space.audit().unwrap().into_iter().map(|l| l.text).collect();
+    let gave = |role: &str| format!("gave anna the role {role}");
+    assert_eq!(texts, ["made the space".into(), gave("viewer"), gave("editor"), gave("editor"), gave("manager")]);
+}
+
+#[test]
+fn a_space_with_a_damaged_index_keeps_nobody_from_adding_a_device() {
+    let dir = folder();
+    let pc = Computer::new(dir.path(), "owner");
+    let owner = pc.connect().unwrap();
+    let (bad, good) = (owner.space("bad", true).unwrap(), owner.space("good", true).unwrap());
+    good.drive().unwrap().put("a.txt", b"a").unwrap();
+    bad.bucket.put(azul_storage::meta::keys::MANIFEST, b"rubbish").unwrap();
+    let phone = Computer::new(dir.path(), "phone").join(&pc.connect().unwrap().invite_device().unwrap()).unwrap();
+    assert_eq!(phone.space("good", false).unwrap().drive().unwrap().get("a.txt").unwrap(), b"a");
 }

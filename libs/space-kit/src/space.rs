@@ -60,7 +60,7 @@ use crate::{
     people::{People, PeopleOp},
     service::{check_pin, Host, Inner, Service},
     uploads,
-    util::{b64, conflict, corrupt, denied, hex, key32, missing, random, read, seal, unb64, unhex, unseal, Result},
+    util::{b64, conflict, corrupt, denied, hex, key32, missing, of_the_drive, random, read, seal, unb64, unhex, unseal, Result},
     versions::of_meta,
 };
 
@@ -267,7 +267,7 @@ impl Gate {
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         let role = look(&self.svc, &self.id, &mut live)?;
         let outside = live.chain.known_outside(&*self.svc.people()?);
-        if let (Some(why), Role::Editor) = (outside, self.stamp.role) {
+        if let (Some(why), Role::Editor | Role::Uploader) = (outside, self.stamp.role) {
             return Err(waiting(&self.name, &Waits::Outside(why)));
         }
         if role == Some(self.stamp.role) && live.chain.epoch() == self.stamp.epoch && outside.is_none() {
@@ -392,9 +392,10 @@ impl Space {
     pub(crate) fn create(service: &Service, name: &str) -> Result<Space> {
         let id = SpaceId::from_bytes(random::<16>()?);
         let made = Space::create_as(service, id, name);
-        // Files that no entry names are no space. The entry may be there after an error: only a log that
-        // was read and does not name the space says that it is none.
-        if made.is_err() && service.inner.people().is_ok_and(|people| !people.spaces.contains_key(&id)) {
+        // Files that no entry names are no space. After an error of the drive the entry may be there, or
+        // come yet: the files stay. After a refusal the log, read anew, says that it is not.
+        let refused = matches!(made, Err(DriveError::Conflict { .. } | DriveError::Denied { .. }));
+        if refused && service.inner.people_now().is_ok_and(|people| !people.spaces.contains_key(&id)) {
             let _ = service.inner.host.drive.delete_folder(&format!("s/{}/", hex(id.as_bytes())));
         }
         made
@@ -438,7 +439,7 @@ impl Space {
         };
         match inner.append(&what, None) {
             // The entry is this one's when an earlier answer was lost.
-            Err(e) if !inner.people()?.spaces.contains_key(&id) => Err(e),
+            Err(e) if !inner.people_now()?.spaces.contains_key(&id) => Err(e),
             _ => Ok(space),
         }
     }
@@ -603,7 +604,7 @@ impl Space {
         let mut open = self.opened(live, role)?;
         let mut missing = None;
         if role == Role::Manager && self.with_people(live, |chain, people| chain.known_outside(people).is_some())? {
-            self.svc.withdraw_old()?;
+            self.svc.end_old_codes()?;
             if open.older.len() + 1 == open.epoch as usize {
                 self.rekey(live, &open)?;
                 open = self.opened(live, role)?;
@@ -692,12 +693,36 @@ impl Space {
         Ok(Arc::new(GuardedDrive::new(ready.files, Gate { stamp, ..Gate::of(self)? })))
     }
 
-    /// Takes the uploads that wait into the space while those who left them may still do so: before
-    /// somebody goes, or a link ends. What does not work stops nobody from going.
-    pub(crate) fn take_in_uploads(&self) {
-        if let Ok(ready) = self.ready_to_write("a viewer takes nothing in") {
-            let _ = uploads::adopt(self, &ready);
+    /// Takes the uploads that wait into the space while those who left them may still do so: before somebody
+    /// goes, or a link ends. `false` when some wait and this member cannot take them in.
+    pub(crate) fn take_in_uploads(&self) -> Result<bool> {
+        if uploads::waiting_boxes(self)?.is_empty() {
+            return Ok(true);
         }
+        match self.ready_to_write("a viewer takes nothing in") {
+            Ok(ready) => uploads::adopt_all(self, &ready).map(|()| true),
+            Err(e) if of_the_drive(&e) => Err(e),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Whether the member `id` may send files to the space, itself or through links it made.
+    pub(crate) fn takes_from(&self, id: &MemberId) -> Result<bool> {
+        let mut live = self.lock();
+        self.look(&mut live)?;
+        Ok(live.chain.role(id).is_some_and(|role| role_caps(role).can_write()))
+    }
+
+    /// [`Space::take_in_uploads`] before the member `id` may send nothing here any more.
+    fn take_in_from(&self, id: &MemberId) -> Result<()> {
+        if self.take_in_uploads()? || !self.takes_from(id)? {
+            return Ok(());
+        }
+        Err(denied(format!(
+            "files that were sent wait in the space \"{}\", and this device has no key to take them in: open the space on \
+             another device first",
+            self.name
+        )))
     }
 
     /// Whether a device or the recovery code can open the space, and whether one still can when those
@@ -1054,11 +1079,15 @@ impl Space {
     /// # Errors
     ///
     /// `NotFound` for a name that is no member of the account, `Denied` for a member that is no
-    /// manager and for the last manager.
+    /// manager and for the last manager. A role that writes less is refused as [`Space::revoke`].
     pub fn grant(&self, name: &str, role: Role) -> Result<()> {
         let id = self.svc.member_named(name)?;
         if role == Role::Uploader {
             self.check_opens_without(&id)?;
+        }
+        if matches!(role, Role::Viewer | Role::Uploader) {
+            // Its links end, and a viewer sends nothing any more.
+            self.take_in_from(&id)?;
         }
         self.sign(&ChainOp::Grant { member: hex(id.as_bytes()), role: role.word().to_string() })?;
         self.settle().map(|_| ())
@@ -1074,14 +1103,14 @@ impl Space {
     /// # Errors
     ///
     /// `NotFound` for a name that is no member or has no role here, `Denied` as [`Space::grant`], and when
-    /// nobody else has the key of the space.
+    /// nobody else has the key of the space or this device cannot take in what was sent.
     pub fn revoke(&self, name: &str) -> Result<bool> {
         let id = self.svc.member_named(name)?;
         if self.with_chain(|chain, _| Ok(chain.role(&id)))?.is_none() {
             return Err(missing(format!("a role of {name} in the space {}", self.name)));
         }
         self.check_opens_without(&id)?;
-        self.take_in_uploads();
+        self.take_in_from(&id)?;
         // The links after the role: a member that may not end the role ends no links. Until they are
         // ended they open for nobody, because their maker has no role.
         self.sign(&ChainOp::Revoke { member: hex(id.as_bytes()) })?;

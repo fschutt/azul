@@ -162,8 +162,11 @@ impl SyncClient {
         inner.service.invite_member(name.as_str()).map(|code| string(&code)).map_err(|e| of_service(&inner.service, e))
     }
 
-    /// Takes the member called `name` out of the account. What it sent is taken in, then its devices are
-    /// refused, its links and join codes end, and every space it could read gets a new key.
+    /// Takes the member called `name` out of the account: its devices are refused, its links and join codes
+    /// end, and every space it could read gets a new key.
+    ///
+    /// Before that it takes in what the member and its links have sent, and looks that somebody who stays has
+    /// the key of every space. `at_once` leaves that out: nothing comes before the removal.
     ///
     /// The answer names the spaces that wait for their new key, because this member does not manage them
     /// or has no key of them. Nobody writes there until one of their managers has opened the space. Call it
@@ -171,12 +174,12 @@ impl SyncClient {
     ///
     /// # Errors
     ///
-    /// `NotFound` for a name that never was a member, `Denied` for a member that is no owner, and when
-    /// nobody who stays has the key of some spaces: the message names them, and nothing was done.
-    /// `lose_files` says to go on all the same.
-    pub fn remove_member(&self, name: AzString, lose_files: bool) -> Result<StringVec, SyncError> {
+    /// `NotFound` for a name that never was a member, `Denied` for a member that is no owner. `Denied` too
+    /// when nobody who stays has the key of some spaces, or files wait where this member cannot take them
+    /// in: the message names the spaces, and nothing was done.
+    pub fn remove_member(&self, name: AzString, at_once: bool) -> Result<StringVec, SyncError> {
         let inner = self.parts()?;
-        inner.service.remove_member(name.as_str(), lose_files).map(strings).map_err(|e| of_service(&inner.service, e))
+        inner.service.remove_member(name.as_str(), at_once).map(strings).map_err(|e| of_service(&inner.service, e))
     }
 
     /// The devices of the account, the oldest first.
@@ -201,16 +204,21 @@ impl SyncClient {
 
     /// Takes one device out of the account, by its id (`StorageAccountDevice.id`): it is refused, the join
     /// codes it made end, and every space it could read gets a new key. Answers and refuses as
-    /// `remove_member`. An owner removes any device, a member its own.
+    /// `remove_member`. An owner removes any device, a member its own. A device that takes itself out changes
+    /// no key: a device of an owner does it when it connects, and a manager when it opens a space.
+    ///
+    /// Say `at_once` for a stolen device. Without it the links that take files and that this member made on
+    /// the device go on, as they should for a computer that is replaced. Whoever has a stolen one could have
+    /// made some, and would go on sending files through them.
     ///
     /// # Errors
     ///
     /// `NotFound` for an id that is no device, `Denied` for a device this member may not remove and for the
     /// only device of a member, who could not come back.
-    pub fn remove_device(&self, id: AzString, lose_files: bool) -> Result<StringVec, SyncError> {
+    pub fn remove_device(&self, id: AzString, at_once: bool) -> Result<StringVec, SyncError> {
         let inner = self.parts()?;
         limits::text("the id of the device", id.as_str(), limits::PATH_BYTES_MAX)?;
-        inner.service.remove_device(id.as_str(), lose_files).map(strings).map_err(|e| of_service(&inner.service, e))
+        inner.service.remove_device(id.as_str(), at_once).map(strings).map_err(|e| of_service(&inner.service, e))
     }
 
     /// The join codes that nobody has used and that can still be used.
@@ -360,12 +368,14 @@ impl SyncClient {
     }
 }
 
-/// Whether `path` is on another computer: Windows signs in there as soon as somebody asks for it.
-fn is_remote(path: &Path) -> bool {
+/// Whether `path` is a folder of this computer. Windows signs in at another one as soon as somebody asks for a
+/// path there, and has many ways to write one, so only the known ways to name a folder here are taken.
+fn is_here(path: &Path) -> bool {
     let text = path.to_string_lossy().replace('/', "\\");
     match text.strip_prefix(r"\\?\") {
-        Some(rest) => rest.get(..4).is_some_and(|head| head.eq_ignore_ascii_case(r"UNC\")),
-        None => text.starts_with(r"\\"),
+        // `C:\files` in its long form. The other names behind this prefix lead anywhere.
+        Some(rest) => rest.starts_with(|c: char| c.is_ascii_alphabetic()) && rest.get(1..3) == Some(r":\"),
+        None => !text.starts_with(r"\\") && !text.starts_with(r"\?"),
     }
 }
 
@@ -376,7 +386,7 @@ fn desk_of(url: &AzString, own: Option<&Path>) -> Result<LinkDesk, SyncError> {
     let address = url.as_str().trim().split('#').next().unwrap_or_default();
     let base = address.rsplit_once("/l/").map_or("", |(base, _)| base);
     match folder_of(base) {
-        Some(root) if is_remote(&root) && own.is_none_or(|own| own != root) => Err(SyncError::new(
+        Some(root) if !is_here(&root) && own.is_none_or(|own| own != root) => Err(SyncError::new(
             SyncErrorKind::Denied,
             "this link is in a folder of another computer: connect to that folder first and open the link as a member",
         )),

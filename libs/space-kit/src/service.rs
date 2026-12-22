@@ -369,10 +369,11 @@ impl Service {
         Ok(service)
     }
 
-    /// Goes over the spaces when somebody went and an owner has not done so since: the program stopped in
-    /// between, or a member took its own device out. What fails keeps nobody from connecting: a space says
-    /// it again when it is opened.
+    /// Ends the join codes that are too old. And when somebody went and an owner has not gone over the
+    /// spaces since (the program stopped in between, or a member took its own device out), an owner does.
+    /// What fails keeps nobody from connecting: a space says it again when it is opened.
     fn go_on(&self) {
+        let _ = self.inner.end_old_codes();
         let due = || -> Result<bool> {
             // A device that is out, or locked out, has nothing to do here.
             let Ok(people) = self.inner.people() else { return Ok(false) };
@@ -591,6 +592,7 @@ impl Service {
     ///
     /// What the drive says.
     pub fn invitations(&self) -> Result<Vec<Invitation>> {
+        let _ = self.inner.end_old_codes();
         let people = self.inner.people()?;
         let now = now();
         people
@@ -655,18 +657,23 @@ impl Service {
     /// In those nobody writes until one of their managers has opened the space. An owner that finds a
     /// space without any manager left becomes its manager.
     ///
-    /// Uploads that wait are taken into the spaces first. Called again for a member that is out already, it
-    /// goes on where it stopped.
+    /// First it looks that nobody who stays loses anything: uploads that wait are taken into the spaces, and
+    /// it refuses, and does nothing, when nobody else could open some spaces any more, or when files wait
+    /// where this member cannot take them in. `at_once` does not look: the first thing that happens is that
+    /// the member is out.
+    ///
+    /// Called again for a member that is out already, it goes on where it stopped.
     ///
     /// # Errors
     ///
     /// `NotFound` for a name that never was a member, `Denied` for a device whose member is no owner, and
-    /// when nobody else could open some spaces any more: it names them, and does nothing. `lose` says to go
-    /// on all the same. After any other error the member is out, and some spaces may be left: call it again.
-    pub fn remove_member(&self, name: &str, lose: bool) -> Result<Vec<String>> {
+    /// for the refusal above: it names the spaces. After any other error call it again.
+    pub fn remove_member(&self, name: &str, at_once: bool) -> Result<Vec<String>> {
         match self.inner.member_named(name) {
             Ok(id) => {
-                self.before_leaving(|_, member| *member == id, lose)?;
+                if !at_once {
+                    self.before_leaving(&id, |_, member| *member == id)?;
+                }
                 self.inner.append(&PeopleOp::RemoveMember { member: hex(id.as_bytes()) }, None)?;
             }
             Err(DriveError::NotFound { .. }) if self.inner.was_member(name)? => {}
@@ -677,22 +684,32 @@ impl Service {
 
     /// Takes one device out of the account, by its id, ends the join codes it made, and gives every space
     /// it could read a new key. Answers and refuses as [`Service::remove_member`], and goes on as it does.
-    /// The links this member made on it go on, signed by the device that asks.
+    ///
+    /// For a device that is replaced: the links that take files and that this member made on it go on,
+    /// signed by the device that asks. With `at_once`, for one that is stolen, they take no more files:
+    /// whoever has the device could have made some for itself.
     ///
     /// # Errors
     ///
     /// `NotFound` for an id that is no device, `Denied` when this device may not remove it, and for the
     /// only device of a member: it could not come back.
-    pub fn remove_device(&self, device: &str, lose: bool) -> Result<Vec<String>> {
+    pub fn remove_device(&self, device: &str, at_once: bool) -> Result<Vec<String>> {
         let id = DeviceId::from_bytes(id16("a device id", device).map_err(|_| invalid("a device id has 32 hex digits"))?);
-        if self.inner.people()?.is_removed(&id) {
-            return self.settle();
-        }
-        let spaces = self.before_leaving(|leaves, _| *leaves == id, lose)?;
+        let member = {
+            let people = self.inner.people()?;
+            if people.is_removed(&id) {
+                drop(people);
+                return self.settle();
+            }
+            people.devices.get(&id).ok_or_else(|| missing("the device"))?.member
+        };
         let own = id == self.inner.device_id();
-        let mut links = Vec::new();
-        for space in spaces.iter().filter(|_| !own) {
-            links.push(crate::links::links_made_on(space, &id)?);
+        let (mut spaces, mut links) = (Vec::new(), Vec::new());
+        if !at_once {
+            spaces = self.before_leaving(&member, |leaves, _| *leaves == id)?;
+            for space in spaces.iter().filter(|_| !own) {
+                links.push(crate::links::links_made_on(space, &id)?);
+            }
         }
         self.inner.append(&PeopleOp::RemoveDevice { device: device.to_string() }, None)?;
         if own {
@@ -706,36 +723,49 @@ impl Service {
         self.settle().and_then(|waiting| first.map(|()| waiting))
     }
 
-    /// What has to happen while those that `leaves` names are still here: nobody else may be left
-    /// without the key of a space, unless `lose` says so, and the uploads that wait are taken in. Answers
-    /// the spaces this member has a role in. A damaged space keeps nobody in the account.
-    fn before_leaving(&self, leaves: impl Fn(&DeviceId, &MemberId) -> bool, lose: bool) -> Result<Vec<Space>> {
-        let (mut spaces, mut closed) = (Vec::new(), Vec::new());
+    /// What has to happen while a member, or the device of it that `leaves` names, is still here: nobody
+    /// else may be left without the key of a space, and the uploads that wait are taken in. Answers the
+    /// spaces this member has a role in. A damaged space keeps nobody in the account.
+    fn before_leaving(&self, member: &MemberId, leaves: impl Fn(&DeviceId, &MemberId) -> bool) -> Result<Vec<Space>> {
+        let (mut all, mut closed, mut stuck) = (Vec::new(), Vec::new(), Vec::new());
         for id in self.space_ids()? {
-            let space = match Space::open_any(self, id) {
-                Ok(space) => space,
+            match Space::open_any(self, id).and_then(|space| Ok((space.opens(&leaves)?, space))) {
+                Ok((opens, space)) => {
+                    if opens == (true, false) {
+                        closed.push(space.name().to_string());
+                    }
+                    all.push(space);
+                }
                 Err(e) if of_the_drive(&e) => return Err(e),
-                Err(_) => continue,
-            };
-            if space.opens(&leaves)? == (true, false) {
-                closed.push(space.name().to_string());
-            }
-            if space.role().is_ok() {
-                spaces.push(space);
+                Err(_) => {}
             }
         }
-        if !closed.is_empty() && !lose {
-            closed.sort();
-            return Err(denied(format!(
-                "nobody else has the key of these spaces yet: {}. Open them on a device that stays, or make a recovery code \
-                 first",
-                closed.join(", ")
-            )));
+        if closed.is_empty() {
+            for space in &all {
+                if !space.take_in_uploads()? && space.takes_from(member)? {
+                    stuck.push(space.name().to_string());
+                }
+            }
         }
-        for space in &spaces {
-            space.take_in_uploads();
+        let refuse = |mut names: Vec<String>, why: &str| {
+            names.sort();
+            Err(denied(format!("nothing was done, because {why}: {}", names.join(", "))))
+        };
+        if !closed.is_empty() {
+            return refuse(
+                closed,
+                "nobody else has the key of some spaces yet. Open them on a device that stays, or make a recovery code on one \
+                 that has the key. They are",
+            );
         }
-        Ok(spaces)
+        if !stuck.is_empty() {
+            return refuse(
+                stuck,
+                "files that were sent wait in some spaces, and this member cannot take them in. Somebody who writes there does \
+                 it by opening the space. They are",
+            );
+        }
+        Ok(all.into_iter().filter(|space| space.role().is_ok()).collect())
     }
 
     /// Goes over every space after somebody went: a key that is known outside is replaced, and the chain of
@@ -743,7 +773,7 @@ impl Service {
     /// error is the answer. Otherwise the names of the spaces that wait for one of their managers.
     fn settle(&self) -> Result<Vec<String>> {
         let entries = self.inner.people()?.next;
-        let mut first = self.inner.withdraw_old().and_then(|()| self.inner.clear_packages());
+        let mut first = self.inner.end_old_codes().and_then(|()| self.inner.clear_packages());
         let mut waiting = Vec::new();
         for id in self.space_ids()? {
             match Space::open_any(self, id).and_then(|space| Ok((space.settle()?, space.name().to_string()))) {
@@ -752,8 +782,11 @@ impl Service {
                 Err(e) => first = first.and(Err(e)),
             }
         }
+        // A space that is damaged is so the next time, too: only what the drive failed at is done again.
+        if !first.as_ref().is_err_and(of_the_drive) {
+            change_seen(&self.inner.host, |seen| seen.passed = seen.passed.max(entries))?;
+        }
         first?;
-        change_seen(&self.inner.host, |seen| seen.passed = seen.passed.max(entries))?;
         waiting.sort();
         Ok(waiting)
     }
@@ -816,9 +849,10 @@ impl Service {
     /// Refuses every device but this one until the recovery code cancels it, ends every open join code,
     /// and gives every space this member manages a new key that only this device and the recovery code open.
     ///
-    /// Answers the names of the spaces it does not manage: those keep the key they have, and nobody writes
-    /// in them until one of their managers opened them after the lockdown. Called again on the same
-    /// device, it goes on where it stopped.
+    /// Answers the names of the spaces it does not manage: nobody writes in them during the lockdown.
+    /// Afterwards the devices that may act again go on there under the key they have; one that was taken out
+    /// meanwhile costs them a new key, as always. Called again on the same device, it goes on where it
+    /// stopped.
     ///
     /// # Errors
     ///
@@ -974,6 +1008,12 @@ impl Inner {
         self.people.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// [`Inner::people`], read from the drive now, however short ago that was.
+    pub(crate) fn people_now(&self) -> Result<MutexGuard<'_, People>> {
+        *self.checked.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.people()
+    }
+
     /// The people log as it is now. An error when this device may not act.
     pub(crate) fn people(&self) -> Result<MutexGuard<'_, People>> {
         let mut people = self.lock();
@@ -1056,8 +1096,11 @@ impl Inner {
 
     /// Ends the join codes that are too old, for good: until an entry says so, a clock that is set back
     /// could still join with one.
-    pub(crate) fn withdraw_old(&self) -> Result<()> {
+    pub(crate) fn end_old_codes(&self) -> Result<()> {
         let old = self.people()?.too_old();
+        if old.is_empty() {
+            return Ok(());
+        }
         for id in old {
             match self.append(&PeopleOp::Withdraw { invite: hex(id.as_bytes()) }, None) {
                 // Another device did it, or somebody joined in time.
@@ -1065,7 +1108,7 @@ impl Inner {
                 Err(e) => return Err(e),
             }
         }
-        Ok(())
+        self.clear_packages()
     }
 
     /// Deletes the packages of the join codes that are over.

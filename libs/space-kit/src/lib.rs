@@ -33,8 +33,9 @@
 //!   a key it knows. Its own signature counts for nothing once the removal has gone over the spaces. In
 //!   the moment before, a removed device could still add an entry to a chain where it had a say; when the
 //!   program stopped there, until an owner connects again or a manager opens the space. The audit shows it.
-//! - The links a removed member made end. Those made on a removed device go on when the member itself took
-//!   the device out; else they are read on and take no more files. The join codes made on it are over. A
+//! - The links a removed member made end. Those made on a removed device are read on. They take files only
+//!   when the same member replaced the device by another one, and did not say that it is stolen
+//!   (`at_once` in [`Service::remove_device`]). The join codes made on it are over. A
 //!   device that joined with such a code before is a device like any other: look at the list
 //!   ([`Service::devices`]) and remove it, too.
 //!
@@ -49,7 +50,8 @@
 //!
 //! **Whoever has a join code** that nobody used has the keys that were in it, when it was for a further
 //! device ([`Service::invite_device`]). So such a code counts as a device: when it is taken back, too old,
-//! or its maker is gone, the spaces get new keys.
+//! or its maker is gone, the spaces get new keys. A code lasts seven days. The device that joins says itself
+//! what day it is, so a code ends for good when any device of the account connects after its last day.
 //!
 //! **Whoever has a recovery code** opens every space, and cancels a lockdown. When a code is replaced
 //! the spaces get new keys, which the old one does not open.

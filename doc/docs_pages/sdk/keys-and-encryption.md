@@ -52,9 +52,9 @@ AzResultStringVecSyncError_delete(&c);
 ```
 SyncClient.create_recovery_code() -> string or SyncError
 SyncClient.confirm_recovery_code(code: string, old_code: string?) -> strings or SyncError
-SyncClient.remove_member(name: string, lose_files: bool) -> strings or SyncError
+SyncClient.remove_member(name: string, at_once: bool) -> strings or SyncError
 SyncClient.devices() -> list StorageAccountDevice or SyncError
-SyncClient.remove_device(id: string, lose_files: bool) -> strings or SyncError
+SyncClient.remove_device(id: string, at_once: bool) -> strings or SyncError
 SyncClient.lockdown() -> strings or SyncError
 SyncClient.lockdown_cancel(recovery_code: string) -> strings or SyncError
 SyncClient.info() -> StorageAccountInfo or SyncError

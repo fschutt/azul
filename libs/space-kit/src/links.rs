@@ -64,7 +64,7 @@ use crate::{
     people::People,
     service::{Inner, Service},
     space::{Ready, Role, Space},
-    uploads::{leave, link_proof, Sender},
+    uploads::{leave, link_proof, waiting_boxes, Sender},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, key32, missing, now, of_the_drive, random, read, seal, unb64, unhex, unseal, update, Result},
 };
 
@@ -83,6 +83,8 @@ const EVENTS_MAX: usize = 1_000;
 const VISIT_SECS: u64 = 15 * 60;
 /// The most visits under way that a link remembers: more would make its record too long to read.
 const VISITS_MAX: usize = 10_000;
+/// The most waiting uploads that are noted when a link ends.
+const ARRIVED_MAX: usize = 10_000;
 /// How old a signed caller may be.
 const CALLER_SECS: u64 = 5 * 60;
 /// The longest title and message, in bytes.
@@ -271,6 +273,9 @@ struct Marks {
     first_open: Option<u64>,
     last_open: Option<u64>,
     revoked: Option<u64>,
+    /// The uploads that waited when the link ended and that whoever ended it could not take in. They
+    /// were sent in time.
+    arrived: Vec<String>,
     visits: BTreeMap<String, u64>,
     opens: Vec<Event>,
 }
@@ -1095,11 +1100,17 @@ impl Space {
             write: matches!(role, Role::Manager | Role::Editor),
             manage: role == Role::Manager,
         };
+        let mut arrived = Vec::new();
         if doc.made.write {
-            // Its visitors were told that these had arrived.
-            self.take_in_uploads();
+            // Its visitors were told that these had arrived. What cannot be taken in now is noted with the end.
+            if !self.take_in_uploads()? {
+                arrived = waiting_boxes(self)?;
+            }
+            if arrived.len() > ARRIVED_MAX {
+                return Err(denied("too many files wait in the space: open it on a device that has its key first"));
+            }
         }
-        end(self, &id, &actor)
+        end(self, &id, &actor, &arrived)
     }
 
     /// Lets the member called `name` open the link `id`, which it asked for.
@@ -1173,7 +1184,8 @@ fn links_of(space: &Space) -> Result<Vec<(PublicLinkId, Doc)>> {
     Ok(out)
 }
 
-fn end(space: &Space, id: &PublicLinkId, actor: &Actor) -> Result<()> {
+/// Ends a link. `arrived` are the uploads that wait and are still taken.
+fn end(space: &Space, id: &PublicLinkId, actor: &Actor, arrived: &[String]) -> Result<()> {
     let at = at_of(id);
     let share = update(space.svc.host.drive.as_ref(), &at, LINK_LIMIT, |bytes| {
         let mut doc = parse_doc(id, bytes)?;
@@ -1181,6 +1193,7 @@ fn end(space: &Space, id: &PublicLinkId, actor: &Actor) -> Result<()> {
         revoke(&mut record, actor, stamp(now().max(doc.made.created))).map_err(|e| denied(e.to_string()))?;
         doc.keep(&record);
         doc.marks.visits.clear();
+        doc.marks.arrived = arrived.to_vec();
         Ok((to_bytes(&doc)?, doc.made.share.clone()))
     })?;
     match ShareId::from_hex(&share) {
@@ -1198,7 +1211,7 @@ pub(crate) fn end_links_of(space: &Space, member: &MemberId) -> Result<()> {
         if doc.made.by != by || doc.marks.revoked.is_some() || doc.maker(&*space.svc.people()?).is_err() {
             continue;
         }
-        match end(space, &id, &actor) {
+        match end(space, &id, &actor, &[]) {
             Err(e) if of_the_drive(&e) => return Err(e),
             _ => {}
         }
@@ -1241,14 +1254,23 @@ pub(crate) fn take_over_links(space: &Space, links: &[(PublicLinkId, [u8; 32])])
 /// The key that proves an upload through the link `id`, and where the file `name` of a visitor goes,
 /// when the link lives and takes files. The device that made the link may act now: one that was removed
 /// could make a link for any path it knew the key of.
-pub(crate) fn upload_target(space: &Space, ready: &Ready, id: &str, name: &str) -> Result<(Zeroizing<[u8; 32]>, String)> {
+///
+/// `at` is where the upload lies: one that was there before the link ended is still taken.
+pub(crate) fn upload_target(
+    space: &Space,
+    ready: &Ready,
+    id: &str,
+    at: &str,
+    name: &str,
+) -> Result<(Zeroizing<[u8; 32]>, String)> {
     let id = parse_id(id)?;
     let doc = LinkDesk::new(Arc::clone(&space.svc.host.drive)).doc(&id)?;
     let maker_acts = space.with_chain(|chain, people| {
         let device = doc.vouched(people, chain)?;
         Ok(people.is_active(&device, people.next))
     })?;
-    if !maker_acts || !doc.made.write || doc.marks.revoked.is_some() {
+    let in_time = doc.marks.revoked.is_none() || doc.marks.arrived.iter().any(|there| there == at);
+    if !maker_acts || !doc.made.write || !in_time {
         return Err(denied("this link takes no files"));
     }
     let note = open_note(ready, &id, &doc)?;

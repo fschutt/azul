@@ -7,8 +7,8 @@
 //!
 //! - A member signs what it uploads. A box is taken only while that member has a role that writes.
 //! - A visitor proves the link with a MAC under a key that only the link opens. A box is taken only
-//!   while the link lives, only under the path of the link, and only when a device that may act now
-//!   signed the link and its member writes here.
+//!   while the link lives, or when it was there before the link ended; only under the path of the link;
+//!   and only when a device that may act now signed the link and its member writes here.
 //! - An uploader never replaces a file: a taken name gets a number. A visitor of a link that takes
 //!   files makes a new version, and the version before it stays in the history.
 //! - A box that is not taken stays where it is.
@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     keys::{id16, PublicKeys, SecretKeys},
-    space::{uploads_keys, waiting, Bucket, Files, Ready, Space, Waits},
+    space::{uploads_keys, waiting, Bucket, Files, Gate, Ready, Space, Waits},
     util::{b64, conflict, corrupt, create, denied, hex, invalid, now, of_the_drive, random, unb64, unhex, Result},
 };
 
@@ -35,7 +35,9 @@ pub const UPLOAD_MAX: usize = 255 << 20;
 const BOX_LIMIT: Limit = Limit::new("an uploaded file", 257 << 20);
 /// The largest description in front of the bytes.
 const NOTE_MAX: usize = 64 * 1024;
-/// The most boxes one call takes in.
+/// The folder of the boxes.
+pub(crate) const BOXES: &str = "d/";
+/// The most boxes one look takes in.
 const ADOPT_MAX: usize = 1_000;
 /// How many numbers a taken name tries.
 const NAMES_MAX: usize = 1_000;
@@ -151,7 +153,7 @@ fn open(space: &Space, ready: &Ready, name: &str, sealed: &[u8]) -> Result<Opene
 }
 
 /// Where the file goes and whether it may replace one, when its sender may add it.
-fn target(space: &Space, ready: &Ready, opened: &Opened) -> Result<(String, bool)> {
+fn target(space: &Space, ready: &Ready, at: &str, opened: &Opened) -> Result<(String, bool)> {
     match &opened.note.from {
         Sender::Member { device } => {
             let device = DeviceId::from_bytes(id16("an upload", device)?);
@@ -167,7 +169,7 @@ fn target(space: &Space, ready: &Ready, opened: &Opened) -> Result<(String, bool
             })
         }
         Sender::Link { id } => {
-            let (key, path) = crate::links::upload_target(space, ready, id, &opened.note.path)?;
+            let (key, path) = crate::links::upload_target(space, ready, id, at, &opened.note.path)?;
             if ct_eq(&blake3_keyed(&key, &opened.raw), &opened.proof) {
                 Ok((path, true))
             } else {
@@ -228,15 +230,26 @@ fn put(files: &Files, opened: &Opened, path: &str, replace: bool) -> Result<()> 
 /// not read again until the log of the people or of the space changes: whoever leaves such boxes costs one
 /// read each.
 pub(crate) fn adopt(space: &Space, ready: &Ready) -> Result<()> {
-    let boxes = list_all(space.bucket.as_ref(), "d/")?;
-    if boxes.is_empty() {
-        return Ok(());
-    }
-    for object in boxes.into_iter().filter(|o| !space.is_left(&o.key)).take(ADOPT_MAX) {
-        match adopt_one(space, ready, &object.key) {
+    adopt_these(space, ready, waiting_boxes(space)?.into_iter().take(ADOPT_MAX))
+}
+
+/// [`adopt`] for all of them, before somebody who left some goes.
+pub(crate) fn adopt_all(space: &Space, ready: &Ready) -> Result<()> {
+    adopt_these(space, ready, waiting_boxes(space)?.into_iter())
+}
+
+/// The uploads nobody has looked at, or that nobody could take in then.
+pub(crate) fn waiting_boxes(space: &Space) -> Result<Vec<String>> {
+    let boxes = list_all(space.bucket.as_ref(), BOXES)?;
+    Ok(boxes.into_iter().map(|o| o.key).filter(|key| !space.is_left(key)).collect())
+}
+
+fn adopt_these(space: &Space, ready: &Ready, boxes: impl Iterator<Item = String>) -> Result<()> {
+    for key in boxes {
+        match adopt_one(space, ready, &key) {
             Ok(()) => {}
             Err(e) if of_the_drive(&e) => return Err(e),
-            Err(_) => space.leave(object.key),
+            Err(_) => space.leave(key),
         }
     }
     Ok(())
@@ -254,7 +267,7 @@ fn adopt_one(space: &Space, ready: &Ready, key: &str) -> Result<()> {
         Err(e) => return Err(e),
     };
     let opened = open(space, ready, name, &sealed)?;
-    let (path, replace) = target(space, ready, &opened)?;
+    let (path, replace) = target(space, ready, key, &opened)?;
     put(&ready.files, &opened, &path, replace)?;
     match space.bucket.delete(key) {
         Ok(()) | Err(DriveError::NotFound { .. }) => Ok(()),
@@ -274,6 +287,7 @@ pub(crate) struct UploadDrive {
     epoch: u32,
     to: PublicKeys,
     keys: Arc<crate::service::Inner>,
+    gate: Gate,
 }
 
 impl UploadDrive {
@@ -285,7 +299,8 @@ impl UploadDrive {
             }
             chain.uploads_key().ok_or_else(|| corrupt("the space", "it has no uploads key"))
         })?;
-        Ok(UploadDrive { bucket: Arc::clone(&space.bucket), space: space.id, epoch, to, keys: Arc::clone(&space.svc) })
+        let (bucket, keys, gate) = (Arc::clone(&space.bucket), Arc::clone(&space.svc), Gate::of(space)?);
+        Ok(UploadDrive { bucket, space: space.id, epoch, to, keys, gate })
     }
 
     fn keys(&self) -> &SecretKeys {
@@ -319,6 +334,8 @@ impl Drive for UploadDrive {
     }
 
     fn put(&self, key: &str, bytes: &[u8]) -> Result<()> {
+        // Somebody who is gone would open what is sealed to the old key.
+        self.gate.ask()?;
         let from = Sender::Member { device: hex(self.keys().id.as_bytes()) };
         leave(self.bucket.as_ref(), &self.space, (self.epoch, &self.to), key, bytes, from, |raw| {
             self.keys().sign(UPLOAD_DOMAIN, raw)
@@ -347,4 +364,4 @@ impl Drive for UploadDrive {
 
 #[cfg(test)]
 #[path = "uploads_test.rs"]
-mod uploads_test;
+pub(crate) mod uploads_test;

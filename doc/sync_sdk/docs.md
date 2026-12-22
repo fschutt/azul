@@ -71,8 +71,8 @@ A space is a named encrypted store with its own keys. One account can hold multi
 - `invite_member(name)`: Generate a join code for a new member of the account. The member sees a space once it has a role there.
 - `SyncClient.join(service, join_code)`: Enroll a new device using a join code.
 - `invitations()`: List the join codes nobody has used yet. `withdraw_invitation(id)` takes one back.
-- `remove_member(name, lose_files)`: Remove a member and its devices from the account, with new keys for every space it could read. Returns the names of the spaces that get their new key from another manager, the next time one opens them. If nobody else has the key of a space, the call fails and names the space; `lose_files` removes the member all the same.
-- `devices()`: List the devices of the account. `remove_device(id, lose_files)` takes a lost one out the same way. The only device of a member stays.
+- `remove_member(name, at_once)`: Remove a member and its devices from the account, with new keys for every space it could read. Returns the names of the spaces that get their new key from another manager, the next time one opens them. If files would be lost, the call fails and names the spaces; `at_once` skips that check.
+- `devices()`: List the devices of the account. `remove_device(id, at_once)` takes one out the same way; pass `at_once` for a stolen one. The only device of a member stays.
 - `create_recovery_code()`: Return a new recovery code, shown once. It counts after `confirm_recovery_code(code, old_code)`, with the code as the user typed it. Replacing a code takes the old one.
 - `lockdown()`: Refuse all other devices until lifted via `lockdown_cancel(recovery_code)`. The account needs a recovery code first. Returns the names of the spaces that wait for one of their managers.
 - `info()`: Return account metadata including `locked_down` status.

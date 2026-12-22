@@ -120,7 +120,10 @@ impl Space {
         if self.role()? != Role::Manager {
             return Err(denied("only a manager reads the audit"));
         }
-        let mut out: Vec<(u64, String, String)> = self.with_chain(|chain, people| {
+        // The time of an entry is what its signer says. The order is that of the chain: an entry that claims to
+        // be of last year stands where it was written.
+        let (now, mut last) = (now(), 0);
+        let mut out: Vec<(u64, u64, String, String)> = self.with_chain(|chain, people| {
             let name = |text: &str| -> Result<String> {
                 self.svc.name_of(people, &azlin_seams::MemberId::from_bytes(id16("the audit", text)?))
             };
@@ -137,21 +140,22 @@ impl Space {
                         ChainOp::Rekey { epoch, .. } => format!("changed the key (key {epoch})"),
                         ChainOp::Sealed { .. } | ChainOp::Seen => String::new(),
                     };
-                    Ok((done.at, self.svc.name_of(people, &done.by)?, text))
+                    last = done.at.min(now).max(last);
+                    Ok((last, done.at, self.svc.name_of(people, &done.by)?, text))
                 })
                 .collect::<Result<_>>()
         })?;
         for link in self.links()? {
-            out.push((link.created, link.by.clone(), format!("made the link {}", link.id)));
+            out.push((link.created, link.created, link.by.clone(), format!("made the link {}", link.id)));
             for open in link.opens {
-                out.push((open.at, open.who.unwrap_or_default(), format!("opened the link {}", link.id)));
+                out.push((open.at, open.at, open.who.unwrap_or_default(), format!("opened the link {}", link.id)));
             }
         }
-        out.sort_by_key(|(at, ..)| *at);
+        out.sort_by_key(|(place, ..)| *place);
         Ok(out
             .into_iter()
             .zip(1u64..)
-            .map(|((at, by, text), number)| Line { number, at, by, text })
+            .map(|((_, at, by, text), number)| Line { number, at, by, text })
             .collect())
     }
 }
@@ -307,10 +311,16 @@ impl Log<'_> {
     /// a line that names an epoch the space does not have yet is none.
     fn reached(&self, number: u64, newest: u32) -> Result<u32> {
         let (from, mut reached) = self.space.log_known(&self.folder).filter(|known| known.0 <= number).unwrap_or((0, 0));
-        for n in (from + 1..=number).rev().take(LOOK_BACK_MAX) {
+        let mut looked = 0;
+        for n in (from + 1..=number).rev() {
             if reached >= newest {
                 break;
             }
+            if looked == LOOK_BACK_MAX {
+                // Not all of them: nothing to remember.
+                return Ok(reached);
+            }
+            looked += 1;
             match self.load(n) {
                 Ok(Some((_, _, body))) if body.epoch <= newest => reached = reached.max(body.epoch),
                 Ok(_) | Err(azul_storage::DriveError::Corrupt { .. }) => {}

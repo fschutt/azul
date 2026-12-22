@@ -85,10 +85,11 @@ fn an_uploader_adds_files_and_reads_none() {
     space.drive().unwrap();
     assert_eq!(azul_storage::ops::list_all(space.bucket.as_ref(), "d/").unwrap().len(), waiting);
 
-    // Out: what she sent before is in the space, and what her program sends past the end is not.
+    // Out: what she sent before is in the space, and what a program of hers sends past the end is not.
     drive.put("in/last.pdf", b"last").unwrap();
     assert!(!space.revoke("anna").unwrap(), "nothing waits");
-    drive.put("in/late.pdf", b"late").unwrap();
+    denied(drive.put("in/late.pdf", b"late"));
+    crate::uploads::uploads_test::leave_as(&space, &anna, "in/late.pdf", b"late");
     let there = names(space.drive().unwrap().as_ref());
     assert!(there.contains(&"in/last.pdf".to_string()) && !there.contains(&"in/late.pdf".to_string()), "{there:?}");
     denied(hers.drive().map(|_| ()));

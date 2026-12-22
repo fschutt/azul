@@ -35,6 +35,9 @@ Rust, Zig, Crystal and Swift are not built here: their toolchains are not on the
 the Rust programs need the `azul` crate of the same tree. Python runs with --pyext, the folder of the
 Python extension (a build of its own); without it the programs are parsed.
 
+The check `bucket` runs the C program of the guide own-server.md, which opens an S3 bucket, against the S3
+server of AzDrive's tests on this machine.
+
 A language whose tool is missing is reported as skipped, never as passed; `--require` turns a skip
 into a failure. The exit code is 1 if any language fails.
 """
@@ -439,6 +442,60 @@ def check_c(ctx):
     return done
 
 
+# The guide whose program for a bucket runs against the local S3 server of AzDrive's tests.
+BUCKET_GUIDE = os.path.join(HERE, "..", "docs_pages", "sdk", "own-server.md")
+S3_SERVER = os.path.join(HERE, "..", "..", "apps", "drive", "scripts")
+
+
+def check_bucket(ctx):
+    """Builds the program of the guide that opens an S3 bucket, and runs it against a server on this machine.
+
+    The server checks the signature of every request. What the guide writes for the address, the region and the key
+    becomes that of the server, and the bucket goes into the path: the server has one host name."""
+    blocks = re.findall(r"```c\n(.*?)```", read(BUCKET_GUIDE), re.S)
+    program = next((b for b in blocks if "AzStorageDrive_s3(" in b), None)
+    if program is None:
+        raise Failed("the guide own-server.md has no program for a bucket")
+    sys.path.insert(0, S3_SERVER)
+    import s3_server  # noqa: PLC0415
+    base = os.path.join(ctx.work, "run", "bucket")
+    export = os.path.join(base, "report.csv")
+    write(export, "a,b\n1,2\n")
+    os.makedirs(os.path.join(base, "s3"), exist_ok=True)
+    server = s3_server.start(os.path.join(base, "s3"), buckets=["app-files"])
+    try:
+        for page, local in (
+            ("https://s3.eu-central-1.amazonaws.com", server.url),
+            ("eu-central-1", s3_server.DEFAULT_REGION),
+            ("your-key-id", s3_server.DEFAULT_ACCESS_KEY),
+            ("your-secret-key", s3_server.DEFAULT_SECRET_KEY),
+            ("/var/exports/report.csv", export),
+            ("AzStorageDrive_s3(config)", "AzStorageDrive_s3(AzStorageS3Config_withPathStyle(config, true))"),
+        ):
+            if page not in program:
+                raise Failed(f"the program for a bucket does not say {page!r} any more")
+            program = program.replace(page, local)
+        source, exe = os.path.join(base, "bucket.c"), os.path.join(base, "bucket")
+        write(source, '#include "azul.h"\n#include <inttypes.h>\n#include <stdio.h>\nint main(void) {\n'
+              + program + "return 0;\n}\n")
+        cmd = [c_compiler(), "-std=c11", "-Wno-unused-function", "-I", ctx.codegen, source]
+        cmd += ["-o", exe, "-L", ctx.lib, "-lazul", "-lpthread", "-lm", "-ldl", "-Wl,-rpath," + ctx.lib] if ctx.lib \
+            else ["-fsyntax-only"]
+        p = run(cmd)
+        if p.returncode != 0:
+            raise Failed("the program for a bucket does not compile:\n" + tail(p.stderr, 12))
+        if not ctx.lib:
+            return "the program of the guide compiles"
+        p = run([exe], env=lib_env(ctx))
+        stored = os.path.join(base, "s3", "app-files", "exports", "report.csv")
+        if p.returncode != 0 or "stored 8 bytes" not in p.stdout or not os.path.isfile(stored) or read(stored) != read(export):
+            raise Failed(f"the program for a bucket stored nothing (exit {p.returncode}):\n{tail(p.stdout + p.stderr, 12)}\n"
+                         f"the server heard: {server.requests()[-4:]}")
+        return "the program of the guide links and runs against libazul and a local S3 server"
+    finally:
+        server.stop()
+
+
 def std_flag(cxx, number):
     """The flag of a C++ standard: a compiler older than the standard knows only its draft name."""
     probe = subprocess.run([cxx, "-x", "c++", "-fsyntax-only", f"-std=c++{number}", "-"],
@@ -758,6 +815,7 @@ CHECKS = {
     "ruby": check_ruby,
     "lua": check_lua,
     "c": check_c,
+    "bucket": check_bucket,
     "cpp": check_cpp,
     "go": check_go,
     "csharp": check_csharp,

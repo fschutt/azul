@@ -58,7 +58,7 @@ SyncClient.invite() -> string or SyncError
 SyncClient.invite_member(name: string) -> string or SyncError
 SyncClient.invitations() -> list StorageInvitation or SyncError
 SyncClient.withdraw_invitation(id: string) -> strings or SyncError
-SyncClient.remove_member(name: string, lose_files: bool) -> strings or SyncError
+SyncClient.remove_member(name: string, at_once: bool) -> strings or SyncError
 SyncClient.create_space(name: string) -> StorageSpace or SyncError
 SyncClient.open_space(name: string) -> StorageSpace or SyncError
 SyncClient.list_spaces() -> strings or SyncError

@@ -12,6 +12,8 @@ use azul_storage::{
     lock::{HeldLock, LockDir},
 };
 
+use crate::net::{HostTransport, HttpSender};
+
 /// A server without a keyring names a file for the keys of its device here. Whoever runs the program
 /// chooses it: the keys are in the file as they are, and only this user reads it.
 const KEY_FILE_VAR: &str = "AZLIN_KEY_FILE";
@@ -58,7 +60,7 @@ impl Seams {
 
     /// Seams for a host that has no choice of its own: the sync state goes to `sync` in the data
     /// root the Azlin apps share (`AZLIN_DATA`, else `Azlin` in `os_data_dir`, else in the working
-    /// folder). No network: the host adds its transports with `with_transports`.
+    /// folder). No network: the host adds its HTTP client with `with_http`.
     #[must_use]
     pub fn host(os_data_dir: Option<PathBuf>) -> Seams {
         let var = std::env::var(azul_appkit_config::data::DATA_VAR).ok();
@@ -123,6 +125,13 @@ impl Seams {
     pub fn with_poll(mut self, poll: Duration) -> Seams {
         self.poll = poll.max(Duration::from_millis(MIN_POLL_MS));
         self
+    }
+
+    /// The same seams with the HTTP client of the host program: a drive over a bucket sends through it.
+    #[must_use]
+    pub fn with_http(self, client: impl HttpSender + 'static) -> Seams {
+        let client: Arc<dyn HttpSender> = Arc::new(client);
+        self.with_transports(Arc::new(move || Box::new(HostTransport(Arc::clone(&client)))))
     }
 
     /// The same seams with a way to reach the network.

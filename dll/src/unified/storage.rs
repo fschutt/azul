@@ -21,12 +21,79 @@ use azul_storage_sdk::{
 
 /// The seams of this library: the sync state under the data root the Azlin apps share, the keys in
 /// the keyring of the system, in the entries of this program, or in the file a server names for them.
+/// Requests go through azul's HTTP client.
 #[cfg(feature = "storage")]
 fn seams() -> azul_storage_sdk::Seams {
     let os_data_dir = azul_layout::file::FilePath::get_data_dir()
         .map(|dir| std::path::PathBuf::from(dir.inner.as_str()))
         .filter(|dir| !dir.as_os_str().is_empty());
-    azul_storage_sdk::Seams::host(os_data_dir).with_host_keyring(SystemKeyring)
+    azul_storage_sdk::Seams::host(os_data_dir).with_host_keyring(SystemKeyring).with_http(AzulHttp::new())
+}
+
+/// How many seconds a server's address is used again.
+#[cfg(feature = "storage")]
+const DNS_CACHE_SECS: u32 = 300;
+
+/// azul's HTTP client for the engine. A drive has a pool of connections of its own, which goes with it.
+/// The client offers hybrid (post-quantum) key exchange groups only: a server without one is refused, and
+/// the error names it.
+#[cfg(feature = "storage")]
+struct AzulHttp(azul_layout::http::HttpClient);
+
+#[cfg(feature = "storage")]
+impl AzulHttp {
+    fn new() -> AzulHttp {
+        use azul_layout::http::{HttpClient, HttpClientConfig};
+        AzulHttp(HttpClient::create(HttpClientConfig::new().with_dns_cache_secs(DNS_CACHE_SECS)))
+    }
+}
+
+#[cfg(feature = "storage")]
+impl azul_storage_sdk::HttpSender for AzulHttp {
+    fn send(
+        &self,
+        request: azul_storage_sdk::HttpRequest,
+    ) -> Result<azul_storage_sdk::HttpAnswer, azul_storage_sdk::HttpFailure> {
+        use azul_layout::http::{HttpError, HttpMethod, HttpRequestConfig, ResultHttpResponseHttpError};
+        use azul_storage_sdk::{HttpAnswer, HttpFailure};
+        let method = match request.method {
+            "GET" => HttpMethod::Get,
+            "HEAD" => HttpMethod::Head,
+            "PUT" => HttpMethod::Put,
+            "POST" => HttpMethod::Post,
+            "DELETE" => HttpMethod::Delete,
+            other => return Err(HttpFailure::Other(format!("{other} is no request of a bucket"))),
+        };
+        let mut config = HttpRequestConfig::new()
+            .with_timeout(request.timeout_secs)
+            .with_send_timeout(request.send_timeout_secs)
+            .with_recv_timeout(request.recv_timeout_secs)
+            .with_max_size(request.max_answer)
+            .with_user_agent("azul-storage")
+            .with_client(self.0.clone());
+        for (name, value) in request.headers {
+            config = config.with_header(name, value);
+        }
+        config.follow_redirects = false;
+        let (url, body) = (AzString::from(request.url), azul_css::U8Vec::from_vec(request.body));
+        match config.http_request_blocking(method, url, body, AzString::from(request.content_type)) {
+            ResultHttpResponseHttpError::Ok(answer) => Ok(HttpAnswer {
+                status: answer.status_code,
+                headers: answer
+                    .headers
+                    .as_slice()
+                    .iter()
+                    .map(|h| (h.name.as_str().to_string(), h.value.as_str().to_string()))
+                    .collect(),
+                body: answer.body.into_library_owned_vec(),
+            }),
+            ResultHttpResponseHttpError::Err(HttpError::Timeout) => Err(HttpFailure::TimedOut),
+            ResultHttpResponseHttpError::Err(HttpError::DnsFailed(why)) => {
+                Err(HttpFailure::NoSuchHost(why.as_str().to_string()))
+            }
+            ResultHttpResponseHttpError::Err(why) => Err(HttpFailure::Other(why.to_string())),
+        }
+    }
 }
 
 /// The keyring of the system for the engine. Every call of the SDK blocks and belongs on a worker
@@ -168,12 +235,16 @@ pub fn local(path: AzString) -> Result<StorageDrive, SyncError> {
     }
 }
 
-/// A drive over an S3-compatible bucket.
+/// A drive over an S3-compatible bucket. Nothing is sent until the first call on the drive. The files are in
+/// the bucket as they are, under their names: a program that writes the bucket another way sees the same.
+///
+/// The connection needs a server with a hybrid (post-quantum) key exchange. One without is refused, and the
+/// error names it.
 ///
 /// # Errors
 ///
-/// `InvalidConfig` for a setting that is wrong, `Unsupported` while this library has no network
-/// transport for it or was built without the storage module, or the engine's error.
+/// `InvalidConfig` for a setting that is wrong, `Unsupported` for a library built without the storage
+/// module, or the engine's error.
 pub fn s3(config: StorageS3Config) -> Result<StorageDrive, SyncError> {
     #[cfg(feature = "storage")]
     {

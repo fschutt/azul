@@ -11,12 +11,17 @@ use crate::{
 /// Writes the next entry of `chain` as somebody past every check of the program does: signed by
 /// `keys`, at the right number, after the right hash, naming a people log of `people` entries.
 pub(crate) fn forge(drive: &dyn Drive, chain: &Chain, keys: &SecretKeys, people: u64, what: ChainOp) -> String {
+    forge_at(drive, chain, keys, people, now(), what)
+}
+
+/// [`forge`] with a time of its own.
+pub(crate) fn forge_at(drive: &dyn Drive, chain: &Chain, keys: &SecretKeys, people: u64, at: u64, what: ChainOp) -> String {
     let body = Body {
         v: 1,
         space: hex(chain.space.as_bytes()),
         seq: chain.next,
         prev: hex(chain.head.as_bytes()),
-        at: now(),
+        at,
         by: hex(keys.id.as_bytes()),
         people,
         what,
