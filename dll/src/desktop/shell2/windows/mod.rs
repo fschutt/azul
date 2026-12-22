@@ -5300,8 +5300,8 @@ unsafe extern "system" fn window_proc(
                     // `WM_IME_CHAR` messages to insert the committed characters via `record_text_input`.
                     let committed = lw
                         .text_edit_manager
-                        .preedit_text
-                        .clone()
+                        .preedit_text()
+                        .map(String::from)
                         .unwrap_or_default();
                     lw.text_edit_manager.commit_composition(committed);
                     // Restore pre-preedit text cache (applying empty preedit reshapes without it).

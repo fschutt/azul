@@ -216,7 +216,7 @@ fn an_ime_selection_in_a_list_item_selects_the_bytes_it_names() {
 fn the_ime_document_splices_a_composition_at_a_list_item_caret() {
     let mut lw = list_item("alpha");
     caret_in_the_item(&mut lw, 2);
-    lw.text_edit_manager.preedit_text = Some("Z".to_string());
+    lw.text_edit_manager.set_preedit("Z".to_string(), 0, 1);
 
     assert_eq!(
         lw.ime_document(),
@@ -293,7 +293,7 @@ fn enter_in_a_list_item_splits_it_at_the_caret() {
 fn a_composition_in_a_list_item_is_shaped_at_the_caret() {
     let mut lw = list_item("alpha");
     caret_in_the_item(&mut lw, 2);
-    lw.text_edit_manager.preedit_text = Some("Z".to_string());
+    lw.text_edit_manager.set_preedit("Z".to_string(), 0, 1);
 
     lw.apply_preedit_to_text_cache(DomId::ROOT_ID, NodeId::new(ITEM));
 
@@ -311,7 +311,7 @@ fn a_composition_after_a_trailing_caret_is_shaped_after_its_character() {
         .as_mut()
         .expect("a session is open")
         .set_single_cursor(caret(1, 4, CursorAffinity::Trailing));
-    lw.text_edit_manager.preedit_text = Some("Z".to_string());
+    lw.text_edit_manager.set_preedit("Z".to_string(), 0, 1);
 
     lw.apply_preedit_to_text_cache(DomId::ROOT_ID, NodeId::new(ITEM));
 

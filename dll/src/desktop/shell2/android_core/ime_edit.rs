@@ -288,7 +288,7 @@ pub fn mirror_of(
     let (text, marked) = lw.ime_document();
     let selection = match marked {
         Some((from, to)) => {
-            let caret = usize::try_from(lw.text_edit_manager.preedit_cursor_end).unwrap_or(usize::MAX);
+            let caret = lw.text_edit_manager.preedit().and_then(|c| c.cursor()).map_or(usize::MAX, |(_, end)| end);
             let caret = from.saturating_add(caret).min(to);
             (caret, caret)
         }
@@ -338,7 +338,7 @@ pub const fn is_password(hints: i32) -> bool {
 /// The preedit, when there is one.
 #[must_use]
 pub fn preedit(lw: &LayoutWindow) -> Option<String> {
-    lw.text_edit_manager.preedit_text.clone().filter(|text| !text.is_empty())
+    lw.text_edit_manager.preedit_text().map(String::from).filter(|text| !text.is_empty())
 }
 
 /// The selection of the field in bytes, first end first; the end of the text where there is no caret yet.
