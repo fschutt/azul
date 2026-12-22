@@ -1215,7 +1215,7 @@ impl ChatRoom {
         let Some(entry) = entry.limited() else {
             return false;
         };
-        self.seen.insert(id.to_string(), String::new());
+        self.seen.entry(id.to_string()).or_default();
         if self.peer_out.len() >= MAX_WAITING {
             if let Some(oldest) = self.peer_out.pop_front() {
                 self.release_sealed(&oldest.id);
