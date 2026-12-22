@@ -1383,6 +1383,7 @@ dependencies = [
  "gix",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]

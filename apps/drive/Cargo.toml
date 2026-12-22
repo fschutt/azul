@@ -62,6 +62,8 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 # The settings file (already in the tree through azlin-storage and azul-layout).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The secret of a new key for a backup server is wiped when its window closes (already in the tree through azlin-storage).
+zeroize = "1"
 
 # The Android activity loads the app's library and the library starts the app on load (as AzCode's does); on iOS and the
 # desktop the binary's `main` does.
