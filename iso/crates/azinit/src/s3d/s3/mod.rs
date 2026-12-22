@@ -23,6 +23,7 @@ mod fake_turso_tests;
 mod front_tests;
 pub mod limits;
 pub mod linger;
+pub mod pages;
 #[cfg(any(test, feature = "fuzzing"))]
 pub mod stub;
 #[cfg(test)]
@@ -2290,7 +2291,23 @@ fn client_too_old(hello: Option<&http::HeaderValue>) -> Option<s3s::HttpResponse
 }
 
 impl Front {
+    /// Answers a request, and lets a page in a browser read the answer where it may ([`pages`]).
     pub async fn call(
+        &self,
+        req: http::Request<s3s::Body>,
+    ) -> Result<s3s::HttpResponse, s3s::HttpError> {
+        if let Some(answer) = pages::preflight(&req) {
+            return Ok(answer);
+        }
+        let open = pages::may_read(req.method(), req.uri().query());
+        let mut answer = self.answer(req).await?;
+        if open {
+            pages::let_read(answer.headers_mut());
+        }
+        Ok(answer)
+    }
+
+    async fn answer(
         &self,
         req: http::Request<s3s::Body>,
     ) -> Result<s3s::HttpResponse, s3s::HttpError> {
