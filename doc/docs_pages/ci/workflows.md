@@ -108,24 +108,7 @@ A table in `.azci/docker-images.toml` is still read, and `azci config check` pri
 
 ### The network of a job
 
-A job reaches the hosts that `azci.json` at the top of the repository names, over https:
-
-```json
-{
-  "$schema": "https://azlin.io/schemas/azci-1.json",
-  "version": 1,
-  "network": {
-    "allow": ["registry.npmjs.org", { "host": "old.example.com", "tls": "classical" }],
-    "redirects": { "downloads.example.com": "https://worker.example.com/files" }
-  },
-  "secrets": {
-    "may_go_to": { "NPM_TOKEN": ["registry.npmjs.org"] },
-    "in_job": ["GPG_KEY"]
-  }
-}
-```
-
-`azci config` shows what the file opens, and `azci config approve` approves it for this machine. A new line is a new question. For a pull request the file of the branch it goes to counts. `azci config schema` prints the schema for an editor.
+A job reaches the hosts that [azci.json](/ci/docs/azci-json) names, over https.
 
 Deploy the pages of the workflow to your own servers. The folder of `actions/upload-pages-artifact` goes to the network of [azproxy](/pages/proxy/docs) in place of `actions/deploy-pages`:
 
@@ -155,7 +138,7 @@ azci export .github/workflows/ci.yml --dir scripts --job test
 
 - `azci check [FILE.yml | ci:EVENT]`: `--json`, `--plan`, `--event NAME`, `--input NAME=VALUE`, `--manifest FILE`, `--no-called`, `--bust-cache NAMES`. Exit 0, or 3 when a job fits none of the nodes.
 - `azci plan [FILE.yml]`: `--steps`, `--explain`, `--json`, `--all`, `--network none|fake:FILE.toml`, `--costs FILE`, `--like JOB`, `--seconds N`, `--event`, `--input`. A made-up network is a file of `[[node]]` entries with `name`, `count`, `os`, `arch`, `cores`, `memory_gb`, `speed`, `link_mbps`, `tier`, `native`, `tools`, `pool`, `start_delay_s`, `queue_delay_s` and `same_os`.
-- `azci run ci:EVENT | FILE.yml`: `--ref REF`, `--as FULLREF` (run the commit as what was pushed to `refs/heads/main` or `refs/tags/v1`), `--base BRANCH` with `--as refs/pull/7/merge`, `--node NAME|here`, `--parallel N`, `--secret NAME`, `--logs-to PLACE`, `--artifacts-to PLACE`, `--pages-to NETWORK[/HOST]`, `--pages-percent N`, `--dry`, `--no-cache`, `--bust-cache NAMES`, `--manifest FILE`.
+- `azci run ci:EVENT | FILE.yml`: `--input NAME=VALUE` (a run of `workflow_dispatch`, with the file), `--ref REF`, `--as FULLREF` (run the commit as what was pushed to `refs/heads/main` or `refs/tags/v1`), `--base BRANCH` with `--as refs/pull/7/merge`, `--node NAME|here`, `--parallel N`, `--secret NAME`, `--logs-to PLACE`, `--artifacts-to PLACE`, `--pages-to NETWORK[/HOST]`, `--pages-percent N`, `--dry`, `--no-cache`, `--bust-cache NAMES`, `--manifest FILE`.
 - `azci job FILE.yml JOB`: `--assume JOB=DIR`, `--collect DIR`, `--native`, `--forge NODE`, `--keep-going`, `--cell VALUE`, `--unknown run|skip`, `--json`.
 - `azci inventory FILE.yml`: jobs, longest chain, programs, actions.
 - `azci export FILE.yml --dir D --job ID`: scripts of the Linux cells, and `D/steps.txt` with a line for each job.

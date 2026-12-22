@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://azlin.io/schemas/azci-1.json",
+  "$id": "https://azul.rs/schemas/azci-1.json",
   "title": "azci.json",
   "description": "What the CI jobs of a repository may reach. A line that opens something counts after the owner of the machine has approved it: azci config approve.",
   "type": "object",

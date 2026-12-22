@@ -64,7 +64,7 @@ azci secret store use team
 
 ### Hosts for a secret
 
-`secrets.may_go_to` in [azci.json](/ci/docs/workflows) names the hosts of a secret. The job gets a stand-in of the same shape, and azci puts the value into the headers of a request to one of those hosts. A request that carries the stand-in to another host is stopped and the step fails, with the name of the secret and of the host. At GitHub, npm, crates.io and PyPI a request with a secret writes to the repository of the job and its packages only.
+`secrets.may_go_to` in [azci.json](/ci/docs/azci-json) names the hosts of a secret. The job gets a stand-in of the same shape, and azci puts the value into the headers of a request to one of those hosts. A request that carries the stand-in to another host is stopped and the step fails, with the name of the secret and of the host. At GitHub, npm, crates.io and PyPI a request with a secret writes to the repository of the job and its packages only.
 
 `secrets.in_job` names the secrets that a program holds itself, such as a signing key. The steps that read one have no network, and artifacts, caches, outputs and logs are searched for the value, also in base64 and hex.
 

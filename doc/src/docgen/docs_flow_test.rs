@@ -81,5 +81,11 @@ fn the_diagrams_are_copied_to_the_folder_of_the_site() {
             assert!(site.join(URL_DIR).join(group).join(&name).is_file(), "{group}: {name:?}");
         }
     }
+    // a schema lies where it says that it is
+    for (from, to) in SCHEMAS {
+        let text = std::fs::read_to_string(site.join(to)).unwrap();
+        let schema: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(schema["$id"], format!("{}/{to}", crate::docgen::SITE_ROOT), "{from}");
+    }
     let _ = std::fs::remove_dir_all(&site);
 }

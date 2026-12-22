@@ -1,7 +1,7 @@
 use super::*;
 
 static WHOLE: &str = r#"{
-  "$schema": "https://azlin.io/schemas/azci-1.json",
+  "$schema": "https://azul.rs/schemas/azci-1.json",
   "version": 1,
   "network": {
     "default": "deny",
