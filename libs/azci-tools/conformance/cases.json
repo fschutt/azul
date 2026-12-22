@@ -4607,6 +4607,9 @@
    "want": 0,
    "programs": [
     "clang"
+   ],
+   "env": [
+    "CCC_OVERRIDE_OPTIONS=# +-resource-dir=/lib/clang/16"
    ]
   },
   {

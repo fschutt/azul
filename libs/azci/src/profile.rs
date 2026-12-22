@@ -68,6 +68,13 @@ static RUNS: [Runs; 4] = [
         flags: &[&["--stack-size", "33554432"]],
         shell: &[],
     },
+    // clang looks for its library next to the folder it was found in: /usr/lib for /usr/bin. The package has it in /lib.
+    Runs {
+        name: "clang",
+        variables: &[("CCC_OVERRIDE_OPTIONS", "# +-resource-dir=/lib/clang/16")],
+        flags: &[],
+        shell: &[],
+    },
     Runs {
         name: "ruby",
         variables: &[("RUBYOPT", "-rrubygems -r/usr/local/lib/azci-cwd.rb")],
