@@ -186,6 +186,8 @@ pub struct TextTarget {
     pub selectable: bool,
     /// The block's text is editable (an inherited `contenteditable`).
     pub editable: bool,
+    /// The runs of an editable text that are lines without a character ([`LayoutWindow::blank_runs`]).
+    pub blank: std::collections::BTreeSet<u32>,
 }
 
 impl TextTarget {
@@ -228,19 +230,25 @@ impl TextTarget {
         self.layout.get_last_cluster_cursor()
     }
 
-    /// The block's first caret: on its first cluster, or on a blank editable
-    /// line the one position it owns.
+    /// The block's first caret: on its first line when that has no character,
+    /// on its first cluster, or on a blank editable line the one position it
+    /// owns.
     #[must_use]
     pub fn first_caret(&self) -> Option<TextCursor> {
-        self.first_cluster_caret()
+        self.layout
+            .blank_edge(false, &self.blank)
+            .or_else(|| self.first_cluster_caret())
             .or_else(|| self.blank_line_caret())
     }
 
-    /// The block's last caret: on its last cluster, or on a blank editable
-    /// line the one position it owns.
+    /// The block's last caret: on its last line when that has no character
+    /// (the one an Enter at the end opens), on its last cluster, or on a blank
+    /// editable line the one position it owns.
     #[must_use]
     pub fn last_caret(&self) -> Option<TextCursor> {
-        self.last_cluster_caret()
+        self.layout
+            .blank_edge(true, &self.blank)
+            .or_else(|| self.last_cluster_caret())
             .or_else(|| self.blank_line_caret())
     }
 
@@ -249,7 +257,8 @@ impl TextTarget {
     #[must_use]
     pub fn hittest(&self, point: ScrolledContentPoint) -> Option<TextCursor> {
         self.layout
-            .hittest_point(point)
+            .blank_line_at(point.get(), &self.blank)
+            .or_else(|| self.layout.hittest_point(point))
             .or_else(|| self.blank_line_caret())
     }
 
@@ -264,7 +273,8 @@ impl TextTarget {
         point: ScrolledContentPoint,
     ) -> Option<TextCursor> {
         self.layout
-            .hittest_selection_focus(anchor, point.get())
+            .blank_line_at(point.get(), &self.blank)
+            .or_else(|| self.layout.hittest_selection_focus(anchor, point.get()))
             .or_else(|| self.blank_line_caret())
     }
 
@@ -275,6 +285,9 @@ impl TextTarget {
     /// position it owns.
     #[must_use]
     pub fn caret_on_edge_line(&self, x: f32, last_line: bool) -> Option<TextCursor> {
+        if let Some(caret) = self.layout.blank_edge(last_line, &self.blank) {
+            return Some(caret);
+        }
         let clusters = || {
             self.layout
                 .items
@@ -477,6 +490,9 @@ impl LayoutWindow {
         let selectable = block_is_selectable(styled_dom, block);
         let editable = style_node.index() < styled_dom.node_data.as_container().len()
             && getters::is_node_contenteditable_inherited(styled_dom, style_node);
+        // Only a line break makes a line without a character.
+        let breaks = layout.items.iter().any(|item| matches!(item.item, ShapedItem::Break { .. }));
+        let blank = if editable && breaks { self.blank_runs(block) } else { std::collections::BTreeSet::new() };
         Some(TextTarget {
             block,
             host: self.find_contenteditable_host(block.container_dom_node()),
@@ -485,6 +501,7 @@ impl LayoutWindow {
             dense,
             selectable,
             editable,
+            blank,
         })
     }
 

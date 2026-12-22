@@ -13,7 +13,7 @@ use azul_core::{
     selection::{CursorAffinity, GraphemeClusterId, TextCursor},
 };
 
-use super::{PositionedItem, ShapedCluster, ShapedItem, UnifiedLayout};
+use super::{distance_outside, PositionedItem, ShapedCluster, ShapedItem, UnifiedLayout};
 
 /// The run an item of the layout comes from; `None` for one that is made up (a list's marker).
 const fn item_source_run(item: &ShapedItem) -> Option<u32> {
@@ -209,6 +209,48 @@ impl UnifiedLayout {
             .collect()
     }
 
+    /// The caret of the text's first line - with `last` of its last one - when that line has no character.
+    pub(crate) fn blank_edge(&self, last: bool, blank: &BTreeSet<u32>) -> Option<TextCursor> {
+        let (all, _) = self.paragraphs(0);
+        if all.len() < 2 {
+            return None;
+        }
+        let edge = *if last { all.last()? } else { all.first()? };
+        if self.holds_something(edge) {
+            return None;
+        }
+        edge.empty_caret(blank)
+    }
+
+    /// The caret of the line without a character at the height of `point`: nearer to it than any line
+    /// with text. A click there is meant for that line.
+    pub(crate) fn blank_line_at(
+        &self,
+        point: LogicalPosition,
+        blank: &BTreeSet<u32>,
+    ) -> Option<TextCursor> {
+        if blank.is_empty() {
+            return None;
+        }
+        let away = |top: f32, height: f32| distance_outside(point.y, top, height);
+        let (distance, caret) = self
+            .paragraphs(0)
+            .0
+            .into_iter()
+            .filter(|paragraph| !self.holds_something(*paragraph))
+            .filter_map(|paragraph| {
+                let caret = paragraph.empty_caret(blank)?;
+                let rect = self.blank_line_rect(&caret)?;
+                Some((away(rect.origin.y, rect.size.height), caret))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let text = self
+            .clusters()
+            .map(|(item, _)| away(item.position.y, item.item.bounds().height))
+            .min_by(f32::total_cmp)?;
+        (distance < text).then_some(caret)
+    }
+
     /// Where the caret of a line without a character stands: at the start of its line, whose place
     /// comes from the nearest line with text (all lines of such a text have one style). The layout makes
     /// no line box for it - CSS removes an empty one, and a `pre` text nobody edits must not grow.
@@ -306,6 +348,9 @@ impl UnifiedLayout {
         step: SelectionStep,
         blank: &BTreeSet<u32>,
     ) -> Option<TextCursor> {
+        if step == SelectionStep::Document {
+            return self.blank_edge(forward, blank);
+        }
         let by_character = matches!(step, SelectionStep::Character | SelectionStep::Word);
         if !by_character && !matches!(step, SelectionStep::VisualLine | SelectionStep::Line) {
             return None;

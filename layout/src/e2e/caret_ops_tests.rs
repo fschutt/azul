@@ -362,6 +362,61 @@ fn an_input_methods_text_is_painted_on_the_empty_line_the_caret_is_on() {
     assert!((composed - typed).abs() < 0.5, "composed at {composed}, typed at {typed}");
 }
 
+/// The middle of the painted caret, in the window.
+fn caret_middle(runner: &super::Runner) -> (f32, f32) {
+    use crate::solver3::display_list::DisplayListItem;
+    runner.layout_window.layout_results[&azul_core::dom::DomId::ROOT_ID]
+        .display_list
+        .items
+        .iter()
+        .find_map(|item| match item {
+            DisplayListItem::CursorRect { bounds, .. } => {
+                let rect = bounds.0;
+                Some((rect.origin.x, rect.origin.y + rect.size.height / 2.0))
+            }
+            _ => None,
+        })
+        .expect("a painted caret")
+}
+
+/// A click on a line without a character is meant for that line: it went to the text next to it.
+#[test]
+fn a_click_on_a_line_without_a_character_puts_the_caret_there() {
+    let none = serde_json::json!([]);
+    let typed = ["'one", "Return", "Return", "'two", "Return"];
+    for (keys, byte) in [(&["Up", "Up"][..], 4), (&["Up"], 8), (&[], 9)] {
+        let there: Vec<&str> = typed.iter().chain(keys).copied().collect();
+        let (x, y) = caret_middle(&played(&steps(&there, none.clone())));
+        // From another line, and beside the text.
+        let click = serde_json::json!([
+            { "op": "click", "x": x + 60.0, "y": y },
+            { "op": "wait_frame" },
+            { "op": "assert_caret" },
+            { "op": "text_input", "text": "x" },
+            { "op": "wait_frame" }
+        ]);
+        let away: Vec<&str> = typed.iter().chain(&["Up", "Up", "Up", "Home"]).copied().collect();
+        let text = text_of(&played(&steps(&away, click)));
+        let mut expected = String::from("one\n\ntwo\n");
+        expected.insert(byte, 'x');
+        assert_eq!(text, expected, "a click at {y}");
+    }
+}
+
+/// The end of a text is behind its last Enter, and its start in front of a first line without a character.
+#[test]
+fn select_all_and_the_ends_of_a_text_hold_its_empty_first_and_last_line() {
+    assert_eq!(leaves("", &["'Dear", "Return", "^a", "Backspace"]), "");
+    assert_eq!(leaves("", &["Return", "Return", "^a", "Backspace"]), "");
+    assert_eq!(leaves("", &["Return", "'Dear", "^a", "'x"]), "x");
+    assert_eq!(leaves("a\n\n", &["^a", "'x"]), "x");
+    if !azul_core::window::mac_shortcut_conventions() {
+        stands_at(&["'Dear", "Return", "Up", "^End"], 5);
+        stands_at(&["Return", "'Dear", "^Home"], 0);
+        stands_at(&["'Dear", "^Home"], 0);
+    }
+}
+
 /// The caret on a first line without a character is painted, and on the ones behind it at their height.
 #[test]
 fn the_caret_is_painted_on_an_empty_first_line() {
