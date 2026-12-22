@@ -174,6 +174,6 @@ pub const WIDER_NOT_CONVERTED: &[(&str, usize)] = &[
     ("azlin-token/src/renew.rs", 7),
     ("azlin-token/src/shares.rs", 2),
     ("azlin-token/src/tax.rs", 3),
-    ("azlin-token/src/tiers.rs", 3), // 4 -> 3: `fills(now)` is counted by the public-names gate now
+    ("azlin-token/src/tiers.rs", 2),
 ];
-pub const WIDER_LEFT: usize = 577;
+pub const WIDER_LEFT: usize = 576;

@@ -898,7 +898,7 @@ mod wider;
 /// The wider ratchet's cap, equal to `wider::WIDER_LEFT` for the reasons of [`LEFT_CAP`]
 /// (X-DELTA-INTEGRITY3-16): 589 on 2026-12-22, 590 on 2026-11-14 (591 earlier that day, 592 on 2026-11-12), the cap and the count the same
 /// since 6cf5cd289.
-const WIDER_LEFT_CAP: usize = 577;
+const WIDER_LEFT_CAP: usize = 576;
 
 fn wider_allowed(rel: &str) -> usize {
     wider::WIDER_NOT_CONVERTED

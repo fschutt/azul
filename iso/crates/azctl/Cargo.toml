@@ -38,6 +38,8 @@ azlin-proto = { workspace = true, features = ["approvals", "shares"] }
 azlin-pair = { path = "../azlin-pair", features = ["tls-aws-lc-rs"], optional = true }
 azinit = { workspace = true }
 azlin-token = { workspace = true, optional = true }
+# the signature of the operator's card (ctl/operator_card.rs), suite 3 as the apps read it
+azul-crypto = { workspace = true, features = ["os-rng"] }
 # the payment methods registry: `test purchase` pays every local method the token server offers
 azul-pay-methods = { workspace = true, optional = true }
 azlin-tax = { workspace = true, optional = true }

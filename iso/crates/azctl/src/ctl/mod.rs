@@ -76,6 +76,7 @@ pub mod offsite;
 pub mod ops;
 // one destructive run at a time, and the proof that it is still the one (the lease of a long command)
 pub mod operation;
+pub mod operator_card;
 pub mod out;
 pub mod overflow;
 pub mod payments;
@@ -562,6 +563,12 @@ pub enum Cmd {
     Approvers {
         #[command(subcommand)]
         cmd: Option<ApproversCmd>,
+    },
+    /// The card customers add this storage service with in AzDrive, azdrive and the Sync SDK: a signed text
+    /// with the name, the address of the token server, the storage hosts and the key of the prices.
+    OperatorCard {
+        #[command(subcommand)]
+        cmd: Option<OperatorCardCmd>,
     },
     /// Releases to nodes: `rollout start <version>` (canary first, one node per block), halt, resume, status.
     Rollout {
@@ -2825,6 +2832,31 @@ pub enum MapCmd {
     Key {
         #[command(subcommand)]
         cmd: MapKeyCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum OperatorCardCmd {
+    /// The published card: its name, its number, the fingerprint to tell customers, its link
+    Show {
+        /// Write the card into this file
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Signs a card and publishes it at the token server. A later one replaces it: customers keep their drives
+    Publish {
+        /// The name customers see
+        #[arg(long)]
+        name: String,
+        /// The address of the token server, https://token.example.com (dev: the local one)
+        #[arg(long)]
+        token_server: Option<String>,
+        /// A host of the storage, or .example.com for every name below it; more than once for several
+        #[arg(long = "host")]
+        hosts: Vec<String>,
+        /// How customers reach you
+        #[arg(long, default_value = "")]
+        contact: String,
     },
 }
 
@@ -7086,6 +7118,57 @@ async fn run(
                 out::emit(&a, |a| format!("{}\n", a.summary))?;
             }
         },
+        Cmd::OperatorCard { cmd } => {
+            let e = env_of(&cfg, &env)?;
+            let ctl = ctl_for(&cfg, &e).await?;
+            let text = |doc: &operator_card::CardDoc| {
+                format!(
+                    "{} (card number {})\ntoken server: {}\nfingerprint: {}\nlink: {}\n",
+                    doc.name, doc.serial, doc.token_server, doc.fingerprint, doc.link
+                )
+            };
+            match cmd.unwrap_or(OperatorCardCmd::Show { out: None }) {
+                OperatorCardCmd::Show { out: file } => {
+                    let doc = operator_card::stored(&ctl).await?.ok_or_else(|| {
+                        out::err(
+                            out::NOT_CONFIGURED,
+                            "no operator card is published: `azctl operator-card publish --name <name> --token-server <address>`",
+                        )
+                    })?;
+                    if let Some(file) = file {
+                        std::fs::write(&file, &doc.text)
+                            .map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
+                    }
+                    out::emit(&doc, text)?;
+                }
+                OperatorCardCmd::Publish {
+                    name,
+                    token_server,
+                    hosts,
+                    contact,
+                } => {
+                    let dev = if env::Env::of(&e).is_dev() {
+                        dev::load_dev().ok().map(|d| d.token_url)
+                    } else {
+                        None
+                    };
+                    let token_server = token_server.or(dev).ok_or_else(|| {
+                        out::err(out::REFUSED, "which token server? --token-server https://token.example.com")
+                    })?;
+                    let words = operator_card::Words {
+                        name,
+                        token_server,
+                        hosts,
+                        contact,
+                    };
+                    if !config::confirm(&format!("publish the card of {:?} for {}?", words.name, words.token_server), yes)? {
+                        anyhow::bail!("cancelled");
+                    }
+                    let (doc, _new_key) = operator_card::publish(&ctl, &e, &words).await?;
+                    out::emit(&doc, text)?;
+                }
+            }
+        }
         Cmd::Approvers { cmd } => {
             let e = env_of(&cfg, &env)?;
             match cmd.unwrap_or(ApproversCmd::List) {

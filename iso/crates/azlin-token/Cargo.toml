@@ -13,6 +13,8 @@ azlin-proto = { workspace = true }
 azlin-contract = { workspace = true }
 # the credits' ledger, and the server half the payment sandbox's stand-in uses too
 azlin-credits = { workspace = true, features = ["server"] }
+# the answer of GET /v1/tiers with the operator's signatures
+azlin-priceview = { workspace = true }
 azlin-tax = { workspace = true }
 # the key an order names, and the seal of its sign-up (claim_key.rs)
 azul-crypto = { workspace = true, features = ["os-rng", "wasm-js"] }

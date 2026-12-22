@@ -11,6 +11,9 @@
 //! - **The capacity gate:** each sold tier reserves its full quota; a tier is sold only while
 //!   the sold quota plus its quota fits the usable capacity ([`prices::gate`]). A tier whose
 //!   period tokens cannot be issued yet (no issuer key for the year) is not sold either.
+//! - **The signature goes with the prices:** the answer carries the rows as the operator signed them
+//!   ([`azlin_priceview`]), so an app checks each price itself, and **`GET /v1/operator`** ([`operator_card`]) hands out
+//!   the card an app knows the operator by.
 //! - **[`report`]** (the tick): the gate, the growth alert, the fill of the watched tiers and what
 //!   did not verify, written to `capacity_status` for AzCtl and the watcher.
 //! - A dev server (loopback only) without a signed ladder sells the `default` seed, and without
@@ -26,15 +29,12 @@ use azlin_proto::master::{GenerationRow, Pin};
 use azlin_proto::placement::sign::{self as mapsign, MapMemory, MapRow};
 use azlin_proto::prices::{
     self, Book, Capacity, Closed, FillSample, FillTrend, Gate, Ladder, LadderTier, RowRefusal,
-    SignedRow, Sold, SoldTier, TierPrice, TierState,
+    SignedRow, Sold, SoldTier, TierState,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use azlin_contract::{
-    Currency, LadderRef, Legal, Months, Prepay, RetentionAddon, Rfc3339, ScheduledChange,
-    StoredBytes, TierClosed, TierId, TierOffer, TierPriceWire, TiersAnswer,
-};
+use azlin_contract::{Legal, RetentionAddon, SignedLadderWire, TiersAnswer};
 
 use crate::{log_err, Config, Problem, Response, Service};
 
@@ -46,6 +46,11 @@ pub const RETRY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(6
 pub const FILL_EVERY_SECS: azlin_proto::units::Secs = azlin_proto::units::Secs::new(3600);
 /// The `node_events` kind of a price or capacity problem of the token server.
 pub const EVENT_PRICES: &str = "token_prices";
+
+/// The key of `tax_settings` - the operator's choices the token server reads - that holds the operator's card.
+pub const OPERATOR_CARD_KEY: &str = "operator_card";
+/// The longest card an app reads.
+pub const MAX_OPERATOR_CARD: usize = 32 * 1024;
 
 /// What the server is told about prices besides the database: the operator key's anchors and the
 /// cluster whose signed map sizes the gate.
@@ -95,6 +100,11 @@ pub struct PriceView {
     /// The currencies without an official rate the tax office allowed us to declare at their
     /// settlement (`s3_permission:` settings); the others of that kind are not sold.
     pub s3_permitted: BTreeSet<String>,
+    /// The signed rows of the versions in `book`: what an app checks the prices with.
+    pub signed: BTreeMap<u64, SignedLadderWire>,
+    /// The operator's card (`azctl operator-card`), as it was stored; none: this server has no
+    /// other operator's customers to introduce itself to.
+    pub operator_card: Option<String>,
 }
 
 /// The capacity a dev server without a signed map sells against: no limit.
@@ -292,8 +302,8 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     let like = format!("{}%", crate::tax::S3_PERMISSION_PREFIX);
     let permits = rows_or_empty(
         &svc.dbs.biz,
-        "select key from tax_settings where key like ?",
-        args![like],
+        "select key, value from tax_settings where key like ? or key = ?",
+        args![like, OPERATOR_CARD_KEY],
     )
     .await?;
     let s3_permitted: BTreeSet<String> = permits
@@ -304,6 +314,12 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
                 .map(|c| c.to_ascii_uppercase())
         })
         .collect();
+
+    let operator_card = permits
+        .iter()
+        .find(|r| r.str("key") == OPERATOR_CARD_KEY)
+        .map(|r| r.str("value"))
+        .filter(|card| !card.is_empty() && card.len() <= MAX_OPERATOR_CARD);
 
     let mut problems = Vec::new();
     let mut anchors: Vec<Pin> = Vec::new();
@@ -331,6 +347,7 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
     for r in &refused {
         problems.push(format!("{} row {} refused: {}", r.table, r.id, r.refusal));
     }
+    let mut signed = azlin_priceview::signed_rows(&book, &ladder_rows);
     let map_rows: Vec<MapRow> = maps
         .iter()
         .map(|r| MapRow {
@@ -378,6 +395,7 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         ));
         if let Some(prev) = &st.prices {
             book = prev.book.clone();
+            signed = prev.signed.clone();
         }
     } else {
         st.ladder_high_water = top;
@@ -395,6 +413,8 @@ async fn load<H: HttpPost>(svc: &Service<H>, now: i64) -> Result<PriceView, Hran
         dev: cfg.dev,
         problems,
         s3_permitted,
+        signed,
+        operator_card,
     })
 }
 
@@ -498,140 +518,6 @@ pub async fn count_refusal<H: HttpPost>(svc: &Service<H>, tier: &str, now: i64) 
     }
 }
 
-fn all_methods(cash: bool) -> Vec<&'static str> {
-    prices::METHODS
-        .iter()
-        .copied()
-        .filter(|m| cash || *m != crate::cash::METHOD)
-        .collect()
-}
-
-/// The prices of a ladder tier in the contract's words (a currency that is not one is left out,
-/// and logged: a signed ladder names ISO codes only).
-fn prices_wire(prices: &BTreeMap<String, TierPrice>) -> BTreeMap<Currency, TierPriceWire> {
-    prices
-        .iter()
-        .filter_map(|(code, p)| match Currency::parse(code) {
-            Ok(currency) => Some((
-                currency,
-                TierPriceWire {
-                    month_cents: u64::try_from(p.month_cents).unwrap_or(0),
-                    year_cents: u64::try_from(p.year_cents).unwrap_or(0),
-                },
-            )),
-            Err(e) => {
-                log_err(&format!("prices: {e}"));
-                None
-            }
-        })
-        .collect()
-}
-
-/// A ladder tier as `GET /v1/tiers` offers it, priced in `currency`; `None` (logged) for a tier
-/// whose id or currency the contract cannot carry.
-fn tier_offer(t: &LadderTier, currency: &str, cash: bool) -> Option<TierOffer> {
-    let p = t.price(currency);
-    let methods: Vec<String> = if t.methods.is_empty() {
-        all_methods(cash).into_iter().map(String::from).collect()
-    } else {
-        t.methods
-            .iter()
-            .filter(|m| cash || m.as_str() != crate::cash::METHOD)
-            .cloned()
-            .collect()
-    };
-    let months: &[i64] = if t.yearly_only {
-        &[12, 24]
-    } else {
-        &prices::PREPAY_MONTHS
-    };
-    let prepay = months
-        .iter()
-        .filter_map(|m| {
-            u32::try_from(*m)
-                .ok()
-                .and_then(|m| Months::try_from(m).ok())
-        })
-        .collect();
-    let (id, currency, prepay) = match (
-        TierId::parse(&t.id),
-        Currency::parse(currency),
-        Prepay::new(prepay),
-    ) {
-        (Ok(id), Ok(currency), Ok(prepay)) => (id, currency, prepay),
-        _ => {
-            log_err(&format!(
-                "prices: the tier {:?} in {currency:?} is not offered: no contract id",
-                t.id
-            ));
-            return None;
-        }
-    };
-    let cents = |c: i64| u64::try_from(c).ok();
-    Some(TierOffer {
-        id,
-        quota: StoredBytes(u64::try_from(t.quota_bytes).unwrap_or(0)),
-        price_cents_month: p
-            .filter(|_| !t.yearly_only)
-            .and_then(|p| cents(p.month_cents)),
-        price_cents_year: p.and_then(|p| cents(p.year_cents)),
-        currency,
-        prices: prices_wire(&t.prices),
-        yearly_only: t.yearly_only,
-        methods,
-        first_month_free: true,
-        prepay,
-        closed: None,
-        waitlist: false,
-        reason: None,
-    })
-}
-
-/// Why a tier is closed, in the contract's words.
-fn closed_wire(why: Closed) -> TierClosed {
-    match why {
-        Closed::CapacityFull => TierClosed::CapacityFull,
-        Closed::CapacityUnknown => TierClosed::CapacityUnknown,
-        Closed::NotSold => TierClosed::NotSold,
-        Closed::NotReady => TierClosed::NotReady,
-    }
-}
-
-/// The announced price changes, with the prices they move each tier to (null: the tier's price
-/// ends). AzDrive compares them with the version its checkout recorded.
-fn scheduled_changes(view: &PriceView, now: i64) -> Vec<ScheduledChange> {
-    view.book
-        .scheduled(now)
-        .into_iter()
-        .map(|c| {
-            let from = view.book.version(c.from_version);
-            let to = view.book.version(c.to_version);
-            let mut moves = BTreeMap::new();
-            for t in from.map(|l| l.tiers.as_slice()).unwrap_or(&[]) {
-                let Ok(id) = TierId::parse(&t.id) else {
-                    continue;
-                };
-                if !c.covers(&t.id) {
-                    continue;
-                }
-                let next = to
-                    .and_then(|l| l.tier(&t.id))
-                    .map(|n| prices_wire(&n.prices));
-                moves.insert(id, next);
-            }
-            ScheduledChange {
-                id: c.id,
-                from_version: c.from_version,
-                to_version: c.to_version,
-                announced_at: Rfc3339::from_unix(c.announced_at),
-                effective_at: Rfc3339::from_unix(c.effective_at),
-                prices: moves,
-                note: c.note.clone(),
-            }
-        })
-        .collect()
-}
-
 /// The legal texts the order screen shows, in the contract's words.
 fn legal_wire() -> Legal {
     Legal {
@@ -645,6 +531,28 @@ fn legal_wire() -> Legal {
 /// The legal texts the order screen shows (`GET /v1/tiers`, `GET /v1/checkout/options`).
 pub fn legal() -> serde_json::Value {
     serde_json::to_value(legal_wire()).unwrap_or_else(|_| json!({}))
+}
+
+/// `GET /v1/operator`: the operator's card, for a customer who follows the operator's link or QR code. The app takes it only
+/// when its signature is right and it is the operator the link names, so this server is trusted with nothing: it stores a
+/// text. 404 `no_operator_card` on a server without one.
+pub async fn operator_card<H: HttpPost>(
+    svc: &Service<H>,
+    now: azlin_proto::units::UnixSecs<azlin_proto::units::WorkerClock>,
+) -> Result<Response, Response> {
+    let view = view(svc, now.get()).await;
+    let card = view
+        .operator_card
+        .as_deref()
+        .and_then(|card| serde_json::from_str::<Value>(card).ok())
+        .filter(Value::is_object);
+    match card {
+        Some(card) => Ok(Response::json(200, card)),
+        None => Err(Response::json(
+            404,
+            json!({ "error": "no_operator_card", "message": "this server has no operator card" }),
+        )),
+    }
 }
 
 /// `GET /v1/tiers?country=XX&currency=XYZ`, the contract's `TiersAnswer`: the active ladder's
@@ -676,11 +584,17 @@ pub async fn answer<H: HttpPost>(
     let cash = svc.config().cash.is_some();
     let view = view(svc, now).await;
     let wanted = wanted.filter(|c| view.sells_in(c));
+    let mut problems = Vec::new();
+    let (scheduled_changes, signed_changes) =
+        azlin_priceview::scheduled_changes(&view.book, &view.signed, now, &mut problems);
     let mut out = TiersAnswer {
         tiers: Vec::new(),
         unavailable: Vec::new(),
         unavailable_reason: None,
-        methods: all_methods(cash).into_iter().map(String::from).collect(),
+        methods: azlin_priceview::all_methods(cash)
+            .into_iter()
+            .map(String::from)
+            .collect(),
         retention_addons: vec![
             RetentionAddon {
                 id: String::from("90d"),
@@ -694,42 +608,21 @@ pub async fn answer<H: HttpPost>(
             },
         ],
         legal: legal_wire(),
-        scheduled_changes: scheduled_changes(&view, now),
+        scheduled_changes,
         ladder: None,
-        signed_changes: Vec::new(),
+        signed_changes,
     };
     let Some(ladder) = view.active(now) else {
         out.unavailable_reason = Some(String::from("no_price_ladder"));
         return Ok(Response::answer(200, &out));
     };
     let gate = sellable(svc, &view, &ladder, &view.sold, now);
-    for t in &ladder.tiers {
-        let currency = wanted
-            .as_deref()
-            .filter(|w| t.price(w).is_some())
-            .unwrap_or(ladder.currency.as_str());
-        let Some(mut offer) = tier_offer(t, currency, cash) else {
-            continue;
-        };
-        match gate.state(&t.id) {
-            TierState::Open => out.tiers.push(offer),
-            TierState::Closed(why) => {
-                offer.reason = Some(String::from("temporarily_unavailable"));
-                offer.waitlist = true;
-                offer.closed = Some(closed_wire(why));
-                out.unavailable.push(offer);
-            }
-        }
+    (out.tiers, out.unavailable) =
+        azlin_priceview::offers(&ladder, &gate, wanted.as_deref(), cash, &mut problems);
+    out.ladder = azlin_priceview::ladder_ref(&ladder, &view.signed);
+    for problem in problems {
+        log_err(&format!("prices: {problem}"));
     }
-    out.ladder = Currency::parse(&ladder.currency)
-        .ok()
-        .map(|currency| LadderRef {
-            version: ladder.version,
-            currency,
-            active_from: ladder.active_from.map(Rfc3339::from_unix),
-            // this server does not send the operator's signatures yet: the app says that it could not check
-            signed: None,
-        });
     Ok(Response::answer(200, &out))
 }
 

@@ -2343,6 +2343,9 @@ impl<H: HttpPost> Service<H> {
         }
         let r: ApiResult = match (req.method.as_str(), segs.as_slice()) {
             ("GET", ["v1", "tiers"]) => tiers::answer(self, &req, now).await,
+            ("GET", ["v1", "operator"]) => {
+                tiers::operator_card(self, azlin_proto::units::UnixSecs::new(now)).await
+            }
             ("GET", ["health"]) | ("GET", ["v1", "health"]) => {
                 Ok(Response::text(200, "ok\n", "text/plain"))
             }
