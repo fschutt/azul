@@ -1,4 +1,4 @@
-# Replay of run 48315972528. Made by apps/azci/analysis/replay_inputs.py.
+# Replay of run 48315972528. Made from its job list.
 # No limit, no start delay: only the needs and the seconds of the jobs count.
 [[node]]
 name = "gh-linux"
