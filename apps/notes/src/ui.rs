@@ -620,7 +620,7 @@ fn sheet(look: &Look, id: AzString, title: &str, body: Dom, buttons: Dom) -> Dom
     Dom::create_div()
         .with_id(ids::SHEET_BACKDROP)
         .with_css(format!(
-            "position: absolute; left: 0px; top: 0px; right: 0px; bottom: 0px; background: {}; \
+            "position: absolute; left: 0px; top: 0px; right: 0px; bottom: 0px; z-index: 1000; background: {}; \
              display: flex; flex-direction: column; align-items: center; justify-content: center; \
              padding: 16px; box-sizing: border-box;",
             look.backdrop
@@ -754,7 +754,7 @@ fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
                 &t_args(
                     "aznotes-trash-notebook-what",
                     &[
-                        ("name", Arg::from(model::notebook_name(path))),
+                        ("name", Arg::from(model::notebook_label(path))),
                         ("count", Arg::from(s.library.count_in(path))),
                     ],
                 ),

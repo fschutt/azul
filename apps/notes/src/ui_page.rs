@@ -36,6 +36,8 @@ pub(crate) fn options(note: &Note, phone: bool) -> FlowOptions {
         dom_id: ids::NOTE_SCROLL.as_str().to_string(),
         paper: FlowPaper::Plain,
         phone,
+        // the editing host has 14 px of its own at each side
+        margin: if phone { 6.0 } else { 0.0 },
         blank: note.doc.is_blank(),
         placeholder: t("aznotes-page-placeholder"),
         autofocus: false,
@@ -52,9 +54,10 @@ pub(crate) fn body(s: &AppState, app: &RefAny, look: &Look) -> Dom {
             .dom();
     }
     let Some(note) = s.open_note() else {
-        return ShellEmptyState::create(label("aznotes-no-note-open"))
+        // an empty library has nothing to open: the page to start is all there is
+        let none = s.library.counts().all == 0;
+        return ShellEmptyState::create(label(if none { "aznotes-no-notes" } else { "aznotes-no-note-open" }))
             .with_icon("description")
-            .with_detail(label("aznotes-choose-page"))
             .with_action_label(label("aznotes-new-page"))
             .with_on_action(action_ref(app, Action::NewPage), on_action as ButtonOnClickCallbackType)
             .dom();

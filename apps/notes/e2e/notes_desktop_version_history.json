@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_desktop_the_version_history_is_a_drawer_at_the_right",
-    "description": "The version history on a desktop (the shortcut Mod+Shift+H opens it): the versions stand in a drawer at the right of the window, 320 px wide, under the title History with the bare cross at the end of its header, and one button Restore this version at its foot. The tab strip, the band and the sidebar stay. The cross closes the drawer. The numbers of the layout asserts are those of the Linux test host.",
+    "description": "The version history on a desktop (the shortcut Mod+Shift+H opens it): the versions stand in a drawer at the right of the window, 320 px wide, under the title History with the bare cross at the end of its header, and one button Restore this version at its foot. The tab strip, the band and the sidebar stay. The cross closes the drawer. The numbers of the layout asserts are those of the Linux test host. Without a version there is no button to bring one back; a page saved with Ctrl+S has one.",
     "only_on": [
       "linux"
     ],
@@ -103,7 +103,7 @@
         "selector": "#__aznotes_history-versions"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": "#__aznotes_history-restore"
       },
       {
@@ -160,6 +160,186 @@
       {
         "op": "print",
         "text": "SHOT The cross closed the drawer: the page has the window again"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__aznotes_note-body-1"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "End"
+      },
+      {
+        "op": "key_up",
+        "key": "End"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "text_input",
+        "text": " changed"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 300,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "s",
+        "modifiers": {
+          "ctrl": true,
+          "meta": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "s",
+        "modifiers": {
+          "ctrl": true,
+          "meta": true
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 1500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "key_down",
+        "key": "h",
+        "modifiers": {
+          "ctrl": true,
+          "meta": true,
+          "shift": true
+        }
+      },
+      {
+        "op": "key_up",
+        "key": "h",
+        "modifiers": {
+          "ctrl": true,
+          "meta": true,
+          "shift": true
+        }
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait",
+        "ms": 800,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#__aznotes_history-restore"
+      },
+      {
+        "op": "print",
+        "text": "SHOT After Ctrl+S the drawer lists the version that was kept, with its date and its words, and the button that brings a version back"
       },
       {
         "op": "take_screenshot"

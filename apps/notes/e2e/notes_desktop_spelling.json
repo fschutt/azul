@@ -274,11 +274,11 @@
       },
       {
         "op": "assert_response",
-        "contains": "start_byte: 4"
+        "contains": "start_byte: 4, end_byte: 13"
       },
       {
         "op": "assert_response",
-        "contains": "end_byte: 13"
+        "contains": "start_byte: 4, end_byte: 13"
       },
       {
         "op": "print",
@@ -289,7 +289,8 @@
       },
       {
         "op": "click",
-        "selector": "#__aznotes_note-body-0",
+        "x": 500,
+        "y": 198,
         "button": "right"
       },
       {
@@ -311,11 +312,11 @@
         "op": "wait_frame"
       },
       {
-        "op": "list_popups"
+        "op": "list_windows"
       },
       {
         "op": "assert_response",
-        "contains": "\"is_menu\":true"
+        "contains": "\"window_count\":2"
       }
     ]
   }

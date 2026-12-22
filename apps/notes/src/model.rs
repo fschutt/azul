@@ -478,6 +478,27 @@ pub fn notebook_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// What the notebook at `path` is called on the screen: its last segment. The one new pages go into has the window's word for it as long
+/// as it keeps the name its folder was made with: nobody chose that name.
+#[must_use]
+pub fn notebook_label(path: &str) -> String {
+    if path == DEFAULT_NOTEBOOK {
+        azul_appkit::l10n::t("aznotes-default-notebook")
+    } else {
+        notebook_name(path).to_string()
+    }
+}
+
+/// Where a page is, on the screen: the notebooks from the outermost, `Work \u{203a} Offsite`.
+#[must_use]
+pub fn place_label(path: &str) -> String {
+    if path == DEFAULT_NOTEBOOK {
+        notebook_label(path)
+    } else {
+        path.replace('/', " \u{203a} ")
+    }
+}
+
 /// The path `path` has once the notebook `from` is called `to`: `to` for `from` itself, `to/rest`
 /// for the notebook `from/rest` inside it, and `None` for any other path (`Work2` is not inside `Work`).
 #[must_use]
@@ -517,7 +538,7 @@ impl Scope {
         match self {
             Scope::All => azul_appkit::l10n::t("aznotes-all-notes"),
             Scope::Pinned => azul_appkit::l10n::t("aznotes-pinned"),
-            Scope::Notebook(path) => notebook_name(path).to_string(),
+            Scope::Notebook(path) => notebook_label(path),
             Scope::Tag(tag) => format!("#{tag}"),
             Scope::Trash => azul_appkit::l10n::t("aznotes-trash"),
         }
@@ -814,7 +835,7 @@ impl Library {
                     None => parent.is_empty(),
                 })
                 .map(|p| NotebookNode {
-                    name: notebook_name(p).to_string(),
+                    name: notebook_label(p),
                     path: p.clone(),
                     count: lib.count_in(p),
                     children: build(lib, paths, p),

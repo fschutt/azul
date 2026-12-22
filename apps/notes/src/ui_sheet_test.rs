@@ -35,17 +35,25 @@ fn a_chosen_tag_leads_to_its_command_in_either_sheet() {
 
 #[test]
 fn a_pages_right_click_menu_lists_the_rows_of_its_sheet_and_a_page_in_the_trash_starts_with_restore() {
-    let rows = page_rows(false);
+    let rows = page_rows(false, false);
     assert_eq!(rows.len(), nav::SHEET.len());
     for ((text, action), sheet_row) in rows.iter().zip(nav::SHEET.iter()) {
         assert_eq!(*text, sheet_row.label);
         assert_eq!(*action, command(sheet_row.action, false));
     }
-    let in_trash = page_rows(true);
+    let in_trash = page_rows(true, false);
     assert_eq!(in_trash.len(), nav::SHEET.len() + 1);
     assert_eq!(in_trash[0], ("aznotes-restore", Action::Restore));
     assert_eq!(in_trash.last().cloned(), Some(("aznotes-delete-forever", Action::DeleteForever)), "the red row of a page in the Trash");
     assert_eq!(rows.last().map(|r| r.1.clone()), Some(Action::Trash));
+}
+
+#[test]
+fn a_pinned_page_is_unpinned_by_the_row_that_pins_the_others() {
+    let words = |pinned| page_rows(false, pinned)[0].0;
+    assert_eq!(words(false), "aznotes-pin-page");
+    assert_eq!(words(true), "aznotes-unpin-page");
+    assert_eq!(page_rows(false, true)[0].1, page_rows(false, false)[0].1, "one command does both");
 }
 
 #[test]

@@ -636,6 +636,11 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                     .filter(|mine| !mine.dirty && mine.key() != note.key() && !removed.contains(&mine.key()))
                     .map(|mine| (mine.file_modified, mine.key(), mine.saved.clone()));
                 if let Some((modified, key, text)) = second {
+                    // the same text at two places is a move on its way: only another text is worth a word
+                    if crate::markdown::parse_note(&text, 0).1 != note.doc {
+                        state.notice = t_args("aznotes-changed-on-disk", &[("title", Arg::from(note.shown_title()))]);
+                        any = true;
+                    }
                     if (note.file_modified, note.key()) < (modified, key.clone()) {
                         keep_version(info, app, state, &file.key, file.modified, file.text.clone());
                         continue;

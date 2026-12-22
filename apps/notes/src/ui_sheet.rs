@@ -36,25 +36,34 @@ pub(crate) fn command(action: SheetAction, trashed: bool) -> Action {
     }
 }
 
+/// What a row of a page's sheet or menu says of the page: a pinned one is unpinned, one in the Trash is deleted for good.
+#[must_use]
+fn row_text(row: &nav::SheetRow, trashed: bool, pinned: bool) -> &'static str {
+    match row.action {
+        SheetAction::Delete if trashed => "aznotes-delete-forever",
+        SheetAction::TogglePin if pinned => "aznotes-unpin-page",
+        _ => row.label,
+    }
+}
+
 /// The rows of a page's right-click menu on a desktop - what a long press offers a phone - as (the words' key, the command): a page in the
 /// Trash starts with Restore, and its red row deletes it for good.
 #[must_use]
-pub(crate) fn page_rows(trashed: bool) -> Vec<(&'static str, Action)> {
+pub(crate) fn page_rows(trashed: bool, pinned: bool) -> Vec<(&'static str, Action)> {
     let mut rows = Vec::with_capacity(nav::SHEET.len() + 1);
     if trashed {
         rows.push(("aznotes-restore", Action::Restore));
     }
     for row in &nav::SHEET {
-        let text = if row.action == SheetAction::Delete && trashed { "aznotes-delete-forever" } else { row.label };
-        rows.push((text, command(row.action, trashed)));
+        rows.push((row_text(row, trashed, pinned), command(row.action, trashed)));
     }
     rows
 }
 
 /// The right-click menu of a page: the rows of [`page_rows`] as menu items.
 #[must_use]
-pub(crate) fn page_menu_items(app: &RefAny, trashed: bool) -> Vec<azul::menu::MenuItem> {
-    page_rows(trashed)
+pub(crate) fn page_menu_items(app: &RefAny, trashed: bool, pinned: bool) -> Vec<azul::menu::MenuItem> {
+    page_rows(trashed, pinned)
         .into_iter()
         .map(|(text, action)| actions::menu_item(app, text, action, false))
         .collect()
@@ -103,16 +112,13 @@ pub(crate) fn sheet(s: &AppState, app: &RefAny, phone: bool) -> Option<Dom> {
 fn page_sheet(s: &AppState, sheet: ActionSheet, id: &str) -> Option<ActionSheet> {
     let note = s.library.get(id)?;
     let trashed = note.is_trashed();
-    let mut sheet = sheet.with_title(note.shown_title(), note.home_notebook().replace('/', " \u{203a} "));
+    let pinned = note.meta.pinned;
+    let mut sheet = sheet.with_title(note.shown_title(), crate::model::place_label(note.home_notebook()));
     if trashed {
         sheet = sheet.with_item(ActionSheetItem::create(label("aznotes-restore"), "restore_from_trash", RESTORE_TAG));
     }
     for (i, row) in nav::SHEET.iter().enumerate() {
-        let text = if row.action == SheetAction::Delete && trashed {
-            "aznotes-delete-forever"
-        } else {
-            row.label
-        };
+        let text = row_text(row, trashed, pinned);
         sheet = sheet.with_item(ActionSheetItem::create(label(text), row.icon, nav::sheet_tag(i)).with_danger(row.danger));
     }
     Some(sheet)
@@ -120,8 +126,8 @@ fn page_sheet(s: &AppState, sheet: ActionSheet, id: &str) -> Option<ActionSheet>
 
 /// A notebook's actions.
 fn notebook_sheet(sheet: ActionSheet, path: &str) -> ActionSheet {
-    let parent = path.rsplit_once('/').map_or_else(String::new, |(parent, _)| parent.replace('/', " \u{203a} "));
-    let mut sheet = sheet.with_title(crate::model::notebook_name(path), parent);
+    let parent = path.rsplit_once('/').map_or_else(String::new, |(parent, _)| crate::model::place_label(parent));
+    let mut sheet = sheet.with_title(crate::model::notebook_label(path), parent);
     for (i, row) in nav::NOTEBOOK_SHEET.iter().enumerate() {
         sheet = sheet.with_item(ActionSheetItem::create(label(row.label), row.icon, nav::sheet_tag(i)).with_danger(row.danger));
     }

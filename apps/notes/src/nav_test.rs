@@ -65,6 +65,7 @@ fn input<'a>(
         open_page: Some(0),
         expanded,
         groups_open: [true, true, true],
+        phone: false,
     }
 }
 
@@ -218,6 +219,18 @@ fn a_closed_notebook_shows_its_triangle_closed_and_none_of_its_sections() {
     assert_eq!(tree.rows[0].disclosure, Some(false));
     // a section keeps its tag whether its notebook is open or not
     assert_eq!(tree.rows[3].tag, tag_of(NavTarget::Notebook(4)));
+}
+
+#[test]
+fn a_phones_rail_has_no_notebooks_which_would_all_be_the_same_book() {
+    let (w, list, open) = (words(), notebooks(), open_all());
+    let mut on_a_phone = input(&w, &list, &[], &[], &open);
+    on_a_phone.phone = true;
+    let sections = plan(&on_a_phone);
+    let in_rail: Vec<&str> = sections.iter().flat_map(|s| s.rows.iter()).filter(|r| r.in_rail).map(|r| r.label.as_str()).collect();
+    assert_eq!(in_rail, vec!["All notes", "Pinned", "Trash"]);
+    // the drawer lists them as before
+    assert!(sections.iter().flat_map(|s| s.rows.iter()).any(|r| r.label == "Work"));
 }
 
 #[test]
@@ -400,10 +413,11 @@ fn the_more_menu_holds_every_old_item_once_with_lines_between_the_groups() {
 #[test]
 fn the_phone_sheet_has_the_same_items_without_the_lines_and_each_tag_leads_back() {
     let rows = more_sheet_rows();
-    // every item of the menu: the file picker is the system's on a phone
-    assert_eq!(rows.len(), 13);
+    // every item of the menu but the page of the keys and Close: the file picker is the system's on a phone
+    assert_eq!(rows.len(), 11);
+    assert!(!rows.iter().any(|r| matches!(r.2, MoreAction::Shortcuts | MoreAction::Close)));
     assert!(rows.iter().any(|r| r.2 == MoreAction::OpenFile));
-    for action in [MoreAction::NewPage, MoreAction::ExportMarkdown, MoreAction::Close] {
+    for action in [MoreAction::NewPage, MoreAction::ExportMarkdown, MoreAction::Settings] {
         assert!(rows.iter().any(|r| r.2 == action), "{action:?}");
     }
     for (i, row) in rows.iter().enumerate() {

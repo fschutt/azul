@@ -78,7 +78,7 @@ fn pages_title(s: &AppState) -> String {
         Scope::All => t("aznotes-pages-all"),
         Scope::Pinned => t("aznotes-pages-pinned"),
         Scope::Trash => t("aznotes-pages-trash"),
-        Scope::Notebook(path) => t_args("aznotes-pages-in", &[("name", Arg::from(crate::model::notebook_name(path)))]),
+        Scope::Notebook(path) => t_args("aznotes-pages-in", &[("name", Arg::from(crate::model::notebook_label(path)))]),
         Scope::Tag(tag) => t_args("aznotes-pages-tagged", &[("tag", Arg::from(tag.as_str()))]),
     }
 }
@@ -145,6 +145,7 @@ pub(crate) fn sections_of(s: &AppState) -> Vec<nav::NavSection> {
         open_page,
         expanded: &s.nav.expanded,
         groups_open: s.nav.groups_open,
+        phone: s.phone,
     })
 }
 
@@ -158,7 +159,8 @@ pub(crate) fn sidebar(s: &AppState, app: &RefAny) -> Sidebar {
         // rail's buttons are added below
         tools: Vec::new(),
         statuses: statuses(s),
-        help: "aznotes-help".to_string(),
+        // the page of the keys: a phone has no keyboard to name them for
+        help: if s.phone { String::new() } else { "aznotes-help".to_string() },
         user: User::default(),
     };
     let place = Place { state: s.sidebar, form: s.form, surface: SidebarSurface::Theme };
@@ -206,7 +208,8 @@ fn statuses(s: &AppState) -> Vec<Indicator> {
         Status::Idle => t("aznotes-status-saved"),
         other => other.label(),
     };
-    vec![Indicator::pie(t("aznotes-status-save"), fraction, tone).with_text(line.clone()).with_detail(line)]
+    // the state is its own name: "Saved", "Saving..."
+    vec![Indicator::pie(line.clone(), fraction, tone).with_detail(line)]
 }
 
 // ---- the quick-access buttons ----
@@ -365,8 +368,8 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
                             return Update::DoNothing;
                         };
                         jobs::open_note(info, app, s, &id);
-                        let trashed = s.library.get(&id).is_some_and(crate::model::Note::is_trashed);
-                        info.open_menu(azul::menu::Menu::create(crate::ui_sheet::page_menu_items(app, trashed)));
+                        let (trashed, pinned) = s.library.get(&id).map_or((false, false), |note| (note.is_trashed(), note.meta.pinned));
+                        info.open_menu(azul::menu::Menu::create(crate::ui_sheet::page_menu_items(app, trashed, pinned)));
                     }
                     Some(NavTarget::Notebook(i)) => {
                         let Some(path) = notebook_rows(s).get(i).map(|n| n.path.clone()) else {
