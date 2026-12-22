@@ -129,13 +129,21 @@ fn apply_event(s: &mut ChatApp, endpoint: &IrohEndpoint, info: &mut CallbackInfo
             for out in incoming.out {
                 endpoint.send_message(out.handle, out.bytes);
             }
-            match incoming.changed {
+            let changed = match incoming.changed {
                 Some((room, changes)) => {
                     println!("AZCHAT_PEER_RECORDS {room} {}", changes.entries.len());
-                    engine::apply(s, info, &room, &changes)
+                    let left = engine::settle_unsent(s, &room);
+                    engine::apply(s, info, &room, &changes) || left
                 }
                 None => false,
+            };
+            // The record is on the disk now, so its author may forget it.
+            if incoming.held.is_some_and(|room| s.net.keeps(&room)) {
+                for out in incoming.got {
+                    endpoint.send_message(out.handle, out.bytes);
+                }
             }
+            changed
         }
         IrohEventKind::Error => {
             eprintln!("[azchat] iroh: {}", event.text.as_str());
@@ -169,6 +177,7 @@ fn flush(s: &mut ChatApp, endpoint: &IrohEndpoint) -> bool {
 /// Tells the others of the open conversation that this person writes, every few seconds while they do.
 pub(crate) fn say_typing(s: &mut ChatApp) {
     let now = wall_ms();
+    s.net.active(now);
     if now.saturating_sub(s.said_typing) < TYPING_EVERY_MS {
         return;
     }
