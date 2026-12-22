@@ -40,7 +40,7 @@ fn a_php_site_lists_no_script_no_closed_file_and_nothing_that_only_the_server_ma
     assert_eq!(list["pages"], json!([["/wp-admin/*", "server"], ["/blog/*", "browser"]]));
     assert_eq!(list["never"], json!(["/.git*", "/css/secret.css", "/install.php", "/old/*", "/u/*"]));
     assert_eq!(list["headers"], json!([["/*", { "Referrer-Policy": "origin" }]]));
-    assert_eq!((list["php"]["runs"].as_str(), list["php"]["docroot"].as_str(), list["php"]["pak"].as_str()), (Some("browser"), Some("/app/public"), Some("/_azl/app/77.pak")));
+    assert_eq!((list["php"]["runs"].as_str(), list["php"]["wasm"].as_str(), list["php"]["pak"].as_str()), (Some("browser"), Some("/_azl/rt/0a1b/php.wasm"), Some("/_azl/app/77.pak")));
 }
 
 #[test]

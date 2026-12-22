@@ -206,6 +206,12 @@ impl Values {
         self.values.push((value.to_vec(), vec![place]));
     }
 
+    /// Takes the values of `other` as well.
+    pub(crate) fn append(&mut self, mut other: Values) {
+        self.left_out += other.left_out;
+        self.values.append(&mut other.values);
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.values.len()

@@ -142,7 +142,7 @@
       for (const port of php.waiting.values()) port.postMessage({ no: true });
       php = { version, worker: null, ready: false, waiting: new Map() }; // once is enough for this page: the server goes on
     };
-    engine.postMessage({ start: own.php, origin: location.origin });
+    engine.postMessage({ start: own.php, files: own.files, version, origin: location.origin });
   }
 
   function answerWorker({ data, ports }) {
