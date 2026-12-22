@@ -17,7 +17,8 @@ use zeroize::Zeroizing;
 
 use super::{
     audit,
-    backend::{BackendConfig, BackendKind, DbAddress, SqlBackend, TlsMode, ENGINES},
+    backend::{BackendConfig, BackendKind, DbAddress, RelayError, SqlBackend, TlsMode, ENGINES},
+    dialect,
     store::{self, BrowserAccess, RelayConfig, RelayMode, WritePolicy, MAX_SECRET_BYTES},
 };
 use crate::{
@@ -292,6 +293,8 @@ pub struct Health {
     pub failing: Vec<(String, String, String)>,
     /// A right of the database user that the site does not need, or that the setting of the site denies.
     pub note: Option<String>,
+    /// What the app says otherwise than this kind of server understands, and how it is said to it.
+    pub translations: Vec<String>,
 }
 
 /// What the rights of the database user say against the setting. The session of a site is read only where the setting says so, and texts that
@@ -334,12 +337,17 @@ pub fn look(cfg: &RelayConfig, root: &Path, host: &str) -> Health {
     };
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut failing = Vec::new();
-    let mut note = None;
+    let (mut note, mut against, mut translations) = (None, None, Vec::new());
     if let Ok(Some(pool)) = &result {
+        // A list that was cut may hide a right.
+        let ask = |question: &str| pool.execute(question, &[], 200).and_then(|answer| if answer.truncated { Err(RelayError::BadConfig("the database user has more than 200 lines of rights".to_string())) } else { dialect::lines(&answer.rows) });
+        let server = if cfg.engine == BackendKind::MySql { ask("SELECT VERSION(), @@version_comment").map(|said| dialect::Server::of(&said.join(" "))).unwrap_or_default() } else { dialect::Server::default() };
+        translations = server.translations().iter().map(|one| format!("{}: {}", one.name, one.does)).collect();
+        if !server.keeps_read_only() && (cfg.browser != BrowserAccess::Off || cfg.who_may_write == WritePolicy::ReadOnly) {
+            against = dialect::only_reads(&mut |question| ask(question)).err().map(|error| error.to_string());
+        }
         if cfg.engine == BackendKind::MySql {
-            let grants = pool.execute("SHOW GRANTS", &[], 100).map(|answer| answer.rows).unwrap_or_default();
-            let grants: Vec<String> = grants.into_iter().flatten().filter_map(|cell| if let super::backend::BindValue::Text(text) = cell { Some(text) } else { None }).collect();
-            note = rights_note(&grants, cfg.who_may_write == WritePolicy::ReadOnly);
+            note = rights_note(&ask("SHOW GRANTS").unwrap_or_default(), cfg.who_may_write == WritePolicy::ReadOnly);
         }
         let list = store::load_allowlist(&relay_dir, false, cfg.handles_cap).map(|(list, _)| list).unwrap_or_default();
         let asked = Instant::now();
@@ -357,7 +365,17 @@ pub fn look(cfg: &RelayConfig, root: &Path, host: &str) -> Health {
             }
         }
     }
-    Health { ok: result.is_ok(), engine: cfg.engine.word().to_string(), latency_ms, message: result.err(), failing, note }
+    // The app of a site that writes has its database all the same; one that is set to read only gets none.
+    let mut message = result.err();
+    if let Some(against) = against {
+        if cfg.who_may_write == WritePolicy::ReadOnly {
+            message = Some(against);
+        } else {
+            let line = format!("no statement of visitors runs: {against}");
+            note = Some(note.map_or(line.clone(), |note| format!("{note}; {line}")));
+        }
+    }
+    Health { ok: message.is_none(), engine: cfg.engine.word().to_string(), latency_ms, message, failing, note, translations }
 }
 
 /// The statements that do not run on the database, as JSON.
@@ -473,6 +491,8 @@ pub(super) fn answer_text(value: &Value) -> String {
     if value.get("latency_ms").is_some() {
         let failing: String = value["failing"].as_array().into_iter().flatten().map(|row| format!("  the statement {} ({}) does not run: {}\n", word(row, "name"), word(row, "handle"), word(row, "message"))).collect();
         let note = value["note"].as_str().map_or_else(String::new, |note| format!("  {note}\n"));
+        let said: String = value["translations"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|line| format!("  translated: {line}\n")).collect();
+        let note = format!("{said}{note}");
         return if value["ok"] == true { format!("ok ({} ms)\n{note}{failing}", value["latency_ms"]) } else { format!("failed: {}\n", word(value, "message")) };
     }
     format!("{}\n", word(value, "message"))
@@ -610,7 +630,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         "check" => {
             let cfg = store::load_config(&relay_dir).map_err(|_| refused(format!("{host} has no database: azproxy relay bind --site {host}")))?;
             let health = look(&cfg, &root, host);
-            let value = json!({ "host": host, "alias": cfg.alias, "ok": health.ok, "engine": health.engine, "latency_ms": health.latency_ms, "message": health.message, "failing": failing_json(&health), "note": health.note });
+            let value = json!({ "host": host, "alias": cfg.alias, "ok": health.ok, "engine": health.engine, "latency_ms": health.latency_ms, "message": health.message, "failing": failing_json(&health), "note": health.note, "translations": health.translations });
             say(out, &if parsed.has("json") { format!("{value}\n") } else { format!("{host}: {}", answer_text(&value)) })?;
             Ok(if health.ok { exit::OK } else { exit::REFUSED })
         }

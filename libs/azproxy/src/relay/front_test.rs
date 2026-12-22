@@ -18,7 +18,11 @@ struct Db {
     seen: mpsc::Receiver<String>,
     /// The connection that closes at its next command, as after a restart of the server.
     gone: Arc<AtomicUsize>,
+    /// Rows for a text that begins like this, before every other answer.
+    says: Says,
 }
+
+type Says = Arc<Mutex<Vec<(&'static str, Vec<Vec<&'static str>>)>>>;
 
 fn put(sock: &mut TcpStream, seq: &mut u8, payload: &[u8]) -> io::Result<()> {
     for (n, part) in payload.chunks(WHOLE_PACKET).chain((payload.len() % WHOLE_PACKET == 0 && !payload.is_empty()).then_some(&[][..])).enumerate() {
@@ -42,7 +46,7 @@ fn column(name: &str) -> Vec<u8> {
     out
 }
 
-fn answer(sock: &mut TcpStream, id: usize, last: u8, message: &[u8]) -> io::Result<bool> {
+fn answer(sock: &mut TcpStream, id: usize, last: u8, message: &[u8], says: &Says) -> io::Result<bool> {
     let eof = |status: u8| vec![0xFE, 0, 0, status, 0];
     let mut seq = last.wrapping_add(1);
     let text = String::from_utf8_lossy(&message[1..]).to_string();
@@ -60,6 +64,20 @@ fn answer(sock: &mut TcpStream, id: usize, last: u8, message: &[u8]) -> io::Resu
         put(sock, seq, &cell)?;
         put(sock, seq, &eof(end))
     };
+    let rows = says.lock().unwrap().iter().find(|(start, _)| message[0] == COM_QUERY && text.starts_with(start)).map(|(_, rows)| rows.clone());
+    if let Some(rows) = rows {
+        let columns = rows[0].len();
+        put(sock, &mut seq, &[columns as u8])?;
+        for _ in 0..columns {
+            put(sock, &mut seq, &column("n"))?;
+        }
+        put(sock, &mut seq, &eof(2))?;
+        for row in rows {
+            put(sock, &mut seq, &row.iter().flat_map(|cell| [&[cell.len() as u8][..], cell.as_bytes()].concat()).collect::<Vec<u8>>())?;
+        }
+        put(sock, &mut seq, &eof(2))?;
+        return Ok(true);
+    }
     match message[0] {
         COM_QUIT => return Ok(false),
         COM_STMT_CLOSE | COM_STMT_SEND_LONG_DATA => {}
@@ -96,26 +114,32 @@ fn answer(sock: &mut TcpStream, id: usize, last: u8, message: &[u8]) -> io::Resu
 }
 
 fn db() -> Db {
+    db_as("11.4.2-MariaDB-test")
+}
+
+fn db_as(version: &'static str) -> Db {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let (tell, seen) = mpsc::channel();
     let gone = Arc::new(AtomicUsize::new(usize::MAX));
     let closes = Arc::clone(&gone);
+    let says = Says::default();
+    let kept = Arc::clone(&says);
     thread::spawn(move || {
         for (id, sock) in listener.incoming().flatten().enumerate() {
-            let (tell, closes) = (tell.clone(), Arc::clone(&closes));
+            let (tell, closes, says) = (tell.clone(), Arc::clone(&closes), Arc::clone(&says));
             thread::spawn(move || {
                 let mut sock = sock;
                 let _ = tell.send(format!("{id}:new"));
-                sock.write_all(&frame(0, &greeting("11.4.2-MariaDB-test", id as u32, b"12345678901234567890")))?;
+                sock.write_all(&frame(0, &greeting(version, id as u32, b"12345678901234567890")))?;
                 let Some(_) = read_message(&mut sock, 1 << 16)? else { return Ok(()) };
                 sock.write_all(&frame(2, &ok_packet()))?;
                 while let Some((last, message)) = read_message(&mut sock, 1 << 26)? {
                     if closes.load(Ordering::SeqCst) == id {
                         break;
                     }
-                    let _ = tell.send(format!("{id}:{:02x} {}", message[0], String::from_utf8_lossy(&message[1..message.len().min(60)])));
-                    if !answer(&mut sock, id, last, &message)? {
+                    let _ = tell.send(format!("{id}:{:02x} {}", message[0], String::from_utf8_lossy(&message[1..message.len().min(400)])));
+                    if !answer(&mut sock, id, last, &message, &says)? {
                         break;
                     }
                 }
@@ -123,7 +147,7 @@ fn db() -> Db {
             });
         }
     });
-    Db { port, seen, gone }
+    Db { port, seen, gone, says: kept }
 }
 
 struct Rig {
@@ -134,8 +158,11 @@ struct Rig {
 }
 
 fn rig(most: usize) -> Rig {
+    rig_on(db(), most)
+}
+
+fn rig_on(db: Db, most: usize) -> Rig {
     let dir = TempDir::new("front");
-    let db = db();
     let wrote = Arc::new(Mutex::new(Vec::new()));
     let front = Front::open(&dir.path().join("relay").join("a.sock"), None, Zeroizing::new(PASSWORD.to_string()), Ok(target(db.port, most, &wrote))).unwrap();
     Rig { _dir: dir, front, db, wrote }
@@ -626,7 +653,8 @@ fn real_database_an_app_of_a_site_that_is_read_only_writes_in_no_way() {
     let mut app = App::new(&front);
     let insert = "INSERT INTO azl_ro VALUES (1)";
     assert_eq!(say(&mut app, insert), "error 1792");
-    for way in ["START TRANSACTION READ WRITE", "SET SESSION TRANSACTION READ WRITE", "SET TRANSACTION READ WRITE", "SET SESSION transaction_read_only=0"] {
+    for (mode, way) in OPENING {
+        assert_eq!(say(&mut app, &format!("SET SESSION sql_mode = '{mode}'")), "OK");
         assert_eq!((say(&mut app, way).as_str(), say(&mut app, insert).as_str()), ("error 1142", "error 1792"), "{way}");
     }
     app.send(COM_RESET_CONNECTION, b"");
@@ -706,4 +734,288 @@ fn a_long_part_that_finds_no_room_ends_the_connection_without_a_word() {
         assert_eq!(u16::from_le_bytes(app.packets(1)[0][1..3].try_into().unwrap()), 1041, "{size}");
         assert_eq!(app.query("SELECT id", 5).len(), 5, "{size}");
     }
+}
+
+/// The texts that the database was sent, without the ones of the relay itself.
+fn texts(rig: &Rig) -> Vec<String> {
+    let own = |text: &str| ["SET NAMES utf8mb4 COLLATE", "SELECT @@SESSION.sql_mode", "SHOW GRANTS", "SELECT VERSION()"].iter().any(|start| text.starts_with(start));
+    rig.db.seen.try_iter().filter_map(|line| line.split_once(":03 ").map(|(_, text)| text.to_string())).filter(|text| !own(text)).collect()
+}
+
+#[test]
+fn an_app_speaks_as_to_mysql_and_tidb_hears_its_own_words() {
+    let texts_of_the_app = [
+        "CREATE TABLE t (a INT) COLLATE utf8mb4_unicode_520_ci",
+        r"SELECT SQL_CALC_FOUND_ROWS a FROM t WHERE b LIKE 'it\'s' LIMIT 0, 10",
+        "SELECT FOUND_ROWS()",
+        "INSERT INTO t VALUES ('COLLATE utf8mb4_unicode_520_ci')",
+    ];
+    for (version, translated) in [("8.4.6", false), ("11.4.2-MariaDB-test", false), ("8.0.11-TiDB-v7.5.8", true)] {
+        let rig = rig_on(db_as(version), 1);
+        rig.db.says.lock().unwrap().push(("SELECT @@SESSION.sql_mode", vec![vec!["STRICT_TRANS_TABLES", "utf8mb4"]]));
+        let mut app = App::new(&rig.front);
+        for text in texts_of_the_app {
+            let count = if text.starts_with("SELECT") { 5 } else { 1 };
+            assert_eq!(app.query(text, count).len(), count, "{text}");
+        }
+        let got = texts(&rig);
+        if translated {
+            let list = r"SELECT  a FROM t WHERE b LIKE 'it\'s' ";
+            assert_eq!(got, ["CREATE TABLE t (a INT) COLLATE utf8mb4_unicode_ci".to_string(), format!("{list}LIMIT 0, 10"), format!("SELECT (SELECT COUNT(*) FROM ({list}\n) AS azl_found) AS `FOUND_ROWS()`"), texts_of_the_app[3].to_string()]);
+        } else {
+            assert_eq!(got, texts_of_the_app, "{version}");
+        }
+        // What a statement does is told in the words of the app.
+        assert!(rig.wrote.lock().unwrap().iter().all(|text| texts_of_the_app.contains(&text.as_str())));
+        // The next app begins anew: the count of the one before is not its own.
+        drop(app);
+        wait_until("it rests", || !rig.front.target().unwrap().pool.lock().unwrap().resting.is_empty());
+        let _ = App::new(&rig.front).query("SELECT FOUND_ROWS()", 5);
+        assert_eq!(texts(&rig), ["SELECT FOUND_ROWS()"], "{version}");
+    }
+}
+
+/// A mode of TiDB in which one text holds several statements, and the comments that only TiDB runs.
+#[test]
+fn the_net_of_the_door_knows_the_ways_of_tidb() {
+    for (version, tidb) in [("8.0.11-TiDB-v8.5.8", true), ("8.4.6", false)] {
+        let rig = rig_on(db_as(version), 1);
+        let mut app = App::new(&rig.front);
+        for text in ["SET SESSION tidb_multi_statement_mode='ON'", "SET @@tidb_multi_statement_mode = 1", "SET SESSION `tidb_multi_statement_mode` = 'ON'", "SELECT 1 /*T! INTO OUTFILE '/tmp/x' */", "SELECT 1 /*T![auto_rand] INTO OUTFILE '/tmp/x' */"] {
+            app.send(COM_QUERY, text.as_bytes());
+            let head = app.packets(1).remove(0);
+            assert_eq!(head[0] == 0xFF, tidb, "{version}: {text}");
+            if head[0] == 1 {
+                let _ = app.packets(4);
+            }
+        }
+        assert_eq!(app.query("SELECT 'tidb_multi_statement_mode' /* INTO OUTFILE */", 5).len(), 5);
+    }
+}
+
+/// TiDB takes `READ ONLY` as a word and writes. A site that is set to read only gets its database with a user who may only read.
+#[test]
+fn a_site_that_only_reads_gets_a_tidb_only_with_a_user_who_only_reads() {
+    let wrote = Arc::new(Mutex::new(Vec::new()));
+    static READS: &str = "GRANT SELECT ON `wp`.* TO 'u'@'%'";
+    static WRITES: &str = "GRANT ALL PRIVILEGES ON `wp`.* TO 'u'@'%'";
+    // By its greeting, and behind a gateway that greets in the name of another one.
+    for version in ["8.0.11-TiDB-v8.5.8", "8.0.36-gateway"] {
+        let rig = rig_on(db_as(version), 1);
+        let say = |grants: &'static str| *rig.db.says.lock().unwrap() = vec![("SHOW GRANTS", vec![vec![grants]]), ("SELECT VERSION()", vec![vec!["8.0.11-TiDB-v8.5.8", "TiDB Server"]])];
+        say(WRITES);
+        let target = target_as(rig.db.port, 1, &wrote, true);
+        rig.front.set_target(Ok(Arc::clone(&target)));
+        let (_, said) = App::greeted(&rig.front);
+        let text = String::from_utf8_lossy(&said).to_string();
+        assert!(said[0] == 0xFF && text.contains("need a database user with SELECT alone") && text.contains("GRANT ALL PRIVILEGES ON `wp`.*"), "{text}");
+        assert!(target.check().unwrap_err().to_string().contains("SELECT alone"), "the owner reads it too");
+        say(READS);
+        let mut app = App::new(&rig.front);
+        assert_eq!(app.query("SELECT id", 5).len(), 5);
+        // The rights are looked at again before the connection serves the next page.
+        say(WRITES);
+        app.send(COM_QUIT, b"");
+        wait_until("it is given back", || target.pool.lock().unwrap().in_use == 0);
+        assert!(target.pool.lock().unwrap().resting.is_empty(), "it does not rest");
+        let (_, said) = App::login(&rig.front, APP_USER, PASSWORD, Some("wp"), NATIVE);
+        assert!(said[0] == 0xFF && String::from_utf8_lossy(&said).contains("SELECT alone"));
+        assert!(!rig.db.seen.try_iter().any(|line| line.contains("READ ONLY")), "nobody relies on it");
+    }
+    // The site that writes needs nothing of it: only its visitors are refused, by name.
+    let rig = rig_on(db_as("8.0.11-TiDB-v8.5.8"), 1);
+    rig.db.says.lock().unwrap().push(("SHOW GRANTS", vec![vec![WRITES]]));
+    let target = rig.front.target().unwrap();
+    assert_eq!(target.against_visitors(), None, "nobody knows the server yet");
+    assert_eq!(App::new(&rig.front).query("INSERT INTO t VALUES (1)", 1)[0][0], 0);
+    wait_until("it is free", || target.pool.lock().unwrap().in_use == 0);
+    assert!(target.against_visitors().unwrap().contains("SELECT alone"));
+    rig.db.says.lock().unwrap()[0].1 = vec![vec![READS]];
+    assert_eq!(target.against_visitors(), None);
+    let mysql = self::rig(1);
+    let _ = App::new(&mysql.front);
+    assert_eq!(mysql.front.target().unwrap().against_visitors(), None);
+}
+
+/// A service whose free share of the month is used up lets nobody in, and says why: the app and the owner read its words.
+#[test]
+fn a_database_that_lets_nobody_in_says_why_to_the_app_and_to_the_owner() {
+    static WHY: &str = "Due to the usage quota being exhausted, access to the cluster has been restricted";
+    for after_login in [false, true] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        thread::spawn(move || {
+            for mut sock in listener.incoming().flatten() {
+                if after_login {
+                    let _ = sock.write_all(&frame(0, &greeting("8.0.11-TiDB-v7.5.8", 1, b"12345678901234567890")));
+                    let _ = read_message(&mut sock, 1 << 16);
+                }
+                let _ = sock.write_all(&frame(if after_login { 2 } else { 0 }, &error_packet(1105, "HY000", WHY)));
+            }
+        });
+        let rig = rig(1);
+        let target = target(port, 1, &rig.wrote);
+        rig.front.set_target(Ok(Arc::clone(&target)));
+        let (_, said) = App::greeted(&rig.front);
+        assert_eq!((said[0], u16::from_le_bytes([said[1], said[2]])), (0xFF, 1105));
+        assert!(String::from_utf8_lossy(&said).contains(WHY), "{}", String::from_utf8_lossy(&said));
+        assert!(target.check().unwrap_err().to_string().contains(WHY));
+        assert!(target.take_failed(), "the owner is told at once");
+    }
+}
+
+/// The user of `AZL_TEST_DB` with another name: `AZL_TEST_DB_READER` has SELECT alone, `AZL_TEST_DB_ROLE` SELECT and a role that writes and
+/// is not switched on. All three have one password.
+fn as_user(name: &str, read_only: bool) -> Result<String, RelayError> {
+    let setting = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+    let password = fs::read_to_string(setting("AZL_TEST_DB_PASSWORD_FILE")).unwrap();
+    let config = crate::relay::backend::DbAddress::parse(crate::relay::backend::BackendKind::MySql, &setting(name)).unwrap().with_secret(Zeroizing::new(password.trim().to_string()), TlsMode::VerifyCa(setting("AZL_TEST_DB_CA").into()), Duration::from_secs(5));
+    let target = Arc::new(Target::new(Dialer::of(&config).unwrap(), read_only, 2, Duration::from_secs(8), Box::new(|_| {})));
+    let dir = TempDir::new("front");
+    let front = Front::open(&dir.path().join("u").join("a.sock"), None, Zeroizing::new(PASSWORD.to_string()), Ok(Arc::clone(&target))).unwrap();
+    target.check()?;
+    let mut app = App::new(&front);
+    Ok(["SELECT COUNT(*) FROM azl_ro", "INSERT INTO azl_ro VALUES (2)", "SET SESSION tidb_enable_noop_functions=ON", "INSERT INTO azl_ro VALUES (3)", "SET ROLE ALL", "INSERT INTO azl_ro VALUES (4)", "SELECT COUNT(*) FROM azl_ro"].map(|text| say(&mut app, text)).join(", "))
+}
+
+#[test]
+#[ignore = "needs a real TiDB"]
+fn real_tidb_does_not_keep_read_only_so_a_site_that_only_reads_needs_a_user_who_only_reads() {
+    let dir = TempDir::new("front");
+    let own = real_front(&dir, false, 1);
+    let mut owner = App::new(&own);
+    for text in ["DROP TABLE IF EXISTS azl_ro", "CREATE TABLE azl_ro (a INT)", "INSERT INTO azl_ro VALUES (1)"] {
+        assert_eq!(say(&mut owner, text), "OK", "{text}");
+    }
+    // Why nobody relies on the word: the server says that the session is read only, and writes. When this changes, `keeps_read_only` may too.
+    assert_eq!(say(&mut owner, "SET SESSION TRANSACTION READ ONLY"), "error 1235");
+    for text in ["SET SESSION tidb_enable_noop_functions=ON", "SET SESSION TRANSACTION READ ONLY"] {
+        assert_eq!(say(&mut owner, text), "OK", "{text}");
+    }
+    assert_eq!((say(&mut owner, "SELECT @@transaction_read_only").as_str(), say(&mut owner, "INSERT INTO azl_ro VALUES (1)").as_str()), ("1", "OK"));
+    assert_eq!(say(&mut owner, "DELETE FROM azl_ro WHERE a = 1 LIMIT 1"), "OK");
+    for name in ["AZL_TEST_DB", "AZL_TEST_DB_ROLE"] {
+        let why = as_user(name, true).unwrap_err().to_string();
+        assert!(why.contains("SELECT alone; this one has: GRANT "), "{name}: {why}");
+    }
+    assert_eq!(as_user("AZL_TEST_DB_READER", true).unwrap(), "1, error 1142, OK, error 1142, error 1142, error 1142, 1");
+    say(&mut owner, "DROP TABLE azl_ro");
+}
+
+/// What WordPress says at its start, in its installer and in its lists.
+#[test]
+#[ignore = "needs a real TiDB"]
+fn real_tidb_takes_the_words_of_wordpress() {
+    let dir = TempDir::new("front");
+    let front = real_front(&dir, false, 2);
+    let mut app = App::new(&front);
+    for text in [
+        "SET NAMES 'utf8mb4' COLLATE 'utf8mb4_unicode_520_ci'",
+        "DROP TABLE IF EXISTS azl_posts",
+        "CREATE TABLE azl_posts (ID bigint(20) unsigned NOT NULL auto_increment, t varchar(200) NOT NULL default '', PRIMARY KEY (ID), KEY t (t(191))) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_520_ci",
+        r"INSERT INTO azl_posts (t) VALUES ('Straße'), ('It\'s 5 LIMIT 1'), ('It\'s COLLATE utf8mb4_unicode_520_ci'), ('a'), ('A'), ('b')",
+    ] {
+        assert_eq!(say(&mut app, text), "OK", "{text}");
+    }
+    assert_eq!(say(&mut app, "SELECT @@collation_connection"), "utf8mb4_unicode_ci");
+    assert_eq!(say(&mut app, "SELECT COUNT(*) FROM azl_posts WHERE t = 'strasse'"), "1", "accents and case do not count, as with the 520 one");
+    assert_eq!(say(&mut app, "SELECT COUNT(*) FROM azl_posts WHERE t LIKE '%COLLATE utf8mb4_unicode_520_ci'"), "1", "a post keeps its text");
+    for (list, rows, found) in [
+        ("SELECT SQL_CALC_FOUND_ROWS ID FROM azl_posts WHERE 1=1 ORDER BY ID DESC LIMIT 0, 2", 2, "6"),
+        ("SELECT SQL_CALC_FOUND_ROWS azl_posts.* FROM azl_posts ORDER BY t LIMIT 1 OFFSET 4", 1, "6"),
+        ("SELECT SQL_CALC_FOUND_ROWS DISTINCT t FROM azl_posts LIMIT 0, 3", 3, "5"),
+        (r"SELECT SQL_CALC_FOUND_ROWS ID FROM azl_posts WHERE t LIKE '%It\'s%' LIMIT 0, 1", 1, "2"),
+        ("SELECT SQL_CALC_FOUND_ROWS t FROM azl_posts GROUP BY t HAVING COUNT(*) > 1 LIMIT 5", 1, "1"),
+        ("SELECT SQL_CALC_FOUND_ROWS ID FROM azl_posts WHERE ID < 0 LIMIT 0, 10", 0, "0"),
+        ("SELECT SQL_CALC_FOUND_ROWS ID FROM azl_posts", 6, "6"),
+        ("SELECT SQL_CALC_FOUND_ROWS ID FROM azl_posts UNION ALL SELECT ID FROM azl_posts LIMIT 4", 4, "12"),
+    ] {
+        let said = say(&mut app, list);
+        assert!(!said.starts_with("error") && said.split("; ").filter(|row| !row.is_empty()).count() == rows, "{list}: {said}");
+        app.send(COM_QUERY, b"SELECT FOUND_ROWS()");
+        let answer = app.packets(5);
+        assert!(String::from_utf8_lossy(&answer[1]).contains("FOUND_ROWS()"), "the column keeps its name");
+        assert_eq!(String::from_utf8_lossy(&answer[3][1..]), found, "{list}");
+    }
+    assert_eq!(say(&mut app, "SELECT 1; SELECT 2"), "error 8130", "one text, one statement");
+    assert_eq!(say(&mut app, "SELECT 1 /*T! + 41 */"), "42", "it runs these comments");
+    // A login that names the collation by its number, and the next one on the same connection.
+    let target = front.target().unwrap();
+    let login = Login { flags: 0, charset: 246, deprecate_eof: false };
+    let mut used = target.take(login).unwrap();
+    let conn = used.conn.as_mut().unwrap();
+    assert!(target.renew(login, conn).is_ok(), "it can rest");
+    assert_eq!(dialect::lines(&conn.com_query("SELECT @@collation_connection", 1).unwrap().rows).unwrap(), ["utf8mb4_unicode_ci"]);
+    drop(used);
+    say(&mut app, "DROP TABLE azl_posts");
+}
+
+/// The ways of an app to take the `READ ONLY` of its session away, each with the sql_mode in which it is one. Without the door, most of them
+/// do on MariaDB 11.4.14, and on MySQL 8.4.6 the plain ones, the quoted ones, the prepared one, the one behind a comment and the one with
+/// accents (relay-tools/readonly-ways.sh).
+static OPENING: [(&str, &str); 22] = [
+    ("", "SET SESSION TRANSACTION READ WRITE"),
+    ("", "SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ WRITE"),
+    ("", "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ/* c */WRITE"),
+    ("", "SET SESSION transaction_read_only = 0"),
+    ("", "set @@session.Transaction_Read_Only=off"),
+    ("", "SET SESSION `transaction_read_only` = 0"),
+    ("", "SET @@`transaction_read_only` = 0"),
+    ("", "SET @@session . /* c */ `tx_read_only` = 0"),
+    ("ANSI_QUOTES", "SET SESSION \"transaction_read_only\" = 0"),
+    ("ANSI_QUOTES", "SET @a = 1, \"tx_read_only\" = 0"),
+    ("", "SET @a = 'x', SESSION sql_mode = '', SESSION transaction_read_only = 0"),
+    ("", "SET STATEMENT tx_read_only = 0 FOR INSERT INTO azl_ro VALUES (1)"),
+    ("", "SELECT 0 INTO @@transaction_read_only"),
+    ("", "SELECT 0 INTO @@`transaction_read_only`"),
+    ("", "PREPARE s FROM 'SET SESSION transaction_read_only = 0'"),
+    ("", "PREPARE s FROM @a"),
+    ("", "EXECUTE IMMEDIATE CONCAT('SET SESSION tx_read', '_only = 0')"),
+    ("", "BEGIN NOT ATOMIC SET SESSION tx_read_only = 0; INSERT INTO azl_ro VALUES (1); END"),
+    // Where a string ends is the session's to say.
+    ("NO_BACKSLASH_ESCAPES", r"SET @a = 'x\', SESSION transaction_read_only = 0 -- '"),
+    ("ANSI_QUOTES", r#"SET @"a\" = 1, SESSION transaction_read_only = 0 -- ""#),
+    // Code for one server and a comment for another, and letters that a server takes for others.
+    ("", "/*!99999 ' */ SET SESSION transaction_read_only = 0 -- '"),
+    ("", "SET SESSION trànsaction_réad_only = 0"),
+];
+
+#[test]
+fn an_app_of_a_site_that_only_reads_cannot_name_the_setting_in_any_spelling() {
+    let rig = rig(4);
+    rig.front.set_target(Ok(target_as(rig.db.port, 4, &rig.wrote, true)));
+    let mode = |mode: &'static str, charset: &'static str| *rig.db.says.lock().unwrap() = vec![("SELECT @@SESSION.sql_mode", vec![vec![mode, charset]])];
+    for (sql_mode, text) in OPENING {
+        mode(sql_mode, "utf8mb4");
+        let mut app = App::new(&rig.front);
+        let _ = rig.db.seen.try_iter().count();
+        for command in [COM_QUERY, COM_STMT_PREPARE] {
+            app.send(command, text.as_bytes());
+            let said = app.packets(1).remove(0);
+            assert_eq!((said[0], u16::from_le_bytes([said[1], said[2]])), (0xFF, 1142), "{text}");
+        }
+        assert!(!rig.db.seen.try_iter().any(|line| line.ends_with(text)), "{text} never came to the database");
+    }
+    // Nobody can say how these are read.
+    let mut app = App::new(&rig.front);
+    for (charset, text) in [("utf8mb4", &b"SET @a = '\xbf\x5c', SESSION transaction_read_only = 0 -- '"[..]), ("gbk", "SET @a = 'ä', b = 'transaction_read_only'".as_bytes())] {
+        mode("", charset);
+        app.send(COM_RESET_CONNECTION, b"");
+        assert_eq!(app.packets(1)[0][0], 0);
+        app.send(COM_QUERY, text);
+        assert_eq!(app.packets(1)[0][0], 0xFF, "{}", String::from_utf8_lossy(text));
+    }
+    // What only looks like one passes, and so does everything else that an app sets.
+    mode("", "utf8mb4");
+    let mut app = App::new(&rig.front);
+    for text in [r"SELECT id FROM p WHERE t LIKE '%don\'t execute, prepare or write transaction_read_only%'", r#"SELECT "execute" /* READ WRITE */ FROM p"#, "SELECT `write`, `prepare` FROM p"] {
+        assert_eq!(app.query(text, 5).len(), 5, "{text}");
+    }
+    for text in ["SET SESSION `sql_mode` = ''", "SET NAMES utf8mb4", "SET SESSION sql_mode = 'x', @ä = 1", "START TRANSACTION READ ONLY"] {
+        assert_eq!(app.query(text, 1)[0][0], 0, "{text}");
+    }
+    // A site that writes is asked nothing and refused nothing of it.
+    let free = self::rig(1);
+    let mut app = App::new(&free.front);
+    assert_eq!(app.query("SET SESSION `transaction_read_only` = 0", 1)[0][0], 0);
 }

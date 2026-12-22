@@ -126,6 +126,8 @@ fn stamp(files: &[PathBuf]) -> Stamp {
 struct Found {
     /// `None` before the first answer.
     health: Mutex<Option<Result<(), String>>>,
+    /// Why no statement of a visitor runs with the user of the database.
+    against: Mutex<Option<String>>,
 }
 
 /// The thread that asks the database now and then, closes connections that nobody needs, and brings the audit log to the disk.
@@ -136,7 +138,7 @@ struct Keeper {
 }
 
 impl Keeper {
-    fn start(relay: &Arc<Relay>, target: Option<Arc<Target>>) -> Result<Keeper, String> {
+    fn start(relay: &Arc<Relay>, target: Option<Arc<Target>>, visitors: bool) -> Result<Keeper, String> {
         let (stop, found) = (Arc::new(AtomicBool::new(false)), Arc::new(Found::default()));
         let thread = thread::Builder::new()
             .name("azl-relay-keeper".to_string())
@@ -153,6 +155,9 @@ impl Keeper {
                             // What the check itself met is said already.
                             let _ = target.as_ref().is_some_and(|target| target.take_failed());
                             next_check = Instant::now() + if answer.is_ok() { CHECK_EVERY } else { CHECK_AGAIN };
+                            if let Some(target) = target.as_ref().filter(|_| visitors && answer.is_ok()) {
+                                *found.against.lock().unwrap_or_else(PoisonError::into_inner) = target.against_visitors();
+                            }
                             *found.health.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);
                         }
                         if Instant::now() >= next_flush {
@@ -168,6 +173,10 @@ impl Keeper {
             })
             .map_err(|error| format!("no thread for the relay: {error}"))?;
         Ok(Keeper { stop, found, thread: Some(thread) })
+    }
+
+    fn against(&self) -> Option<String> {
+        self.found.against.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     fn health(&self) -> Option<Result<(), String>> {
@@ -223,6 +232,8 @@ struct Made {
     target: Option<Arc<Target>>,
     about: String,
     visitors: Option<Note>,
+    /// Visitors may ask, and there are statements for them.
+    offers: bool,
 }
 
 /// The files a relay is made from. The names of the secrets come from the configuration, so a changed one is read with it.
@@ -275,6 +286,7 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
         _ => cfg.address.clone().unwrap_or_else(|| cfg.engine.word().to_string()),
     };
     let pool = Arc::new(Timed::new(build_pool_with(&backend, cfg.pool_max, visitor_rules(&cfg)).map_err(said)?, Arc::clone(traffic)));
+    let offers = cfg.browser != BrowserAccess::Off && list.len() > 0;
     let (read_only, most, mode) = (cfg.who_may_write == WritePolicy::ReadOnly, cfg.pool_max, cfg.mode);
     let relay = Arc::new(Relay::new(cfg, list, pool, audit));
     let target = if backend.kind() == BackendKind::MySql && mode == RelayMode::Text {
@@ -288,7 +300,7 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
     } else {
         None
     };
-    Ok(Made { relay, target, about, visitors: note })
+    Ok(Made { relay, target, about, visitors: note, offers })
 }
 
 /// The password of the app of the site, made once and kept, so that an app that runs goes on when the proxy starts again.
@@ -432,7 +444,7 @@ impl Service {
         let visitors = match made {
             Ok(made) => {
                 self.about.clone_from(&made.about);
-                match Keeper::start(&made.relay, made.target) {
+                match Keeper::start(&made.relay, made.target, made.offers) {
                     Ok(keeper) => self.keeper = Some(keeper),
                     Err(why) => {
                         self.later();
@@ -518,7 +530,8 @@ impl Service {
             Some(Ok(())) => (Word::Ready, self.about.clone()),
             Some(Err(why)) => (Word::Failed, why),
         };
-        match &self.visitors {
+        let against = self.keeper.as_ref().and_then(Keeper::against).map(|why| Note { all: true, text: format!("no statement of visitors runs: {why}") });
+        match against.as_ref().or(self.visitors.as_ref()) {
             Some(note) => told(if note.all { Word::Failed } else { word }, format!("{text}; {}", note.text)),
             None => told(word, text),
         }

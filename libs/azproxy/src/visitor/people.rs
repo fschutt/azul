@@ -41,7 +41,7 @@ pub type Connect = Arc<dyn Fn() -> Result<Arc<dyn SqlBackend>, RelayError> + Sen
 #[must_use]
 pub fn of_relay(site: Store) -> Connect {
     // A sign-in reads one row and writes nothing.
-    Arc::new(move || Ok(crate::relay::build_pool_with(&database_of(&site)?, POOL_SIZE, SessionRules { read_only: true, row_limit: 2 })? as Arc<dyn SqlBackend>))
+    Arc::new(move || Ok(crate::relay::build_pool_with(&database_of(&site)?, POOL_SIZE, SessionRules { read_only: true, visitors: false, row_limit: 2 })? as Arc<dyn SqlBackend>))
 }
 
 /// The server that knows the passwords: the one of the site, or with several of them the one that its app writes to. A replica may be

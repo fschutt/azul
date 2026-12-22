@@ -25,7 +25,10 @@ use rustls::{
 };
 use zeroize::Zeroizing;
 
-use super::backend::{BackendKind, BindValue, Column, ExecCtx, QueryResult, RelayError, SqlBackend, TlsMode, Transaction};
+use super::{
+    backend::{BackendKind, BindValue, Column, ExecCtx, QueryResult, RelayError, SqlBackend, TlsMode, Transaction},
+    dialect::{self, Server},
+};
 use crate::sqlgate::allowlist::Kind;
 
 /// Maximum single MySQL packet payload (16 MiB - 1).
@@ -863,6 +866,8 @@ pub(super) struct MySqlConn {
     deprecate_eof: bool,
     /// What the server calls itself.
     version: String,
+    /// The server was asked for its name, beside the greeting.
+    asked: bool,
     /// The number of this connection at the server.
     number: u32,
     timeout: Duration,
@@ -1079,6 +1084,58 @@ impl MySqlConn {
         &self.version
     }
 
+    /// The kind of server that greeted.
+    pub(super) fn server(&self) -> Server {
+        Server::of(&self.version)
+    }
+
+    /// Whether the server refuses the writes of a session that is set `READ ONLY`. A gateway in front of a server may greet in another name,
+    /// so the server is asked too, once for each connection.
+    fn keeps_read_only(&mut self) -> Result<bool, RelayError> {
+        if self.server().keeps_read_only() && !self.asked {
+            let answer = self.com_query("SELECT VERSION(), @@version_comment", 1)?;
+            self.heard(answer.rows.iter().flatten());
+        }
+        Ok(self.server().keeps_read_only())
+    }
+
+    /// Takes what the server says about itself; the kind stays the one it is when one of the names says it.
+    fn heard<'a>(&mut self, said: impl Iterator<Item = &'a BindValue>) {
+        self.asked = true;
+        let text = |cell: &BindValue| match cell {
+            BindValue::Text(text) => Some(text.clone()),
+            BindValue::Blob(bytes) => Some(String::from_utf8_lossy(bytes).into_owned()),
+            _ => None,
+        };
+        let other = said.filter_map(text).find(|text| Server::of(text) != self.server());
+        if let Some(other) = other.filter(|_| self.server() == Server::MySql) {
+            self.version = other.chars().filter(|c| !c.is_control()).take(64).collect();
+        }
+    }
+
+    /// Makes the session one that writes nothing: the server refuses it, or its user has no right to.
+    ///
+    /// # Errors
+    ///
+    /// The error of the server; [`RelayError::BadConfig`] for a user who may write on a server that does not keep `READ ONLY`.
+    pub(super) fn only_read(&mut self) -> Result<(), RelayError> {
+        if self.keeps_read_only()? {
+            return self.com_query("SET SESSION TRANSACTION READ ONLY", 1).map(|_| ());
+        }
+        self.has_reading_rights()
+    }
+
+    /// As [`dialect::only_reads`].
+    pub(super) fn has_reading_rights(&mut self) -> Result<(), RelayError> {
+        dialect::only_reads(&mut |question| {
+            let answer = self.com_query(question, 200)?;
+            if answer.truncated {
+                return Err(RelayError::BadConfig("the database user has more than 200 lines of rights: give it SELECT alone".to_string()));
+            }
+            dialect::lines(&answer.rows)
+        })
+    }
+
     pub(super) fn is_mariadb(&self) -> bool {
         self.version.contains("MariaDB")
     }
@@ -1113,6 +1170,7 @@ impl MySqlConn {
             next_seq: 0,
             deprecate_eof: false,
             version: String::new(),
+            asked: false,
             number: 0,
             timeout: dialer.timeout,
             deadline: Instant::now(),
@@ -1472,11 +1530,26 @@ struct Session {
     never_writes: bool,
     /// How the session is set now: the database refuses a write.
     read_only: bool,
+    /// The statements are ones that visitors ask for.
+    visitors: bool,
+    /// When the rights of the user were last looked at, on a server that does not keep `READ ONLY`.
+    looked: Instant,
 }
 
+/// How long the rights of a user count before they are asked for again, where they are what stops a write.
+const RIGHTS_AGAIN: Duration = Duration::from_secs(60);
+
 impl Session {
-    /// Sets the session so that the database itself refuses a write (error 1792), or takes one.
+    /// Sets the session so that the database itself refuses a write (error 1792), or takes one. Where it would not, the setting is left alone
+    /// and the user of the statements of visitors has no right to write at all, whatever a statement is approved as.
     fn set_read_only(&mut self, read_only: bool) -> Result<(), RelayError> {
+        if !self.conn.server().keeps_read_only() {
+            if self.visitors && self.looked.elapsed() >= RIGHTS_AGAIN {
+                self.conn.has_reading_rights()?;
+                self.looked = Instant::now();
+            }
+            return Ok(());
+        }
         if self.read_only != read_only {
             self.conn.com_query(if read_only { "SET SESSION TRANSACTION READ ONLY" } else { "SET SESSION TRANSACTION READ WRITE" }, 1)?;
             self.read_only = read_only;
@@ -1484,12 +1557,24 @@ impl Session {
         Ok(())
     }
 
+    fn ask(&mut self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+        if args.is_empty() { self.conn.com_query(sql, row_cap) } else { self.conn.com_stmt_execute(sql, args, row_cap) }
+    }
+
     fn execute(&mut self, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
-        let cap = row_cap.max(1);
-        let mut result = if args.is_empty() { self.conn.com_query(sql, cap)? } else { self.conn.com_stmt_execute(sql, args, cap)? };
+        let said = dialect::of_visitor(self.conn.server(), sql);
+        let mut result = self.ask(said.as_ref().map_or(sql, |said| &said.text), args, row_cap.max(1))?;
         // The server knows the number until the next statement of this connection. After an answer that was cut the connection is closed.
         if !result.truncated && !result.columns.is_empty() && counts_all(sql) {
-            result.found = match self.conn.com_query("SELECT FOUND_ROWS()", 1)?.rows.into_iter().flatten().next() {
+            let answer = match said.and_then(|said| said.count) {
+                // The rows are there; a list that cannot be counted (two columns of one name) has no number, and is an answer all the same.
+                Some((count, values)) => match self.ask(&count, args.get(..values).unwrap_or(args), 1) {
+                    Err(error) if !error.is_connection_error() => return Ok(result),
+                    answer => answer?,
+                },
+                None => self.conn.com_query("SELECT FOUND_ROWS()", 1)?,
+            };
+            result.found = match answer.rows.into_iter().flatten().next() {
                 Some(BindValue::Int(count)) => u64::try_from(count).ok(),
                 _ => None,
             };
@@ -1528,6 +1613,9 @@ impl std::fmt::Debug for MySqlBackend {
 pub struct SessionRules {
     /// The database itself refuses every write. Without it, it refuses one of a statement that is approved as a read.
     pub read_only: bool,
+    /// The statements are ones that visitors ask for: a server that does not keep `READ ONLY` runs them for a user with SELECT alone, and
+    /// for nobody else. Statements of our own need no such wall.
+    pub visitors: bool,
     /// The most rows the server gives, one more than the cap of the relay so that a cut is seen.
     pub row_limit: usize,
 }
@@ -1548,7 +1636,7 @@ impl MySqlBackend {
         timeout: Duration,
     ) -> Result<MySqlBackend, RelayError> {
         let conn = Dialer::new(host, port, user, password, database, tls, timeout)?.dial(OWN_LOGIN)?;
-        Ok(MySqlBackend { conn: Mutex::new(Session { conn, never_writes: false, read_only: false }) })
+        Ok(MySqlBackend { conn: Mutex::new(Session { conn, never_writes: false, read_only: false, visitors: false, looked: Instant::now() }) })
     }
 
     /// A connection with its session set: the sql_mode of [`visitor_mode`], utf8mb4, each statement its own transaction (a server can have
@@ -1556,12 +1644,15 @@ impl MySqlBackend {
     ///
     /// # Errors
     ///
-    /// As [`MySqlBackend::connect`]; a server that refuses the mode, the character set or read only.
+    /// As [`MySqlBackend::connect`]; a server that refuses the mode, the character set or read only; for visitors, a user who may write on a
+    /// server that does not keep read only.
     pub fn open(dialer: &Dialer, rules: SessionRules) -> Result<MySqlBackend, RelayError> {
         let mut conn = dialer.dial(OWN_LOGIN)?;
         conn.com_query("SET NAMES utf8mb4", 1)?;
-        let mode = match conn.com_query("SELECT @@SESSION.sql_mode", 1)?.rows.into_iter().flatten().next() {
-            Some(BindValue::Text(mode)) => visitor_mode(&mode),
+        let said: Vec<BindValue> = conn.com_query("SELECT @@SESSION.sql_mode, VERSION(), @@version_comment", 1)?.rows.into_iter().flatten().collect();
+        conn.heard(said.iter().skip(1));
+        let mode = match said.first() {
+            Some(BindValue::Text(mode)) => visitor_mode(mode),
             _ => return Err(RelayError::Protocol("the database does not say its sql_mode".to_string())),
         };
         conn.com_query(&format!("SET SESSION autocommit=1, SESSION sql_mode='{mode}', SESSION sql_select_limit={}", rules.row_limit.saturating_add(1)), 1)?;
@@ -1572,7 +1663,10 @@ impl MySqlBackend {
             Err(error) if error.is_connection_error() => return Err(error),
             _ => {}
         }
-        let mut session = Session { conn, never_writes: rules.read_only, read_only: false };
+        if rules.visitors && !conn.server().keeps_read_only() {
+            conn.has_reading_rights()?;
+        }
+        let mut session = Session { conn, never_writes: rules.read_only, read_only: false, visitors: rules.visitors, looked: Instant::now() };
         session.set_read_only(true)?;
         Ok(MySqlBackend { conn: Mutex::new(session) })
     }
@@ -1593,7 +1687,8 @@ impl SqlBackend for MySqlBackend {
 
     fn prepare(&self, sql: &str) -> Result<(), RelayError> {
         let mut session = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
-        let (stmt_id, _) = session.conn.com_stmt_prepare(sql)?;
+        let said = dialect::of_visitor(session.conn.server(), sql);
+        let (stmt_id, _) = session.conn.com_stmt_prepare(said.as_ref().map_or(sql, |said| &said.text))?;
         session.conn.clean();
         session.conn.com_stmt_close(stmt_id);
         Ok(())

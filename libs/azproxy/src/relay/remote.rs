@@ -258,7 +258,7 @@ pub fn check(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &str) -> R
     each(home, to, site, |proxy| {
         let value = ask(ssh, home, proxy, &["relay", "check", "--site", site, "--json"], None, Some(exit::REFUSED))?;
         let ok = value.get("ok").and_then(Value::as_bool).ok_or_else(|| Failure::new(exit::FAILED, "relay-on-server", format!("{proxy} did not say how the check ended")))?;
-        Ok(Health { ok, engine: value["engine"].as_str().unwrap_or("").to_string(), latency_ms: value["latency_ms"].as_u64().unwrap_or(0), message: value["message"].as_str().map(str::to_string), failing: failing_of(&value), note: value["note"].as_str().map(str::to_string) })
+        Ok(Health { ok, engine: value["engine"].as_str().unwrap_or("").to_string(), latency_ms: value["latency_ms"].as_u64().unwrap_or(0), message: value["message"].as_str().map(str::to_string), failing: failing_of(&value), note: value["note"].as_str().map(str::to_string), translations: value["translations"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() })
     })
 }
 

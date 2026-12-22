@@ -9,7 +9,10 @@ use std::{
 };
 
 use super::{config::Kind, position::Position};
-use crate::relay::backend::{BackendKind, BindValue, QueryResult, RelayError, SqlBackend};
+use crate::relay::{
+    backend::{BackendKind, BindValue, QueryResult, RelayError, SqlBackend},
+    dialect::Server,
+};
 
 /// How long one look waits for a server.
 pub const TIMEOUT: Duration = Duration::from_secs(3);
@@ -23,6 +26,8 @@ const MOST_SAMPLES: usize = 600;
 pub enum Flavor {
     MariaDb,
     MySql,
+    /// One address, or several of one cluster; it replicates by itself, and its answer to the questions about replicas is an error.
+    TiDb,
     LibSql,
 }
 
@@ -65,6 +70,12 @@ pub fn state(server: &dyn SqlBackend, flavor: Flavor) -> Result<(Option<Position
             let rows = ask(server, "SELECT @@global.gtid_executed, @@global.read_only")?;
             (Position::mysql(&text(&rows, 0)), is_open(cell(&rows, 0, 1)))
         }
+        // Closed for all, or for all but the administrators. The servers of the cloud hide the two.
+        Flavor::TiDb => match ask(server, "SELECT @@global.tidb_restricted_read_only, @@global.tidb_super_read_only") {
+            Ok(rows) => (None, is_open(cell(&rows, 0, 0)) && is_open(cell(&rows, 0, 1))),
+            Err(error) if error.is_connection_error() => return Err(error),
+            Err(_) => (None, true),
+        },
         Flavor::LibSql => (None, true),
     })
 }
@@ -78,6 +89,8 @@ fn is_open(read_only: Option<String>) -> bool {
 fn is_member(server: &dyn SqlBackend, flavor: Flavor) -> Result<bool, RelayError> {
     match flavor {
         Flavor::LibSql => Ok(false),
+        // Each of its servers takes writes and shows them to the others at once.
+        Flavor::TiDb => Ok(true),
         Flavor::MariaDb | Flavor::MySql => {
             let status = ask(server, "SHOW GLOBAL STATUS WHERE Variable_name IN ('wsrep_ready', 'wsrep_cluster_status')")?;
             let value = |name: &str| (0..status.rows.len()).find(|row| cell(&status, *row, 0).is_some_and(|found| found.eq_ignore_ascii_case(name))).and_then(|row| cell(&status, row, 1));
@@ -112,7 +125,12 @@ pub fn look(server: &dyn SqlBackend, kind: Kind) -> Result<Look, RelayError> {
     }
     let head = ask(server, "SELECT VERSION()")?;
     let latency_ms = millis(started);
-    let flavor = if cell(&head, 0, 0).is_some_and(|text| text.to_ascii_lowercase().contains("mariadb")) { Flavor::MariaDb } else { Flavor::MySql };
+    let name = cell(&head, 0, 0).unwrap_or_default();
+    let flavor = match Server::of(&name) {
+        Server::TiDb => Flavor::TiDb,
+        Server::MySql if name.to_ascii_lowercase().contains("mariadb") => Flavor::MariaDb,
+        Server::MySql => Flavor::MySql,
+    };
     let member = kind == Kind::MultiPrimary && is_member(server, flavor)?;
     // Asked last, so that "open" is as new as it can be.
     let (position, writable) = state(server, flavor)?;
@@ -180,6 +198,9 @@ pub fn source_names(server: &dyn SqlBackend) -> Result<Vec<String>, RelayError> 
 ///
 /// The error of the server; the user needs the right to see the replication.
 pub fn applied(server: &dyn SqlBackend, flavor: Flavor) -> Result<Applied, RelayError> {
+    if flavor == Flavor::TiDb {
+        return Ok(Applied::NoSource);
+    }
     let rows = sources(server, flavor)?;
     if rows.rows.is_empty() {
         return Ok(Applied::NoSource);

@@ -15,6 +15,7 @@ pub mod audit;
 pub mod backend;
 pub mod client;
 pub mod command;
+pub mod dialect;
 pub mod front;
 pub mod libsql;
 pub mod mysql;
@@ -368,7 +369,7 @@ impl Drop for TicketGuard<'_> {
 ///
 /// As [`build_pool_with`].
 pub fn build_pool(cfg: &BackendConfig, pool_max: usize) -> Result<Arc<DbPool>, RelayError> {
-    build_pool_with(cfg, pool_max, SessionRules { read_only: false, row_limit: backend::HARD_ROW_CAP })
+    build_pool_with(cfg, pool_max, SessionRules { read_only: false, visitors: false, row_limit: backend::HARD_ROW_CAP })
 }
 
 /// One connection that asks and changes nothing, for `check`.
@@ -377,7 +378,7 @@ pub fn build_pool(cfg: &BackendConfig, pool_max: usize) -> Result<Arc<DbPool>, R
 ///
 /// As [`build_pool_with`].
 pub fn check_pool(cfg: &BackendConfig) -> Result<Arc<DbPool>, RelayError> {
-    build_pool_with(cfg, 1, SessionRules { read_only: true, row_limit: backend::HARD_ROW_CAP })
+    build_pool_with(cfg, 1, SessionRules { read_only: true, visitors: false, row_limit: backend::HARD_ROW_CAP })
 }
 
 /// Builds the pool of a configuration, whose sessions are set by `rules`.
@@ -405,7 +406,7 @@ pub fn build_pool_with(cfg: &BackendConfig, pool_max: usize, rules: SessionRules
 /// approved as writes.
 #[must_use]
 pub fn visitor_rules(config: &RelayConfig) -> SessionRules {
-    SessionRules { read_only: config.browser != BrowserAccess::Write || config.who_may_write == WritePolicy::ReadOnly, row_limit: config.row_cap }
+    SessionRules { read_only: config.browser != BrowserAccess::Write || config.who_may_write == WritePolicy::ReadOnly, visitors: true, row_limit: config.row_cap }
 }
 
 /// A transaction of a visitor who may write: a connection of its own, for [`TRANSACTION_TIME`]. When it is dropped before its end, nothing

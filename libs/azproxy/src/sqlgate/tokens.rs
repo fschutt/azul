@@ -4,6 +4,24 @@
 //!
 //! It reads templates of [`super::normalize::normalize`], which have no comment and no string, and also the text an app sent, which has.
 
+use std::ops::Range;
+
+/// How a text is read, where databases and the modes of a session differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rules {
+    /// A backslash in a string takes the character after it (`NO_BACKSLASH_ESCAPES` of MySQL is off).
+    pub backslash: bool,
+    /// `"a"` is a string and no name (`ANSI_QUOTES` of MySQL is off).
+    pub double_is_text: bool,
+    /// `[a]` is a name.
+    pub brackets: bool,
+    /// `/*T! ... */` and `/*T![feature] ... */` run (TiDB).
+    pub tidb_comments: bool,
+}
+
+/// The rules of the gate, for a text of any database.
+static GATE: Rules = Rules { backslash: true, double_is_text: false, brackets: true, tidb_comments: false };
+
 /// One token: a name or a keyword in upper case (quoted or not), a mark for a value, or a sign.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Token {
@@ -41,107 +59,155 @@ fn in_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_' || c == '$' || !c.is_ascii()
 }
 
-/// Whether the exponent of a number comes next: `e5`, `E+5`.
-fn exponent(chars: &std::iter::Peekable<std::str::Chars<'_>>) -> bool {
-    let mut ahead = chars.clone();
-    matches!(ahead.next(), Some('e' | 'E')) && ahead.next().is_some_and(|next| next.is_ascii_digit() || next == '+' || next == '-')
+/// The characters of a text and the place of the next one.
+#[derive(Clone)]
+struct Chars<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+impl Iterator for Chars<'_> {
+    type Item = char;
+
+    fn next(&mut self) -> Option<char> {
+        let found = self.peek()?;
+        self.at += found.len_utf8();
+        Some(found)
+    }
+}
+
+impl Chars<'_> {
+    fn peek(&self) -> Option<char> {
+        self.text[self.at..].chars().next()
+    }
+
+    fn next_if(&mut self, check: impl FnOnce(char) -> bool) -> Option<char> {
+        self.peek().filter(|next| check(*next)).and_then(|_| self.next())
+    }
+
+    fn skip_digits(&mut self) {
+        while self.next_if(|next| next.is_ascii_digit()).is_some() {}
+    }
+
+    /// Whether the exponent of a number comes next: `e5`, `E+5`.
+    fn exponent(&self) -> bool {
+        let mut ahead = self.clone();
+        matches!(ahead.next(), Some('e' | 'E')) && ahead.next().is_some_and(|next| next.is_ascii_digit() || next == '+' || next == '-')
+    }
 }
 
 /// The tokens of `text`.
 #[must_use]
 pub fn tokens(text: &str) -> Vec<Token> {
-    let mut out = Vec::new();
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            _ if c.is_ascii_whitespace() || c == '\u{b}' => {}
-            '`' | '"' | '[' => {
+    placed(text, GATE).into_iter().map(|(token, _)| token).collect()
+}
+
+/// The tokens of `text` as `rules` read them, each with its place in it: the bytes from its first to its last, quotes included.
+#[must_use]
+pub fn placed(text: &str, rules: Rules) -> Vec<(Token, Range<usize>)> {
+    let mut out: Vec<(Token, Range<usize>)> = Vec::new();
+    let mut chars = Chars { text, at: 0 };
+    loop {
+        let from = chars.at;
+        let Some(c) = chars.next() else { return out };
+        // At most two signs for one round; everything else is one token or none.
+        let mut twice = false;
+        let token = match c {
+            _ if c.is_ascii_whitespace() || c == '\u{b}' => None,
+            '`' | '"' | '[' if (c != '"' || !rules.double_is_text) && (c != '[' || rules.brackets) => {
                 let end = if c == '[' { ']' } else { c };
-                let mut text = String::new();
+                let mut name = String::new();
                 while let Some(inner) = chars.next() {
                     if inner == end {
                         // The quote twice is the quote itself.
-                        if c == '[' || chars.next_if_eq(&end).is_none() {
+                        if c == '[' || chars.next_if(|next| next == end).is_none() {
                             break;
                         }
                     }
-                    text.push(inner.to_ascii_uppercase());
+                    name.push(inner.to_ascii_uppercase());
                 }
-                out.push(Token::Word { text, quoted: true });
+                Some(Token::Word { text: name, quoted: true })
             }
-            '\'' => {
+            '\'' | '"' => {
                 while let Some(inner) = chars.next() {
-                    if inner == '\\' {
+                    if inner == '\\' && rules.backslash {
                         chars.next();
-                    } else if inner == '\'' && chars.next_if_eq(&'\'').is_none() {
+                    } else if inner == c && chars.next_if(|next| next == c).is_none() {
                         break;
                     }
                 }
-                out.push(Token::Value);
+                Some(Token::Value)
             }
-            '#' => while chars.next().is_some_and(|inner| inner != '\n') {},
-            '-' if chars.peek() == Some(&'-') => {
+            '#' => {
+                while chars.next().is_some_and(|inner| inner != '\n') {}
+                None
+            }
+            '-' if chars.peek() == Some('-') => {
                 chars.next();
-                if chars.peek().is_none_or(|next| *next <= ' ' || *next == '\u{7f}') {
+                if chars.peek().is_none_or(|next| next <= ' ' || next == '\u{7f}') {
                     while chars.next().is_some_and(|inner| inner != '\n') {}
+                    None
                 } else {
-                    out.extend([Token::Other, Token::Other]);
+                    twice = true;
+                    Some(Token::Other)
                 }
             }
-            '/' if chars.peek() == Some(&'*') => {
+            '/' if chars.peek() == Some('*') => {
                 chars.next();
-                let maria = chars.next_if(|next| matches!(next, 'M' | 'm')).is_some();
-                if chars.next_if_eq(&'!').is_some() {
+                let letter = chars.next_if(|next| matches!(next, 'M' | 'm') || (rules.tidb_comments && next == 'T'));
+                if chars.next_if(|next| next == '!').is_some() {
                     // It runs: what is in it counts, and its end is a sign.
-                    while chars.next_if(char::is_ascii_digit).is_some() {}
+                    chars.skip_digits();
+                    if letter == Some('T') && chars.next_if(|next| next == '[').is_some() {
+                        while chars.next().is_some_and(|inner| inner != ']') {}
+                    }
                     continue;
                 }
-                let mut last = if maria { 'M' } else { ' ' };
+                let mut last = letter.unwrap_or(' ');
                 for inner in chars.by_ref() {
                     if last == '*' && inner == '/' {
                         break;
                     }
                     last = inner;
                 }
+                None
             }
             // A number with a point or an exponent ends where it ends: `1.5FOR` is a number and a keyword. After a dot it is a name.
-            _ if c.is_ascii_digit() && out.last() != Some(&Token::Dot) => {
-                let mut text = c.to_string();
-                while let Some(next) = chars.next_if(char::is_ascii_digit) {
-                    text.push(next);
+            _ if c.is_ascii_digit() && out.last().is_none_or(|(token, _)| *token != Token::Dot) => {
+                chars.skip_digits();
+                let mut number = chars.next_if(|next| next == '.').is_some();
+                if number {
+                    chars.skip_digits();
                 }
-                let mut number = chars.next_if_eq(&'.').is_some();
-                while number && chars.next_if(char::is_ascii_digit).is_some() {}
-                if exponent(&chars) {
+                if chars.exponent() {
                     number = true;
                     chars.nth(1);
-                    while chars.next_if(char::is_ascii_digit).is_some() {}
+                    chars.skip_digits();
                 }
-                if !number && chars.peek().is_some_and(|next| in_word(*next)) {
-                    while let Some(next) = chars.next_if(|next| in_word(*next)) {
-                        text.push(next.to_ascii_uppercase());
-                    }
-                    out.push(Token::Word { text, quoted: false });
+                if !number && chars.peek().is_some_and(in_word) {
+                    while chars.next_if(in_word).is_some() {}
+                    Some(Token::Word { text: text[from..chars.at].to_ascii_uppercase(), quoted: false })
                 } else {
-                    out.push(Token::Value);
+                    Some(Token::Value)
                 }
             }
             _ if in_word(c) => {
-                let mut text = c.to_ascii_uppercase().to_string();
-                while let Some(next) = chars.next_if(|next| in_word(*next)) {
-                    text.push(next.to_ascii_uppercase());
-                }
-                out.push(Token::Word { text, quoted: false });
+                while chars.next_if(in_word).is_some() {}
+                Some(Token::Word { text: text[from..chars.at].to_ascii_uppercase(), quoted: false })
             }
-            '?' => out.push(Token::Mark),
-            '.' => out.push(Token::Dot),
-            ',' => out.push(Token::Comma),
-            '(' => out.push(Token::Open),
-            ')' => out.push(Token::Close),
-            _ => out.push(Token::Other),
+            '?' => Some(Token::Mark),
+            '.' => Some(Token::Dot),
+            ',' => Some(Token::Comma),
+            '(' => Some(Token::Open),
+            ')' => Some(Token::Close),
+            _ => Some(Token::Other),
+        };
+        if twice {
+            out.extend([(Token::Other, from..from + 1), (Token::Other, from + 1..from + 2)]);
+        } else if let Some(token) = token {
+            out.push((token, from..chars.at));
         }
     }
-    out
 }
 
 /// The keyword that says what a statement does; empty when there is none. After `WITH a AS (...), b AS (...)` it is the one that follows

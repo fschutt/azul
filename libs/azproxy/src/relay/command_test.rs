@@ -232,3 +232,9 @@ fn a_first_bind_says_what_happens_to_the_contents_and_the_name_of_the_apps_passw
     let (code, _, err) = go(&dir, None, "package ROOT --site wp.example.org --sql handles");
     assert!(code == exit::USAGE && err.contains("not built"), "{err}");
 }
+
+#[test]
+fn the_check_names_what_is_said_in_other_words() {
+    let value = json!({ "host": "wp.example.org", "ok": true, "latency_ms": 213, "message": null, "failing": [], "note": "a note", "translations": ["collations: one", "found-rows: two"] });
+    assert_eq!(answer_text(&value), "ok (213 ms)\n  translated: collations: one\n  translated: found-rows: two\n  a note\n");
+}

@@ -27,8 +27,12 @@ fn setting(name: &str) -> String {
 }
 
 fn config() -> super::BackendConfig {
+    config_of("AZL_TEST_DB")
+}
+
+fn config_of(user: &str) -> super::BackendConfig {
     let password = std::fs::read_to_string(setting("AZL_TEST_DB_PASSWORD_FILE")).unwrap();
-    DbAddress::parse(BackendKind::MySql, &setting("AZL_TEST_DB")).unwrap().with_secret(Zeroizing::new(password.trim().to_string()), TlsMode::VerifyCa(setting("AZL_TEST_DB_CA").into()), Duration::from_secs(5))
+    DbAddress::parse(BackendKind::MySql, &setting(user)).unwrap().with_secret(Zeroizing::new(password.trim().to_string()), TlsMode::VerifyCa(setting("AZL_TEST_DB_CA").into()), Duration::from_secs(5))
 }
 
 /// The owner, who makes the tables of a test. Each test has its own, with its name in them.
@@ -46,6 +50,10 @@ fn run(db: &MySqlBackend, statements: &[&str]) {
 }
 
 fn relay_of(statements: &[(&str, Kind)]) -> (Relay, Vec<String>) {
+    relay_as("AZL_TEST_DB", statements)
+}
+
+fn relay_as(user: &str, statements: &[(&str, Kind)]) -> (Relay, Vec<String>) {
     let mut list = Allowlist::new(false, 100);
     let mut handles = Vec::new();
     for (sql, kind) in statements {
@@ -55,7 +63,7 @@ fn relay_of(statements: &[(&str, Kind)]) -> (Relay, Vec<String>) {
         list.insert(entry).unwrap();
     }
     let cfg = RelayConfig { site: "shop.test".into(), engine: BackendKind::MySql, browser: BrowserAccess::Write, who_may_write: WritePolicy::Any, stmts_per_10s: 100_000, conns_per_token: 64, cache_enabled: false, ..RelayConfig::default() };
-    let pool = build_pool_with(&config(), 4, visitor_rules(&cfg)).unwrap();
+    let pool = build_pool_with(&config_of(user), 4, visitor_rules(&cfg)).unwrap();
     (Relay::new(cfg, list, pool, None), handles)
 }
 
@@ -181,4 +189,38 @@ fn real_database_reads_a_hexadecimal_number_as_it_is_written() {
     assert_eq!((sums[0][0].to_string().trim_matches('"'), &sums[0][1]), ("1", &json!("9007199254740994")));
     assert_eq!(ask(&relay, &handles[4], json!([])).1["affected"], json!(1));
     run(&db, &["DROP TABLE azl_flags"]);
+}
+
+/// `AZL_TEST_DB_READER` is the same database with a user who has SELECT alone.
+#[test]
+#[ignore = "needs a real TiDB"]
+fn real_tidb_answers_a_visitor_with_a_user_who_only_reads_and_counts_the_rows_of_a_list() {
+    let db = owner();
+    run(&db, &["DROP TABLE IF EXISTS azl_list", "CREATE TABLE azl_list (id INT PRIMARY KEY, a VARCHAR(20)) DEFAULT CHARSET utf8mb4 COLLATE utf8mb4_unicode_ci", "INSERT INTO azl_list VALUES (1, 'x'), (2, 'X'), (3, 'y'), (4, 'x'), (5, 'x')"]);
+    let statements = [
+        ("SELECT SQL_CALC_FOUND_ROWS id FROM azl_list WHERE a = ? AND id > ? ORDER BY id LIMIT ?, ?", Kind::Read),
+        ("SELECT SQL_CALC_FOUND_ROWS id FROM azl_list WHERE a = ? ORDER BY id", Kind::Read),
+        ("SELECT id FROM azl_list WHERE a COLLATE utf8mb4_unicode_520_ci = ? ORDER BY id LIMIT 1", Kind::Read),
+        ("DELETE FROM azl_list WHERE id = ?", Kind::Read),
+        ("DELETE FROM azl_list WHERE id > ?", Kind::Write),
+    ];
+    let (relay, handles) = relay_as("AZL_TEST_DB_READER", &statements);
+    let first = ask(&relay, &handles[0], json!(["X", 1, 0, 2])).1;
+    assert_eq!((&first["rows"], &first["found_rows"]), (&json!([[2], [4]]), &json!(3)));
+    let all = ask(&relay, &handles[1], json!(["x"])).1;
+    assert_eq!((all["rows"].as_array().unwrap().len(), &all["found_rows"]), (4, &json!(4)));
+    assert_eq!(ask(&relay, &handles[2], json!(["X"])).1["rows"], json!([[1]]));
+    // Whatever it is approved as, nothing is written.
+    for handle in &handles[3..] {
+        assert_eq!(ask(&relay, handle, json!([1])).0, 502);
+    }
+    assert_eq!(db.execute("SELECT COUNT(*) FROM azl_list", &[], 1).unwrap().rows, vec![vec![BindValue::Int(5)]]);
+    // The same statements with a user who may write: not even a read.
+    let (relay, handles) = relay_as("AZL_TEST_DB", &statements);
+    let (status, answer) = ask(&relay, &handles[1], json!(["x"]));
+    assert_eq!((status, answer["message"].as_str()), (502, Some("the database does not answer")), "and nobody outside reads why");
+    // The check lets the server read a statement in its own words.
+    let pool = super::check_pool(&config()).unwrap();
+    pool.prepare(statements[0].0).unwrap();
+    run(&db, &["DROP TABLE azl_list"]);
 }
