@@ -9,9 +9,7 @@
 //!
 //! A window that lost the focus, or is minimised, is not suspended.
 
-#[cfg(not(target_family = "wasm"))]
-use std::time::Instant;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// What keeps the app from its user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,25 +43,18 @@ pub const SLEEP_GAP: Duration = Duration::from_secs(2);
 /// parts in a hundred thousand, which is seconds over some days without a look.
 const DRIFT_PART: u32 = 1000;
 
-/// The clock that only runs forward. std has neither clock for wasm, where no system tells of a suspension: every moment is the same there.
-#[cfg(not(target_family = "wasm"))]
-pub type Steady = Instant;
-#[cfg(target_family = "wasm")]
-pub type Steady = ();
-
 /// One moment on both clocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Moment {
     /// The time of day: it runs on while the machine sleeps, and can be set.
     pub wall: SystemTime,
     /// The clock that only runs forward; it stands still in a sleep (macOS, Linux, Android, iOS).
-    pub steady: Steady,
+    pub steady: Instant,
 }
 
 impl Moment {
     /// Now.
     #[must_use]
-    #[cfg(not(target_family = "wasm"))]
     pub fn now() -> Self {
         Self {
             wall: SystemTime::now(),
@@ -71,24 +62,8 @@ impl Moment {
         }
     }
 
-    /// Now.
-    #[must_use]
-    #[cfg(target_family = "wasm")]
-    pub fn now() -> Self {
-        Self {
-            wall: SystemTime::UNIX_EPOCH,
-            steady: (),
-        }
-    }
-
-    #[cfg(not(target_family = "wasm"))]
     fn steady_until(&self, later: &Self) -> Duration {
         later.steady.saturating_duration_since(self.steady)
-    }
-
-    #[cfg(target_family = "wasm")]
-    fn steady_until(&self, _later: &Self) -> Duration {
-        Duration::ZERO
     }
 
     /// The time from here to `later`: what the wall clock says, which knows of a sleep, and never

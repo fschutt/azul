@@ -2392,9 +2392,7 @@ mod autotest_generated {
             crate::dom::Dom::create_body()
         }
         let mut checked = 0;
-        // read while the test runs: the published crate has no file from outside of its folder
-        let cases = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../libs/sdt/src/pageroutes_cases.txt")).unwrap();
-        for line in cases.lines() {
+        for line in include_str!("../../libs/sdt/src/pageroutes_cases.txt").lines() {
             let parts: Vec<&str> = line.split(" | ").collect();
             let &[patterns, path, winner] = parts.as_slice() else { continue };
             if patterns.contains('*') || line.starts_with('#') {

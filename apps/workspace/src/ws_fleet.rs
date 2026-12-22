@@ -44,6 +44,8 @@ pub(crate) enum FleetAct {
     Look,
     /// Brings the servers of a network to the release (`None`: of every network, and the machines of azci).
     Update(Option<Id>),
+    /// Puts the app runner on the server of this proxy.
+    Runner { network: Id, proxy: String },
     /// Opens the question before a rollback.
     AskBack(Id),
     Back(Id),
@@ -220,6 +222,7 @@ enum Call {
     Look { proxies: Vec<String> },
     Update { network: Id, proxies: Vec<String> },
     Back { network: Id, proxies: Vec<String> },
+    Runner { network: Id, proxy: String },
     Adopt { reach: Reach },
     /// The look of the window itself, after a sign-in that worked: nobody asked, so nothing found is no news.
     Find { reach: Reach },
@@ -240,6 +243,8 @@ pub(crate) enum Answer {
     /// A server is at this step (sent while the job still runs).
     Step { network: Id, proxy: String, step: Step },
     Ended { network: Id, back: bool, result: Result<Vec<(String, Step)>, FleetError>, seen: Looks, at: u64 },
+    /// The app runner is on the server of `proxy`, or is not.
+    Prepared { network: Id, proxy: String, result: Result<(), FleetError>, seen: Looks, at: u64 },
     Taken { server: Option<Id>, result: Result<TakeOver, FleetError>, at: u64 },
     Found { server: Id, result: Result<TakeOver, FleetError>, at: u64 },
     KeysDeleted(Result<(), FleetError>),
@@ -255,7 +260,7 @@ pub(crate) fn is_progress(answer: &Answer) -> bool {
 impl Job {
     /// Whether it changes the programs of servers: while it runs, or is about to, the screen says so.
     pub(crate) const fn changes(&self) -> bool {
-        matches!(self.call, Call::Update { .. } | Call::Back { .. })
+        matches!(self.call, Call::Update { .. } | Call::Back { .. } | Call::Runner { .. })
     }
 }
 
@@ -275,6 +280,11 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
         Call::Back { network, proxies } => {
             let done = backend.roll_back(&proxies, &mut |proxy, step| emit(Answer::Step { network: network.clone(), proxy: proxy.to_string(), step: step.clone() }));
             Answer::Ended { back: true, result: done, seen: backend.look(&proxies), at: now(), network }
+        }
+        Call::Runner { network, proxy } => {
+            emit(Answer::Step { network: network.clone(), proxy: proxy.clone(), step: Step::Preparing });
+            let result = backend.add_runner(&proxy);
+            Answer::Prepared { result, seen: backend.look(std::slice::from_ref(&proxy)), at: now(), network, proxy }
         }
         Call::Adopt { reach } => Answer::Taken { result: backend.adopt(&reach), server: Some(reach.server), at: now() },
         Call::Find { reach } => Answer::Found { result: backend.find(&reach), server: reach.server, at: now() },
@@ -407,6 +417,14 @@ pub(crate) fn update(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, mac
                     st.machines = outdated_machines(machines);
                     follow(st, model, f, &mut cmds);
                 }
+            }
+        }
+        FleetAct::Runner { network, proxy } => {
+            if allowed(model, f, &mut cmds) && !st.running() {
+                st.no_more();
+                st.run = Some(Run { network: network.clone(), back: false, running: true, steps: BTreeMap::new() });
+                cmds.push(Cmd::Notice(None));
+                cmds.push(work(f, "azworkspace-busy-fleet-runner", Call::Runner { network, proxy }));
             }
         }
         FleetAct::AskBack(network) => {
@@ -640,6 +658,22 @@ pub(crate) fn apply(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, answ
                     st.machines.clear();
                     failed(&error, at, &mut cmds);
                 }
+            }
+            cmds.push(Cmd::Save);
+        }
+        Answer::Prepared { network, proxy, result, seen, at } => {
+            keep_looks(st, model, seen, at);
+            if st.run.as_ref().is_some_and(|run| run.network == network) {
+                st.run = None;
+            }
+            match result {
+                Ok(()) => {
+                    let server = model.server_of_program(&proxy, azworkspace_core::installs::Program::Azproxy).map_or(proxy, |server| server.name.clone());
+                    let words = Words::new("azworkspace-fleet-runner-done").arg("server", server);
+                    cmds.push(Cmd::Log(at, words.clone()));
+                    cmds.push(Cmd::Notice(Some(words)));
+                }
+                Err(error) => failed(&error, at, &mut cmds),
             }
             cmds.push(Cmd::Save);
         }

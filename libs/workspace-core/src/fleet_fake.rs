@@ -24,6 +24,10 @@ struct State {
     needs_newer: bool,
     /// Every proxy runs the newest release from the start.
     all_new: bool,
+    /// The proxies that got the app runner; `vps2` begins without one.
+    runners: Vec<String>,
+    /// The release names no engine.
+    no_engine: bool,
     /// The hosts that ran azproxy before this workspace knew them.
     runs: Vec<String>,
     calls: Vec<String>,
@@ -89,6 +93,13 @@ impl FakeFleet {
         self
     }
 
+    /// The release has no app runner for a server that has none.
+    #[must_use]
+    pub fn without_engine(self) -> FakeFleet {
+        self.state().no_engine = true;
+        self
+    }
+
     /// The proxy runs the newest release.
     #[must_use]
     pub fn with_updated(self, proxy: &str) -> FakeFleet {
@@ -135,7 +146,11 @@ impl FleetBackend for FakeFleet {
                 };
                 let version = if new { NEWEST } else { OLD };
                 let node = |node| NodeSeen { node, version: version.to_string(), standing, active: true };
-                (name.clone(), Ok(ServerSeen { nodes: vec![node(Node::Azproxy), node(Node::Azrun)], kept: new.then(|| OLD.to_string()), lists: vec![("main".to_string(), 4 + state.serial)], sites: vec!["shop.example.net".to_string(), "wp.example.org".to_string()] }))
+                let mut nodes = vec![node(Node::Azproxy)];
+                if name != "vps2" || state.runners.contains(name) {
+                    nodes.push(node(Node::Azrun));
+                }
+                (name.clone(), Ok(ServerSeen { nodes, kept: new.then(|| OLD.to_string()), lists: vec![("main".to_string(), 4 + state.serial)], sites: vec!["shop.example.net".to_string(), "wp.example.org".to_string()] }))
             })
             .collect()
     }
@@ -197,6 +212,19 @@ impl FleetBackend for FakeFleet {
                 (name.clone(), step)
             })
             .collect())
+    }
+
+    fn add_runner(&self, proxy: &str) -> Result<(), FleetError> {
+        let mut state = self.state();
+        state.calls.push(format!("runner {proxy}"));
+        if state.no_engine {
+            return Err(FleetError::Refused(Words::new("azworkspace-fleet-runner-none")));
+        }
+        if state.silent.iter().any(|name| name == proxy) {
+            return Err(FleetError::Unreachable);
+        }
+        state.runners.push(proxy.to_string());
+        Ok(())
     }
 
     fn adopt(&self, server: &Reach) -> Result<TakeOver, FleetError> {

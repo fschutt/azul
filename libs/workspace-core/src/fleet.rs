@@ -79,6 +79,12 @@ impl ServerSeen {
     pub fn outdated(&self) -> bool {
         self.nodes.iter().any(|node| node.standing == Standing::Outdated)
     }
+
+    /// Whether the app runner runs there, so that the server runs the apps of its sites itself.
+    #[must_use]
+    pub fn runs_apps(&self) -> bool {
+        self.nodes.iter().any(|node| node.node == Node::Azrun && node.active)
+    }
 }
 
 /// The newest signed release.
@@ -107,6 +113,8 @@ pub fn newer(there: &str, here: &str) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
     Updating,
+    /// It gets the app runner.
+    Preparing,
     /// It runs the new programs and is asked again before the others follow.
     Watching,
     Updated,
@@ -133,6 +141,7 @@ impl Step {
     pub fn words(&self) -> Words {
         match self {
             Step::Updating => Words::new("azworkspace-fleet-step-updating"),
+            Step::Preparing => Words::new("azworkspace-fleet-step-preparing"),
             Step::Watching => Words::new("azworkspace-fleet-step-watching"),
             Step::Updated => Words::new("azworkspace-fleet-step-updated"),
             Step::Current => Words::new("azworkspace-fleet-step-current"),
@@ -164,7 +173,7 @@ impl Step {
     /// Whether the run goes on at this server.
     #[must_use]
     pub const fn running(&self) -> bool {
-        matches!(self, Step::Updating | Step::Watching)
+        matches!(self, Step::Updating | Step::Preparing | Step::Watching)
     }
 }
 
@@ -299,6 +308,14 @@ pub trait FleetBackend: Send + Sync {
     ///
     /// A [`FleetError`] before the first server was asked.
     fn roll_back(&self, proxies: &[String], on: &mut dyn FnMut(&str, &Step)) -> Result<Vec<(String, Step)>, FleetError>;
+
+    /// Puts the app runner on the server of `proxy`, from the newest release: from then on it runs the apps of its sites itself. A server
+    /// where one runs is left alone.
+    ///
+    /// # Errors
+    ///
+    /// A [`FleetError`]; when the release has no runner for the server nothing was changed there.
+    fn add_runner(&self, proxy: &str) -> Result<(), FleetError>;
 
     /// Takes the proxies over that run on a server already. Nothing on the server changes.
     ///

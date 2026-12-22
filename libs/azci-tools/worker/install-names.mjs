@@ -20,6 +20,10 @@ const TARGETS = {
   "tool-aarch64-linux": "tool-aarch64-unknown-linux-musl",
   "runner-x86_64-linux": "runner-x86_64-unknown-linux-musl",
   "runner-aarch64-linux": "runner-aarch64-unknown-linux-musl",
+  // what the app runner needs on a server that had none (libs/azci-tools/install/SERVER-FILES.md): the engine, and PHP for every CPU
+  "engine-x86_64-linux": "engine-x86_64-unknown-linux-gnu",
+  "engine-aarch64-linux": "engine-aarch64-unknown-linux-gnu",
+  "package-php": "package-php",
   "source": "source",
 };
 // The platform of a file name and its processor level, if it has one: x86_64-linux-x86-64-v3 is (x86_64-linux, x86-64-v3).

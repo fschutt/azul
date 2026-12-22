@@ -5,13 +5,14 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use azproxy::{
-    Failure,
+    Failure, app_install,
     fleet::{self, Address, Owner, Seen, Standing as Stands},
     home::Home,
     home_import,
     server_program::{newest, Part, Release, ServerSource, DEFAULT_SOURCE, RELEASE_KEY, SOURCE_VARIABLE},
     upgrade::{self, Fleet, Step as Went, Why, CANARY_WAIT},
 };
+use azul_crypto::rng::OsRng;
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
     fleet::{FleetBackend, FleetError, Newest, Node, NodeSeen, Reach, ServerSeen, Standing, Step, TakeOver, Taken, TakenNetwork},
@@ -45,6 +46,10 @@ fn error_of(failure: &Failure) -> FleetError {
         "source-unreachable" => FleetError::NoRelease,
         "no-release-key" => FleetError::NoKey,
         "needs-newer" => FleetError::NeedsNewer,
+        "no-server-build" => words("azworkspace-fleet-runner-none"),
+        "user-service" => words("azworkspace-fleet-runner-user"),
+        "old-proxy" => words("azworkspace-fleet-runner-old"),
+        "unknown-proxy" => words("azworkspace-fleet-step-unknown"),
         "host-key-changed" | "host-key-mismatch" => words("azworkspace-program-host-key-changed"),
         "host-key-unconfirmed" => words("azworkspace-fleet-host-key"),
         "ssh-denied" => words("azworkspace-fleet-denied"),
@@ -225,6 +230,17 @@ impl FleetBackend for AzproxyFleet {
                 (name.clone(), step)
             })
             .collect())
+    }
+
+    fn add_runner(&self, proxy: &str) -> Result<(), FleetError> {
+        let home = self.home()?;
+        let source = self.source(&home);
+        let release = newest(&source).map_err(|failure| error_of(&failure))?;
+        if release.needs_newer() {
+            return Err(FleetError::NeedsNewer);
+        }
+        let ssh = self.held(&home, &[proxy.to_string()])?;
+        app_install::add(ssh.as_ref(), &home, &source, &release, proxy, &mut OsRng, &mut |_| {}).map_err(|failure| error_of(&failure))
     }
 
     fn adopt(&self, server: &Reach) -> Result<TakeOver, FleetError> {

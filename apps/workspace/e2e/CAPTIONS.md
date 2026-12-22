@@ -1301,11 +1301,12 @@ Updates of the servers on a desktop window (1280 x 800, flora): a folder of the 
 2. The folder is imported: its keys are in the keyring, and the files can go
 3. Both servers of the network mesh are out of date
 4. Update all was pressed: both servers run the newest release
-5. Roll back: the question
-6. The programs of before run again
-7. An update runs: the first server is checked before the second follows
-8. The update failed on the second server, and both run the version of before
-9. The release needs a newer AzWorkspace, which comes first
+5. Run apps on this server was pressed: the second server has the app runner too
+6. Roll back: the question
+7. The programs of before run again
+8. An update runs: the first server is checked before the second follows
+9. The update failed on the second server, and both run the version of before
+10. The release needs a newer AzWorkspace, which comes first
 
 ## workspace_desktop_page_file
 
@@ -1339,11 +1340,12 @@ Updates of the servers on the phone's layout (Pixel 8, 412 x 915, flora): a fold
 2. The folder is imported: its keys are in the keyring, and the files can go
 3. Both servers of the network mesh are out of date
 4. Update all was pressed: both servers run the newest release
-5. Roll back: the question
-6. The programs of before run again
-7. An update runs: the first server is checked before the second follows
-8. The update failed on the second server, and both run the version of before
-9. The release needs a newer AzWorkspace, which comes first
+5. Run apps on this server was pressed: the second server has the app runner too
+6. Roll back: the question
+7. The programs of before run again
+8. An update runs: the first server is checked before the second follows
+9. The update failed on the second server, and both run the version of before
+10. The release needs a newer AzWorkspace, which comes first
 
 ## workspace_phone_page_file
 

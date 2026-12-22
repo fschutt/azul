@@ -253,6 +253,55 @@
         "op": "take_screenshot"
       },
       {
+        "op": "assert_exists",
+        "selector": "#workspace-fleet-0-server-0-apps"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-fleet-0-server-0-runner"
+      },
+      {
+        "op": "scroll_into_view",
+        "selector": "#workspace-fleet-0-server-1-runner",
+        "block": "center",
+        "behavior": "instant"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "click",
+        "selector": "#workspace-fleet-0-server-1-runner"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-fleet-0-server-1-runner"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-fleet-0-server-1-apps"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Run apps on this server was pressed: the second server has the app runner too"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
         "op": "scroll_into_view",
         "selector": "#workspace-fleet-0-back",
         "block": "center",

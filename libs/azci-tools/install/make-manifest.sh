@@ -14,7 +14,7 @@
 #                the file OUT_DIR/PROGRAM/manifest into OUT_DIR/PROGRAM/manifest.sig as the last step (release.sh). AZLIN_SIGN is not needed then.
 #   PLATFORM[@LEVEL]=FILE  the program for that platform (x86_64-linux, aarch64-linux, x86_64-macos,
 #                aarch64-macos, x86_64-windows, aarch64-windows; server-x86_64-linux and server-aarch64-linux for the
-#                program of azproxy that `azproxy install` copies to a server, runner-... for its app runner, no LEVEL); it is copied to
+#                program of azproxy that `azproxy install` copies to a server, runner-... for its app runner, engine-... and package-php for a server that gets the runner, no LEVEL); it is copied to
 #                OUT_DIR/PROGRAM/PROGRAM-PLATFORM[-LEVEL] (with .exe on Windows). A platform of x86_64
 #                takes a LEVEL, the processor level the file is built for (x86-64-v2, x86-64-v3 or
 #                x86-64-v4: the baselines of libs/azci/src/artifact.rs), and one file for each level;
@@ -142,6 +142,8 @@ for entry in "$@"; do
     server-x86_64-linux | server-aarch64-linux) suffix="" ;;
     # the app runner (azrun) that belongs to it: an update of a server takes both
     runner-x86_64-linux | runner-aarch64-linux) suffix="" ;;
+    # what the runner needs on a server that had none: the engine (wasmer) and the package with PHP, which is one for every CPU
+    engine-x86_64-linux | engine-aarch64-linux | package-php) suffix="" ;;
     x86_64-windows | aarch64-windows) suffix=".exe" ;;
     *) die "unknown platform '$platform'" ;;
   esac

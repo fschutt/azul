@@ -63,3 +63,22 @@ fn an_empty_workspace_can_import() {
     let dom = page(&FleetUi::default(), &MeshUi::default(), &Workspace::made_by("me"), &stage.facts(), &app());
     assert!(has_id(&dom, "workspace-fleet-empty") && has_id(&dom, "workspace-fleet-import"));
 }
+
+#[test]
+fn a_server_without_the_app_runner_has_the_button_and_the_other_says_that_it_runs_apps() {
+    let _words = crate::l10n::in_english();
+    let stage = Stage::new("account:me");
+    let (model, mut st) = world(Standing::Current, false, false);
+    if let Some(Ok(seen)) = st.seen.get_mut("vps1") {
+        seen.nodes.push(NodeSeen { node: Node::Azrun, version: "0.1.0".to_string(), standing: Standing::Current, active: true });
+    }
+    let dom = page(&st, &MeshUi::default(), &model, &stage.facts(), &app());
+    assert!(has_id(&dom, "workspace-fleet-0-server-0-apps") && !has_id(&dom, "workspace-fleet-0-server-0-runner"));
+    assert!(has_id(&dom, "workspace-fleet-0-server-1-runner") && !has_id(&dom, "workspace-fleet-0-server-1-apps"));
+    // One that is there and stopped does not run apps: the button starts it again.
+    if let Some(Ok(seen)) = st.seen.get_mut("vps1") {
+        seen.nodes.last_mut().unwrap().active = false;
+    }
+    let dom = page(&st, &MeshUi::default(), &model, &stage.facts(), &app());
+    assert!(has_id(&dom, "workspace-fleet-0-server-0-runner") && !has_id(&dom, "workspace-fleet-0-server-0-apps"));
+}
