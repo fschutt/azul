@@ -176,6 +176,8 @@ pub(crate) static SCENES: [&str; 346] = [
     "secrets",
     "agents",
     "compute",
+    "times",
+    "times-quarter",
     "sheet-secret-new",
     "sheet-secret-refused",
     "sheet-secret-remove",

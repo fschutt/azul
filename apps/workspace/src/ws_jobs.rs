@@ -166,6 +166,8 @@ pub(crate) enum WsJob {
     Site(Box<crate::ws_site::Job>),
     /// A look at who gets in where, or a step that takes access away.
     Access(Box<crate::ws_access::Job>),
+    /// What the jobs of the runners cost.
+    Times(Box<crate::ws_times::Job>),
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
@@ -235,6 +237,7 @@ impl WsJob {
             WsJob::Databases(_) => "databases",
             WsJob::Site(_) => "site",
             WsJob::Access(_) => "access",
+            WsJob::Times(_) => "times",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
@@ -338,6 +341,7 @@ pub(crate) enum WsResult {
     Databases(Box<crate::ws_databases::Answer>),
     Site(Box<crate::ws_site::Answer>),
     Access(Box<crate::ws_access::Answer>),
+    Times(Box<crate::ws_times::Answer>),
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
@@ -782,6 +786,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Site(job) => WsResult::Site(Box::new(crate::ws_site::run(*job))),
         WsJob::PageConnect(job) => WsResult::PageConnect { flow: job.flow, answer: Box::new(crate::ws_connect::run(*job)) },
         WsJob::Requests(job) => WsResult::Requests(Box::new(crate::ws_host_requests::run(*job))),
+        WsJob::Times(job) => WsResult::Times(Box::new(crate::ws_times::run(*job))),
         WsJob::Databases(job) => WsResult::Databases(Box::new(crate::ws_databases::run(*job))),
         WsJob::Access(job) => WsResult::Access(Box::new(crate::ws_access::run(*job, &mut |answer| emit(WsResult::Access(Box::new(answer)))))),
         WsJob::LookInstall { server, target, domain, services } => {
@@ -1109,6 +1114,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Site(answer) => crate::ws_host_site::apply(ws, *answer),
         WsResult::PageConnect { flow, answer } => crate::ws_host_connect::apply(ws, flow, *answer),
         WsResult::Requests(answer) => crate::ws_host_requests::apply(ws, *answer),
+        WsResult::Times(answer) => crate::ws_host_times::apply(ws, *answer),
         WsResult::Databases(answer) => crate::ws_host_databases::apply(ws, *answer),
         WsResult::Access(answer) => crate::ws_access::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {

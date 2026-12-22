@@ -18,10 +18,11 @@ use crate::{
     ws_publish::PublishAct,
     ws_nav::Section,
     ws_runners::{RunnerSheet, RunnersAct},
+    ws_times::TimesAct,
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 22] = [
+const SCENES: [&str; 24] = [
     "runners",
     "runners-empty",
     "runners-limited",
@@ -30,6 +31,8 @@ const SCENES: [&str; 22] = [
     "secrets",
     "agents",
     "compute",
+    "times",
+    "times-quarter",
     "sheet-secret-new",
     "sheet-secret-refused",
     "sheet-secret-remove",
@@ -85,6 +88,18 @@ fn open(ws: &mut Ws, sheet: RunnerSheet) {
     press(ws, Act::Runners(RunnersAct::Sheet(sheet)));
 }
 
+/// Does what the button of the Time page does, with its job run at once: a picture shows the answer and not the waiting.
+fn times(ws: &mut Ws, act: TimesAct) {
+    for effect in crate::ws_actions::reduce(ws, Act::Times(act)) {
+        if let crate::ws_actions::Effect::Job(job) = effect {
+            if let crate::ws_jobs::WsJob::Times(job) = *job {
+                let _next = crate::ws_host_times::apply(ws, crate::ws_times::run(*job));
+            }
+        }
+    }
+    ws.running = 0;
+}
+
 /// Puts the window into the scene `name`.
 pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
     match name {
@@ -108,6 +123,12 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
             let first = runner(ws, "Build runner 1");
             ws.runners_ui.runner = Some(first.clone());
             ws.sheet = Sheet::Runners(RunnerSheet::Runner { id: first });
+        }
+        "times" | "times-quarter" => {
+            start(ws, 6);
+            ws.services.backends.times = std::sync::Arc::new(crate::ws_times::SampleTimes(azul_appkit::update::unix_now()));
+            ws.times_ui = crate::ws_times::TimesUi::default();
+            times(ws, if name == "times" { TimesAct::Look } else { TimesAct::Range(90) });
         }
         "runs" => {
             start(ws, 1);

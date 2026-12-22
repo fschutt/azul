@@ -1424,3 +1424,14 @@ What was changed on the servers of a site, by whom and when, on a desktop window
 ## workspace_phone_site_changes
 
 What was changed on the servers of a site, by whom and when, on the phone's layout (Pixel 8, 412 x 915, flora), with invented changes of a week. The same three pictures.
+
+## workspace_desktop_times
+
+What the jobs of the runners cost in time, on a desktop window (1280 x 800, flora), with invented runs on three machines.
+
+1. What the jobs of the runners took in 30 days: by day, by week and repository, the longest ones, and the one that got slower
+2. The same for 90 days
+
+## workspace_phone_times
+
+What the jobs of the runners cost in time, on the phone's layout (Pixel 8, 412 x 915, flora), with invented runs on three machines. The same two pictures.

@@ -755,6 +755,8 @@ pub(crate) struct Ws {
     pub(crate) password_runs: bool,
     /// What the places say about who gets in, and the forms about it.
     pub(crate) access_ui: crate::ws_access::AccessUi,
+    /// What the jobs of the runners cost.
+    pub(crate) times_ui: crate::ws_times::TimesUi,
     /// What the window holds of the calls to the machines that serve the pages.
     pub(crate) deploy_ui: crate::ws_deploy::DeployUi,
     /// The machines of the mesh and the requests to join.
@@ -945,6 +947,7 @@ impl Ws {
             site_ui: crate::ws_site::SiteUi::default(),
             password_runs: false,
             access_ui: crate::ws_access::AccessUi::default(),
+            times_ui: crate::ws_times::TimesUi::default(),
             deploy_ui: crate::ws_deploy::DeployUi::default(),
             mesh_ui: crate::ws_mesh::MeshUi::default(),
             fleet_ui: crate::ws_fleet::FleetUi::default(),

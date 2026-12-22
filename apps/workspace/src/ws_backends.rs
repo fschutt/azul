@@ -51,6 +51,8 @@ pub(crate) struct Backends {
     pub(crate) fleet: Arc<dyn FleetBackend>,
     /// The runs of AzCI that this computer started.
     pub(crate) runs: Arc<dyn RunsBackend>,
+    /// What the jobs of the runners cost: the sums of azci on this computer.
+    pub(crate) times: Arc<dyn crate::ws_times::TimesBackend>,
 }
 
 impl Backends {
@@ -69,18 +71,19 @@ impl Backends {
             install: Arc::new(AzproxyInstall::of_this_computer(Some(keyring), Some(owner_keyring.clone()))),
             site: Arc::new(crate::ws_site_backend::AzproxySite(azproxy())),
             runs: Arc::new(AzciRuns::of_this_computer()),
+            times: Arc::new(crate::ws_times::AzciTimes(crate::ws_mesh_real::store_root())),
         }
     }
 
     /// A run whose programs are all missing: every call answers `NotBuilt` (the tests of the words of the screens).
     #[cfg(test)]
     pub(crate) fn unbuilt() -> Backends {
-        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(AzproxyConnect::of_this_computer()), databases: Arc::new(Unbuilt), site: Arc::new(crate::ws_site_backend::AzproxySite(AzproxyConnect::of_this_computer())), fleet: Arc::new(FakeFleet::new().without_release()), runs: Arc::new(Unbuilt) }
+        Backends { pages: Arc::new(Unbuilt), mesh: Arc::new(Unbuilt), install: Arc::new(Unbuilt), connect: Arc::new(AzproxyConnect::of_this_computer()), databases: Arc::new(Unbuilt), site: Arc::new(crate::ws_site_backend::AzproxySite(AzproxyConnect::of_this_computer())), fleet: Arc::new(FakeFleet::new().without_release()), runs: Arc::new(Unbuilt), times: Arc::new(crate::ws_times::AzciTimes(None)) }
     }
 
     /// The stand-ins: empty machines at the time `now`, a mesh with a few machines and one request, an install that works.
     pub(crate) fn sample(now: u64) -> Backends {
-        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()), databases: Arc::new(FakeDatabases::sample(now)), site: Arc::new(crate::ws_site_backend::SampleSite::new(now, false, None)), fleet: Arc::new(FakeFleet::new()), runs: Arc::new(FakeRuns::sample(now)) }
+        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()), databases: Arc::new(FakeDatabases::sample(now)), site: Arc::new(crate::ws_site_backend::SampleSite::new(now, false, None)), fleet: Arc::new(FakeFleet::new()), runs: Arc::new(FakeRuns::sample(now)), times: Arc::new(crate::ws_times::SampleTimes(now)) }
     }
 }
 

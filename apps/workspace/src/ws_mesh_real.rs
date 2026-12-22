@@ -37,6 +37,11 @@ const WHY_CHARS: usize = 160;
 /// How often the answer is looked for.
 const ANSWER_STEP: Duration = Duration::from_millis(200);
 
+/// The store folder of azci on this computer; none without a home folder.
+pub(crate) fn store_root() -> Option<PathBuf> {
+    azci::job::store_root_in(&variable).ok()
+}
+
 /// The requests, machines, updates, removals, and local network discovery of AzCI.
 pub(crate) struct AzciMesh {
     /// The mesh folder of azci; none when this computer has no home folder.
@@ -71,7 +76,7 @@ impl AzciMesh {
     pub(crate) fn of_this_computer(keyring: Option<Arc<dyn KeyringStore>>, quiet: Option<Arc<dyn KeyringStore>>) -> AzciMesh {
         AzciMesh {
             dir: Home::dir_in(&variable).ok(),
-            store_root: azci::job::store_root_in(&variable).ok(),
+            store_root: store_root(),
             exe_dir: std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf)),
             keyring,
             quiet,
