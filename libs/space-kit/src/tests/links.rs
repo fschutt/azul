@@ -203,7 +203,7 @@ fn a_link_for_some_people_opens_for_them_only() {
     refused(lab.open(&ask, &as_member(&ben)));
 
     // A device that is out of the account is nobody.
-    lab.owner.remove_member("anna").unwrap();
+    lab.owner.remove_member("anna", false).unwrap();
     refused(lab.open(&people, &as_member(&anna)));
 }
 
@@ -261,9 +261,10 @@ fn a_link_that_takes_files_adds_to_its_folder_only() {
     lab.open(&file, &anyone()).unwrap().upload("any name", b"changed").unwrap();
     assert_eq!(lab.space.drive().unwrap().get("private.txt").unwrap(), b"changed");
 
-    // An upload that waits when the link ends is not taken.
-    open.upload("late.txt", b"late").unwrap();
+    // What was sent before the link ended is in the space, and nothing comes after.
+    open.upload("last.txt", b"last").unwrap();
     lab.space.revoke_link(&link.id).unwrap();
-    denied(open.upload("later.txt", b"later"));
-    assert!(!names(lab.space.drive().unwrap().as_ref()).iter().any(|n| n.contains("late")));
+    denied(open.upload("late.txt", b"late"));
+    let there = names(lab.space.drive().unwrap().as_ref());
+    assert!(there.contains(&"out/last.txt".to_string()) && !there.iter().any(|n| n.contains("late")), "{there:?}");
 }

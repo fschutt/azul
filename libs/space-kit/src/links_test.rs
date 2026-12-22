@@ -1,7 +1,30 @@
 use crate::{
     tests::{folder, Computer},
-    Audience, LinkSettings, SharedLink, Visitor,
+    Audience, LinkSettings, Service, SharedLink, Space, Visitor,
 };
+
+/// Leaves an upload in the space of a link as a program does that does not ask the desk.
+pub(crate) fn leave_past_the_desk(open: &SharedLink, data: &[u8]) {
+    let space = super::SpaceId::from_bytes(super::id16("x", &open.made.space).unwrap());
+    let to = open.desk.with_space(&open.made.space, |_, chain| Ok(chain.uploads_key().unwrap())).unwrap();
+    let key = super::blake3_derive_key(super::UPLOAD_KEY, open.key.as_bytes());
+    let bucket = open.desk.bucket(&open.made.space).unwrap();
+    let from = super::Sender::Link { id: open.id.to_string() };
+    super::leave(&bucket, &space, (to.0, &to.1), "file", data, from, |raw| Ok(super::link_proof(&key, raw))).unwrap();
+}
+
+/// The record of a link, signed again by a device of `by` for the space `into`, without its limits.
+pub(crate) fn sign_again(record: &[u8], id: &str, by: &Service, into: &Space) -> Vec<u8> {
+    let mut doc = super::parse_doc(&id.parse().unwrap(), record).unwrap();
+    doc.made.space = super::hex(into.id.as_bytes());
+    doc.made.by = super::hex(by.inner.me.member.as_bytes());
+    doc.made.write = true;
+    doc.made.expires_at = None;
+    doc.terms = serde_json::to_vec(&doc.made).unwrap();
+    doc.device = super::hex(by.inner.me.keys.id.as_bytes());
+    doc.sig = by.inner.me.keys.sign(super::LINK_DOMAIN, &super::signed(&doc.terms, &doc.sealed)).unwrap();
+    super::to_bytes(&doc).unwrap()
+}
 
 /// A visit that lasts longer than the proof of who visits.
 #[test]

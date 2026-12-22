@@ -75,7 +75,7 @@ impl Space {
         let options = RepoOptions { cache_dir: None, lazy: false, restore: self.svc.host.restore.clone() };
         MetaRepo::open_with(
             DriveBucket::new(std::sync::Arc::clone(&self.bucket)),
-            ready.key.clone(),
+            ready.index_key.clone(),
             &azul_storage::ids::new_uuid(),
             &self.svc.host.device,
             &options,

@@ -48,7 +48,7 @@ fn an_owner_that_is_no_manager_takes_over_a_space_whose_manager_it_removes() {
     hers.grant("owner", Role::Editor).unwrap();
     let kept = hers.ready().unwrap();
 
-    assert!(owner.remove_member("anna").unwrap().is_empty());
+    assert!(owner.remove_member("anna", false).unwrap().is_empty());
     let stamp = mine.stamp().unwrap();
     assert_eq!((stamp.epoch, stamp.role, stamp.waits), (2, Role::Manager, false));
     mine.drive().unwrap().put("new.txt", b"new").unwrap();
@@ -71,7 +71,7 @@ fn a_space_the_remover_cannot_read_takes_no_file_until_its_key_is_changed() {
     assert!(matches!(owner.space("books", false), Err(DriveError::NotFound { .. })));
 
     // The owner has no key of the space. It becomes its manager, and says that the space waits.
-    assert_eq!(owner.remove_member("anna").unwrap(), ["books"]);
+    assert_eq!(owner.remove_member("anna", false).unwrap(), ["books"]);
     denied(anna.space_names());
     let drive = bens.drive().unwrap();
     assert_eq!(drive.get("old.txt").unwrap(), b"old");
@@ -84,7 +84,28 @@ fn a_space_the_remover_cannot_read_takes_no_file_until_its_key_is_changed() {
     assert_eq!(mine.drive().unwrap().get("old.txt").unwrap(), b"old");
     assert_eq!(mine.stamp().unwrap().epoch, 3, "one change when the owner left, one now");
     bens.drive().unwrap().put("new.txt", b"new").unwrap();
-    assert!(owner.remove_member("anna").unwrap().is_empty(), "nothing waits any more");
+    assert!(owner.remove_member("anna", false).unwrap().is_empty(), "nothing waits any more");
+}
+
+#[test]
+fn a_viewer_that_is_the_only_one_left_with_the_key_hands_it_on() {
+    let dir = folder();
+    let owner = Computer::new(dir.path(), "owner").connect().unwrap();
+    let (anna, ben) = (member(&dir, &owner, "anna"), member(&dir, &owner, "ben"));
+    let made = owner.space("books", true).unwrap();
+    made.drive().unwrap().put("old.txt", b"old").unwrap();
+    made.grant("anna", Role::Manager).unwrap();
+    let hers = anna.space("books", false).unwrap();
+    hers.grant("ben", Role::Viewer).unwrap();
+    hers.revoke("owner").unwrap();
+    assert_eq!(owner.remove_member("anna", false).unwrap(), ["books"]);
+    let mine = owner.space("books", false).unwrap();
+    assert!(matches!(mine.drive(), Err(DriveError::Locked { .. })));
+    let bens = ben.space("books", false).unwrap();
+    assert_eq!(bens.drive().unwrap().get("old.txt").unwrap(), b"old");
+    mine.drive().unwrap().put("new.txt", b"new").unwrap();
+    assert_eq!(mine.stamp().unwrap().epoch, 3);
+    assert_eq!(bens.drive().unwrap().get("new.txt").unwrap(), b"new");
 }
 
 #[test]
@@ -103,7 +124,7 @@ fn a_space_with_another_manager_waits_for_it() {
     let box_drive = uploader.space("books", false).unwrap();
     box_drive.drive().unwrap();
 
-    assert_eq!(owner.remove_member("anna").unwrap(), ["books"]);
+    assert_eq!(owner.remove_member("anna", false).unwrap(), ["books"]);
     waits(mine.drive().unwrap().put("new.txt", b"new"));
     waits(box_drive.drive());
     his.drive().unwrap();
@@ -129,7 +150,7 @@ fn a_removed_device_signs_nothing_into_any_chain() {
     let before = people_len(&owner);
     let (epoch, role) = (mine.stamp().unwrap().epoch, hers.stamp().unwrap());
 
-    assert!(owner.remove_device(&phone.info().unwrap().device).unwrap().is_empty());
+    assert!(owner.remove_device(&phone.info().unwrap().device, false).unwrap().is_empty());
     assert_eq!(mine.stamp().unwrap().epoch, epoch + 1);
     assert_eq!(hers.stamp().unwrap(), role, "the key of this one was never known to it");
     let drive = ServiceFolder::new(dir.path());
@@ -160,7 +181,7 @@ fn a_code_ends_with_the_device_that_made_it_and_its_keys_open_nothing_new() {
     assert_eq!((listed.len(), &listed[0].member, &listed[0].by, &listed[0].device), (1, &"owner".into(), &"owner".into(), &device));
     let all = owner.devices().unwrap();
     assert_eq!(all.iter().filter(|d| !d.own).map(|d| (&d.id, d.member.as_str())).collect::<Vec<_>>(), [(&device, "owner")]);
-    owner.remove_device(&device).unwrap();
+    owner.remove_device(&device, false).unwrap();
     assert_eq!(owner.devices().unwrap().len(), 1);
     assert!(owner.invitations().unwrap().is_empty());
     assert!(list_all(&ServiceFolder::new(dir.path()), "people/i/").unwrap().is_empty(), "its package is gone");
@@ -223,7 +244,7 @@ fn nobody_takes_over_the_code_of_another_member() {
         let first = std::fs::read_dir(dir.path().join("people")).unwrap().count();
         let keys = invite_keys(&owner, &id);
         let me = id_of(&anna, "anna");
-        let what = PeopleOp::Invite { invite: keys, member: me, name: None, until: u64::MAX, with_keys: false };
+        let what = PeopleOp::Invite { invite: keys, member: me, name: None, until: crate::util::now() + 60, with_keys: false };
         assert!(anna.inner.append(&what, None).is_err());
         assert_eq!(std::fs::read_dir(dir.path().join("people")).unwrap().count(), first);
     }
@@ -282,7 +303,7 @@ fn an_index_from_before_a_key_change_is_not_taken_back() {
         let kept = folder();
         copy_tree(&index, kept.path());
         space.drive().unwrap().put("b.txt", b"two").unwrap();
-        owner.remove_member("anna").unwrap();
+        owner.remove_member("anna", false).unwrap();
         space.drive().unwrap().put("c.txt", b"three").unwrap();
         // Everything of the old index is back, its manifest too.
         copy_tree(kept.path(), &index);
@@ -321,7 +342,9 @@ fn the_older_keys_stay_through_many_changes() {
     let again = pc.connect().unwrap().space("books", false).unwrap();
     assert_eq!(again.drive().unwrap().get("a/x.txt").unwrap(), b"x");
     end_member_entry(&owner);
-    assert!(matches!(again.drive(), Err(DriveError::Corrupt { .. })));
+    let read_only = again.drive().unwrap();
+    assert_eq!(read_only.get("a/x.txt").unwrap(), b"x");
+    assert!(denied(read_only.put("a/y.txt", b"y")).contains(&at), "it names the file that is missing");
     space.bucket.put(&at, &kept).unwrap();
     let again = pc.connect().unwrap().space("books", false).unwrap();
     assert_eq!(again.log("web").unwrap().read(1, 10).unwrap().len(), 5);
@@ -358,12 +381,12 @@ fn a_removed_member_writes_nothing_through_links_and_logs() {
     let kept_shares = folder();
     copy_tree(&shares, kept_shares.path());
 
-    // A box she leaves before, a link record she puts back after.
-    open.upload("x", b"hostile").unwrap();
-    owner.remove_member("anna").unwrap();
+    // A link record she puts back after she is out.
+    owner.remove_member("anna", false).unwrap();
     std::fs::write(&record, &kept).unwrap();
     copy_tree(kept_shares.path(), &shares);
     assert!(denied(open.upload("x", b"hostile")).contains("does not share"));
+    crate::links::links_test::leave_past_the_desk(&open, b"hostile");
     denied(SharedLink::open(desk(), &link.url, &visitor).map(|_| ()));
     assert_eq!(mine.drive().unwrap().get("plan.txt").unwrap(), b"mine");
     assert!(mine.links().unwrap().is_empty());
@@ -373,7 +396,7 @@ fn a_removed_member_writes_nothing_through_links_and_logs() {
     let at = dir.path().join(format!("links/{}.json", other.id));
     let mut stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
     let theirs: serde_json::Value = serde_json::from_slice(&kept).unwrap();
-    stored["made"] = theirs["made"].clone();
+    stored["terms"] = theirs["terms"].clone();
     std::fs::write(&at, serde_json::to_vec(&stored).unwrap()).unwrap();
     assert!(SharedLink::open(desk(), &other.url, &visitor).is_err());
 

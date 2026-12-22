@@ -7,6 +7,9 @@
 //! So each such write holds a file lock of the folder while it looks and writes. The lock ends with
 //! the program that holds it. A file system without locks is refused: an account on it would lose
 //! writes.
+//!
+//! Several users of a computer or a file server can share the folder. The locks have the rights every
+//! other file made there gets, so whoever may write the files may take the locks.
 
 use std::{
     io::Read,
@@ -17,6 +20,7 @@ use std::{
 use azul_crypto::hash::blake3_256;
 use azul_storage::{
     lock::{HeldLock, LockDir},
+    transfer::ProgressReader,
     BatchPut, BatchStream, Ctl, Drive, DriveError, LocalDrive, Precondition,
 };
 
@@ -39,7 +43,7 @@ impl ServiceFolder {
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> ServiceFolder {
         let root = root.into();
-        ServiceFolder { locks: LockDir::new(root.join(LOCKS)), files: LocalDrive::new(root) }
+        ServiceFolder { locks: LockDir::shared(root.join(LOCKS)), files: LocalDrive::new(root) }
     }
 
     /// The lock of `key`: one of 256, so that a folder has no more of them.
@@ -84,8 +88,9 @@ impl azul_storage::DriveDelegate for ServiceFolder {
     }
 
     fn put_file_if(&self, key: &str, path: &Path, condition: &Precondition, ctl: &dyn Ctl) -> Result<Option<String>> {
-        let _held = self.lock_replace(key, condition)?;
-        self.files.put_file_if(key, path, condition, ctl)
+        // A plain folder refuses this call. Here the file is read once, into the write above.
+        let mut file = std::fs::File::open(path)?;
+        Drive::put_from_if(self, key, &mut ProgressReader::new(&mut file, ctl), condition)
     }
 
     // A batch is written with the calls above, one after the other: each condition holds its lock.

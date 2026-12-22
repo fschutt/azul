@@ -24,7 +24,7 @@ use crate::{
     keys::{id16, SecretKeys, StoredKeys},
     people::{InviteState, People, PeopleOp, INVITE_SECS},
     space::{KeyNote, Space},
-    util::{b64, conflict, corrupt, denied, hex, invalid, missing, random, read, seal, unb64, unhex, unseal, Result},
+    util::{b64, conflict, corrupt, denied, hex, invalid, missing, now, of_the_drive, random, read, seal, unb64, unhex, unseal, Result},
 };
 
 /// What a join code starts with.
@@ -88,6 +88,9 @@ struct Seen {
     /// The newest epoch this device has read the index of a space in, sealed under its key.
     #[serde(default)]
     indexes: BTreeMap<String, u32>,
+    /// How many entries of the people log this device has gone over the spaces for.
+    #[serde(default)]
+    passed: u64,
 }
 
 /// Who this device is.
@@ -361,7 +364,24 @@ impl Service {
         }
         let (keys, member, names) = stored.open()?;
         let account = people.account;
-        Service::over(host, Me { keys, member, names, account }, people)
+        let service = Service::over(host, Me { keys, member, names, account }, people)?;
+        service.go_on();
+        Ok(service)
+    }
+
+    /// Goes over the spaces when somebody went and an owner has not done so since: the program stopped in
+    /// between, or a member took its own device out. What fails keeps nobody from connecting: a space says
+    /// it again when it is opened.
+    fn go_on(&self) {
+        let due = || -> Result<bool> {
+            // A device that is out, or locked out, has nothing to do here.
+            let Ok(people) = self.inner.people() else { return Ok(false) };
+            let owner = people.members.get(&self.inner.me.member).is_some_and(|m| m.owner);
+            Ok(owner && people.taken.is_some_and(|seq| Some(seq) >= load_seen(&self.inner.host).ok().map(|seen| seen.passed)))
+        };
+        if due().unwrap_or(false) {
+            let _ = self.settle();
+        }
     }
 
     fn over(host: Host, me: Me, people: People) -> Result<Service> {
@@ -483,11 +503,18 @@ impl Service {
         save_stored(&host, &stored)?;
         let joined = PeopleOp::Join { invite: id, keys: keys.public.clone() };
         if let Err(e) = people.append(host.drive.as_ref(), &joined, &keys, Some(&invite)) {
-            if matches!(e, DriveError::Denied { .. }) {
-                // Not in, for good. The refusal is what matters, not an entry that stays.
-                let _ = host.keyring.delete(&entry_of(&host.service));
+            // A drive that sends a write again can refuse the second one because the first is there.
+            let in_already = People::load(host.drive.as_ref())?.filter(|people| people.devices.contains_key(&keys.id));
+            match in_already {
+                Some(now) => people = now,
+                None => {
+                    if matches!(e, DriveError::Denied { .. }) {
+                        // Not in, for good. The refusal is what matters, not an entry that stays.
+                        let _ = host.keyring.delete(&entry_of(&host.service));
+                    }
+                    return Err(e);
+                }
             }
-            return Err(e);
         }
         for (space, sealed) in &package.spaces {
             sealed.keep_for(&host, space, &keys)?;
@@ -509,10 +536,12 @@ impl Service {
         let inner = &self.inner;
         let mut spaces = BTreeMap::new();
         for id in self.space_ids()? {
-            if let Some(space) = Space::open_id(self, id)? {
-                if let Some(sealed) = space.package()? {
-                    spaces.insert(hex(id.as_bytes()), sealed);
-                }
+            // A space this device cannot open, or that is damaged, keeps nobody from adding a device: the
+            // new one gets that key from a device that has it.
+            match Space::open_id(self, id).and_then(|space| space.map_or(Ok(None), |space| space.package())) {
+                Ok(Some(sealed)) => drop(spaces.insert(hex(id.as_bytes()), sealed)),
+                Err(e) if of_the_drive(&e) => return Err(e),
+                Ok(None) | Err(_) => {}
             }
         }
         inner.invite(inner.me.member, None, spaces)
@@ -563,11 +592,11 @@ impl Service {
     /// What the drive says.
     pub fn invitations(&self) -> Result<Vec<Invitation>> {
         let people = self.inner.people()?;
-        let now = people.time();
+        let now = now();
         people
             .invites
             .iter()
-            .filter(|(_, i)| i.state == InviteState::Open && now <= i.until)
+            .filter(|(_, i)| i.state == InviteState::Open && !i.is_over(now))
             .map(|(id, i)| {
                 let maker = people.devices.get(&i.by).ok_or_else(|| missing("the device"))?.member;
                 Ok(Invitation {
@@ -626,15 +655,20 @@ impl Service {
     /// In those nobody writes until one of their managers has opened the space. An owner that finds a
     /// space without any manager left becomes its manager.
     ///
-    /// Called again for a member that is out already, it goes on where it stopped.
+    /// Uploads that wait are taken into the spaces first. Called again for a member that is out already, it
+    /// goes on where it stopped.
     ///
     /// # Errors
     ///
-    /// `NotFound` for a name that never was a member, `Denied` for a device whose member is no owner.
-    /// After any other error the member is out, and some spaces may be left: call it again.
-    pub fn remove_member(&self, name: &str) -> Result<Vec<String>> {
+    /// `NotFound` for a name that never was a member, `Denied` for a device whose member is no owner, and
+    /// when nobody else could open some spaces any more: it names them, and does nothing. `lose` says to go
+    /// on all the same. After any other error the member is out, and some spaces may be left: call it again.
+    pub fn remove_member(&self, name: &str, lose: bool) -> Result<Vec<String>> {
         match self.inner.member_named(name) {
-            Ok(id) => self.inner.append(&PeopleOp::RemoveMember { member: hex(id.as_bytes()) }, None)?,
+            Ok(id) => {
+                self.before_leaving(|_, member| *member == id, lose)?;
+                self.inner.append(&PeopleOp::RemoveMember { member: hex(id.as_bytes()) }, None)?;
+            }
             Err(DriveError::NotFound { .. }) if self.inner.was_member(name)? => {}
             Err(e) => return Err(e),
         }
@@ -642,24 +676,73 @@ impl Service {
     }
 
     /// Takes one device out of the account, by its id, ends the join codes it made, and gives every space
-    /// it could read a new key. Answers as [`Service::remove_member`], and goes on as it does.
+    /// it could read a new key. Answers and refuses as [`Service::remove_member`], and goes on as it does.
+    /// The links this member made on it go on, signed by the device that asks.
     ///
     /// # Errors
     ///
-    /// `NotFound` for an id that is no device, `Denied` when this device may not remove it.
-    pub fn remove_device(&self, device: &str) -> Result<Vec<String>> {
+    /// `NotFound` for an id that is no device, `Denied` when this device may not remove it, and for the
+    /// only device of a member: it could not come back.
+    pub fn remove_device(&self, device: &str, lose: bool) -> Result<Vec<String>> {
         let id = DeviceId::from_bytes(id16("a device id", device).map_err(|_| invalid("a device id has 32 hex digits"))?);
-        let out = self.inner.people()?.is_removed(&id);
-        if !out {
-            self.inner.append(&PeopleOp::RemoveDevice { device: device.to_string() }, None)?;
+        if self.inner.people()?.is_removed(&id) {
+            return self.settle();
         }
-        self.settle()
+        let spaces = self.before_leaving(|leaves, _| *leaves == id, lose)?;
+        let own = id == self.inner.device_id();
+        let mut links = Vec::new();
+        for space in spaces.iter().filter(|_| !own) {
+            links.push(crate::links::links_made_on(space, &id)?);
+        }
+        self.inner.append(&PeopleOp::RemoveDevice { device: device.to_string() }, None)?;
+        if own {
+            // It has just taken itself out. What is left to do is for those who stay.
+            return Ok(Vec::new());
+        }
+        let mut first = Ok(());
+        for (space, links) in spaces.iter().zip(&links) {
+            first = first.and(crate::links::take_over_links(space, links));
+        }
+        self.settle().and_then(|waiting| first.map(|()| waiting))
+    }
+
+    /// What has to happen while those that `leaves` names are still here: nobody else may be left
+    /// without the key of a space, unless `lose` says so, and the uploads that wait are taken in. Answers
+    /// the spaces this member has a role in. A damaged space keeps nobody in the account.
+    fn before_leaving(&self, leaves: impl Fn(&DeviceId, &MemberId) -> bool, lose: bool) -> Result<Vec<Space>> {
+        let (mut spaces, mut closed) = (Vec::new(), Vec::new());
+        for id in self.space_ids()? {
+            let space = match Space::open_any(self, id) {
+                Ok(space) => space,
+                Err(e) if of_the_drive(&e) => return Err(e),
+                Err(_) => continue,
+            };
+            if space.opens(&leaves)? == (true, false) {
+                closed.push(space.name().to_string());
+            }
+            if space.role().is_ok() {
+                spaces.push(space);
+            }
+        }
+        if !closed.is_empty() && !lose {
+            closed.sort();
+            return Err(denied(format!(
+                "nobody else has the key of these spaces yet: {}. Open them on a device that stays, or make a recovery code \
+                 first",
+                closed.join(", ")
+            )));
+        }
+        for space in &spaces {
+            space.take_in_uploads();
+        }
+        Ok(spaces)
     }
 
     /// Goes over every space after somebody went: a key that is known outside is replaced, and the chain of
     /// each gets an entry from after the removal. A space that fails keeps nobody in the others; the first
     /// error is the answer. Otherwise the names of the spaces that wait for one of their managers.
     fn settle(&self) -> Result<Vec<String>> {
+        let entries = self.inner.people()?.next;
         let mut first = self.inner.withdraw_old().and_then(|()| self.inner.clear_packages());
         let mut waiting = Vec::new();
         for id in self.space_ids()? {
@@ -669,8 +752,10 @@ impl Service {
                 Err(e) => first = first.and(Err(e)),
             }
         }
+        first?;
+        change_seen(&self.inner.host, |seen| seen.passed = seen.passed.max(entries))?;
         waiting.sort();
-        first.map(|()| waiting)
+        Ok(waiting)
     }
 
     /// A new recovery code. It is nobody's yet: show it, let the user write it down and type it, and give
@@ -685,8 +770,11 @@ impl Service {
     }
 
     /// Makes `code` the recovery code of the account. An account has one; `old` is the code it has, to
-    /// replace it. Then every space gets a new key, which the old code does not open. Answers as
-    /// [`Service::remove_member`]. Called again with the same code, it goes on where it stopped.
+    /// replace it. Then every space gets a new key, which the old code does not open. Called again with the
+    /// same code, it goes on where it stopped.
+    ///
+    /// Answers the names of the spaces the code does not open yet, because this device has no key of
+    /// them: it opens them when a device that has the key looked.
     ///
     /// # Errors
     ///
@@ -696,7 +784,7 @@ impl Service {
         let keys = recovery_keys(code)?;
         let has = self.inner.people()?.recovery.clone();
         let old = match (has, old) {
-            (Some(has), _) if has == keys.public => return self.settle(),
+            (Some(has), _) if has == keys.public => return self.settle_code(),
             (Some(_), None) => return Err(conflict("the recovery code (the account has one: it is needed to replace it)")),
             (Some(has), Some(old)) => {
                 let old = recovery_keys(old)?;
@@ -708,7 +796,21 @@ impl Service {
             (None, _) => None,
         };
         self.inner.append(&PeopleOp::Recovery { keys: keys.public.clone() }, old.as_ref())?;
-        self.settle()
+        self.settle_code()
+    }
+
+    /// [`Service::settle`], and the names of the spaces the recovery code does not open besides.
+    fn settle_code(&self) -> Result<Vec<String>> {
+        let mut names = self.settle()?;
+        for id in self.space_ids()? {
+            let space = Space::open_any(self, id)?;
+            if space.lacks_code()? {
+                names.push(space.name().to_string());
+            }
+        }
+        names.sort();
+        names.dedup();
+        Ok(names)
     }
 
     /// Refuses every device but this one until the recovery code cancels it, ends every open join code,
@@ -738,13 +840,18 @@ impl Service {
     }
 
     /// Cancels the lockdown with the recovery code. Every device of the account that is not removed
-    /// may act again. Works on a device the lockdown refuses, too. When no lockdown is on, it
-    /// finishes a cancel that stopped: it seals the keys to the devices that do not have them.
+    /// may act again: take the one that was lost out first, on the device that locked the account down.
+    /// Works on a device the lockdown refuses, too.
+    ///
+    /// Then it seals the keys of the spaces, with the code, to the devices that do not have them. When no
+    /// lockdown is on it does that alone: it finishes a cancel that stopped, and opens a space whose last
+    /// device with a key is lost. Answers the names of the spaces where a device goes without a key,
+    /// because the code does not open them.
     ///
     /// # Errors
     ///
     /// `Denied` for another code, `InvalidConfig` for a text that is no code.
-    pub fn lockdown_cancel(&self, code: &str) -> Result<()> {
+    pub fn lockdown_cancel(&self, code: &str) -> Result<Vec<String>> {
         let keys = recovery_keys(code)?;
         let inner = &self.inner;
         {
@@ -759,12 +866,16 @@ impl Service {
             }
         }
         inner.remember_people()?;
-        let mut first = Ok(());
+        let (mut first, mut without) = (Ok(()), Vec::new());
         for id in self.space_ids()? {
-            let done = Space::open_any(self, id).and_then(|space| space.reopen_with(&keys));
-            first = first.and(done);
+            match Space::open_any(self, id).and_then(|space| Ok((space.reopen_with(&keys)?, space.name().to_string()))) {
+                Ok((true, name)) => without.push(name),
+                Ok((false, _)) => {}
+                Err(e) => first = first.and(Err(e)),
+            }
         }
-        first
+        without.sort();
+        first.map(|()| without)
     }
 
     /// What the account says of itself. Works on a device that may not act.
@@ -819,16 +930,21 @@ impl Service {
         Err(last)
     }
 
-    /// The names of the spaces this member has a role in, sorted.
+    /// The names of the spaces this member has a role in, sorted. A damaged space that this device has read
+    /// before is among them, and says what is wrong when it is opened.
     ///
     /// # Errors
     ///
     /// What the drive says.
     pub fn space_names(&self) -> Result<Vec<String>> {
+        self.go_on();
         let mut names = Vec::new();
         for id in self.space_ids()? {
-            if let Some(space) = Space::open_id(self, id)? {
-                names.push(space.name().to_string());
+            match Space::open_id(self, id) {
+                Ok(Some(space)) => names.push(space.name().to_string()),
+                Err(e) if of_the_drive(&e) => return Err(e),
+                Err(_) if self.inner.index_seen(&id)? > 0 => names.extend(self.inner.name_of_space(&id)?),
+                Ok(None) | Err(_) => {}
             }
         }
         names.sort();
@@ -992,7 +1108,7 @@ impl Inner {
             invite: invite.public.clone(),
             member: hex(member.as_bytes()),
             name: name.map(|name| self.me.seal_name(&member, name)).transpose()?,
-            until: self.people()?.time().saturating_add(INVITE_SECS),
+            until: now().saturating_add(INVITE_SECS),
             with_keys,
         };
         if let Err(e) = self.append(&what, None) {

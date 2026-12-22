@@ -42,6 +42,12 @@ pub(crate) fn crypto(what: &str) -> impl Fn(azul_crypto::CryptoError) -> DriveEr
     move |e| corrupt(what, e.to_string())
 }
 
+/// Whether an error is about the drive and not about the one record that was read: it may be gone the
+/// next time, and what it stopped has to be said.
+pub(crate) fn of_the_drive(e: &DriveError) -> bool {
+    matches!(e, DriveError::Transport(_) | DriveError::Io(_) | DriveError::Service(_) | DriveError::Cancelled)
+}
+
 /// Seconds since 1970.
 pub(crate) fn now() -> u64 {
     azul_storage::time::now_unix()

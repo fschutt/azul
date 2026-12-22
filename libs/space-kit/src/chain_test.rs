@@ -16,7 +16,7 @@ pub(crate) fn forge(drive: &dyn Drive, chain: &Chain, keys: &SecretKeys, people:
         space: hex(chain.space.as_bytes()),
         seq: chain.next,
         prev: hex(chain.head.as_bytes()),
-        at: now().max(chain.last_at),
+        at: now(),
         by: hex(keys.id.as_bytes()),
         people,
         what,

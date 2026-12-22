@@ -57,14 +57,14 @@ fn a_new_member_sees_no_space_and_only_an_owner_invites_one() {
     denied(anna.space("books", true));
     denied(anna.space("new", true));
     denied(anna.invite_member("eve"));
-    denied(anna.remove_member("owner"));
+    denied(anna.remove_member("owner", false));
     let mut members: Vec<_> = owner.members().unwrap().into_iter().map(|m| (m.name, m.owner, m.devices.len())).collect();
     members.sort();
     assert_eq!(members, [("anna".to_string(), false, 1), ("owner".to_string(), true, 1)]);
     // A member adds its own second device.
     let code = anna.invite_device().unwrap();
     assert_eq!(Computer::new(dir.path(), "annas phone").join(&code).unwrap().info().unwrap().member, "anna");
-    denied(owner.remove_member("owner"));
+    denied(owner.remove_member("owner", false));
 }
 
 #[test]

@@ -8,6 +8,7 @@
 //! |---|---|
 //! | [`service`] | connect, join, members, join codes, lockdown, the recovery code |
 //! | [`folder`] | a folder that several programs write, as the drive of an account |
+//! | `guard` | the drive a member writes to: it asks before each write |
 //! | [`space`] | roles, the key of a space and its change when a member leaves |
 //! | [`versions`] | the versions of a file, restore |
 //! | [`links`] | links with a password, an audience, dates and counts |
@@ -22,21 +23,29 @@
 //! access to the stored bytes it can still open files and versions written before it left. It opens
 //! nothing written after:
 //!
-//! - From the moment of the removal nobody writes under a key it has. The space takes no file, no log
-//!   line and no link until it has a new key, sealed only to those who stayed.
+//! - From the moment of the removal no write begins under a key it has: the space takes no file, no log
+//!   line and no link until it has a new key, sealed only to those who stayed. A file that was being
+//!   written at that moment is finished under the old key.
 //! - A manager's device makes that key: the one that removes, else the next one that opens the space.
-//!   [`Service::remove_member`] names the spaces that wait. An owner takes over a space without a manager.
+//!   [`Service::remove_member`] names the spaces that wait. A space whose managers are all gone gets the
+//!   owner of the account as its manager, in that call or when a device of the owner connects next.
 //! - The new key is the space's only through a manager's signature, so a removed member cannot bring in
-//!   a key it knows. Its own signature counts for nothing once the removal has gone over the spaces; in
-//!   the moment before (or until the next look of an owner or a manager, when the program stopped there)
-//!   a removed device of an owner or a manager could still add an entry to a chain. The audit shows it.
-//! - The links it made end, the join codes it made are over. A device that joined with such a code
-//!   before is a device like any other: look at the list ([`Service::devices`]) and remove it, too.
+//!   a key it knows. Its own signature counts for nothing once the removal has gone over the spaces. In
+//!   the moment before, a removed device could still add an entry to a chain where it had a say; when the
+//!   program stopped there, until an owner connects again or a manager opens the space. The audit shows it.
+//! - The links a removed member made end. Those made on a removed device go on when the member itself took
+//!   the device out; else they are read on and take no more files. The join codes made on it are over. A
+//!   device that joined with such a code before is a device like any other: look at the list
+//!   ([`Service::devices`]) and remove it, too.
 //!
 //! What stays open to it: the names of spaces and members, also of those that come later, because the
 //! key for names is one for the life of the account; how many spaces and members there are; and the URLs
 //! of links that others made while it was a member. Those open what the link names, which it could read
 //! then, and a link that takes files takes them from it too. End those links as well when that matters.
+//!
+//! What must not happen to those who stay: the only device of a member is not removed, because nobody could
+//! join as that member again, and nobody goes who has the only key of a space, unless the caller says so.
+//! A recovery code has every key, so make one.
 //!
 //! **Whoever has a join code** that nobody used has the keys that were in it, when it was for a further
 //! device ([`Service::invite_device`]). So such a code counts as a device: when it is taken back, too old,
@@ -61,7 +70,9 @@
 //! - show an old state to a device that never saw a newer one. A device that has seen more of a log, a
 //!   chain or an index refuses the old one, and nobody takes an index from before the last key change;
 //! - change the counters of a link, and bring back one that was revoked, while its maker still shares in
-//!   the space. It cannot change what a link names, for whom, or until when: the maker signed that.
+//!   the space. It cannot change what a link names, for whom, or until when: the key of the content is
+//!   sealed for exactly those terms, so a record with others does not open with the URL. Nor can another
+//!   member, who has a signature that holds.
 //!
 //! It cannot add a member, a device, a role, a space, a key or a link.
 //!
@@ -91,6 +102,7 @@
 
 mod chain;
 pub mod folder;
+mod guard;
 mod keys;
 pub mod links;
 pub mod log;

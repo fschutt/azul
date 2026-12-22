@@ -8,7 +8,8 @@
 //! The key of a line never goes back to an older one along a log. A line under an older key than a line
 //! before it is of somebody who left the space and writes past its programs: it is passed over, and its
 //! number stays empty. Until the log has a line under the newest key such a line is taken for one from
-//! before the change.
+//! before the change. A reader that begins in the middle looks for the newest key in the 1,000 lines
+//! before.
 //!
 //! The audit of a space is a log nobody writes: it is read from the signed chain and the links.
 
@@ -33,6 +34,8 @@ pub const LOG_NAME_MAX: usize = 255;
 /// The name of the log that is the audit of the space.
 pub const AUDIT: &str = "audit";
 
+/// How many lines a reader that begins in the middle looks back.
+const LOOK_BACK_MAX: usize = 1_000;
 const LINE_LIMIT: Limit = Limit::new("a line of a log", 256 * 1024);
 const LINE_DOMAIN: Domain = Domain::new("azlin-space-kit-log-v1");
 const LINE_HASH: &str = "azlin-space-kit log line v1";
@@ -304,7 +307,7 @@ impl Log<'_> {
     /// a line that names an epoch the space does not have yet is none.
     fn reached(&self, number: u64, newest: u32) -> Result<u32> {
         let (from, mut reached) = self.space.log_known(&self.folder).filter(|known| known.0 <= number).unwrap_or((0, 0));
-        for n in (from + 1..=number).rev() {
+        for n in (from + 1..=number).rev().take(LOOK_BACK_MAX) {
             if reached >= newest {
                 break;
             }

@@ -11,9 +11,9 @@
 //! log. It is refused as soon as the chain has an entry from after the removal. So whoever removes a
 //! member or a device, or locks the account down, writes one into every chain where that device had a
 //! say: the end of a role, a new key, or `seen`, which says nothing else. A removal by an owner
-//! reaches every space. Between the entry of the removal and that pass (a moment, or until the next
-//! look of an owner or a manager when the program stopped in between) a removed device of an owner
-//! or a manager that can write to the drive could still add an entry. The audit shows it.
+//! reaches every space. Between the entry of the removal and that pass a removed device that can write
+//! to the drive could still add an entry where it had a say. That is a moment; when the program stopped
+//! in between, it is until an owner connects again or a manager opens the space. The audit shows it.
 //!
 //! | entry | what | rules |
 //! |---|---|---|
@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     keys::{id16, policy, PublicKeys, SecretKeys},
-    people::People,
+    people::{Device, People},
     util::{b64, conflict, corrupt, create, denied, hex, now, read, unb64, unhex, Result, RECORD_LIMIT},
 };
 
@@ -91,12 +91,13 @@ pub(crate) struct Chain {
     pub(crate) head: Hash32,
     /// The hash of the first entry: what the people log calls this space.
     pub(crate) first: Hash32,
-    last_at: u64,
     last_people: u64,
     state: SpaceState,
     /// The number and the hash before for the next entry the rules of azlin-spaces see. They number
     /// their own entries and know nothing of `sealed` and `seen`.
     rules: (u64, Hash32),
+    /// The time they were told last: theirs never goes back, and the clocks of two devices may.
+    rules_at: u64,
     /// The public key that uploads are sealed to, per epoch: signed with the epoch's entry.
     uploads: BTreeMap<u32, String>,
     /// How many entries the people log had when the newest key was signed.
@@ -106,6 +107,17 @@ pub(crate) struct Chain {
     /// The revision the index had when the newest key was signed.
     index: u64,
     pub(crate) done: Vec<Done>,
+}
+
+/// Why somebody who must not read any more has the newest key ([`Chain::known_outside`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outside {
+    /// A member or a device is gone.
+    Gone,
+    /// A join code that carried it was not used.
+    UnusedCode,
+    /// A recovery code was replaced.
+    OldCode,
 }
 
 /// The account as of an entry.
@@ -227,10 +239,10 @@ impl Chain {
             next: 0,
             head: Hash32::ZERO,
             first: Hash32::ZERO,
-            last_at: 0,
             last_people: 0,
             state: SpaceState::new(space, account),
             rules: (0, Hash32::ZERO),
+            rules_at: 0,
             uploads: BTreeMap::new(),
             epoch_people: 0,
             sealed: 0,
@@ -280,7 +292,7 @@ impl Chain {
         if body.people > people.next || body.people < self.last_people {
             return Err(corrupt(&key, "it was signed against another state of the account"));
         }
-        if body.seq != self.next || unhex::<32>(&key, &body.prev)? != *self.head.as_bytes() || body.at < self.last_at {
+        if body.seq != self.next || unhex::<32>(&key, &body.prev)? != *self.head.as_bytes() {
             return Err(corrupt(&key, "it does not follow the entry before it"));
         }
         let preimage = signing_input(&SPACE_CHAIN_DOMAIN, &raw);
@@ -307,8 +319,10 @@ impl Chain {
                     cosigs: Vec::new(),
                     preimage,
                 };
-                self.by_the_rules(&key, &signed, &who, &view, UnixTime::from_secs(body.at))?;
+                let at = body.at.max(self.rules_at);
+                self.by_the_rules(&key, &signed, &who, &view, UnixTime::from_secs(at))?;
                 self.rules = (seq + 1, hash);
+                self.rules_at = at;
             }
             None => {
                 self.own_entry(&key, &body.what, &who)?;
@@ -331,7 +345,6 @@ impl Chain {
             _ => {}
         }
         self.head = hash;
-        self.last_at = body.at;
         self.last_people = body.people;
         self.next += 1;
         self.done.push(Done { at: body.at, by: who.member, what: body.what });
@@ -389,7 +402,7 @@ impl Chain {
                 space: hex(self.space.as_bytes()),
                 seq: self.next,
                 prev: hex(self.head.as_bytes()),
-                at: now().max(self.last_at),
+                at: now(),
                 by: hex(keys.id.as_bytes()),
                 people: people.next,
                 what,
@@ -459,24 +472,29 @@ impl Chain {
     /// - whoever has a recovery code that was replaced since.
     ///
     /// Then a manager's device gives the space a new key, and nobody writes under the old one.
-    pub(crate) fn known_outside(&self, people: &People) -> bool {
+    pub(crate) fn known_outside(&self, people: &People) -> Option<Outside> {
         let since = self.epoch_people;
         let reads = |id: &MemberId| self.role(id).is_some_and(|role| role_caps(role).can_read());
-        self.state.rekey_due().is_some()
-            || people.code_replaced_since(since)
-            || people.unused_keys_since(since).any(|member| reads(&member))
-            || people
-                .devices
-                .iter()
-                .any(|(id, d)| reads(&d.member) && !people.is_active(id, people.next) && people.was_active_since(id, since))
+        let gone = |(id, d): (&DeviceId, &Device)| {
+            reads(&d.member) && !people.is_active(id, people.next) && people.was_active_since(id, since)
+        };
+        if self.state.rekey_due().is_some() || people.devices.iter().any(gone) {
+            Some(Outside::Gone)
+        } else if people.code_replaced_since(since) {
+            Some(Outside::OldCode)
+        } else if people.unused_keys_since(since).any(|member| reads(&member)) {
+            Some(Outside::UnusedCode)
+        } else {
+            None
+        }
     }
 
-    /// Whether a device that may not act any more could still sign an entry here, as of when it could:
-    /// a device of an owner or a manager, and the chain has no entry from after its removal.
+    /// Whether a device that may not act any more could still sign an entry here, as of when it could: a
+    /// device of an owner or of a member with a role, and the chain has no entry from after its removal.
     pub(crate) fn seen_due(&self, people: &People) -> bool {
         people.devices.iter().any(|(id, d)| {
             let owner = people.members.get(&d.member).is_some_and(|m| m.owner);
-            (owner || self.role(&d.member) == Some(SpaceRole::Manager))
+            (owner || self.role(&d.member).is_some())
                 && !people.is_active(id, people.next)
                 && people.was_active_since(id, self.last_people)
         })
@@ -485,6 +503,11 @@ impl Chain {
     /// Whether the space has no manager that is a member of the account.
     pub(crate) fn orphaned(&self, people: &People) -> bool {
         !self.roles().iter().any(|(id, role)| *role == SpaceRole::Manager && people.is_member(id, people.next))
+    }
+
+    /// How many entries the people log had when the newest key was signed.
+    pub(crate) fn epoch_people(&self) -> u64 {
+        self.epoch_people
     }
 
     /// Whether `commitment` is the key a signed entry named for `epoch`.

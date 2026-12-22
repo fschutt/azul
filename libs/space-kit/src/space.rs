@@ -27,8 +27,9 @@
 //! 4. the signed entry that says so (`sealed`), and the boxes of older epochs go.
 //!
 //! After a stop before 2 nothing has happened: the next manager begins again. After a stop between 2
-//! and 4 the next manager goes on with 3, and nobody else does: from 4 on an index under an older key
-//! is one that somebody put back, and is refused.
+//! and 4 the next manager goes on with 3, and nobody else does; until then the others read the index
+//! under the key before, and write nothing. From 4 on an index under an older key is one that somebody
+//! put back, and is refused.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -37,7 +38,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_seams::{MemberId, SpaceId};
+use azlin_seams::{DeviceId, MemberId, SpaceId};
 use azlin_spaces::{role_caps, RekeyReason, SpaceRole};
 use azul_crypto::kdf::{blake3_derive_key, blake3_keyed};
 use azul_storage::{
@@ -52,8 +53,9 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::{
-    chain::{Chain, ChainOp},
-    keys::{PublicKeys, SecretKeys},
+    chain::{Chain, ChainOp, Outside},
+    guard::GuardedDrive,
+    keys::{id16, PublicKeys, SecretKeys},
     log::Reached,
     people::{People, PeopleOp},
     service::{check_pin, Host, Inner, Service},
@@ -175,12 +177,36 @@ fn older_context(space: &SpaceId, epoch: u32) -> Vec<u8> {
     format!("space/{}/epoch/{epoch}/older", hex(space.as_bytes())).into_bytes()
 }
 
-/// What a writer hears while the key of the space is known outside.
-pub(crate) fn waiting(name: &str) -> DriveError {
-    denied(format!(
-        "the space \"{name}\" waits for one of its managers: somebody who had its key is gone, and the space gets a new \
-         key when a manager opens it"
-    ))
+/// Why nobody writes in a space now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Waits {
+    /// Somebody who must not read any more has its key.
+    Outside(Outside),
+    /// The new key is signed and the index is not sealed under it yet.
+    Unfinished,
+    /// The file with the older keys is gone. A new key would lose them for good.
+    OlderKeys(String),
+}
+
+/// What a writer hears then.
+pub(crate) fn waiting(name: &str, why: &Waits) -> DriveError {
+    let why = match why {
+        Waits::Outside(Outside::Gone) => "somebody who had its key is gone, and it gets a new one when a manager opens it",
+        Waits::Outside(Outside::UnusedCode) => {
+            "a join code that carried its key was not used, and it gets a new one when a manager opens it"
+        }
+        Waits::Outside(Outside::OldCode) => {
+            "the recovery code that opened it was replaced, and it gets a new key when a manager opens it"
+        }
+        Waits::Unfinished => "its new key is not finished, which a manager does by opening it",
+        Waits::OlderKeys(file) => {
+            return denied(format!(
+                "the space \"{name}\" takes no changes: its file {file} with the older keys is missing, and the new key it \
+                 needs would lose them for good. Put the file back"
+            ))
+        }
+    };
+    denied(format!("the space \"{name}\" waits for one of its managers: {why}"))
 }
 
 fn key_context(space: &SpaceId, epoch: u32, holder: &str) -> Vec<u8> {
@@ -203,6 +229,52 @@ struct Live {
     checked: Option<Instant>,
     /// Whether the uploads and the index are due for a look.
     look: bool,
+    /// The newest epoch a call has waited for a manager to finish.
+    waited: u32,
+}
+
+/// Reads what came since, and answers this member's role.
+fn look(svc: &Inner, id: &SpaceId, live: &mut Live) -> Result<Option<Role>> {
+    let due = live.checked.is_none_or(|at| at.elapsed() >= svc.host.recheck);
+    let mut people = svc.people()?;
+    if due && live.chain.refresh(svc.host.drive.as_ref(), &mut people)? {
+        svc.remember_space(id, live.chain.next - 1, &live.chain.head)?;
+    }
+    if due {
+        live.checked = Some(Instant::now());
+        live.look = true;
+    }
+    Ok(live.chain.role(&svc.me.member).map(Role::from))
+}
+
+/// Asked before each write of a drive that was handed out: whether what it was made for still holds.
+pub(crate) struct Gate {
+    svc: Arc<Inner>,
+    id: SpaceId,
+    name: String,
+    live: Arc<Mutex<Live>>,
+    stamp: Stamp,
+}
+
+impl Gate {
+    /// The gate of `space` as it is now.
+    pub(crate) fn of(space: &Space) -> Result<Gate> {
+        let (svc, live, name) = (Arc::clone(&space.svc), Arc::clone(&space.live), space.name.clone());
+        Ok(Gate { stamp: space.stamp()?, svc, id: space.id, name, live })
+    }
+
+    pub(crate) fn ask(&self) -> Result<()> {
+        let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        let role = look(&self.svc, &self.id, &mut live)?;
+        let outside = live.chain.known_outside(&*self.svc.people()?);
+        if let (Some(why), Role::Editor) = (outside, self.stamp.role) {
+            return Err(waiting(&self.name, &Waits::Outside(why)));
+        }
+        if role == Some(self.stamp.role) && live.chain.epoch() == self.stamp.epoch && outside.is_none() {
+            return Ok(());
+        }
+        Err(denied(format!("the members of the space \"{}\" changed just now: try again", self.name)))
+    }
 }
 
 #[derive(Clone)]
@@ -211,6 +283,8 @@ struct Open {
     key: DriveKey,
     older: Vec<DriveKey>,
     files: Arc<Files>,
+    /// Whether the index is still under the key before, because a manager has not finished the change.
+    behind: bool,
 }
 
 /// What a [`Space::drive`] was made for: it is good while this stays the same.
@@ -231,7 +305,7 @@ pub struct Space {
     pub(crate) bucket: Bucket,
     name: String,
     provider: MetaIndexProvider,
-    live: Mutex<Live>,
+    live: Arc<Mutex<Live>>,
     /// The uploads that were looked at and stay, and the numbers of the two logs then.
     left: Mutex<Left>,
     /// How far the lines of each log were looked at, by its folder.
@@ -257,8 +331,10 @@ pub(crate) struct Ready {
     pub(crate) key: DriveKey,
     pub(crate) older: Vec<DriveKey>,
     pub(crate) files: Arc<Files>,
-    /// Whether the key is known outside: nothing is written until a manager changed it.
-    waits: bool,
+    /// The key the index is sealed under: the one before while a key change is not finished.
+    pub(crate) index_key: DriveKey,
+    /// Why nothing is written now.
+    waits: Option<Waits>,
 }
 
 impl Space {
@@ -278,7 +354,7 @@ impl Space {
             bucket: bucket_of(&host.drive, &id)?,
             name,
             provider,
-            live: Mutex::new(Live { chain, open: None, looked: (0, 0), checked: None, look: true }),
+            live: Arc::new(Mutex::new(Live { chain, open: None, looked: (0, 0), checked: None, look: true, waited: 0 })),
             left: Mutex::default(),
             logs: Mutex::default(),
         })
@@ -316,8 +392,9 @@ impl Space {
     pub(crate) fn create(service: &Service, name: &str) -> Result<Space> {
         let id = SpaceId::from_bytes(random::<16>()?);
         let made = Space::create_as(service, id, name);
-        if matches!(made, Err(DriveError::Conflict { .. } | DriveError::Denied { .. })) {
-            // The refusal is what matters. After any other error the entry may be there.
+        // Files that no entry names are no space. The entry may be there after an error: only a log that
+        // was read and does not name the space says that it is none.
+        if made.is_err() && service.inner.people().is_ok_and(|people| !people.spaces.contains_key(&id)) {
             let _ = service.inner.host.drive.delete_folder(&format!("s/{}/", hex(id.as_bytes())));
         }
         made
@@ -378,16 +455,7 @@ impl Space {
 
     /// Reads what came since, and answers this member's role.
     fn look(&self, live: &mut Live) -> Result<Option<Role>> {
-        let due = live.checked.is_none_or(|at| at.elapsed() >= self.svc.host.recheck);
-        let mut people = self.svc.people()?;
-        if due && live.chain.refresh(self.svc.host.drive.as_ref(), &mut people)? {
-            self.svc.remember_space(&self.id, live.chain.next - 1, &live.chain.head)?;
-        }
-        if due {
-            live.checked = Some(Instant::now());
-            live.look = true;
-        }
-        Ok(live.chain.role(&self.svc.me.member).map(Role::from))
+        look(&self.svc, &self.id, live)
     }
 
     /// The chain as it is now, and this member's role. `Denied` when it has none any more.
@@ -453,24 +521,31 @@ impl Space {
     }
 
     /// The key and the files as of now, for a member that reads. Two managers that change the key at
-    /// the same time: one is first, and the other goes on with the key of the first.
+    /// the same time: one is first, and the other goes on with the key of the first. Where a manager has
+    /// begun and not finished, a call waits a moment, once for each key.
     pub(crate) fn ready(&self) -> Result<Ready> {
-        match self.again(|| self.ready_once()) {
-            // The manager that began to change the key stopped.
-            Err(DriveError::Conflict { .. }) if self.role()? != Role::Manager => Err(waiting(&self.name)),
-            other => other,
+        for n in 0..READY_ATTEMPTS {
+            match self.ready_once() {
+                Err(DriveError::Conflict { .. }) => {}
+                Ok(ready) if ready.waits == Some(Waits::Unfinished) && self.lock().waited < ready.epoch => {}
+                other => return other,
+            }
+            std::thread::sleep(READY_WAIT * n / READY_ATTEMPTS);
         }
+        let ready = self.ready_once()?;
+        self.lock().waited = ready.epoch;
+        Ok(ready)
     }
 
     /// [`Space::ready`] for a call that writes. `refused` is what a viewer hears.
     pub(crate) fn ready_to_write(&self, refused: &str) -> Result<Ready> {
         let ready = self.ready()?;
         if !matches!(ready.role, Role::Manager | Role::Editor) {
-            Err(denied(refused))
-        } else if ready.waits {
-            Err(waiting(&self.name))
-        } else {
-            Ok(ready)
+            return Err(denied(refused));
+        }
+        match &ready.waits {
+            Some(why) => Err(waiting(&self.name, why)),
+            None => Ok(ready),
         }
     }
 
@@ -481,11 +556,14 @@ impl Space {
         if role == Role::Uploader {
             return Err(denied("an uploader adds files and reads none"));
         }
-        let open = self.keep_key(&mut live, role)?;
+        let (open, missing) = self.keep_key(&mut live, role)?;
+        self.note_seen(&mut live, role)?;
         let people = self.svc.people()?;
         self.look_again((people.next, live.chain.next));
-        let waits = live.chain.known_outside(&people);
-        Ok(Ready { role, epoch: open.epoch, key: open.key, older: open.older, files: open.files, waits })
+        let outside = live.chain.known_outside(&people).map(Waits::Outside);
+        let waits = missing.map(Waits::OlderKeys).or(outside).or(open.behind.then_some(Waits::Unfinished));
+        let index_key = if open.behind { open.older.first().unwrap_or(&open.key) } else { &open.key }.clone();
+        Ok(Ready { role, epoch: open.epoch, key: open.key, older: open.older, files: open.files, index_key, waits })
     }
 
     /// What a removal leaves to do in the chain, as far as this member may do it: the roles of those
@@ -501,10 +579,11 @@ impl Space {
             live.chain.roles().into_iter().map(|(id, _)| id).filter(|id| !people.is_member(id, people.next)).collect()
         };
         for id in gone {
-            crate::links::end_links_of(self, &id)?;
+            // The role first. Without it the links open for nobody, whatever becomes of their records.
             self.sign_in(live, |chain, _| {
                 Ok(chain.role(&id).map(|_| ChainOp::Revoke { member: hex(id.as_bytes()) }))
             })?;
+            crate::links::end_links_of(self, &id)?;
         }
         if owner && self.with_people(live, Chain::orphaned)? {
             let me = self.svc.me.member;
@@ -517,20 +596,37 @@ impl Space {
     }
 
     /// Opens the space for `role`. A manager's device changes a key that is known outside and
-    /// finishes a change that stopped; one that writes seals the key to those who should have it.
-    fn keep_key(&self, live: &mut Live, role: Role) -> Result<Open> {
+    /// finishes a change that stopped; every device that has the key seals it to those the signed chain
+    /// says should have it. Answers the file with the older keys, too, when it is missing and the key
+    /// cannot be changed for that.
+    fn keep_key(&self, live: &mut Live, role: Role) -> Result<(Open, Option<String>)> {
         let mut open = self.opened(live, role)?;
-        if role == Role::Manager {
-            if self.with_people(live, Chain::known_outside)? {
-                self.svc.withdraw_old()?;
+        let mut missing = None;
+        if role == Role::Manager && self.with_people(live, |chain, people| chain.known_outside(people).is_some())? {
+            self.svc.withdraw_old()?;
+            if open.older.len() + 1 == open.epoch as usize {
                 self.rekey(live, &open)?;
                 open = self.opened(live, role)?;
+            } else {
+                missing = Some(older_at(open.epoch, &commitment(&open.key)));
             }
         }
-        if matches!(role, Role::Manager | Role::Editor) {
-            self.look_over_keys(live, &open)?;
+        match role {
+            Role::Manager | Role::Editor => self.look_over_keys(live, &open)?,
+            // A viewer has the key, too, and may be the only one left who has it. Where a server gives a
+            // viewer no way to write, another device does it.
+            Role::Viewer => drop(self.look_over_keys(live, &open)),
+            Role::Uploader => {}
         }
-        Ok(open)
+        Ok((open, missing))
+    }
+
+    /// Writes an entry from after a removal into the chain, where a device that is gone had a say.
+    fn note_seen(&self, live: &mut Live, role: Role) -> Result<()> {
+        if (role == Role::Manager || self.svc.is_owner()?) && self.with_people(live, Chain::seen_due)? {
+            self.sign_in(live, |chain, people| Ok(chain.seen_due(people).then_some(ChainOp::Seen)))?;
+        }
+        Ok(())
     }
 
     /// Brings the space up to date after a removal, as far as this member may. Answers whether the
@@ -547,18 +643,15 @@ impl Space {
             return Ok(false);
         }
         let role = self.put_in_order(&mut live, role)?;
-        match role {
-            Some(role @ (Role::Manager | Role::Editor)) => match self.keep_key(&mut live, role) {
+        if let Some(role) = role.filter(|role| *role != Role::Uploader) {
+            match self.keep_key(&mut live, role) {
                 // No device has sealed the key to this one yet: another one has to go on.
                 Ok(_) | Err(DriveError::Locked { .. }) => {}
                 Err(e) => return Err(e),
-            },
-            _ => {}
+            }
         }
-        if (owner || role == Some(Role::Manager)) && self.with_people(&live, Chain::seen_due)? {
-            self.sign_in(&mut live, |chain, people| Ok(chain.seen_due(people).then_some(ChainOp::Seen)))?;
-        }
-        self.with_people(&live, Chain::known_outside)
+        self.note_seen(&mut live, role.unwrap_or(Role::Uploader))?;
+        self.with_people(&live, |chain, people| chain.known_outside(people).is_some())
     }
 
     /// Asks the chain something about the people as they are now.
@@ -568,7 +661,8 @@ impl Space {
 
     /// The files of the space for a member's role: read-only for a viewer, write-only for an
     /// uploader, read-only for everybody while the space waits for a manager. The value is good
-    /// until [`Space::stamp`] changes.
+    /// until [`Space::stamp`] changes. It asks before each write whether that is so, and refuses the
+    /// write when it is not: one that has begun is finished.
     ///
     /// # Errors
     ///
@@ -579,21 +673,88 @@ impl Space {
         }
         let ready = self.ready()?;
         if std::mem::take(&mut self.lock().look) {
-            if matches!(ready.role, Role::Manager | Role::Editor) && !ready.waits {
+            if matches!(ready.role, Role::Manager | Role::Editor) && ready.waits.is_none() {
                 uploads::adopt(self, &ready)?;
             }
             // Another device may have written since: the index looks now.
             ready.files.list(&ListRequest::folder("").with_max_keys(1).refreshed())?;
         }
-        let files: Arc<dyn Drive> = ready.files;
         if ready.role == Role::Viewer {
+            let files: Arc<dyn Drive> = ready.files;
             return Ok(Arc::new(ScopedDrive::new(files, "", false)?.because("a viewer writes no files")));
         }
-        Ok(if ready.waits {
-            Arc::new(ScopedDrive::new(files, "", false)?.because(waiting(&self.name).to_string()))
-        } else {
-            files
-        })
+        if let Some(why) = &ready.waits {
+            let files: Arc<dyn Drive> = ready.files;
+            return Ok(Arc::new(ScopedDrive::new(files, "", false)?.because(refusal_text(waiting(&self.name, why)))));
+        }
+        // The gate of what was opened: something may have changed since.
+        let stamp = Stamp { epoch: ready.epoch, role: ready.role, waits: false };
+        Ok(Arc::new(GuardedDrive::new(ready.files, Gate { stamp, ..Gate::of(self)? })))
+    }
+
+    /// Takes the uploads that wait into the space while those who left them may still do so: before
+    /// somebody goes, or a link ends. What does not work stops nobody from going.
+    pub(crate) fn take_in_uploads(&self) {
+        if let Ok(ready) = self.ready_to_write("a viewer takes nothing in") {
+            let _ = uploads::adopt(self, &ready);
+        }
+    }
+
+    /// Whether a device or the recovery code can open the space, and whether one still can when those
+    /// that `leaves` names are gone.
+    pub(crate) fn opens(&self, leaves: impl Fn(&DeviceId, &MemberId) -> bool) -> Result<(bool, bool)> {
+        let mut live = self.lock();
+        self.look(&mut live)?;
+        let Some(folder) = live.chain.commitment().map(|c| key_folder(live.chain.epoch(), &c)) else { return Ok((false, false)) };
+        let people = self.svc.people()?;
+        let (mut now, mut then) = (false, false);
+        for object in list_all(self.bucket.as_ref(), &folder)? {
+            let Some(holder) = object.key.strip_prefix(&folder).and_then(|h| h.strip_suffix(".box")) else { continue };
+            let stays = if holder == RECOVERY {
+                if people.recovery.is_none() || people.code_replaced_since(live.chain.epoch_people()) {
+                    continue;
+                }
+                true
+            } else {
+                let Ok(id) = id16("a device", holder).map(DeviceId::from_bytes) else { continue };
+                let Some(device) = people.devices.get(&id).filter(|_| !people.is_removed(&id)) else { continue };
+                if !live.chain.role(&device.member).is_some_and(|role| role_caps(role).can_read()) {
+                    continue;
+                }
+                !leaves(&id, &device.member)
+            };
+            now = true;
+            then |= stays;
+        }
+        Ok((now, then))
+    }
+
+    /// Refuses a change of roles after which nobody could open the space any more.
+    fn check_opens_without(&self, id: &MemberId) -> Result<()> {
+        match self.opens(|_, member| member == id)? {
+            (true, false) => Err(denied(format!(
+                "nobody else has the key of the space \"{}\" yet: open it on a device of another member or make a recovery \
+                 code first",
+                self.name
+            ))),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the recovery code of the account does not open the space yet: no device that has the
+    /// key has looked since the code was made.
+    pub(crate) fn lacks_code(&self) -> Result<bool> {
+        let mut live = self.lock();
+        self.look(&mut live)?;
+        if self.svc.people()?.recovery.is_none() {
+            return Ok(false);
+        }
+        let Some(folder) = live.chain.commitment().map(|c| key_folder(live.chain.epoch(), &c)) else { return Ok(true) };
+        match self.bucket.head(&format!("{folder}{RECOVERY}.box")) {
+            Ok(_) => Ok(false),
+            Err(DriveError::NotFound { .. }) => Ok(true),
+            Err(e) => Err(e),
+        }
     }
 
     /// Changes when a drive of [`Space::drive`] must be asked for again.
@@ -604,7 +765,7 @@ impl Space {
     pub fn stamp(&self) -> Result<Stamp> {
         let mut live = self.lock();
         let role = self.current(&mut live)?;
-        Ok(Stamp { epoch: live.chain.epoch(), role, waits: self.with_people(&live, Chain::known_outside)? })
+        Ok(Stamp { epoch: live.chain.epoch(), role, waits: self.with_people(&live, |chain, people| chain.known_outside(people).is_some() || chain.sealed() < chain.epoch())? })
     }
 
     /// Whether this member's writes are readable for it, and files can be listed.
@@ -623,7 +784,8 @@ impl Space {
         }
         let key = self.own_key(&live.chain, &self.svc.me.keys, &hex(self.svc.device_id().as_bytes()))?;
         let open = self.open_with(live, key, role)?;
-        live.open = Some(open.clone());
+        // One that is behind is asked for again each time, until the manager is done.
+        live.open = (!open.behind).then(|| open.clone());
         Ok(open)
     }
 
@@ -692,7 +854,9 @@ impl Space {
         let floor = older.first().map_or(0, |previous| self.seen_revision(previous)).max(live.chain.index_floor());
         if epoch > 1 {
             if let Err(e) = self.index_revision(&key, floor) {
-                self.finish_change(live, (&key, &older), floor, role, e)?;
+                if !self.finish_change(live, (&key, &older), floor, role, e)? {
+                    return self.open_behind(epoch, key, older);
+                }
             }
         }
         let index = self.provider.open_index(&drive, Arc::clone(&self.bucket), &key)?;
@@ -711,13 +875,22 @@ impl Space {
                 .with_older_keys(older.clone())
                 .with_reclaim(self.provider.reclaim_mode(&drive)),
         );
-        Ok(Open { epoch, key, older, files })
+        Ok(Open { epoch, key, older, files, behind: false })
+    }
+
+    /// Opens the space for a member that waits for a manager to finish a key change: the index as it was
+    /// left, under the key before.
+    fn open_behind(&self, epoch: u32, key: DriveKey, older: Vec<DriveKey>) -> Result<Open> {
+        let Some((previous, before)) = older.split_first() else { return Err(waiting(&self.name, &Waits::Unfinished)) };
+        let index = self.provider.open_index(&self.id_text(), Arc::clone(&self.bucket), previous)?;
+        let files = EncryptedDrive::new(Arc::clone(&self.bucket), previous.clone(), index).with_older_keys(before.to_vec());
+        Ok(Open { epoch, key, files: Arc::new(files), older, behind: true })
     }
 
     /// Seals the index under the new key, where a key change stopped before that. `why` is what the
     /// index said to the new key. Only a manager does it, only while no entry says it was done, and
     /// never on a device that has read the index under the new key already: an index under the old
-    /// key was put back then.
+    /// key was put back then. `false` for another member: the index is under the key before.
     fn finish_change(
         &self,
         live: &Live,
@@ -725,20 +898,19 @@ impl Space {
         floor: u64,
         role: Role,
         why: DriveError,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let epoch = live.chain.epoch();
         if live.chain.sealed() >= epoch || self.svc.index_seen(&self.id)? >= epoch {
             return Err(why);
         }
-        if role != Role::Manager {
-            // The manager that changes the key is not done, or stopped. The caller tries again.
-            return Err(conflict(format!("the space {} (its key is being changed)", self.name)));
-        }
         let previous = older.first().ok_or(why)?;
         match self.index_revision(previous, floor) {
-            Ok(_) => self.provider.rekey(&self.id_text(), Arc::clone(&self.bucket), previous, key),
+            Ok(_) if role == Role::Manager => {
+                self.provider.rekey(&self.id_text(), Arc::clone(&self.bucket), previous, key).map(|()| true)
+            }
+            Ok(_) => Ok(false),
             // Another manager's device did it in between.
-            Err(e) => self.index_revision(key, floor).map(|_| ()).map_err(|_| e),
+            Err(e) => self.index_revision(key, floor).map(|_| true).map_err(|_| e),
         }
     }
 
@@ -761,10 +933,6 @@ impl Space {
     /// this at once do not touch each other's files.
     fn rekey(&self, live: &mut Live, old: &Open) -> Result<()> {
         let next = old.epoch + 1;
-        if old.older.len() + 1 != old.epoch as usize {
-            let at = older_at(old.epoch, &commitment(&old.key));
-            return Err(corrupt(&at, "the older keys of the space are not there, and a new key would lose them for good"));
-        }
         let key = DriveKey::generate().map_err(|e| corrupt("a new space key", e.to_string()))?;
         let index = self.index_revision(&old.key, live.chain.index_floor())?;
         let sealed_for = {
@@ -842,27 +1010,26 @@ impl Space {
         Ok(Some(KeyNote { epoch: ready.epoch, key: hex(ready.key.as_bytes()) }))
     }
 
-    /// After a cancelled lockdown: seals the key to every device that should have it and does not,
-    /// with the key from the recovery code's box.
-    pub(crate) fn reopen_with(&self, recovery: &SecretKeys) -> Result<()> {
+    /// Seals the key to every device that should have it and does not, with the key from the recovery
+    /// code's box. Answers whether a device goes without, because the code does not open the space.
+    pub(crate) fn reopen_with(&self, recovery: &SecretKeys) -> Result<bool> {
         let mut live = self.lock();
         self.look(&mut live)?;
         let holders = {
             let people = self.svc.people()?;
             Space::holders(&live.chain, &people)
         };
-        let Some(folder) = live.chain.commitment().map(|c| key_folder(live.chain.epoch(), &c)) else { return Ok(()) };
+        let Some(folder) = live.chain.commitment().map(|c| key_folder(live.chain.epoch(), &c)) else { return Ok(true) };
         let there: BTreeSet<String> = list_all(self.bucket.as_ref(), &folder)?.into_iter().map(|o| o.key).collect();
         let without: Vec<_> = holders.iter().filter(|(who, _)| !there.contains(&format!("{folder}{who}.box"))).collect();
-        // A space whose key was not changed since the code was made: its devices have their boxes.
         if without.is_empty() || !there.contains(&format!("{folder}{RECOVERY}.box")) {
-            return Ok(());
+            return Ok(without.iter().any(|(who, _)| who != RECOVERY));
         }
         let key = self.own_key(&live.chain, recovery, RECOVERY)?;
         for (holder, to) in without {
             put_key(&self.bucket, &self.id, live.chain.epoch(), &key, holder, to)?;
         }
-        Ok(())
+        Ok(false)
     }
 
     /// The members of the space.
@@ -890,6 +1057,9 @@ impl Space {
     /// manager and for the last manager.
     pub fn grant(&self, name: &str, role: Role) -> Result<()> {
         let id = self.svc.member_named(name)?;
+        if role == Role::Uploader {
+            self.check_opens_without(&id)?;
+        }
         self.sign(&ChainOp::Grant { member: hex(id.as_bytes()), role: role.word().to_string() })?;
         self.settle().map(|_| ())
     }
@@ -897,22 +1067,28 @@ impl Space {
     /// Takes the role of the member called `name` away. The space gets a new key, so the member
     /// reads nothing that is written from now on. The links it made here end.
     ///
-    /// A member that leaves by itself changes no key: the space waits for a manager, and nobody
-    /// writes until one looked.
+    /// Uploads that wait are taken in first. Answers whether the space waits for a manager to change the
+    /// key: a member that leaves by itself changes none, and neither does a manager whose device has no
+    /// key of the space yet. Then nobody writes until one looked.
     ///
     /// # Errors
     ///
-    /// `NotFound` for a name that is no member or has no role here, `Denied` as [`Space::grant`].
-    pub fn revoke(&self, name: &str) -> Result<()> {
+    /// `NotFound` for a name that is no member or has no role here, `Denied` as [`Space::grant`], and when
+    /// nobody else has the key of the space.
+    pub fn revoke(&self, name: &str) -> Result<bool> {
         let id = self.svc.member_named(name)?;
         if self.with_chain(|chain, _| Ok(chain.role(&id)))?.is_none() {
             return Err(missing(format!("a role of {name} in the space {}", self.name)));
         }
+        self.check_opens_without(&id)?;
+        self.take_in_uploads();
         // The links after the role: a member that may not end the role ends no links. Until they are
         // ended they open for nobody, because their maker has no role.
         self.sign(&ChainOp::Revoke { member: hex(id.as_bytes()) })?;
         crate::links::end_links_of(self, &id)?;
-        self.settle().map(|_| ())
+        self.settle()?;
+        let live = self.lock();
+        self.with_people(&live, |chain, people| chain.known_outside(people).is_some())
     }
 
     pub(crate) fn sign(&self, what: &ChainOp) -> Result<()> {
@@ -954,6 +1130,14 @@ impl Space {
     }
 }
 
+/// The text of a refusal, for a drive that says it at each write.
+fn refusal_text(e: DriveError) -> String {
+    match e {
+        DriveError::Denied { message } => message,
+        other => other.to_string(),
+    }
+}
+
 impl Inner {
     fn seal_space_name(&self, id: &SpaceId, name: &str) -> Result<String> {
         seal("the name of a space", &self.me.names, id.as_bytes(), name.as_bytes()).map(|sealed| b64(&sealed))
@@ -963,6 +1147,12 @@ impl Inner {
         let what = "the name of a space";
         let plain = unseal(what, &self.me.names, id.as_bytes(), &unb64(what, sealed)?)?;
         String::from_utf8(plain.to_vec()).map_err(|_| corrupt(what, "it is no text"))
+    }
+
+    /// The name of the space `id` of the account.
+    pub(crate) fn name_of_space(&self, id: &SpaceId) -> Result<Option<String>> {
+        let sealed = self.people()?.spaces.get(id).map(|record| record.name.clone());
+        sealed.map(|sealed| self.open_space_name(id, &sealed)).transpose()
     }
 
     /// What the people log calls the space `name`: a keyed hash, so the drive does not learn the name

@@ -127,7 +127,7 @@ fn is_whole(space: &Space, epoch: u32, case: &str) {
     space
         .with_chain(|chain, people| {
             assert_eq!(chain.sealed(), epoch, "{case}");
-            assert!(!chain.seen_due(people) && !chain.known_outside(people), "{case}");
+            assert!(!chain.seen_due(people) && chain.known_outside(people).is_none(), "{case}");
             Ok(())
         })
         .unwrap();
@@ -163,13 +163,13 @@ fn code() -> String {
 #[test]
 fn a_removal_that_stops_anywhere_is_finished_and_the_member_reads_nothing_new() {
     let base = office();
-    let remove = |_: &Lab, host: Host| Service::connect(host, "owner")?.remove_member("anna").map(|_| ());
+    let remove = |_: &Lab, host: Host| Service::connect(host, "owner")?.remove_member("anna", false).map(|_| ());
     at_every_write(&base, remove, |lab, case| {
         // What she can keep, and the state she finds on the folder.
         let anna = lab.service(1);
         let kept = anna.space("books", false).ok().and_then(|space| space.ready().ok());
         let owner = lab.service(0);
-        assert!(owner.remove_member("anna").unwrap().is_empty(), "{case}");
+        assert!(owner.remove_member("anna", false).unwrap().is_empty(), "{case}");
         let space = owner.space("books", false).unwrap();
         is_whole(&space, 2, case);
         space.drive().unwrap().put("new.txt", b"new").unwrap();
@@ -187,8 +187,11 @@ fn a_removal_that_stops_anywhere_is_finished_and_the_member_reads_nothing_new() 
 #[test]
 fn a_removal_that_stopped_is_finished_by_the_next_look_of_a_manager() {
     let base = office();
-    let remove = |_: &Lab, host: Host| Service::connect(host, "owner")?.remove_member("anna").map(|_| ());
+    let remove = |_: &Lab, host: Host| Service::connect(host, "owner")?.remove_member("anna", false).map(|_| ());
     at_every_write(&base, remove, |lab, case| {
+        // Whatever is half done, who stays reads.
+        let ben = lab.service(2).space("books", false).unwrap();
+        assert_eq!(ben.drive().unwrap().get("old.txt").unwrap(), b"old", "{case}");
         // Nobody calls the removal again: the owner's phone only opens the space.
         let phone = lab.service(3);
         let out = phone.members().unwrap().iter().all(|m| m.name != "anna");
@@ -235,7 +238,7 @@ fn a_lockdown_and_its_end_stop_anywhere_and_are_finished() {
     let locked = base;
     locked.service(0).lockdown().unwrap();
     locked.service(0).space("books", false).unwrap().drive().unwrap().put("during.txt", b"2").unwrap();
-    let cancel = |_: &Lab, host: Host| Service::connect(host, "owner")?.lockdown_cancel(&code());
+    let cancel = |_: &Lab, host: Host| Service::connect(host, "owner")?.lockdown_cancel(&code()).map(|_| ());
     at_every_write(&locked, cancel, |lab, case| {
         lab.service(0).lockdown_cancel(&code()).unwrap();
         for n in 1..4 {

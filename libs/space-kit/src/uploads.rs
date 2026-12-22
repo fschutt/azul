@@ -25,8 +25,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     keys::{id16, PublicKeys, SecretKeys},
-    space::{uploads_keys, waiting, Bucket, Files, Ready, Space},
-    util::{b64, conflict, corrupt, create, denied, hex, invalid, now, random, unb64, unhex, Result},
+    space::{uploads_keys, waiting, Bucket, Files, Ready, Space, Waits},
+    util::{b64, conflict, corrupt, create, denied, hex, invalid, now, of_the_drive, random, unb64, unhex, Result},
 };
 
 const UPLOAD_DOMAIN: Domain = Domain::new("azlin-space-kit-upload-v1");
@@ -223,14 +223,10 @@ fn put(files: &Files, opened: &Opened, path: &str, replace: bool) -> Result<()> 
     Err(conflict(path))
 }
 
-/// Whether an error is about this one box (its bytes, its sender, its path) and not about the drive.
-fn of_the_box(e: &DriveError) -> bool {
-    !matches!(e, DriveError::Transport(_) | DriveError::Io(_) | DriveError::Service(_) | DriveError::Cancelled)
-}
-
 /// Takes the uploads that wait into the space. A box that cannot be opened, that its sender may not
 /// leave or whose path cannot be a file here stays, and stops neither the others nor the caller. It is
-/// not read again until the members or the links change: whoever leaves such boxes costs one read each.
+/// not read again until the log of the people or of the space changes: whoever leaves such boxes costs one
+/// read each.
 pub(crate) fn adopt(space: &Space, ready: &Ready) -> Result<()> {
     let boxes = list_all(space.bucket.as_ref(), "d/")?;
     if boxes.is_empty() {
@@ -239,8 +235,8 @@ pub(crate) fn adopt(space: &Space, ready: &Ready) -> Result<()> {
     for object in boxes.into_iter().filter(|o| !space.is_left(&o.key)).take(ADOPT_MAX) {
         match adopt_one(space, ready, &object.key) {
             Ok(()) => {}
-            Err(e) if of_the_box(&e) => space.leave(object.key),
-            Err(e) => return Err(e),
+            Err(e) if of_the_drive(&e) => return Err(e),
+            Err(_) => space.leave(object.key),
         }
     }
     Ok(())
@@ -284,8 +280,8 @@ impl UploadDrive {
     /// `Denied` while the space waits for a manager: somebody who is gone opens what is sealed now.
     pub(crate) fn of_member(space: &Space) -> Result<UploadDrive> {
         let (epoch, to) = space.with_chain(|chain, people| {
-            if chain.known_outside(people) {
-                return Err(waiting(space.name()));
+            if let Some(why) = chain.known_outside(people) {
+                return Err(waiting(space.name(), &Waits::Outside(why)));
             }
             chain.uploads_key().ok_or_else(|| corrupt("the space", "it has no uploads key"))
         })?;

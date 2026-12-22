@@ -1,4 +1,5 @@
 use super::*;
+use crate::chain::{chain_test::forge, ChainOp};
 
 /// An owner with a space, and Anna, who has joined and has no role yet.
 fn team(dir: &TempDir) -> (Service, Space, Service) {
@@ -84,10 +85,12 @@ fn an_uploader_adds_files_and_reads_none() {
     space.drive().unwrap();
     assert_eq!(azul_storage::ops::list_all(space.bucket.as_ref(), "d/").unwrap().len(), waiting);
 
-    // Out: an upload that waits is not taken in any more.
+    // Out: what she sent before is in the space, and what her program sends past the end is not.
+    drive.put("in/last.pdf", b"last").unwrap();
+    assert!(!space.revoke("anna").unwrap(), "nothing waits");
     drive.put("in/late.pdf", b"late").unwrap();
-    space.revoke("anna").unwrap();
-    assert!(!names(space.drive().unwrap().as_ref()).contains(&"in/late.pdf".to_string()));
+    let there = names(space.drive().unwrap().as_ref());
+    assert!(there.contains(&"in/last.pdf".to_string()) && !there.contains(&"in/late.pdf".to_string()), "{there:?}");
     denied(hers.drive().map(|_| ()));
 }
 
@@ -147,21 +150,22 @@ fn a_removed_member_cannot_bring_in_a_key_or_a_role() {
     space.grant("anna", Role::Manager).unwrap();
     let hers = anna.space("books", false).unwrap();
     hers.ready().unwrap();
-    // She signs a grant now and keeps it back until she is out.
-    let next = dir.path().join(format!("s/{}/c", crate::util::hex(space.id.as_bytes())));
-    let count = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
-    let before = count(&next);
-    hers.grant("anna", Role::Manager).unwrap();
-    let mine = next.join(format!("{before:012}.json"));
-    let signed = std::fs::read(&mine).unwrap();
-    std::fs::remove_file(&mine).unwrap();
-
-    owner.remove_member("anna").unwrap();
-    let after = count(&next);
-    std::fs::write(next.join(format!("{after:012}.json")), signed).unwrap();
-    // The entry is there and nobody takes it: the space stops with an error, it does not let her in.
-    assert!(space.members().is_err());
-    std::fs::remove_file(next.join(format!("{after:012}.json"))).unwrap();
+    let before = owner.inner.people().unwrap().next;
+    let me = crate::util::hex(owner.inner.member_named("anna").unwrap().as_bytes());
+    owner.remove_member("anna", false).unwrap();
+    // She signs what she could have signed before, at the right number and after the right entry.
+    let key = crate::util::hex(&[5; 32]);
+    let uploads = anna.inner.me.keys.public.kem.clone();
+    let rekey = ChainOp::Rekey { epoch: 3, key, uploads, why: "removal".into(), index: 0 };
+    for what in [ChainOp::Grant { member: me, role: "manager".into() }, rekey, ChainOp::Sealed { epoch: 2 }, ChainOp::Seen] {
+        for as_of in [before, before + 1] {
+            let chain = space.with_chain(|chain, _| Ok(chain.clone())).unwrap();
+            let entry = forge(&ServiceFolder::new(dir.path()), &chain, &anna.inner.me.keys, as_of, what.clone());
+            // The entry is there and nobody takes it: the space stops with an error, it does not let her in.
+            assert!(space.members().is_err(), "{what:?} as of {as_of}");
+            ServiceFolder::new(dir.path()).delete(&entry).unwrap();
+        }
+    }
     assert_eq!(space.members().unwrap().len(), 1);
 }
 
@@ -173,7 +177,7 @@ fn removing_a_device_or_a_member_from_the_account_changes_every_key_it_knew() {
     let (a, b) = (owner.space("a", true).unwrap(), owner.space("b", true).unwrap());
     let phone = phone_pc.join(&owner.invite_device().unwrap()).unwrap();
     phone.space("a", false).unwrap().drive().unwrap().put("x", b"1").unwrap();
-    owner.remove_device(&phone.info().unwrap().device).unwrap();
+    owner.remove_device(&phone.info().unwrap().device, false).unwrap();
     assert_eq!((a.stamp().unwrap().epoch, b.stamp().unwrap().epoch), (2, 2));
     let refused = denied(phone.space("a", false).map(|_| ()));
     assert!(refused.contains("removed"), "{refused}");
@@ -187,13 +191,13 @@ fn removing_a_device_or_a_member_from_the_account_changes_every_key_it_knew() {
 
     let anna = Computer::new(dir.path(), "anna-pc").join(&owner.invite_member("anna").unwrap()).unwrap();
     a.grant("anna", Role::Viewer).unwrap();
-    owner.remove_member("anna").unwrap();
+    owner.remove_member("anna", false).unwrap();
     assert_eq!((a.stamp().unwrap().epoch, b.stamp().unwrap().epoch), (3, 2), "she never had the key of b");
     denied(anna.space_names());
     let stamps = (a.stamp().unwrap(), b.stamp().unwrap());
-    assert!(owner.remove_member("anna").unwrap().is_empty(), "again changes nothing");
+    assert!(owner.remove_member("anna", false).unwrap().is_empty(), "again changes nothing");
     assert_eq!((a.stamp().unwrap(), b.stamp().unwrap()), stamps);
-    assert!(matches!(owner.remove_member("nobody"), Err(DriveError::NotFound { .. })));
+    assert!(matches!(owner.remove_member("nobody", false), Err(DriveError::NotFound { .. })));
 }
 
 #[test]
@@ -214,7 +218,7 @@ fn a_member_that_got_a_role_before_its_device_joined_reads_once_a_manager_looked
 /// The role of a member ends and the program stops before anything else.
 pub(super) fn end_role(space: &Space, name: &str) {
     let id = space.svc.member_named(name).unwrap();
-    space.sign(&crate::chain::ChainOp::Revoke { member: crate::util::hex(id.as_bytes()) }).unwrap();
+    space.sign(&ChainOp::Revoke { member: crate::util::hex(id.as_bytes()) }).unwrap();
 }
 
 #[test]
@@ -384,7 +388,7 @@ fn a_damaged_space_does_not_keep_a_member_in_the_others() {
     let first = spaces.iter().min_by_key(|s| *s.id.as_bytes()).unwrap().name().to_string();
     let damaged = spaces.iter().find(|s| s.name() == first).unwrap();
     damaged.bucket.put("c/000000000000.json", b"rubbish").unwrap();
-    assert!(matches!(owner.remove_member("anna"), Err(DriveError::Corrupt { .. })), "the damage is said");
+    assert!(matches!(owner.remove_member("anna", false), Err(DriveError::Corrupt { .. })), "the damage is said");
     for space in spaces.iter().filter(|s| s.name() != first) {
         assert_eq!(space.members().unwrap().len(), 1);
         assert_eq!(space.stamp().unwrap().epoch, 2, "{} has a new key", space.name());

@@ -1,8 +1,11 @@
 //! Links: a part of a space for somebody who has a URL.
 //!
-//! `links/<id>.json` on the account's drive is a link: its options and the sealed key of its content,
-//! signed by the device that made it, and beside them its counters. A link opens only while its maker
-//! may share in the space. The rules of the options (who, when, how often) are azlin-links. The URL and the
+//! `links/<id>.json` on the account's drive is a link: its terms (what it names, for whom, until when),
+//! the sealed key of its content, the signature of the device that made it, and beside them its counters.
+//! Two things hold the terms. The desk asks for the signature: a link opens only while its maker may
+//! share in the space. And the key of the content is sealed for exactly these terms: a record with other
+//! terms, whoever signs it, does not open with the URL. So a visitor, who knows nobody of the account,
+//! gets what the maker of the URL decided or nothing. The rules of the options (who, when, how often) are azlin-links. The URL and the
 //! keys are azlin-linkkit, the password is azlin-linkpass. The content of a link is a share of
 //! azlin-storage: a sealed list of files with a key for each, at `.azlin/shares/` of the space.
 //!
@@ -62,7 +65,7 @@ use crate::{
     service::{Inner, Service},
     space::{Ready, Role, Space},
     uploads::{leave, link_proof, Sender},
-    util::{b64, conflict, corrupt, create, denied, hex, invalid, key32, missing, now, random, read, seal, unb64, unhex, unseal, update, Result},
+    util::{b64, conflict, corrupt, create, denied, hex, invalid, key32, missing, now, of_the_drive, random, read, seal, unb64, unhex, unseal, update, Result},
 };
 
 const LINK_LIMIT: Limit = Limit::new("a link", 8 << 20);
@@ -78,6 +81,8 @@ const CHAINS_KNOWN_MAX: usize = 1_000;
 const EVENTS_MAX: usize = 1_000;
 /// How long a visit that used a one-time link up may fetch the rest of its files.
 const VISIT_SECS: u64 = 15 * 60;
+/// The most visits under way that a link remembers: more would make its record too long to read.
+const VISITS_MAX: usize = 10_000;
 /// How old a signed caller may be.
 const CALLER_SECS: u64 = 5 * 60;
 /// The longest title and message, in bytes.
@@ -174,11 +179,12 @@ pub struct LinkEvent {
 pub struct LinkInfo {
     /// The id.
     pub id: String,
-    /// The whole URL. A secret.
+    /// The whole URL. A secret. Empty when the space has lost the key it was kept under.
     pub url: Zeroizing<String>,
     /// The name of the member who made it.
     pub by: String,
-    /// Whether visitors add files.
+    /// Whether visitors add files. A link does not take them any more when somebody else took the device
+    /// that made it out of the account.
     pub write: bool,
     /// When it was made.
     pub created: u64,
@@ -215,15 +221,15 @@ struct Event {
     who: Option<String>,
 }
 
-/// What the maker of a link decides. Its device signs it, and nobody changes it afterwards.
+/// The terms of a link: what its maker decides. Nobody changes them afterwards.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Made {
     id: String,
+    account: String,
     space: String,
-    /// The member, and its device that signs.
+    /// The member.
     by: String,
-    device: String,
     created: u64,
     audience: String,
     people: Vec<String>,
@@ -247,8 +253,6 @@ struct Made {
     password: Option<String>,
     share: String,
     objects: Vec<String>,
-    /// The key of the content, sealed under the key that opens the link.
-    sealed: String,
     /// What the space's members read: the key of the URL, the key of the content, the path.
     note: String,
     note_epoch: u32,
@@ -275,7 +279,9 @@ struct Marks {
 #[serde(deny_unknown_fields)]
 struct Stored {
     v: u32,
-    made: String,
+    terms: String,
+    sealed: String,
+    device: String,
     sig: String,
     marks: Marks,
 }
@@ -284,10 +290,24 @@ struct Stored {
 #[derive(Clone)]
 struct Doc {
     made: Made,
-    /// The bytes of `made`, as they were signed, and the signature.
-    signed: Vec<u8>,
+    /// The bytes of `made`, as they were signed.
+    terms: Vec<u8>,
+    /// The key of the content, sealed under the key that opens the link, for these terms.
+    sealed: Vec<u8>,
+    /// The device that signs for the maker, and its signature.
+    device: String,
     sig: Vec<u8>,
     marks: Marks,
+}
+
+/// What the key of the content is bound to.
+fn binding(terms: &[u8]) -> [u8; 32] {
+    *hash32("azlin-space-kit link terms v1", &[terms]).as_bytes()
+}
+
+/// What the device of the maker signs.
+fn signed(terms: &[u8], sealed: &[u8]) -> [u8; 32] {
+    *hash32("azlin-space-kit link signed v1", &[terms, sealed]).as_bytes()
 }
 
 #[derive(Serialize, Deserialize)]
@@ -314,16 +334,24 @@ fn parse_doc(id: &PublicLinkId, bytes: &[u8]) -> Result<Doc> {
     if stored.v != 1 {
         return Err(corrupt(&at, "it is of a newer version: update this program"));
     }
-    let signed = unb64(&at, &stored.made)?;
-    let made: Made = serde_json::from_slice(&signed).map_err(bad)?;
+    let terms = unb64(&at, &stored.terms)?;
+    let made: Made = serde_json::from_slice(&terms).map_err(bad)?;
     if made.id != id.to_string() {
         return Err(corrupt(&at, "it is the record of another link"));
     }
-    Ok(Doc { made, signed, sig: unb64(&at, &stored.sig)?, marks: stored.marks })
+    let (sealed, sig) = (unb64(&at, &stored.sealed)?, unb64(&at, &stored.sig)?);
+    Ok(Doc { made, terms, sealed, device: stored.device, sig, marks: stored.marks })
 }
 
 fn to_bytes(doc: &Doc) -> Result<Vec<u8>> {
-    let stored = Stored { v: 1, made: b64(&doc.signed), sig: b64(&doc.sig), marks: doc.marks.clone() };
+    let stored = Stored {
+        v: 1,
+        terms: b64(&doc.terms),
+        sealed: b64(&doc.sealed),
+        device: doc.device.clone(),
+        sig: b64(&doc.sig),
+        marks: doc.marks.clone(),
+    };
     serde_json::to_vec(&stored).map_err(|e| corrupt("a link", e.to_string()))
 }
 
@@ -343,9 +371,9 @@ impl Doc {
     /// The device that made the link and its member, when the signature is that of the device.
     fn maker(&self, people: &People) -> Result<(DeviceId, MemberId)> {
         let what = "a link";
-        let device = DeviceId::from_bytes(id16(what, &self.made.device)?);
+        let device = DeviceId::from_bytes(id16(what, &self.device)?);
         let known = people.devices.get(&device).ok_or_else(|| corrupt(what, "an unknown device made it"))?;
-        known.keys.verify(what, LINK_DOMAIN, &self.signed, &self.sig)?;
+        known.keys.verify(what, LINK_DOMAIN, &signed(&self.terms, &self.sealed), &self.sig)?;
         if hex(known.member.as_bytes()) != self.made.by {
             return Err(corrupt(what, "it names another member than the one whose device made it"));
         }
@@ -512,20 +540,12 @@ pub struct Visit {
     log_ok: bool,
 }
 
-/// What the desk hands out for an open link. All of it is sealed.
+/// What the desk hands out for an open link: the terms as they were signed, and sealed bytes.
 #[derive(Clone)]
 pub struct LinkAnswer {
-    share: String,
-    sealed: String,
-    space: String,
+    terms: Vec<u8>,
+    sealed: Vec<u8>,
     wrap: Option<PersonWrap>,
-    title: Option<String>,
-    message: Option<String>,
-    folder: bool,
-    write: bool,
-    preview_only: bool,
-    allow_reshare: bool,
-    watermark: bool,
 }
 
 /// What a server does for a link. It holds the account's drive and no key.
@@ -631,7 +651,7 @@ impl LinkDesk {
         let (caller, member) = self.caller(id, &checked, visit.caller.as_ref(), now)?;
         let answer = update(self.drive.as_ref(), &at, LINK_LIMIT, |bytes| {
             let mut doc = parse_doc(id, bytes)?;
-            if doc.signed != checked.signed {
+            if doc.terms != checked.terms || doc.sealed != checked.sealed {
                 return Err(conflict("the link (it was exchanged just now)"));
             }
             let mut password_verified = false;
@@ -703,42 +723,28 @@ impl LinkDesk {
             }
             Ok((doc.clone(), member))
         })?;
-        Ok(LinkAnswer {
-            share: doc.made.share,
-            sealed: doc.made.sealed,
-            space: doc.made.space,
-            wrap: member.and_then(|m| doc.marks.wraps.get(&hex(m.as_bytes())).cloned()),
-            title: doc.made.title,
-            message: doc.made.message,
-            folder: doc.made.folder,
-            write: doc.made.write,
-            preview_only: doc.made.preview_only,
-            allow_reshare: doc.made.allow_reshare,
-            watermark: doc.made.watermark,
-        })
+        let wrap = member.and_then(|m| doc.marks.wraps.get(&hex(m.as_bytes())).cloned());
+        Ok(LinkAnswer { terms: doc.terms, sealed: doc.sealed, wrap })
     }
 
-    /// Whether the link still opens for this visit, and the key its uploads are sealed to. Counts
-    /// nothing.
-    fn uploads_now(&self, id: &PublicLinkId, visit: &Visit) -> Result<(u32, String)> {
+    /// Whether the link takes files from this visit now. Counts nothing. Refused where nobody would take
+    /// the file in: the device that made the link is gone, or the space waits for a new key.
+    fn check_upload(&self, id: &PublicLinkId, visit: &Visit) -> Result<()> {
         let doc = self.step(id, visit, |doc, record, ctx, _| {
             resolve(record, ctx).map_err(|why| refusal(&why)).map(|_| doc.clone())
         })?;
-        if doc.made.write {
-            self.uploads_key(&doc)
-        } else {
-            Err(denied("this link takes no files"))
+        if !doc.made.write {
+            return Err(denied("this link takes no files"));
         }
-    }
-
-    fn uploads_key(&self, doc: &Doc) -> Result<(u32, String)> {
         self.with_space(&doc.made.space, |people, chain| {
-            // Somebody who is gone would open what is sealed now.
-            if chain.known_outside(people) {
-                return Err(denied("this link takes files again when a manager of its space has looked"));
+            if !people.is_active(&doc.vouched(people, chain)?, people.next) {
+                return Err(denied("this link takes no files any more: the device that made it is gone"));
             }
-            let (epoch, keys) = chain.uploads_key().ok_or_else(|| missing("the space of the link"))?;
-            Ok((epoch, keys.kem))
+            // Somebody who is gone would open what is sealed now.
+            match chain.known_outside(people) {
+                Some(_) => Err(denied("this link takes files again when a manager of its space has looked")),
+                None => Ok(()),
+            }
         })
     }
 
@@ -748,9 +754,9 @@ impl LinkDesk {
     }
 
     /// The sealed list of the files of a link.
-    fn manifest(&self, answer: &LinkAnswer) -> Result<Vec<u8>> {
-        let id = ShareId::from_hex(&answer.share).ok_or_else(|| corrupt("a link", "its share"))?;
-        self.bucket(&answer.space)?.get_limited(&manifest_key(&id), SHARE_MANIFEST)
+    fn manifest(&self, made: &Made) -> Result<Vec<u8>> {
+        let id = ShareId::from_hex(&made.share).ok_or_else(|| corrupt("a link", "its share"))?;
+        self.bucket(&made.space)?.get_limited(&manifest_key(&id), SHARE_MANIFEST)
     }
 
     /// The sealed bytes of one file of a link. Every option is asked again. The first file of a visit
@@ -790,6 +796,10 @@ impl LinkDesk {
             }
             match count_download_complete(record, bytes, ctx.now) {
                 Completed::Counted { .. } => {
+                    if doc.marks.visits.len() >= VISITS_MAX {
+                        let oldest = doc.marks.visits.iter().min_by_key(|(_, from)| **from).map(|(visit, _)| visit.clone());
+                        oldest.map(|visit| doc.marks.visits.remove(&visit));
+                    }
                     doc.marks.visits.insert(this, now);
                     Ok(())
                 }
@@ -947,9 +957,9 @@ impl Space {
         let note = serde_json::to_vec(&note).map(Zeroizing::new).map_err(|e| corrupt(what, e.to_string()))?;
         let made = Made {
             id: id.to_string(),
+            account: hex(self.svc.me.account.as_bytes()),
             space: hex(self.id.as_bytes()),
             by: hex(self.svc.me.member.as_bytes()),
-            device: hex(self.svc.device_id().as_bytes()),
             created,
             audience: match settings.audience {
                 Audience::Anyone => "anyone",
@@ -986,13 +996,14 @@ impl Space {
             password: password.as_ref().map(|(record, _)| b64(&record.to_bytes())),
             share: shared.id.to_hex(),
             objects: shared.manifest.entries.iter().map(|e| e.object.to_hex()).collect(),
-            sealed: b64(&seal(what, &opens, id.as_bytes(), shared.key.as_bytes())?),
             note: b64(&seal(what, &*note_key(&ready, ready.epoch)?, id.as_bytes(), &note)?),
             note_epoch: ready.epoch,
         };
-        let signed = serde_json::to_vec(&made).map_err(|e| corrupt(what, e.to_string()))?;
-        let sig = self.svc.me.keys.sign(LINK_DOMAIN, &signed)?;
-        let doc = Doc { made, signed, sig, marks: Marks { wraps, ..Marks::default() } };
+        let terms = serde_json::to_vec(&made).map_err(|e| corrupt(what, e.to_string()))?;
+        let sealed = seal(what, &opens, &binding(&terms), shared.key.as_bytes())?;
+        let sig = self.svc.me.keys.sign(LINK_DOMAIN, &signed(&terms, &sealed))?;
+        let device = hex(self.svc.device_id().as_bytes());
+        let doc = Doc { made, terms, sealed, device, sig, marks: Marks { wraps, ..Marks::default() } };
         if let Err(e) = check_new(&doc, &id, created).and_then(|()| self.store_new(&id, &doc)) {
             // The refusal is what matters; a share without a link opens for nobody.
             let _ = revoke_share(self.bucket.as_ref(), &shared.id);
@@ -1010,28 +1021,31 @@ impl Space {
     }
 
     fn info_of(&self, ready: &Ready, id: &PublicLinkId, doc: &Doc) -> Result<LinkInfo> {
-        let note = open_note(ready, id, doc)?;
-        let url = LinkUrl::new(&self.svc.host.link_base, *id, unhex::<32>("a link", &note.url_key)?)
-            .map_err(|e| invalid(e.to_string()))?;
-        let people = self.svc.people()?;
-        let name = |text: &str| -> Result<String> {
-            self.svc.name_of(&people, &MemberId::from_bytes(id16("a link", text)?))
+        let url = match open_note(ready, id, doc) {
+            Ok(note) => LinkUrl::new(&self.svc.host.link_base, *id, unhex::<32>("a link", &note.url_key)?)
+                .map_err(|e| invalid(e.to_string()))?
+                .to_text(),
+            Err(e) if of_the_drive(&e) => return Err(e),
+            // Its key is gone. The link is still there, and can be ended.
+            Err(_) => Zeroizing::new(String::new()),
         };
+        let people = self.svc.people()?;
+        // The counters are not signed: an id in them that is nobody's names nobody.
+        let name = |text: &str| {
+            let id = id16("a link", text).map(MemberId::from_bytes).ok()?;
+            self.svc.name_of(&people, &id).ok()
+        };
+        let maker = DeviceId::from_bytes(id16("a link", &doc.device)?);
         Ok(LinkInfo {
             id: id.to_string(),
-            url: url.to_text(),
-            by: name(&doc.made.by)?,
-            write: doc.made.write,
+            url,
+            by: name(&doc.made.by).ok_or_else(|| missing("the member"))?,
+            write: doc.made.write && !people.is_removed(&maker),
             created: doc.made.created,
             expires_at: doc.made.expires_at,
             downloads: doc.marks.downloads,
-            opens: doc
-                .marks
-                .opens
-                .iter()
-                .map(|e| Ok(LinkEvent { at: e.at, who: e.who.as_deref().map(name).transpose()? }))
-                .collect::<Result<_>>()?,
-            waiting: doc.marks.waiting.iter().map(|m| name(m)).collect::<Result<_>>()?,
+            opens: doc.marks.opens.iter().map(|e| LinkEvent { at: e.at, who: e.who.as_deref().and_then(name) }).collect(),
+            waiting: doc.marks.waiting.iter().filter_map(|m| name(m)).collect(),
         })
     }
 
@@ -1052,7 +1066,11 @@ impl Space {
         self.with_chain(|chain, people| Ok(all.retain(|(_, doc)| doc.vouched(people, chain).is_ok())))?;
         for (id, doc) in all {
             if doc.marks.revoked.is_none() && doc.made.expires_at.is_none_or(|end| end > now) {
-                out.push(self.info_of(&ready, &id, &doc)?);
+                match self.info_of(&ready, &id, &doc) {
+                    Ok(info) => out.push(info),
+                    Err(e) if of_the_drive(&e) => return Err(e),
+                    Err(_) => {}
+                }
             }
         }
         out.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
@@ -1077,6 +1095,10 @@ impl Space {
             write: matches!(role, Role::Manager | Role::Editor),
             manage: role == Role::Manager,
         };
+        if doc.made.write {
+            // Its visitors were told that these had arrived.
+            self.take_in_uploads();
+        }
         end(self, &id, &actor)
     }
 
@@ -1137,13 +1159,15 @@ fn links_of(space: &Space) -> Result<Vec<(PublicLinkId, Doc)>> {
     for object in list_all(drive, "links/")? {
         let id = object.key.strip_prefix("links/").and_then(|k| k.strip_suffix(".json")).and_then(|k| k.parse().ok());
         let Some(id) = id else { continue };
-        let Some(bytes) = read(drive, &object.key, LINK_LIMIT)? else { continue };
         // A record that cannot be read opens for nobody: the desk refuses it too. It must not keep a
         // member from being removed.
-        match parse_doc(&id, &bytes) {
-            Ok(doc) if doc.made.space == own => out.push((id, doc)),
-            Ok(_) | Err(DriveError::Corrupt { .. }) => {}
-            Err(e) => return Err(e),
+        match read(drive, &object.key, LINK_LIMIT) {
+            Ok(Some(bytes)) => match parse_doc(&id, &bytes) {
+                Ok(doc) if doc.made.space == own => out.push((id, doc)),
+                _ => {}
+            },
+            Err(e) if of_the_drive(&e) => return Err(e),
+            Ok(None) | Err(_) => {}
         }
     }
     Ok(out)
@@ -1175,9 +1199,41 @@ pub(crate) fn end_links_of(space: &Space, member: &MemberId) -> Result<()> {
             continue;
         }
         match end(space, &id, &actor) {
-            Ok(()) | Err(DriveError::Corrupt { .. } | DriveError::Denied { .. } | DriveError::NotFound { .. }) => {}
-            Err(e) => return Err(e),
+            Err(e) if of_the_drive(&e) => return Err(e),
+            _ => {}
         }
+    }
+    Ok(())
+}
+
+/// The links of the space that take files, made by this member on `device`: what each one signed. Asked
+/// before the device is removed. Afterwards whoever has it can sign more.
+pub(crate) fn links_made_on(space: &Space, device: &DeviceId) -> Result<Vec<(PublicLinkId, [u8; 32])>> {
+    let (device, me) = (hex(device.as_bytes()), hex(space.svc.me.member.as_bytes()));
+    let all = links_of(space)?;
+    let people = space.svc.people()?;
+    Ok(all
+        .into_iter()
+        .filter(|(_, doc)| doc.device == device && doc.made.by == me && doc.made.write && doc.marks.revoked.is_none())
+        .filter(|(_, doc)| doc.maker(&people).is_ok())
+        .map(|(id, doc)| (id, signed(&doc.terms, &doc.sealed)))
+        .collect())
+}
+
+/// Signs these links with this device in place of the one that is gone, so that they go on taking files.
+pub(crate) fn take_over_links(space: &Space, links: &[(PublicLinkId, [u8; 32])]) -> Result<()> {
+    let mine = hex(space.svc.device_id().as_bytes());
+    for (id, known) in links {
+        let sig = space.svc.me.keys.sign(LINK_DOMAIN, known)?;
+        update(space.svc.host.drive.as_ref(), &at_of(id), LINK_LIMIT, |bytes| {
+            let mut doc = parse_doc(id, bytes)?;
+            // Not a record that somebody put in its place since.
+            if signed(&doc.terms, &doc.sealed) == *known {
+                doc.device.clone_from(&mine);
+                doc.sig.clone_from(&sig);
+            }
+            Ok((to_bytes(&doc)?, ()))
+        })?;
     }
     Ok(())
 }
@@ -1217,7 +1273,7 @@ pub struct SharedLink {
     desk: LinkDesk,
     id: PublicLinkId,
     visit: Visit,
-    answer: LinkAnswer,
+    made: Made,
     key: ShareKey,
     manifest: ShareManifest,
     title: Option<String>,
@@ -1282,10 +1338,15 @@ impl SharedLink {
         };
         let opens = open_key(url.key(), pass_answer.as_ref().map(|a| &*a.open_key), person.as_deref())
             .map_err(|e| corrupt(what, e.to_string()))?;
-        let key = unseal(what, &opens, id.as_bytes(), &unb64(what, &answer.sealed)?)
+        // It opens for the terms it was sealed for, and for no others: from here on they are the maker's.
+        let key = unseal(what, &opens, &binding(&answer.terms), &answer.sealed)
             .map_err(|_| denied("the key of this link does not open it: copy the whole link"))?;
         let key = ShareKey::from_bytes(*key32(what, &key)?);
-        let manifest = ShareManifest::open(&desk.manifest(&answer)?, &key).map_err(|e| corrupt(what, e.to_string()))?;
+        let made: Made = serde_json::from_slice(&answer.terms).map_err(|e| corrupt(what, e.to_string()))?;
+        if made.id != id.to_string() {
+            return Err(corrupt(what, "it is the record of another link"));
+        }
+        let manifest = ShareManifest::open(&desk.manifest(&made)?, &key).map_err(|e| corrupt(what, e.to_string()))?;
         let text = |name: &str, sealed: &Option<String>| -> Result<Option<String>> {
             sealed
                 .as_deref()
@@ -1295,10 +1356,10 @@ impl SharedLink {
                 })
                 .transpose()
         };
-        let (title, message) = (text("title", &answer.title)?, text("message", &answer.message)?);
+        let (title, message) = (text("title", &made.title)?, text("message", &made.message)?);
         let who = visitor.service.map(|s| s.info().map(|i| i.member)).transpose()?;
         let service = visitor.service.cloned();
-        Ok(SharedLink { desk, id, visit, answer, key, manifest, title, message, who, service })
+        Ok(SharedLink { desk, id, visit, made, key, manifest, title, message, who, service })
     }
 
     /// The visit with a fresh proof of who asks.
@@ -1328,26 +1389,26 @@ impl SharedLink {
     /// Whether the program shows the files and does not save them.
     #[must_use]
     pub fn preview_only(&self) -> bool {
-        self.answer.preview_only
+        self.made.preview_only
     }
 
     /// Whether the program offers to pass the link on.
     #[must_use]
     pub fn allow_reshare(&self) -> bool {
-        self.answer.allow_reshare
+        self.made.allow_reshare
     }
 
     /// Whether the visitor may add files.
     #[must_use]
     pub fn takes_files(&self) -> bool {
-        self.answer.write
+        self.made.write
     }
 
     /// The text previews carry, when the link asks for one: the name of the visitor, else the id of
     /// the link and the day.
     #[must_use]
     pub fn watermark(&self) -> Option<String> {
-        self.answer.watermark.then(|| match &self.who {
+        self.made.watermark.then(|| match &self.who {
             Some(name) => name.clone(),
             None => {
                 let day = day_of(now());
@@ -1390,16 +1451,23 @@ impl SharedLink {
     ///
     /// `Denied` for a link that takes no files or has ended.
     pub fn upload(&self, name: &str, data: &[u8]) -> Result<()> {
-        let (epoch, kem) = self.desk.uploads_now(&self.id, &self.visit_now()?)?;
+        self.desk.check_upload(&self.id, &self.visit_now()?)?;
+        // Whose key a file is sealed to is not the word of the desk: it is in the signed chain of the space,
+        // in the account the terms name, whose id is the hash of its first entry.
+        let (epoch, to) = self.desk.with_space(&self.made.space, |people, chain| {
+            if hex(people.account.as_bytes()) != self.made.account {
+                return Err(corrupt("a link", "the service shows another account than the one of the link"));
+            }
+            chain.uploads_key().ok_or_else(|| missing("the space of the link"))
+        })?;
         // The device that takes the file in knows where the link is in the space; the visitor does not.
-        let name = if self.answer.folder { name } else { "file" };
+        let name = if self.made.folder { name } else { "file" };
         if name.is_empty() || name.split('/').any(|part| matches!(part, "" | "." | "..")) {
             return Err(invalid("a file needs a name"));
         }
-        let space = SpaceId::from_bytes(id16("a link", &self.answer.space)?);
+        let space = SpaceId::from_bytes(id16("a link", &self.made.space)?);
         let key = blake3_derive_key(UPLOAD_KEY, self.key.as_bytes());
-        let to = PublicKeys { sign: String::new(), kem };
-        let bucket = self.desk.bucket(&self.answer.space)?;
+        let bucket = self.desk.bucket(&self.made.space)?;
         leave(&bucket, &space, (epoch, &to), name, data, Sender::Link { id: self.id.to_string() }, |raw| {
             Ok(link_proof(&key, raw))
         })
@@ -1437,4 +1505,4 @@ fn day_of(secs: u64) -> String {
 
 #[cfg(test)]
 #[path = "links_test.rs"]
-mod links_test;
+pub(crate) mod links_test;

@@ -14,15 +14,17 @@
 //! | `withdraw` | takes an invitation back: an owner, its maker, the member it is for; anyone when it is too old |
 //! | `space` | an owner: a space, with the hash of the first entry of its chain |
 //! | `remove_member` | an owner, never the last owner. Ends the open invitations it made and those for it |
-//! | `remove_device` | an owner; a member for its own device. Ends the open invitations the device made |
+//! | `remove_device` | an owner; a member for its own device; never the last one of a member, who could not come back. Ends the open invitations the device made |
 //! | `recovery` | an owner, once; to change the code, the key of the old code too |
 //! | `lockdown` | an owner's device |
 //! | `lockdown_cancel` | the key of the recovery code |
 //!
 //! Entries are judged in the order of the log, so a device that was removed adds none: there is no
-//! older state it could name. A time in an entry is the clock of its signer, never lower than that of
-//! the entry before. So an invitation that is too old ends for good when a device says so
-//! (`withdraw`), which the next one that changes something does.
+//! older state it could name. A time in an entry is the clock of its signer and orders nothing: one
+//! wrong clock must not date what the others write. So an invitation that is too old ends for good when
+//! a device whose clock says so writes it (`withdraw`), which the next one that changes something does.
+//! One that was made in the future is of a wrong clock, or of somebody who wants it to last: it is too
+//! old at once.
 
 use std::collections::BTreeMap;
 
@@ -47,6 +49,8 @@ const DEVICES_MAX: usize = 100;
 pub const SPACES_MAX: usize = 100_000;
 /// How long an invitation can be used: 7 days.
 pub const INVITE_SECS: u64 = 7 * 86_400;
+/// How far the clocks of two devices may be apart.
+const CLOCK_SECS: u64 = 86_400;
 
 /// What an entry says.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +128,13 @@ pub(crate) struct Invite {
     pub(crate) state: InviteState,
 }
 
+impl Invite {
+    /// Whether nobody joins with it any more at the time `at`.
+    pub(crate) fn is_over(&self, at: u64) -> bool {
+        at > self.until || self.made > at.saturating_add(CLOCK_SECS)
+    }
+}
+
 /// What became of an invitation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InviteState {
@@ -158,7 +169,6 @@ pub(crate) struct People {
     pub(crate) founder: DeviceId,
     pub(crate) next: u64,
     pub(crate) head: Hash32,
-    last_at: u64,
     pub(crate) members: BTreeMap<MemberId, Member>,
     pub(crate) devices: BTreeMap<DeviceId, Device>,
     pub(crate) invites: BTreeMap<DeviceId, Invite>,
@@ -168,6 +178,9 @@ pub(crate) struct People {
     pub(crate) recovery: Option<PublicKeys>,
     /// The number of the newest entry that put another recovery code in place of one.
     code_replaced: Option<u64>,
+    /// The number of the newest entry that took something away from somebody. What it leaves to do in
+    /// the spaces, an owner does.
+    pub(crate) taken: Option<u64>,
     locks: Vec<Locked>,
 }
 
@@ -220,7 +233,6 @@ impl People {
             founder: device,
             next: 1,
             head,
-            last_at: body.at,
             members: BTreeMap::from([(member_id, Member { name: name.clone(), owner: true, since: 0, removed: None })]),
             devices: BTreeMap::from([(device, Device { member: member_id, keys: keys.clone(), joined: body.at, since: 0, removed: None })]),
             invites: BTreeMap::new(),
@@ -228,6 +240,7 @@ impl People {
             tags: BTreeMap::new(),
             recovery: None,
             code_replaced: None,
+            taken: None,
             locks: Vec::new(),
         })
     }
@@ -257,7 +270,7 @@ impl People {
         if self.next >= ENTRIES_MAX {
             return Err(corrupt(&key, format!("the log has more than {ENTRIES_MAX} entries")));
         }
-        if body.seq != self.next || unhex::<32>(&key, &body.prev)? != *self.head.as_bytes() || body.at < self.last_at {
+        if body.seq != self.next || unhex::<32>(&key, &body.prev)? != *self.head.as_bytes() {
             return Err(corrupt(&key, "it does not follow the entry before it"));
         }
         let sig = unb64(&key, &entry.sig)?;
@@ -265,7 +278,6 @@ impl People {
         self.check_signer(&key, &body, &raw, &sig, second.as_deref())?;
         self.apply(&key, &body)?;
         self.head = hash_of(&raw);
-        self.last_at = body.at;
         self.next += 1;
         Ok(())
     }
@@ -303,7 +315,7 @@ impl People {
             PeopleOp::Withdraw { invite } => {
                 let invite = self.invite_of(invite)?;
                 let maker = self.devices.get(&invite.by).map(|d| d.member);
-                owner || invite.member == device.member || maker == Some(device.member) || body.at > invite.until
+                owner || invite.member == device.member || maker == Some(device.member) || invite.is_over(body.at)
             }
             PeopleOp::RemoveDevice { device: other } => {
                 let other = DeviceId::from_bytes(id16(key, other)?);
@@ -342,7 +354,7 @@ impl People {
             InviteState::Used => return Err(denied("this code was used already: a code adds one device")),
             InviteState::Closed => return Err(denied("this code was taken back: ask for a new one")),
         }
-        if at > invite.until {
+        if invite.is_over(at) {
             return Err(denied("this code has expired: make a new one"));
         }
         Ok(invite)
@@ -354,6 +366,9 @@ impl People {
             PeopleOp::Found { .. } => {}
             PeopleOp::Invite { invite, member, name, until, with_keys } => {
                 let invite_id = invite.id()?;
+                if *until > body.at.saturating_add(INVITE_SECS) {
+                    return Err(corrupt(key, "an invitation lasts seven days at most"));
+                }
                 if self.invites.contains_key(&invite_id) || self.devices.contains_key(&invite_id) {
                     return Err(corrupt(key, "the key of an invitation is used once"));
                 }
@@ -399,6 +414,7 @@ impl People {
                 if self.invite_of(invite)?.state != InviteState::Open {
                     return Err(conflict("this invitation (it is over)"));
                 }
+                self.taken = Some(seq);
                 let id = DeviceId::from_bytes(id16(key, invite)?);
                 if let Some(invite) = self.invites.get_mut(&id) {
                     invite.state = InviteState::Closed;
@@ -429,6 +445,7 @@ impl People {
                     return Err(denied("the last owner of an account stays"));
                 }
                 gone.removed = Some(seq);
+                self.taken = Some(seq);
                 for device in self.devices.values_mut().filter(|d| d.member == id && d.removed.is_none()) {
                     device.removed = Some(seq);
                 }
@@ -438,12 +455,16 @@ impl People {
             }
             PeopleOp::RemoveDevice { device } => {
                 let id = DeviceId::from_bytes(id16(key, device)?);
-                let device = self
-                    .devices
-                    .get_mut(&id)
-                    .filter(|d| d.removed.is_none())
-                    .ok_or_else(|| crate::util::missing("the device"))?;
-                device.removed = Some(seq);
+                let missing = || crate::util::missing("the device");
+                let member = self.devices.get(&id).filter(|d| d.removed.is_none()).ok_or_else(missing)?.member;
+                if self.devices.values().filter(|d| d.member == member && d.removed.is_none()).count() < 2 {
+                    return Err(denied(
+                        "this is the only device of its member, who could not come back: join with another one first, or \
+                         remove the member",
+                    ));
+                }
+                self.devices.get_mut(&id).ok_or_else(missing)?.removed = Some(seq);
+                self.taken = Some(seq);
                 // Whoever has the device has the codes it made, too.
                 close(&mut self.invites, |invite| invite.by == id);
             }
@@ -451,12 +472,14 @@ impl People {
                 keys.id()?;
                 if self.recovery.replace(keys.clone()).is_some() {
                     self.code_replaced = Some(seq);
+                    self.taken = Some(seq);
                 }
             }
             PeopleOp::Lockdown => {
                 if self.locked_by().is_some() {
                     return Err(conflict("the account is locked down already"));
                 }
+                self.taken = Some(seq);
                 self.locks.push(Locked { from: seq, to: None, device: DeviceId::from_bytes(id16(key, &body.by)?) });
                 // A code made before the lockdown may be in the wrong hands.
                 close(&mut self.invites, |_| true);
@@ -476,29 +499,24 @@ impl People {
 
     /// The open invitations that are too old to join with.
     pub(crate) fn too_old(&self) -> Vec<DeviceId> {
-        let now = self.time();
-        self.invites.iter().filter(|(_, i)| i.state == InviteState::Open && now > i.until).map(|(id, _)| *id).collect()
+        let now = now();
+        self.invites.iter().filter(|(_, i)| i.state == InviteState::Open && i.is_over(now)).map(|(id, _)| *id).collect()
     }
 
     /// The members whose space keys went into an invitation from when the log had `len` entries on,
     /// that nobody joined with and nobody can join with any more.
     pub(crate) fn unused_keys_since(&self, len: u64) -> impl Iterator<Item = MemberId> + '_ {
-        let now = self.time();
+        let now = now();
         self.invites
             .values()
             .filter(move |i| i.with_keys && i.seq >= len)
-            .filter(move |i| i.state == InviteState::Closed || (i.state == InviteState::Open && now > i.until))
+            .filter(move |i| i.state == InviteState::Closed || (i.state == InviteState::Open && i.is_over(now)))
             .map(|i| i.member)
     }
 
     /// Whether a recovery code was replaced from when the log had `len` entries on.
     pub(crate) fn code_replaced_since(&self, len: u64) -> bool {
         self.code_replaced.is_some_and(|seq| seq >= len)
-    }
-
-    /// The time an entry made now carries: a clock that is behind the log does not go back.
-    pub(crate) fn time(&self) -> u64 {
-        now().max(self.last_at)
     }
 
     /// The device that locked the account down, while it is.
@@ -577,7 +595,7 @@ impl People {
                 v: 1,
                 seq: self.next,
                 prev: hex(self.head.as_bytes()),
-                at: self.time(),
+                at: now(),
                 by: hex(keys.id.as_bytes()),
                 what: what.clone(),
             };
@@ -609,3 +627,7 @@ fn sign_entry(body: &Body, keys: &SecretKeys, second: Option<&SecretKeys>) -> Re
     };
     serde_json::to_vec(&entry).map_err(|e| corrupt("a new entry", e.to_string()))
 }
+
+#[cfg(test)]
+#[path = "people_test.rs"]
+pub(crate) mod people_test;

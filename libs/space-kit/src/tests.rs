@@ -12,6 +12,7 @@ use azul_storage::{
 
 use crate::*;
 
+mod leaving;
 mod links;
 mod people;
 mod removal;
@@ -79,7 +80,7 @@ impl Computer {
         Service::connect(self.host(), self.name)
     }
 
-    fn join(&self, code: &str) -> Result<Service> {
+    pub(crate) fn join(&self, code: &str) -> Result<Service> {
         Service::join(self.host(), code)
     }
 
