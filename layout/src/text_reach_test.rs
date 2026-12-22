@@ -151,6 +151,23 @@ fn types_only(lw: &mut LayoutWindow, content: &str) -> bool {
     landed.changeset.needs_relayout
 }
 
+/// Takes the letter before the caret away, and says whether the page has to be laid out for it (and lays it out then).
+fn deletes(lw: &mut LayoutWindow) -> bool {
+    let back = azul_core::events::SelectionOp::new(
+        azul_core::events::SelectionDirection::Backward,
+        azul_core::events::SelectionStep::Character,
+        azul_core::events::SelectionMode::Delete,
+    );
+    let host = node(lw, "edit");
+    assert!(lw.apply_selection_op(host, &back), "premise: a letter goes");
+    let asked = lw.content_overlay.any_text_needs_ancestor_relayout();
+    if asked {
+        let page = lw.layout_results.remove(&DomId::ROOT_ID).map(|shown| shown.styled_dom).expect("a page");
+        lay_out(lw, page);
+    }
+    asked
+}
+
 /// The pages of the programs: nothing is laid out while the line has room.
 #[test]
 fn a_letter_in_a_line_with_room_lays_nothing_out() {
@@ -337,22 +354,8 @@ fn a_deletion_in_a_box_that_has_to_give_way_lays_the_page_out() {
     for _ in 0..3 {
         let _ = types(&mut lw, "wwww");
     }
-    let host = node(&lw, "edit");
-    let back = azul_core::events::SelectionOp::new(
-        azul_core::events::SelectionDirection::Backward,
-        azul_core::events::SelectionStep::Character,
-        azul_core::events::SelectionMode::Delete,
-    );
-    let mut laid_out = 0;
     // (The window holds every deletion that asks for no layout against one.)
-    for _ in 0..18 {
-        assert!(lw.apply_selection_op(host, &back), "premise: a letter goes");
-        if lw.content_overlay.any_text_needs_ancestor_relayout() {
-            laid_out += 1;
-            let shown = lw.layout_results.remove(&DomId::ROOT_ID).map(|shown| shown.styled_dom).expect("a page");
-            lay_out(&mut lw, shown);
-        }
-    }
+    let laid_out = (0..18).filter(|_| deletes(&mut lw)).count();
     assert!(laid_out > 0, "the box became narrower with its text");
 }
 
@@ -405,7 +408,7 @@ fn a_typed_letter_does_not_write_the_page_and_a_text_of_the_app_does() {
 /// or with a basis in a unit of the window. The window holds every letter that asks for no layout against one.
 #[test]
 fn a_no_is_right_where_the_text_is_not_all_there_is() {
-    for (name, css) in [
+    let pages = [
         (
             "a row that wraps and grows",
             ".outer { display: flex; flex-direction: row; } \
@@ -429,7 +432,43 @@ fn a_no_is_right_where_the_text_is_not_all_there_is() {
             ".form { display: flex; flex-direction: row; flex-wrap: wrap; } \
              .edit { flex-basis: 20vw; min-width: 0px; white-space: nowrap; } .beside { width: 300px; }",
         ),
-    ] {
+        (
+            "padding on the item that grows",
+            ".outer { display: block; } .form { display: flex; flex-direction: row; width: 650px; } \
+             .edit { flex-grow: 1; padding: 0px 50px; } .beside { width: 300px; }",
+        ),
+        (
+            "half of the room",
+            ".outer { display: block; } .form { display: flex; flex-direction: row; width: 650px; } \
+             .edit { flex-grow: 0.5; } .beside { width: 100px; }",
+        ),
+        (
+            "half of what is missing",
+            ".outer { display: block; } .form { display: flex; flex-direction: row; width: 300px; } \
+             .edit { flex-grow: 1; flex-shrink: 0.5; min-width: 0px; white-space: nowrap; } \
+             .beside { width: 200px; flex-shrink: 0; }",
+        ),
+        (
+            "an indent",
+            ".outer { display: block; } .form { display: flex; flex-direction: row; width: 400px; } \
+             .edit { flex-grow: 1; flex-shrink: 1; flex-basis: 0px; white-space: nowrap; text-indent: 40px; } \
+             .beside { flex-grow: 1; flex-shrink: 1; flex-basis: 0px; }",
+        ),
+        (
+            "edges between two pixels",
+            ".outer { display: block; } .form { display: flex; flex-direction: row; width: 400px; } \
+             .edit { display: flex; flex-grow: 1; flex-shrink: 1; flex-basis: 0px; padding: 0px 4.04px; white-space: nowrap; } \
+             .beside { flex-grow: 1; flex-shrink: 1; flex-basis: 0px; }",
+        ),
+        (
+            "a basis in the place of a width",
+            ".outer { display: flex; flex-direction: row; } .form { display: flex; flex-direction: row; } \
+             .edit { display: flex; width: 300px; flex-basis: 100px; flex-grow: 1; min-width: 0px; white-space: nowrap; } \
+             .beside { width: 50px; } .side { width: 100px; }",
+        ),
+        ("a page as wide as its content", "body { width: max-content; } .edit { white-space: nowrap; }"),
+    ];
+    let types_and_deletes = |css: &str| {
         let host = boxed("edit", vec![boxed("line", vec![text("some words")]), boxed("next", vec![text("below")])])
             .with_contenteditable(true);
         let form = boxed("form", vec![host, boxed("beside", vec![text("beside")])]);
@@ -443,8 +482,15 @@ fn a_no_is_right_where_the_text_is_not_all_there_is() {
         for letter in 0..90 {
             let _ = types(&mut lw, ["w", "a", " "][letter % 3]);
         }
-        assert!(rect(&lw, "form").size.width > 0.0, "{name}");
-    }
+        for _ in 0..40 {
+            let _ = deletes(&mut lw);
+        }
+        assert!(rect(&lw, "form").size.width > 0.0, "premise: the page is laid out");
+    };
+    // (Every page is tried, so one run names all that are wrong.)
+    let is_wrong = |css: &str| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| types_and_deletes(css))).is_err();
+    let wrong: Vec<&str> = pages.into_iter().filter(|(_, css)| is_wrong(css)).map(|(name, _)| name).collect();
+    assert!(wrong.is_empty(), "a letter asked for no layout and a layout moves a box: {wrong:?}");
 }
 
 /// The page of the text apps (AzNotes, AzWriter): the engine's rich text on a paper as wide as the canvas, or as wide as
