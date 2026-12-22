@@ -888,7 +888,7 @@ fn bundle_macos(
     let a = parse_args(args)?;
     let Some(spec_arg) = a.spec.as_deref() else {
         print_usage();
-        anyhow::bail!("which crate? e.g. azul-doc bundle macos azul-widgets");
+        anyhow::bail!("which crate? e.g. azul-doc bundle macos AzWidgets");
     };
     if !cfg!(target_os = "macos") && !a.dry_run {
         anyhow::bail!(

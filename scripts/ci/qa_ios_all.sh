@@ -105,7 +105,7 @@ elif build_lib mobile-e2e; then
   if [ -n "$e2e_zip" ]; then
     echo "--- 3b. the life of AzWidgets-e2e: the lifecycle and the debug-server session"
     AZ_QA_GUI=1 AZ_QA_EXPECT_GPU="$expect_gpu" AZ_QA_ONLY=03,04,05,06,07,08,09,10,11 \
-      AZ_QA_SCENARIOS="examples/azul-widgets/e2e/building_blocks.json examples/azul-widgets/e2e/every_input_form.json examples/azul-widgets/e2e/tab_looks.json" \
+      AZ_QA_SCENARIOS="apps/widgets/e2e/building_blocks.json apps/widgets/e2e/every_input_form.json apps/widgets/e2e/tab_looks.json" \
       bash scripts/ci/ios_qa.sh demo-out/qa "$e2e_zip" AzWidgets-e2e both
   fi
 else

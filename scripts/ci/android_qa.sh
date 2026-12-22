@@ -9,7 +9,7 @@
 #            both: qa, then e2e on the same boot;
 #            flicker: idle redraws, flash frames and pan jitter (scripts/ci/flicker_audit.py; AZ_QA_FLICKER_E2E, AZ_QA_FLICKER_MAPS);
 #            matrix: every e2e scenario file against its host app (scripts/ci/e2e_matrix.py; AZ_QA_MATRIX_APKS: the e2e APKs);
-#            tabs: the tab strip (examples/azul-widgets/e2e/tab_touch*.json) on the emulator's phone, portrait then landscape: the
+#            tabs: the tab strip (apps/widgets/e2e/tab_touch*.json) on the emulator's phone, portrait then landscape: the
 #                 engine's frames of every file (AZ_E2E_SHOT_DIR, pulled), the device's own pictures of a plain start (light, dark) and a
 #                 recording of each run; AZ_ANDROID_DEVICE=pixel_8 (when avdmanager has the profile) and
 #                 AZ_ANDROID_OVERLAYS=com.android.internal.emulation.pixel_8 give it the Pixel 8's camera cutout (first mode only);
@@ -258,8 +258,8 @@ for mode in "${mode_list[@]}"; do
     # device's picture, changes the app's language with `cmd locale set-app-locales` (API 33+, the path of the person's per-app language) while the app
     # stays in front, takes the device's picture again and puts English back. The scenario then ASSERTS the German words are in the window (no restart)
     # and takes its second picture. The scenario is outside examples/*/e2e/ on purpose: the matrix runs of everybody would run it with nobody flipping.
-    mkdir -p "$d/a11y-lang-live" "$d/lang-live/repo/examples/azul-widgets/e2e"
-    cp "$here/a11y/language_live_system.json" "$d/lang-live/repo/examples/azul-widgets/e2e/"
+    mkdir -p "$d/a11y-lang-live" "$d/lang-live/repo/apps/widgets/e2e"
+    cp "$here/a11y/language_live_system.json" "$d/lang-live/repo/apps/widgets/e2e/"
     adb shell cmd locale set-app-locales "$pkg" --locales en-US >/dev/null 2>&1
     (
       for _ in $(seq 1 180); do

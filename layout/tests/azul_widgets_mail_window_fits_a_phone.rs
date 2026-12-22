@@ -8,7 +8,7 @@
 //!
 //! The demo is an example crate this one cannot link, so this reads its SOURCE, the way
 //! `azul_widgets_video_card_fits_a_phone.rs` does: the styles are the constants of
-//! `examples/azul-widgets/src/mail.rs`, laid out in a page with the demo's own paddings.
+//! `apps/widgets/src/mail.rs`, laid out in a page with the demo's own paddings.
 
 use azul_core::{
     dom::{Dom, DomId},
@@ -21,8 +21,8 @@ use azul_layout::{
 };
 use rust_fontconfig::FcFontCache;
 
-/// `examples/azul-widgets/src/mail.rs`, verbatim, at compile time.
-const MAIL: &str = include_str!("../../examples/azul-widgets/src/mail.rs");
+/// `apps/widgets/src/mail.rs`, verbatim, at compile time.
+const MAIL: &str = include_str!("../../apps/widgets/src/mail.rs");
 
 /// The page's own padding (`lib.rs`) and the card's (`section`).
 const PAGE_PADDING: f32 = 24.0;

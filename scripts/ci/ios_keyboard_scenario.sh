@@ -3,7 +3,7 @@
 #
 #   scripts/remote.sh run <full sha> macos-15 'bash scripts/ci/ios_keyboard_scenario.sh' --codegen --artifacts 'demo-out/qa-keyboard/**'
 #
-# The `mobile-e2e` build of AzWidgets runs the phone scenario examples/azul-widgets/e2e/keyboard_over_the_field.json through its debug server (the session
+# The `mobile-e2e` build of AzWidgets runs the phone scenario apps/widgets/e2e/keyboard_over_the_field.json through its debug server (the session
 # of scripts/ci/mobile_e2e.py, the same one QA's matrix uses): the 'Full name' field of the 'Every input type' form is scrolled to the lower edge of the
 # screen, a click focuses it, UIKit raises its keyboard (the Simulator's hardware keyboard is disconnected: scripts/ci/ios_qa.sh does that on a runner),
 # the shell hears the keyboard's frame (UIKeyboardWillChangeFrameNotification) and the engine glides the page until the field ends above it;
@@ -35,7 +35,7 @@ ls -la demo-out/apps 2>/dev/null
 zip="$(ls demo-out/apps/AzWidgets-e2e-ios-sim*.zip 2>/dev/null | head -n 1)"
 [ -n "$zip" ] || { echo "no AzWidgets-e2e app (see demo-out/results)"; exit 4; }
 
-AZ_QA_GUI=1 AZ_QA_SCENARIOS="examples/azul-widgets/e2e/keyboard_over_the_field.json" \
+AZ_QA_GUI=1 AZ_QA_SCENARIOS="apps/widgets/e2e/keyboard_over_the_field.json" \
   bash scripts/ci/ios_qa.sh demo-out/qa-keyboard "$zip" "AzWidgets keyboard" e2e
 
 echo "=== the verdict of the scenario"

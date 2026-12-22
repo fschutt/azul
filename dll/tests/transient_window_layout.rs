@@ -3326,7 +3326,7 @@ fn an_arrow_off_the_last_day_turns_the_month_and_focus_lands_on_the_day_it_aimed
 // Popover toggle behavior
 
 /// The demo's toggle handler: it ignores the new state and asks for a
-/// rebuild, as `examples/azul-widgets` does (`bump` returns `RefreshDom`).
+/// rebuild, as `apps/widgets` does (`bump` returns `RefreshDom`).
 extern "C" fn popover_toggled_refresh(
     _data: RefAny,
     _info: CallbackInfo,

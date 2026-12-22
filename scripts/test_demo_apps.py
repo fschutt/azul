@@ -99,7 +99,7 @@ GOLDEN_AZCOMPANION = (
 FACADE = "path+file:///w/dll#azul-dll@0.2.0"
 CORE = "path+file:///w/core#azul-core@0.0.21"
 LAYOUT = "path+file:///w/layout#azul-layout@0.0.21"
-APP = "path+file:///w/examples/azul-widgets#AzWidgets@0.1.0"
+APP = "path+file:///w/apps/widgets#AzWidgets@0.1.0"
 
 
 class GateTest(unittest.TestCase):

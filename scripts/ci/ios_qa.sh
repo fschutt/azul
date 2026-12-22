@@ -8,7 +8,7 @@
 #                 named in AZ_QA_SCENARIOS, space separated; the Simulator shares the host's loopback: no port forwarding);
 #            both: qa, then e2e on the same simulator;
 #            matrix: every e2e scenario file against its host app, scripts/ci/e2e_matrix.py (AZ_QA_MATRIX_APPS: the app zips).
-#            tabs: the tab strip (examples/azul-widgets/e2e/tab_touch*.json) on the Simulator's phone, portrait then landscape (Device > Rotate Left
+#            tabs: the tab strip (apps/widgets/e2e/tab_touch*.json) on the Simulator's phone, portrait then landscape (Device > Rotate Left
 #                 through osascript): the engine's frames of every file (AZ_E2E_SHOT_DIR), the device's pictures of a plain start (light, dark)
 #                 and a recording of each run, in <out>/tabs/<orientation>/; AZ_QA_IOS_DEVICE="iPhone 16 Pro" names the device type.
 #            startup: cold starts of the app with the engine's startup timeline on (AZ_STARTUP=1; scripts/ci/ios_startup.py, AZ_QA_STARTS=2): the

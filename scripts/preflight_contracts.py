@@ -361,7 +361,7 @@ def _demo_sources(check: str) -> list:
     The demo is split into modules (lib.rs, forms.rs, video.rs, ...); a check
     that read only lib.rs never saw a widget built in the others.
     """
-    src_dir = ROOT / "examples" / "azul-widgets" / "src"
+    src_dir = ROOT / "apps" / "widgets" / "src"
     if not (src_dir / "lib.rs").is_file():
         fail(check, f"missing demo source {src_dir / 'lib.rs'}")
         return []
@@ -424,7 +424,7 @@ def check_demo_accessibility() -> None:
     span, prose in a p, a section title in a heading). The demo is the page
     every app is copied from, so it must be silent.
     """
-    src_dir = ROOT / "examples" / "azul-widgets" / "src"
+    src_dir = ROOT / "apps" / "widgets" / "src"
     for fname, src in _demo_sources("demo-a11y"):
         for m in re.finditer(r"\b([A-Z][A-Za-z]*)::create\s*\(", src):
             name = m.group(1)
@@ -448,7 +448,7 @@ def check_demo_accessibility() -> None:
             line = text[: m.start()].count("\n") + 1
             fail(
                 "demo-a11y",
-                f"examples/azul-widgets/src/{f.name} near line {line} builds a "
+                f"apps/widgets/src/{f.name} near line {line} builds a "
                 f"<div> whose only child is text: use create_span_with_text for a "
                 f"label, create_p_with_text for prose, or a heading for a title "
                 f"(the runtime div-as-text lint reports it on every launch).",

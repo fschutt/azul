@@ -1,4 +1,4 @@
-# examples/azul-widgets/app.toml: the store and platform metadata of AzWidgets (doc/app_metadata.md).
+# apps/widgets/app.toml: the store and platform metadata of AzWidgets (doc/app_metadata.md).
 # A comment "from code" names the path where the tree held the value before; "new" marks a value these files introduced.
 # Texts: plain sentences, US spelling, German in formal Sie; no sentence says what the app does not do.
 
@@ -7,7 +7,7 @@ schema = 1
 [app]
 slug = "widgets"   # from code: scripts/site_screens.toml, doc/site_map.toml
 package = "AzWidgets"   # from code: scripts/demo_apps.toml
-dir = "examples/azul-widgets"   # from code: scripts/demo_apps.toml
+dir = "apps/widgets"   # from code: scripts/demo_apps.toml
 ships = true
 platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
 bundle_id = "io.azlin.widgets"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux
@@ -59,7 +59,7 @@ freedesktop = ["Development"]   # new (the AzWorkspace table apps/workspace/src/
 [[permission]]
 kind = "notifications"
 used = true
-used_in = "examples/azul-widgets/src/notifications.rs:125"   # from code: the first use in the sources
+used_in = "apps/widgets/src/notifications.rs:125"   # from code: the first use in the sources
 # effect: POST_NOTIFICATIONS
 purpose = { en = "The notification demo shows a sample notification when you press its button.", de = "Die Benachrichtigungs-Demo zeigt eine Beispielbenachrichtigung, wenn Sie ihre Schaltfläche drücken." }   # new
 

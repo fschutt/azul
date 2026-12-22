@@ -17,7 +17,7 @@ mounts its normal window, runs the file, prints the cargo-style report and EXITS
 is pushed and its path set as the property `debug.az.e2e`; iOS: SIMCTL_CHILD_AZ_E2E; desktop: the environment variable, the headless
 backend. The report is parsed from the app's own output (logcat / the console files / stdout), the same text on all three.
 
-THE HOST APP of a file: the app whose DOM it asserts. examples/azul-widgets/e2e/*.json: AzWidgets. examples/<app folder>/e2e/*.json:
+THE HOST APP of a file: the app whose DOM it asserts. apps/widgets/e2e/*.json: AzWidgets. examples/<app folder>/e2e/*.json:
 the package of that folder's Cargo.toml (AzClock, ...), which needs `e2e = true` in the manifest to have a QA build. A file that MOUNTS
 its own DOM (an op `mount`) runs in AzWidgets everywhere. tests/e2e/azwriter_boot.json: AzWriter. The rest asserts the DOM of a desktop C example
 (hello-world, the resume_* family, ...): it has no host on a phone, and the desktop language board runs it, not this matrix.
@@ -49,7 +49,7 @@ BIN_NAME = re.compile(r'\[\[bin\]\][^\[]*?^name\s*=\s*"(Az[A-Z][^"]*)"', re.M | 
 def _identity_of(text):
     found = BIN_NAME.search(text) or PACKAGE_NAME.search(text)
     return found
-# files that assert an app's own DOM and are not in examples/azul-widgets: stem -> the phone app that hosts them (the rest has none)
+# files that assert an app's own DOM and are not in apps/widgets: stem -> the phone app that hosts them (the rest has none)
 PHONE_HOST_BY_STEM = {"azwriter_boot": "AzWriter"}
 NO_PHONE_HOST_REASON = "asserts the DOM of a desktop C example (tests/e2e/*.sh, the language board), which is not a phone app"
 NO_DESKTOP_HOST_REASON = "run by the desktop language board against its C example, not by this matrix"
@@ -85,7 +85,7 @@ def discover(repo):
 
 def host_for(rel, self_mounted, repo=None):
     """The phone app that hosts a file, or None when it has none. `repo`: the checkout, to read the package of an app's own folder."""
-    if rel.startswith("examples/azul-widgets/"):
+    if rel.startswith("apps/widgets/"):
         return "AzWidgets"
     if rel.startswith("apps/mail/"):
         return "AzMail"

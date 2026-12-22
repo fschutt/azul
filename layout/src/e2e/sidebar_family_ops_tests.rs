@@ -3,7 +3,7 @@
 //! dragged by the mouse and by a finger. The coordinates are exact (the family is the whole window: no scrolled page between the
 //! layout and the pointer), and every step that moves a box asserts what the layout shows.
 //!
-//! The scenarios of `examples/azul-widgets/e2e/sidebar.json` drive the same widgets inside a long scrolled page, where a pointer
+//! The scenarios of `apps/widgets/e2e/sidebar.json` drive the same widgets inside a long scrolled page, where a pointer
 //! op needs window coordinates that the page's scroll offset decides; what a drag, a swipe and a press are, is decided here.
 //!
 //! The pages: a 1000 x 600 desktop window with the rail at the left (18 px) and the Preview docked at the right (320 px), a 400 x

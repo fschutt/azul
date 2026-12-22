@@ -3,7 +3,7 @@
 # and AzWidgets twice,
 #   control  AzWidgets as it is (its CSS names `system:ui` and `system:monospace`: a stack that opens with a system family, so the first layout MUST wait for the font scan:
 #            the negative control, build A and build B must be equal),
-#   bundled  the same app with every `system:ui` / `system:monospace` of examples/azul-widgets/src replaced by `EB Garamond` (azul bundles it): the first layout may skip the wait
+#   bundled  the same app with every `system:ui` / `system:monospace` of apps/widgets/src replaced by `EB Garamond` (azul bundles it): the first layout may skip the wait
 #            when the faces registered in memory draw every character of the DOM (the positive case; the `fonts:first_layout_wait` mark says `skipped` or `waited`: if some text still
 #            opens with a system family, widen the replacement and build again).
 # The bundled variant is built from an edited copy of the app's source IN THE RUNNER'S CHECKOUT (the job's own, thrown away with the job).
@@ -58,7 +58,7 @@ build_apps control || { echo "the control app did not build"; exit 3; }
 python3 - <<'PY'
 import pathlib
 changed = 0
-for path in sorted(pathlib.Path("examples/azul-widgets/src").glob("*.rs")):
+for path in sorted(pathlib.Path("apps/widgets/src").glob("*.rs")):
     text = path.read_text(encoding="utf-8")
     new = text.replace("font-family: system:monospace", "font-family: EB Garamond").replace("font-family: system:ui", "font-family: EB Garamond")
     if new != text:
@@ -66,7 +66,7 @@ for path in sorted(pathlib.Path("examples/azul-widgets/src").glob("*.rs")):
         changed += text.count("font-family: system:")
 print("font-family replacements:", changed)
 PY
-grep -rn "system:ui\|system:monospace" examples/azul-widgets/src | head -20 || true
+grep -rn "system:ui\|system:monospace" apps/widgets/src | head -20 || true
 build_apps bundled || echo "the bundled variant did not build"
 ls -la demo-out/fontwait
 git rev-parse HEAD > demo-out/fontwait/commit.txt 2>/dev/null || true

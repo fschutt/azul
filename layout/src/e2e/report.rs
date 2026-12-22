@@ -253,7 +253,7 @@ pub fn render_report(tests: &[E2eTest], results: &[E2eTestResult]) -> (String, E
 ///
 /// A DIRECTORY loads each `*.json` inside it and in its subfolders
 /// ([`e2e_files`]); a FILE loads just that one. A file holds one test object or an ARRAY of them
-/// (`examples/azul-widgets/e2e/` keeps a demo's scenarios together). Returns a
+/// (`apps/widgets/e2e/` keeps a demo's scenarios together). Returns a
 /// `Result` instead of calling `process::exit`, so it is usable from a library
 /// and from a CLI that wants to report the error itself; the DLL's `AZ_E2E`
 /// runner (`run.rs`) loads through it too.

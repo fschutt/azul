@@ -7,7 +7,7 @@
 //!
 //! The demo is an example crate this one cannot link, so this reads its SOURCE, the way
 //! `azul_widgets_toolbar_wraps_on_a_narrow_screen.rs` does: the three styles of the card are taken
-//! from `examples/azul-widgets/src/video.rs` and laid out in a page with the demo's own 24 px padding
+//! from `apps/widgets/src/video.rs` and laid out in a page with the demo's own 24 px padding
 //! at the widths of a small phone, a phone, a tablet and a desktop window. No node may cross the
 //! window's right edge, the stage is as wide as the page leaves it up to the clip's own 480 px, and it
 //! keeps the clip's 16:9.
@@ -23,8 +23,8 @@ use azul_layout::{
 };
 use rust_fontconfig::FcFontCache;
 
-/// `examples/azul-widgets/src/video.rs`, verbatim, at compile time.
-const VIDEO: &str = include_str!("../../examples/azul-widgets/src/video.rs");
+/// `apps/widgets/src/video.rs`, verbatim, at compile time.
+const VIDEO: &str = include_str!("../../apps/widgets/src/video.rs");
 
 /// The page's own padding (`lib.rs`: the scrolling column the cards sit in).
 const PAGE_PADDING: f32 = 24.0;

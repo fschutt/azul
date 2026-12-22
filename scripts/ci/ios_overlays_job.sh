@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ios_overlays_job.sh: ONE macOS job: the popups, dialogs and menus of a window with ONE surface on the iOS Simulator (an iPhone 16 Pro), portrait and
-# then turned to landscape: the scenario examples/azul-widgets/e2e/overlays_phone.json against the QA variant of AzWidgets (the `mobile-e2e` phone
+# then turned to landscape: the scenario apps/widgets/e2e/overlays_phone.json against the QA variant of AzWidgets (the `mobile-e2e` phone
 # library, built here from the tree the job runs in), the engine's frames of it, the device's pictures of a plain start and a recording of the run
 # (demo-out/qa-tabs/<device>/tabs/<orientation>/). It is also the compile of the iOS shell on a real toolchain.
 #

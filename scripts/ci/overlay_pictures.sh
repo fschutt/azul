@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # overlay_pictures.sh: the host pictures of the popups of a window with ONE surface in one job: the bindings of this tree, the desktop QA
 # build of AzWidgets (the shipped library plus the debug server and the e2e executor, scripts/ci/desktop_e2e_build.sh) and the scenario
-# examples/azul-widgets/e2e/overlays_phone.json with take_screenshot (a CPU render of the window at rest) on a Pixel 8 display: the modal
+# apps/widgets/e2e/overlays_phone.json with take_screenshot (a CPU render of the window at rest) on a Pixel 8 display: the modal
 # Dialog, the DropDown open and picked, the context menu, the Popover - each asked `list_popups` for HOW it is shown.
 #
 #   scripts/remote.sh run <ref> ubuntu-22.04 'bash scripts/ci/overlay_pictures.sh' --codegen --artifacts 'demo-out/overlay-shots/**

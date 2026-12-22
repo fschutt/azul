@@ -5106,7 +5106,7 @@ mod tests {
         _state: azul_layout::widgets::slider::SliderState,
     ) -> azul_core::callbacks::Update {
         if let Some(mut s) = data.downcast_mut::<SliderUiState>() {
-            // Exactly what examples/azul-widgets does: count the callback,
+            // Exactly what apps/widgets does: count the callback,
             // do NOT store the value, refresh.
             s.interactions += 1;
         }

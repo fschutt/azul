@@ -6,7 +6,7 @@ The in-app executor (`AZ_E2E=<file>`, what scripts/ci/e2e_matrix.py runs) keeps 
 is how scripts/ci/mobile_e2e.py reads a phone; this is the same call on a headless host build, so a defect that shows on the
 host as well (and does not need a device) can be probed in one runner job:
 
-    e2e_host_probe.py --exe demo-out/apps/AzWidgets-e2e-linux --out demo-out/probe examples/azul-widgets/e2e/tab_ribbon_band.json
+    e2e_host_probe.py --exe demo-out/apps/AzWidgets-e2e-linux --out demo-out/probe apps/widgets/e2e/tab_ribbon_band.json
 
 Per file it writes `<out>/scenario-<stem>.json` (the whole answer), the pictures of the take_screenshot steps as
 `scenario-<stem>-shot-NNN.png`, and prints one line per step: its number, op, status and the first `--chars` characters of its

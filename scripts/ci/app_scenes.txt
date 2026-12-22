@@ -57,7 +57,7 @@ AzMaps | azlin-maps | apps/maps/e2e/*.json | | | -
 AzReader | azlin-reader | apps/reader/e2e/*.json | | | -
 AzClock | azlin-clock | apps/clock/e2e/*.json | | | -
 AzCalculator | azlin-calculator | apps/calculator/e2e/*.json | --sample | | -
-AzWidgets | azlin-widgets | examples/azul-widgets/e2e/*.json | | | -
+AzWidgets | azlin-widgets | apps/widgets/e2e/*.json | | | -
 
 # The sync runs these against drives of its own: scripts/sync_catalogue.py, apps/drive/scripts/e2e_sync.sh.
 - | - | apps/drive/e2e/sync/*.json | | | -

@@ -23,15 +23,15 @@ use azul_css::{
     },
 };
 
-/// `examples/azul-widgets/src/lib.rs`, verbatim, at compile time.
-const DEMO: &str = include_str!("../../examples/azul-widgets/src/lib.rs");
+/// `apps/widgets/src/lib.rs`, verbatim, at compile time.
+const DEMO: &str = include_str!("../../apps/widgets/src/lib.rs");
 
-/// The Video card, a module of its own (`examples/azul-widgets/src/video.rs`):
+/// The Video card, a module of its own (`apps/widgets/src/video.rs`):
 /// its styles are the demo's styles too.
-const VIDEO_CARD: &str = include_str!("../../examples/azul-widgets/src/video.rs");
+const VIDEO_CARD: &str = include_str!("../../apps/widgets/src/video.rs");
 
-/// The demo's English words (`examples/azul-widgets/resources/en.ftl`): its text is messages, said in the language of the window.
-const DEMO_EN: &str = include_str!("../../examples/azul-widgets/resources/en.ftl");
+/// The demo's English words (`apps/widgets/resources/en.ftl`): its text is messages, said in the language of the window.
+const DEMO_EN: &str = include_str!("../../apps/widgets/resources/en.ftl");
 
 /// The English of the message `key` of the demo's resource: the text after `key = `.
 fn english_of(key: &str) -> String {
@@ -477,7 +477,7 @@ fn the_demo_paints_from_the_system_palette_directly() {
 /// own module, `notifications.rs`; the scans above read `lib.rs` only. It
 /// paints from the same palette, with no dark-theme patches.
 const DEMO_NOTIFICATIONS: &str =
-    include_str!("../../examples/azul-widgets/src/notifications.rs");
+    include_str!("../../apps/widgets/src/notifications.rs");
 
 #[test]
 fn the_notifications_section_paints_from_the_system_palette_too() {
@@ -516,7 +516,7 @@ fn the_notifications_section_paints_from_the_system_palette_too() {
 /// The forms section (every input type, the raw inputs) lives in `forms.rs`,
 /// which the scans above do not read. It paints from the same palette, with
 /// no dark-theme patches.
-const DEMO_FORMS: &str = include_str!("../../examples/azul-widgets/src/forms.rs");
+const DEMO_FORMS: &str = include_str!("../../apps/widgets/src/forms.rs");
 
 #[test]
 fn the_forms_section_paints_from_the_system_palette_too() {

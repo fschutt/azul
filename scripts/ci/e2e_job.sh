@@ -3,9 +3,9 @@
 # a SHA or a branch) and the e2e SESSION on it: the app is started with its debug server on and each scenario file's tests run THROUGH THE SERVER (`run_e2e_tests`), whose answer keeps the RESPONSE of every step
 # (get_animations, get_display_list, get_node_css_properties, ...): demo-out/qa-e2e/**/logs/scenario-<file stem>.json, the pictures of its take_screenshot steps as scenario-<stem>-shot-NNN.png, and the log.
 # AZ_QA_EXTRA_ENV="KEY=VALUE;KEY=VALUE" hands more knobs to the app (TABS: AZ_RECONCILE_DEBUG=1 prints the [reconcile] lines: Android reconcile-<stem>.txt, iOS console-N.err.txt).
-#   scripts/remote.sh run <full sha> ubuntu-22.04 'AZ_QA_EXTRA_ENV=AZ_RECONCILE_DEBUG=1 bash scripts/ci/e2e_job.sh android AzWidgets examples/azul-widgets/e2e/tab_label_frames.json' --codegen --artifacts 'demo-out/qa-e2e/**
+#   scripts/remote.sh run <full sha> ubuntu-22.04 'AZ_QA_EXTRA_ENV=AZ_RECONCILE_DEBUG=1 bash scripts/ci/e2e_job.sh android AzWidgets apps/widgets/e2e/tab_label_frames.json' --codegen --artifacts 'demo-out/qa-e2e/**
 #   !demo-out/qa-e2e/**/*.mp4'
-#   scripts/remote.sh run <full sha> macos-15 'AZ_QA_EXTRA_ENV=AZ_RECONCILE_DEBUG=1 bash scripts/ci/e2e_job.sh ios AzWidgets examples/azul-widgets/e2e/tab_label_frames.json' --codegen --artifacts '...'
+#   scripts/remote.sh run <full sha> macos-15 'AZ_QA_EXTRA_ENV=AZ_RECONCILE_DEBUG=1 bash scripts/ci/e2e_job.sh ios AzWidgets apps/widgets/e2e/tab_label_frames.json' --codegen --artifacts '...'
 set -uxo pipefail
 # every scenario file after the first gets a FRESH process of the app (AZ_QA_FRESH_APP=0 turns it off): files that share one page see what the file before left behind
 export AZ_QA_FRESH_APP="${AZ_QA_FRESH_APP:-1}"

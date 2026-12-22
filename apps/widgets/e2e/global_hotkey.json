@@ -43,7 +43,7 @@
   },
   {
     "name": "azul_widgets_global_hotkey_declared_from_state_macos",
-    "description": "The macOS variant of the scenario above: a Mac host declares Cmd+Shift+K (examples/azul-widgets/src/hotkeys.rs), so the buttons, the press and every assertion spell that accelerator. Same flow: enable grabs it, a press bumps the counter, disable releases it, a refusal shows Retry, and Retry asks again.",
+    "description": "The macOS variant of the scenario above: a Mac host declares Cmd+Shift+K (apps/widgets/src/hotkeys.rs), so the buttons, the press and every assertion spell that accelerator. Same flow: enable grabs it, a press bumps the counter, disable releases it, a refusal shows Retry, and Retry asks again.",
     "only_on": ["macos"],
     "steps": [
       {

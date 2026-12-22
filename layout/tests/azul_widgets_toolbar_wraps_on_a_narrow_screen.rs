@@ -10,8 +10,8 @@
 //! `azul_widgets_demo_follows_the_theme.rs` does: every flex row the `toolbar` function styles says
 //! `flex-wrap: wrap`, and the bar itself has a row gap for the second line.
 
-/// `examples/azul-widgets/src/lib.rs`, verbatim, at compile time.
-const DEMO: &str = include_str!("../../examples/azul-widgets/src/lib.rs");
+/// `apps/widgets/src/lib.rs`, verbatim, at compile time.
+const DEMO: &str = include_str!("../../apps/widgets/src/lib.rs");
 
 /// The text of `fn toolbar(` up to the closing brace at column 0.
 fn toolbar_source() -> &'static str {

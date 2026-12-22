@@ -6,7 +6,6 @@ members = [
     "apps/review", # AzReview — ink-first code review; tablet/pen stress test
     "libs/review-link", # azlin-review-link: the AzReview companion's wire protocol, pairing, host and phone state machines (std only, no azul types), shared by AzReview and the phone app
     "apps/companion", # AzCompanion: the AzReview phone companion (a remote control: pan / zoom, files, four quick buttons) and its macOS simulator
-    "examples/azul-widgets", # AzulWidgets demo (showcase of all widgets; W5 release demo)
     "apps/selftest", # AzSelfTest: every device capability, one probe each, on the device (a QA artifact, never a published demo)
     "apps/maps", # AzMaps demo (SUPER_PLAN_2 P3 goal app)
     "libs/routing", # azlin-routing: AzMaps' road routing without azul types (corridor tiles, routable tiles, A*, the tile generator)
@@ -109,6 +108,7 @@ members = [
     "libs/dav-ui", # azlin-dav-ui: the accounts page of AzContacts and AzCalendar for azlin-dav-core (its words, its worker threads); links libazul
     "libs/contacts-core", # azlin-contacts-core: AzContacts' address book without azul types (vCard, the contact, the files), shared with the Azlin Bridge's CardDAV
     "apps/setup", # AzSetup: a fake AzOffice installer (the wizard pages, the settings dialog, the standard dialogs), the headless E2E
+    "apps/widgets", # AzWidgets: every widget of the toolkit in one window
     "apps/workspace", # AzWorkspace: the Azlin apps' first-run wizard and update manager (manifests, rollout cohort, revert, the apps' update banner)
     "libs/workspace-core", # azlin-workspace-core: what Azlin Workspace does for a company without azul types (DNS lookups, Domain Connect, SSH keys and connections, the Stalwart install, the admin data)
     "apps/workspace-signer", # azlin-workspace-signer: the signing service for the Domain Connect links of Azlin Workspace (RS256, allow-list of our three templates), the return page and the logo

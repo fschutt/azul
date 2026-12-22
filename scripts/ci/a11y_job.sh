@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # a11y_job.sh <android|ios> [<App>]: ONE runner job of WP-A11Y: the QA variant of <App> (default AzWidgets: the `mobile-e2e` phone library and the app
 # against it, built from the tree the job runs in: a SHA or a branch), then (1) the `a11y` session of the QA script (scripts/ci/android_qa.sh /
-# ios_qa.sh): the "Display settings" scenario (examples/azul-widgets/e2e/a11y_display_settings_system.json) once per REAL system setting (Android:
+# ios_qa.sh): the "Display settings" scenario (apps/widgets/e2e/a11y_display_settings_system.json) once per REAL system setting (Android:
 # adb settings put; iOS: simctl ui) with the engine's frames, and a live sequence on the running app with the device's own pictures; (2) the
 # override scenario (the a11y_*.json files: set_system_accessibility says each option, the ones no switch of the emulator or the Simulator can
 # set: bold text, reduced transparency, differentiate without colour) in the matrix session.

@@ -186,12 +186,12 @@ fn a_skipped_test_marked_expect_fail_is_still_a_skip() {
 
 /// The demo's hotkey scenario comes in one variant per desktop host, each
 /// gated to its host and spelling that host's accelerator: `Cmd+Shift+K` on
-/// a Mac, `Ctrl+Alt+K` on Linux and Windows (`examples/azul-widgets/src/
+/// a Mac, `Ctrl+Alt+K` on Linux and Windows (`apps/widgets/src/
 /// hotkeys.rs`). It is an ARRAY file, which the shared loader reads.
 #[test]
 fn the_widgets_hotkey_scenario_has_exactly_one_variant_per_desktop_host() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../examples/azul-widgets/e2e/global_hotkey.json");
+        .join("../apps/widgets/e2e/global_hotkey.json");
     let tests = load_e2e_tests(&path)
         .unwrap_or_else(|e| panic!("the scenario file loads: {e}"));
 

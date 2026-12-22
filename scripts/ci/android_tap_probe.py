@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """android_tap_probe.py: popups opened by a REAL touch on the Android emulator (`adb input tap`), not by the debug server's `click` op.
 
-The overlays scenario (examples/azul-widgets/e2e/overlays_phone.json) opens every popup through the debug server, which synthesizes the pointer
+The overlays scenario (apps/widgets/e2e/overlays_phone.json) opens every popup through the debug server, which synthesizes the pointer
 events inside the engine. A finger takes the Android shell's touch path first (touch down / up, the tap slop, the pointer that leaves the window
 once the finger is gone). This probe starts the QA variant of AzWidgets (the debug server is on, no scenario runs), finds the controls in the
 engine's accessibility tree (uiautomator when the tree does not name them), brings them on the screen with real swipes and taps them with real

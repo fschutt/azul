@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# android_tabs_job.sh: ONE runner job: the tab strip on an emulator with the Pixel 8's camera cutout (examples/azul-widgets/e2e/tab_touch*.json).
+# android_tabs_job.sh: ONE runner job: the tab strip on an emulator with the Pixel 8's camera cutout (apps/widgets/e2e/tab_touch*.json).
 # It builds the QA variant of AzWidgets (the `mobile-e2e` phone library: debug server and e2e scripting) from the tree it runs in, starts an emulator
 # (the Pixel 8 profile when the runner's avdmanager has it, else Pixel 6: same 1080 x 2400 screen), turns the Pixel 8's cutout on (cmd overlay
 # enable-exclusive com.android.internal.emulation.pixel_8; the overlay named ...cutout.emulation.hole does not exist on the AOSP image) and runs

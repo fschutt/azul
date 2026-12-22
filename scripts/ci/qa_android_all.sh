@@ -17,7 +17,7 @@ fi
 export AZ_QA_SERIES=10
 export AZ_FLOOR=1
 export AZ_QA_STARTUP=1   # the engine's own startup timeline of every start of the series (master from d35a2a4b6f on; harmless on an older build)
-export AZ_QA_SCENARIOS="examples/azul-widgets/e2e/building_blocks.json examples/azul-widgets/e2e/every_input_form.json examples/azul-widgets/e2e/tab_looks.json"
+export AZ_QA_SCENARIOS="apps/widgets/e2e/building_blocks.json apps/widgets/e2e/every_input_form.json apps/widgets/e2e/tab_looks.json"
 export AZ_QA_TAPS="AzCompanion-android-x86_64=Try it without a Mac"
 # a gpu request that ran the CPU renderer FAILS only when this tree has an Android GPU path at all
 [ -f dll/src/desktop/shell2/android/gpu.rs ] && export AZ_QA_EXPECT_GPU=1

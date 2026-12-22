@@ -32,6 +32,6 @@ cat demo-out/results/*.json
 zip="$(ls demo-out/apps/*.zip | head -n 1)"
 echo "QA app: $zip"
 set +e
-export AZ_QA_SCENARIOS="examples/azul-widgets/e2e/building_blocks.json examples/azul-widgets/e2e/every_input_form.json examples/azul-widgets/e2e/tab_looks.json"
+export AZ_QA_SCENARIOS="apps/widgets/e2e/building_blocks.json apps/widgets/e2e/every_input_form.json apps/widgets/e2e/tab_looks.json"
 bash scripts/ci/ios_qa.sh demo-out/qa "$zip" AzWidgets-e2e both
 exit 0

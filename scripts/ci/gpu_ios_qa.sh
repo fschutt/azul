@@ -41,7 +41,7 @@ echo "=== 2. the lifecycle on the GPU"
 AZ_QA_GUI=1 AZ_QA_BACKEND=gpu AZ_QA_EXPECT_GPU=1 AZ_QA_HOOKS=1 AZ_QA_ONLY=05,07,08,09,10,11 bash scripts/ci/ios_qa.sh demo-out/qa-gpu "$zip" AzWidgets-gpu qa
 echo "=== 3. the e2e scenarios on the GPU"
 SIMCTL_CHILD_AZ_BACKEND=gpu AZ_QA_E2E_ARGS="--first-frame-timeout 240 --server-timeout 300" \
-  AZ_QA_SCENARIOS="examples/azul-widgets/e2e/building_blocks.json examples/azul-widgets/e2e/every_input_form.json examples/azul-widgets/e2e/tab_looks.json" \
+  AZ_QA_SCENARIOS="apps/widgets/e2e/building_blocks.json apps/widgets/e2e/every_input_form.json apps/widgets/e2e/tab_looks.json" \
   bash scripts/ci/ios_qa.sh demo-out/qa-gpu-e2e "$zip" AzWidgets-gpu-e2e e2e
 
 echo "=== verdicts"

@@ -155,9 +155,9 @@ if want e2e && [ $(( $(date +%s) - t0 )) -lt "${AZ_SHELL2_E2E_BY:-5000}" ]; then
     e2e_apk="$(ls demo-out/apps/AzWidgets-e2e-$col.apk 2>/dev/null | head -n 1)"
     if [ -n "$e2e_apk" ]; then
       # a COPY of the files: the diagnosis, and the two tests of a11y_reduced_motion.json without their `only_on` (the repo's file is not touched)
-      repo="$out/e2e-repo"; mkdir -p "$repo/examples/azul-widgets/e2e"
-      cp scripts/ci/a11y/tab_fold_phone_diag.json "$repo/examples/azul-widgets/e2e/"
-      python3 - examples/azul-widgets/e2e/a11y_reduced_motion.json "$repo/examples/azul-widgets/e2e/a11y_reduced_motion_ungated.json" <<'UNGATE'
+      repo="$out/e2e-repo"; mkdir -p "$repo/apps/widgets/e2e"
+      cp scripts/ci/a11y/tab_fold_phone_diag.json "$repo/apps/widgets/e2e/"
+      python3 - apps/widgets/e2e/a11y_reduced_motion.json "$repo/apps/widgets/e2e/a11y_reduced_motion_ungated.json" <<'UNGATE'
 import json, sys
 tests = json.load(open(sys.argv[1]))
 tests = tests if isinstance(tests, list) else [tests]

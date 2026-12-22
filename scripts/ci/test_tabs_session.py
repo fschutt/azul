@@ -7,7 +7,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-E2E = ROOT / "examples" / "azul-widgets" / "e2e"
+E2E = ROOT / "apps" / "widgets" / "e2e"
 DEFAULT = re.compile(r"\$\{AZ_QA_TABS_FILES:-([^}]*)\}")
 
 
@@ -40,14 +40,14 @@ class DefaultFilesTests(unittest.TestCase):
             self.assertTrue(places, script)
             for parts in places:
                 for name in files:
-                    self.assertTrue(runs(parts, f"examples/azul-widgets/e2e/{name}"), f"{script} does not run {name} by default")
+                    self.assertTrue(runs(parts, f"apps/widgets/e2e/{name}"), f"{script} does not run {name} by default")
 
     def test_a_part_names_exactly_one_file_so_no_file_runs_twice(self):
         files = sorted(p.name for p in E2E.glob("tab_*.json"))
         for script in ("android_qa.sh", "ios_qa.sh"):
             for parts in default_parts(script):
                 for part in parts:
-                    hits = [n for n in files if part in f"examples/azul-widgets/e2e/{n}"]
+                    hits = [n for n in files if part in f"apps/widgets/e2e/{n}"]
                     self.assertEqual(len(hits), 1, f"{script}: '{part}' names {hits}")
 
     def test_both_phones_run_the_same_files(self):

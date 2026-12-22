@@ -4841,7 +4841,7 @@ mod autotest_generated {
         let labelled = |caption: &str, control: Dom| {
             Dom::create_div()
                 .with_child(Dom::create_span_with_text(caption))
-                // Exactly what `examples/azul-widgets`' `labelled()` helper
+                // Exactly what `apps/widgets`' `labelled()` helper
                 // does: the caption a sighted user reads IS the control's name.
                 .with_child(control.with_accessibility_name(caption))
         };

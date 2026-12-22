@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Runs the scenario files of the apps (apps/*/e2e*/**.json, examples/azul-widgets/e2e) in the apps themselves, headless: no window opens.
+"""Runs the scenario files of the apps (apps/*/e2e*/**.json, apps/widgets/e2e) in the apps themselves, headless: no window opens.
 
   scripts/ci/app_scenes.py --bins DIR [--build] [--out DIR] [--jobs N] [NAME ...]
 

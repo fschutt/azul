@@ -59,7 +59,7 @@ if want calendar; then
 fi
 if want widgets; then
   if [ -e "$widgets_apk" ]; then
-    AZ_QA_SCENARIOS="examples/azul-widgets/e2e/tab_touch_phone.json examples/azul-widgets/e2e/tab_ribbon_band.json" timeout 2400 \
+    AZ_QA_SCENARIOS="apps/widgets/e2e/tab_touch_phone.json apps/widgets/e2e/tab_ribbon_band.json" timeout 2400 \
       bash scripts/ci/android_qa.sh demo-out/qa-touch/widgets "$widgets_apk" swiftshader_indirect "AzWidgets touch" e2e
     echo "SESSION widgets: exit $?"
   else

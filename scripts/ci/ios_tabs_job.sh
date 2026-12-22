@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ios_tabs_job.sh: ONE macOS job: the tab strip on the iOS Simulator (examples/azul-widgets/e2e/tab_touch*.json) on an iPhone 16 Pro (the Dynamic
+# ios_tabs_job.sh: ONE macOS job: the tab strip on the iOS Simulator (apps/widgets/e2e/tab_touch*.json) on an iPhone 16 Pro (the Dynamic
 # Island) and on an iPhone SE (no cutout, the home button's size), each portrait and then turned to landscape. It builds the QA variant of AzWidgets
 # (the `mobile-e2e` phone library) from the tree it runs in and runs scripts/ci/ios_qa.sh's `tabs` session per device: the engine's frames of every
 # file, the device's pictures of a plain start (light, dark) and a recording of each run (demo-out/qa-tabs/<device>/tabs/<orientation>/).

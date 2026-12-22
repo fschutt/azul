@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # sidebar_pictures.sh: the host pictures and the scenarios of the sidebar family in one job: the bindings of the api.json as it stands
 # (committed), the desktop QA build of AzWidgets (the shipped library plus the debug server and the e2e executor,
-# scripts/ci/desktop_e2e_build.sh), the scenarios of this work (examples/azul-widgets/e2e/sidebar.json) and the pictures
+# scripts/ci/desktop_e2e_build.sh), the scenarios of this work (apps/widgets/e2e/sidebar.json) and the pictures
 # (sidebar_pictures.json: take_screenshot, a CPU render of the window at rest, numbered in capture order).
 #
 #   BOX_BY=sidebar python3 box.py run <ref> 'bash scripts/ci/sidebar_pictures.sh' --codegen --artifacts 'demo-out/sidebar-shots/**

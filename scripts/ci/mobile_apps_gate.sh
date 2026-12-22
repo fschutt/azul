@@ -88,8 +88,8 @@ red_layout() {
   git fetch -q --depth=1 origin "$base" || { echo "cannot fetch $base"; return 2; }
   local files=(layout/src/widgets/themes/decl.rs layout/src/widgets/themes/flat.rs layout/src/widgets/themes/flora.rs
                layout/src/widgets/backstage.rs
-               apps/maps/src/lib.rs apps/maps/src/drive_ui.rs examples/azul-widgets/src/video.rs
-               examples/azul-widgets/src/mail.rs apps/paint/src/lib.rs)
+               apps/maps/src/lib.rs apps/maps/src/drive_ui.rs apps/widgets/src/video.rs
+               apps/widgets/src/mail.rs apps/paint/src/lib.rs)
   git checkout -q "$base" -- "${files[@]}" || { echo "cannot take the previous files from $base"; return 2; }
   local out
   out="$(mktemp)"

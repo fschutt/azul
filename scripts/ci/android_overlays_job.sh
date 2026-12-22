@@ -2,7 +2,7 @@
 # android_overlays_job.sh: ONE runner job: the popups, dialogs and menus of a window with ONE surface on an emulator, and AzMail's second window.
 # It builds the QA variant of AzWidgets (the `mobile-e2e` phone library: debug server and e2e scripting) from the tree it runs in, starts an emulator
 # (the Pixel 8 profile when the runner's avdmanager has it, else Pixel 6: same 1080 x 2400 screen) and runs scripts/ci/android_qa.sh's `tabs` session
-# with the scenario examples/azul-widgets/e2e/overlays_phone.json, portrait then the phone turned to landscape: per orientation the device's own
+# with the scenario apps/widgets/e2e/overlays_phone.json, portrait then the phone turned to landscape: per orientation the device's own
 # pictures of a plain start and, per file, a recording and the engine's frames (demo-out/qa-tabs/<mode>/tabs-<orientation>/). With
 # AZ_OVERLAYS_AZMAIL_RUN=<run id of `android_build_smoke.sh AzMail`> AzMail's APK of that run goes on the same phone, its sample mailbox with it: the
 # session taps `New Email` (scripts/ci/android_azmail.py) and takes the device's picture of what the screen shows then - the compose window, which
