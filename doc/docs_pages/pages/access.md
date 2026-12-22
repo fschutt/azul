@@ -19,7 +19,7 @@ Besides sign-in, four things control access:
 - The files of the version. A path is public when the file is in the `.sdt` file. Paths in `deny` answer 403 even when the file is there.
 - Preview links. A browser with a preview link sees a version that is not live.
 - `preview_only` paths. Only a browser with an active preview link reaches them.
-- Rate limits. A `[[limit]]` caps how often one address, and the whole site, may reach a path.
+- Rate limits. A rule in `limits` caps how often one address, and the whole site, may reach a path.
 
 Who may publish is a separate question: only the holder of the owner key. The proxy keeps the id of the publisher and takes only files that this publisher signed, and only commands signed with the control key change a proxy.
 
@@ -29,22 +29,20 @@ Pick the sign-in mode in AzWorkspace: open the page and choose Who may visit. In
 
 <!-- scene: pages-sign-in-modes -->
 
-Close paths in `sdt.toml`:
+Close paths in `azproxy.json`:
 
-```toml
-[routes]
-deny = ["/.git*", "/internal/*"]
-error_403 = "/403.html"
+```json
+{
+  "routes": { "deny": ["/.git*", "/internal/*"], "error_403": "/403.html" }
+}
 ```
 
 Rate limits for a path. `per_address` caps one visitor, `per_site` the whole site:
 
-```toml
-[[limit]]
-match = "/contact"
-method = "POST"
-per_address = "5/min"
-per_site = "60/min"
+```json
+{
+  "limits": [{ "match": "/contact", "method": "POST", "per_address": "5/min", "per_site": "60/min" }]
+}
 ```
 
 Rebuild, package and deploy the folder. The rules are part of the signed file.
