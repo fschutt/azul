@@ -292,6 +292,11 @@ fn order_row(ws: &Ws, app: &RefAny, intent: &VmIntent) -> Dom {
             None => {}
         }
     }
+    // a server costs money until it is cancelled at the provider, whatever its state here
+    if intent.server_id.is_some() && intent.state.bills() {
+        let words = t_args("azworkspace-vmp-cancel-at", &[("provider", Arg::from(intent.provider.display()))]);
+        buttons.push(button_text(app, &words, "workspace-order-cancel-at", Act::OpenUrl(intent.provider.console().to_string())));
+    }
     if !buttons.is_empty() {
         lines.push(controls(buttons));
     }

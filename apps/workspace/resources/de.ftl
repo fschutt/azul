@@ -2517,6 +2517,7 @@ azworkspace-vmp-dismiss-note = Das erst drücken, wenn im Konto nachgesehen wurd
 azworkspace-vmp-dismissed = Die Bestellung wurde geschlossen.
 azworkspace-vmp-dismiss-none = Zu dieser Bestellung gibt es einen Server. Die Bestellung lässt sich hier nicht schließen.
 azworkspace-vmp-set-up = Server einrichten
+azworkspace-vmp-cancel-at = Bei { $provider } kündigen…
 azworkspace-vmp-open-server = Server öffnen
 azworkspace-vmp-no-key = Azlin hat keinen Schlüssel für den neuen Server. Das Angebot noch einmal wählen.
 azworkspace-vmp-no-address = Der Anbieter hat Azlin die Adresse des Servers noch nicht genannt. In einer Minute noch einmal nachsehen.

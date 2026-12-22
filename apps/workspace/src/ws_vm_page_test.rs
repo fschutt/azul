@@ -167,6 +167,8 @@ fn a_server_that_is_ready_has_a_button_to_open_it_among_the_servers() {
     let dom = page(&m, &app());
     assert!(has_id(&dom, "workspace-order-open-server"));
     assert!(!has_id(&dom, "workspace-order-set-up"));
+    // it costs money until it is cancelled there: the way is on its card
+    assert!(has_id(&dom, "workspace-order-cancel-at"));
 }
 
 #[test]

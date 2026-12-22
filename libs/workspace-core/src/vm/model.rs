@@ -50,6 +50,18 @@ impl ProviderId {
         }
     }
 
+    /// The page of the provider that lists the servers of an account: there a server is cancelled, and it costs money until then.
+    #[must_use]
+    pub const fn console(self) -> &'static str {
+        match self {
+            ProviderId::Hetzner => "https://console.hetzner.com/",
+            ProviderId::Vultr => "https://my.vultr.com/",
+            ProviderId::DigitalOcean => "https://cloud.digitalocean.com/droplets",
+            ProviderId::Linode => "https://cloud.linode.com/linodes",
+            ProviderId::BuyVm => "https://my.frantech.ca/",
+        }
+    }
+
     /// The provider whose short name is `text`.
     #[must_use]
     pub fn parse(text: &str) -> Option<ProviderId> {
