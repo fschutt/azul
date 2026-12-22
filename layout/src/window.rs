@@ -22954,6 +22954,16 @@ impl LayoutWindow {
             || self.zombies.iter().any(|z| !z.tracks.is_empty())
     }
 
+    /// Whether an animation of this window is on its way to an end: a slide, a fade, an enter or an exit,
+    /// not a spinner, which goes on for ever.
+    #[must_use]
+    pub fn has_motion_that_ends(&self) -> bool {
+        !self.animations.is_empty()
+            || !self.css_transitions.is_empty()
+            || self.live_tracks.values().any(|track| track.iterations_left.is_some())
+            || self.zombies.iter().any(|z| !z.tracks.is_empty())
+    }
+
     /// Apply a queued [`CallbackChange::SetAnimationMomentum`]: kick the
     /// node's in-flight animation with `velocity` (logical px/s), or start an
     /// identity-anchored spring carrying it when nothing is animating — the

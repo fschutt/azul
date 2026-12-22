@@ -103,6 +103,9 @@ pub struct TransientWindowData {
     /// Popup to parent: the pictures of the windows this popup holds open ([`publish_nested`]).
     /// They stand in the coordinates of the popup.
     pub nested: Vec<SurfacePicture>,
+    /// Popup to parent, in a scripted run: an animation of the popup, or of a window it holds open, has
+    /// not ended ([`publish_motion`]).
+    pub moves: bool,
 }
 
 /// Keyboard transition received by a parent while its popup held keyboard focus.
@@ -380,6 +383,7 @@ pub fn popup_create_options(
         owner_threads: Vec::new(),
         frame: None,
         nested: Vec::new(),
+        moves: false,
     });
 
     // Titled as its parent until the caller knows better: a popup is part
@@ -464,6 +468,7 @@ pub fn toplevel_create_options(
         owner_threads: Vec::new(),
         frame: None,
         nested: Vec::new(),
+        moves: false,
     });
 
     // Use the borderless, parent-relative `Menu` popup setup rather than a `Normal` toplevel so
@@ -1293,6 +1298,25 @@ pub fn collect_pictures(lw: &mut LayoutWindow) {
         );
     }
     lw.transient_windows.set_surface_pictures(pictures);
+}
+
+/// Popup side: whether something in this popup still moves, for a script that waits until the window it
+/// hangs from has settled. Written only when it changes.
+pub fn publish_motion(state: &FullWindowState, moves: bool) {
+    if let Some(mailbox) = mailbox_of(state) {
+        if read(&mailbox, |d| d.moves != moves).unwrap_or(false) {
+            write(&mailbox, |d| d.moves = moves);
+        }
+    }
+}
+
+/// Parent side: whether a window `lw` holds open still moves, as the popups said last ([`publish_motion`]).
+pub fn collect_motion(lw: &mut LayoutWindow) {
+    let moves = lw.transient_windows.open_windows().iter().any(|w| match &w.surface {
+        OptionRefAny::Some(mailbox) => read(mailbox, |d| d.moves).unwrap_or(false),
+        OptionRefAny::None => false,
+    });
+    lw.transient_windows.set_surfaces_move(moves);
 }
 
 /// Popup side: notifies the parent when a popup or torn toplevel closes independently (e.g. close
