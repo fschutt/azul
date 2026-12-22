@@ -73,6 +73,11 @@ fn fake_runner(name: &str, socket: &Path) -> FakeRunner {
                 }
                 if request.target.starts_with("/v1/state") {
                     let word = word.lock().unwrap().clone();
+                    if word == "just started" {
+                        // Nothing was announced to it yet.
+                        let _ = raw::write_answer(&mut stream, 200, &[], b"{\"version\":\"0.1.0\",\"sites\":{}}");
+                        return;
+                    }
                     let number = *live.lock().unwrap();
                     let live = if word == "ready" { number.to_string() } else { "null".to_string() };
                     let other = if number == 1 { String::new() } else { format!(",{{\"version\":{number},\"state\":\"ready\"}}") };
@@ -600,6 +605,41 @@ fn two_servers_with_files_of_their_own_go_on_until_a_person_says_which_count() {
     assert!(get(&c, "/x").starts_with("HTTP/1.1 503"));
 }
 
+/// Nobody has decided between two servers that both have files. One of them is told to go on by itself while it is in two networks. When it comes
+/// back, the other one, which runs the site and has no seat, must not stop its app and send its visitors to those files.
+#[test]
+fn what_was_said_to_a_server_alone_takes_no_app_from_one_that_has_files_and_no_seat() {
+    let dir = TempDir::new("peers");
+    let (mut x, mut q, mut c) = (node(&dir, "x", true, UPLOADS), node(&dir, "q", true, UPLOADS), node(&dir, "c", false, UPLOADS));
+    has_a_file(&x);
+    has_a_file(&q);
+    start(&mut [&mut x, &mut q, &mut c]);
+    assert_eq!([seat_of(&x), seat_of(&q)], [None, None]);
+    into_a_second_network(&x);
+    seat::move_to(x.store.root(), HOST, seat::HERE).unwrap();
+    std::fs::remove_file(dir_of(&x).join("test.txt")).unwrap();
+    look_around(&[&x, &q, &c]);
+    assert!(get(&x, "/x").contains("\r\n\r\nx ") && get(&q, "/x").contains("\r\n\r\nq "), "each goes on with its own files");
+    assert_eq!(seat_of(&q), None);
+    // Also when q starts again: before its first look it does not know whether it has files.
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let again = Hub::new(&q.store, &q.sites, &clock).unwrap();
+    again.peers().iter().for_each(|peer| again.look_at(peer));
+    assert!(again.peers().iter().any(|peer| peer.report().is_some_and(|report| report.seats.contains_key(HOST))));
+    again.settle_seats();
+    assert_eq!(seat_of(&q), None);
+    for (node, words) in [(&x, "for q on another one"), (&q, "this server and x each have files")] {
+        let problems = node.hub().status()["problems"].to_string();
+        assert!(problems.contains(words) && problems.contains("--runs-on SERVER --network main"), "{problems}");
+    }
+    for node in [&x, &q, &c] {
+        seat::move_to(node.store.root(), HOST, "q").unwrap();
+    }
+    look_around(&[&x, &q, &c]);
+    assert!([&x, &q, &c].iter().all(|node| get(node, "/x").contains("\r\n\r\nq ")));
+    assert_eq!(q.hub().status()["problems"], serde_json::json!([]));
+}
+
 #[test]
 fn a_seat_on_another_server_holds_when_nobody_else_is_in_the_network_any_more() {
     let dir = TempDir::new("peers");
@@ -730,6 +770,64 @@ fn a_server_that_has_not_loaded_its_site_yet_says_that_it_does_not_know() {
     b.sites.remove(HOST);
     a.look();
     assert!(a.hub().status()["problems"].to_string().contains("no version of the site"));
+}
+
+/// The server that gives the seats starts again: until its site is loaded it cannot say that it has no files, and gives the seat to nobody.
+#[test]
+fn a_server_whose_site_is_still_loading_gives_its_app_to_nobody() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, UPLOADS), node(&dir, "b", true, UPLOADS));
+    has_a_file(&a);
+    has_a_file(&b);
+    let mut loaded = Vec::new();
+    for node in [&a, &b] {
+        let site = node.store.site(HOST).unwrap();
+        let name = crate::store::version_name(1, &[7; 32]);
+        std::fs::create_dir_all(site.versions_dir().join(&name)).unwrap();
+        site.set_current(&name).unwrap();
+        loaded.push(node.sites.get(HOST).unwrap());
+    }
+    let id = |node: &Node| crate::records::fingerprint(&node.key.announced_public().unwrap());
+    let giver = usize::from(id(&b) < id(&a));
+    {
+        let first = [&a, &b][giver];
+        *first.runner.as_ref().unwrap().word.lock().unwrap() = "just started".to_string();
+        first.sites.add(HOST, Arc::new(Shared::new(None)));
+    }
+    start(&mut [&mut a, &mut b]);
+    assert_eq!([seat_of(&a), seat_of(&b)], [None, None], "both have files, and the one that gives the seats has not looked yet");
+    let first = [&a, &b][giver];
+    first.sites.get(HOST).unwrap().set(Site::load(loaded[giver].get().unwrap().dir()).unwrap());
+    *first.runner.as_ref().unwrap().word.lock().unwrap() = "ready".to_string();
+    look_around(&[&a, &b]);
+    assert_eq!([seat_of(&a), seat_of(&b)], [None, None]);
+    assert!(get(&a, "/x").contains("\r\n\r\na ") && get(&b, "/x").contains("\r\n\r\nb "));
+    assert!(first.hub().status()["problems"].to_string().contains("each have files of the app"));
+}
+
+/// The file with the seat of q is damaged while x, which was told alone that it runs the app, is beside it.
+#[test]
+fn a_damaged_seat_gives_no_way_to_what_was_said_to_a_server_alone() {
+    let dir = TempDir::new("peers");
+    let (mut x, mut q) = (node(&dir, "x", true, UPLOADS), node(&dir, "q", true, UPLOADS));
+    has_a_file(&q);
+    start(&mut [&mut x, &mut q]);
+    let seat = Some(Seat { number: 1, server: q.id(), alone: false });
+    assert_eq!([seat_of(&x), seat_of(&q)], [seat.clone(), seat]);
+    into_a_second_network(&x);
+    seat::move_to(x.store.root(), HOST, seat::HERE).unwrap();
+    std::fs::remove_file(dir_of(&x).join("test.txt")).unwrap();
+    look_around(&[&x, &q]);
+    std::fs::write(seat::file(q.store.root(), HOST), "nonsense").unwrap();
+    look_around(&[&x, &q]);
+    assert!(Seat::read(q.store.root(), HOST).is_err(), "it is left for a person");
+    assert!(get(&q, "/x").contains("\r\n\r\nq "), "the app of q goes on with its files");
+    assert_ne!(q.hub().status()["problems"], serde_json::json!([]));
+    for node in [&x, &q] {
+        seat::move_to(node.store.root(), HOST, "q").unwrap();
+    }
+    look_around(&[&x, &q]);
+    assert!(get(&x, "/x").contains("\r\n\r\nq ") && get(&q, "/x").contains("\r\n\r\nq "));
 }
 
 #[test]
