@@ -23,7 +23,7 @@ fn info(version: u64, byte: char) -> SiteInfo {
         bytes: 0,
         changed: 0,
         follows: None,
-        certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 60, ended: false, renewal: None, failing: false }),
+        certificate: Some(CertificateInfo { state: "serving".to_string(), days_left: 60, ended: false, renewal: None, failing: false, shares: None }),
         problem: None,
         publisher: Some("7".repeat(64)),
         pinned: false,
@@ -63,7 +63,7 @@ fn a_site_that_stands_everywhere_is_ok_line_by_line() {
 #[test]
 fn every_blocked_line_names_what_to_type_and_the_verdict_names_the_blockers() {
     let mut ended = info(6, 'b');
-    ended.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 0, ended: true, renewal: None, failing: false });
+    ended.certificate = Some(CertificateInfo { state: "serving".to_string(), days_left: 0, ended: true, renewal: None, failing: false, shares: None });
     ended.publisher = Some("9".repeat(64));
     let rows = [("a".to_string(), Ok(Some(info(7, 'c')))), ("b".to_string(), Ok(Some(ended)))];
     let (text, fine) = check(Ok(vec!["198.51.100.9".parse().unwrap()]), &rows, Some((8, root('d'))));
@@ -104,4 +104,13 @@ fn without_the_key_of_this_computer_the_key_most_servers_pinned_is_the_measure()
     assert!(!fine);
     assert!(text.contains("blocked b pinned pages.example.org to another publisher (999999999999), not the key the other servers pinned (777777777777): azproxy site remove pages.example.org --proxy b --yes"), "{text}");
     assert!(text.ends_with("verdict: 1 blocked: publisher b\n"), "{text}");
+}
+
+#[test]
+fn a_server_that_stands_in_with_its_own_pair_is_blocked_and_the_line_says_how_to_get_a_certificate() {
+    let mut own = info(7, 'c');
+    own.certificate = Some(CertificateInfo { state: "self-signed".to_string(), days_left: 390, ended: false, renewal: None, failing: false, shares: None });
+    let rows = [("a".to_string(), Ok(Some(info(7, 'c')))), ("b".to_string(), Ok(Some(own)))];
+    let (text, fine) = check(both(), &rows, Some((7, root('c'))));
+    assert!(!fine && text.contains("the certificate of pages.example.org on b is self-signed, made by the server until there is one: azproxy cert "), "{text}");
 }

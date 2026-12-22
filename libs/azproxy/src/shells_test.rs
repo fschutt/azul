@@ -16,6 +16,7 @@ use azworkspace_core::ssh::Output;
 
 use crate::{
     certs::remote_cert::cert_script,
+    acme_owner::{off_script, script, Plan, Step},
     connect::{remote_connect::connect_script, Bundle},
     issue::remote_issue::apply_script,
     place::{Place, Source},
@@ -218,4 +219,194 @@ fn no_script_that_writes_in_the_folder_of_the_proxy_does_it_as_root() {
         assert!(script.contains("az_put") || script.contains("az_dir"), "{name}: the folder of the proxy is written through the functions");
     }
     assert_eq!(writes_as_root("$SUDO install -m 0600 a \"$ROOT/x\"\n"), ["$SUDO install -m 0600 a \"$ROOT/x\""], "the check finds what it looks for");
+}
+
+/// The steps of `cert HOST --acme` on a server whose program says `order` (`AZ-ACME-ORDER`; nothing is an older program).
+fn acme_step(tree: &Tree, plan: &Plan, step: Step, order: &str) -> Ran {
+    fs::write(&tree.bin, format!("#!/bin/sh\ncase \"$1\" in acme-check) printf 'AZ-ACME-THUMBPRINT=abc\\nAZ-ACME-HTTPS=on\\nAZ-ACME-REDIRECT=80\\n{order}' ;; status) echo 'certificate   serving, 5 days left' ;; esac\n")).unwrap();
+    let text = script(plan, &Instance::default(), step, &mut rng()).unwrap();
+    run(&as_this_user(&text, &Instance::default().user(), &tree.root, &tree.bin))
+}
+
+fn acme_plan(token: Option<&str>, names: &[&str]) -> Plan {
+    let account = azul_crypto::compat::Es256Key::from_secret(&[7u8; 32]).unwrap();
+    let dns = token.map(|token| crate::acme_dns::Config::cloudflare(token.as_bytes().to_vec(), 0).unwrap());
+    let way = if token.is_some() { crate::acme_site::Way::Dns } else { crate::acme_site::Way::Http };
+    let settings = crate::acme_site::Settings { directory: "https://ca.test/d".to_string(), contact: None, terms: None, way, names: names.iter().map(|name| (*name).to_string()).collect() };
+    Plan { dns, ..Plan::new("pages.test", settings, &account, false, 2).unwrap() }
+}
+
+#[test]
+fn the_settings_leave_a_request_for_the_renewer_when_the_server_does_not_have_what_is_asked_for() {
+    const NO: &str = "AZ-ACME-ORDER=no\\n";
+    let tree = tree();
+    let site = tree.root.join("sites/pages.test");
+    let state = || fs::write(site.join("state/acme.txt"), "a failed try").unwrap();
+    let there = |name: &str| site.join(name).exists();
+    // A site that is not there yet, and an older program that does not compare: the settings differ from none.
+    let ran = acme_step(&tree, &acme_plan(None, &[]), Step::Arm, "");
+    assert_eq!(ran.status, 0, "{}", ran.stderr);
+    assert!(there("state/acme-now") && there("state/acme-hold") && there("acme.txt"));
+    fs::remove_file(site.join("state/acme-now")).unwrap();
+    // The same again: nothing is asked for, and what the tries found stays.
+    state();
+    for order in ["", NO] {
+        assert_eq!(acme_step(&tree, &acme_plan(None, &[]), Step::Arm, order).status, 0);
+        assert!(!there("state/acme-now") && there("state/acme.txt"), "{order:?}");
+    }
+    // The server says that the certificate is not the one: the wait of a limit stays, a changed request takes it away.
+    assert_eq!(acme_step(&tree, &acme_plan(None, &[]), Step::Arm, "AZ-ACME-ORDER=again\\n").status, 0);
+    assert!(there("state/acme-now") && there("state/acme.txt"));
+    fs::remove_file(site.join("state/acme-now")).unwrap();
+    assert_eq!(acme_step(&tree, &acme_plan(None, &["b.test"]), Step::Arm, "AZ-ACME-ORDER=changed\\n").status, 0);
+    assert!(there("state/acme-now") && !there("state/acme.txt"));
+    // A server that takes the certificate of another one never asks, and forgets a request that it had taken itself.
+    fs::write(site.join("state/acme-open"), "").unwrap();
+    let taking = acme_plan(None, &["c.test"]).taking_from("web2").unwrap();
+    assert_eq!(acme_step(&tree, &taking, Step::Arm, "AZ-ACME-ORDER=changed\\n").status, 0);
+    assert!(!there("state/acme-now") && !there("state/acme-open") && there("acme-orderer"));
+    // A token that the server does not have yet is a change, the same one is none; the check does not see it.
+    for (token, asks) in [("tok-1", true), ("tok-1", false), ("tok-2", true)] {
+        let _ = fs::remove_file(site.join("state/acme-now"));
+        state();
+        let ran = acme_step(&tree, &acme_plan(Some(token), &[]), Step::Arm, NO);
+        assert_eq!((ran.status, there("state/acme-now"), there("state/acme.txt")), (0, asks, !asks), "{token}: {}", ran.stderr);
+        assert!(fs::read_to_string(site.join("acme-dns.txt")).unwrap().contains(&format!("token {token}\n")));
+        assert!(!ran.stdout.contains("tok-") && !ran.stderr.contains("tok-"));
+    }
+    // Another number of seconds to wait for the record is written, and it is no other token.
+    fs::remove_file(site.join("state/acme-now")).unwrap();
+    let mut slower = acme_plan(Some("tok-2"), &[]);
+    slower.dns.as_mut().unwrap().wait = 300;
+    assert_eq!(acme_step(&tree, &slower, Step::Arm, NO).status, 0);
+    assert!(!there("state/acme-now") && fs::read_to_string(site.join("acme-dns.txt")).unwrap().contains("wait 300\n"));
+}
+
+#[test]
+fn the_wait_for_the_report_begins_when_there_is_a_request_also_beside_a_certificate_that_serves() {
+    let tree = tree();
+    let site = tree.root.join("sites/pages.test");
+    for folder in ["state", "tls"] {
+        fs::create_dir_all(site.join(folder)).unwrap();
+    }
+    fs::write(site.join("tls/bundle.pem"), "x").unwrap();
+    let go = |order: &str| {
+        let start = std::time::Instant::now();
+        let ran = acme_step(&tree, &acme_plan(None, &[]), Step::Go, order);
+        assert_eq!(ran.status, 0, "{}", ran.stderr);
+        (crate::acme_owner::Reported::read(&ran.stdout), start.elapsed().as_secs())
+    };
+    let (reported, seconds) = go("AZ-ACME-ORDER=no\\n");
+    assert!(reported.good() && seconds < 2, "nothing was asked for: {reported:?} after {seconds} s");
+    fs::write(site.join("state/acme-now"), "").unwrap();
+    let (reported, seconds) = go("AZ-ACME-ORDER=again\\n");
+    assert!(!reported.good() && seconds >= 4, "the renewer did not come to it, and that is not good: {reported:?} after {seconds} s");
+    assert!(reported.words("web1").contains("did not come in the time that was waited"), "{}", reported.words("web1"));
+    // The proxy has taken the request and works on it: the same.
+    fs::rename(site.join("state/acme-now"), site.join("state/acme-open")).unwrap();
+    let (reported, seconds) = go("AZ-ACME-ORDER=again\\n");
+    assert!(!reported.good() && reported.tried == Some(false) && seconds >= 4, "{reported:?} after {seconds} s");
+    // An order that ran when the command came fulfils it: the request goes away while the script waits.
+    let open = site.join("state/acme-open");
+    let ends = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        fs::remove_file(open).unwrap();
+    });
+    let start = std::time::Instant::now();
+    let ran = acme_step(&tree, &Plan { wait_seconds: 40, ..acme_plan(None, &[]) }, Step::Go, "AZ-ACME-ORDER=no\\n");
+    ends.join().unwrap();
+    let reported = crate::acme_owner::Reported::read(&ran.stdout);
+    assert!(reported.good() && reported.tried == Some(true) && start.elapsed().as_secs() < 20, "{reported:?} after {} s of 40", start.elapsed().as_secs());
+    // A program of an earlier version takes the request away before it asks: that is no sign that it is done, only a try is.
+    fs::write(site.join("state/acme-now"), "").unwrap();
+    let now = site.join("state/acme-now");
+    let takes = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        fs::remove_file(now).unwrap();
+    });
+    let (reported, seconds) = go("");
+    takes.join().unwrap();
+    assert!(reported.done.is_none() && reported.tried == Some(false) && seconds >= 4, "{reported:?} after {seconds} s");
+    fs::write(site.join("state/acme-now"), "").unwrap();
+    // A limit that is still on is reported at once; one that is over is not, because the renewer asks again now.
+    let far = "outcome limit\ntried 5\nissued 0\nfailures 0\nsince 0\nnext 9999999999\n";
+    fs::write(site.join("state/acme.txt"), far).unwrap();
+    let (reported, seconds) = go("AZ-ACME-ORDER=again\\n");
+    assert!(!reported.good() && reported.outcome == "limit" && seconds < 5, "{reported:?} after {seconds} s");
+    for other in [far.replace("9999999999", "7"), far.replace("limit", "failed")] {
+        fs::write(site.join("state/acme.txt"), other).unwrap();
+        assert!(go("AZ-ACME-ORDER=again\\n").1 >= 4);
+    }
+}
+
+#[test]
+fn what_a_server_has_is_read_as_it_is_and_nothing_is_written() {
+    let tree = tree();
+    let ran = acme_step(&tree, &acme_plan(None, &[]), Step::Look, "");
+    assert_eq!((ran.status, ran.stdout.as_str()), (0, "AZ-SETTINGS-BEGIN\nAZ-SETTINGS-END\nAZ-DNS-WAIT=\nAZ-SITE=pages.test\n"), "{}", ran.stderr);
+    assert!(entries(&tree.root.join("sites")).is_empty());
+    fs::create_dir_all(tree.root.join("sites/pages.test")).unwrap();
+    fs::write(tree.root.join("sites/pages.test/acme.txt"), "azproxy-acme 1\n").unwrap();
+    assert!(acme_step(&tree, &acme_plan(None, &[]), Step::Look, "").stdout.starts_with("AZ-SETTINGS-BEGIN\nazproxy-acme 1\nAZ-SETTINGS-END\n"));
+    fs::write(tree.root.join("sites/pages.test/acme-dns.txt"), "azproxy-acme-dns 1\nwait 300\nprovider cloudflare\ntoken tok-1\n").unwrap();
+    let ran = acme_step(&tree, &acme_plan(None, &[]), Step::Look, "");
+    assert!(ran.stdout.contains("\nAZ-DNS-WAIT=300\n") && !ran.stdout.contains("tok-1"), "{}", ran.stdout);
+    // A login whose steps as the user of the proxy do not work is a failure, and not a server without settings.
+    let look = script(&acme_plan(None, &[]), &Instance::default(), Step::Look, &mut rng()).unwrap();
+    let ran = run(&as_this_user(&look, &Instance::default().user(), &tree.root, &tree.bin).replacen("AS=''\n", "AS=false\n", 1));
+    assert!(ran.status != 0 && !ran.stdout.contains("AZ-SETTINGS-END"), "{} {}", ran.status, ran.stdout);
+    // Settings that are there and cannot be read (here a folder of that name) are a failure and not a site without settings.
+    fs::remove_file(tree.root.join("sites/pages.test/acme.txt")).unwrap();
+    fs::create_dir(tree.root.join("sites/pages.test/acme.txt")).unwrap();
+    assert_ne!(acme_step(&tree, &acme_plan(None, &[]), Step::Look, "").status, 0);
+}
+
+#[test]
+fn acme_off_takes_the_token_and_every_request_away_and_leaves_the_certificate() {
+    let tree = tree();
+    let site = tree.root.join("sites/pages.test");
+    for folder in ["state", "tls"] {
+        fs::create_dir_all(site.join(folder)).unwrap();
+    }
+    let gone = ["acme.txt", "acme-dns.txt", "acme-orderer", "state/acme-now", "state/acme-open", "state/acme-hold", "state/acme.txt"];
+    let kept = ["tls/bundle.pem", "tls/from", "state/other"];
+    for name in gone.iter().chain(&kept) {
+        fs::write(site.join(name), "x").unwrap();
+    }
+    fs::write(&tree.bin, "#!/bin/sh\necho 'certificate   serving, 5 days left'\n").unwrap();
+    let off = || run(&as_this_user(&off_script("pages.test", &Instance::default()).unwrap(), &Instance::default().user(), &tree.root, &tree.bin));
+    let ran = off();
+    assert_eq!((ran.status, ran.stdout.as_str()), (0, "AZ-ACME-WAS=yes\nAZ-ACME-CERT=serving, 5 days left\nAZ-SITE=pages.test\nAZ-STATE=changed\n"), "{}", ran.stderr);
+    assert_eq!(gone.iter().filter(|name| site.join(name).exists()).collect::<Vec<_>>(), Vec::<&&str>::new());
+    assert!(kept.iter().all(|name| site.join(name).exists()));
+    // A token that is there without the settings goes too.
+    fs::write(site.join("acme-dns.txt"), "x").unwrap();
+    assert!(off().stdout.starts_with("AZ-ACME-WAS=no\n") && !site.join("acme-dns.txt").exists());
+}
+
+#[test]
+fn a_certificate_that_a_person_sends_is_the_sites_own_and_ends_what_the_old_tries_found() {
+    let tree = tree();
+    let site = tree.root.join("sites/pages.test");
+    for folder in ["state", "tls"] {
+        fs::create_dir_all(site.join(folder)).unwrap();
+    }
+    let waiting = ["tls/from", "state/acme.txt", "state/acme-now", "state/acme-open"];
+    for name in waiting {
+        fs::write(site.join(name), "x").unwrap();
+    }
+    let script = scripts(&tree).into_iter().find(|(name, _)| *name == "cert").unwrap().1;
+    // The program of the test says `state serving` and never the short name of the certificate: one look is enough here.
+    let ran = run(&script.replace("$(seq 1 45)", "1"));
+    assert_eq!(ran.status, 0, "{}", ran.stderr);
+    assert!(site.join("tls/bundle.pem").exists() && waiting.iter().all(|name| !site.join(name).exists()));
+    assert!(!ran.stdout.contains("AZ-ACME=yes"));
+    // On a site that is kept by ACME: said, and a file that is its own issuer is refused before anything is written.
+    fs::write(site.join("acme.txt"), "x").unwrap();
+    assert!(run(&script.replace("$(seq 1 45)", "1")).stdout.contains("AZ-ACME=yes\n"));
+    fs::write(&tree.bin, "#!/bin/sh\necho AZ-CERT-SELF=yes\n").unwrap();
+    fs::write(site.join("tls/bundle.pem"), "the one before").unwrap();
+    let ran = run(&script);
+    assert!(ran.status == 48 && ran.stderr.contains("AZ-ERROR=on-acme"), "{} {}", ran.status, ran.stderr);
+    assert_eq!(fs::read_to_string(site.join("tls/bundle.pem")).unwrap(), "the one before");
 }
