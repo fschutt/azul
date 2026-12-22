@@ -1,6 +1,7 @@
-/* fix: engine | red: differs
+/* fix: engine | red: nothing
  * A signal wakes a process in epoll_wait, poll, sleep and sigsuspend whenever it comes: also in the moment between the last look and the wait. Two processes
- * play ping-pong with signals as the servers do that wake each other by a handler and a pipe to themselves; one lost signal stands still. */
+ * play ping-pong with signals as the servers do that wake each other by a handler and a pipe to themselves; one lost signal stands still.
+ * (No engine was red here: it is the proof that this was not the fault.) */
 #include <sys/epoll.h>
 #include "t.h"
 static int self[2]; static volatile sig_atomic_t came;

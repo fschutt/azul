@@ -5,7 +5,8 @@ The proofs of the libc patches from 0035 on. Each <test>.c is built with cc and 
 with sysroot/ and sysroot-eh/, WASIXCC_SYSROOT_PREFIX) and run by the engine, and both texts must be the same. A program that does not fork is also built
 with exceptions. "in memory too" in its first line: once more in /tmp of the guest, which is a memory file system. "with the network" there: with --net.
 --control: the sysroots of the line before; there each test must fail in the way its first line names ("red: differs": it runs and the text is another
-one; "red: compile": a call is not there), or it proves nothing. --expect: a folder with <test>.txt in place of a native run (--write-expected makes it
+one; "red: compile": a call is not there), or it proves nothing. "fix: engine" there: the engine before (--control-wasmer) with
+the new sysroots instead. --expect: a folder with <test>.txt in place of a native run (--write-expected makes it
 on Linux). Needs python3, cc, wasixcc on PATH and Linux. Every program runs in a new folder that holds itself as ./prog, stdin is a file, stdout a pipe."""
 import argparse, os, pathlib, re, shlex, shutil, signal, subprocess, sys
 
@@ -15,6 +16,7 @@ p.add_argument("--sysroots", required=True)
 p.add_argument("--wasmer", required=True)
 p.add_argument("--out", required=True)
 p.add_argument("--control")
+p.add_argument("--control-wasmer")
 p.add_argument("--wrap", default="")
 p.add_argument("--expect")
 p.add_argument("--write-expected", action="store_true")
@@ -63,7 +65,7 @@ def native(test):
     return text
 
 
-def guest(test, line, sysroots, exceptions, memory):
+def guest(test, line, sysroots, exceptions, memory, engine=None):
     """(built, text) of one build and run in the guest"""
     d = folder(test, line + ("-eh" if exceptions else "") + ("-memory" if memory else ""))
     env = dict(os.environ, WASIXCC_SYSROOT_PREFIX=str(pathlib.Path(sysroots).resolve()), WASIXCC_WASM_EXCEPTIONS="yes" if exceptions else "no")
@@ -73,15 +75,19 @@ def guest(test, line, sysroots, exceptions, memory):
     if c.returncode:
         return False, c.stdout + c.stderr
     w = folder(test, d.name, "work")
-    net = ["--net"] if "with the network" in (here / f"{test}.c").read_text().split("\n", 1)[0] else []
+    net = ["--net"] if "with the network" in line_of(test) else []
     shutil.copy(d / "prog.wasm", w / "prog")
     (w / "prog").chmod(0o755)
-    code, text, errors = run(wrap + [a.wasmer, "run", *net, "--volume", f"{w}:/work", "--cwd", "/tmp" if memory else "/work", str(d / "prog.wasm")], w)
+    code, text, errors = run(wrap + [engine or a.wasmer, "run", *net, "--volume", f"{w}:/work", "--cwd", "/tmp" if memory else "/work", str(d / "prog.wasm")], w)
     (d / "output.txt").write_text(text)
     (d / "errors.txt").write_text(errors)
     if code:
         text += f"the program ended with {code}: {errors.strip()[-300:]}\n"
     return True, text
+
+
+def line_of(test):
+    return (here / f"{test}.c").read_text().split("\n", 1)[0]
 
 
 def difference(want, got):
@@ -111,8 +117,9 @@ for test in a.tests or sorted(f.stem for f in here.glob("*.c")):
         else:
             bad += 1
             print(f"RED   {name}\n{difference(want, got) if built else got[-1500:]}", flush=True)
-    if a.control:
-        built, got = guest(test, "control", a.control, False, False)
+    of_engine = line_of(test).startswith("/* fix: engine")
+    if a.control_wasmer if of_engine else a.control:
+        built, got = guest(test, "control", a.sysroots, False, False, a.control_wasmer) if of_engine else guest(test, "control", a.control, False, False)
         seen = "differs" if built and got != want else "compile" if not built else "nothing"
         n = len([1 for w, g in zip(want.splitlines(), got.splitlines()) if w != g])
         if seen == red:
