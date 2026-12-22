@@ -188,7 +188,8 @@ makes a new key sealed to `current`, and sends with it.
   message from anyone who knows of it is under a new key the leaver has no copy of. A device learns
   of it from the service. While every member it knows is connected it asks only about once an hour,
   and when its person writes and the last answer is older than a minute: that one message can still
-  go out under the old key. An app that leaves closes its connections, and then the others ask. Messages written after that
+  go out under the old key. An app that leaves closes its connections, and then one of the others
+  asks and tells the rest (section 10). Messages written after that
   are unreadable to it, even if it kept every byte the Worker ever sent.
 - **Someone joins**: the next message is under a key that includes them; what was written before
   they joined stays unreadable to them. "A message is readable by the members at the time it was
@@ -272,6 +273,19 @@ rooms above the mesh cap passes through other members (`routes.rs`); they are me
 Outside a call an endpoint stays listed for up to two and a half hours after its last request, also
 when the app was closed. The whole list goes only to a member that signs its request; everybody
 else who knows the room's number reads the endpoints of the last five minutes.
+
+Among the connected devices of a room exactly one asks the Worker (`azlin-room-core`, `duty.rs`):
+the one with the lowest device id, those on battery last, the same rule on every device. Every 20
+seconds, and when something changed, each device tells the others over their connections how it asks,
+how old its last answers are, the count of member changes, names (hashes) of messages the Worker had
+for it, and in a call a hash of who is listed. None of it is believed: it can only make a device ask
+the Worker itself, and members, admissions, keys and messages are checked as ever. A member with a
+changed app can claim to ask and say nothing. That delays what only the Worker knows (a knock,
+somebody who left, a message of a member nobody can reach) until another device looks by itself: each
+one does every 55 minutes, in a call every 10 to 40, each at its own time, and tells the others.
+
+A device in a call that does not ask is listed for up to 45 minutes after its last request, also when
+its app crashed. "Leave" takes it off at once.
 
 The pseudonym (24 hex digits, `alias` in `POST /sync`) lets the members of an AzChat conversation
 know who is in its voice channel. It is made with the room's secret, so the Worker cannot tell

@@ -154,3 +154,37 @@ fn the_list_says_who_asked_a_moment_ago() {
     assert_eq!(recent_devices(&text), BTreeSet::from([String::from("d1")]));
     assert!(recent_devices("nonsense").is_empty());
 }
+
+/// Ada sits in a call with Ben, whose device id is lower and who says that he asks.
+#[test]
+fn in_a_call_with_somebody_who_asks_this_side_does_not() {
+    let mut s = state();
+    call(&mut s, "room-a");
+    let me = s.identity.as_ref().unwrap().device().to_string();
+    let mut room = chatroom::ChatRoom::sample("room-a", "", chatroom::RoomKind::Meeting, &me, &[(me.as_str(), "Ada"), ("0", "Ben")], &[], 0);
+    room.server = SERVER.to_string();
+    s.chats.insert(String::from("room-a"), room);
+    s.remotes.push(Remote::new(3, String::from("node-b")));
+    let ben = String::from("0");
+    s.watch.know("room-a", &[PeerRecord { device: Some(ben), ..peer("node-b", false) }]);
+    let job = jobs_at(&mut s, true, NOW).remove(0);
+    assert_eq!(body(&job)["wait"], 240, "nobody has said a word yet");
+    nothing_new(&mut s, &job, NOW + 1_000);
+    s.watch.duty.answered("room-a", &Read { sent_at: NOW, whole: true, rev: Some(1), here: "" }, NOW + 1_000);
+    let word = Word { room: String::from("room-a"), host: String::from("meet.test"), covers: 3, rev: 1, ..Word::default() };
+    s.watch.duty.heard("0", word.clone(), NOW + 1_000);
+    assert!(jobs_at(&mut s, true, NOW + 3_000).is_empty(), "Ben asks");
+    assert!(!duty_out(&mut s, NOW + 3_000).is_empty(), "and hears how this side stands");
+    // He hears of a knock: this side looks for itself.
+    s.watch.duty.heard("0", Word { rev: 2, ..word.clone() }, NOW + 4_000);
+    let look = jobs_at(&mut s, true, NOW + 4_000).remove(0);
+    assert_eq!((body(&look)["wait"].as_u64(), body(&look)["stay"].as_u64()), (Some(0), Some(2700)));
+    nothing_new(&mut s, &look, NOW + 5_000);
+    assert_eq!(body(&look)["wait"], 0, "a look is answered at once");
+    // His connection ends: this side asks.
+    s.remotes.clear();
+    assert_eq!(body(&jobs_at(&mut s, true, NOW + 6_000).remove(0))["wait"], 240);
+    // A word over a connection that does not carry the room is not heard.
+    on_words(&mut s, 77, vec![Word { rev: 9, ..word }]);
+    assert!(s.watch.duty.word("room-a", NOW).is_some_and(|w| w.rev == 1));
+}
