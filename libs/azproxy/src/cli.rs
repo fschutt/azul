@@ -1973,6 +1973,13 @@ fn apply_command(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32,
         }
         return Ok(exit::OK);
     }
+    // And the word on which sites a network has.
+    if bundle.starts_with(crate::netsite::HEADER) {
+        for line in crate::netsite::apply(&store, &bundle, env.now)? {
+            say(out, &format!("{line}\n"))?;
+        }
+        return Ok(exit::OK);
+    }
     let report = control::apply(&store, &bundle, env.now)?;
     print_report(&report, false, out)
 }
