@@ -747,6 +747,10 @@ class App:
             # The first DOM that has the target: a VirtualView's rows (AzMonitor's process
             # table) are a DOM of their own, which a click naming no `dom_id` never searches.
             for dom in self.dom_ids(window):
+                # A row that is not in view is scrolled to first, in a frame of its own: a list that builds its rows as it scrolls has
+                # the row under the pointer only after that frame.
+                if self.op("scroll_into_view", dom_id=dom, **target).get("status") != "error":
+                    self.frame(2)
                 answer = self.op("click", dom_id=dom, **target)
                 if isinstance(answer, dict) and answer.get("status") != "error":
                     break

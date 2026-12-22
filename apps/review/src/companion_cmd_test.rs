@@ -128,21 +128,21 @@ fn two_scroll_offsets_differ_by_more_than_a_tenth_of_a_pixel() {
 
 #[test]
 fn the_ops_arguments_are_the_command_they_stand_for() {
-    assert_eq!(parse_op(r#"{"op": "fit"}"#), Ok(ViewportOp::Fit));
-    assert_eq!(parse_op(r#"{"op": "reset"}"#), Ok(ViewportOp::Reset));
-    assert_eq!(parse_op(r#"{"op": "page_step"}"#), Ok(ViewportOp::PageStep(1)), "a key is a page forward unless it says more");
-    assert_eq!(parse_op(r#"{"op": "page_step", "steps": -2}"#), Ok(ViewportOp::PageStep(-2)));
-    assert_eq!(parse_op(r#"{"op": "page_step", "steps": 900}"#), Ok(ViewportOp::PageStep(8)), "held to the most a command may ask for");
-    let gesture = parse_op(r#"{"op": "gesture", "id": 7, "phase": "begin", "pan_y": 0.25, "zoom": 1.5, "focus": "center"}"#);
+    assert_eq!(parse_op(r#"{"command": "fit"}"#), Ok(ViewportOp::Fit));
+    assert_eq!(parse_op(r#"{"command": "reset"}"#), Ok(ViewportOp::Reset));
+    assert_eq!(parse_op(r#"{"command": "page_step"}"#), Ok(ViewportOp::PageStep(1)), "a key is a page forward unless it says more");
+    assert_eq!(parse_op(r#"{"command": "page_step", "steps": -2}"#), Ok(ViewportOp::PageStep(-2)));
+    assert_eq!(parse_op(r#"{"command": "page_step", "steps": 900}"#), Ok(ViewportOp::PageStep(8)), "held to the most a command may ask for");
+    let gesture = parse_op(r#"{"command": "gesture", "id": 7, "phase": "begin", "pan_y": 0.25, "zoom": 1.5, "focus": "center"}"#);
     assert_eq!(gesture, Ok(ViewportOp::Gesture { id: 7, phase: Phase::Begin, pan_x: 0.0, pan_y: 0.25, zoom: 1.5, focus: Focus::Center }));
-    let plain = parse_op(r#"{"op": "gesture"}"#);
+    let plain = parse_op(r#"{"command": "gesture"}"#);
     assert_eq!(plain, Ok(ViewportOp::Gesture { id: 1, phase: Phase::Update, pan_x: 0.0, pan_y: 0.0, zoom: 1.0, focus: Focus::Pen }));
 }
 
 #[test]
 fn an_op_that_is_none_of_the_four_or_no_json_is_a_sentence_for_the_script() {
     assert!(parse_op("{").unwrap_err().contains("no JSON"));
-    assert!(parse_op(r#"{"op": "teleport"}"#).unwrap_err().contains("one of gesture, fit, page_step, reset"));
+    assert!(parse_op(r#"{"command": "teleport"}"#).unwrap_err().contains("one of gesture, fit, page_step, reset"));
     assert!(parse_op("{}").is_err());
 }
 
@@ -230,4 +230,51 @@ fn what_the_tree_marks_is_the_phones_colour() {
     assert_eq!(file_state_of(Some(State::Failed)), FileState::None);
     assert_eq!(file_state_of(Some(State::Draft)), FileState::None);
     assert_eq!(file_state_of(None), FileState::None);
+}
+
+/// The phone's pad has a picture behind it: of the page in view, another one when something was drawn on it, and none of the page before.
+#[test]
+fn the_phone_gets_the_picture_of_the_page_and_a_new_one_when_there_is_ink_on_it() {
+    use azul_review_link::{
+        access::TrustRecord,
+        client::{ClientConfig, PhoneClient},
+        mock::{Knobs, MockNet},
+        pairing::SeededEntropy,
+        phone::PhoneApi,
+        store::{MemoryStore, SavedMac, Stored as PhoneStored},
+    };
+    let net = MockNet::with_knobs(Knobs { latency_ms: 2, discovery: true, ..Knobs::default() });
+    let mut stored = crate::companion_store::Stored::default();
+    stored.enabled = true;
+    stored.phones = vec![TrustRecord::phone(&MockNet::key("phone"), "Test phone")];
+    let mut s = app_with_file();
+    let mut g = crate::companion_plug::Glue::new(PathBuf::from("/nowhere/review.json"));
+    g.apply_loaded(crate::companion_io::Loaded { text: Some(stored.to_json()), problem: None });
+    g.bind_link(Box::new(net.endpoint("mac")), Box::new(SeededEntropy(7)));
+    let saved = PhoneStored { secret_key: None, mac: Some(SavedMac { mac_id: MockNet::key("mac"), name: "Mac".to_string(), tickets: Vec::new() }) };
+    let mut phone = PhoneClient::new(net.endpoint("phone"), ClientConfig { phone_name: "phone".to_string(), app_version: "0.1.0".to_string() }, Box::new(MemoryStore::with(saved)));
+    let mut now = 0;
+    let mut run = |g: &mut crate::companion_plug::Glue, phone: &mut PhoneClient<_>, ms: u64| {
+        for _ in 0..ms {
+            now += 1;
+            g.poll_at(now);
+            phone.poll(now);
+        }
+    };
+    run(&mut g, &mut phone, 300);
+    let first = publish_picture(&mut g, &s, false);
+    assert_ne!(first, 0);
+    assert_eq!(publish_picture(&mut g, &s, false), first, "nothing changed: the same picture");
+    let mut state = pen_state_of(&s, Some(&strip()), None);
+    state.thumb_id = first;
+    g.host_mut().expect("it listens").publish_pen(state);
+    run(&mut g, &mut phone, 300);
+    assert!(phone.view().thumb_is_current(), "the phone has the picture that the pen state names");
+    // ink on the page: another picture, when its time has come
+    let point = |x: f32| crate::model::InkPoint { x, y: 60.0, pressure: 0.5, tilt_x: 0.0, tilt_y: 0.0, t_ms: 0 };
+    s.keep(crate::model::Stroke { page: 0, semantic: crate::model::Semantic::Issue, points: vec![point(100.0), point(300.0)], id: 1, epoch: 0, started_unix_ms: 0 });
+    let soon = publish_picture(&mut g, &s, false);
+    assert!(soon == 0 || soon != first, "never the picture of the page as it was");
+    std::thread::sleep(Duration::from_millis(crate::companion_thumb::EVERY_MS + 20));
+    assert!(publish_picture(&mut g, &s, false) > first);
 }
