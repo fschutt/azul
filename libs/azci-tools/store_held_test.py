@@ -65,7 +65,7 @@ class StoreHeldTest(unittest.TestCase):
         self.assertEqual(lists[0].name, "tools-list-2026121901")
         for file in lists[1:]:
             text = file.read_text()
-            gone = {"go 1.25.8", "wasix-bash 1.0.25", "rustc 1.98.1", "cargo 0.99.0"}  # withdrawn after the list that still names them
+            gone = {"go 1.25.8", "wasix-bash 1.0.25"}  # withdrawn after the list that still names them
             left = [p for p in mod.untraced(text, first, held, mod.withdrawn_digests(), mod.declared_variables()) if not any(p.startswith(g) for g in gone)]
             self.assertEqual(left, [], file.name)
 

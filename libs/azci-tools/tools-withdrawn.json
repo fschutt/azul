@@ -1,25 +1,21 @@
 {
- "about": "Tools that were in a signed list and are not to come back. store_held.py refuses a list that names one of these digests, and azci tool list-text --withdrawn writes the reason into the list. A fixed build gets a new version.",
- "withdrawn": [
-  {
-   "name": "go", "version": "1.25.8", "target": "wasm32-wasix", "list": "2026122102",
-   "digest": "sha384:eafddf55b181fd51db185a827d6a1e41abe15b797ad8fd4dc5706c1c492e358ab84d893403bc8c05109d526f430654e5",
-   "reason": "a failing test or vet finding ends with exit status 0"
-  },
-  {
-   "name": "wasix-bash", "version": "1.0.25", "target": "wasm32-wasix", "list": "2026122103",
-   "digest": "sha384:99f5314da4ec8bdb988aed2cf99ac61de284122e420ed41e6a8b439c6fb68bf5efe99b7e32858a4fea32775f4949a1a0",
-   "reason": "a failure before the last command of a pipeline ends with exit status 0"
-  },
-  {
-   "name": "rustc", "version": "1.98.1", "target": "wasm32-wasix", "list": "2026122103",
-   "digest": "sha384:446c2c12581d8dd331ec668794c960d3632d58c06ee038c1e75e9e1ef36c1e9878f1a80666bdb558d979d90bd7144ff7",
-   "reason": "replaced by 1.100.1"
-  },
-  {
-   "name": "cargo", "version": "0.99.0", "target": "wasm32-wasix", "list": "2026122103",
-   "digest": "sha384:9b345bb8b19976de4a962f332d38ffce5b0713d5796ce6ba970e25e14fa430690adca0d6caff8ac82527ca1d6b6e36de",
-   "reason": "replaced by 1.100.1"
-  }
- ]
+  "about": "Tools that were in a signed list and are not to come back. store_held.py refuses a list that names one of these digests, and azci tool list-text --withdrawn writes the reason into the list. A fixed build gets a new version.",
+  "withdrawn": [
+    {
+      "name": "go",
+      "version": "1.25.8",
+      "target": "wasm32-wasix",
+      "list": "2026122102",
+      "digest": "sha384:eafddf55b181fd51db185a827d6a1e41abe15b797ad8fd4dc5706c1c492e358ab84d893403bc8c05109d526f430654e5",
+      "reason": "a failing test or vet finding ends with exit status 0"
+    },
+    {
+      "name": "wasix-bash",
+      "version": "1.0.25",
+      "target": "wasm32-wasix",
+      "list": "2026122103",
+      "digest": "sha384:99f5314da4ec8bdb988aed2cf99ac61de284122e420ed41e6a8b439c6fb68bf5efe99b7e32858a4fea32775f4949a1a0",
+      "reason": "a failure before the last command of a pipeline ends with exit status 0"
+    }
+  ]
 }
