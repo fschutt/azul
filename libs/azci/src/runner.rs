@@ -656,6 +656,7 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
         let tagged = host_panic::Watch::new()?;
         tagged.give(&mut command);
         watch = Some(tagged.clone());
+        crate::system::ends_with_us(&mut command);
         // Without secrets and without a trace the output goes to the log as it is; the error output always goes through a relay,
         // which looks for the host panic of this run. The trace of a step can be gigabytes: its relay stops at a cap.
         let plain = hidden.is_empty() && !of_a_workflow && !spec.trace;
