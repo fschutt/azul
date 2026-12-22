@@ -4,8 +4,8 @@
 // a path that is no file. `false` lets the server send the file or run the script by itself.
 //
 // $azSite: deny, preview (patterns of sdt.toml), access ([folder, regular expression or null, deny|allow|noscripts], in the order of
-// the .htaccess files), forbid ([folder, regular expression, whether it is for every path
-// that it does not fit]), scripts (the only scripts to run; empty: all), pages, fronts.
+// the .htaccess files), forbid ([folder, regular expression, whether it is for every path that it does not fit, whether it is for the whole
+// path and not for the one inside the folder]), scripts (the only scripts to run; empty: all), pages, fronts.
 
 $azSay = static function (int $code): bool {
     http_response_code($code);
@@ -128,10 +128,16 @@ $azMay = static function (string $path, bool $isFile) use ($azSite, $azMatches, 
     }
     return !$azIsScript($path) || ($runs && ($azSite['scripts'] === [] || in_array($path, $azSite['scripts'], true)));
 };
-$azDenied = !$azMay($azFile ?? $azClean, $azFile !== null);
-foreach ($azSite['forbid'] as [$azDir, $azName, $azWhat]) {
-    $azDenied = $azDenied || (strncmp($azClean, $azDir, strlen($azDir)) === 0 && $azRegex($azName, substr($azClean, strlen($azDir)), !$azWhat) !== $azWhat);
-}
+$azForbids = static function (string $path) use ($azSite, $azRegex): bool {
+    foreach ($azSite['forbid'] as [$dir, $regex, $except, $whole]) {
+        if (strncmp($path, $dir, strlen($dir)) === 0 && $azRegex($regex, $whole ? $path : substr($path, strlen($dir)), !$except) !== $except) {
+            return true;
+        }
+    }
+    return false;
+};
+// Apache asks its rules again for the file that answers: the index.php of a folder is closed when its own address is.
+$azDenied = !$azMay($azFile ?? $azClean, $azFile !== null) || $azForbids($azClean) || ($azFile !== null && $azForbids($azFile));
 // `/install.php/x`: the proxy did not see the page for the holder of a preview link in it.
 if ($azFile !== null && $azMatches($azSite['preview'], $azFile) && !$azMatches($azSite['preview'], $azClean)) {
     $azDenied = true;
@@ -141,13 +147,9 @@ if ($azDenied) {
 }
 
 $azScript = $azSite['pages'][$azClean] ?? $azSite['pages'][rtrim($azClean, '/')] ?? null;
-if ($azScript !== null && !$azMay($azScript, true)) {
-    // A page with another address: Apache asks the rules again for the script.
-    return $azSay(403);
-}
 if ($azScript === null && $azIsScript($azFile)) {
     if (str_ends_with($azFile, '.php') && $azRest === '' && $azClean === $azPath) {
-        unset($azSay, $azTarget, $azPath, $azParts, $azPart, $azClean, $azMatches, $azRegex, $azRoot, $azFile, $azRest, $azAt, $azIndex, $azIsScript, $azFolder, $azMay, $azDenied, $azDir, $azName, $azWhat, $azScript, $azSite);
+        unset($azSay, $azTarget, $azPath, $azParts, $azPart, $azClean, $azMatches, $azRegex, $azRoot, $azFile, $azRest, $azAt, $azIndex, $azIsScript, $azFolder, $azMay, $azForbids, $azDenied, $azDir, $azName, $azWhat, $azScript, $azSite);
         return false;
     }
     $azScript = $azFile;
@@ -163,12 +165,16 @@ if ($azScript === null && $azIsScript($azFile)) {
         }
     }
 }
+if ($azScript !== null && $azScript !== $azFile && (!$azMay($azScript, true) || $azForbids($azScript))) {
+    // A page with another address, and the script that answers what is no file: the rules are asked for the script too.
+    return $azSay(403);
+}
 if ($azScript === null) {
     if ($azFile === null) {
         // Neither a file nor a page: without this the server runs the index.php of a folder above.
         return $azSay($azFolder ? 403 : 404);
     }
-    unset($azSay, $azTarget, $azPath, $azParts, $azPart, $azClean, $azMatches, $azRegex, $azRoot, $azFile, $azRest, $azAt, $azIndex, $azIsScript, $azFolder, $azMay, $azDenied, $azDir, $azName, $azWhat, $azScript, $azSite);
+    unset($azSay, $azTarget, $azPath, $azParts, $azPart, $azClean, $azMatches, $azRegex, $azRoot, $azFile, $azRest, $azAt, $azIndex, $azIsScript, $azFolder, $azMay, $azForbids, $azDenied, $azDir, $azName, $azWhat, $azScript, $azSite);
     return false;
 }
 $_SERVER['SCRIPT_NAME'] = $azScript;
@@ -180,6 +186,6 @@ if ($azRest !== '') {
     $_SERVER['PATH_INFO'] = $azRest;
 }
 chdir(dirname($_SERVER['SCRIPT_FILENAME']));
-unset($azSay, $azTarget, $azPath, $azParts, $azPart, $azClean, $azMatches, $azRegex, $azRoot, $azFile, $azRest, $azAt, $azIndex, $azIsScript, $azFolder, $azMay, $azDenied, $azDir, $azName, $azWhat, $azScript, $azSite);
+unset($azSay, $azTarget, $azPath, $azParts, $azPart, $azClean, $azMatches, $azRegex, $azRoot, $azFile, $azRest, $azAt, $azIndex, $azIsScript, $azFolder, $azMay, $azForbids, $azDenied, $azDir, $azName, $azWhat, $azScript, $azSite);
 require $_SERVER['SCRIPT_FILENAME'];
 return true;

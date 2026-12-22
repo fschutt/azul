@@ -50,13 +50,24 @@ pub struct Rules {
     pub ini: Vec<(String, String)>,
     /// Who may read or run what, folder by folder.
     pub access: Vec<Access>,
-    /// `RewriteRule ... [F]`: a folder, the regular expression for the path inside it, and whether the rule is for every path that it does
-    /// not fit (`!^index\.php$`).
-    pub forbid: Vec<(String, String, bool)>,
+    /// `RewriteRule ... [F]`.
+    pub forbid: Vec<Forbid>,
     /// Texts of the stock `.htaccess` of the framework that its row covers, whole (`frameworks.rs`).
     pub known: Vec<&'static str>,
     pub dropped: Vec<Note>,
     pub refused: Vec<Note>,
+}
+
+/// A rule that only forbids.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Forbid {
+    /// The folder of the `.htaccess`: the rule is for the paths in it.
+    pub dir: String,
+    pub regex: String,
+    /// The rule is for every path that the expression does not fit (`!^index\.php$`).
+    pub except: bool,
+    /// The expression is for the whole path (`%{REQUEST_URI}`, `/private/a.txt`) and not for the one inside the folder.
+    pub whole: bool,
 }
 
 /// What a row of [`Access`] does.
@@ -330,6 +341,19 @@ fn redirect_status(flags: &[String]) -> Option<u16> {
 /// proxy itself.
 static HIDDEN_FILES: [&str; 5] = ["/\\.|^\\.(?!well-known/)", "(^|/)\\.(?!well-known)", "(^|/)\\.(?!well-known/)", "(^|/)\\.", "(^\\.|/\\.)"];
 
+/// Whether an ending is one that PHP runs.
+fn is_php_ending(ending: &str) -> bool {
+    ["php", "phtml", "pht", "php3", "php4", "php5", "php6", "php7", "php8"].contains(&ending.trim_start_matches('.').to_ascii_lowercase().as_str())
+}
+
+impl Forbid {
+    /// `!` in front of a pattern is no part of the regular expression: the rule is for all other paths.
+    fn of(dir: &str, pattern: &str, any_case: bool, whole: bool) -> Forbid {
+        let (regex, except) = pattern.strip_prefix('!').map_or((pattern, false), |regex| (regex, true));
+        Forbid { dir: dir.to_string(), regex: if any_case { format!("(?i){regex}") } else { regex.to_string() }, except, whole }
+    }
+}
+
 /// Whether a target or a pattern is about files that are compressed beside the original (`$1\.css\.gz`).
 fn is_compressed(text: &str) -> bool {
     let plain = text.replace('\\', "");
@@ -393,7 +417,7 @@ impl Rules {
             (Some(regex), Effect::Deny) => !self.is_known(regex) && is_for(regex),
         };
         !self.access.iter().any(|row| row.dir.starts_with(dir) || (dir.starts_with(&row.dir) && from_above(row)))
-            && !self.forbid.iter().any(|(from, regex, except)| from.starts_with(dir) || (dir.starts_with(from.as_str()) && (*except || !HIDDEN_FILES.contains(&regex.as_str()))))
+            && !self.forbid.iter().any(|rule| rule.dir.starts_with(dir) || (dir.starts_with(rule.dir.as_str()) && (rule.except || !HIDDEN_FILES.contains(&rule.regex.as_str()))))
     }
 
     fn add_cache(&mut self, pattern: String, seconds: u64) {
@@ -426,10 +450,6 @@ impl Rules {
                 "<ifmodule" if args.first().is_some_and(|word| ["!mod_rewrite", "!mod_headers", "!mod_alias", "!mod_expires"].iter().any(|module| word.to_ascii_lowercase().starts_with(module))) => {
                     stack.push(Container::Off);
                 }
-                "<ifmodule" if args.first().is_some_and(|word| word.to_ascii_lowercase().trim_end_matches('>') == "litespeed") => {
-                    self.drop(&place, "<IfModule LiteSpeed>: settings for the cache of another server");
-                    stack.push(Container::Off);
-                }
                 "<ifmodule" | "<ifdefine" | "<ifversion" => stack.push(Container::IfModule),
                 "</ifmodule>" | "</ifdefine>" | "</ifversion>" | "</files>" | "</filesmatch>" => {
                     if let Some(Container::Files { scope, .. }) = stack.pop() {
@@ -452,12 +472,22 @@ impl Rules {
                     _ => self.refuse(&place, "Order is not translated: write allow,deny or deny,allow"),
                 },
                 "addtype" | "addhandler" if args.first().is_some_and(|word| word.to_ascii_lowercase().contains("php")) => {
-                    if args.iter().skip(1).any(|ending| !["php", "phtml", "pht", "php3", "php4", "php5", "php6", "php7", "php8"].contains(&ending.trim_start_matches('.').to_ascii_lowercase().as_str())) {
+                    if args.iter().skip(1).any(|ending| !is_php_ending(ending)) {
                         self.refuse(&place, format!("{first}: files that do not end in .php are run as PHP there, and their source would be sent here. Give them the ending .php"));
                     }
                 }
+                // `<Files blog>` and a script without an ending: it has no place in the build where it would run.
+                "forcetype" if args.first().is_some_and(|word| word.to_ascii_lowercase().contains("php")) => {
+                    if !matches!(&files, Some(Some(patterns)) if patterns.iter().all(|pattern| pattern.rsplit('.').next().is_some_and(is_php_ending))) {
+                        self.refuse(&place, format!("{first}: files that do not end in .php are run as PHP there, and their source would be sent here. Give them the ending .php"));
+                    }
+                }
+                // `AddType text/plain .php` in a folder of uploads: no script there is run.
+                "addtype" if args.first().is_some_and(|word| word.eq_ignore_ascii_case("text/plain")) && args.iter().skip(1).any(|ending| is_php_ending(ending)) => scope.no_scripts = true,
+                "cachelookup" | "cachekeymodify" | "cachedisable" | "cacheenable" => self.drop(&place, format!("{first}: a setting for the cache of another server")),
+                "limitrequestbody" => self.drop(&place, format!("{first}: the proxy has a limit of its own for what a visitor sends")),
                 "rewriteengine" | "options" | "expiresactive" | "satisfy" | "fileetag" | "addtype" | "adddefaultcharset" | "addcharset" | "defaultlanguage"
-                | "serversignature" | "addoutputfilterbytype" | "setoutputfilter" | "browsermatch" | "setenvifnocase" | "setenvif" | "addencoding" | "indexignore" | "forcetype" | "limitrequestbody" | "cachelookup" => {
+                | "serversignature" | "addoutputfilterbytype" | "setoutputfilter" | "browsermatch" | "setenvifnocase" | "setenvif" | "addencoding" | "indexignore" | "forcetype" => {
                     if !matches!(name.as_str(), "rewriteengine" | "expiresactive") {
                         self.drop(&place, format!("{first}: the proxy sets the types, the compression and the listing itself"));
                     }
@@ -627,21 +657,19 @@ impl Rules {
         }
         let forbids = flags.iter().any(|flag| ["F", "FORBIDDEN", "R=403", "R=404"].contains(&flag.as_str()));
         if forbids && conds.is_empty() && pattern.len() <= MAX_REGEX_BYTES {
-            let any_case = flags.iter().any(|flag| flag == "NC" || flag == "NOCASE");
-            // `!` in front is no part of the regular expression: the rule is for all other paths.
-            let (regex, except) = pattern.strip_prefix('!').map_or((pattern.as_str(), false), |regex| (regex, true));
-            self.forbid.push((dir.to_string(), if any_case { format!("(?i){regex}") } else { regex.to_string() }, except));
+            self.forbid.push(Forbid::of(dir, pattern, flags.iter().any(|flag| flag == "NC" || flag == "NOCASE"), false));
             if let Some(path) = fixed_path(pattern) {
                 self.deny.push(format!("{dir}{path}"));
             }
             return;
         }
-        // `RewriteCond %{REQUEST_URI} \.php$` and `RewriteRule .* - [F]`: the condition says it for the end of the path.
+        // `RewriteCond %{REQUEST_URI} ^/private/` and `RewriteRule .* - [F]`: the condition says it, and for the whole path.
         if let (true, [cond], true) = (forbids, conds, matches_all(pattern)) {
             if let [tested, regex, rest @ ..] = &cond[..] {
-                let open = regex.starts_with('!') || regex.starts_with('^') || regex.contains("|^") || regex.contains("(^");
-                if tested == "%{REQUEST_URI}" && !open && regex.len() <= MAX_REGEX_BYTES && rest.iter().all(|flag| flag.eq_ignore_ascii_case("[NC]")) {
-                    self.forbid.push((dir.to_string(), if rest.is_empty() { regex.clone() } else { format!("(?i){regex}") }, false));
+                // `=text` and `<text` compare, and `-f` asks about a file.
+                let is_regex = !regex.trim_start_matches('!').starts_with(['=', '<', '>', '-']);
+                if tested == "%{REQUEST_URI}" && is_regex && regex.len() <= MAX_REGEX_BYTES && rest.iter().all(|flag| flag.eq_ignore_ascii_case("[NC]")) {
+                    self.forbid.push(Forbid::of(dir, regex, !rest.is_empty(), true));
                     return;
                 }
             }

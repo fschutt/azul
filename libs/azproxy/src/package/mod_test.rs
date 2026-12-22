@@ -315,6 +315,44 @@ fn a_key_with_a_form_of_its_own_is_one_in_a_package_too() {
     assert!(refused(&[index, ("shop/vendor/pay.php", &password)]), "a folder that only has the name");
 }
 
+/// A sample in the documents of a library is shown, and the key of an account that takes money is refused there too.
+#[test]
+fn a_test_key_in_a_package_is_listed() {
+    let key = |start: &str| format!("Stripe::setApiKey(\"{start}{}\");\n", "q7Lm2Zr9Tb4Wk8Hd3Np6Xy1V");
+    let codes = |readme: &str| {
+        let repo = fixture("pkg-stripe", &[("index.php", "<?php\n"), ("vendor/autoload.php", "<?php\n"), ("vendor/stripe/stripe-php/README.md", readme)]);
+        prepare(&Request { history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap().refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>()
+    };
+    assert_eq!(codes(&key(&["sk_", "test_"].concat())), Vec::<&str>::new());
+    assert_eq!(codes(&key(&["sk_", "live_"].concat())), ["pkg-secret"]);
+}
+
+#[test]
+fn backups_of_usual_tools_stay_here_and_other_archives_are_named() {
+    let left = ["administrator/components/com_akeeba/backup/site-1.jpa", "files/shop.mysql.gz", "up/backwpup-1a2b-backups/2026.tar.gz", "20261201_shop_archive.zip"];
+    let mut files = vec![("index.php", "<?php\n"), ("db_shop.tar.gz", "x"), ("css/a.css.gz", "x")];
+    files.extend(left.iter().map(|path| (*path, "x")));
+    let repo = fixture("pkg-backups", &files);
+    let outcome = prepare(&Request { history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    assert!(left.iter().all(|path| !outcome.build_dir.join("app").join(path).exists()) && outcome.build_dir.join("app/css/a.css.gz").is_file());
+    assert!(outcome.warnings.iter().any(|line| line.starts_with("1 archives are in the build") && line.ends_with(": db_shop.tar.gz")), "{:?}", outcome.warnings);
+}
+
+/// Where only one folder of the app is served, no run names a folder for the proxy: a person may.
+#[test]
+fn a_person_names_a_folder_that_the_proxy_may_send() {
+    let repo = fixture("pkg-named-folder", &[("artisan", "x"), ("composer.json", r#"{"require": {"laravel/framework": "11.*"}}"#), ("vendor/autoload.php", "<?php\n"), ("bootstrap/app.php", "<?php\nreturn $app;\n"), ("public/index.php", "<?php\n"), ("public/build/a.css", "x"), ("public/up/a.php", "<?php\n")]);
+    let run = || prepare(&Request { history: false, ..request(repo.path(), None, &[], SqlMode::Text) }).unwrap();
+    let settings = run().out_dir.join("azproxy.json");
+    let text = fs::read_to_string(&settings).unwrap();
+    for (prefix, codes) in [("/build/", vec![]), ("/up/", vec!["pkg-old-settings"])] {
+        let mut own: serde_json::Value = serde_json::from_str(&text).unwrap();
+        own["routes"]["static"] = serde_json::json!([{ "prefix": prefix, "from": "tree" }]);
+        fs::write(&settings, own.to_string()).unwrap();
+        assert_eq!(run().refusals.iter().map(|refusal| refusal.code).collect::<Vec<_>>(), codes, "{prefix}");
+    }
+}
+
 #[test]
 fn the_rules_of_the_overlay_count() {
     let repo = fixture("pkg-overlay-rules", &[("index.php", "<?php"), ("up/a.txt", "x"), ("up/.htaccess", "Require all granted\n")]);

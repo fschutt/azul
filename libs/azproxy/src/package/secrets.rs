@@ -13,11 +13,14 @@
 //! - private keys (keyfind): OpenSSH, PEM, PKCS#8, PuTTY, PGP, also inside a JSON string; `id_rsa`-style names, `.ppk` and keystores;
 //! - tokens by their known prefixes: Stripe, AWS, GitHub, GitLab, Slack, Google, SendGrid, Anthropic, OpenAI;
 //! - assignments of a literal to a name that says password, secret, token or key (`.env`, PHP arrays, `$cfg['x']['password']` and `define`,
-//!   JSON, YAML, URLs), in English and German; a value with `$`, `(` or `|` in it is one too where it cannot be code;
-//! - `mysql://user:password@host`, `IDENTIFIED BY '...'` and a literal password in `new PDO(...)`, `mysqli_connect(...)`, over several lines too;
+//!   JSON, YAML, XML, URLs), in English and German, also as a part of the name (`$dbpass`, `secretKey`);
+//! - `mysql://user:password@host`, `redis://:password@host`, `IDENTIFIED BY '...'`, and a literal password in a call that signs in somewhere
+//!   (`new PDO(...)`, `ftp_login(...)`), over several lines too;
 //! - `.env` files (not `.env.example`).
 //!
-//! Placeholders (`secret`, `changeme`, `your_key_here`, `env('X')`, `${X}`, `xxxx`, `password2`) are not findings.
+//! Placeholders (`secret`, `changeme`, `your_key_here`, `env('X')`, `${X}`, `xxxx`, `password2`) are not findings. A `$` stands for a variable
+//! only where there are some: in PHP and in JavaScript. A word without quotes is a name in the code of a program, and a password in a text, in
+//! a comment and in a file of settings (`places`).
 //!
 //! The history is scanned by blob, not by diff: one `git log --raw` (tree ids only, no file contents) lists every blob that a
 //! commit of any branch or tag added, with the commit and the path; each distinct blob is then read once through
@@ -26,11 +29,14 @@
 //! [`Values`] (never printed, never in a [`Finding`]) for the replace file of the history rewrite (`cleanup`). That scan is
 //! the module `history`.
 
-use std::io::Read;
+use std::{collections::HashSet, io::Read};
 
 use azlin_keyfind as keyfind;
 
-use super::phpscan;
+use super::{
+    phpscan,
+    places::{Lang, Place, Places},
+};
 
 /// Whether a finding is refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,16 +255,24 @@ pub fn scan_file(path: &str, bytes: &[u8], limits: ScanLimits) -> Vec<Finding> {
 pub fn scan_large(path: &str, mut file: impl Read, part: usize, limits: ScanLimits) -> std::io::Result<Vec<Finding>> {
     let mut out: Vec<Finding> = scan_name(path).into_iter().collect();
     let (mut held, mut lines) = (Vec::new(), 0usize);
+    let mut wide: Option<Option<bool>> = None;
     loop {
         let before = held.len();
         let read = file.by_ref().take(part as u64).read_to_end(&mut held)?;
-        // A line that goes on: its start stays for the next part, unless it is as long as a part itself.
-        let end = if read == 0 || held.len() > 4 * part { held.len() } else { held[before..].iter().rposition(|&byte| byte == b'\n').map_or(0, |at| before + at + 1) };
-        for mut finding in scan_bytes(path, &held[..end], limits, None).into_iter().filter(|finding| finding.line > 0) {
+        let wide = *wide.get_or_insert_with(|| is_utf_16(&held));
+        // A line that goes on: its start stays for the next part, unless it is as long as a part itself. In UTF-16 a line ends with two bytes.
+        let line_end = |at: usize| if wide == Some(true) { at + 2 } else { at + 1 };
+        let mut end = if read == 0 || held.len() > 4 * part { held.len() } else { held[before..].iter().rposition(|&byte| byte == b'\n').map_or(0, |at| line_end(before + at).min(held.len())) };
+        if wide.is_some() && read > 0 {
+            end -= end % 2;
+        }
+        let decoded = wide.map(|little| from_utf_16(&held[..end], little));
+        let text = decoded.as_deref().unwrap_or(&held[..end]);
+        for mut finding in scan_bytes(path, text, limits, None).into_iter().filter(|finding| finding.line > 0) {
             finding.line += lines;
             out.push(finding);
         }
-        lines += held[..end].iter().filter(|&&byte| byte == b'\n').count();
+        lines += text.iter().filter(|&&byte| byte == b'\n').count();
         held.drain(..end);
         if read == 0 || out.iter().filter(|finding| finding.class == Class::Live).count() > limits.capped().max_findings {
             return Ok(out);
@@ -270,17 +284,21 @@ pub fn scan_large(path: &str, mut file: impl Read, part: usize, limits: ScanLimi
 pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut values: Option<&mut Values>) -> Vec<Finding> {
     let limits = limits.capped();
     let mut out: Vec<Finding> = scan_name(path).into_iter().collect();
-    let wide = from_utf_16(bytes);
+    let wide = is_utf_16(bytes).map(|little| from_utf_16(bytes, little));
     let bytes = wide.as_deref().unwrap_or(bytes);
     let binary = bytes[..bytes.len().min(8000)].contains(&0);
-    let browser = is_browser_file(path);
-    let program = super::detect::is_php_path(path) || browser || [".test", ".css", ".scss", ".less"].iter().any(|end| path.to_ascii_lowercase().ends_with(end));
+    let lang = Lang::of(path);
+    let browser = matches!(lang, Lang::Script | Lang::Page);
+    let program = lang != Lang::Plain;
     let settings = names_settings(path);
+    let mut places = Places::new(bytes, lang);
     let (mut live, mut others) = (0usize, 0usize);
     // The whole file once more for the keys: keyfind reads the lines after a marker and says whether the key is encrypted.
     let keys = keyfind::scan(bytes, &keyfind::Limits { max_bytes: bytes.len().max(1), max_hits: limits.max_findings });
     // The places of passwords in calls over several lines; one in one line is found with the line.
-    let calls = if super::detect::is_php_path(path) && !binary { connect_arguments(bytes) } else { Vec::new() };
+    let mut calls = if lang == Lang::Php && !binary { connect_arguments(bytes) } else { Vec::new() };
+    calls.sort_unstable();
+    let mut next_call = 0;
     let mut offset = 0usize;
     let translates = is_translation(path);
     let encrypted = |line: usize| keys.hits.iter().any(|hit| hit.line as usize == line && hit.encrypted == Some(true));
@@ -295,20 +313,46 @@ pub(crate) fn scan_bytes(path: &str, bytes: &[u8], limits: ScanLimits, mut value
         let line_start = offset;
         offset += line.len() + 1;
         let line = line.strip_suffix(b"\r").unwrap_or(line);
-        for (kind, class, span) in pieces(line, limits.max_line_bytes, browser, binary).into_iter().chain(calls.iter().filter(|(start, _)| (line_start..offset).contains(start)).map(|&(start, end)| ("db-password", Class::Live, (end <= line_start + line.len()).then(|| (start - line_start, end - line_start))))) {
+        let whole = (line_start, line_start + line.len());
+        let first_call = next_call;
+        next_call += calls[first_call..].iter().take_while(|(start, _)| *start < offset).count();
+        let of_calls = calls[first_call..next_call].iter().map(|&(start, end)| ("db-password", Class::Live, (end <= whole.1).then(|| (start - line_start, end - line_start))));
+        for (kind, class, span) in pieces(line, limits.max_line_bytes, lang, binary).into_iter().chain(of_calls) {
             let text = span.map_or(&b""[..], |(start, end)| &line[start..end]);
             // A program for the browser that a tool made has long lines, and `settings.min.js` is the page of the settings.
-            let made = browser && line.len() > 1000;
+            let made = browser && line.len() > LONG_LINE;
             let code = program && (!settings || made);
-            if program && BY_NAME.contains(&kind) && span.is_some_and(|(start, _)| is_no_text(line, start, text)) {
-                continue;
+            let by_name = BY_NAME.contains(&kind);
+            let mut class = class;
+            if let (true, true, Some((start, end))) = (program, by_name, span) {
+                let quoted = start > 0 && matches!(line[start - 1], b'\'' | b'"' | b'`');
+                if quoted && !places.opens(whole, line_start + start - 1) {
+                    continue;
+                }
+                let is_number = text.iter().all(u8::is_ascii_digit);
+                let place = if quoted { Place::Text } else { places.at(whole, line_start + start) };
+                match place {
+                    // A name, a call. In a long line of a tool the place is not known for sure.
+                    Place::Code if !is_number && !made => continue,
+                    Place::Code if made || !settings => class = Class::Listed,
+                    Place::Text | Place::Prose if !quoted && is_in_sentence(line, end, text) => class = Class::Listed,
+                    _ => {}
+                }
             }
-            if program && kind == "private-key" && !has_key_after_mark(bytes, line_start) {
+            if program && kind == "private-key" && !has_key_after_mark(bytes, whole) {
                 continue;
             }
             // In a file of settings only a type is no password.
-            let a_type = program && BY_NAME.contains(&kind) && TYPE_WORDS.contains(&String::from_utf8_lossy(text).as_ref());
-            let is_word = class == Class::Live && span.is_some() && (((a_type || (code && is_word_of_code(kind, text, browser))) && !*account.get_or_insert_with(|| names_account(line))) || ((translates || made) && BY_NAME.contains(&kind) && !text.iter().any(u8::is_ascii_digit)));
+            let a_type = program && by_name && TYPE_WORDS.contains(&String::from_utf8_lossy(text).as_ref());
+            let mut is_account = || *account.get_or_insert_with(|| names_account(line));
+            let has_digit = text.iter().any(u8::is_ascii_digit);
+            let is_word = match span {
+                Some((start, _)) if class == Class::Live => {
+                    ((a_type || (code && is_word_of_code(kind, text, browser))) && !is_account())
+                        || (by_name && !has_digit && (made || (translates && is_translated(line, start) && (!is_account() || says_password(text)))))
+                }
+                _ => false,
+            };
             let class = if is_word { Class::Listed } else { class };
             if let (Some(values), Some((start, end)), Class::Live) = (values.as_deref_mut(), span, class) {
                 values.keep(&line[start..end], format!("{path}:{}", at + 1), limits.max_findings);
@@ -343,12 +387,13 @@ pub static BY_NAME: [&str; 6] = ["password", "secret", "token", "api-key", "sql-
 /// The kinds that the form of the value proves: a key like that is one wherever it stands, also in the code of a package.
 #[must_use]
 pub fn is_proven(kind: &str) -> bool {
-    PREFIXES.iter().any(|prefix| prefix.kind == kind && prefix.class == Class::Live)
+    // The documents of the library of Stripe have a key of a test account in them.
+    kind != "stripe-test-key" && PREFIXES.iter().any(|prefix| prefix.kind == kind && prefix.class == Class::Live)
 }
 
 /// The kinds and places of one line: in pieces that overlap when it is longer than `max` (a program in one line), and only what has a form
 /// of its own in a binary file.
-fn pieces(line: &[u8], max: usize, browser: bool, binary: bool) -> Hits {
+fn pieces(line: &[u8], max: usize, lang: Lang, binary: bool) -> Hits {
     const OVERLAP: usize = 8 * 1024;
     let scan = |piece: &[u8]| {
         if binary {
@@ -356,19 +401,21 @@ fn pieces(line: &[u8], max: usize, browser: bool, binary: bool) -> Hits {
             prefixed(piece, &mut out);
             return out;
         }
-        scan_line_spans(piece, browser)
+        scan_line_spans(piece, lang)
     };
     if line.len() <= max {
         return scan(line);
     }
     let step = max.saturating_sub(OVERLAP).max(1);
     let mut out: Hits = Vec::new();
+    let mut known = HashSet::new();
     let mut from = 0;
     while from < line.len() {
         let to = line.len().min(from + max);
         for (kind, class, span) in scan(&line[from..to]) {
             let hit = (kind, class, span.map(|(start, end)| (from + start, from + end)));
-            if !out.contains(&hit) && out.len() < 10_000 {
+            // What stands where two pieces overlap comes twice.
+            if known.insert((kind, hit.2)) {
                 out.push(hit);
             }
         }
@@ -380,55 +427,101 @@ fn pieces(line: &[u8], max: usize, browser: bool, binary: bool) -> Hits {
     out
 }
 
-/// A text in UTF-16 (with its mark at the start), as Windows writes one, in UTF-8.
-fn from_utf_16(bytes: &[u8]) -> Option<Vec<u8>> {
-    let little = match bytes {
-        [0xff, 0xfe, ..] => true,
-        [0xfe, 0xff, ..] => false,
-        _ => return None,
-    };
-    let units = bytes[2..].chunks_exact(2).map(|pair| if little { u16::from_le_bytes([pair[0], pair[1]]) } else { u16::from_be_bytes([pair[0], pair[1]]) });
-    Some(char::decode_utf16(units).map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER)).collect::<String>().into_bytes())
-}
+/// The longest line of a program that a person wrote.
+const LONG_LINE: usize = super::places::LONG_LINE;
 
-/// Whether a value in a program is no text at all: in PHP and JavaScript a text has quotes, so a word without them is a name, or a part of a
-/// sentence in a comment (`// First pass: create the folders`). One with digits and letters and no sign of code stays: `# password: ab12cd34`.
-fn is_no_text(line: &[u8], start: usize, value: &[u8]) -> bool {
-    if start > 0 && matches!(line[start - 1], b'\'' | b'"' | b'`') {
-        return false;
+/// Whether a text is in UTF-16, as Windows writes one, and then whether the low byte comes first: by its mark, or by the zeros that stand in
+/// every other place of a text in a European language.
+fn is_utf_16(bytes: &[u8]) -> Option<bool> {
+    match bytes {
+        [0xff, 0xfe, ..] => return Some(true),
+        [0xfe, 0xff, ..] => return Some(false),
+        _ => {}
     }
-    let digit = value.iter().any(u8::is_ascii_digit);
-    let small = value.iter().any(u8::is_ascii_lowercase);
-    !(digit && small) || value.iter().any(|byte| b"[](){}.;:,=<>/\\?$".contains(byte))
+    let start = &bytes[..bytes.len().min(2_000)];
+    let pairs = start.len() / 2;
+    let zeros = |at: usize| start.chunks_exact(2).filter(|pair| pair[at] == 0).count();
+    let (first, second) = (zeros(0), zeros(1));
+    (pairs >= 8 && first + second >= pairs * 9 / 10 && (first == 0 || second == 0)).then_some(first == 0)
 }
 
-/// Whether a key comes after the first line of one that stands at `at` in a program: 32 signs of base64 in a row within the next 400 bytes.
-/// Code that reads and writes keys has their first line in a text, and nothing after it.
-fn has_key_after_mark(bytes: &[u8], at: usize) -> bool {
-    let line = &bytes[at.min(bytes.len())..];
-    let Some(mark) = find(line, b"-----BEGIN", 0).or_else(|| find(line, b"PuTTY-User-Key-File", 0)) else { return true };
-    let after = line[mark + 10..].iter().position(|&byte| byte == b'-').map_or(mark + 10, |end| mark + 10 + end);
-    let mut run = 0;
-    line[after..].iter().take(400).any(|&byte| {
-        run = if byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/' { run + 1 } else { 0 };
-        run >= 32
-    })
+fn from_utf_16(bytes: &[u8], little: bool) -> Vec<u8> {
+    let bytes = bytes.strip_prefix(if little { &[0xff, 0xfe] } else { &[0xfe, 0xff] }).unwrap_or(bytes);
+    let units = bytes.chunks_exact(2).map(|pair| if little { u16::from_le_bytes([pair[0], pair[1]]) } else { u16::from_be_bytes([pair[0], pair[1]]) });
+    char::decode_utf16(units).map(|unit| unit.unwrap_or(char::REPLACEMENT_CHARACTER)).collect::<String>().into_bytes()
+}
+
+/// Whether a word without quotes that ends at `end` is a part of a sentence: `// First pass: create the folders`. It has no digit, and a word
+/// comes after it that sets nothing (`password=Sommerurlaub dbname=shop` is no sentence).
+fn is_in_sentence(line: &[u8], end: usize, value: &[u8]) -> bool {
+    let is_letter = |byte: &u8| byte.is_ascii_alphabetic() || *byte >= 0x80 || *byte == b'-' || *byte == b'\'';
+    let word = value.trim_ascii_end();
+    let word = word.strip_suffix(b".").or_else(|| word.strip_suffix(b":")).unwrap_or(word);
+    let rest = &line[end.min(line.len())..];
+    let spaces = rest.iter().take_while(|&&byte| byte == b' ' || byte == b',').count();
+    let next = rest[spaces..].iter().take_while(|&byte| is_letter(byte)).count();
+    let after = skip_space(rest, spaces + next);
+    word.iter().all(|byte| is_letter(byte)) && spaces > 0 && next > 0 && !matches!(rest.get(after), Some(b'=' | b':'))
+}
+
+/// Whether a key comes after the first line of one in the line `from..to` of a program: 32 signs of base64 in a row within the next 400
+/// bytes, or pieces of a text that are joined (`. "..."` line by line) and make 40. Code that reads and writes keys has their first line in a
+/// text, and nothing after it.
+fn has_key_after_mark(bytes: &[u8], (from, to): (usize, usize)) -> bool {
+    let line = &bytes[from..to];
+    let mut at = 0;
+    let mut marks = 0;
+    while let Some(mark) = [&b"-----BEGIN"[..], b"PuTTY-User-Key-File"].iter().filter_map(|mark| find(line, mark, at)).min() {
+        marks += 1;
+        // A line with that many marks is no program that a person wrote.
+        if marks > 100 || key_follows(&bytes[from + mark + 10..]) {
+            return true;
+        }
+        at = mark + 1;
+    }
+    marks == 0
+}
+
+/// Whether a key comes right after its mark.
+fn key_follows(bytes: &[u8]) -> bool {
+    let start = bytes.iter().take(80).position(|&byte| byte == b'-').unwrap_or(0);
+    let (mut run, mut joined, mut signs) = (0usize, 0usize, false);
+    for (at, &byte) in bytes[start..].iter().enumerate().take(1_200) {
+        if byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/' {
+            run += 1;
+            // A long name has none of these.
+            signs |= !byte.is_ascii_alphabetic();
+            if (signs && ((run >= 32 && at < 400) || (joined + run >= 40 && run >= 12))) || (run >= 48 && at < 400) {
+                return true;
+            }
+            continue;
+        }
+        joined = if run >= 12 { joined + run } else { joined };
+        run = 0;
+        if !matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | b'\'' | b'"' | b'.' | b'\\' | b'=') {
+            (joined, signs) = (0, false);
+        }
+    }
+    false
 }
 
 /// Whether a program has the first line of a private key in it and no key: the packer asks for such a file by name (`[package] allow`).
 #[must_use]
 pub fn has_marks_only(path: &str, bytes: &[u8]) -> bool {
-    if !(super::detect::is_php_path(path) || is_browser_file(path)) || find(bytes, b"PRIVATE KEY", 0).is_none() {
+    if !matches!(Lang::of(path), Lang::Php | Lang::Script | Lang::Page) || (find(bytes, b"PRIVATE KEY", 0).is_none() && find(bytes, b"PuTTY-User-Key-File", 0).is_none()) {
         return false;
     }
-    let mut from = 0;
-    while let Some(at) = find(bytes, b"-----BEGIN", from) {
-        if has_key_after_mark(bytes, at) && find(&bytes[at..bytes.len().min(at + 60)], b"PRIVATE KEY", 0).is_some() {
-            return false;
+    let holds = |mark: &[u8], is_key: &dyn Fn(usize) -> bool| {
+        let mut from = 0;
+        while let Some(at) = find(bytes, mark, from) {
+            if is_key(at) && key_follows(&bytes[at + 10..]) {
+                return true;
+            }
+            from = at + 1;
         }
-        from = at + 1;
-    }
-    true
+        false
+    };
+    !holds(b"-----BEGIN", &|at| find(&bytes[at..bytes.len().min(at + 60)], b"PRIVATE KEY", 0).is_some()) && !holds(b"PuTTY-User-Key-File", &|_| true)
 }
 
 /// Whether a file holds the words of another language, by its place or its ending: `'Password' => 'Passwort'` is no password there.
@@ -438,9 +531,31 @@ fn is_translation(path: &str) -> bool {
     [".l10n.php", ".po", ".pot"].iter().any(|end| lower.ends_with(end)) || (folder && !names_settings(path))
 }
 
-/// The places of a written password in a call that opens a database, without its quotes, wherever its arguments stand.
+/// Whether the value at `start` of a line of a translation is the word of another language: `'Password' => 'Passwort'`,
+/// `$lang['password'] = 'Passwort'`. Every page of a site in several languages lies in such a folder too, and an assignment there is one like
+/// any other.
+fn is_translated(line: &[u8], start: usize) -> bool {
+    let before = &line[..start];
+    let before = before.strip_suffix(b"'").or_else(|| before.strip_suffix(b"\"")).unwrap_or(before).trim_ascii_end();
+    if before.ends_with(b"=>") || before.ends_with(b":") {
+        return true;
+    }
+    let lower = before.trim_ascii_start().to_ascii_lowercase();
+    before.ends_with(b"=") && ["$lang[", "$_lang[", "$l[", "$txt[", "msgstr"].iter().any(|name| lower.starts_with(name.as_bytes()))
+}
+
+/// Whether a text is the word for a password in one of the usual languages, or has it in it: `SMTP-Passwort`.
+fn says_password(value: &[u8]) -> bool {
+    let lower = String::from_utf8_lossy(value).to_lowercase();
+    ["passwor", "kennwort", "wachtwoord", "contrase", "senha", "heslo", "parool"].iter().any(|word| lower.contains(word))
+}
+
+/// The tokens that one call is read over: a call without its end must not be read to the end of the file for each call in it.
+const CALL_TOKENS: usize = 2_000;
+
+/// The places of a written password in a call that signs in somewhere, without its quotes, wherever its arguments stand.
 fn connect_arguments(bytes: &[u8]) -> Vec<(usize, usize)> {
-    if ![&b"connect"[..], b"mysqli", b"PDO", b"pdo"].iter().any(|word| find(bytes, word, 0).is_some()) {
+    if !CALL_WORDS.iter().any(|word| find(bytes, word, 0).is_some()) {
         return Vec::new();
     }
     let tokens = phpscan::lex(bytes, true).tokens;
@@ -451,9 +566,9 @@ fn connect_arguments(bytes: &[u8]) -> Vec<(usize, usize)> {
         if !matches!(tokens.get(at + 1).map(|token| &token.tok), Some(phpscan::Tok::Op("("))) {
             continue;
         }
-        if let Some((from, to)) = phpscan::argument(&tokens, at + 1, *index) {
+        if let Some((from, to)) = phpscan::argument(&tokens[..tokens.len().min(at + CALL_TOKENS)], at + 1, *index) {
             if let (1, phpscan::Tok::Str(Some(value))) = (to - from, &tokens[from].tok) {
-                if literal_value(value.as_bytes(), Quote::Single) {
+                if literal_value(value.as_bytes(), Quote::Single, true) {
                     out.push((tokens[from].start + 1, tokens[from].end.saturating_sub(1)));
                 }
             }
@@ -462,8 +577,11 @@ fn connect_arguments(bytes: &[u8]) -> Vec<(usize, usize)> {
     out
 }
 
-/// The calls that open a database, and the place of the password among their arguments.
-static CONNECT_CALLS: [(&str, usize); 6] = [("pdo", 2), ("mysqli", 2), ("mysqli_connect", 2), ("mysql_connect", 2), ("mysql_pconnect", 2), ("mysqli_real_connect", 3)];
+/// The calls that sign in somewhere, and the place of the password among their arguments.
+static CONNECT_CALLS: [(&str, usize); 10] =
+    [("pdo", 2), ("mysqli", 2), ("mysqli_connect", 2), ("mysql_connect", 2), ("mysql_pconnect", 2), ("mysqli_real_connect", 3), ("ftp_login", 2), ("imap_open", 2), ("ldap_bind", 2), ("ssh2_auth_password", 2)];
+/// A part of the name of each of them.
+static CALL_WORDS: [&[u8]; 8] = [b"connect", b"mysqli", b"PDO", b"pdo", b"ftp_login", b"imap_open", b"ldap_bind", b"ssh2_auth"];
 
 /// Whether the name of a file, or a folder `config` above it, says that it holds settings: a value in it is never a word of the program.
 #[must_use]
@@ -492,8 +610,9 @@ fn is_all_program_words(value: &[u8]) -> bool {
 
 /// Whether the value beside a name of [`BY_NAME`] is a word of the program and no secret: `'password' => 'hashed'`,
 /// `'reset' => 'new-password'`, `'recaptcha-secret'`, `{token: "keyword.operator"}`. A word of a language is a password as good as another,
-/// so only the words of [`PROGRAM_WORDS`] count, or a name put together that has the word of its kind in it. In a program for the browser the
-/// words of a highlighter count too; a word that stands beside a token in PHP was chosen by a person (`define('CRON_TOKEN', 'geheimerlauf')`).
+/// so only the words of [`PROGRAM_WORDS`] count, or a name put together with `_` or `-` that has the word of its kind in it. In a program for
+/// the browser the words of a highlighter count too; a word that stands beside a token in PHP was chosen by a person
+/// (`define('CRON_TOKEN', 'geheimerlauf')`).
 pub(crate) fn is_word_of_code(kind: &str, value: &[u8], browser: bool) -> bool {
     if value.iter().any(u8::is_ascii_digit) || !value.is_ascii() {
         return false;
@@ -502,10 +621,10 @@ pub(crate) fn is_word_of_code(kind: &str, value: &[u8], browser: bool) -> bool {
     if is_all_program_words(value) {
         return true;
     }
-    let joined = value.iter().all(|byte| byte.is_ascii_alphabetic() || b"_-.:\\/".contains(byte));
+    let joined = value.iter().all(|byte| byte.is_ascii_alphabetic() || b"_-".contains(byte));
     let own: &[&str] = match kind {
         "password" | "sql-password" | "url-password" => &["password", "passwd", "pass", "pwd"],
-        "secret" => &["secret", "key", "salt"],
+        "secret" => &["secret", "salt"],
         _ => &["token", "tokens", "key", "nonce"],
     };
     if joined && words.len() > 1 && words.iter().any(|word| own.contains(&word.as_str())) {
@@ -520,17 +639,11 @@ fn names_account(line: &[u8]) -> bool {
     ["db_", "dbp", "db-", "mysql", "smtp", "ftp", "connect", "mail->"].iter().any(|word| find(&lower, word.as_bytes(), 0).is_some())
 }
 
-/// A file that a browser gets as it is: a key in it is public already.
-fn is_browser_file(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    [".js", ".mjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".htm"].iter().any(|end| lower.ends_with(end))
-}
-
 /// The kinds found in one line, each once.
 #[must_use]
-pub fn scan_line(line: &[u8], browser: bool) -> Vec<(&'static str, Class)> {
+pub fn scan_line(line: &[u8], lang: Lang) -> Vec<(&'static str, Class)> {
     let mut out: Vec<(&'static str, Class)> = Vec::new();
-    for (kind, class, _) in scan_line_spans(line, browser) {
+    for (kind, class, _) in scan_line_spans(line, lang) {
         if !out.contains(&(kind, class)) {
             out.push((kind, class));
         }
@@ -550,16 +663,22 @@ fn span_of(line: &[u8], part: &[u8]) -> (usize, usize) {
 
 /// [`scan_line`] with the place of each value in the line (an entry for each value, a kind can come more than once).
 #[must_use]
-pub fn scan_line_spans(line: &[u8], browser: bool) -> Hits {
+pub fn scan_line_spans(line: &[u8], lang: Lang) -> Hits {
     let mut out = Vec::new();
     if !keyfind::scan(line, &keyfind::Limits { max_bytes: line.len().max(1), max_hits: 1 }).hits.is_empty() {
         out.push(("private-key", Class::Live, None));
     }
     prefixed(line, &mut out);
-    assignments(line, browser, &mut out);
-    identified_by(line, &mut out);
-    in_urls(line, &mut out);
+    // Only a program has variables that a `$` stands for.
+    let dollar = matches!(lang, Lang::Php | Lang::Script | Lang::Page);
+    assignments(line, lang, dollar, &mut out);
+    identified_by(line, dollar, &mut out);
+    in_urls(line, dollar, &mut out);
     connect_calls(line, &mut out);
+    user_and_password(line, dollar, &mut out);
+    if lang == Lang::Plain {
+        in_tags(line, &mut out);
+    }
     out
 }
 
@@ -582,9 +701,9 @@ const fn prefix(text: &'static [u8], kind: &'static str, class: Class, min: usiz
 
 static PREFIXES: [Prefix; 24] = [
     prefix(b"sk_live_", "stripe-secret-key", Class::Live, 16, b""),
-    prefix(b"sk_test_", "stripe-secret-key", Class::Live, 16, b""),
+    prefix(b"sk_test_", "stripe-test-key", Class::Live, 16, b""),
     prefix(b"rk_live_", "stripe-restricted-key", Class::Live, 16, b""),
-    prefix(b"rk_test_", "stripe-restricted-key", Class::Live, 16, b""),
+    prefix(b"rk_test_", "stripe-test-key", Class::Live, 16, b""),
     prefix(b"whsec_", "stripe-webhook-secret", Class::Live, 24, b""),
     prefix(b"pk_live_", "stripe-publishable-key", Class::Public, 16, b""),
     prefix(b"pk_test_", "stripe-publishable-key", Class::Public, 16, b""),
@@ -671,41 +790,73 @@ enum Quote {
     Double,
 }
 
-/// The kind of a secret that a name announces.
-fn secret_name(key: &str, after_query: bool) -> Option<&'static str> {
-    let key = key.to_ascii_lowercase();
-    let last = key.rsplit('.').next().unwrap_or(&key);
-    if after_query && ["key", "apikey", "api_key", "api-key"].contains(&last) {
-        return Some("api-key");
+/// The words of a name in small letters, split at every other sign and where a small letter meets a capital: `rsaPrivateKey`, `DBPass`.
+fn words_of(name: &str) -> Vec<String> {
+    let signs: Vec<char> = name.chars().collect();
+    let mut out = vec![String::new()];
+    for (at, &sign) in signs.iter().enumerate() {
+        let before = at.checked_sub(1).map(|before| signs[before]);
+        let starts = sign.is_ascii_uppercase() && before.is_some_and(|before| before.is_ascii_lowercase() || (before.is_ascii_uppercase() && signs.get(at + 1).is_some_and(char::is_ascii_lowercase)));
+        if !sign.is_ascii_alphanumeric() || starts {
+            out.push(String::new());
+        }
+        if let (true, Some(word)) = (sign.is_ascii_alphanumeric(), out.last_mut()) {
+            word.push(sign.to_ascii_lowercase());
+        }
     }
-    static NAMES: [(&str, &str); 18] = [
-        ("passwort", "password"),
-        ("kennwort", "password"),
-        ("passphrase", "password"),
-        ("pw", "password"),
-        ("authtoken", "token"),
-        ("password", "password"),
-        ("passwd", "password"),
-        ("pwd", "password"),
-        ("pass", "password"),
-        ("secret", "secret"),
-        ("secret_key", "secret"),
-        ("private_key", "secret"),
-        ("access_key", "secret"),
-        ("auth_key", "secret"),
-        ("salt", "secret"),
-        ("token", "token"),
-        ("apikey", "api-key"),
-        ("api_key", "api-key"),
-    ];
-    NAMES.iter().find_map(|(suffix, kind)| {
-        let named = last == *suffix || last.ends_with(&format!("_{suffix}")) || last.ends_with(&format!("-{suffix}")) || (suffix.len() >= 6 && last.ends_with(suffix));
-        named.then_some(*kind)
-    })
+    out.retain(|word| !word.is_empty());
+    out
 }
 
-/// Whether a value is a literal secret and not a placeholder, a reference or code.
-fn literal_value(value: &[u8], quote: Quote) -> bool {
+/// What stands before `pass`, `pwd` or `pw` in one word: `$dbpass`, `$ftpPwd`, `$smtppass`. Not `compass`.
+static ACCOUNTS: [&str; 32] = [
+    "db", "database", "sql", "mysql", "mysqli", "mssql", "pg", "pgsql", "postgres", "oracle", "mongo", "redis", "smtp", "mail", "email", "imap", "pop", "ftp", "sftp", "ssh", "ldap", "user", "usr", "admin", "root", "login", "host", "server",
+    "proxy", "http", "auth", "my",
+];
+/// What stands before `key` when the key is a secret one.
+static KEY_WORDS: [&str; 16] = ["secret", "private", "access", "auth", "encryption", "encrypt", "crypt", "crypto", "cipher", "signing", "hmac", "aes", "jwt", "master", "webhook", "license"];
+
+/// The kind of a secret that a name announces, and the shortest value that one has.
+fn secret_name(key: &str, after_query: bool) -> Option<(&'static str, usize)> {
+    let last = key.rsplit('.').next().unwrap_or(key);
+    let lower = last.to_ascii_lowercase();
+    if after_query && ["key", "apikey", "api_key", "api-key"].contains(&lower.as_str()) {
+        return Some(("api-key", 16));
+    }
+    if !["pass", "pwd", "pw", "kennwort", "secret", "salt", "token", "key"].iter().any(|word| lower.contains(word)) {
+        return None;
+    }
+    let words = words_of(last);
+    // `password2`, `smtp_pass_1`.
+    let mut names = words.iter().rev().map(|word| word.trim_end_matches(|sign: char| sign.is_ascii_digit())).filter(|word| !word.is_empty());
+    let (word, before) = (names.next()?, names.next().unwrap_or(""));
+    let ends = |all: &[&str]| all.iter().any(|end| word.ends_with(end));
+    let short = ["pass", "pwd", "pw"].iter().any(|end| word.strip_suffix(end).is_some_and(|start| start.is_empty() || ACCOUNTS.contains(&start)));
+    if short || ends(&["password", "passwort", "kennwort", "passphrase", "passwd"]) {
+        Some(("password", 4))
+    } else if ends(&["apikey"]) || (word == "key" && before == "api") {
+        Some(("api-key", 16))
+    } else if ends(&["secret"]) || word == "salt" {
+        Some(("secret", 4))
+    } else if (word == "key" && KEY_WORDS.contains(&before)) || word.strip_suffix("key").is_some_and(|start| KEY_WORDS.contains(&start) && start != "access") || lower.ends_with("logged_in_key") || lower.ends_with("nonce_key") {
+        Some(("secret", 8))
+    } else if ends(&["token"]) {
+        Some(("token", 4))
+    } else {
+        None
+    }
+}
+
+/// Whether a value is nothing but variables and signs between them: `$password`, `$PREFIX-$SUFFIX`.
+fn is_all_variables(text: &str) -> bool {
+    let mut parts = text.split('$');
+    let first = parts.next().unwrap_or("");
+    let signs_only = |part: &str| !part.chars().any(char::is_alphanumeric);
+    signs_only(first) && text.contains('$') && parts.all(|part| part.starts_with(|sign: char| sign.is_ascii_alphabetic() || sign == '_') && signs_only(part.trim_start_matches(|sign: char| sign.is_ascii_alphanumeric() || sign == '_')))
+}
+
+/// Whether a value is a literal secret and not a placeholder, a reference or code. `dollar`: a `$` in it may stand for a variable.
+fn literal_value(value: &[u8], quote: Quote, dollar: bool) -> bool {
     let Ok(text) = std::str::from_utf8(value) else { return true };
     let lower = text.to_ascii_lowercase();
     if text.len() < if quote == Quote::Bare { 6 } else { 4 } {
@@ -714,14 +865,15 @@ fn literal_value(value: &[u8], quote: Quote) -> bool {
     if text.bytes().all(|byte| byte == text.as_bytes()[0]) {
         return false;
     }
-    // A template, a list, a sentence, a class.
-    if ["{", "<", "%", "[", "*"].iter().any(|start| text.starts_with(start)) || ["{{", "::", "${", " "].iter().any(|part| text.contains(part)) {
+    // A template, a list, a sentence, a class. A password may start with `%` or `*`: then it has more in it than a form for a number.
+    let is_mixed = text.len() >= 8 && text.bytes().any(|byte| byte.is_ascii_digit()) && text.bytes().any(|byte| byte.is_ascii_uppercase()) && text.bytes().any(|byte| byte.is_ascii_lowercase());
+    if ["{", "<", "["].iter().any(|start| text.starts_with(start)) || (!is_mixed && text.starts_with(['%', '*'])) || ["{{", "::", "${", " "].iter().any(|part| text.contains(part)) {
         return false;
     }
     let bytes = text.as_bytes();
     // `$name`, `$_POST`: a variable. In single quotes PHP has none, and a value that is only `$name` stands for one in many files.
     let variable = |at: usize| bytes[at] == b'$' && bytes.get(at + 1).is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_');
-    if quote != Quote::Single && (0..bytes.len()).any(variable) || (variable(0) && bytes[1..].iter().all(|byte| byte.is_ascii_alphabetic() || b"_->[]'\"".contains(byte))) {
+    if (dollar && quote != Quote::Single && (0..bytes.len()).any(variable)) || is_all_variables(text) || (variable(0) && bytes[1..].iter().all(|byte| byte.is_ascii_alphabetic() || b"_->[]'\"".contains(byte))) {
         return false;
     }
     // `md5(...)`, `required|min:8`: a call and a list of rules, in quotes too.
@@ -737,9 +889,7 @@ fn literal_value(value: &[u8], quote: Quote) -> bool {
         return false;
     }
     static WORDS: [&str; 39] = [
-        "notasecret",
-        "pass", "passwd", "passwort", "geheim",
-        "null", "none", "nil", "false", "true", "secret", "secrets", "changeme", "change_me", "change-me", "changethis", "example", "test", "testing",
+        "notasecret", "pass", "passwd", "passwort", "geheim", "null", "none", "nil", "false", "true", "secret", "secrets", "changeme", "change_me", "change-me", "changethis", "example", "test", "testing",
         "root", "homestead", "admin", "todo", "tbd", "default", "dummy", "foobar", "redacted", "required", "optional", "empty", "string", "undefined",
         "mypassword", "yourpassword", "your_password", "password", "123456", "12345678",
     ];
@@ -752,7 +902,8 @@ fn literal_value(value: &[u8], quote: Quote) -> bool {
 }
 
 /// `NAME = value`, `"name": "value"`, `'name' => 'value'`, `define('NAME', 'value')`, `?key=value`.
-fn assignments(line: &[u8], browser: bool, out: &mut Hits) {
+fn assignments(line: &[u8], lang: Lang, dollar: bool, out: &mut Hits) {
+    let browser = matches!(lang, Lang::Script | Lang::Page);
     if env_line(line, out) {
         return;
     }
@@ -818,18 +969,21 @@ fn assignments(line: &[u8], browser: bool, out: &mut Hits) {
             }
             continue;
         }
-        let Some(kind) = secret_name(&key, after_query) else { continue };
-        if quoted != Quote::Bare && (repeats(&key, value) || is_joined(line, value)) {
-            continue;
-        }
+        let Some((kind, shortest)) = secret_name(&key, after_query) else { continue };
         // `'PW' => 'Palau'`, `'PW' => '+680'`: a country. And `pw` is a variable that a tool named in a program for the browser.
         if (key == "PW" && sep_len == 2 && (value == b"Palau" || value.first() == Some(&b'+'))) || (key == "pw" && browser && line.len() > 1000) {
             continue;
         }
-        if kind == "api-key" && value.len() < 16 {
+        if value.len() < shortest {
             continue;
         }
-        if literal_value(value, quoted) || (kind == "token" && value.len() >= 36 && value.iter().all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(byte)) && value.iter().any(u8::is_ascii_digit)) {
+        // A word that says itself, the start of a longer text, and words that stand for a password as often as they are one: shown.
+        let weak = quoted != Quote::Bare && ["geheim", "passwort", "passwd", "pass"].contains(&String::from_utf8_lossy(value).to_ascii_lowercase().as_str());
+        if weak || (quoted != Quote::Bare && literal_value(value, quoted, dollar) && (repeats(&key, value) || goes_on(line, value))) {
+            out.push((kind, Class::Listed, Some(span_of(line, value))));
+            continue;
+        }
+        if literal_value(value, quoted, dollar) || (kind == "token" && value.len() >= 36 && value.iter().all(|byte| byte.is_ascii_alphanumeric() || b"_-.".contains(byte)) && value.iter().any(u8::is_ascii_digit)) {
             let class = if kind == "api-key" && browser { Class::Public } else { Class::Live };
             out.push((kind, class, Some(span_of(line, value))));
         }
@@ -838,38 +992,19 @@ fn assignments(line: &[u8], browser: bool, out: &mut Hits) {
 
 /// Whether a value says the name again: `const OPTION_RECAPTCHA_SECRET = 'recaptcha-secret'`.
 fn repeats(key: &str, value: &[u8]) -> bool {
-    let words = |text: &str| -> Vec<String> {
-        let mut out = vec![String::new()];
-        let mut small = false;
-        for c in text.chars() {
-            if !c.is_ascii_alphanumeric() || (c.is_ascii_uppercase() && small) {
-                out.push(String::new());
-            }
-            small = c.is_ascii_lowercase();
-            if c.is_ascii_alphanumeric() {
-                if let Some(word) = out.last_mut() {
-                    word.push(c.to_ascii_lowercase());
-                }
-            }
-        }
-        out.retain(|word| !word.is_empty());
-        out
-    };
-    let own = words(key);
-    let said = words(&String::from_utf8_lossy(value));
+    let own = words_of(key);
+    let said = words_of(&String::from_utf8_lossy(value));
     said.len() > 1 && said.iter().all(|word| own.contains(word))
 }
 
-/// Whether a text in quotes is a part of a longer one: `'webhook_' . wp_generate_password()`, or what stands between two of them:
-/// `'...?token=' . $token . '`.
-fn is_joined(line: &[u8], value: &[u8]) -> bool {
+/// Whether a text in quotes is only the start of a longer one: `'webhook_' . wp_generate_password()`. A whole secret before something else
+/// (`'Zq81...' . $host`) is none: it has digits, is long, and does not end with the sign of a start.
+fn goes_on(line: &[u8], value: &[u8]) -> bool {
     let (_, end) = span_of(line, value);
     let after = &line[skip_space(line, end + 1).min(line.len())..];
     let next = after.get(1..).map_or(0, |rest| skip_space(rest, 0)) + 1;
-    let goes_on = matches!(after.first(), Some(b'.' | b'+')) && after.get(next).is_some_and(|&byte| byte == b'$' || byte.is_ascii_alphabetic() || byte == b'\\' || byte == b'(');
-    let start = value.trim_ascii_start();
-    let between = matches!(start.first(), Some(b'.' | b'+')) && start[1..].trim_ascii_start().first().is_some_and(|&byte| byte == b'$' || byte == b'(' || byte.is_ascii_alphabetic()) && value.iter().any(|byte| b"$([ ".contains(byte));
-    goes_on || between
+    let is_joined = matches!(after.first(), Some(b'.' | b'+')) && after.get(next).is_some_and(|&byte| byte == b'$' || byte.is_ascii_alphabetic() || byte == b'\\' || byte == b'(');
+    is_joined && (value.len() < 8 || !value.iter().any(u8::is_ascii_digit) || value.last().is_some_and(|byte| b"_-=/:. ".contains(byte)))
 }
 
 /// Whether `word(` comes right before `at` (spaces allowed): `define('X'`.
@@ -889,25 +1024,54 @@ fn before_is(line: &[u8], at: usize, word: &[u8]) -> bool {
 }
 
 /// `IDENTIFIED BY 'value'` of SQL.
-fn identified_by(line: &[u8], out: &mut Hits) {
+fn identified_by(line: &[u8], dollar: bool, out: &mut Hits) {
     let lower = line.to_ascii_lowercase();
     let mut from = 0;
     while let Some(at) = find(&lower, b"identified by", from) {
         from = at + 1;
         if let Some((value, quote @ (Quote::Single | Quote::Double))) = value_at(line, skip_space(line, at + "identified by".len())) {
-            if literal_value(value, quote) {
+            if literal_value(value, quote, dollar) {
                 out.push(("sql-password", Class::Live, Some(span_of(line, value))));
             }
         }
     }
 }
 
-/// A literal password in a call that opens a database, in one line.
+/// A literal password in a call that signs in somewhere, in one line.
 fn connect_calls(line: &[u8], out: &mut Hits) {
     let open = b"<?php ";
-    if [&b"PDO"[..], b"pdo", b"mysql"].iter().any(|word| find(line, word, 0).is_some()) && find(line, b"(", 0).is_some() {
+    if CALL_WORDS.iter().any(|word| find(line, word, 0).is_some()) && find(line, b"(", 0).is_some() {
         let php = [open, line].concat();
         out.extend(connect_arguments(&php).into_iter().filter(|(start, _)| *start >= open.len()).map(|(start, end)| ("db-password", Class::Live, Some((start - open.len(), end - open.len())))));
+    }
+}
+
+/// `CURLOPT_USERPWD, 'user:password'`, also as `=>` in a list.
+fn user_and_password(line: &[u8], dollar: bool, out: &mut Hits) {
+    for name in [&b"CURLOPT_USERPWD"[..], b"CURLOPT_PROXYUSERPWD"] {
+        let Some(end) = find(line, name, 0).map(|at| at + name.len()) else { continue };
+        let sep = skip_space(line, end);
+        let start = if line[sep..].starts_with(b"=>") { sep + 2 } else { sep + 1 };
+        let Some((value, quote @ (Quote::Single | Quote::Double))) = value_at(line, skip_space(line, start)) else { continue };
+        let Some(colon) = value.iter().position(|&byte| byte == b':') else { continue };
+        if literal_value(&value[colon + 1..], quote, dollar) {
+            out.push(("password", Class::Live, Some(span_of(line, &value[colon + 1..]))));
+        }
+    }
+}
+
+/// `<password>value</password>` of a file of settings.
+fn in_tags(line: &[u8], out: &mut Hits) {
+    let mut from = 0;
+    while let Some(at) = find(line, b"</", from) {
+        from = at + 2;
+        let name = line[at + 2..].iter().take_while(|&&byte| is_key_byte(byte)).count();
+        let Some(open) = line[..at].iter().rposition(|&byte| byte == b'>') else { continue };
+        let value = line[open + 1..at].trim_ascii();
+        let Some((kind, shortest)) = secret_name(&String::from_utf8_lossy(&line[at + 2..at + 2 + name]), false) else { continue };
+        if value.len() >= shortest && literal_value(value, Quote::Double, false) {
+            out.push((kind, Class::Live, Some(span_of(line, value))));
+        }
     }
 }
 
@@ -919,21 +1083,21 @@ fn env_line(line: &[u8], out: &mut Hits) -> bool {
     if name.is_empty() || !name.iter().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || *byte == b'_') {
         return false;
     }
-    let Some(kind) = secret_name(&String::from_utf8_lossy(name), false) else { return false };
+    let Some((kind, shortest)) = secret_name(&String::from_utf8_lossy(name), false) else { return false };
     let value = line[sign + 1..].trim_ascii();
     let value = value.strip_prefix(b"\"").and_then(|value| value.strip_suffix(b"\"")).or_else(|| value.strip_prefix(b"'").and_then(|value| value.strip_suffix(b"'"))).unwrap_or(value);
     // Code of a program (`NAME=$(cat x)`, a call) is no value; a name of its own form is for the general reading.
-    if value.contains(&b' ') || value.starts_with(b"$") || value.ends_with(b";") || value.ends_with(b",") || name == b"APP_KEY" || (kind == "api-key" && value.len() < 16) {
+    if value.contains(&b' ') || value.starts_with(b"$") || value.ends_with(b";") || value.ends_with(b",") || name == b"APP_KEY" || value.len() < shortest {
         return false;
     }
-    if literal_value(value, Quote::Single) {
+    if literal_value(value, Quote::Single, false) {
         out.push((kind, Class::Live, Some(span_of(line, value))));
     }
     true
 }
 
-/// `mysql://user:password@host`: a password in an address.
-fn in_urls(line: &[u8], out: &mut Hits) {
+/// `mysql://user:password@host`, `redis://:password@host`: a password in an address.
+fn in_urls(line: &[u8], dollar: bool, out: &mut Hits) {
     let mut from = 0;
     while let Some(at) = find(line, b"://", from) {
         from = at + 3;
@@ -942,7 +1106,7 @@ fn in_urls(line: &[u8], out: &mut Hits) {
         let Some(sign) = rest[..end].iter().rposition(|&byte| byte == b'@') else { continue };
         let Some(colon) = rest[..sign].iter().position(|&byte| byte == b':') else { continue };
         let value = &rest[colon + 1..sign];
-        if colon > 0 && literal_value(value, Quote::Double) && !value.starts_with(b":") {
+        if literal_value(value, Quote::Double, dollar) && !value.starts_with(b":") {
             out.push(("url-password", Class::Live, Some(span_of(line, value))));
         }
     }

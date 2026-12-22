@@ -2,7 +2,7 @@
 //! the git history), translate `.htaccess`, find the SQL, and write what the packager needs into `<repo>/.azproxy/`:
 //!
 //! - `report.txt`: what was found, translated, refused (the terminal shows it too);
-//! - `azproxy.json` (kept when it is there: the person may edit it) and `azproxy.generated.json` (what this run detected);
+//! - `azproxy.json` (written anew by each run until a person changes it, then kept) and `azproxy.generated.json` (what this run detected);
 //! - `relay/statements.toml` (the manifest: handles, no SQL), `relay/statements.text.toml` (the SQL by id, never packaged),
 //!   `relay/migration.md` (every SQL site and the offered rewrite), `relay/mode.toml`;
 //! - `build/`: `azproxy.json` and `app/`, the files of the app (rewritten to handles with `--sql handles`), the overlay, `azrun.ini`
@@ -20,6 +20,7 @@ pub mod history;
 pub mod htaccess;
 pub mod outline;
 pub mod phpscan;
+pub mod places;
 pub mod propose;
 pub mod report;
 pub mod rewrite;
@@ -199,12 +200,15 @@ fn scan_secrets(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, stoc
     let cap = request.scan.capped().max_findings;
     let mut scanned = Scanned { findings: Vec::new(), history: None, millis: 0, marks_only: Vec::new(), stopped: false };
     let (mut live, mut others) = (0usize, 0usize);
-    let mut databases: Vec<&str> = Vec::new();
+    let (mut databases, mut archives): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
     'files: for source in std::iter::once(tree).chain(overlay) {
         for file in &source.files {
             // The build leaves out `*.sqlite` by itself.
             if !file.path.ends_with(".sqlite") && !frameworks::stays_here(&file.path) && source.open(&file.path).is_some_and(|open| is_sqlite(open)) {
                 databases.push(&file.path);
+            }
+            if frameworks::is_archive(&file.path) && !frameworks::stays_here(&file.path) {
+                archives.push(&file.path);
             }
             let found = match source.read(&file.path) {
                 Some(bytes) => {
@@ -238,6 +242,9 @@ fn scan_secrets(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, stoc
     }
     if !databases.is_empty() {
         warnings.push(format!("{} SQLite databases are in the build with all their rows, and a visitor can load one unless its folder is closed: {}{}", databases.len(), databases.iter().take(8).copied().collect::<Vec<_>>().join(", "), if databases.len() > 8 { ", ..." } else { "" }));
+    }
+    if !archives.is_empty() {
+        warnings.push(format!("{} archives are in the build, and nobody looked into them for a backup or a password: {}{}", archives.len(), archives.iter().take(8).copied().collect::<Vec<_>>().join(", "), if archives.len() > 8 { ", ..." } else { "" }));
     }
     if others > cap {
         warnings.push(format!("{others} places look like a secret and are none; {cap} of them are listed"));
@@ -498,7 +505,9 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
     let (taken_over, is_kept) = sitejson::write_both(&out_dir, &generated)?;
     outcome.warnings.extend(taken_over);
     if is_kept {
-        let (refused, notes) = old_settings(&out_dir, &generated)?;
+        // A folder that the proxy may send itself: the build has none where only one folder of the app is served, and a person may name them.
+        let clean = static_dirs(tree, overlay, docroot_tree.trim_end_matches('/'), &outcome.rules);
+        let (refused, notes) = old_settings(&out_dir, &generated, &clean)?;
         outcome.refusals.extend(refused);
         outcome.warnings.extend(notes);
     }
@@ -591,8 +600,8 @@ fn write_out(request: &Request<'_>, tree: &Tree, overlay: Option<&Tree>, outcome
 }
 
 /// What an `azproxy.json` that a person changed has to say before it is packed again: the router has to be asked, and the proxy must not send
-/// a folder by itself that has rules or scripts now. Refusals, and notes for what it does not have.
-fn old_settings(out_dir: &Path, generated: &str) -> Result<(Vec<Refusal>, Vec<String>), Failure> {
+/// a folder by itself that has rules or scripts now (`clean` are the ones without). Refusals, and notes for what it does not have.
+fn old_settings(out_dir: &Path, generated: &str, clean: &[String]) -> Result<(Vec<Refusal>, Vec<String>), Failure> {
     let kept = sitejson::edited(out_dir)?.meta;
     let Ok(new) = azlin_sdt::sitefile::parse(generated, azlin_sdt::pack::AZPROXY_VERSION).map(|site| site.meta) else { return Ok((Vec::new(), Vec::new())) };
     let text = fs::read_to_string(out_dir.join(azlin_sdt::sitefile::FILE)).unwrap_or_default();
@@ -603,12 +612,20 @@ fn old_settings(out_dir: &Path, generated: &str) -> Result<(Vec<Refusal>, Vec<St
     if asks(&new) && !asks(&kept) {
         refuse(format!(".azproxy/azproxy.json:{}: the command does not name the router, so no rule of .htaccess is asked", line_of("\"command\"")));
     }
-    for route in kept.routes.statics.iter().filter(|route| route.from == azlin_sdt::sitemeta::Source::Tree && !new.routes.statics.iter().any(|other| other.prefix == route.prefix)) {
+    let is_clean = |prefix: &str| new.routes.statics.iter().any(|other| other.prefix == prefix) || clean.iter().any(|dir| prefix.starts_with(&format!("/{dir}/")));
+    for route in kept.routes.statics.iter().filter(|route| route.from == azlin_sdt::sitemeta::Source::Tree && !is_clean(&route.prefix)) {
         refuse(format!(".azproxy/azproxy.json:{}: the proxy sends {} by itself, and the folder has scripts, rules or hidden files now", line_of(&route.prefix), route.prefix));
     }
-    let missing: Vec<&str> = new.routes.deny.iter().filter(|pattern| !kept.routes.deny.contains(pattern) && !kept.routes.preview_only.contains(pattern)).map(String::as_str).collect();
-    let notes = if missing.is_empty() { Vec::new() } else { vec![format!(".azproxy/azproxy.json was changed by hand and is kept; the denied paths do not have: {}", missing.join(", "))] };
-    Ok((refused, notes))
+    let missing = |what: &str, items: Vec<String>| (!items.is_empty()).then(|| format!(".azproxy/azproxy.json was changed by hand and is kept; the {what} do not have: {}", items.join(", ")));
+    let closed = |pattern: &&String| !kept.routes.deny.contains(*pattern) && !kept.routes.preview_only.contains(*pattern);
+    let notes = [
+        missing("denied paths", new.routes.deny.iter().filter(closed).cloned().collect()),
+        missing("paths for a preview only", new.routes.preview_only.iter().filter(closed).cloned().collect()),
+        missing("redirects", new.redirects.iter().filter(|rule| !kept.redirects.iter().any(|other| other.from == rule.from)).map(|rule| rule.from.clone()).collect()),
+        missing("headers", new.headers.iter().filter(|rule| !kept.headers.contains(rule)).flat_map(|rule| rule.set.iter().map(|(name, _)| format!("{name} for {}", rule.pattern))).collect()),
+        missing("error pages", (new.routes.not_found != kept.routes.not_found).then(|| new.routes.not_found.clone()).into_iter().collect()),
+    ];
+    Ok((refused, notes.into_iter().flatten().collect()))
 }
 
 /// The folders of a package manager: `vendor/` with the loader of composer in it. A folder with that name alone is the owner's.

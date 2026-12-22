@@ -57,12 +57,31 @@ pub struct Places<'a> {
     lang: Lang,
     /// The tokens: from, to, and whether it is a text.
     tokens: Option<Vec<(usize, usize, bool)>>,
+    /// The insides of the `<script>` elements of a page, also of the page around PHP.
+    scripts: Option<Vec<(usize, usize)>>,
 }
 
 impl<'a> Places<'a> {
     #[must_use]
     pub fn new(bytes: &'a [u8], lang: Lang) -> Places<'a> {
-        Places { bytes, lang, tokens: None }
+        Places { bytes, lang, tokens: None, scripts: None }
+    }
+
+    /// Whether the byte `at` of a page stands in a script.
+    fn is_in_script(&mut self, at: usize) -> bool {
+        let bytes = self.bytes;
+        let scripts = self.scripts.get_or_insert_with(|| scripts_of(bytes));
+        let next = scripts.partition_point(|&(start, _)| start <= at);
+        next.checked_sub(1).is_some_and(|index| at < scripts[index].1)
+    }
+
+    /// How the byte `at` is read: the page around PHP and a page of HTML have scripts in them.
+    fn lang_at(&mut self, at: usize) -> Lang {
+        match self.lang {
+            Lang::Php if self.token(at).is_none() && self.is_in_script(at) => Lang::Script,
+            Lang::Page => if self.is_in_script(at) { Lang::Script } else { Lang::Page },
+            lang => lang,
+        }
     }
 
     /// The token that holds the byte `at`.
@@ -75,7 +94,7 @@ impl<'a> Places<'a> {
 
     /// Where the byte `at` stands; its line is `from..to`.
     pub fn at(&mut self, (from, to): (usize, usize), at: usize) -> Place {
-        match self.lang {
+        match self.lang_at(at) {
             Lang::Php => match self.token(at) {
                 Some((.., true)) => Place::Text,
                 Some(_) => Place::Code,
@@ -90,7 +109,7 @@ impl<'a> Places<'a> {
     /// Whether the quote at `at` opens a text (or stands inside one that has other quotes): behind the end of a text,
     /// `'...?token=' . $token . '&x=1'`, what looks like a value in quotes is code.
     pub fn opens(&mut self, (from, to): (usize, usize), at: usize) -> bool {
-        match self.lang {
+        match self.lang_at(at) {
             Lang::Php => self.token(at).is_none_or(|(start, end, is_text)| !is_text || at == start || at + 1 != end),
             Lang::Script if to - from <= LONG_LINE => {
                 let (place, quote) = in_line(&self.bytes[from..to], at - from);
@@ -99,6 +118,25 @@ impl<'a> Places<'a> {
             _ => true,
         }
     }
+}
+
+/// The insides of the `<script>` elements.
+fn scripts_of(bytes: &[u8]) -> Vec<(usize, usize)> {
+    let is_tag = |at: usize, tag: &[u8]| bytes[at..].get(..tag.len()).is_some_and(|start| start.eq_ignore_ascii_case(tag));
+    let mut out = Vec::new();
+    let mut open: Option<usize> = None;
+    for (at, _) in bytes.iter().enumerate().filter(|(_, &byte)| byte == b'<') {
+        match open {
+            None if is_tag(at, b"<script") => open = bytes[at..].iter().take(4_096).position(|&byte| byte == b'>').map(|end| at + end + 1),
+            Some(start) if is_tag(at, b"</script") && at >= start => {
+                out.push((start, at));
+                open = None;
+            }
+            _ => {}
+        }
+    }
+    out.extend(open.map(|start| (start, bytes.len())));
+    out
 }
 
 /// The place of a byte in a line of JavaScript or of a style sheet, and the quote of the text that it stands in.

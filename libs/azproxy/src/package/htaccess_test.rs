@@ -195,7 +195,7 @@ fn a_folder_without_scripts_and_rules_that_forbid() {
     assert!(rules.ini.is_empty(), "engine = off for one folder is no setting of the whole site");
     let rules = read("/", "RewriteEngine On\nRewriteCond %{REQUEST_FILENAME} !-d\nRewriteCond %{REQUEST_URI} (.+)/$\nRewriteRule ^ %1 [L,R=301]\nRewriteRule ^secret\\.txt$ - [F]\nRewriteRule \\.sql\\.gz$ - [F,NC]\nRewriteRule (^\\.|/\\.) - [F]\n");
     assert_eq!(rules.refused, []);
-    assert_eq!(rules.forbid.iter().map(|(dir, regex, except)| (dir.as_str(), regex.as_str(), *except)).collect::<Vec<_>>(), [("/", "^secret\\.txt$", false), ("/", "(?i)\\.sql\\.gz$", false), ("/", "(^\\.|/\\.)", false)]);
+    assert_eq!(rules.forbid, [("^secret\\.txt$", false), ("\\.sql\\.gz$", true), ("(^\\.|/\\.)", false)].map(|(regex, any_case)| Forbid::of("/", regex, any_case, false)));
     assert_eq!(rules.deny, ["/secret.txt"]);
     assert!(!rules.leaves_alone("/img/", &["a.png"]), "the proxy cannot say whether the regular expression is for a file in img/");
     assert!(read("/", "RewriteRule (^\\.|/\\.) - [F]\n").leaves_alone("/img/", &["a.png"]));
@@ -220,7 +220,7 @@ fn the_lines_that_usual_sites_have_are_no_refusal() {
     assert_eq!(rules.fronts, [Front { dir: "/".into(), script: "/index.php".into(), param: None }]);
     for line in [
         "AddHandler application/x-httpd-ea-php82 .php .php8 .phtml",
-        "<IfModule LiteSpeed>\nCacheLookup on\nRewriteRule .* - [E=Cache-Control:no-cache]\nUnknownLine x\n</IfModule>",
+        "<IfModule LiteSpeed>\nCacheLookup on\nRewriteRule .* - [E=Cache-Control:no-cache]\nCacheKeyModify -qs:fbclid\n</IfModule>",
         "Header set Pragma \"public\"",
         "Header set X-UA-Compatible \"IE=edge\"",
         "ForceType text/html",
@@ -230,8 +230,12 @@ fn the_lines_that_usual_sites_have_are_no_refusal() {
         assert_eq!(read("/", line).refused, [], "{line}");
     }
     let rules = read("/wp-content/", "RewriteEngine On\nRewriteCond %{REQUEST_URI} \\.php$ [NC]\nRewriteRule .* - [F]\n");
-    assert_eq!((rules.refused.len(), rules.forbid.as_slice()), (0, &[("/wp-content/".to_string(), "(?i)\\.php$".to_string(), false)][..]));
-    for line in ["RewriteCond %{REQUEST_URI} !\\.php$\nRewriteRule .* - [F]", "RewriteCond %{REQUEST_URI} ^/a\nRewriteRule .* - [F]", "RewriteCond %{HTTP_HOST} ^www\\.\nRewriteRule ^(.*)$ https://a.test/$1 [R=301,L]"] {
+    assert_eq!((rules.refused.len(), rules.forbid), (0, vec![Forbid::of("/wp-content/", "\\.php$", true, true)]));
+    assert_eq!(read("/", "RewriteCond %{REQUEST_URI} !^/a\nRewriteRule .* - [F]").forbid, [Forbid { dir: "/".into(), regex: "^/a".into(), except: true, whole: true }]);
+    // What closes something in the block for another server closes it here too.
+    assert_eq!(read("/", "<IfModule LiteSpeed>\nRewriteRule ^intern/ - [F]\n</IfModule>").forbid, [Forbid::of("/", "^intern/", false, false)]);
+    assert_eq!(rows(&read("/up/", "AddType text/plain .php .phtml\n")), [("/up/", None, Effect::NoScripts)]);
+    for line in ["RewriteCond %{REQUEST_URI} =/a\nRewriteRule .* - [F]", "<Files blog>\nForceType application/x-httpd-php\n</Files>", "<IfModule LiteSpeed>\nUnknownLine x\n</IfModule>", "RewriteCond %{HTTP_HOST} ^www\\.\nRewriteRule ^(.*)$ https://a.test/$1 [R=301,L]"] {
         assert_eq!(read("/", line).refused.len(), 1, "{line}");
     }
 }

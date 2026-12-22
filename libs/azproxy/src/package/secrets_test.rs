@@ -13,7 +13,16 @@ fn joined(parts: &[&str]) -> String {
 }
 
 fn kinds(line: &str, browser: bool) -> Vec<(&'static str, Class)> {
-    scan_line(line.as_bytes(), browser)
+    scan_line(line.as_bytes(), if browser { Lang::Script } else { Lang::Php })
+}
+
+/// Whether a file is refused.
+fn is_live(path: &str, text: &str) -> bool {
+    scan_file(path, text.as_bytes(), ScanLimits::default()).iter().any(|finding| finding.class == Class::Live)
+}
+
+fn classes(path: &str, text: &str) -> Vec<Class> {
+    scan_file(path, text.as_bytes(), ScanLimits::default()).iter().map(|finding| finding.class).collect()
 }
 
 #[test]
@@ -43,7 +52,8 @@ fn tokens_are_found_by_their_prefixes_and_classed() {
     let stripe = joined(&["$key = '", "sk_", "live_", &body(24), "';"]);
     assert_eq!(kinds(&stripe, false), [("stripe-secret-key", Class::Live)]);
     let test_key = joined(&["Stripe::setApiKey(\"", "sk_", "test_", &body(24), "\");"]);
-    assert_eq!(kinds(&test_key, false), [("stripe-secret-key", Class::Live)], "a test key opens the test account: it is a secret too");
+    assert_eq!(kinds(&test_key, false), [("stripe-test-key", Class::Live)], "a test key opens the test account: it is a secret too");
+    assert!(is_proven("stripe-secret-key") && !is_proven("stripe-test-key"), "the documents of the library have one");
     let publishable = joined(&["var stripe = Stripe('", "pk_", "test_", &body(24), "');"]);
     assert_eq!(kinds(&publishable, true), [("stripe-publishable-key", Class::Public)]);
     let aws = joined(&["aws_id = ", "AK", "IA", &body(16).to_ascii_uppercase()]);
@@ -130,7 +140,7 @@ fn the_value_of_each_finding_is_located_and_kept_apart_from_the_finding() {
     let token = joined(&["sk_", "live_", &body(24)]);
     let password = body(9);
     let line = joined(&["$a = '", &token, "'; define('DB_PASSWORD', '", &password, "');"]);
-    let spans = scan_line_spans(line.as_bytes(), false);
+    let spans = scan_line_spans(line.as_bytes(), Lang::Php);
     let values: Vec<&str> = spans.iter().filter_map(|(_, _, span)| span.map(|(start, end)| &line[start..end])).collect();
     assert!(values.contains(&token.as_str()) && values.contains(&password.as_str()), "{} spans", spans.len());
     let mut kept = Values::default();
@@ -159,7 +169,11 @@ fn hostile_lines_never_panic() {
                 bytes[(state % bytes.len() as u64) as usize]
             })
             .collect();
-        let _ = scan_line(&line, false);
+        for lang in [Lang::Php, Lang::Script, Lang::Page, Lang::Plain] {
+            let _ = scan_line(&line, lang);
+        }
+        let _ = scan_file("a.php", &line, ScanLimits::default());
+        let _ = scan_file("a.html", &line, ScanLimits::default());
     }
 }
 
@@ -173,10 +187,8 @@ fn acks_name_a_path_a_line_or_a_commit() {
     assert!(!finding.acked(&["README.md:5".to_string(), "other.md".to_string()]));
 }
 
-
 #[test]
 fn a_word_of_the_program_is_listed_and_every_other_word_is_a_password() {
-    let classes = |path: &str, line: &str| scan_file(path, line.as_bytes(), ScanLimits::default()).iter().map(|finding| finding.class).collect::<Vec<_>>();
     assert_eq!(classes("web/ace.js", "{token: \"keyword.operator\", regex: 1}"), [Class::Listed]);
     for line in ["'password' => 'hashed',", "'token' => 'X-CSRF-Token',", "'password' => 'new-password',", "'secret' => 'recaptcha-secret',", "'token' => 'WC_Payment_Token',", "'TOKEN' => 'Tokens',"] {
         assert_eq!(classes("app/Models/User.php", line), [Class::Listed], "{line}");
@@ -276,14 +288,144 @@ fn places_that_were_not_read() {
     assert_eq!(found, [Finding::new("big.txt", 701, "password", Class::Live)]);
 }
 
+/// Without quotes of its own: in a text, in a comment, and in settings that end in `.php` or `.inc`.
+#[test]
+fn a_password_inside_a_text_a_comment_or_a_file_of_settings() {
+    let (word, dotted) = (joined(&["Sommer", "urlaub"]), joined(&["Sommer", ".2024"]));
+    let bot = joined(&["123456789:", "AAH", &body(30)]);
+    for value in [&word, &dotted] {
+        for line in [
+            format!("pg_connect(\"host=localhost dbname=shop user=shop password={value}\");"),
+            format!("pg_connect(\"host=localhost password={value} dbname=shop\");"),
+            format!("new PDO('pgsql:host=localhost;dbname=shop;password={value}');"),
+            format!("$u = 'https://gw.example.test/send?user=shop&password={value}&to=1';"),
+            format!("/* password: {value} */"),
+            format!("// Passwort: {value}"),
+            format!("$db = 'mysql://root:{value}@localhost/shop';"),
+            format!("putenv('DB_PASSWORD={value}');"),
+        ] {
+            assert!(is_live("lib/open.php", &format!("<?php\n{line}\n")), "{line}");
+        }
+        for path in ["config.ini.php", "include/config.inc", "config.ini"] {
+            assert!(is_live(path, &format!("; settings\n[db]\npassword = {value}\n")), "{path}");
+        }
+        assert!(is_live(".profile", &format!("export DB_PASSWORD={value}\n")));
+        assert!(is_live("index.html", &format!("<!-- Kennwort: {value} -->\n")) && is_live("a.js", &format!("a(); // password: {value}\n")));
+    }
+    assert!(is_live("bot.php", &format!("<?php\n$u = 'https://api.example.test/send?token={bot}';\n")));
+    // A sentence is shown, and a name in the code is one.
+    assert_eq!(classes("a.php", "<?php\n// The password: create one with the button\n"), [Class::Listed]);
+    for line in ["$password = DEFAULT_PASS . $x;", "f(password: Sommerurlaub);", "$a = ['token' => Tokens\\create];"] {
+        assert_eq!(classes("a.php", &format!("<?php\n{line}\n")), [], "{line}");
+    }
+    assert_eq!(classes("a.html", "<script>\nlogin({token: this.tokens.first});\n</script>"), []);
+    assert_eq!(classes("lib/open.php", "<?php\n$password = 48151623;\n"), [Class::Listed], "a number is a value");
+    assert!(is_live("config.php", "<?php\n$password = 48151623;\n"));
+}
+
+#[test]
+fn the_usual_names_of_a_password_and_of_a_key() {
+    let value = body(12);
+    for name in ["$dbpass", "$dbPass", "$dbpw", "$ftpPwd", "$CFG->dbpass", "public $smtppass", "$password2", "$config['encryption_key']", "$aop->rsaPrivateKey", "$DBPass"] {
+        assert!(is_live("lib/open.php", &format!("<?php\n{name} = '{value}';\n")), "{name}");
+    }
+    for name in ["secretKey", "privateKey", "accessKey", "authKey", "encryptionKey", "clientSecret", "accessToken"] {
+        assert!(is_live("lib/open.php", &format!("<?php\n$a = ['{name}' => '{value}'];\n")), "{name}");
+    }
+    assert!(is_live("lib/open.php", &format!("<?php\n$aop->rsaPrivateKey = '{}';\n", body(400))));
+    for name in ["$compass", "$bypass", "$publicKey", "$cacheKey", "$primary_key", "$tokenizer", "$passwordField", "$keyword"] {
+        assert_eq!(classes("lib/open.php", &format!("<?php\n{name} = '{value}';\n")), [], "{name}");
+    }
+    assert_eq!(words_of("rsaPrivateKey-DBPass_x2"), ["rsa", "private", "key", "db", "pass", "x2"]);
+}
+
+/// What a generator of passwords makes has any sign in it. Only a program has variables.
+#[test]
+fn a_dollar_is_a_variable_only_in_a_program() {
+    let value = joined(&["aB3$k", "d9xZ7m"]);
+    for (path, text) in [
+        ("config.json", format!("{{\n  \"password\": \"{value}\"\n}}")),
+        ("config/parameters.yml", format!("parameters:\n    database_password: {value}\n")),
+        ("config/parameters.yml", format!("parameters:\n    database_password: \"{value}\"\n")),
+        ("config.ini", format!("password = {value}\n")),
+        ("config.ini", format!("password = \"{value}\"\n")),
+        ("docker-compose.yml", format!("    environment:\n      MYSQL_PASSWORD: {value}\n")),
+        ("app.yml", format!("url: mysql://root:{value}@db.shop.test/shop\n")),
+        ("settings.xml", format!("<password>{value}</password>\n")),
+        ("lib/open.php", format!("<?php\n$a = ['password' => '+{value}'];\n")),
+        ("lib/open.php", format!("<?php\nftp_login($c, 'shop', '{value}');\n")),
+        ("lib/open.php", format!("<?php\ncurl_setopt($c, CURLOPT_USERPWD, 'shop:{value}');\n")),
+        ("lib/open.php", format!("<?php\n$password = '*{value}';\n")),
+    ] {
+        assert!(is_live(path, &text), "{path}: {text}");
+    }
+    for path in ["app.yml", "lib/open.php"] {
+        assert!(is_live(path, &format!("$url = 'redis://:{}@cache.shop.test:6379';\n", body(10))), "{path}: an address without a user");
+    }
+    for (path, text) in [("x.sh", "export DB_PASSWORD=\"$PREFIX-$SUFFIX\"\n"), ("docker-compose.yml", "      MYSQL_PASSWORD: $DB_PASS\n"), ("app.yml", "password: ${DB_PASS}\n"), ("lib/open.php", "<?php\n$password = \"a$b1\";\n"), ("app.yml", "url: redis://:${PASS}@host\n")] {
+        assert_eq!(classes(path, text), [], "{path}: {text}");
+    }
+}
+
+#[test]
+fn a_whole_secret_before_something_else_and_the_start_of_one() {
+    let long = body(22);
+    assert!(is_live("config.php", &format!("<?php\n$secret = '{long}' . $_SERVER['HTTP_HOST'];\n")));
+    for line in ["$secret = 'webhook_' . $x;", "$temp_password = 'temppwd1-' . make();", "$password = 'shop_password';"] {
+        assert_eq!(classes("lib/open.php", &format!("<?php\n{line}\n")), [Class::Listed], "{line}");
+    }
+    assert_eq!(classes("config.php", "<?php\n$a = ['password' => 'geheim'];\n"), [Class::Listed], "a weak one is shown");
+    for value in [joined(&["Mein", ".Pass.Wort"]), joined(&["shop-", "geheim-key"])] {
+        assert!(is_live("lib/open.php", &format!("<?php\n$webhook_secret = '{value}';\n")), "{value}");
+    }
+}
+
+#[test]
+fn a_key_in_pieces_and_a_key_of_putty() {
+    let begin = joined(&["-----BEGIN ", "RSA PRIVATE", " KEY-----"]);
+    let piece = |at: usize| body(60)[at..at + 30].to_string();
+    let pieces = format!("<?php\n$k = \"{begin}\\n\"\n  . \"{}\"\n  . \"{}\"\n  . \"{}\";\n", piece(0), piece(10), piece(20));
+    assert!(is_live("sign.php", &pieces) && !has_marks_only("sign.php", pieces.as_bytes()));
+    let putty = format!("<?php\n$k = '{}: ssh-rsa\nEncryption: none\nPublic-Lines: 6\n{}\n';\nif (strpos($x, '{begin}') === 0) {{ f(); }}\n", joined(&["PuTTY-User-", "Key-File-2"]), body(64));
+    assert!(is_live("sign.php", &putty) && !has_marks_only("sign.php", putty.as_bytes()));
+    let code = format!("<?php\nif (strpos($x, '{begin}') !== false) {{ return openssl_pkey_get_private($x); }}\n$p = '{begin}' . \"\\n\" . chunk_split(base64_encode($der), 64);\n");
+    assert!(!is_live("sign.php", &code) && has_marks_only("sign.php", code.as_bytes()));
+}
+
+/// Each of these grew with the square of the file.
+#[test]
+fn large_files_are_read_in_a_time_that_grows_with_them() {
+    let started = std::time::Instant::now();
+    let mark = joined(&["PuTTY-User-", "Key-File"]);
+    for text in [format!("<?php\n{}", format!("$a = '{mark}';\n").repeat(8_000)), format!("<?php\n{}", "pdo(".repeat(40_000)), format!("<?php\n{}{}", "\n".repeat(200_000), "new PDO('a', 'b', $c);\n".repeat(5_000))] {
+        assert!(!is_live("a.php", &text));
+    }
+    let tokens = format!("{}password:\"{}\"", "{token:\"keyword.operator\"},".repeat(70_000), body(12));
+    assert!(is_live("ace.js", &tokens), "the last one of a long line counts");
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_text_in_utf_16_without_its_mark_and_a_large_one() {
+    let value = body(9);
+    let wide = |text: &str| text.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+    assert_eq!(scan_file("passwords.txt", &wide(&format!("DB_PASSWORD={value}\r\n")), ScanLimits::default()).len(), 1);
+    let big = [vec![0xff, 0xfe], wide(&format!("{}DB_PASSWORD={value}\nend\n", "a line\n".repeat(700)))].concat();
+    assert_eq!(scan_large("big.txt", big.as_slice(), 1_000, ScanLimits::default()).unwrap(), [Finding::new("big.txt", 701, "password", Class::Live)]);
+}
+
 #[test]
 fn a_translation_is_words() {
-    let classes = |path: &str, line: &str| scan_file(path, line.as_bytes(), ScanLimits::default()).iter().map(|finding| finding.class).collect::<Vec<_>>();
     for path in ["wp-content/languages/de_DE.l10n.php", "language/de/ucp.php", "a/lang/fr.php", "x.po"] {
         assert_eq!(classes(path, "'Password'=>'Zugangswort',"), [Class::Listed], "{path}");
         assert_eq!(classes(path, &format!("'Password'=>'{}',", body(9))), [Class::Live], "{path}");
     }
     assert_eq!(classes("language/config.php", "'password'=>'Zugangswort',"), [Class::Live], "settings in such a folder");
+    assert_eq!(classes("lang/de/main.php", "<?php\n$lang['password'] = 'Zugangswort';\n$l = ['smtp_password' => 'SMTP-Passwort'];\n"), [Class::Listed, Class::Listed]);
+    // Every page of a site in several languages lies in such a folder.
+    for line in [format!("$mail->Password = '{}';", joined(&["Sommer", "urlaub"])), format!("$password = '{}';", joined(&["Sommer", "urlaub"])), format!("$a = ['db_password' => '{}'];", joined(&["Sommer", "urlaub"]))] {
+        assert_eq!(classes("lang/de/kontakt.php", &format!("<?php\n{line}\n")), [Class::Live], "{line}");
+    }
 }
 
 /// What stands in the code of eight usual plugins of WordPress beside a name that says password.

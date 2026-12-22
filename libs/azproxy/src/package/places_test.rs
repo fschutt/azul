@@ -19,6 +19,9 @@ fn a_word_in_php_is_code_a_text_or_beside_it() {
         ("<?php /* a\n pw: X1 */", Place::Prose),
         ("<?php $a = 1; ?>\n<p>X1</p>", Place::Prose),
         ("; settings\npassword = X1\n", Place::Prose),
+        ("<?php $a = 1; ?>\n<script>\nvar b = {token: X1};\n</script>", Place::Code),
+        ("<?php $a = 1; ?>\n<script>\nvar b = 'token=X1';\n</script>", Place::Text),
+        ("<?php $a = 1; ?>\n<script src=\"a.js\"></script>\n<p>X1</p>", Place::Prose),
     ] {
         assert_eq!(place("a.php", text), want, "{text}");
     }
@@ -42,6 +45,19 @@ fn a_word_in_a_script_and_in_a_style_sheet() {
     assert_eq!(place("a.css", ".a:before{X1}"), Place::Code);
     assert_eq!(place("a.css", "/* pw: X1 */"), Place::Prose);
     assert_eq!(place("a.js", &format!("{}'X1'", "a;".repeat(LONG_LINE))), Place::Code);
+}
+
+#[test]
+fn a_page_is_prose_but_for_its_scripts() {
+    for (text, want) in [
+        ("<p>Kennwort: X1</p>", Place::Prose),
+        ("<!-- Kennwort: X1 -->", Place::Prose),
+        ("<SCRIPT type=\"text/javascript\">\nlogin(a, X1);\n</SCRIPT>", Place::Code),
+        ("<script>\na = 1;\n</script>\nX1", Place::Prose),
+        ("<script>\na = 1; // pw: X1\n", Place::Prose),
+    ] {
+        assert_eq!(place("a.html", text), want, "{text}");
+    }
 }
 
 #[test]

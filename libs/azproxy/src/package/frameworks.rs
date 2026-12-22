@@ -569,13 +569,24 @@ pub fn is_env_file(path: &str) -> bool {
 }
 
 /// Endings of copies and dumps.
-static COPY_ENDINGS: [&str; 15] = ["~", ".bak", ".orig", ".save", ".swp", ".swo", ".old", ".sql", ".dump", ".mysql", ".pgdump", "-db.gz", "-db.zip", ".htpasswd", ".wpress"];
+static COPY_ENDINGS: [&str; 18] = ["~", ".bak", ".orig", ".save", ".swp", ".swo", ".old", ".sql", ".dump", ".mysql", ".pgdump", "-db.gz", "-db.zip", ".htpasswd", ".wpress", ".jpa", ".jps", "_archive.zip"];
 /// Files of a person and of tools: they hold how to sign in somewhere.
 static PRIVATE_FILES: [&str; 17] = [
     ".npmrc", ".yarnrc", ".yarnrc.yml", ".netrc", "_netrc", ".pgpass", ".my.cnf", ".git-credentials", ".dockercfg", ".s3cfg", "auth.json", "sitemanager.xml", "recentservers.xml", "filezilla.xml", ".ds_store", "error_log", "php_errorlog",
 ];
 /// Folders of version control, of keys, and of backups that WordPress plugins make.
 static PRIVATE_FOLDERS: [&str; 13] = [".git", ".svn", ".hg", ".bzr", "cvs", ".ssh", ".aws", ".gnupg", ".docker", "updraft", "ai1wm-backups", "backups-dup-lite", "wp-snapshots"];
+
+/// Whether a file is packed, so that nothing in it is looked at.
+#[must_use]
+pub fn is_archive(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    if let Some(inside) = [".gz", ".bz2", ".xz"].iter().find_map(|end| lower.strip_suffix(end)) {
+        // `style.css.gz` is a copy of a file that is sent.
+        return ![".css", ".js", ".svg", ".html", ".json", ".xml", ".txt", ".ttf", ".otf", ".map"].iter().any(|end| inside.ends_with(end));
+    }
+    [".tgz", ".zip", ".7z", ".rar", ".tar"].iter().any(|end| lower.ends_with(end))
+}
 
 /// Whether a file never goes into the build, in no folder: a `.env` file, a copy of an editor or by hand (`wp-config.php.old`, `db.php~`), a
 /// dump of a database, what a version control keeps, how a person signs in elsewhere. No page needs one, and the proxy or the PHP server would send it with everything in
@@ -588,9 +599,9 @@ pub fn stays_here(path: &str) -> bool {
     let copied_script = name.rfind(".php").map(|at| &name[at + 4..]).filter(|rest| rest.starts_with(['.', '_', '-'])).is_some_and(|rest| {
         rest.bytes().all(|byte| byte.is_ascii_digit() || b"._-".contains(&byte)) || ["old", "bak", "back", "copy", "kopie", "orig", "sav", "tmp", "temp", "alt", "off", "disabled"].iter().any(|word| rest.contains(word))
     });
-    // `dump.sql.tgz`, `export.sql.txt`; and archives that say they are a copy: `backup-2026.zip`, `site_backup.tar.gz`.
-    let packed = [".gz", ".tgz", ".zip", ".bz2", ".xz", ".7z", ".rar", ".tar"].iter().any(|end| name.ends_with(end));
-    let dump = name.contains(".sql.") || (packed && ["backup", "dump", "sicherung"].iter().any(|word| name.contains(word)));
+    // `dump.sql.tgz`, `export.sql.txt`; and archives that say they are a copy, by their name or by a folder: `backup-2026.zip`,
+    // `site_backup.tar.gz`, `uploads/backwpup-1a2b-backups/a.tar.gz`.
+    let dump = name.contains(".sql.") || name.contains(".mysql.") || (is_archive(&lower) && ["backup", "dump", "sicherung"].iter().any(|word| lower.contains(word)));
     let history = name.starts_with('.') && name.ends_with("_history");
     is_env_file(&lower)
         || copied_script
