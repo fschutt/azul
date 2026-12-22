@@ -68,6 +68,8 @@ mod settings;
 mod share;
 mod state;
 mod sync;
+/// The note and the journal a cut pass leaves, where they are not true any more.
+mod sync_after_cuts;
 /// The sync under hostile conditions: failed passes, files it cannot take, twin names, clocks.
 mod sync_chaos;
 /// A pass crashed at a named point (the fault seam), and the pass after it.

@@ -455,7 +455,7 @@ fn restore<R: SyncRemote + ?Sized>(
     if matches!(replaced, Ok(_) | Err(PublishError::Changed)) {
         // collapse-ok: a step left open that has its new version in place is a no-op for recovery
         // (the name is held), as the journal's `done` says of itself.
-        let _ = journal.done(ticket);
+        let _ = journal.done(ticket, None);
     }
     match replaced {
         Ok(_) => {

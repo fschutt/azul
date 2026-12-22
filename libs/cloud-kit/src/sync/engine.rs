@@ -37,11 +37,12 @@ use crate::error::{CloudError, CloudResult};
 /// One local step of a pass.
 #[derive(Clone, Copy, Debug)]
 pub enum Step<'a> {
-    /// The drive's version of `key` (BLAKE3 `hash`, written by `writer`) comes down;
-    /// `replaces`: a file of that name is here and is overwritten.
+    /// The drive's version of `key` (BLAKE3 `hash` and its executable bit, written by `writer`) comes
+    /// down; `replaces`: a file of that name is here and is overwritten.
     Download {
         key: &'a str,
         hash: &'a str,
+        exec: bool,
         replaces: bool,
         writer: &'a str,
     },
@@ -70,9 +71,10 @@ impl Step<'_> {
     /// What the journal writes down for it, when it takes more than one change on disk.
     fn intent(&self) -> Option<Intent> {
         match *self {
-            Step::Download { key, hash, .. } => Some(Intent::Download {
+            Step::Download { key, hash, exec, .. } => Some(Intent::Download {
                 key: key.to_string(),
                 hash: hash.to_string(),
+                exec,
             }),
             Step::Delete {
                 key,
@@ -163,6 +165,22 @@ pub trait Observer: Sync {
 
     /// The pass reached the point `name` (`start`, `before-upload`, `after-commit`, ...).
     fn point(&self, _name: &str) {}
+
+    /// The pass works from the base `base` from now on (`None`: from one that cannot be told from
+    /// another): what its steps are written down with.
+    fn works_from(&self, _base: Option<&str>) {}
+
+    /// The steps of earlier passes that happened here and that no saved base knows, oldest first:
+    /// those passes were cut, and worked from the base `base` ([`Journal::landed`]).
+    fn landed(&self, _base: &str) -> Vec<Intent> {
+        Vec::new()
+    }
+
+    /// The landed steps of passes that worked from another base are forgotten ([`Journal::keep_of`]).
+    fn keep_landed_of(&self, _base: Option<&str>) {}
+
+    /// The pass saved its base: it knows every step so far.
+    fn saved(&self) {}
 }
 
 impl RunHooks<'_> {
@@ -194,6 +212,32 @@ impl RunHooks<'_> {
     ) {
         if let Some(observer) = self.observer {
             observer.finished(step, ticket, ok, path);
+        }
+    }
+
+    /// [`Observer::works_from`].
+    pub(crate) fn works_from(&self, base: Option<&str>) {
+        if let Some(observer) = self.observer {
+            observer.works_from(base);
+        }
+    }
+
+    /// [`Observer::landed`].
+    pub(crate) fn landed(&self, base: &str) -> Vec<Intent> {
+        self.observer.map_or_else(Vec::new, |o| o.landed(base))
+    }
+
+    /// [`Observer::keep_landed_of`].
+    pub(crate) fn keep_landed_of(&self, base: Option<&str>) {
+        if let Some(observer) = self.observer {
+            observer.keep_landed_of(base);
+        }
+    }
+
+    /// [`Observer::saved`].
+    pub(crate) fn saved(&self) {
+        if let Some(observer) = self.observer {
+            observer.saved();
         }
     }
 
@@ -238,6 +282,8 @@ pub struct Engine {
     /// Problems the engine's own parts found during the pass (a log or a mark that could not
     /// be written).
     found: Mutex<Vec<Problem>>,
+    /// The base the running pass works from ([`Observer::works_from`]).
+    base: Mutex<Option<String>>,
     /// The test harness's stops and kills at named points (the command line sets it).
     points: Option<Box<dyn Fn(&str) + Sync>>,
 }
@@ -272,6 +318,7 @@ impl Engine {
             loops: Mutex::new(LoopDetector::load(state_dir)),
             writers,
             found: Mutex::new(Vec::new()),
+            base: Mutex::new(None),
             points: None,
         }
     }
@@ -322,6 +369,7 @@ impl Engine {
         run: impl FnOnce(&RunHooks<'_>) -> CloudResult<SyncReport>,
     ) -> (CloudResult<SyncReport>, PassSummary) {
         self.point("start");
+        self.works_from(None);
         let mut problems_now: Vec<Problem> = Vec::new();
         let recovery = match self.journal.recover(&self.root) {
             Ok(recovery) => recovery,
@@ -549,10 +597,18 @@ impl Observer for Engine {
     }
 
     fn finished(&self, step: &Step<'_>, ticket: Option<Ticket>, ok: bool, path: Option<&Path>) {
-        if let Some(ticket) = ticket {
-            if let Err(e) = self.journal.done(ticket) {
-                self.note(Problem::new(Code::IoError, "", e.to_string()));
+        let base = self.base.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let base = base.as_deref().filter(|_| ok);
+        let written = match (ticket, step, base) {
+            (Some(ticket), _, base) => self.journal.done(ticket, base),
+            (None, Step::Move { from, to, .. }, Some(base)) => {
+                let (from, to) = ((*from).to_string(), (*to).to_string());
+                self.journal.happened(Intent::Move { from, to }, base)
             }
+            _ => Ok(()),
+        };
+        if let Err(e) = written {
+            self.note(Problem::new(Code::IoError, "", e.to_string()));
         }
         if !ok {
             return;
@@ -591,6 +647,26 @@ impl Observer for Engine {
     fn point(&self, name: &str) {
         if let Some(points) = &self.points {
             points(name);
+        }
+    }
+
+    fn works_from(&self, base: Option<&str>) {
+        *self.base.lock().unwrap_or_else(PoisonError::into_inner) = base.map(str::to_string);
+    }
+
+    fn landed(&self, base: &str) -> Vec<Intent> {
+        self.journal.landed(base)
+    }
+
+    fn keep_landed_of(&self, base: Option<&str>) {
+        if let Err(e) = self.journal.keep_of(base) {
+            self.note(Problem::new(Code::IoError, "", e.to_string()));
+        }
+    }
+
+    fn saved(&self) {
+        if let Err(e) = self.journal.saved() {
+            self.note(Problem::new(Code::IoError, "", e.to_string()));
         }
     }
 }

@@ -11,15 +11,26 @@ use std::{
     time::Duration,
 };
 
+#[cfg(feature = "encryption")]
+use azul_storage::{
+    crypto::DriveKey,
+    encrypted::{EncryptedDrive, MemoryIndex},
+    Drive,
+};
 use azul_storage::{lock::LockDir, testing::TempDir};
 
 use super::fake_s3::S3Bucket;
+#[cfg(feature = "encryption")]
+use super::{fake_s3::FakeS3, sync_named::s3_drive};
+#[cfg(feature = "encryption")]
+use crate::sync::session::AutoDownload;
 use crate::{
     error::CloudResult,
     store::RemoteStore,
     sync::{
         engine::{Engine, PassSummary},
         faults,
+        journal::JOURNAL_FILE,
         problems::Code,
         quarantine::OwnDevices,
         remote::{index_key, RemoteIndex},
@@ -28,7 +39,7 @@ use crate::{
     },
 };
 
-const PREFIX: &str = "faults/";
+pub(super) const PREFIX: &str = "faults/";
 
 /// A pairing whose passes hear the fault seam under its folder.
 fn faulted(folder: &Path, state: &Path, store: &Arc<S3Bucket>) -> SyncSession {
@@ -36,7 +47,7 @@ fn faulted(folder: &Path, state: &Path, store: &Arc<S3Bucket>) -> SyncSession {
 }
 
 /// [`faulted`] on the device `device` (its name is in the conflict copies it makes).
-fn faulted_as(device: &str, folder: &Path, state: &Path, store: &Arc<S3Bucket>) -> SyncSession {
+pub(super) fn faulted_as(device: &str, folder: &Path, state: &Path, store: &Arc<S3Bucket>) -> SyncSession {
     let remote: Arc<dyn RemoteStore> = store.clone();
     let root = folder.to_path_buf();
     SyncSession::plain(
@@ -48,7 +59,7 @@ fn faulted_as(device: &str, folder: &Path, state: &Path, store: &Arc<S3Bucket>) 
     .with_points(Arc::new(move |name: &str| faults::point(&root, name)))
 }
 
-fn pass(session: &SyncSession) -> std::thread::Result<()> {
+pub(super) fn pass(session: &SyncSession) -> std::thread::Result<()> {
     catch_unwind(AssertUnwindSafe(|| {
         session
             .pass(&AtomicBool::new(false), &mut |_| {})
@@ -176,6 +187,215 @@ fn an_edit_after_a_pass_that_crashed_after_its_commit_is_no_conflict() {
         .collect();
     assert_eq!(here, ["main.swift"], "no conflict copy here");
     faults::clear(folder.path());
+}
+
+/// Two passes cut in a row, found by ending passes with SIGKILL (B2-139): the first after its commit,
+/// the second before it saved its base. The second had taken the first one's change from the note into
+/// its base in memory and then removed the note, so an edit made after it met its own older version on
+/// the drive as another device's: a conflict for the only person who had touched the file.
+#[test]
+fn an_edit_after_two_passes_cut_in_a_row_is_no_conflict() {
+    for second_cut in ["before-base-save", "before-upload", "after-commit"] {
+        let store = Arc::new(S3Bucket::new());
+        let folder = TempDir::new("azcloud-faults-two-cuts");
+        let state = TempDir::new("azcloud-faults-two-cuts-state");
+        let file = folder.path().join("letter.txt");
+        fs::write(&file, "first").unwrap();
+        let session = faulted(folder.path(), state.path(), &store);
+        pass(&session).expect("the first pass");
+        fs::write(&file, "second, longer").unwrap();
+        faults::arm_crash(folder.path(), "after-commit");
+        assert!(pass(&session).is_err(), "cut after its commit");
+        // Something of another file, so that every point is reached.
+        fs::write(folder.path().join("other.txt"), "other").unwrap();
+        faults::arm_crash(folder.path(), second_cut);
+        assert!(pass(&session).is_err(), "cut at {second_cut}");
+        fs::write(&file, "third, longer still").unwrap();
+        pass(&session).expect("the next pass runs through");
+        assert!(session.states().conflicts().is_empty(), "{second_cut}: {:?}", session.states().conflicts());
+        let index = RemoteIndex::parse(&store.read(&index_key(PREFIX)).expect("an index")).unwrap();
+        let names: Vec<&String> = index.files.keys().collect();
+        assert_eq!(names, ["letter.txt", "other.txt"], "{second_cut}");
+        assert_eq!(
+            index.files["letter.txt"].hash,
+            crate::sync::local::hash_bytes(b"third, longer still"),
+            "{second_cut}: the newest edit is on the drive"
+        );
+        faults::clear(folder.path());
+    }
+}
+
+/// The same for a file that is new: deleted after two passes cut in a row, it stays deleted. (The base
+/// did not know that this device had sent it, so it came back from the drive.)
+#[test]
+fn a_new_file_deleted_after_two_cut_passes_does_not_come_back() {
+    let store = Arc::new(S3Bucket::new());
+    let folder = TempDir::new("azcloud-faults-two-cuts-new");
+    let state = TempDir::new("azcloud-faults-two-cuts-new-state");
+    fs::write(folder.path().join("stays.txt"), "stays").unwrap();
+    let session = faulted(folder.path(), state.path(), &store);
+    pass(&session).expect("the first pass");
+    fs::write(folder.path().join("draft.txt"), "a draft").unwrap();
+    faults::arm_crash(folder.path(), "after-commit");
+    assert!(pass(&session).is_err(), "cut after its commit");
+    faults::arm_crash(folder.path(), "before-base-save");
+    assert!(pass(&session).is_err(), "cut before its base was saved");
+    fs::remove_file(folder.path().join("draft.txt")).unwrap();
+    pass(&session).expect("the next pass runs through");
+    assert!(!folder.path().join("draft.txt").exists(), "the deleted file came back");
+    let index = RemoteIndex::parse(&store.read(&index_key(PREFIX)).expect("an index")).unwrap();
+    assert_eq!(index.files.keys().collect::<Vec<_>>(), ["stays.txt"]);
+    faults::clear(folder.path());
+}
+
+/// A pass cut right after it renamed a folder on the drive, found by ending passes with SIGKILL (B2-139).
+/// The base knew nothing of the files under the new name: an edit in the folder became a conflict with
+/// its own older version, a file deleted or renamed in it came back. A folder made anew under the old
+/// name, and a second cut, change nothing about it. (On an encrypted drive, whose index names each
+/// file's content. A plain bucket names a copied file by a new version only, so there the user is asked.)
+#[cfg(feature = "encryption")]
+#[test]
+fn a_folder_renamed_by_a_pass_that_was_cut_keeps_what_is_done_in_it_after() {
+    for (cuts, old_name_again) in [(1, false), (2, false), (1, true), (2, true)] {
+        let what = format!("{cuts} cuts, the old name used again: {old_name_again}");
+        let drive: Arc<dyn Drive> = Arc::new(EncryptedDrive::new(
+            s3_drive(&FakeS3::new()),
+            DriveKey::generate().unwrap(),
+            Arc::new(MemoryIndex::new()),
+        ));
+        let session = |device: &str, folder: &Path, state: &Path| {
+            let root = folder.to_path_buf();
+            let mut setup = SyncSetup::new("d_faults", "", folder);
+            setup.auto_download = AutoDownload::Everything;
+            SyncSession::named(setup, state.to_path_buf(), device, drive.clone())
+                .with_points(Arc::new(move |name: &str| faults::point(&root, name)))
+        };
+        let (a, a_state) = (TempDir::new("azcloud-faults-moved-a"), TempDir::new("azcloud-faults-moved-a-state"));
+        let (b, b_state) = (TempDir::new("azcloud-faults-moved-b"), TempDir::new("azcloud-faults-moved-b-state"));
+        let (on_a, on_b) = (session("a", a.path(), a_state.path()), session("b", b.path(), b_state.path()));
+        let here = |key: &str| a.path().join(key);
+        fs::create_dir_all(here("docs/old")).unwrap();
+        for key in ["docs/edited.txt", "docs/deleted.txt", "docs/old/renamed.txt", "docs/old/stays.txt"] {
+            fs::write(here(key), format!("first {key}")).unwrap();
+        }
+        pass(&on_a).expect("a sends the files");
+        pass(&on_b).expect("b gets the files");
+        fs::rename(here("docs"), here("letters")).unwrap();
+        fs::write(here("letters/edited.txt"), "second, longer than before").unwrap();
+        if old_name_again {
+            fs::create_dir_all(here("docs")).unwrap();
+            fs::write(here("docs/deleted.txt"), "another file of an old name").unwrap();
+        }
+        for _ in 0..cuts {
+            // The folders move first, then the files are read and sent.
+            faults::arm_crash(a.path(), "mid-read");
+            assert!(pass(&on_a).is_err(), "{what}: cut with the folder moved and no file sent");
+        }
+        fs::write(here("letters/edited.txt"), "third, longer than the one before it").unwrap();
+        fs::remove_file(here("letters/deleted.txt")).unwrap();
+        fs::rename(here("letters/old/renamed.txt"), here("moved.txt")).unwrap();
+        pass(&on_a).expect("the next pass runs through");
+        assert!(on_a.states().conflicts().is_empty(), "{what}: {:?}", on_a.states().conflicts());
+        pass(&on_b).expect("b follows");
+        pass(&on_a).expect("a has nothing more to do");
+        let mut wanted = BTreeMap::from([
+            ("letters/edited.txt", "third, longer than the one before it"),
+            ("letters/old/stays.txt", "first docs/old/stays.txt"),
+            ("moved.txt", "first docs/old/renamed.txt"),
+        ]);
+        if old_name_again {
+            wanted.insert("docs/deleted.txt", "another file of an old name");
+        }
+        for (name, folder) in [("a", a.path()), ("b", b.path())] {
+            let found = files_of(folder);
+            let found: BTreeMap<&str, &str> =
+                found.iter().map(|(k, v)| (k.as_str(), std::str::from_utf8(v).unwrap())).collect();
+            assert_eq!(found, wanted, "{what}: on {name}");
+        }
+        faults::clear(a.path());
+        faults::clear(b.path());
+    }
+}
+
+/// A pass cut after it got files and before it saved its base, found by ending passes with SIGKILL
+/// (B2-139): what its user did with these files next met the very version the pass had got as another
+/// device's change. An edit became a conflict, a deleted or renamed file came back, a file put back from
+/// the trash went there again.
+#[test]
+fn what_is_done_with_files_a_cut_pass_got_counts_as_done_after_them() {
+    for cuts in 1..=3 {
+        let store = Arc::new(S3Bucket::new());
+        let (a, a_state) = (TempDir::new("azcloud-faults-got-a"), TempDir::new("azcloud-faults-got-a-state"));
+        let (b, b_state) = (TempDir::new("azcloud-faults-got-b"), TempDir::new("azcloud-faults-got-b-state"));
+        let on_a = faulted_as("laptop", a.path(), a_state.path(), &store);
+        let on_b = faulted_as("phone", b.path(), b_state.path(), &store);
+        for key in ["older.txt", "named.txt", "trashed.txt", "quiet.txt"] {
+            fs::write(a.path().join(key), format!("first {key}")).unwrap();
+        }
+        pass(&on_a).expect("a sends the files");
+        pass(&on_b).expect("b gets the files");
+        for key in ["new-edited.txt", "new-deleted.txt", "new-renamed.txt", "quiet.txt", "older.txt"] {
+            fs::write(a.path().join(key), format!("from the laptop: {key}")).unwrap();
+        }
+        fs::rename(a.path().join("named.txt"), a.path().join("other-name.txt")).unwrap();
+        fs::remove_file(a.path().join("trashed.txt")).unwrap();
+        pass(&on_a).expect("a sends its changes");
+        for _ in 0..cuts {
+            faults::arm_crash(b.path(), "before-base-save");
+            assert!(pass(&on_b).is_err(), "b got everything and saved nothing");
+        }
+        let there = |key: &str| b.path().join(key);
+        assert_eq!(fs::read_to_string(there("older.txt")).unwrap(), "from the laptop: older.txt");
+        fs::write(there("new-edited.txt"), "the phone went on with it").unwrap();
+        fs::write(there("older.txt"), "the phone went on with this one, too").unwrap();
+        fs::write(there("other-name.txt"), "edited under its new name").unwrap();
+        fs::remove_file(there("new-deleted.txt")).unwrap();
+        fs::rename(there("new-renamed.txt"), there("renamed.txt")).unwrap();
+        fs::write(there("trashed.txt"), "first trashed.txt").unwrap();
+        // The laptop goes on with the file that nobody touched on the phone.
+        fs::write(a.path().join("quiet.txt"), "the laptop once more").unwrap();
+        pass(&on_a).expect("a sends that one");
+        pass(&on_b).expect("the next pass runs through");
+        assert!(on_b.states().conflicts().is_empty(), "{cuts} cuts: {:?}", on_b.states().conflicts());
+        pass(&on_a).expect("a follows");
+        pass(&on_b).expect("b has nothing more to do");
+        let wanted: BTreeMap<String, Vec<u8>> = [
+            ("new-edited.txt", "the phone went on with it"),
+            ("older.txt", "the phone went on with this one, too"),
+            ("other-name.txt", "edited under its new name"),
+            ("quiet.txt", "the laptop once more"),
+            ("renamed.txt", "from the laptop: new-renamed.txt"),
+            ("trashed.txt", "first trashed.txt"),
+        ]
+        .into_iter()
+        .map(|(key, text)| (key.to_string(), text.as_bytes().to_vec()))
+        .collect();
+        assert_eq!(files_of(b.path()), wanted, "{cuts} cuts: on the phone");
+        assert_eq!(files_of(a.path()), wanted, "{cuts} cuts: on the laptop");
+        faults::clear(a.path());
+        faults::clear(b.path());
+    }
+}
+
+/// The journal of a pass that ran to its end says nothing to the next one, and a delete made between
+/// two whole passes is the user's.
+#[test]
+fn a_whole_pass_leaves_no_landed_step_behind() {
+    let store = Arc::new(S3Bucket::new());
+    let (a, a_state) = (TempDir::new("azcloud-faults-whole-a"), TempDir::new("azcloud-faults-whole-a-state"));
+    let (b, b_state) = (TempDir::new("azcloud-faults-whole-b"), TempDir::new("azcloud-faults-whole-b-state"));
+    let on_a = faulted_as("laptop", a.path(), a_state.path(), &store);
+    let on_b = faulted_as("phone", b.path(), b_state.path(), &store);
+    fs::write(a.path().join("one.txt"), "one").unwrap();
+    pass(&on_a).expect("a sends the file");
+    faults::arm_crash(b.path(), "before-base-save");
+    assert!(pass(&on_b).is_err(), "b is cut");
+    let journal = || fs::read_to_string(b_state.path().join(JOURNAL_FILE)).unwrap_or_default();
+    assert!(journal().contains("landed"), "the file that came down is known: {}", journal());
+    pass(&on_b).expect("b's next pass runs through");
+    pass(&on_b).expect("and one more");
+    assert_eq!(journal(), "", "forgotten once the base knows it");
+    faults::clear(b.path());
 }
 
 /// AZ-S10: a pass cut after its commit (the conflict's copy is on the drive with this side's
