@@ -111,12 +111,21 @@ fn number_in(field: &str) -> (&str, &str, &str) {
     (before, core, &digits[core.len()..])
 }
 
+/// Whether a field is the address of a computer (`192.168.178.100`): with three digits in every group it could be a number too.
+fn is_address(field: &str) -> bool {
+    let groups: Vec<&str> = field.split('.').collect();
+    groups.len() == 4 && groups.iter().all(|group| (1..=3).contains(&group.len()) && group.parse::<u8>().is_ok())
+}
+
 /// A number written with the decimal mark `mark`, with the two marks changed for each other (`1.234,50` is `1,234.50`); `None` for
 /// anything else, a date (`31.12.2026`) and a version (`1.2.3`) among it.
 #[must_use]
 pub fn swapped(field: &str, mark: char) -> Option<String> {
     let group = if mark == ',' { '.' } else { ',' };
     let (before, digits, behind) = number_in(field.trim());
+    if is_address(digits) {
+        return None;
+    }
     let (whole, part) = digits.split_once(mark).map_or((digits, None), |(whole, part)| (whole, Some(part)));
     let all_digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     let mut groups = whole.split(group);
@@ -201,6 +210,8 @@ fn read(text: &str, comma: Option<bool>) -> Result<Parsed, String> {
         parsed.cut_columns = parsed.cut_columns.max(record.len().saturating_sub(MAX_COLUMNS));
         let fields = record.iter().take(MAX_COLUMNS).map(|field| match swap.and_then(|mark| swapped(field, mark)) {
             Some(number) => Cow::Owned(number),
+            // an engine whose groups are parted by points would read a number: the mark in front makes it a text
+            None if comma == Some(true) && is_address(field.trim()) => Cow::Owned(format!("'{}", field.trim())),
             None => Cow::Borrowed(field),
         });
         writer.write_record(fields.map(|field| field.as_bytes().to_vec())).map_err(|e| e.to_string())?;

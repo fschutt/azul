@@ -75,7 +75,12 @@ struct Taken {
     held: CellArea,
     range: (i32, i32, i32, i32),
     cells: ClipboardData,
+    /// Where the formulas with rows in an array stand, from the first cell ([`with_readable_arrays`]).
+    arrays: Vec<(i32, i32)>,
 }
+
+/// The most cells a copy keeps for its pastes: each has its look with it. A copy of more is pasted as the cells are then.
+const TAKE_MAX_CELLS: i64 = 100_000;
 
 /// The locale of an engine with a decimal comma, or without.
 const fn locale_of(comma: bool) -> &'static str {
@@ -142,26 +147,37 @@ impl IronCalcEngine {
         })?;
         // IronCalc's text of a date is the date as it is shown, and is read again as somebody types it: 04-03-26 is another day in a
         // German window
+        let mut arrays = Vec::new();
         for (row, cells) in clipboard["data"].as_object_mut().into_iter().flatten() {
             for (column, cell) in cells.as_object_mut().into_iter().flatten() {
                 if let (Ok(row), Ok(column)) = (row.parse::<i32>(), column.parse::<i32>()) {
-                    cell["text"] = self.cell_held(CellAddr::new(held.sheet, row, column)).into();
+                    let text = self.cell_held(CellAddr::new(held.sheet, row, column));
+                    if self.decimal_comma() && text.starts_with('=') && text.contains('{') && text.contains('\\') {
+                        arrays.push((row - held.row, column - held.column));
+                    }
+                    cell["text"] = text.into();
                 }
             }
         }
         let range = serde_json::from_value(clipboard["range"].take()).map_err(unread)?;
         let cells = serde_json::from_value(clipboard["data"].take()).map_err(unread)?;
-        Ok(Taken { asked: source, held, range, cells })
+        Ok(Taken { asked: source, held, range, cells, arrays })
     }
 
-    /// The number of a cell that holds one and no formula, and the code of its number format.
-    fn plain_number(&self, at: CellAddr) -> Option<(f64, String)> {
+    /// The number of a cell, typed or calculated, and the code of its number format.
+    fn number_of(&self, at: CellAddr) -> Option<(f64, String)> {
         let CellValue::Number(number) = self.cell_value(at) else {
             return None;
         };
-        let content = self.model.get_cell_content(at.sheet, at.row, at.column).ok()?;
         let style = self.model.get_cell_style(at.sheet, at.row, at.column).ok()?;
-        (!content.starts_with('=') && !content.starts_with('\'')).then_some((number, style.num_fmt))
+        Some((number, style.num_fmt))
+    }
+
+    /// [`Self::number_of`] for a cell that holds the number itself and no formula.
+    fn plain_number(&self, at: CellAddr) -> Option<(f64, String)> {
+        let number = self.number_of(at)?;
+        let content = self.model.get_cell_content(at.sheet, at.row, at.column).ok()?;
+        (!content.starts_with('=')).then_some(number)
     }
 
     /// Takes back the step this command pushed last, before the command ends (its own work was refused).
@@ -713,7 +729,12 @@ impl SheetEngine for IronCalcEngine {
     }
 
     fn take_cells(&mut self, source: CellArea) -> Result<(), EngineError> {
-        self.taken = Some(self.take(source)?);
+        self.check_sheet(source.sheet)?;
+        self.taken = None;
+        let held = source.held_by(self.extent(source.sheet));
+        if i64::from(held.width) * i64::from(held.height) <= TAKE_MAX_CELLS {
+            self.taken = Some(self.take(source)?);
+        }
         Ok(())
     }
 
@@ -733,6 +754,20 @@ impl SheetEngine for IronCalcEngine {
                 m.paste_from_clipboard(taken.held.sheet, taken.range, &taken.cells, cut)
             })
         });
+        // IronCalc moves the references of a formula and writes the rows of its arrays with `/`, which it does not read
+        let result = result.and_then(|()| {
+            taken.arrays.iter().try_for_each(|(rows, columns)| {
+                let at = CellAddr::new(to.sheet, to.row + rows, to.column + columns);
+                let formula = self.cell_input(at);
+                self.set_cell_input(at, &formula)
+            })
+        });
+        if result.is_err() {
+            self.end_undo_groups();
+        } else if !taken.arrays.is_empty() {
+            // one paste, one Undo
+            self.group_undo(1 + taken.arrays.len());
+        }
         if again {
             self.taken = Some(taken);
         }
@@ -759,7 +794,11 @@ impl SheetEngine for IronCalcEngine {
     }
 
     fn cell_held(&self, at: CellAddr) -> String {
-        if let Some((number, _)) = self.plain_number(at) {
+        if let Some((number, format)) = self.plain_number(at) {
+            // a date is entered as one: the cell it comes to may have no format of a date yet
+            if let Some(day) = typed_day(number, &format, self.decimal_comma()) {
+                return day;
+            }
             let number = number.to_string();
             return if self.decimal_comma() { number.replace('.', ",") } else { number };
         }
@@ -785,7 +824,7 @@ impl SheetEngine for IronCalcEngine {
 
     fn cell_formatted(&self, at: CellAddr) -> String {
         if self.decimal_comma() {
-            if let Some((number, format)) = self.plain_number(at) {
+            if let Some((number, format)) = self.number_of(at) {
                 if format.eq_ignore_ascii_case(SHORT_DATE) {
                     return format_number(number, SHORT_DATE_COMMA, self.locale).text;
                 }

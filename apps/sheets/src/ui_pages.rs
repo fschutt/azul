@@ -216,7 +216,7 @@ pub(crate) fn act(s: &mut AppState, page: usize, n: usize, gesture: Gesture) {
                 page_layout::place(chart, &page, frame);
             }
             if done {
-                s.doc.dirty = true;
+                s.charts_changed();
                 if let Some(before) = s.chart_drag.take() {
                     s.chart_log.charts_step(before, s.charts.clone());
                 }

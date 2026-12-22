@@ -460,6 +460,45 @@ fn dont_save_takes_back_what_was_written_by_itself() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A Save that had to leave the file alone, because the app cannot write all of it: the only copy is in the data folder, and the person was
+/// told so. What is written by itself later and then not wanted must not take it away.
+#[test]
+fn dont_save_never_takes_a_version_the_person_saved() {
+    let root = std::env::temp_dir().join(format!("azsheets-told-{}", storage::new_id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("budget.xlsx");
+    std::fs::write(&path, b"as opened").unwrap();
+    let drive = LocalDrive::new(root.join("data"));
+    let sidecar = Sidecar { origin: Some(path.display().to_string()), origin_seen: Some(storage::mark_of(b"as opened")), ..Sidecar::titled("budget") };
+    assert!(write_book(&drive, "w", b"saved", &mut sidecar.clone(), OriginStep::Told, false).is_ok());
+    assert!(!loaded_parts(&drive, "w").1.ahead, "it was saved: nothing to ask about");
+    assert!(write_book(&drive, "w", b"saved and more", &mut sidecar.clone(), OriginStep::Later, false).is_ok());
+    storage::back_to_origin(&drive, "w").unwrap();
+    assert_eq!(loaded_parts(&drive, "w").0, b"saved and more");
+    // the same in a folder of the version that did not know these words: its workbook differs from its file
+    storage::save(&drive, "old", b"saved long ago", &sidecar).unwrap();
+    assert!(write_book(&drive, "old", b"and more", &mut sidecar.clone(), OriginStep::Later, false).is_ok());
+    storage::back_to_origin(&drive, "old").unwrap();
+    assert_eq!(loaded_parts(&drive, "old").0, b"and more");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Two saves, the older one last: the file keeps the newer one.
+#[test]
+fn a_save_that_comes_late_leaves_the_file_with_the_newer_one() {
+    let root = std::env::temp_dir().join(format!("azsheets-two-{}", storage::new_id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("budget.xlsx");
+    std::fs::write(&path, b"as opened").unwrap();
+    let drive = LocalDrive::new(root.join("data"));
+    let sidecar = Sidecar { origin: Some(path.display().to_string()), origin_seen: Some(storage::mark_of(b"as opened")), ..Sidecar::titled("budget") };
+    assert!(write_book(&drive, "w", b"newer", &mut sidecar.clone(), OriginStep::Write, false).is_ok());
+    assert!(write_book(&drive, "w", b"older", &mut sidecar.clone(), OriginStep::Write, true).is_ok());
+    assert_eq!(std::fs::read(&path).unwrap(), b"newer");
+    assert_eq!(loaded_parts(&drive, "w").0, b"newer");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The bytes and the sidecar of a workbook in the data folder.
 fn loaded_parts(drive: &LocalDrive, id: &str) -> (Vec<u8>, Sidecar) {
     let loaded = storage::load(drive, id).unwrap();

@@ -454,9 +454,8 @@ pub trait SheetEngine: Send {
     }
     /// The formula (`=SUM(A1:A3)`) or the typed text; empty for an empty cell.
     fn cell_input(&self, at: CellAddr) -> String;
-    /// The text that puts what the cell holds into another cell ([`Self::set_cell_input`], [`Self::set_inputs`]): the number itself where
-    /// [`Self::cell_input`] has the date a person reads, and a text that looks like a number marked as a text. For moving cells, never for
-    /// showing them.
+    /// The text that puts what the cell holds into another cell ([`Self::set_cell_input`], [`Self::set_inputs`]): a number with all its
+    /// digits whatever format shows it, and a text that looks like a number marked as a text. For moving cells, never for showing them.
     fn cell_held(&self, at: CellAddr) -> String {
         self.cell_input(at)
     }

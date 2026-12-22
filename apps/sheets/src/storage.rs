@@ -58,7 +58,8 @@ pub struct Sidecar {
     pub origin_seen: Option<u64>,
     /// The workbook in the data folder has changes that file does not have: it was written by itself, or the file could not be written.
     pub ahead: bool,
-    /// The person saved, and the file could not be written: they were told that their version is here, so "Don't Save" leaves it here.
+    /// The person saved, and the file did not take their version (another app had changed it, or this app cannot write all of it): they were
+    /// told that it is here, so "Don't Save" leaves it here.
     pub apart: bool,
     /// The charts anchored in the workbook (`crate::charts`); a file written before charts were anchored has none.
     pub charts: Vec<crate::charts::ChartSpec>,
@@ -135,10 +136,28 @@ pub fn origin_seen(drive: &dyn Drive, id: &str, sidecar: &Sidecar) -> Option<u64
     written.filter(|before| before.origin == sidecar.origin).and_then(|before| before.origin_seen).or(sidecar.origin_seen)
 }
 
-/// Whether the data folder has a version of `id` that the person saved and its file did not take ([`Sidecar::apart`]).
+/// Whether the data folder has a version of `id` that the person saved and its file did not take ([`Sidecar::apart`]). A workbook there that
+/// was not written by itself and is not what its file holds is such a version too, whatever its sidecar says: the versions of the app that
+/// did not write by themselves left no word about it.
 #[must_use]
 pub fn stands_apart(drive: &dyn Drive, id: &str) -> bool {
-    read_sidecar(drive, id).is_ok_and(|sidecar| sidecar.apart)
+    let Ok(sidecar) = read_sidecar(drive, id) else {
+        return true;
+    };
+    if sidecar.apart || sidecar.ahead {
+        return sidecar.apart;
+    }
+    match (sidecar.origin.as_ref(), drive.get(&xlsx_key(id))) {
+        (Some(origin), Ok(here)) => std::fs::read(origin).map_or(true, |file| mark_of(&file) != mark_of(&here)),
+        (Some(_), Err(DriveError::NotFound { .. })) | (None, _) => false,
+        (Some(_), Err(_)) => true,
+    }
+}
+
+/// Whether the file workbook `id` came from has the version in the data folder (a write that comes late leaves it alone then).
+#[must_use]
+pub fn origin_is_newest(drive: &dyn Drive, id: &str) -> bool {
+    read_sidecar(drive, id).is_ok_and(|sidecar| sidecar.origin.is_some() && !sidecar.ahead && !sidecar.apart)
 }
 
 /// The file workbook `id` came from was written with an older version than the one in the data folder, and has the mark `seen` now.

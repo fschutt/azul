@@ -1023,10 +1023,10 @@ fn write_book(drive: &dyn Drive, id: &str, bytes: &[u8], sidecar: &mut Sidecar, 
     if !late {
         // until the file is written too, the data folder has more than it
         sidecar.ahead = has_origin && step != OriginStep::Told;
-        sidecar.apart = sidecar.ahead && storage::stands_apart(drive, id);
+        sidecar.apart = has_origin && (step == OriginStep::Told || storage::stands_apart(drive, id));
         storage::save(drive, id, bytes, sidecar).map_err(not_saved)?;
     }
-    if !has_origin || step != OriginStep::Write {
+    if !has_origin || step != OriginStep::Write || (late && storage::origin_is_newest(drive, id)) {
         return Ok(());
     }
     if let Err(why) = write_back(sidecar.origin.as_deref(), sidecar.origin_seen, bytes) {
@@ -1272,7 +1272,8 @@ fn send_changing(info: &mut CallbackInfo, app: &RefAny, s: &mut AppState, comman
     s.doc.dirty = true;
     s.blank = false;
     send(info, app, s, command, pending, post);
-    s.last_change = s.seq;
+    // (an Undo of the charts alone sends nothing: its change is in the next message)
+    s.last_change = s.last_change.max(s.seq);
 }
 
 /// Fetches the window again if the snapshot does not hold it (a scroll, a

@@ -154,3 +154,14 @@ fn a_number_keeps_what_stands_around_it_when_its_marks_change() {
     assert_eq!(swapped("1.5e-3", '.').as_deref(), Some("1,5e-3"));
     assert_eq!(swapped("1.5 kg", '.'), None, "a text");
 }
+
+/// Three digits in every group: the address counted as a number with grouping marks and became 192168178100.
+#[test]
+fn the_address_of_a_computer_is_no_number() {
+    assert_eq!(mark_said_by("192.168.178.100"), None);
+    assert_eq!(swapped("192.168.178.100", ','), None);
+    assert_eq!(mark_said_by("1.234.567.890"), Some(','), "a number: no group of an address is over 255");
+    let hosts = "name,ip\nprinter,192.168.178.100\nnas,192.168.1.5\n";
+    assert_eq!(to_tsv_for(hosts, false).expect("a table").tsv, "name\tip\nprinter\t192.168.178.100\nnas\t192.168.1.5\n");
+    assert_eq!(to_tsv_for(hosts, true).expect("a table").tsv, "name\tip\nprinter\t'192.168.178.100\nnas\t'192.168.1.5\n");
+}

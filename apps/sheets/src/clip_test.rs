@@ -291,6 +291,32 @@ fn excels_short_date_is_shown_the_german_way_in_a_german_window() {
     assert_eq!(shown(false), "04-03-26");
 }
 
+/// A date typed into some rows only: a sort moves what the cells hold and not their formats, and the date must not be shown as 46115.
+#[test]
+fn a_date_that_is_sorted_into_a_cell_without_a_format_is_still_shown_as_a_date() {
+    for (comma, typed) in [(false, "2026-04-03"), (true, "03.04.2026")] {
+        let mut e = IronCalcEngine::new_empty_in(comma);
+        for (row, name) in [(1, "b"), (2, "a"), (3, "c")] {
+            e.set_cell_input(at(row, 1), name).unwrap();
+        }
+        e.set_cell_input(at(1, 2), typed).unwrap();
+        crate::ops::sort_area(&mut e, area(1, 1, 3, 2), 1, false, false).unwrap();
+        assert_eq!(e.cell_input(at(2, 1)), "b");
+        assert_eq!((e.cell_formatted(at(2, 2)), e.cell_value(at(2, 2))), (String::from(typed), crate::engine::CellValue::Number(46115.0)));
+        assert_eq!(e.cell_input(at(1, 2)), "");
+    }
+}
+
+#[test]
+fn a_calculated_date_is_shown_like_the_typed_one_beside_it() {
+    let mut e = IronCalcEngine::new_empty_in(true);
+    e.set_cell_input(at(1, 1), "46115").unwrap();
+    e.set_cell_input(at(2, 1), "=A1+30").unwrap();
+    e.update_style(area(1, 1, 2, 1), &StylePatch::NumberFormat(String::from("mm-dd-yy"))).unwrap();
+    assert_eq!((e.cell_formatted(at(1, 1)), e.cell_formatted(at(2, 1))), (String::from("03.04.2026"), String::from("03.05.2026")));
+    assert_eq!(e.cell_input(at(2, 1)), "=A1+30");
+}
+
 /// An article number is a text, and stays one with its zeros.
 #[test]
 fn a_text_that_looks_like_a_number_is_still_a_text_after_a_sort() {
@@ -310,4 +336,17 @@ fn a_german_formula_with_rows_in_an_array_can_be_entered_again() {
     let shown = e.cell_input(at(1, 1));
     e.set_cell_input(at(1, 1), &shown).unwrap();
     assert_eq!(e.cell_value(at(1, 1)), crate::engine::CellValue::Number(5.0), "{shown}");
+}
+
+#[test]
+fn a_german_formula_with_rows_in_an_array_can_be_copied() {
+    let mut e = IronCalcEngine::new_empty_in(true);
+    e.set_cell_input(at(1, 1), "10").unwrap();
+    e.set_cell_input(at(1, 2), "=A1+SUM({1;2\\3;4})").unwrap();
+    e.set_cell_input(at(2, 1), "20").unwrap();
+    let reply = send(&mut e, Command::CopyCells { source: area(1, 2, 1, 2), to: at(2, 2), cut: false });
+    assert!(reply.result.is_ok(), "{:?}", reply.result);
+    assert_eq!(e.cell_value(at(2, 2)), crate::engine::CellValue::Number(30.0), "{}", e.cell_input(at(2, 2)));
+    e.undo().unwrap();
+    assert_eq!(e.cell_input(at(2, 2)), "", "one paste is one Undo");
 }
