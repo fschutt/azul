@@ -476,7 +476,8 @@ fn own_programs(folder: &Path, rustup: Option<&Path>) -> Result<(), String> {
             fs::copy(&from, &to).map_err(|e| fsio::io_error(&from, &e))?;
         }
     }
-    let start = loader.map_or(format!("{PROGRAMS}/azci"), |loader| format!("{PROGRAMS}/{loader} --library-path {PROGRAMS} {PROGRAMS}/azci"));
+    // in Perl, which each Ubuntu has: cargo hands rustc variables such as `CARGO_BIN_EXE_git-remote-x`, and a shell drops a name with a hyphen
+    let start = loader.map_or(format!("'{PROGRAMS}/azci'"), |loader| format!("'{PROGRAMS}/{loader}', '--library-path', '{PROGRAMS}', '{PROGRAMS}/azci'"));
     if let Some(rustup) = rustup {
         let bin = folder.join("rust");
         private::make_folder(&bin).map_err(|e| fsio::io_error(&bin, &e))?;
@@ -488,7 +489,7 @@ fn own_programs(folder: &Path, rustup: Option<&Path>) -> Result<(), String> {
             let _ = std::os::unix::fs::symlink("rustup", bin.join(name));
         }
     }
-    for (name, text) in [("rustc", format!("#!/bin/sh\nexec {start} \"$@\"\n")), ("sudo", SUDO.to_string())] {
+    for (name, text) in [("rustc", format!("#!/usr/bin/perl\nexec({start}, @ARGV) or die \"azci: $!\";\n")), ("sudo", SUDO.to_string())] {
         let script = folder.join(name);
         fs::write(&script, text).map_err(|e| fsio::io_error(&script, &e))?;
         #[cfg(unix)]
@@ -508,7 +509,7 @@ impl Sealed {
         let runs = folder.join("run");
         private::make_folder(&runs).map_err(|e| fsio::io_error(&runs, &e))?;
         sweep(&folder);
-        own_limits::disk_has_room(&folder, outside.limits)?;
+        own_limits::disk_has_room(&folder, outside.limits, outside.files)?;
         let waits = format!("azci-{}", outside.job.file_name().map_or_else(|| std::process::id().to_string(), |name| name.to_string_lossy().into_owned()));
         let room = own_limits::room(&folder.join("room"), &waits, outside.limits, outside.stop, say)?;
         let began = Instant::now();

@@ -74,5 +74,5 @@ fn files_and_log_over_the_limit_are_a_reason() {
         assert!(over(small.with("disk=2").unwrap()).unwrap().contains("3 MB, over the 2 MB"));
         assert!(over(small.with("files=1").unwrap()).unwrap().contains("2 files"));
     }
-    assert!(disk_has_room(&base, small.with("disk=99999999").unwrap()).unwrap_err().contains("MB free"));
+    assert!(disk_has_room(&base, small.with("disk=99999999").unwrap(), &base).unwrap_err().contains("MB free"));
 }

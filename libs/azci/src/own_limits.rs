@@ -181,11 +181,14 @@ fn free(folder: &Path) -> Option<(u64, u64)> {
     Some((megabytes, files))
 }
 
-/// Whether the disk has room for a box: the most that it may take, and what stays free beside it.
-pub fn disk_has_room(folder: &Path, limits: Limits) -> Result<(), String> {
+/// Whether the disk has room for a box: the most that it may take, less what its folder `own` has already, and what stays free beside it.
+pub fn disk_has_room(folder: &Path, limits: Limits, own: &Path) -> Result<(), String> {
     let (megabytes, files) = free(folder).ok_or("the free room of the disk is not known")?;
     if megabytes < limits.disk + FLOOR_MB {
-        return Err(format!("the disk has {megabytes} MB free, and a native job needs {} MB: the {} MB that it may take and {FLOOR_MB} MB beside them", limits.disk + FLOOR_MB, limits.disk));
+        let more = limits.disk.saturating_sub(taken(&[own.to_path_buf()]).0);
+        if megabytes < more + FLOOR_MB {
+            return Err(format!("the disk has {megabytes} MB free, and a native job needs {} MB: the {more} MB that it may still take and {FLOOR_MB} MB beside them", more + FLOOR_MB));
+        }
     }
     if files < 10 {
         return Err(format!("the disk has room for only {files} percent of its files, and a native job starts at 10"));

@@ -73,6 +73,9 @@ mod tests {
     fn it_says_what_the_others_hold() { assert_eq!(super::all(), "hello first false 42 7 8 told"); }
 }
 R
+# a program whose name has a hyphen: cargo names it to its tests by a variable that a shell would drop
+mkdir -p two/src/bin two/tests; printf 'fn main() {}\n' > two/src/bin/with-hyphen.rs
+printf '#[test]\nfn it_is_there() { assert!(std::path::Path::new(env!("CARGO_BIN_EXE_with-hyphen")).is_file()); }\n' > two/tests/program.rs
 mkdir -p .github/workflows
 printf 'name: other\non: workflow_dispatch\n' > .github/workflows/other.yml
 printf '#!/bin/sh\ngrep -q "^name: other$" .github/workflows/other.yml\n' > check.sh; chmod 755 check.sh
