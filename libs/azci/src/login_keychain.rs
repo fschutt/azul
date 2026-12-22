@@ -12,9 +12,10 @@
 //!
 //! Every operation names the login keychain by its file.
 
-use std::sync::Arc;
-#[cfg(target_os = "macos")]
-use std::sync::{Mutex, PoisonError};
+use std::{
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, SystemTime},
+};
 
 #[cfg(not(target_os = "macos"))]
 use azul_storage::{
@@ -147,7 +148,7 @@ fn is_open(service: &str, key: &str) -> bool {
         Ok(Err(_)) => {}
         Err(_) => return false,
     }
-    let moment = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+    let moment = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
     let name = format!("open/{}-{moment}", std::process::id());
     let went_in = quietly(|keychain| {
         keychain.add_generic_password("io.azlin.azci", &name, b"open")?;
@@ -156,12 +157,44 @@ fn is_open(service: &str, key: &str) -> bool {
     matches!(went_in, Ok(Ok(())))
 }
 
+/// How long an answer about the login keychain holds. It may lock itself after some minutes without use, or when the computer sleeps.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+const ANSWER_HOLDS: Duration = Duration::from_secs(30);
+
+/// The last answer of `ask`, asked again when it is older than `holds`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+struct Remembered<F> {
+    ask: F,
+    holds: Duration,
+    /// By the clock of the day: the other one stands still while the computer sleeps.
+    last: Mutex<Option<(SystemTime, bool)>>,
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+impl<F: Fn(&str) -> bool> Remembered<F> {
+    fn new(holds: Duration, ask: F) -> Remembered<F> {
+        Remembered { ask, holds, last: Mutex::new(None) }
+    }
+
+    fn get(&self, key: &str) -> bool {
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        match *last {
+            Some((when, answer)) if when.elapsed().is_ok_and(|age| age < self.holds) => answer,
+            _ => {
+                let answer = (self.ask)(key);
+                *last = Some((SystemTime::now(), answer));
+                answer
+            }
+        }
+    }
+}
+
 /// The keyring for the keys of a machine in the service `service`.
 #[cfg(target_os = "macos")]
 pub fn machine_keys(service: &str) -> Arc<dyn KeyringStore> {
-    let once = std::sync::OnceLock::new();
     let of = service.to_string();
-    let tool = Arc::new(SecurityTool::new(service, Arc::new(move |key: &str| *once.get_or_init(|| is_open(&of, key)))));
+    let open = Remembered::new(ANSWER_HOLDS, move |key: &str| is_open(&of, key));
+    let tool = Arc::new(SecurityTool::new(service, Arc::new(move |key: &str| open.get(key))));
     if signed_by_a_developer() {
         Arc::new(OwnThenTool { own: Arc::new(LoginKeychain::new(service)), tool })
     } else {

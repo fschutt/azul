@@ -15,6 +15,18 @@ fn only_one_answer_of_the_system_says_that_there_is_no_entry() {
     }
 }
 
+/// A keychain that was open locks itself later: an old answer is asked for again, and a run of calls is one question.
+#[test]
+fn an_answer_about_the_keychain_holds_for_a_while() {
+    for (holds, asked) in [(Duration::from_secs(3600), 1), (Duration::ZERO, 4)] {
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        let open = Remembered::new(holds, |_: &str| count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) % 2 == 0);
+        let answers: Vec<bool> = (0..4).map(|_| open.get("mesh/node/ab12")).collect();
+        assert_eq!(answers, if asked == 1 { [true; 4] } else { [true, false, true, false] });
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), asked);
+    }
+}
+
 /// An entry is found wherever it was made, and "not there" is said only when both say it.
 #[test]
 fn an_entry_is_found_in_the_own_keychain_or_through_the_tool() {
