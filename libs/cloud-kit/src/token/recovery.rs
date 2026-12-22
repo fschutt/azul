@@ -108,7 +108,7 @@ impl RecoveryKeyInfo {
 
 /// A lockdown nonce: 16 random bytes, hex (32 characters; the token server takes 16 to 128 and
 /// each once per drive).
-fn lockdown_nonce() -> Result<String, TokenError> {
+pub(super) fn lockdown_nonce() -> Result<String, TokenError> {
     let mut bytes = [0_u8; 16];
     getrandom::getrandom(&mut bytes).map_err(|_| {
         TokenError::Config(String::from(

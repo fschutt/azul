@@ -136,6 +136,7 @@ azdrive-why-frozen-unknown = Dieses Laufwerk ist vorübergehend schreibgeschütz
 azdrive-why-lockdown = Dieses Laufwerk nimmt keine Änderungen an, solange die Sperrung mit seinem Wiederherstellungscode aussteht.
 azdrive-why-archived = Dieses Laufwerk ist gesperrt: Um es zurückzubekommen, den Besitz nachweisen und bezahlen.
 azdrive-why-banned = Dieses Laufwerk ist gesperrt: Seine Dateien lassen sich nur noch lesen und kopieren.
+azdrive-why-closing = Dieses Laufwerk wird geschlossen: Seine Dateien lassen sich noch kopieren, bis es gelöscht wird.
 azdrive-why-moving = Dieses Laufwerk ist schreibgeschützt, solange es umzieht: Seine Dateien bleiben lesbar, Ändern und Löschen geht nach dem Umzug weiter.
 azdrive-why-nothing-to-paste = Die Zwischenablage ist leer: Zuerst etwas kopieren oder ausschneiden.
 azdrive-why-rename-one = Genau ein Element zum Umbenennen auswählen.

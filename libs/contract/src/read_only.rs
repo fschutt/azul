@@ -27,6 +27,9 @@ pub enum ReadOnlyWhy {
     /// Its files are being moved (between blocks, to other disks): its owner's deletes go on,
     /// other writes wait until the move is done.
     Moving,
+    /// Its owner closes it ([`crate::ClosingWire`]): it is read and not written until it is erased, or until the
+    /// closing is called off.
+    Closing,
     /// A reason this build does not know: a newer service wrote it. Never written.
     #[serde(other)]
     Unknown,
@@ -34,12 +37,13 @@ pub enum ReadOnlyWhy {
 
 impl ReadOnlyWhy {
     /// Every reason a service writes ([`ReadOnlyWhy::Unknown`] is not one).
-    pub const ALL: [ReadOnlyWhy; 5] = [
+    pub const ALL: [ReadOnlyWhy; 6] = [
         ReadOnlyWhy::Unpaid,
         ReadOnlyWhy::LockdownPending,
         ReadOnlyWhy::Operator,
         ReadOnlyWhy::Archived,
         ReadOnlyWhy::Moving,
+        ReadOnlyWhy::Closing,
     ];
 
     /// The reason as the wire and the bucket row write it.
@@ -51,6 +55,7 @@ impl ReadOnlyWhy {
             ReadOnlyWhy::Operator => "operator",
             ReadOnlyWhy::Archived => "archived",
             ReadOnlyWhy::Moving => "moving",
+            ReadOnlyWhy::Closing => "closing",
             ReadOnlyWhy::Unknown => "unknown",
         }
     }
@@ -76,7 +81,10 @@ impl ReadOnlyWhy {
         match self {
             ReadOnlyWhy::Unpaid => AzlinError::ReadOnlyUnpaid,
             ReadOnlyWhy::LockdownPending => AzlinError::ReadOnlyLockdown,
-            ReadOnlyWhy::Operator | ReadOnlyWhy::Unknown => AzlinError::ReadOnlyOperator,
+            // a closing has no code of its own: the app knows it from the drive's info
+            ReadOnlyWhy::Operator | ReadOnlyWhy::Closing | ReadOnlyWhy::Unknown => {
+                AzlinError::ReadOnlyOperator
+            }
             ReadOnlyWhy::Archived => AzlinError::DriveArchived,
             ReadOnlyWhy::Moving => AzlinError::ReadOnlyMoving,
         }
@@ -179,6 +187,8 @@ impl DriveAccess {
                 (true, false, true, true, true)
             }
             DriveAccess::ReadOnly(ReadOnlyWhy::Moving) => (true, false, true, false, true),
+            // it can be copied away, by its owner only
+            DriveAccess::ReadOnly(ReadOnlyWhy::Closing) => (true, false, false, false, false),
             DriveAccess::ReadOnly(ReadOnlyWhy::LockdownPending | ReadOnlyWhy::Unknown) => {
                 (true, false, false, false, true)
             }

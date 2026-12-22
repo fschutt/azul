@@ -138,6 +138,7 @@ azdrive-why-frozen-unknown = This drive is temporarily read-only; files can stil
 azdrive-why-lockdown = This drive takes no changes while the lockdown with its recovery code is pending.
 azdrive-why-archived = This drive is locked: prove that it is yours and pay to get it back.
 azdrive-why-banned = This drive is banned: its files can only be read and copied.
+azdrive-why-closing = This drive is being closed: its files can be copied away until it is erased.
 azdrive-why-moving = This drive is read-only while it is being moved: its files stay readable, and changes and deletes resume after the move.
 azdrive-why-nothing-to-paste = Clipboard is empty: copy or cut something first.
 azdrive-why-rename-one = Select exactly one item to rename.

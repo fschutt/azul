@@ -27,6 +27,8 @@
 //!   (its [`archive_statement`])
 //!   and by paying the three months it was kept for them ([`RESTORE_OWED_SECS`]).
 //!
+//! - Closing a drive ([`ClosingWire`]): its owner's word, 14 days to call it off, then everything is erased.
+//!
 //! Contract 4 (planning/architecture.md 2.5, 4.1, 4.2, 5.12; build unit S5 "Contract 4 first") is, here, the
 //! plan's own TABLES as constants: [`native`] (the verbs with their numbers, the status codes with their
 //! classes, the limits, the frame layouts), [`dbtokens`] (the eight databases, who writes each, who holds
@@ -47,6 +49,7 @@ mod macros;
 mod archive;
 mod checkout;
 mod claim;
+mod close;
 mod error;
 mod hello;
 mod ids;
@@ -80,6 +83,10 @@ pub use checkout::{
 };
 pub use claim::{
     claim_context, ClaimRefusal, CLAIM_CONTEXT_V2, CLAIM_KEM_FIELD, CLAIM_KEY_FIELD,
+};
+pub use close::{
+    close_cancel_message, close_message, ClosingState, ClosingWire, CLOSE_COOL_OFF_SECS,
+    CLOSE_ERASE_SECS,
 };
 pub use error::{AzlinError, RATE_LIMITED};
 pub use hello::{
@@ -134,6 +141,7 @@ pub const FIXTURES: &[(&str, &str)] = &[
     ("issue_answers.json", include_str!("../fixtures/issue_answers.json")),
     ("issue_refusals.json", include_str!("../fixtures/issue_refusals.json")),
     ("refresh_refusals.json", include_str!("../fixtures/refresh_refusals.json")),
+    ("closing.json", include_str!("../fixtures/closing.json")),
     ("read_only_why.json", include_str!("../fixtures/read_only_why.json")),
     ("redeem_answers.json", include_str!("../fixtures/redeem_answers.json")),
     ("redeem_refusals.json", include_str!("../fixtures/redeem_refusals.json")),

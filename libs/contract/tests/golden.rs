@@ -617,6 +617,33 @@ fn every_read_only_reason_reads_and_writes_its_fixture() {
     golden("read_only_why.json", &rows);
 }
 
+#[test]
+fn a_closing_reads_and_writes_its_fixture_in_every_state() {
+    use azlin_contract::{ClosingState, ClosingWire, Rfc3339};
+    let time = |text: &str| Rfc3339::parse(text).expect("time");
+    let states = [
+        ClosingState::CoolingOff,
+        ClosingState::Cancelled,
+        ClosingState::Erasing,
+        ClosingState::OfflineCopyLeft,
+        ClosingState::Erased,
+    ];
+    let rows: Vec<ClosingWire> = states
+        .into_iter()
+        .map(|state| {
+            assert_eq!(ClosingState::from_wire(state.as_str()), state);
+            ClosingWire {
+                receipt: "cl_k3f9x2mq7a".into(),
+                state,
+                erase_at: time("2027-01-15T00:00:00Z"),
+                erased_at: (state == ClosingState::Erased).then(|| time("2027-01-18T00:00:00Z")),
+            }
+        })
+        .collect();
+    golden("closing.json", &rows);
+    assert_eq!(ClosingState::from_wire("frozen"), ClosingState::Unknown);
+}
+
 mod renewal {
     use azlin_contract::{
         GrantKind, GrantWire, RedeemAnswer, RedeemRefusal, RenewalSignup, Rfc3339, StoredBytes,

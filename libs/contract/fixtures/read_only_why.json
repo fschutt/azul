@@ -18,5 +18,9 @@
   {
     "why": "moving",
     "code": "read_only_moving"
+  },
+  {
+    "why": "closing",
+    "code": "read_only_operator"
   }
 ]

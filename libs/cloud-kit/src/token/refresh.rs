@@ -36,6 +36,8 @@ pub struct DriveStatus {
     /// since when, the day its period must reach, whether its owner proved it is theirs, and
     /// whether its files are on their way back (`archive`).
     pub archive: Option<azlin_contract::ArchiveWire>,
+    /// Its owner closes it: until when that can be called off (`closing`).
+    pub closing: Option<azlin_contract::ClosingWire>,
 }
 
 impl DriveStatus {
@@ -435,6 +437,7 @@ impl<'a> TokenServer<'a> {
                 .as_str()
                 .map(azlin_contract::ReadOnlyWhy::from_wire),
             archive: serde_json::from_value(info["archive"].clone()).ok(),
+            closing: serde_json::from_value(info["closing"].clone()).ok(),
         })
     }
 

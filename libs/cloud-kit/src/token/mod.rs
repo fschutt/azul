@@ -73,6 +73,7 @@ use crate::{
 mod action;
 mod archive;
 mod checkout;
+mod close;
 mod members;
 mod money;
 mod period;
@@ -86,6 +87,7 @@ pub use checkout::{
     Checkout, CheckoutFor, CheckoutStatus, CheckoutVia, OptionsQuery, Paid, Tier, TierNews, Tiers,
     VoucherRedeemed,
 };
+pub use close::RunningPlan;
 pub use members::ClaimedFamily;
 pub use money::{page_is, pay_page, Charge, OrderFor, PriceChanged, Quote};
 pub use period::{BlindSignatures, IssueAnswer, MAX_BLINDED};

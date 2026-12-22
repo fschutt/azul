@@ -212,6 +212,7 @@ fn why(access: DriveAccess) -> String {
         DriveAccess::ReadOnly(ReadOnlyWhy::Archived) => t("azdrive-why-archived"),
         DriveAccess::ReadOnly(ReadOnlyWhy::Operator) => t("azdrive-why-frozen"),
         DriveAccess::ReadOnly(ReadOnlyWhy::Moving) => t("azdrive-why-moving"),
+        DriveAccess::ReadOnly(ReadOnlyWhy::Closing) => t("azdrive-why-closing"),
         DriveAccess::ReadOnly(ReadOnlyWhy::Unknown) => t("azdrive-why-frozen-unknown"),
         DriveAccess::Banned | DriveAccess::Closed => t("azdrive-why-banned"),
         // A writable drive takes every request: nothing to say.

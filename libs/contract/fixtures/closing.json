@@ -1,0 +1,28 @@
+[
+  {
+    "receipt": "cl_k3f9x2mq7a",
+    "state": "cooling_off",
+    "erase_at": "2027-01-15T00:00:00Z"
+  },
+  {
+    "receipt": "cl_k3f9x2mq7a",
+    "state": "cancelled",
+    "erase_at": "2027-01-15T00:00:00Z"
+  },
+  {
+    "receipt": "cl_k3f9x2mq7a",
+    "state": "erasing",
+    "erase_at": "2027-01-15T00:00:00Z"
+  },
+  {
+    "receipt": "cl_k3f9x2mq7a",
+    "state": "offline_copy_left",
+    "erase_at": "2027-01-15T00:00:00Z"
+  },
+  {
+    "receipt": "cl_k3f9x2mq7a",
+    "state": "erased",
+    "erase_at": "2027-01-15T00:00:00Z",
+    "erased_at": "2027-01-18T00:00:00Z"
+  }
+]

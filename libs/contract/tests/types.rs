@@ -711,6 +711,7 @@ mod read_only_and_map {
         assert_eq!(takes(ReadOnly(ReadOnlyWhy::Operator)), (true, false, true, true));
         assert_eq!(takes(ReadOnly(ReadOnlyWhy::Moving)), (true, false, true, true));
         assert_eq!(takes(ReadOnly(ReadOnlyWhy::LockdownPending)), (true, false, false, true));
+        assert_eq!(takes(ReadOnly(ReadOnlyWhy::Closing)), (true, false, false, false));
         assert_eq!(takes(ReadOnly(ReadOnlyWhy::Archived)), (false, false, false, false));
         // a reason a newer server wrote: reads only, until this build knows it
         assert_eq!(takes(ReadOnly(ReadOnlyWhy::Unknown)), (true, false, false, true));
