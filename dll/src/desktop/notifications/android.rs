@@ -3,7 +3,9 @@
 //! Rust passes notification payloads across JNI; Java owns `Notification.Builder`, the API 26+
 //! notification channel, `PendingIntent`s (keyed by `wire::android_request_code` so extras differ),
 //! and the manifest `BroadcastReceiver` for swipe dismissals (persisted via `SharedPreferences` if
-//! the library is unloaded).
+//! the library is unloaded). A delivery time goes to `AlarmManager` (`AzulAlarms.java`), which
+//! shows the notification without the app; an APK whose manifest has no alarm receiver leaves it
+//! to the process (`ScheduledNotifications`).
 //!
 //! - **Tap / cold start**: `AzulActivity.onNewIntent` / `onCreate` forwards to
 //!   [`Java_com_azul_notify_AzulNotifications_nativeOnNotificationEvent`] (`launchedApp` routes
@@ -22,6 +24,8 @@ use jni::objects::{JClass, JObject, JObjectArray, JString, JValue};
 
 /// The helper class, in the slashed form `find_app_class` takes.
 const HELPER: &str = "com/azul/notify/AzulNotifications";
+/// The helper that keeps delivery times.
+const ALARMS: &str = "com/azul/notify/AzulAlarms";
 /// The user-visible name of azul's channel (Settings > Apps > Notifications).
 const CHANNEL_NAME: &str = "Notifications";
 
@@ -30,9 +34,21 @@ const STATE_NOT_ASKED: i32 = 0;
 const STATE_DENIED: i32 = 1;
 const STATE_GRANTED: i32 = 2;
 
-/// Attaches to the JVM, resolves `AzulNotifications` via the activity's classloader (required on
-/// native threads), and invokes `f`.
+/// [`with_class`] on `AzulNotifications`.
 fn with_helper<R, F>(f: F) -> Result<R, String>
+where
+    F: for<'a> FnOnce(
+        &mut jni::JNIEnv<'a>,
+        &JObject<'a>,
+        &JClass<'a>,
+    ) -> Result<R, jni::errors::Error>,
+{
+    with_class(HELPER, f)
+}
+
+/// Attaches to the JVM, resolves the helper class `name` via the activity's classloader (required
+/// on native threads), and invokes `f`.
+fn with_class<R, F>(name: &str, f: F) -> Result<R, String>
 where
     F: for<'a> FnOnce(
         &mut jni::JNIEnv<'a>,
@@ -53,14 +69,13 @@ where
     // Released when this helper returns: this thread never returns to Java (see `LocalFrame`).
     let _frame = crate::desktop::extra::LocalFrame::push(&env, crate::desktop::extra::LocalFrame::DEFAULT_CAPACITY);
     let activity = unsafe { JObject::from_raw(activity_ptr as jni::sys::jobject) };
-    let class = crate::desktop::extra::find_app_class(&mut env, &activity, HELPER).ok_or_else(
-        || "AzulNotifications is not in this APK (scripts/android/AzulNotifications.java)".to_string(),
-    )?;
+    let class = crate::desktop::extra::find_app_class(&mut env, &activity, name)
+        .ok_or_else(|| format!("{name} is not in this APK (scripts/android)"))?;
     f(&mut env, &activity, &class).map_err(|e| {
         // A pending exception left unhandled aborts the process at the next
         // JNI boundary, which would surface far from here.
         let _ = env.exception_clear();
-        format!("AzulNotifications: {e:?}")
+        format!("{name}: {e:?}")
     })
 }
 
@@ -90,6 +105,28 @@ fn string_array<'a>(
         env.delete_local_ref(s)?;
     }
     Ok(array)
+}
+
+/// What `AzulAlarms.support` answers: how well the system keeps a delivery time for this APK.
+pub(super) fn alarms() -> super::OsAlarms {
+    let code = with_class(ALARMS, |env, activity, class| {
+        env.call_static_method(
+            class,
+            "support",
+            "(Landroid/app/Activity;)I",
+            &[JValue::Object(activity)],
+        )?
+        .i()
+    });
+    match code {
+        Ok(2) => super::OsAlarms::Exact,
+        Ok(1) => super::OsAlarms::Inexact,
+        Ok(_) => super::OsAlarms::None,
+        Err(e) => {
+            crate::plog_warn!("[notifications] no alarms: {e}");
+            super::OsAlarms::None
+        }
+    }
 }
 
 /// `(available, reason)` for `PlatformCapability::notifications()`.
@@ -142,6 +179,11 @@ pub(super) fn request_permission() {
 pub(super) struct PlatformNotifier {
     /// `Build.VERSION.SDK_INT`, for the `PendingIntent` flags.
     sdk: i32,
+    /// The system keeps delivery times (`AzulAlarms`).
+    schedules: bool,
+    /// The permission was asked for on behalf of a scheduled notification (once: an app plans
+    /// many at a time).
+    asked: bool,
 }
 
 impl PlatformNotifier {
@@ -149,12 +191,32 @@ impl PlatformNotifier {
         let sdk = with_helper(|env, _activity, class| {
             env.call_static_method(class, "sdkInt", "()I", &[])?.i()
         })?;
-        crate::plog_info!("[notifications] NotificationManager backend ready (API {sdk})");
-        Ok(Self { sdk })
+        let alarms = alarms();
+        crate::plog_info!("[notifications] NotificationManager backend ready (API {sdk}, alarms: {alarms:?})");
+        Ok(Self {
+            sdk,
+            schedules: alarms != super::OsAlarms::None,
+            asked: false,
+        })
+    }
+
+    /// The system keeps a delivery time, also while the app is closed.
+    pub(super) fn can_schedule(&self) -> bool {
+        self.schedules
     }
 
     pub(super) fn post(&mut self, notification: &Notification) -> Result<(), String> {
+        let at = notification
+            .deliver_at
+            .into_option()
+            .filter(|at| wire::delivery_delay_ms(Some(*at), super::wall_clock_ms()).is_some());
         match permission_code()? {
+            // It is due later: the answer to the question counts then.
+            STATE_NOT_ASKED if at.is_some() => {
+                if !std::mem::replace(&mut self.asked, true) {
+                    request_permission();
+                }
+            }
             STATE_NOT_ASKED => {
                 // Posting now would be dropped by the system in silence. Ask,
                 // and say so; the app posts again on `PermissionChanged`.
@@ -186,6 +248,7 @@ impl PlatformNotifier {
                 !action.is_empty()
                     && action != wire::ANDROID_DEFAULT_ACTION
                     && action != wire::ANDROID_DISMISS_ACTION
+                    && action != wire::ANDROID_FAILED_ACTION
             })
             .take(wire::ANDROID_MAX_ACTIONS)
             .map(|a| (a.id.as_str(), a.label.as_str()))
@@ -201,7 +264,8 @@ impl PlatformNotifier {
         let silent = matches!(notification.sound, NotificationSound::Silent);
         let flags = wire::android_pending_intent_flags(self.sdk);
 
-        let error: String = with_helper(|env, activity, class| {
+        let helper = if at.is_some() { ALARMS } else { HELPER };
+        let error: String = with_class(helper, |env, activity, class| {
             let channel = env.new_string(CHANNEL_NAME)?;
             let tag = env.new_string(id)?;
             let title = env.new_string(notification.title.as_str())?;
@@ -209,28 +273,45 @@ impl PlatformNotifier {
             let payload = env.new_string(notification.payload.as_str())?;
             let ids = string_array(env, &action_ids)?;
             let labels = string_array(env, &action_labels)?;
-            let result = env
-                .call_static_method(
-                    class,
-                    "post",
-                    "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;ILjava/lang/\
-                     String;Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;Ljava/lang/\
-                     String;ZI)Ljava/lang/String;",
-                    &[
-                        JValue::Object(activity),
-                        JValue::Object(&channel),
-                        JValue::Object(&tag),
-                        JValue::Int(request_code),
-                        JValue::Object(&title),
-                        JValue::Object(&body),
-                        JValue::Object(&ids),
-                        JValue::Object(&labels),
-                        JValue::Object(&payload),
-                        JValue::Bool(u8::from(silent)),
-                        JValue::Int(flags),
-                    ],
-                )?
-                .l()?;
+            let rest = [
+                JValue::Object(&channel),
+                JValue::Object(&tag),
+                JValue::Int(request_code),
+                JValue::Object(&title),
+                JValue::Object(&body),
+                JValue::Object(&ids),
+                JValue::Object(&labels),
+                JValue::Object(&payload),
+                JValue::Bool(u8::from(silent)),
+                JValue::Int(flags),
+            ];
+            let mut args = vec![JValue::Object(activity)];
+            let result = match at {
+                Some(at) => {
+                    args.push(JValue::Long(i64::try_from(at).unwrap_or(i64::MAX)));
+                    args.extend(rest);
+                    env.call_static_method(
+                        class,
+                        "schedule",
+                        "(Landroid/app/Activity;JLjava/lang/String;Ljava/lang/String;ILjava/lang/\
+                         String;Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;Ljava/lang/\
+                         String;ZI)Ljava/lang/String;",
+                        &args,
+                    )?
+                }
+                None => {
+                    args.extend(rest);
+                    env.call_static_method(
+                        class,
+                        "post",
+                        "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;ILjava/lang/\
+                         String;Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;Ljava/lang/\
+                         String;ZI)Ljava/lang/String;",
+                        &args,
+                    )?
+                }
+            }
+            .l()?;
             if result.is_null() {
                 return Ok(String::new());
             }

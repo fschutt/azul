@@ -551,12 +551,12 @@ impl NotificationRecorder {
 
 /// Notifications with a delivery time ([`Notification::deliver_at`]) that the
 /// PROCESS keeps until they are due, for the backends that cannot schedule:
-/// freedesktop and the portal (neither has a delivery time), Android (until
-/// its alarm receiver exists) and the Windows balloon. The dll's service
+/// freedesktop and the portal (neither has a delivery time), the Windows balloon
+/// and an Android APK without the alarm receiver. The dll's service
 /// holds them here, wakes the run loop at the earliest due time and posts
 /// them through the backend then - so they show only while the app runs
-/// (`AzClock` stays resident on Linux for that). macOS / iOS and Windows toasts
-/// hand the time to the OS instead.
+/// (`AzClock` stays resident on Linux for that). macOS / iOS, Windows toasts and
+/// Android's alarms hand the time to the OS instead.
 ///
 /// One entry per id (scheduling an id again replaces it, as a post does),
 /// soonest first, bounded by [`ScheduledNotifications::MAX_HELD`].
@@ -1844,6 +1844,8 @@ pub mod wire {
     pub const ANDROID_DEFAULT_ACTION: &str = "default";
     /// The intent action key of the delete intent (a swipe, "Clear all").
     pub const ANDROID_DISMISS_ACTION: &str = "azul.dismiss";
+    /// What `AzulAlarms.java` reports for a scheduled notification the system would not show.
+    pub const ANDROID_FAILED_ACTION: &str = "azul.failed";
     /// Android shows at most three action buttons.
     pub const ANDROID_MAX_ACTIONS: usize = 3;
 
@@ -1877,7 +1879,8 @@ pub mod wire {
 
     /// The event an intent back from a notification means: the body
     /// ([`ANDROID_DEFAULT_ACTION`]), the delete intent
-    /// ([`ANDROID_DISMISS_ACTION`]) or a button.
+    /// ([`ANDROID_DISMISS_ACTION`]), an alarm that could not be shown
+    /// ([`ANDROID_FAILED_ACTION`]) or a button.
     #[must_use]
     pub fn android_event(
         id: &str,
@@ -1891,6 +1894,14 @@ pub mod wire {
             NotificationEvent::dismissed_because(
                 AzString::from(id),
                 AzString::from_const_str("dismissed by the user"),
+            )
+        } else if action == ANDROID_FAILED_ACTION {
+            NotificationEvent::failed(
+                AzString::from(id),
+                AzString::from_const_str(
+                    "not shown when it was due: notifications are turned off for this app, or \
+                     POST_NOTIFICATIONS was denied (Settings > Apps > Notifications)",
+                ),
             )
         } else {
             NotificationEvent::action_invoked(AzString::from(id), AzString::from(action))

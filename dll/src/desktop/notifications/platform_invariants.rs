@@ -115,3 +115,72 @@ fn the_app_declares_its_app_id_when_it_is_created() {
         "App::create does not declare AppConfig::app_id:\n{body}"
     );
 }
+
+const NOTIFY_ANDROID_RS: &str = include_str!("android.rs");
+const AZUL_ALARMS_JAVA: &str = include_str!("../../../../scripts/android/AzulAlarms.java");
+const AZUL_NOTIFICATIONS_JAVA: &str =
+    include_str!("../../../../scripts/android/AzulNotifications.java");
+
+/// The JNI signature of a Java method with the parameters of `java` (the types this glue uses).
+fn jni_signature(java: &str, method: &str) -> String {
+    let start = java
+        .find(&format!("String {method}("))
+        .unwrap_or_else(|| panic!("{method} exists"));
+    let list = &java[start + java[start..].find('(').unwrap() + 1..];
+    let list = &list[..list.find(')').unwrap()];
+    let types: String = list
+        .split(',')
+        .map(|p| match p.split_whitespace().next().unwrap() {
+            "Activity" => "Landroid/app/Activity;",
+            "String" => "Ljava/lang/String;",
+            "String[]" => "[Ljava/lang/String;",
+            "int" => "I",
+            "long" => "J",
+            "boolean" => "Z",
+            other => panic!("{other}"),
+        })
+        .collect();
+    format!("({types})Ljava/lang/String;")
+}
+
+/// A signature that does not match the Java method is an exception on the phone, not a compile
+/// error here.
+#[test]
+fn the_android_posts_name_the_java_methods_as_they_are() {
+    // The literals are broken over lines with a backslash.
+    let rust: String = NOTIFY_ANDROID_RS
+        .split("\\\n")
+        .map(|part| part.trim_start())
+        .collect();
+    for (java, method) in [
+        (AZUL_NOTIFICATIONS_JAVA, "post"),
+        (AZUL_ALARMS_JAVA, "schedule"),
+    ] {
+        let signature = jni_signature(java, method);
+        assert!(rust.contains(&signature), "{method}: {signature}");
+    }
+}
+
+/// An alarm is forgotten before it is shown (it must not ring twice), never one that was set again
+/// while its broadcast was on the way (the newer time would stay silent), and a withdrawn
+/// notification takes its alarm along (a moved event must not ring at the old time).
+#[test]
+fn an_android_alarm_rings_once_and_goes_with_its_notification() {
+    let ring = &AZUL_ALARMS_JAVA[AZUL_ALARMS_JAVA.find("void ring(").expect("ring")..];
+    let same = ring.find("getLong(\"at\") != atMs").expect("the time is compared");
+    let ahead = ring.find("atMs > System.currentTimeMillis()").expect("a time to come waits");
+    let forget = ring.find(".remove(tag)").expect("the entry goes");
+    let show = ring.find("AzulNotifications.show(").expect("it is shown");
+    assert!(same < ahead && ahead < forget && forget < show);
+    // One lock: the app schedules on its own thread, broadcasts arrive on the UI thread.
+    for method in ["String schedule(", "void cancel(", "void ring(", "void armAll("] {
+        let at = AZUL_ALARMS_JAVA.find(method).expect(method);
+        let line = AZUL_ALARMS_JAVA[..at].rfind('\n').map_or(0, |n| n + 1);
+        assert!(AZUL_ALARMS_JAVA[line..at].contains("synchronized"), "{method}");
+    }
+    let cancel = &AZUL_NOTIFICATIONS_JAVA[AZUL_NOTIFICATIONS_JAVA
+        .find("public static void cancel(")
+        .expect("cancel")..];
+    let cancel = &cancel[..cancel.find("\n    }\n").unwrap()];
+    assert!(cancel.contains("AzulAlarms.cancel("), "{cancel}");
+}

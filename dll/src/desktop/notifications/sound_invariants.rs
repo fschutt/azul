@@ -50,13 +50,14 @@ fn the_android_default_channel_has_the_users_sound_and_the_silent_one_is_low_imp
 /// before it and must not be the only thing that gives a notification its sound.
 #[test]
 fn the_android_sound_flag_of_a_notification_is_for_the_phones_before_channels() {
-    let post = java_member(AZUL_NOTIFICATIONS_JAVA, "public static String post(");
+    // What `post` and the alarms (AzulAlarms.java) show a notification with.
+    let post = java_member(AZUL_NOTIFICATIONS_JAVA, "static String show(");
     let channels = post
         .find("Build.VERSION.SDK_INT >= 26")
-        .expect("post() branches on the API level of the channels");
+        .expect("show() branches on the API level of the channels");
     let defaults = post
         .find("setDefaults(")
-        .expect("post() gives a pre-26 notification its default sound");
+        .expect("show() gives a pre-26 notification its default sound");
     let else_branch = post[channels..]
         .find("} else {")
         .map(|e| e + channels)

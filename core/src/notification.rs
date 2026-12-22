@@ -131,9 +131,9 @@ pub struct Notification {
     /// Scheduled delivery timestamp in UTC milliseconds since the Unix epoch (`None` or timestamps
     /// under 1 second away deliver immediately).
     ///
-    /// - OS-scheduled even after exit on macOS/iOS (`UNTimeIntervalNotificationTrigger`) and
-    ///   Windows (scheduled toast, ~5-minute window); held in-process on Linux, Android, and
-    ///   Windows balloons.
+    /// - OS-scheduled even after exit on macOS/iOS (`UNTimeIntervalNotificationTrigger`),
+    ///   Windows (scheduled toast, ~5-minute window) and Android (`AlarmManager`); held
+    ///   in-process on Linux and Windows balloons.
     /// - Withdrawing the notification ID cancels delivery; repeating notifications must be
     ///   scheduled per occurrence.
     pub deliver_at: OptionU64,

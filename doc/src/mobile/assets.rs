@@ -161,6 +161,11 @@ const ASSETS: &[(&str, &str, bool)] = &[
         false,
     ),
     (
+        "scripts/android/AzulAlarms.java",
+        include_str!("../../../scripts/android/AzulAlarms.java"),
+        false,
+    ),
+    (
         "scripts/android/AzulNotifications.java",
         include_str!("../../../scripts/android/AzulNotifications.java"),
         false,
@@ -259,3 +264,7 @@ pub fn ensure(project_root: Option<&Path>, settings: &ToolSettings) -> anyhow::R
     }
     Ok(dir)
 }
+
+#[cfg(test)]
+#[path = "assets_test.rs"]
+mod assets_test;
