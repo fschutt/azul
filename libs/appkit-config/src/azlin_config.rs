@@ -112,6 +112,21 @@ pub fn config_path(var: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
+/// What the shared config at [`config_path`] says about certificates: the word every connection of every Azlin app
+/// follows. No file: the public roots.
+///
+/// # Errors
+///
+/// The file is no config, or a root it names cannot be read: nothing is trusted then, rather than more than the
+/// person asked for.
+pub fn shared_trust(var: Option<&str>, home: Option<&Path>) -> Result<TrustPems, String> {
+    let Some(path) = config_path(var, home) else {
+        return Ok(TrustPems::default());
+    };
+    let (shared, _problem) = AzlinConfig::read(&path).into_loaded();
+    shared.trust.pems(path.parent(), home)
+}
+
 /// The shared config.
 ///
 /// `Debug` shows the keys of the bag of other sections and never their values: it holds the

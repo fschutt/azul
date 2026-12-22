@@ -17,3 +17,6 @@ content     | 0 | -       | -p azlin-content
 sim         | 0 | -       | -p azlin-sim --test '*'
 storage-azul| 0 | libazul | -p azlin-storage-azul --lib --features memory-keyring,link-dynamic
 storage-sdk | 0 | -       | -p azlin-storage-sdk
+dav-core    | 205 | -       | -p azlin-dav-core
+dav-ui      | 17 | libazul | -p azlin-dav-ui --lib
+app-identity| 5 | libazul | -p azlin-app-identity --lib --features link

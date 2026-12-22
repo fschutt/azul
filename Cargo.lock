@@ -858,6 +858,8 @@ dependencies = [
 name = "azlin-app-identity"
 version = "0.1.0"
 dependencies = [
+ "azlin-appkit-config",
+ "azlin-storage",
  "azul-dll",
 ]
 
@@ -878,6 +880,7 @@ dependencies = [
 name = "azlin-appkit"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-app-release",
  "azlin-appkit-config",
  "azlin-contract",
@@ -1011,6 +1014,7 @@ dependencies = [
 name = "azlin-bridge"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-appkit",
  "azlin-calendar-core",
  "azlin-cloud-kit",

@@ -477,7 +477,7 @@ pub fn app_config(kit: &RefAny) -> AppConfig {
     let mut config = AppConfig::create()
         .with_theme(theme.name())
         .with_mode(mode_option(mode))
-        .with_trust_roots(trust_roots(trust));
+        .with_trust_roots(azlin_app_identity::trust_roots(trust));
     add_kit_icons(&mut config);
     // Calmet UI is the app's typeface; the framework keeps its own default.
     crate::typeface::use_calmet(&mut config);
@@ -486,30 +486,27 @@ pub fn app_config(kit: &RefAny) -> AppConfig {
     config
 }
 
-/// The app's `TrustRoots` of the shared config's `trust` section: the pinned roots (else the
-/// public ones) without the distrusted ones. A root the section names but that could not be
-/// read pins an empty set: the app trusts nothing rather than more than the user asked for.
-fn trust_roots(trust: Result<azlin_config::TrustPems, String>) -> TrustRoots {
-    let texts = |pems: Vec<String>| {
-        StringVec::from_vec(pems.into_iter().map(|pem| AzString::from(pem.as_str())).collect())
-    };
-    match trust {
-        Ok(azlin_config::TrustPems { pinned, distrusted }) => match pinned {
-            Some(pinned) => TrustRoots::pinned(texts(pinned)),
-            None => TrustRoots::public_roots(),
-        }
-        .with_distrusted(texts(distrusted)),
-        Err(_) => TrustRoots::pinned(StringVec::from_vec(Vec::new())),
-    }
-}
-
 /// The roots the app's own TLS clients trust (AzMail's IMAP and SMTP, AzMaps' downloads), PEM,
 /// one certificate each: the app's set (`AppConfig::trust_roots`, [`app_config`]), exactly what
 /// azul's own connections trust. A set that does not load is empty: the app's own connections
 /// then trust nothing rather than fall back to the public roots.
+///
+/// To be asked while the app runs: `App::create` makes the config's set the app's, and before it this answers the
+/// public roots. A client that is made earlier takes [`roots_of_config`].
 #[must_use]
 pub fn trusted_roots_pem() -> Vec<String> {
-    match TrustRoots::app_default().get_certificates_pem() {
+    pems_of(&TrustRoots::app_default())
+}
+
+/// The roots `config` ([`app_config`]) will make the app trust, as [`trusted_roots_pem`] says them: for a client that is
+/// made before the app is.
+#[must_use]
+pub fn roots_of_config(config: &AppConfig) -> Vec<String> {
+    pems_of(&config.trust_roots)
+}
+
+fn pems_of(roots: &TrustRoots) -> Vec<String> {
+    match roots.get_certificates_pem() {
         azul::error::ResultStringVecString::Ok(pems) => {
             pems.as_ref().iter().map(|pem| pem.as_str().to_string()).collect()
         }

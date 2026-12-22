@@ -61,11 +61,11 @@ pub fn online_source(url: &str) -> Online {
 }
 
 /// The routing server at `url`, its routes kept in the session's cache of answers (on disk,
-/// so a route answers again offline); with `offline` nothing is sent.
+/// so a route answers again offline); with `offline` nothing is sent. `roots`: what it trusts (it is made before the app
+/// is, `azul_appkit::ui::roots_of_config`).
 #[must_use]
-pub fn online_source_cached(url: &str, cache: Arc<azul_routing::cache::ResponseCache>, offline: bool) -> Online {
-    let server = Valhalla::with_cache(url.trim(), user_agent(), cache)
-        .trusting(&azul_appkit::ui::trusted_roots_pem());
+pub fn online_source_cached(url: &str, cache: Arc<azul_routing::cache::ResponseCache>, offline: bool, roots: &[String]) -> Online {
+    let server = Valhalla::with_cache(url.trim(), user_agent(), cache).trusting(roots);
     server.fetcher().set_offline(offline);
     Arc::new(server)
 }
@@ -188,13 +188,13 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 /// zoom as long as the tile set suggests.
 #[must_use]
 pub fn routing_source(template: &str, cache_root: &Path) -> Tiles {
-    routing_source_keeping(template, cache_root, None)
+    routing_source_keeping(template, cache_root, None, &azul_appkit::ui::trusted_roots_pem())
 }
 
 /// [`routing_source`] with the user's `routing_tiles_keep_days` setting (its text from
 /// settings.json: a number of days, or an object per zoom) over what the tile set suggests.
 #[must_use]
-pub fn routing_source_keeping(template: &str, cache_root: &Path, keep_days: Option<&str>) -> Tiles {
+pub fn routing_source_keeping(template: &str, cache_root: &Path, keep_days: Option<&str>, roots: &[String]) -> Tiles {
     let template = template.trim();
     let cache = cache_root.join(format!("{:016x}", fnv(template)));
     if template.starts_with("http://") || template.starts_with("https://") {
@@ -212,8 +212,7 @@ pub fn routing_source_keeping(template: &str, cache_root: &Path, keep_days: Opti
                     eprintln!("[azmaps] removed the unused routing cache {}", gone.display());
                 }
             });
-        let http = HttpTiles::new(template, user_agent())
-            .trusting(&azul_appkit::ui::trusted_roots_pem());
+        let http = HttpTiles::new(template, user_agent()).trusting(roots);
         // The cache keeps a copy of the manifest once one was downloaded: its keep times hold
         // from the start, without asking the network.
         let manifest = Manifest::read_file(&cache.join("manifest.json")).ok();

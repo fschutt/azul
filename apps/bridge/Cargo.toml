@@ -66,6 +66,8 @@ dirs = "6"
 # The tray item (feature `tray`: the azul-bridge-tray binary) - azul's TrayIconData, linked as
 # the apps link libazul (AZ_LINK_PATH). Not in the default build.
 azul = { path = "../../dll", package = "azul-dll", default-features = false, features = ["link-dynamic"], optional = true }
+# The certificates of the shared config, for the tray's program (`with_shared_trust`).
+azlin-app-identity = { path = "../../libs/app-identity", optional = true }
 
 [features]
 default = ["encryption"]
@@ -80,7 +82,7 @@ os-keyring = ["dep:azlin-storage-azul", "azlin-storage-azul/link-dynamic"]
 # azul-bridge-tray (src/tray_main.rs): `serve` with a menu-bar / tray item, with the OS keyring and the
 # kit's secret clipboard (the password it copies is concealed and taken off again: azlin-appkit's
 # `azul` feature links libazul the same way).
-tray = ["dep:azul", "os-keyring", "azlin-appkit/azul"]
+tray = ["dep:azul", "dep:azlin-app-identity", "os-keyring", "azlin-appkit/azul"]
 # A TEST build (the E2E scripts against a local stack): `--token-url`, `--s3-url` and
 # `AZLIN_TOKEN_URL` and the shared config's `endpoints` choose where the drive token goes. A shipped
 # bridge talks to the live token server and ignores all of them (azul_appkit::anchors).

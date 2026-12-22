@@ -613,6 +613,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "azlin-app-identity"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit-config",
+ "azul-dll",
+]
+
+[[package]]
 name = "azlin-app-release"
 version = "0.1.0"
 dependencies = [
@@ -629,6 +637,7 @@ dependencies = [
 name = "azlin-appkit"
 version = "0.1.0"
 dependencies = [
+ "azlin-app-identity",
  "azlin-app-release",
  "azlin-appkit-config",
  "azlin-contract",
