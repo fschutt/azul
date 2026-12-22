@@ -317,6 +317,7 @@ pub(crate) extern "C" fn on_main_window_created(mut data: RefAny, mut info: Call
         info.set_open_handler(app.clone(), crate::ui_open::on_open);
         // the window's clock: marks set on the server, Send / Receive by itself
         crate::ui_tick::start(&mut info, &app);
+        azul_appkit::spelling::attach(&s.spelling, &mut info, &app, ui_compose::spelling::HOOKS);
         let for_the_first_message = app.clone();
         match s.screen {
             crate::args::Screen::Compose => {
@@ -519,6 +520,11 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
             ],
         ),
     };
+    let spelling = azul_appkit::ui::AppSection {
+        category: 0,
+        title: String::from("spell-title"),
+        content: azul_appkit::spelling::content(&s.spelling),
+    };
     vec![azul_appkit::ui::AppSection {
         category: 0,
         title: String::from("azmail-category-mail"),
@@ -544,7 +550,7 @@ pub(crate) fn mail_options(s: &MailApp, app: &RefAny) -> Vec<azul_appkit::ui::Ap
                 azul_appkit::ui::note("azmail-option-note"),
             ],
         ),
-    }, ai]
+    }, spelling, ai]
 }
 
 /// Whose new mail the system announces, and how much a notification says.

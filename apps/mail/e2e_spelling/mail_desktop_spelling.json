@@ -1,0 +1,78 @@
+[
+  {
+    "name": "azmail_desktop_a_misspelled_word_of_a_message_has_a_wave",
+    "description": "A mailto: link opens a message window with a text; the word that is not in the German word list has a red wave. Run with --sample and AZLIN_SPELL_SAMPLE=de_DE: the word list is the small one of the tests, nothing is fetched.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flat"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "simulate_open",
+        "urls": [
+          "mailto:mia@example.org?subject=Haus&body=Die%20Hausst%C3%BCr%20ist%20neu%20und%20die%20Haust%C3%BCr%20ist%20rot."
+        ]
+      },
+      {
+        "op": "wait",
+        "ms": 2500,
+        "real": true
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 8000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "list_windows"
+      },
+      {
+        "op": "assert_response",
+        "contains": "azmail-compose-"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A message with a red wave under Hausstür and none under Haustür"
+      },
+      {
+        "op": "take_screenshot",
+        "window_id": "azmail-compose-1"
+      }
+    ]
+  }
+]

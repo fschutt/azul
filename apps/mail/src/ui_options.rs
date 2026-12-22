@@ -130,9 +130,11 @@ extern "C" fn layout_options(mut data: RefAny, info: LayoutCallbackInfo) -> Dom 
 
 /// Cancel put settings.json back: the View tab's switches and the zoom are read again (the
 /// kit borrows nothing while this runs; neither does the callback that cancelled).
-fn reload(app: &mut RefAny, _info: &mut CallbackInfo, settings: &azul_appkit::AppSettings) {
+fn reload(app: &mut RefAny, info: &mut CallbackInfo, settings: &azul_appkit::AppSettings) {
     if let Some(mut s) = app.downcast_mut::<MailApp>() {
         ui_main::read_view_settings(&mut s, settings);
+        // Cancel may have put the language of the spelling back
+        azul_appkit::spelling::refresh(&s.spelling, info);
     };
 }
 

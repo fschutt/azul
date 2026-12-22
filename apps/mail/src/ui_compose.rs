@@ -25,6 +25,9 @@
 //! `#__azmail_compose_to`, `_cc`, `_bcc`, `_subject`, `_send`, `_body` (the editor), `_link`; the
 //! window id is `azmail-compose-<n>`.
 
+#[path = "ui_compose_spelling.rs"]
+pub(crate) mod spelling;
+
 use std::{path::PathBuf, time::Instant};
 
 use azul::{
@@ -600,6 +603,7 @@ fn is_being_written(composes: &[Compose], account_id: &str, uid: Option<u32>, me
 fn drop_compose(s: &mut MailApp, at: usize) -> Compose {
     let c = s.composes.remove(at);
     c.recovery.finish();
+    spelling::closed(s, c.id);
     println!("AZMAIL_COMPOSE_CLOSED {}", c.window_id);
     c
 }
@@ -633,6 +637,7 @@ extern "C" fn on_compose_created(mut data: RefAny, mut info: CallbackInfo) -> Up
         Timer::create(compose_ref(&app, id), on_quit_watch, get_time)
             .with_interval(Duration::System(SystemTimeDiff::from_millis(QUIT_WATCH_MS))),
     );
+    spelling::opened(&app, &mut info, id);
     Update::DoNothing
 }
 
@@ -898,6 +903,8 @@ enum ComposeAction {
     Back,
     /// A phone's Cc and Bcc rows open or close.
     ToggleRecipients,
+    /// The small menu of the spelling: the check, the languages, their dictionaries.
+    Spelling,
     /// The "Save changes?" bar: save the draft, then close.
     CloseSave,
     /// The "Save changes?" bar: close without saving.
@@ -990,6 +997,9 @@ fn compose_ribbon(c: &Compose, app: &RefAny) -> Dom {
                     button("link", "azmail-compose-link", ComposeAction::ToggleLink)
                         .with_toggled(c.show_link),
                 )),
+        )
+        .with_group(
+            RibbonGroup::create(label("spell-title")).with_item(RibbonItem::LargeButton(button("spellcheck", "spell-title", ComposeAction::Spelling))),
         )
         .with_group(
             RibbonGroup::create(label("azmail-compose-group-save"))
@@ -1377,7 +1387,7 @@ fn editor_dom(c: &Compose, app: &RefAny) -> Dom {
              background: system:background; color: system:text; font-family: sans-serif; \
              overflow-y: auto; @theme(flora) { font-family: system:serif; }",
         )
-        .with_child(editor.content_dom());
+        .with_child(spelling::with_menu(editor.content_dom(), c, app));
     Dom::create_div()
         .with_css(
             "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; padding: 0px \
@@ -1517,7 +1527,7 @@ extern "C" fn on_validate_address(_data: RefAny, _info: CallbackInfo, token: AzS
 /// The editor's new state (typing, Enter, a paste, a format, an undo): the compose keeps it.
 extern "C" fn on_compose_body_change(
     mut data: RefAny,
-    _info: CallbackInfo,
+    mut info: CallbackInfo,
     state: RichTextEditorState,
 ) -> Update {
     let Some((mut app, id)) = target_of(&mut data) else {
@@ -1525,8 +1535,12 @@ extern "C" fn on_compose_body_change(
     };
     let _ = with_compose(&mut app, id, |s, at, _| {
         let c = &mut s.composes[at];
-        c.edited |= c.body.doc != state.doc;
+        let changed = c.body.doc != state.doc;
+        c.edited |= changed;
         c.body = state;
+        if changed {
+            spelling::typed(s, at, &mut info);
+        }
     });
     Update::DoNothing
 }
@@ -1756,6 +1770,10 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
             }
             ComposeAction::Back => {
                 info.close_window();
+                Update::DoNothing
+            }
+            ComposeAction::Spelling => {
+                azul_appkit::spelling::open_menu(&s.spelling, info);
                 Update::DoNothing
             }
             ComposeAction::ToggleRecipients => {

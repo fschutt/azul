@@ -220,6 +220,8 @@ pub(crate) struct MailApp {
     pub(crate) kit: RefAny,
     /// The On-device AI page's state (azlin-appkit `ai_page`): the models, their downloads, the two settings.
     pub(crate) ai: RefAny,
+    /// The spelling of the message windows (azlin-appkit `spelling`): the dictionaries, the marks.
+    pub(crate) spelling: RefAny,
     /// The screen `--screen` asked for.
     pub(crate) screen: Screen,
     pub(crate) accounts: Vec<Account>,
@@ -628,8 +630,10 @@ impl MailApp {
             azul_appkit::ai_page::AiPanel::create(&kit, models, keyrings.clone())
         };
         let run_id = new_id();
+        let spelling = azul_appkit::spelling::create(&kit);
         let mut app = MailApp {
             _running: recovery::claim(&root, &run_id),
+            spelling,
             root,
             kit,
             ai,
