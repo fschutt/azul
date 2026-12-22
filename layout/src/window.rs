@@ -22903,15 +22903,23 @@ impl LayoutWindow {
     /// do not.
     #[must_use]
     pub fn animation_tick_is_values_only(&self) -> bool {
-        self.pending_css_dirty.is_none()
-            && self.css_dirty_waiting.is_empty()
+        !self.a_tick_staged_a_restyle()
             && !self.zombies.iter().any(|z| !z.tracks.is_empty())
             && self.root_display_list_gpu_fingerprint.is_some()
-            && self.root_display_list_gpu_fingerprint
-                == self
-                    .gpu_state_manager
-                    .get_cache(DomId::ROOT_ID)
-                    .map(GpuValueCache::dl_emission_fingerprint)
+            && self.root_display_list_gpu_fingerprint == self.gpu_key_population_now()
+    }
+
+    /// Whether a restyle is staged that the display list does not show yet.
+    fn a_tick_staged_a_restyle(&self) -> bool {
+        self.pending_css_dirty.is_some() || !self.css_dirty_waiting.is_empty()
+    }
+
+    /// The GPU keys the root display list would be built with now
+    /// ([`Self::root_display_list_gpu_fingerprint`] is what it was built with).
+    fn gpu_key_population_now(&self) -> Option<u64> {
+        self.gpu_state_manager
+            .get_cache(DomId::ROOT_ID)
+            .map(GpuValueCache::dl_emission_fingerprint)
     }
 
     /// The frame driver stops while live tracks remain - all of them culled.
@@ -23029,7 +23037,18 @@ impl LayoutWindow {
         // A sheen step moved its layer's GPU values: a repaint shows them,
         // the display list stays. A layer waiting for its frame is asked
         // again by the repaint's frame preparation.
-        let patched = self.take_transition_patched()
+        //
+        // "Patched" was said by ONE step, and a step after it (a batch of
+        // steps, a tick between two frames) may have staged a restyle the list
+        // must be built for, or have ended a track and released its keys. A
+        // repaint would then show the list as that earlier step left it, for
+        // good when the step was the last one: a panel that slid in stood at
+        // the first position of its keyframes.
+        let list_is_owed = self.a_tick_staged_a_restyle()
+            || self
+                .root_display_list_gpu_fingerprint
+                .is_some_and(|built| Some(built) != self.gpu_key_population_now());
+        let patched = (self.take_transition_patched() && !list_is_owed)
             | self.material_sheen.take_stepped()
             | !self.background_callbacks_waiting.is_empty();
         if relayout {
