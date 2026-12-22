@@ -232,8 +232,10 @@ impl FleetBackend for AzproxyFleet {
         let mut over = TakeOver { azci: found.azci, ..TakeOver::default() };
         // a proxy that this user may not read is no reason to leave the others out
         let mut unreadable = false;
-        for instance in &found.proxies {
-            let adopted = match fleet::adopt(self.ssh.as_ref(), &home, &address, instance, Some(&server.name)) {
+        for (at, instance) in found.proxies.iter().enumerate() {
+            // the first one is called as the server is, any other one by its own name
+            let name = (at == 0).then_some(server.name.as_str());
+            let adopted = match fleet::adopt(self.ssh.as_ref(), &home, &address, instance, name) {
                 Ok(adopted) => adopted,
                 // its service is there and its files are not: they belong to root
                 Err(failure) if failure.code == "not-installed" => {
@@ -257,6 +259,15 @@ impl FleetBackend for AzproxyFleet {
             return Err(FleetError::Refused(Words::new("azworkspace-fleet-unreadable")));
         }
         Ok(over)
+    }
+
+    fn forget(&self, proxy: Option<&str>, host: &str, port: u16) -> Result<Vec<String>, FleetError> {
+        let home = self.home()?;
+        match proxy.filter(|name| home.record(name).is_ok()) {
+            Some(name) => fleet::leave(self.ssh.as_ref(), &home, name, azproxy::clock::now()),
+            None => fleet::forget_host(&home, host, port).map(|()| Vec::new()),
+        }
+        .map_err(|failure| error_of(&failure))
     }
 
     fn import(&self, folder: &str) -> Result<TakeOver, FleetError> {

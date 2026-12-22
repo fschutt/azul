@@ -846,18 +846,21 @@ pub fn path_in(dir: &Path) -> PathBuf {
 ///
 /// # Errors
 ///
-/// The file was saved by a newer version (`azworkspace-model-newer`): it is left as it is and
-/// nothing is loaded.
+/// The file was saved by a newer version (`azworkspace-model-newer`), or it is there and cannot be read or put aside
+/// (`azworkspace-model-not-read`): it is left as it is and nothing is loaded, so nothing is saved over it.
 pub fn load(dir: &Path, limits: &Limits) -> Outcome<Loaded> {
     let path = path_in(dir);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Loaded { workspace: Workspace::default(), notice: None }),
-        Err(_) => return Ok(Loaded { workspace: Workspace::default(), notice: Some(Words::new("azworkspace-model-unreadable").arg("path", path.display())) }),
+        // it is there and cannot be read now (its rights, a disk that comes later): an empty workspace would be saved over it
+        Err(_) => return Err(Words::new("azworkspace-model-not-read").arg("path", path.display())),
     };
     let aside = |why: &str| {
         let broken = dir.join(format!("{FILE}.broken"));
-        let _ = fs::rename(&path, &broken);
+        if fs::rename(&path, &broken).is_err() {
+            return Err(Words::new("azworkspace-model-not-read").arg("path", path.display()));
+        }
         Ok(Loaded { workspace: Workspace::default(), notice: Some(Words::new(why).arg("path", broken.display())) })
     };
     if bytes.len() > limits.saved_file_bytes {

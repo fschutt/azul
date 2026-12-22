@@ -90,7 +90,8 @@ fn a_new_server_is_looked_at_and_what_runs_there_is_taken_over() {
     look(&mut ws, &id);
     let server = ws.workspace.server(&id).expect("the server");
     assert_eq!(server.programs.iter().map(|p| p.version.as_str()).collect::<Vec<_>>(), ["azproxy 0.2.0"]);
-    assert_eq!((ws.workspace.networks.list.len(), lines(&ws).len(), ws.running), (1, 1, 0), "its network is there, and it is out of date");
+    // no list counts before the keys of its folder are here: it is in no network, and it is out of date all the same
+    assert_eq!((ws.workspace.networks.list.len(), lines(&ws).len(), ws.running), (0, 1, 0));
     assert!(find_job(&ws, &id).is_none(), "what is known is not looked for again");
 }
 
@@ -118,4 +119,41 @@ fn a_sign_out_in_the_middle_of_an_update_leaves_the_buttons_working() {
     // what ran reaches its end, and nothing follows it
     settle(&mut ws, effects);
     assert!(!ws.fleet_ui.running() && ws.fleet_ui.later.is_empty());
+}
+
+/// Finding 1 of the second review, the owner's own path: the servers first, under names of his own, then the folder that the window asks
+/// for. The networks came over empty, and no page could be pushed.
+#[test]
+fn servers_first_and_the_folder_second_fills_the_networks() {
+    let mut ws = window();
+    ws.services.backends.fleet = std::sync::Arc::new(azworkspace_core::fleet_fake::FakeFleet::new().running_on("203.0.113.10").running_on("203.0.113.11"));
+    let (one, two) = (add(&mut ws, "My first", "203.0.113.10"), add(&mut ws, "", "203.0.113.11"));
+    look(&mut ws, &one);
+    assert_eq!(ws.notice.as_ref().map(|words| words.key.as_str()), Some("azworkspace-fleet-other-owner"));
+    look(&mut ws, &two);
+    let effects = press(&mut ws, Act::Fleet(FleetAct::Import("/old/home".to_string())));
+    settle(&mut ws, effects);
+    assert_eq!(ws.workspace.servers.len(), 2, "the same servers, not new ones");
+    let network = ws.workspace.networks.list[0].clone();
+    assert_eq!((network.name.as_str(), network.members.clone()), ("mesh", vec![one, two]));
+    assert_eq!(ws.workspace.network_proxies(&network.id), ["vps1", "vps2"]);
+    assert_eq!(lines(&ws).len(), 1, "one network is out of date, and no server stands beside it");
+}
+
+/// Finding 4 of the second review: azproxy keeps a list of its own.
+#[test]
+fn a_server_that_is_removed_leaves_azproxy_too() {
+    let mut ws = window();
+    let fleet = std::sync::Arc::new(azworkspace_core::fleet_fake::FakeFleet::new());
+    ws.services.backends.fleet = fleet.clone();
+    let effects = press(&mut ws, Act::Fleet(FleetAct::Import("/old/home".to_string())));
+    settle(&mut ws, effects);
+    let bare = add(&mut ws, "bare", "203.0.113.12");
+    for id in [ws.workspace.servers[0].id.clone(), bare] {
+        let effects = press(&mut ws, Act::RemoveServer(id));
+        settle(&mut ws, effects);
+    }
+    let calls = fleet.calls();
+    assert!(calls.contains(&"forget vps1 203.0.113.10:22".to_string()) && calls.contains(&"forget - 203.0.113.12:22".to_string()), "{calls:?}");
+    assert_eq!((ws.workspace.servers.len(), ws.running), (1, 0));
 }

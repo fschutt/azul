@@ -157,3 +157,30 @@ fn a_key_file_is_a_file_of_its_own_that_nobody_else_reads() {
     assert_eq!(delete_key_files(&[old.owner_key_file()], &keychain).unwrap_err().code, "key-not-kept");
     assert!(old.owner_key_file().is_file());
 }
+
+/// Finding 1 of the second review: the servers were added first and found by themselves, so each had a name of its own; the folder came
+/// second, and its networks know the proxies by other names.
+#[test]
+fn a_proxy_that_was_found_before_the_folder_came_gets_the_name_of_the_folder() {
+    let dir = TempDir::new("azproxy-import");
+    let old = old_home(&dir);
+    let new = Home::new(dir.path().join("new"));
+    let mut found = record("203-0-113-7", 4);
+    (found.login, found.key, found.drive) = ("admin@203.0.113.7".to_string(), "store:web".into(), Some("a drive".to_string()));
+    new.save_record(&found).unwrap();
+    let keychain = Keychain::in_keyring(Arc::new(MemoryKeyring::default()));
+    let done = import(old.dir(), &new, &keychain).unwrap();
+    assert_eq!(new.names(), ["vps1", "vps2"]);
+    let vps1 = new.record("vps1").unwrap();
+    assert_eq!((vps1.login.as_str(), vps1.key.to_str(), vps1.drive.as_deref()), ("admin@203.0.113.7", Some("store:web"), Some("a drive")), "the way in that works here stays");
+    assert_eq!(done.proxies[0].login, "admin@203.0.113.7");
+    // once more, with the names of the folder: nothing is lost of what this computer knows
+    import(old.dir(), &new, &keychain).unwrap();
+    assert_eq!(new.record("vps1").unwrap().drive.as_deref(), Some("a drive"));
+    // one that is in a network here under its other name is a question for a person
+    let mine = Home::new(dir.path().join("mine"));
+    mine.save_record(&found).unwrap();
+    mine.save_network(&Network { name: "web".to_string(), epoch: 0, members: vec!["203-0-113-7".to_string()] }).unwrap();
+    assert_eq!(import(old.dir(), &mine, &Keychain::in_keyring(Arc::new(MemoryKeyring::default()))).unwrap_err().code, "name-taken");
+    assert_eq!(mine.names(), ["203-0-113-7"]);
+}

@@ -195,6 +195,13 @@ pub(crate) enum Job {
     Reputation(ws_mail_reputation::Job),
 }
 
+impl Job {
+    /// Whether it only writes a settings file of this computer ([`WsJob::only_writes`](crate::ws_jobs::WsJob::only_writes)).
+    pub(crate) const fn only_writes(&self) -> bool {
+        matches!(self, Job::Port25(ws_port25::Job::Keep { .. }) | Job::Relay(ws_mail_relay::Job::Keep { .. }))
+    }
+}
+
 /// What a piece of work found.
 #[derive(Clone, Debug)]
 pub(crate) enum Answer {

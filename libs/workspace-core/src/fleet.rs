@@ -316,6 +316,14 @@ pub trait FleetBackend: Send + Sync {
         self.adopt(server)
     }
 
+    /// Takes a server out of azproxy's care, when it leaves this workspace: `proxy` is what runs there, `host` and `port` the way in. It
+    /// gets no page, no record in DNS and no token any more; nothing on it changes. Gives the servers that did not get the new list.
+    ///
+    /// # Errors
+    ///
+    /// A [`FleetError`]: the server still is in a network of azproxy then.
+    fn forget(&self, proxy: Option<&str>, host: &str, port: u16) -> Result<Vec<String>, FleetError>;
+
     /// Takes the folder of an azproxy command line over: its proxies, networks and keys.
     ///
     /// # Errors
@@ -487,6 +495,11 @@ impl Workspace {
         if let Some(found) = self.server_mut(server) {
             match found.programs.iter_mut().find(|r| r.program == program) {
                 Some(have) => {
+                    // the folder of the command line knows the proxy by its real name, a server that was found by itself had none:
+                    // the networks look for their members by this name
+                    if !name.is_empty() {
+                        have.name = name.to_string();
+                    }
                     have.version = version.to_string();
                     have.at = at;
                 }

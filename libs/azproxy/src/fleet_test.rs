@@ -195,3 +195,29 @@ fn an_old_list_brings_back_no_member_that_was_taken_out() {
     let old = list_of(&[("vps1", &one, "203.0.113.10"), ("vps2", &two, "203.0.113.11")]);
     assert_eq!(join(&home, &old).unwrap().members, ["vps1"]);
 }
+
+/// Finding 4 of the second review: a server that was removed stayed in azproxy's network, got the next page with a key slot of its own,
+/// and one that was set up again was refused for ever.
+#[test]
+fn a_server_that_leaves_is_in_no_network_and_may_come_back_with_a_new_key() {
+    let dir = TempDir::new("azproxy-fleet");
+    let home = Home::new(dir.path().join("home"));
+    for (name, host, seed) in [("vps1", "203.0.113.10", 7), ("vps2", "203.0.113.11", 8)] {
+        let ssh = Scripted::on(host, 22, seed).answering(vec![output(0, &answer(&public(), "", ""), "")]);
+        adopt_at(&ssh, &home, &Address { login: format!("root@{host}"), ..address(&ssh) }, &Instance::default(), Some(name), NOW).unwrap();
+    }
+    home.save_network(&Network { name: "mesh".to_string(), epoch: 3, members: vec!["vps1".to_string(), "vps2".to_string()] }).unwrap();
+    let nobody = Scripted::new(1);
+    assert_eq!(leave(&nobody, &home, "vps2", NOW).unwrap(), Vec::<String>::new());
+    let mesh = home.network("mesh").unwrap();
+    assert_eq!((mesh.members, mesh.epoch, home.names()), (vec!["vps1".to_string()], 4, vec!["vps1".to_string()]), "the next page is sealed under a new key");
+    assert!(nobody.scripts().is_empty(), "the server is not asked, and no list was ever signed here");
+    // the same address with another host key: it is confirmed like any new server, and vps1 keeps its key
+    let again = Scripted::on("203.0.113.11", 22, 9).answering(vec![output(0, &answer(&public(), "", ""), "")]);
+    adopt_at(&again, &home, &Address { login: "root@203.0.113.11".to_string(), ..address(&again) }, &Instance::default(), Some("vps2"), NOW).unwrap();
+    assert_eq!(azworkspace_core::ssh::pinned_fingerprints(&home.known_hosts(), "203.0.113.10", 22).len(), 1);
+    assert_eq!(leave(&nobody, &home, "nobody", NOW).unwrap_err().code, "unknown-proxy");
+    // a host that another proxy of this computer uses keeps its key
+    forget_host(&home, "203.0.113.10", 22).unwrap();
+    assert_eq!(azworkspace_core::ssh::pinned_fingerprints(&home.known_hosts(), "203.0.113.10", 22).len(), 1);
+}

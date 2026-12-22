@@ -166,6 +166,17 @@ pub(crate) enum WsJob {
 }
 
 impl WsJob {
+    /// Whether the job only writes down what a server was told just now (the relay of a domain, a ticket that was sent). It needs no key
+    /// and asks nobody, so it runs also when somebody signed out in the meantime: without it the file would say something else than
+    /// the server does.
+    pub(crate) fn only_writes(&self) -> bool {
+        match self {
+            WsJob::Save { .. } => true,
+            WsJob::Mail(job) => job.only_writes(),
+            _ => false,
+        }
+    }
+
     /// What the job is, for a log and a test: it never holds a secret.
     pub(crate) fn name(&self) -> &'static str {
         match self {
@@ -1258,6 +1269,14 @@ extern "C" fn worker(mut init: RefAny, mut sender: ThreadSender, _receiver: Thre
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(on_result, RefAny::new(result))));
 }
 
+/// Somebody signed out while the work ran: what it found is kept and written down, and nothing else follows it.
+fn hold_back(ws: &mut Ws, next: &mut Next) {
+    next.jobs.retain(WsJob::only_writes);
+    next.open_urls.clear();
+    next.copy.clear();
+    ws.let_go();
+}
+
 /// An answer came back from the worker.
 pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let app = data.clone();
@@ -1278,11 +1297,8 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
         m.ws.running = m.ws.running.saturating_sub(1);
     }
     let mut next = apply(&mut m.ws, result);
-    // somebody signed out while it ran: what it found is kept, and nothing follows it
     if m.ws.login.shown() {
-        next.jobs.clear();
-        next.open_urls.clear();
-        next.copy.clear();
+        hold_back(&mut m.ws, &mut next);
     }
     m.ws.running += next.jobs.len();
     if m.ws.running == 0 {

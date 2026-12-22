@@ -13,13 +13,14 @@ use azrun::unit::Names;
 use azul_crypto::sig::VerifyKeys;
 use azworkspace_core::{
     fleet::newer,
-    ssh::{Output, SshTransport, Target},
+    ssh::{unpin, Output, SshTransport, Target},
     stalwart_plan::{triple_for, values},
 };
 
 use crate::{
     home::{proxy_failure, split_login, valid_name, Home, ProxyRecord, NAME_MAX},
     install::default_name,
+    machines::{networks_of, remove, How},
     proxylist::{self, ProxyList, MAX_LISTS, MAX_PROXIES},
     records::MAX_SIGNATURE_HEX,
     remote::{pick, pick_key, trust_host, Remote, SCRIPT_SECONDS},
@@ -458,6 +459,51 @@ pub fn join(home: &Home, list: &ProxyList) -> Result<Network, Failure> {
         home.save_network(&network)?;
     }
     Ok(network)
+}
+
+/// Takes the proxy `name` out of the care of this computer: it leaves its networks, so that no page, no record in DNS and no token
+/// goes to it any more, the servers that stay get the list without it, and its record is put away (`removed-proxies`). The server is
+/// not asked and nothing on it changes. Gives the servers that did not get the new list.
+///
+/// # Errors
+///
+/// (2) for a proxy that this computer does not know, (78) for a damaged record, the disk (74).
+pub fn leave(ssh: &dyn SshTransport, home: &Home, name: &str, now: u64) -> Result<Vec<String>, Failure> {
+    let record = home.record(name)?;
+    let mut missed = Vec::new();
+    for network in networks_of(home, name) {
+        let mut members = home.network(&network)?;
+        if members.remove(name).map_err(|error| proxy_failure(&error))? {
+            home.save_network(&members)?;
+        }
+        // a list that was never signed here is known to no server
+        if !members.members.is_empty() && proxylist::saved(home, &network)?.is_some() {
+            match proxylist::publish_now(ssh, home, &members) {
+                Ok(done) => missed.extend(done.failed.into_iter().map(|(server, _)| server)),
+                Err(_) => missed.extend(members.members),
+            }
+        }
+    }
+    remove(ssh, home, name, How::Forget, now)?;
+    let (_, host) = split_login(&record.login)?;
+    forget_host(home, host, record.ssh_port)?;
+    missed.sort();
+    missed.dedup();
+    Ok(missed)
+}
+
+/// Lets go of the confirmed host key of `host:port`, when no proxy of this computer is there any more: a server that is set up again
+/// shows a new key, and it is confirmed like any other.
+///
+/// # Errors
+///
+/// The disk.
+pub fn forget_host(home: &Home, host: &str, port: u16) -> Result<(), Failure> {
+    let still = home.names().iter().filter_map(|name| home.record(name).ok()).any(|record| record.ssh_port == port && record.login.split_once('@').is_some_and(|(_, at)| at == host));
+    if still {
+        return Ok(());
+    }
+    unpin(&home.known_hosts(), host, port).map_err(|words| crate::remote::failure_of(&words))
 }
 
 /// The folder of a proxy home that a person picked: the folder itself, or the `home` in it.

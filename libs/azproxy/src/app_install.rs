@@ -177,6 +177,8 @@ $SUDO install -d -m 0755 /usr/local/lib/azrun
 if ! $SUDO cmp -s "$STAGE/azrun" "$BIN" 2>/dev/null; then
   $SUDO install -m 0755 "$STAGE/azrun" "$BIN.new"
   $SUDO mv -f "$BIN.new" "$BIN"
+  # a runner that an earlier update kept is not the one that ran until now: a rollback never starts it
+  $SUDO rm -f -- "$BIN.prev" "$UNIT.prev"
   RESTART=1
   CHANGED=1
 fi

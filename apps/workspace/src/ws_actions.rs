@@ -1031,9 +1031,14 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
                     ws.notice = Some(words);
                 }
             }
+            // azproxy has a list of its own: a server that stays on it goes on getting the pages
+            let leaves = crate::ws_host_fleet::forget_job(ws, &id);
             let _removed = ws.workspace.remove_server(&id);
             ws.server_open = None;
             out.push(Effect::Save);
+            if let Some(job) = leaves {
+                work(ws, "azworkspace-busy-fleet-leave", job, &mut out);
+            }
         }
         Act::ConnectDone(name) => {
             ws.sheet = Sheet::None;

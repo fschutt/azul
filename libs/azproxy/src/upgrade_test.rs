@@ -165,7 +165,7 @@ fn write(path: &Path, text: &str) {
 /// `NOUNIT` prints no unit, `MUTE` cannot ask.
 fn fake(dir: &Path, name: &str, version: &str) -> String {
     format!(
-        "#!/bin/sh\ncase \"$1\" in\n  version) echo '{name} {version}' ;;\n  print-unit) case '{version}' in *NOUNIT*) exit 1 ;; esac; echo 'unit of {version}' ;;\n  probe) case '{version}' in *MUTE*) exit 75 ;; esac; V=$(\"{bin}\" version); case \" $* \" in *' --tls '*) cat \"{dir}/tls/$V\" 2>/dev/null ;; *) cat \"{dir}/codes/$V\" 2>/dev/null ;; esac ;;\nesac\n",
+        "#!/bin/sh\ncase \"$1\" in\n  version) echo '{name} {version}' ;;\n  print-unit) case '{version}' in *NOUNIT*) exit 1 ;; esac; echo 'unit of {version}' ;;\n  probe) case '{version}' in *MUTE*) exit 75 ;; esac; V=$(\"{bin}\" version); case \" $* \" in *' --tls '*) cat \"{dir}/tls/$V\" 2>/dev/null ;; *) N=$(cat \"{dir}/starts/$V\" 2>/dev/null || echo 0); if [ \"$N\" -gt 0 ]; then case \" $* \" in *' --site '*) echo $((N - 1)) > \"{dir}/starts/$V\" ;; esac; echo AZ-HTTP=503; else cat \"{dir}/codes/$V\" 2>/dev/null; fi ;; esac ;;\nesac\n",
         bin = dir.join("bin/azproxy").display(),
         dir = dir.display()
     )
@@ -183,12 +183,15 @@ impl Server {
         fs::create_dir_all(at.join("root/sites/pages.test")).unwrap();
         fs::create_dir_all(at.join("codes")).unwrap();
         fs::create_dir_all(at.join("tls")).unwrap();
+        fs::create_dir_all(at.join("starts")).unwrap();
         // a service whose program says DOWN in its version is not active; the file `stopped` is a service that somebody stopped
         write(
             &at.join("path/systemctl"),
             &format!("#!/bin/sh\necho \"$*\" >> {d}/systemctl.log\ncase \"$1\" in\n  is-active) if [ -e {d}/stopped ]; then echo inactive; exit 3; fi; case \"$({d}/bin/azproxy version)$({d}/bin/azrun version)\" in *DOWN*) echo failed ;; *) echo active ;; esac ;;\n  show) echo 0 ;;\nesac\n", d = at.display()),
         );
         write(&at.join("path/sleep"), "#!/bin/sh\nexit 0\n");
+        // the clock goes ten seconds on with every look, because `sleep` takes no time
+        write(&at.join("path/date"), &format!("#!/bin/sh\nN=$(($(cat {d}/clock 2>/dev/null || echo 0) + 10)); echo $N > {d}/clock; echo $N\n", d = at.display()));
         let socket = std::os::unix::net::UnixListener::bind(at.join("azrun.sock")).unwrap();
         let server = Server { _socket: socket, dir };
         server.answers("azproxy 0.2.0", "200");
@@ -202,6 +205,11 @@ impl Server {
     /// The code every site answers while azproxy is `program`.
     fn answers(&self, program: &str, code: &str) {
         fs::write(self.at("codes").join(program), format!("AZ-HTTP={code}\n")).unwrap();
+    }
+
+    /// The app of the site answers 503 to this many requests while azproxy is `program`: it starts.
+    fn starts_for(&self, program: &str, requests: u32) {
+        fs::write(self.at("starts").join(program), requests.to_string()).unwrap();
     }
 
     /// While azproxy is `program` it takes connections and answers none.
@@ -223,7 +231,9 @@ impl Server {
                 all.insert(entry.file_name().into_string().unwrap(), fs::read_to_string(entry.path()).unwrap());
             }
         }
-        all.remove("systemctl.log");
+        for of_the_test in ["systemctl.log", "clock"] {
+            all.remove(of_the_test);
+        }
         all
     }
 
@@ -239,8 +249,13 @@ impl Server {
 
     /// The same, for a release of this serial.
     fn run_release(&self, task: Task, sent: &[Sent], serial: u128) -> Result<Outcome, Failure> {
+        self.run_only(task, sent, serial, &[])
+    }
+
+    /// The same, for a way back that is only for these programs.
+    fn run_only(&self, task: Task, sent: &[Sent], serial: u128, only: &[String]) -> Result<Outcome, Failure> {
         fs::create_dir_all(self.at("stage")).unwrap();
-        let ran = self.shell(task, sent, serial);
+        let ran = self.shell(task, sent, serial, only);
         // the answer waits for a client whose connection was lost, and nothing else is left in the folder
         let mut left: Vec<String> = fs::read_dir(self.at("stage")).unwrap().flatten().map(|entry| entry.file_name().into_string().unwrap()).collect();
         left.sort();
@@ -251,8 +266,8 @@ impl Server {
     }
 
     /// What a shell makes of the script.
-    fn shell(&self, task: Task, sent: &[Sent], serial: u128) -> crate::shells::Ran {
-        let text = script(task, &self.at("stage").display().to_string(), sent, serial, &Instance::default()).unwrap();
+    fn shell(&self, task: Task, sent: &[Sent], serial: u128, only: &[String]) -> crate::shells::Ran {
+        let text = script(task, &self.at("stage").display().to_string(), sent, serial, only, &Instance::default()).unwrap();
         let line = crate::remote::privilege_line("azproxy");
         assert!(text.contains(&line));
         let mut text = text.replacen(&line, &format!("SUDO=''\nAS=''\nPATH={}:$PATH\n", self.at("path").display()), 1);
@@ -389,7 +404,7 @@ fn a_script_that_comes_too_late_does_nothing() {
     server.answers("azproxy 0.3.0", "200");
     server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap();
     let before = server.files();
-    let ran = server.shell(Task::Back, &[], 7);
+    let ran = server.shell(Task::Back, &[], 7, &[]);
     assert_eq!((ran.status, ran.stderr.as_str()), (52, "AZ-ERROR=late\n"));
     assert_eq!(server.files(), before);
     assert!(!server.at("stage").exists());
@@ -651,7 +666,7 @@ fn the_same_program_again_changes_nothing_and_nothing_kept_is_said() {
 fn the_folder_of_the_proxy_never_changes_its_owner() {
     // the runner reads the versions through its group: a chown of the folder takes the sites of the kind wasix down
     for task in [Task::Upgrade, Task::Back] {
-        assert!(!script(task, "/tmp/x", &[], 7, &Instance::default()).unwrap().contains("chown"));
+        assert!(!script(task, "/tmp/x", &[], 7, &[], &Instance::default()).unwrap().contains("chown"));
     }
 }
 
@@ -678,4 +693,51 @@ fn the_second_look_sees_a_service_that_started_again_and_knows_what_a_site_answe
         assert_eq!(wrong_in(&said(&good.replace("a.test 200", &format!("a.test {gone}"))), &instance, &sites), Some(Why::Site("a.test".to_string())));
     }
     assert_eq!(wrong_in(&said(&good.replace("a.test 200", "a.test 503")), &instance, &sites), None, "an error is an answer");
+}
+
+/// Finding 3 of the second review: an app that was only starting made a good update "fail" after twelve seconds.
+#[test]
+fn an_app_that_starts_has_its_time_and_one_that_never_does_goes_back() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    server.starts_for("azproxy 0.3.0", 12);
+    assert_eq!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::Done(site(200, 200)));
+    // and on the way back the old app starts as well
+    server.starts_for("azproxy 0.2.0", 12);
+    assert!(matches!(server.run(Task::Back, &[]).unwrap(), Outcome::Done(_)));
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    server.starts_for("azproxy 0.3.0", 10_000);
+    assert!(matches!(server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap(), Outcome::RolledBack { why: Why::Site(_), .. }));
+    let seconds: u64 = fs::read_to_string(server.at("clock")).unwrap().trim().parse().unwrap();
+    assert!((START_SECONDS..START_SECONDS + 60).contains(&seconds), "it waited {seconds} seconds by its clock");
+}
+
+/// The runner starts again only when it changed: with it every app of the server starts again.
+#[test]
+fn an_update_of_the_proxy_alone_leaves_the_apps_running() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    let restarts = || fs::read_to_string(server.at("systemctl.log")).unwrap_or_default().matches("restart azrun.service").count();
+    server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap();
+    server.run(Task::Back, &[]).unwrap();
+    assert_eq!(restarts(), 0);
+    server.run(Task::Upgrade, &[server.send(Part::Runner, "0.3.0")]).unwrap();
+    server.run(Task::Back, &[]).unwrap();
+    assert_eq!((restarts(), server.version("bin/azrun").as_str()), (2, "azrun 0.1.0"));
+}
+
+/// Second review: a server that an update never reached keeps the programs of the update BEFORE. The way back of a rollout is for the
+/// programs of this update only.
+#[test]
+fn a_rollout_takes_back_only_its_own_programs() {
+    let server = Server::new();
+    server.answers("azproxy 0.3.0", "200");
+    server.run(Task::Upgrade, &[server.send(Part::Proxy, "0.3.0")]).unwrap();
+    let sha = |name: &str| hex(&Suite::V1.digest(&[&fs::read(server.at(name)).unwrap()]));
+    let before = server.files();
+    assert_eq!(server.run_only(Task::Back, &[], 7, &["a".repeat(64), "b".repeat(64)]).unwrap_err().code, "not-this");
+    assert_eq!(server.files(), before);
+    assert!(matches!(server.run_only(Task::Back, &[], 7, &["a".repeat(64), sha("bin/azproxy")]).unwrap(), Outcome::Done(_)));
+    assert_eq!(server.version("bin/azproxy"), "azproxy 0.2.0");
 }

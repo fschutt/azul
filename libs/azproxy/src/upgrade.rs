@@ -40,15 +40,19 @@ use crate::{
     install::{elf_arch, elf_interpreter, BINARY_MAX},
     random::hex_token,
     remote::{pick, Remote},
-    server_program::{newest, program, Listed, Part, Release, ServerSource},
+    server_program::{newest, program, Listed, Part, Release, ServerSource, TRIPLES},
     unit::{Instance, Mode},
 };
 
 /// How long the script on the server may run: the requests to every site before and after, two restarts, and the way back.
-pub const UPGRADE_SECONDS: u64 = 1800;
+pub const UPGRADE_SECONDS: u64 = 3600;
 
 /// How long a site may take to answer, in seconds: an app that starts with the first request needs a while.
 pub const SITE_SECONDS: u64 = 30;
+
+/// How long the app of a site may take to start after the restart, in seconds. While it starts the runner answers 503 at once, and
+/// `start_seconds` of a page goes up to two minutes (the template of WordPress has it).
+pub const START_SECONDS: u64 = 180;
 
 /// How many sites are asked at the same time: each may be an app that sleeps, and all of them share the server with the visitors.
 pub const SITES_AT_ONCE: usize = 8;
@@ -133,11 +137,12 @@ enum Task {
 }
 
 /// The script for one server. `stage` holds the programs of `sent`, each under its own name; `serial` is the one of the release.
+/// `only`: a way back is for these programs alone (their SHA-256); empty for one that a person asked for.
 ///
 /// # Errors
 ///
 /// A usage failure (64) for an instance that has no runner names.
-fn script(task: Task, stage: &str, sent: &[Sent], serial: u128, instance: &Instance) -> Result<String, Failure> {
+fn script(task: Task, stage: &str, sent: &[Sent], serial: u128, only: &[String], instance: &Instance) -> Result<String, Failure> {
     let names = Names::new(instance.name()).map_err(Failure::usage)?;
     let want = |part: Part| sent.iter().find(|one| one.part == part).map_or_else(String::new, |one| one.sha256.clone());
     let runner_unit = format!("/etc/systemd/system/{}", names.service());
@@ -159,6 +164,7 @@ SOCKET={socket}
 WANT_PROXY='{want_proxy}'
 WANT_RUNNER='{want_runner}'
 SERIAL={serial}
+ONLY='{only}'
 TASK={task}
 PROBE=''
 SITES=''
@@ -233,9 +239,10 @@ up() {{
   sleep 3
   [ "$({query} is-active "$1" 2>/dev/null)" = active ] && [ "$P1" = "$({query} show -p MainPID --value "$1" 2>/dev/null)" ]
 }}
+# the runner starts again only when it changed: every app of the server would start with it
 start() {{
   {systemctl} daemon-reload
-  if [ "$RUNNER" = 1 ]; then {systemctl} restart "$RSERVICE"; fi
+  if [ "$RUNNER" = 1 ] && [ -n "$WANT_RUNNER" ]; then {systemctl} restart "$RSERVICE"; fi
   {systemctl} restart "$SERVICE"
 }}
 healthy() {{
@@ -247,15 +254,28 @@ healthy() {{
   if ! up "$SERVICE"; then WHY="service $SERVICE"; return 1; fi
   if ! answers "$PROBE"; then WHY="service $SERVICE"; return 1; fi
   LEFT=$SITES
-  for ROUND in 1 2 3; do
+  BEGAN=$(date +%s)
+  FAULTS=0
+  while :; do
     ask "$STAGE/round" $LEFT
     BAD=''
+    STARTS=1
     for S in $LEFT; do
       cp "$STAGE/round/$S" "$STAGE/after/$S" 2>/dev/null
-      if ! same "$(code "$STAGE/before" "$S")" "$(code "$STAGE/round" "$S")" || ! safe "$(code "$STAGE/before.tls" "$S")" "$(code "$STAGE/round.tls" "$S")"; then BAD="$BAD $S"; fi
+      if ! same "$(code "$STAGE/before" "$S")" "$(code "$STAGE/round" "$S")" || ! safe "$(code "$STAGE/before.tls" "$S")" "$(code "$STAGE/round.tls" "$S")"; then
+        BAD="$BAD $S"
+        [ "$(code "$STAGE/round" "$S")" = 503 ] || STARTS=0
+      fi
     done
     if [ -z "$BAD" ]; then return 0; fi
     LEFT=$BAD
+    # 503 is the answer for an app that starts: it has its time. Any other fault is asked three times
+    if [ "$STARTS" = 1 ]; then
+      if [ $(($(date +%s) - BEGAN)) -ge {START_SECONDS} ]; then break; fi
+    else
+      FAULTS=$((FAULTS + 1))
+      if [ "$FAULTS" -ge 3 ]; then break; fi
+    fi
     sleep 3
   done
   for S in $BAD; do WHY="site $S"; break; done
@@ -286,6 +306,7 @@ main() {{
     if [ -z "$WANT_PROXY" ] || [ "$(runs "$SERVICE" "$BIN")" = "$WANT_PROXY" ]; then WANT_PROXY=''; fi
     if [ "$RUNNER" = 0 ] || [ -z "$WANT_RUNNER" ] || [ "$(runs "$RSERVICE" "$RBIN")" = "$WANT_RUNNER" ]; then WANT_RUNNER=''; fi
     if [ -z "$WANT_PROXY$WANT_RUNNER" ]; then echo 'AZ-RESULT=unchanged'; return 0; fi
+  elif [ -n "$ONLY" ] && ! printf '%s\n' $ONLY | grep -qx "$(sha "$BIN")"; then echo 'AZ-ERROR=not-this'; return 53
   elif ! $SUDO test -x "$BIN.prev" && ! {{ [ "$RUNNER" = 1 ] && $SUDO test -x "$RBIN.prev"; }}; then echo 'AZ-ERROR=nothing-kept'; return 48
   fi
   # a proxy that somebody stopped is not started by an update
@@ -327,6 +348,7 @@ main() {{
     each forget
     if ! each commit; then each swap; each forget; each clean; echo 'AZ-ERROR=disk'; return 49; fi
   else
+    if [ "$RUNNER" = 1 ] && {{ $SUDO test -f "$RBIN.prev" || $SUDO test -f "$RUNIT.prev"; }}; then WANT_RUNNER=back; fi
     each swap
   fi
   start
@@ -373,6 +395,7 @@ exit $RC
         socket = names.socket(),
         want_proxy = want(Part::Proxy),
         want_runner = want(Part::Runner),
+        only = only.join(" "),
         task = match task {
             Task::Upgrade => "upgrade",
             Task::Back => "back",
@@ -389,6 +412,7 @@ fn refusal(word: &str) -> Option<Failure> {
     let failed = |code: &str, text: &str| Some(Failure::new(exit::FAILED, code, text));
     match word {
         "busy" => Some(Failure::new(exit::TRY_LATER, "server-busy", "another update runs on the server")),
+        "not-this" => refused("not-this", "the server does not hold the program of this update"),
         "late" => failed("late", "the update came too late and did nothing"),
         "nothing-kept" => refused("nothing-kept", "the server keeps no older program to go back to"),
         "shared" => refused("shared-program", "several proxies of the server share the program: update the server by hand"),
@@ -485,7 +509,7 @@ fn room(output: &Output, programs: u64) -> Result<(), Failure> {
 
 /// How often, and how many times, a server whose connection was lost is asked whether its script is done.
 const SETTLE_EVERY: Duration = Duration::from_secs(10);
-const SETTLE_TIMES: u32 = 180;
+const SETTLE_TIMES: u32 = 360;
 
 /// How many of these looks a script has to begin: one that did not begin by then finds its folder gone.
 const SETTLE_BEGIN: u32 = 3;
@@ -583,7 +607,7 @@ fn upgrade_with(ssh: &dyn SshTransport, home: &Home, source: &ServerSource, rele
         return Err(failure);
     }
     let sent: Vec<Sent> = files.iter().map(|(part, (_, listed))| Sent { part: *part, sha256: listed.sha256.clone() }).collect();
-    let outcome = change(&remote, &stage, &script(Task::Upgrade, &stage, &sent, release.serial, &instance)?, pause)?;
+    let outcome = change(&remote, &stage, &script(Task::Upgrade, &stage, &sent, release.serial, &[], &instance)?, pause)?;
     note_version(home, name, &remote, &instance);
     Ok(outcome)
 }
@@ -603,12 +627,18 @@ pub fn roll_back_now(ssh: &dyn SshTransport, home: &Home, name: &str) -> Result<
 ///
 /// As [`roll_back_now`].
 pub fn roll_back(ssh: &dyn SshTransport, home: &Home, name: &str, rng: &mut dyn Rng) -> Result<Outcome, Failure> {
+    roll_back_from(ssh, home, name, &[], rng)
+}
+
+/// The way back of an update that failed on another server, or whose end here is not known: only a server that holds one of the
+/// programs `only` goes back. One that the update never reached keeps what an EARLIER update kept, and that is two releases old.
+fn roll_back_from(ssh: &dyn SshTransport, home: &Home, name: &str, only: &[String], rng: &mut dyn Rng) -> Result<Outcome, Failure> {
     let record = home.record(name)?;
     let instance = record.server()?;
     let remote = sign_in(ssh, home, &record)?;
     let stage = new_stage(rng)?;
     remote.run_ok(&stage_script(&stage, &instance), 60, "making a folder")?;
-    let outcome = change(&remote, &stage, &script(Task::Back, &stage, &[], 0, &instance)?, &mut settle_pause)?;
+    let outcome = change(&remote, &stage, &script(Task::Back, &stage, &[], 0, only, &instance)?, &mut settle_pause)?;
     note_version(home, name, &remote, &instance);
     Ok(outcome)
 }
@@ -786,7 +816,8 @@ impl Hands for Fleet<'_> {
     }
 
     fn back(&mut self, name: &str) -> Result<Outcome, Failure> {
-        roll_back(self.ssh, self.home, name, &mut OsRng)
+        let only: Vec<String> = TRIPLES.iter().filter_map(|triple| self.release.file(Part::Proxy, triple)).map(|file| file.sha256.clone()).collect();
+        roll_back_from(self.ssh, self.home, name, &only, &mut OsRng)
     }
 
     fn watch(&mut self, name: &str, sites: &[SiteCheck]) -> Result<Option<Why>, Failure> {

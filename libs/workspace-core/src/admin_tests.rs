@@ -542,3 +542,13 @@ fn the_saved_workspace_is_0600_in_a_folder_of_0700_under_umask_002() {
         },
     );
 }
+
+/// Second review: a file that was there and could not be read opened an empty workspace, and the next save replaced it.
+#[test]
+fn a_file_that_cannot_be_read_now_opens_nothing_and_is_not_saved_over() {
+    let dir = TempDir::new("model-not-read");
+    // a folder in its place stands in for a file without rights: the user of the tests may be root, who reads everything
+    fs::create_dir(path_in(dir.path())).unwrap();
+    assert_eq!(load(dir.path(), &Limits::default()).unwrap_err().key, "azworkspace-model-not-read");
+    assert!(path_in(dir.path()).is_dir());
+}

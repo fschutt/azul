@@ -26,6 +26,7 @@ use crate::{
     control::Seen,
     home::{valid_name, Home, ProxyRecord},
     keychain::Keychain,
+    machines::networks_of,
     proxylist::saved,
 };
 
@@ -94,6 +95,9 @@ struct Planned {
     counters: Vec<(String, Seen)>,
     /// The confirmed host keys of the servers that come over and have none here.
     hosts: Vec<HostKey>,
+    /// Records of this home under another name that are a proxy of the folder: the server was found by itself before, and called as
+    /// the server is. The name of the folder is the one that the networks use.
+    renamed: Vec<String>,
 }
 
 /// The host keys that `from` confirmed for the servers of `records` and `to` has none for: one line for each key, with the name of that
@@ -123,6 +127,14 @@ fn host_keys(from: &Home, to: &Home, records: &[ProxyRecord]) -> Vec<HostKey> {
     keys
 }
 
+/// What this computer knows of a proxy stays: the way in that it uses, and where the pages of it come from.
+fn keep_known(record: &mut ProxyRecord, known: ProxyRecord) {
+    (record.login, record.ssh_port, record.key) = (known.login, known.ssh_port, known.key);
+    record.object = known.object.or(record.object.take());
+    record.drive = known.drive.or(record.drive.take());
+    record.publisher = known.publisher.or(record.publisher.take());
+}
+
 /// Reads the home in `folder` completely and compares it with `to` and the keyring. Nothing is written.
 fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failure> {
     let dir = crate::fleet::home_in(folder).ok_or_else(|| Failure::new(exit::REFUSED, "no-home", format!("{} is not a folder of azproxy: it has no folder proxies", folder.display())))?;
@@ -137,10 +149,23 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
             if known.bridge_public != record.bridge_public {
                 return Err(taken("proxy", &name));
             }
-            // the way in that this computer uses already stays
-            (record.login, record.ssh_port, record.key) = (known.login, known.ssh_port, known.key);
+            keep_known(&mut record, known);
         }
         done.proxies.push(record);
+    }
+    let mut renamed = Vec::new();
+    for there in to.names() {
+        if done.proxies.iter().any(|record| record.name == there) {
+            continue;
+        }
+        let known = to.record(&there)?;
+        if let Some(record) = done.proxies.iter_mut().find(|record| record.bridge_public == known.bridge_public) {
+            if !networks_of(to, &there).is_empty() {
+                return Err(Failure::new(exit::REFUSED, "name-taken", format!("the proxy {} of the folder is called {there:?} here, in a network: nothing was imported", record.name)));
+            }
+            keep_known(record, known);
+            renamed.push(there);
+        }
     }
     for name in from.network_names() {
         let network = from.network(&name)?;
@@ -189,7 +214,7 @@ fn plan(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Planned, Failur
         }
     }
     let hosts = host_keys(&from, to, &done.proxies);
-    Ok(Planned { done, owner, control, files: found, counters, hosts })
+    Ok(Planned { done, owner, control, files: found, counters, hosts, renamed })
 }
 
 /// Brings the home in `folder` into `to`, and its keys into the keyring `keychain`.
@@ -210,6 +235,9 @@ pub fn import(folder: &Path, to: &Home, keychain: &Keychain) -> Result<Imported,
     perm::make_private_dir(to.dir())?;
     for record in &plan.done.proxies {
         to.save_record(record)?;
+    }
+    for name in &plan.renamed {
+        to.retire_record(name, crate::clock::now())?;
     }
     for network in &plan.done.networks {
         to.save_network(network)?;

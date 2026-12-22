@@ -795,6 +795,15 @@ impl Ws {
         true
     }
 
+    /// Work whose next step does not come, because somebody signed out: nothing waits for it any more. An order of a server is in the
+    /// journal, and the look at it begins anew with the next sign-in. One that is being sent right now goes on being sent: `sending`
+    /// ends with its answer, or a second order could follow.
+    pub(crate) fn let_go(&mut self) {
+        self.fleet_ui.let_go();
+        self.vm.following = None;
+        self.vm.loaded = false;
+    }
+
     /// Nobody is signed in any more: the keyring is closed for everything that still runs, and what was typed or shown of a
     /// secret is gone.
     pub(crate) fn lock(&mut self) {
@@ -809,7 +818,7 @@ impl Ws {
         self.buy.session = None;
         self.ssh_ui.agent.drafts = crate::ws_sshagent::SshDrafts::default();
         crate::ws_secrets::closed(self);
-        self.fleet_ui.let_go();
+        self.let_go();
         let gate = self.services.gate.clone();
         gate.close();
         if self.services.is_real() {

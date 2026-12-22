@@ -68,6 +68,13 @@ pub(crate) fn reduce(ws: &mut Ws, act: FleetAct, out: &mut Vec<Effect>) {
     }
 }
 
+/// The work for azproxy when `server` leaves the workspace. It is asked for before the server is gone from the lists.
+pub(crate) fn forget_job(ws: &Ws, server: &str) -> Option<WsJob> {
+    let pre = Pre::of(ws);
+    let f = facts!(ws, pre, false);
+    ws_fleet::forget(&ws.workspace, &f, server).map(|job| WsJob::Fleet(Box::new(job)))
+}
+
 /// The look for what a server runs already: the sign-in worked, and no program of it is known.
 pub(crate) fn find_job(ws: &Ws, server: &str) -> Option<WsJob> {
     let pre = Pre::of(ws);

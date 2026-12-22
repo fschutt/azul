@@ -210,6 +210,8 @@ enum Call {
     /// The look of the window itself, after a sign-in that worked: nobody asked, so nothing found is no news.
     Find { reach: Reach },
     Import { folder: String },
+    /// A server left the workspace.
+    Forget { proxy: Option<String>, host: String, port: u16 },
     DeleteKeys { files: Vec<String> },
     Publish { network: Id, name: String, proxies: Vec<String> },
 }
@@ -227,6 +229,7 @@ pub(crate) enum Answer {
     Taken { server: Option<Id>, result: Result<TakeOver, FleetError>, at: u64 },
     Found { server: Id, result: Result<TakeOver, FleetError>, at: u64 },
     KeysDeleted(Result<(), FleetError>),
+    Forgot(Result<Vec<String>, FleetError>),
     Listed { network: String, result: Result<(u64, Vec<String>), FleetError>, seen: Looks, at: u64 },
 }
 
@@ -255,6 +258,7 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
         Call::Adopt { reach } => Answer::Taken { result: backend.adopt(&reach), server: Some(reach.server), at: now() },
         Call::Find { reach } => Answer::Found { result: backend.find(&reach), server: reach.server, at: now() },
         Call::Import { folder } => Answer::Taken { server: None, result: backend.import(&folder), at: now() },
+        Call::Forget { proxy, host, port } => Answer::Forgot(backend.forget(proxy.as_deref(), &host, port)),
         Call::DeleteKeys { files } => Answer::KeysDeleted(backend.delete_key_files(&files)),
         Call::Publish { network: _, name, proxies } => Answer::Listed { result: backend.publish_list(&name), network: name, seen: backend.look(&proxies), at: now() },
     }
@@ -506,6 +510,13 @@ fn nothing_in(taken: &TakeOver) -> bool {
     taken.proxies.is_empty() && taken.azci.is_none()
 }
 
+/// The work that follows when `server` leaves the workspace: azproxy keeps a list of its own, and sends a page to every server on it.
+pub(crate) fn forget(model: &Workspace, f: &Facts<'_>, server: &str) -> Option<Job> {
+    let found = model.server(server)?;
+    let proxy = model.program_record(server, azworkspace_core::installs::Program::Azproxy).map(|record| record.name.clone());
+    Some(Job { backend: f.backends.fleet.clone(), call: Call::Forget { proxy, host: found.host.clone(), port: found.port } })
+}
+
 /// Puts what was taken over into the workspace, and asks what it runs.
 fn take_over(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, server: Option<&str>, taken: TakeOver, at: u64, cmds: &mut Vec<Cmd>) {
     let c = PagesCtx { actor: f.actor, today: f.today, limits: f.limits };
@@ -611,6 +622,15 @@ pub(crate) fn apply(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, answ
             Err(FleetError::Refused(words)) => cmds.push(Cmd::Notice(Some(words))),
             // the card goes on saying that nobody looked, and its button asks aloud
             Err(error) => cmds.extend(error.log_text().map(|why| Cmd::Log(at, Words::new("azworkspace-log-why").arg("why", why)))),
+        },
+        Answer::Forgot(result) => match result {
+            Ok(missed) if missed.is_empty() => {}
+            Ok(missed) => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-fleet-left-missed").arg("servers", missed.join(", "))))),
+            // it is out of the list here, and azproxy still sends it the pages: that is said, and not only in Activity
+            Err(error) => {
+                cmds.extend(error.log_text().map(|why| Cmd::Log(f.now, Words::new("azworkspace-log-why").arg("why", why))));
+                cmds.push(Cmd::Notice(Some(Words::new("azworkspace-fleet-left-failed"))));
+            }
         },
         Answer::KeysDeleted(result) => match result {
             Ok(()) => cmds.push(Cmd::Notice(Some(Words::new("azworkspace-fleet-keys-deleted")))),

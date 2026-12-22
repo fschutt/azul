@@ -213,10 +213,19 @@ impl FleetBackend for FakeFleet {
     fn find(&self, server: &Reach) -> Result<TakeOver, FleetError> {
         let runs = self.state().runs.iter().any(|host| server.login.ends_with(&format!("@{host}")));
         if runs {
-            return self.adopt(server);
+            self.state().calls.push(format!("find {}", server.login));
+            let proxy = Taken { name: server.name.clone(), login: server.login.clone(), ssh_port: server.ssh_port, key: server.key.clone(), host_key: Some(server.host_key.clone()), version: format!("azproxy {OLD}") };
+            // before its folder was imported nobody here has its keys: no list counts, and it takes orders from another computer
+            return Ok(TakeOver { proxies: vec![proxy], other_owner: true, ..TakeOver::default() });
         }
         self.state().calls.push(format!("find {}", server.login));
         Ok(TakeOver::default())
+    }
+
+    fn forget(&self, proxy: Option<&str>, host: &str, port: u16) -> Result<Vec<String>, FleetError> {
+        let mut state = self.state();
+        state.calls.push(format!("forget {} {host}:{port}", proxy.unwrap_or("-")));
+        Ok(Vec::new())
     }
 
     fn import(&self, folder: &str) -> Result<TakeOver, FleetError> {
