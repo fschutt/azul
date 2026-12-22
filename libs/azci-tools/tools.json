@@ -4386,6 +4386,54 @@
         ],
         "expect": "2.1.5"
       }
+    },
+    {
+      "name": "wasix-cargo-hack",
+      "version": "0.6.47",
+      "license": {
+        "spdx": "Apache-2.0 OR MIT",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+          "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      },
+      "needed_by": "Rust projects that check their features one by one or their minimum Rust as a CI step: cargo hack in the engine",
+      "why": "It starts cargo for each combination: a step gives it the store cargo and rustc on PATH. --rust-version and --version-range start rustup, which the engine does not have.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/taiki-e/cargo-hack",
+        "ref": "v0.6.47",
+        "commit": "6fd5ec8ee7091d052f73a6ce893aacbc6ffa7bed"
+      },
+      "crate_patches": [
+        {
+          "crate": "ctrlc",
+          "version": "3.5.2",
+          "file": "libs/azci-tools/cargo-hack/patches/ctrlc-3.5.2-no-handler-on-wasi.patch",
+          "sha384": "f2db29cd307c387ab200489659fbd1a6f5ec1fb7471b66c7c77e4fae57ab9895487ca4727b4bf2fe085ca84fafc3ad63",
+          "upstream": null,
+          "why": "ctrlc has code for unix and windows only. On WASI the host ends the program on Ctrl-C, so the handler is taken and never runs."
+        }
+      ],
+      "cargo": {
+        "args": [
+          "--bin",
+          "cargo-hack"
+        ],
+        "bin": "cargo-hack",
+        "rustflags": [
+          "-C",
+          "link-arg=-lc"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "hack",
+          "--version"
+        ],
+        "expect": "cargo-hack 0.6.47"
+      }
     }
   ]
 }
