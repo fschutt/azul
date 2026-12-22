@@ -108,3 +108,21 @@ fn a_moved_page_keeps_the_text_written_elsewhere_at_its_old_place() {
     assert_eq!(drive.get(&versions(&drive)[0].key).expect("the version"), b"from the phone");
     assert_eq!(drive.get("notes/Home/a.md").expect("the page"), b"two");
 }
+
+/// The disk is full after the page was written and before its version was: the page says that it is written, so that the next save does
+/// not take the app's own text for another device's.
+#[test]
+fn a_page_whose_version_was_not_written_is_written_all_the_same() {
+    let temp = Temp::new("version");
+    let drive = LocalDrive::new(&temp.0);
+    let mut job = match save("", "one") {
+        Job::Save(job) => job,
+        other => panic!("a save: {other:?}"),
+    };
+    // a key no file can have: its folder is the page itself
+    job.version = Some(format!("{KEY}/version.md"));
+    let saved = run_job(&drive, Job::Save(job));
+    assert!(matches!(saved, Outcome::Saved { result: Err(_), written: true, .. }), "{saved:?}");
+    let next = run_job(&drive, save("one", "two"));
+    assert!(matches!(next, Outcome::Saved { result: Ok(()), other_kept: false, .. }), "{next:?}");
+}

@@ -1412,6 +1412,12 @@ fn derive_findings(
     out
 }
 
+/// `path` from the root of the disk on: `.` names another folder in every terminal, and the marks of a file are kept under its folder's
+/// name.
+pub(crate) fn whole_path(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 pub fn run() {
     startup::phase("main");
     let argv: Vec<String> = std::env::args().skip(1).collect();
@@ -1440,7 +1446,7 @@ pub fn run() {
         }
     };
     startup::phase("args");
-    let named_root = args.files.first().cloned();
+    let named_root = args.files.first().map(|named| whole_path(named));
     // The width the window starts at (`--size`, else the default): whether the file tree starts open depends on it.
     let start_w = args.size.map_or(WINDOW_DEFAULT.0, |size| size.0);
     // A `--shot` run is a fixture: it never takes the folder the user last reviewed.
@@ -1476,6 +1482,7 @@ pub fn run() {
         remember,
         Path::is_dir,
     );
+    let root = if root.as_os_str().is_empty() { root } else { whole_path(&root) };
     // A folder named on the command line is the one reviewed last from now on (not for a fixture run).
     let remembered = named_root.filter(|_| remember && !root.as_os_str().is_empty());
     // The root is listed now (one `read_dir`) and the first file of it opened; every other folder when it is opened.

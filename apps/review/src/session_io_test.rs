@@ -146,6 +146,7 @@ fn a_file_of_the_same_name_in_another_folder_has_an_archive_of_its_own() {
 fn a_folder_that_was_moved_keeps_its_marks_and_a_damaged_archive_is_kept_beside_the_new_one() {
     let here = scratch_folder("session-io-moved", &[]);
     assert!(same_folder("", &here), "an archive from before the folder was in it");
+    assert!(same_folder(".", &here), "an archive of `azreview .` does not say which folder that was");
     assert!(same_folder("/no/such/folder/any/more", &here));
     assert!(same_folder(&here.to_string_lossy(), &here));
     let found = pick(&here, "a.rs", Some(b"no zip".to_vec()), None);
@@ -174,9 +175,15 @@ fn a_window_that_closes_writes_the_clip_that_records() {
 fn an_archive_the_disk_does_not_give_is_not_written_over() {
     let here = scratch_folder("session-io-refused", &[]);
     let (plain, own) = keys_of(&here, "a.rs");
-    let found = pick_beside(&here, "a.rs", None);
+    let refused = || Err(String::from("permission denied"));
+    let found = pick_read(&here, "a.rs", refused(), Ok(None));
     assert_ne!(found.key, plain);
-    assert_eq!((found.key, found.loaded, found.damaged), (own, None, None));
+    assert_eq!((found.key, found.loaded, found.damaged), (own.clone(), None, None));
+    for plain_read in [Ok(None), refused()] {
+        let found = pick_read(&here, "a.rs", plain_read, refused());
+        assert!(found.key != plain && found.key != own, "its own archive is there too: {}", found.key);
+        assert!(found.key.ends_with(".azreview.zip"));
+    }
 }
 
 /// A clip that was begun and never heard anything.
@@ -191,4 +198,13 @@ fn an_empty_clip_comes_back_beside_the_strokes() {
     let loaded = session::load(&bytes).expect("it reads");
     assert_eq!((loaded.strokes.len(), loaded.clips.len()), (1, 1));
     assert!(loaded.clips[0].samples.is_empty());
+}
+
+/// Two folders opened with `azreview .` one after the other: each file has the marks of its own folder.
+#[test]
+fn the_folder_named_by_a_dot_is_written_out() {
+    let named = crate::whole_path(Path::new("."));
+    assert!(named.is_absolute());
+    assert_eq!(std::fs::canonicalize(&named).expect("it is there"), std::fs::canonicalize(".").expect("the folder of the test"));
+    assert_eq!(crate::whole_path(&named), named);
 }

@@ -198,10 +198,11 @@ pub fn keys_of(root: &Path, file: &str) -> (String, String) {
 }
 
 /// Whether an archive written for the folder `theirs` is this folder's: the same folder (by any way to it), a folder that is no longer
-/// there (it was moved: this may be it), or an archive from before the folder was written into it.
+/// there (it was moved: this may be it), or an archive that does not say: one from before the folder was written into it, and one of
+/// `azreview .`, whose `.` was the folder the program was started in.
 #[must_use]
 pub fn same_folder(theirs: &str, ours: &Path) -> bool {
-    if theirs.is_empty() || Path::new(theirs) == ours {
+    if Path::new(theirs).is_relative() || Path::new(theirs) == ours {
         return true;
     }
     match std::fs::canonicalize(theirs) {
@@ -220,15 +221,22 @@ pub struct Found {
     pub damaged: Option<(String, Vec<u8>)>,
 }
 
-/// [`pick`] for a file whose plain archive is there and cannot be read (the disk refuses it): the file goes on under its own key, and
-/// what cannot be read is not written over.
+/// What the disk said of an archive: its bytes, that there is none, or why it does not give the one that is there.
+pub type Read = Result<Option<Vec<u8>>, String>;
+
+/// [`pick`] where the disk may refuse an archive that is there: what cannot be read is not written over. The file goes on under its own
+/// key, and when that one is refused under a second one.
 #[must_use]
-pub fn pick_beside(root: &Path, file: &str, own: Option<Vec<u8>>) -> Found {
-    let own_key = keys_of(root, file).1;
-    if own.is_some() {
-        return pick(root, file, None, own);
+pub fn pick_read(root: &Path, file: &str, plain: Read, own: Read) -> Found {
+    match (plain, own) {
+        (Ok(plain), Ok(own)) => pick(root, file, plain, own),
+        (Err(_), Ok(Some(own))) => pick(root, file, None, Some(own)),
+        (Err(_), Ok(None)) => Found { key: keys_of(root, file).1, loaded: None, damaged: None },
+        (_, Err(_)) => {
+            let own = keys_of(root, file).1;
+            Found { key: format!("{}-2.azreview.zip", own.trim_end_matches(".azreview.zip")), loaded: None, damaged: None }
+        }
     }
-    Found { key: own_key, loaded: None, damaged: None }
 }
 
 /// The archive of `file` of `root` out of what stands under its two keys (`plain`, `own`; [`keys_of`]).
@@ -284,11 +292,7 @@ impl AppState {
                 return now;
             }
             let (plain, own) = keys_of(&self.root, &file);
-            let own = self.archive_now(&own).unwrap_or_default();
-            let found = match self.archive_now(&plain) {
-                Ok(plain) => pick(&self.root, &file, plain, own),
-                Err(_) => pick_beside(&self.root, &file, own),
-            };
+            let found = pick_read(&self.root, &file, self.archive_now(&plain), self.archive_now(&own));
             self.shelf.read_at_once(&found.key);
             if let Some((why, bytes)) = found.damaged {
                 now.extend(self.keep_damaged(&found.key, why, bytes));
@@ -304,7 +308,7 @@ impl AppState {
 
     /// The bytes under `key` now: the ones that wait to be written, else the disk's (`Ok(None)`: there are none; `Err`: there are, and
     /// the disk does not give them).
-    fn archive_now(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
+    fn archive_now(&self, key: &str) -> Read {
         if let Some(bytes) = self.shelf.newest(key) {
             return Ok(Some(bytes.to_vec()));
         }
@@ -468,25 +472,22 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
             return Update::DoNothing;
         };
         let (plain_key, own_key) = keys_of(&s.root, &file);
-        let (mut plain, mut own, mut ours, mut refused) = (None, None, false, false);
+        let (mut plain, mut own, mut ours): (Read, Read, bool) = (Ok(None), Ok(None), false);
         let mut changed = false;
         for outcome in reply.outcomes {
             if let FileOutcome::Got { key, result } = outcome {
                 ours |= key == plain_key;
-                let bytes = match result {
-                    Ok(bytes) => bytes,
-                    Err(why) => {
-                        println!("AZREVIEW_LOAD_ERROR {why}");
-                        s.problem = Some(t_args("azreview-load-failed", &[("why", Arg::from(why))]));
-                        changed = true;
-                        refused |= key == plain_key;
-                        None
-                    }
-                };
+                // an archive the disk would not take yet is newer than the one it has
+                let read = s.shelf.newest(&key).map_or(result, |bytes| Ok(Some(bytes.to_vec())));
+                if let Err(why) = &read {
+                    println!("AZREVIEW_LOAD_ERROR {why}");
+                    s.problem = Some(t_args("azreview-load-failed", &[("why", Arg::from(why))]));
+                    changed = true;
+                }
                 if key == own_key {
-                    own = bytes;
+                    own = read;
                 } else {
-                    plain = bytes;
+                    plain = read;
                 }
             }
         }
@@ -494,7 +495,7 @@ extern "C" fn on_loaded(mut app: RefAny, mut msg: RefAny, mut info: CallbackInfo
         if !ours {
             return Update::DoNothing;
         }
-        let found = if refused { pick_beside(&s.root, &file, own) } else { pick(&s.root, &file, plain, own) };
+        let found = pick_read(&s.root, &file, plain, own);
         if !s.shelf.was_read(&file, &found.key) {
             return Update::DoNothing;
         }

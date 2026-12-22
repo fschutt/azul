@@ -120,6 +120,8 @@ pub enum Outcome {
         modified: u64,
         /// The file had a text written elsewhere, which is a version of the note now.
         other_kept: bool,
+        /// The file has `text`, whatever failed after it was written (its version, the old file of a move).
+        written: bool,
         result: Result<(), String>,
     },
     Deleted {
@@ -371,6 +373,7 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
             let other_kept = matches!(result, Ok(true));
             let result = result.map(|_| ());
             let modified = drive.head(&save.key).ok().and_then(|i| i.modified).unwrap_or(0);
+            let written = result.is_ok() || drive.get(&save.key).is_ok_and(|bytes| bytes == save.text.as_bytes());
             Outcome::Saved {
                 id: save.id,
                 key: save.key,
@@ -378,6 +381,7 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
                 generation: save.generation,
                 modified,
                 other_kept,
+                written,
                 result,
             }
         }

@@ -150,10 +150,14 @@ extern "C" fn autosave_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> Ti
     state.last_edit = None;
     state.retry_at = None;
     if save_all(&mut info.callback_info, &app, state, false) {
-        TimerCallbackReturn::continue_and_refresh_dom()
-    } else {
-        TimerCallbackReturn::continue_unchanged()
+        return TimerCallbackReturn::continue_and_refresh_dom();
     }
+    if retry && matches!(state.status, Status::Error(_)) && !state.library.notes.iter().any(|n| n.dirty) {
+        // Every page is in its file (only a version was not written): nothing is left to say.
+        state.status = Status::Saved;
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    TimerCallbackReturn::continue_unchanged()
 }
 
 /// One-shot: the keyboard focus goes into the editor (a new note's body
@@ -662,6 +666,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
             generation,
             modified,
             other_kept,
+            written,
             result,
         } => {
             state.saving.remove(&id);
@@ -707,6 +712,12 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                 }
                 Err(e) => {
                     eprintln!("[aznotes] saving {key} failed: {e}");
+                    // The page is in its file and only its version is not: the next save must not take this
+                    // text for one another device wrote.
+                    if let Some(note) = state.library.get_mut(&id).filter(|n| written && n.moved_from.is_none()) {
+                        note.saved = text;
+                        note.file_modified = modified;
+                    }
                     if state.closing {
                         state.closing = false;
                         state.close_refused = true;
