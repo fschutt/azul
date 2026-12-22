@@ -32,7 +32,7 @@ less install.sh
 bash install.sh
 ```
 
-The script picks the build for the CPU of this computer and checks its size and sha384. A mismatch stops the script with exit code 1. The script runs without sudo.
+The script picks the build for the CPU of this computer and checks its signature, its size and its SHA-256. A mismatch stops the script with exit code 4. The script runs without sudo.
 
 Then publish a first page. The domain `pages.example.org` has an address record that points to the server:
 

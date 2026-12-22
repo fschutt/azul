@@ -402,7 +402,6 @@ class E2eVariantTest(unittest.TestCase):
                           "AzCalendar",
                           "AzChat",
                           "AzClock",
-                          "AzCode",
                           "AzCompanion",
                           "AzContacts",
                           "AzDrive",
@@ -869,6 +868,44 @@ class EditorProofTest(unittest.TestCase):
             self.assertIn("EDITOR PROOF FAILED", data["apps"][0]["cells"]["linux"]["proof"])
 
 
+class CutAppTest(unittest.TestCase):
+    """An app that says `cut = true` was taken out of the release: no run builds it, no asset and no line of the status table names it. Its
+    code stays in the workspace, so the manifest still lists it and checks it."""
+
+    CUT = ["AzCode", "AzPasswordManager"]
+
+    def setUp(self):
+        self.m = demo_apps.load()
+
+    def test_the_apps_the_owner_cut_are_in_no_list_of_the_release(self):
+        self.assertEqual([a["package"] for a in self.m["cut_app"]], self.CUT)
+        self.assertFalse(set(self.CUT) & {a["package"] for a in self.m["app"] + self.m["qa_app"]})
+        self.assertEqual([e for e in demo_apps.check(self.m) if any(p in e for p in self.CUT)], [])
+        for e2e in (False, True):
+            for key, entries in demo_apps.plan(self.m, e2e=e2e).items():
+                if key.startswith("apps_"):
+                    for e in entries:
+                        self.assertFalse(set(self.CUT) & set(e["apps"].split()), (key, e))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            demo_apps.main(["assets"])
+        self.assertFalse([p for p in self.CUT if p in buf.getvalue()])
+
+    def test_a_build_by_hand_may_still_name_one(self):
+        self.assertEqual([a["package"] for a in demo_apps.select(self.m, ["AzCode"])["app"]], ["AzCode"])
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(demo_apps.main(["cargo-package", "AzCode"]), 0)
+        self.assertEqual(buf.getvalue().strip(), "azlin-code")
+
+    def test_cut_is_a_yes_or_a_no_and_never_a_qa_only_app(self):
+        self.m["cut_app"][0]["cut"] = "yes"
+        self.assertTrue(any("cut must be true or false" in e for e in demo_apps.check(self.m)))
+        m = demo_apps.load()
+        m["qa_app"][0]["cut"] = True
+        self.assertTrue(any("qa_only and cut" in e for e in demo_apps.check(m)))
+
+
 class QaOnlyAppTest(unittest.TestCase):
     """An app that says `qa_only = true` (AzSelfTest: every device capability, one probe each) exists only as a QA build: built when a run asks
     for QA builds, for the columns of the artifact-only library it links, and nothing else. It is no row or link of the release page, no
@@ -942,7 +979,7 @@ class QaOnlyAppTest(unittest.TestCase):
         with mock.patch.object(demo_apps, "load", lambda path=demo_apps.MANIFEST: self.m), contextlib.redirect_stdout(buf):
             self.assertEqual(demo_apps.main(["check"]), 0)
         # the stand-in of the fixture and the real one of the manifest (AzSelfTest)
-        self.assertIn(f"ok - {len(self.m['app'])} apps (+ {len(self.m['qa_app'])} QA-only), ", buf.getvalue())
+        self.assertIn(f"ok - {len(self.m['app'])} apps (+ {len(self.m['qa_app'])} QA-only) (+ {len(self.m['cut_app'])} cut), ", buf.getvalue())
 
     def test_the_qa_only_command_and_the_ios_qa_script_know_it_has_no_shipped_build(self):
         with mock.patch.object(demo_apps, "load", lambda path=demo_apps.MANIFEST: self.m), contextlib.redirect_stderr(io.StringIO()):
@@ -2180,7 +2217,6 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
                                       "AzCalendar",
                                       "AzChat",
                                       "AzClock",
-                                      "AzCode",
                                       "AzCompanion",
                                       "AzContacts",
                                       "AzDrive",
@@ -2200,7 +2236,6 @@ class AndroidBuildAllScriptTest(unittest.TestCase):
         self.assertEqual(builds["mobile-e2e"], ["AzCalculator",
                                                 "AzCalendar",
                                                 "AzClock",
-                                                "AzCode",
                                                 "AzContacts",
                                                 "AzDrive",
                                                 "AzERP",

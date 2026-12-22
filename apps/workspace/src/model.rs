@@ -105,7 +105,7 @@ const fn app(
 }
 
 /// Every app the manager offers (the Azlin apps in production), in the wizard's order.
-pub static APPS: [AppEntry; 28] = [
+pub static APPS: [AppEntry; 26] = [
     app("azwriter", "AzWriter", "description", "azworkspace-app-azwriter", 15, "Office;WordProcessor;", 0),
     app("azsheets", "AzSheets", "table_chart", "azworkspace-app-azsheets", 22, "Office;Spreadsheet;", 0),
     app("azshow", "AzShow", "slideshow", "azworkspace-app-azshow", 14, "Office;Presentation;", 0),
@@ -125,18 +125,27 @@ pub static APPS: [AppEntry; 28] = [
     app("azplayer", "AzPlayer", "smart_display", "azworkspace-app-azplayer", 12, "AudioVideo;Video;Player;", 2),
     app("azvideocut", "AzVideoCut", "movie_edit", "azworkspace-app-azvideocut", 24, "AudioVideo;Video;AudioVideoEditing;", 2),
     app("azdrive", "AzDrive", "folder", "azworkspace-app-azdrive", 14, "System;FileManager;", 3),
-    app("azpasswordmanager", "AzPasswordManager", "key", "azworkspace-app-azpasswordmanager", 11, "Utility;Security;", 3),
     app("azmaps", "AzMaps", "map", "azworkspace-app-azmaps", 16, "Utility;Maps;", 3),
     app("azclock", "AzClock", "schedule", "azworkspace-app-azclock", 7, "Utility;Clock;", 3),
     app("azcalculator", "AzCalculator", "calculate", "azworkspace-app-azcalculator", 7, "Utility;Calculator;", 3),
-    app("azcode", "AzCode", "code", "azworkspace-app-azcode", 18, "Development;TextEditor;", 3),
     app("azterm", "AzTerm", "terminal", "azworkspace-app-azterm", 12, "System;TerminalEmulator;", 3),
     app("azmonitor", "AzMonitor", "monitor_heart", "azworkspace-app-azmonitor", 10, "System;Monitor;", 3),
     app("azdashboard", "AzDashboard", "dashboard", "azworkspace-app-azdashboard", 11, "Office;Finance;", 3),
     app("azerp", "AzERP", "inventory_2", "azworkspace-app-azerp", 13, "Office;Finance;", 3),
 ];
 
-/// The entry of `key` (the runtime too); a renamed app's former key is the app under its new
+/// The apps that were offered once and are not any more. Nothing installs or updates them, and a copy that is on the
+/// computer stays in the list of installed apps, so that it can be uninstalled there.
+pub static RETIRED_APPS: [AppEntry; 2] = [
+    app("azpasswordmanager", "AzPasswordManager", "key", "azworkspace-app-azpasswordmanager", 11, "Utility;Security;", 3),
+    app("azcode", "AzCode", "code", "azworkspace-app-azcode", 18, "Development;TextEditor;", 3),
+];
+
+/// The programs as they were called before they were renamed (`azlin_config::RENAMED_APPS`): a copy that was installed under
+/// such a name has its folders, its program and its shortcuts under it, and is uninstalled under it.
+pub static FORMER_APPS: [AppEntry; 1] = [app("azkeys", "AzKeys", "key", "azworkspace-app-azpasswordmanager", 11, "Utility;Security;", 3)];
+
+/// The entry of `key` (the runtime and the retired apps too); a renamed app's former key is the app under its new
 /// name (an "Update now" of the old program, its registration folder).
 #[must_use]
 pub fn entry(key: &str) -> Option<&'static AppEntry> {
@@ -144,7 +153,7 @@ pub fn entry(key: &str) -> Option<&'static AppEntry> {
         return Some(&RUNTIME);
     }
     let key = azul_appkit::azlin_config::current_app_key(key);
-    APPS.iter().find(|a| a.key == key)
+    APPS.iter().chain(RETIRED_APPS.iter()).find(|a| a.key == key)
 }
 
 impl AppEntry {
@@ -152,6 +161,12 @@ impl AppEntry {
     #[must_use]
     pub fn is_runtime(&self) -> bool {
         self.key == RUNTIME_KEY
+    }
+
+    /// Whether the app is no longer offered ([`RETIRED_APPS`]): it is not installed or updated from here any more.
+    #[must_use]
+    pub fn is_retired(&self) -> bool {
+        RETIRED_APPS.iter().any(|a| a.key == self.key)
     }
 
     /// The installed file's name on `os`: the program (`AzWriter`, `AzWriter.exe`), or for the
@@ -1015,6 +1030,18 @@ fn rollback_marks(paths: &AppPaths) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
 ///
 /// What could not be removed, or the marks that could not be read.
 pub fn uninstall(places: &Places, entry: &AppEntry) -> Result<(), String> {
+    // the list shows a copy under the app's former name as the app: it goes too, or it would be back in the list
+    let former = azul_appkit::azlin_config::former_app_key(entry.key)
+        .and_then(|key| FORMER_APPS.iter().find(|a| a.key == key))
+        .filter(|former| places.app(former.key).registration().exists());
+    if let Some(former) = former {
+        uninstall_one(places, former)?;
+    }
+    uninstall_one(places, entry)
+}
+
+/// [`uninstall`] for the copy under exactly this name.
+fn uninstall_one(places: &Places, entry: &AppEntry) -> Result<(), String> {
     let paths = places.app(entry.key);
     let marks = rollback_marks(&paths)?;
     let removed = remove_app(places, entry, &paths);
@@ -1574,12 +1601,13 @@ pub fn sample_installed(now_unix: u64) -> Vec<Installed> {
         .collect()
 }
 
-/// Every app with a registration (the runtime too), in the catalog's order, with its owner
+/// Every app with a registration (the runtime and the retired apps too), in the catalog's order, with its owner
 /// (`engine`'s install kind of its program) and its policy.
 #[must_use]
 pub fn installed(engine: &dyn UpdateEngine, places: &Places, updates: &UpdatesSection) -> Vec<Installed> {
     std::iter::once(&RUNTIME)
         .chain(APPS.iter())
+        .chain(RETIRED_APPS.iter())
         .filter_map(|entry| {
             let paths = places.app(entry.key);
             settle(&paths);
@@ -1609,8 +1637,11 @@ pub fn installed(engine: &dyn UpdateEngine, places: &Places, updates: &UpdatesSe
 ///
 /// # Errors
 ///
-/// In words: this build cannot prove an update, or no update source is configured.
+/// In words: the app is no longer updated, this build cannot prove an update, or no update source is configured.
 pub fn round_for(fetching: &Fetching, app: &Installed) -> Result<Round, String> {
+    if app.entry.is_retired() {
+        return Err(format!("{} is no longer updated", app.entry.name));
+    }
     let proof = fetching.policy().map_err(|e| e.to_string())?;
     let choices = fetching.updates.policy_for(app.entry.key);
     let manifest_url = fetching.manifest(app.entry, choices.channel)?;
@@ -1645,7 +1676,7 @@ pub fn status_of(outcome: RoundOutcome) -> Status {
     }
 }
 
-/// Checks (and, by the policy, stages) one installed app. Blocking.
+/// Checks (and, by the policy, stages) one installed app. A retired app is not asked for: it stays unchecked. Blocking.
 #[must_use]
 pub fn check_installed(
     engine: &dyn UpdateEngine,
@@ -1653,6 +1684,9 @@ pub fn check_installed(
     app: &Installed,
     now_unix: u64,
 ) -> Status {
+    if app.entry.is_retired() {
+        return Status::Unchecked;
+    }
     match round_for(fetching, app) {
         Ok(round) => status_of(background_round(engine, &round, now_unix)),
         Err(why) => Status::Failed(why),
@@ -2143,7 +2177,7 @@ mod model_tests {
 
     /// An engine with one release per app key and a record of what it was asked.
     #[derive(Default)]
-    struct FakeEngine {
+    pub(super) struct FakeEngine {
         /// key -> (version, gated: only a tester gets it)
         releases: Vec<(&'static str, &'static str, bool)>,
         asked: Mutex<Vec<(String, Audience)>>,
@@ -2270,7 +2304,7 @@ mod model_tests {
 
     /// A manager with an update source and - a TEST build of the anchors (dev-dependency feature
     /// `test-hooks`) - a config that spells out `allow_unsigned`: the fake engine proves nothing.
-    fn fetching(dir: &Path) -> Fetching {
+    pub(super) fn fetching(dir: &Path) -> Fetching {
         let (config, _) = AzlinConfig::parse(
             r#"{"updates": {"manifest_url": "http://example.org/{app}/{channel}.json",
                 "allow_unsigned": true}}"#,
@@ -2323,10 +2357,10 @@ mod model_tests {
     fn every_production_app_is_offered_once_with_its_runtime_and_a_group() {
         let names: Vec<&str> = APPS.iter().map(|a| a.name).collect();
         for name in [
-            "AzDrive", "AzMail", "AzCalendar", "AzContacts", "AzTasks", "AzCode", "AzTerm",
+            "AzDrive", "AzMail", "AzCalendar", "AzContacts", "AzTasks", "AzTerm",
             "AzWriter", "AzNotes", "AzSheets", "AzShow", "AzMeet", "AzMaps", "AzClock",
             "AzCalculator", "AzPhoto", "AzPaint", "AzReview", "AzMusic", "AzPlayer", "AzNews",
-            "AzPasswordManager", "AzERP", "AzReader", "AzPdf", "AzMonitor", "AzVideoCut", "AzDashboard",
+            "AzERP", "AzReader", "AzPdf", "AzMonitor", "AzVideoCut", "AzDashboard",
         ] {
             assert_eq!(names.iter().filter(|n| **n == name).count(), 1, "{name}");
         }

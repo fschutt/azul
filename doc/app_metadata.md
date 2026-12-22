@@ -8,7 +8,7 @@ Every app keeps three files next to its crate, in the `dir` that `scripts/demo_a
 
 `apps/app_common.toml` holds what all apps share. `scripts/demo_apps.toml` keeps what is about building (`cargo_package`, `platforms`, `e2e`, `mobile_lib`, `needs`, the smoke tests). Every build reads the two files through `scripts/app_meta.py`; an id, a permission, a file type or a link in `scripts/demo_apps.toml` is an error of `demo_apps.py check`.
 
-There are 29 shipping apps. The hidden apps (Maps, News, Player, Terminal, ERP) and the QA app AzSelfTest have `ships = false` too: they are built with their id, names, permissions and icon, and have no store texts. `libs/forge-ui/app.toml` belongs to the preview window of the Actions page in AzCode; it has `ships = false` and carries only `[app]` and the two pictures of `/ci`.
+There are 27 shipping apps. The hidden apps (Maps, News, Player, Terminal, ERP), the QA app AzSelfTest and the two apps that are cut from the release (`apps/code` and `apps/password-manager`, `cut = true` in `scripts/demo_apps.toml`) have `ships = false`: they have their id, names, permissions and icon. `libs/forge-ui/app.toml` belongs to the preview window of the Actions page in AzCode; it has `ships = false` and carries only `[app]` and the two pictures of `/ci`.
 
 Each value has a comment. `from code:` names the path where the tree held the value before these files; `new:` marks a value these files introduced. The loader ignores comments.
 
@@ -18,7 +18,7 @@ Each value has a comment. `from code:` names the path where the tree held the va
 |---|---|---|---|
 | `[app]` | `slug` | string | `[a-z0-9]+`, unique; the folder name of the screenshot run and the site page |
 | | `package`, `dir` | string | the package and folder of `scripts/demo_apps.toml` |
-| | `ships` | bool | false for `forge` and for an app that is in no store: hidden, or a QA build |
+| | `ships` | bool | false for `forge` and for an app that is in no store: hidden, cut from the release, or a QA build |
 | | `platforms` | list | subset of linux, macos, windows, android, ios; at least one desktop and one phone platform |
 | | `bundle_id` | string | `io.azlin.<slug>`; the one string for `CFBundleIdentifier`, `applicationId`, the AppStream id, the Flatpak id, the desktop file name and `AppConfig::with_app_id` |
 | | `homepage` | url | `api.json` `apps.<Package>.web` |

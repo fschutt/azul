@@ -44,8 +44,6 @@ pub const USAGE: &str = "\
                                      connect a store and make it the active one;
                                      `-` reads the token from stdin, and a token
                                      on the command line shows in the process list
-  azci secret to-password-manager    copy the secrets into a new AzPasswordManager vault,
-                                     its master password read from stdin
 SCOPE is --repo R, --env E or --runner R; without one, the organization.";
 
 /// The secrets of a job, by name.
@@ -725,34 +723,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
         ["store"] => show_stores(),
         ["store", "use", name] => use_store(name),
         ["store", "delete", name] => delete_store(name),
-        #[cfg(feature = "gui")]
-        ["to-password-manager"] => crate::password_vault::command(),
         _ => Err(say_usage()),
     }
-}
-
-/// For the password manager export: every secret of the active store, with its value.
-#[cfg(feature = "gui")]
-pub fn everything() -> Result<Vec<(String, Zeroizing<String>)>, String> {
-    let secrets = open(Dialogs::Allowed)?;
-    let store = active(&secrets)?;
-    let mut all = Vec::new();
-    for secret in secrets.list(&store).map_err(words)? {
-        let (_, value) = secrets
-            .get(&store, &secret.scope, &secret.name)
-            .map_err(words)?;
-        let title = match secret.scope {
-            Scope::Org => secret.name.clone(),
-            _ => format!("{} ({})", secret.name, place(&secret.scope)),
-        };
-        all.push((title, value));
-    }
-    Ok(all)
-}
-
-#[cfg(feature = "gui")]
-pub fn input(what: &str) -> Result<Zeroizing<String>, String> {
-    read_input(what)
 }
 
 #[cfg(test)]
