@@ -333,6 +333,23 @@ fn a_button_and_escape_with_several_carets() {
     assert_eq!(editor.texts(), ["one", "two", "threex"]);
 }
 
+/// The caret that was set last stays the one Escape leaves, wherever it is in the text and whatever was typed.
+#[test]
+fn escape_leaves_the_caret_that_was_set_last() {
+    let is_in_the_first_line = |editor: Editor, after: &str| {
+        let lw = editor.window.common.layout_window.as_ref().expect("laid out");
+        let block = lw.text_edit_manager.get_editing_block().and_then(|block| block.element_dom_node());
+        assert_eq!(block, Some(editor.line(0)), "after {after}");
+        editor
+    };
+    let editor = Editor::open(lines(&["one", "two"]), 1, 0, 3).and_a_caret(0, 3);
+    let editor = is_in_the_first_line(editor.typed("xy"), "typing");
+    let editor = is_in_the_first_line(editor.pressed(VirtualKeyCode::Back), "Backspace");
+    let editor = is_in_the_first_line(editor.typed("-a"), "typing again");
+    let editor = is_in_the_first_line(editor.pressed(VirtualKeyCode::Escape), "Escape");
+    assert_eq!(editor.typed("z").texts(), ["onex-az", "twox-a"]);
+}
+
 /// Backspace takes what is selected and nothing beside it, with the key for a whole word held too.
 #[test]
 fn a_word_key_takes_what_is_selected() {
