@@ -42,6 +42,8 @@ fn a_message_the_service_refuses_is_not_sent_until_a_device_has_it() {
     let me = Identity::from_seed_v2(seed_of(1)).unwrap();
     let mut room = room_with(&me, &[]);
     let big = room.send_entry(&me, Entry::message("too large for the service", None, 0), NOW).expect("a message");
+    // the message is on its way: an answer nobody asked for is passed over
+    room.in_flight = Some((CallKind::PostMessage(big.id.clone()), NOW));
     room.on_answer(&me, &CallKind::PostMessage(big.id.clone()), Some(413), "{}", NOW);
     assert!(room.outbox.is_empty());
     assert!(room.is_waiting(&big.id), "no device has it");
