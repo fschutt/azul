@@ -1,0 +1,58 @@
+# How the scenario files of the apps are started: read by scripts/ci/app_scenes.py, first row that fits a file counts.
+#
+#   program | crate, or crate+feature | files | arguments | environment | how
+#
+# files: a pattern from the repository's root. {data} in arguments and environment is a new folder for each file.
+# how: `-` as it is; `pixel8` a file for a phone, on a desktop: only_on is dropped and each test starts with the display of a Pixel 8;
+# `sh=SCRIPT` the script runs it: sh SCRIPT PROGRAM FILE. A file that no row fits is red, so a new one cannot be forgotten.
+
+AzWorkspace | azlin-workspace | apps/workspace/e2e/*.json | | | -
+
+AzMail | azlin-mail+test-hooks | apps/mail/e2e_sample/list_scroll_phone_text_2.json | --sample --size 360x640 --mode light --language en | AZMAIL_FORM=phone AZMAIL_SAMPLE_MESSAGES=2000 | -
+AzMail | azlin-mail+test-hooks | apps/mail/e2e_sample/list_scroll*.json | --sample --size 1280x860 --mode light --language en | AZMAIL_FORM=desktop AZMAIL_SAMPLE_MESSAGES=2000 TZ=UTC | -
+AzMail | azlin-mail+test-hooks | apps/mail/e2e_sample/text_size_*.json | --sample --size 360x640 --mode light --language en | AZMAIL_FORM=phone | -
+AzMail | azlin-mail+test-hooks | apps/mail/e2e_sample/phone_pixel8.json | --sample --size 412x915 --mode light --language en | | -
+AzMail | azlin-mail+test-hooks | apps/mail/e2e_sample/*_phone.json | --sample --size 411x760 --mode light --language en | AZMAIL_FORM=phone TZ=UTC | -
+AzMail | azlin-mail+test-hooks | apps/mail/e2e_sample/desktop_showcase.json | --sample --size 1280x800 --mode light --language en | AZMAIL_FORM=desktop | -
+AzMail | azlin-mail+test-hooks | apps/mail/e2e_sample/*.json | --sample --size 1280x860 --mode light --language en | AZMAIL_FORM=desktop TZ=UTC | -
+AzMail | azlin-mail+test-hooks | apps/mail/e2e_spelling/*.json | --sample | AZLIN_SPELL_SAMPLE=de_DE | -
+AzMail | azlin-mail+test-hooks | apps/mail/e2e/*.json | --sample | | -
+
+AzDrive | azlin-drive+test-hooks | apps/drive/e2e/first_look.json | --sample | | -
+AzDrive | azlin-drive+test-hooks | apps/drive/e2e/*.json | | | sh=apps/drive/scripts/e2e_redesign.sh
+
+AzNotes | azlin-notes | apps/notes/e2e/notes_phone_*.json | --sample | AZNOTES_FORM=phone | -
+AzNotes | azlin-notes | apps/notes/e2e/*.json | --sample | | -
+AzTasks | azlin-tasks | apps/tasks/e2e/tasks_phone_*.json | --sample | AZTASKS_FORM=phone | -
+AzTasks | azlin-tasks | apps/tasks/e2e/*.json | --sample | | -
+AzContacts | azlin-contacts | apps/contacts/e2e/contacts_phone_*.json | --sample | AZCONTACTS_FORM=phone | -
+AzContacts | azlin-contacts | apps/contacts/e2e/*.json | --sample | | -
+AzCalendar | azlin-calendar | apps/calendar/e2e/*_phone.json | --data {data}/calendar --worker http://127.0.0.1:9 --mode light --language en | AZCAL_FORM=phone | pixel8
+AzCalendar | azlin-calendar | apps/calendar/e2e/*_sizes.json | --data {data}/calendar --worker http://127.0.0.1:9 --mode light --language en | AZCAL_FORM=phone | -
+AzCalendar | azlin-calendar | apps/calendar/e2e/*.json | --data {data}/calendar --worker http://127.0.0.1:9 --mode light --language en | AZCAL_FORM=desktop | -
+
+AzCalendar | azlin-calendar | apps/calendar/e2e/host/*_phone.json | --data {data}/calendar --worker http://127.0.0.1:9 --mode light --language en | AZCAL_FORM=phone | pixel8
+
+AzWriter | azlin-writer | apps/writer/e2e/*.json | --sample | | -
+AzSheets | azlin-sheets | apps/sheets/e2e/*.json | --sample | | -
+AzShow | azlin-show | apps/show/e2e/*.json | --sample | | -
+
+AzChat | azlin-chat | apps/chat/e2e/chat_phone_*.json | | AZCHAT_FORM=phone | -
+AzChat | azlin-chat | apps/chat/e2e/*.json | | | -
+AzMeet | azlin-meet | apps/meet/e2e/*_phone.json | --data-dir {data}/meet --name Ada --relay off --mode light --language en | AZMEET_FORM=phone | pixel8
+AzMeet | azlin-meet | apps/meet/e2e/host/*_phone.json | --data-dir {data}/meet --name Ada --relay off --mode light --language en | AZMEET_FORM=phone | pixel8
+AzMeet | azlin-meet | apps/meet/e2e/*_sizes.json | --data-dir {data}/meet --name Ada --relay off --mode light --language en | AZMEET_FORM=phone | -
+AzMeet | azlin-meet | apps/meet/e2e/*.json | --data-dir {data}/meet --name Ada --worker http://127.0.0.1:9 --relay off --mode light --language en | AZMEET_FORM=desktop | -
+
+AzERP | azlin-erp | apps/erp/e2e/*.json | --data-dir {data}/erp --language en | AZERP_TODAY=2026-10-03 | -
+AzMaps | azlin-maps | apps/maps/e2e/*.json | | | -
+AzReader | azlin-reader | apps/reader/e2e/*.json | | | -
+AzClock | azlin-clock | apps/clock/e2e/*.json | --sample | | -
+AzCalculator | azlin-calculator | apps/calculator/e2e/*.json | --sample | | -
+AzWidgets | azlin-widgets | examples/azul-widgets/e2e/*.json | | | -
+
+# The sync runs these against drives of its own: scripts/sync_catalogue.py, apps/drive/scripts/e2e_sync.sh.
+- | - | apps/drive/e2e/sync/*.json | | | -
+- | - | apps/drive/e2e/sync/catalogue/*.json | | | -
+# Not in the release (the owner, 21 December): AzCode.
+- | - | apps/code/e2e*/*.json | | | -
