@@ -9,7 +9,8 @@ use azlin_deliver::{dropfile::load_drop, rules::Rules as DeliverRules};
 use azlin_drop::{DropPublic, DropPublicRecord, DropSecret, OsEntropy};
 use azworkspace_core::{
     limits::Limits,
-    server_files::{credentials_script, deliver_script, Backlog, DriveCredentials, DriveLink, DropFile, DropKey, MailboxRule, Rules, ServerBinary, CREDENTIALS_FILE},
+    server_files::{deliver_script, Backlog, DriveLink, DropFile, DropKey, MailboxRule, Rules, ServerBinary},
+    server_key::{give_script, UploadKey, LOADED_KEY},
     stalwart_plan::{Mode, Secret},
 };
 
@@ -86,7 +87,7 @@ fn the_two_files_of_the_drive_are_each_read_by_their_own_side_of_the_program() {
     let drop_text = drop_file(&public).text(&Limits::default()).unwrap();
 
     // azdrive deliver reads the drop key out of drop.json and finds the key the app wrote
-    let key = load_drop(drop_text.as_bytes()).unwrap();
+    let key = load_drop(drop_text.as_bytes()).unwrap().key;
     assert_eq!(key.key_id_hex(), public.key_id_hex());
     assert_eq!(key.suite(), public.suite());
 
@@ -97,7 +98,7 @@ fn the_two_files_of_the_drive_are_each_read_by_their_own_side_of_the_program() {
     assert_eq!(theirs.region, link.region);
     assert_eq!(theirs.drive, link.drive);
     assert_eq!(theirs.path_style, link.path_style);
-    assert_eq!(theirs.credentials_file.as_deref(), Some(CREDENTIALS_FILE));
+    assert_eq!(theirs.credentials_file.as_deref(), Some(LOADED_KEY));
     assert!(theirs.credentials.is_none(), "the file the app writes holds no secret");
 
     // each side is given only its own file: drive.json has no drop key, drop.json has no endpoint
@@ -118,21 +119,20 @@ fn after_a_change_of_the_drive_key_only_the_drop_file_changes_and_both_sides_sti
     let old_text = drop_file(&old).text(&limits).unwrap();
     let new_text = drop_file(&new).text(&limits).unwrap();
     assert_ne!(old_text, new_text, "a look at the Drive step sees the file differ");
-    assert_eq!(load_drop(new_text.as_bytes()).unwrap().key_id_hex(), new.key_id_hex());
+    assert_eq!(load_drop(new_text.as_bytes()).unwrap().key.key_id_hex(), new.key_id_hex());
     // drive.json does not name the key, so the sync side's file is the same before and after
     assert_eq!(drive_link().text(&limits).unwrap(), drive_link().text(&limits).unwrap());
     assert!(AzdriveLink::parse(drive_link().text(&limits).unwrap().as_bytes()).is_ok());
     // the check script of the step carries the text it compares with
-    let script = azworkspace_core::server_files::drive_script(&drive_link(), &drop_file(&new), None, 1_800_000_000, Mode::Check, &limits).unwrap();
+    let script = azworkspace_core::server_files::drive_script(&drive_link(), &drop_file(&new), 1_800_000_000, Mode::Check, &limits).unwrap();
     assert!(script.script.contains(&new.key_id_hex()));
     assert!(!script.script.contains(&old.key_id_hex()));
 }
 
-/// The text a script writes to the credential file: between the heredoc lines.
-fn heredoc_text(script: &str, marker: &str) -> String {
-    let start = script.find(&format!("<<'{marker}'\n")).unwrap() + marker.len() + 5;
-    let rest = &script[start..];
-    rest[..rest.find(&format!("\n{marker}\n")).unwrap() + 1].to_string()
+/// The key a script hands over: the one line `KEY='...'` (no sign of this test's key needs a quote of its own).
+fn key_text(script: &str) -> String {
+    let line = script.lines().find_map(|l| l.strip_prefix("KEY='")).unwrap();
+    line.strip_suffix('\'').unwrap().to_string()
 }
 
 fn temp_file(name: &str) -> PathBuf {
@@ -141,16 +141,14 @@ fn temp_file(name: &str) -> PathBuf {
 
 #[test]
 fn the_credential_file_is_read_by_azdrive_with_its_expiry_and_a_late_clock_is_refused() {
-    let credentials = DriveCredentials {
+    let credentials = UploadKey {
         access_key_id: Secret::new("AKIAEXAMPLE"),
         secret_access_key: Secret::new("secret-example"),
         session_token: Some(Secret::new("token-example")),
-        expires: 1_900_000_000,
+        expires: Some(1_900_000_000),
     };
-    let script = credentials_script(&credentials).unwrap();
-    let text = heredoc_text(&script.script, "AZLIN_DRIVE_CREDENTIALS");
-    // the shown text has no secret in it
-    assert!(!script.shown.contains("secret-example") && !script.shown.contains("AKIAEXAMPLE"));
+    let script = give_script(&credentials).unwrap();
+    let text = key_text(script.expose());
 
     let path = temp_file("credentials.json");
     fs::write(&path, &text).unwrap();

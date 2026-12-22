@@ -25,6 +25,15 @@ azlin-workspace-signer = { path = "../../apps/workspace-signer" }
 # The TLS side of the relay simulator and of the test certificates (the stack that is in Cargo.lock already, with the `ring` provider it has).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
+# `azworkspace-mailcopy` only: the mail server's JMAP, a device of the drive and its storage client.
+azlin-deliver = { path = "../deliver", optional = true }
+azlin-drive-cli = { path = "../../apps/drive-cli", default-features = false, optional = true }
+azlin-mail-core = { path = "../mail-core", optional = true }
+
+[features]
+# The program that runs the copy of the mail on a computer of its own, from the upload key to a mailbox that is brought back.
+mailcopy = ["dep:azlin-deliver", "dep:azlin-drive-cli", "dep:azlin-mail-core"]
+
 [dev-dependencies]
 # The one temporary folder for tests (azul_storage::testing::TempDir).
 azlin-storage = { path = "../storage", features = ["testing"] }
@@ -41,12 +50,18 @@ tokio = { version = "1", default-features = false, features = ["rt", "net", "tim
 name = "azworkspace_testbeds"
 path = "src/lib.rs"
 
-# The four programs have no test of their own (the tests are those of the library): without `test = false`, `cargo test` builds an
+# The five programs have no test of their own (the tests are those of the library): without `test = false`, `cargo test` builds an
 # empty harness for each, and the zero-test guard of the testbeds job refuses a harness that runs nothing.
 [[bin]]
 name = "azworkspace-sim"
 path = "src/bin/azworkspace-sim.rs"
 test = false
+
+[[bin]]
+name = "azworkspace-mailcopy"
+path = "src/bin/azworkspace-mailcopy.rs"
+test = false
+required-features = ["mailcopy"]
 
 [[bin]]
 name = "azworkspace-vmtest"

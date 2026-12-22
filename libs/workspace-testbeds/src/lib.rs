@@ -26,6 +26,7 @@
 //! | [`host_sim`] | a Linux machine: `/proc`, `df`, `systemctl`, `ss` and the journal as the monitor's script reads them, with a clock and counters that grow |
 //! | `server_sim` (tests only) | a server behind the SSH seam: the machine, the mail server's queue and certificate, the mail to the drive, and the REAL `azdrive monitor` timer writing a real ring file |
 //! | [`workload_sim`] | scripted stand-ins for the pages, the runners and the storage account, which have no model yet |
+//! | [`drive_store_sim`] | the storage of a drive: signed S3 calls, keys with rights (everything, read, only add), a key that is revoked, an outage |
 //! | [`test_cert`] | a small certificate chain made at run time (an authority and a server certificate), for the TLS side of the relay simulator and for the look at a relay |
 
 pub mod browser;
@@ -35,6 +36,7 @@ pub mod cloudflare_oauth_sim;
 pub mod cloudflare_sim;
 pub mod dc_sim;
 pub mod dns_server;
+pub mod drive_store_sim;
 pub mod faults;
 pub mod handler_site;
 pub mod host_sim;
@@ -75,6 +77,8 @@ mod dns_hostile_tests;
 mod dns_server_tests;
 #[cfg(test)]
 mod dns_srv_tests;
+#[cfg(test)]
+mod drive_store_sim_test;
 #[cfg(test)]
 mod host_sim_test;
 #[cfg(test)]
