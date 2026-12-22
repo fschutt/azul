@@ -1172,6 +1172,21 @@ pub fn text_diff(old: &str, new: &str) -> (usize, usize) {
     (prefix, suffix)
 }
 
+/// [`text_diff`] of what a person did whose caret stands at the byte `caret` of `new` now. A letter typed in front of the
+/// same letter ("0" in front of "0026") is the one before the caret: it has the look of what is on its left,
+/// and the caret is found behind it again.
+pub(crate) fn text_diff_at(old: &str, new: &str, caret: Option<usize>) -> (usize, usize) {
+    let (prefix, suffix) = text_diff(old, new);
+    let behind = new.len() - suffix;
+    let Some(back) = caret.and_then(|caret| behind.checked_sub(caret)).filter(|back| *back <= prefix) else {
+        return (prefix, suffix);
+    };
+    let is_same = new.is_char_boundary(behind - back)
+        && new.is_char_boundary(prefix - back)
+        && old.as_bytes()[old.len() - suffix - back..] == new.as_bytes()[behind - back..];
+    if is_same { (prefix - back, suffix + back) } else { (prefix, suffix) }
+}
+
 /// `text` cut to `max` characters, with an ellipsis when cut.
 #[must_use]
 pub fn truncate_chars(text: &str, max: usize) -> String {
@@ -1511,17 +1526,18 @@ impl RichTextDoc {
         new_text: &str,
         typing: Option<RichFormats>,
     ) -> bool {
-        self.sync_block_text_with(index, new_text, typing, None)
+        self.sync_block_text_with(index, new_text, typing, None, None)
     }
 
     /// [`Self::sync_block_text`] with the typing style's font too: the new
-    /// middle takes `font` (when given) instead of the run's.
+    /// middle takes `font` (when given) instead of the run's. `caret`: where the caret of whoever typed it is now.
     pub(crate) fn sync_block_text_with(
         &mut self,
         index: usize,
         new_text: &str,
         typing: Option<RichFormats>,
         font: Option<RichFont>,
+        caret: Option<usize>,
     ) -> bool {
         let Some(block) = self.block_mut(index) else {
             return false;
@@ -1543,7 +1559,7 @@ impl RichTextDoc {
             return false;
         }
         let mut runs = block.runs_vec();
-        let (prefix, suffix) = text_diff(&old, new_text);
+        let (prefix, suffix) = text_diff_at(&old, new_text, caret);
         let middle = &new_text[prefix..new_text.len() - suffix];
         let covered = isolate(&mut runs, prefix, old.len() - suffix);
         // The format typed text takes: the run it replaced, else the run
@@ -2857,3 +2873,6 @@ mod tests {
 #[cfg(test)]
 #[path = "font_paint_test.rs"]
 mod font_paint_test;
+#[cfg(test)]
+#[path = "typed_test.rs"]
+mod typed_test;

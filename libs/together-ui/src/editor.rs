@@ -35,6 +35,18 @@ pub fn color(p: &PersonHere) -> azul::css::ColorU {
     person(&anywhere).map_or(azul::css::ColorU { r: 128, g: 128, b: 128, a: 255 }, |p| p.color)
 }
 
+/// TRACE
+fn trace(what: &str, docs: &[&azul::widgets::RichTextDoc]) {
+    if std::env::var_os("TOGETHER_TRACE").is_some() {
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let lens: Vec<String> = docs.iter().map(|d| {
+            let all: Vec<String> = d.blocks.as_ref().iter().map(|b| b.runs.as_ref().iter().map(|r| r.text.as_str().to_string()).collect::<String>()).collect();
+            format!("{}/{}", all.len(), all.iter().map(String::len).sum::<usize>())
+        }).collect();
+        println!("TRACE {ms} {what} {}", lens.join(" "));
+    }
+}
+
 fn everybody(people: &[PersonHere]) -> RichPersonVec {
     RichPersonVec::from_vec(people.iter().filter_map(person).collect())
 }
@@ -45,7 +57,11 @@ impl LiveDoc {
     /// window is to be built again.
     #[must_use]
     pub fn adopt(&self, ours: &RichTextEditorState, state: RichTextEditorState, info: &CallbackInfo) -> (RichTextEditorState, Update) {
-        let Some(both) = self.both(&state.doc, &ours.doc) else { return (state, Update::DoNothing) };
+        let Some(both) = self.both(&state.doc, &ours.doc) else {
+            trace("adopt", &[&ours.doc, &state.doc]);
+            return (state, Update::DoNothing);
+        };
+        trace("both", &[&ours.doc, &state.doc, &both]);
         let mut state = state;
         let _ = state.take_in(*info, both, everybody(self.people()));
         state.revision = state.revision.max(ours.revision + 1);
@@ -62,6 +78,9 @@ impl LiveDoc {
         let is_mine = editor.revision != self.revision;
         // What this person wrote goes in first, so that the others' document that comes back has it.
         let refused = is_mine && self.is_open() && !self.mine(&editor.doc, now);
+        if refused || typed {
+            trace(if refused { "REFUSED" } else { "typed" }, &[&editor.doc]);
+        }
         self.revision = editor.revision;
         if is_shown {
             let places = editor.get_places(*info);
@@ -85,6 +104,7 @@ impl LiveDoc {
         match news.doc {
             Some(doc) if is_shown => {
                 let (before, revision) = (editor.doc.clone(), editor.revision);
+                trace("take in", &[&before, &doc]);
                 let update = editor.take_in(*info, doc, people);
                 if editor.revision != revision {
                     self.fell_behind(&before);
