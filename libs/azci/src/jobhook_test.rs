@@ -1260,6 +1260,22 @@ fn a_run_that_takes_the_message_and_goes_on_working_is_woken() {
     assert!(began.elapsed() >= COMMAND_START_WINDOW && began.elapsed() < Duration::from_secs(6), "{:?}", began.elapsed());
 }
 
+#[cfg(unix)]
+#[test]
+fn the_command_starts_in_the_folder_of_the_caller_with_the_environment_of_this_process() {
+    let store = store("command-place");
+    let (bin, work) = (store.root.join("bin"), store.root.join("project"));
+    fs::create_dir_all(&work).unwrap();
+    let (command, _) = stand_in(&bin, "pwd > place.tmp\necho \"$PATH\" >> place.tmp\nmv place.tmp place");
+    let real = Real { claude: store.root.join("bin/nowhere"), command };
+    real.resume(Resume::Command, "run-7", &work, "azci job 1: passed", &store.root.join("resume.log")).unwrap();
+    // the program ended before `resume` came back, so its file is there, in the folder it was started in
+    let place = fs::read_to_string(work.join("place")).unwrap();
+    let mut lines = place.lines();
+    assert!(lines.next().unwrap().ends_with("/project"), "{place}");
+    assert_eq!(lines.next().map(str::to_string), std::env::var("PATH").ok(), "{place}");
+}
+
 #[test]
 fn the_text_that_wakes_a_run_is_the_one_that_wakes_a_session_short_and_without_the_log() {
     let store = store("command-text");
