@@ -177,6 +177,10 @@ fn the_people_scenes_with_a_sheet_open_the_sheet_the_state_op_names() {
         ("sheet-group-rules", "group-rules"),
         ("sheet-group-rules-edit", "group-rules-edit"),
         ("sheet-offboard", "offboard"),
+        ("sheet-access", "access"),
+        ("sheet-access-owner", "access-owner"),
+        ("sheet-access-lost", "access-lost"),
+        ("sheet-access-change", "access-change"),
     ] {
         scene(&mut ws, scene_name).expect("a scene");
         let state: serde_json::Value = serde_json::from_str(&state_json(&ws)).expect("the state is JSON");

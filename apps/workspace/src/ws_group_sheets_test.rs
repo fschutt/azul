@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use azworkspace_core::{
     group_policy::PolicyPatch,
-    groups::{day_of, Closure, GroupCtx},
+    groups::day_of,
     groups_ops::sample_with_groups,
     limits::Limits,
 };
@@ -263,71 +263,12 @@ fn a_rule_that_is_looser_than_the_group_above_is_marked_and_a_stricter_one_is_no
 // ---- remove a person ----
 
 #[test]
-fn the_steps_of_a_removal_name_the_groups_that_are_left_and_who_takes_over() {
-    let _words = crate::l10n::in_english();
-    let ws = window();
-    let dora = address(&ws, "dora");
-    let plan = ws.workspace.offboard_plan(&dora, ws.today()).expect("a plan");
-    let left = step_detail(&ws, "azworkspace-groups-offboard-leave", &plan);
-    assert!(left.len() == 1 && left[0].contains("Sales") && left[0].contains("EMEA"), "{left:?}");
-    let handed = step_detail(&ws, "azworkspace-groups-offboard-handover", &plan);
-    assert!(handed.len() == 1 && handed[0].contains("Sales"), "{handed:?}");
-    let rekeyed = step_detail(&ws, "azworkspace-groups-offboard-rekey", &plan);
-    assert!(rekeyed.len() == 1 && rekeyed[0].contains("Sales"), "{rekeyed:?}");
-    assert!(step_detail(&ws, "azworkspace-groups-offboard-stop", &plan).is_empty());
-}
-
-#[test]
-fn a_group_with_an_owner_above_it_is_handed_to_that_owner_and_a_top_group_to_the_admins() {
-    let _words = crate::l10n::in_english();
-    let mut ws = window();
-    let docs = group(&ws, "Docs team").id;
-    let anna = address(&ws, "anna");
-    let dora = address(&ws, "dora");
-    let today = ws.today();
-    let limits = Limits::default();
-    let c = GroupCtx { actor: &anna, today, limits: &limits };
-    ws.workspace.add_member(&c, &docs, &dora, GroupRole::Owner, None).expect("a member");
-    let plan = ws.workspace.offboard_plan(&dora, today).expect("a plan");
-    assert_eq!(plan.handed_over.len(), 2, "{plan:?}");
-    assert!(plan.handed_over.iter().any(|(group, to)| *group == docs && to.as_deref() == Some(anna.as_str())), "Engineering above the team has an owner: {plan:?}");
-    let handed = step_detail(&ws, "azworkspace-groups-offboard-handover", &plan);
-    assert!(handed.iter().any(|line| line.contains("Docs team") && line.contains("Anna Example")), "{handed:?}");
-    assert!(handed.iter().any(|line| line.contains("Sales") && line.contains("admins")), "{handed:?}");
-}
-
-#[test]
-fn the_sheet_of_a_removal_lists_every_step_and_a_warning_and_a_red_button() {
-    let _words = crate::l10n::in_english();
-    let ws = window();
-    let (title, dom) = sheet(&ws, &app(), &GroupSheet::Offboard { address: address(&ws, "dora") });
-    assert_eq!(title, "azworkspace-groups-sheet-offboard");
-    for id in ["workspace-offboard-step-0", "workspace-offboard-step-4", "workspace-offboard-warning", "workspace-offboard-go", "workspace-sheet-cancel"] {
-        assert!(has_id(&dom, id), "{id}");
-    }
-    assert!(!has_id(&dom, "workspace-offboard-step-5"), "stop, leave, hand over, new keys, files stay");
-}
-
-#[test]
 fn a_removal_of_somebody_who_is_not_there_shows_the_reason_and_only_a_close_button() {
     let _words = crate::l10n::in_english();
     let ws = window();
     let (_title, dom) = sheet(&ws, &app(), &GroupSheet::Offboard { address: "gone@nowhere.example".to_string() });
     assert!(has_id(&dom, "workspace-sheet-close"));
     assert!(!has_id(&dom, "workspace-offboard-go"));
-}
-
-#[test]
-fn a_person_with_no_group_has_a_removal_with_nothing_to_leave() {
-    let _words = crate::l10n::in_english();
-    let mut ws = window();
-    let domain = ws.workspace.people[0].domain.clone();
-    ws.workspace.add_person("Fay Example", "fay", &domain, Role::Member, &Limits::default()).expect("a person");
-    let fay = address(&ws, "fay");
-    assert!(ws.workspace.groups_of(&fay, Closure::Direct, ws.today()).is_empty());
-    let plan = ws.workspace.offboard_plan(&fay, ws.today()).expect("a plan");
-    assert!(plan.left.is_empty() && plan.handed_over.is_empty());
-    assert_eq!(step_detail(&ws, "azworkspace-groups-offboard-leave", &plan), vec![String::new()]);
 }
 
 // ---- what the model said ----

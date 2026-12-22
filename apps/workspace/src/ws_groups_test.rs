@@ -515,14 +515,22 @@ fn removing_a_person_takes_them_out_of_every_group_and_the_workspace() {
     let sales = group(&ws, "Sales");
     go(&mut ws, PeopleAct::OpenPerson(dora.clone()));
     go(&mut ws, PeopleAct::Sheet(GroupSheet::Offboard { address: dora.clone() }));
-    assert_eq!(go(&mut ws, PeopleAct::Offboard(dora.clone())), vec![Effect::Save]);
+    // somebody has to take over: the group Sales has no other owner
+    go(&mut ws, PeopleAct::Offboard(dora.clone()));
+    assert_eq!(notice_key(&ws), Some("azworkspace-access-successor-needed"));
+    assert!(ws.workspace.person(&dora).is_some());
+    let anna = address(&ws, "anna");
+    ws.access_ui.successor = Some(anna.clone());
+    let effects = go(&mut ws, PeopleAct::Offboard(dora.clone()));
+    assert_eq!(effects, vec![Effect::Save], "the workspace is written before anything is taken away");
     assert!(ws.workspace.person(&dora).is_none());
+    assert_eq!(ws.workspace.groups.membership(&sales, &anna).map(|m| m.role), Some(GroupRole::Owner));
     assert!(ws.workspace.groups.memberships.iter().all(|m| !m.person.eq_ignore_ascii_case(&dora)));
     assert!(ws.workspace.groups.get(&sales).is_some(), "the group stays");
     assert_eq!(notice_key(&ws), Some("azworkspace-people-removed"));
     assert_eq!(ws.notice.as_ref().and_then(|words| words.get("name")), Some("Dora Example"));
     assert_eq!(ws.groups_ui.person, None);
-    assert_eq!(ws.sheet, Sheet::None);
+    assert!(matches!(ws.sheet, Sheet::Groups(GroupSheet::Access { .. })), "what is still open is shown");
 }
 
 #[test]
@@ -531,7 +539,7 @@ fn the_last_owner_is_not_removed_and_nothing_of_their_groups_is_lost() {
     let anna = address(&ws, "anna");
     let eng = group(&ws, "Engineering");
     assert!(go(&mut ws, PeopleAct::Offboard(anna.clone())).is_empty());
-    assert_eq!(notice_key(&ws), Some("azworkspace-model-last-owner"));
+    assert_eq!(notice_key(&ws), Some("azworkspace-access-last-admin"));
     assert!(ws.workspace.person(&anna).is_some());
     assert_eq!(ws.workspace.groups.membership(&eng, &anna).map(|m| m.role), Some(GroupRole::Owner));
 }

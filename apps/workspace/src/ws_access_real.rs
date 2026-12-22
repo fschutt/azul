@@ -1,0 +1,367 @@
+//! The real systems behind [`AccessSystems`]: the mail servers and the logins of the servers over ssh,
+//! the sites through azproxy, the runners through azci, the Azlin drives through the token server.
+//!
+//! Each call runs on a worker. A place that this build or this workspace cannot ask says so with a
+//! reason; it is never reported as empty.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Arc,
+};
+
+use azcloud_kit::{SharedKeyring, TokenServer};
+use azul_storage::{
+    keyring::{KeyringNamespace, KeyringStore},
+    transport::Transport,
+};
+use azworkspace_core::{
+    access::{
+        mail::{rotate_admin, MailAccess},
+        model::{Entry, Place, Ref, RefKind, Seen},
+        seam::{AccessSystems, Off, Take, Taken},
+        shell::ShellAccess,
+    },
+    admin_model::Id,
+    limits::Limits,
+    mesh::{Machine, MachineKind, MachineState, MeshBackend, MeshError},
+    pages_backend::{PagesBackend, PagesError},
+    pages_net::SitePlan,
+    ssh::{SshTransport, Target},
+    stalwart_plan::Secret,
+    words::Words,
+};
+use serde_json::Value;
+
+use crate::ws_connect_real::{AzproxyConnect, Ran};
+
+/// How a server is reached.
+#[derive(Clone)]
+pub(crate) struct Reach {
+    pub(crate) ssh: Arc<dyn SshTransport>,
+    pub(crate) target: Target,
+    /// The public line of the key this computer signs in with.
+    pub(crate) keep: String,
+}
+
+/// What `azproxy` answers with: a seam, so that a test needs no server.
+pub(crate) trait Azproxy: Send + Sync {
+    fn run(&self, args: &[String], stdin: Option<&Secret>) -> Result<Ran, Words>;
+}
+
+impl Azproxy for AzproxyConnect {
+    fn run(&self, args: &[String], stdin: Option<&Secret>) -> Result<Ran, Words> {
+        Ok(AzproxyConnect::run(self, self.keychain()?, args, stdin))
+    }
+}
+
+/// The Azlin drives of this computer: their ids and token servers.
+#[derive(Clone)]
+pub(crate) struct Drives {
+    pub(crate) keyring: Arc<dyn KeyringStore>,
+    pub(crate) http: Arc<dyn Transport>,
+    /// Drive id and the address of its token server.
+    pub(crate) list: Vec<(String, String)>,
+}
+
+/// The systems of one workspace.
+pub(crate) struct RealSystems {
+    pub(crate) servers: BTreeMap<Id, Reach>,
+    pub(crate) mesh: Arc<dyn MeshBackend>,
+    pub(crate) pages: Arc<dyn PagesBackend>,
+    pub(crate) azproxy: Arc<dyn Azproxy>,
+    pub(crate) drives: Drives,
+    pub(crate) limits: Limits,
+}
+
+/// The Azlin drives in the drive list of this computer.
+pub(crate) fn drives_here() -> Vec<(String, String)> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    let endpoint = azcloud_kit::endpoints::token_endpoint(None, None, &|name: &str| std::env::var(name).ok(), home.as_deref());
+    let config = azul::file::FilePath::get_config_dir().into_option().map(|p| PathBuf::from(p.inner.as_str()));
+    let Some(path) = azul_storage::config::drives_file(std::env::var(azul_storage::config::DRIVES_VAR).ok().as_deref(), config) else { return Vec::new() };
+    let Ok(file) = azul_storage::config::DrivesFile::load(&path) else { return Vec::new() };
+    file.drives.iter().filter_map(|entry| azcloud_kit::azlin_target(entry, endpoint.url.as_deref())).map(|t| (t.drive_id, t.token_url)).collect()
+}
+
+/// What azproxy ends with when some servers did not take it.
+const TRY_LATER: i32 = 75;
+
+fn failed(what: &str) -> Words {
+    Words::new("azworkspace-access-site-answer").arg("detail", what)
+}
+
+/// The access settings of one site as `azproxy access show` prints them.
+struct Site {
+    settings: Value,
+    serial: u64,
+    /// The servers that did not answer or have older settings.
+    behind: Vec<String>,
+}
+
+impl RealSystems {
+    fn reach(&self, server: &str) -> Result<&Reach, Off> {
+        self.servers.get(server).ok_or_else(|| Off::refused(Words::new("azworkspace-access-server-unknown")))
+    }
+
+    fn shell(&self, server: &str) -> Result<ShellAccess<'_>, Off> {
+        let reach = self.reach(server)?;
+        Ok(ShellAccess { ssh: reach.ssh.as_ref(), target: &reach.target, keep: &reach.keep, limits: &self.limits })
+    }
+
+    fn mail(&self, server: &str) -> Result<MailAccess<'_>, Off> {
+        let reach = self.reach(server)?;
+        Ok(MailAccess { ssh: reach.ssh.as_ref(), target: &reach.target, limits: &self.limits })
+    }
+
+    // ---- the sites ----
+
+    /// The settings of a site. `None`: no visitor has to sign in there.
+    fn site(&self, host: &str, network: &str) -> Result<Option<Site>, Off> {
+        let args = ["access", "show", "--site", host, "--network", network].map(str::to_string);
+        let ran = self.azproxy.run(&args, None).map_err(Off::refused)?;
+        // an azproxy without the command has no sign-in for visitors at all
+        if ran.why.contains("there is no command \"access\"") {
+            return Ok(None);
+        }
+        if ran.status != 0 {
+            let words = failed(&ran.why);
+            return Err(if ran.status == TRY_LATER { Off::unreachable(words) } else { Off::refused(words) });
+        }
+        let value: Value = serde_json::from_slice(&ran.out).map_err(|_| Off::unreachable(failed("JSON")))?;
+        let serial = value.get("serial").and_then(Value::as_u64).unwrap_or(0);
+        let servers = value.get("servers").and_then(Value::as_array).cloned().unwrap_or_default();
+        // a server of the network that does not have the site lets nobody in there
+        let has_it = |s: &&Value| s.get("site").and_then(Value::as_bool) != Some(false);
+        let newest = |s: &Value| s.get("error").is_none() && s.get("serial").and_then(Value::as_u64) == Some(serial);
+        // two changes at the same moment leave the same number on different settings: nobody knows whose team counts where
+        let digests: BTreeSet<&str> = servers.iter().filter(has_it).filter(|s| newest(s)).map(|s| text(s, "digest")).collect();
+        let behind: Vec<String> = servers
+            .iter()
+            .filter(has_it)
+            .filter(|s| !newest(s) || digests.len() > 1)
+            .filter_map(|s| s.get("proxy").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        // nobody answered: that is not "no sign-in"
+        if !behind.is_empty() && servers.iter().filter(has_it).all(|s| s.get("error").is_some()) {
+            return Err(Off::unreachable(Words::new("azworkspace-access-open-missed").arg("names", behind.join(", "))));
+        }
+        let settings = value.get("settings").cloned().ok_or_else(|| Off::unreachable(failed("settings")))?;
+        Ok(Some(Site { settings, serial, behind }))
+    }
+
+    fn put_site(&self, host: &str, network: &str, settings: &Value) -> Result<(), Off> {
+        let args = ["access", "set", "--site", host, "--network", network].map(str::to_string);
+        // the settings go to the standard input: they never hold a secret, it is left out of what is shown
+        let ran = self.azproxy.run(&args, Some(&Secret::new(&settings.to_string()))).map_err(Off::refused)?;
+        match ran.status {
+            0 => Ok(()),
+            // some servers took it: the look after it says which did not
+            TRY_LATER => Ok(()),
+            _ => Err(Off::refused(failed(&ran.why))),
+        }
+    }
+
+    fn look_site(&self, host: &str, network: &str) -> Result<Seen, Off> {
+        Ok(self.site(host, network)?.map_or_else(Seen::default, |site| seen_site(&site)))
+    }
+
+    fn take_site(&self, host: &str, network: &str, take: &Take) -> Result<Taken, Off> {
+        let Some(site) = self.site(host, network)? else {
+            return Ok(Taken { gone: take.items.clone(), ..Taken::default() });
+        };
+        let theirs = |member: &Value| {
+            let id = text(member, "id");
+            take.items.iter().any(|i| i.kind == RefKind::SiteMember && i.id.eq_ignore_ascii_case(id)) || (take.whole && person_of(member).is_some_and(|p| p.eq_ignore_ascii_case(&take.person)))
+        };
+        let mut settings = site.settings.clone();
+        let mut gone: Vec<Ref> = Vec::new();
+        if let Some(team) = settings.get_mut("team").and_then(Value::as_array_mut) {
+            gone.extend(team.iter().filter(|m| theirs(m)).map(member_ref));
+            team.retain(|m| !theirs(m));
+        }
+        // a server that was off gets the newest settings again, also when this one changes nothing
+        if !gone.is_empty() || !site.behind.is_empty() {
+            self.put_site(host, network, &settings)?;
+        }
+        let after = self.site(host, network)?.ok_or_else(|| Off::unreachable(failed("settings")))?;
+        let seen = seen_site(&after);
+        let mut taken = Taken { missed: after.behind.clone(), ..Taken::default() };
+        gone.extend(take.items.iter().filter(|i| !gone.iter().any(|g| g.same(i))).cloned().collect::<Vec<_>>());
+        for item in gone {
+            let there = seen.entries.iter().any(|e| e.item.same(&item));
+            (if there { &mut taken.left } else { &mut taken.gone }).push(item);
+        }
+        Ok(taken)
+    }
+
+    // ---- the runners ----
+
+    fn look_mesh(&self) -> Result<Seen, Off> {
+        let machines = self.mesh.machines().map_err(|e| mesh_off(&e))?;
+        let mut entries: Vec<Entry> = Vec::new();
+        for m in &machines.list {
+            let item = Ref::new(RefKind::Machine, m.name.as_str(), format!("{} {}", m.name, m.login));
+            // one machine can be there both ways, under one name
+            if !entries.iter().any(|e| e.item.same(&item)) {
+                entries.push(Entry { item, person: None, made_at: None });
+            }
+        }
+        Ok(Seen { entries, cut: machines.missing.is_some(), ..Seen::default() })
+    }
+
+    fn take_mesh(&self, take: &Take) -> Result<Taken, Off> {
+        let before = self.mesh.machines().map_err(|e| mesh_off(&e))?;
+        for machine in before.list.iter().filter(|m| take.items.iter().any(|i| m.name.eq_ignore_ascii_case(&i.id))) {
+            self.mesh.remove(&machine.name, machine.kind).map_err(|e| mesh_off(&e))?;
+        }
+        // the look hands the new list to every member that answers; one that is silent has the old list and still takes the
+        // removed machine
+        let after = self.mesh.machines().map_err(|e| mesh_off(&e))?;
+        let silent = |m: &&Machine| m.kind == MachineKind::Member && matches!(m.state, MachineState::Silent(_));
+        // a list that names some machines and not others proves nothing about those
+        let mut taken = Taken { missed: after.list.iter().filter(silent).map(|m| m.name.clone()).collect(), open: after.missing.clone(), ..Taken::default() };
+        for item in &take.items {
+            let there = after.list.iter().any(|m| m.name.eq_ignore_ascii_case(&item.id));
+            (if there { &mut taken.left } else { &mut taken.gone }).push(item.clone());
+        }
+        Ok(taken)
+    }
+
+    // ---- the drives ----
+
+    fn drive_members(&self, id: &str) -> Result<(Vec<String>, Option<String>), Off> {
+        let keyring = SharedKeyring::new(self.drives.keyring.clone(), KeyringNamespace::azlin_shared());
+        let server = self.drive_server(id)?;
+        let status = keyring.with_drive_token(id, |token| server.drive_status(id, token)).map_err(|e| drive_off(&e.to_string()))?.map_err(|e| drive_off(&e.to_string()))?;
+        Ok((status.members, status.you))
+    }
+
+    fn drive_server(&self, id: &str) -> Result<TokenServer<'_>, Off> {
+        let (_, url) = self.drives.list.iter().find(|(drive, _)| drive == id).ok_or_else(|| Off::refused(Words::new("azworkspace-access-drive-unknown")))?;
+        TokenServer::new(url, self.drives.http.as_ref()).map_err(|e| drive_off(&e.to_string()))
+    }
+
+    fn look_drive(&self, id: &str) -> Result<Seen, Off> {
+        let (members, you) = self.drive_members(id)?;
+        let entries = members.iter().filter(|m| Some(*m) != you.as_ref()).map(|m| Entry { item: Ref::new(RefKind::DriveMember, m.as_str(), m.as_str()), person: None, made_at: None }).collect();
+        Ok(Seen { entries, ..Seen::default() })
+    }
+
+    fn take_drive(&self, id: &str, take: &Take) -> Result<Taken, Off> {
+        let keyring = SharedKeyring::new(self.drives.keyring.clone(), KeyringNamespace::azlin_shared());
+        let (before, you) = self.drive_members(id)?;
+        let server = self.drive_server(id)?;
+        for item in &take.items {
+            if you.as_deref() == Some(item.id.as_str()) {
+                return Err(Off::refused(Words::new("azworkspace-access-drive-own")));
+            }
+            if before.contains(&item.id) {
+                keyring.remove_member(&server, id, &item.id).map_err(|e| drive_off(&e.to_string()))?;
+            }
+        }
+        let (after, _) = self.drive_members(id)?;
+        let mut taken = Taken::default();
+        for item in &take.items {
+            (if after.contains(&item.id) { &mut taken.left } else { &mut taken.gone }).push(item.clone());
+        }
+        Ok(taken)
+    }
+
+    fn take_previews(&self, host: &str, network: &str) -> Result<Taken, Off> {
+        let site = SitePlan { page: String::new(), network: network.to_string(), host: host.to_string() };
+        let delivery = self.pages.revoke_previews(&site).map_err(|e| match e {
+            PagesError::Unreachable | PagesError::Failed(_) => Off::unreachable(e.words()),
+            PagesError::Refused(_) | PagesError::NotBuilt(_) => Off::refused(e.words()),
+        })?;
+        Ok(Taken { gone: vec![Ref::new(RefKind::PreviewLinks, "", "")], missed: delivery.missed, ..Taken::default() })
+    }
+}
+
+fn text<'v>(value: &'v Value, key: &str) -> &'v str {
+    value.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+/// The address of a member of a team: the one it names, else its id when that is an address.
+fn person_of(member: &Value) -> Option<String> {
+    [text(member, "email"), text(member, "id")].into_iter().find(|t| t.contains('@')).map(str::to_string)
+}
+
+fn member_ref(member: &Value) -> Ref {
+    let id = if text(member, "id").is_empty() { text(member, "email") } else { text(member, "id") };
+    Ref::new(RefKind::SiteMember, id, text(member, "name"))
+}
+
+fn seen_site(site: &Site) -> Seen {
+    let mode = text(&site.settings, "mode");
+    let team = site.settings.get("team").and_then(Value::as_array).cloned().unwrap_or_default();
+    Seen {
+        entries: if mode == "team" { team.iter().map(|m| Entry { item: member_ref(m), person: person_of(m), made_at: None }).collect() } else { Vec::new() },
+        hours: (mode != "anonymous" && site.serial > 0).then(|| site.settings.get("session_hours").and_then(Value::as_u64)).flatten(),
+        open_mode: (!matches!(mode, "" | "anonymous" | "team")).then(|| mode.to_string()),
+        ..Seen::default()
+    }
+}
+
+fn mesh_off(error: &MeshError) -> Off {
+    match error {
+        MeshError::Unreachable | MeshError::Failed(_) => Off::unreachable(error.words()),
+        _ => Off::refused(error.words()),
+    }
+}
+
+fn drive_off(detail: &str) -> Off {
+    let detail: String = detail.chars().take(160).collect();
+    Off::unreachable(Words::new("azworkspace-access-drive-answer").arg("detail", detail))
+}
+
+impl AccessSystems for RealSystems {
+    fn look(&self, place: &Place) -> Result<Seen, Off> {
+        match place {
+            Place::Mail { server } => self.mail(server)?.look(),
+            Place::Shell { server } => self.shell(server)?.look(),
+            Place::Site { host, network } => self.look_site(host, network),
+            Place::Mesh => self.look_mesh(),
+            Place::Drive { id } => self.look_drive(id),
+            // they name nobody: there is nothing to list
+            Place::MailAdmin { .. } | Place::Previews { .. } => Ok(Seen::default()),
+        }
+    }
+
+    fn take(&self, take: &Take) -> Result<Taken, Off> {
+        match &take.place {
+            Place::Mail { server } => self.mail(server)?.take(&take.person, &take.items, take.whole),
+            Place::MailAdmin { server } => {
+                let reach = self.reach(server)?;
+                rotate_admin(reach.ssh.as_ref(), &reach.target, &self.limits)
+            }
+            Place::Shell { server } => self.shell(server)?.take(&take.items),
+            Place::Site { host, network } => self.take_site(host, network, take),
+            Place::Previews { host, network } => self.take_previews(host, network),
+            Place::Mesh => self.take_mesh(take),
+            Place::Drive { id } => self.take_drive(id, take),
+        }
+    }
+
+    fn limit_hours(&self, place: &Place, hours: u64) -> Result<Vec<String>, Off> {
+        let Place::Site { host, network } = place else { return Ok(Vec::new()) };
+        let Some(site) = self.site(host, network)? else { return Ok(Vec::new()) };
+        let now = site.settings.get("session_hours").and_then(Value::as_u64);
+        if now.is_none_or(|n| n > hours) || !site.behind.is_empty() {
+            let mut settings = site.settings.clone();
+            if now.is_none_or(|n| n > hours) {
+                settings["session_hours"] = Value::from(hours);
+            }
+            self.put_site(host, network, &settings)?;
+        }
+        let after = self.site(host, network)?.ok_or_else(|| Off::unreachable(failed("settings")))?;
+        match after.settings.get("session_hours").and_then(Value::as_u64) {
+            Some(n) if n <= hours => Ok(after.behind),
+            _ => Err(Off::refused(failed("session_hours"))),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "ws_access_real_test.rs"]
+mod ws_access_real_test;

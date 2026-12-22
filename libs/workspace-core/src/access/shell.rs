@@ -1,0 +1,321 @@
+//! Access at a server: whose public keys may sign in over ssh, and taking one away.
+//!
+//! The look lists every line of every `authorized_keys` file the server reads: with root (or sudo)
+//! for every user of the server, without it for the user of the workspace only, and it says which of
+//! the two it was. A line this module cannot read is listed too, never dropped: a hidden key would be
+//! the one that stays.
+//!
+//! Taking a key away writes a new file beside the old one with the same owner and mode and swaps
+//! it in, so a cut connection never leaves half a file. The key this computer signs in with is
+//! never taken away: with it the server would be out of reach. Then the open ssh sessions of the key
+//! are ended: the server's log says which key opened which session. The log counts only when it names the
+//! session this very script runs in; then, with root, a session it does not name at all is ended too and its
+//! person signs in again. A session the log names with a password or another key goes on. A log that cannot
+//! be read ends nobody else's session: the step stays open for as long as there are sessions it cannot tell
+//! apart, or until a person says that they looked.
+//!
+//! What this cannot do: evict somebody who was root here and prepared for it. Programs left running, a
+//! timer that writes a key back, another ssh server, other users of the server stay. The look names what
+//! sshd itself says about other ways in (a program that hands out keys, a certificate authority, a `Match`
+//! block), and a key that comes back is noticed at the next look.
+
+use std::time::Duration;
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+
+use crate::{
+    access::{
+        model::{outside_name, Entry, Ref, RefKind, Seen, MAX_OUTSIDE, MAX_REFS},
+        seam::{Off, Taken},
+    },
+    limits::Limits,
+    ssh::{SshTransport, Target},
+    ssh_keys::fingerprint,
+    stalwart_plan::PRELUDE,
+    stalwart_ssh::last_line,
+    words::Words,
+};
+
+/// The functions both scripts share. `keyfiles` prints `user<TAB>file` for each file sshd reads.
+const KEY_FILES: &str = r#"set -f
+ALL=1
+if ! $SUDO true >/dev/null 2>&1; then SUDO=''; ALL=0; fi
+CONF=$($SUDO sh -c 'PATH="$PATH:/usr/sbin:/sbin"; sshd -T' 2>/dev/null || true)
+PATTERNS=$(printf '%s\n' "$CONF" | awk '$1 == "authorizedkeysfile" { $1 = ""; print }')
+[ -n "$PATTERNS" ] || PATTERNS='.ssh/authorized_keys .ssh/authorized_keys2'
+people() {
+  if [ "$ALL" = 1 ]; then getent passwd | awk -F: '{ print $1 "\t" $6 }'; else printf '%s\t%s\n' "$(id -un)" "$HOME"; fi
+}
+keyfiles() {
+  T=$(printf '\t')
+  people | while IFS="$T" read -r U H; do
+    [ -n "$H" ] || continue
+    for P in $PATTERNS; do
+      F=$(printf '%s' "$P" | sed "s|%h|$H|g; s|%u|$U|g; s|%%|%|g")
+      case "$F" in /*) ;; none) continue ;; *) F="$H/$F" ;; esac
+      if $SUDO test -f "$F"; then printf '%s\t%s\n' "$U" "$F"; fi
+    done
+  done | sort -u
+}
+"#;
+
+fn look_script() -> String {
+    format!(
+        r#"{PRELUDE}{KEY_FILES}if [ "$ALL" = 1 ]; then echo 'AZ-SCOPE=all'; else echo 'AZ-SCOPE=own'; fi
+printf '%s\n' "$CONF" | awk '$1 == "passwordauthentication" || $1 == "kbdinteractiveauthentication" {{ if ($2 == "yes") print "AZ-PASSWORDS=yes" }}'
+printf '%s\n' "$CONF" | awk '($1 == "authorizedkeyscommand" || $1 == "trustedusercakeys" || $1 == "authorizedprincipalscommand") && $2 != "none" {{ print "AZ-WAY=" $0 }}'
+$SUDO grep -rils '^[[:space:]]*match[[:space:]]' /etc/ssh/sshd_config /etc/ssh/sshd_config.d 2>/dev/null | sed 's/^/AZ-WAY=Match: /' || true
+T=$(printf '\t')
+keyfiles | while IFS="$T" read -r U F; do
+  echo "AZ-USER=$U"
+  $SUDO cat "$F" | sed 's/^/AZ-LINE=/'
+  echo
+done
+echo 'AZ-END=1'
+"#
+    )
+}
+
+/// Ends the ssh sessions that were opened with one of the keys whose fingerprints are in
+/// `$TMP/prints`. Never the session this script runs in.
+const END_SESSIONS: &str = r#"
+mine() { P=$$; while [ "${P:-0}" -gt 1 ]; do echo "$P"; P=$(ps -o ppid= -p "$P" | tr -d ' '); done; }
+mine > "$TMP/mine"
+logs() {
+  { $SUDO journalctl -b --no-pager -o short-unix _COMM=sshd + _COMM=sshd-session 2>/dev/null || true
+    for L in /var/log/auth.log /var/log/secure; do $SUDO cat "$L" 2>/dev/null || true; done; } | grep ' Accepted ' || true
+}
+# the key of each session, or how else it signed in: a password names no key, and is known all the same
+logs | sed -n -e 's/.*sshd[a-z-]*\[\([0-9]*\)\]: Accepted publickey .* \(SHA256:[A-Za-z0-9+\/]*\).*/\1 \2/p' -e 't' -e 's/.*sshd[a-z-]*\[\([0-9]*\)\]: Accepted \([a-z-]*\)[ \/].*/\1 by-\2/p' > "$TMP/opened"
+sessions() { ps -eo pid=,ppid=,args= | awk '$3 ~ /^sshd(-session)?:$/ && $0 !~ /\[(listener|accepted|net|preauth)\]/ && $0 !~ /listener/ { split($4, who, "@"); print $1, $2, who[1] }'; }
+# the log is good when it names the session of this script
+TRUST=0
+while read -r P; do if grep -q "^$P " "$TMP/opened"; then TRUST=1; fi; done < "$TMP/mine"
+LEFT=0
+UNKNOWN=0
+for ROUND in TERM TERM KILL last; do
+  sessions | awk -v all="$ALL" -v trust="$TRUST" -v me="$(id -un)" '
+    FILENAME == ARGV[1] { mine[$1] = 1; next }
+    FILENAME == ARGV[2] { bad[$1] = 1; next }
+    FILENAME == ARGV[3] { key[$1] = $2; next }
+    {
+      if ($1 in mine) next
+      k = ($1 in key) ? key[$1] : (($2 in key) ? key[$2] : "")
+      if (k in bad || (k == "" && all == 1 && trust == 1)) print "end", $1
+      else if (k == "" && (all == 1 || $3 == me)) print "unknown", $1
+    }
+  ' "$TMP/mine" "$TMP/prints" "$TMP/opened" - > "$TMP/found"
+  UNKNOWN=$(grep -c '^unknown' "$TMP/found" || true)
+  LEFT=$(grep -c '^end' "$TMP/found" || true)
+  if [ "$LEFT" = 0 ] || [ "$ROUND" = last ]; then break; fi
+  while read -r WHAT P; do if [ "$WHAT" = end ]; then $SUDO kill -"$ROUND" "$P" 2>/dev/null || true; fi; done < "$TMP/found"
+  sleep 1
+done
+echo "AZ-SESSIONS=$LEFT"
+echo "AZ-UNKNOWN=$UNKNOWN"
+"#;
+
+/// The script that takes the lines with these keys out of every file, then ends their sessions.
+fn take_script(blobs: &[String], prints: &[String], keep: &str) -> String {
+    format!(
+        r#"{PRELUDE}{KEY_FILES}umask 077
+TMP=$(mktemp -d)
+trap 'rm -rf "${{TMP:?}}"' EXIT
+cat > "$TMP/keys" <<'AZKEYS'
+{keys}
+AZKEYS
+cat > "$TMP/prints" <<'AZPRINTS'
+{prints}
+AZPRINTS
+KEEP='{keep}'
+holds() {{ $SUDO awk -v k="$KEEP" '{{ for (i = 1; i <= NF; i++) if ($i == k) found = 1 }} END {{ exit !found }}' "$1"; }}
+keyfiles > "$TMP/files"
+T=$(printf '\t')
+FOUND=0
+while IFS="$T" read -r U F; do if holds "$F"; then FOUND=1; fi; done < "$TMP/files"
+if [ "$FOUND" = 0 ]; then echo 'AZ-KEY=keep-missing'; exit 3; fi
+while IFS="$T" read -r U F; do
+  F=$($SUDO readlink -f "$F")
+  $SUDO cat "$F" > "$TMP/old"
+  awk 'FILENAME == ARGV[1] {{ gone[$1] = 1; next }} {{ for (i = 1; i <= NF; i++) if ($i in gone) next; print }}' "$TMP/keys" "$TMP/old" > "$TMP/new"
+  if cmp -s "$TMP/old" "$TMP/new"; then continue; fi
+  if holds "$TMP/old" && ! holds "$TMP/new"; then echo 'AZ-KEY=keep-missing'; exit 3; fi
+  N="$F.azlin-$$"
+  $SUDO rm -f "${{N:?}}"
+  $SUDO cp -p "$F" "$N"
+  $SUDO sh -c 'cat > "$1"' sh "$N" < "$TMP/new"
+  $SUDO mv -f "$N" "$F"
+  if command -v restorecon >/dev/null 2>&1; then $SUDO restorecon "$F" 2>/dev/null || true; fi
+done < "$TMP/files"
+echo 'AZ-KEY=removed'
+{END_SESSIONS}"#,
+        keys = blobs.join("\n"),
+        prints = prints.join("\n"),
+    )
+}
+
+/// The type and the key of a line of `authorized_keys`, past its options. Options may hold quoted
+/// text with blanks in it, also text that looks like a key. `None`: the line cannot be read.
+fn key_of_line(line: &str) -> Option<(String, Vec<u8>, String)> {
+    let is_type = |word: &str| ["ssh-", "ecdsa-", "sk-", "webauthn-"].iter().any(|p| word.starts_with(p));
+    let mut rest = line.trim();
+    if !is_type(rest.split_whitespace().next()?) {
+        let mut quoted = false;
+        let mut before = ' ';
+        let end = rest.char_indices().find_map(|(at, c)| {
+            if c == '"' && before != '\\' {
+                quoted = !quoted;
+            }
+            before = c;
+            (c.is_whitespace() && !quoted).then_some(at)
+        })?;
+        rest = rest[end..].trim_start();
+    }
+    let mut words = rest.split_whitespace();
+    let kind = words.next().filter(|k| is_type(k))?;
+    let blob = words.next()?;
+    let bytes = STANDARD.decode(blob).ok()?;
+    Some((blob.to_string(), bytes, format!("{kind} {}", words.collect::<Vec<_>>().join(" "))))
+}
+
+/// One key of the server.
+struct Line {
+    /// The key as the file holds it. `None`: a line that cannot be read.
+    blob: Option<String>,
+    print: String,
+    label: String,
+}
+
+struct Read {
+    lines: Vec<Line>,
+    passwords: bool,
+    /// Only the login of the workspace could be read.
+    partial: bool,
+    ways: Vec<String>,
+    cut: bool,
+}
+
+/// The access over ssh of one server.
+pub struct ShellAccess<'a> {
+    pub ssh: &'a dyn SshTransport,
+    pub target: &'a Target,
+    /// The public key this computer signs in with (its line). It stays.
+    pub keep: &'a str,
+    pub limits: &'a Limits,
+}
+
+fn no_answer(detail: &str) -> Off {
+    Off::unreachable(Words::new("azworkspace-access-shell-answer").arg("detail", detail))
+}
+
+impl ShellAccess<'_> {
+    fn run(&self, script: &str) -> Result<crate::ssh::Output, Off> {
+        self.ssh.run(self.target, script, Duration::from_secs(120u64.min(self.limits.command_seconds.max(1)))).map_err(Off::unreachable)
+    }
+
+    fn read(&self) -> Result<Read, Off> {
+        let output = self.run(&look_script())?;
+        // without the end mark the list may be half
+        if output.code != 0 || output.truncated || !output.stdout.lines().any(|l| l == "AZ-END=1") {
+            return Err(no_answer(&last_line(&output.stderr, &[])));
+        }
+        let mut read = Read { lines: Vec::new(), passwords: false, partial: false, ways: Vec::new(), cut: false };
+        let mut user = "";
+        for line in output.stdout.lines() {
+            if let Some(name) = line.strip_prefix("AZ-USER=") {
+                user = name;
+            } else if line == "AZ-SCOPE=own" {
+                read.partial = true;
+            } else if line == "AZ-PASSWORDS=yes" {
+                read.passwords = true;
+            } else if let Some(way) = line.strip_prefix("AZ-WAY=") {
+                if read.ways.len() < MAX_OUTSIDE {
+                    read.ways.push(outside_name(way));
+                }
+            } else if let Some(text) = line.strip_prefix("AZ-LINE=") {
+                if text.trim().is_empty() || text.trim_start().starts_with('#') {
+                    continue;
+                }
+                if read.lines.len() >= MAX_REFS {
+                    read.cut = true;
+                    break;
+                }
+                let entry = match key_of_line(text) {
+                    Some((blob, bytes, label)) => Line { blob: Some(blob), print: fingerprint(&bytes), label: format!("{user}: {label}") },
+                    // named by its hash: it can be seen and asked about, and only a person takes it out
+                    None => Line { blob: None, print: format!("line-{}", fingerprint(text.trim().as_bytes())), label: format!("{user}: {}", text.trim()) },
+                };
+                read.lines.push(entry);
+            }
+        }
+        Ok(read)
+    }
+
+    fn keep_print(&self) -> Result<String, Off> {
+        crate::ssh_keys::fingerprint_of_line(self.keep).map_err(Off::refused)
+    }
+
+    /// The keys that may sign in, without the one of this computer.
+    ///
+    /// # Errors
+    ///
+    /// The server cannot be reached or does not list its files.
+    pub fn look(&self) -> Result<Seen, Off> {
+        let keep = self.keep_print()?;
+        let read = self.read()?;
+        let mut entries: Vec<Entry> = Vec::new();
+        for line in read.lines.iter().filter(|l| l.print != keep) {
+            // one key for two users of the server is one thing with two names
+            match entries.iter_mut().find(|e| e.item.id == line.print) {
+                Some(known) => known.item = Ref::new(RefKind::SshKey, line.print.as_str(), format!("{}, {}", known.item.label, line.label)),
+                None => entries.push(Entry { item: Ref::new(RefKind::SshKey, line.print.as_str(), line.label.as_str()), person: None, made_at: None }),
+            }
+        }
+        Ok(Seen { entries, cut: read.cut, passwords: read.passwords, partial: read.partial, outside: read.ways, ..Seen::default() })
+    }
+
+    /// Takes the keys away, ends their sessions, and looks again.
+    ///
+    /// # Errors
+    ///
+    /// The server cannot be reached, its files do not hold the key of this computer
+    /// (`azworkspace-access-shell-keep`), or one of the keys is the one of this computer.
+    pub fn take(&self, items: &[Ref]) -> Result<Taken, Off> {
+        let keep = self.keep_print()?;
+        if items.iter().any(|i| i.id == keep) {
+            return Err(Off::refused(Words::new("azworkspace-access-shell-own")));
+        }
+        let mut taken = Taken::default();
+        // also with nothing to take: that nothing is there is only true of a server that answered
+        let before = self.read()?;
+        if items.is_empty() {
+            return Ok(taken);
+        }
+        let blobs: Vec<String> = before.lines.iter().filter(|l| items.iter().any(|i| i.id == l.print)).filter_map(|l| l.blob.clone()).collect();
+        let keep_blob = STANDARD.encode(crate::ssh_keys::blob_of_line(self.keep).map_err(Off::refused)?);
+        // also when the line is gone already: its sessions may still be open
+        let prints: Vec<String> = items.iter().map(|i| i.id.clone()).filter(|p| p.starts_with("SHA256:") && p.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b':' | b'+' | b'/'))).collect();
+        let output = self.run(&take_script(&blobs, &prints, &keep_blob))?;
+        if output.stdout.lines().any(|l| l == "AZ-KEY=keep-missing") {
+            return Err(Off::refused(Words::new("azworkspace-access-shell-keep")));
+        }
+        if output.code != 0 {
+            return Err(no_answer(&last_line(&output.stderr, &[])));
+        }
+        let count = |name: &str| output.stdout.lines().find_map(|l| l.strip_prefix(name)).and_then(|n| n.trim().parse::<u64>().ok());
+        let (sessions, unknown) = (count("AZ-SESSIONS="), count("AZ-UNKNOWN="));
+        if unknown != Some(0) {
+            taken.open = Some(Words::new("azworkspace-access-open-sessions").arg("count", unknown.unwrap_or(1)));
+        }
+        let after = self.read()?;
+        for item in items {
+            let there = after.lines.iter().any(|l| l.print == item.id);
+            (if there || after.cut || sessions != Some(0) { &mut taken.left } else { &mut taken.gone }).push(item.clone());
+        }
+        Ok(taken)
+    }
+}
+
+#[cfg(test)]
+#[path = "shell_test.rs"]
+mod shell_test;

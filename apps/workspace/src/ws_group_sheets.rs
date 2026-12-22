@@ -43,6 +43,12 @@ pub(crate) fn name(sheet: &GroupSheet) -> &'static str {
         GroupSheet::Offboard { .. } => "offboard",
         GroupSheet::Delete { .. } => "group-delete",
         GroupSheet::Import => "groups-import",
+        GroupSheet::Access { .. } => "access",
+        GroupSheet::Change => "access-change",
+        GroupSheet::Owner { .. } => "access-owner",
+        GroupSheet::Lost { .. } => "access-lost",
+        GroupSheet::Places { .. } => "access-places",
+        GroupSheet::Log => "access-log",
     }
 }
 
@@ -58,9 +64,15 @@ pub(crate) fn sheet(ws: &Ws, app: &RefAny, sheet: &GroupSheet) -> (&'static str,
         ),
         GroupSheet::Move { group } => ("azworkspace-groups-sheet-move", move_to(ws, app, group)),
         GroupSheet::Rules { group, edit } => ("azworkspace-groups-sheet-rules", rules(ws, app, group, *edit)),
-        GroupSheet::Offboard { address } => ("azworkspace-groups-sheet-offboard", offboard(ws, app, address)),
+        GroupSheet::Offboard { address } => ("azworkspace-groups-sheet-offboard", crate::ws_access_ui::offboard(ws, app, address)),
         GroupSheet::Delete { group } => ("azworkspace-groups-sheet-delete", delete(ws, app, group)),
         GroupSheet::Import => ("azworkspace-groups-sheet-import", import(ws, app)),
+        GroupSheet::Access { job } => ("azworkspace-access-sheet", crate::ws_access_ui::job(ws, app, job)),
+        GroupSheet::Change => ("azworkspace-access-sheet-change", crate::ws_access_ui::change(ws, app)),
+        GroupSheet::Owner { place, item } => ("azworkspace-access-sheet-owner", crate::ws_access_ui::owner(ws, app, place, item)),
+        GroupSheet::Lost { address, device } => ("azworkspace-access-sheet-lost", crate::ws_access_ui::lost(ws, app, address, device)),
+        GroupSheet::Places { group } => ("azworkspace-access-sheet-places", crate::ws_access_ui::places_of_group(ws, app, group)),
+        GroupSheet::Log => ("azworkspace-access-sheet-log", crate::ws_access_ui::log(ws, app)),
     };
     (title, pieces::column("gap: 10px; padding: 4px 4px 12px 4px; min-width: 0px;", rows))
 }
@@ -376,54 +388,6 @@ fn rules(ws: &Ws, app: &RefAny, group_id: &str, edit: bool) -> Vec<Dom> {
 }
 
 // ---- remove a person ----
-
-/// The line under a step of the removal: which groups, who takes over.
-fn step_detail(ws: &Ws, key: &str, plan: &azworkspace_core::groups_ops::OffboardPlan) -> Vec<String> {
-    let names = |ids: &[String]| ids.iter().map(|id| name_of(ws, id)).collect::<Vec<_>>().join(", ");
-    match key {
-        "azworkspace-groups-offboard-leave" => vec![names(&plan.left)],
-        "azworkspace-groups-offboard-rekey" => vec![names(&plan.rekey)],
-        "azworkspace-groups-offboard-handover" => plan
-            .handed_over
-            .iter()
-            .map(|(group, to)| match to {
-                Some(person) => t_args("azworkspace-groups-handover-to", &[("group", Arg::from(name_of(ws, group))), ("person", Arg::from(person_name(ws, person)))]),
-                None => t_args("azworkspace-groups-handover-admins", &[("group", Arg::from(name_of(ws, group)))]),
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn offboard(ws: &Ws, app: &RefAny, address: &str) -> Vec<Dom> {
-    let mut rows = vec![heading(&t_args("azworkspace-groups-offboard-title", &[("name", Arg::from(person_name(ws, address)))]))];
-    rows.extend(said(ws));
-    let plan = match ws.workspace.offboard_plan(address, ws.today()) {
-        Ok(plan) => plan,
-        Err(words) => {
-            rows.push(plain(&ws_look::say(&words)));
-            rows.push(controls(vec![button(app, "azworkspace-close", "workspace-sheet-close", Act::CloseSheet)]));
-            return rows;
-        }
-    };
-    for (i, step) in plan.steps.iter().enumerate() {
-        let mut lines = vec![pieces::block("font-size: 14px;", pieces::text(ws_look::say(step)))];
-        for detail in step_detail(ws, &step.key, &plan).into_iter().filter(|d| !d.is_empty()) {
-            lines.push(muted(&detail));
-        }
-        let number = pieces::block(
-            "width: 24px; height: 24px; min-width: 24px; border-radius: 12px; border: 1px solid #3a5aaa; text-align: center; font-size: 12px; line-height: 22px;",
-            pieces::text((i + 1).to_string()),
-        );
-        rows.push(pieces::flex_row("gap: 10px; align-items: flex-start;", vec![number, pieces::column("gap: 2px; flex-grow: 1; min-width: 0px;", lines)]).with_id(format!("workspace-offboard-step-{i}").as_str()));
-    }
-    rows.push(
-        pieces::block("font-size: 13px; font-weight: bold; padding: 8px 12px; border-radius: 6px; background: rgba(208, 58, 58, 0.18); color: #a02020;", pieces::text(t("azworkspace-groups-offboard-warning"))).with_id("workspace-offboard-warning"),
-    );
-    let back = button(app, "azworkspace-groups-cancel", "workspace-sheet-cancel", Act::CloseSheet);
-    rows.push(controls(vec![back, danger(app, "azworkspace-groups-offboard-go", "workspace-offboard-go", act(PeopleAct::Offboard(address.to_string())))]));
-    rows
-}
 
 /// The question before an empty group is deleted for good: what it is, that it cannot be undone,
 /// and archiving as the way to keep it. A phone's "Cancel" goes back to the group.

@@ -140,6 +140,8 @@ pub(crate) enum Act {
     Ssh(crate::ws_sshkeys::SshAct),
     /// A button of the people sections.
     People(crate::ws_groups::PeopleAct),
+    /// A button about who still gets in where.
+    Access(crate::ws_access::AccessAct),
     /// A button of the Runners section.
     Runners(crate::ws_runners::RunnersAct),
     /// A button of the Pages section.
@@ -597,6 +599,7 @@ fn fix(ws: &mut Ws, id: &str, out: &mut Vec<Effect>) {
         }
         crate::ws_lines::Place::Runners => ws.open_section(Section::Runners),
         crate::ws_lines::Place::Fleet => crate::ws_host_fleet::open(ws),
+        crate::ws_lines::Place::People => ws.open_section(Section::People),
     }
 }
 
@@ -694,6 +697,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: Act) -> Vec<Effect> {
         Act::Networks(act) => crate::ws_host_networks::reduce(ws, act, &mut out),
         Act::Databases(act) => crate::ws_host_databases::reduce(ws, act, &mut out),
         Act::Site(act) => crate::ws_host_site::reduce(ws, act, &mut out),
+        Act::Access(act) => crate::ws_access::reduce(ws, act, &mut out),
         Act::Deploy(act) => crate::ws_host_deploy::reduce(ws, act, &mut out),
         Act::Mesh(act) => crate::ws_host_mesh::reduce(ws, act, &mut out),
         Act::File(act) => crate::ws_host_openfile::reduce(ws, act, &mut out),
@@ -1373,6 +1377,10 @@ pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCa
     }
     if let Some(act) = connect {
         let _updated = run_timed(app, &mut info.callback_info, Act::PageConnect(act));
+        return TimerCallbackReturn::continue_and_refresh_dom();
+    }
+    if app.downcast_ref::<Manager>().is_some_and(|m| crate::ws_access::due(&m.ws, now())) {
+        let _updated = run_timed(app, &mut info.callback_info, Act::Access(crate::ws_access::AccessAct::Tick));
         return TimerCallbackReturn::continue_and_refresh_dom();
     }
     if redraw {

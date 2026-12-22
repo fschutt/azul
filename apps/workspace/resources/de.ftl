@@ -396,20 +396,6 @@ azworkspace-groups-not-member = Diese Person ist nicht in der Gruppe.
 azworkspace-groups-policy-loosens = Eine Gruppe kann eine Regel strenger machen, nie lockerer.
 azworkspace-groups-policy-held = Die Regeln von { $name } sind lockerer, als diese Gruppe erlaubt. Es gelten die strengeren.
 azworkspace-groups-policy-range = Der Wert für { $rule } liegt zwischen { $min } und { $max }.
-azworkspace-groups-offboard-stop = Die Anmeldungen der Person beenden.
-azworkspace-groups-offboard-leave = { $count ->
-    [one] Die Person aus einer Gruppe nehmen.
-   *[other] Die Person aus { $count } Gruppen nehmen.
-}
-azworkspace-groups-offboard-handover = { $count ->
-    [one] Eine Gruppe, der sie allein vorsteht, an eine andere Inhaberin oder einen anderen Inhaber geben.
-   *[other] { $count } Gruppen, denen sie allein vorsteht, an andere Inhaber geben.
-}
-azworkspace-groups-offboard-rekey = { $count ->
-    [one] Den Schlüssel einer Gruppe wechseln.
-   *[other] Die Schlüssel von { $count } Gruppen wechseln.
-}
-azworkspace-groups-offboard-keep = Dateien und Mails der Person bleiben, wo sie sind.
 azworkspace-groups-heal-everyone = Die Gruppe Alle war doppelt da. Eine ist geblieben.
 azworkspace-groups-heal-duplicate = Zwei Gruppen hatten dieselbe Kennung. Eine wurde entfernt.
 azworkspace-groups-heal-cap = { $count } Gruppen über der Grenze von { $max } wurden entfernt.
@@ -1800,10 +1786,8 @@ azworkspace-groups-place-project = ein Projekt enthält keine Gruppe
 azworkspace-groups-move-go = Verschieben
 azworkspace-groups-pick-place = Zuerst den Ort wählen.
 azworkspace-groups-offboard-title = { $name } entfernen
-azworkspace-groups-offboard-warning = Das lässt sich nicht rückgängig machen. Die Person kann wieder eingeladen werden.
 azworkspace-groups-offboard-go = Person entfernen
 azworkspace-groups-handover-to = { $group }: { $person } übernimmt.
-azworkspace-groups-handover-admins = { $group }: Darüber ist kein Inhaber, daher übernehmen die Admins des Arbeitsbereichs.
 
 ## The runners (the settings of the company's runner machines)
 azworkspace-limit-runners = Ein Arbeitsbereich hält höchstens { $max } Runner.
@@ -4171,3 +4155,173 @@ azworkspace-connect-stop-failed = Erneuerung von { $host } nicht beendet: { $why
 azworkspace-ask-renewal-title = Erneuerung beenden?
 azworkspace-ask-renewal = Die Server löschen, was das Zertifikat von { $host } erneuert, auch ein Cloudflare-Token. Das Zertifikat gilt, bis es endet.
 azworkspace-ask-renewal-go = Erneuerung beenden
+
+# ---- Zugang: was endet, wenn eine Person geht ----
+azworkspace-access-place-mail = Postfach
+azworkspace-access-place-mail-admin = Mailverwaltung
+azworkspace-access-place-site = Anmeldung an der Website
+azworkspace-access-place-previews = Vorschau-Links
+azworkspace-access-place-shell = Server-Anmeldung
+azworkspace-access-place-mesh = Runner
+azworkspace-access-place-drive = Laufwerk
+azworkspace-access-cause-removed = Person entfernt
+azworkspace-access-cause-changed = Gruppen oder Regeln geändert
+azworkspace-access-cause-device = Gerät verloren: { $device }
+azworkspace-access-cause-back = Zugang war wieder da
+azworkspace-access-hand-unassigned = { $count ->
+    [one] 1 Eintrag gehört niemandem. Ordnen Sie ihn zu.
+   *[other] { $count } Einträge gehören niemandem. Ordnen Sie sie zu.
+}
+azworkspace-access-hand-signing = Signaturschlüssel der Seiten: neu erstellen, falls die Person eine Kopie hatte
+azworkspace-access-hand-bucket = Zugangsschlüssel des Speichers { $name }: Alle nutzen denselben. Erstellen Sie dort einen neuen.
+azworkspace-access-hand-provider = Anmeldung und Token bei { $name }: dort ändern
+azworkspace-access-hand-database = Passwort der Datenbank { $name }: ändern
+azworkspace-access-hand-server-password = Dieser Server nimmt Passwörter an. Ändern Sie sie oder erlauben Sie nur Schlüssel.
+azworkspace-access-hand-site = { $host }: Besucher melden sich über { $mode } an, nicht über eine Liste. Sperren Sie die Person dort.
+azworkspace-access-hand-rooms = Links zu Besprechungs- und Chaträumen: neue Räume anlegen
+azworkspace-access-hand-links = Links zu Dateien enden von selbst
+azworkspace-access-hand-drive-key = Neuer Schlüssel für das Laufwerk { $name }: Jedes andere Gerät braucht eine neue Einladung
+azworkspace-access-open-missed = Nicht übernommen von { $names }. Dort ist der Zugang noch offen.
+azworkspace-access-open-left = { $count ->
+    [one] 1 Eintrag ist noch da: { $names }
+   *[other] { $count } Einträge sind noch da: { $names }
+}
+azworkspace-access-last-admin = Das ist der letzte Admin. Ernennen Sie zuerst einen anderen.
+azworkspace-access-not-yourself = Sie können sich nicht selbst entfernen. Das macht ein anderer Admin.
+azworkspace-access-successor-needed = Wählen Sie, wer übernimmt.
+azworkspace-access-successor-wrong = Diese Person kann nicht übernehmen.
+azworkspace-access-device-empty = Auf { $device } ist nichts bekannt.
+azworkspace-access-not-by-hand = Das wird am System geprüft. Versuchen Sie es dort erneut.
+azworkspace-access-server-gone = Der Server ist nicht mehr im Workspace. Der Zugang dort wurde nicht entzogen.
+azworkspace-access-address-kept = Das Postfach { $address } wird für { $name } aufbewahrt. Geben Sie es zuerst frei.
+azworkspace-access-address-leaving = Der Zugang von { $address } wird noch entzogen.
+azworkspace-access-limit-jobs = Zu viele offene Punkte: höchstens { $max }. Schließen Sie zuerst einige ab.
+azworkspace-access-limit-holdings = Zu viele Einträge: höchstens { $max }.
+azworkspace-access-mail-answer = Der Mailserver hat nicht wie erwartet geantwortet ({ $detail }).
+azworkspace-access-mail-admin = Der Mailserver hat sein altes Verwaltungspasswort behalten ({ $detail }).
+azworkspace-access-shell-answer = Der Server hat seine Schlüssel nicht aufgelistet ({ $detail }).
+azworkspace-access-shell-keep = Der Schlüssel dieses Computers ist nicht auf dem Server. Es wurde nichts geändert.
+azworkspace-access-shell-own = Das ist der Schlüssel dieses Computers. Er bleibt.
+azworkspace-access-log-failed = Das Zugangsprotokoll lässt sich nicht schreiben: { $path }
+azworkspace-access-log-big = Das Zugangsprotokoll ist zu groß: { $path }
+
+# ---- Zugang: die Ansichten ----
+azworkspace-busy-access = Zugang wird geprüft
+azworkspace-access-check = Zugang prüfen
+azworkspace-access-sheet = Zugang
+azworkspace-access-sheet-change = Das entzieht Zugang
+azworkspace-access-sheet-owner = Wem gehört das?
+azworkspace-access-sheet-lost = Verlorenes Gerät
+azworkspace-access-sheet-places = Nur für diese Gruppe
+azworkspace-access-plan-goes = Endet jetzt
+azworkspace-access-plan-foreign = Für andere erstellt, vielleicht von dieser Person
+azworkspace-access-plan-hand = Von Hand zu tun
+azworkspace-access-plan-later = Es wird wiederholt, bis es erledigt ist.
+azworkspace-access-foreign-goes = Entfernen
+azworkspace-access-foreign-stays = Behalten
+azworkspace-access-item-admin = Verwaltungspasswort und Tokens. Apps, die ohne Passwort angemeldet sind, melden sich neu an.
+azworkspace-access-item-previews = Alle Vorschau-Links
+azworkspace-access-item-app-password = App-Passwort
+azworkspace-access-item-api-key = API-Schlüssel
+azworkspace-access-item-mail-app = App mit Mail-Anmeldung
+azworkspace-access-successor = Wer übernimmt?
+azworkspace-access-cannot = Schon kopierte Dateien und Programme, die auf einem Server laufen, bleiben der Person.
+azworkspace-access-looking = { $count ->
+    [one] 1 Ort wird geprüft
+   *[other] { $count } Orte werden geprüft
+}
+azworkspace-access-wait = Es werden noch Orte geprüft.
+azworkspace-access-hours = { $count ->
+    [one] Anmeldung gilt höchstens 1 Stunde
+   *[other] Anmeldung gilt höchstens { $count } Stunden
+}
+azworkspace-access-links-until = Links zu Dateien enden von selbst bis { $day }
+azworkspace-access-go-on = Ausführen
+azworkspace-access-open-title = Zugang noch offen
+azworkspace-access-line = { $count ->
+    [one] 1 Punkt noch offen
+   *[other] { $count } Punkte noch offen
+}
+azworkspace-access-all-done = Nichts mehr offen
+azworkspace-access-show = Anzeigen
+azworkspace-access-again = Erneut versuchen
+azworkspace-access-confirm = Erledigt
+azworkspace-access-state-done = Beendet
+azworkspace-access-state-said = Als erledigt markiert
+azworkspace-access-state-running = Läuft
+azworkspace-access-state-waiting = Wartet
+azworkspace-access-state-hand = Von Hand
+azworkspace-access-state-ends = Endet von selbst
+azworkspace-access-state-open = Noch offen
+azworkspace-access-kept-title = Aufbewahrte Postfächer
+azworkspace-access-kept-for = Für { $name }
+azworkspace-access-new-password = Neues Passwort
+azworkspace-access-release = Freigeben
+azworkspace-access-mailbox-open = Das Postfach ist noch nicht gesperrt.
+azworkspace-access-nobody-title = Gehört niemandem
+azworkspace-access-assign = Zuordnen
+azworkspace-access-owner = Person
+azworkspace-access-device = Gerät
+azworkspace-access-device-laptop = Laptop
+azworkspace-access-device-desktop = Desktop
+azworkspace-access-device-phone = Telefon
+azworkspace-access-device-tablet = Tablet
+azworkspace-access-save = Speichern
+azworkspace-access-holds = Hat
+azworkspace-access-change = Ändern
+azworkspace-access-lost = { $device } verloren
+azworkspace-access-lost-go = Zugang dieses Geräts beenden
+azworkspace-access-lost-rest = Die anderen Geräte behalten ihren Zugang.
+azworkspace-access-places = Orte
+azworkspace-access-places-all = Alle
+azworkspace-access-places-group = Diese Gruppe
+azworkspace-access-places-none = Noch keine Website, kein Server und kein Laufwerk.
+azworkspace-access-server-unknown = Dieser Server hat keinen bestätigten Schlüssel.
+azworkspace-access-site-answer = Die Website hat nicht wie erwartet geantwortet ({ $detail }).
+azworkspace-access-drive-answer = Das Laufwerk hat nicht wie erwartet geantwortet ({ $detail }).
+azworkspace-access-drive-own = Das ist das Gerät, das Sie gerade nutzen. Es bleibt.
+azworkspace-access-drive-unknown = Dieser Computer hat das Laufwerk nicht.
+azworkspace-access-hand-devices = Hat { $count } Geräte, erlaubt sind { $max }: Zugang der übrigen beenden
+azworkspace-access-hand-company-login = { $host }: dort die Firmenanmeldung einrichten
+azworkspace-access-sheet-log = Zugangsprotokoll
+azworkspace-access-log-started = Begonnen
+azworkspace-access-log-ran-out = Von selbst beendet
+azworkspace-access-log-assigned = Zugeordnet
+azworkspace-access-log-handed-over = Neues Passwort für die Nachfolge
+azworkspace-access-log-released = Postfach freigegeben
+azworkspace-access-log-spared = Bewusst behalten
+azworkspace-access-log-by = Von { $name }
+azworkspace-access-log-whole = { $count ->
+    [one] 1 Eintrag, unverändert
+   *[other] { $count } Einträge, unverändert
+}
+azworkspace-access-log-broken = Zeile { $line } wurde geändert oder fehlt
+azworkspace-access-rule-nowhere = Wird noch nirgends geprüft
+azworkspace-access-hand-forwarding = Weiterleitungen, Verteiler und Hooks prüfen, die diese Person eingerichtet haben kann
+azworkspace-access-item-mail-grant = Angemeldete App oder Gerät
+azworkspace-access-foreign-effect = Wen es betrifft, der meldet sich dort neu an.
+azworkspace-access-foreign-all-go = Alle entfernen
+azworkspace-access-foreign-all-stay = Alle behalten
+azworkspace-access-hand-ways = Prüfen Sie die anderen Anmeldewege auf diesem Server
+azworkspace-access-open-sessions = { $count ->
+    [one] 1 offene Verbindung lässt sich nicht zuordnen. Sie wird erneut geprüft, bis sie beendet ist.
+   *[other] { $count } offene Verbindungen lassen sich nicht zuordnen. Sie werden erneut geprüft, bis sie beendet sind.
+}
+azworkspace-access-hand-foreign = { $count ->
+    [one] 1 Schlüssel an einem anderen Postfach kann von dieser Person stammen:
+   *[other] { $count } Schlüssel an anderen Postfächern können von dieser Person stammen:
+}
+azworkspace-access-hand-partial = Nur eine Anmeldung dieses Servers war lesbar. Prüfen Sie die anderen.
+azworkspace-access-hand-device-mail = Mail von { $address }: Setzen Sie unter Mail ein neues Passwort. Es beendet jede Anmeldung, auch auf diesem Gerät.
+azworkspace-access-foreign-decide = Wählen Sie, was entfernt wird und was bleibt.
+azworkspace-access-not-asked = Noch nicht gefragt
+azworkspace-access-release-ask = Die nächste Person mit dieser Adresse bekommt diese Mails.
+azworkspace-access-lost-any = Ein Gerät ist verloren
+azworkspace-access-hand-back = { $count ->
+    [one] 1 entfernter Eintrag ist wieder da:
+   *[other] { $count } entfernte Einträge sind wieder da:
+}
+azworkspace-access-allow = Wieder erlauben
+azworkspace-access-regained = Die Person ist wieder in der Gruppe.
+azworkspace-access-strangers-title = Nicht in der Gruppe
+azworkspace-access-strangers-group = nur für { $group }

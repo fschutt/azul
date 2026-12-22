@@ -425,11 +425,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-offboard-step-0"
+        "selector": "#workspace-access-plan-0"
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-offboard-step-4"
+        "selector": "#workspace-access-successors"
       },
       {
         "op": "assert_exists",
@@ -441,7 +441,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Remove Dora Example"
+        "text": "Remove Ben Example"
       },
       {
         "op": "assert_response",
@@ -449,7 +449,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "This cannot be undone. The person can be invited again."
+        "text": "Files already copied, and programs left on a server, stay with the person."
       },
       {
         "op": "assert_response",
@@ -465,7 +465,7 @@
       },
       {
         "op": "print",
-        "text": "SHOT Remove Dora: every step listed before anything is done, the warning, and a red button"
+        "text": "SHOT Remove Ben: who takes over, what ends where, what a person has to do, and a red button"
       },
       {
         "op": "take_screenshot"

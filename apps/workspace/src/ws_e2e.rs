@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 318] = [
+pub(crate) static SCENES: [&str; 323] = [
     "overview",
     "servers",
     "server-detail",
@@ -155,6 +155,11 @@ pub(crate) static SCENES: [&str; 318] = [
     "groups-guests-limited",
     "groups-file",
     "sheet-groups-import",
+    "access-open",
+    "sheet-access",
+    "sheet-access-owner",
+    "sheet-access-lost",
+    "sheet-access-change",
     "runners",
     "runners-empty",
     "runners-limited",
@@ -437,6 +442,7 @@ pub(crate) fn reset(ws: &mut Ws, workspace: Workspace) {
     ws.versions_at = 0;
     ws.sync = crate::ws_sync::SyncState::default();
     ws.mail_ui = crate::ws_mail_work::MailUi::default();
+    ws.access_ui = crate::ws_access::AccessUi::default();
     ws.busy = None;
     ws.running = 0;
     ws.notice = None;

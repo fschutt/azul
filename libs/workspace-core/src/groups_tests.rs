@@ -598,19 +598,6 @@ fn the_offboarding_plan_lists_the_groups_left_the_handover_and_the_keys_that_cha
     assert_eq!(sorted(plan.left.clone()), sorted(vec![t.sales.clone(), t.emea.clone()]));
     assert_eq!(plan.handed_over, [(t.sales.clone(), None)]);
     assert_eq!(sorted(plan.rekey.clone()), sorted(vec![t.sales.clone(), t.emea.clone(), EVERYONE_ID.to_string()]));
-    let keys: Vec<&str> = plan.steps.iter().map(|s| s.key.as_str()).collect();
-    assert_eq!(
-        keys,
-        [
-            "azworkspace-groups-offboard-stop",
-            "azworkspace-groups-offboard-leave",
-            "azworkspace-groups-offboard-handover",
-            "azworkspace-groups-offboard-rekey",
-            "azworkspace-groups-offboard-keep"
-        ]
-    );
-    assert_eq!(plan.steps[1].get("count"), Some("2"));
-    assert_eq!(plan.steps[3].get("count"), Some("3"));
 }
 
 #[test]

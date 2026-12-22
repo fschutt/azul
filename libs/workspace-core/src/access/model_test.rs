@@ -1,0 +1,48 @@
+use super::*;
+
+#[test]
+fn an_empty_book_is_left_out_of_the_file_and_an_old_file_reads() {
+    let ws = crate::groups_ops::sample_with_groups();
+    let json = serde_json::to_value(&ws).unwrap();
+    assert!(json.get("access").is_none(), "an empty book is not saved");
+    let back: crate::admin_model::Workspace = serde_json::from_value(json).unwrap();
+    assert!(back.access.is_empty());
+}
+
+#[test]
+fn the_order_of_the_work_is_administration_sessions_keys_memberships_new_keys_by_hand() {
+    let server = || "srv-1".to_string();
+    let site = Place::Site { host: "a.example".into(), network: "n".into() };
+    let order = [
+        Work::Take { place: Place::MailAdmin { server: server() }, items: vec![], whole: false }.phase(),
+        Work::Take { place: Place::Mail { server: server() }, items: vec![], whole: true }.phase(),
+        Work::Take { place: Place::Shell { server: server() }, items: vec![], whole: true }.phase(),
+        Work::Take { place: Place::Drive { id: "d".into() }, items: vec![], whole: true }.phase(),
+        Work::Hand(Hand::DriveKey { id: "d".into() }).phase(),
+        Work::Hand(Hand::Rooms).phase(),
+    ];
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
+    assert_eq!(site.phase(), Phase::Sessions);
+    assert_eq!(Place::Mesh.phase(), Phase::Memberships);
+}
+
+#[test]
+fn what_an_admin_assigned_wins_over_what_the_place_says() {
+    let place = Place::Shell { server: "srv-1".into() };
+    let item = Ref::new(RefKind::SshKey, "SHA256:abc", "anna laptop");
+    let entry = Entry { item: item.clone(), person: Some("ben@example.org".into()), made_at: None };
+    let mut book = Book::default();
+    assert_eq!(book.owner_of(&place, &entry).as_deref(), Some("ben@example.org"));
+    book.assign(&place, item, "anna@example.org", "Laptop", "ben@example.org", 1).unwrap();
+    assert_eq!(book.owner_of(&place, &entry).as_deref(), Some("anna@example.org"));
+    assert_eq!(book.devices_of("ANNA@example.org"), ["Laptop"]);
+    let other = Place::Shell { server: "srv-2".into() };
+    assert_eq!(book.owner_of(&other, &entry).as_deref(), Some("ben@example.org"), "a key is assigned per server");
+}
+
+#[test]
+fn a_label_from_another_machine_is_plain_and_short() {
+    let item = Ref::new(RefKind::SshKey, "x", format!("a\u{202e}b\n{}", "c".repeat(500)));
+    assert!(!item.label.contains('\n') && !item.label.contains('\u{202e}'));
+    assert!(item.label.chars().count() <= 80);
+}

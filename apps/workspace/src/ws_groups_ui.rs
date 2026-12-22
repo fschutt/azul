@@ -357,12 +357,16 @@ pub(crate) fn rules_table(ws: &Ws, group: &Group) -> Dom {
         } else if row.set_here {
             from.push(tag(&t("azworkspace-groups-stricter"), GREEN));
         }
+        let mut label = vec![pieces::text(ws_look::say(&row.field.label()))];
+        if !azworkspace_core::access::plan::RULES_AT_WORK.contains(&row.field) {
+            label.push(tag(&t("azworkspace-access-rule-nowhere"), GREY));
+        }
         let tint = if row.held_back || row.set_here { "background: rgba(217, 164, 0, 0.07);" } else { "" };
         rows.push(
             pieces::flex_row(
                 &format!("gap: 8px; align-items: center; padding: 5px 8px; border-radius: 4px; {tint}"),
                 vec![
-                    pieces::block("flex-grow: 1; min-width: 0px; font-size: 12px;", pieces::text(ws_look::say(&row.field.label()))),
+                    pieces::column("flex-grow: 1; min-width: 0px; font-size: 12px; align-items: flex-start; gap: 2px;", label),
                     pieces::block("width: 38%; min-width: 0px; font-size: 12px; font-weight: bold;", pieces::text(ws_look::say(&row.value))),
                     pieces::column("width: 26%; min-width: 0px; gap: 2px; align-items: flex-start;", from),
                 ],
@@ -423,6 +427,8 @@ pub(crate) fn detail(ws: &Ws, app: &RefAny, id: &str) -> Dom {
     children.push(pieces::flex_row("gap: 8px; align-items: center; flex-wrap: wrap;", title));
     if group.kind != GroupKind::Everyone {
         children.extend(buttons(ws, app, group));
+        let may = ws.allowed(None).contains(&azworkspace_core::groups::GroupAction::SetMemberRole);
+        children.push(controls(vec![gbutton(app, "azworkspace-access-places", "workspace-group-places", act(PeopleAct::Sheet(GroupSheet::Places { group: group.id.clone() })), may, "azworkspace-groups-not-allowed")]));
     }
     children.extend(end_row(ws, app, group));
     children.push(members(ws, app, group));

@@ -42,6 +42,18 @@ pub(crate) enum GroupSheet {
     Delete { group: String },
     /// What a groups file holds and who signed it, before it replaces the groups here.
     Import,
+    /// The steps that take one person's access away, and what is still open.
+    Access { job: String },
+    /// What a change of a group, a role or a rule takes away, before it is made.
+    Change,
+    /// Whose a key, a machine or a device of a drive is.
+    Owner { place: azworkspace_core::access::Place, item: azworkspace_core::access::Ref },
+    /// The question before a lost device is closed.
+    Lost { address: String, device: String },
+    /// Which places are for this group only.
+    Places { group: String },
+    /// Who took what away from whom, and when.
+    Log,
 }
 
 /// One value of one rule, as a button of the rules sheet offers it.
@@ -97,6 +109,23 @@ pub(crate) enum PeopleAct {
     DeleteGroup(String),
     /// Whether a guest counts for the groups above the project it was put into.
     GuestsUp(bool),
+    /// Whether a place is for this group only.
+    PlaceOfGroup { place: azworkspace_core::access::Place, group: String, on: bool },
+}
+
+/// Whether an act may take access away from somebody: then it is asked about first.
+fn may_take_away(act: &PeopleAct) -> bool {
+    matches!(
+        act,
+        PeopleAct::ConfirmRole
+            | PeopleAct::AddMember(_)
+            | PeopleAct::RemoveMember { .. }
+            | PeopleAct::MoveGroup(_)
+            | PeopleAct::SaveRules(_)
+            | PeopleAct::DeleteGroup(_)
+            | PeopleAct::GuestsUp(_)
+            | PeopleAct::PlaceOfGroup { .. }
+    )
 }
 
 /// What the people sections have open and what their forms hold.
@@ -335,6 +364,10 @@ fn open_sheet(ws: &mut Ws, sheet: GroupSheet) {
     ws.groups_ui.kind = None;
     ws.groups_ui.target = None;
     ws.groups_ui.rules = PolicyPatch::default();
+    ws.access_ui.successor = None;
+    ws.access_ui.choice = azworkspace_core::access::plan::Choice::default();
+    ws.access_ui.decided.clear();
+    ws.access_ui.release = None;
     ws.field = Field::None;
     match &sheet {
         GroupSheet::New { rename: Some(id), .. } => {
@@ -355,8 +388,16 @@ fn may_name(ws: &Ws, from: Role, to: Role) -> bool {
     me.allows(Action::ManagePeople) && (me.allows(Action::ManageOwners) || (from != Role::Owner && to != Role::Owner))
 }
 
-/// What the buttons of the people sections do.
+/// What the buttons of the people sections do. A change that takes access away is asked about first.
 pub(crate) fn reduce(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
+    if may_take_away(&act) {
+        crate::ws_access::guarded(ws, crate::ws_actions::Act::People(act.clone()), |ws, out| change(ws, act, out), out);
+    } else {
+        change(ws, act, out);
+    }
+}
+
+fn change(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
     let actor = ws.actor();
     let today = ws.today();
     match act {
@@ -401,7 +442,25 @@ pub(crate) fn reduce(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
             }
         }
         PeopleAct::ToggleInside => ws.groups_ui.direct_only = !ws.groups_ui.direct_only,
-        PeopleAct::Sheet(sheet) => open_sheet(ws, sheet),
+        PeopleAct::Sheet(sheet) => {
+            let looks = matches!(sheet, GroupSheet::Offboard { .. } | GroupSheet::Places { .. });
+            open_sheet(ws, sheet);
+            if looks {
+                crate::ws_access::look(ws, false, out);
+            }
+        }
+        PeopleAct::PlaceOfGroup { place, group, on } => {
+            if !ws.allowed(None).contains(&GroupAction::SetMemberRole) {
+                ws.notice = Some(Words::new("azworkspace-groups-not-allowed"));
+                return;
+            }
+            let bindings = &mut ws.workspace.access.bindings;
+            bindings.retain(|b| b.place != place);
+            if on {
+                bindings.push(azworkspace_core::access::model::Binding { place, group });
+            }
+            out.push(Effect::Save);
+        }
         PeopleAct::PickPerson(address) => pick_person(ws, &address, today),
         PeopleAct::ChangeMember { group, person } => {
             open_sheet(ws, GroupSheet::Add { group });
@@ -486,19 +545,7 @@ pub(crate) fn reduce(ws: &mut Ws, act: PeopleAct, out: &mut Vec<Effect>) {
                 Err(words) => ws.notice = Some(words),
             }
         }
-        PeopleAct::Offboard(address) => {
-            let name = person_name(ws, &address);
-            let c = GroupCtx { actor: &actor, today, limits: &ws.limits };
-            match ws.workspace.offboard_person(&c, &address) {
-                Ok(_plan) => {
-                    ws.notice = Some(Words::new("azworkspace-people-removed").arg("name", name));
-                    ws.groups_ui.person = None;
-                    ws.sheet = Sheet::None;
-                    out.push(Effect::Save);
-                }
-                Err(words) => ws.notice = Some(words),
-            }
-        }
+        PeopleAct::Offboard(address) => crate::ws_access::reduce(ws, crate::ws_access::AccessAct::Remove(address), out),
     }
 }
 

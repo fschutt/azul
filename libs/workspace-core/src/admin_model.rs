@@ -545,6 +545,9 @@ pub struct Workspace {
     /// The keys moved into the keyring and the agent's policies. Left out while it holds nothing.
     #[serde(default, skip_serializing_if = "crate::ssh_vault::SshVault::is_empty")]
     pub ssh: crate::ssh_vault::SshVault,
+    /// Who holds what, the access that is being taken away and what is still open. Left out while it holds nothing.
+    #[serde(default, skip_serializing_if = "crate::access::Book::is_empty")]
+    pub access: crate::access::Book,
 }
 
 /// The header of the saved workspace: a plain file, nothing secret in it.
@@ -555,7 +558,7 @@ fn workspace_header() -> Header {
 
 impl Default for Workspace {
     fn default() -> Workspace {
-        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default() }
+        Workspace { header: workspace_header(), format: FORMAT, name: String::new(), servers: Vec::new(), domains: Vec::new(), people: Vec::new(), groups: Groups::default(), runners: Runners::default(), pages: Pages::default(), networks: crate::networks::Networks::default(), databases: crate::databases::Databases::default(), onboarding: Onboarding::default(), drive: crate::drive_setup::DriveSetup::default(), counter: 1, monitor: crate::metrics::saved::Monitor::default(), ssh: crate::ssh_vault::SshVault::default(), access: crate::access::Book::default() }
     }
 }
 
@@ -779,6 +782,10 @@ impl Workspace {
         if self.people.iter().any(|p| p.local_part == local && p.domain == domain) {
             return Err(Words::new("azworkspace-model-person-exists").arg("address", format!("{local}@{domain}")));
         }
+        // the mail of the person who had the address must not go to another one
+        if let Some(words) = self.address_held(&format!("{local}@{domain}")) {
+            return Err(words);
+        }
         let mut notes = Vec::new();
         let (name, cut) = cap_text(name.trim(), limits.name_chars, "azworkspace-limit-name");
         notes.extend(cut);
@@ -886,6 +893,8 @@ pub fn load(dir: &Path, limits: &Limits) -> Outcome<Loaded> {
             let notice = workspace.heal_groups(limits).into_iter().next();
             // A database a hand-edited file holds twice, with a password or over the cap is dropped.
             let _dropped = workspace.heal_databases(limits);
+            // work that was cut off by the end of the app waits again
+            workspace.heal_access();
             Ok(Loaded { workspace, notice })
         }
         Err(_) => aside("azworkspace-model-unreadable"),

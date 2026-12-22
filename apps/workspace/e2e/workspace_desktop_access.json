@@ -1,0 +1,279 @@
+[
+  {
+    "name": "azworkspace_desktop_access",
+    "description": "Taking access away: the plan before a person is removed, what is still open after it, whose a key is, a lost device, and a change of a role that takes access away.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "resize",
+        "width": 1280,
+        "height": 800
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-offboard"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-plan-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-foreign-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-hand-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-offboard-go"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "offboard"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Remove Ben: who takes over, what ends where, keys he may have made for others, what is to do by hand"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "access-open"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-open-card"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-kept-card"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Ben is gone and one server was off: the item stays on the People page until it is done there"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-access"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-open"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-step-1"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-again"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "access"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Every step of the removal and how it stands"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-access-owner"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-owner-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-owner-save"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "access-owner"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A key that belongs to nobody is given to a person and a device"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-access-lost"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-plan-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-lost-go"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "access-lost"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A lost laptop: only what is on it"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "sheet-access-change"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-access-go-on"
+      },
+      {
+        "op": "azworkspace_state"
+      },
+      {
+        "op": "assert_response",
+        "path": "result.sheet",
+        "equals": "access-change"
+      },
+      {
+        "op": "print",
+        "text": "SHOT Ben is no admin any more: the change says what it takes away before it is made"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

@@ -1,0 +1,244 @@
+//! The window with systems that check who signs in: a change is asked about, written, carried out.
+
+use azul_storage::testing::TempDir;
+use azworkspace_core::{
+    access::{Cause, RefKind, Work},
+    admin_model::{self, Mailbox, Role},
+    groups::day_of,
+    groups_ops::sample_with_groups,
+    limits::Limits,
+};
+
+use super::*;
+use crate::{
+    ws::Services,
+    ws_actions,
+    ws_groups::PeopleAct,
+};
+
+const NOW: u64 = 1_800_000_000;
+
+struct Window {
+    ws: Ws,
+    dir: TempDir,
+    world: Arc<FakeSystems>,
+    /// The jobs in the order they ran.
+    ran: Vec<&'static str>,
+}
+
+fn shell() -> Place {
+    Place::Shell { server: "srv-x".into() }
+}
+
+fn ben_key() -> Ref {
+    Ref::new(RefKind::SshKey, "SHA256:ben", "")
+}
+
+impl Window {
+    fn new(name: &str) -> Window {
+        let dir = TempDir::new(name);
+        let mut workspace = sample_with_groups();
+        let mut server = workspace.servers[0].clone();
+        server.id = "srv-x".into();
+        workspace.servers = vec![server];
+        for domain in &mut workspace.domains {
+            domain.mail_server = None;
+        }
+        workspace.onboarding.server = None;
+        workspace.servers[0].roles.clear();
+        let mut ws = Ws::with(dir.path().into(), workspace, Limits::default(), Services::sample(), None);
+        ws.groups_ui.today = Some(day_of(NOW));
+        ws.access_ui.now = Some(NOW);
+        let world = Arc::new(FakeSystems::new());
+        world.door(&shell(), ben_key(), None, "ben key");
+        ws.access_ui.stand_in = Some(world.clone());
+        let mut window = Window { ws, dir, world, ran: Vec::new() };
+        let ben = window.who("ben");
+        window.ws.workspace.set_role(&ben, Role::Admin).expect("an admin");
+        window.ws.workspace.access.assign(&shell(), ben_key(), &ben, "Laptop", "", NOW).expect("assigned");
+        window
+    }
+
+    fn who(&self, local: &str) -> String {
+        self.ws.workspace.people.iter().find(|p| p.local_part == local).map(admin_model::Person::address).expect("a person")
+    }
+
+    /// Presses a button and does what the workers would, as the window does it: one write at a time.
+    fn press(&mut self, act: Act) {
+        let effects = ws_actions::reduce(&mut self.ws, act);
+        let mut queue: Vec<WsJob> = Vec::new();
+        let save = effects.contains(&Effect::Save);
+        queue.extend(effects.into_iter().filter_map(|e| if let Effect::Job(job) = e { Some(*job) } else { None }));
+        if save {
+            queue.extend(self.ws.take_save());
+        }
+        while !queue.is_empty() {
+            let job = queue.remove(0);
+            match &job {
+                WsJob::Save { .. } => self.ran.push("write"),
+                WsJob::Access(job) => self.ran.push(match **job {
+                    Job::Look { .. } => "look",
+                    Job::Step { .. } => "step",
+                    Job::Log { .. } => "log",
+                    Job::ReadLog { .. } => "read",
+                }),
+                _ => {}
+            }
+            let mut heard = Vec::new();
+            let last = ws_jobs::run_with(job, &Limits::default(), &mut |a| heard.push(a));
+            for answer in heard.into_iter().chain([last]) {
+                let next = ws_jobs::apply(&mut self.ws, answer);
+                queue.extend(next.jobs);
+                if next.save {
+                    queue.extend(self.ws.take_save());
+                }
+            }
+        }
+        self.ws.running = 0;
+    }
+}
+
+#[test]
+fn a_role_that_takes_a_key_away_is_asked_about_and_nothing_happens_before() {
+    let mut w = Window::new("access-role");
+    let ben = w.who("ben");
+    w.press(Act::People(PeopleAct::OpenPerson(ben.clone())));
+    w.press(Act::People(PeopleAct::AskRole(Role::Member)));
+    w.press(Act::People(PeopleAct::ConfirmRole));
+    assert_eq!(w.ws.sheet, Sheet::Groups(GroupSheet::Change));
+    assert_eq!(w.ws.workspace.person(&ben).map(|p| p.role), Some(Role::Admin), "not yet");
+    assert!(w.world.opens(&shell(), "ben key"));
+    w.press(Act::Access(AccessAct::GoOn));
+    assert_eq!(w.ws.workspace.person(&ben).map(|p| p.role), Some(Role::Member));
+    assert!(!w.world.opens(&shell(), "ben key"));
+    assert_eq!(w.ws.workspace.access.jobs[0].cause, Cause::Changed);
+    assert!(!w.ws.access_ui.confirmed, "the next change is asked about again");
+}
+
+#[test]
+fn a_question_that_is_left_changes_nothing_and_does_not_come_back_with_another_button() {
+    let mut w = Window::new("access-cancel");
+    let ben = w.who("ben");
+    w.press(Act::People(PeopleAct::OpenPerson(ben.clone())));
+    w.press(Act::People(PeopleAct::AskRole(Role::Member)));
+    w.press(Act::People(PeopleAct::ConfirmRole));
+    w.press(Act::CloseSheet);
+    assert_eq!(w.ws.workspace.person(&ben).map(|p| p.role), Some(Role::Admin));
+    assert!(w.world.opens(&shell(), "ben key") && w.ws.workspace.access.jobs.is_empty());
+}
+
+#[test]
+fn a_change_that_takes_nothing_away_is_made_at_once() {
+    let mut w = Window::new("access-harmless");
+    let docs = w.ws.workspace.groups.groups.iter().find(|g| g.name == "Docs team").expect("a group").id.clone();
+    let ben = w.who("ben");
+    w.press(Act::People(PeopleAct::RemoveMember { group: docs.clone(), person: ben.clone() }));
+    assert!(w.ws.workspace.groups.membership(&docs, &ben).is_none());
+    assert!(w.ws.workspace.access.jobs.is_empty());
+}
+
+#[test]
+fn a_place_for_a_group_ends_for_who_leaves_it() {
+    let mut w = Window::new("access-place");
+    let docs = w.ws.workspace.groups.groups.iter().find(|g| g.name == "Docs team").expect("a group").id.clone();
+    let ben = w.who("ben");
+    w.press(Act::People(PeopleAct::PlaceOfGroup { place: shell(), group: docs.clone(), on: true }));
+    assert_eq!(w.ws.workspace.access.group_of(&shell()), Some(docs.as_str()), "Ben is in the team: nothing to ask");
+    w.press(Act::People(PeopleAct::RemoveMember { group: docs, person: ben }));
+    assert_eq!(w.ws.sheet, Sheet::Groups(GroupSheet::Change));
+    w.press(Act::Access(AccessAct::GoOn));
+    assert!(!w.world.opens(&shell(), "ben key"));
+}
+
+#[test]
+fn the_decision_is_on_the_disk_before_the_first_step_runs() {
+    let mut w = Window::new("access-disk");
+    let (ben, anna) = (w.who("ben"), w.who("anna"));
+    w.press(Act::Access(AccessAct::Successor(anna)));
+    w.press(Act::Access(AccessAct::Remove(ben.clone())));
+    let first = |what: &str| w.ran.iter().position(|r| *r == what).unwrap_or(usize::MAX);
+    assert!(first("write") < first("step"), "{:?}", w.ran);
+    let saved = admin_model::load(w.dir.path(), &Limits::default()).expect("the file").workspace;
+    assert!(saved.person(&ben).is_none());
+    assert!(saved.access.jobs[0].steps.iter().any(|s| matches!(&s.work, Work::Take { place, .. } if *place == shell()) && s.is_done()));
+}
+
+#[test]
+fn when_the_disk_is_full_nothing_is_taken_away() {
+    let mut w = Window::new("access-full");
+    let ben = w.who("ben");
+    // a file stands where the folder should be
+    let blocked = w.dir.path().join("a-file");
+    std::fs::write(&blocked, "x").expect("a file");
+    w.ws.dir = blocked;
+    let anna = w.who("anna");
+    w.press(Act::Access(AccessAct::Successor(anna)));
+    w.press(Act::Access(AccessAct::Remove(ben)));
+    assert!(w.world.opens(&shell(), "ben key"));
+    assert_eq!(w.ws.notice.as_ref().map(|n| n.key.as_str()), Some("azworkspace-model-save-failed"));
+    // the timer writes first, and starts nothing while that fails
+    for _ in 0..3 {
+        w.press(Act::Access(AccessAct::Tick));
+        assert!(w.world.opens(&shell(), "ben key") && !w.ran.contains(&"step"), "{:?}", w.ran);
+    }
+    // there is room again
+    w.ws.dir = w.dir.path().into();
+    w.press(Act::Access(AccessAct::Tick));
+    assert!(!w.world.opens(&shell(), "ben key"));
+}
+
+#[test]
+fn what_may_have_been_made_for_others_is_asked_and_never_assumed() {
+    let mut w = Window::new("access-decide");
+    w.ws.workspace.servers[0].roles.push(admin_model::ServerRole::Mail);
+    let (ben, anna, clara) = (w.who("ben"), w.who("anna"), w.who("clara"));
+    let mail = Place::Mail { server: "srv-x".into() };
+    w.world.door(&mail, Ref::new(RefKind::AppPassword, "c/1", "scanner"), Some(&clara), "scanner");
+    w.press(Act::Access(AccessAct::Look));
+    w.press(Act::Access(AccessAct::Successor(anna)));
+    w.press(Act::Access(AccessAct::Remove(ben.clone())));
+    assert_eq!(w.ws.notice.as_ref().map(|n| n.key.as_str()), Some("azworkspace-access-foreign-decide"));
+    assert!(w.ws.workspace.person(&ben).is_some());
+    w.press(Act::Access(AccessAct::Choose { items: vec![Ref::new(RefKind::AppPassword, "c/1", "")], stay: true }));
+    w.press(Act::Access(AccessAct::Remove(ben.clone())));
+    assert!(w.ws.workspace.person(&ben).is_none() && w.world.opens(&mail, "scanner"));
+}
+
+#[test]
+fn a_step_waits_for_the_newest_state_and_none_starts_after_a_sign_out() {
+    let mut w = Window::new("access-newest");
+    let (ben, anna) = (w.who("ben"), w.who("anna"));
+    // a write of before is still on its way when Ben is removed
+    assert!(w.ws.take_save().is_some());
+    reduce(&mut w.ws, AccessAct::Successor(anna), &mut Vec::new());
+    let mut out = Vec::new();
+    reduce(&mut w.ws, AccessAct::Remove(ben), &mut out);
+    assert!(out.contains(&Effect::Save) && w.ws.take_save().is_none());
+    let next = ws_jobs::apply(&mut w.ws, ws_jobs::WsResult::Saved(Ok(())));
+    assert!(next.save && next.jobs.is_empty(), "the older state says nothing about Ben");
+    assert!(w.ws.take_save().is_some());
+    let next = ws_jobs::apply(&mut w.ws, ws_jobs::WsResult::Saved(Ok(())));
+    assert!(!next.save && next.jobs.iter().any(|j| matches!(j, WsJob::Access(_))), "now it is on the disk");
+}
+
+#[test]
+fn a_mailbox_that_is_still_open_is_not_handed_over() {
+    let mut w = Window::new("access-handover");
+    w.ws.workspace.servers[0].roles.push(admin_model::ServerRole::Mail);
+    let (ben, anna) = (w.who("ben"), w.who("anna"));
+    for person in &mut w.ws.workspace.people {
+        person.mailbox = Mailbox::Yes;
+    }
+    w.world.door(&Place::Mail { server: "srv-x".into() }, Ref::new(RefKind::Mailbox, ben.as_str(), ""), Some(&ben), "ben password");
+    w.world.switch(&Place::Mail { server: "srv-x".into() }, false);
+    w.press(Act::Access(AccessAct::Successor(anna)));
+    w.press(Act::Access(AccessAct::Remove(ben.clone())));
+    w.press(Act::Access(AccessAct::NewPassword(ben)));
+    assert_eq!(w.ws.notice.as_ref().map(|n| n.key.as_str()), Some("azworkspace-access-mailbox-open"));
+}
+
+#[test]
+fn a_sample_run_does_nothing_by_itself() {
+    let w = Window::new("access-timer");
+    assert!(!due(&w.ws, NOW + 10 * 86_400));
+}

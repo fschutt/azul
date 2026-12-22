@@ -84,29 +84,32 @@ pub(crate) fn reduce(ws: &mut Ws, act: FileAct, out: &mut Vec<Effect>) {
             let job = Job { task, folder, keyring: ws.services.keyring.clone() };
             work(ws, words, WsJob::GroupsFile(Box::new(job)), out);
         }
-        FileAct::Import => {
-            let Some(file) = ws.groups_ui.file.clone() else { return };
-            let actor = ws.actor();
-            let c = GroupCtx { actor: &actor, today: ws.today(), limits: &ws.limits };
-            match ws.workspace.import_groups(&c, &file) {
-                Ok(done) => {
-                    ws.notice = Some(if done.notes.is_empty() {
-                        Words::new("azworkspace-groups-file-imported").arg("groups", done.groups).arg("members", done.memberships)
-                    } else {
-                        Words::new("azworkspace-groups-file-imported-repaired").arg("groups", done.groups).arg("members", done.memberships).arg("repairs", done.notes.len())
-                    });
-                    ws.groups_ui.file = None;
-                    if ws.groups_ui.group.as_deref().is_some_and(|id| ws.workspace.groups.get(id).is_none()) {
-                        ws.groups_ui.group = None;
-                    }
-                    let known: Vec<String> = ws.workspace.groups.groups.iter().map(|g| g.id.clone()).collect();
-                    ws.groups_ui.folded.retain(|id| known.contains(id));
-                    ws.sheet = Sheet::None;
-                    out.push(Effect::Save);
-                }
-                Err(words) => ws.notice = Some(words),
+        FileAct::Import => crate::ws_access::guarded(ws, crate::ws_actions::Act::GroupsFile(FileAct::Import), import, out),
+    }
+}
+
+/// Puts the groups of the file that was read in place of the ones here.
+fn import(ws: &mut Ws, out: &mut Vec<Effect>) {
+    let Some(file) = ws.groups_ui.file.clone() else { return };
+    let actor = ws.actor();
+    let c = GroupCtx { actor: &actor, today: ws.today(), limits: &ws.limits };
+    match ws.workspace.import_groups(&c, &file) {
+        Ok(done) => {
+            ws.notice = Some(if done.notes.is_empty() {
+                Words::new("azworkspace-groups-file-imported").arg("groups", done.groups).arg("members", done.memberships)
+            } else {
+                Words::new("azworkspace-groups-file-imported-repaired").arg("groups", done.groups).arg("members", done.memberships).arg("repairs", done.notes.len())
+            });
+            ws.groups_ui.file = None;
+            if ws.groups_ui.group.as_deref().is_some_and(|id| ws.workspace.groups.get(id).is_none()) {
+                ws.groups_ui.group = None;
             }
+            let known: Vec<String> = ws.workspace.groups.groups.iter().map(|g| g.id.clone()).collect();
+            ws.groups_ui.folded.retain(|id| known.contains(id));
+            ws.sheet = Sheet::None;
+            out.push(Effect::Save);
         }
+        Err(words) => ws.notice = Some(words),
     }
 }
 

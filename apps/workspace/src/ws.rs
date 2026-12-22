@@ -734,6 +734,8 @@ pub(crate) struct Ws {
     pub(crate) databases_ui: crate::ws_databases::DatabasesUi,
     /// The site that is watched, and the advanced part of the databases.
     pub(crate) site_ui: crate::ws_site::SiteUi,
+    /// What the places say about who gets in, and the forms about it.
+    pub(crate) access_ui: crate::ws_access::AccessUi,
     /// What the window holds of the calls to the machines that serve the pages.
     pub(crate) deploy_ui: crate::ws_deploy::DeployUi,
     /// The machines of the mesh and the requests to join.
@@ -918,6 +920,7 @@ impl Ws {
             networks_ui: crate::ws_networks::NetworksUi::default(),
             databases_ui: crate::ws_databases::DatabasesUi::default(),
             site_ui: crate::ws_site::SiteUi::default(),
+            access_ui: crate::ws_access::AccessUi::default(),
             deploy_ui: crate::ws_deploy::DeployUi::default(),
             mesh_ui: crate::ws_mesh::MeshUi::default(),
             fleet_ui: crate::ws_fleet::FleetUi::default(),
@@ -999,6 +1002,7 @@ impl Ws {
         lines.extend(crate::ws_host_deploy::lines(self));
         lines.extend(crate::ws_host_mesh::lines(self));
         lines.extend(crate::ws_host_fleet::lines(self));
+        lines.extend(crate::ws_access::lines(self));
         lines
     }
 

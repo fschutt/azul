@@ -233,7 +233,7 @@ What lies over the People section on a desktop window (1280 x 800, flora), as di
 5. Move Sales: the top level and every group, the ones that cannot take it say why, Engineering is picked
 6. The rules of the Docs team, read only: what holds and where it comes from, with the rule that is held back marked
 7. The rules of the Docs team to change: a row of values for each rule, and the one that is looser than the group above allows is marked
-8. Remove Dora: every step listed before anything is done, the warning, and a red button
+8. Remove Ben: who takes over, what ends where, what a person has to do, and a red button
 
 ## workspace_desktop_runners
 
@@ -555,7 +555,7 @@ What lies over the People section on the phone's layout (Pixel 8, 412 x 915, flo
 5. Move Sales: the top level and every group, the ones that cannot take it say why, Engineering is picked
 6. The rules of the Docs team, read only: what holds and where it comes from, with the rule that is held back marked
 7. The rules of the Docs team to change: a row of values for each rule, and the one that is looser than the group above allows is marked
-8. Remove Dora: every step listed before anything is done, the warning, and a red button
+8. Remove Ben: who takes over, what ends where, what a person has to do, and a red button
 
 ## workspace_phone_runners
 
@@ -1313,3 +1313,25 @@ The first minutes of a new owner on the phone's layout (Pixel 8, 412 x 915, flor
 9. Updates: both servers run the newest release now
 10. The certificate that was made by hand stops the last step; Replace orders one that the server renews
 11. All green: a certificate of Let's Encrypt, renewed by the server
+
+## workspace_desktop_access
+
+Taking access away: the plan before a person is removed, what is still open after it, whose a key is, a lost device, and a change of a role that takes access away.
+
+1. Remove Ben: who takes over, what ends where, keys he may have made for others, what is to do by hand
+2. Ben is gone and one server was off: the item stays on the People page until it is done there
+3. Every step of the removal and how it stands
+4. A key that belongs to nobody is given to a person and a device
+5. A lost laptop: only what is on it
+6. Ben is no admin any more: the change says what it takes away before it is made
+
+## workspace_phone_access
+
+Taking access away: the plan before a person is removed, what is still open after it, whose a key is, a lost device, and a change of a role that takes access away.
+
+1. Remove Ben: who takes over, what ends where, keys he may have made for others, what is to do by hand
+2. Ben is gone and one server was off: the item stays on the People page until it is done there
+3. Every step of the removal and how it stands
+4. A key that belongs to nobody is given to a person and a device
+5. A lost laptop: only what is on it
+6. Ben is no admin any more: the change says what it takes away before it is made

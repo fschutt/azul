@@ -126,10 +126,15 @@ fn person_row(ws: &Ws, app: &RefAny, person: &Person, index: usize, selected: bo
 
 fn people(m: &Manager, app: &RefAny) -> Dom {
     let ws = &m.ws;
-    let mut children = vec![controls(vec![primary(app, "azworkspace-person-add-title", "workspace-people-add", Act::Open(Section::Mail))])];
+    let mut children = vec![controls(vec![
+        primary(app, "azworkspace-person-add-title", "workspace-people-add", Act::Open(Section::Mail)),
+        ws_look::button(app, "azworkspace-access-check", "workspace-access-check", Act::Access(crate::ws_access::AccessAct::Look)),
+        ws_look::button(app, "azworkspace-access-sheet-log", "workspace-access-log", Act::Access(crate::ws_access::AccessAct::ShowLog)),
+    ])];
     if ws.workspace.people.is_empty() {
         children.push(muted(&t("azworkspace-people-empty")));
     }
+    children.extend(crate::ws_access_ui::cards(ws, app));
     let open = open_person(ws);
     let rows: Vec<Dom> = ws
         .workspace
@@ -227,6 +232,7 @@ pub(crate) fn person_card(ws: &Ws, app: &RefAny, address: &str) -> Dom {
         let text = pieces::block(if allowed { "font-size: 13px;" } else { "font-size: 13px; opacity: 0.55;" }, pieces::text(t(action_words(*action))));
         rows.push(pieces::flex_row("gap: 8px; align-items: center;", vec![mark, text]));
     }
+    rows.extend(crate::ws_access_ui::holds(ws, app, address));
     let may_remove = ws.allowed(None).contains(&GroupAction::SetMemberRole);
     rows.push(controls(vec![gbutton(
         app,

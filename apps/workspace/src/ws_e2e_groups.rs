@@ -3,8 +3,11 @@
 //! and "ends 5 Apr" stay where the pictures were drawn. The scenes of the other sections are in
 //! `ws_e2e`.
 
+use std::sync::Arc;
+
 use azworkspace_core::{
-    admin_model::{Role, Workspace},
+    access::{fake::FakeSystems, Place, Ref, RefKind},
+    admin_model::{Mailbox, Role, Workspace},
     groups::{day_of, GroupKind},
     groups_ops::sample_with_groups,
     groups_settings::{GroupsDoc, GroupsFile, GROUPS_FMT},
@@ -12,14 +15,16 @@ use azworkspace_core::{
 
 use crate::{
     ws::{Sheet, Ws},
-    ws_actions::Act,
+    ws_access::AccessAct,
+    ws_actions::{Act, Effect},
     ws_e2e::{press, reset},
     ws_groups::{GroupSheet, PeopleAct},
+    ws_jobs::WsJob,
     ws_nav::Section,
 };
 
 /// The scenes this file makes.
-const SCENES: [&str; 23] = [
+const SCENES: [&str; 28] = [
     "people",
     "people-role-ask",
     "people-empty",
@@ -43,6 +48,11 @@ const SCENES: [&str; 23] = [
     "groups-guests-limited",
     "groups-file",
     "sheet-groups-import",
+    "access-open",
+    "sheet-access",
+    "sheet-access-owner",
+    "sheet-access-lost",
+    "sheet-access-change",
 ];
 
 /// Whether `name` is one of them.
@@ -80,6 +90,104 @@ fn show_group(ws: &mut Ws, id: String) {
 /// Opens a sheet as its button does.
 fn open(ws: &mut Ws, sheet: GroupSheet) {
     press(ws, Act::People(PeopleAct::Sheet(sheet)));
+}
+
+/// The time of the scenes.
+const NOW: u64 = 1_800_000_000;
+
+/// The systems of a sample: Ben runs a server and has something at each place, one key belongs to nobody.
+pub(crate) fn sample_systems(ws: &Ws) -> FakeSystems {
+    let world = FakeSystems::new();
+    for place in crate::ws_access::all_places(ws) {
+        world.place(&place);
+        match &place {
+            Place::Mail { .. } => {
+                for person in &ws.workspace.people {
+                    let who = person.address();
+                    world.door(&place, Ref::new(RefKind::Mailbox, who.as_str(), "first"), Some(&who), "password");
+                }
+                let clara = address(ws, "clara");
+                world.door(&place, Ref::new(RefKind::AppPassword, "c/2", format!("Scanner ({clara})")), Some(&clara), "app password");
+            }
+            Place::Shell { .. } => {
+                world.door(&place, Ref::new(RefKind::SshKey, "SHA256:bens-laptop", "root: ssh-ed25519 ben@laptop"), None, "ben's key");
+                world.door(&place, Ref::new(RefKind::SshKey, "SHA256:nobody", "root: ssh-ed25519 old-deploy"), None, "a key");
+            }
+            Place::Mesh => world.door(&place, Ref::new(RefKind::Machine, "ben-desktop", "ben-desktop"), None, "a machine"),
+            _ => {}
+        }
+    }
+    world
+}
+
+/// Gives the sample its systems, and Ben what an admin has.
+fn access(ws: &mut Ws) {
+    let ben = address(ws, "ben");
+    let _ = ws.workspace.set_role(&ben, Role::Admin);
+    for person in &mut ws.workspace.people {
+        person.mailbox = Mailbox::Yes;
+    }
+    ws.access_ui.now = Some(NOW);
+    ws.workspace.access.day = ws.today();
+    let world = sample_systems(ws);
+    let places = crate::ws_access::all_places(ws);
+    for (at, place) in places.iter().filter(|p| matches!(p, Place::Shell { .. })).enumerate() {
+        let device = if at == 0 { "Laptop" } else { "Desktop" };
+        let _ = ws.workspace.access.assign(place, Ref::new(RefKind::SshKey, "SHA256:bens-laptop", "root: ssh-ed25519 ben@laptop"), &ben, device, "", NOW);
+    }
+    if places.contains(&Place::Mesh) {
+        let _ = ws.workspace.access.assign(&Place::Mesh, Ref::new(RefKind::Machine, "ben-desktop", "ben-desktop"), &ben, "Desktop", "", NOW);
+    }
+    ws.access_ui.stand_in = Some(Arc::new(world));
+}
+
+/// Does an act and what the workers would do for it, with each answer they give on the way.
+fn act_now(ws: &mut Ws, act: Act) {
+    let jobs = |effects: Vec<Effect>| effects.into_iter().filter_map(|e| if let Effect::Job(job) = e { Some(*job) } else { None }).collect::<Vec<_>>();
+    let effects = crate::ws_actions::reduce(ws, act);
+    // a scene writes no file: it goes on as if it had
+    let mut save = effects.contains(&Effect::Save);
+    let mut queue = jobs(effects);
+    loop {
+        if std::mem::take(&mut save) {
+            queue.extend(crate::ws_access::saved(ws, true, false).jobs);
+        }
+        let Some(job) = queue.pop() else { break };
+        let mut heard = Vec::new();
+        let limits = ws.limits.clone();
+        if !matches!(job, WsJob::Access(_)) {
+            continue;
+        }
+        let last = crate::ws_jobs::run_with(job, &limits, &mut |answer| heard.push(answer));
+        for answer in heard.into_iter().chain([last]) {
+            let next = crate::ws_jobs::apply(ws, answer);
+            save |= next.save;
+            queue.extend(next.jobs);
+        }
+    }
+    ws.running = 0;
+    ws.busy = None;
+}
+
+/// Opens the sheet of a removal with the answers of every place in it.
+fn ask_removal(ws: &mut Ws, address: &str) {
+    act_now(ws, Act::People(PeopleAct::Sheet(GroupSheet::Offboard { address: address.to_string() })));
+    let anna = self::address(ws, "anna");
+    act_now(ws, Act::Access(AccessAct::Successor(anna)));
+}
+
+/// A person leaves while the last server is off.
+fn leave(ws: &mut Ws, local: &str) {
+    let who = address(ws, local);
+    ask_removal(ws, &who);
+    let last = crate::ws_access::all_places(ws).into_iter().rfind(|p| matches!(p, Place::Shell { .. }));
+    if let (Some(place), Some(world)) = (last, &ws.access_ui.stand_in) {
+        world.switch(&place, false);
+    }
+    let c2 = Ref::new(RefKind::AppPassword, "c/2", "");
+    act_now(ws, Act::Access(AccessAct::Choose { items: vec![c2], stay: false }));
+    act_now(ws, Act::People(PeopleAct::Offboard(who)));
+    ws.notice = None;
 }
 
 /// Puts the window into the scene `name`.
@@ -216,9 +324,44 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         }
         "sheet-offboard" => {
             start(ws, 0);
-            let dora = address(ws, "dora");
-            ws.groups_ui.person = Some(dora.clone());
-            open(ws, GroupSheet::Offboard { address: dora });
+            access(ws);
+            let ben = address(ws, "ben");
+            ws.groups_ui.person = Some(ben.clone());
+            ask_removal(ws, &ben);
+        }
+        "access-open" | "sheet-access" => {
+            start(ws, 0);
+            access(ws);
+            leave(ws, "ben");
+            if name == "access-open" {
+                ws.sheet = Sheet::None;
+            }
+        }
+        "sheet-access-owner" => {
+            start(ws, 0);
+            access(ws);
+            act_now(ws, Act::Access(AccessAct::Look));
+            if let Some((place, item)) = crate::ws_access::unassigned(ws).into_iter().next() {
+                press(ws, Act::Access(AccessAct::AskOwner { place, item }));
+            }
+            let clara = address(ws, "clara");
+            press(ws, Act::Access(AccessAct::PickOwner(clara)));
+        }
+        "sheet-access-lost" => {
+            start(ws, 0);
+            access(ws);
+            let ben = address(ws, "ben");
+            ws.groups_ui.person = Some(ben.clone());
+            open(ws, GroupSheet::Lost { address: ben, device: "Laptop".to_string() });
+        }
+        "sheet-access-change" => {
+            start(ws, 0);
+            access(ws);
+            act_now(ws, Act::Access(AccessAct::Look));
+            let ben = address(ws, "ben");
+            ws.groups_ui.person = Some(ben);
+            press(ws, Act::People(PeopleAct::AskRole(Role::Member)));
+            press(ws, Act::People(PeopleAct::ConfirmRole));
         }
         "sheet-group-delete" => {
             start(ws, 1);

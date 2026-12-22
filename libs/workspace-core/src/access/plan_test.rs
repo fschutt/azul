@@ -1,0 +1,212 @@
+use super::*;
+use crate::{access::model::Holding, groups::GroupCtx, groups_ops::sample_with_groups, limits::Limits};
+
+const TODAY: u32 = 20_833;
+
+fn address(ws: &Workspace, local: &str) -> String {
+    ws.people.iter().find(|p| p.local_part == local).map(Person::address).unwrap()
+}
+
+fn entry(kind: RefKind, id: &str, person: Option<&str>) -> Entry {
+    Entry { item: Ref::new(kind, id, id), person: person.map(str::to_string), made_at: None }
+}
+
+fn takes(plan: &Plan) -> Vec<(&Place, Vec<&str>)> {
+    plan.steps.iter().filter_map(|w| if let Work::Take { place, items, .. } | Work::Look { place, items } = w { Some((place, items.iter().map(|i| i.id.as_str()).collect())) } else { None }).collect()
+}
+
+#[test]
+fn a_member_leaves_with_what_is_theirs_and_nothing_of_the_others() {
+    let mut ws = sample_with_groups();
+    let (clara, ben) = (address(&ws, "clara"), address(&ws, "ben"));
+    let shell = Place::Shell { server: "s".into() };
+    for (person, id) in [(&clara, "SHA256:clara"), (&ben, "SHA256:ben")] {
+        ws.access.holdings.push(Holding { person: person.clone(), place: shell.clone(), item: Ref::new(RefKind::SshKey, id, ""), device: String::new() });
+    }
+    let seen = Seen { entries: ["SHA256:clara", "SHA256:ben", "SHA256:who"].iter().map(|k| entry(RefKind::SshKey, k, None)).collect(), ..Seen::default() };
+    let looks: Looks = [(shell.clone(), Ok(seen))].into();
+    let plan = plan_removal(&ws, &ws.access, &looks, &[shell.clone()], &clara, &Choice::default(), 0).unwrap();
+    assert_eq!(takes(&plan), [(&shell, vec!["SHA256:clara"])]);
+    assert!(plan.steps.contains(&Work::Hand(Hand::Unassigned { place: shell, count: 1 })), "the key of nobody is asked about");
+    assert!(!plan.steps.iter().any(|w| matches!(w, Work::Hand(Hand::SigningKeys | Hand::Provider { .. }))), "a member never had the keys of an admin");
+}
+
+#[test]
+fn a_place_that_did_not_answer_is_in_the_plan() {
+    let ws = sample_with_groups();
+    let clara = address(&ws, "clara");
+    let shell = Place::Shell { server: "s".into() };
+    let off = Off::unreachable(Words::new("azworkspace-ssh-unreachable").arg("host", "x"));
+    let looks: Looks = [(shell.clone(), Err(off.clone()))].into();
+    let plan = plan_removal(&ws, &ws.access, &looks, &[shell.clone()], &clara, &Choice::default(), 0).unwrap();
+    assert_eq!(plan.off, [(shell.clone(), off.why)]);
+    assert!(plan.steps.contains(&Work::Look { place: shell, items: vec![] }), "asked first: an empty list proves nothing");
+}
+
+#[test]
+fn an_admin_who_leaves_takes_keys_on_other_mailboxes_along_unless_they_are_spared() {
+    let mut ws = sample_with_groups();
+    let (ben, clara) = (address(&ws, "ben"), address(&ws, "clara"));
+    let mail = Place::Mail { server: "s".into() };
+    let seen = Seen {
+        entries: vec![entry(RefKind::Mailbox, &ben, Some(&ben)), entry(RefKind::Mailbox, &clara, Some(&clara)), entry(RefKind::AppPassword, "c/1", Some(&clara)), entry(RefKind::MailApp, "app", None)],
+        ..Seen::default()
+    };
+    let looks: Looks = [(mail.clone(), Ok(seen))].into();
+    let plan_of = |ws: &Workspace, choice: &Choice| plan_removal(ws, &ws.access, &looks, &[mail.clone()], &ben, choice, 0).unwrap();
+    ws.set_role(&ben, Role::Member).unwrap();
+    assert_eq!(takes(&plan_of(&ws, &Choice::default())), [(&mail, vec![ben.as_str()])]);
+    ws.set_role(&ben, Role::Admin).unwrap();
+    let plan = plan_of(&ws, &Choice::default());
+    assert_eq!(plan.foreign.len(), 2);
+    assert_eq!(takes(&plan), [(&mail, vec![ben.as_str(), "c/1", "app"])]);
+    let spare = Choice { spare: vec![Ref::new(RefKind::AppPassword, "c/1", "")] };
+    assert_eq!(takes(&plan_of(&ws, &spare)), [(&mail, vec![ben.as_str(), "app"])]);
+}
+
+#[test]
+fn leaving_a_group_takes_only_the_places_of_that_group() {
+    let limits = Limits::default();
+    let mut before = sample_with_groups();
+    let (anna, clara) = (address(&before, "anna"), address(&before, "clara"));
+    let docs = before.groups.groups.iter().find(|g| g.name == "Docs team").unwrap().id.clone();
+    let release = before.groups.groups.iter().find(|g| g.name == "Release 2.0").unwrap().id.clone();
+    let site = |host: &str| Place::Site { host: host.into(), network: "n".into() };
+    before.access.bindings.push(crate::access::model::Binding { place: site("docs.example"), group: docs.clone() });
+    let member = |place: &Place| (place.clone(), Ok(Seen { entries: vec![entry(RefKind::SiteMember, &clara, Some(&clara))], ..Seen::default() }));
+    let places = [site("docs.example"), site("all.example")];
+    let looks: Looks = places.iter().map(member).collect();
+    let c = GroupCtx { actor: &anna, today: TODAY, limits: &limits };
+    let mut after = before.clone();
+    after.remove_member(&c, &docs, &clara).unwrap();
+    assert!(plan_change((&before, TODAY), (&after, TODAY), &looks, &places).is_empty(), "still in through the project below");
+    after.remove_member(&c, &release, &clara).unwrap();
+    let plans = plan_change((&before, TODAY), (&after, TODAY), &looks, &places);
+    assert_eq!(plans.len(), 1);
+    assert_eq!(takes(&plans[0].1), [(&places[0], vec![clara.as_str()])]);
+    assert!(plan_change((&after, TODAY), (&before, TODAY), &looks, &places).is_empty(), "coming in takes nothing away");
+}
+
+#[test]
+fn a_membership_that_ended_on_a_day_counts_as_a_change() {
+    let mut ws = sample_with_groups();
+    let emil = address(&ws, "emil");
+    let release = ws.groups.groups.iter().find(|g| g.name == "Release 2.0").unwrap().id.clone();
+    let site = Place::Site { host: "r.example".into(), network: "n".into() };
+    ws.access.bindings.push(crate::access::model::Binding { place: site.clone(), group: release.clone() });
+    let end = ws.groups.membership(&release, &emil).unwrap().expires_on.unwrap();
+    assert!(wanted(&ws, &ws.access, &emil, &site, end - 1));
+    assert!(!wanted(&ws, &ws.access, &emil, &site, end));
+    let seen = Seen { entries: vec![entry(RefKind::SiteMember, &emil, Some(&emil))], ..Seen::default() };
+    let looks: Looks = [(site.clone(), Ok(seen))].into();
+    assert_eq!(plan_change((&ws, end - 1), (&ws, end), &looks, &[site.clone()])[0].0, emil);
+    assert!(plan_change((&ws, end), (&ws, end + 1), &looks, &[site]).is_empty(), "once");
+}
+
+#[test]
+fn an_admin_who_becomes_a_member_loses_the_servers() {
+    let mut before = sample_with_groups();
+    let ben = address(&before, "ben");
+    before.set_role(&ben, Role::Admin).unwrap();
+    let shell = Place::Shell { server: "s".into() };
+    before.access.holdings.push(Holding { person: ben.clone(), place: shell.clone(), item: Ref::new(RefKind::SshKey, "SHA256:ben", ""), device: String::new() });
+    let mut after = before.clone();
+    after.set_role(&ben, Role::Member).unwrap();
+    let plans = plan_change((&before, TODAY), (&after, TODAY), &Looks::new(), &[shell.clone()]);
+    assert_eq!(takes(&plans[0].1), [(&shell, vec!["SHA256:ben"])]);
+}
+
+#[test]
+fn a_lost_device_takes_only_what_is_on_it() {
+    let mut ws = Workspace::default();
+    let shell = Place::Shell { server: "s".into() };
+    for (id, device) in [("SHA256:laptop", "Laptop"), ("SHA256:desk", "Desktop")] {
+        ws.access.holdings.push(Holding { person: "a@b.example".into(), place: shell.clone(), item: Ref::new(RefKind::SshKey, id, ""), device: device.into() });
+    }
+    let plan = plan_device(&ws, "a@b.example", "laptop");
+    assert_eq!(plan.steps, [Work::Take { place: shell, items: vec![Ref::new(RefKind::SshKey, "SHA256:laptop", "")], whole: false }]);
+}
+
+#[test]
+fn a_stricter_sign_in_rule_shortens_the_sign_in_of_the_site() {
+    let limits = Limits::default();
+    let mut ws = sample_with_groups();
+    let (anna, clara) = (address(&ws, "anna"), address(&ws, "clara"));
+    let site = Place::Site { host: "a.example".into(), network: "n".into() };
+    let seen = Seen { entries: vec![entry(RefKind::SiteMember, &clara, Some(&clara))], hours: Some(12), ..Seen::default() };
+    let looks: Looks = [(site.clone(), Ok(seen))].into();
+    assert!(plan_hours(&ws, &ws.access, &looks, TODAY).is_empty(), "12 hours are allowed");
+    let docs = ws.groups.groups.iter().find(|g| g.name == "Docs team").unwrap().id.clone();
+    let c = GroupCtx { actor: &anna, today: TODAY, limits: &limits };
+    ws.set_group_policy(&c, &docs, crate::group_policy::PolicyPatch { credential_hours: Some(4), ..Default::default() }).unwrap();
+    assert_eq!(plan_hours(&ws, &ws.access, &looks, TODAY), [(site, 4)]);
+}
+
+#[test]
+fn stricter_rules_ask_the_people_they_newly_hold_for() {
+    let limits = Limits::default();
+    let mut before = sample_with_groups();
+    let (anna, clara, dora) = (address(&before, "anna"), address(&before, "clara"), address(&before, "dora"));
+    for (person, device) in [(&clara, "Laptop"), (&clara, "Phone"), (&clara, "Tablet"), (&dora, "Laptop")] {
+        before.access.holdings.push(Holding { person: person.clone(), place: Place::Mesh, item: Ref::new(RefKind::Machine, format!("{person}-{device}"), ""), device: device.into() });
+    }
+    let docs = before.groups.groups.iter().find(|g| g.name == "Docs team").unwrap().id.clone();
+    let c = GroupCtx { actor: &anna, today: TODAY, limits: &limits };
+    let mut after = before.clone();
+    after.set_group_policy(&c, &docs, crate::group_policy::PolicyPatch { max_devices: Some(2), ..Default::default() }).unwrap();
+    let plans = plan_change((&before, TODAY), (&after, TODAY), &Looks::new(), &[]);
+    assert_eq!(plans.len(), 1, "Dora is in no group of it: {plans:?}");
+    assert_eq!((plans[0].0.as_str(), &plans[0].1.steps[..]), (clara.as_str(), &[Work::Hand(Hand::Devices { count: 3, max: 2 })][..]));
+    assert!(plan_change((&after, TODAY), (&after, TODAY), &Looks::new(), &[]).is_empty(), "asked once");
+}
+
+#[test]
+fn a_second_mailbox_and_a_private_address_on_a_team_are_asked_about() {
+    let mut ws = sample_with_groups();
+    let ben = address(&ws, "ben");
+    ws.set_role(&ben, Role::Admin).unwrap();
+    let domain = ws.people[0].domain.clone();
+    let mail = Place::Mail { server: "s".into() };
+    let site = Place::Site { host: "a.example".into(), network: "n".into() };
+    let boxes = [ben.clone(), format!("backup@{domain}"), format!("postmaster@{domain}")];
+    let looks: Looks = [
+        (mail.clone(), Ok(Seen { entries: boxes.iter().map(|b| entry(RefKind::Mailbox, b, Some(b))).collect(), outside: vec!["list all".into()], ..Seen::default() })),
+        (site.clone(), Ok(Seen { entries: vec![entry(RefKind::SiteMember, "ben@private.example", Some("ben@private.example"))], ..Seen::default() })),
+    ]
+    .into();
+    let plan = plan_removal(&ws, &ws.access, &looks, &[mail.clone(), site.clone()], &ben, &Choice::default(), 0).unwrap();
+    for place in [&mail, &site] {
+        assert!(plan.steps.contains(&Work::Hand(Hand::Unassigned { place: place.clone(), count: 1 })), "{place:?}: {plan:?}");
+    }
+    assert!(plan.steps.contains(&Work::Hand(Hand::MailForwarding { server: "s".into(), found: vec!["list all".into()] })));
+    // once it is said whose it is, it goes with the rest
+    ws.access.assign(&mail, Ref::new(RefKind::Mailbox, boxes[1].as_str(), ""), &ben, "", "", 0).unwrap();
+    let plan = plan_removal(&ws, &ws.access, &looks, &[mail.clone()], &ben, &Choice::default(), 0).unwrap();
+    assert_eq!(takes(&plan), [(&mail, vec![ben.as_str(), boxes[1].as_str()])]);
+}
+
+#[test]
+fn a_lost_device_of_somebody_with_mail_says_what_to_do_about_the_mail() {
+    let mut ws = sample_with_groups();
+    let clara = address(&ws, "clara");
+    for person in &mut ws.people {
+        person.mailbox = Mailbox::Yes;
+    }
+    assert_eq!(plan_device(&ws, &clara, "").steps, [Work::Hand(Hand::DeviceMail { address: clara })]);
+}
+
+#[test]
+fn whoever_leaves_the_group_of_a_place_is_tried_there_whatever_the_last_look_said() {
+    let limits = Limits::default();
+    let mut before = sample_with_groups();
+    let (anna, dora) = (address(&before, "anna"), address(&before, "dora"));
+    let emea = before.groups.groups.iter().find(|g| g.name == "EMEA").unwrap().id.clone();
+    let site = Place::Site { host: "a.example".into(), network: "n".into() };
+    before.access.bindings.push(crate::access::model::Binding { place: site.clone(), group: emea.clone() });
+    let looks: Looks = [(site.clone(), Ok(Seen::default()))].into();
+    let c = GroupCtx { actor: &anna, today: TODAY, limits: &limits };
+    let mut after = before.clone();
+    after.remove_member(&c, &emea, &dora).unwrap();
+    let plans = plan_change((&before, TODAY), (&after, TODAY), &looks, &[site.clone()]);
+    assert_eq!(plans[0].1.steps, [Work::Look { place: site, items: vec![] }]);
+}

@@ -159,6 +159,8 @@ pub(crate) enum WsJob {
     Databases(Box<crate::ws_databases::Job>),
     /// The numbers of a site, and the servers of its database.
     Site(Box<crate::ws_site::Job>),
+    /// A look at who gets in where, or a step that takes access away.
+    Access(Box<crate::ws_access::Job>),
     /// Look at the steps of the install on the server, change nothing.
     LookInstall { server: String, target: Target, domain: String, services: Services },
     /// Do one step of the install again (a press of "Apply this step" or "Put it back").
@@ -225,6 +227,7 @@ impl WsJob {
             WsJob::PageConnect(_) => "page-connect",
             WsJob::Databases(_) => "databases",
             WsJob::Site(_) => "site",
+            WsJob::Access(_) => "access",
             WsJob::Monitor(_) => "monitor",
             WsJob::LookInstall { .. } => "look-install",
             WsJob::ApplyStep { .. } => "apply-step",
@@ -323,6 +326,7 @@ pub(crate) enum WsResult {
     /// What the SQL relay backend answered.
     Databases(Box<crate::ws_databases::Answer>),
     Site(Box<crate::ws_site::Answer>),
+    Access(Box<crate::ws_access::Answer>),
     /// One step of the install began, ended or stopped (sent while the job still runs).
     InstallStep { server: String, step: StepId, status: StepStatus },
     /// The install ended; `install` is what the steps came to.
@@ -766,6 +770,7 @@ pub(crate) fn run_with(job: WsJob, limits: &Limits, emit: &mut dyn FnMut(WsResul
         WsJob::Site(job) => WsResult::Site(Box::new(crate::ws_site::run(*job))),
         WsJob::PageConnect(job) => WsResult::PageConnect { flow: job.flow, answer: Box::new(crate::ws_connect::run(*job)) },
         WsJob::Databases(job) => WsResult::Databases(Box::new(crate::ws_databases::run(*job))),
+        WsJob::Access(job) => WsResult::Access(Box::new(crate::ws_access::run(*job, &mut |answer| emit(WsResult::Access(Box::new(answer)))))),
         WsJob::LookInstall { server, target, domain, services } => {
             let result = install_facts(&services, &target, &domain, limits).map(|(_host, spec, triple)| {
                 stalwart_ssh::check_install(services.ssh.as_ref(), &target, &spec, triple, limits)
@@ -787,10 +792,14 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
     match result {
         WsResult::Saved(result) => {
             ws.saving = false;
+            let written = result.is_ok();
             if let Err(words) = result {
                 ws.notice = Some(words);
             }
-            Next { save: std::mem::take(&mut ws.save_again), ..Next::default() }
+            let again = std::mem::take(&mut ws.save_again);
+            // what was decided about access is carried out once the newest state is on the disk
+            let next = crate::ws_access::saved(ws, written, again);
+            Next { save: next.save || again, ..next }
         }
         WsResult::Identified { typed, result } => {
             // the user typed on: the answer is for another name
@@ -994,6 +1003,9 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
                 _ => ws.log(now(), Words::new("azworkspace-mailbox-made-log").arg("address", &address)),
             }
             let made_now = made == Mailbox::Yes;
+            if made_now {
+                crate::ws_access::mailbox_made(ws, &address);
+            }
             if let Some(person) = ws.workspace.people.iter_mut().find(|p| p.local_part == local && p.domain == domain) {
                 person.mailbox = made;
             }
@@ -1057,6 +1069,7 @@ pub(crate) fn apply(ws: &mut Ws, result: WsResult) -> Next {
         WsResult::Site(answer) => crate::ws_host_site::apply(ws, *answer),
         WsResult::PageConnect { flow, answer } => crate::ws_host_connect::apply(ws, flow, *answer),
         WsResult::Databases(answer) => crate::ws_host_databases::apply(ws, *answer),
+        WsResult::Access(answer) => crate::ws_access::apply(ws, *answer),
         WsResult::InstallLooked { server, result, at, .. } => {
             install_looked(ws, &server, result, at);
             Next::nothing()
@@ -1295,7 +1308,8 @@ pub(crate) extern "C" fn on_result(mut data: RefAny, mut msg: RefAny, mut info: 
         || matches!(&result, WsResult::File(answer) if crate::ws_openfile::is_progress(answer) || crate::ws_openfile::is_quiet(answer))
         || matches!(&result, WsResult::Fleet(answer) if crate::ws_fleet::is_progress(answer))
         || matches!(&result, WsResult::Programs(answer) if crate::ws_programs::is_progress(answer))
-        || matches!(&result, WsResult::Ssh(answer) if crate::ws_sshkeys::is_progress(answer));
+        || matches!(&result, WsResult::Ssh(answer) if crate::ws_sshkeys::is_progress(answer))
+        || matches!(&result, WsResult::Access(answer) if crate::ws_access::is_progress(answer));
     if !progress && !matches!(result, WsResult::Saved(_) | WsResult::InstallStep { .. } | WsResult::ShareKept { .. } | WsResult::Monitor(_)) {
         m.ws.running = m.ws.running.saturating_sub(1);
     }

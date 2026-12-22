@@ -36,7 +36,8 @@ pub enum CrossDepartmentAdd {
 /// The rule that holds now. Change it here and nowhere else.
 pub const CROSS_DEPARTMENT_ADD: CrossDepartmentAdd = CrossDepartmentAdd::OnlyForDepartments;
 
-/// What leaving takes with it, for the offboarding sheet and for the work that follows.
+/// What leaving changes in the lists of the groups. What it takes away at the systems is the plan of
+/// [`crate::access`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OffboardPlan {
     /// The person's address.
@@ -48,8 +49,6 @@ pub struct OffboardPlan {
     pub handed_over: Vec<(Id, Option<String>)>,
     /// The groups whose keys change: those they were in, the groups above them, and "everyone".
     pub rekey: Vec<Id>,
-    /// The steps as a checklist to show, in order.
-    pub steps: Vec<Words>,
 }
 
 fn limit(key: &str, max: usize) -> Words {
@@ -265,6 +264,8 @@ impl Workspace {
             return Err(Words::new("azworkspace-groups-not-empty"));
         }
         self.groups.groups.retain(|g| g.id != id);
+        // a place that was for this group only is for everybody again, as the screen says
+        self.access.bindings.retain(|b| b.group != id);
         self.groups.rev += 1;
         Ok(())
     }
@@ -514,13 +515,7 @@ impl Workspace {
             let next = path.iter().skip(1).find_map(|above| self.groups.direct_members(&above.id, today).into_iter().find(|o| o.role == GroupRole::Owner && !o.person.eq_ignore_ascii_case(&me)).map(|o| o.person.clone()));
             handed_over.push((m.group.clone(), next));
         }
-        let mut steps = vec![Words::new("azworkspace-groups-offboard-stop"), Words::new("azworkspace-groups-offboard-leave").arg("count", left.len())];
-        if !handed_over.is_empty() {
-            steps.push(Words::new("azworkspace-groups-offboard-handover").arg("count", handed_over.len()));
-        }
-        steps.push(Words::new("azworkspace-groups-offboard-rekey").arg("count", rekey.len()));
-        steps.push(Words::new("azworkspace-groups-offboard-keep"));
-        Ok(OffboardPlan { person: me, left, handed_over, rekey, steps })
+        Ok(OffboardPlan { person: me, left, handed_over, rekey })
     }
 
     /// Offboards a person: out of every group, their groups handed over, then removed from the

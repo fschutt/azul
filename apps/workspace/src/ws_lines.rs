@@ -29,6 +29,8 @@ pub(crate) enum Place {
     Runners,
     /// The Servers view of the updates.
     Fleet,
+    /// Access of a person that is still open somewhere.
+    People,
 }
 
 impl Place {
@@ -41,6 +43,7 @@ impl Place {
             Place::Updates => Section::Updates,
             Place::Page(_) => Section::Pages,
             Place::Alerts => Section::Overview,
+            Place::People => Section::People,
             Place::Runners => Section::Runners,
             Place::Fleet => Section::Updates,
         }
@@ -229,7 +232,7 @@ pub(crate) fn to_look_at(lines: &[Line]) -> usize {
 /// servers, the names, the mail itself; not the updates), the first of them when several are as
 /// bad. `None` when there is nothing to complain about.
 pub(crate) fn worst_for_mail(lines: &[Line]) -> Option<&Line> {
-    let about_mail = || lines.iter().filter(|l| !matches!(l.place, Place::Updates | Place::Alerts | Place::Runners | Place::Fleet) && l.level != Level::Ok);
+    let about_mail = || lines.iter().filter(|l| !matches!(l.place, Place::Updates | Place::Alerts | Place::Runners | Place::Fleet | Place::People) && l.level != Level::Ok);
     let level = about_mail().map(|l| l.level).max()?;
     about_mail().find(|l| l.level == level)
 }

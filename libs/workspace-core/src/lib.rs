@@ -41,6 +41,7 @@
 //! | [`stalwart_flow`] | the whole set-up as eleven steps: the Stalwart install, then Deliver, Names, Drive, SyncRule |
 //! | [`test_mail`] | the test mail of the set-up: one mail sent to the new mailbox and read back, as a check line |
 //! | [`stalwart_ssh`] | the install engine, the health of the server, the mailboxes |
+//! | [`access`] | who can still get in where: the look at every system, the plan, the jobs that take access away and what is still open, the log |
 //! | [`account`] | the account of the login: one signing key pair of the default suite, the private half in the key store, the public half in `account.json` |
 //! | [`account_passkey`] | the account's key sealed to a passkey's PRF output: the key store of the web build |
 //! | [`admin_model`] | the saved data: servers, domains, mail, pages, runners, teams, users, permissions |
@@ -94,6 +95,7 @@
 //! stand-in there. Secrets (private keys, passwords) are never in a log line, a problem or the
 //! saved data.
 
+pub mod access;
 pub mod account;
 pub mod account_passkey;
 pub mod admin_model;
