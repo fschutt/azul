@@ -14,7 +14,7 @@ use azul_appkit::{
 };
 use azworkspace_core::{
     secret_stores::{ScopeKind, SecretKey, StoreKind, SCOPE_KINDS, STORE_KINDS},
-    secrets_flow::{scope_words, DeletePlan},
+    secrets_flow::{scope_words, DeletePlan, LOCAL_RUNNER},
 };
 
 use crate::{
@@ -115,16 +115,11 @@ fn new_secret(ws: &Ws, app: &RefAny) -> Vec<Dom> {
     rows.push(muted(&t_args(target_rule(ui.scope), &[("max", Arg::from(caps.target_chars))])));
     if ui.scope.needs_target() {
         if ui.scope == ScopeKind::Runner {
-            let runners: Vec<Dom> = ws
-                .workspace
-                .runner_servers()
-                .iter()
-                .enumerate()
-                .map(|(i, server)| chip(app, &server.name, &format!("workspace-kept-runner-{i}"), act(SecretsAct::PickTarget(server.name.clone())), drafts.target == server.name))
-                .collect();
-            if !runners.is_empty() {
-                rows.push(pieces::flex_row("gap: 6px; flex-wrap: wrap;", runners));
-            }
+            // the chip says the name of the server and picks the name its AzCI goes by: a job is matched with that one
+            let pick = |label: &str, id: &str, target: &str| chip(app, label, id, act(SecretsAct::PickTarget(target.to_string())), drafts.target == target);
+            let mut runners = vec![pick(&t("azworkspace-kept-runner-here"), "workspace-kept-runner-local", LOCAL_RUNNER)];
+            runners.extend(ws.workspace.runner_targets().iter().enumerate().map(|(i, (name, target))| pick(name, &format!("workspace-kept-runner-{i}"), target)));
+            rows.push(pieces::flex_row("gap: 6px; flex-wrap: wrap;", runners));
         }
         rows.push(field(app, input(SecretField::Target), &drafts.target, "azworkspace-kept-target", "azworkspace-kept-target-ph", "workspace-kept-target", "gap: 3px;"));
     }

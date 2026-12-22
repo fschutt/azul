@@ -308,7 +308,7 @@ steps = [
 platform = "desktop"
 name = "Sidebar"
 key = "sidebar"
-alt = "Two open workbooks in the sidebar, with their sheets and names, and the sheet tabs below the grid."
+alt = "Two open workbooks in the sidebar, with the sheets and names of the shown one."
 steps = [
   { op = "click", selector = "#__azsheets_grid" },
   { op = "key_down", key = "Home", modifiers = { ctrl = true } },
@@ -615,7 +615,7 @@ platform = "desktop"
 name = "Tabs"
 key = "tabs"
 strip = false
-alt = "Two folder tabs and the command line at the foot with the output of a command."
+alt = "A folder with two tabs open and the output of a command at the foot of the window."
 args = ["--home", "{data}/home", "--downloads", "{data}/downloads", "--drives", "{data}/drives.json", "--cache-dir", "{data}/cache"]
 app_state_file = "scripts/site_screens/states/drive-tabs.json"
 
@@ -692,7 +692,7 @@ steps = [
 platform = "desktop"
 name = "Mail with pictures"
 key = "html-mail"
-alt = "A mail with a picture that waits, and the bar above it with the button Download pictures."
+alt = "A mail with pictures that wait, and the bar above it that says how many are held back."
 steps = [
   { op = "click", text = "bulbs, frost and a sale" },
 ]
@@ -1207,7 +1207,7 @@ steps = [
 platform = "desktop"
 name = "First setup"
 key = "first-setup"
-alt = "The first page of the setup of a workspace, titled Your own mail, your own address."
+alt = "The first page of the setup of a workspace, titled Mail on your own address."
 steps = [
   { op = "azworkspace_scene", name = "onboarding-1" },
   { op = "wait_settled" },
@@ -1262,6 +1262,27 @@ key = "runners"
 env = { AZWORKSPACE_FORM = "phone" }
 steps = [
   { op = "azworkspace_scene", name = "runners" },
+  { op = "wait_settled" },
+]
+
+# The runs of Azlin CI: the phone shows the open run (its jobs, the steps of the job that failed and the log).
+[[app.hero_scene]]
+platform = "mobile"
+name = "Runs"
+key = "runs"
+env = { AZWORKSPACE_FORM = "phone" }
+steps = [
+  { op = "azworkspace_scene", name = "runs" },
+  { op = "click", selector = "#workspace-run-0" },
+  { op = "wait_settled" },
+]
+
+[[app.hero_scene]]
+platform = "desktop"
+name = "Runs"
+key = "runs"
+steps = [
+  { op = "azworkspace_scene", name = "runs" },
   { op = "wait_settled" },
 ]
 
@@ -1837,38 +1858,6 @@ steps = [
 ]
 
 # ---------------------------------------------------------------------------------------------------
-# The forge views: the Actions page of a repository (the runs, the jobs of a run, the log of a job) that AzCode shows in its Repository
-# page. AzDrive has no page of runs. The preview window of the views shows them on a made-up GitHub, with no network and no account, and
-# with a fixed time, so a picture taken today equals one taken later. It is no app of the site: no page of /apps shows it
-# (`platforms = []`), and its scenes are the source of the picture of /ci under "Runs, jobs and logs in AzCode".
-[[app]]
-package = "azlin-forge-ui"
-bin = "forge-preview"
-features = ["preview"]
-slug = "forge"
-name = "Forge views"
-platforms = []
-sample = false
-
-[[app.hero_scene]]
-platform = "desktop"
-name = "Actions"
-key = "actions"
-args = ["--screen", "actions"]
-steps = [
-  { op = "wait", ms = 500 },
-]
-
-[[app.hero_scene]]
-platform = "mobile"
-name = "Actions"
-key = "actions"
-args = ["--screen", "actions"]
-steps = [
-  { op = "wait", ms = 500 },
-]
-
-# ---------------------------------------------------------------------------------------------------
 # The composed pictures: the top-band hero of Workspace, plus pictures for feature blocks. Each is composed from a
 # desktop picture and a phone picture of a real app. `scripts/site_screens.py heroes` makes them from the pictures of the run, and they
 # land in site-screens/heroes/. The canvas is the size in pixels of the file. The page shows it at half that size, so it stays sharp on a
@@ -1888,10 +1877,10 @@ desktop = "workspace:overview"
 phone = "workspace:overview"
 alt = "AzWorkspace on a desktop and on a phone: the overview with the state of the servers, the domains and the mail, and the things to look at."
 
-# The picture of the block "Runs, jobs and logs in AzCode" of /ci: the runs of a repository, the jobs of the latest run and the log of a job.
+# The picture of the block "Integrated with AzDrive" of /ci: the runs of Azlin CI in AzWorkspace, the jobs of a run, the steps of a job and its log.
 [[hero]]
 product = "ci"
 name = "ci-runs"
-desktop = "forge:actions"
-phone = "forge:actions"
-alt = "The Actions page of a repository on a desktop and on a phone: the workflow runs, the jobs of the latest run and the log of a job."
+desktop = "workspace:runs"
+phone = "workspace:runs"
+alt = "The Runs page of AzWorkspace on a desktop and on a phone: the runs, the jobs of a run, the steps of a job and its log."

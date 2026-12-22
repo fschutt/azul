@@ -38,7 +38,7 @@ azctl connections
 azctl capacity
 ```
 
-`prices show` lists the active ladder, every signed version, drafts, the capacity and the margins, for example `sold: 94.0 TiB of 102.4 TiB sellable (91.8%, stops at 100%)`. `connections` shows active drives, signups, cancellations, read-only and locked drives, devices and open connections, for example `load balancer: 6/6 healthy, 482 open sessions, 0 errors`.
+`prices show` lists the active ladder, every signed version, drafts, the capacity and the margins, for example `capacity: 64.0 TB of 102.4 TB sold (625 permille)`. `connections` shows active drives, signups, cancellations, read-only and locked drives, devices and open connections, for example `open S3 connections over the nodes: 482`.
 
 `capacity` shows the fill against its marks Target, Warn, Grow and Stop, the growth per day and the date to order the next server. The Plan buttons on the Capacity screen preview each suggested step. An alert opens when sold space passes 70% of the limit, so you order servers before a size closes.
 

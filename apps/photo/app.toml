@@ -8,7 +8,7 @@ schema = 1
 slug = "photo"   # from code: scripts/site_screens.toml, doc/site_map.toml
 package = "AzPhoto"   # from code: scripts/demo_apps.toml
 dir = "apps/photo"   # from code: scripts/demo_apps.toml
-ships = true
+ships = false   # in no group of doc/site_map.toml: built, not in a store (owner 2026-12-22)
 platforms = ["linux", "macos", "windows"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
 bundle_id = "io.azlin.photo"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux
 homepage = "https://photo.azlin.io"   # from code: api.json apps.AzPhoto.web
