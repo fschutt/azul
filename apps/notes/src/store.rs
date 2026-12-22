@@ -630,7 +630,8 @@ fn save_note(drive: &dyn Drive, save: &SaveJob) -> Result<bool, String> {
             }
         }
     }
-    if let Some(time) = save.version.as_deref().and_then(model::history_time) {
+    if let Some(version) = &save.version {
+        let time = model::history_time(version).ok_or_else(|| format!("{version} names no version"))?;
         put_version(drive, &save.id, time, text)?;
     }
     Ok(other_kept)
