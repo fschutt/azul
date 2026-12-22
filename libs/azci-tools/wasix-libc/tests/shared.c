@@ -63,7 +63,7 @@ int main(int argc, char **argv) {
   T(shm_open("/azci-room", O_CREAT | O_EXCL | O_RDWR, 0600) == -1 && errno == EEXIST);
   r = map(N, MAP_SHARED, d); T(r->plain == 0 && r->text[0] == 0); share("== shm_open", r);
   strcpy(r->text, "for the program"); while (!sem_trywait(&r->there)); while (!sem_trywait(&r->back)); fflush(stdout); /* a program that shares nothing but the name */
-  pid_t c = fork(); if (!c) { execl("/proc/self/exe", "prog", "named", (char *)0); _exit(127); }
+  pid_t c = fork(); if (!c) { execl("./prog", "prog", "named", (char *)0); execl("/work/prog", "prog", "named", (char *)0); _exit(127); }
   nap(300); sem_post(&r->there); T(down(&r->back) == 0); ended("a program", c); T(!strcmp(r->text, "from the program"));
   R(shm_unlink("/azci-room")); T(shm_open("/azci-room", O_RDWR, 0) == -1 && errno == ENOENT); CHILD("without its name", strcpy(r->text, "still here")); T(!strcmp(r->text, "still here"));
 
