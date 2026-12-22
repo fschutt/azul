@@ -109,6 +109,7 @@ use azul::{
     window::WindowEventFilter,
 };
 use azul_appkit::{
+    flow::Quick as TextTool,
     l10n::{t, t_args, Arg},
     ui as kit, AboutInfo, Shortcut,
 };
@@ -679,20 +680,20 @@ fn editor_shortcut(
         K::O if primary => Command::OpenBackstage(BackstagePage::Open),
         K::W if primary => Command::CloseDeck,
         K::P if primary => Command::ExportPdf,
-        K::Z if primary && shift && slide_keys => Command::Redo,
-        K::Z if primary && slide_keys => Command::Undo,
-        K::Y if primary && slide_keys => Command::Redo,
+        K::Z if primary && shift && slide_keys => Command::Text(TextTool::Redo),
+        K::Z if primary && slide_keys => Command::Text(TextTool::Undo),
+        K::Y if primary && slide_keys => Command::Text(TextTool::Redo),
         K::D if primary && slide_keys => Command::Duplicate,
         K::G if primary && shift && slide_keys => Command::Ungroup,
         K::G if primary && slide_keys => Command::Group,
-        K::C if primary && slide_keys => Command::Copy,
-        K::X if primary && slide_keys => Command::Cut,
-        K::V if primary && slide_keys => Command::Paste,
+        K::C if primary && slide_keys => Command::Text(TextTool::Copy),
+        K::X if primary && slide_keys => Command::Text(TextTool::Cut),
+        K::V if primary && slide_keys => Command::Text(TextTool::Paste),
         K::A if primary && slide_keys => Command::SelectAll,
         K::H if primary => Command::Find(true),
-        K::B if primary => Command::Bold,
-        K::I if primary => Command::Italic,
-        K::U if primary => Command::Underline,
+        K::B if primary => Command::Text(TextTool::Bold),
+        K::I if primary => Command::Text(TextTool::Italic),
+        K::U if primary => Command::Text(TextTool::Underline),
         K::Escape if screen == Screen::Backstage => Command::CloseBackstage,
         _ => return None,
     })
@@ -738,7 +739,7 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
             // editor's own keys (its selection, its history); the window's
             // only while the canvas has the keys (the whole boxes' text).
             match cmd {
-                Some(Command::Bold | Command::Italic | Command::Underline) if editing || !slide_keys => None,
+                Some(Command::Text(TextTool::Bold | TextTool::Italic | TextTool::Underline)) if editing || !slide_keys => None,
                 other => other,
             }
         }

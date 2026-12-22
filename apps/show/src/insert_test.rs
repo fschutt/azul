@@ -36,20 +36,11 @@ fn the_plus_lists_one_row_per_group_and_the_phone_lists_every_action_but_the_sha
 }
 
 #[test]
-fn the_text_list_changes_the_selected_text_with_commands_that_exist() {
-    let commands: Vec<Command> = Overflow::Text.entries().into_iter().map(|e| e.command).collect();
-    assert_eq!(
-        commands,
-        vec![
-            Command::Bold,
-            Command::Italic,
-            Command::Underline,
-            Command::Strike,
-            Command::Grow(1),
-            Command::Grow(-1),
-            Command::Bullets
-        ]
-    );
+fn the_text_list_has_the_kits_tools() {
+    let entries = Overflow::Text.entries();
+    assert_eq!(entries.len(), BAND_TOOLS.len());
+    assert_eq!(entries[0].command, Command::Text(TextTool::Bold));
+    assert!(entries.len() <= 24, "an action sheet holds 24 rows");
 }
 
 #[test]
@@ -83,7 +74,7 @@ fn every_entry_has_an_icon_and_a_word_of_the_apps_resources() {
         for entry in list.entries() {
             assert!(!entry.icon.is_empty(), "{entry:?}");
             if let Label::Key(key) = entry.label {
-                assert!(key.starts_with("azshow-"), "{key}");
+                assert!(key.starts_with("azshow-") || key.starts_with("kit-flow-"), "{key}");
             }
         }
     }

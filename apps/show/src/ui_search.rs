@@ -3,65 +3,75 @@
 //! runs.
 
 use azul::callbacks::{CallbackInfo, RefAny};
-use azul_appkit::command_bar::{BarHost, BarState, Command as BarCommand, Reply, SearchStatus};
+use azul_appkit::{
+    command_bar::{BarHost, BarState, Command as BarCommand, Reply, SearchStatus},
+    flow::Quick as TextTool,
+};
 
 use crate::{
     app::{AppState, Command, View, NEW_SLIDE_LAYOUT, START_TAB},
     find_ui,
 };
 
-/// The registered commands, in the order a prefix offers them. A command's action is its position in [`command_of`].
-pub(crate) static COMMANDS: [BarCommand; 22] = [
+/// The registered commands, in the order a prefix offers them: AzShow's own, whose action is their position in [`command_of`], then the
+/// kit's tools of a text.
+pub(crate) static COMMANDS: [BarCommand; 31] = [
     BarCommand::new("new slide", 0),
     BarCommand::new("layout", 1),
     BarCommand::new("theme", 2),
     BarCommand::new("present", 3),
     BarCommand::new("present here", 4),
-    BarCommand::new("undo", 5),
-    BarCommand::new("redo", 6),
-    BarCommand::new("notes", 7),
-    BarCommand::new("thumbnails", 8),
-    BarCommand::new("slides", 9),
-    BarCommand::new("sorter", 10),
-    BarCommand::new("flow", 11),
-    BarCommand::new("save", 12),
-    BarCommand::new("bold", 13),
-    BarCommand::new("italic", 14),
-    BarCommand::new("underline", 15),
-    BarCommand::new("bullets", 16),
-    BarCommand::new("duplicate slide", 17),
-    BarCommand::new("find", 18),
-    BarCommand::new("export pdf", 19),
-    BarCommand::new("slide count", 20),
-    BarCommand::new("collaboration", 21).aliases(&["share"]).keywords(&["together"]),
+    BarCommand::new("notes", 5),
+    BarCommand::new("thumbnails", 6),
+    BarCommand::new("slides", 7),
+    BarCommand::new("sorter", 8),
+    BarCommand::new("flow", 9),
+    BarCommand::new("save", 10),
+    BarCommand::new("duplicate slide", 11),
+    BarCommand::new("find", 12),
+    BarCommand::new("export pdf", 13),
+    BarCommand::new("slide count", 14),
+    BarCommand::new("collaboration", 15).aliases(&["share"]).keywords(&["together"]),
+    TextTool::Undo.command(),
+    TextTool::Redo.command(),
+    TextTool::Bold.command(),
+    TextTool::Italic.command(),
+    TextTool::Underline.command(),
+    TextTool::Strike.command(),
+    TextTool::Bullets.command(),
+    TextTool::Outdent.command(),
+    TextTool::Indent.command(),
+    TextTool::AlignLeft.command(),
+    TextTool::AlignCenter.command(),
+    TextTool::AlignRight.command(),
+    TextTool::AlignJustify.command(),
+    TextTool::SizeUp.command(),
+    TextTool::SizeDown.command(),
 ];
 
-/// What the command with this tag runs.
+/// What the command with this action runs.
 #[must_use]
-pub(crate) fn command_of(tag: usize) -> Option<Command> {
-    Some(match tag {
+pub(crate) fn command_of(action: usize) -> Option<Command> {
+    if let Some(tool) = TextTool::of_command(action) {
+        return Some(Command::Text(tool));
+    }
+    Some(match action {
         0 => Command::NewSlide(NEW_SLIDE_LAYOUT),
         1 => Command::NextLayout,
         2 => Command::NextTheme,
         3 => Command::StartShow { from_current: false },
         4 => Command::StartShow { from_current: true },
-        5 => Command::Undo,
-        6 => Command::Redo,
-        7 => Command::ToggleNotes,
-        8 => Command::ToggleThumbs,
-        9 => Command::View(View::Slides),
-        10 => Command::View(View::Sorter),
-        11 => Command::View(View::Flow),
-        12 => Command::Save,
-        13 => Command::Bold,
-        14 => Command::Italic,
-        15 => Command::Underline,
-        16 => Command::Bullets,
-        17 => Command::DuplicateSlides,
-        18 => Command::Find(false),
-        19 => Command::ExportPdf,
-        20 => Command::SlideCount,
-        21 => Command::ToggleCollab,
+        5 => Command::ToggleNotes,
+        6 => Command::ToggleThumbs,
+        7 => Command::View(View::Slides),
+        8 => Command::View(View::Sorter),
+        9 => Command::View(View::Flow),
+        10 => Command::Save,
+        11 => Command::DuplicateSlides,
+        12 => Command::Find(false),
+        13 => Command::ExportPdf,
+        14 => Command::SlideCount,
+        15 => Command::ToggleCollab,
         _ => return None,
     })
 }

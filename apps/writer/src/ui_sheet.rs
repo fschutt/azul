@@ -12,6 +12,7 @@ use azul::{
 use azul_appkit::{
     flow::Quick,
     l10n::{label, t},
+    text_ribbon::TextTools,
 };
 
 use crate::{
@@ -90,16 +91,25 @@ extern "C" fn on_sheet(mut data: RefAny, mut info: CallbackInfo, event: ActionSh
     }
 }
 
-/// The rows of the phone's formatting menu, in order: what the band's quadrant (bold, italic, underline) leaves out.
-pub(crate) static FORMAT_ROWS: [Quick; 10] = [
+/// The tools of a phone's text. Bold, Italic and Underline are the band's, Undo is the rail's; the rest are the rows of the formatting menu.
+pub(crate) static PHONE_TOOLS: [Quick; 19] = [
+    Quick::Undo,
+    Quick::Redo,
+    Quick::Bold,
+    Quick::Italic,
+    Quick::Underline,
     Quick::Bullets,
     Quick::Numbers,
     Quick::Checklist,
+    Quick::Heading1,
+    Quick::Heading2,
+    Quick::Heading3,
     Quick::Quote,
     Quick::Outdent,
     Quick::Indent,
     Quick::Strike,
     Quick::SizeUp,
+    Quick::SizeDown,
     Quick::Highlight,
     Quick::FontColor,
 ];
@@ -110,14 +120,9 @@ pub(crate) fn format_sheet(st: &AppState, app: &RefAny, phone: bool) -> Option<D
     if !phone || !st.format_menu || st.doc().is_none() {
         return None;
     }
-    let mut sheet = ActionSheet::create()
-        .with_title(t("azwriter-formatting"), String::new())
-        .with_open(true)
-        .with_on_event(app.clone(), on_format_sheet as ActionSheetOnEventCallbackType);
-    for quick in FORMAT_ROWS {
-        sheet = sheet.with_item(ActionSheetItem::create(label(quick.key()), quick.icon(), quick.tag()));
-    }
-    Some(sheet.dom())
+    let shown: Vec<Quick> = crate::ui_location::BAND_QUICK.iter().copied().chain([Quick::Undo]).collect();
+    let tools = TextTools::create(app, &PHONE_TOOLS, Command::Quick, st.doc().map(|doc| &doc.editor));
+    Some(tools.sheet(&shown, on_format_sheet as ActionSheetOnEventCallbackType))
 }
 
 /// A row chosen runs its formatting; any event (a row, the scrim, Escape) closes the menu.

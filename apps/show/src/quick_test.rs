@@ -38,9 +38,9 @@ fn the_other_tools_keep_their_glyph_and_name_in_every_view() {
 }
 
 #[test]
-fn every_button_has_its_own_tag_below_the_limit_and_the_tag_finds_it_again() {
+fn every_button_has_its_own_tag_from_the_limit_on_and_the_tag_finds_it_again() {
     for (i, a) in SHOW_QUICK.iter().enumerate() {
-        assert!(a.tag() < TAG_LIMIT, "{a:?}");
+        assert!(a.tag() >= TAG_LIMIT, "{a:?}");
         assert_eq!(Quick::of_tag(a.tag()), Some(*a));
         for b in &SHOW_QUICK[i + 1..] {
             assert_ne!(a.tag(), b.tag(), "{a:?} and {b:?} share a tag");
@@ -50,8 +50,8 @@ fn every_button_has_its_own_tag_below_the_limit_and_the_tag_finds_it_again() {
 
 #[test]
 fn a_tag_that_is_no_quick_button_names_none() {
-    assert_eq!(Quick::of_tag(SHOW_QUICK.len()), None);
-    assert_eq!(Quick::of_tag(TAG_LIMIT), None, "the tags of an app's own rows start there");
+    assert_eq!(Quick::of_tag(0), None, "the tags below the limit are the kit's tools of a text");
+    assert_eq!(Quick::of_tag(TAG_LIMIT + SHOW_QUICK.len()), None);
     assert_eq!(Quick::of_tag(usize::MAX), None);
 }
 

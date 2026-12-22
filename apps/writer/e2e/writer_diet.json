@@ -6,7 +6,7 @@
    "windows",
    "macos"
   ],
-  "description": "AzWriter on a Pixel 8: the rail holds the app's three tools (the view switch, the outline, the settings) and no formatting: three at 915 px, 700 px and 500 px. The drawer has no Styles section (the Home tab's gallery has them) and no row shows an invitation to share while the documents are not shared; each open document's row carries its state as a dot on its icon (three documents, three dots, green while saved) and a typed letter turns it yellow; the row's name stays its label and its description says \"Unsaved changes\".",
+  "description": "AzWriter on a Pixel 8: the rail holds the app's three tools (the view switch, the outline, the settings) and Undo, no other tool of the text: four at 915 px, 700 px and 500 px. The drawer has no Styles section (the Home tab's gallery has them) and no row shows an invitation to share while the documents are not shared; each open document's row carries its state as a dot on its icon (three documents, three dots, green while saved) and a typed letter turns it yellow; the row's name stays its label and its description says \"Unsaved changes\".",
   "steps": [
    {
     "op": "set_display_preset",
@@ -38,7 +38,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 3
+    "expected": 4
    },
    {
     "op": "get_accessibility_tree"
@@ -77,7 +77,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 3
+    "expected": 4
    },
    {
     "op": "resize",
@@ -97,7 +97,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 3
+    "expected": 4
    },
    {
     "op": "resize",
@@ -117,7 +117,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 3
+    "expected": 4
    },
    {
     "op": "take_screenshot"

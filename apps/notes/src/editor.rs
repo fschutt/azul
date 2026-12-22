@@ -22,7 +22,7 @@ use azul::{
     str::String as AzString,
     svg::{CssPath, CssPathSelector},
     vec::RichTextSpanVec,
-    widgets::{RichTextCommand, RichTextDoc, RichTextEditor, RichTextEditorState, RichTextSpan},
+    widgets::{RichTextDoc, RichTextEditor, RichTextEditorState, RichTextSpan},
 };
 
 use azul_appkit::{flow, spelling};
@@ -140,12 +140,13 @@ extern "C" fn on_editor_change(mut data: RefAny, mut info: CallbackInfo, state: 
     };
     let s = &mut *guard;
     let changed = s.open_note().is_some_and(|note| note.doc != state.doc);
+    let update = flow::after_change(&s.editor, &state);
     s.editor = state;
     if changed {
         adopt_doc(s);
         spelling::typed(&s.spelling, &mut info, 0, &s.editor);
     }
-    Update::DoNothing
+    update
 }
 
 /// Ctrl/Cmd + click on a link in the text: open it.
@@ -176,30 +177,16 @@ pub fn sync(s: &mut AppState, info: &mut CallbackInfo) -> bool {
     true
 }
 
-/// Runs a button of the flow editor's quick access (the rail) on the open
-/// page: what was typed and not reported yet is folded in first, the commands
-/// run, the focus goes back to the text. Returns whether the page changed.
+/// A tool of the text was pressed (the ribbon, the rail, the band, a `/command`): what was typed and not reported yet is folded in first.
+/// Returns whether the page changed.
 pub fn run_quick(s: &mut AppState, info: &mut CallbackInfo, quick: flow::Quick) -> bool {
     let _ = sync(s, info);
-    let commands = flow::quick_commands(quick, &s.editor);
-    let changed = flow::run(&mut s.editor, info, commands);
+    let changed = flow::press(&mut s.editor, info, quick);
     if changed {
         adopt_doc(s);
         spelling::typed(&s.spelling, info, 0, &s.editor);
     }
     changed
-}
-
-/// Runs an editor command (the ribbon, a shortcut of the window) on the
-/// open note.
-pub fn run(s: &mut AppState, info: &mut CallbackInfo, command: RichTextCommand) -> Update {
-    let before = s.editor.revision;
-    let update = s.editor.apply_command(*info, command);
-    if s.editor.revision != before {
-        adopt_doc(s);
-        spelling::typed(&s.spelling, info, 0, &s.editor);
-    }
-    update
 }
 
 /// The editor's selection now, as `(block, start, end)` (the link sheet

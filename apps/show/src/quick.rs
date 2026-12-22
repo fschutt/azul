@@ -4,11 +4,9 @@
 //! for.
 //!
 //! The rail shows the view switch and the notes toggle; the expanded sidebar and the phone's drawer show all of them in their tools
-//! zone, in the order of [`SHOW_QUICK`]. Their tags are below [`TAG_LIMIT`], the range azlin-appkit leaves to the quick buttons of an app.
+//! zone, in the order of [`SHOW_QUICK`]. Their tags start at [`TAG_LIMIT`]: below it are the kit's tools of a text.
 
-/// The tags of the quick buttons are below this (azlin-appkit's `flow_rules::TAG_LIMIT`: a tag of a
-/// formatting button of the writing apps is below it too).
-pub const TAG_LIMIT: usize = 1000;
+pub use azul_appkit::flow_rules::TAG_LIMIT;
 
 use crate::app::View;
 
@@ -58,16 +56,16 @@ pub const fn view_key(view: View) -> &'static str {
 }
 
 impl Quick {
-    /// The tag the sidebar reports for this button (below [`TAG_LIMIT`]).
+    /// The tag the sidebar reports for this button (from [`TAG_LIMIT`] on).
     #[must_use]
     pub const fn tag(self) -> usize {
         match self {
-            Self::ViewSwitch => 0,
-            Self::Notes => 1,
-            Self::ZoomOut => 2,
-            Self::ZoomFit => 3,
-            Self::ZoomIn => 4,
-            Self::ThemeColour => 5,
+            Self::ViewSwitch => TAG_LIMIT,
+            Self::Notes => TAG_LIMIT + 1,
+            Self::ZoomOut => TAG_LIMIT + 2,
+            Self::ZoomFit => TAG_LIMIT + 3,
+            Self::ZoomIn => TAG_LIMIT + 4,
+            Self::ThemeColour => TAG_LIMIT + 5,
         }
     }
 

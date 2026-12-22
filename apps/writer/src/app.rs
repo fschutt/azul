@@ -7,7 +7,7 @@ use azul::{
     callbacks::{CallbackInfo, RefAny, Update},
     font::FontCacheSnapshot,
     str::String as AzString,
-    widgets::{RichAlign, RichBlockKind, RichFormat, RichTextCommand, SidebarState},
+    widgets::{RichTextCommand, SidebarState},
 };
 use azul_appkit::{
     docs::{self, DocRow, DocSync},
@@ -578,10 +578,9 @@ pub enum Export {
 /// What a button, a key, a menu or the sidebar asks of the app.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
-    /// A command of the shared editor on the shown document (formats,
-    /// block kinds, alignment, lists, undo / redo, inserts).
+    /// A command of the editor that is no tool of the kit's: a style, a family, a size, a table, a page break.
     Rich(RichTextCommand),
-    /// A formatting button of the sidebar's rail.
+    /// A tool of the text (azlin-appkit's `text_ribbon`), wherever its button stands.
     Quick(Quick),
     RibbonTab(usize),
     OpenBackstage(BackstagePage),
@@ -629,26 +628,6 @@ pub enum Command {
     View(View),
     About,
     Settings,
-}
-
-impl Command {
-    /// The editor's format toggle.
-    #[must_use]
-    pub fn format(format: RichFormat) -> Self {
-        Command::Rich(RichTextCommand::ToggleFormat(format))
-    }
-
-    /// The editor's block kind.
-    #[must_use]
-    pub fn kind(kind: RichBlockKind) -> Self {
-        Command::Rich(RichTextCommand::ToggleKind(kind))
-    }
-
-    /// The editor's alignment.
-    #[must_use]
-    pub fn align(align: RichAlign) -> Self {
-        Command::Rich(RichTextCommand::SetAlign(align))
-    }
 }
 
 /// The payload of a button that runs `cmd`.

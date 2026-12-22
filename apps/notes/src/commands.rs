@@ -7,11 +7,13 @@
 //! commands cannot run now is [`needs_page`], [`needs_trashed_page`] and [`needs_notebook`]: the bar lists
 //! them dimmed with the reason.
 
-use azul::widgets::{RichFormat, RichTextCommand};
-use azul_appkit::command_bar::{Args, Command};
+use azul_appkit::{
+    command_bar::{Args, Command},
+    flow::Quick,
+};
 
 use crate::{
-    actions::{self, Action},
+    actions::Action,
     model::{self, Library, Scope, SortKey},
 };
 
@@ -38,25 +40,11 @@ pub(crate) mod id {
     pub const THEME: usize = 19;
     pub const MODE: usize = 20;
     pub const SORT: usize = 21;
-    pub const BOLD: usize = 30;
-    pub const ITALIC: usize = 31;
-    pub const UNDERLINE: usize = 32;
-    pub const STRIKE: usize = 33;
-    pub const CODE: usize = 34;
-    pub const HEADING: usize = 35;
-    pub const BULLETS: usize = 36;
-    pub const NUMBERS: usize = 37;
-    pub const CHECKLIST: usize = 38;
-    pub const QUOTE: usize = 39;
-    pub const INDENT: usize = 40;
-    pub const OUTDENT: usize = 41;
-    pub const UNDO: usize = 42;
-    pub const REDO: usize = 43;
     pub const LINK: usize = 44;
 }
 
-/// The commands of AzNotes, in the order the bar lists an empty `/`.
-pub(crate) static COMMANDS: [Command; 36] = [
+/// The commands of AzNotes and the kit's tools of a text, in the order the bar lists an empty `/`.
+pub(crate) static COMMANDS: [Command; 40] = [
     Command::new("new page", id::NEW_PAGE).icon("note_add").title("aznotes-new-page").keys("Mod+N"),
     Command::new("new notebook", id::NEW_NOTEBOOK).icon("create_new_folder").title("aznotes-new-notebook"),
     Command::new("open", id::OPEN)
@@ -81,25 +69,25 @@ pub(crate) static COMMANDS: [Command; 36] = [
     Command::new("export markdown", id::EXPORT_MARKDOWN).icon("file_download").title("aznotes-export-markdown"),
     Command::new("export text", id::EXPORT_TEXT).icon("description").title("aznotes-export-text"),
     Command::new("import", id::IMPORT).icon("file_open").title("aznotes-open-file").keywords(&["open file"]),
-    Command::new("bold", id::BOLD).icon("format_bold").title("aznotes-tool-bold").keys("Mod+B").keywords(&["strong"]),
-    Command::new("italic", id::ITALIC).icon("format_italic").title("aznotes-tool-italic").keys("Mod+I").keywords(&["emphasis"]),
-    Command::new("underline", id::UNDERLINE).icon("format_underlined").title("aznotes-tool-underline").keys("Mod+U"),
-    Command::new("strike", id::STRIKE).icon("format_strikethrough").title("aznotes-strikethrough").keys("Mod+Shift+X"),
-    Command::new("code", id::CODE).icon("code").title("aznotes-inline-code").keys("Mod+E"),
-    Command::new("heading", id::HEADING)
-        .icon("looks_one")
-        .title("aznotes-cmd-heading")
-        .keys("Mod+1 / 2 / 3")
-        .args(Args::Choice(&["1", "2", "3"])),
-    Command::new("bullets", id::BULLETS).icon("format_list_bulleted").title("aznotes-tool-bullets").keys("Mod+Shift+8"),
-    Command::new("numbers", id::NUMBERS).icon("format_list_numbered").title("aznotes-tool-numbers").keys("Mod+Shift+7"),
-    Command::new("checklist", id::CHECKLIST).icon("checklist").title("aznotes-tool-checklist").keys("Mod+Shift+9"),
-    Command::new("quote", id::QUOTE).icon("format_quote").title("aznotes-tool-quote"),
-    Command::new("indent", id::INDENT).icon("format_indent_increase").title("aznotes-tool-indent").keys("Tab"),
-    Command::new("outdent", id::OUTDENT).icon("format_indent_decrease").title("aznotes-tool-outdent").keys("Shift+Tab"),
+    Quick::Bold.command(),
+    Quick::Italic.command(),
+    Quick::Underline.command(),
+    Quick::Strike.command(),
+    Quick::Code.command(),
+    Quick::Heading1.command(),
+    Quick::Heading2.command(),
+    Quick::Heading3.command(),
+    Quick::Bullets.command(),
+    Quick::Numbers.command(),
+    Quick::Checklist.command(),
+    Quick::Quote.command(),
+    Quick::CodeBlock.command(),
+    Quick::Rule.command(),
+    Quick::Indent.command(),
+    Quick::Outdent.command(),
     Command::new("link", id::LINK).icon("link").title("aznotes-link").keys("Mod+Shift+K"),
-    Command::new("undo", id::UNDO).icon("undo").title("aznotes-undo").keys("Mod+Z"),
-    Command::new("redo", id::REDO).icon("redo").title("aznotes-redo").keys("Mod+Shift+Z"),
+    Quick::Undo.command(),
+    Quick::Redo.command(),
     Command::new("sort", id::SORT)
         .icon("sort_by_alpha")
         .title("aznotes-cmd-sort")
@@ -113,7 +101,7 @@ pub(crate) static COMMANDS: [Command; 36] = [
 /// Whether the command needs a page in the main view.
 #[must_use]
 pub(crate) fn needs_page(action: usize) -> bool {
-    matches!(
+    Quick::of_command(action).is_some() || matches!(
         action,
         id::PIN
             | id::HISTORY
@@ -122,21 +110,7 @@ pub(crate) fn needs_page(action: usize) -> bool {
             | id::EXPORT_PDF
             | id::EXPORT_MARKDOWN
             | id::EXPORT_TEXT
-            | id::BOLD
-            | id::ITALIC
-            | id::UNDERLINE
-            | id::STRIKE
-            | id::CODE
-            | id::HEADING
-            | id::BULLETS
-            | id::NUMBERS
-            | id::CHECKLIST
-            | id::QUOTE
-            | id::INDENT
-            | id::OUTDENT
             | id::LINK
-            | id::UNDO
-            | id::REDO
     )
 }
 
@@ -208,6 +182,9 @@ pub(crate) fn find_section(library: &Library, words: &str) -> Option<Scope> {
 /// # Errors
 /// The key of the sentence that names the problem: no such notebook, page, section or level.
 pub(crate) fn action_of(command: usize, words: &str, library: &Library, shown: &Scope) -> Result<Action, &'static str> {
+    if let Some(tool) = Quick::of_command(command) {
+        return Ok(Action::Tool(tool));
+    }
     let words = words.trim();
     Ok(match command {
         id::NEW_PAGE => Action::NewPage,
@@ -236,26 +213,7 @@ pub(crate) fn action_of(command: usize, words: &str, library: &Library, shown: &
         id::IMPORT => Action::OpenFile,
         id::SETTINGS => Action::Settings,
         id::ABOUT => Action::About,
-        id::BOLD => actions::format(RichFormat::Bold),
-        id::ITALIC => actions::format(RichFormat::Italic),
-        id::UNDERLINE => actions::format(RichFormat::Underline),
-        id::STRIKE => actions::format(RichFormat::Strike),
-        id::CODE => actions::format(RichFormat::Code),
-        id::HEADING => match words {
-            "" | "1" => actions::heading(1),
-            "2" => actions::heading(2),
-            "3" => actions::heading(3),
-            _ => return Err("aznotes-cmd-heading-level"),
-        },
-        id::BULLETS => actions::bullets(),
-        id::NUMBERS => actions::numbers(),
-        id::CHECKLIST => actions::checklist(),
-        id::QUOTE => Action::Command(RichTextCommand::ToggleQuote),
-        id::INDENT => Action::Command(RichTextCommand::Indent),
-        id::OUTDENT => Action::Command(RichTextCommand::Outdent),
         id::LINK => Action::Link,
-        id::UNDO => Action::Command(RichTextCommand::Undo),
-        id::REDO => Action::Command(RichTextCommand::Redo),
         id::SORT => Action::Sort(match words {
             "created" => SortKey::Created,
             "title" => SortKey::Title,

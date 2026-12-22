@@ -6,12 +6,14 @@
 //! the groups of the INSERT tab              the lists
 //! Tables        Table                       "+"      Table, Pictures, Illustrations > (shapes, charts), Text Box, Video
 //! Images        Pictures                    shapes   the nine shapes
-//! Illustrations the nine shapes + 3 charts  text     Bold, Italic, Underline, Strikethrough, Increase / Decrease font size, Bullets
+//! Illustrations the nine shapes + 3 charts  text     the kit's tools of a text
 //! Text          Text Box
 //! Media         Video                       a group with one action runs it at once; Illustrations opens its list
 //! ```
 //!
 //! The groups Links and Symbols of a presentation program have no action in AzShow or in the kit, so they are not listed.
+
+use azul_appkit::flow_rules::Quick as TextTool;
 
 use crate::{
     app::Command,
@@ -110,6 +112,22 @@ impl Group {
     }
 }
 
+/// The tools of the band's text button.
+static BAND_TOOLS: [TextTool; 12] = [
+    TextTool::Bold,
+    TextTool::Italic,
+    TextTool::Underline,
+    TextTool::Strike,
+    TextTool::SizeUp,
+    TextTool::SizeDown,
+    TextTool::Bullets,
+    TextTool::Outdent,
+    TextTool::Indent,
+    TextTool::AlignLeft,
+    TextTool::AlignCenter,
+    TextTool::AlignRight,
+];
+
 /// A list the buttons open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overflow {
@@ -174,15 +192,7 @@ impl Overflow {
             }
             Self::Group(group) => group.entries(),
             Self::Shapes => ShapeKind::ALL.iter().map(|kind| Entry::shape(*kind)).collect(),
-            Self::Text => vec![
-                Entry::key("format_bold", "azshow-bold", Command::Bold),
-                Entry::key("format_italic", "azshow-italic", Command::Italic),
-                Entry::key("format_underlined", "azshow-underline", Command::Underline),
-                Entry::key("strikethrough_s", "azshow-strikethrough", Command::Strike),
-                Entry::key("text_increase", "azshow-increase-font-size", Command::Grow(1)),
-                Entry::key("text_decrease", "azshow-decrease-font-size", Command::Grow(-1)),
-                Entry::key("format_list_bulleted", "azshow-bullets", Command::Bullets),
-            ],
+            Self::Text => BAND_TOOLS.iter().map(|tool| Entry::key(tool.icon(), tool.key(), Command::Text(*tool))).collect(),
             Self::Object => vec![
                 Entry::key("view_compact", "azshow-object-show", Command::ShowOnSlide),
                 Entry::key("delete", "azshow-delete", Command::Delete),

@@ -52,6 +52,8 @@ pub struct Editor {
     /// Counts the changes of the deck and the steps through its history that do not come from the flow view: the flow view
     /// (`flow_view::FlowSession`) asks it whether its own undo steps are still the newest ones.
     pub steps: u64,
+    /// [`Self::steps`] when the text that is edited was last reported.
+    text_step: u64,
 }
 
 /// A rail selection of slide `index` alone; the rail always keeps one
@@ -78,6 +80,7 @@ impl Editor {
             paste_count: 0,
             history: UndoHistory::new("Open").with_limit(UNDO_DEPTH),
             steps: 0,
+            text_step: 0,
         }
     }
 
@@ -142,7 +145,15 @@ impl Editor {
             }
         }
         self.text = Some(state);
+        self.text_step = self.steps;
         changed
+    }
+
+    /// The text that is edited, while the newest step of the deck is its own: a size, a colour or an alignment given to the box since is a
+    /// step of the deck, and Undo takes that back first.
+    #[must_use]
+    pub fn newest_text(&self) -> Option<&RichTextEditorState> {
+        self.text.as_ref().filter(|_| self.editing.is_some() && self.text_step == self.steps)
     }
 
     #[must_use]

@@ -75,7 +75,7 @@ use azul_appkit::{
     args::{AppArgs, AppSpec},
     files::FileOutcome,
     safe_write::Mark,
-    shortcuts::Shortcut,
+    shortcuts::{with_text, Shortcut},
     ui as kit,
 };
 
@@ -108,21 +108,13 @@ pub const ABOUT: AboutInfo = AboutInfo {
     app_folder: storage::APP_FOLDER,
 };
 
-pub static SHORTCUTS: [Shortcut; 16] = [
+pub static SHORTCUTS: [Shortcut; 8] = [
     Shortcut::new("azwriter-shortcut-document", "Mod+N", "azwriter-new-document"),
     Shortcut::new("azwriter-shortcut-document", "Mod+O", "azwriter-open-document"),
     Shortcut::new("azwriter-shortcut-document", "Mod+S", "azwriter-save"),
     Shortcut::new("azwriter-shortcut-document", "Mod+W", "azwriter-close-document"),
     Shortcut::new("azwriter-shortcut-document", "Mod+P", "azwriter-export-pdf"),
     Shortcut::new("azwriter-shortcut-document", "Mod+F", "azwriter-shortcut-search"),
-    Shortcut::new("azwriter-group-editing", "Mod+Z", "azwriter-undo"),
-    Shortcut::new("azwriter-group-editing", "Mod+Shift+Z / Mod+Y", "azwriter-redo"),
-    Shortcut::new("azwriter-group-editing", "Mod+B / Mod+I / Mod+U", "azwriter-shortcut-bold"),
-    Shortcut::new("azwriter-group-editing", "Mod+Shift+X", "azwriter-strikethrough"),
-    Shortcut::new("azwriter-group-editing", "Mod+E", "azwriter-shortcut-code"),
-    Shortcut::new("azwriter-group-editing", "Mod+0 / 1 / 2 / 3", "azwriter-shortcut-styles"),
-    Shortcut::new("azwriter-group-editing", "Mod+Shift+7 / 8 / 9", "azwriter-shortcut-lists"),
-    Shortcut::new("azwriter-group-editing", "Tab / Shift+Tab", "azwriter-shortcut-indent"),
     Shortcut::new("azwriter-group-window", "Escape", "azwriter-shortcut-escape"),
     Shortcut::new("azwriter-group-window", "F6", "azwriter-shortcut-next-pane"),
 ];
@@ -137,7 +129,7 @@ pub fn start() {
             std::process::exit(if message.contains("USAGE") { 0 } else { 2 });
         }
     };
-    let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &[], args.clone());
+    let kit_ref = kit::create_kit(SPEC, ABOUT, &with_text(&SHORTCUTS), &[], args.clone());
     // AzWriter is always set in flora's blue, whatever the other apps show.
     kit::pin_theme(&kit_ref, azul_appkit::Theme::Flora);
     let data_root = {

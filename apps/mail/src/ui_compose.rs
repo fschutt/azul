@@ -48,9 +48,7 @@ use azul::{
     vec::RichTextSpanVec,
     widgets::{
         AlertKind, ButtonType, InfoBar, MessageBox, MessageBoxKind, Modal, ModalState, OnTextInputReturn,
-        Ribbon, RibbonButton, RibbonColumn, RibbonGroup, RibbonItem, RibbonRow, RibbonTab,
-        RichBlockKind, RichFormat,
-        RichTextCommand, RichTextDoc, RichTextEditor, RichTextEditorState, StandardDialogEvent,
+        Ribbon, RibbonButton, RibbonGroup, RibbonItem, RibbonTab, RichTextDoc, RichTextEditor, RichTextEditorState, StandardDialogEvent,
         StandardDialogEventKind, StatusBar, StatusBarSegment, TextInputState, TextInputValid,
         Titlebar, TokenInput, TokenInputEvent, TokenInputEventKind, TokenInputState,
         TokenInputVerdict,
@@ -58,7 +56,12 @@ use azul::{
     window::WindowDecorations,
 };
 
-use azul_appkit::l10n::{label, t, t_args, t_label, t_phrase, t_text, Arg, Phrase, Text};
+use azul_appkit::{
+    flow::{self, Quick},
+    l10n::{label, t, t_args, t_label, t_phrase, t_text, Arg, Phrase, Text},
+    ribbon::RibbonCommand,
+    text_ribbon::{with_groups, TextTools},
+};
 
 use crate::{
     account::{self, Account},
@@ -936,11 +939,8 @@ enum ComposeAction {
     DiscardDraft,
     /// The "Delete this draft?" question: back to the message.
     DiscardBack,
-    Bold,
-    Italic,
-    Underline,
-    Bullets,
-    Numbering,
+    /// A tool of the text (azlin-appkit's `text_ribbon`).
+    Text(Quick),
     AttachFile,
     ToggleLink,
     InsertLink,
@@ -977,6 +977,39 @@ fn action_ref(app: &RefAny, id: u64, action: ComposeAction) -> RefAny {
     })
 }
 
+/// The tools of a message's text: what every mail program shows of it at the other side. No Paste: pressed for To or Subject, it would put
+/// the clipboard at the end of the message, until the editor tells such a press apart (chain EDIT).
+static TEXT_TOOLS: [Quick; 10] = [
+    Quick::Undo,
+    Quick::Redo,
+    Quick::Bold,
+    Quick::Italic,
+    Quick::Underline,
+    Quick::Strike,
+    Quick::Bullets,
+    Quick::Numbers,
+    Quick::Outdent,
+    Quick::Indent,
+];
+
+/// A button of message window `.0` that does `.1`.
+struct ComposeButton(u64, ComposeAction);
+
+impl RibbonCommand for ComposeButton {
+    fn click_data(self, app: &RefAny) -> RefAny {
+        action_ref(app, self.0, self.1)
+    }
+
+    fn on_click() -> ButtonOnClickCallbackType {
+        on_compose_action
+    }
+}
+
+/// The buttons of the message's text.
+fn text_tools<'a>(c: &'a Compose, app: &'a RefAny) -> TextTools<'a, ComposeButton> {
+    TextTools::create(app, &TEXT_TOOLS, |tool| ComposeButton(c.id, ComposeAction::Text(tool)), Some(&c.body))
+}
+
 fn compose_ribbon(c: &Compose, app: &RefAny) -> Dom {
     // The pieces take keys of the resources (appkit's label).
     let button = |icon: &str, text: &str, action: ComposeAction| {
@@ -988,54 +1021,11 @@ fn compose_ribbon(c: &Compose, app: &RefAny) -> Dom {
     let small = |icon: &str, text: &str, action: ComposeAction| {
         RibbonItem::SmallButton(button(icon, text, action))
     };
-    // Pressed: what the caret's text and block are. Icon only, named for assistive technology:
-    // Outlook 2010's Basic Text group is rows of such buttons (B I U over the list buttons).
-    let toggle = |icon: &str, name: &str, action: ComposeAction, on: bool| {
-        RibbonItem::SmallButton(button(icon, "", action).with_toggled(on).with_alt(label(name)))
-    };
-    let row = |items: Vec<RibbonItem>| RibbonItem::Row(RibbonRow::create().with_items(items));
-    let body = &c.body;
-    let message = RibbonTab::create(label("azmail-compose-tab-message"))
-        .with_group(
-            RibbonGroup::create(label("azmail-compose-group-basic-text")).with_item(RibbonItem::Column(
-                RibbonColumn::create().with_items(vec![
-                    row(vec![
-                        toggle(
-                            "format_bold",
-                            "azmail-compose-bold",
-                            ComposeAction::Bold,
-                            body.is_current_format(RichFormat::Bold),
-                        ),
-                        toggle(
-                            "format_italic",
-                            "azmail-compose-italic",
-                            ComposeAction::Italic,
-                            body.is_current_format(RichFormat::Italic),
-                        ),
-                        toggle(
-                            "format_underlined",
-                            "azmail-compose-underline",
-                            ComposeAction::Underline,
-                            body.is_current_format(RichFormat::Underline),
-                        ),
-                    ]),
-                    row(vec![
-                        toggle(
-                            "format_list_bulleted",
-                            "azmail-compose-bullets",
-                            ComposeAction::Bullets,
-                            body.is_current_kind(RichBlockKind::Bullet(0)),
-                        ),
-                        toggle(
-                            "format_list_numbered",
-                            "azmail-compose-numbering",
-                            ComposeAction::Numbering,
-                            body.is_current_kind(RichBlockKind::Numbered(0)),
-                        ),
-                    ]),
-                ]),
-            )),
-        )
+    let tools = text_tools(c, app);
+    let message = with_groups(
+        RibbonTab::create(label("azmail-compose-tab-message")),
+        vec![tools.font(Vec::new(), Vec::new()), tools.paragraph(Vec::new()), tools.undo(Vec::new())],
+    )
         .with_group(
             RibbonGroup::create(label("azmail-compose-group-include"))
                 .with_item(RibbonItem::LargeButton(button(
@@ -1605,16 +1595,18 @@ extern "C" fn on_compose_body_change(
     let Some((mut app, id)) = target_of(&mut data) else {
         return Update::DoNothing;
     };
-    let _ = with_compose(&mut app, id, |s, at, _| {
+    with_compose(&mut app, id, |s, at, _| {
         let c = &mut s.composes[at];
         let changed = c.body.doc != state.doc;
+        let update = flow::after_change(&c.body, &state);
         c.edited |= changed;
         c.body = state;
         if changed {
             spelling::typed(s, at, &mut info);
         }
-    });
-    Update::DoNothing
+        update
+    })
+    .unwrap_or(Update::DoNothing)
 }
 
 /// Ctrl/Cmd+Enter sends, Ctrl/Cmd+S saves the draft (Ctrl/Cmd+B / I / U - at a caret and over
@@ -1756,16 +1748,13 @@ extern "C" fn on_discard_question_dismissed(mut data: RefAny, mut info: Callback
     run_compose_action(&mut app, &mut info, id, ComposeAction::DiscardBack)
 }
 
-/// Runs `command` on the body (after what was typed is folded in); a change marks the message
-/// edited.
-fn edit_body(s: &mut MailApp, at: usize, info: &mut CallbackInfo, command: RichTextCommand) -> Update {
+/// A tool of the text works on the body (after what was typed is folded in); a change marks the message edited.
+fn edit_body(s: &mut MailApp, at: usize, info: &mut CallbackInfo, tool: Quick) -> Update {
     let c = &mut s.composes[at];
-    let before = c.body.revision;
-    let update = c.body.apply_command(*info, command);
-    c.edited |= c.body.revision != before;
-    c.body.focus(*info);
+    c.edited |= c.body.sync(*info);
+    c.edited |= flow::press(&mut c.body, info, tool);
     spelling::typed(s, at, info);
-    update
+    Update::RefreshDom
 }
 
 fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action: ComposeAction) -> Update {
@@ -1774,24 +1763,7 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
             s.composes[at].edited = true;
         }
         match action {
-            ComposeAction::Bold | ComposeAction::Italic | ComposeAction::Underline => {
-                // Over a selection: set, or off again when it is all set (Bold twice is plain
-                // again); at a caret: what is typed next.
-                let format = match action {
-                    ComposeAction::Bold => RichFormat::Bold,
-                    ComposeAction::Italic => RichFormat::Italic,
-                    _ => RichFormat::Underline,
-                };
-                edit_body(s, at, info, RichTextCommand::ToggleFormat(format))
-            }
-            ComposeAction::Bullets | ComposeAction::Numbering => {
-                let kind = if action == ComposeAction::Numbering {
-                    RichBlockKind::Numbered(0)
-                } else {
-                    RichBlockKind::Bullet(0)
-                };
-                edit_body(s, at, info, RichTextCommand::ToggleKind(kind))
-            }
+            ComposeAction::Text(tool) => edit_body(s, at, info, tool),
             ComposeAction::ToggleLink => {
                 let c = &mut s.composes[at];
                 c.show_link = !c.show_link;

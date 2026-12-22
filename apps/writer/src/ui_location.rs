@@ -209,7 +209,7 @@ pub(crate) fn band(app: &RefAny, st: &AppState, phone: bool, window_width: f32) 
     let band = HomeBand::create(ids::BAND.as_str(), jump_row, title_row, command_bar::<AppState>(app, st, window_width))
         .with_buttons({
             let mut buttons: Vec<Dom> = BAND_QUICK.iter().map(|q| quick(*q)).collect();
-            buttons.push(band_icon(app, "more_horiz", "azwriter-more-formatting", Command::FormatMenu, None, phone));
+            buttons.push(band_icon(app, "more_horiz", "kit-flow-more", Command::FormatMenu, None, phone));
             buttons
         })
         .with_phone(phone);

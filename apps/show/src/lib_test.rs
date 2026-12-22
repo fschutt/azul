@@ -28,11 +28,11 @@ fn the_show_starts_from_the_first_slide_or_from_the_current_one() {
 fn the_slide_keys_work_only_while_the_canvas_has_the_keys() {
     let slide_keys = |code| editor_shortcut(code, true, false, true, false, Screen::Editor);
     let typing = |code| editor_shortcut(code, true, false, false, false, Screen::Editor);
-    assert_eq!(slide_keys(VirtualKeyCode::Z), Some(Command::Undo));
+    assert_eq!(slide_keys(VirtualKeyCode::Z), Some(Command::Text(TextTool::Undo)));
     assert_eq!(typing(VirtualKeyCode::Z), None, "in a text field Mod+Z is the field's");
     assert_eq!(slide_keys(VirtualKeyCode::D), Some(Command::Duplicate));
-    assert_eq!(slide_keys(VirtualKeyCode::Y), Some(Command::Redo));
-    assert_eq!(editor_shortcut(VirtualKeyCode::Z, true, true, true, false, Screen::Editor), Some(Command::Redo), "a Mac's Redo is no Undo");
+    assert_eq!(slide_keys(VirtualKeyCode::Y), Some(Command::Text(TextTool::Redo)));
+    assert_eq!(editor_shortcut(VirtualKeyCode::Z, true, true, true, false, Screen::Editor), Some(Command::Text(TextTool::Redo)), "a Mac's Redo is no Undo");
 }
 
 #[test]

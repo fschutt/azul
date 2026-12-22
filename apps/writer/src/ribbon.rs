@@ -19,14 +19,14 @@ use azul::{
     option::OptionString,
     str::String as AzString,
     widgets::{
-        DropDown, RichAlign, RichBlockKind, RichCheck, RichFormat, RichTableSize, RichTextCommand,
-        RichTextEditorState, Ribbon, RibbonItem, RibbonTab,
+        DropDown, RichBlockKind, RichTableSize, RichTextCommand, RichTextEditorState, Ribbon, RibbonItem, RibbonTab,
     },
 };
 use azul_appkit::{
     flow::Quick,
-    ribbon::{button, column, group, icon_button, large, row, small, RibbonCommand},
+    ribbon::{button, column, group, large, small, RibbonCommand},
     shell::{self, Strip},
+    text_ribbon::{with_groups, TextTools},
 };
 
 use crate::{
@@ -151,15 +151,30 @@ pub fn style_commands(editor: &RichTextEditorState, index: usize) -> Vec<RichTex
     out
 }
 
-/// The alignment of the caret's block.
-fn current_align(editor: &RichTextEditorState) -> RichAlign {
-    editor
-        .doc
-        .blocks
-        .as_slice()
-        .get(editor.caret_block)
-        .map_or(RichAlign::Left, |b| b.align)
-}
+/// The tools of the ribbon: every one of a text but the sizes, which are a combo here, and the styles, which are chips.
+static RIBBON_TOOLS: [Quick; 21] = [
+    Quick::Paste,
+    Quick::Cut,
+    Quick::Copy,
+    Quick::Bold,
+    Quick::Italic,
+    Quick::Underline,
+    Quick::Strike,
+    Quick::Code,
+    Quick::FontColor,
+    Quick::Highlight,
+    Quick::Bullets,
+    Quick::Numbers,
+    Quick::Checklist,
+    Quick::Outdent,
+    Quick::Indent,
+    Quick::AlignLeft,
+    Quick::AlignCenter,
+    Quick::AlignRight,
+    Quick::AlignJustify,
+    Quick::Undo,
+    Quick::Redo,
+];
 
 struct GalleryRef {
     app: RefAny,
@@ -218,21 +233,7 @@ extern "C" fn on_tab_click(mut data: RefAny, mut info: CallbackInfo, index: usiz
 }
 
 fn home_tab(app: &RefAny, editor: Option<&RichTextEditorState>, st_typography: crate::ui_typography::Typography) -> RibbonTab {
-    let format_on = |f: RichFormat| editor.is_some_and(|e| e.is_current_format(f));
-    let kind_on = |k: RichBlockKind| editor.is_some_and(|e| e.is_current_kind(k));
-    let align = editor.map_or(RichAlign::Left, current_align);
-
-    // Word 2010's first group: Paste, and Cut and Copy beside it.
-    let clipboard = group(
-        "azwriter-group-clipboard",
-        vec![
-            large(app, "content_paste", "azwriter-paste", Command::Rich(RichTextCommand::Paste)),
-            column(vec![
-                small(app, "content_cut", "azwriter-cut", Command::Rich(RichTextCommand::Cut)),
-                small(app, "content_copy", "azwriter-copy", Command::Rich(RichTextCommand::Copy)),
-            ]),
-        ],
-    );
+    let tools = TextTools::create(app, &RIBBON_TOOLS, Command::Quick, editor);
 
     // The family and size combos show the caret's; a pick sets the selection's.
     let family_labels: Vec<&str> = FONT_FAMILIES.iter().map(|(name, _)| *name).collect();
@@ -258,135 +259,32 @@ fn home_tab(app: &RefAny, editor: Option<&RichTextEditorState>, st_typography: c
             on_font_size as DropDownOnChoiceChangeCallbackType,
         );
 
-    let font = group(
-        "azwriter-group-font",
-        vec![column(vec![
-            row(vec![RibbonItem::Drop(families), RibbonItem::Drop(sizes)]),
-            row(vec![
-                icon_button(app, "format_bold", "azwriter-bold", Command::format(RichFormat::Bold), format_on(RichFormat::Bold)),
-                icon_button(app, "format_italic", "azwriter-italic", Command::format(RichFormat::Italic), format_on(RichFormat::Italic)),
-                icon_button(
-                    app,
-                    "format_underlined",
-                    "azwriter-underline",
-                    Command::format(RichFormat::Underline),
-                    format_on(RichFormat::Underline),
-                ),
-                icon_button(
-                    app,
-                    "strikethrough_s",
-                    "azwriter-strikethrough",
-                    Command::format(RichFormat::Strike),
-                    format_on(RichFormat::Strike),
-                ),
-                icon_button(app, "code", "azwriter-style-code", Command::format(RichFormat::Code), format_on(RichFormat::Code)),
-                icon_button(
-                    app,
-                    Quick::FontColor.icon(),
-                    Quick::FontColor.key(),
-                    Command::Quick(Quick::FontColor),
-                    editor.is_some_and(|e| e.current_font().color.into_option().is_some()),
-                ),
-                icon_button(
-                    app,
-                    Quick::Highlight.icon(),
-                    Quick::Highlight.key(),
-                    Command::Quick(Quick::Highlight),
-                    editor.is_some_and(|e| e.current_font().highlight.into_option().is_some()),
-                ),
-            ]),
-        ])],
-    );
-
-    let check = RichBlockKind::Check(RichCheck {
-        indent: 0,
-        checked: false,
-    });
-    // Typography: the lists, the alignments, the line spacing and the drawer of the rare options.
+    // The line spacing of the document and "More": the drawer of the rare options.
     let spacing_labels = crate::ui_typography::spacing_labels();
     let spacing_refs: Vec<&str> = spacing_labels.iter().map(String::as_str).collect();
-    let paragraph = group(
-        "azwriter-group-typography",
-        vec![column(vec![
-            row(vec![
-                icon_button(
-                    app,
-                    "format_list_bulleted",
-                    "azwriter-bullets",
-                    Command::kind(RichBlockKind::Bullet(0)),
-                    kind_on(RichBlockKind::Bullet(0)),
-                ),
-                icon_button(
-                    app,
-                    "format_list_numbered",
-                    "azwriter-numbering",
-                    Command::kind(RichBlockKind::Numbered(0)),
-                    kind_on(RichBlockKind::Numbered(0)),
-                ),
-                icon_button(app, "checklist", "azwriter-checklist", Command::kind(check.clone()), kind_on(check)),
-                icon_button(app, "format_indent_decrease", "azwriter-outdent", Command::Rich(RichTextCommand::Outdent), false),
-                icon_button(app, "format_indent_increase", "azwriter-indent", Command::Rich(RichTextCommand::Indent), false),
-            ]),
-            row(vec![
-                icon_button(app, "format_align_left", "azwriter-left", Command::align(RichAlign::Left), align == RichAlign::Left),
-                icon_button(
-                    app,
-                    "format_align_center",
-                    "azwriter-center",
-                    Command::align(RichAlign::Center),
-                    align == RichAlign::Center,
-                ),
-                icon_button(app, "format_align_right", "azwriter-right", Command::align(RichAlign::Right), align == RichAlign::Right),
-                icon_button(
-                    app,
-                    "format_align_justify",
-                    "azwriter-justify",
-                    Command::align(RichAlign::Justify),
-                    align == RichAlign::Justify,
-                ),
-            ]),
-            // the line spacing of the document and "More": the drawer of the rare options
-            row(vec![
-                RibbonItem::Drop(
-                    DropDown::create(azul_appkit::l10n::labels(&spacing_refs))
-                        .with_selected(st_typography.spacing)
-                        .with_accessibility_name(s("azwriter-line-spacing"))
-                        .with_on_choice_change(
-                            crate::ui_typography::spacing_choice(app),
-                            crate::ui_typography::on_spacing as DropDownOnChoiceChangeCallbackType,
-                        ),
-                ),
-                small(app, "tune", "azwriter-typography-more", Command::TypographyPane),
-            ]),
-        ])],
-    )
-    .with_icon(s("format_align_left"));
+    let spacing = DropDown::create(azul_appkit::l10n::labels(&spacing_refs))
+        .with_selected(st_typography.spacing)
+        .with_accessibility_name(s("azwriter-line-spacing"))
+        .with_on_choice_change(
+            crate::ui_typography::spacing_choice(app),
+            crate::ui_typography::on_spacing as DropDownOnChoiceChangeCallbackType,
+        );
 
     // The named styles as six chips in two rows of three and "All styles" (the drawer of every style), the caret's style lit; the
     // group collapses to the glyph of a style.
     let lit = editor.map_or(0, current_style);
     let styles = group("azwriter-group-styles", vec![RibbonItem::Custom(crate::ui_styles::chips(app, lit))]).with_icon(s("style"));
 
-    let mut undo = button(app, "undo", "azwriter-undo", Command::Rich(RichTextCommand::Undo));
-    if !editor.is_some_and(RichTextEditorState::can_undo) {
-        undo = undo.with_disabled(s("azwriter-nothing-to-undo"));
-    }
-    let mut redo = button(app, "redo", "azwriter-redo", Command::Rich(RichTextCommand::Redo));
-    if !editor.is_some_and(RichTextEditorState::can_redo) {
-        redo = redo.with_disabled(s("azwriter-nothing-to-redo"));
-    }
-    let editing = group(
-        "azwriter-group-editing",
-        vec![column(vec![RibbonItem::SmallButton(undo), RibbonItem::SmallButton(redo)])],
-    );
-
-    RibbonTab::create(s(TABS[1]))
-        .with_icon(TAB_ICONS[1])
-        .with_group(clipboard)
-        .with_group(font)
-        .with_group(paragraph)
-        .with_group(styles)
-        .with_group(editing)
+    with_groups(
+        RibbonTab::create(s(TABS[1])).with_icon(TAB_ICONS[1]),
+        vec![
+            tools.clipboard(Vec::new()),
+            tools.font(vec![RibbonItem::Drop(families), RibbonItem::Drop(sizes)], Vec::new()),
+            tools.paragraph(vec![RibbonItem::Drop(spacing), small(app, "tune", "azwriter-typography-more", Command::TypographyPane)]),
+            Some(styles),
+            tools.undo(Vec::new()),
+        ],
+    )
 }
 
 fn insert_tab(app: &RefAny) -> RibbonTab {
@@ -403,7 +301,7 @@ fn insert_tab(app: &RefAny) -> RibbonTab {
         "azwriter-group-pages",
         vec![
             large(app, "insert_page_break", "azwriter-page-break", Command::Rich(RichTextCommand::InsertPageBreak)),
-            large(app, "horizontal_rule", "azwriter-line", Command::Rich(RichTextCommand::InsertRule)),
+            large(app, Quick::Rule.icon(), Quick::Rule.key(), Command::Quick(Quick::Rule)),
         ],
     );
     RibbonTab::create(s(TABS[2])).with_icon(TAB_ICONS[2]).with_group(tables).with_group(pages)
@@ -415,15 +313,15 @@ fn layout_tab(app: &RefAny) -> RibbonTab {
     let indent = group(
         "azwriter-group-indent",
         vec![column(vec![
-            small(app, "format_indent_decrease", "azwriter-outdent", Command::Rich(RichTextCommand::Outdent)),
-            small(app, "format_indent_increase", "azwriter-indent", Command::Rich(RichTextCommand::Indent)),
+            small(app, Quick::Outdent.icon(), Quick::Outdent.key(), Command::Quick(Quick::Outdent)),
+            small(app, Quick::Indent.icon(), Quick::Indent.key(), Command::Quick(Quick::Indent)),
         ])],
     );
     let breaks = group(
         "azwriter-group-breaks",
         vec![
             large(app, "insert_page_break", "azwriter-page-break", Command::Rich(RichTextCommand::InsertPageBreak)),
-            large(app, "horizontal_rule", "azwriter-line", Command::Rich(RichTextCommand::InsertRule)),
+            large(app, Quick::Rule.icon(), Quick::Rule.key(), Command::Quick(Quick::Rule)),
         ],
     );
     RibbonTab::create(s(TABS[3])).with_icon(TAB_ICONS[3]).with_group(indent).with_group(breaks)

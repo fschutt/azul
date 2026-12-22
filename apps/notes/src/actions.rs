@@ -4,11 +4,11 @@
 //! items carry their action ([`action_ref`]) and report it to [`on_action`].
 
 use azul::{
-    callbacks::{CallbackInfo, RefAny, Update},
+    callbacks::{ButtonOnClickCallbackType, CallbackInfo, RefAny, Update},
     menu::{Menu, MenuItem, MenuItemState, MenuPopupPosition, StringMenuItem},
-    widgets::{RichBlockKind, RichCheck, RichFormat, RichTextCommand, SidebarState},
+    widgets::SidebarState,
 };
-use azul_appkit::{l10n::label, ui as kit};
+use azul_appkit::{flow::Quick, l10n::label, ribbon::RibbonCommand, ui as kit};
 
 use crate::{
     editor, jobs,
@@ -47,8 +47,8 @@ pub(crate) enum Action {
     /// A page in the Trash goes back to its notebook.
     Restore,
     DeleteForever,
-    /// A formatting command of the editor.
-    Command(RichTextCommand),
+    /// A tool of the text (azlin-appkit's `text_ribbon`).
+    Tool(Quick),
     /// The sheet that names the address of a link.
     Link,
     /// The page list's order.
@@ -99,6 +99,17 @@ pub(crate) fn action_ref(app: &RefAny, action: Action) -> RefAny {
         app: app.clone(),
         action,
     })
+}
+
+/// Every button of the ribbon runs its [`Action`] through [`on_action`] (azlin-appkit's ribbon builder).
+impl RibbonCommand for Action {
+    fn click_data(self, app: &RefAny) -> RefAny {
+        action_ref(app, self)
+    }
+
+    fn on_click() -> ButtonOnClickCallbackType {
+        on_action
+    }
 }
 
 /// A ribbon button, a menu item or a sheet row was activated.
@@ -199,10 +210,8 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
                 s.overlay = Overlay::ConfirmDelete { id };
             }
         }
-        Action::Command(command) => {
-            let update = editor::run(s, info, command);
-            editor::focus_editor(info);
-            return update;
+        Action::Tool(tool) => {
+            let _ = editor::run_quick(s, info, tool);
         }
         Action::Link => ui::open_link_sheet(s, info),
         Action::Sort(key) => {
@@ -296,47 +305,6 @@ pub(crate) fn run_on(s: &mut AppState, info: &mut CallbackInfo, app: &RefAny, ac
         Action::ExportPdf | Action::ExportMarkdown | Action::ExportText => {}
     }
     Update::RefreshDom
-}
-
-// ---- the formatting commands of the ribbon ----
-
-/// A heading of `level` (the editor's heading kinds).
-#[must_use]
-pub(crate) fn heading(level: u8) -> Action {
-    Action::Command(RichTextCommand::ToggleKind(RichBlockKind::Heading(level)))
-}
-
-/// The bulleted list.
-#[must_use]
-pub(crate) fn bullets() -> Action {
-    Action::Command(RichTextCommand::ToggleKind(RichBlockKind::Bullet(0)))
-}
-
-/// The numbered list.
-#[must_use]
-pub(crate) fn numbers() -> Action {
-    Action::Command(RichTextCommand::ToggleKind(RichBlockKind::Numbered(0)))
-}
-
-/// The check list.
-#[must_use]
-pub(crate) fn checklist() -> Action {
-    Action::Command(RichTextCommand::ToggleKind(RichBlockKind::Check(RichCheck {
-        indent: 0,
-        checked: false,
-    })))
-}
-
-/// A code block.
-#[must_use]
-pub(crate) fn code_block() -> Action {
-    Action::Command(RichTextCommand::ToggleKind(RichBlockKind::Code(azul::str::String::from(""))))
-}
-
-/// A format over the selection (or at the caret).
-#[must_use]
-pub(crate) fn format(format: RichFormat) -> Action {
-    Action::Command(RichTextCommand::ToggleFormat(format))
 }
 
 // ---- menus ----

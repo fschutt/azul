@@ -73,6 +73,20 @@ fn a_caret_that_moves_in_a_text_box_is_no_change() {
 }
 
 #[test]
+fn undo_is_the_texts_while_the_newest_step_is_typing_and_the_decks_after_a_size() {
+    let (mut ed, state) = editing();
+    assert!(ed.newest_text().is_none(), "nothing was typed yet");
+    assert!(ed.type_text(with_text(&state, "New")));
+    assert!(ed.newest_text().is_some());
+    ed.grow_text(4.0);
+    assert!(ed.newest_text().is_none(), "the size is a step of the deck: Undo takes it back first");
+    assert!(ed.type_text(with_text(&state, "Newer")));
+    assert!(ed.newest_text().is_some());
+    ed.stop_editing();
+    assert!(ed.newest_text().is_none());
+}
+
+#[test]
 fn a_text_box_left_and_entered_again_starts_a_step_of_its_own() {
     let (mut ed, state) = editing();
     assert!(ed.type_text(with_text(&state, "One")));
