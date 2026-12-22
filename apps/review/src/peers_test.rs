@@ -199,6 +199,19 @@ fn a_page_that_comes_while_the_pen_is_down_waits_until_it_is_up() {
 }
 
 #[test]
+fn a_file_that_is_not_here_is_not_looked_for_at_every_page_and_is_looked_for_again() {
+    let _words = crate::l10n::in_english();
+    let mut g = window("Mac");
+    g.not_here("src/new.rs");
+    let now = g.now();
+    assert_eq!(g.said(), Some("new.rs is not in this folder"));
+    assert!(g.is_missing(now, "src/new.rs") && !g.is_missing(now, "src/lib.rs"));
+    assert!(!g.is_missing(now + MISSING_MS, "src/new.rs"), "a pull may have brought it");
+    g.own_way();
+    assert!(!g.is_missing(now, "src/new.rs"), "whoever presses a key for it wants it now");
+}
+
+#[test]
 fn a_name_that_turns_the_text_around_it_or_is_very_long_is_shown_plain() {
     assert_eq!(file_words("src/deep/lib.rs"), "lib.rs");
     assert_eq!(file_words("a/x\u{202E}sr.exe"), "xsr.exe");

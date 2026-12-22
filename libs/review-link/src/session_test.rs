@@ -690,6 +690,21 @@ fn a_known_person_under_another_name_shows_the_digits_again() {
     }
 }
 
+/// The same in one run: she is in, her connection drops, and she comes back as Anna.
+#[test]
+fn a_person_who_comes_back_under_another_name_is_asked_about_again() {
+    let mut room = Room::of(&["ben", "eve"]);
+    room.join("eve", "ben", Answer::Person, Answer::Person);
+    room.at("eve").session.me = me("anna", "azul");
+    let now = room.now;
+    room.net.kill_connections(now, "eve");
+    room.run(REJOIN_FIRST_MS + 3_000);
+    assert!(room.members("ben").is_empty(), "his yes was to eve");
+    room.does("eve", |s, now| s.join(now, &MockNet::key("ben")));
+    assert_eq!(code_at(&mut room, "ben").map(|c| c.1), Some(false));
+    assert_eq!(room.at("ben").session.known()[0].name, "eve (eve's computer)", "and she is kept under the name he said yes to");
+}
+
 /// The switch is off, or another folder is open: whoever dials now does not keep it open.
 #[test]
 fn a_session_that_is_wound_up_takes_nobody_and_is_over_in_time() {

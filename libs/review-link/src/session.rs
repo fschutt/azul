@@ -948,7 +948,9 @@ impl<L: Link> Session<L> {
         let wanted = self.wanted.contains_key(&id);
         // a yes is good for the run it was given to: a program that started anew, or that left meanwhile, is asked about again
         let run = self.peers[index].greeting.as_ref().map_or(0, |g| g.run);
-        self.consent.retain(|of, (_, given)| *of != id || (*given == run && run != 0));
+        // and so is a person who comes under another name
+        let by_this_name = self.knows(&self.peers[index].who());
+        self.consent.retain(|of, (group, given)| *of != id || (*given == run && run != 0 && (by_this_name || *group == TrustGroup::MyDevices)));
         let own = self.group_of(&id).filter(|g| *g == TrustGroup::MyDevices && !self.left.contains(&id));
         let standing = self.consent.get(&id).map(|(group, _)| *group).or(own);
         if let Some(group) = standing {

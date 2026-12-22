@@ -100,6 +100,9 @@ struct Waiting {
 /// How long a page may wait after the one who showed it has let go, ms: as long as a stroke takes.
 const WAITS_MS: Millis = 3_000;
 
+/// After how long a file that was not here is looked for again, ms: a pull may have brought it.
+const MISSING_MS: Millis = 5_000;
+
 /// The names this computer goes by, and what it reviews.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Project {
@@ -134,8 +137,8 @@ pub struct Glue {
     said: Option<(String, Millis)>,
     /// A page that somebody else showed while the pen was down or a clip was recorded: the window goes there when that is over.
     waiting: Option<Waiting>,
-    /// The file that was not here when somebody showed it last: it is not looked for at every page he turns.
-    missing: Option<String>,
+    /// The file that was not here when somebody showed it last, and when that was: it is not looked for at every page he turns.
+    missing: Option<(String, Millis)>,
     /// The user gave the name in this window (and not the file that is read again).
     named: bool,
     saving: bool,
@@ -524,13 +527,13 @@ impl Glue {
     /// The page somebody else showed here could not be shown.
     fn not_here(&mut self, file: &str) {
         let now = self.now();
-        self.missing = Some(file.to_string());
+        self.missing = Some((file.to_string(), now));
         self.say(now, t_args("azreview-peers-no-file", &[("file", Arg::from(file_words(file)))]));
     }
 
     /// Whether `file` was looked for a moment ago and is not here.
-    fn is_missing(&self, file: &str) -> bool {
-        self.missing.as_deref() == Some(file)
+    fn is_missing(&self, now: Millis, file: &str) -> bool {
+        self.missing.as_ref().is_some_and(|(name, at)| name == file && now.saturating_sub(*at) < MISSING_MS)
     }
 
     /// The page to go to now: `came` or the one that waits, unless the window (which is at `at`) is `held` (the pen is down, a clip is recorded):
@@ -550,6 +553,7 @@ impl Glue {
     /// The person at this window goes his own way: a page of somebody else that waits is none any more.
     pub fn own_way(&mut self) {
         self.waiting = None;
+        self.missing = None;
     }
 
     // ---- the writes (one at a time, and none before the file was read)
@@ -751,8 +755,9 @@ extern "C" fn on_poll(data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbac
         let now = g.now();
         let mut polled = g.poll_at(now, place_of(s));
         let at = (s.file().map(|f| f.display.clone()).unwrap_or_default(), u32::try_from(s.visible_page).unwrap_or(u32::MAX));
+        let open = at.0.clone();
         polled.show = g.to_show(now, polled.show.take(), at, s.is_drawing() || s.recording.is_some());
-        polled.missing = polled.show.as_ref().is_some_and(|(file, _)| g.is_missing(file));
+        polled.missing = polled.show.as_ref().is_some_and(|(file, _)| *file != open && g.is_missing(now, file));
         polled.changed |= stale && g.project.is_some();
         // (a first key is kept)
         polled.save |= g.stored.key() != key;
@@ -768,7 +773,7 @@ extern "C" fn on_poll(data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbac
     }
     let shown = polled.show.is_some();
     if let Some((file, page)) = polled.show {
-        if polled.missing || !go_to(&data, &mut info.callback_info, &file, page) {
+        if !polled.missing && !go_to(&data, &mut info.callback_info, &file, page) {
             with_peers(&data, |g, _| g.not_here(&file));
         }
     }
