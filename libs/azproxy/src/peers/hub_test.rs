@@ -20,7 +20,7 @@ use azul_storage::testing::TempDir;
 
 use super::{
     hub::Hub,
-    seat::{self, Place, Seat},
+    seat::{self, Place, Said, Seat},
     secrets::{Missing, Secret},
 };
 use crate::{
@@ -466,7 +466,7 @@ fn an_app_that_keeps_files_runs_on_the_server_that_has_them_whatever_happens_the
     let (mut a, mut b, mut c) = (node(&dir, "a", true, UPLOADS), node(&dir, "b", true, UPLOADS), node(&dir, "c", false, UPLOADS));
     has_a_file(&b);
     start(&mut [&mut a, &mut b, &mut c]);
-    let seat = Some(Seat { number: 1, server: b.id(), alone: false });
+    let seat = Some(Seat { number: 1, server: b.id(), said: Said::Given });
     assert_eq!([seat_of(&a), seat_of(&b), seat_of(&c)], [seat.clone(), seat.clone(), seat.clone()]);
     assert!(get(&a, "/x").ends_with("b 0") && get(&b, "/x").ends_with("b 1") && get(&c, "/x").ends_with("b 2"));
     assert_eq!((a.hub().runs_jobs(HOST), b.hub().runs_jobs(HOST)), (false, true));
@@ -597,7 +597,7 @@ fn two_servers_with_files_of_their_own_go_on_until_a_person_says_which_count() {
     seat::move_to(c.store.root(), HOST, "a").unwrap();
     look_around(&[&a, &b, &c]);
     assert!([&a, &b, &c].iter().all(|node| get(node, "/x").contains("\r\n\r\na ")));
-    assert_eq!(seat_of(&b), Some(Seat { number: 2, server: a.id(), alone: false }));
+    assert_eq!(seat_of(&b), Some(Seat { number: 2, server: a.id(), said: Said::Network }));
     // The one with the seat leaves the network: nobody starts the app without its files.
     list(&[&b, &c], &[&b, &c], 2);
     look_around(&[&b, &c]);
@@ -727,7 +727,7 @@ fn an_app_that_runs_stays_where_it_is_when_a_server_joins_though_it_has_no_file_
         *a.runner.as_ref().unwrap().folders.lock().unwrap() = "{\"name\":\"uploads\"}".to_string();
         *b.runner.as_ref().unwrap().word.lock().unwrap() = "none".to_string();
         start(&mut [&mut a, &mut b]);
-        assert_eq!(seat_of(&b), Some(Seat { number: 1, server: a.id(), alone: false }));
+        assert_eq!(seat_of(&b), Some(Seat { number: 1, server: a.id(), said: Said::Given }));
         assert_eq!(a.hub().place(HOST), Place::Here);
     }
 }
@@ -778,7 +778,7 @@ fn a_server_that_ran_alone_brings_its_files_with_it() {
     assert_eq!(seat_of(&a), None, "b has the list and has not looked at its files since");
     assert!(get(&b, "/x").ends_with("b 1"), "it goes on without a pause");
     look_around(&[&a, &b]);
-    assert_eq!(seat_of(&a), Some(Seat { number: 1, server: b.id(), alone: false }));
+    assert_eq!(seat_of(&a), Some(Seat { number: 1, server: b.id(), said: Said::Given }));
     assert!(get(&a, "/x").ends_with("b 2"));
 }
 
@@ -796,7 +796,7 @@ fn a_server_that_has_not_loaded_its_site_yet_says_that_it_does_not_know() {
     assert_eq!((seat_of(&a), a.hub().place(HOST)), (None, Place::Open), "b may have files, and has some");
     b.sites.add(HOST, loaded);
     look_around(&[&a, &b]);
-    assert_eq!(seat_of(&a), Some(Seat { number: 1, server: b.id(), alone: false }));
+    assert_eq!(seat_of(&a), Some(Seat { number: 1, server: b.id(), said: Said::Given }));
     // Its site is taken away there: nobody runs the app, and status says why.
     b.sites.remove(HOST);
     a.look();
@@ -837,13 +837,71 @@ fn a_server_whose_site_is_still_loading_gives_its_app_to_nobody() {
 }
 
 /// The file with the seat of q is damaged while x, which was told alone that it runs the app, is beside it.
+/// The id of a server that has not started yet.
+fn fingerprint_of(node: &Node) -> String {
+    crate::control::proxy_fingerprint(&node.store).unwrap()
+}
+
+/// The server with the lower id gives the seat, and the other one has the files.
+#[test]
+fn the_server_with_the_files_takes_the_seat_that_another_one_gives_it() {
+    let dir = TempDir::new("peers");
+    let (one, two) = (node(&dir, "one", true, UPLOADS), node(&dir, "two", true, UPLOADS));
+    let (mut gives, mut has) = if fingerprint_of(&one) < fingerprint_of(&two) { (one, two) } else { (two, one) };
+    has_a_file(&has);
+    start(&mut [&mut gives, &mut has]);
+    let seat = Some(Seat { number: 1, server: has.id(), said: Said::Given });
+    assert_eq!([seat_of(&gives), seat_of(&has)], [seat.clone(), seat]);
+}
+
+/// Two networks become one, and in each the rule had given the seat: each server has files that the other one does not have.
+#[test]
+fn two_seats_of_the_rule_put_no_files_out_of_sight_and_a_person_decides() {
+    let dir = TempDir::new("peers");
+    let (mut x, mut q) = (node(&dir, "x", true, UPLOADS), node(&dir, "q", true, UPLOADS));
+    let own = |node: &Node| Seat { number: 1, server: fingerprint_of(node), said: Said::Given };
+    for node in [&x, &q] {
+        has_a_file(node);
+        seat::take(node.store.root(), HOST, &own(node)).unwrap();
+    }
+    start(&mut [&mut x, &mut q]);
+    for (node, page) in [(&x, "x "), (&q, "q ")] {
+        assert_eq!(seat_of(node), Some(own(node)));
+        assert!(get(node, "/x").contains(&format!("\r\n\r\n{page}")), "each goes on with its files");
+        let problems = node.hub().status()["problems"].to_string();
+        assert!(problems.contains("--runs-on SERVER --network main"), "{problems}");
+    }
+    // the file with the seat of q is damaged: the seat of x takes nothing from it
+    std::fs::write(seat::file(q.store.root(), HOST), "nonsense").unwrap();
+    look_around(&[&x, &q]);
+    assert!(Seat::read(q.store.root(), HOST).is_err() && get(&q, "/x").contains("\r\n\r\nq "));
+    for node in [&x, &q] {
+        seat::move_to(node.store.root(), HOST, "q").unwrap();
+    }
+    look_around(&[&x, &q]);
+    assert!(get(&x, "/x").contains("\r\n\r\nq ") && get(&q, "/x").contains("\r\n\r\nq "));
+}
+
+/// The same without files: nobody loses anything, so the lower id holds and no person is asked.
+#[test]
+fn two_seats_of_the_rule_without_files_become_one() {
+    let dir = TempDir::new("peers");
+    let (mut x, mut q) = (node(&dir, "x", true, UPLOADS), node(&dir, "q", true, UPLOADS));
+    for node in [&x, &q] {
+        seat::take(node.store.root(), HOST, &Seat { number: 1, server: fingerprint_of(node), said: Said::Given }).unwrap();
+    }
+    start(&mut [&mut x, &mut q]);
+    let lower = x.id().min(q.id());
+    assert!([&x, &q].iter().all(|node| seat_of(node).is_some_and(|seat| seat.server == lower)));
+}
+
 #[test]
 fn a_damaged_seat_gives_no_way_to_what_was_said_to_a_server_alone() {
     let dir = TempDir::new("peers");
     let (mut x, mut q) = (node(&dir, "x", true, UPLOADS), node(&dir, "q", true, UPLOADS));
     has_a_file(&q);
     start(&mut [&mut x, &mut q]);
-    let seat = Some(Seat { number: 1, server: q.id(), alone: false });
+    let seat = Some(Seat { number: 1, server: q.id(), said: Said::Given });
     assert_eq!([seat_of(&x), seat_of(&q)], [seat.clone(), seat]);
     into_a_second_network(&x);
     seat::move_to(x.store.root(), HOST, seat::HERE).unwrap();
@@ -1124,7 +1182,7 @@ fn a_server_in_two_networks_takes_nothing_for_its_apps() {
     assert_eq!(x.sync(), [""; 0]);
     seat::move_to(x.store.root(), HOST, seat::HERE).unwrap();
     look_around(&[&q, &x]);
-    assert_eq!(seat_of(&q), Some(Seat { number: 1, server: q.id(), alone: false }), "what x does by itself moves nothing on q");
+    assert_eq!(seat_of(&q), Some(Seat { number: 1, server: q.id(), said: Said::Given }), "what x does by itself moves nothing on q");
     *x.runner.as_ref().unwrap().word.lock().unwrap() = "ready".to_string();
     x.look();
     assert!(get(&x, "/x").ends_with("x 0"), "it runs its app by itself");
@@ -1133,7 +1191,7 @@ fn a_server_in_two_networks_takes_nothing_for_its_apps() {
     q.look();
     look_around(&[&x]);
     assert!(x.hub().runs_jobs(HOST) && !x.hub().waits_for_seat(HOST));
-    assert_eq!(seat_of(&x), Some(Seat { number: 2, server: x.id(), alone: true }), "what q says is nothing to it");
+    assert_eq!(seat_of(&x), Some(Seat { number: 2, server: x.id(), said: Said::Alone }), "what q says is nothing to it");
     assert!(seat::move_to(x.store.root(), HOST, "x").unwrap_err().message.contains("in 2 networks"));
     assert_eq!(x.hub().missing_secret(HOST, "APP_SECRET"), Missing::Make);
     assert!(x.hub().partners().is_empty() && x.hub().peers().len() == 1);
@@ -1223,4 +1281,40 @@ fn a_page_of_another_version_is_kept_for_nobody() {
     let page = || talk(a.addr, format!("GET /page HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes());
     assert!(page().starts_with("HTTP/1.1 200") && page().starts_with("HTTP/1.1 200"));
     assert_eq!(a.sites.get(HOST).unwrap().kept.size().0, 0);
+}
+
+/// Both have files and nobody has decided. One is taken out of the network, and the other one, the only one with files now, gets the seat by the
+/// rule. What the first one served and took in meanwhile must not go out of sight when it comes back.
+#[test]
+fn a_server_that_comes_back_with_files_keeps_its_app_until_a_person_says_whose_count() {
+    let dir = TempDir::new("peers");
+    let (mut x, mut q, mut c) = (node(&dir, "x", true, UPLOADS), node(&dir, "q", true, UPLOADS), node(&dir, "c", false, UPLOADS));
+    has_a_file(&x);
+    has_a_file(&q);
+    start(&mut [&mut x, &mut q, &mut c]);
+    list(&[&q, &c], &[&q, &c], 2);
+    list(&[&x], &[&x], 2);
+    [&x, &q, &c].iter().for_each(|node| drop(node.hub().look_at_lists()));
+    look_around(&[&q, &c]);
+    look_around(&[&q, &c]);
+    assert_eq!(seat_of(&q), Some(Seat { number: 1, server: q.id(), said: Said::Given }));
+    assert_eq!(seat_of(&c), seat_of(&q), "a server without files takes it");
+    assert!(get(&x, "/x").contains("\r\n\r\nx "), "it runs the site by itself");
+    list(&[&x, &q, &c], &[&x, &q, &c], 3);
+    [&x, &q, &c].iter().for_each(|node| drop(node.hub().look_at_lists()));
+    for _ in 0..3 {
+        look_around(&[&x, &q, &c]);
+    }
+    assert_eq!(seat_of(&x), None);
+    assert!(get(&x, "/x").contains("\r\n\r\nx ") && get(&q, "/x").contains("\r\n\r\nq "), "each goes on with its own files");
+    for node in [&x, &q] {
+        let problems = node.hub().status()["problems"].to_string();
+        assert!(problems.contains("--runs-on SERVER --network main"), "{problems}");
+    }
+    for node in [&x, &q, &c] {
+        seat::move_to(node.store.root(), HOST, "x").unwrap();
+    }
+    look_around(&[&x, &q, &c]);
+    assert!([&x, &q, &c].iter().all(|node| get(node, "/x").contains("\r\n\r\nx ")));
+    assert_eq!(x.hub().status()["problems"], serde_json::json!([]));
 }

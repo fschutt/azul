@@ -73,6 +73,13 @@ pub fn accept_from_peer(store: &Store, limits: &Limits, now: u64, file: &Path, p
     take_in(store, limits, now, file, Some(publisher), false)
 }
 
+/// The root of the version in a signed file; `None` for one that does not open.
+pub(crate) fn root_of(file: &Path, limits: &Limits) -> Option<[u8; 32]> {
+    let source = azlin_sdt::FileSource::open(file).ok()?;
+    let options = azlin_sdt::sdtfile::OpenOptions { limits: limits.sdt.clone(), program_version: env!("CARGO_PKG_VERSION").to_string(), publisher: None };
+    azlin_sdt::sdtfile::open(&source, &options).ok().map(|file| file.build_id)
+}
+
 fn take_in(store: &Store, limits: &Limits, now: u64, file: &Path, publisher: Option<[u8; 32]>, staged: bool) -> Result<Accepted, Failure> {
     // The live version is known by its head, not by its files: a version whose files were damaged on the disk is what a pushed file
     // repairs, so the push must not stop at it. A head that cannot be read counts as none, and the floor stands in for it.
