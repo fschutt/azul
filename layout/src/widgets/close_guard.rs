@@ -1,5 +1,4 @@
-//! Close guard - "Save changes?" before a window with unsaved work closes
-//! (DEDUP_OFFICE N14 / A16: no Office app asked).
+//! Close guard - "Save changes?" before a window with unsaved work closes (no Office app asked).
 //!
 //! The guard wraps the window's content. While the app says its document is
 //! [`CloseGuard::dirty`], a close request (the title bar's close button,

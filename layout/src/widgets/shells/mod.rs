@@ -1,5 +1,4 @@
-//! App shells: the window layouts every Azlin app shares
-//! (`azul-apps/planning/foundation/04-app-shells.md`).
+//! App shells: the window layouts every Azlin app shares.
 //!
 //! About 85 apps reduce to ELEVEN window layouts. Each is built once here, as
 //! a composition of the widgets that already exist (the ribbon, the backstage,

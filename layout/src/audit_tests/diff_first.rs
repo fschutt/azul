@@ -1,6 +1,6 @@
 //! diff-first: a display list at rest holds no translated item; only the frames of a layout
 //! tween translate, and the tween's last frame paints what they translated
-//! (`audit/diff-first.md`, diff-first-15).
+//! (diff-first-15).
 
 use std::{collections::BTreeMap, sync::Arc};
 

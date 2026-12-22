@@ -2,7 +2,7 @@
 //!
 //! `AzWriter` kept two (its own stack of inverse edits AND the engine's,
 //! handed the same inverse; Ctrl+Z and the Undo button undid different
-//! histories - `scripts/DEDUP_EDITORS` A3.6). The shared editor keeps one:
+//! histories). The shared editor keeps one:
 //! a snapshot of the document before every step - typing (consecutive
 //! typing in one block is one step), Enter, Backspace across blocks, a
 //! paste, a format, a block kind, an indent, a link, a tick. Undo puts the

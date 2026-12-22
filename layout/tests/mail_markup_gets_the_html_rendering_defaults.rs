@@ -1,7 +1,6 @@
 //! Mail markup gets the HTML rendering defaults.
 //!
-//! AzMail exploration (scripts/ideas/AZMAIL_EXPLORATION_2026_09_30.md, 1.2
-//! and gap E-UA): mail HTML leans on the user-agent stylesheet - it writes
+//! From real mails (gap E-UA): mail HTML leans on the user-agent stylesheet - it writes
 //! `<em>`, `<s>`, `<code>`, `<blockquote>` and `<a href>` and expects the
 //! browser's look. azul's UA table (`azul_core::ua_css`) gave `em`/`i` no
 //! italic, `s`/`del` no line-through, `code`/`pre` no monospace,

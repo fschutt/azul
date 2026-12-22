@@ -1,5 +1,5 @@
 //! RANK: where two live `@theme(..)` blocks declare the same property, the one ranked higher in
-//! the theme chain wins (scripts/ideas/RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md §7.1).
+//! the theme chain wins.
 //!
 //! The chain lists the active app themes most specific first: `AZ_THEME=xyz:pink` is
 //! `[xyz:pink, xyz, <default>]`. A live block's rank is its theme's index in the chain;

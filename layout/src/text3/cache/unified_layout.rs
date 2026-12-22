@@ -1483,7 +1483,7 @@ pub(crate) fn distance_outside(v: f32, start: f32, length: f32) -> f32 {
 }
 
 
-/// Guards of the 2026-11-21 audit, area A8 (`audit/A8.md`).
+/// Guards of the 2026-11-21 audit, area A8.
 #[cfg(test)]
 mod audit_a8_tests {
     use azul_css::props::basic::FontRef;

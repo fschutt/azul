@@ -1,7 +1,6 @@
-//! AzulMaps map widget. The P3 goal-app's central primitive.
+//! The map widget of AzMaps.
 //!
-//! Architecture (per the user's design in MOBILE_SESSION_LOG and the
-//! follow-up clarification):
+//! Architecture:
 //!
 //! - **Widget, not a NodeType.** `MapWidget` builds a regular `<div>` that owns a `MapTileCache`
 //!   `RefAny` dataset. The cache holds decoded SVG bytes per `MapTileId`; the dataset is the unit

@@ -3,8 +3,7 @@
 //! The arithmetic every shell's CPU present shares (`window::present_geometry`,
 //! `FrameDamage::to_rects_physical`): which device pixels a logical damage
 //! rect covers, how a rect is flipped between the renderer's rows (top row
-//! first) and a y-up window system, how large the frame of a window is. The
-//! findings these guard are in `audit/A10.md`.
+//! first) and a y-up window system, how large the frame of a window is.
 
 #![cfg(feature = "text_layout")]
 

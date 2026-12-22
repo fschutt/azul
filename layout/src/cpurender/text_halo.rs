@@ -2408,7 +2408,7 @@ fn cropped(
     })
 }
 
-/// Guards of audit A5 (`audit/A5.md`): the kept halos of the GPU backend.
+/// Guards of audit A5: the kept halos of the GPU backend.
 #[cfg(test)]
 mod audit_a5_tests {
     use azul_core::geom::LogicalSize;
@@ -3277,7 +3277,7 @@ mod audit_a5_tests {
     }
 }
 
-/// Guards of audit A4 (`audit/A4.md`, the halo frames after a settle): a halo's
+/// Guards of audit A4 (the halo frames after a settle): a halo's
 /// own picture takes the place - the slot and the rect - of the picture that
 /// stood in for it, so the list that paints the stand-in is not sent again.
 #[cfg(test)]

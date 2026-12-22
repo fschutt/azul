@@ -1796,8 +1796,7 @@ mod tests {
     use super::*;
 
     /// One decimal below ten, none above, 1024 per step - the Tile's
-    /// capacity bar, the setup wizard and the apps' size columns
-    /// (DEDUP_OFFICE D24 / A10, DEDUP_WIDGETS_API F10).
+    /// capacity bar, the setup wizard and the apps' size columns.
     #[test]
     fn bytes_read_like_a_file_manager_writes_them() {
         const GB: u64 = 1024 * 1024 * 1024;

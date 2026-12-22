@@ -18,7 +18,7 @@
 //! * a class is its pyclass wrapper, which is `repr(transparent)` over the C-ABI value,
 //! * a number, a string and a collection is the C-ABI value itself.
 //!
-//! `docs/python_native_types.md` has the full mapping and the changes for callers.
+//! `doc/python_native_types.md` has the full mapping and the changes for callers.
 
 use std::ffi::CString;
 

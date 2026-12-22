@@ -3725,7 +3725,7 @@ mod autotest_generated {
 
         // The coarse step is the platform's PRIMARY modifier's (Cmd on a
         // Mac, Ctrl elsewhere); the other command key is no modifier of the
-        // divider's (DEDUP_WIDGETS_API F9).
+        // divider's.
         let (primary, other) = crate::widgets::roving::test_support::command_keys();
         let (_, _, mut state) =
             press_key_on_divider(plain(SplitDirection::Horizontal), K::Right, &[primary]);

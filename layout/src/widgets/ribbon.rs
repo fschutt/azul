@@ -9147,7 +9147,7 @@ mod tests {
     }
 
     /// `with_items` / `with_groups` append a whole list, in order - what
-    /// six apps folded `with_item` over (DEDUP_OFFICE D9 / A4).
+    /// six apps folded `with_item` over.
     #[test]
     fn with_items_appends_the_list_in_order() {
         let items = || {

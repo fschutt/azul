@@ -1,8 +1,7 @@
 //! A `linear-gradient` puts its colours where CSS says.
 //!
 //! Found by the AzMail exploration while trying to draw one coloured bar per
-//! quote level on a flat editable block
-//! (scripts/ideas/AZMAIL_EXPLORATION_2026_09_30.md, section 5). Rendered
+//! quote level on a flat editable block. Rendered
 //! headless on the 2026-09-30 release dylib through the E2E `mount` op:
 //!
 //! - `linear-gradient(90deg, red, blue)` painted BLUE on the left, while

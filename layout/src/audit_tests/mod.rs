@@ -1,6 +1,6 @@
 //! Guards of the 2026-11-21 performance and correctness audit, one module per area.
 //!
-//! Each test names the finding it guards (`audit/<area>.md` at the repository root).
+//! Each test names the finding it guards.
 //! A test that needs a private item lives next to that item instead of here.
 
 mod a1;

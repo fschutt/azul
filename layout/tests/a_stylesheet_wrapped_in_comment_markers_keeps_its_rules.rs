@@ -1,7 +1,6 @@
 //! A stylesheet wrapped in comment markers keeps its rules.
 //!
-//! AzMail exploration (scripts/ideas/AZMAIL_EXPLORATION_2026_09_30.md, 1.2,
-//! probe `css2` and sample 03, gap E-CSS-1): Outlook wraps every stylesheet in
+//! From real mails (gap E-CSS-1): Outlook wraps every stylesheet in
 //! `<!--` / `-->`, a relic of browsers that did not know `<style>`:
 //!
 //! ```html

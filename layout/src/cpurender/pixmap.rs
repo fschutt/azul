@@ -4528,7 +4528,7 @@ mod pixbuf_tests {
     }
 }
 
-/// Guards of the 2026-11-21 audit, area A1 (`audit/A1.md`).
+/// Guards of the 2026-11-21 audit, area A1.
 #[cfg(test)]
 mod audit_a1_tests {
     use super::*;

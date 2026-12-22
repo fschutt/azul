@@ -4129,8 +4129,7 @@ mod autotest_generated {
     }
 
     // ==================================================================
-    // paint context: currentColor and the palette remap (icon recolouring,
-    // scripts/ideas/RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md 8.1)
+    // paint context: currentColor and the palette remap (icon recolouring)
     // ==================================================================
 
     const HOST_RED: ColorU = ColorU {

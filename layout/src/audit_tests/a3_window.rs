@@ -1,7 +1,5 @@
 //! Area A3-window: `window.rs` (layout entry, restyle, reconciliation, virtual views, the
 //! per-frame scans) and the display-list patching of a restyle.
-//!
-//! Findings: `audit/A3-window.md`.
 
 use std::{
     collections::BTreeMap,

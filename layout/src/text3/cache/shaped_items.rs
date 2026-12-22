@@ -659,7 +659,7 @@ std::thread_local! {
     pub(crate) static ITEM_BOUNDS_CALLS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
-/// Guards of the 2026-11-21 audit, area A8 (`audit/A8.md`).
+/// Guards of the 2026-11-21 audit, area A8.
 #[cfg(test)]
 mod audit_a8_tests {
     use super::*;

@@ -1,7 +1,7 @@
 //! An inline box paints its border, padding and margin (CSS 2.2 s8, s9.4.2,
 //! s10.8; CSS Inline 3).
 //!
-//! WPT sweep (scripts/REFCI_2026_09_30.md, gap E-INLINE): "inline boxes have no
+//! WPT sweep (gap E-INLINE): "inline boxes have no
 //! box decoration". Probed on the 2026-10-03 prebuilt dylib (WPT8):
 //!
 //! - a `<span>` with a border or padding but NO background (and no

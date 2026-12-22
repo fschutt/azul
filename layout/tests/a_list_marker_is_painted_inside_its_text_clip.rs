@@ -1,7 +1,6 @@
 //! A list marker is painted inside its text clip.
 //!
-//! AzMail exploration (scripts/ideas/AZMAIL_EXPLORATION_2026_09_30.md, 1.3
-//! samples 02 and 08, gap E-OL): `<ol>` drew only the marker "2." and
+//! From real mails (gap E-OL): `<ol>` drew only the marker "2." and
 //! `<ul>` no bullet at all. Reproduced with `<ol><li>One</li><li>Two</li>
 //! <li>Three</li><li>Four</li><li>Five</li></ol>`: "2." and "4." painted,
 //! "1.", "3.", "5." and every bullet did not; with `AZ_NO_LCD_PRETILE=1`

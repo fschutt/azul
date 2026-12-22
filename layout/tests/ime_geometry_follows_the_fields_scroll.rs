@@ -9,8 +9,7 @@
 //! TextInput scrolled by S the candidate window opened S px to the right of
 //! the caret, and a point resolved to the character S px to its left. The
 //! caret's own viewport rect (`get_focused_cursor_rect_viewport`, the IME's
-//! fallback) always applied the scroll - it is the oracle here. See
-//! `scripts/SELECTION_WHEN_CLIPPED_ARCHITECTURE_2026_09_26.md` M5.
+//! fallback) always applied the scroll - it is the oracle here.
 
 use azul_core::{
     dom::{Dom, DomId, DomNodeId, NodeId},

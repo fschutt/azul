@@ -360,8 +360,7 @@ mod report_address_tests {
 /// `micromail` delivers a `...@localhost` recipient to 127.0.0.1 on the
 /// configured ports (its `dns::get_mx_records`), so a sink on an ephemeral
 /// port sees the exact session the reporter dialog would run against a real
-/// MX. Found by the AzMail exploration
-/// (`scripts/ideas/AZMAIL_EXPLORATION_2026_09_30.md`, section 4).
+/// MX. Found by the AzMail exploration.
 #[cfg(test)]
 mod smtp_sink_tests {
     use std::{

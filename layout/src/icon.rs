@@ -2299,7 +2299,6 @@ mod autotest_generated {
 
     // ---------------------------------------------------------------------
     // icon metadata: defaults, the variant per mode, request x capability
-    // (scripts/ideas/RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md 8.1/8.2)
     // ---------------------------------------------------------------------
 
     use azul_core::icon::{IconDesignedFor, IconModeColors};

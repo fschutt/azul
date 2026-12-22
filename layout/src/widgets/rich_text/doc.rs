@@ -7,7 +7,7 @@
 //! (`get_node_child_index_path`, a split's resume point) speak. A run renders
 //! as ONE child of its block, so a run index is a block's child index too.
 //!
-//! The union of the three editors this replaces (`scripts/DEDUP_EDITORS` A1/A2):
+//! The union of the three editors this replaces:
 //! `AzNotes`' five formats, nine block kinds, nested lists and check items;
 //! `AzWriter`'s alignment, page breaks and tables; `AzMail`'s quote depth.
 //!
@@ -2349,7 +2349,7 @@ mod tests {
     #[test]
     fn typing_into_a_formatted_paragraph_keeps_its_bold_and_its_link() {
         // AzMail's sync flattened `<p>ab<b>c</b><a>d</a></p>` into one text
-        // node on the first keystroke (DEDUP_EDITORS A3.1).
+        // node on the first keystroke.
         let link = plain("d").with_link(AzString::from("https://example.org"));
         let mut doc = RichTextDoc::from_blocks(vec![para(vec![plain("ab"), bold("c"), link.clone()])]);
         assert!(doc.sync_block_text(0, "abXcd", None));
@@ -2558,7 +2558,7 @@ mod tests {
 
     #[test]
     fn bold_pressed_twice_over_a_selection_is_plain_again() {
-        // AzMail wrapped another <b> on every press (DEDUP_EDITORS A3.4).
+        // AzMail wrapped another <b> on every press.
         let mut doc = RichTextDoc::from_blocks(vec![para(vec![plain("a "), bold("b"), plain(" c")])]);
         assert!(doc.toggle_format(0, 0, 5, RichFormat::Bold), "partly bold: all bold");
         assert_eq!(runs(&doc, 0), vec![bold("a b c")]);

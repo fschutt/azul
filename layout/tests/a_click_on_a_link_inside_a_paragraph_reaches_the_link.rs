@@ -1,7 +1,6 @@
 //! A click on a link inside a paragraph reaches the link.
 //!
-//! AzMail exploration (scripts/ideas/AZMAIL_EXPLORATION_2026_09_30.md, 1.4
-//! "Links", gap E10; design notes in scripts/ideas/todo-ledger.md E10): a
+//! From real mails (gap E10): a
 //! non-replaced inline element (`<a>`, `<span>`) has no box - its text is
 //! laid out in the paragraph's inline formatting context - so the hit
 //! tester had no rect for it. A click on a link in a mail reached the

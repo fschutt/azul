@@ -1,7 +1,6 @@
 //! The macOS titlebar lines up with the bar AppKit draws.
 //!
-//! Measured through AppKit on macOS 15.5
-//! (`scripts/NATIVE_WIDGET_LOOK_REFERENCE_2026_09_28.md`, section 4.1): a
+//! Measured through AppKit on macOS 15.5: a
 //! window without a toolbar has a 28pt titlebar, its traffic lights are 12pt
 //! circles centred on the bar's midline (y = 14), and its title is centred on
 //! the WINDOW's width. A `NoTitle` / `NoTitleAutoInject` window keeps that

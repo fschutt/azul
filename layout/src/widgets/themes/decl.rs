@@ -17,8 +17,7 @@
 //!   visible on a node that HAS a border) or a halo ([`focus_halo`], a spread
 //!   shadow, for a node without one - it moves nothing).
 //!
-//! One name per meaning (this module absorbed `style_kit`'s twins,
-//! `DEDUP_WIDGETS_API` F4): [`fill`] is a background paint (`themed_fill`,
+//! One name per meaning (this module absorbed `style_kit`'s twins): [`fill`] is a background paint (`themed_fill`,
 //! `hover_fill`, `active_fill` its states), [`fill_box`] is `width/height:
 //! 100%`. A shadow helper names its slot: the plain ones ([`shadow`],
 //! [`themed_shadow`], [`focus_halo`], [`focus_halo_inset`]) share the bottom
@@ -739,7 +738,7 @@ pub(crate) const fn border_right(width_px: isize) -> [CssPropertyWithConditions;
     ]
 }
 
-// ==== layout: one-property declarations (DEDUP_WIDGETS_API F4) ====
+// ==== layout: one-property declarations ====
 //
 // The single structural declarations a widget's BASE parts are built from.
 // timeline.rs, cell_grid.rs, dialog_kit.rs and shells/mod.rs each carried
@@ -909,7 +908,7 @@ pub(crate) fn trailing_tracking_px(font_px: f32, em: f32) -> f32 {
     font_px * em
 }
 
-// ==== from style_kit: the builders that had no twin here (DEDUP_WIDGETS_API F4) ====
+// ==== from style_kit: the builders that had no twin here ====
 
 /// `border-radius` per corner: top-left, top-right, bottom-right, bottom-left.
 #[must_use]

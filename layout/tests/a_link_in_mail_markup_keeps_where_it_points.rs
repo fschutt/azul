@@ -1,7 +1,6 @@
 //! A link in mail markup keeps where it points.
 //!
-//! AzMail exploration (scripts/ideas/AZMAIL_EXPLORATION_2026_09_30.md, 1.2
-//! and gap E-XML-2): `<a href="..">` parsed into an `A` node that did not
+//! From real mails (gap E-XML-2): `<a href="..">` parsed into an `A` node that did not
 //! know where it points, so a mail client could not open a link the user
 //! clicked. `AttributeType::Href` existed all along (`Dom::create_a` sets
 //! it); nothing in the loaders produced it.

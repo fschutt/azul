@@ -1592,7 +1592,7 @@ pub(crate) fn ceil_to_layout_unit(w: f32) -> f32 {
     }
 }
 
-/// Guards of the 2026-11-21 audit, area A8 (`audit/A8.md`): when the caches are swept.
+/// Guards of the 2026-11-21 audit, area A8: when the caches are swept.
 #[cfg(test)]
 mod audit_a8_tests {
     use azul_css::props::basic::FontRef;

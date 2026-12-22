@@ -5725,7 +5725,7 @@ mod autotest_generated {
     }
 }
 
-/// Guards of audit area A6 (`audit/A6.md`): a box is hit where it is drawn
+/// Guards of audit area A6: a box is hit where it is drawn
 /// under any reference frame, in a view that moved, and a query does not walk
 /// every box.
 #[cfg(test)]

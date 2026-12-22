@@ -1,7 +1,7 @@
 //! The root background covers the whole canvas (CSS 2.2 s14.2, CSS
 //! Backgrounds 3 s2.11.1 / s2.11.2).
 //!
-//! WPT sweep (scripts/REFCI_2026_09_30.md, gap E-BG-CANVAS): every
+//! WPT sweep (gap E-BG-CANVAS): every
 //! `<body bgcolor>` mail and three WPT pages stay white around their body:
 //!
 //! - `background-color-body-propagation-001`: `html { background-color:

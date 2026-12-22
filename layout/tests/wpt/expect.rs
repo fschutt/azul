@@ -13,7 +13,7 @@
 //! The status says how the case failed when it was listed; any non-pass keeps
 //! matching (a FAIL that turns into an ERROR is not a regression, just
 //! different). `@os[,os]` limits a line to `macos`, `linux` or `windows`. The
-//! gap id names the engine gap (scripts/REFCI_2026_09_30.md); text after `#`
+//! gap id names the engine gap; text after `#`
 //! is a note and survives blessing.
 
 use std::{

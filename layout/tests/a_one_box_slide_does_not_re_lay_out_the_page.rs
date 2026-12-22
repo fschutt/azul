@@ -495,7 +495,7 @@ fn text_after_a_block_is_carried_over_by_the_next_layout() {
 /// are only re-stacked), so the second box is not laid out again - and its
 /// text, in the anonymous block the reconcile rebuilt, was never laid out in
 /// the new tree: the prebuilt azul-doc e2e runner painted 3 text runs before
-/// and 2 after (`/tmp` probe in scripts/LAYOUTPERF8_2026_10_03.md).
+/// and 2 after.
 #[test]
 fn text_beside_a_block_keeps_painting_when_a_sibling_restyles() {
     let mut lw = window(

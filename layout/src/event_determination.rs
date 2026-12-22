@@ -4589,7 +4589,7 @@ mod autotest_generated {
     }
 }
 
-/// Guards of audit area A6 (`audit/A6.md`).
+/// Guards of audit area A6.
 #[cfg(test)]
 mod audit_a6_tests {
     use azul_core::hit_test::{FullHitTest, HitTest, HitTestItem};

@@ -1,6 +1,5 @@
 //! The shared rich-text model behind [`RichTextEditor`]: one document type
-//! for AzNotes, AzMail's compose window and AzWriter (scripts/DEDUP_EDITORS
-//! A2), its edits, its serializers and its undo history.
+//! for AzNotes, AzMail's compose window and AzWriter, its edits, its serializers and its undo history.
 //!
 //! - [`doc`]: [`RichTextDoc`] - a flat list of [`RichBlock`]s, each a list of
 //!   [`RichRun`]s - and every edit the editor folds into it (typing, Enter's

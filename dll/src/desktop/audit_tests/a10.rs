@@ -1,7 +1,7 @@
 //! Source-text guards for A10 (CPU present path and DPI across shells).
 //!
 //! Arithmetic is tested in `azul_layout::window::present_geometry` and macOS
-//! `audit_a10_tests`; see `audit/A10.md` for findings.
+//! `audit_a10_tests`.
 
 const MACOS_RS: &str = include_str!("../shell2/macos/mod.rs");
 const MACOS_EVENTS_RS: &str = include_str!("../shell2/macos/events.rs");

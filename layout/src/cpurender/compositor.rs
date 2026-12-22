@@ -1948,8 +1948,7 @@ pub fn scroll_shift_region(
 }
 
 /// Pixels a frame moved inside its target instead of painting them again (a scroll, a pan of
-/// a view), as a presenter that can move the pixels it already shows needs them (the contract
-/// is A10's, `audit/A10.md`, "The contract of `present_moves`").
+/// a view), as a presenter that can move the pixels it already shows needs them.
 ///
 /// Device pixels of the frame, y down. For every pixel `p` of `dst`, `new[p] = old[p - (dx,
 /// dy)]`: `dst` is the moved clip cut to where its source lies in the clip too,
@@ -14429,7 +14428,7 @@ mod lane_az_1_a_group_inside_a_turned_frame {
     }
 }
 
-/// Guards of the 2026-11-21 audit, area A1 (`audit/A1.md`): the ones that need this file's
+/// Guards of the 2026-11-21 audit, area A1: the ones that need this file's
 /// private items.
 #[cfg(test)]
 mod audit_a1_tests {

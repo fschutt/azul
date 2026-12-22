@@ -2987,7 +2987,7 @@ mod autotest_generated {
 }
 
 /// A2-gpu (audit 2026-11-21): the writes of this file go through the cache's
-/// write methods and move the write generation (`audit/A2-gpu.md`, A2-gpu-13).
+/// write methods and move the write generation (A2-gpu-13).
 #[cfg(test)]
 mod audit_a2_gpu_tests {
     use azul_core::{

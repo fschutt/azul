@@ -2569,7 +2569,7 @@ mod tests {
 
     /// AzShow and AzSheets zoom to 400 %, but the cluster's slider window was
     /// fixed at 10..190: the thumb sat pinned at the end and the first drag
-    /// snapped the zoom back below 190 % (DEDUP_OFFICE D28). The app gives
+    /// snapped the zoom back below 190 %. The app gives
     /// the window, and the slider spans it.
     #[test]
     fn the_zoom_slider_spans_the_range_the_app_gives() {

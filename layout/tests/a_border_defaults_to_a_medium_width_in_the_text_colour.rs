@@ -3,7 +3,7 @@
 //! initially `medium` = 3px, and computes to 0 when the style is `none` or
 //! `hidden`).
 //!
-//! WPT sweep (scripts/REFCI_2026_09_30.md, E-BG "border-width keywords":
+//! WPT sweep (E-BG "border-width keywords":
 //! css-backgrounds/border-top-width-medium / -thin / -thick). The keywords
 //! themselves parse; probed on the 2026-10-03 prebuilt dylib, what failed is
 //! around them:

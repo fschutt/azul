@@ -1,5 +1,5 @@
 //! The picture of ONE reference frame of a window, shown by the shell as a layer of its own
-//! (A10-06, the layer-backed present; `audit/A10.md`).
+//! (A10-06, the layer-backed present).
 //!
 //! # Why
 //!

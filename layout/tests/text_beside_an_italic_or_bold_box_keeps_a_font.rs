@@ -1,12 +1,8 @@
 //! Text beside an italic or bold box keeps a font (E-INLINE).
 //!
-//! TABLE_A (scripts/TABLE_A_2026_10_01.md, "engine findings") saw a table
-//! of inline-blocks separated by spaces measure the SUM of its boxes as its
-//! min-content (`words(10, 100)` = 1000px) and rewrote its two width-cap
-//! tests to prose (56b105f60) without a test for the bug itself
-//! (DEDUP_WIDGETS_API F24). TABLES (wave 5) bisected it on the prebuilt
-//! engine at 2e92c759b against Chrome 154 (scratchpad probe, AzPaint's
-//! debug server):
+//! A table of inline-blocks separated by spaces measured the SUM of its boxes as its
+//! min-content (`words(10, 100)` = 1000px). Bisected on the engine at 2e92c759b
+//! against Chrome 154:
 //!
 //! | markup (the document's only text in brackets)                  | azul | Chrome |
 //! |-----------------------------------------------------------------|------|--------|

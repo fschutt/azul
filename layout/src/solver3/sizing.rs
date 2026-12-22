@@ -982,7 +982,7 @@ impl<'a, 'b, 'c, T: ParsedFontTrait> IntrinsicSizeCalculator<'a, 'b, 'c, T> {
                 // image out with no size unless its `width` / `height`
                 // attributes give it one (HTML rendering 15.4.3; those land
                 // in the placeholder's size): no 300x150 hole for a pending
-                // or failed download (DEDUP_EDITORS A3.8).
+                // or failed download.
                 let pending_markup_picture = layout_image
                     .as_ref()
                     .map_or_else(|| image_ref.source_tag(), |img| img.source_tag())

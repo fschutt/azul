@@ -3,8 +3,7 @@
 //! The writer emits ONE canonical form (`AzNotes`' writer, promoted): a body
 //! written here reads back to the same document, and text that merely looks
 //! like Markdown (`*x*`, `# not a heading`) is escaped so it stays text -
-//! `AzWriter`'s naive writer turned `*x*` into italics on the next load
-//! (`scripts/DEDUP_EDITORS` A1). Underline is `<u>..</u>`, a check item
+//! `AzWriter`'s naive writer turned `*x*` into italics on the next load. Underline is `<u>..</u>`, a check item
 //! `- [ ]` / `- [x]`, a quoted block `> ` per quote level, a table a GFM
 //! pipe table, a page break the comment `<!-- pagebreak -->`, a run in its
 //! own font a `<span style="font-family: ..; font-size: ..pt">`. The

@@ -1,7 +1,6 @@
 //! A table cell with loose text and a block paints both.
 //!
-//! R1_MAIL_RENDER's open item (scripts/R1_MAIL_RENDER_2026_09_30.md, "What is
-//! left"): `<td>Label<div>..</div></td>` - Outlook writes cells like that
+//! From real mails: `<td>Label<div>..</div></td>` - Outlook writes cells like that
 //! (`<td>text<p class=MsoNormal>..</p></td>`) - took the table's INLINE
 //! branch (`layout_cell_for_height`), which lays the cell out as one inline
 //! formatting context and then clears its children's own inline layouts: the

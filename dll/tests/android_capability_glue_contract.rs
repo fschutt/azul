@@ -1,5 +1,5 @@
 //! Source-contract tests pinning Android shell capability probes and platform glue.
-//! Each test maps to an AN-n entry in `briefs/mobile_capabilities_ledger_2026-11-28.md`.
+//! AN-n numbers the capability that a test is about.
 //!
 //!     CARGO_MANIFEST_DIR=$PWD/dll rustc --edition 2021 --test dll/tests/android_capability_glue_contract.rs -o /tmp/t && /tmp/t
 

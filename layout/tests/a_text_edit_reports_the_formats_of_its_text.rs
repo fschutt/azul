@@ -1,7 +1,7 @@
 //! The text-edit report the app folds into its model carries the FORMATS of
 //! the block's text, and the caret's pending format is readable.
 //!
-//! DEDUP_EDITORS D1 / A3.2: `DocumentTextEdit` was `{node, text, revision}`.
+//! `DocumentTextEdit` was `{node, text, revision}`.
 //! The engine keeps a typing style at a collapsed caret (Ctrl+B, then type:
 //! the typed text is bold on screen) and pastes inline-formatted HTML into
 //! the overlay with its bold - but the report the app syncs its model from

@@ -7,8 +7,7 @@
 //! CHILD of the host, so it was never found: the drag scrolled the page, or
 //! nothing. The caret reveal anchors on the editing session's block (the
 //! `<p>`), so the two answered "which box does a text gesture scroll" with
-//! two different rules. See
-//! `scripts/SELECTION_WHEN_CLIPPED_ARCHITECTURE_2026_09_26.md` M3.
+//! two different rules.
 
 use azul_core::{
     dom::{Dom, DomId, DomNodeId, NodeId},

@@ -2523,8 +2523,7 @@ mod theme_pairs {
 
 #[cfg(test)]
 mod var_fallbacks {
-    //! Design gap 1 (`RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md` §9):
-    //! every `var()` declares a fallback, so an unknown or mistyped variable
+    //! Every `var()` declares a fallback, so an unknown or mistyped variable
     //! always degrades to a working value - there is no manifest of a theme's
     //! variables to check a name against, only this rule. The parser warns at
     //! runtime (`CssParseWarnMsgInner::VarWithoutFallback`); for the widgets

@@ -665,7 +665,7 @@ fn grown_spans(shape: &ShapeBoundary, top: f32, bottom: f32, margin: f32) -> Vec
     }
 }
 
-/// Guards of the 2026-11-21 audit, area A8 (`audit/A8.md`).
+/// Guards of the 2026-11-21 audit, area A8.
 #[cfg(test)]
 mod audit_a8_tests {
     use super::*;

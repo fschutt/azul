@@ -11,8 +11,8 @@
 //! content is replaced from script, as every browser does).
 //!
 //! Before: the app's new DOM was painted over by the content overlay's
-//! uncommitted typing until the DOM happened to equal it
-//! (`scripts/W1_INPUT_TYPES_2026_09_29.md`, "ENGINE GAP"), the caret stayed
+//! uncommitted typing until the DOM happened to equal it,
+//! the caret stayed
 //! in a block the app had replaced, and Ctrl+Z restored text of a document
 //! that no longer existed.
 

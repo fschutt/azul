@@ -10,7 +10,7 @@
 //! "SF Pro Text") and adds the `trak` tracking for that size to every glyph.
 //! azul drew the file's DEFAULT instance (opsz 28, the "SF Pro Display"
 //! spacing) with no tracking: "Hello world agenda" at 16px was 128.29px wide,
-//! Chrome's is 139.16 (MAILREF8's probe; scripts/SYSUI8.PROGRESS.md).
+//! Chrome's is 139.16 (measured).
 //!
 //! Chrome 154, headless, "Hello world agenda" in a `display: inline-block`
 //! span (the probe: target/sysui8/chrome_probe.py in the SYSUI8 worktree):

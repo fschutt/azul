@@ -687,8 +687,8 @@ impl GlyphCache {
     /// it does not hold it, `Some(None)` when it holds that the glyph has no
     /// cells. A read-only probe through a shared `&GlyphCache`: the band
     /// threads of a repaint can look up the window's cache first and build
-    /// into their own only what it lacks (A9 C9, `## For area A1` of
-    /// audit/A8.md), then hand what they built back ([`Self::absorb`]).
+    /// into their own only what it lacks,
+    /// then hand what they built back ([`Self::absorb`]).
     #[allow(clippy::too_many_arguments, clippy::option_option)]
     #[must_use]
     pub fn cached_cells(
@@ -2429,7 +2429,7 @@ impl GlyphCache {
     }
 }
 
-/// Guards of the 2026-11-21 audit (area A8, `audit/A8.md`).
+/// Guards of the 2026-11-21 audit (area A8).
 #[cfg(test)]
 mod audit_a8_tests {
     use super::*;
@@ -2669,7 +2669,7 @@ mod audit_a8_tests {
     }
 }
 
-/// Guards of the 2026-11-21 audit, area A1 (`audit/A1.md`): the read-only probes the band
+/// Guards of the 2026-11-21 audit, area A1: the read-only probes the band
 /// threads of a repaint ask the window's cache with.
 #[cfg(test)]
 mod audit_a1_tests {

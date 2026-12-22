@@ -483,7 +483,7 @@ fn a_zoom_step_is_counted_and_a_settled_frame_counts_nothing() {
     );
 }
 
-/// A1-11 (`audit/A1.md`; A10-08): a frame painted at another scale factor than the frame
+/// A1-11, A10-08: a frame painted at another scale factor than the frame
 /// before is painted in full, and keeps no group surface of the old factor. The backend is
 /// told that its last frame was at a factor of 2; the next frame, at 1, must not be a repaint
 /// of parts (the list did not change: the diff alone finds nothing and the frame would be

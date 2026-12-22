@@ -8799,8 +8799,7 @@ mod tests {
         Update::DoNothing
     }
 
-    /// DEDUP_EDITORS D1 / the ledger's "Ctrl+B with no selection is not
-    /// reported to the app": the engine's Ctrl/Cmd+B at a collapsed caret
+    /// Ctrl+B with no selection was not reported to the app: the engine's Ctrl/Cmd+B at a collapsed caret
     /// toggles the typing style (the next typed text is bold) as the key's
     /// default action - AFTER the KeyDown callbacks ran - and told the app
     /// nothing, so a toolbar's B showed the old state until its next render.

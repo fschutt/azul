@@ -5,8 +5,8 @@
 //! in logical px), a scroll offset per scroll frame, a content offset per `VirtualView`.
 //! `WebRender` is handed them by `compositor2` / `wr_translate2` (azul-dll); the CPU
 //! rasteriser reads them in `cpurender`. These tests paint a sample with the CPU
-//! rasteriser, compute where the GPU translation's values put the same sample (the
-//! formulas of `audit/A2-gpu.md`, "Spaces"), and require one device pixel for both.
+//! rasteriser, compute where the GPU translation's values put the same sample,
+//! and require one device pixel for both.
 //! The other half - that the translation really hands `WebRender` those values - is
 //! `azul-dll`'s `desktop::audit_tests::a2_gpu`.
 

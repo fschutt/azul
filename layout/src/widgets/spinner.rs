@@ -1,8 +1,7 @@
 //! Spinner / activity indicator: the desktop's indeterminate "busy" indicator,
 //! in the shape the desktop draws it.
 //!
-//! Two native shapes, measured in
-//! `scripts/NATIVE_WIDGET_LOOK_REFERENCE_2026_09_28.md` (sections 3 and 5.2):
+//! Two native shapes, measured on the systems themselves:
 //!
 //! * [`SpinnerStyle::Spokes`] - macOS 11-15 `NSProgressIndicator` (spinning) and iOS
 //!   `UIActivityIndicatorView`: eight capsule spokes, D/8 wide, from 0.40 of the radius out to
@@ -1014,9 +1013,8 @@ mod api_tests {
 
 /// The makeover: a native busy indicator, per theme and per style.
 ///
-/// Numbers are the ones `scripts/NATIVE_WIDGET_LOOK_REFERENCE_2026_09_28.md`
-/// measured: macOS 11-15 (section 3.1) for the spokes, Windows 11's
-/// `ProgressRing` (section 3.2) for the ring.
+/// Numbers measured on the systems themselves: macOS 11-15 for the spokes,
+/// Windows 11's `ProgressRing` for the ring.
 #[cfg(test)]
 mod makeover_tests {
     use azul_core::{

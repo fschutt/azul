@@ -2428,8 +2428,7 @@ mod attribute_getter_tests {
     }
 
     /// A text node's text, read without dereferencing its payload by hand
-    /// (AzWriter, AzNotes and AzMail each carried an `unsafe` `box_str`,
-    /// DEDUP_EDITORS D3 / B9, DEDUP_WIDGETS_API F14).
+    /// (AzWriter, AzNotes and AzMail each carried an `unsafe` `box_str`).
     #[test]
     fn a_text_nodes_text_reads_back_and_other_nodes_have_none() {
         let text = Dom::create_text_do_not_use_without_block_level_wrapper("Hello");

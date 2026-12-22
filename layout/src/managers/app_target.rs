@@ -20,8 +20,7 @@
 //!
 //! "Most recently focused" is what the user means: the hotkey acts on the
 //! window they last worked in, and a tray click on the app they last used.
-//! The global-hotkey design (`scripts/GLOBAL_HOTKEYS_DECLARATIVE_DESIGN_2026_09_28.md`,
-//! §5.1) states the same rule for its owner pick, so the two agree.
+//! A global hotkey picks its owner by the same rule.
 //!
 //! # The clock
 //!

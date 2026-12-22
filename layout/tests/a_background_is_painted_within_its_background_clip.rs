@@ -2,7 +2,7 @@
 //! 3 s3.7: `border-box` - the initial value -, `padding-box` or
 //! `content-box`).
 //!
-//! WPT sweep (scripts/REFCI_2026_09_30.md, E-BG: css-backgrounds/
+//! WPT sweep (E-BG: css-backgrounds/
 //! background-clip-003..007, css3-background-clip-content-box,
 //! background-clip-color): azul had no `background-clip` property at all -
 //! the declaration was dropped as unknown and every background covered the

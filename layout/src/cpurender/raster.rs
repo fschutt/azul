@@ -8724,7 +8724,7 @@ thread_local! {
     static DILATE_TOUCHED: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
 }
 
-/// Guards of the 2026-11-21 audit, area A8 (`audit/A8.md`): the disk dilation.
+/// Guards of the 2026-11-21 audit, area A8: the disk dilation.
 #[cfg(test)]
 mod audit_a8_dilate_tests {
     use super::*;
@@ -9308,7 +9308,7 @@ fn buffered_glyphs(
     Some(tmp)
 }
 
-/// Guards of the 2026-11-21 audit, area A8 (`audit/A8.md`): the kept halo's coverage.
+/// Guards of the 2026-11-21 audit, area A8: the kept halo's coverage.
 #[cfg(all(test, feature = "std"))]
 mod audit_a8_halo_tests {
     use super::{
@@ -12438,7 +12438,7 @@ mod text_shadow_tests {
         assert!(shadowed > 0, "the shadow paints inside the strip");
     }
 
-    /// A2-cpu-18 (`audit/A2-cpu.md`). A damage rect that meets a text's SHADOW and not its box
+    /// A2-cpu-18. A damage rect that meets a text's SHADOW and not its box
     /// repaints the shadow.
     ///
     /// Hand-computed: "Hi" at 32 px, baseline y = 30, line box rows 0 .. 34; a shadow 40 px
@@ -12545,7 +12545,7 @@ mod text_shadow_tests {
         );
     }
 
-    /// A2-cpu-05 (`audit/A2-cpu.md`). One label of a view changes the colour of its halo: the
+    /// A2-cpu-05. One label of a view changes the colour of its halo: the
     /// damage is that label and no other, and the frame the damage repaints is the frame a
     /// full paint gives.
     ///
@@ -18858,7 +18858,7 @@ mod dilate_disk_tests {
     }
 }
 
-/// Guards of the 2026-11-21 audit, area A1 (`audit/A1.md`): the ones that need this file's
+/// Guards of the 2026-11-21 audit, area A1: the ones that need this file's
 /// private items.
 #[cfg(test)]
 mod audit_a1_tests {

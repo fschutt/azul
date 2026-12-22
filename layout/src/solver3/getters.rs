@@ -4428,7 +4428,7 @@ impl SelectionStyle {
     /// The selection painter draws `bg_color` behind the glyphs, so with an
     /// opaque system highlight the unrecoloured glyphs are dark-on-dark; the
     /// text pass has to apply this to every glyph covered by a selection rect
-    /// (see `HANDOFF-text-fix.md` — `paint_inline_content`).
+    /// (`paint_inline_content`).
     #[must_use]
     pub fn text_color_or(&self, normal: ColorU) -> ColorU {
         self.text_color.unwrap_or(normal)

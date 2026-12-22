@@ -93,8 +93,8 @@ impl BlinkState {
     /// then, because rebuilding it on every focus change would restart the
     /// blink phase for nothing.
     ///
-    /// This is the predicate that decides (see `HANDOFF-text-fix.md` for the
-    /// `CursorBlinkTimerAction::Restart` half). A change of UNIT is a change:
+    /// This is the predicate that decides; `CursorBlinkTimerAction::Restart`
+    /// is the other half. A change of UNIT is a change:
     /// `5t` and `530ms` are different intervals, not one interval spelled two
     /// ways — the tick-unit caret must stay clockless.
     #[must_use]

@@ -2,7 +2,7 @@
 //! s3.4: a one-stop list is valid; with nothing to interpolate to, the
 //! gradient is the stop's colour everywhere).
 //!
-//! WPT sweep (scripts/REFCI_2026_09_30.md, E-GRAD,
+//! WPT sweep (E-GRAD,
 //! css-images/gradient/gradient-single-stop-001..003): the red box behind
 //! the gradient showed through - one stop normalized to one stop, and every
 //! renderer paints nothing for fewer than two.

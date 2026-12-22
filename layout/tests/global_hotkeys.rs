@@ -21,7 +21,7 @@
 //!
 //! Every test builds its own manager with its own recording backend, so nothing here is shared
 //! between tests and no test needs a lock. The OS backends (Carbon, Win32, X11, the portal)
-//! cannot run here; their manual check recipes are in `scripts/GLOBAL_HOTKEYS_2026_09_28.md`.
+//! cannot run here and are checked by hand.
 
 #![cfg(feature = "text_layout")]
 
@@ -1269,8 +1269,7 @@ fn a_turn_names_the_windows_that_must_lay_out_again() {
 /// A window key event tested against a parsed hotkey: an app keeps ONE
 /// table of `GlobalHotkey`s (parsed with `parse`, shown with
 /// `to_display_string`) and dispatches its key handler through it, instead
-/// of writing the shortcut twice - once as text, once as a key match
-/// (DEDUP_EDITORS D11 / B18). The match is exact: the key that went down
+/// of writing the shortcut twice - once as text, once as a key match. The match is exact: the key that went down
 /// and exactly the hotkey's modifiers, left and right alike.
 #[test]
 fn a_key_event_matches_exactly_the_hotkey_it_spells() {

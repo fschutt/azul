@@ -144,7 +144,7 @@ pub fn run(root: &Path, out: &Path, filter: Option<&str>) -> bool {
     expect::gate("editing", &results, &exp, out, started)
 }
 
-/// The engine gap a command's failures belong to (scripts/REFCI_2026_09_30.md).
+/// The engine gap a command's failures belong to.
 fn gap_of(command: &str) -> &'static str {
     match command {
         "bold" | "italic" | "underline" | "createlink" => "E-EDIT-FORMAT",

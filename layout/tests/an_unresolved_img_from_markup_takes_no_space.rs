@@ -1,6 +1,6 @@
 //! An unresolved `<img>` from markup takes no space.
 //!
-//! DEDUP_EDITORS A3.8 (scripts/DEDUP_EDITORS_2026_10_02.md): AzMail emits
+//! AzMail emits
 //! `<img src>` for every picture of a mail once "download pictures" is
 //! pressed, before the bytes arrive. The XML loader makes such an image a
 //! `NullImage` tagged with its `src`, which has no size until the app caches

@@ -652,7 +652,7 @@ impl FrameDamage {
 /// functions, so each flip and each rounding is written once and tested on
 /// every platform, not inside an Objective-C method or a window procedure.
 ///
-/// The spaces (`audit/A10.md`, "Spaces"):
+/// The spaces:
 /// - *buffer px*: device pixels of the frame, origin top-left, y down. What
 ///   [`FrameDamage::to_rects_physical`] returns and the row order of every
 ///   CPU frame (row 0 is the top row).
@@ -861,7 +861,7 @@ pub mod present_geometry {
     }
 
     /// The pixels `rects` cover, counting a pixel once per rect: what a
-    /// present of them copies at most (the cost model of `audit/A10.md`).
+    /// present of them copies at most.
     #[must_use]
     pub fn area_px(rects: &[PxRect]) -> u64 {
         rects.iter().map(|r| u64::from(r.2) * u64::from(r.3)).sum()
@@ -3991,7 +3991,7 @@ impl FontResolutions {
     }
 }
 
-/// One step of the diff-first pipeline of a rebuild (`audit/diff-first.md`), switchable on its
+/// One step of the diff-first pipeline of a rebuild, switchable on its
 /// own by its [`Self::name`] in the environment variable `AZ_DIFF_FIRST`: unset (or any value
 /// that names no step, as `1`) is every step, `0` is none - the full path for every rebuild
 /// whose fingerprints moved - and a comma-separated list is exactly the steps it names
@@ -4171,7 +4171,7 @@ impl WindowSwitches {
     }
 
     /// Whether a rebuild of a DOM is diffed against the build before it BEFORE it is styled, and
-    /// styled, reconciled and laid out only for what that diff names (`audit/diff-first.md`): any
+    /// styled, reconciled and laid out only for what that diff names: any
     /// step of it. Off with `AZ_DIFF_FIRST=0`: then every rebuild whose fingerprints moved takes
     /// the full path (the cascade, the reconciliation, the equivalence check), which is the path
     /// the diff-first one must agree with.
@@ -4234,8 +4234,7 @@ impl WindowSwitches {
     /// the same delta, so positions, items and the hit tester's boxes agree with each other;
     /// (4) nothing is carried from one gesture to the next. (A run COPIED by a patched pass
     /// has none of that - it would drift pass after pass with nothing to reset it - which is
-    /// why that copy is exact and this move need not be.) The exact move is designed in
-    /// `audit/A3-window.md`, row 49.
+    /// why that copy is exact and this move need not be.)
     #[must_use]
     pub const fn move_in_place_enabled(&self) -> bool {
         match self.move_in_place {
@@ -5808,7 +5807,7 @@ impl LayoutWindow {
     /// text pipeline formats without the app - typing after a format toggle
     /// at the caret, an inline formatted paste, typing into formatted text -
     /// which the report flattened away: the apps lost that bold on their
-    /// next rebuild (`DEDUP_EDITORS` D1).
+    /// next rebuild.
     #[must_use]
     pub fn unsynced_text_edits(&self) -> Vec<azul_core::selection::DocumentTextEdit> {
         self.content_overlay

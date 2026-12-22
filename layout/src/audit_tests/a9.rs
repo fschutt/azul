@@ -1,7 +1,7 @@
 //! A9, memory and allocation.
 //!
 //! Count-based guards: what a long session keeps stays bounded, what a frame allocates is
-//! what it needs. Each test names its finding (`audit/A9.md`).
+//! what it needs. Each test names its finding.
 
 /// A9-01: a window whose frames are never `Full` (the macOS GPU path records WebRender's
 /// dirty rects every frame) and whose counters nobody resets (every real session) keeps its

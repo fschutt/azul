@@ -428,8 +428,8 @@ fn a_box_under_perspective_reaches_webrender_where_the_cpu_paints_it_at_two_devi
             within(top_right.x, 372.558 * dpi, 0.05) && within(top_right.y, 201.954 * dpi, 0.05),
             "dpi {dpi}: the box's top-right corner is drawn at {top_right:?}, the CPU paints it \
              at ({}, {}). At 2x, (721.4, 403.3) is the matrix with only its translation scaled: \
-             apply audit/A2-gpu.md, For area A4, A2-gpu-01 (divide m[0][3], m[1][3], m[2][3] by \
-             dpi_scale in compositor2's PushReferenceFrame)",
+             divide m[0][3], m[1][3], m[2][3] by \
+             dpi_scale in compositor2's PushReferenceFrame (A2-gpu-01)",
             372.558 * dpi,
             201.954 * dpi
         );

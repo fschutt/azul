@@ -646,8 +646,7 @@ fn balloon_text_is_truncated_to_its_fixed_buffer_without_splitting_a_character()
 }
 
 // ---------------------------------------------------------------------------
-// The gaps closed on 2026-09-28 (scripts/NOTIFICATIONS_RESEARCH_2026_09_28.md
-// section 7): an app-level handler for events no live callback owns, a
+// The gaps closed on 2026-09-28: an app-level handler for events no live callback owns, a
 // payload that survives the process, a full queue that reports instead of
 // dropping, deliveries that wait for a window, an explicit permission
 // request, and the wire vocabulary of the new backends (UN authorization,

@@ -1,5 +1,5 @@
 //! Rich-text editor widget: ONE editor for AzNotes, AzMail's compose window
-//! and AzWriter (scripts/DEDUP_EDITORS A2, C2).
+//! and AzWriter.
 //!
 //! The document is a [`RichTextDoc`] (`widgets::rich_text`): a flat list of
 //! blocks, each a list of styled runs. The editor renders it as ONE

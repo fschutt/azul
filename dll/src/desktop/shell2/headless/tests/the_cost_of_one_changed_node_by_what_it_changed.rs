@@ -1,7 +1,7 @@
 //! What a rebuild that changed ONE node costs, by what it changed (E78, 2026-11-28): the exit each change takes.
 //!
 //! The phone's emulator spent 0.3 to 0.9 s on the rebuild that follows a one-node change of a page of 2,700 nodes, and the
-//! diff-first design (`audit/diff-first.md`) estimates 1 to 5 ms for it. These tests apply each kind of change to the page of
+//! diff-first design estimates 1 to 5 ms for it. These tests apply each kind of change to the page of
 //! the diff-first tests (rows of three nodes) and pin the exit the pass took (a change that takes a slower exit than the
 //! design says is a failure of its own) and what a composing step of the soft keyboard builds. The timings of that table
 //! (the ledger holds the one measured at the size of AzWidgets, 2,700 nodes) are no test: `measure` returns the phases, the

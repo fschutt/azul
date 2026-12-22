@@ -2,7 +2,7 @@
 //! baseline of an 'inline-block' is the baseline of its last line box in the
 //! normal flow").
 //!
-//! WPT sweep (scripts/REFCI_2026_09_30.md, E-INLINE: "an inline-block breaks
+//! WPT sweep (E-INLINE: "an inline-block breaks
 //! onto its own line and its baseline is wrong", inline-block-baseline-001 /
 //! 002 / 005): `p { line-height: 5 } span { display: inline-block }` drew the
 //! span's word some 40px ABOVE the line's other words, on the 2026-10-03

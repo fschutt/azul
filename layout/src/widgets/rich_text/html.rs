@@ -15,7 +15,7 @@
 //! - [`html_to_doc`]: HTML into blocks through the engine's paste sanitizer
 //!   (`paste_html::sanitize_html`: the lenient parser and ONE policy of
 //!   what survives) and [`blocks_from_doms`] - a reopened draft keeps its
-//!   bold, italic and links (`scripts/DEDUP_EDITORS` F3).
+//!   bold, italic and links.
 //! - [`blocks_from_doms`]: DOM subtrees into blocks - a sanitized paste,
 //!   and the content of the engine's structural edits (a paste or a delete
 //!   across blocks), which clones the editor's own block and run elements
@@ -1094,8 +1094,7 @@ mod tests {
 
     #[test]
     fn a_mail_body_written_as_html_reads_back_with_its_formats_links_and_quotes() {
-        // A reopened draft came back from text/plain and lost its formats
-        // (DEDUP_EDITORS F3): its HTML part reads back whole.
+        // A reopened draft came back from text/plain and lost its formats: its HTML part reads back whole.
         let html = format!("<html><body>{}</body></html>", doc_to_html(&sample_doc()));
         let back = html_to_doc(&html);
         assert_eq!(back, sample_doc());

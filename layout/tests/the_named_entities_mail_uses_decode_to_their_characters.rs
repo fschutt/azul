@@ -1,7 +1,6 @@
 //! The named entities mail uses decode to their characters.
 //!
-//! AzMail exploration (scripts/ideas/AZMAIL_EXPLORATION_2026_09_30.md, 1.2
-//! and 1.3 sample 01, gap E-XML-4): the XML loaders decoded six named
+//! From real mails (gap E-XML-4): the XML loaders decoded six named
 //! entities (`lt gt amp apos quot nbsp`) and left every other one literal,
 //! so a newsletter footer read "&copy; 2026" and a button "Read more &rarr;".
 //! HTML mail writes the HTML 4 set freely: typography (`&mdash; &hellip;

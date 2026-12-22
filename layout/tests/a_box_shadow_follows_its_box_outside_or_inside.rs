@@ -5,7 +5,7 @@
 //! background, as if everything outside the padding edge were opaque - its
 //! hole shrunk by the spread and moved by the offset.
 //!
-//! WPT sweep (scripts/REFCI_2026_09_30.md, E-BG, css-backgrounds/
+//! WPT sweep (E-BG, css-backgrounds/
 //! box-shadow-inset-without-border-radius, box-shadow-outset-without-border-
 //! radius-001), probed on the 2026-10-03 prebuilt dylib:
 //!

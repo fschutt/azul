@@ -36,7 +36,6 @@
 //! The files are untrusted input (a theme exchanger unzips them): a `file`
 //! must be a plain relative path that stays inside its directory, symlinks
 //! included, and tables and files are size-capped.
-//! (scripts/ideas/RICING_LAYERS_AND_STOPTHEMINGMYAPP_2026_09_29.md section 8)
 
 use std::path::{Component, Path, PathBuf};
 

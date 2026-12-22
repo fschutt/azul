@@ -1110,7 +1110,7 @@ pub fn draw_text(
     }
 }
 
-/// Guards of the 2026-11-21 audit, area A8 (`audit/A8.md`).
+/// Guards of the 2026-11-21 audit, area A8.
 #[cfg(all(
     test,
     feature = "std",

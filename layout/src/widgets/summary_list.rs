@@ -5,7 +5,7 @@
 //! the rows, grouped under headers ("Today", "Yesterday"), each row an icon
 //! beside its title in bold when unread, the subject, a preview line, the
 //! date at the right and a mark (a flag, or a pin). Named `SummaryList` until
-//! wave 7 (DEDUP_WIDGETS_API F20); its fields still use the mail words.
+//! wave 7; its fields still use the mail words.
 //!
 //! THOUSANDS OF ROWS: the list is virtualised. The app hands it the WINDOW
 //! of rows it rendered ([`SummaryList::rows`], starting at
@@ -2679,7 +2679,7 @@ mod summary_list_tests {
     /// Primary+Down moves the focus and keeps the selection; the OTHER
     /// command key is no modifier of the list's, so Down with it held is a
     /// plain Down that selects. On a Mac Cmd is primary and Ctrl is not;
-    /// elsewhere Ctrl is primary and the Win key is not (DEDUP_WIDGETS_API F9).
+    /// elsewhere Ctrl is primary and the Win key is not.
     #[test]
     fn only_the_platforms_primary_modifier_moves_the_focus_without_selecting() {
         use azul_core::window::VirtualKeyCode as K;

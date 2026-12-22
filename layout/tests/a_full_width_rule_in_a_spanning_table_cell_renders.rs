@@ -1,8 +1,7 @@
 //! A full-width rule in a table cell that spans two columns renders.
 //!
 //! Mail receipts draw their divider as `<tr><td colspan="2"><hr></td></tr>`
-//! (an `<hr>` is `width: 100%`). Found by the AzMail exploration
-//! (scripts/ideas/AZMAIL_EXPLORATION_2026_09_30.md, section 1): the release
+//! (an `<hr>` is `width: 100%`). Found by the AzMail exploration: the release
 //! dylib of 2026-09-30, driven headless through the E2E `mount` op, PANICS on
 //! such a table - `index out of bounds: the len is 1 but the index is 1` in
 //! agg's `ScanlineU8::add_cell` (agg-rust-azul 1.1.4 `scanline_u.rs:92/97`),

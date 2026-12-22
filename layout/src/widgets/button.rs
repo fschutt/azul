@@ -2192,7 +2192,7 @@ mod autotest_generated {
 
     /// `ButtonOnClick::create` builds the hook `with_on_click` stores, so an
     /// app that hands a widget a ready hook (a status bar's zoom buttons)
-    /// writes no struct literal (DEDUP_WIDGETS_API F15, DEDUP_OFFICE D28).
+    /// writes no struct literal.
     #[test]
     fn a_hook_made_with_create_is_the_one_with_on_click_stores() {
         let made = ButtonOnClick::create(RefAny::new(7u32), test_click as ButtonOnClickCallbackType);
@@ -2759,7 +2759,7 @@ mod disabled_and_toggled_tests {
     /// and its keyboard stop, never runs its click, drops the hover / pressed
     /// paint, is dimmed, is announced unavailable with the reason as its
     /// description and shows the reason on hover and click - in both themes,
-    /// as RibbonButton's disabled state does (DEDUP_OFFICE A11).
+    /// as RibbonButton's disabled state does.
     #[test]
     fn a_disabled_button_is_dimmed_inert_and_says_why_in_both_themes() {
         let reason = "Select a file to delete";
@@ -2880,8 +2880,7 @@ mod disabled_and_toggled_tests {
 
     /// A toggle button (Bold, a calculator mode key) is announced pressed or
     /// not pressed (`aria-pressed`) and shows the pressed face while on - in
-    /// both themes; switched off it looks like a plain button
-    /// (DEDUP_OFFICE A11).
+    /// both themes; switched off it looks like a plain button.
     #[test]
     fn a_toggled_button_is_announced_pressed_and_shows_the_pressed_face_in_both_themes() {
         for theme in [UiTheme::Flat, UiTheme::Flora] {

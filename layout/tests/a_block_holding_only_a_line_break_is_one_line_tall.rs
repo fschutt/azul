@@ -1,7 +1,6 @@
 //! A block holding only a line break is one line tall.
 //!
-//! AzMail exploration (scripts/ideas/AZMAIL_EXPLORATION_2026_09_30.md, 1.3
-//! sample 02 and probe `br`, gap E-BR): Gmail writes every blank line of a
+//! From real mails (gap E-BR): Gmail writes every blank line of a
 //! message as `<div><br></div>`. In every browser that div is one line box
 //! tall - the line the `<br>` ends (CSS 2.2 9.4.2: a line box that ends with
 //! a forced break is not a zero-height one). In azul it was 0 px, so a

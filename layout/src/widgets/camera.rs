@@ -1,7 +1,6 @@
 //! Camera-preview widget - a "dumb widget" (like [`MapWidget`](super::map))
 //! that owns a background capture thread + a GL-texture `ImageRef`, with **no**
-//! camera-specific logic in the core framework (SUPER_PLAN_2 §4 P6, widget
-//! pivot - see the MASTER PLAN in `MOBILE_SESSION_LOG.md`).
+//! camera-specific logic in the core framework.
 //!
 //! `CameraWidget::create(config).dom()` -> a static `<img>` whose pixels a
 //! background thread keeps fed. On `AfterMount` the capture thread starts

@@ -181,7 +181,7 @@ mod tests {
     }
 }
 
-/// Guards of audit A5 (`audit/A5.md`).
+/// Guards of audit A5.
 #[cfg(test)]
 mod audit_a5_tests {
     use super::ImageMemo;

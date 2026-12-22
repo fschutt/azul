@@ -1,9 +1,7 @@
 //! Quote bars drawn by one gradient paint each colour at its length.
 //!
 //! AzMail's editor draws one coloured bar per quote level on the left edge of
-//! a flat editable block, with a single background (AzMail exploration,
-//! scripts/ideas/AZMAIL_EXPLORATION_2026_09_30.md, section 5 and probe
-//! `bars.html`):
+//! a flat editable block, with a single background:
 //!
 //! `linear-gradient(to right, red 0 3px, transparent 3px 6px, blue 6px 9px,
 //! transparent 9px)`

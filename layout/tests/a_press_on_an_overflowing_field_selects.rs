@@ -14,8 +14,7 @@
 //! `textinput_resize_selection.rs` drives the same widget and is green: its
 //! `click` goes straight to the text and never meets the gate. The harness
 //! here takes the gate first, the way the shells do ([`route_press`]),
-//! so the suite sees what the device sees. See
-//! `scripts/SELECTION_WHEN_CLIPPED_ARCHITECTURE_2026_09_26.md` (M1, M1b, M2).
+//! so the suite sees what the device sees.
 
 use azul_core::{
     dom::{Dom, DomId, DomNodeId, NodeId},

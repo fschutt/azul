@@ -33,8 +33,7 @@
 //!   test | reference | difference PNG per failure under `reftest_diffs/`;
 //! - `AZ_WPT_SHOW=<n>` (default 20): how many failures the summary lists.
 //!
-//! The data is vendored by `scripts/refci/vendor_wpt.py`; see
-//! `scripts/REFCI_2026_09_30.md`.
+//! The data is vendored by `scripts/refci/vendor_wpt.py`.
 
 mod editing;
 mod expect;

@@ -1,7 +1,6 @@
 //! A receipt's price column sits beside its labels under a full-width rule.
 //!
-//! The AzMail exploration (scripts/ideas/AZMAIL_EXPLORATION_2026_09_30.md,
-//! section 1.3, sample 04) rendered a receipt whose right column - every
+//! The AzMail exploration rendered a receipt whose right column - every
 //! price - was missing, with its `<hr>` divider running past the table to the
 //! window edge. Bisected to the probe `bis_D`: a `<td colspan="2"><hr></td>`
 //! row followed by a two-cell row.

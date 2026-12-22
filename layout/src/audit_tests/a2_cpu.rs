@@ -8,8 +8,6 @@
 //!   zoom's transform, an opaque ground around the view, turned boxes inside it), driven through
 //!   pans, value writes and re-renders: after every step the frame the damage path painted must
 //!   be the frame a fresh backend paints, pixel for pixel.
-//!
-//! The findings are in `audit/A2-cpu.md`.
 #![cfg(all(feature = "cpurender", feature = "text_layout"))]
 
 use std::{
@@ -1333,7 +1331,7 @@ fn a2_cpu_17_a_border_thinner_than_a_device_pixel_is_one_pixel_inside_its_box() 
 }
 
 // ---------------------------------------------------------------------------------------------
-// Open findings, for their owners: ignored until fixed (`audit/A2-cpu.md`, "For area A1")
+// Open findings, for their owners: ignored until fixed
 // ---------------------------------------------------------------------------------------------
 
 /// A2-cpu-04 (open, for A1: `FrameIndex` / `reference_frame_extent`). What a frame INSIDE a

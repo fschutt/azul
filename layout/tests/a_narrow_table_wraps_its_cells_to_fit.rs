@@ -1,7 +1,6 @@
 //! A narrow table wraps its cells to fit.
 //!
-//! R1_MAIL_RENDER's open items (scripts/R1_MAIL_RENDER_2026_09_30.md, "What
-//! is left"):
+//! From real mails:
 //!
 //! - a cell's MIN-content measurement returned its max-content width: the
 //!   `TableCell` arm of `calculate_used_size_for_node` sized an auto-width
@@ -21,7 +20,7 @@
 //! min-content plus a share of the rest in proportion to what its
 //! max-content wants beyond its min-content.
 //!
-//! TABLES (wave 5, DEDUP_WIDGETS_API F23): 407cc8c98 loosened the first
+//! 407cc8c98 loosened the first
 //! test to ">= 2 distinct baselines over BOTH cells", which a wrong split
 //! passes (one cell left on one line, the other squeezed onto several). The
 //! assertion is per cell again: each cell on exactly two baselines, the two

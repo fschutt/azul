@@ -7,9 +7,7 @@
 //! scrollport therefore always scrolled to its START: Shift+Right past the
 //! right edge of a TextInput, or Shift+Down past the bottom of a TextArea,
 //! took the view away from the end being extended. Browsers reveal the
-//! selection's focus. See
-//! `scripts/TEXT_SCROLL_VS_CARET_REVEAL_ARCHITECTURE_2026_09_26.md` (M3, §8
-//! step 3).
+//! selection's focus.
 
 use azul_core::{
     dom::{Dom, DomId, DomNodeId, NodeId},

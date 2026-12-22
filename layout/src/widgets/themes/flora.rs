@@ -3829,7 +3829,7 @@ pub fn active_bg_both(light: ColorU, dark: ColorU) -> [CssPropertyWithConditions
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod gradient_tests {
-    //! Phase 3 of `doc/WIDGET_THEME_MIGRATION.md`: the raised / hover / pressed
+    //! The raised / hover / pressed
     //! faces are gradients built from the stop tokens, and the controls this
     //! module renders carry them — a gradient defined and never declared on a
     //! node would be the same smell as a token referenced only by itself.

@@ -1,7 +1,6 @@
 //! A heading and a paragraph in an indented table cell paint their text.
 //!
-//! The AzMail exploration (scripts/ideas/AZMAIL_EXPLORATION_2026_09_30.md,
-//! section 1.3, sample 01) rendered a newsletter whose body - an `<h1>` and a
+//! The AzMail exploration rendered a newsletter whose body - an `<h1>` and a
 //! `<p>` inside a padded `<td>` - was missing: header, images, button and
 //! footer painted, the greeting and every paragraph did not.
 //!

@@ -3,13 +3,13 @@
 //! fired with a `CallbackInfo` over that window. The editor's model is what
 //! the app gets in `on_change`.
 //!
-//! The bugs the three editors it replaces had (scripts/DEDUP_EDITORS A3):
+//! The bugs the three editors it replaces had:
 //! - AzMail flattened a paragraph to one text node on the first keystroke,
-//!   so its bold and its link were gone on the next rebuild or Send (A3.1);
-//! - Ctrl/Cmd+B over a selection did nothing in AzMail and AzWriter (A3.3);
+//!   so its bold and its link were gone on the next rebuild or Send;
+//! - Ctrl/Cmd+B over a selection did nothing in AzMail and AzWriter;
 //! - AzMail's Bold pressed twice wrapped another `<b>` instead of toggling
-//!   the format off (A3.4);
-//! - AzWriter kept two undo histories, its own and the engine's (A3.6).
+//!   the format off;
+//! - AzWriter kept two undo histories, its own and the engine's.
 
 use std::{
     collections::BTreeMap,
@@ -469,7 +469,7 @@ fn text_typed_after_the_engines_bold_toggle_at_a_caret_is_bold_in_the_model() {
 }
 
 /// An inline formatted paste (`a <b>b</b> c`) lands in the engine's
-/// overlay with its bold; the model keeps the bold (DEDUP_EDITORS D1).
+/// overlay with its bold; the model keeps the bold.
 #[test]
 fn a_pasted_bold_word_is_bold_in_the_model() {
     let (mut lw, log) = editor(RichTextDoc::from_blocks(vec![RichBlock::paragraph(

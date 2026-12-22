@@ -6,8 +6,7 @@
 //! is no longer under the pointer, and near an edge the next event resolves a
 //! glyph further along and the reveal scrolls again: a "micro-autoscroll"
 //! whose speed depends on the mouse event rate, stacked on the real
-//! autoscroll. See `scripts/TEXT_SCROLL_VS_CARET_REVEAL_ARCHITECTURE_2026_09_26.md`
-//! §6 and §8 step 5.
+//! autoscroll.
 //!
 //! The harness drives the layout window without a shell pass tail, so a
 //! reveal the press asked for is still pending when the drag begins - the

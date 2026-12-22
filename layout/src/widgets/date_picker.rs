@@ -4108,8 +4108,7 @@ mod autotest_generated {
     }
 
     /// AzCalendar's weeks start on Monday, the picker's always started on
-    /// Sunday, so the navigator's rows split the calendar's weeks in two
-    /// (DEDUP_EDITORS D10 / B25). `with_week_start(Monday)` lays the date
+    /// Sunday, so the navigator's rows split the calendar's weeks in two. `with_week_start(Monday)` lays the date
     /// grid Monday first: the header reads Mo .. Su, and the 1st of October
     /// 2026, a Thursday, has three blanks before it, not four.
     #[test]
