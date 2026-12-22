@@ -60,6 +60,7 @@ pub mod agent_pool;
 pub mod agent_process;
 pub mod agent_review;
 pub mod agent_settings;
+pub mod agent_settings_ui;
 pub mod agent_stroke;
 pub mod board_view;
 pub mod census;
@@ -1499,7 +1500,7 @@ pub fn run() {
     let start_w = args.size.map_or(WINDOW_DEFAULT.0, |size| size.0);
     // A `--shot` run is a fixture: it never takes the folder the user last reviewed.
     let remember = args.shot.is_none();
-    let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &["dictation", "phone"], args);
+    let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &["dictation", "phone", "agents"], args);
     startup::phase("kit");
     // The words first: everything from here is said in the language chosen (Settings,
     // `--language`; the system's otherwise).
