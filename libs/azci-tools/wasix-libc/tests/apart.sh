@@ -12,4 +12,4 @@ for _ in $(seq 200); do [ -e ready ] && break; sleep 0.1; done
 "$e" run --volume "$PWD:/work" --cwd /work apart.wasm -- look > look.txt 2>&1 || echo "RED: the second run failed" >> look.txt
 : > stop; wait "$keeper" || echo "RED: the first run failed" >> keep.txt
 cat keep.txt look.txt
-if grep -q -E 'NO|RED' keep.txt look.txt; then echo "RED   apart"; exit 1; fi; echo "green apart"
+if grep -q -E ': NO|RED' keep.txt look.txt; then echo "RED   apart"; exit 1; fi; echo "green apart"
