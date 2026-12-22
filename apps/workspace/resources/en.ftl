@@ -4299,7 +4299,7 @@ azworkspace-times-by-day = Job time per day (UTC)
 azworkspace-times-by-week = Job time per week
 azworkspace-times-most = Longest job time
 azworkspace-times-slower = Slower this week
-azworkspace-times-slower-note = { $before } before, { $now } now, on { $machine }
+azworkspace-times-slower-was = { $before } before, { $now } now, on { $machine }
 azworkspace-times-machines = Machines
 
 # Databases: Advanced
@@ -4670,7 +4670,7 @@ azworkspace-access-save = Save
 azworkspace-access-holds = Holds
 azworkspace-access-change = Change
 azworkspace-access-lost = { $device } lost
-azworkspace-access-lost-go = End access of this device
+azworkspace-access-lost-go = End its access
 azworkspace-access-lost-rest = The other devices keep their access.
 azworkspace-access-places = Places
 azworkspace-access-places-all = Everyone
@@ -4743,7 +4743,7 @@ azworkspace-runs-stop = Stop
 azworkspace-runs-stopped = Run { $code } was stopped.
 azworkspace-runs-back = All runs
 azworkspace-runs-looking = Reading the runs…
-azworkspace-runs-empty = No runs yet.
-azworkspace-runs-log-empty = No output.
+azworkspace-runs-empty = No runs yet
+azworkspace-runs-log-empty = No output
 azworkspace-runs-failed = The runs cannot be read: { $why }
 azworkspace-runs-stop-failed = The run was not stopped: { $why }

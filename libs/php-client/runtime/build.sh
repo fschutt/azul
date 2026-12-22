@@ -25,14 +25,14 @@ node=$WORK/tc/node-v22.24.0-linux-x64/bin/node
 # Integers of 64 bits, as on every server: PHP has them for x32, where pointers are small as well.
 CFLAGS_ALL="${OPT:--Oz} -DZEND_ENABLE_ZVAL_LONG64=1 -sSUPPORT_LONGJMP=wasm -sWASM_LEGACY_EXCEPTIONS=0 -fno-ident -ffile-prefix-map=$WORK=. -Wno-everything"
 
-say() { echo "[build] $*"; }
+note() { echo "[build] $*"; }
 
 fetch() {
   local file sum url rest
   while read -r file sum url rest; do
     case $file in ''|'#'*) continue ;; esac
     if [ ! -f "$WORK/dl/$file" ]; then
-      say "download $url"
+      note "download $url"
       curl -fsSL --max-time 1800 -o "$WORK/dl/$file.part" "$url"
       mv "$WORK/dl/$file.part" "$WORK/dl/$file"
     fi
@@ -42,7 +42,7 @@ fetch() {
 
 unpack() { # unpack FILE FOLDER: once for each file
   [ -f "$2/.unpacked-$1" ] && return 0
-  say "unpack $1"
+  note "unpack $1"
   $NICE tar xJf "$WORK/dl/$1" -C "$2"
   : > "$2/.unpacked-$1"
 }
@@ -94,7 +94,7 @@ php_source() {
   for p in "$here"/patches/*.patch; do
     [ -f "$p" ] || continue
     [ -f "$WORK/src/$PHP/.patched-$(basename "$p")" ] && continue
-    say "patch $(basename "$p")"
+    note "patch $(basename "$p")"
     patch -d "$WORK/src/$PHP" -p1 --no-backup-if-mismatch < "$p"
     : > "$WORK/src/$PHP/.patched-$(basename "$p")"
   done

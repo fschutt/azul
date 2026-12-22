@@ -198,7 +198,8 @@ fn p4_one_stranger_does_not_stop_the_statements_of_everybody() {
         // The sockets that hold the memory have ended, and not the quiet one beside them.
         near.raw(0x89, b"x");
         assert_eq!(near.next(), Got::Pong(b"x".to_vec()));
-        assert!(running.sites.line().held() < HELD / 8, "{} bytes are held", running.sites.line().held());
+        // The stranger goes on opening: what is over his part is given back at the next tick of the hands, not in the same moment.
+        until("what the stranger had too much of is given back", || running.sites.line().held() < HELD / 8);
         (good, busy)
     });
     println!("p4: {good} statements ran, {busy} were refused");

@@ -38,9 +38,12 @@ fn jobs_that_end_at_the_same_time_are_all_counted() {
         for worker in 0..6u64 {
             let dir = &dir;
             scope.spawn(move || {
+                // A job gives up after two seconds without a turn, which a busy disk can take from it: ask again, so that what is left to
+                // see is whether one that had its turn is lost.
+                let counted = |change: &dyn Fn(&mut Cell)| assert!((0..30).any(|_| add(dir, day, SUBJECT, change).is_ok()), "no turn in a minute");
                 for _ in 0..5 {
-                    add(dir, day, SUBJECT, &jobs::begin).unwrap();
-                    add(dir, day, SUBJECT, &|cell| jobs::end(cell, &ended(1_000 + worker))).unwrap();
+                    counted(&jobs::begin);
+                    counted(&|cell| jobs::end(cell, &ended(1_000 + worker)));
                 }
             });
         }

@@ -110,6 +110,12 @@ const ALLOWED: &[Allow] = &[
          until the person reads them or acts",
     ),
     Allow::rule(
+        "apps/workspace/src/ws_secrets.rs",
+        BUILT,
+        "answer_azci: `AzWorkspace ci-secrets`, a run without a window that AzCI starts for a job of the person's own \
+         `azci run --secret`: its gate is open and the keyring never shows a dialog (`background`). The window does not come here",
+    ),
+    Allow::rule(
         "apps/mail/src/lib.rs",
         BUILT,
         "MailApp::new: `AppKeyrings::closed`; the first Send / Receive of the person opens the gate, the \

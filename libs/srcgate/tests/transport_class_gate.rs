@@ -99,6 +99,13 @@ const ALLOWED: &[Allow] = &[
          model host, never an Azlin service); nothing of the person's is sent",
     ),
     Allow::exactly(
+        "libs/appkit/src/spelling.rs",
+        FOREIGN,
+        1,
+        "the download of a spelling dictionary the person asked for, from its publisher at the address, \
+         the size and the SHA-256 of the catalog (never an Azlin service); nothing of the person's is sent",
+    ),
+    Allow::exactly(
         "apps/workspace/src/ws.rs",
         FOREIGN,
         1,

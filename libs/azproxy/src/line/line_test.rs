@@ -89,8 +89,9 @@ fn a_visitor_and_an_address_have_so_many_sockets() {
     drop((one, three, four, again));
     until("all gone", || running.sites.line().sockets() == 0);
     assert_eq!(running.sites.line().of_site(HOST).unwrap().counts.held("socket", &Who::Site), 0);
+    // Its place in the address is given back a moment after the socket is out of the count.
     for what in ["socket", "people"] {
-        assert_eq!(running.sites.line().core.near.held(what, &Who::Address([127, 0, 0, 1].into())), 0, "{what}");
+        until(what, || running.sites.line().core.near.held(what, &Who::Address([127, 0, 0, 1].into())) == 0);
     }
 }
 

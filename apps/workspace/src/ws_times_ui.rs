@@ -101,7 +101,7 @@ fn longest<'a>(rows: impl Iterator<Item = (String, &'a Sum)>) -> Vec<Bar> {
 
 fn slower_bar(one: &Slower) -> Bar {
     let more = one.now_ms.saturating_sub(one.before_ms).saturating_mul(100) / one.before_ms.max(1);
-    let note = t_args("azworkspace-times-slower-note", &[("before", Arg::from(long_text(one.before_ms))), ("now", Arg::from(long_text(one.now_ms))), ("machine", Arg::from(one.machine.as_str()))]);
+    let note = t_args("azworkspace-times-slower-was", &[("before", Arg::from(long_text(one.before_ms))), ("now", Arg::from(long_text(one.now_ms))), ("machine", Arg::from(one.machine.as_str()))]);
     Bar { name: name_text(&one.name), value: format!("+{more} %"), note, part: more as f64 / 100.0 }
 }
 

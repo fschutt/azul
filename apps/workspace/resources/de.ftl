@@ -4299,7 +4299,7 @@ azworkspace-times-by-day = Laufzeit pro Tag (UTC)
 azworkspace-times-by-week = Laufzeit pro Woche
 azworkspace-times-most = Längste Laufzeit
 azworkspace-times-slower = Diese Woche langsamer
-azworkspace-times-slower-note = vorher { $before }, jetzt { $now }, auf { $machine }
+azworkspace-times-slower-was = vorher { $before }, jetzt { $now }, auf { $machine }
 azworkspace-times-machines = Maschinen
 
 # Datenbanken: Erweitert
@@ -4670,7 +4670,7 @@ azworkspace-access-save = Speichern
 azworkspace-access-holds = Hat
 azworkspace-access-change = Ändern
 azworkspace-access-lost = { $device } verloren
-azworkspace-access-lost-go = Zugang dieses Geräts beenden
+azworkspace-access-lost-go = Zugang beenden
 azworkspace-access-lost-rest = Die anderen Geräte behalten ihren Zugang.
 azworkspace-access-places = Orte
 azworkspace-access-places-all = Alle
@@ -4743,7 +4743,7 @@ azworkspace-runs-stop = Stoppen
 azworkspace-runs-stopped = Der Lauf { $code } wurde gestoppt.
 azworkspace-runs-back = Alle Läufe
 azworkspace-runs-looking = Läufe werden gelesen …
-azworkspace-runs-empty = Noch keine Läufe.
-azworkspace-runs-log-empty = Keine Ausgabe.
+azworkspace-runs-empty = Noch keine Läufe
+azworkspace-runs-log-empty = Keine Ausgabe
 azworkspace-runs-failed = Die Läufe können nicht gelesen werden: { $why }
 azworkspace-runs-stop-failed = Der Lauf wurde nicht gestoppt: { $why }

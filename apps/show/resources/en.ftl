@@ -360,7 +360,7 @@ azshow-section-blank = A section name cannot be empty: the section keeps its nam
 ## The flow view
 
 azshow-flow-name = Text of the presentation
-azshow-flow-hint = Title
+azshow-flow-title-placeholder = Title
 azshow-code = Code
 azshow-object = Object
 azshow-object-kind = Kind

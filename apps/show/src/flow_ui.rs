@@ -228,7 +228,7 @@ pub fn page(app: &RefAny, d: &OpenDeck, phone: bool) -> Dom {
     if is_untouched(session) {
         // it lies under the empty title and says where to write; the document over it is transparent and takes the tap
         let side = session.state().doc.blocks.as_ref().first().map_or("left", |b| if b.align == RichAlign::Center { "center" } else { "left" });
-        column.add_child(Dom::create_p_with_text(t("azshow-flow-hint")).with_css(format!(
+        column.add_child(Dom::create_p_with_text(t("azshow-flow-title-placeholder")).with_css(format!(
             "position: absolute; left: 14px; right: 14px; top: 20px; margin: 0px; font-size: {}px; line-height: {}px; text-align: {side}; \
              color: system:tertiary-text;",
             (TEXT_PX * TITLE_SCALE).round(),

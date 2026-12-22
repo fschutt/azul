@@ -97,7 +97,7 @@ pub(crate) fn agent_card(ws: &Ws, app: &RefAny) -> Dom {
         rows.push(confirm_chips(app, &fp, i, policy.confirm));
         rows.push(switch(app, &format!("workspace-agent-auto-{i}"), &t("azworkspace-agent-automation"), policy.automation, act(AgentAct::ToggleAutomation(fp.clone())), !policy.hosts.is_empty()));
         let any = switch(app, &format!("workspace-agent-any-{i}"), &t("azworkspace-agent-any"), policy.automation_any_destination, act(AgentAct::ToggleAnyDestination(fp.clone())), true);
-        rows.push(if policy.automation_any_destination { pieces::block("color: #b3261e;", any) } else { any });
+        rows.push(if policy.automation_any_destination { pieces::block("color: system:danger;", any) } else { any });
         rows.extend(wait_chips(app, &fp, i, policy));
     }
     if !agent.log.is_empty() {

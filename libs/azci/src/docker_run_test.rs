@@ -175,7 +175,8 @@ fn the_command_gets_its_folders_and_variables_and_its_exit_code_arrives() {
         assert_eq!(run(&format!("docker run ubuntu {command} || echo \"code $?\"\n")).0, Some(0), "{command}");
     }
     // `set -e` of the step does not reach into the container, and the command has no docker of its own
-    let (code, out, _) = run("docker run ubuntu sh -c 'false; echo went on'\n! docker run ubuntu docker ps\n");
+    // (this machine may have a docker of its own: the name must not be the function of the step)
+    let (code, out, _) = run("docker run ubuntu sh -c 'false; echo went on'\n! docker run ubuntu bash -c 'declare -F docker'\n");
     assert_eq!((code, out.as_str()), (Some(0), "went on\n"));
     // the input goes to a run with -i only: a loop that reads a list keeps its lines
     let (_, out, _) = run("printf 'a\\nb\\n' | while read -r x; do docker run ubuntu cat; echo \"$x\"; done\necho in | docker run -i ubuntu cat\n");
