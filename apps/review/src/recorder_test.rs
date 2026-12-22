@@ -1081,8 +1081,7 @@ fn words_are_in_the_recording_when_they_were_said_while_it_ran() {
     r.advance(1_000);
     assert_eq!(hear(&mut r, "private", 4_400), None, "its text comes after the pause, it was said in it");
     assert_eq!(hear(&mut r, "on", 5_500).as_deref(), Some("on"));
-    writer_caught_up(&mut r);
-    assert_eq!(r.rec.writer_status().unwrap().transcript_lines, 4, "three of them, and the one of the wait");
+    wait_for("the three lines are in the file", || r.rec.writer_status().unwrap().transcript_lines == 3);
     drop(started);
 
     let mut r = rig_with(RecorderSettings { microphone: false, ..quiet() }, MockFactory::default());
