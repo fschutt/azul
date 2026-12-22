@@ -176,11 +176,9 @@ fn postgres(service: &Service) -> Result<String, String> {
     let create = format!("CREATE DATABASE \"{}\";", database.replace('"', "\"\""));
     let mut lines = vec!["set -e".to_string(), "export PGDATA=/tmp/pgdata".to_string(), format!("printf %s {} > /tmp/pw", quote(password.unwrap_or("none")))];
     lines.push(format!("initdb -U {} --pwfile=/tmp/pw -A trust --no-sync --locale=C -E UTF8 {more} -D \"$PGDATA\"", quote(user)));
-    lines.push(format!("printf 'host all all all {}\\n' >> \"$PGDATA/pg_hba.conf\"", if trusts { "trust" } else { "scram-sha-256" }));
-    if !trusts {
-        // the lines of initdb let every address of the loopback in without a password
-        lines.push("printf 'local all all trust\\nhost all all all scram-sha-256\\n' > \"$PGDATA/pg_hba.conf\"".to_string());
-    }
+    // in the place of the lines of initdb, which let every address of the loopback in without a password
+    let method = if trusts { "trust" } else { "scram-sha-256" };
+    lines.push(format!("printf 'local all all trust\\nhost all all all {method}\\n' > \"$PGDATA/pg_hba.conf\""));
     if database != "postgres" {
         lines.push(format!("printf '%s\\n' {} | postgres --single -j -D \"$PGDATA\" postgres", quote(&create)));
     }
