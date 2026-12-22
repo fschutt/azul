@@ -1,0 +1,39 @@
+# The image of the storage server: built from the pinned sources, then started in QEMU. Started by hand or by a timer, never by a push:
+#   azci run .azci/workflows/iso-image.yml --native --ref master
+# Nothing here signs or publishes. The job `boot` needs /dev/kvm and qemu-system-x86_64; the packages that `build` needs are in iso/image/Dockerfile.
+name: iso-image
+on: [workflow_dispatch]
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  LC_ALL: C.UTF-8
+  AZCI_PLACE: iso
+
+jobs:
+  build:
+    name: The image, and its start in QEMU
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    defaults:
+      run: { working-directory: iso }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: What the build and the start need is here
+        run: |
+          missing=()
+          for program in bc bison flex cpio zstd xz nasm clang lld llvm-ar xorriso mformat mkfs.vfat mkfs.xfs sgdisk aarch64-linux-gnu-gcc qemu-system-x86_64; do
+            command -v "$program" > /dev/null || missing+=("$program")
+          done
+          [ -r /dev/kvm ] && [ -w /dev/kvm ] || missing+=("/dev/kvm for this user")
+          if [ ${#missing[@]} -gt 0 ]; then echo "missing on this machine: ${missing[*]}"; exit 1; fi
+      - name: The program that builds
+        run: cargo build --locked --release -p azctl -p azinit --features azctl/dev,azinit/dev,azinit/iroh
+      - name: The pinned sources, each one checked
+        run: ./target/release/azctl build fetch
+      - name: The kernel and the image
+        run: ./target/release/azctl build --image-binaries --kernels --images --image generic-x86-v1
+      - name: What was built
+        run: cat out/images/generic-x86-v1/SHA256SUMS out/images/generic-x86-v1/manifest.json
+      - name: It starts and answers
+        run: ./target/release/azctl test kernel --profile qemu-x86-v1-virtio

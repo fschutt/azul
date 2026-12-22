@@ -5,6 +5,9 @@
   own_ci.py tests [WORD..]   the test commands of .github/workflows/rust.yml and scripts/ci/counted_tests.txt, but for those that passed
                              before on the same files; with words only the commands that contain one of them
   own_ci.py list             the test commands and what each one would do
+  own_ci.py once NAME --reads PATH.. [--manifest FILE].. -- COMMAND
+                             runs COMMAND in bash, unless it passed before with the same files below each PATH, and below the packages of this
+                             repository that the workspace of each Cargo.toml FILE takes
   options: --all (also what passed before), --jobs N (cargo -j), --only-with libazul|no-libazul, --minutes N (starts no command after N minutes:
   what is left is named, and the next run begins with it)
 
@@ -388,7 +391,7 @@ def tests(options):
     metadata = json.loads(subprocess.run(["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"], cwd=ROOT, check=True, capture_output=True, text=True).stdout)
     crates, known = Crates(metadata), known_red(KNOWN.read_text())
     prints = Prints(crates)
-    folder = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "own-ci"
+    folder = memory_folder()
     memory_file = folder / "passed.json"
     try:
         memory = json.loads(memory_file.read_text())
@@ -453,20 +456,66 @@ def tests(options):
     return table(rows, known, "test commands")
 
 
+def folders_of(manifest):
+    """The folders of the packages of this repository that the workspace of a Cargo.toml has or takes."""
+    said = subprocess.run(["cargo", "metadata", "--locked", "--all-features", "--format-version", "1", "--manifest-path", str(ROOT / manifest)], cwd=ROOT, check=True, capture_output=True, text=True)
+    return {str(pathlib.Path(package["manifest_path"]).parent.relative_to(ROOT)) for package in json.loads(said.stdout)["packages"] if package["source"] is None}
+
+
+def once(options):
+    """One command with a memory of its own."""
+    name, command = options.words[0], " ".join(options.words[1:])
+    reads = sorted({*options.reads, *(folder for manifest in options.manifest for folder in folders_of(manifest))})
+    lost = [path for path in reads if not (ROOT / path).exists()]
+    if lost or not reads or not command:
+        sys.exit(f"own_ci once {name}: {'the commit has no ' + ', '.join(lost) if lost else 'what it reads and the command are needed'}")
+    prints = Prints(None)
+    mark = hashlib.sha256("\n".join([command, prints.compiler, *(f"{path} {prints.object(path)}" for path in reads)]).encode()).hexdigest()
+    file = memory_folder() / f"once-{re.sub(r'[^a-z0-9-]', '-', name.lower())}.json"
+    try:
+        before = json.loads(file.read_text())
+    except (OSError, ValueError):
+        before = {}
+    if before.get("print") == mark and not options.all:
+        print(f"{name}: unchanged, passed at {before['commit'][:10]}")
+        return True
+    file.unlink(missing_ok=True)
+    known = known_red(KNOWN.read_text())
+    code, _ = run(["bash", "-o", "pipefail", "-ec", command], (options.minutes or 240) * 60)
+    if code == 0:
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(json.dumps({"print": mark, "commit": git("rev-parse", "HEAD").strip()}))
+        return table([(name, "ok", "")], known, "once")
+    return table([(name, "known red" if name in known else "RED", known.get(name, f"exit {code}"))], known, "once")
+
+
+def memory_folder():
+    """Below the build folder: the place of a job keeps it from one commit to the next."""
+    return pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "own-ci"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["gates", "tests", "list"])
+    parser.add_argument("command", choices=["gates", "tests", "list", "once"])
     parser.add_argument("words", nargs="*")
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--jobs", type=int)
     parser.add_argument("--only-with", choices=["libazul", "no-libazul"])
     parser.add_argument("--minutes", type=int)
     parser.add_argument("--library", help="the folder of a finished libazul.so")
-    options = parser.parse_args()
+    parser.add_argument("--reads", nargs="+", default=[])
+    parser.add_argument("--manifest", action="append", default=[])
+    # what stands behind -- is the command
+    words = sys.argv[1:]
+    behind = words[words.index("--") + 1:] if "--" in words else []
+    options = parser.parse_args(words[: words.index("--")] if "--" in words else words)
+    options.words += behind
     # a server under test opens thousands of connections, and a shell of a service may open 1024 files
     least, most = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (max(least, 65536 if most == resource.RLIM_INFINITY else min(65536, most)), most))
-    well = gates(options) if options.command == "gates" else tests(options)
+    if options.command == "once" and len(options.words) < 2:
+        parser.error("once needs a name, and the command behind --")
+    well = {"gates": gates, "once": once}.get(options.command, tests)(options)
     sys.exit(0 if well else 1)
 
 

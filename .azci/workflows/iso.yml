@@ -1,0 +1,69 @@
+# The storage server (iso/) and AzCtl (apps/azctl): workspaces of their own, which `cargo check --workspace` of azul does not see.
+# Each command runs when something it reads has changed since it passed: iso/, and the packages of azul that its workspaces take.
+name: iso
+on:
+  push:
+    branches: [master, 'own-ci/**']
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_TERM_COLOR: never
+  LC_ALL: C.UTF-8
+  AZCI_PLACE: iso
+  # a test that needs a program (gpg, xz, python3 with PyYAML) is red without it, and not left out
+  AZ_REQUIRE: '1'
+  AZ_KEYRING: memory
+  AZLIN_KEYCHAIN: file
+  AZLIN_KEYCHAIN_PASSPHRASE: test
+
+jobs:
+  iso-tests:
+    name: The storage server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The scripts
+        run: >-
+          python3 scripts/ci/own_ci.py once iso-scripts --reads iso --
+          'cd iso && python3 -m unittest scripts/test_mutants.py scripts/test_wrangler_deploy_config.py scripts/test_gates_ratchet.py scripts/test_lints.py scripts/test_gen_commands_md.py'
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 scripts/ci/own_ci.py once iso-unit --reads iso --manifest iso/Cargo.toml --
+          'cd iso && cargo test --locked --workspace --features azctl/dev,azinit/dev --no-fail-fast'
+      - name: The tests of a released build
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 scripts/ci/own_ci.py once iso-release --reads iso --manifest iso/Cargo.toml --
+          'cd iso && cargo test --locked -p azinit -p azlin-proto -p azlin-token --lib --no-fail-fast && cargo test --locked -p azctl --lib --no-fail-fast -- k10_'
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 scripts/ci/own_ci.py once iso-clippy --reads iso --manifest iso/Cargo.toml --
+          'cd iso && cargo clippy --locked --workspace --all-targets --features azctl/dev -- -D warnings'
+      - name: The fuzz targets compile
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 scripts/ci/own_ci.py once iso-fuzz --reads iso --manifest iso/fuzz/Cargo.toml --
+          'cargo check --locked --manifest-path iso/fuzz/Cargo.toml --bins'
+      - name: The Workers compile
+        if: ${{ !cancelled() }}
+        run: >-
+          python3 scripts/ci/own_ci.py once iso-workers --reads iso --manifest iso/azworker/token/Cargo.toml --manifest iso/azworker/watcher/Cargo.toml --
+          'for worker in token watcher; do (cd iso/azworker/$worker && cargo check --locked --target wasm32-unknown-unknown); done'
+
+  azctl:
+    name: AzCtl compiles, with its tests
+    needs: iso-tests
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The generated bindings
+        run: cargo run --locked -r -p azul-doc -- codegen all
+      - run: >-
+          python3 scripts/ci/own_ci.py once azctl-check --reads apps/azctl iso api.json doc/src --manifest apps/azctl/Cargo.toml --
+          'cargo check --locked --manifest-path apps/azctl/Cargo.toml --all-targets'
