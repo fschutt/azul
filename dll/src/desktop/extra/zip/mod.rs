@@ -67,6 +67,18 @@ impl Zip {
         }
     }
 
+    /// The archive, or an empty one for an archive that cannot be read: the reason goes to the log.
+    #[cfg(feature = "zip")]
+    fn from_result(read: Result<ZipFile, azul_layout::zip::ZipReadError>) -> Self {
+        match read {
+            Ok(archive) => Self::from_archive(archive),
+            Err(why) => {
+                eprintln!("[azul] Zip: the archive is not opened: {why}");
+                Self::new()
+            }
+        }
+    }
+
     fn archive(&self) -> Option<&ZipFile> {
         unsafe { self.ptr.cast::<ZipFile>().as_ref() }
     }
@@ -87,6 +99,8 @@ impl Zip {
 
     /// Parses a ZIP archive from `bytes`, rejecting path-traversal entries (`..`). Returns an empty handle on malformed input or without the `zip` feature.
     ///
+    /// An archive that unpacks to more than 1 GiB in one entry, to more than 2 GiB in all, or has more than 100,000 entries is refused; `from_bytes_with_limits` asks for other limits.
+    ///
     /// # Arguments
     ///
     /// * `bytes` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
@@ -98,16 +112,50 @@ impl Zip {
     pub fn from_bytes(bytes: U8Vec) -> Self {
         #[cfg(feature = "zip")]
         {
-            use azul_layout::zip::ZipReadConfig;
-            match ZipFile::from_bytes(bytes.as_ref(), &ZipReadConfig::default()) {
-                Ok(z) => Self::from_archive(z),
-                Err(_) => Self::new(),
-            }
+            Self::from_result(ZipFile::from_bytes(
+                bytes.as_ref(),
+                &azul_layout::zip::ZipReadConfig::default(),
+            ))
         }
         #[cfg(not(feature = "zip"))]
         {
             let _ = bytes;
             announce_zip_stub("Zip::from_bytes");
+            Self::new()
+        }
+    }
+
+    /// Parses a ZIP archive as `from_bytes` does, with limits of the program's own: an archive that goes over one of them is refused (an empty handle). `0` is no limit.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Raw byte slice/buffer (`U8Vec`, for example `b"\x89PNG..."`).
+    /// * `max_file_size` - The most bytes one entry unpacks to (for example `4_294_967_296`).
+    /// * `max_total_size` - The most bytes all entries together unpack to (for example `8_589_934_592`).
+    /// * `max_entries` - The most entries the archive has (for example `100_000`).
+    ///
+    /// # Returns
+    ///
+    /// A new `Zip` instance initialized via `from_bytes_with_limits` (for example `Zip::from_bytes_with_limits(...)`).
+    #[must_use]
+    pub fn from_bytes_with_limits(
+        bytes: U8Vec,
+        max_file_size: u64,
+        max_total_size: u64,
+        max_entries: u64,
+    ) -> Self {
+        #[cfg(feature = "zip")]
+        {
+            let limits = azul_layout::zip::ZipReadConfig::default()
+                .with_max_file_size(max_file_size)
+                .with_max_total_size(max_total_size)
+                .with_max_entries(max_entries);
+            Self::from_result(ZipFile::from_bytes(bytes.as_ref(), &limits))
+        }
+        #[cfg(not(feature = "zip"))]
+        {
+            let _ = (bytes, max_file_size, max_total_size, max_entries);
+            announce_zip_stub("Zip::from_bytes_with_limits");
             Self::new()
         }
     }
@@ -125,14 +173,10 @@ impl Zip {
     pub fn from_file(path: AzString) -> Self {
         #[cfg(feature = "zip")]
         {
-            use azul_layout::zip::ZipReadConfig;
-            match ZipFile::from_file(
+            Self::from_result(ZipFile::from_file(
                 std::path::Path::new(path.as_str()),
-                &ZipReadConfig::default(),
-            ) {
-                Ok(z) => Self::from_archive(z),
-                Err(_) => Self::new(),
-            }
+                &azul_layout::zip::ZipReadConfig::default(),
+            ))
         }
         #[cfg(not(feature = "zip"))]
         {

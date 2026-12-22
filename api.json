@@ -271832,7 +271832,8 @@
                             },
                             "from_bytes": {
                                 "doc": [
-                                    "Parses a ZIP archive from `bytes`, rejecting path-traversal entries (`..`). Returns an empty handle on malformed input or without the `zip` feature."
+                                    "Parses a ZIP archive from `bytes`, rejecting path-traversal entries (`..`). Returns an empty handle on malformed input or without the `zip` feature.",
+                                    "An archive that unpacks to more than 1 GiB in one entry, to more than 2 GiB in all, or has more than 100,000 entries is refused; `from_bytes_with_limits` asks for other limits."
                                 ],
                                 "fn_args": [
                                     {
@@ -271851,6 +271852,46 @@
                                     ]
                                 },
                                 "fn_body": "azul_dll::unified::zip::Zip::from_bytes(bytes)"
+                            },
+                            "from_bytes_with_limits": {
+                                "doc": [
+                                    "Parses a ZIP archive as `from_bytes` does, with limits of the program's own: an archive that goes over one of them is refused (an empty handle). `0` is no limit."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "bytes": "U8Vec"
+                                    },
+                                    {
+                                        "max_file_size": "u64"
+                                    },
+                                    {
+                                        "max_total_size": "u64"
+                                    },
+                                    {
+                                        "max_entries": "u64"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "bytes": [
+                                        "Raw byte slice/buffer (`U8Vec`, for example `b\"\\x89PNG...\"`)."
+                                    ],
+                                    "max_file_size": [
+                                        "The most bytes one entry unpacks to (for example `4_294_967_296`)."
+                                    ],
+                                    "max_total_size": [
+                                        "The most bytes all entries together unpack to (for example `8_589_934_592`)."
+                                    ],
+                                    "max_entries": [
+                                        "The most entries the archive has (for example `100_000`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "Zip",
+                                    "doc": [
+                                        "A new `Zip` instance initialized via `from_bytes_with_limits` (for example `Zip::from_bytes_with_limits(...)`)."
+                                    ]
+                                },
+                                "fn_body": "azul_dll::unified::zip::Zip::from_bytes_with_limits(bytes, max_file_size, max_total_size, max_entries)"
                             },
                             "from_file": {
                                 "doc": [
