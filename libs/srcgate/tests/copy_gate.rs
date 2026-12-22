@@ -76,6 +76,7 @@ static EXPLAINERS: &[(&str, usize)] = &[
     ("apps/writer", 1),
     ("examples/azul-widgets", 1),
     ("libs/appkit", 9),
+    ("libs/dav-ui", 0),
     ("libs/forge-ui", 18),
     ("libs/importer", 0),
     ("libs/room-core", 0),

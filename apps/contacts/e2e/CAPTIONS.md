@@ -302,3 +302,10 @@ A contact's sheet has a Share row where the platform has a share sheet (a script
 On a phone the Home band names the selected contact in two lines: the first name small, the last name big under it. There is no line of the shown list over them.
 
 0. The band on a phone: the first name small over the last name big, the quadrant of four buttons and the bar
+
+## contacts_desktop_accounts_add_account
+
+Settings > Accounts on a desktop: the way to the contacts of a server. Nothing here asks a server.
+
+1. Add account: an address that is none, and what to enter
+2. Google takes no password for contacts and calendars: the page says so and asks no server

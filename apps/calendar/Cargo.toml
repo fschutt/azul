@@ -30,6 +30,11 @@ azlin-storage = { path = "../../libs/storage" }
 # The events without azul types (event files, calendars, iCalendar), shared with the Azlin Bridge's
 # CalDAV; lib.rs re-exports its modules under their old names.
 azlin-calendar-core = { path = "../../libs/calendar-core" }
+# Calendars on a server (CalDAV): the sync, and the accounts page AzContacts has too.
+azlin-dav-core = { path = "../../libs/dav-core", default-features = false, features = ["net", "calendar"] }
+azlin-dav-ui = { path = "../../libs/dav-ui" }
+# The device's zone, as azlin-dav-core takes it (in Cargo.lock: AzClock).
+chrono-tz = "0.10"
 # The Azlin data root (where the shared task store is), and the file jobs on an azul Thread every
 # durable write goes through (`ui::spawn_file_jobs`, feature `azul`).
 azlin-appkit = { path = "../../libs/appkit", features = ["azul"] }

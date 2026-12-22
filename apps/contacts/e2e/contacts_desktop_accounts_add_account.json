@@ -1,0 +1,307 @@
+[
+ {
+  "name": "azcontacts_desktop_add_an_account_says_what_is_wrong_with_the_address",
+  "description": "Settings > Accounts > Add account: a text that is no address and an address of a provider without such a server are told apart without asking any server; Cancel closes the form.",
+  "only_on": [
+   "linux",
+   "windows",
+   "macos"
+  ],
+  "steps": [
+   {
+    "op": "resize",
+    "width": 1280,
+    "height": 800
+   },
+   {
+    "op": "set_mode",
+    "mode": "light"
+   },
+   {
+    "op": "set_theme",
+    "theme": "flora"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "key_down",
+    "key": "comma",
+    "modifiers": {
+     "ctrl": true,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "comma",
+    "modifiers": {
+     "ctrl": true,
+     "meta": true
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "click",
+    "text": "Accounts"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "click",
+    "selector": "#dav-new"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#dav-address"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#dav-password"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#dav-server"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#dav-go"
+   },
+   {
+    "op": "click",
+    "selector": "#dav-address"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "ann"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "click",
+    "selector": "#dav-go"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 1500,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#dav-trouble"
+   },
+   {
+    "op": "print",
+    "text": "SHOT Add account: an address that is none, and what to enter"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#dav-address"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "text_input",
+    "text": "@gmail.com"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#dav-trouble"
+   },
+   {
+    "op": "click",
+    "selector": "#dav-go"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait",
+    "ms": 1500,
+    "real": true
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#dav-trouble"
+   },
+   {
+    "op": "print",
+    "text": "SHOT Google takes no password for contacts and calendars: the page says so and asks no server"
+   },
+   {
+    "op": "take_screenshot"
+   },
+   {
+    "op": "click",
+    "selector": "#dav-cancel"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled",
+    "timeout_ms": 3000
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "assert_not_exists",
+    "selector": "#dav-form"
+   },
+   {
+    "op": "assert_exists",
+    "selector": "#dav-new"
+   }
+  ]
+ }
+]

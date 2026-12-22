@@ -355,3 +355,11 @@ azcalendar-cmd-about = Über AzCalendar
 azcalendar-cmd-join-meeting = Der Besprechung des gewählten Termins beitreten
 azcalendar-cmd-copy-link = Den Meeting-Link des gewählten Termins kopieren
 azcalendar-cmd-delete = Den gewählten Termin löschen
+
+## Calendars on a server (server_events.rs)
+
+azcalendar-server-read-only = Dieser Kalender ist nur lesbar.
+azcalendar-server-not-organizer = Nur wer eingeladen hat, kann diese Einladung ändern. Ihre Erinnerung können Sie ändern.
+azcalendar-server-no-such-date = Dieser Termin gehört nicht mehr zur Serie.
+azcalendar-server-unreadable = Dieser Termin kann hier nicht geändert werden.
+azcalendar-server-both-kept = Der Termin wurde auch auf dem Server geändert. Beide Fassungen sind erhalten.

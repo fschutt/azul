@@ -39,11 +39,15 @@ Azlin Contacts is an address book that stores one standard vCard file per contac
 
 Edit names, photos, phone numbers, emails, addresses, company, birthdays and notes. Import vCard 3.0, vCard 4.0 and CSV files after a preview, export vCards, and let Azlin Contacts find duplicates and merge them field by field.
 
+Add an account to keep the address books of a CardDAV server in sync, also offline.
+
 Contact cards and lists print to PDF."""
 de = """
 Azlin Kontakte ist ein Adressbuch, das jeden Kontakt als eigene Standard-vCard-Datei speichert. Sie blättern durch die alphabetische Liste mit A-bis-Z-Sprungleiste, filtern nach Alle Kontakte, Favoriten, Zuletzt hinzugefügt oder eigenen Gruppen und suchen beim Tippen, wobei die Suche Akzente ignoriert.
 
 Namen, Fotos, Telefonnummern, E-Mail-Adressen, Anschriften, Firma, Geburtstage und Notizen lassen sich bearbeiten. vCard 3.0, vCard 4.0 und CSV werden nach einer Vorschau importiert, vCards exportiert, und Azlin Kontakte findet Duplikate und führt sie Feld für Feld zusammen.
+
+Fügen Sie ein Konto hinzu, um die Adressbücher eines CardDAV-Servers abzugleichen, auch offline.
 
 Kontaktkarten und Listen lassen sich als PDF drucken."""
 

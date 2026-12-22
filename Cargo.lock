@@ -1048,10 +1048,13 @@ dependencies = [
  "azlin-appkit",
  "azlin-calendar-core",
  "azlin-crypto",
+ "azlin-dav-core",
+ "azlin-dav-ui",
  "azlin-pim",
  "azlin-storage",
  "azul-dll",
  "chrono",
+ "chrono-tz",
  "ctor",
  "serde",
  "serde_json",
@@ -1218,10 +1221,13 @@ dependencies = [
  "azlin-app-identity",
  "azlin-appkit",
  "azlin-contacts-core",
+ "azlin-dav-core",
+ "azlin-dav-ui",
  "azlin-pim",
  "azlin-storage",
  "azul-dll",
  "ctor",
+ "serde_json",
 ]
 
 [[package]]
@@ -1336,6 +1342,19 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "azlin-dav-ui"
+version = "0.1.0"
+dependencies = [
+ "azlin-appkit",
+ "azlin-dav-core",
+ "azlin-storage",
+ "azlin-storage-azul",
+ "azul-dll",
+ "chrono",
+ "serde_json",
 ]
 
 [[package]]

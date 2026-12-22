@@ -116,6 +116,12 @@ const ALLOWED: &[Allow] = &[
          status bar says the passwords are not fetched until then",
     ),
     Allow::rule(
+        "libs/dav-ui/src/jobs.rs",
+        BUILT,
+        "DavUi::new: `AppKeyrings::closed`; AzContacts and AzCalendar ask it on a worker thread, for the first time when \
+         the person adds an account, presses Sync now or saves a change into a server's address book or calendar",
+    ),
+    Allow::rule(
         "apps/meet/src/lib.rs",
         BUILT,
         "MeetState::new: `AppKeyrings::closed`; the device's key is read when the person presses Unlock or \

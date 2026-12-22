@@ -355,3 +355,11 @@ azcalendar-cmd-about = About AzCalendar
 azcalendar-cmd-join-meeting = Join the meeting of the selected event
 azcalendar-cmd-copy-link = Copy the meeting link of the selected event
 azcalendar-cmd-delete = Delete the selected event
+
+## Calendars on a server (server_events.rs)
+
+azcalendar-server-read-only = This calendar is read only.
+azcalendar-server-not-organizer = Only the organizer can change this invitation. You can change your reminder.
+azcalendar-server-no-such-date = This date is no longer part of the series.
+azcalendar-server-unreadable = This event cannot be changed here.
+azcalendar-server-both-kept = The event was changed on the server too. Both versions were kept.

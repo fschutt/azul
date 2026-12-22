@@ -227,6 +227,8 @@ extern "C" fn on_writes_done(mut app: RefAny, mut msg: RefAny, mut info: Callbac
     pump(s, &mut info, &handle);
     let (waiting, failures) = (!s.writes_idle(), s.write_failures());
     match s.close_hold.landed(waiting, failures) {
+        // What goes into a server's calendar with them is on its way too: that closes the window.
+        Some(MainClose::Close) if s.from_server.page.holds_close() => {}
         Some(MainClose::Close) => {
             eprintln!("[azcalendar] every write landed: the window closes");
             info.close_window();
