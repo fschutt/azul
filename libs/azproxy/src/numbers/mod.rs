@@ -51,6 +51,9 @@ use crate::{http, rollout::Visit, server::Shared};
 
 /// How many different visitors of a day must have asked for a page before its name is kept.
 pub const FEWEST: u8 = 3;
+/// The bytes of the answers are written in whole MiB: in a quiet hour the exact sum is the size of the one page that somebody opened, and the
+/// size names the page.
+const BYTES_STEP: u64 = 1024 * 1024;
 /// The hours and days that wait to be written at most, when the disk takes nothing: two days.
 const MOST_WAITING: usize = 50;
 
@@ -252,7 +255,11 @@ impl Meter {
         let mut book = Book::default();
         let open = [(Span::Hour, live.hour, &live.now), (Span::Day, day_of(live.hour), &live.today)];
         for (span, start, cell) in live.waiting.iter().map(|(span, start, cell)| (*span, *start, cell)).chain(open) {
-            book.join(&Key { start, span, server, subject: String::new() }, cell, 0);
+            let mut cell = cell.clone();
+            if let Some(bytes) = cell.counts.get_mut(&count::BYTES) {
+                *bytes -= *bytes % BYTES_STEP;
+            }
+            book.join(&Key { start, span, server, subject: String::new() }, &cell, 0);
         }
         book
     }
@@ -296,7 +303,7 @@ impl Live {
     }
 
     fn keep_names(&mut self) {
-        for (id, counter) in [(names::PATHS, &self.paths), (names::REFERRERS, &self.referrers)] {
+        for (id, counter) in [(names::PATHS, &mut self.paths), (names::REFERRERS, &mut self.referrers)] {
             if counter.seen() > 0 {
                 self.today.tops.insert(id, counter.list(FEWEST));
             }

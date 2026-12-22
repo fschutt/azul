@@ -90,7 +90,7 @@ fn what_visitors_do_is_in_the_numbers_and_who_they_are_is_in_no_file() {
     let view = command::view(bed.proxy.root(), "pages.test", 1, NOW).unwrap();
     let total = &view.all.total;
     assert_eq!((total.get(count::REQUESTS), total.get(count::PAGES), total.get(count::ANSWERED), total.get(count::REFUSED)), (6, 4, 5, 1));
-    assert!(total.get(count::BYTES) > 40);
+    assert_eq!(total.get(count::BYTES), 0, "the size of one small page would name it: whole MiB only");
     assert_eq!((total.crowds[&crowds::PEOPLE], total.times.contains_key(&times::ANSWER)), (1, true));
     assert_eq!(view.names[&names::PATHS].best, [], "one visitor is not enough for a name");
     let secrets: [&[u8]; 7] = [b"127.0.0.1", b"Firefox", b"geheim42", b"krankheit", b"news.example", b"felix", &[127, 0, 0, 1]];

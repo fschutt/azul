@@ -224,9 +224,11 @@ impl Counting {
         );
         lane.time(times::ANSWER, done.micros);
         let is_page = people::is_page(done.get, done.status, done.kind, done.path);
+        // Before the lock: a worker that has this set too does not wait for a path that somebody made long.
+        let (path, referrer) = if is_page { (people::page_name(done.path), people::came_from(done.referrer, done.host)) } else { (None, None) };
         let mut notes = held(&lane.notes);
         let face = done.address.and_then(|address| lane.face(&mut notes, address, done.agent));
-        let robot = face.map_or_else(|| people::is_robot(done.agent.as_bytes()), |face| face.robot);
+        let robot = face.map_or_else(|| people::is_robot_of(done.agent), |face| face.robot);
         if let Some(face) = face {
             self.crowds[usize::from(robot)].raise(face.mark);
         }
@@ -234,10 +236,10 @@ impl Counting {
             lane.add(count::ROBOT_REQUESTS, 1);
         } else if is_page {
             lane.add(count::PAGES, 1);
-            if let Some(name) = people::page_name(done.path) {
+            if let Some(name) = path {
                 note(&mut notes.paths, name, face);
             }
-            if let Some(name) = people::came_from(done.referrer, done.host) {
+            if let Some(name) = referrer {
                 note(&mut notes.referrers, name, face);
             }
         }

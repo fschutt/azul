@@ -21,6 +21,7 @@ pub fn stop_on_signal() -> Arc<AtomicBool> {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&stop);
     azrun::sys::block_shutdown_signals();
+    azrun::sys::leave_ignored_hangup();
     let started = thread::Builder::new().name("azproxy-signal".to_string()).spawn(move || {
         let _ = azrun::sys::wait_shutdown_signal();
         flag.store(true, Ordering::SeqCst);

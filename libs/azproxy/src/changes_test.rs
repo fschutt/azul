@@ -128,6 +128,23 @@ fn a_line_that_was_changed_or_taken_out_is_said() {
         assert_eq!(code, exit::REFUSED);
         assert!(out.contains("the log was changed"), "{out}");
     }
+    // The last state is one whose end was cut off. The next change makes the chain whole again and says so, for every site.
+    note(bench.store.root(), NOW + 9, &Change { who: "login ada", what: what::SECRET, site: "other.example.org", name: "S9", more: "" }).unwrap();
+    let log = read(bench.store.root(), Some(SITE), MOST).unwrap();
+    assert_eq!(log.entries.iter().map(|entry| (entry.what.as_str(), entry.more.as_str())).next(), Some(("audit", "AZ_AUDIT_CUT")), "{log:?}");
+}
+
+/// A folder that cannot be written costs the line and not the change, and nothing ends by it.
+#[test]
+fn a_line_that_cannot_be_written_is_an_error_and_no_end() {
+    let bench = bench();
+    let folder = bench.store.root().join("control");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::write(&folder, "a file where the folder should be").unwrap();
+    let change = Change { who: "azproxy", what: what::VERSION, site: SITE, name: "7", more: "" };
+    assert!(note(bench.store.root(), NOW, &change).is_err());
+    note_or_say(bench.store.root(), NOW, &change);
+    assert_eq!(bench.go(PASSWORD, "set --site wp.example.org --secret DB_PASSWORD --root ROOT").0, 0);
 }
 
 /// The service, a push and a command write at the same time.

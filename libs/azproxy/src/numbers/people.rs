@@ -22,7 +22,8 @@ const AGENT_BYTES: usize = 512;
 pub struct Face {
     /// What the visitor does to the registers.
     pub mark: Mark,
-    /// Tells the visitors of one page apart, in memory only.
+    /// Tells the networks apart that asked for one page, in memory only. The browser is not in it: one computer has as many names of browsers
+    /// as it likes, and could bring a page over the border alone.
     pub tag: u32,
     pub robot: bool,
 }
@@ -55,9 +56,11 @@ pub fn face(key: &SiteKey, address: IpAddr, agent: &str) -> Option<Face> {
     words.extend_from_slice(&part[..length]);
     words.extend_from_slice(agent);
     let hash = kdf::mac(&key.key[..], &words).ok()?;
-    let (first, rest) = hash.split_first_chunk::<8>()?;
-    let tag = rest.first_chunk::<4>()?;
-    Some(Face { mark: mark(u64::from_be_bytes(*first)), tag: u32::from_be_bytes(*tag), robot: is_robot(agent) })
+    // For IPv6 48 bits: a line at home has many networks of 64 bits.
+    let mut place = vec![0u8];
+    place.extend_from_slice(&part[..length.min(7)]);
+    let tag = kdf::mac(&key.key[..], &place).ok()?;
+    Some(Face { mark: mark(u64::from_be_bytes(*hash.first_chunk::<8>()?)), tag: u32::from_be_bytes(*tag.first_chunk::<4>()?), robot: is_robot(agent) })
 }
 
 /// Words in the names of programs that read pages by themselves and call themselves a browser at the start of their name.
@@ -74,6 +77,12 @@ pub fn is_robot(agent: &[u8]) -> bool {
     // CUBOT makes phones.
     let is_phone = lower.windows(5).any(|five| five == b"cubot");
     ROBOT_WORDS.iter().any(|word| !(is_phone && *word == b"bot") && lower.windows(word.len()).any(|part| part == *word))
+}
+
+/// [`is_robot`] for a browser as it came: no more than the first bytes are looked at, as for the hash.
+#[must_use]
+pub fn is_robot_of(agent: &str) -> bool {
+    is_robot(&agent.as_bytes()[..agent.len().min(AGENT_BYTES)])
 }
 
 /// Whether an answer is a page that a person opens, and no picture, script or answer for a program. An answer without a type (a 304) is told
@@ -106,19 +115,47 @@ fn is_personal(part: &str) -> bool {
     if plain.len() >= 32 && plain.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return true;
     }
+    // A number in groups (a telephone, a card, `RE-2024-00123`), and a key whose alphabet has the marks in it (URL-safe base64).
+    let whole: String = part.chars().filter(|c| !matches!(c, '-' | '_' | '.' | '=' | '~' | ',' | '+' | ':' | ' ')).collect();
+    if digits(&whole) >= 9 && letters(&whole) <= 3 || is_scrambled(part, whole.len()) {
+        return true;
+    }
     lower.split(['-', '_', '.', '=', '~', ',', '+', ':']).any(|word| digits(word) >= 9 && letters(word) == 0 || word.len() >= 16 && digits(word) >= 2 && letters(word) >= 2 || word.len() >= 40)
 }
+
+/// Whether a text of `length` letters and digits changes between small letters, capitals and digits as often as a random one and not as words.
+fn is_scrambled(part: &str, length: usize) -> bool {
+    let changes = part.as_bytes().windows(2).filter(|two| two[0].is_ascii_lowercase() && two[1].is_ascii_uppercase() || two[0].is_ascii_alphabetic() && two[1].is_ascii_digit() || two[0].is_ascii_digit() && two[1].is_ascii_alphabetic()).count();
+    length >= 10 && changes * 4 >= length || length >= 16 && changes * 6 >= length
+}
+
+/// The words in a path after which a person, a case, a key or what somebody searched for is named, however short it is.
+static BEFORE_ONE: [&str; 43] = [
+    "account", "activate", "bestellung", "bestellungen", "buchung", "claim", "confirm", "customer", "customers", "einladung", "gutschein", "i", "invite", "invitation", "invoice", "invoices", "join", "konto", "kunde", "kunden", "member", "members",
+    "order", "orders", "profil", "profile", "rechnung", "rechnungen", "reset", "s", "search", "share", "suche", "teilen", "ticket", "tickets", "token", "u", "unsubscribe", "user", "users", "verify", "voucher",
+];
+
+/// The most bytes of a path that are looked at.
+const PATH_BYTES: usize = 4 * NAME_BYTES;
 
 /// The name of a page as it may be kept: the path without what follows a `;`, and with `*` for every part that looks made for one person.
 /// `None` for a path that is too long.
 #[must_use]
 pub fn page_name(path: &str) -> Option<String> {
     let path = path.split(['?', '#', ';']).next().unwrap_or("");
-    if !path.starts_with('/') || path.chars().any(char::is_control) {
+    if !path.starts_with('/') || path.len() > PATH_BYTES || path.chars().any(char::is_control) {
         return None;
     }
-    let parts: Vec<&str> = path.split('/').map(|part| if is_personal(part) { "*" } else { part }).collect();
-    Some(parts.join("/")).filter(|name| name.len() <= NAME_BYTES)
+    let mut name = String::with_capacity(path.len());
+    let mut is_named = false;
+    for (at, part) in path.split('/').enumerate() {
+        if at > 0 {
+            name.push('/');
+        }
+        name.push_str(if !part.is_empty() && (is_named || is_personal(part)) { "*" } else { part });
+        is_named = BEFORE_ONE.iter().any(|word| part.eq_ignore_ascii_case(word));
+    }
+    Some(name).filter(|name| name.len() <= NAME_BYTES)
 }
 
 /// The site a visitor came from: the host of the `Referer` header, never its path or its question. `None` for a page of the site itself, for
@@ -132,7 +169,7 @@ pub fn came_from(referrer: &str, own: &str) -> Option<String> {
     let host = host.split(':').next().unwrap_or("").trim_end_matches('.').to_ascii_lowercase();
     let bare = |host: &str| host.strip_prefix("www.").unwrap_or(host).to_string();
     let is_name = host.len() <= 100 && host.contains('.') && host.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.')) && host.rsplit('.').next().is_some_and(|last| last.bytes().any(|byte| byte.is_ascii_alphabetic()));
-    let is_inside = [".local", ".lan", ".internal", ".home", ".localhost", ".corp", ".home.arpa", ".in-addr.arpa", ".ip6.arpa"].iter().any(|end| host.ends_with(end));
+    let is_inside = [".local", ".lan", ".internal", ".home", ".localhost", ".corp", ".home.arpa", ".in-addr.arpa", ".ip6.arpa", ".fritz.box", ".intranet", ".intern", ".intra", ".private", ".localdomain", ".ts.net", ".nip.io", ".sslip.io"].iter().any(|end| host.ends_with(end));
     let is_personal_host = host.split('.').any(is_personal);
     (is_name && !is_inside && !is_personal_host && bare(&host) != bare(own)).then_some(host)
 }

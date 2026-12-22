@@ -85,8 +85,16 @@ fn both_servers_show_the_sum_and_count_with_one_key() {
     assert_eq!(b.keys.today(NOW + 60, false, &mut OsRng), Some(first));
     assert_eq!(pull(&a, &b, NOW + 60).0, 2);
     assert_eq!((requests(&a), requests(&b)), (30, 30));
-    // Nothing changed: the key and the list, and no numbers.
-    assert_eq!(pull(&a, &b, NOW + 360), (0, vec!["key".to_string(), "list".to_string()]));
+    // Nothing changed: the keys and the list, and no numbers.
+    assert_eq!(pull(&a, &b, NOW + 360), (0, vec!["key".to_string(), "key next".to_string(), "list".to_string()]));
+    // In the evening they agree on the next day.
+    let evening = NOW + 9 * 3_600;
+    let (mine, theirs) = (a.keys.today(evening, true, &mut OsRng), b.keys.today(evening, true, &mut OsRng));
+    assert_eq!(mine, theirs);
+    assert_ne!(a.keys.told(evening, true), b.keys.told(evening, true));
+    pull(&a, &b, evening);
+    pull(&b, &a, evening);
+    assert!(a.keys.told(evening, true).is_some() && a.keys.told(evening, true) == b.keys.told(evening, true));
 }
 
 #[test]

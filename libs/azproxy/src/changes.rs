@@ -2,9 +2,10 @@
 //! the audit log of the relay ([`crate::relay::audit`]): a line carries the hash of the one before, so a line that was changed or taken out
 //! is seen.
 //!
-//! In it: a version that goes live or waits, the share of the visitors that gets it and its way back, the approval of an admin, the mode, the previews, a page that is
-//! taken away, the settings of the server, the database of a site and its approved statements, and a secret by its name. Never the value of a
-//! secret, the text of a statement, a file of a page, or anything about a visitor.
+//! In it: a version that goes live or waits, the share of the visitors that gets it and its way back, the approval of an admin, who may visit
+//! a site (the mode of its sign-in), the server that runs its app, its mode, its previews, a site that is taken away, the settings of the server,
+//! the database of a site and its approved statements, and a secret by its name. Never the value of a secret, the text of a statement, a file
+//! of a page, or anything about a visitor.
 //!
 //! Who: the control key or the publisher key whose signature was checked, by the start of its fingerprint; the login that ran the command on
 //! the server; azproxy itself for the way back of a version that failed.
@@ -58,6 +59,10 @@ pub mod what {
     pub static MODE: &str = "mode";
     pub static PREVIEW: &str = "preview";
     pub static PINNED: &str = "pinned";
+    /// Who may visit a site: the mode of its sign-in.
+    pub static ACCESS: &str = "access";
+    /// The server that runs the app of a site.
+    pub static RUNS_ON: &str = "runs-on";
     /// The build of a site that an admin approved; `off` for a site that needs no approval any more.
     pub static APPROVAL: &str = "approval";
     pub static REMOVED: &str = "removed";
@@ -155,7 +160,8 @@ pub fn note(root: &Path, now: u64, change: &Change<'_>) -> Result<(), Failure> {
 /// [`note`] for a place that has no person to tell: what went wrong goes to the log of the service.
 pub(crate) fn note_or_say(root: &Path, now: u64, change: &Change<'_>) {
     if let Err(failure) = note(root, now, change) {
-        eprintln!("azproxy: a change is not in the log of changes ({} {} {}): {}", change.what, change.site, change.name, failure.message);
+        // Not `eprintln!`: it panics when nobody reads the standard error any more, and a panic ends the service.
+        let _ = writeln!(std::io::stderr(), "azproxy: a change is not in the log of changes ({} {} {}): {}", change.what, change.site, change.name, failure.message);
     }
 }
 
@@ -215,11 +221,14 @@ pub fn read(root: &Path, site: Option<&str>, limit: usize) -> Result<Log, Failur
     if !file.is_file() {
         return Ok(Log::default());
     }
+    // The lock is a file that is made: root would make it where a link of the user of the proxy leads.
+    crate::relay::command::as_owner(root, crate::relay::command::own_user())?;
     let lock = azlin_sdt::filelock::hold(&azlin_sdt::filelock::beside(&file)).map_err(|error| failed(error.detail))?;
     let broken = audit::verify_all(&file).err().map(|tamper| tamper.to_string());
     let records = audit::read_records(&file).map_err(failed)?;
     drop(lock);
-    let wanted = records.into_iter().rev().filter(|record| site.is_none_or(|site| record.site == site)).take(limit.min(MOST));
+    // What the log says of itself (its end was cut off) belongs to every site.
+    let wanted = records.into_iter().rev().filter(|record| site.is_none_or(|site| record.site == site || record.kind == "audit")).take(limit.min(MOST));
     let entries = wanted
         .map(|record| Entry { seq: record.seq, at: record.ts, who: record.alias, what: record.kind, site: record.site, name: record.stmt, more: record.reason, hash: record.hash })
         .collect();
@@ -327,7 +336,13 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
             ([log], Some(_)) => format!("{}\n", json_of(log)),
             _ => format!("{}\n", json!({ "servers": logs.iter().map(Log::to_json).collect::<Vec<_>>(), "missed": missed })),
         },
-        (false, true) => csv(&logs),
+        (false, true) => {
+            // A file for a spreadsheet has no place for it, and a status alone says nothing.
+            for (log, broken) in logs.iter().filter_map(|log| Some((log, log.broken.as_ref()?))) {
+                let _ = writeln!(std::io::stderr(), "azproxy: {}: the log was changed by somebody else: {broken}", if log.server.is_empty() { "this server" } else { &log.server });
+            }
+            csv(&logs)
+        }
         (false, false) => table(&logs, &missed),
         (true, true) => return Err(Failure::usage("changes: give --json or --csv, not both")),
     };

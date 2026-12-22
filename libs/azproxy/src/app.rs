@@ -923,9 +923,11 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
         match kept::serve::first(kept, &own, &id, &ask, wait_of(&site), kept.times(now)) {
             Found::Copy { copy, made } => {
                 count(site.version, 200, if made { Way::App { asked } } else { Way::Cache }, Fault::None);
-                numbers::of_app(claim, address, 200, Some(&copy.parts.content_type), copy.parts.plain.len() as u64, started.elapsed(), if made { numbers::Made::Server } else { numbers::Made::Before });
+                let took = started.elapsed();
                 let mut out = Vec::new();
                 let body = copy.answer(&ask, &DateLine::at(now), false, hsts, &mut out);
+                let status = if body.is_some() || !copy.is_known(&ask) { 200 } else { 304 };
+                numbers::of_app(claim, address, status, Some(&copy.parts.content_type), body.map_or(0, |body| body.len() as u64), took, if made { numbers::Made::Server } else { numbers::Made::Before });
                 if between || !cookies.is_empty() {
                     out = for_one_visitor(&out, &cookies);
                 }
@@ -936,7 +938,8 @@ pub(crate) fn serve(claim: &Claim, head: &[u8], rest: Vec<u8>, wire: &mut Wire, 
             Found::Bytes(answer) if !between => {
                 let status = std::str::from_utf8(answer.get(9..12).unwrap_or(b"502")).ok().and_then(|text| text.parse().ok()).unwrap_or(502);
                 count(site.version, status, Way::App { asked }, if status >= 500 { Fault::Version } else { Fault::None });
-                numbers::of_app(claim, address, status, numbers::look::kind_of(&answer), answer.len() as u64, started.elapsed(), numbers::Made::Server);
+                let bytes = if ask.head_only { 0 } else { kept::copy::body_of(&answer).map_or(0, |(_, body)| body.len() as u64) };
+                numbers::of_app(claim, address, status, numbers::look::kind_of(&answer), bytes, started.elapsed(), numbers::Made::Server);
                 let answer = if ask.head_only { kept::copy::body_of(&answer).map_or(&answer[..], |(head, _)| head) } else { &answer[..] };
                 let line = format!("Strict-Transport-Security: max-age={}\r\n", http::HSTS_SECONDS);
                 let _ = wire.write_all(&with_line(answer, if hsts { &line } else { "" })).and_then(|()| wire.flush());

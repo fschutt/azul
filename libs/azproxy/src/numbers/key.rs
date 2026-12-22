@@ -1,14 +1,18 @@
 //! The secret the visitors of a day are counted with. It is what keeps the sketch of the visitors from saying anything about a person.
 //!
 //! ```text
-//! state of day 1 --> state of day 2 --> state of day 3      each one made from the one before, which is then wiped
-//!       |                  |
+//! state of day 1 (random)      state of day 2 (random)      state of day 3 (random)      nothing leads from one to another
+//!       |
 //!       +--> key of a site on day 1                         what the hash of a visitor is made with
 //! ```
 //!
-//! The first state is random. Every server of a network has the same one, so all of them count a visitor as the same one, and each goes on
-//! by itself every midnight (UTC). There is no way from a state back to the one before: after midnight nobody can make yesterday's hashes
-//! again, also not with everything that is on the server.
+//! Every day (UTC) has a state of its own, and the one before is wiped. After midnight nobody can make yesterday's hashes again, also not with
+//! everything that is on the server; and who saw the state of one day (a server that left the network, a copy of its memory) knows nothing
+//! about the days that follow.
+//!
+//! All servers of a network have the same state, so that all of them count a visitor as the same one. In the last three hours of a day each
+//! makes one for the next day, they tell each other, and the earliest is for all. Servers that did not hear of each other in these hours have
+//! different ones, and a visitor of both counts twice that day.
 //!
 //! The state is on no disk. A service of the system keeps it in its folder under `/run`, which is memory: a restart of the program goes on
 //! with it, a restart of the machine ends it. Without such a folder it is in the memory of the program only. A server that starts without one
@@ -32,9 +36,9 @@ use crate::strict::Lines;
 
 static HEADER: &str = "azproxy-count-key 1";
 static FILE: &str = "count.key";
-/// The most days a state goes on by itself: a clock that is wrong by years must not walk it far into the future.
-const MOST_STEPS: u32 = 400;
 const SECONDS: u64 = 86_400;
+/// The last seconds of a day, in which the servers agree on the state of the next one.
+const AGREE_SECONDS: u64 = 3 * 3_600;
 
 /// The day of a time, in days since 1970.
 #[must_use]
@@ -59,7 +63,7 @@ impl std::fmt::Debug for SiteKey {
 /// The state of a day.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Seed {
-    /// When the first state was made, and which one it was: of two the earlier one is used by all servers.
+    /// When it was made, and which one it is: of two for the same day the earlier one is used by all servers.
     pub made: u64,
     pub line: [u8; 8],
     pub day: u32,
@@ -73,27 +77,14 @@ impl std::fmt::Debug for Seed {
 }
 
 impl Seed {
-    /// A new one.
+    /// A new one for `day`, made at `now`.
     #[must_use]
-    pub fn fresh(now: u64, rng: &mut dyn Rng) -> Option<Seed> {
+    pub fn fresh(now: u64, day: u32, rng: &mut dyn Rng) -> Option<Seed> {
         let mut state = Zeroizing::new([0u8; 32]);
         Suite::DEFAULT.random(rng, &mut *state).ok()?;
         let mut line = [0u8; 8];
         Suite::DEFAULT.random(rng, &mut line).ok()?;
-        Some(Seed { made: now, line, day: day_number(now), state })
-    }
-
-    /// The state of a later day; `None` for a day that is over, or too far away.
-    #[must_use]
-    pub fn on(mut self, day: u32) -> Option<Seed> {
-        if day < self.day || day - self.day > MOST_STEPS {
-            return None;
-        }
-        while self.day < day {
-            self.state = Suite::DEFAULT.derive(&self.state, b"azproxy count 1 next day", &[]).ok()?;
-            self.day += 1;
-        }
-        Some(self)
+        Some(Seed { made: now, line, day, state })
     }
 
     /// The key of a site on the day of this state.
@@ -104,7 +95,7 @@ impl Seed {
         Some(SiteKey { key, mark: *named.first_chunk::<8>()? })
     }
 
-    /// Whether all servers use this one and not `other`.
+    /// Whether all servers use this one and not `other`, which is for the same day.
     #[must_use]
     pub fn goes_before(&self, other: &Seed) -> bool {
         (self.made, self.line) < (other.made, other.line)
@@ -131,8 +122,7 @@ impl Seed {
 #[derive(Debug, Default)]
 struct Held {
     now: Option<Seed>,
-    /// The one of the network, which is used from tomorrow on: a change in the middle of the day would count the visitors of the morning
-    /// twice.
+    /// The one of tomorrow, in the last hours of the day.
     next: Option<Seed>,
 }
 
@@ -161,49 +151,53 @@ impl Keys {
 
     /// The state of today. With `make`, a server that has none makes one; without, it waits for one from another server.
     pub fn today(&self, now: u64, make: bool, rng: &mut dyn Rng) -> Option<Seed> {
+        let (day, tomorrow) = (day_number(now), day_number(now).saturating_add(1));
+        let mut held = held(&self.held);
+        if held.now.as_ref().is_none_or(|seed| seed.day != day) {
+            // A new day. The state of yesterday is wiped here, and the new one has nothing of it.
+            let agreed = held.next.take_if(|seed| seed.day == day);
+            held.now = agreed.or_else(|| if make { Seed::fresh(now, day, rng) } else { None });
+            self.write(held.now.as_ref());
+        }
+        // One of another day is of a clock that was wrong.
+        let _ = held.next.take_if(|seed| seed.day != tomorrow);
+        if held.now.is_some() && held.next.is_none() && now % SECONDS >= SECONDS - AGREE_SECONDS {
+            held.next = Seed::fresh(now, tomorrow, rng);
+        }
+        held.now.clone()
+    }
+
+    /// Another server has `seed`. One for today is taken when this server has none: a change in the middle of the day would count the visitors
+    /// of the morning twice. Of two for tomorrow the earlier one is for all.
+    pub fn take(&self, seed: Seed, now: u64) {
         let day = day_number(now);
         let mut held = held(&self.held);
-        if let Some(seed) = held.now.as_ref().filter(|seed| seed.day == day) {
-            return Some(seed.clone());
-        }
-        // A new day. The state of yesterday is wiped here: it is taken out and not put back.
-        let (mine, network) = (held.now.take(), held.next.take());
-        let seed = network.and_then(|seed| seed.on(day)).or_else(|| mine.and_then(|seed| seed.on(day))).or_else(|| if make { Seed::fresh(now, rng) } else { None });
-        held.now.clone_from(&seed);
-        self.write(seed.as_ref());
-        seed
-    }
-
-    /// Another server counts with `seed`. The earlier one of the two is for all: at once when this server has none, else from tomorrow on.
-    pub fn take(&self, seed: Seed, now: u64) {
-        let Some(seed) = seed.on(day_number(now)) else { return };
-        let mut held = held(&self.held);
-        match &held.now {
-            None => {
-                self.write(Some(&seed));
-                held.now = Some(seed);
-            }
-            Some(mine) if seed.goes_before(mine) && held.next.as_ref().is_none_or(|next| seed.goes_before(next)) => held.next = Some(seed),
-            Some(_) => {}
+        if seed.day == day && held.now.as_ref().is_none_or(|mine| mine.day != day) {
+            self.write(Some(&seed));
+            held.now = Some(seed);
+        } else if seed.day == day.saturating_add(1) && held.next.as_ref().is_none_or(|next| next.day != seed.day || seed.goes_before(next)) {
+            held.next = Some(seed);
         }
     }
 
-    /// What this server tells another one: the state all of them should use.
+    /// What this server tells another one: the state it counts with today, or with `next` the one for tomorrow once there is one. Never one of
+    /// a day that is over.
     #[must_use]
-    pub fn told(&self, now: u64) -> Option<Seed> {
+    pub fn told(&self, now: u64, next: bool) -> Option<Seed> {
+        let day = day_number(now).saturating_add(u32::from(next));
         let held = held(&self.held);
-        let best = held.next.as_ref().or(held.now.as_ref())?.clone();
-        // Never one of a day that is over.
-        best.on(day_number(now))
+        let found = [&held.now, &held.next].into_iter().flatten().find(|seed| seed.day == day);
+        found.cloned()
     }
 
     fn write(&self, seed: Option<&Seed>) {
         let Some(file) = &self.file else { return };
-        // Without the file a restart makes a new key: some visitors of that day count twice, nothing else is wrong.
-        let _ = match seed {
-            Some(seed) => perm::write_file(file, seed.to_text().as_bytes(), 0o600, true).map_err(|_| ()),
-            None => std::fs::remove_file(file).map_err(|_| ()),
-        };
+        // Without the file a restart makes a new key: some visitors of that day count twice, nothing else is wrong. A file that cannot be
+        // written goes, or the state of yesterday would stay in it.
+        let is_written = seed.is_some_and(|seed| perm::write_file(file, seed.to_text().as_bytes(), 0o600, true).is_ok());
+        if !is_written {
+            let _ = std::fs::remove_file(file);
+        }
     }
 }
 

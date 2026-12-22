@@ -61,6 +61,26 @@ pub fn block_shutdown_signals() {
 #[cfg(not(unix))]
 pub fn block_shutdown_signals() {}
 
+/// Leaves HUP alone when whoever started the program had it ignored (`nohup`): a signal that is blocked is kept although it is ignored, and
+/// would end the program. Called after [`block_shutdown_signals`] and before any thread is started.
+#[cfg(unix)]
+pub fn leave_ignored_hangup() {
+    // SAFETY: sigaction without a new action only writes the present one into `now`; the set is initialised by sigemptyset before it is
+    // used, and pthread_sigmask only changes the mask of this thread.
+    unsafe {
+        let mut now: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut now) == 0 && now.sa_sigaction == libc::SIG_IGN {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGHUP);
+            libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub fn leave_ignored_hangup() {}
+
 /// Waits until TERM, INT or HUP arrives, and returns its number. The signals must be blocked ([`block_shutdown_signals`]) on every
 /// thread, or a thread that has them unblocked takes them.
 #[cfg(unix)]

@@ -7,6 +7,7 @@
 //! | question | answer |
 //! |---|---|
 //! | `numbers key` | the secret the visitors of today are counted with ([`super::key`]) |
+//! | `numbers key next` | the one of tomorrow, in the last hours of the day |
 
 use std::{
     collections::BTreeMap,
@@ -61,7 +62,7 @@ impl Shelves for Folders<'_> {
 #[must_use]
 pub fn reply(sites: &Sites, keys: &Keys, members: &Members, from: ServerId, words: &[&str], now: u64) -> (String, Vec<u8>) {
     match words {
-        ["key"] => keys.told(now).map_or_else(none, |seed| ("ok".to_string(), seed.to_text().as_bytes().to_vec())),
+        ["key"] | ["key", "next"] => keys.told(now, words.len() == 2).map_or_else(none, |seed| ("ok".to_string(), seed.to_text().as_bytes().to_vec())),
         _ => exchange::reply(&Folders(sites), members, from, words),
     }
 }
@@ -70,16 +71,18 @@ fn none() -> (String, Vec<u8>) {
     ("none".to_string(), Vec::new())
 }
 
-/// One round with one other server: its key of the day, then the sites that changed there since the last time. Returns how many cells are new.
+/// One round with one other server: its keys, then the sites that changed there since the last time. Returns how many cells are new.
 ///
 /// # Errors
 ///
 /// The link broke, or the answer is none of this kind. What was taken before stays.
 pub fn round(sites: &Sites, keys: &Keys, members: &Members, other: &dyn Other, now: u64) -> Result<usize, String> {
-    let (word, body) = other.ask("key")?;
-    let body = zeroize::Zeroizing::new(body);
-    if let Some(seed) = (word == "ok").then(|| Seed::parse(std::str::from_utf8(&body).ok()?)).flatten() {
-        keys.take(seed, now);
+    for question in ["key", "key next"] {
+        let (word, body) = other.ask(question)?;
+        let body = zeroize::Zeroizing::new(body);
+        if let Some(seed) = (word == "ok").then(|| Seed::parse(std::str::from_utf8(&body).ok()?)).flatten() {
+            keys.take(seed, now);
+        }
     }
     exchange::round(&Folders(sites), members, other, hour_of(now))
 }

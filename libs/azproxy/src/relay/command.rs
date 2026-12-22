@@ -175,10 +175,9 @@ pub fn set_seat(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, 
         let done = super::remote::set_seat(&crate::cli::CliSsh::of(env), &crate::cli::home_of(env)?, &servers, host, server)?;
         return super::remote::report(&done, parsed.has("json"), out, &mut |()| text.clone());
     }
-    #[cfg(not(feature = "install"))]
-    let _ = env;
     let root = root_of(parsed, "set --runs-on")?;
     crate::peers::seat::move_to(&root, host, server)?;
+    changes::note_or_say(&root, env.now, &Change { who: &changes::login(env), what: changes::what::RUNS_ON, site: host, name: server, more: "" });
     say(out, &if parsed.has("json") { format!("{}\n", json!({ "ok": true, "message": text })) } else { format!("{text}\n") })?;
     Ok(exit::OK)
 }

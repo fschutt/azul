@@ -247,5 +247,5 @@ fn what_the_memory_answers_is_in_the_numbers_of_the_site() {
     shared.numbers.fold(T + 1, 1, None);
     let book = shared.numbers.book(ServerId([1; 8]));
     let hour = &book.cells.iter().find(|(key, _)| key.span == Span::Hour).unwrap().1.cell;
-    assert_eq!([count::REQUESTS, count::FROM_MEMORY, count::ANSWERED, count::REDIRECTED, count::PAGES, count::ROBOT_REQUESTS, count::BYTES].map(|id| hour.get(id)), [3, 3, 2, 1, 2, 1, 10]);
+    assert_eq!([count::REQUESTS, count::FROM_MEMORY, count::ANSWERED, count::REDIRECTED, count::PAGES, count::ROBOT_REQUESTS, count::BYTES].map(|id| hour.get(id)), [3, 3, 2, 1, 2, 1, 0]);
 }

@@ -145,7 +145,8 @@ impl<'a> Keeper<'a> {
     ///
     /// The first site that could not be written, with the reason. The others are written, and this one is tried again.
     pub fn save(&mut self, now: u64, all: bool) -> Result<(), String> {
-        let name = name_of(self.proxy, self.server);
+        // Read from the disk when the first site is due, and not every second.
+        let mut name = None;
         let hour = hour_of(now);
         let mut result = Ok(());
         let hosts: Vec<String> = self.kept.keys().cloned().collect();
@@ -168,7 +169,7 @@ impl<'a> Keeper<'a> {
                     *place = Some(shelf);
                 }
                 let shelf = place.as_mut().ok_or("its folder cannot be opened")?;
-                if let Some((since, name)) = &name {
+                if let Some((since, name)) = name.get_or_insert_with(|| name_of(self.proxy, self.server)) {
                     book.name(self.server, *since, name);
                 }
                 shelf.put(&book, hour).map_err(|refusal| refusal.to_string())?;

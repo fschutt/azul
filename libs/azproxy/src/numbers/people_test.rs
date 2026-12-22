@@ -25,7 +25,12 @@ fn a_visitor_is_an_address_and_a_browser_and_an_ipv6_network() {
     }
     let home = of("2001:db8:1:2:aaaa::1", FIREFOX);
     assert_eq!(home, of("2001:db8:1:2:bbbb:1:2:3", FIREFOX), "the rest of an IPv6 address changes by itself");
-    assert_ne!(home.tag, of("2001:db8:1:3::1", FIREFOX).tag);
+    let next = of("2001:db8:1:3::1", FIREFOX);
+    assert_ne!(home.mark, next.mark);
+    // For the names it is the line that counts: neither another browser nor another network of the same line is somebody else.
+    assert_eq!([home.tag, one.tag], [next.tag, of("192.0.2.7", "Mozilla/5.0 other").tag]);
+    assert_ne!(home.tag, of("2001:db8:2:2::1", FIREFOX).tag);
+    assert_ne!(one.tag, of("192.0.2.8", FIREFOX).tag);
 }
 
 #[test]
@@ -96,6 +101,26 @@ fn a_part_of_a_path_that_was_made_for_one_person_is_a_star() {
         ("/tel/01701234567", "/tel/*"),
         ("/shop;jsessionid=ABC?x=1", "/shop"),
         ("/search?q=krankheit", "/search"),
+        // A key in URL-safe base64 has the marks of a word list in it.
+        ("/x/Xk3-9fQ2_aLmP0vRtZ81cw", "/x/*"),
+        ("/de/x/kQ-ZxVb_nMwE7rTyUiOpAs/ok", "/de/x/*/ok"),
+        ("/index.php/s/Ab3dEf6hIj9kLmN", "/index.php/s/*"),
+        ("/x/dQw4w9WgXcQ", "/x/*"),
+        ("/tel/0151-234-5678", "/tel/*"),
+        ("/dokumente/RE-2024-00123", "/dokumente/*"),
+        // What is short is known by the word before it.
+        ("/invite/a8Kx2P", "/invite/*"),
+        ("/de/Bestellung/48213/pdf", "/de/Bestellung/*/pdf"),
+        ("/user/anna.mueller", "/user/*"),
+        ("/profil/Jörg", "/profil/*"),
+        ("/search/krebs+therapie/page/2/", "/search/*/page/2/"),
+        ("/suche/", "/suche/"),
+        // Names of pages with capitals and numbers are none.
+        ("/wiki/GettingStartedWithAzul", "/wiki/GettingStartedWithAzul"),
+        ("/iPhone-15-Pro-Max-Review", "/iPhone-15-Pro-Max-Review"),
+        ("/html5-css3-javascript", "/html5-css3-javascript"),
+        ("/Windows11-23H2-Update", "/Windows11-23H2-Update"),
+        ("/2026-12-22-rueckblick", "/2026-12-22-rueckblick"),
     ] {
         assert_eq!(page_name(path).as_deref(), Some(want), "{path}");
     }
@@ -116,6 +141,8 @@ fn a_visitor_came_from_a_site_and_from_nothing_more() {
         ("http://[2001:db8::1]/", None),
         ("http://felix-laptop/", None),
         ("http://nas.fritz.local/", None),
+        ("http://nas.fritz.box/", None),
+        ("http://annas-macbook.tail1234.ts.net/", None),
         ("https://9f8a7d6c5b4a39281706.tunnel.example/", None),
         ("android-app://com.google.android.gm/", None),
         ("about:blank", None),
