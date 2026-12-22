@@ -69,6 +69,9 @@ tested: azlin-dav-ui          # counted_tests (the accounts page: the queue of t
 tested: azlin-mail-crypt      # app_tests, the libraries of the programs (encrypted mail: the caps, OpenPGP messages and keys, GnuPG's own files; no libazul)
 tested: azlin-page-approval   # app_tests, the libraries of the programs (the request, the decision and the folder of a page that waits for its admin; no libazul)
 tested: azlin-tls-server      # app_tests, the libraries of the programs (the TLS side of azproxy and of azul's web server; no libazul)
+tested: azlin-app-release     # app_tests (the signed list of the apps and its installers, with the feature sign; no libazul)
+tested: azlin-idtoken         # app_tests, the libraries of the programs (ID tokens: signatures, times, the names they are for; no libazul)
+tested: azlin-lan             # app_tests, the libraries of the programs (who is there in the local network; no libazul)
 tested: azlin-app-identity    # counted_tests (an app's id and icon, and the certificates of the shared config)
 tested: azlin-password-core   # dll_tests (the vault container, key slots, the database on turso in memory, merge of two copies, device key and the keychain fake, the upgrade of the JSON file, hostile files; no libazul)
 tested: azlin-setup              # dll_tests (the steps, the components, the simulated copying, the command line)
@@ -169,6 +172,5 @@ no-tests: wr_azul_glyph_rasterizer  # thin adapter over azul-layout's rasteriser
 no-tests: azlin-escalate-e2     # skeleton, lane W1-S47b: the recovery-path matrix
 no-tests: azlin-escalate-e34    # skeleton, lane W1-S47c: the ID-token negatives and the restore announcements
 no-tests: azlin-escalate-e56    # skeleton, lane W1-S47d: commands before sign-in, hostile text and rows
-no-tests: azlin-idtoken         # skeleton, lane W1-S17g: ID-token checking for the key agent
 no-tests: azlin-requests        # skeleton, lane W1-S16f: requests and AZD2 drops
 no-tests: azlin-session         # skeleton, lane W1-S9h: the client's session

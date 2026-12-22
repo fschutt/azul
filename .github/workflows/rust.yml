@@ -1583,7 +1583,7 @@ jobs:
       - name: Run the tests of the libraries of the programs without a window
         run: |
           set -o pipefail
-          cargo test --locked -p azlin-agent-kit -p azlin-azrun -p azlin-credits -p azlin-importer -p azlin-keyfind -p azlin-mail-crypt -p azlin-mesh-requests -p azlin-page-approval -p azlin-qr-read -p azlin-readcode \
+          cargo test --locked -p azlin-agent-kit -p azlin-azrun -p azlin-credits -p azlin-idtoken -p azlin-importer -p azlin-keyfind -p azlin-lan -p azlin-mail-crypt -p azlin-mesh-requests -p azlin-page-approval -p azlin-qr-read -p azlin-readcode \
             -p azlin-start-mode -p azlin-tls -p azlin-tls-server -p azlin-webauthn --no-fail-fast 2>&1 | tee azul-program-libraries-tests.txt
           ./scripts/zero_test_guard.sh --strict azul-program-libraries-tests.txt
 
