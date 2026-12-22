@@ -105,6 +105,80 @@ fn the_code_and_a_copy_of_the_folder_bring_the_owner_and_the_keys_back() {
     assert_eq!(other.owner.get(azproxy::keychain::CONTROL_ITEM).unwrap().as_deref(), Some("control"));
 }
 
+/// The Mac is gone with everything on it. One file and the code, on a computer that has nothing.
+#[test]
+fn one_file_and_the_code_bring_everything_back_on_an_empty_computer() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-copy-from"));
+    let mut ws = anna(&mac, &dir);
+    let before = ws.login.signed_in_id().unwrap().to_string();
+    let code = write_down(&mut ws);
+    ws.services.keyring.set("azlin-workspace-ssh-web-1", "login of web").unwrap();
+    // the sheet goes on to the copy
+    assert!(ws.sheet == Sheet::Recovery && ws.recovery.page == Page::Copy);
+    let stick = TempDir::new("recovery-copy-stick");
+    ws.drafts.recovery_path = stick.path().join("nothing").display().to_string();
+    press(&mut ws, Act::Recovery(RecoveryAct::SaveCopy));
+    assert_eq!(ws.recovery.problem.as_ref().map(|words| words.key.as_str()), Some("azworkspace-copy-no-folder"));
+    for n in 0..2 {
+        ws.drafts.recovery_path = stick.path().display().to_string();
+        press(&mut ws, Act::Recovery(RecoveryAct::OpenCopy));
+        press(&mut ws, Act::Recovery(RecoveryAct::SaveCopy));
+        assert_eq!((ws.notice.as_ref().map(|words| words.key.as_str()), &ws.sheet), (Some("azworkspace-copy-saved"), &Sheet::None), "{n}");
+    }
+    let copy = stick.path().join("AzWorkspace.azworkspace");
+    assert!(copy.exists() && stick.path().join("AzWorkspace-2.azworkspace").exists(), "an older copy stays");
+    let people = ws.workspace.people.clone();
+    drop(ws);
+
+    let (other, home) = (Computer::new(), TempDir::new("recovery-copy-to"));
+    let mut ws = other.start(&home);
+    assert!(ws.login.shown() && !ws.recovery.is_there && ws.workspace.is_empty());
+    press(&mut ws, Act::Login(LoginAct::AskCopy));
+    ws.drafts.recovery_path = copy.display().to_string();
+    ws.drafts.recovery_code = recovery::new_code(&mut OsRng).unwrap().to_string();
+    press(&mut ws, Act::Login(LoginAct::Recover));
+    assert!(matches!(&ws.login.step, Step::Refused(Refusal::Code(words)) if words.key == "azworkspace-recovery-other-code"));
+    assert!(!home.path().join(azworkspace_core::admin_model::FILE).exists());
+    ws.drafts.recovery_code = code;
+    press(&mut ws, Act::Login(LoginAct::Recover));
+    assert_eq!((ws.login.signed_in_id(), ws.actor_role()), (Some(before.as_str()), Some(Role::Owner)));
+    assert_eq!((&ws.workspace.people, ws.domains.len(), ws.running), (&people, 1, 0));
+    assert_eq!(other.shared.get("azlin-workspace-ssh-web-1").unwrap().as_deref(), Some("login of web"));
+    assert!(ws.recovery_line().is_none());
+    // and it is so after a restart
+    drop(ws);
+    assert_eq!(other.start(&home).actor_role(), Some(Role::Owner));
+}
+
+/// He made an account on the new computer and looked around before he thought of the copy: its key stays, and it is on the list.
+#[test]
+fn a_copy_takes_the_place_of_an_empty_workspace() {
+    let (mac, dir) = (Computer::new(), TempDir::new("recovery-copy-full"));
+    let mut ws = anna(&mac, &dir);
+    let before = ws.login.signed_in_id().unwrap().to_string();
+    let code = write_down(&mut ws);
+    let stick = TempDir::new("recovery-copy-stick-2");
+    ws.drafts.recovery_path = stick.path().display().to_string();
+    press(&mut ws, Act::Recovery(RecoveryAct::SaveCopy));
+    drop(ws);
+
+    let (other, home) = (Computer::new(), TempDir::new("recovery-copy-empty"));
+    let mut ws = other.start(&home);
+    press(&mut ws, Act::Login(LoginAct::Create));
+    let made = ws.login.signed_in_id().unwrap().to_string();
+    press(&mut ws, Act::Login(LoginAct::SignOut));
+    press(&mut ws, Act::Login(LoginAct::AskCopy));
+    ws.drafts.recovery_path = stick.path().join("AzWorkspace.azworkspace").display().to_string();
+    ws.drafts.recovery_code = code;
+    press(&mut ws, Act::Login(LoginAct::Recover));
+    assert_eq!((ws.login.signed_in_id(), ws.actor_role()), (Some(before.as_str()), Some(Role::Owner)), "{:?}", ws.login.step);
+    assert!(other.shared.get(&account::own_entry(&made)).unwrap().is_some());
+    assert!(ws.login.accounts.get(&made).is_some_and(|known| known.is_apart));
+    // a workspace that is there takes no copy
+    press(&mut ws, Act::Login(LoginAct::SignOut));
+    assert!(!crate::ws_host_login::takes_copy(&ws));
+}
+
 /// The key was gone and he made a new account first: the old one is on the list, the code brings it back, and the new key is not lost.
 #[test]
 fn somebody_who_made_another_account_comes_back_with_the_code() {
@@ -440,4 +514,17 @@ fn the_way_back_asks_nothing_that_was_not_announced() {
     let said = restore(dir.path(), dir.path(), &code, &keyrings, &quiet, Asking::User).unwrap().unwrap();
     assert_eq!(said.key, "azworkspace-recovery-not-back");
     assert!(shared.get(ACCOUNT_KEY_NAME).unwrap().is_some());
+}
+
+/// What stays out of a copy and what was put aside is said once, together with the keys that did not come back.
+#[test]
+fn what_a_copy_left_out_is_said_with_the_keys() {
+    let keys = Words::new("azworkspace-recovery-not-back").arg("keys", "ssh-web");
+    assert_eq!(words_of_back(&Back::default(), None), None);
+    assert_eq!(words_of_back(&Back::default(), Some(keys.clone())), Some(keys.clone()));
+    let back = Back { stays: vec!["ci/a.db".to_string(), "ci/stores.json".to_string()], aside: Vec::new() };
+    let said = words_of_back(&back, None).unwrap();
+    assert_eq!((said.key.as_str(), said.get("stays"), said.get("aside"), said.get("keys")), ("azworkspace-copy-back", Some("ci/a.db, ci/stores.json"), Some("none"), Some("none")));
+    let said = words_of_back(&Back { stays: Vec::new(), aside: vec!["kept-until-11-account.json".to_string()] }, Some(keys)).unwrap();
+    assert_eq!((said.get("stays"), said.get("aside"), said.get("keys")), (Some("none"), Some("kept-until-11-account.json"), Some("ssh-web")));
 }

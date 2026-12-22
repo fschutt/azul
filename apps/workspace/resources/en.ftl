@@ -3856,10 +3856,37 @@ azworkspace-recovery-enter = Use the recovery code
 azworkspace-recovery-go = Get everything back
 azworkspace-recovery-no-code = This is no recovery code. It has 52 letters and digits.
 azworkspace-recovery-other-code = This code is of another workspace, or an older one.
+azworkspace-recovery-foreign = This file was not made with your recovery code.
 azworkspace-recovery-none-here = There is no recovery file in this folder.
 azworkspace-recovery-not-read = Could not read { $path }. It was left as it is.
 azworkspace-recovery-failed = The recovery code could not be used ({ $why }).
 azworkspace-busy-recovery = Saving the keys for the recovery code
+azworkspace-copy-title = Copy of the workspace
+azworkspace-copy-what = The code needs a copy of the workspace folder as well. Save one now, in one file that only the code opens, and keep it somewhere else than on this computer.
+azworkspace-copy-save = Save a copy
+azworkspace-copy-folder = Folder for the copy
+azworkspace-copy-folder-placeholder = A drive or a stick
+azworkspace-copy-no-folder = Choose a folder for the copy.
+azworkspace-copy-saved = Saved as { $path }. It opens with the code of today. Servers and keys that come later need a new copy.
+azworkspace-copy-saved-without = Saved as { $path }. It opens with the code of today. These files are not in it: { $files }.
+azworkspace-copy-back = The workspace is back.{ $stays ->
+        [none] { "" }
+       *[other] { " " }AzCI has secrets of its own on this computer, so those of the copy were left out: { $stays }.
+    }{ $aside ->
+        [none] { "" }
+       *[other] { " " }What was here before is kept in the same folder: { $aside }.
+    }{ $keys ->
+        [none] { "" }
+       *[other] { " " }These keys did not come back: { $keys }.
+    }
+azworkspace-copy-no-workspace = There is nothing in this workspace yet.
+azworkspace-copy-bring = Bring a workspace back from a copy
+azworkspace-copy-file = File of the copy
+azworkspace-copy-file-placeholder = AzWorkspace.azworkspace
+azworkspace-copy-not-one = { $path } is no copy of a workspace, or one of a newer version.
+azworkspace-copy-not-empty = There is a workspace in { $path } already. Nothing was changed.
+azworkspace-copy-failed = The copy could not be used ({ $why }).
+azworkspace-busy-copy = Saving a copy
 azworkspace-not-allowed = Only admins and owners of the workspace may do this.
 
 ## SSH keys (ws_sshkeys.rs, ws_sshkeys_ui.rs, ws_sshagent.rs, ws_sshagent_ui.rs)

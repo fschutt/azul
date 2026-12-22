@@ -326,6 +326,8 @@ pub(crate) enum Field {
     RecoveryCode,
     /// What the person calls the account.
     AccountName,
+    /// The folder or the file of a copy of the workspace.
+    RecoveryPath,
     /// A text of the sheet of an opened `.sdt` file.
     File(crate::ws_openfile::FileField),
     /// A text of the pages (the file, the name and the address of a page, a share link being pasted).
@@ -389,6 +391,8 @@ pub(crate) struct Drafts {
     /// The recovery code as it is typed again, or typed to come back.
     pub(crate) recovery_code: String,
     pub(crate) account_name: String,
+    /// The folder a copy of the workspace goes to, or the file one comes from.
+    pub(crate) recovery_path: String,
     pub(crate) person_local: String,
     /// The domain that was picked for the new person; none: the one whose mail works, else the first.
     pub(crate) person_domain: Option<String>,
@@ -434,6 +438,7 @@ impl Drafts {
             Field::PersonName => &self.person_name,
             Field::RecoveryCode => &self.recovery_code,
             Field::AccountName => &self.account_name,
+            Field::RecoveryPath => &self.recovery_path,
             Field::PersonLocal => &self.person_local,
             Field::GroupQuery => &self.group_query,
             Field::GroupName => &self.group_name,
@@ -482,6 +487,7 @@ impl Drafts {
             Field::PersonName => &mut self.person_name,
             Field::RecoveryCode => &mut self.recovery_code,
             Field::AccountName => &mut self.account_name,
+            Field::RecoveryPath => &mut self.recovery_path,
             Field::PersonLocal => &mut self.person_local,
             Field::GroupQuery => &mut self.group_query,
             Field::GroupName => &mut self.group_name,

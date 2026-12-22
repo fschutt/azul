@@ -3856,10 +3856,37 @@ azworkspace-recovery-enter = Wiederherstellungscode verwenden
 azworkspace-recovery-go = Alles zurückholen
 azworkspace-recovery-no-code = Das ist kein Wiederherstellungscode. Er hat 52 Buchstaben und Ziffern.
 azworkspace-recovery-other-code = Dieser Code gehört zu einem anderen Arbeitsbereich, oder er ist älter.
+azworkspace-recovery-foreign = Diese Datei wurde nicht mit Ihrem Wiederherstellungscode gemacht.
 azworkspace-recovery-none-here = In diesem Ordner liegt keine Wiederherstellungsdatei.
 azworkspace-recovery-not-read = { $path } ließ sich nicht lesen. Die Datei blieb, wie sie ist.
 azworkspace-recovery-failed = Der Wiederherstellungscode ließ sich nicht verwenden ({ $why }).
 azworkspace-busy-recovery = Die Schlüssel für den Wiederherstellungscode werden gesichert
+azworkspace-copy-title = Kopie des Arbeitsbereichs
+azworkspace-copy-what = Zum Code gehört eine Kopie des Ordners. Sichern Sie jetzt eine: Es ist eine Datei, die nur der Code öffnet. Bewahren Sie sie nicht auf diesem Computer auf.
+azworkspace-copy-save = Kopie sichern
+azworkspace-copy-folder = Ordner für die Kopie
+azworkspace-copy-folder-placeholder = Ein Laufwerk oder ein Stick
+azworkspace-copy-no-folder = Wählen Sie einen Ordner für die Kopie.
+azworkspace-copy-saved = Gesichert als { $path }. Die Kopie öffnet sich mit dem heutigen Code. Für Server und Schlüssel, die später dazukommen, brauchen Sie eine neue Kopie.
+azworkspace-copy-saved-without = Gesichert als { $path }. Die Kopie öffnet sich mit dem heutigen Code. Diese Dateien sind nicht darin: { $files }.
+azworkspace-copy-back = Der Arbeitsbereich ist zurück.{ $stays ->
+        [none] { "" }
+       *[other] { " " }AzCI hat auf diesem Computer eigene Geheimnisse, die der Kopie blieben deshalb draußen: { $stays }.
+    }{ $aside ->
+        [none] { "" }
+       *[other] { " " }Was vorher hier war, liegt im selben Ordner: { $aside }.
+    }{ $keys ->
+        [none] { "" }
+       *[other] { " " }Diese Schlüssel kamen nicht zurück: { $keys }.
+    }
+azworkspace-copy-no-workspace = In diesem Arbeitsbereich ist noch nichts.
+azworkspace-copy-bring = Arbeitsbereich aus einer Kopie zurückholen
+azworkspace-copy-file = Datei der Kopie
+azworkspace-copy-file-placeholder = AzWorkspace.azworkspace
+azworkspace-copy-not-one = { $path } ist keine Kopie eines Arbeitsbereichs, oder eine von einer neueren Version.
+azworkspace-copy-not-empty = In { $path } liegt schon ein Arbeitsbereich. Es wurde nichts geändert.
+azworkspace-copy-failed = Die Kopie ließ sich nicht verwenden ({ $why }).
+azworkspace-busy-copy = Eine Kopie wird gesichert
 azworkspace-not-allowed = Das kann nur die Administration des Arbeitsbereichs.
 
 ## SSH-Schlüssel (ws_sshkeys.rs, ws_sshkeys_ui.rs, ws_sshagent.rs, ws_sshagent_ui.rs)

@@ -57,7 +57,7 @@ use crate::{
     screen::{Cmd, Facts},
     ws_keystore::Why,
     ws_login_log as log,
-    ws_recovery::NotBack,
+    ws_recovery::{FromCopy, NotBack},
 };
 
 /// How long the person waits before a sentence says that the system has not answered.
@@ -496,6 +496,8 @@ pub(crate) enum LoginAct {
     SignOut,
     /// Shows the field for the recovery code.
     AskCode,
+    /// Shows the field for a copy of a workspace, and the one for the code.
+    AskCopy,
     /// Brings the keys back with the code that was typed, then signs in.
     Recover,
     /// Another account of this computer (its id).
@@ -599,6 +601,8 @@ pub(crate) struct Job {
     pub(crate) is_first: bool,
     /// "Use the recovery code": the keys come back into the keyrings first.
     pub(crate) recover: Option<(azworkspace_core::secret_stores::Zeroizing<String>, Vec<Way>)>,
+    /// The file of a copy: its files go into the home folder before the keys come back.
+    pub(crate) copy: Option<PathBuf>,
     pub(crate) going: Vec<Going>,
     pub(crate) stop: Stop,
 }
@@ -629,6 +633,16 @@ pub(crate) enum Came {
     Stopped,
 }
 
+/// The files in the folder of the workspace after the work.
+#[must_use]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Folder {
+    /// As they were.
+    Same,
+    /// Those of a copy lie there now: the window reads them again. Also when the keys did not come back.
+    OfCopy(azworkspace_core::recovery_copy::Back),
+}
+
 /// The answer of the worker.
 #[derive(Clone, Debug)]
 pub(crate) struct Answer {
@@ -636,6 +650,7 @@ pub(crate) struct Answer {
     pub(crate) came: Came,
     /// What the person has to know of a way back with the recovery code.
     pub(crate) said: Option<Words>,
+    pub(crate) folder: Folder,
     /// The folder of the workspace of the account.
     pub(crate) dir: PathBuf,
     pub(crate) stop: Stop,
@@ -722,8 +737,17 @@ fn log_in(job: &mut Job, store: &dyn KeyStore, why: &Why) -> Proven {
 }
 
 /// "Use the recovery code": the keys come back into the first place where the code opens the file, and the account of that place signs in.
-/// `Err`: what the press came to instead.
-fn bring_back(job: &mut Job, code: &str, ways: Vec<Way>) -> Result<Option<Words>, Came> {
+/// The files of a copy go into that place before. `Err`: what the press came to instead.
+fn bring_back(job: &mut Job, code: &str, ways: Vec<Way>, folder: &mut Folder) -> Result<Option<Words>, Came> {
+    if let Some((path, way)) = job.copy.take().zip(ways.first()) {
+        match crate::ws_recovery::unpack(&way.dir, &path, code, job.now, &way.keyrings, &job.stop) {
+            Ok(FromCopy::There(back)) => *folder = Folder::OfCopy(back),
+            Ok(FromCopy::NotWanted) => return Err(Came::Stopped),
+            Err(NotBack::HasToAsk(error)) => return Err(Came::HasToAsk(error)),
+            Err(NotBack::Key(error)) => return Err(Came::Refused(Refusal::of(error, Doing::LogIn))),
+            Err(NotBack::Said(words)) => return Err(Came::Refused(Refusal::Code(words))),
+        }
+    }
     let mut refusal = Refusal::Code(Words::new("azworkspace-recovery-none-here"));
     for way in ways {
         match crate::ws_recovery::restore(&job.home, &way.dir, code, &way.keyrings, &way.quiet, job.asking) {
@@ -744,8 +768,8 @@ fn bring_back(job: &mut Job, code: &str, ways: Vec<Way>) -> Result<Option<Words>
 
 /// Runs `job`. Blocking: a worker calls it (the system may ask the person for the key on the way).
 pub(crate) fn run(mut job: Job, limits: &Limits) -> Answer {
-    let mut said = None;
-    let came = work(&mut job, &mut said, limits);
+    let (mut said, mut folder) = (None, Folder::Same);
+    let came = work(&mut job, &mut said, &mut folder, limits);
     let what = match job.doing {
         Doing::Create => "create",
         Doing::LogIn => "log in",
@@ -761,10 +785,10 @@ pub(crate) fn run(mut job: Job, limits: &Limits) -> Answer {
         Came::Stopped => String::from("given up"),
     };
     log::note(&job.home, what, &id, &line);
-    Answer { doing: job.doing, came, said, dir: job.dir, stop: job.stop }
+    Answer { doing: job.doing, came, said, folder, dir: job.dir, stop: job.stop }
 }
 
-fn work(job: &mut Job, said: &mut Option<Words>, limits: &Limits) -> Came {
+fn work(job: &mut Job, said: &mut Option<Words>, folder: &mut Folder, limits: &Limits) -> Came {
     let why = Why::default();
     let keys = |keyring: &Arc<dyn KeyringStore>| crate::ws_keystore::KeyringKeys::noting(keyring.clone(), why.clone());
     finish_removals(job, limits);
@@ -777,7 +801,7 @@ fn work(job: &mut Job, said: &mut Option<Words>, limits: &Limits) -> Came {
         return Came::Stopped;
     }
     if let Some((code, ways)) = job.recover.take() {
-        match bring_back(job, &code, ways) {
+        match bring_back(job, &code, ways, folder) {
             Ok(words) => *said = words,
             Err(came) => return came,
         }

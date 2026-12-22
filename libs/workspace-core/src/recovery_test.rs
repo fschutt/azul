@@ -65,6 +65,7 @@ fn a_file_that_was_changed_is_not_of_the_account() {
         RecoveryFile { signature: String::new(), ..file.clone() },
         RecoveryFile { account: other.key_id.clone(), ..file.clone() },
         RecoveryFile { made: 9_999, ..file.clone() },
+        RecoveryFile { by_code: foreign.by_code.clone(), ..file.clone() },
     ] {
         assert!(!changed.is_of(&made.file.public));
     }
@@ -101,4 +102,20 @@ fn a_file_that_cannot_be_read_stays_and_is_put_aside_for_the_next_one() {
         assert_eq!(std::fs::read_to_string(dir.path().join(name)).unwrap(), "{}");
     }
     assert!(dir.path().join(FILE).exists());
+}
+
+/// Whoever finds the file knows the public half of the code's key. He makes an account of his own and seals its key to that half.
+#[test]
+fn the_code_opens_no_account_that_somebody_else_sealed_to_it() {
+    let code = new_code(&mut OsRng).unwrap();
+    let (found, _, _) = file(&code);
+    let (his, text) = account();
+    let keys = keys_of_text(&text).unwrap();
+    for by_code in [found.by_code.clone(), String::new(), "0".repeat(64)] {
+        let signature = sig::sign(&Policy::default(), &keys, SIGN_DOMAIN, &message(&his.key_id, &found.key, found.made, &by_code), &mut OsRng).unwrap();
+        let mut forged = RecoveryFile { account: his.key_id.clone(), signature: STANDARD.encode(signature.to_bytes()), by_code, kept: Vec::new(), ..found.clone() };
+        forged.keep(ACCOUNT.0, ACCOUNT.1, text.expose(), &CopyKey::of(&text).unwrap(), &mut OsRng).unwrap();
+        assert!(forged.is_of(&his.file.public), "all that he can make is right");
+        assert_eq!(forged.open(&code, ACCOUNT).unwrap_err().key, "azworkspace-recovery-foreign");
+    }
 }
