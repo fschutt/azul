@@ -12,7 +12,7 @@ use azlin_dav::{
 };
 use azlin_dav_ui::{Change, Host, NotSaved, Step};
 use azul::widgets::{FormFactor, SidebarState};
-use azul_appkit::args::LanguagePref;
+use azul_appkit::{args::LanguagePref, shared_folder::SharedFolder};
 use azul_pim::write_queue::{CloseHold, WriteQueue};
 use chrono::{NaiveDate, NaiveTime};
 
@@ -20,6 +20,7 @@ use super::{remove, settle, store_date, Entry, ServerEvents};
 use crate::{
     calendars::{Calendar, Colour},
     event::{self, Event},
+    outside, store,
     test_dir::TempDir,
     views::ViewKind,
     CalState,
@@ -42,6 +43,10 @@ fn state(dir: &Path) -> CalState {
     CalState {
         from_server: ServerEvents::new(Some(dir.to_path_buf()), &dir.join("Azlin"), &dir.join("Azlin/calendar")),
         data_dir: dir.join("Azlin/calendar"),
+        data: SharedFolder::new(store::TAG_DATA, &dir.join("Azlin/calendar"), "", store::DATA_RULES),
+        todo: SharedFolder::new(store::TAG_TASKS, &dir.join("tasks"), azul_pim::task::TASKS_DIR, store::TASK_RULES),
+        todo_book: outside::TodoBook::default(),
+        editor_event: None,
         server_text: String::new(),
         server: String::new(),
         events: Vec::new(),
