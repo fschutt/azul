@@ -52,6 +52,12 @@ pub fn waits(site: &Store, meta: &SiteMeta) -> Option<String> {
     Some(format!("it stays a preview, because its app keeps its database in a file on this server, and {host} has no database address: {}", advice(&host, "")))
 }
 
+/// [`waits`] for a version that is on the disk.
+#[must_use]
+pub fn holds_back(site: &Store, version: &std::path::Path) -> Option<String> {
+    waits(site, Site::load(version).ok()?.meta.as_deref()?)
+}
+
 /// The line of `azproxy status` for a site that lives on such a file.
 #[must_use]
 pub fn status_line(site: &Store) -> Option<&'static str> {

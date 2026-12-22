@@ -419,6 +419,9 @@ fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
             // was to get, and has not written it there yet.
             let named = plan.rollout.take().and_then(|rollout| if rollout.percent == 100 { Some(rollout.new) } else { rollout.old });
             let dir = named.and_then(|root| site.version_dir(&root));
+            if let Some(why) = dir.as_ref().and_then(|dir| crate::app_database::holds_back(&site, dir)) {
+                return Err(Failure::new(exit::REFUSED, "record-mode", why));
+            }
             if let Some(name) = dir.as_ref().and_then(|dir| dir.file_name()).and_then(|name| name.to_str()) {
                 site.set_current(name)?;
             }
@@ -437,8 +440,7 @@ fn set_mode(store: &Store, host: &str, mode: Mode) -> Result<String, Refusal> {
 /// Sets the share of the visitors that gets a new version. Only a site in the mode staged takes one.
 fn set_rollout(store: &Store, host: &str, rollout: &Rollout) -> Result<String, Refusal> {
     let site = site_of(store, host)?;
-    let new = site.version_dir(&rollout.new).filter(|_| rollout.percent > 0).and_then(|dir| crate::site::Site::load(&dir).ok());
-    if let Some(why) = new.and_then(|new| new.meta).and_then(|meta| crate::app_database::waits(&site, &meta)) {
+    if let Some(why) = site.version_dir(&rollout.new).filter(|_| rollout.percent > 0).and_then(|dir| crate::app_database::holds_back(&site, &dir)) {
         return Err(Refusal::new(crate::app_database::NEEDS_ONE, why));
     }
     Plan::update(&site, |plan| {
