@@ -10,11 +10,11 @@ case "${1:-}" in --no-test) TEST=0; shift ;; --before) OTHER=$2; shift 2 ;; esac
 ONLY="${1:-}"
 exec 9>"$BASE/backup.lock"
 flock -w 3600 9 || fail backup-busy 50
-say() { # OK FILE BYTES TABLES TESTED WHY: how it ended, for the window. One from before a restore says nothing of the site's own.
+ended() { # OK FILE BYTES TABLES TESTED WHY: how it ended, for the window. One from before a restore says nothing of the site's own.
   [ -z "$OTHER" ] || return 0
   { echo "ok=$1"; echo "at=$(date +%s)"; echo "file=$2"; echo "bytes=$3"; echo "tables=$4"; echo "tested=$5"; echo "why=$6"; } > "$BASE/status/$HOST.part" && mv -f "$BASE/status/$HOST.part" "$BASE/status/$HOST"
 }
-bad() { [ -z "${PART:-}" ] || rm -f "$PART"; say 0 '' 0 0 0 "$1"; return 1; }
+bad() { [ -z "${PART:-}" ] || rm -f "$PART"; ended 0 '' 0 0 0 "$1"; return 1; }
 files() { ls -1 "$DIR" | grep "^$1" | sort -r; }
 one() { # HOST, SOURCE (the database)
   DIR="$BASE/backups/$HOST"; PART=''
@@ -38,7 +38,7 @@ one() { # HOST, SOURCE (the database)
   if [ "$TEST" = 1 ]; then
     FOUND=$(systemd-run --quiet --wait --pipe --collect -p DynamicUser=yes -p PrivateNetwork=yes -p PrivateTmp=yes -p ProtectSystem=strict -p ProtectHome=yes -p NoNewPrivileges=yes -p InaccessiblePaths=-/var/lib/mysql -p InaccessiblePaths=-/run/mysqld -p MemoryMax=2G -p TasksMax=200 -p Nice=15 -p RuntimeMaxSec=7200 "$LIB/test" "$USER" < "$PART" | sed -n 's/^TABLES=//p')
     if [ "$FOUND" != "$TABLES" ]; then
-      mv -f "$PART" "$DIR/untested-$NAME"; say 0 "untested-$NAME" "$(stat -c %s "$DIR/untested-$NAME")" "$TABLES" 0 test; return 1
+      mv -f "$PART" "$DIR/untested-$NAME"; ended 0 "untested-$NAME" "$(stat -c %s "$DIR/untested-$NAME")" "$TABLES" 0 test; return 1
     fi
   fi
   chgrp "$GROUP" "$PART" && chmod 0640 "$PART" && mv -f "$PART" "$DIR/$NAME" || { bad write; return 1; }
@@ -49,7 +49,7 @@ one() { # HOST, SOURCE (the database)
     grep "^$F [0-9]* [0-9a-f]*$" "$DIR/index" 2>/dev/null || echo "$F $(stat -c %s "$DIR/$F") $(sha256sum "$DIR/$F" | cut -c1-64)"
   done > "$DIR/index.part"
   chgrp "$GROUP" "$DIR/index.part" && chmod 0640 "$DIR/index.part" && mv -f "$DIR/index.part" "$DIR/index"
-  say 1 "$NAME" "$(stat -c %s "$DIR/$NAME")" "$TABLES" "$TEST" ''
+  ended 1 "$NAME" "$(stat -c %s "$DIR/$NAME")" "$TABLES" "$TEST" ''
   echo "AZ-BACKUP=$NAME"
 }
 tidy() { # Every file of the newest seven days that have one stays, and after them the newest of each of four more weeks. Days are counted and

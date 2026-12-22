@@ -14,6 +14,17 @@ fn rows(names: &[&str]) -> Rows {
     names.iter().map(|name| (*name).to_string()).collect()
 }
 
+/// Runs `check` for a cut before and after each of `total` calls, four at the same time.
+fn everywhere(total: usize, check: impl Fn(usize, Cut) + Sync) {
+    let all: Vec<(usize, Cut)> = (1..=total).flat_map(|at| [(at, Cut::Before), (at, Cut::After)]).collect();
+    std::thread::scope(|scope| {
+        for start in 0..4 {
+            let (all, check) = (&all, &check);
+            scope.spawn(move || all.iter().skip(start).step_by(4).for_each(|(at, cut)| check(*at, *cut)));
+        }
+    });
+}
+
 /// A bench whose site has a database on `one` with the row `first`, and a backup of it.
 fn with_database() -> (Bench, String) {
     let bench = Bench::new();
@@ -106,7 +117,7 @@ fn a_set_up_that_breaks_off_anywhere_leaves_the_database_of_before_and_its_passw
         bench.set_up(&on("one")).unwrap();
         bench.calls()
     };
-    for (at, cut) in (1..=total).flat_map(|at| [(at, Cut::Before), (at, Cut::After)]) {
+    everywhere(total, |at, cut| {
         let bench = Bench::new();
         for server in ["one", "two"] {
             let root = bench.machine(server).join("root");
@@ -132,7 +143,7 @@ fn a_set_up_that_breaks_off_anywhere_leaves_the_database_of_before_and_its_passw
         bench.write("two", "first");
         assert_eq!(bench.read("one"), rows(&["first"]));
         assert!(bench.night("one"));
-    }
+    });
 }
 
 #[test]
@@ -163,7 +174,7 @@ fn a_restore_that_breaks_off_anywhere_loses_nothing_then_or_later() {
         bench.calls()
     };
     assert!(total >= 10, "{total} calls");
-    for (at, cut) in (1..=total).flat_map(|at| [(at, Cut::Before), (at, Cut::After)]) {
+    everywhere(total, |at, cut| {
         let (bench, backup) = with_database();
         // There is one from before already, which the next restore lets go.
         restore(&bench, &backup).unwrap();
@@ -189,12 +200,12 @@ fn a_restore_that_breaks_off_anywhere_loses_nothing_then_or_later() {
         for row in ["first", "second", "on one after the break", "on two after the break"] {
             assert!(all.contains(row) || here.contains(row), "{at} {cut:?}: {row:?} is nowhere any more");
         }
-    }
+    });
 }
 
 #[test]
 fn an_undoing_that_breaks_off_is_finished_by_the_same_button() {
-    for (at, cut) in (1..=12).flat_map(|at| [(at, Cut::Before), (at, Cut::After)]) {
+    everywhere(12, |at, cut| {
         let (bench, backup) = with_database();
         bench.write("one", "second");
         restore(&bench, &backup).unwrap();
@@ -211,7 +222,7 @@ fn an_undoing_that_breaks_off_is_finished_by_the_same_button() {
         assert_eq!((bench.read("one"), bench.read("two")), (rows(&["first", "second"]), rows(&["first", "second"])), "{at} {cut:?}");
         assert!(bench.night("one"));
         assert_eq!(bench.backups("one").into_values().last().unwrap(), rows(&["first", "second"]), "{at} {cut:?}");
-    }
+    });
 }
 
 /// A server that missed the restore goes on writing to the database from before. It is connected with the set-up, and its rows are saved
@@ -356,7 +367,7 @@ fn a_removal_saves_everything_first_and_can_be_finished_later() {
         bench.owner().remove(&on("one"), Leave::WithLast, &mut |_| {}).unwrap();
         bench.calls()
     };
-    for (at, cut) in (1..=total).flat_map(|at| [(at, Cut::Before), (at, Cut::After)]) {
+    everywhere(total, |at, cut| {
         let (bench, _) = with_database();
         bench.write("two", "the last order");
         bench.cut_at(Some((at, cut)));
@@ -370,7 +381,7 @@ fn a_removal_saves_everything_first_and_can_be_finished_later() {
         }
         assert_eq!((bench.uses("one"), bench.uses("two"), bench.databases("one")), (None, None, Vec::new()), "{at} {cut:?}");
         assert!(bench.backups("one").into_values().any(|rows| rows.contains("the last order")), "{at} {cut:?}");
-    }
+    });
 }
 
 #[test]
