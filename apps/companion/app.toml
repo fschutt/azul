@@ -9,7 +9,7 @@ slug = "companion"   # from code: scripts/site_screens.toml, doc/site_map.toml
 package = "AzCompanion"   # from code: scripts/demo_apps.toml
 dir = "apps/companion"   # from code: scripts/demo_apps.toml
 ships = true
-platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
+platforms = ["android", "ios"]   # from code: scripts/demo_apps.toml
 bundle_id = "io.azlin.companion"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux
 homepage = "https://companion.azlin.io"   # from code: api.json apps.AzCompanion.web
 

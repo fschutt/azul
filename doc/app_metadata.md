@@ -19,7 +19,7 @@ Each value has a comment. `from code:` names the path where the tree held the va
 | `[app]` | `slug` | string | `[a-z0-9]+`, unique; the folder name of the screenshot run and the site page |
 | | `package`, `dir` | string | the package and folder of `scripts/demo_apps.toml` |
 | | `ships` | bool | false for `forge` and for an app that is in no store: hidden, cut from the release, or a QA build |
-| | `platforms` | list | subset of linux, macos, windows, android, ios; at least one desktop and one phone platform |
+| | `platforms` | list | subset of linux, macos, windows, android, ios; at least one |
 | | `bundle_id` | string | `io.azlin.<slug>`; the one string for `CFBundleIdentifier`, `applicationId`, the AppStream id, the Flatpak id, the desktop file name and `AppConfig::with_app_id` |
 | | `homepage` | url | `api.json` `apps.<Package>.web` |
 | `[version]` | `marketing`, `build` | string | name the source: `release` is the release version of `api.json` (major.minor.patch), `ci-run` the run number of the build job |

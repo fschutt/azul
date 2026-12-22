@@ -229,10 +229,9 @@ status = "demo"
 dir = "apps/companion"
 name = "AzReview Companion"   # the label of the website (doc/src/docgen/apps.rs); `check` holds it to the name in app.toml
 description = "the phone remote control of AzReview: pan and zoom the review from your phone"
-# Desktop and phone, like every app that has both (the owner, 2026-12-08: "for consistency we should ship desktop + mobile always"). The
-# desktop build is the same phone-first app in a resizable window (no safe area, the iOS look of the chrome); the macOS simulator window
-# (companion_sim) stays a development tool, never a demo and never built here.
-platforms = ["linux", "macos-arm64", "macos-intel", "windows", "android", "ios"]
+# Phones only (decided 2026-12-22, apps/offered.toml: phone_only): it is the remote of an AzReview that runs on the computer. The macOS
+# simulator window (companion_sim) stays a development tool, never a demo and never built here.
+platforms = ["android", "ios"]
 weight = 1
 mobile_lib = "mobile-iroh"
 # azul.iroh through the link crate (libs/review-link, feature `azul`), not in the app's own sources: the check reads only those,

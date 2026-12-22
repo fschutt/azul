@@ -136,13 +136,12 @@ static IDENTITIES: [AppIdentity; 28] = [
 ];
 
 /// Every app the manager offers (the Azlin apps in production), in the wizard's order.
-pub static APPS: [AppEntry; 14] = [
+pub static APPS: [AppEntry; 13] = [
     app("azwriter", "AzWriter", "description", "azworkspace-app-azwriter", 15, "Office;WordProcessor;", 0),
     app("azsheets", "AzSheets", "table_chart", "azworkspace-app-azsheets", 22, "Office;Spreadsheet;", 0),
     app("azshow", "AzShow", "slideshow", "azworkspace-app-azshow", 14, "Office;Presentation;", 0),
     app("aznotes", "AzNotes", "sticky_note_2", "azworkspace-app-aznotes", 10, "Office;", 0),
     app("azreview", "AzReview", "rate_review", "azworkspace-app-azreview", 12, "Development;", 0),
-    app("azcompanion", "AzCompanion", "touch_app", "azworkspace-app-azcompanion", 12, "Development;", 0),
     app("azbuilder", "AzBuilder", "design_services", "azworkspace-app-azbuilder", 53, "Development;GUIDesigner;", 0),
     app("azmail", "AzMail", "mail", "azworkspace-app-azmail", 16, "Network;Email;", 1),
     app("azcalendar", "AzCalendar", "calendar_month", "azworkspace-app-azcalendar", 9, "Office;Calendar;", 1),
@@ -153,10 +152,12 @@ pub static APPS: [AppEntry; 14] = [
     app("azdrive", "AzDrive", "folder", "azworkspace-app-azdrive", 14, "System;FileManager;", 3),
 ];
 
-/// The apps that were offered once and are not any more: the two that are cut from the release (Code, Passwords), and the ones that
-/// the website does not name. Their code stays and compiles. `scripts/test_demo_apps.py` holds this list and [`APPS`] to the website and the downloads. Nothing installs or updates them, and a copy that is on the
-/// computer stays in the list of installed apps, so that it can be uninstalled there.
-pub static RETIRED_APPS: [AppEntry; 17] = [
+/// The apps that were offered for a computer once and are not any more: the one that is for phones only (Companion), the two that are
+/// cut from the release (Code, Passwords), and the ones that the website does not name. Their code stays and compiles.
+/// `scripts/test_demo_apps.py` holds this list and [`APPS`] to `apps/offered.toml`, the website and the downloads. Nothing installs or
+/// updates them, and a copy that is on the computer stays in the list of installed apps, so that it can be uninstalled there.
+pub static RETIRED_APPS: [AppEntry; 18] = [
+    app("azcompanion", "AzCompanion", "touch_app", "azworkspace-app-azcompanion", 12, "Development;", 0),
     app("azpdf", "AzPdf", "picture_as_pdf", "azworkspace-app-azpdf", 14, "Office;Viewer;", 0),
     app("azreader", "AzReader", "menu_book", "azworkspace-app-azreader", 12, "Office;Viewer;", 0),
     app("azphoto", "AzPhoto", "photo", "azworkspace-app-azphoto", 15, "Graphics;Photography;", 2),
@@ -2216,7 +2217,7 @@ mod model_tests {
         let names: Vec<&str> = APPS.iter().map(|a| a.name).collect();
         for name in [
             "AzDrive", "AzMail", "AzCalendar", "AzContacts", "AzTasks", "AzChat",
-            "AzWriter", "AzNotes", "AzSheets", "AzShow", "AzMeet", "AzCompanion", "AzReview", "AzBuilder",
+            "AzWriter", "AzNotes", "AzSheets", "AzShow", "AzMeet", "AzReview", "AzBuilder",
         ] {
             assert_eq!(names.iter().filter(|n| **n == name).count(), 1, "{name}");
         }
