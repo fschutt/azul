@@ -12,7 +12,7 @@ use azul_storage::{Drive, LocalDrive};
 use crate::{
     archive::Bundle,
     model::Kind,
-    plan::{self, Failed, Places, Plan},
+    plan::{self, Failed, Places, Plan, Shown},
     run::{self, Ended, Outcome, Run, Undone},
     sources::{self, Words},
 };
@@ -106,7 +106,7 @@ pub fn keep_report(places: &Places, app: &str, id: &str, text: &str) {
 pub fn places(data: std::sync::Arc<dyn Drive>, documents: Option<PathBuf>, pictures: Option<PathBuf>) -> Places {
     // the person's own folders: no bookkeeping of ours in them
     let folder = |path: PathBuf| -> std::sync::Arc<dyn Drive> { std::sync::Arc::new(LocalDrive::without_manifest(path)) };
-    Places { data, documents: documents.map(folder), pictures: pictures.map(folder) }
+    Places { data, documents: documents.map(folder), pictures: pictures.map(folder), shown: Shown::default() }
 }
 
 #[cfg(test)]

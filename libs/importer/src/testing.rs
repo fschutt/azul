@@ -38,7 +38,7 @@ impl Bed {
             std::fs::create_dir_all(&path).unwrap();
             Arc::new(LocalDrive::new(path))
         };
-        let places = Places { data: drive("data"), documents: Some(drive("documents")), pictures: Some(drive("pictures")) };
+        let places = Places { data: drive("data"), documents: Some(drive("documents")), pictures: Some(drive("pictures")), shown: crate::plan::Shown::default() };
         Bed { dir, places }
     }
 

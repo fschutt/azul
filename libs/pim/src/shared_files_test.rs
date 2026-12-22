@@ -174,6 +174,33 @@ fn the_version_that_lost_gets_a_file_of_its_own_and_replaces_none() {
     assert_eq!(drive.get("d/other (2).json").unwrap(), b"both");
 }
 
+/// The undo of a first import: the folder is empty afterwards, and that is no disk that is away.
+#[test]
+fn files_this_program_took_away_are_gone_at_once_and_an_empty_folder_is_written_to() {
+    let dir = TempDir::new("shared-removed");
+    let drive = LocalDrive::new(dir.path());
+    let mut known = Known::new();
+    for key in ["d/a.json", "d/b.json"] {
+        drive.put(key, b"imported").unwrap();
+    }
+    assert_eq!(look_at(&drive, &mut known).len(), 2);
+    let keys: Vec<String> = ["d/a.json", "d/b.json", "d/never-seen.json"].map(String::from).to_vec();
+    for key in &keys[..2] {
+        drive.delete(key).unwrap();
+    }
+    assert!(scan(&drive, &["d/"], all, &known.stamps()).is_err(), "a scan alone cannot tell");
+    let changes = known.removed(&keys);
+    assert_eq!(changes.iter().map(|c| (c.key.as_str(), c.now.is_none())).collect::<Vec<_>>(), [("d/a.json", true), ("d/b.json", true)]);
+    assert!(known.keys().next().is_none() && !known.look_again());
+    assert!(scan(&drive, &["d/"], all, &known.stamps()).is_ok_and(|s| s.is_empty()));
+    let (saved, _) = run(&drive, &mut known, vec![put("d/new.json", b"dentist")]);
+    assert!(saved.failed.is_empty(), "{:?}", saved.failed);
+    assert_eq!(drive.get("d/new.json").unwrap(), b"dentist");
+    // one that comes back is a new file
+    drive.put("d/a.json", b"again").unwrap();
+    assert!(look_at(&drive, &mut known).iter().any(|c| c.key == "d/a.json" && c.now.is_some()));
+}
+
 #[test]
 fn a_scan_reads_what_changed_and_takes_a_file_for_gone_at_the_second_look() {
     let dir = TempDir::create();

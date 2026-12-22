@@ -4,7 +4,12 @@
 //!
 //! 1. a [`Host`] in its state (`Host::default()`);
 //! 2. a layout callback for the window that calls [`Host::dom`] (a second window's layout gets the app's own state);
-//! 3. a command that calls [`Host::open`] with a [`Target`]: its kinds, its drives, and what to do when its data changed.
+//! 3. a command of its main window that calls [`Host::open`] with a [`Target`]: its kinds, its drives, what it shows from accounts, and what to
+//!    do when its data changed.
+//!
+//! The app is told of a change from a timer of the window the command was given in ([`watch`]): what it starts then answers to that window, and
+//! only that window redraws. Started from the import window, the answer would change the app's state behind the picture of its main window, and
+//! a letter typed there would go into another document than the one it shows.
 //!
 //! The words are this crate's (`words::EN`, `words::DE`); the app adds them to its resources.
 
@@ -18,6 +23,8 @@ use azul::{
     prelude::*,
     shells::{ShellThemeAccent, ShellThemeScope, UtilityShell},
     str::String as AzString,
+    task::{Timer, TimerId},
+    time::{Duration, SystemTimeDiff},
     widgets::{CheckBox, CheckBoxState, ProgressBar},
     window::WindowDecorations,
 };
@@ -34,12 +41,18 @@ use crate::{
     ids,
     limits::MAX_SHOWN_LINES,
     model::{Kind, Left},
-    plan::Places,
+    plan::{Places, Shown},
     report,
     run::{Ended, Undone},
     sources::Words,
     work::{self, Finished, Look, Ready},
 };
+
+/// The command that opens this window, the same in every app: its name (a key of `words`) and its icon. It stands under File, right after the
+/// app's own import of a file.
+pub const COMMAND: &str = "azimport-title";
+/// The icon of [`COMMAND`].
+pub const COMMAND_ICON: &str = "move_to_inbox";
 
 /// The person's downloads folder, where the platform has one.
 #[must_use]
@@ -59,8 +72,13 @@ pub fn pictures() -> Option<PathBuf> {
     FilePath::get_picture_dir().into_option().map(|p| PathBuf::from(p.as_string().as_str()))
 }
 
-/// What the app does when an import or an undo changed its data: read it again.
-pub type Changed = fn(&mut RefAny, &mut CallbackInfo);
+/// What the app does when an import or an undo changed its data: read it again. `removed` are the files of its data that are gone (keys of
+/// `Places::data`): the app takes them out by these names, because a folder that is empty now looks like a disk that is away. Runs in the window
+/// the command was given in; answers whether that window shows something else now.
+pub type Changed = fn(&mut RefAny, &mut CallbackInfo, removed: &[String]) -> bool;
+
+/// How often the main window asks whether an import or an undo has ended.
+const WATCH_MS: u64 = 200;
 
 /// What an app imports, and where.
 #[derive(Clone)]
@@ -75,7 +93,15 @@ pub struct Target {
     pub downloads: Option<PathBuf>,
     /// Whether the app's window is a phone's: the import is as wide then.
     pub phone: bool,
+    /// What the app shows from accounts at the moment files are read.
+    pub shown: fn(&mut RefAny) -> Shown,
     pub on_changed: Changed,
+}
+
+/// For an app without accounts.
+#[must_use]
+pub fn nothing_shown(_app: &mut RefAny) -> Shown {
+    Shown::default()
 }
 
 /// Where the window is in its course.
@@ -108,6 +134,17 @@ struct Window {
     notice: Option<Text>,
     /// What the last undo left where it is, each with why.
     kept: Vec<Left>,
+    /// Files changed and the app has not heard of it: the ones that were removed.
+    news: Option<Vec<String>>,
+    /// The number of the timer that watches: an older one ends.
+    watch: u64,
+}
+
+impl Window {
+    /// The app has to hear that files changed.
+    fn tell(&mut self, removed: &[String]) {
+        self.news.get_or_insert_with(Vec::new).extend_from_slice(removed);
+    }
 }
 
 /// The import window as an app holds it. A clone is the same window.
@@ -136,7 +173,7 @@ impl PartialEq for Host {
 }
 
 impl Host {
-    /// Opens the window for `target`; `layout` is the app's layout callback for it, `app` its state. One window at a time.
+    /// Opens the window for `target`; `layout` is the app's layout callback for it, `app` its state, `info` the main window's. One window at a time.
     pub fn open(&self, info: &mut CallbackInfo, app: &RefAny, target: Target, layout: LayoutCallbackType) {
         let mut window = self.window.clone();
         {
@@ -147,10 +184,14 @@ impl Host {
             // an import that was left running by a closed window goes on: its result is shown again
             let running = matches!(w.stage, Stage::Busy { .. });
             if !running {
-                *w = Window { target: Some(target.clone()), app: Some(app.clone()), ..Window::default() };
+                // what the app has not heard yet stays
+                let (news, watch) = (w.news.take(), w.watch);
+                *w = Window { target: Some(target.clone()), app: Some(app.clone()), news, watch, ..Window::default() };
             }
             w.open = true;
+            w.watch += 1;
         }
+        watch(&window, info);
         let mut options = WindowCreateOptions::create(layout);
         let size = if target.phone { (390.0, 760.0) } else { (600.0, 640.0) };
         options.window_state.window_id = ids::id(ids::WINDOW);
@@ -447,12 +488,50 @@ extern "C" fn on_looked(mut data: RefAny, mut msg: RefAny, _info: CallbackInfo) 
     })
 }
 
+/// A timer of the main window, for as long as the import window is open or works.
+struct Watch {
+    window: RefAny,
+    number: u64,
+}
+
+fn watch(window: &RefAny, info: &mut CallbackInfo) {
+    let Some(number) = window.clone().downcast_ref::<Window>().map(|w| w.watch) else { return };
+    let timer = Timer::create(RefAny::new(Watch { window: window.clone(), number }), on_watch, info.get_system_time_fn())
+        .with_interval(Duration::System(SystemTimeDiff::from_millis(WATCH_MS)));
+    info.add_timer(TimerId::unique(), timer);
+}
+
+extern "C" fn on_watch(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallbackReturn {
+    let Some((mut window, number)) = data.downcast_ref::<Watch>().map(|w| (w.window.clone(), w.number)) else { return TimerCallbackReturn::terminate_unchanged() };
+    let (news, target, app, goes_on) = {
+        let Some(mut w) = window.downcast_mut::<Window>() else { return TimerCallbackReturn::continue_unchanged() };
+        if w.watch != number {
+            return TimerCallbackReturn::terminate_unchanged();
+        }
+        (w.news.take(), w.target.clone(), w.app.clone(), w.open || matches!(w.stage, Stage::Busy { .. }))
+    };
+    // the window's state is let go before the app is asked: its answer may look at the host
+    let shown = match (news, target, app) {
+        (Some(removed), Some(target), Some(mut app)) => (target.on_changed)(&mut app, &mut info.callback_info, &removed),
+        _ => false,
+    };
+    match (goes_on, shown) {
+        (true, true) => TimerCallbackReturn::continue_and_refresh_dom(),
+        (true, false) => TimerCallbackReturn::continue_unchanged(),
+        (false, true) => TimerCallbackReturn::terminate_and_refresh_dom(),
+        (false, false) => TimerCallbackReturn::terminate_unchanged(),
+    }
+}
+
 /// Reads the picked files on a thread.
 fn read(data: &mut RefAny, info: &mut CallbackInfo, files: Vec<PathBuf>) {
     let me = data.clone();
     if files.is_empty() {
         return;
     }
+    // asked before the window's own state is taken
+    let asked = data.downcast_ref::<Window>().and_then(|w| Some((w.target.as_ref()?.shown, w.app.clone()?)));
+    let shown = asked.map(|(shown, mut app)| shown(&mut app)).unwrap_or_default();
     let words = Words { archive: t("azimport-word-archive"), comments: t("azimport-word-comments"), start: t("azimport-word-start"), created: t("azimport-word-created"), modified: t("azimport-word-modified") };
     let started = {
         let Some(mut w) = data.downcast_mut::<Window>() else { return };
@@ -463,6 +542,8 @@ fn read(data: &mut RefAny, info: &mut CallbackInfo, files: Vec<PathBuf>) {
         let name = files[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         w.picked = azul_storage::names::escaped(&name);
         w.notice = None;
+        // a dialog answered while the question of an undo stands: the question is over
+        w.asking = None;
         w.kept.clear();
         w.copies = false;
         w.stage = Stage::Busy { stop: true };
@@ -470,7 +551,7 @@ fn read(data: &mut RefAny, info: &mut CallbackInfo, files: Vec<PathBuf>) {
     };
     let (target, board, name) = started;
     let spec = Spec { verb: "azimport-reading", subject: &name, budget: None };
-    job_ui::spawn(info, &me, &board, spec, move |token| work::read(&files, target.kinds, &target.places, &words, token), on_read, None);
+    job_ui::spawn(info, &me, &board, spec, move |token| work::read(&files, target.kinds, &Places { shown, ..target.places }, &words, token), on_read, None);
 }
 
 extern "C" fn on_read(mut data: RefAny, mut msg: RefAny, _info: CallbackInfo) -> Update {
@@ -566,22 +647,16 @@ extern "C" fn on_import(mut data: RefAny, mut info: CallbackInfo) -> Update {
     Update::RefreshDom
 }
 
-/// Tells the app that its data changed.
-fn tell(target: Option<Target>, app: Option<RefAny>, info: &mut CallbackInfo) {
-    if let (Some(target), Some(mut app)) = (target, app) {
-        (target.on_changed)(&mut app, info);
-    }
-}
-
 extern "C" fn on_imported(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let me = data.clone();
-    let (target, app, board, kept) = {
+    let (target, board, kept) = {
         let Some(mut w) = data.downcast_mut::<Window>() else { return Update::DoNothing };
         let Some((_, outcome)) = job_ui::finished::<Finished>(&mut msg, &w.board) else { return Update::DoNothing };
         w.stopper = Board::default();
         let mut kept = None;
         match outcome {
             JobOutcome::Done(done) => {
+                w.tell(&done.outcome.removed);
                 let count = done.outcome.total();
                 let key = if done.outcome.run.ended == Ended::Stopped { "azimport-stopped" } else { "azimport-done" };
                 w.notice = Some(Phrase::new(key).arg("count", count).into());
@@ -590,18 +665,21 @@ extern "C" fn on_imported(mut data: RefAny, mut msg: RefAny, mut info: CallbackI
                 w.stage = Stage::Done(Box::new(done));
             }
             JobOutcome::Failed(said) => {
+                w.tell(&[]);
                 w.notice = Some(said);
                 w.stage = Stage::Choose;
             }
-            JobOutcome::Stopped(_) => w.stage = Stage::Choose,
+            JobOutcome::Stopped(_) => {
+                w.tell(&[]);
+                w.stage = Stage::Choose;
+            }
         }
-        (w.target.clone(), w.app.clone(), w.board.clone(), kept)
+        (w.target.clone(), w.board.clone(), kept)
     };
-    if let (Some(target), Some((id, text))) = (target.clone(), kept) {
+    if let (Some(target), Some((id, text))) = (target, kept) {
         let spec = Spec { verb: "azimport-save-report", subject: "", budget: None };
         job_ui::spawn_as(&mut info, &me, &board, spec, How::Quiet, move |_| { work::keep_report(&target.places, target.app, &id, &text); Ok(()) }, on_kept, None);
     }
-    tell(target, app, &mut info);
     Update::RefreshDomAllWindows
 }
 
@@ -661,10 +739,11 @@ extern "C" fn on_undo_yes(mut data: RefAny, mut info: CallbackInfo) -> Update {
 }
 
 extern "C" fn on_undone(mut data: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
-    let (target, app) = {
+    {
         let Some(mut w) = data.downcast_mut::<Window>() else { return Update::DoNothing };
         let Some((_, outcome)) = job_ui::finished::<Undone>(&mut msg, &w.board) else { return Update::DoNothing };
         w.stage = Stage::Choose;
+        w.tell(if let JobOutcome::Done(undone) = &outcome { &undone.files } else { &[] });
         w.notice = match outcome {
             JobOutcome::Done(undone) => {
                 println!("AZIMPORT_UNDONE {} {}", undone.removed, undone.kept.len());
@@ -675,10 +754,8 @@ extern "C" fn on_undone(mut data: RefAny, mut msg: RefAny, mut info: CallbackInf
             JobOutcome::Failed(said) => Some(said),
             JobOutcome::Stopped(_) => None,
         };
-        (w.target.clone(), w.app.clone())
-    };
+    }
     look_around(&mut data, &mut info);
-    tell(target, app, &mut info);
     Update::RefreshDomAllWindows
 }
 

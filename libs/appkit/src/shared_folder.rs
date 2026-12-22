@@ -128,6 +128,13 @@ impl SharedFolder {
         self.known.saw(key, bytes);
     }
 
+    /// An import or its undo changed files past the queue; `removed` are the ones it deleted. They are gone at once ([`Known::removed`]), the
+    /// others are looked for with the next [`SharedFolder::tick`].
+    pub fn changed_here(&mut self, removed: &[String]) -> Vec<Change> {
+        self.lookout.want();
+        self.known.removed(removed)
+    }
+
     fn spawn(&self, info: &mut CallbackInfo, app: &RefAny, job: Job, on_done: WriteBackCallbackType) {
         info.add_thread(
             ThreadId::unique(),

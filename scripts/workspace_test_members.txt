@@ -96,7 +96,7 @@ tested: azlin-spell           # app_tests (dictionaries, affixes, German compoun
 tested: azlin-agent-kit       # app_tests (who calls, the hint once per session, the MCP loop, the skill verb)
 tested: azlin-azrun           # app_tests (its lib and its program; no libazul)
 tested: azlin-credits         # app_tests (amounts and limits of the ledger, the wire of the token server)
-tested: azlin-importer        # app_tests (export files of other services: reading, preview, import, undo, report; no job compiles the feature ui yet)
+tested: azlin-importer        # app_tests (export files of other services: reading, preview, import, undo, report; the feature ui compiles with the six apps that open its window)
 tested: azlin-keyfind         # app_tests
 tested: azlin-mesh-requests   # app_tests (the folder of the requests to join)
 tested: azlin-readcode        # app_tests (the alphabet and the generator of the codes)

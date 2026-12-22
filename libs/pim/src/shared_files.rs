@@ -869,24 +869,38 @@ impl Known {
             if !self.missing.contains(key) {
                 continue;
             }
-            let Some(bytes) = self.bytes(key).map(<[u8]>::to_vec) else {
-                continue;
-            };
-            self.replace(key, None);
-            if self.copies.remove(key).is_some() {
-                continue;
-            }
-            self.former.insert(key.clone(), bytes.clone());
-            out.push(Change {
-                key: key.clone(),
-                base: Some(bytes),
-                now: None,
-                old: false,
-                copy_of: None,
-            });
+            out.extend(self.forget(key));
         }
         self.missing = missing.into_iter().filter(|key| self.seen.contains_key(key)).collect();
         out
+    }
+
+    /// The file `key` is gone for good; what that means for the app (nothing for a sync tool's copy).
+    fn forget(&mut self, key: &str) -> Option<Change> {
+        let bytes = self.bytes(key)?.to_vec();
+        self.replace(key, None);
+        if self.copies.remove(key).is_some() {
+            return None;
+        }
+        self.former.insert(key.to_string(), bytes.clone());
+        Some(Change {
+            key: key.to_string(),
+            base: Some(bytes),
+            now: None,
+            old: false,
+            copy_of: None,
+        })
+    }
+
+    /// This program deleted the files `keys` itself, past the queue (the undo of an import): they are gone at once. A scan could not say
+    /// so when the folder is empty now: it takes that for a disk that is not there, and every save after it is refused.
+    pub fn removed(&mut self, keys: &[String]) -> Vec<Change> {
+        keys.iter()
+            .filter_map(|key| {
+                self.missing.remove(key);
+                self.forget(key)
+            })
+            .collect()
     }
 
     /// A file was not there at the last look: another scan says whether it is gone.

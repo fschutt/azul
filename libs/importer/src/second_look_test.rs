@@ -353,3 +353,79 @@ fn a_label_with_a_comma_is_one_label() {
     let (_, plan) = bed.plan(&[zip], &[Kind::Notes]);
     assert_eq!((plan.count(Kind::Notes).same, plan.left), (1, vec![]));
 }
+
+// ---- found by the review of the command in the apps (go-live/landing/drain-apps-2.md) ----
+
+const CALENDAR: &str = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-CALNAME:Work\r\nBEGIN:VEVENT\r\nUID:series@service\r\nDTSTART:20261224T170000\r\nDTEND:20261224T180000\r\nRRULE:FREQ=WEEKLY\r\nSUMMARY:Course\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:series@service\r\nRECURRENCE-ID:20261231T170000\r\nDTSTART:20261230T170000\r\nDTEND:20261230T180000\r\nSUMMARY:Course, a day earlier\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:other-id\r\nDTSTART:20261225T090000\r\nDTEND:20261225T100000\r\nSUMMARY:Breakfast\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:new\r\nDTSTART:20261226T090000\r\nDTEND:20261226T100000\r\nSUMMARY:Walk\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+#[test]
+fn what_an_account_shows_already_is_not_imported_beside_it() {
+    let mut bed = Bed::new("account-events");
+    let path = bed.path("c.ics");
+    std::fs::write(&path, CALENDAR).unwrap();
+    let (_, plan) = bed.plan(std::slice::from_ref(&path), &[Kind::Events]);
+    assert_eq!(plan.count(Kind::Events).new, 4, "without an account");
+    let (_, found) = bed.read(std::slice::from_ref(&path), &[Kind::Events]);
+    let shown = |uid: &str| found.events.iter().find(|e| e.event.uid == uid).unwrap().event.to_event("0b0d0d5e-0000-4000-8000-000000000001", "").unwrap();
+    // the account has the series under its UID, and the breakfast under another one
+    let breakfast = azcal_core::event::Event { uid: "its-own".into(), ..shown("other-id") };
+    bed.places.shown.events = Arc::new(vec![shown("series@service"), breakfast]);
+    let (mut bundle, plan) = bed.plan(&[path], &[Kind::Events]);
+    let count = plan.count(Kind::Events);
+    assert_eq!((count.new, count.same, count.likely, count.changed), (1, 2, 1, 0), "{:?}", plan.items.iter().map(|i| (&i.title, &i.state)).collect::<Vec<_>>());
+    let out = apply(&plan, &mut bundle, &bed.places, "test", false, &Token::free()).unwrap();
+    assert_eq!(out.total(), 1);
+    assert_eq!(bed.files("data").iter().filter(|f| f.starts_with("events/")).count(), 1);
+}
+
+#[test]
+fn a_person_of_an_account_is_not_imported_beside_it() {
+    let mut bed = Bed::new("account-contacts");
+    let card = |uid: &str, name: &str, mail: &str| format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:{uid}\r\nFN:{name}\r\nN:{};{};;;\r\nEMAIL:{mail}\r\nEND:VCARD\r\n", name.split(' ').next_back().unwrap(), name.split(' ').next().unwrap());
+    let path = bed.path("all.vcf");
+    std::fs::write(&path, [card("one", "Anna Berg", "anna@example.org"), card("two", "Ben Tal", "ben@new.example.org"), card("three", "Cleo See", "cleo@example.org")].concat()).unwrap();
+    let there = [card("one", "Anna Berg", "anna@example.org"), card("two", "Benjamin Tal", "ben@old.example.org")].concat();
+    bed.places.shown.contacts = Arc::new(azcontacts_core::contact::parse_vcf(&there).0);
+    assert_eq!(bed.places.shown.contacts.len(), 2);
+    let (mut bundle, plan) = bed.plan(&[path], &[Kind::Contacts]);
+    let count = plan.count(Kind::Contacts);
+    assert_eq!((count.new, count.same, count.likely, count.changed), (1, 1, 1, 0));
+    // as a copy the second one gets a file of its own id: the one of the account is the account's
+    let out = apply(&plan, &mut bundle, &bed.places, "test", true, &Token::free()).unwrap();
+    assert_eq!(out.total(), 2);
+    assert!(!bed.files("data").iter().any(|f| f == "contacts/two.vcf"), "{:?}", bed.files("data"));
+}
+
+#[test]
+fn an_undo_says_which_files_of_the_app_are_gone() {
+    let bed = Bed::new("undone-files");
+    let zip = bed.zip("t.zip", &borrowed(&takeout()));
+    let out = go(&bed, &zip, &[Kind::Tasks, Kind::Events], false);
+    let before = bed.files("data");
+    let mut undone = undo(&bed.places, "test", &out.run.id, &Token::free()).unwrap();
+    undone.files.sort();
+    assert_eq!((undone.files, bed.files("data")), (before, Vec::<String>::new()));
+}
+
+/// AzDrive imports pictures, the person deletes them, AzPhoto imports them again: the undo of the first import leaves the second one's.
+#[test]
+fn an_undo_leaves_the_pictures_another_app_imported_since() {
+    let bed = Bed::new("two-apps");
+    let zip = bed.zip("t.zip", &borrowed(&takeout()));
+    let import = |app: &str| {
+        let (mut bundle, plan) = bed.plan(std::slice::from_ref(&zip), &[Kind::Pictures]);
+        apply(&plan, &mut bundle, &bed.places, app, false, &Token::free()).unwrap()
+    };
+    let first = import("drive");
+    let pictures = bed.files("pictures");
+    assert!(!pictures.is_empty());
+    for key in &pictures {
+        bed.places.pictures.as_ref().unwrap().delete(key).unwrap();
+    }
+    let second = import("photo");
+    assert_eq!(bed.files("pictures"), pictures);
+    let undone = undo(&bed.places, "drive", &first.run.id, &Token::free()).unwrap();
+    assert_eq!((undone.removed, bed.files("pictures")), (0, pictures));
+    assert!(undone.kept.iter().all(|l| l.why == Why::LaterImport));
+    assert!(undo(&bed.places, "photo", &second.run.id, &Token::free()).unwrap().removed > 0);
+}
