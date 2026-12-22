@@ -321,17 +321,12 @@ pub const fn resolve_window_mode_with(
     }
 }
 
-/// What the culling of the live animations depends on (`LayoutWindow::update_animation_culling`): the
-/// boxes, the groups and the clips of the window's own list, and the values that move them. Only
+/// What the culling of the live animations depends on (`LayoutWindow::update_animation_culling`). Only
 /// equality means something.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CullingStamp {
     tracks: u64,
-    /// The layout passes and the builds of the list.
-    layout: (u64, u64),
-    list: usize,
-    /// The DOM or its list was written where it lies (a box moved, a run spliced in).
-    written: (u64, u64),
+    list: (u64, u64, usize),
     style: u64,
     values: u64,
     scroll: u64,
@@ -1993,7 +1988,7 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         last_anim_tick: _,
         // One id per culled live track, a subset of `live_tracks`; a bool.
         culled_tracks: _,
-        // A dozen numbers.
+        // Seven numbers.
         culling_stamp: _,
         content_changed_doms: _,
         // The views' live tracks, bounded like `live_tracks`; a bool.
@@ -3436,6 +3431,22 @@ pub struct DomGenerations {
     /// ([`Self::written_since_pass`]): the fingerprints the pass left on the layout tree's
     /// nodes describe the arena as it is.
     laid_out_at: BTreeMap<DomId, u64>,
+    /// Per DOM: the generation at which its ARENA was last written, or laid out. An edited text
+    /// moves the generation and not this one ([`Self::bump_for_text`]): it lives in the content
+    /// overlay and is shaped into the layout tree, and the nodes of the DOM are as they were.
+    arena_written_at: BTreeMap<DomId, u64>,
+    /// Per DOM: the nodes that may be bound to a colour key ([`state_color_nodes`]), and what they
+    /// were found for.
+    state_color_nodes: BTreeMap<DomId, (StyleTablesStamp, Arc<Vec<NodeId>>)>,
+}
+
+/// The arena and the style tables of a DOM, by where they are and how often they were written: as long
+/// as it is the same, what was read from them stands. Only equality means something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StyleTablesStamp {
+    nodes: (usize, usize),
+    cascade: u64,
+    arena_written_at: u64,
 }
 
 impl DomGenerations {
@@ -3447,8 +3458,49 @@ impl DomGenerations {
 
     /// `dom_id` is another DOM than it was.
     fn bump(&mut self, dom_id: DomId) {
+        self.bump_for_text(dom_id);
+        self.arena_written_at.insert(dom_id, self.clock);
+    }
+
+    /// [`Self::bump`] by a text that was edited: shaped into the layout tree in place, with no node of
+    /// the DOM written.
+    fn bump_for_text(&mut self, dom_id: DomId) {
         self.clock = self.clock.wrapping_add(1).max(1);
         self.of.insert(dom_id, self.clock);
+    }
+
+    /// Whether a node of `dom_id` was written since its last layout pass: [`Self::written_since_pass`],
+    /// edited texts not counted.
+    fn arena_written_since_pass(&self, dom_id: DomId) -> bool {
+        match (self.arena_written_at.get(&dom_id), self.laid_out_at.get(&dom_id)) {
+            (Some(written), Some(at_pass)) => written != at_pass,
+            _ => true,
+        }
+    }
+
+    /// The nodes of `styled_dom` that may be bound to a colour key ([`state_color_nodes`]), looked for
+    /// again only where the DOM or its style was written since.
+    fn state_color_nodes(
+        &mut self,
+        dom_id: DomId,
+        styled_dom: &StyledDom,
+        work: &WindowWork,
+    ) -> Arc<Vec<NodeId>> {
+        let nodes = styled_dom.node_data.as_ref();
+        let stamp = StyleTablesStamp {
+            nodes: (nodes.as_ptr() as usize, nodes.len()),
+            cascade: styled_dom.get_css_property_cache().cascade_epoch,
+            arena_written_at: self.arena_written_at.get(&dom_id).copied().unwrap_or(0),
+        };
+        if let Some((found_for, found)) = self.state_color_nodes.get(&dom_id) {
+            if *found_for == stamp {
+                return Arc::clone(found);
+            }
+        }
+        work.note_state_color_scan();
+        let found = Arc::new(state_color_nodes(styled_dom));
+        self.state_color_nodes.insert(dom_id, (stamp, Arc::clone(&found)));
+        found
     }
 
     /// [`Self::bump`] by a layout pass that installed `dom_id`'s result: the generation it
@@ -3482,6 +3534,10 @@ impl DomGenerations {
         self.state_colors
             .retain(|dom_id, _| live.contains_key(dom_id));
         self.laid_out_at
+            .retain(|dom_id, _| live.contains_key(dom_id));
+        self.arena_written_at
+            .retain(|dom_id, _| live.contains_key(dom_id));
+        self.state_color_nodes
             .retain(|dom_id, _| live.contains_key(dom_id));
     }
 
@@ -3554,24 +3610,21 @@ fn solid_background_of(
 }
 
 /// Audit A4-23, the eager binding: the nodes of `styled_dom` whose own style gives them a
-/// background under `:hover`, `:active` or `:focus`, each with the colour its background
-/// is NOW (see-through when it has none). These are the nodes a build binds to a colour key
-/// ([`LayoutWindow::bind_state_colors`]).
+/// background under `:hover`, `:active` or `:focus`. Of these, a build binds the ones whose
+/// background is one colour now to a colour key ([`state_colored_nodes`],
+/// [`LayoutWindow::bind_state_colors`]).
 ///
 /// A node is in when (a) a rule of a stylesheet or a declaration of its own sets
 /// `background` / `background-color` under one of the three states, (b) every background it
 /// declares under ANY state is one colour or nothing (a gradient or an image under a state
-/// cannot be the value of a colour key: such a node keeps the patch), and (c) its background
-/// is one colour or nothing now ([`solid_background_of`]). Left out: the root and a `body`
-/// (the canvas paints their background).
+/// cannot be the value of a colour key: such a node keeps the patch). Left out: the root and a
+/// `body` (the canvas paints their background).
 ///
 /// Only nodes with a hit-test tag are asked: a node gets one for any declaration under
 /// `:hover` / `:active` / `:focus` (`CssPropertyCache::generate_tag_ids`), and one without
 /// a tag is never entered or pressed. So a map's 12,470 nodes cost a step for each of the
 /// nodes that take the pointer, and a walk of a node's own rules for those.
-fn state_colored_nodes(
-    styled_dom: &StyledDom,
-) -> Vec<(NodeId, azul_css::props::basic::color::ColorU)> {
+fn state_color_nodes(styled_dom: &StyledDom) -> Vec<NodeId> {
     use azul_css::{
         dynamic_selector::{DynamicSelector, PseudoStateType},
         props::{
@@ -3651,14 +3704,23 @@ fn state_colored_nodes(
                 solid &= one_colour(property);
             }
         }
-        if !raised || !solid {
-            continue;
-        }
-        if let Some(color) = solid_background_of(styled_dom, node) {
-            colored.push((node, color));
+        if raised && solid {
+            colored.push(node);
         }
     }
     colored
+}
+
+/// The `nodes` ([`state_color_nodes`]) whose background is one colour now, each with it: see-through
+/// when it has none ([`solid_background_of`]).
+fn state_colored_nodes(
+    styled_dom: &StyledDom,
+    nodes: &[NodeId],
+) -> Vec<(NodeId, azul_css::props::basic::color::ColorU)> {
+    nodes
+        .iter()
+        .filter_map(|node| Some((*node, solid_background_of(styled_dom, *node)?)))
+        .collect()
 }
 
 /// How much work the passes of ONE window did, counted so that a test can say a frame looked at
@@ -3684,6 +3746,7 @@ pub struct WindowWork {
     kept_dom_rebuilds: AtomicUsize,
     tree_rebuilds_that_kept_rows: AtomicUsize,
     culling_walks: AtomicUsize,
+    state_color_scans: AtomicUsize,
 }
 
 impl WindowWork {
@@ -3702,6 +3765,7 @@ impl WindowWork {
             &self.kept_dom_rebuilds,
             &self.tree_rebuilds_that_kept_rows,
             &self.culling_walks,
+            &self.state_color_scans,
         ] {
             counter.store(0, Ordering::Relaxed);
         }
@@ -3717,6 +3781,18 @@ impl WindowWork {
 
     fn note_culling_walk(&self) {
         self.culling_walks.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// How often the rules of a whole DOM were read for the nodes a state gives a colour
+    /// (`state_color_nodes`): what a test reads to say that a list built again over the same style
+    /// reads none.
+    #[must_use]
+    pub fn state_color_scans(&self) -> usize {
+        self.state_color_scans.load(Ordering::Relaxed)
+    }
+
+    fn note_state_color_scan(&self) {
+        self.state_color_scans.fetch_add(1, Ordering::Relaxed);
     }
 
     /// How many state colours `LayoutWindow::patch_restyled_decorations` showed by writing the
@@ -11186,7 +11262,8 @@ impl LayoutWindow {
         // The colour keys the list of this pass binds (audit A4-23). None where the build
         // binds no value at all (`skip_gpu_sync`: it gets an empty cache).
         let state_colored = if self.switches.state_colors_from_the_build() && !self.skip_gpu_sync {
-            state_colored_nodes(&styled_dom)
+            let nodes = self.dom_generations.state_color_nodes(dom_id, &styled_dom, &self.work);
+            state_colored_nodes(&styled_dom, &nodes)
         } else {
             Vec::new()
         };
@@ -12401,6 +12478,27 @@ impl LayoutWindow {
     #[must_use]
     pub fn dom_written_since_its_pass(&self, dom_id: DomId) -> bool {
         self.dom_generations.written_since_pass(dom_id)
+    }
+
+    /// Tell the next layout pass of the window's own DOM that every node is the one its last pass read
+    /// (`LayoutCache::dom_diff_clean`), where that is so: a text was edited, which no node holds, and
+    /// nothing wrote a node. The pass then compares the 3,000 nodes of a page by the fingerprints it
+    /// kept instead of computing each again for a letter typed into one of them.
+    ///
+    /// Only while the overlay shapes the layout: a pass with nothing in it to lay out is skipped on
+    /// the same word, and one that was asked for has a reason this cannot see.
+    pub fn keep_the_fingerprints_of_an_unwritten_dom(&mut self) {
+        let dom_id = DomId::ROOT_ID;
+        if self.layout_cache.dom_diff_clean.is_some()
+            || !self.content_overlay.shapes_layout()
+            || self.dom_generations.arena_written_since_pass(dom_id)
+        {
+            return;
+        }
+        if let Some(result) = self.layout_results.get(&dom_id) {
+            let count = result.styled_dom.node_data.as_ref().len();
+            self.layout_cache.dom_diff_clean = Some(vec![true; count]);
+        }
     }
 
     /// Shared per-frame content preparation for CPU-presented frames.
@@ -22821,9 +22919,12 @@ impl LayoutWindow {
                 .live_tracks
                 .keys()
                 .fold(self.live_tracks.len() as u64, |acc, node| mix(acc, node.index() as u64)),
-            layout: (self.layout_cache.layout_seq, self.layout_cache.build_seq),
-            list: result.map_or(0, |result| Arc::as_ptr(&result.display_list) as usize),
-            written: self.dom_generations.list_stamp(DomId::ROOT_ID),
+            // The boxes, the groups and the clips: a layout or a list built or patched since.
+            list: (
+                self.layout_cache.layout_seq,
+                self.layout_cache.build_seq,
+                result.map_or(0, |result| Arc::as_ptr(&result.display_list) as usize),
+            ),
             style: result
                 .map_or(0, |result| result.styled_dom.get_css_property_cache().cascade_epoch),
             values: self.gpu_state_manager.value_generation(),
@@ -32286,7 +32387,7 @@ impl LayoutWindow {
         }
 
         // The layout tree was written in place: the DOM is another one (`DomGenerations`).
-        self.note_dom_changed(dom_id);
+        self.dom_generations.bump_for_text(dom_id);
 
         // The display list is the caller's to build ([`Self::build_owed_lists`], after the boxes this edit can have
         // changed are owed): without it the old display list (with the old text glyphs) is sent to WebRender and the
@@ -33394,7 +33495,8 @@ impl LayoutWindow {
         // The colour keys this list binds (audit A4-23).
         let state_colored = match self.layout_results.get(&dom_id) {
             Some(result) if self.switches.state_colors_from_the_build() && !self.skip_gpu_sync => {
-                state_colored_nodes(&result.styled_dom)
+                let nodes = self.dom_generations.state_color_nodes(dom_id, &result.styled_dom, &self.work);
+                state_colored_nodes(&result.styled_dom, &nodes)
             }
             _ => Vec::new(),
         };
