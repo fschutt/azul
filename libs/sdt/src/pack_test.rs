@@ -800,7 +800,7 @@ impl ForBrowser for Runtime {
     fn add(&self, meta: &SiteMeta, files: &[crate::pack_walk::Walked], _: &Limits) -> Result<Added> {
         assert!(meta.web.php_in_browser() && files.iter().any(|file| file.path == "/index.php"));
         let bytes = b"php".repeat(400);
-        Ok(Added { files: vec![Extra { path: self.0.to_string(), br: Some(brotli_bytes(&bytes)?), bytes }], warnings: vec!["a word".to_string()] })
+        Ok(Added { files: vec![Extra { path: self.0.to_string(), br: Some(brotli_bytes(&bytes)?), bytes }], warnings: vec!["a word".to_string()], prepend: Some("/app/_azl/prepend.php".to_string()) })
     }
 }
 
@@ -826,6 +826,8 @@ fn a_site_whose_php_runs_in_the_browser_gets_the_files_for_it_and_the_page_scrip
     assert_eq!((made.files, made.variants), (without.files + 1, without.variants + 1));
     assert!(made.warnings.contains(&"a word".to_string()));
     assert_eq!(entry_text(&out, &made, "files/_azl/rt/1/php.wasm").unwrap().len(), 1200);
+    let (_, opened) = open(&out, &made);
+    assert_eq!(opened.meta.run.as_ref().unwrap().command, ["php", "-d", "auto_prepend_file=/app/_azl/prepend.php", "-S", "127.0.0.1:${PORT}", "-t", "/app"]);
     let page = entry_text(&out, &made, "files/about.html").unwrap();
     assert!(page.contains("azl-check.") && page.ends_with(&format!("{START_TAG}</head>")), "{page}");
     fails(ask(Some(&Runtime("/elsewhere/php.wasm"))), "sdt-pack-own-path", "/elsewhere/php.wasm is not below /_azl/");
