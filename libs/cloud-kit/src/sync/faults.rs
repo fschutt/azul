@@ -48,6 +48,9 @@ pub const POINTS: &[&str] = &[
     "mid-download",
     "download-start",
     "before-rename",
+    // The files of a group that came down have their names; their folders are not synced yet and nothing
+    // calls the files here.
+    "group-renamed",
     "after-rename",
     "before-trash",
     "conflict-start",

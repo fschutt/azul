@@ -3076,8 +3076,11 @@ fn apply_local<R: SyncRemote + ?Sized>(
             }
         }
     }
+    let writer = Writer { tree: &tree, drive: &drive, root, scan, policy: &policy, hooks };
     let (small, big): (Vec<Download>, Vec<Download>) =
         downloads.into_iter().partition(|d| d.size <= BIG_BLOB);
+    let (tiny, small): (Vec<Download>, Vec<Download>) =
+        small.into_iter().partition(|d| d.size <= GROUPED_BLOB);
     // A download starts before its first byte is asked for: what a pause there lets happen
     // (the connection cut, the sign-in revoked) is what the fetch meets.
     let fetch = |d: &Download| {
@@ -3089,13 +3092,16 @@ fn apply_local<R: SyncRemote + ?Sized>(
         });
         remote_side.fetch(&d.key, &d.hash, d.size)
     };
-    if !small.is_empty() {
-        // The blobs come in on threads of their own, at most `parallel` waiting to be
-        // written; the files are written here, one at a time, as they arrive.
+    // The blobs come in on threads of their own while the files are written here, as they arrive: the
+    // tiny ones as many together as have come by then, at most a group of them waiting.
+    for (small, group) in [(&tiny, GROUPED_FILES), (&small, 1)] {
+        if small.is_empty() {
+            continue;
+        }
         let next = AtomicUsize::new(0);
-        let (small, next, fetch) = (&small, &next, &fetch);
+        let (next, fetch) = (&next, &fetch);
         std::thread::scope(|scope| {
-            let (sender, fetched) = mpsc::sync_channel(opts.parallel.max(1));
+            let (sender, fetched) = mpsc::sync_channel(opts.parallel.max(group));
             for _ in 0..opts.parallel.max(1).min(small.len()) {
                 let sender = sender.clone();
                 scope.spawn(move || loop {
@@ -3108,17 +3114,16 @@ fn apply_local<R: SyncRemote + ?Sized>(
                         break;
                     };
                     let blob = fetch(d);
-                    if sender.send((i, blob)).is_err() {
+                    if sender.send((d, blob.map(Blob::Bytes))).is_err() {
                         break;
                     }
                 });
             }
             drop(sender);
-            for (i, blob) in fetched {
-                let blob = blob.map(Blob::Bytes);
-                write_download(
-                    &tree, &drive, root, scan, &policy, &small[i], blob, hooks, base, report,
-                );
+            while let Ok(first) = fetched.recv() {
+                let mut got = vec![first];
+                got.extend(fetched.try_iter().take(group - 1));
+                write_downloads(&writer, got, base, report);
             }
         });
     }
@@ -3144,158 +3149,232 @@ fn apply_local<R: SyncRemote + ?Sized>(
                     .map(|hash| Blob::File { file, hash })
             })
         };
-        write_download(
-            &tree, &drive, root, scan, &policy, d, blob, hooks, base, report,
-        );
+        write_downloads(&writer, vec![(d, blob)], base, report);
     }
 }
 
-/// Writes one fetched blob to its file (a JSON-merge file with this computer's machine-local
-/// keys put back) through a new file renamed in ([`replace_checked`]), unless the file changed
-/// since the scan.
-#[allow(clippy::too_many_arguments)]
-fn write_download(
-    tree: &beneath::Root,
-    drive: &LocalDrive,
-    root: &LocalRoot,
-    scan: &Scan,
-    policy: &names::Policy,
-    d: &Download,
-    blob: CloudResult<Blob>,
-    hooks: &RunHooks<'_>,
-    base: &mut BTreeMap<String, BaseEntry>,
-    report: &mut SyncReport,
-) {
-    let finished = |error: Option<String>| {
-        hooks.tell(SyncEvent::Finished {
+/// The size up to which files that come down are written together, and how many of them: each waits for
+/// the disk, and a group waits about as long as one file ([`durable::publish_group`]).
+const GROUPED_BLOB: u64 = 256 * 1024;
+const GROUPED_FILES: usize = 64;
+/// The disk syncs of a group that run at once.
+const GROUP_SYNCS: usize = 16;
+
+/// What the files of a run are written with.
+struct Writer<'a> {
+    tree: &'a beneath::Root,
+    drive: &'a LocalDrive,
+    root: &'a LocalRoot,
+    scan: &'a Scan,
+    policy: &'a names::Policy,
+    hooks: &'a RunHooks<'a>,
+}
+
+/// A fetched file that is ready to be written.
+struct Ready<'a> {
+    d: &'a Download,
+    /// Its key as this disk spells it.
+    here: String,
+    /// The hash of its content as the drive holds it.
+    hash: String,
+    blob: Blob,
+    dir: beneath::Dir,
+    name: String,
+}
+
+impl Writer<'_> {
+    fn finished(&self, d: &Download, error: Option<String>) {
+        self.hooks.tell(SyncEvent::Finished {
             key: d.key.clone(),
             up: false,
             bytes: d.size,
             error,
         });
-    };
-    let here = scan.here(&d.key).to_string();
-    let blob = match blob {
-        Ok(blob) => blob,
-        Err(e) => {
-            report.file_failed(
-                &d.key,
-                Some(format!("download {}: {e}", d.key)),
-                e.to_string(),
-                problems::Problem::of_error(&d.key, &e),
-            );
-            finished(Some(e.to_string()));
-            return;
-        }
-    };
-    let hash = match &blob {
-        Blob::Bytes(bytes) => content_hash(&d.hash, bytes),
-        Blob::File { hash, .. } => hash.clone(),
-    };
-    let blob = match blob {
-        Blob::Bytes(bytes) if root.json_merge.iter().any(|k| *k == d.key) => {
-            let current = read_here(&root.path, &here);
-            Blob::Bytes(local::json_with_local_keys(&bytes, current.as_deref()).unwrap_or(bytes))
-        }
-        other => other,
-    };
-    // The folder of the file, made where missing, never through a link or into another disk - for a
-    // name that passed the rows of a name from the drive (X-DELTA-AZDRIVE-FILES-1).
-    let (dir, name) = match names::make_parent_of(tree, policy, &here) {
-        Ok(found) => found,
-        Err(e) => {
-            failed_here(report, "write", &d.key, &e);
-            finished(Some(e.to_string()));
-            return;
-        }
-    };
-    let name = name.as_str();
-    let step = engine::Step::Download {
-        key: &d.key,
-        hash: &hash,
-        exec: d.exec,
-        replaces: d.expect.is_some(),
-        writer: &d.writer,
-    };
-    let ticket = match hooks.begin(&step) {
-        Ok(ticket) => ticket,
-        Err(e) => {
-            report.errors.push(format!("write {}: {e}", d.key));
-            report.file_errors.push((d.key.clone(), e.to_string()));
-            finished(Some(e.to_string()));
-            return;
-        }
-    };
-    // The last look before the rename (in replace_checked): what a pause here lets change is
-    // caught there.
-    hooks.point("before-rename");
-    // A disk played full by a test harness fails the write as a full disk does.
-    let written = match faults::check_write(&root.path)
-        .and_then(|()| faults::check_replace(&root.path, &d.key))
-    {
-        Err(e) => Err(Replace::Failed(e.into())),
-        Ok(()) => match &blob {
-            Blob::Bytes(bytes) => replace_checked(
-                &dir,
-                name,
-                d.expect.as_ref(),
-                &mut &bytes[..],
-                d.exec,
-                d.mtime_ns,
-            ),
-            Blob::File { file, .. } => replace_from_spool(
-                tree,
-                file,
-                &dir,
-                name,
-                d.expect.as_ref(),
-                d.exec,
-                d.mtime_ns,
-            ),
-        },
-    };
-    let path = local::path_of(&root.path, &here);
-    hooks.finished(&step, ticket, written.is_ok(), Some(&path));
-    hooks.point("after-rename");
-    match written {
-        Ok(written) => {
-            drive.note_written(&here);
-            if let Some(entry) = local::entry_now(&root.path, &here, &hash) {
-                base.insert(d.key.clone(), entry);
-            }
-            report.files_down += 1;
-            report.bytes_down += written;
-            finished(None);
-        }
-        Err(Replace::Changed) => {
-            // Another file of the drive came down under a name this disk takes for this one's.
-            let other = d
-                .expect
-                .is_none()
-                .then(|| local::other_spelling(&root.path, &here))
-                .flatten();
-            if let Some(other) = other {
-                let why = same_name(&other);
+    }
+
+    /// The bytes of `d` as they are to lie here (a JSON-merge file with this computer's machine-local keys
+    /// put back), and the folder they go to; `None`: told why not.
+    fn ready<'a>(&self, d: &'a Download, blob: CloudResult<Blob>, report: &mut SyncReport) -> Option<Ready<'a>> {
+        let here = self.scan.here(&d.key).to_string();
+        let blob = match blob {
+            Ok(blob) => blob,
+            Err(e) => {
                 report.file_failed(
                     &d.key,
-                    Some(format!("write {}: {why}", d.key)),
-                    why.clone(),
-                    problems::Problem::new(problems::Code::NameCollision, &d.key, why.clone()),
+                    Some(format!("download {}: {e}", d.key)),
+                    e.to_string(),
+                    problems::Problem::of_error(&d.key, &e),
                 );
-                finished(Some(why));
-                return;
+                self.finished(d, Some(e.to_string()));
+                return None;
             }
-            report.changed_during_sync.push(format!(
-                "{}: changed during the run; the next run takes it",
-                d.key
-            ));
-            finished(Some(String::from("changed here during the run")));
-        }
-        Err(Replace::Failed(e)) => {
-            failed_here(report, "write", &d.key, &e);
-            finished(Some(e.to_string()));
+        };
+        let hash = match &blob {
+            Blob::Bytes(bytes) => content_hash(&d.hash, bytes),
+            Blob::File { hash, .. } => hash.clone(),
+        };
+        let blob = match blob {
+            Blob::Bytes(bytes) if self.root.json_merge.iter().any(|k| *k == d.key) => {
+                let current = read_here(&self.root.path, &here);
+                Blob::Bytes(local::json_with_local_keys(&bytes, current.as_deref()).unwrap_or(bytes))
+            }
+            other => other,
+        };
+        // The folder of the file, made where missing, never through a link or into another disk - for a
+        // name that passed the rows of a name from the drive (X-DELTA-AZDRIVE-FILES-1).
+        match names::make_parent_of(self.tree, self.policy, &here) {
+            Ok((dir, name)) => Some(Ready { d, here, hash, blob, dir, name }),
+            Err(e) => {
+                failed_here(report, "write", &d.key, &e);
+                self.finished(d, Some(e.to_string()));
+                None
+            }
         }
     }
+}
+
+/// Writes fetched files, each through a new file renamed in unless the file here changed since the scan
+/// ([`replace_checked`]): the small ones together ([`durable::publish_group`]). `base` and the app hear
+/// of a file once it is on the disk, its folder too.
+fn write_downloads(
+    writer: &Writer<'_>,
+    got: Vec<(&Download, CloudResult<Blob>)>,
+    base: &mut BTreeMap<String, BaseEntry>,
+    report: &mut SyncReport,
+) {
+    let (root, hooks) = (writer.root, writer.hooks);
+    let ready: Vec<Ready<'_>> =
+        got.into_iter().filter_map(|(d, blob)| writer.ready(d, blob, report)).collect();
+    let steps: Vec<engine::Step<'_>> = ready
+        .iter()
+        .map(|r| engine::Step::Download {
+            key: &r.d.key,
+            hash: &r.hash,
+            exec: r.d.exec,
+            replaces: r.d.expect.is_some(),
+            writer: &r.d.writer,
+        })
+        .collect();
+    let tickets = match hooks.begin_all(&steps) {
+        Ok(tickets) => tickets,
+        Err(e) => {
+            for r in &ready {
+                report.errors.push(format!("write {}: {e}", r.d.key));
+                report.file_errors.push((r.d.key.clone(), e.to_string()));
+                writer.finished(r.d, Some(e.to_string()));
+            }
+            return;
+        }
+    };
+    let written = put_in_place(writer, &ready, &tickets);
+    let ended: Vec<engine::Ended<'_>> = steps
+        .into_iter()
+        .zip(&tickets)
+        .zip(ready.iter().zip(&written))
+        .map(|((step, ticket), (r, written))| engine::Ended {
+            step,
+            ticket: *ticket,
+            ok: written.is_ok(),
+            path: local::path_of(&root.path, &r.here),
+        })
+        .collect();
+    hooks.finished_all(&ended);
+    for (r, written) in ready.iter().zip(written) {
+        hooks.point("after-rename");
+        match written {
+            Ok(written) => {
+                writer.drive.note_written(&r.here);
+                if let Some(entry) = local::entry_now(&root.path, &r.here, &r.hash) {
+                    base.insert(r.d.key.clone(), entry);
+                }
+                report.files_down += 1;
+                report.bytes_down += written;
+                writer.finished(r.d, None);
+            }
+            Err(Replace::Changed) => changed_under_way(writer, r, report),
+            Err(Replace::Failed(e)) => {
+                failed_here(report, "write", &r.d.key, &e);
+                writer.finished(r.d, Some(e.to_string()));
+            }
+        }
+    }
+}
+
+/// The files of `ready` under their names, on the disk with their folders: the bytes of each.
+fn put_in_place(
+    writer: &Writer<'_>,
+    ready: &[Ready<'_>],
+    tickets: &[Option<journal::Ticket>],
+) -> Vec<Result<u64, Replace>> {
+    let (root, hooks) = (writer.root, writer.hooks);
+    let mut written: Vec<Option<Result<u64, Replace>>> = Vec::with_capacity(ready.len());
+    for r in ready {
+        // The last look before the rename (in replace_checked): what a pause here lets change is
+        // caught there.
+        hooks.point("before-rename");
+        // A disk played full by a test harness fails the write as a full disk does.
+        let refused = faults::check_write(&root.path)
+            .and_then(|()| faults::check_replace(&root.path, &r.d.key))
+            .err();
+        written.push(match (refused, &r.blob) {
+            (Some(e), _) => Some(Err(Replace::Failed(e.into()))),
+            (None, Blob::File { file, .. }) => {
+                let expect = r.d.expect.as_ref();
+                Some(replace_from_spool(writer.tree, file, &r.dir, &r.name, expect, r.d.exec, r.d.mtime_ns))
+            }
+            (None, Blob::Bytes(_)) => None,
+        });
+    }
+    let mut members = Vec::new();
+    let mut member_of = Vec::new();
+    for (i, r) in ready.iter().enumerate().filter(|(i, _)| written[*i].is_none()) {
+        let Blob::Bytes(body) = &r.blob else { continue };
+        let publish = publish_of(r.d.expect.as_ref(), r.d.exec, r.d.mtime_ns);
+        let (expect, mode, mtime) = (publish.expect, publish.mode, publish.mtime);
+        members.push(durable::Member { dir: &r.dir, name: &r.name, body, expect, mode, mtime });
+        member_of.push(i);
+    }
+    let mut renamed = |files: &[Option<beneath::Fingerprint>]| {
+        let placed: Vec<(journal::Ticket, u64)> = files
+            .iter()
+            .zip(&member_of)
+            .filter_map(|(file, i)| Some((tickets.get(*i).copied()??, file.as_ref()?.id.known()?.1)))
+            .collect();
+        hooks.placed(&placed);
+        hooks.point("group-renamed");
+    };
+    let landed = durable::publish_group(&members, GROUP_SYNCS, &mut renamed);
+    for (i, landed) in member_of.iter().zip(landed) {
+        written[*i] = Some(landed.map(|l| l.len).map_err(Replace::from));
+    }
+    let lost = || Err(Replace::Failed(BeneathError::Io(std::io::Error::other("the file was not written"))));
+    written.into_iter().map(|w| w.unwrap_or_else(lost)).collect()
+}
+
+/// The file of `r` changed here during the run, or another file of the drive came down under a name this
+/// disk takes for this one's.
+fn changed_under_way(writer: &Writer<'_>, r: &Ready<'_>, report: &mut SyncReport) {
+    let d = r.d;
+    let other = d
+        .expect
+        .is_none()
+        .then(|| local::other_spelling(&writer.root.path, &r.here))
+        .flatten();
+    if let Some(other) = other {
+        let why = same_name(&other);
+        report.file_failed(
+            &d.key,
+            Some(format!("write {}: {why}", d.key)),
+            why.clone(),
+            problems::Problem::new(problems::Code::NameCollision, &d.key, why.clone()),
+        );
+        writer.finished(d, Some(why));
+        return;
+    }
+    report
+        .changed_during_sync
+        .push(format!("{}: changed during the run; the next run takes it", d.key));
+    writer.finished(d, Some(String::from("changed here during the run")));
 }
 
 /// Where a run writes here: the folder's tree (reached without a link), its drive (told of the

@@ -163,6 +163,22 @@ pub trait Observer: Sync {
     fn finished(&self, _step: &Step<'_>, _ticket: Option<Ticket>, _ok: bool, _path: Option<&Path>) {
     }
 
+    /// [`Observer::begin`] for steps that go together: an error means none of them must start.
+    fn begin_all(&self, steps: &[Step<'_>]) -> CloudResult<Vec<Option<Ticket>>> {
+        steps.iter().map(|step| self.begin(step)).collect()
+    }
+
+    /// The files of these downloads have their names, each with this inode; their folders are not on the
+    /// disk yet ([`Journal::placed`]).
+    fn placed(&self, _files: &[(Ticket, u64)]) {}
+
+    /// [`Observer::finished`] for steps that went together.
+    fn finished_all(&self, ended: &[Ended<'_>]) {
+        for one in ended {
+            self.finished(&one.step, one.ticket, one.ok, Some(&one.path));
+        }
+    }
+
     /// The pass reached the point `name` (`start`, `before-upload`, `after-commit`, ...).
     fn point(&self, _name: &str) {}
 
@@ -184,6 +200,16 @@ pub trait Observer: Sync {
 
     /// A problem the pass's report cannot carry, because the pass fails.
     fn found(&self, _problem: Problem) {}
+}
+
+/// A step that went together with others and ended ([`Observer::finished_all`]).
+pub struct Ended<'a> {
+    pub step: Step<'a>,
+    pub ticket: Option<Ticket>,
+    /// It happened.
+    pub ok: bool,
+    /// The file it left.
+    pub path: PathBuf,
 }
 
 impl RunHooks<'_> {
@@ -215,6 +241,25 @@ impl RunHooks<'_> {
     ) {
         if let Some(observer) = self.observer {
             observer.finished(step, ticket, ok, path);
+        }
+    }
+
+    /// [`Observer::begin_all`].
+    pub(crate) fn begin_all(&self, steps: &[Step<'_>]) -> CloudResult<Vec<Option<Ticket>>> {
+        self.observer.map_or_else(|| Ok(vec![None; steps.len()]), |o| o.begin_all(steps))
+    }
+
+    /// [`Observer::placed`].
+    pub(crate) fn placed(&self, files: &[(Ticket, u64)]) {
+        if let Some(observer) = self.observer {
+            observer.placed(files);
+        }
+    }
+
+    /// [`Observer::finished_all`].
+    pub(crate) fn finished_all(&self, ended: &[Ended<'_>]) {
+        if let Some(observer) = self.observer {
+            observer.finished_all(ended);
         }
     }
 
@@ -555,6 +600,47 @@ fn loop_state(step: &Step<'_>) -> Option<(String, Option<String>)> {
     }
 }
 
+impl Engine {
+    /// The base this pass works from, by name.
+    fn base_now(&self) -> Option<String> {
+        self.base.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// What a step that happened leaves behind besides the journal: its line in the operations log, the
+    /// memory of loops, the mark of a file somebody else wrote.
+    fn happened(&self, step: &Step<'_>, path: Option<&Path>) {
+        let now = self.clock.now();
+        if let Some(op) = step.op(now) {
+            if let Err(e) = self.oplog.record(&op) {
+                self.note(Problem::new(Code::IoError, &op.key, e.to_string()));
+            }
+        }
+        if let Some((key, state)) = loop_state(step) {
+            self.loops
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .applied(&key, state, now);
+        }
+        if let Step::Conflict { key, .. } = step {
+            self.loops
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .copied(key, now);
+        }
+        if let (Step::Download { key, writer, .. }, Some(path)) = (step, path) {
+            if quarantine::supported() && !self.writers.is_own(writer) {
+                if let Err(e) = quarantine::mark(path, now as i64) {
+                    self.note(Problem::new(
+                        Code::IoError,
+                        key,
+                        format!("it came from {writer} and could not be marked as downloaded: {e}"),
+                    ));
+                }
+            }
+        }
+    }
+}
+
 impl Observer for Engine {
     fn plan(
         &self,
@@ -607,8 +693,36 @@ impl Observer for Engine {
         }
     }
 
+    fn begin_all(&self, steps: &[Step<'_>]) -> CloudResult<Vec<Option<Ticket>>> {
+        let mut tickets =
+            self.journal.begin_all(steps.iter().filter_map(Step::intent).collect())?.into_iter();
+        Ok(steps.iter().map(|step| step.intent().and_then(|_| tickets.next())).collect())
+    }
+
+    fn placed(&self, files: &[(Ticket, u64)]) {
+        if let Some(base) = self.base_now() {
+            // collapse-ok: the line only helps a pass that is cut now; without it the next one compares
+            // these files with the drive's.
+            let _ = self.journal.placed(files, &base);
+        }
+    }
+
+    fn finished_all(&self, ended: &[Ended<'_>]) {
+        let base = self.base_now();
+        let lines: Vec<(Ticket, Option<&str>)> = ended
+            .iter()
+            .filter_map(|one| Some((one.ticket?, base.as_deref().filter(|_| one.ok))))
+            .collect();
+        if let Err(e) = self.journal.done_all(&lines) {
+            self.note(Problem::new(Code::IoError, "", e.to_string()));
+        }
+        for one in ended.iter().filter(|one| one.ok) {
+            self.happened(&one.step, Some(&one.path));
+        }
+    }
+
     fn finished(&self, step: &Step<'_>, ticket: Option<Ticket>, ok: bool, path: Option<&Path>) {
-        let base = self.base.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let base = self.base_now();
         let base = base.as_deref().filter(|_| ok);
         let written = match (ticket, step, base) {
             (Some(ticket), _, base) => self.journal.done(ticket, base),
@@ -621,37 +735,8 @@ impl Observer for Engine {
         if let Err(e) = written {
             self.note(Problem::new(Code::IoError, "", e.to_string()));
         }
-        if !ok {
-            return;
-        }
-        let now = self.clock.now();
-        if let Some(op) = step.op(now) {
-            if let Err(e) = self.oplog.record(&op) {
-                self.note(Problem::new(Code::IoError, &op.key, e.to_string()));
-            }
-        }
-        if let Some((key, state)) = loop_state(step) {
-            self.loops
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .applied(&key, state, now);
-        }
-        if let Step::Conflict { key, .. } = step {
-            self.loops
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .copied(key, now);
-        }
-        if let (Step::Download { key, writer, .. }, Some(path)) = (step, path) {
-            if quarantine::supported() && !self.writers.is_own(writer) {
-                if let Err(e) = quarantine::mark(path, now as i64) {
-                    self.note(Problem::new(
-                        Code::IoError,
-                        key,
-                        format!("it came from {writer} and could not be marked as downloaded: {e}"),
-                    ));
-                }
-            }
+        if ok {
+            self.happened(step, path);
         }
     }
 
