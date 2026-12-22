@@ -43,12 +43,12 @@ use azul_appkit::{
 
 use crate::{
     ids,
-    model::{self, Priority, Reminder, Subtask, Task},
+    model::{self, Priority, Reminder, Task},
     recur::Repeat,
     reminders::{self, Preset},
     repeat_form, schedule,
     state::{self, Tasks},
-    views,
+    ui_kept, views,
 };
 
 // ==== Styles ====
@@ -187,7 +187,7 @@ pub fn task_pane(s: &Tasks, app: &RefAny, t: &Task, now: NaiveDateTime) -> Dom {
     for tag in &t.tags {
         facts.add_child(Dom::create_span_with_text(format!("#{tag}")));
     }
-    Dom::create_div()
+    let mut pane = Dom::create_div()
         .with_id(ids::DETAIL)
         .with_css("display: flex; flex-direction: column; min-width: 0px;")
         .with_child(
@@ -213,7 +213,11 @@ pub fn task_pane(s: &Tasks, app: &RefAny, t: &Task, now: NaiveDateTime) -> Dom {
                         .with_css("flex-grow: 1; min-width: 0px; font-size: 1rem;"),
                 ),
         )
-        .with_child(facts)
+        .with_child(facts);
+    if let Some(kept) = ui_kept::of_task(s, app, t, today) {
+        pane.add_child(kept);
+    }
+    pane
 }
 
 // ==== What is behind the (?) buttons ====
@@ -228,8 +232,9 @@ pub fn schedule_dom(s: &Tasks, app: &RefAny, t: &Task, today: NaiveDate) -> Dom 
 }
 
 /// Behind the Steps button: the sub-tasks and the line that adds one.
-pub fn steps_dom(app: &RefAny, t: &Task) -> Dom {
-    Dom::create_div().with_css(POPOVER).with_child(steps(app, t))
+pub fn steps_dom(s: &Tasks, app: &RefAny, t: &Task) -> Dom {
+    let typed = if s.drafts.task == t.id { s.drafts.step.as_str() } else { "" };
+    Dom::create_div().with_css(POPOVER).with_child(steps(app, t, typed))
 }
 
 /// Behind the Notes button: the notes, typed into the drafts.
@@ -294,8 +299,8 @@ pub fn files_dom(app: &RefAny, t: &Task, today: NaiveDate) -> Dom {
         .with_child(footer(t, today))
 }
 
-/// "STEPS 2 of 4", each step's box, title and remove button, then "Add a step".
-fn steps(app: &RefAny, t: &Task) -> Dom {
+/// "STEPS 2 of 4", each step's box, title and remove button, then "Add a step" with what is `typed`.
+fn steps(app: &RefAny, t: &Task, typed: &str) -> Dom {
     let heading = match t.subtask_progress() {
         Some((done, total)) => t_args("aztasks-steps-of", &[("done", Arg::from(done)), ("total", Arg::from(total))]),
         None => l10n::t("aztasks-steps"),
@@ -330,10 +335,12 @@ fn steps(app: &RefAny, t: &Task) -> Dom {
     }
     out.with_child(
         TextInput::create()
+            .with_text(typed)
             .with_placeholder(l10n::label("aztasks-add-step"))
             .with_accessibility_name(l10n::label("aztasks-add-step"))
             .with_on_text_input(app.clone(), on_step_text as TextInputOnTextInputCallbackType)
             .with_on_virtual_key_down(app.clone(), on_step_key as TextInputOnVirtualKeyDownCallbackType)
+            .with_on_focus_lost(app.clone(), on_step_blur as TextInputOnFocusLostCallbackType)
             .dom()
             .with_id(ids::ADD_STEP),
     )
@@ -625,6 +632,7 @@ extern "C" fn on_title_text(mut data: RefAny, _info: CallbackInfo, state: TextIn
     if let Some(mut s) = data.downcast_mut::<Tasks>() {
         // The drafts follow the selection before they take the typing.
         s.sync_drafts();
+        s.drafts.writing = true;
         s.drafts.title = state.get_text().as_str().to_string();
     }
     KEEP
@@ -644,6 +652,7 @@ extern "C" fn on_title_key(mut data: RefAny, mut info: CallbackInfo, _state: Tex
         let update = crate::with_tasks(&mut data, &mut info, |info, _app, s| {
             if let Some(i) = s.index_of(&s.drafts.task.clone()) {
                 s.drafts.title = s.tasks[i].title.clone();
+                s.drafts.title_from = s.tasks[i].title.clone();
             }
             ack_typing(info);
         });
@@ -656,12 +665,24 @@ extern "C" fn on_title_key(mut data: RefAny, mut info: CallbackInfo, _state: Tex
 }
 
 extern "C" fn on_title_blur(mut data: RefAny, mut info: CallbackInfo, _state: TextInputState) -> Update {
-    crate::with_tasks(&mut data, &mut info, |_info, _app, s| s.commit_drafts())
+    crate::with_tasks(&mut data, &mut info, |info, _app, s| {
+        s.commit_drafts();
+        leave_field(info, s);
+    })
+}
+
+/// The keyboard left the title or the notes: what another device changed meanwhile shows now.
+fn leave_field(info: &mut CallbackInfo, s: &mut Tasks) {
+    s.drafts.writing = false;
+    if s.refresh_drafts() {
+        ack_typing(info);
+    }
 }
 
 extern "C" fn on_notes_text(mut data: RefAny, _info: CallbackInfo, state: TextAreaState) -> OnTextInputReturn {
     if let Some(mut s) = data.downcast_mut::<Tasks>() {
         s.sync_drafts();
+        s.drafts.writing = true;
         s.drafts.notes = state.get_text().to_string();
     }
     KEEP
@@ -669,10 +690,14 @@ extern "C" fn on_notes_text(mut data: RefAny, _info: CallbackInfo, state: TextAr
 
 extern "C" fn on_notes_blur(mut data: RefAny, mut info: CallbackInfo, state: TextAreaState) -> Update {
     let text = state.get_text().to_string();
-    crate::with_tasks(&mut data, &mut info, |_info, _app, s| {
+    crate::with_tasks(&mut data, &mut info, |info, _app, s| {
         s.sync_drafts();
-        s.drafts.notes = text;
+        // Nothing was typed: the field may still show what the task said before another device wrote it.
+        if s.drafts.writing {
+            s.drafts.notes = text;
+        }
         s.commit_drafts();
+        leave_field(info, s);
     })
 }
 
@@ -714,34 +739,31 @@ extern "C" fn on_step_text(mut data: RefAny, _info: CallbackInfo, state: TextInp
     KEEP
 }
 
+/// The typed step is added to the selected task, and the line is empty again.
+fn add_typed_step(info: &mut CallbackInfo, s: &mut Tasks) {
+    s.commit_drafts();
+    ack_typing(info);
+}
+
+/// Leaving the line adds what was typed, as Enter does: it is not lost when the popover closes.
+extern "C" fn on_step_blur(mut data: RefAny, mut info: CallbackInfo, _state: TextInputState) -> Update {
+    crate::with_tasks(&mut data, &mut info, |info, _app, s| {
+        if !s.drafts.step.is_empty() {
+            add_typed_step(info, s);
+        }
+    })
+}
+
 /// Enter adds the step to the selected task.
 extern "C" fn on_step_key(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
     if !is_enter(key_of(&info)) {
         return KEEP;
     }
-    let title = state.get_text().as_str().trim().to_string();
+    let title = state.get_text().as_str().to_string();
     let update = crate::with_tasks(&mut data, &mut info, |info, _app, s| {
-        s.drafts.step.clear();
-        ack_typing(info);
-        let Some(i) = s.selected_one() else {
-            return;
-        };
-        if title.is_empty() {
-            return;
-        }
-        let next = s.tasks[i].subtasks.len() + 1;
-        let mut id = format!("s{next}");
-        let mut n = next;
-        while s.tasks[i].subtasks.iter().any(|x| x.id == id) {
-            n += 1;
-            id = format!("s{n}");
-        }
-        s.tasks[i].subtasks.push(Subtask {
-            id,
-            title,
-            done: false,
-        });
-        s.save_task(i);
+        s.sync_drafts();
+        s.drafts.step = title;
+        add_typed_step(info, s);
     });
     OnTextInputReturn {
         update,
@@ -1057,15 +1079,11 @@ extern "C" fn on_attachment_open(mut data: RefAny, mut info: CallbackInfo) -> Up
     })
 }
 
+/// The file is off the task at once and deleted when its "Undo" is gone.
 extern "C" fn on_attachment_remove(mut data: RefAny, mut info: CallbackInfo) -> Update {
-    with_task(&mut data, &mut info, |_info, _app, s, i, n| {
-        if n >= s.tasks[i].attachments.len() {
-            return;
-        }
-        let a = s.tasks[i].attachments.remove(n);
-        if let Some(key) = model::attachment_key(&s.tasks[i].list, &s.tasks[i].id, &a.name) {
-            s.queue.delete(key);
-        }
+    with_task(&mut data, &mut info, |info, app, s, i, n| {
+        let gone = s.remove_file(i, n);
+        crate::jobs::delete_files(info, app, s, gone);
     })
 }
 

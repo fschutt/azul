@@ -65,7 +65,7 @@ pub fn preview(s: &Tasks, app: &RefAny, now: NaiveDateTime) -> Option<Preview> {
             for row in &nav::DETAILS {
                 let content = match row.kind {
                     DetailKind::Schedule => detail::schedule_dom(s, app, task, today),
-                    DetailKind::Steps => detail::steps_dom(app, task),
+                    DetailKind::Steps => detail::steps_dom(s, app, task),
                     DetailKind::Notes => detail::notes_dom(s, app, task),
                     DetailKind::Organize => detail::organize_dom(s, app, task),
                     DetailKind::Files => detail::files_dom(app, task, today),

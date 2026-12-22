@@ -201,6 +201,12 @@ aztasks-import-no-list = No list available for import; create a task list first.
 aztasks-deleted-one = Deleted "{ $title }"
 aztasks-deleted-many = Deleted { $count } tasks
 aztasks-deleted-list = Deleted the list "{ $name }".
+aztasks-both-kept = "{ $title }" was changed on another device too. Both versions are kept.
+aztasks-deleted-is-back = Changed on another device, so it is not deleted
+aztasks-kept-title = Changed on two devices
+aztasks-kept-use = Use
+aztasks-kept-drop = Remove "{ $value }"
+aztasks-removed-file = Removed "{ $name }"
 aztasks-cleared = { $count ->
     [one] Cleared 1 completed task.
    *[other] Cleared { $count } completed tasks.

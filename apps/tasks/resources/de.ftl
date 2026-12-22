@@ -201,6 +201,12 @@ aztasks-import-no-list = Keine Aufgabenliste für den Import vorhanden; zuerst e
 aztasks-deleted-one = „{ $title }“ gelöscht
 aztasks-deleted-many = { $count } Aufgaben gelöscht
 aztasks-deleted-list = Die Liste „{ $name }“ wurde gelöscht.
+aztasks-both-kept = „{ $title }“ wurde auch auf einem anderen Gerät geändert. Beide Fassungen bleiben erhalten.
+aztasks-deleted-is-back = Auf einem anderen Gerät geändert, daher nicht gelöscht
+aztasks-kept-title = Auf zwei Geräten geändert
+aztasks-kept-use = Verwenden
+aztasks-kept-drop = „{ $value }“ entfernen
+aztasks-removed-file = „{ $name }“ entfernt
 aztasks-cleared = { $count ->
     [one] 1 erledigte Aufgabe entfernt.
    *[other] { $count } erledigte Aufgaben entfernt.

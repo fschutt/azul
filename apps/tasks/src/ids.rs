@@ -87,6 +87,8 @@ names! {
     ATTACHMENTS = "attachments";
     ATTACH = "attach";
     DETAIL_DELETE = "detail-delete";
+    /// The values another device's change won over.
+    KEPT = "kept";
     // ---- the FILE pages ----
     /// The body of the frame while the FILE pages are open (the list of pages and the page).
     BACKSTAGE = "backstage";
@@ -182,6 +184,12 @@ pub fn board_card(id: &str) -> AzString {
 #[must_use]
 pub fn step(n: usize) -> AzString {
     named(&format!("step-{n}"))
+}
+
+/// "Use" of the kept value at `n`.
+#[must_use]
+pub fn kept_use(n: usize) -> AzString {
+    named(&format!("kept-use-{n}"))
 }
 
 #[must_use]

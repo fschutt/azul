@@ -79,6 +79,7 @@ pub fn pane(s: &Tasks, app: &RefAny, list: &str) -> Dom {
                 )),
         );
     }
+    let kept = crate::ui_kept::of_list(s, app, l, state::now().date()).unwrap_or_else(Dom::create_div);
     let is_default = s.default_list().as_deref() == Some(l.id.as_str());
     Dom::create_div()
         .with_id(ids::LIST_EDIT)
@@ -112,6 +113,7 @@ pub fn pane(s: &Tasks, app: &RefAny, list: &str) -> Dom {
                     .with_css("flex-grow: 1;"),
             ),
         )
+        .with_child(kept)
         .with_child(colors)
         .with_child(
             Dom::create_div()

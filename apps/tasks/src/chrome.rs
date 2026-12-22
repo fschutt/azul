@@ -410,9 +410,9 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
             let id = s.new_list(&name, "");
             s.show(View::List(id.clone()));
             s.editing_list = Some(id.clone());
-            s.drafts.list = id;
-            s.drafts.list_name = name;
-            s.drafts.list_group.clear();
+            if let Some(i) = s.list_index(&id) {
+                s.open_list_drafts(i);
+            }
             s.sidebar = after_choice(s.sidebar, phone);
         }
         Command::ListSettings => {
@@ -421,9 +421,7 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
                 s.selection.clear();
                 s.editing_list = Some(id.clone());
                 if let Some(i) = s.list_index(&id) {
-                    s.drafts.list = id;
-                    s.drafts.list_name = s.lists[i].name.clone();
-                    s.drafts.list_group = s.lists[i].group.clone();
+                    s.open_list_drafts(i);
                 }
             }
         }
@@ -471,6 +469,7 @@ pub fn run(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, command: Comman
         Command::About => s.page = Some(Page::About),
         Command::Close => {
             s.commit_drafts();
+            s.end_undo();
             let failures = s.queue.failures().len();
             match s.close_hold.request(s.is_busy(), failures) {
                 store::MainClose::Close => info.close_window(),

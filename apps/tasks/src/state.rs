@@ -15,6 +15,12 @@ use std::{
 
 use azul::widgets::{FormFactor, ListSelection, SidebarState};
 use azul_appkit::follow::{Follow, ListScroll};
+use azul_pim::{
+    lookout::Lookout,
+    shared_files::Saved,
+    task_merge,
+    task_sync::{Book, News, TaskFiles, TaskScan},
+};
 use azul_storage::Drive;
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike};
 
@@ -89,12 +95,14 @@ pub enum Sheet {
     MoveTo(String),
 }
 
-/// The tasks the last delete removed, for "Undo"; their attachment folders are deleted
-/// when the undo is gone.
+/// The tasks the last delete removed, for "Undo", or the attachment that was taken off a task; their
+/// files (folders, or the one file) are deleted when the undo is gone.
 #[derive(Debug, Clone, Default)]
 pub struct Undo {
     pub tasks: Vec<Task>,
     pub prefixes: Vec<String>,
+    /// The task a file was taken off, and the file.
+    pub file: Option<(String, model::Attachment)>,
 }
 
 /// The quick-add line.
@@ -115,6 +123,13 @@ pub struct Drafts {
     pub task: String,
     pub title: String,
     pub notes: String,
+    /// The title and notes the fields started from: what differs from them was typed here, and only
+    /// that is written.
+    pub title_from: String,
+    pub notes_from: String,
+    /// The title or the notes were typed into and still have the keyboard: a change from another
+    /// device does not touch the fields.
+    pub writing: bool,
     /// The "Add a step" line.
     pub step: String,
     /// The tag field's typed text.
@@ -125,6 +140,8 @@ pub struct Drafts {
     pub list: String,
     pub list_name: String,
     pub list_group: String,
+    pub list_name_from: String,
+    pub list_group_from: String,
     /// The To-Do bar's task line.
     pub todo: String,
     /// The repeat editor ("Custom...") is open.
@@ -153,6 +170,15 @@ pub struct Tasks {
     /// The data folder (the drive's root).
     pub root: PathBuf,
     pub queue: WriteQueue,
+    /// The task files as this device last read or wrote them: a save merges with what another device
+    /// changed since, and a scan finds it (`jobs.rs`).
+    pub task_files: TaskFiles,
+    /// When the folder is looked at and failed writes are tried again.
+    pub lookout: Lookout,
+    /// The files were read at least once.
+    pub read_once: bool,
+    /// The attachment folders of deleted tasks, deleted once the tasks' files are.
+    pub doomed_files: Vec<String>,
     /// The window's close, held while the queue's writes land (`jobs.rs` closes the window
     /// once they did); writes that failed are said once, and the next close passes.
     pub close_hold: store::CloseHold,
@@ -308,6 +334,10 @@ impl Tasks {
             drive,
             root,
             queue: WriteQueue::new(),
+            task_files: TaskFiles::new(),
+            lookout: Lookout::new(),
+            read_once: false,
+            doomed_files: Vec::new(),
             close_hold: store::CloseHold::default(),
             files: FileWork::default(),
             appearance: azul_appkit::settings::AppSettings::default(),
@@ -517,15 +547,17 @@ impl Tasks {
 
     // ==== Saving ====
 
-    /// Queues task `i`'s file (stamping it modified).
+    /// Queues task `i`'s file (stamping it modified), and its list's when another device deleted that.
     pub fn save_task(&mut self, i: usize) {
         let Some(t) = self.tasks.get_mut(i) else {
             return;
         };
-        t.modified = now();
+        t.touch(now());
         let key = t.key();
         let json = model::task_to_json(t);
+        let list = t.list.clone();
         self.queue.put(key, json.into_bytes());
+        self.task_files.keep_list(&mut self.queue, &self.lists, &list);
     }
 
     /// Queues list `i`'s file.
@@ -777,7 +809,9 @@ impl Tasks {
     /// (attachments). A close waits for it.
     #[must_use]
     pub fn is_busy(&self) -> bool {
-        !self.queue.is_idle() || self.files.running > 0
+        !self.queue.is_idle()
+            || self.files.running > 0
+            || (!self.doomed_files.is_empty() && self.queue.failures().is_empty())
     }
 
     // ==== Drafts ====
@@ -788,10 +822,113 @@ impl Tasks {
         let Some(i) = self.index_of(&self.drafts.task) else {
             return;
         };
-        if self.tasks[i].notes != self.drafts.notes {
-            self.tasks[i].notes = self.drafts.notes.clone();
+        if self.commit_notes(i) {
             self.save_task(i);
         }
+    }
+
+    /// The typed notes go into task `i`. Notes another device wrote since the field was filled, which
+    /// the user did not see, are kept with the task. Whether the task changed.
+    fn commit_notes(&mut self, i: usize) -> bool {
+        let d = &mut self.drafts;
+        if d.notes == d.notes_from {
+            return false;
+        }
+        let t = &mut self.tasks[i];
+        let changed = t.notes != d.notes;
+        if changed && t.notes != d.notes_from {
+            let theirs = t.notes.clone();
+            task_merge::keep_value(t, task_merge::NOTES, theirs);
+        }
+        t.notes.clone_from(&d.notes);
+        d.notes_from.clone_from(&d.notes);
+        changed
+    }
+
+    /// The step typed into "Add a step" becomes one of task `i`.
+    fn commit_step(&mut self, i: usize) -> bool {
+        let title = std::mem::take(&mut self.drafts.step).trim().to_string();
+        if title.is_empty() {
+            return false;
+        }
+        let steps = &mut self.tasks[i].subtasks;
+        let mut n = steps.len() + 1;
+        while steps.iter().any(|x| x.id == format!("s{n}")) {
+            n += 1;
+        }
+        steps.push(model::Subtask { id: format!("s{n}"), title, done: false });
+        true
+    }
+
+    /// The typed title goes into task `i`, as [`Tasks::commit_notes`]; an empty one is none.
+    fn commit_title(&mut self, i: usize) -> bool {
+        let d = &mut self.drafts;
+        let title = d.title.trim().to_string();
+        if d.title == d.title_from || title.is_empty() {
+            return false;
+        }
+        let t = &mut self.tasks[i];
+        let changed = t.title != title;
+        if changed && t.title != d.title_from {
+            let theirs = t.title.clone();
+            task_merge::keep_value(t, task_merge::TITLE, theirs);
+        }
+        t.title = title;
+        d.title_from.clone_from(&d.title);
+        changed
+    }
+
+    /// The fields show the task again after another device changed it, unless they are being typed
+    /// into. Whether a field's text is another one now.
+    pub fn refresh_drafts(&mut self) -> bool {
+        let Some(i) = self.index_of(&self.drafts.task).filter(|_| !self.drafts.writing) else {
+            return self.refresh_list_drafts();
+        };
+        let (t, d) = (&self.tasks[i], &mut self.drafts);
+        let mut changed = false;
+        if d.title == d.title_from && d.title != t.title {
+            d.title.clone_from(&t.title);
+            d.title_from.clone_from(&t.title);
+            changed = true;
+        }
+        if d.notes == d.notes_from && d.notes != t.notes {
+            d.notes.clone_from(&t.notes);
+            d.notes_from.clone_from(&t.notes);
+            changed = true;
+        }
+        changed | self.refresh_list_drafts()
+    }
+
+    /// [`Tasks::refresh_drafts`] of the list settings' fields.
+    fn refresh_list_drafts(&mut self) -> bool {
+        let d = &mut self.drafts;
+        let mut changed = false;
+        if let Some(l) = self.lists.iter().find(|l| l.id == d.list) {
+            if d.list_name == d.list_name_from && d.list_name != l.name {
+                d.list_name.clone_from(&l.name);
+                d.list_name_from.clone_from(&l.name);
+                changed = true;
+            }
+            if d.list_group == d.list_group_from && d.list_group != l.group {
+                d.list_group.clone_from(&l.group);
+                d.list_group_from.clone_from(&l.group);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// The fields of the list settings show list `li`.
+    pub fn open_list_drafts(&mut self, li: usize) {
+        let Some(l) = self.lists.get(li) else {
+            return;
+        };
+        let d = &mut self.drafts;
+        d.list.clone_from(&l.id);
+        d.list_name.clone_from(&l.name);
+        d.list_name_from.clone_from(&l.name);
+        d.list_group.clone_from(&l.group);
+        d.list_group_from.clone_from(&l.group);
     }
 
     /// Writes the name and group typed in the list settings into their list.
@@ -802,12 +939,25 @@ impl Tasks {
         let name = self.drafts.list_name.trim().to_string();
         let group = self.drafts.list_group.trim().to_string();
         let mut changed = false;
-        if !name.is_empty() && self.lists[li].name != name {
+        let typed_name = self.drafts.list_name != self.drafts.list_name_from;
+        if typed_name && !name.is_empty() && self.lists[li].name != name {
+            // Renamed elsewhere since the field was filled: that name is kept too.
+            if self.lists[li].name != self.drafts.list_name_from {
+                let theirs = self.lists[li].name.clone();
+                task_merge::keep_list_value(&mut self.lists[li], task_merge::NAME, theirs);
+            }
             self.lists[li].name = name;
+            self.drafts.list_name_from = self.drafts.list_name.clone();
             changed = true;
         }
-        if self.lists[li].group != group {
+        let typed_group = self.drafts.list_group != self.drafts.list_group_from;
+        if typed_group && self.lists[li].group != group {
+            if self.lists[li].group != self.drafts.list_group_from {
+                let theirs = self.lists[li].group.clone();
+                task_merge::keep_list_value(&mut self.lists[li], task_merge::GROUP, theirs);
+            }
             self.lists[li].group = group;
+            self.drafts.list_group_from = self.drafts.list_group.clone();
             changed = true;
         }
         if changed {
@@ -822,18 +972,10 @@ impl Tasks {
         let Some(i) = self.index_of(&self.drafts.task.clone()) else {
             return;
         };
-        let title = self.drafts.title.trim().to_string();
-        let notes = self.drafts.notes.clone();
-        let mut changed = false;
-        if !title.is_empty() && self.tasks[i].title != title {
-            self.tasks[i].title = title;
-            changed = true;
-        }
-        if self.tasks[i].notes != notes {
-            self.tasks[i].notes = notes;
-            changed = true;
-        }
-        if changed {
+        let title = self.commit_title(i);
+        let notes = self.commit_notes(i);
+        let step = self.commit_step(i);
+        if title || notes || step {
             self.save_task(i);
         }
     }
@@ -842,12 +984,16 @@ impl Tasks {
     pub fn sync_drafts(&mut self) {
         let Some(i) = self.selected_one() else {
             self.drafts.task.clear();
+            self.drafts.writing = false;
             return;
         };
         if self.drafts.task != self.tasks[i].id {
             self.drafts.task = self.tasks[i].id.clone();
             self.drafts.title = self.tasks[i].title.clone();
+            self.drafts.title_from = self.tasks[i].title.clone();
             self.drafts.notes = self.tasks[i].notes.clone();
+            self.drafts.notes_from = self.tasks[i].notes.clone();
+            self.drafts.writing = false;
             self.drafts.step.clear();
             self.drafts.tag.clear();
             self.drafts.tag_active = None;
@@ -953,7 +1099,11 @@ impl Tasks {
         }
         // The task store's completion (shared with the To-Do bars): a repeating task hands its
         // rule to the next occurrence.
-        let next = self.tasks[i].complete(new_id(), now);
+        let mut next_id = self.tasks[i].next_id();
+        if self.index_of(&next_id).is_some() {
+            next_id = new_id();
+        }
+        let next = self.tasks[i].complete(next_id, now);
         println!("AZTASKS_COMPLETED {}", self.tasks[i].id);
         let spawned = next.map(|t| {
             println!(
@@ -1075,13 +1225,54 @@ impl Tasks {
         gone
     }
 
-    /// Puts the last deleted tasks back.
+    /// The window closes, and "Undo" ends with it: the files of what was deleted go too (the close waits
+    /// for that). Left there, a removed file would be nobody's.
+    pub fn end_undo(&mut self) {
+        if let Some(undo) = self.undo.take() {
+            self.doomed_files.extend(undo.prefixes);
+        }
+    }
+
+    /// Takes the file `n` off task `i`, for "Undo"; returns the files of the undo before, which are gone
+    /// for good now.
+    pub fn remove_file(&mut self, i: usize, n: usize) -> Vec<String> {
+        if self.tasks.get(i).is_none_or(|t| n >= t.attachments.len()) {
+            return Vec::new();
+        }
+        let file = self.tasks[i].attachments.remove(n);
+        let t = &self.tasks[i];
+        self.notice = azul_appkit::l10n::t_args(
+            "aztasks-removed-file",
+            &[("name", azul_appkit::l10n::Arg::from(file.name.as_str()))],
+        );
+        let undo = Undo {
+            tasks: Vec::new(),
+            prefixes: model::attachment_key(&t.list, &t.id, &file.name).into_iter().collect(),
+            file: Some((t.id.clone(), file)),
+        };
+        self.save_task(i);
+        self.undo.replace(undo).map(|u| u.prefixes).unwrap_or_default()
+    }
+
+    /// Puts the last deleted tasks (or the removed file) back.
     pub fn undo_delete(&mut self) {
         let Some(undo) = self.undo.take() else {
             return;
         };
+        if let Some((id, file)) = undo.file {
+            if let Some(i) = self.index_of(&id) {
+                if !self.tasks[i].attachments.iter().any(|a| a.name == file.name) {
+                    self.tasks[i].attachments.push(file);
+                    self.save_task(i);
+                }
+            }
+        }
         for t in undo.tasks {
             let id = t.id.clone();
+            if self.index_of(&id).is_some() {
+                // Another device edited it, and it is back already.
+                continue;
+            }
             self.tasks.push(t);
             let i = self.tasks.len() - 1;
             self.save_task(i);
@@ -1104,9 +1295,7 @@ impl Tasks {
             if self.tasks[i].list == list {
                 continue;
             }
-            let old_key = self.tasks[i].key();
             let old_list = self.tasks[i].list.clone();
-            self.queue.delete(old_key);
             if !self.tasks[i].attachments.is_empty() {
                 moves.push((
                     model::attachments_prefix(&old_list, id),
@@ -1117,6 +1306,7 @@ impl Tasks {
             self.tasks[i].list = list.to_string();
             println!("AZTASKS_MOVED {id} {list}");
             self.save_task(i);
+            self.task_files.moved(&mut self.queue, &self.tasks[i], &old_list);
         }
         moves
     }
@@ -1176,6 +1366,12 @@ impl Tasks {
         };
         let l = self.lists.remove(li);
         self.queue.delete(l.key());
+        // Every file of it that is known here. A task another device put there meanwhile stays, and
+        // brings the list back.
+        for key in self.task_files.keys_of_list(id) {
+            self.queue.delete(key);
+        }
+        self.task_files.deleted_list(l.clone());
         let ids: Vec<String> = self
             .tasks
             .iter()
@@ -1187,7 +1383,6 @@ impl Tasks {
         if let Some(u) = self.undo.take() {
             gone.extend(u.prefixes);
         }
-        gone.push(format!("{}/{}/", model::TASKS_DIR, id));
         self.notice = azul_appkit::l10n::t_args(
             "aztasks-deleted-list",
             &[("name", azul_appkit::l10n::Arg::from(l.name.as_str()))],
@@ -1223,6 +1418,67 @@ impl Tasks {
         gone
     }
 
+    // ==== What another device's change won over ====
+
+    /// Task `id` takes the kept value `n`; the value it had is kept in its place. Returns the attachment
+    /// folders to move (the value may be the list).
+    pub fn take_kept(&mut self, id: &str, n: usize) -> Vec<(String, String)> {
+        self.commit_drafts();
+        let Some(i) = self.index_of(id) else {
+            return Vec::new();
+        };
+        let Some(kept) = self.tasks[i].kept.get(n).cloned() else {
+            return Vec::new();
+        };
+        let mut moves = Vec::new();
+        if kept.field == task_merge::LIST {
+            let old = self.tasks[i].list.clone();
+            moves = self.move_tasks(&[id.to_string()], &kept.value);
+            if self.tasks[i].list == old {
+                // That list is gone.
+                return moves;
+            }
+            self.tasks[i].kept[n].value = old;
+        } else if !task_merge::take_kept(&mut self.tasks[i], n) {
+            return moves;
+        }
+        self.save_task(i);
+        self.drafts.writing = false;
+        self.refresh_drafts();
+        moves
+    }
+
+    /// Task `id` drops the kept value `n`.
+    pub fn drop_kept(&mut self, id: &str, n: usize) {
+        if let Some(i) = self.index_of(id) {
+            if n < self.tasks[i].kept.len() {
+                self.tasks[i].kept.remove(n);
+                self.save_task(i);
+            }
+        }
+    }
+
+    /// [`Tasks::take_kept`] of list `id`: its name or its group.
+    pub fn take_list_kept(&mut self, id: &str, n: usize) {
+        self.commit_list_drafts();
+        if let Some(li) = self.list_index(id) {
+            if task_merge::take_list_kept(&mut self.lists[li], n) {
+                self.save_list(li);
+                self.open_list_drafts(li);
+            }
+        }
+    }
+
+    /// [`Tasks::drop_kept`] of list `id`.
+    pub fn drop_list_kept(&mut self, id: &str, n: usize) {
+        if let Some(li) = self.list_index(id) {
+            if n < self.lists[li].kept.len() {
+                self.lists[li].kept.remove(n);
+                self.save_list(li);
+            }
+        }
+    }
+
     /// Adds the sample lists and tasks (the empty state's "Add the sample tasks").
     pub fn add_sample(&mut self, now: NaiveDateTime) {
         let mut mint = new_id;
@@ -1246,33 +1502,93 @@ impl Tasks {
 
     // ==== Loading ====
 
-    /// Takes in what the files said; an empty folder gets a first list named `first_list` ("Tasks" in
-    /// the window's language), or the sample when `--sample` asked for it.
-    pub fn take_loaded(&mut self, loaded: store::Loaded, now: NaiveDateTime, first_list: &str) {
-        // What was added before the files were read stays (it is queued already).
-        let early_lists = std::mem::replace(&mut self.lists, loaded.lists);
-        for l in early_lists {
-            if self.list_index(&l.id).is_none() {
-                self.lists.push(l);
+    /// Runs `f` on the task files with the lists and tasks of the window.
+    fn with_book(&mut self, f: impl FnOnce(&mut TaskFiles, &mut Book<'_>) -> News) -> News {
+        let mut files = std::mem::take(&mut self.task_files);
+        let d = &self.drafts;
+        let typing = d.writing || !d.step.is_empty() || !d.tag.is_empty();
+        let mut book = Book {
+            lists: &mut self.lists,
+            tasks: &mut self.tasks,
+            settings: &mut self.settings,
+            queue: &mut self.queue,
+            typing: typing.then_some(self.drafts.task.as_str()),
+        };
+        let news = f(&mut files, &mut book);
+        self.task_files = files;
+        news
+    }
+
+    /// Takes in what a batch did: a task another device changed meanwhile was merged on the way.
+    pub fn take_saved(&mut self, saved: &Saved, now: NaiveDateTime) -> News {
+        self.keep_typed_notes();
+        let news = self.with_book(|files, book| files.take_saved(book, saved, now));
+        self.show_news(&news);
+        news
+    }
+
+    /// What another device did shows in the window: the selection, the reminders and "Undo" follow.
+    fn show_news(&mut self, news: &News) {
+        if !news.changed {
+            return;
+        }
+        for id in &news.arrived {
+            println!("AZTASKS_ARRIVED {id}");
+        }
+        for id in &news.gone {
+            println!("AZTASKS_GONE {id}");
+        }
+        self.banners.retain(|id| !news.gone.contains(id));
+        // A deleted task that was edited elsewhere is back, and its files stay.
+        let back = |list: &str| news.arrived.iter().any(|id| list.ends_with(&format!("/{id}/")));
+        self.doomed_files.retain(|prefix| !back(prefix));
+        if let Some(undo) = &mut self.undo {
+            let before = undo.tasks.len();
+            undo.tasks.retain(|t| !news.arrived.contains(&t.id));
+            undo.prefixes.retain(|prefix| !back(prefix));
+            if undo.tasks.is_empty() && before > 0 {
+                self.undo = None;
+                self.notice = azul_appkit::l10n::t("aztasks-deleted-is-back");
             }
         }
-        let early_tasks = std::mem::replace(&mut self.tasks, loaded.tasks);
-        for t in early_tasks {
-            if self.index_of(&t.id).is_none() {
-                self.tasks.push(t);
+        if let Some(t) = news.conflicts.first().and_then(|id| self.index_of(id)).map(|i| &self.tasks[i]) {
+            self.notice = azul_appkit::l10n::t_args(
+                "aztasks-both-kept",
+                &[("title", azul_appkit::l10n::Arg::from(t.title.as_str()))],
+            );
+        }
+        if let View::List(id) = &self.view {
+            if self.list_index(id).is_none() {
+                self.view = View::Smart(Smart::Today);
             }
         }
-        if let Some(s) = loaded.settings {
-            self.settings = s;
+        if self.editing_list.as_ref().is_some_and(|id| self.list_index(id).is_none()) {
+            self.editing_list = None;
         }
-        self.skipped = loaded.skipped;
-        // A task file of AzCalendar's old To-Do bar in the shared store: written back in the
-        // store's format (DEDUP_EDITORS B12).
-        for key in &loaded.migrated {
-            if let Some(i) = self.tasks.iter().position(|t| t.key() == *key) {
-                self.save_task(i);
-            }
+        let there: Vec<u64> = self.tasks.iter().map(|t| ListSelection::key_of(t.id.as_str())).collect();
+        self.selection.retain_in(there);
+        self.ensure_selection();
+        self.sync_drafts();
+    }
+
+    /// Takes in a scan of the files. The first one is the start: an empty folder gets a first list named
+    /// `first_list` ("Tasks" in the window's language), or the sample when `--sample` asked for it.
+    pub fn take_scan(&mut self, scan: TaskScan, now: NaiveDateTime, first_list: &str) -> News {
+        self.skipped.clone_from(&scan.skipped);
+        self.load_error.clear();
+        self.keep_typed_notes();
+        let news = self.with_book(|files, book| files.take_scan(book, scan, now));
+        let first = !std::mem::replace(&mut self.read_once, true);
+        if first {
+            self.start_with(now, first_list);
+        } else {
+            self.show_news(&news);
         }
+        news
+    }
+
+    /// The window's first look at its files.
+    fn start_with(&mut self, now: NaiveDateTime, first_list: &str) {
         self.loaded = true;
         if self.lists.is_empty() && self.tasks.is_empty() {
             if self.sample_requested {
@@ -1312,6 +1628,10 @@ mod state_follow_test;
 mod state_keep_test;
 
 #[cfg(test)]
+#[path = "state_sync_test.rs"]
+mod state_sync_test;
+
+#[cfg(test)]
 #[path = "state_import_test.rs"]
 mod state_import_test;
 
@@ -1336,13 +1656,13 @@ mod tests {
              \"title\": \"Book the room\", \"done\": false}}"
         );
         drive.put(&key, old.as_bytes()).unwrap();
-        let loaded = store::load_all(&drive).unwrap();
+        let scan = azul_pim::task_sync::read(&drive, &std::collections::HashMap::new(), now()).unwrap();
         let mut s = Tasks::new(
             Arc::new(LocalDrive::new(&dir.0)),
             dir.0.clone(),
             View::Smart(Smart::Today),
         );
-        s.take_loaded(loaded, now(), "Tasks");
+        s.take_scan(scan, now(), "Tasks");
         assert_eq!(s.tasks.len(), 1);
         assert_eq!(s.tasks[0].title, "Book the room");
         let batch = s.queue.take().expect("the old file is queued for a rewrite");

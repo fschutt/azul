@@ -3,23 +3,28 @@
 //!
 //! The write queue (`store::WriteQueue`) is drained one batch at a time by [`pump`]: a
 //! change queues its file, `pump` starts a batch when none is in flight, the batch's answer
-//! finishes it and starts the next. On stdout, for scripts: `AZTASKS_SAVED <key>` /
+//! finishes it and starts the next. A batch merges with what another device wrote meanwhile
+//! (`azul_pim::shared_files::save`), and [`look`] scans the folder when its watcher heard something, when
+//! the window gets the focus, and now and then without a watcher; a scan and a batch never run at once.
+//! On stdout, for scripts: `AZTASKS_SAVED <key>` /
 //! `AZTASKS_REMOVED <key>` per write, `AZTASKS_SAVE_FAILED <key>`, `AZTASKS_ATTACHED <task>
-//! <name>`.
+//! <name>`, `AZTASKS_ARRIVED <task>` / `AZTASKS_GONE <task>` for a task another device added or deleted.
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use azul::{prelude::*, url::Url};
 use azul_appkit::arrive::{self, Refusal};
-use azul_storage::{Drive, DriveError};
+use azul_pim::{lookout, shared_files::Stamp, task_merge, task_sync};
+use azul_storage::{watcher::Watcher, Drive, DriveError};
 
 use crate::{
     model::Attachment,
     state::{self, Tasks},
-    store::{self, Write},
+    store::{self, Checked},
 };
 
 /// The most bytes of an iCalendar file the import reads. A list of thousands of to-dos is some
@@ -33,10 +38,14 @@ pub const MAX_ATTACHMENT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// A piece of blocking work.
 pub enum Job {
-    /// Read every file under `tasks/`.
-    Load,
+    /// Read what changed under `tasks/` since `seen` (empty: everything), and start a watcher on
+    /// the folder `watch`.
+    Scan {
+        seen: HashMap<String, Stamp>,
+        watch: Option<PathBuf>,
+    },
     /// A batch of the write queue.
-    Batch(Vec<Write>),
+    Batch(Vec<Checked>),
     /// Copy a file next to task `task` as `key`.
     Attach {
         task: String,
@@ -57,12 +66,15 @@ pub enum Job {
 
 /// A job's answer.
 enum Outcome {
-    Loaded(Result<store::Loaded, DriveError>),
-    Batch(store::BatchResult),
+    Scanned {
+        result: Result<task_sync::TaskScan, String>,
+        watcher: Option<Watcher>,
+    },
+    Batch(store::Saved),
     Attached {
         task: String,
         name: String,
-        result: Result<u64, DriveError>,
+        result: Result<(String, u64), DriveError>,
     },
     Opened(Result<PathBuf, String>),
     Files(Result<usize, DriveError>),
@@ -85,8 +97,15 @@ struct Done {
 
 fn run(drive: &dyn Drive, job: Job) -> Outcome {
     match job {
-        Job::Load => Outcome::Loaded(store::load_all(drive)),
-        Job::Batch(batch) => Outcome::Batch(store::run_batch(drive, batch)),
+        Job::Scan { seen, watch } => {
+            // The watcher first: what changes while the files are read is heard.
+            let watcher = watch.and_then(|folder| lookout::watch(&folder));
+            Outcome::Scanned {
+                result: task_sync::read(drive, &seen, state::now()),
+                watcher,
+            }
+        }
+        Job::Batch(batch) => Outcome::Batch(store::save(drive, batch, task_merge::merge_file)),
         Job::Attach {
             task,
             name,
@@ -166,7 +185,7 @@ extern "C" fn job_thread(mut init: RefAny, mut sender: ThreadSender, _receiver: 
 
 /// Starts `job` on a thread.
 pub fn spawn(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, job: Job) {
-    if !matches!(job, Job::Batch(_) | Job::Load) {
+    if !matches!(job, Job::Batch(_) | Job::Scan { .. }) {
         s.files.running += 1;
     }
     info.add_thread(
@@ -182,18 +201,48 @@ pub fn spawn(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, job: Job) {
     );
 }
 
-/// Starts the next batch of the write queue when none is in flight.
+/// Starts the next batch of the write queue when none is in flight and no scan is on its way.
 pub fn pump(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks) {
+    if s.lookout.is_looking() {
+        return;
+    }
     if let Some(batch) = s.queue.take() {
+        let batch = s.task_files.checked(batch, &s.queue);
         spawn(info, app, s, Job::Batch(batch));
+    } else if s.queue.is_idle() && s.queue.failures().is_empty() && !s.doomed_files.is_empty() {
+        // The tasks' own files are gone: their attachments go now.
+        let prefixes = std::mem::take(&mut s.doomed_files);
+        spawn(info, app, s, Job::DeleteFiles(prefixes));
     }
 }
 
-/// Deletes the files under `prefixes` (a deleted task's attachments, a deleted list).
-pub fn delete_files(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, prefixes: Vec<String>) {
-    if !prefixes.is_empty() {
-        spawn(info, app, s, Job::DeleteFiles(prefixes));
+/// Scans the task files now, or once the batch on its way is done.
+pub fn look(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks) {
+    if !s.lookout.begin(s.queue.in_flight() > 0) {
+        return;
     }
+    let job = Job::Scan {
+        seen: s.task_files.stamps(),
+        watch: s.lookout.needs_watcher().then(|| s.root.join(crate::model::TASKS_DIR)),
+    };
+    spawn(info, app, s, job);
+}
+
+/// The tick's part: the watcher heard something, a scan is due, failed writes are tried again.
+pub fn tick(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks) {
+    if s.lookout.due(s.task_files.look_again()) {
+        look(info, app, s);
+    }
+    if s.lookout.retry_due(!s.queue.failures().is_empty()) {
+        s.queue.retry();
+    }
+}
+
+/// Deletes the files under `prefixes` (deleted tasks' attachments, or one removed file by its key) once
+/// the tasks' own files are written.
+pub fn delete_files(info: &mut CallbackInfo, app: &RefAny, s: &mut Tasks, prefixes: Vec<String>) {
+    s.doomed_files.extend(prefixes);
+    pump(info, app, s);
 }
 
 /// Moves attachment folders (tasks moved to another list).
@@ -216,28 +265,51 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
         return Update::DoNothing;
     };
     let s = &mut *guard;
+    // A scan that found nothing new does not build the window again.
+    let mut quiet = false;
     match outcome {
-        Outcome::Loaded(Ok(loaded)) => {
-            for skipped in &loaded.skipped {
-                eprintln!("[aztasks] left out {}: {}", skipped.key, skipped.reason);
+        Outcome::Scanned { result, watcher } => {
+            s.lookout.done(watcher);
+            match result {
+                Ok(scan) => {
+                    for skipped in scan.skipped.iter().filter(|x| !s.skipped.contains(x)) {
+                        eprintln!("[aztasks] left out {}: {}", skipped.key, skipped.reason);
+                    }
+                    let first = !s.read_once;
+                    let shown = (s.skipped.len(), s.load_error.is_empty());
+                    // the first list of an empty folder is named in the window's language
+                    let first_list = azul_appkit::l10n::t("aztasks-tasks");
+                    let news = s.take_scan(scan, state::now(), &first_list);
+                    quiet = !first && !news.changed && shown == (s.skipped.len(), true);
+                    if news.changed && s.refresh_drafts() {
+                        show_drafts(&mut info);
+                    }
+                    if s.files.running == 0 {
+                        move_files(&mut info, &handle, s, news.moves);
+                    }
+                    if first || news.changed {
+                        crate::check_reminders(&mut info, &handle, s);
+                    }
+                }
+                Err(why) if s.read_once => {
+                    // The folder is away (a disk, a share): the window keeps what it has.
+                    eprintln!("[aztasks] the tasks could not be read again: {why}");
+                    quiet = true;
+                }
+                Err(why) => {
+                    s.loaded = true;
+                    s.load_error = azul_appkit::l10n::t_args(
+                        "aztasks-load-failed",
+                        &[("why", azul_appkit::l10n::Arg::from(why))],
+                    );
+                    eprintln!("[aztasks] {}", s.load_error);
+                }
             }
-            // the first list of an empty folder is named in the window's language
-            let first_list = azul_appkit::l10n::t("aztasks-tasks");
-            s.take_loaded(loaded, state::now(), &first_list);
-            crate::check_reminders(&mut info, &handle, s);
-        }
-        Outcome::Loaded(Err(e)) => {
-            s.loaded = true;
-            s.load_error = azul_appkit::l10n::t_args(
-                "aztasks-load-failed",
-                &[("why", azul_appkit::l10n::Arg::from(e.to_string()))],
-            );
-            eprintln!("[aztasks] {}", s.load_error);
         }
         Outcome::Batch(result) => {
             // An export the user wants shared goes to the share sheet once its file has landed.
             if let Some(key) = s.pending_share.clone() {
-                if result.done.contains(&key) {
+                if result.landed.iter().any(|l| l.key == key) {
                     s.pending_share = None;
                     let path = s.root.join(&key);
                     let title = azul_appkit::l10n::t("aztasks-tasks");
@@ -252,19 +324,31 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
                     }
                 }
             }
-            for key in &result.done {
-                println!("AZTASKS_SAVED {key}");
+            for landed in &result.landed {
+                println!("AZTASKS_SAVED {}", landed.key);
             }
             for (write, why) in &result.failed {
                 println!("AZTASKS_SAVE_FAILED {}", write.key());
                 eprintln!("[aztasks] could not write {}: {why}", write.key());
             }
-            s.queue.finish(result.failed);
+            s.queue.finish(result.failed.clone());
+            let news = s.take_saved(&result, state::now());
+            if news.changed && s.refresh_drafts() {
+                show_drafts(&mut info);
+            }
         }
         Outcome::Attached { task, name, result } => {
             s.files.running = s.files.running.saturating_sub(1);
             match (result, s.index_of(&task)) {
-                (Ok(size), Some(i)) => {
+                (Ok((name, size)), Some(i)) => {
+                    // The same file was removed a moment ago: it stays.
+                    let t = &s.tasks[i];
+                    if let Some(key) = crate::model::attachment_key(&t.list, &t.id, &name) {
+                        s.doomed_files.retain(|k| *k != key);
+                        if let Some(undo) = &mut s.undo {
+                            undo.prefixes.retain(|k| *k != key);
+                        }
+                    }
                     s.tasks[i].attachments.retain(|a| a.name != name);
                     s.tasks[i].attachments.push(Attachment { name: name.clone(), size });
                     s.save_task(i);
@@ -356,7 +440,18 @@ extern "C" fn on_job_done(mut app: RefAny, mut msg: RefAny, mut info: CallbackIn
         }
         None => {}
     }
-    Update::RefreshDom
+    if quiet {
+        Update::DoNothing
+    } else {
+        Update::RefreshDom
+    }
+}
+
+/// The fields' texts are the app's again (another device changed the task they show): the next build
+/// shows them instead of what the fields held.
+pub(crate) fn show_drafts(info: &mut CallbackInfo) {
+    let revision = info.get_document_text_revision();
+    info.mark_text_revision_synced(revision);
 }
 
 #[cfg(test)]

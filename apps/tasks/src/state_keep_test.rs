@@ -77,6 +77,6 @@ fn a_task_dropped_on_today_repeats_from_its_new_day() {
 #[test]
 fn a_task_added_before_the_files_were_read_stays() {
     let (mut s, _dir) = state();
-    s.take_loaded(store::Loaded::default(), at(1, 8, 0), "Tasks");
+    s.take_scan(TaskScan::default(), at(1, 8, 0), "Tasks");
     assert_eq!((s.lists.len(), s.tasks.len()), (1, 1));
 }

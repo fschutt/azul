@@ -82,8 +82,8 @@ const ROW_MIN_DESKTOP: &str = "min-height: 2.25rem;";
 const ROW_TEXT: &str = "display: flex; flex-direction: column; flex-grow: 1; min-width: 0px; \
                         gap: 2px;";
 const TITLE_LINE: &str = "display: flex; flex-direction: row; align-items: center; gap: 6px;";
-const TITLE: &str = "font-size: 0.875rem;";
-const TITLE_DONE: &str = "font-size: 0.875rem; color: system:secondary-text; text-decoration: \
+const TITLE: &str = "font-size: 0.875rem; min-width: 0px; overflow-wrap: anywhere;";
+const TITLE_DONE: &str = "font-size: 0.875rem; min-width: 0px; overflow-wrap: anywhere; color: system:secondary-text; text-decoration: \
                           line-through;";
 const META_LINE: &str = "display: flex; flex-direction: row; flex-wrap: wrap; align-items: \
                          center; gap: 6px; font-size: 0.75rem; color: system:secondary-text;";

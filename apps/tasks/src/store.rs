@@ -1,5 +1,6 @@
-//! The files, through `azlin-storage`'s [`Drive`]: loading everything at start, and the
-//! write-behind queue every change goes through.
+//! The files, through `azlin-storage`'s [`Drive`]: the write-behind queue every change goes
+//! through, and the attachments. Reading the store and merging what other devices changed in it is
+//! azlin-pim's `task_sync`.
 //!
 //! Every call here blocks; the app makes them on an azul `Thread`, never in a callback, so
 //! a `LocalDrive` today and an `S3Drive` later are the same to it.
@@ -18,23 +19,28 @@ use std::{
 
 use azul_storage::{Drive, DriveError};
 
-/// Loading the store (every list, task and the settings, a file that cannot be read named and
-/// left alone) is the task store's, shared with every To-Do bar (DEDUP_EDITORS B12).
-pub use azul_pim::task_store::{all_keys, load_all, load_all_paged, Loaded, Skipped, PAGE_SIZE};
+/// Listing the store and naming what cannot be read is the task store's, shared with every To-Do bar
+/// (DEDUP_EDITORS B12).
+pub use azul_pim::task_store::{all_keys, Skipped, PAGE_SIZE};
 
 // ==== The write queue ====
 
 /// The write-behind queue (one write per key, one batch in flight, failures kept for a retry)
 /// and its batch runner are the PIM apps' one queue: AzCalendar writes through it too.
-pub use azul_pim::write_queue::{run_batch, BatchResult, CloseHold, MainClose, Write, WriteQueue};
+pub use azul_pim::{
+    shared_files::{put_beside, save, Checked, Saved},
+    write_queue::{CloseHold, MainClose, Write, WriteQueue},
+};
 
 // ==== Attachments ====
 
-/// Copies the file at `path` to `key`; returns its size.
-pub fn attach_file(drive: &dyn Drive, key: &str, path: &Path) -> Result<u64, DriveError> {
+/// Copies the file at `path` to `key`, or beside it when another file has that name; returns its
+/// name there and its size.
+pub fn attach_file(drive: &dyn Drive, key: &str, path: &Path) -> Result<(String, u64), DriveError> {
     let bytes = fs::read(path).map_err(|e| DriveError::Io(format!("{}: {e}", path.display())))?;
-    drive.put(key, &bytes)?;
-    Ok(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+    let key = put_beside(drive, key, &bytes)?;
+    let name = azul_storage::key::last_segment(&key).to_string();
+    Ok((name, u64::try_from(bytes.len()).unwrap_or(u64::MAX)))
 }
 
 /// Fetches `key` into the folder `dir` (made if missing), under its own name; returns the
@@ -52,20 +58,49 @@ pub fn fetch_file(drive: &dyn Drive, key: &str, dir: &Path) -> Result<PathBuf, D
 }
 
 /// Moves every file under the folder `from` to the folder `to` (a task's attachments when
-/// the task moves to another list); returns how many.
+/// the task moves to another list); returns how many. A file another device moved already is fine,
+/// and one that is there with other bytes is not replaced (the next scan lists both).
 pub fn move_files(drive: &dyn Drive, from: &str, to: &str) -> Result<usize, DriveError> {
-    let keys = all_keys(drive, from, PAGE_SIZE)?;
-    for key in &keys {
-        let rest = &key[from.len()..];
-        let bytes = drive.get(key)?;
-        drive.put(&format!("{to}{rest}"), &bytes)?;
-        drive.delete(key)?;
+    let mut moved = 0;
+    for key in all_keys(drive, from, PAGE_SIZE)? {
+        let bytes = match drive.get(&key) {
+            Ok(bytes) => bytes,
+            Err(DriveError::NotFound { .. }) => continue,
+            Err(e) => return Err(e),
+        };
+        let target = format!("{to}{}", &key[from.len()..]);
+        match drive.get(&target) {
+            Ok(there) if there != bytes => {
+                put_beside(drive, &beside(&target, " (conflict)"), &bytes)?;
+            }
+            Ok(_) => {}
+            Err(DriveError::NotFound { .. }) => drive.put(&target, &bytes)?,
+            Err(e) => return Err(e),
+        }
+        drive.delete(&key)?;
+        moved += 1;
     }
-    Ok(keys.len())
+    Ok(moved)
 }
 
-/// Deletes every file under the folder `prefix`; returns how many.
+/// `key` with `label` between its name and its suffix.
+fn beside(key: &str, label: &str) -> String {
+    let dot = key.rfind('.').filter(|dot| !key[*dot..].contains('/')).unwrap_or(key.len());
+    format!("{}{label}{}", &key[..dot], &key[dot..])
+}
+
+/// Deletes the attachments of a deleted task, every file under its folder `prefix`; returns how many.
+/// None when the task is there: another device edited it, and it keeps its files.
+/// A `prefix` that is no folder is one file, which goes.
 pub fn delete_files(drive: &dyn Drive, prefix: &str) -> Result<usize, DriveError> {
+    if !prefix.ends_with('/') {
+        return drive.delete(prefix).map(|()| 1);
+    }
+    match drive.head(&format!("{}.json", prefix.trim_end_matches('/'))) {
+        Err(DriveError::NotFound { .. }) => {}
+        Err(e) => return Err(e),
+        Ok(_) => return Ok(0),
+    }
     let keys = all_keys(drive, prefix, PAGE_SIZE)?;
     for key in &keys {
         drive.delete(key)?;
@@ -75,7 +110,7 @@ pub fn delete_files(drive: &dyn Drive, prefix: &str) -> Result<usize, DriveError
 
 #[cfg(test)]
 mod tests {
-    use azul_pim::testing::TempDir;
+    use azul_pim::{task_store::load_all, testing::TempDir, write_queue::run_batch};
     use azul_storage::LocalDrive;
     use chrono::{NaiveDate, NaiveDateTime};
 
@@ -139,7 +174,7 @@ mod tests {
         let source = dir.0.join("contract.pdf");
         fs::write(&source, b"%PDF-1.7 hello").unwrap();
         let key = model::attachment_key(WORK, "t1", "contract.pdf").unwrap();
-        assert_eq!(attach_file(&drive, &key, &source).unwrap(), 14);
+        assert_eq!(attach_file(&drive, &key, &source).unwrap(), ("contract.pdf".to_string(), 14));
         assert!(dir.0.join("data/tasks").join(WORK).join("t1/contract.pdf").is_file());
         let mut t = task("t1", WORK, 1);
         t.attachments.push(Attachment {
@@ -152,6 +187,16 @@ mod tests {
         let out = fetch_file(&drive, &key, &dir.0.join("open")).unwrap();
         assert_eq!(fs::read(out).unwrap(), b"%PDF-1.7 hello");
 
+        // Another file of that name does not replace it; the same one is there once.
+        assert_eq!(attach_file(&drive, &key, &source).unwrap().0, "contract.pdf");
+        fs::write(&source, b"another").unwrap();
+        assert_eq!(attach_file(&drive, &key, &source).unwrap().0, "contract (2).pdf");
+        drive.delete(&model::attachment_key(WORK, "t1", "contract (2).pdf").unwrap()).unwrap();
+
+        // A task that is still there keeps its files.
+        assert_eq!(delete_files(&drive, &model::attachments_prefix(WORK, "t1")).unwrap(), 0);
+        assert!(drive.get(&key).is_ok());
+
         let moved = move_files(
             &drive,
             &model::attachments_prefix(WORK, "t1"),
@@ -162,7 +207,13 @@ mod tests {
         assert!(drive.get(&key).is_err());
         let home_key = model::attachment_key(HOME, "t1", "contract.pdf").unwrap();
         assert_eq!(drive.get(&home_key).unwrap(), b"%PDF-1.7 hello");
-        assert_eq!(delete_files(&drive, &model::attachments_prefix(HOME, "t1")).unwrap(), 1);
+        // A move onto another file keeps both.
+        drive.put(&key, b"other bytes").unwrap();
+        let (work, home) = (model::attachments_prefix(WORK, "t1"), model::attachments_prefix(HOME, "t1"));
+        assert_eq!(move_files(&drive, &work, &home).unwrap(), 1);
+        assert_eq!(drive.get(&home_key).unwrap(), b"%PDF-1.7 hello");
+        assert_eq!(drive.get(&format!("{home}contract (conflict).pdf")).unwrap(), b"other bytes");
+        assert_eq!(delete_files(&drive, &model::attachments_prefix(HOME, "t1")).unwrap(), 2);
         assert!(drive.get(&home_key).is_err());
     }
 }
