@@ -2483,8 +2483,6 @@ fn inject_software_menubar(
     user_dom: azul_core::dom::Dom,
     settings: &crate::desktop::app_settings::AppSettings,
 ) -> azul_core::dom::Dom {
-    use azul_core::dom::{Dom, DomVec};
-
     if crate::desktop::shell2::linux::gnome_menu::should_use_gnome_menus(
         &settings.linux,
         &settings.platform,
@@ -2495,14 +2493,10 @@ fn inject_software_menubar(
         Some(boxed_menu) => boxed_menu.clone(),
         None => return user_dom,
     };
-    let menubar =
-        azul_layout::widgets::menubar::build_menubar_dom(&menu).with_css("flex-shrink: 0;");
-
-    // Use a column-flex `Html` root so the menu bar shrinks the `height: 100%` body rather than
-    // overflowing the viewport.
-    Dom::create_html()
-        .with_css("display: flex; flex-direction: column; height: 100%;")
-        .with_children(DomVec::from_vec(vec![menubar, user_dom]))
+    azul_layout::widgets::menubar::page_below_the_bar(
+        azul_layout::widgets::menubar::build_menubar_dom(&menu),
+        user_dom,
+    )
 }
 
 /// Converts an integer [`LayoutRect`] to a floating-point [`LogicalRect`] for FLIP transitions.

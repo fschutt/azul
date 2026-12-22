@@ -37,9 +37,10 @@ use azul_core::{
     refany::{OptionRefAny, RefAny},
 };
 use azul_css::{
+    css::{rule_priority, Css, CssDeclaration, CssPathSelector, CssPropertyValue},
     dynamic_selector::{CssPropertyWithConditions, CssPropertyWithConditionsVec},
     props::{
-        layout::{LayoutAlignItems, LayoutDisplay, LayoutFlexDirection},
+        layout::{LayoutAlignItems, LayoutDisplay, LayoutFlexDirection, LayoutHeight},
         property::CssProperty,
         style::StyleCursor,
     },
@@ -161,6 +162,46 @@ impl Menubar {
 #[must_use]
 pub fn build_menubar_dom(menu: &Menu) -> Dom {
     Menubar::create(menu.clone()).dom()
+}
+
+/// `page` (the app's body) with `bar` above it, together as tall as the window: a page that fills the
+/// window (`height: 100%`) gets what the bar leaves.
+///
+/// Both stand in a column, and what stands in a column does not shrink below its content unless it says so.
+/// So the page of a list longer than the window kept the window's whole height, the bar pushed it down, and
+/// OK and Cancel at its foot lay below the edge. A page that fills the window may shrink here (`min-height: 0`,
+/// ranked below what the app says); a page as tall as its content stays that tall and the window scrolls.
+#[must_use]
+pub fn page_below_the_bar(bar: Dom, mut page: Dom) -> Dom {
+    if fills_the_window(&page) {
+        let mut rules = Css::parse_scoped("min-height: 0px;").rules.into_library_owned_vec();
+        for rule in &mut rules {
+            rule.priority = rule_priority::PRESENTATIONAL;
+        }
+        rules.extend(core::mem::take(&mut page.root.style.rules).into_library_owned_vec());
+        page.root.style.rules = rules.into();
+    }
+    Dom::create_html()
+        .with_css("display: flex; flex-direction: column; height: 100%;")
+        .with_child(bar.with_css("flex-shrink: 0;"))
+        .with_child(page)
+}
+
+/// Whether `page` says itself, under no condition, that it is as tall as what it stands in.
+fn fills_the_window(page: &Dom) -> bool {
+    let own = page.css.as_ref().iter().flat_map(|css| css.rules.as_ref());
+    page.root.style.rules.as_ref().iter().chain(own).any(|rule| {
+        let is_of_the_page = rule.path.selectors.as_ref().iter().all(|s| matches!(s, CssPathSelector::Global));
+        is_of_the_page
+            && rule.conditions.as_ref().is_empty()
+            && rule.declarations.as_ref().iter().any(|declaration| {
+                matches!(
+                    declaration,
+                    CssDeclaration::Static(CssProperty::Height(CssPropertyValue::Exact(LayoutHeight::Px(height))))
+                        if height.to_percent().is_some()
+                )
+            })
+    })
 }
 
 /// The bar's DOM with the look applied by `style_bar` (to the bar) and

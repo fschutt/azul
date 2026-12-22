@@ -682,6 +682,8 @@ mod an_svg_icon_resolves_at_the_size_it_is_shown;
 mod user_icon_rules_follow_the_theme_chain;
 #[path = "a_scroll_box_keeps_its_blit_on_a_scrolled_page.rs"]
 mod a_scroll_box_keeps_its_blit_on_a_scrolled_page;
+#[path = "a_pane_that_gets_a_scrollbar_keeps_the_page_in_the_window.rs"]
+mod a_pane_that_gets_a_scrollbar_keeps_the_page_in_the_window;
 #[path = "a_layout_blit_repaints_the_scrollbar_it_dragged.rs"]
 mod a_layout_blit_repaints_the_scrollbar_it_dragged;
 #[path = "a_scrollbar_in_a_virtual_view_is_pressed_where_it_is_painted.rs"]

@@ -165,8 +165,8 @@ pub fn settings_for_packing(mut settings: crate::desktop::app_settings::AppSetti
 #[must_use]
 pub fn with_menu_bar(page: azul_core::dom::Dom) -> azul_core::dom::Dom {
     let Some(menu) = page.root.get_menu_bar().cloned() else { return page };
-    let bar = azul_layout::widgets::menubar::build_menubar_dom(&menu).with_css("flex-shrink: 0;");
-    azul_core::dom::Dom::create_html().with_css("display: flex; flex-direction: column; height: 100%;").with_child(bar).with_child(page)
+    let bar = azul_layout::widgets::menubar::build_menubar_dom(&menu);
+    azul_layout::widgets::menubar::page_below_the_bar(bar, page)
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
