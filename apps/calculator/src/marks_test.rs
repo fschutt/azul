@@ -57,3 +57,12 @@ fn the_marks_follow_the_language() {
     assert_eq!(Marks::now(), DE);
     assert_eq!(shown("1,234.5"), "1.234,5");
 }
+
+/// The language is switched while the converter is open: the number stays the number.
+#[test]
+fn a_number_typed_in_one_language_is_the_same_number_in_the_other() {
+    assert_eq!(EN.rewritten("42,195", DE), "42.195");
+    assert_eq!(DE.rewritten("42.195", EN), "42,195");
+    assert_eq!(DE.rewritten("42,", DE), "42,", "as typed while the language stays");
+    assert_eq!(DE.rewritten("", EN), "");
+}

@@ -93,7 +93,7 @@ use crate::history::{self, HistoryEntry};
 use crate::ids;
 use crate::keypad::{self, Action, KeyHooks, KeyRef};
 use crate::look::{self, Look};
-use crate::marks;
+use crate::marks::{self, Marks};
 use crate::mathview::{self, M};
 use crate::num::Num;
 use crate::programmer::{self, Base, WordSize};
@@ -435,9 +435,12 @@ pub struct ConvertState {
     pub category: usize,
     pub from: usize,
     pub to: usize,
-    /// The two fields' texts.
+    /// The two fields' texts, as they were typed.
     pub from_text: String,
     pub to_text: String,
+    /// The marks the texts are written with: `42,195` typed in a German window is no 42195 once
+    /// the window speaks English.
+    pub marks: Marks,
     /// The field typed into last (the other one is computed).
     pub source: Side,
     /// "42.195 km = 26.2188 mi", newest first.
@@ -556,6 +559,7 @@ impl CalcApp {
             to: length.default_pair.1,
             from_text: marks::shown("42.195"),
             to_text: String::new(),
+            marks: Marks::now(),
             source: Side::From,
             recent: Vec::new(),
         };
@@ -1361,9 +1365,17 @@ pub fn convert_values(c: &ConvertState) -> (String, String) {
             Err(_) => "\u{2014}".to_string(),
         }
     };
+    let now = Marks::now();
     match c.source {
-        Side::From => (c.from_text.clone(), compute(&c.from_text, from, to)),
-        Side::To => (compute(&c.to_text, to, from), c.to_text.clone()),
+        Side::From => {
+            let typed = now.rewritten(&c.from_text, c.marks);
+            let computed = compute(&typed, from, to);
+            (typed, computed)
+        }
+        Side::To => {
+            let typed = now.rewritten(&c.to_text, c.marks);
+            (compute(&typed, to, from), typed)
+        }
     }
 }
 
@@ -1865,14 +1877,10 @@ extern "C" fn on_files_done(mut app: RefAny, mut msg: RefAny, mut info: Callback
                 loaded = sample_history();
                 s.calc.history_dirty = true;
             }
-            // Calculations made before the file arrived come after it.
             let session = std::mem::take(&mut s.calc.history);
-            if !session.is_empty() {
-                s.calc.history_dirty = true;
-            }
-            loaded.extend(session);
-            history::trim(&mut loaded);
-            s.calc.history = loaded;
+            let (all, dirty) = history::at_start(loaded, session, keep_history(s));
+            s.calc.history = all;
+            s.calc.history_dirty |= dirty;
             println!("AZCALC_HISTORY_LOADED {}", s.calc.history.len());
             save_history(s, info, handle);
         }
@@ -2082,10 +2090,12 @@ extern "C" fn on_field_text(mut data: RefAny, mut info: CallbackInfo, state: Tex
             Field::Days => s.date.days = text,
             Field::ConvertFrom => {
                 s.convert.from_text = text;
+                s.convert.marks = Marks::now();
                 s.convert.source = Side::From;
             }
             Field::ConvertTo => {
                 s.convert.to_text = text;
+                s.convert.marks = Marks::now();
                 s.convert.source = Side::To;
             }
         }
@@ -2125,6 +2135,7 @@ extern "C" fn on_date_today(mut data: RefAny, mut info: CallbackInfo) -> Update 
 fn settle_source(s: &mut CalcApp) {
     let (from, _) = convert_values(&s.convert);
     s.convert.from_text = from;
+    s.convert.marks = Marks::now();
     s.convert.source = Side::From;
 }
 
@@ -2170,6 +2181,7 @@ extern "C" fn on_convert_swap(mut data: RefAny, mut info: CallbackInfo) -> Updat
         let c = &mut s.convert;
         std::mem::swap(&mut c.from, &mut c.to);
         c.from_text = marks::shown(&marks::read(&to));
+        c.marks = Marks::now();
         c.source = Side::From;
         announce_conversion(s);
     })
@@ -2570,6 +2582,7 @@ mod tests {
             to: 7,
             from_text: "42.195".into(),
             to_text: String::new(),
+            marks: Marks::now(),
             source: Side::From,
             recent: Vec::new(),
         };

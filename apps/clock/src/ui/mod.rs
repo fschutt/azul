@@ -737,9 +737,7 @@ pub(crate) fn start_ringing(s: &mut ClockApp, info: &mut CallbackInfo, item: Rin
         Ringing::Timer { .. } => "timer",
     };
     println!("AZCLOCK_RING {kind} {}", item.id());
-    // Every ring lasts its whole "Ring for", also one that starts while another still rings.
-    s.ring_started = now_ms();
-    s.ringing.push(item);
+    add_ring(s, item, now_ms());
     // The page with Snooze and Dismiss is the window's: the settings give way to it.
     kit::close_settings(&s.kit);
     let mut state = info.get_current_window_state();
@@ -749,6 +747,13 @@ pub(crate) fn start_ringing(s: &mut ClockApp, info: &mut CallbackInfo, item: Rin
     }
     info.raise_window();
     feed_tone(s);
+}
+
+/// `item` rings from `now` on. Every ring lasts its whole "Ring for", also one that starts while another
+/// still rings.
+fn add_ring(s: &mut ClockApp, item: Ringing, now: i64) {
+    s.ring_started = now;
+    s.ringing.push(item);
 }
 
 /// The first ring ends ("Dismiss"): an alarm keeps the occurrence as rung,
@@ -1085,7 +1090,11 @@ fn answer(s: &mut ClockApp, info: &mut CallbackInfo, action: &str, p: &Payload) 
         }
         return;
     }
-    // It rang while AzClock was closed.
+    answer_closed(s, action, p, Utc::now());
+}
+
+/// The same button for what rang while AzClock was closed.
+fn answer_closed(s: &mut ClockApp, action: &str, p: &Payload, now: DateTime<Utc>) {
     if let Payload::Timer { id } = p {
         if let Some(i) = s.timer_index(id).filter(|_| action == "dismiss") {
             s.timers[i].reset();
@@ -1111,13 +1120,24 @@ fn answer(s: &mut ClockApp, info: &mut CallbackInfo, action: &str, p: &Payload) 
         "snooze" => {
             s.alarms[i].rang(ring);
             let minutes = s.alarms[i].snooze_minutes;
-            s.alarms[i].snooze(Utc::now(), minutes);
+            s.alarms[i].snooze(now, minutes);
             println!("AZCLOCK_SNOOZED {} {minutes}", p.id());
         }
+        // An old notification says nothing about an alarm that was set again since.
+        "dismiss" if is_over(&s.alarms[i], ring) => return,
         "dismiss" => s.alarms[i].rang(ring),
         _ => return,
     }
     save_alarm(s, i);
+}
+
+/// Whether `alarm` is done with `ring` already: the occurrence counts as rung, the snooze is another one or none.
+fn is_over(alarm: &Alarm, ring: Ring) -> bool {
+    let at = ring.at.timestamp_millis();
+    match ring.kind {
+        RingKind::Occurrence => alarm.last_rang.is_some_and(|last| last >= at),
+        RingKind::Snooze => alarm.snoozed_until != Some(at),
+    }
 }
 
 extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {

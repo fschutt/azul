@@ -78,6 +78,16 @@ impl Marks {
         out
     }
 
+    /// `text` typed with the marks `was`, written with these.
+    #[must_use]
+    pub fn rewritten(self, text: &str, was: Marks) -> String {
+        if self == was {
+            text.to_string()
+        } else {
+            self.shown(&was.read(text))
+        }
+    }
+
     /// One number: digits with `.` and `,` between them.
     fn read_number(self, number: &str) -> String {
         let points = number.matches('.').count();

@@ -66,6 +66,21 @@ pub fn trim(entries: &mut Vec<HistoryEntry>) {
     }
 }
 
+/// The history as the window starts with it, and whether the file must be written: what the file held (`kept`) and
+/// after it what was calculated before it was read (`session`). With the history not kept, the file gives nothing
+/// and what it still holds is emptied.
+#[must_use]
+pub fn at_start(kept: Vec<HistoryEntry>, session: Vec<HistoryEntry>, keep: bool) -> (Vec<HistoryEntry>, bool) {
+    if !keep {
+        return (session, !kept.is_empty());
+    }
+    let dirty = !session.is_empty();
+    let mut all = kept;
+    all.extend(session);
+    trim(&mut all);
+    (all, dirty)
+}
+
 /// The memory: a stack of values (newest first) as decimal or integer
 /// literals of the mode they were stored in.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -130,6 +145,16 @@ mod tests {
             mode: "standard".to_string(),
             at: 1_790_000_000,
         }
+    }
+
+    #[test]
+    fn a_history_that_is_not_kept_does_not_come_back_from_the_file() {
+        let (file, now) = (vec![entry("1 + 1", "2")], vec![entry("2 + 2", "4")]);
+        assert_eq!(at_start(file.clone(), now.clone(), false), (now.clone(), true), "the file is emptied");
+        assert_eq!(at_start(Vec::new(), now.clone(), false), (now.clone(), false));
+        let both = vec![entry("1 + 1", "2"), entry("2 + 2", "4")];
+        assert_eq!(at_start(file.clone(), now, true), (both, true));
+        assert_eq!(at_start(file.clone(), Vec::new(), true), (file, false));
     }
 
     #[test]
