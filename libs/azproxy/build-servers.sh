@@ -72,6 +72,9 @@ CARGO_TARGET_DIR="$(mktemp -d "$WORK/target.XXXXXXXX")"
 export CARGO_TARGET_DIR
 trap 'rm -rf -- "${CARGO_TARGET_DIR:?}"' EXIT
 export CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_STRIP=symbols
+# C code that says when it was compiled (mimalloc does) says the time of the commit, on every host and whenever it is built
+SOURCE_DATE_EPOCH="$(git -C "$SRC" log -1 --format=%ct)"
+export SOURCE_DATE_EPOCH
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl > /dev/null
 for arch in x86_64 aarch64; do
   include="$WORK/musl-$arch/usr/include/$arch-linux-musl"
