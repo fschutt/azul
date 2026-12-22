@@ -19,7 +19,12 @@ use std::{
 };
 
 use azul::prelude::*;
-use azul_storage::{ops, xfer::Plan, Drive, DriveError};
+use azul_storage::{
+    config::{DriveEntry, DriveLocation},
+    ops,
+    xfer::Plan,
+    Drive, DriveError,
+};
 
 use crate::{
     actions,
@@ -132,6 +137,20 @@ pub(crate) fn after_job(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveStat
 pub(crate) fn drive_gone(info: &mut CallbackInfo, app: &RefAny, s: &mut DriveState, drive_id: &str) {
     for id in paused_of(s, drive_id) {
         actions::cancel_transfer(info, app, s, id);
+    }
+}
+
+/// Whether `new`, which takes the id of `old`, names the same files. An Azlin drive is told by its id at
+/// the token server, whatever this device wrote down of it besides; a data source with secrets of its own
+/// may be another account's.
+pub(crate) fn same_place(old: &DriveEntry, new: &DriveEntry) -> bool {
+    match (old.azlin(), new.azlin()) {
+        (Some(old), Some(new)) => old == new,
+        (None, None) => {
+            old.location == new.location
+                && !matches!(new.location, DriveLocation::Opendal { keyring: true, .. })
+        }
+        _ => false,
     }
 }
 

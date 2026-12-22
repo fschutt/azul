@@ -4349,10 +4349,11 @@ pub(crate) fn drive_forgotten(
     name: &str,
     keys_kept: bool,
 ) {
-    crate::suspend::drive_gone(info, app, s, drive_id);
     if let Some(index) = s.slot_index(drive_id) {
         s.slots.remove(index);
     }
+    // Without its slot: what they refresh is not read from the drive that is gone.
+    crate::suspend::drive_gone(info, app, s, drive_id);
     s.info(Phrase::new("azdrive-drive-removed").arg("name", name));
     if keys_kept {
         s.info(Phrase::new("azdrive-forget-keys-kept").arg("name", name));

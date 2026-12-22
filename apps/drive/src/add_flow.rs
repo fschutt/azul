@@ -727,6 +727,9 @@ pub(crate) fn add_slot(
 ) {
     let id = entry.id.clone();
     let local = matches!(entry.location, azul_storage::config::DriveLocation::Local { .. });
+    let moved = s
+        .slot_index(&id)
+        .is_some_and(|index| !crate::suspend::same_place(&s.slots[index].entry, &entry));
     let index = match s.slot_index(&id) {
         Some(index) => {
             s.slots[index] = Slot::new(entry);
@@ -741,6 +744,10 @@ pub(crate) fn add_slot(
     if secret.is_some() {
         // It was locked, and its keys came another way than by Unlock.
         s.unlocks.unlocked(&id);
+    }
+    if moved {
+        // A paused transfer was planned for the place this id named before.
+        crate::suspend::drive_gone(info, app, s, &id);
     }
     if from_dialog {
         cancel(s);

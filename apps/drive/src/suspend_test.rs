@@ -19,7 +19,8 @@ use azul_storage::{
 use crate::{
     fileops::{plan_transfer, run_transfer, JobState, Plan, SourceItem, TransferKind, TransferQueue, TransferReport},
     scene::DriveScene,
-    suspend::{is_open, lock_encrypted, pause_transfers, paused_of, what_is_left, Before},
+    changed_while_locked,
+    suspend::{is_open, lock_encrypted, pause_transfers, paused_of, same_place, what_is_left, Before},
     take_rotated, DriveState, Popup, Rotated, Slot, TransferJob,
 };
 
@@ -341,4 +342,53 @@ fn a_paused_transfer_is_named_in_the_status_line() {
     queue.pause(id);
     assert!(!queue.is_idle());
     assert_ne!(queue.status_text(), Text::default());
+}
+
+/// What ends after the lock refreshes the folder it wrote into - not by unlocking the drive: the folder is
+/// listed when the user has opened the drive.
+#[test]
+fn a_change_in_a_locked_drive_waits_for_the_unlock() {
+    let tmp = TempDir::new("azdrive-away");
+    let mut s = window(&tmp);
+    let node = (VAULT.to_string(), "Docs/".to_string());
+    s.tree.expanded.insert(node.clone());
+    s.tree.loaded.insert(node.clone(), Vec::new());
+    assert!(!changed_while_locked(&mut s, VAULT, "Docs/"), "an open drive is read at once");
+
+    lock_encrypted(&mut s);
+    assert!(changed_while_locked(&mut s, VAULT, "Docs/"));
+    assert!(vault(&s).locked());
+    assert!(!s.tree.loaded.contains_key(&node));
+    assert_eq!(s.tree.pending.iter().filter(|waiting| **waiting == node).count(), 1);
+    assert!(changed_while_locked(&mut s, VAULT, "Docs/"));
+    assert_eq!(s.tree.pending.iter().filter(|waiting| **waiting == node).count(), 1, "once");
+}
+
+/// A drive signed in again under its id: the same bucket goes on, another one does not get the rest of a
+/// transfer that was planned for the first.
+#[test]
+fn a_drive_that_names_another_place_is_not_the_same() {
+    let tmp = TempDir::new("azdrive-away");
+    let s = window(&tmp);
+    let old = vault(&s).entry.clone();
+    let mut joined = old.clone();
+    assert!(same_place(&old, &joined));
+    if let DriveLocation::S3 { auth: DriveAuth::Azlin { encrypted, .. }, .. } = &mut joined.location {
+        *encrypted = false;
+    }
+    assert!(same_place(&old, &joined), "what this device wrote down is not the place");
+    let plain = |bucket: &str| DriveEntry {
+        id: VAULT.to_string(),
+        name: "Vault".to_string(),
+        location: DriveLocation::S3 {
+            endpoint: "https://s3.example.com".to_string(),
+            region: "eu-central-1".to_string(),
+            bucket: bucket.to_string(),
+            path_style: false,
+            auth: DriveAuth::Keyring,
+        },
+    };
+    assert!(same_place(&plain("a"), &plain("a")));
+    assert!(!same_place(&plain("a"), &plain("b")));
+    assert!(!same_place(&old, &plain("vault")));
 }

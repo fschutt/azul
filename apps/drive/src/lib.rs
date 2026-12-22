@@ -3302,6 +3302,9 @@ pub(crate) fn changed(
     drive_id: &str,
     prefix: &str,
 ) {
+    if changed_while_locked(s, drive_id, prefix) {
+        return;
+    }
     // An Azlin drive's space as its node counts it after the write.
     usage_view::drive_written(info, app, s, drive_id);
     if showing(s, drive_id, prefix) {
@@ -3313,6 +3316,23 @@ pub(crate) fn changed(
         start_find(info, app, s);
     }
     tree_invalidate(info, app, s, (drive_id.to_string(), prefix.to_string()));
+}
+
+/// Whether `drive_id` is locked. What ends after a lock - a transfer whose last files were on their way,
+/// one that is cancelled - reads nothing then, and above all does not unlock the drive: the folder is
+/// listed when the user's Unlock opens the drive ([`unlock`]).
+pub(crate) fn changed_while_locked(s: &mut DriveState, drive_id: &str, prefix: &str) -> bool {
+    if !s.slot_index(drive_id).is_some_and(|index| s.slots[index].locked()) {
+        return false;
+    }
+    let node = (drive_id.to_string(), prefix.to_string());
+    if s.tree.loaded.remove(&node).is_some()
+        && s.tree.expanded.contains(&node)
+        && !s.tree.pending.contains(&node)
+    {
+        s.tree.pending.push(node);
+    }
+    true
 }
 
 /// The open folder of the open drive changed.

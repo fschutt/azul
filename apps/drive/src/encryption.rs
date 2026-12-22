@@ -319,7 +319,9 @@ pub(crate) fn start_forget(
         crate::sync_jobs::stop(info, app, s, drive_id);
     }
     // What else runs for the drive holds its credentials and writes what the removal takes away:
-    // told to stop before the removal starts (X-DELTA-AZDRIVE-KEYS-32).
+    // told to stop before the removal starts (X-DELTA-AZDRIVE-KEYS-32). A paused transfer ends here: one that
+    // went on meanwhile would have a new flag, which nobody raises.
+    crate::suspend::drive_gone(info, app, s, drive_id);
     crate::stop_jobs_of(s, drive_id);
     let computer = crate::footprint::Computer {
         drives_file: s.drives_file.clone(),
