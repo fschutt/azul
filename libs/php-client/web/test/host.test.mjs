@@ -1,20 +1,24 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, mkdtempSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 
-const LIST = { runs: "browser", host: "/_azl/rt/1/host.js", wasm: "/_azl/rt/1/php.wasm", pak: "/_azl/app/77.pak", root: "/app", docroot: "/app", env: { WP_HOME: "https://${HOST}", TZ: "UTC" }, secrets: ["WP_SECRET"], compile: ["/app/index.php", "/app/gone.php"] };
+const LIST = { runs: "browser", host: "/_azl/rt/1/host.js", wasm: "/_azl/rt/1/php.wasm", pak: "/_azl/app/77.pak" };
+const SITE = { root: "/app", docroot: "/app", router: null, env: { WP_HOME: "https://${HOST}", TZ: "UTC" }, secrets: ["WP_SECRET"], ini: { memory_limit: "192M" }, writable: ["/data/uploads"], compile: ["/app/index.php", "/app/gone.php"] };
+const sha = (text) => createHash("sha256").update(text).digest("hex");
+const FILES = { "/style.css": [sha("a style"), 7], "/other.css": [sha("another"), 7] };
 
 /** Loads host.js as a worker of its own, beside the runtime of the tests. */
-async function worker(list = LIST, files = ["index.php", "wp-login.php", "blog/index.php", "wp-includes/a b.php", "style.css"]) {
+async function worker(site = SITE, files = ["index.php", "wp-login.php", "blog/index.php", "wp-includes/a b.php", "style.css"]) {
   const dir = mkdtempSync(join(tmpdir(), "azl-host-"));
   writeFileSync(join(dir, "package.json"), '{"type":"module"}');
   copyFileSync(new URL("php.js", import.meta.url), join(dir, "php.js"));
   writeFileSync(join(dir, "line.js"), "globalThis.azl = { line: { php: (...words) => ({ opened: words }) } };");
-  const text = readFileSync(new URL("../host.js", import.meta.url), "utf8");
-  writeFileSync(join(dir, "host.js"), text.replace('import("/_azl/line.js")', 'import("./line.js")'));
+  const code = readFileSync(new URL("../host.js", import.meta.url), "utf8");
+  writeFileSync(join(dir, "host.js"), code.replace('import("/_azl/line.js")', 'import("./line.js")'));
   const said = [];
   const asked = [];
   let wake = () => {};
@@ -23,11 +27,15 @@ async function worker(list = LIST, files = ["index.php", "wp-login.php", "blog/i
     said.push(data);
     wake();
   };
-  const lines = `0\n${files.map((name) => `1 0 ${name}`).join("\n")}\n`;
-  globalThis.fetch = async (path) => {
-    asked.push(path);
-    if (path === list.pak) return new Response(`AZLPAK1 ${lines.length}\n${lines}`);
-    return new Response(`bytes of ${path}`);
+  const text = JSON.stringify(site);
+  const lines = `0\n${text.length} 1 .azl/site.json\n${files.map((name) => `1 0 ${name}`).join("\n")}\n`;
+  const store = new Map();
+  globalThis.caches = { open: async () => ({ match: async (name) => store.get(name)?.clone(), put: async (name, answer) => void store.set(name, answer) }) };
+  globalThis.fetch = async (path, { headers } = {}) => {
+    asked.push(headers?.["Azl-Version"] ? `${path} of ${headers["Azl-Version"]}` : path);
+    if (path === LIST.pak) return new Response(`AZLPAK1 ${lines.length}\n${lines}x${text}`);
+    if (path === "/_azl/app/77/gone.txt") return new Response("", { status: 404 });
+    return new Response(path === "/style.css" ? "a style" : `bytes of ${path}`);
   };
   await import(pathToFileURL(join(dir, "host.js")).href);
   const { calls, next } = await import(pathToFileURL(join(dir, "php.js")).href);
@@ -39,7 +47,7 @@ async function worker(list = LIST, files = ["index.php", "wp-login.php", "blog/i
     if (said.length === before) await done;
     return said.at(-1);
   };
-  assert.deepEqual(await answer({ start: list, origin: "https://site.test" }), { ready: true });
+  assert.deepEqual(await answer({ start: LIST, files: FILES, version: "v1", origin: "https://site.test" }), { ready: true });
   const page = (path, more = {}) => answer({ id: 1, url: `https://site.test${path}`, referrer: "", cookies: "", agent: "A", languages: ["de", "en"], ...more });
   return { page, calls, next, asked };
 }
@@ -49,11 +57,22 @@ test("the site is started with its archive, its settings and strangers for its s
   assert.equal(calls.started.mounts[0].at, "/app");
   assert.deepEqual(calls.started.compile, ["/app/index.php"], "a file that is not there is not compiled");
   assert.deepEqual(calls.started.open("mysql", "db", 3306), { opened: ["mysql", "db", 3306] });
-  await calls.started.file("/app/wp-includes/a b.php");
-  assert.equal(asked.at(-1), "/_azl/app/77/wp-includes/a%20b.php");
+  assert.deepEqual([calls.started.ini, calls.started.writable], [{ memory_limit: "192M", auto_prepend_file: "/app/.azl/prelude.php" }, ["/tmp", "/data/uploads"]]);
   await page("/");
   const { env } = calls.runs.at(-1);
   assert.deepEqual([env.WP_HOME, env.TZ, env.WP_SECRET.length], ["https://site.test", "UTC", 64]);
+});
+
+test("a file that the archive only names comes when a page asks for it, a style by its hash and once", async () => {
+  const { calls, asked } = await worker();
+  const text = async (path) => new TextDecoder().decode(await calls.started.file(path));
+  asked.length = 0;
+  assert.equal(await text("/app/wp-includes/a b.php"), "bytes of /_azl/app/77/wp-includes/a%20b.php");
+  assert.equal(await text("/app/style.css"), "a style");
+  assert.equal(await text("/app/style.css"), "a style");
+  assert.deepEqual(asked, ["/_azl/app/77/wp-includes/a%20b.php", "/style.css of v1"]);
+  await assert.rejects(text("/app/other.css"), /not the file of this version/);
+  assert.equal(await text("/app/gone.txt"), "bytes of /gone.txt", "a file that the list does not name");
 });
 
 test("a path finds its script as on the server", async () => {
@@ -70,9 +89,10 @@ test("a path finds its script as on the server", async () => {
 });
 
 test("a router of the site is asked for what is no file", async () => {
-  const { page, calls, next } = await worker({ ...LIST, router: "/app/azrun-router.php" }, ["index.php", "azrun-router.php"]);
+  const { page, calls, next } = await worker({ ...SITE, router: "/app/azrun-router.php" }, ["index.php", "azrun-router.php"]);
   await page("/x");
   assert.equal(calls.runs.at(-1).script, "/app/azrun-router.php");
+  assert.equal(calls.runs.at(-1).server.SCRIPT_NAME, "/index.php");
   next.answer = { body: new Uint8Array(0) };
   assert.deepEqual(await page("/style.css"), { id: 1, no: true }, "it says that this is a file");
 });

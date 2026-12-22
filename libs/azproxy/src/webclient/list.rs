@@ -55,7 +55,7 @@ pub fn of(site: &Site) -> Option<String> {
     let meta = site.meta.as_deref()?;
     let web = &meta.web;
     let plans = PagePlans::new(web);
-    let runs = web.php.map(|php| php.runs);
+    let runs = web.php.as_ref().map(|php| php.runs);
     if !web.app && !web.php_in_browser() {
         return None;
     }
@@ -64,6 +64,10 @@ pub fn of(site: &Site) -> Option<String> {
     for file in site.files() {
         let path = format!("/{}", file.path);
         let framework = is_framework(&path);
+        // The scripts that a page may ask for later lie under the name of the archive, which covers their bytes: a browser keeps them by that name.
+        if path.starts_with("/_azl/app/") && !path.ends_with(".pak") {
+            continue;
+        }
         if (file.size > MAX_FILE_BYTES && !framework && !crate::webclient::is_file(&path)) || (files.len() >= MAX_FILES && !framework) {
             continue;
         }
@@ -93,7 +97,7 @@ pub fn of(site: &Site) -> Option<String> {
     never.dedup();
     let mut list = json!({ "azl": 1, "kind": if web.app { "app" } else { "php" }, "files": files, "start": start, "pages": pages, "routes": routes, "never": never, "headers": headers });
     if let Some(php) = php {
-        list["php"] = json!({ "runs": runs.unwrap_or(Runs::Server).word(), "host": php.host, "wasm": php.wasm, "glue": php.glue, "pak": php.pak, "root": "/app", "docroot": docroot(meta), "hosts": meta.site.hosts });
+        list["php"] = json!({ "runs": runs.unwrap_or(Runs::Server).word(), "host": php.host, "wasm": php.wasm, "glue": php.glue, "pak": php.pak });
     }
     Some(list.to_string())
 }
@@ -109,12 +113,6 @@ fn start_of(meta: &SiteMeta, site: &Site, files: &BTreeMap<String, Value>) -> Ve
             || matches!(site.route("/", None), Route::File { file, .. } if format!("/{}", file.path) == path)
     };
     files.keys().filter(|path| wanted(path)).cloned().collect()
-}
-
-/// The folder that the PHP server serves, as the app sees it: the word after `-t` of the command.
-fn docroot(meta: &SiteMeta) -> String {
-    let command = meta.run.as_ref().map_or(&[][..], |run| &run.command);
-    command.iter().position(|word| word == "-t").and_then(|at| command.get(at + 1)).cloned().unwrap_or_else(|| "/app".to_string())
 }
 
 #[cfg(test)]
