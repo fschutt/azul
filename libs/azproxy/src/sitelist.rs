@@ -1083,17 +1083,15 @@ fn cut(text: &str, max: usize) -> String {
     format!("{head}...")
 }
 
-/// The listing of one state folder on this computer (`azproxy site list --root DIR`).
+/// The listing of one state folder on this computer (`azproxy site list --root DIR`). With `only`, that site and the steps of its day; when
+/// the proxy does not have it, the listing is empty, and the memory of the proxy is there all the same.
 ///
 /// # Errors
 ///
 /// As [`collect`].
 pub fn list_root(proxy: &Store, now: u64, only: Option<&str>) -> Result<Listing, Failure> {
     let label = proxy.root().display().to_string();
-    let mut sites = collect(proxy, now, None)?;
-    if let Some(host) = only {
-        sites.retain(|info| info.host == host);
-    }
+    let sites = if only.is_some_and(|host| !proxy.site_names().iter().any(|name| name == host)) { Vec::new() } else { collect(proxy, now, only)? };
     let memory = MemoryStatus::load_fresh(proxy, now).map(|status| ProxyMemory::from_status(&status));
     Ok(Listing { proxies: vec![ProxySites { proxy: label, address: String::new(), sites: Ok(sites), memory }] })
 }
@@ -1192,12 +1190,12 @@ mod remote_list {
     }
 
     /// The longest answer read from one proxy.
-    const ANSWER_MAX: usize = 256 * 1024;
+    pub(super) const ANSWER_MAX: usize = 256 * 1024;
 
     /// The script that asks the proxy of the instance for its sites, as the user it runs as.
     #[must_use]
     pub fn list_script(instance: &Instance, site: Option<&str>) -> String {
-        let only = site.map_or_else(String::new, |host| format!(" --site {}", sh_quote(host)));
+        let asked = site.map_or_else(|| "list".to_string(), |host| format!("show {}", sh_quote(host)));
         format!(
             "set -u\n\
              {as_line}\
@@ -1205,7 +1203,7 @@ mod remote_list {
              if [ ! -x \"$BIN\" ] || [ ! -d \"$ROOT\" ]; then echo 'AZ-ERROR=not-installed' >&2; exit 40; fi\n\
              RC=0\n\
              ERRF=$(mktemp) || ERRF=/dev/null\n\
-             OUT=$($AS \"$BIN\" site list --root \"$ROOT\" --json{only} 2>\"$ERRF\") || RC=$?\n\
+             OUT=$($AS \"$BIN\" site {asked} --root \"$ROOT\" --json 2>\"$ERRF\") || RC=$?\n\
              echo \"AZ-RC=$RC\"\n\
              printf 'AZ-JSON=%s\\n' \"$(printf '%s' \"$OUT\" | tr -d '\\n')\"\n\
              printf 'AZ-ERR=%s\\n' \"$(head -c 2000 \"$ERRF\" | tr '\\n' ' ')\"\n\
@@ -1216,7 +1214,8 @@ mod remote_list {
         )
     }
 
-    fn ask(ssh: &dyn SshTransport, home: &Home, name: &str) -> Result<(Vec<super::SiteInfo>, Option<super::ProxyMemory>), Failure> {
+    /// Asks one server; with `site`, for that site alone, with the five-minute steps of its day.
+    fn ask(ssh: &dyn SshTransport, home: &Home, name: &str, site: Option<&str>) -> Result<(Vec<super::SiteInfo>, Option<super::ProxyMemory>), Failure> {
         let record = home.record(name)?;
         let (user, host) = split_login(&record.login)?;
         let target = Target { host: host.to_string(), port: record.ssh_port, user: user.to_string(), key_path: record.key.clone(), known_hosts: home.known_hosts() };
@@ -1224,7 +1223,7 @@ mod remote_list {
         remote.validate()?;
         let mut never = |_: &HostKey| false;
         trust_host(ssh, home, host, record.ssh_port, None, &mut never)?;
-        let output = remote.run_ok(&list_script(&record.server()?, None), SCRIPT_SECONDS, "listing the sites")?;
+        let output = remote.run_ok(&list_script(&record.server()?, site), SCRIPT_SECONDS, "listing the sites")?;
         let code = pick(&output, "AZ-RC").and_then(|text| text.parse::<i32>().ok()).unwrap_or(1);
         let json = values(&output.stdout, "AZ-JSON", ANSWER_MAX).into_iter().next().unwrap_or("");
         let said = values(&output.stdout, "AZ-ERR", ANSWER_MAX).into_iter().next().unwrap_or("").trim();
@@ -1279,7 +1278,7 @@ mod remote_list {
         let proxies = names
             .into_iter()
             .map(|name| {
-                let (sites, memory) = match ask(ssh, home, &name) {
+                let (sites, memory) = match ask(ssh, home, &name, site) {
                     Ok((mut rows, memory)) => {
                         // A server that has no such site is a row that says so, not a failure.
                         if let Some(host) = site {

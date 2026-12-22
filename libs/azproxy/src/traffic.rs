@@ -598,7 +598,7 @@ impl Report {
                 .iter()
                 .map(|step| {
                     let s = &step.sums;
-                    json!([step.start, s.requests, s.errors, s.speed_us(50), s.speed_us(95), s.cache_hits, s.cache_asks, s.app_mean_us(), s.database_mean_us(), step.memory_bytes, step.peak])
+                    json!([step.start, s.requests, s.errors, s.speed_us(50), s.speed_us(95), s.cache_hits, s.cache_asks, s.app_mean_us(), s.database_mean_us(), step.memory_bytes, step.peak, s.app_count])
                 })
                 .collect();
         }
