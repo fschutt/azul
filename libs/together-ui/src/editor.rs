@@ -2,9 +2,10 @@
 
 use azul::{
     callbacks::{CallbackInfo, Update},
+    dom::SelectionOwner,
     str::String as AzString,
     vec::RichPersonVec,
-    widgets::{RichPerson, RichTextEditorState, SelectionOwner},
+    widgets::{RichPerson, RichTextEditorState},
 };
 
 use crate::doc::{LiveDoc, PersonHere};
