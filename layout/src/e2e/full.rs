@@ -5685,8 +5685,7 @@ fn step_target_missing(
     let selector = named(selector_param);
     let (text, accessible) = match finder {
         TargetFinder::OneNode => (None, None),
-        TargetFinder::ClickPosition => (named("text"), None),
-        TargetFinder::FirstMatch => (named("text"), hints.accessible_name.as_deref()),
+        TargetFinder::ClickPosition | TargetFinder::FirstMatch => (named("text"), hints.accessible_name.as_deref()),
     };
     // A node id names the node itself, and a position names the place: no target is looked for.
     if finder != TargetFinder::OneNode && given("node_id") {
@@ -5716,6 +5715,7 @@ fn step_target_missing(
                 None,
                 selector.map(String::from).as_ref(),
                 text.map(String::from).as_ref(),
+                hints,
             )
             .is_some(),
             TargetFinder::FirstMatch => {
@@ -9572,6 +9572,7 @@ fn resolve_click_position(
     node_id: Option<&u64>,
     selector: Option<&String>,
     text: Option<&String>,
+    hints: &TargetHints,
 ) -> Option<(f32, f32)> {
     use azul_core::{dom::DomNodeId, id::NodeId};
 
@@ -9621,21 +9622,25 @@ fn resolve_click_position(
         return None;
     }
 
-    if let Some(txt) = text {
+    let mut at = match (&hints.accessible_name, text) {
+        (Some(name), _) => {
+            nodes_by_accessible_name(layout_window, dom_id, name).get(hints.index).map(|node| node.index())
+        }
         // The node `reveal_click_target` scrolls to ([`node_with_text`]): a raw `contains` here missed a large ribbon label,
         // whose words are joined by no-break spaces ("Storage and backup", site_chat_desktop, SHOTS11).
-        let hierarchy = styled_dom.node_hierarchy.as_container();
-        // Text nodes, and the inline boxes around them (a label's
-        // `<span>`), often have no bounds of their own: the target is
-        // the text or its nearest ancestor that has.
-        let mut at = node_with_text(layout_window, dom_id, txt, false);
-        while let Some(n) = at {
-            if let Some(pos) = centre(n) {
-                return Some(pos);
-            }
-            let parent = hierarchy[NodeId::new(n)].parent;
-            at = (parent > 0).then(|| parent - 1);
+        (None, Some(txt)) => node_with_text(layout_window, dom_id, txt, hints.text_exact),
+        (None, None) => None,
+    };
+    let hierarchy = styled_dom.node_hierarchy.as_container();
+    // Text nodes, and the inline boxes around them (a label's
+    // `<span>`), often have no bounds of their own: the target is
+    // the text or its nearest ancestor that has.
+    while let Some(n) = at {
+        if let Some(pos) = centre(n) {
+            return Some(pos);
         }
+        let parent = hierarchy[NodeId::new(n)].parent;
+        at = (parent > 0).then(|| parent - 1);
     }
     None
 }
@@ -13935,6 +13940,12 @@ static UNOBSERVABLE_MANAGERS: &[(&str, &str)] = &[
          no state beyond the items in flight, which belong to the module that owns the mailbox",
     ),
     (
+        "fling",
+        "arithmetic, no manager: the speed of a finger, the curve a list rolls out by and one roll in \
+         flight. The roll is held by the scroll physics timer (`scroll_timer`), the finger's samples by \
+         the shell of the phone; the offset both end in is asserted as `scroll`",
+    ),
+    (
         "scroll_into_view",
         "stateless — free functions that take options and return ScrollAdjustments, retaining \
          nothing between calls",
@@ -15192,6 +15203,11 @@ fn not_fingerprintable() -> Vec<(&'static str, &'static str)> {
         (
             "shared_queue",
             "not a manager — a queue type; see the matching entry in UNOBSERVABLE_MANAGERS",
+        ),
+        (
+            "fling",
+            "nothing on the WINDOW to hash: a roll in flight is the scroll physics timer's (see the matching entry in \
+             UNOBSERVABLE_MANAGERS); the offset it moves is fingerprinted as `scroll`",
         ),
         (
             "open_files",
@@ -21588,6 +21604,7 @@ fn serve_debug_event(
                 node_id.as_ref(),
                 selector.as_ref(),
                 text.as_ref(),
+                &request.hints,
             )
             .map(|at| {
                 if x.is_some() && y.is_some() {
@@ -21708,6 +21725,7 @@ fn serve_debug_event(
                 node_id.as_ref(),
                 selector.as_ref(),
                 text.as_ref(),
+                &request.hints,
             ) else {
                 send_err(request, "double_click: could not resolve a target position");
                 return true;

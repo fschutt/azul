@@ -52,6 +52,19 @@ fn failures(result: &E2eTestResult) -> String {
         .join("\n")
 }
 
+/// A press by name lands on the node: `click` and `double_click` looked for a selector and a text only, and a
+/// scenario that waited for "Page info" was told a moment later that there is no such node.
+#[test]
+fn a_click_finds_its_node_by_the_accessible_name() {
+    let result = run(serde_json::json!([
+        { "op": "click", "accessible_name": "Page info" },
+        { "op": "double_click", "accessible_name": "New page", "index": 1 },
+    ]));
+    assert_eq!(failures(&result), "");
+    let result = run(serde_json::json!([{ "op": "click", "accessible_name": "Nothing like it" }]));
+    assert_ne!(failures(&result), "", "a name nobody carries is a miss");
+}
+
 /// The first node of a name, the `index`-th when several carry it, in document order.
 #[test]
 fn an_accessible_name_names_the_node_and_an_index_the_nth_of_that_name() {
