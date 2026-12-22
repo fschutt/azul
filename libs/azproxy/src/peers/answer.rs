@@ -322,7 +322,7 @@ fn pass(hub: &Arc<Hub>, channel: &mut Channel, app: &str, text: &str, limits: &L
     let mut back = Back { channel: &link, started: false, failed: false };
     let outcome = match &mut admitted {
         Ok(passed) => {
-            let visit = Visit { site: app, version: passed.version, peer: passed.address, https: passed.https, body_cap: passed.body_cap, wait: passed.wait, add_headers: &passed.add, error_page: None };
+            let visit = Visit { site: app, version: passed.version, peer: passed.address, https: passed.https, body_cap: passed.body_cap, wait: passed.wait, add_headers: &passed.add, error_page: None, ahead: None };
             hub.app(app).taken.fetch_add(1, Ordering::Relaxed);
             let missed = hub.missed(app);
             let ran = run_here(hub, app, &passed.request, &mut reader, &mut back, &visit).map_err(|(refused, _)| refused);

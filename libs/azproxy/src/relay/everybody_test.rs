@@ -156,6 +156,49 @@ fn what_a_connection_has_for_itself_is_asked_of_the_database_in_the_settings_of_
     assert_eq!(texts.iter().position(|text| text == "SET NAMES utf8mb4").map(|at| at < texts.iter().position(|text| text == "START TRANSACTION").unwrap()), Some(true));
 }
 
+/// The page of a person that was opened before: its questions are asked at once when the request begins, and its connection asks none of them.
+#[test]
+fn a_page_of_a_person_that_was_opened_before_has_its_answers_when_it_asks() {
+    use crate::answers::ahead::Ahead;
+    let bed = bed();
+    bed.says(OPTIONS, "My shop");
+    bed.says("SELECT * FROM wp_users", "ann");
+    let person = |id: &str, write: bool| {
+        let running = Ahead::begin(&bed.answers, id.to_string(), key_of([&b"ann"[..]].into_iter()), key_of([&b"/list"[..]].into_iter()), key_of([&b"/"[..]].into_iter())).unwrap();
+        let mut app = bed.app(&format!("azl.{}", running.id()));
+        let mut said = Vec::new();
+        for (text, count) in [("SET NAMES utf8mb4", 1), ("SET SESSION sql_mode='NO_ZERO_DATE'", 1), (OPTIONS, 5), ("SELECT * FROM wp_users WHERE ID = 1", 5), (POSTS, 6), (COUNT, 5)] {
+            said.push(app.query(text, count));
+        }
+        if write {
+            app.query("UPDATE wp_users SET a = 1 WHERE ID = 1", 1);
+            said.push(app.query("SELECT * FROM wp_users WHERE ID = 1", 5));
+            said.push(app.query(OPTIONS, 5));
+        }
+        app.send(COM_QUIT, b"");
+        said
+    };
+    let texts = || bed.asked().iter().filter_map(|line| line.split_once(":03 SELECT ").map(|(id, text)| (id.to_string(), text.to_string()))).collect::<Vec<_>>();
+    let first = person("a1", false);
+    assert_eq!(texts().len(), 4);
+    assert_eq!(bed.answers.counts().entries, 0, "nothing of a person is kept for others");
+    assert_eq!(person("b2", false), first);
+    let asked = texts();
+    assert_eq!(asked.len(), 4, "each question once: {asked:?}");
+    assert_eq!(bed.answers.ahead.counts(), (2, 2), "a statement whose rows are counted is asked by the app itself");
+    // What changed since is in it: it is asked after the request began.
+    bed.says("SELECT * FROM wp_users", "ann, renamed");
+    let third = person("c3", true);
+    assert!(String::from_utf8_lossy(&third[3].concat()).contains("renamed"));
+    let own: Vec<String> = texts().into_iter().map(|(_, text)| text).collect();
+    assert_eq!(own.iter().filter(|text| text.starts_with("* FROM wp_users")).count(), 2, "after its own write it asks the database: {own:?}");
+    assert_eq!(own.iter().filter(|text| text.starts_with("option_value")).count(), 1, "what it did not write is as before: {own:?}");
+    // The name of a request that is over opens nothing: it is one as any other.
+    let mut late = bed.app("azl.c3");
+    late.query(OPTIONS, 5);
+    assert_eq!(bed.answers.ahead.counts().1, 5);
+}
+
 /// The database is gone: what was kept is given however old it is, everything else is an error and no empty answer, and nobody asks the database.
 #[test]
 fn without_the_database_a_page_gets_what_is_kept_and_an_error_for_the_rest() {

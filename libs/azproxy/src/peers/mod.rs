@@ -24,6 +24,7 @@ use serde_json::Value;
 
 use crate::store::Store;
 
+pub mod ahead;
 pub mod answer;
 pub mod channel;
 pub mod choose;

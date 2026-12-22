@@ -6,7 +6,7 @@ fn what_one_server_asks_is_what_the_other_reads_and_a_visitor_cannot_forge_it() 
     let head = "POST /save?a=1 HTTP/1.1\r\nHost: blog.example\r\nCookie: a=b\r\nX-Azproxy-Trust: yes\r\nX-Forwarded-For: 6.6.6.6\r\nX-Azrun-Site: other\r\nExpect: 100-continue\r\noffer: 1\r\nContent-Length: 3\r\n\r\n";
     let request = raw::read_request(&mut Cursor::new(head), 65536).unwrap();
     let add = [("Set-Cookie".to_string(), "azp-bucket=1".to_string()), ("Bad".to_string(), "x\r\nInjected: 1".to_string())];
-    let visit = Visit { site: "blog.example", version: None, peer: "203.0.113.9".parse().unwrap(), https: true, body_cap: 77, wait: Duration::from_secs(9), add_headers: &add, error_page: None };
+    let visit = Visit { site: "blog.example", version: None, peer: "203.0.113.9".parse().unwrap(), https: true, body_cap: 77, wait: Duration::from_secs(9), add_headers: &add, error_page: None, ahead: None };
     let text = question("blog.example", Some(4), &request, true, &visit, true);
     let (first, rest) = text.split_once('\n').unwrap();
     assert_eq!(first, "pass blog.example");

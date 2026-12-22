@@ -11,6 +11,7 @@
 //! What stands behind the name of a table is asked of the database ([`Behind`]): a view is never kept, and a write to a table with a trigger or a
 //! cascade counts for every table. Until that is known nothing is kept.
 
+pub mod ahead;
 pub mod judge;
 pub mod written;
 
@@ -159,6 +160,8 @@ impl Counts {
 
 pub struct Answers {
     pub written: written::Written,
+    /// What is asked ahead for the persons who are signed in, who get nothing of the rest.
+    pub ahead: ahead::Ahead,
     inner: Mutex<Inner>,
     /// Something was written, or an answer came again.
     turned: Condvar,
@@ -202,7 +205,7 @@ impl Answers {
     #[must_use]
     pub fn new(most: usize) -> Answers {
         Answers {
-            written: written::Written::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most, down: AtomicBool::new(false), missed: AtomicU64::new(0),
+            written: written::Written::default(), ahead: ahead::Ahead::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most, down: AtomicBool::new(false), missed: AtomicU64::new(0),
             given: AtomicU64::new(0), asked: AtomicU64::new(0), again: AtomicU64::new(0), same: AtomicU64::new(0), started: Instant::now(),
         }
     }
@@ -401,7 +404,7 @@ impl Answers {
     }
 
     /// The tables that count when `tables` are written, `None` for all.
-    fn counted(&self, tables: &Tables) -> Option<Vec<String>> {
+    pub(crate) fn counted(&self, tables: &Tables) -> Option<Vec<String>> {
         match tables {
             Tables::Known(names) => {
                 let behind = self.behind.read().unwrap_or_else(PoisonError::into_inner);

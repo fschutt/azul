@@ -136,8 +136,11 @@ pub struct AppCounts {
 /// A database connection that rests.
 struct Resting {
     login: Login,
+    /// The settings that were said to it, when it rests as it was: only questions were asked on it. None for one that is as after its login.
+    sets: Vec<String>,
     conn: MySqlConn,
     since: Instant,
+    most: Duration,
 }
 
 #[derive(Default)]
@@ -322,6 +325,11 @@ impl Target {
     /// A database connection for one connection of the app: one that rested with the same login, or a new one. When all are in use it
     /// waits for one.
     pub(super) fn take(self: &Arc<Target>, login: Login) -> Result<InUse, RelayError> {
+        self.take_as(login, &[]).map(|(used, _)| used)
+    }
+
+    /// As [`Target::take`], one that was left with these settings first. Returns how many of them are said already.
+    pub(super) fn take_as(self: &Arc<Target>, login: Login, sets: &[String]) -> Result<(InUse, usize), RelayError> {
         let until = Instant::now() + self.wait;
         let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
         while pool.in_use >= self.most {
@@ -333,19 +341,44 @@ impl Target {
         pool.in_use += 1;
         drop(pool);
         let mut used = InUse { target: Arc::clone(self), conn: None };
-        loop {
-            let found = {
-                let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-                pool.resting.iter().rposition(|one| one.login == login).map(|at| pool.resting.remove(at))
-            };
-            let Some(mut one) = found else { break };
-            if one.since.elapsed() < REST_UNASKED || (one.since.elapsed() < REST_MOST && one.conn.ping().is_ok()) {
+        while let Some(mut one) = self.wake(login, sets) {
+            if one.since.elapsed() < REST_UNASKED || one.conn.ping().is_ok() {
                 used.conn = Some(one.conn);
-                return Ok(used);
+                return Ok((used, one.sets.len()));
             }
         }
         used.conn = Some(self.dial(login)?);
-        Ok(used)
+        Ok((used, 0))
+    }
+
+    /// A connection that rests with exactly these settings, else one without any.
+    fn wake(&self, login: Login, sets: &[String]) -> Option<Resting> {
+        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+        let fits = |one: &Resting, sets: &[String]| one.login == login && one.sets == sets && one.since.elapsed() < one.most;
+        let at = pool.resting.iter().rposition(|one| fits(one, sets)).or_else(|| pool.resting.iter().rposition(|one| fits(one, &[])))?;
+        Some(pool.resting.remove(at))
+    }
+
+    /// A connection for questions that are asked ahead: none is waited for, and one place stays free. The connection may have ended while it rested.
+    pub(super) fn take_spare(self: &Arc<Target>, login: Login, sets: &[String]) -> Option<(InUse, usize)> {
+        let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
+        if pool.in_use + 1 >= self.most {
+            return None;
+        }
+        pool.in_use += 1;
+        drop(pool);
+        let mut used = InUse { target: Arc::clone(self), conn: None };
+        let said = match self.wake(login, sets) {
+            Some(one) => {
+                used.conn = Some(one.conn);
+                one.sets.len()
+            }
+            None => {
+                used.conn = Some(self.dial(login).ok()?);
+                0
+            }
+        };
+        Some((used, said))
     }
 
     /// Puts a connection back to what it is after a login: the session is reset, which leaves the database that was chosen last and, at
@@ -385,19 +418,23 @@ impl Target {
 
     /// Keeps a connection that the app has left for the next one, as new. One that cannot be made so is closed.
     pub(super) fn rest(&self, login: Login, mut conn: MySqlConn) {
-        if self.renew(login, &mut conn).is_err() {
-            return;
+        if self.renew(login, &mut conn).is_ok() {
+            self.rest_as(login, Vec::new(), conn, REST_MOST);
         }
+    }
+
+    /// Keeps a connection on which only questions were asked and `sets` were said, as it is.
+    pub(super) fn rest_as(&self, login: Login, sets: Vec<String>, conn: MySqlConn, most: Duration) {
         let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
         if pool.resting.len() < self.most {
-            pool.resting.push(Resting { login, conn, since: Instant::now() });
+            pool.resting.push(Resting { login, sets, conn, since: Instant::now(), most });
         }
     }
 
     /// Closes the connections that rested too long, so that the database does not hold them for a site that nobody visits.
     pub fn tidy(&self) {
         let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        let (stay, old): (Vec<Resting>, Vec<Resting>) = std::mem::take(&mut pool.resting).into_iter().partition(|one| one.since.elapsed() < REST_MOST);
+        let (stay, old): (Vec<Resting>, Vec<Resting>) = std::mem::take(&mut pool.resting).into_iter().partition(|one| one.since.elapsed() < one.most);
         pool.resting = stay;
         drop(pool);
         drop(old);
@@ -803,7 +840,9 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
     }
     seq = seq.wrapping_add(1);
     let known = ct_eq(&native_scramble(shared.password.as_bytes(), &salt), &hello.auth);
-    if !known || (hello.user != APP_USER && hello.user != EVERYBODY) || shared.password.is_empty() {
+    // `azl.ID`: a request that something is asked ahead for.
+    let named = hello.user.strip_prefix(APP_USER).and_then(|rest| rest.strip_prefix('.')).filter(|_| hello.user != EVERYBODY);
+    if !known || (hello.user != APP_USER && hello.user != EVERYBODY && named.is_none()) || shared.password.is_empty() {
         shared.refused.fetch_add(1, Ordering::Relaxed);
         return send(&mut out, seq, &error_packet(1045, "28000", "Access denied: the app signs in with the user and the password that its runner gives it"));
     }
@@ -817,10 +856,11 @@ fn serve(stream: &UnixStream, shared: &Arc<Shared>, number: u32) -> io::Result<(
         return send(&mut out, seq, &error_packet(1040, "08004", "Too many connections"));
     };
     let login = Login { flags: hello.flags & (CLIENT_FOUND_ROWS | CLIENT_IGNORE_SPACE), charset: hello.charset, deprecate_eof: false };
-    if hello.user == EVERYBODY && target.answers.is_some() {
+    let visit = named.and_then(|id| target.answers.as_ref()?.ahead.find(id));
+    if (hello.user == EVERYBODY || visit.is_some()) && target.answers.is_some() {
         send(&mut out, seq, &ok_packet())?;
         stream.set_read_timeout(Some(SILENT_MOST))?;
-        return super::everybody::serve(&mut input, &mut out, &target, login, (shared, stream));
+        return super::everybody::serve(&mut input, &mut out, &target, login, (shared, stream), visit.as_deref());
     }
     let mut used = match target.take(login) {
         Ok(used) => used,
