@@ -113,3 +113,10 @@ fn what_a_message_gained_is_left_out_when_it_is_empty_and_read_back_when_it_is_t
     let back: Entry = serde_json::from_str(&serde_json::to_string(&e).expect("json")).expect("read");
     assert_eq!(back, e);
 }
+
+#[test]
+fn the_title_of_a_place_is_one_line_without_marks_that_turn_the_text() {
+    let place = Entry::place(place::TEAM, " Har\nbour\u{202e} \u{200b}Studio ", "", None, true, 0).limited().expect("a team");
+    assert_eq!(place.title, "Har bour Studio");
+    assert!(Entry::place(place::TEAM, "\u{202e}\n", "", None, true, 0).limited().is_none(), "nothing is left of it");
+}

@@ -633,21 +633,23 @@ struct Posted {
 /// language. The window shows it in its own (`ui::person_name`).
 pub const GUEST: &str = "Guest";
 
+/// `raw` on one line: without control characters, line breaks, marks that turn the direction of a text and letters without a width, its
+/// spaces single.
+pub(crate) fn one_line(raw: &str) -> String {
+    let forbidden = |c: char| {
+        matches!(c, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    let replaced: String = raw.chars().map(|c| if forbidden(c) { ' ' } else { c }).collect();
+    replaced.split_whitespace().collect::<Vec<&str>>().join(" ")
+}
+
 /// A name as the Worker keeps a knock's: control, zero-width and bidi-override characters out,
 /// whitespace runs one space, at most [`MAX_NAME_CHARS`] characters, [`GUEST`] when nothing is
 /// left (the Worker's `cleanName`, so its `validName` takes it unchanged).
 #[must_use]
 pub fn clean_name(raw: &str) -> String {
-    let forbidden = |c: char| {
-        matches!(c, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}' | '\u{200b}'..='\u{200f}'
-            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
-    };
-    let replaced: String = raw
-        .chars()
-        .map(|c| if forbidden(c) { ' ' } else { c })
-        .collect();
-    let collapsed = replaced.split_whitespace().collect::<Vec<&str>>().join(" ");
-    let clipped: String = collapsed.chars().take(MAX_NAME_CHARS).collect();
+    let clipped: String = one_line(raw).chars().take(MAX_NAME_CHARS).collect();
     let clipped = clipped.trim();
     if clipped.is_empty() {
         String::from(GUEST)
@@ -706,6 +708,8 @@ pub struct ChatRoom {
     /// Messages written before this device could read them (no copy of their key for it).
     before_join: u32,
     outbox: VecDeque<Outgoing>,
+    /// This device's records the service did not take, by id, until a connected device has them.
+    refused: BTreeSet<String>,
     /// Whether the service no longer carries this room's messages: the peers alone do (nothing
     /// goes into the outbox any more).
     peers_only: bool,
@@ -805,6 +809,7 @@ impl ChatRoom {
             outbox: VecDeque::new(),
             peers_only: false,
             peer_out: VecDeque::new(),
+            refused: BTreeSet::new(),
             sealed: BTreeMap::new(),
             posting: None,
             delivery: Delivery::default(),
@@ -911,10 +916,17 @@ impl ChatRoom {
         message.mine && self.on_its_way().iter().any(|o| o.id == message.id)
     }
 
-    /// Whether this device's record `id` (a message, an edit, a reaction, ...) has not left it yet.
+    /// Whether this device's record `id` (a message, an edit, a reaction, ...) has not left it yet. One the service refused (it is too
+    /// large) waits until a connected device has it, and what waited when the room was closed never left.
     #[must_use]
     pub fn is_waiting(&self, id: &str) -> bool {
-        self.on_its_way().iter().any(|o| o.id == id)
+        self.refused.contains(id) || self.on_its_way().iter().any(|o| o.id == id)
+    }
+
+    /// Whether the room's messages were read from the service since this device entered it.
+    #[must_use]
+    pub fn was_read(&self) -> bool {
+        self.synced_once
     }
 
     /// This device's messages that have not left it yet, in the queue that carries them now: the
@@ -1248,6 +1260,9 @@ impl ChatRoom {
             }
             // One that cannot be sealed is not handed out; the Worker still gets it.
             if let Some(record) = self.record_of(me, &out) {
+                if !self.delivery.is_told() {
+                    self.refused.remove(&out.id);
+                }
                 self.hold(out.entry.ts, record.clone());
                 // Kept while the outbox holds it: the service gets this same record.
                 self.sealed.insert(out.id.clone(), record.clone());
@@ -1369,6 +1384,9 @@ impl ChatRoom {
     /// Member `device` has these records (its [`ChatGot`], or its list when it connected). True when one of them has arrived everywhere.
     pub fn confirm(&mut self, me: &Identity, device: &str, ids: &[String]) -> bool {
         self.delivery.got(device, ids);
+        for id in ids.iter().filter(|_| device != me.device() && self.members.contains_key(device)) {
+            self.refused.remove(id);
+        }
         self.settle_delivered(me, None).0
     }
 
@@ -1758,10 +1776,7 @@ impl ChatRoom {
         if call.body.len() > self.limits.message_body_bytes {
             // The service would answer 413: the message is not sent, as it is not after that answer.
             let id = record.id;
-            self.outbox.retain(|o| o.id != id);
-            self.delivery.forget(&id);
-            self.release_sealed(&id);
-            self.messages.retain(|m| m.id != id);
+            self.refuse(&id);
             let _refused = self.within_limit(call, self.limits.message_body_bytes);
             return None;
         }
@@ -1879,10 +1894,7 @@ impl ChatRoom {
                         changes.shown = true;
                     }
                     413 => {
-                        self.outbox.retain(|o| &o.id != id);
-                        self.delivery.forget(id);
-                        self.release_sealed(id);
-                        self.messages.retain(|m| &m.id != id);
+                        self.refuse(id);
                         changes.problem = Some(match error.limit {
                             Some(_) => refused_error(status, &error),
                             None => Text::key("azmeet-message-too-long"),
@@ -2051,9 +2063,27 @@ impl ChatRoom {
         changes.shown = true;
     }
 
+    /// The service does not take message `id`: it leaves the outbox and the list. It is not sent until a device has it: one that is
+    /// connected gets it, or says that it got it ([`ChatRoom::confirm`]).
+    fn refuse(&mut self, id: &str) {
+        self.outbox.retain(|o| o.id != id);
+        let nobody_said_so = self.delivery.is_told() && !self.delivery.somebody_has(id);
+        if nobody_said_so || self.peer_out.iter().any(|o| o.id == id) {
+            self.refused.insert(id.to_string());
+        }
+        self.delivery.forget(id);
+        self.release_sealed(id);
+        self.messages.retain(|m| m.id != id);
+    }
+
     /// The room is closed to this device; `why` for the window.
     fn close(&mut self, changes: &mut Changes, why: impl Into<Text>) {
         self.state = Membership::Closed;
+        // what no peer got either stays "not sent"
+        self.refused.extend(self.peer_out.iter().map(|o| o.id.clone()));
+        if self.delivery.is_told() {
+            self.refused.extend(self.outbox.iter().filter(|o| !self.delivery.somebody_has(&o.id)).map(|o| o.id.clone()));
+        }
         self.outbox.clear();
         self.peer_out.clear();
         self.sealed.clear();

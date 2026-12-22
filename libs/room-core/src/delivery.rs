@@ -75,6 +75,16 @@ impl Delivery {
         self.linked = Some(linked);
     }
 
+    /// Whether the app says who is connected: then who has a record is known from the devices themselves.
+    pub(crate) fn is_told(&self) -> bool {
+        self.linked.is_some()
+    }
+
+    /// Whether some device said that it has record `id`.
+    pub(crate) fn somebody_has(&self, id: &str) -> bool {
+        self.sent.get(id).is_some_and(|sent| !sent.got.is_empty())
+    }
+
     /// `device` has these records.
     pub(crate) fn got(&mut self, device: &str, ids: &[String]) {
         for id in ids {
