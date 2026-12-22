@@ -16,7 +16,7 @@ use chrono::{Datelike, Duration, NaiveDate, NaiveTime};
 
 use crate::{
     chrome, editor_ui, ids, timegrid, ui_frame, views, views::ViewKind, week, CalState,
-    CLIPPED_LINE, CLIPPED_TITLE, DAY_PAINT, LINE, NOTICE, NOW_LINE, OTHER_MONTH_PAINT, SECONDARY,
+    CLIPPED_LINE, CLIPPED_TITLE, DAY_PAINT, LINE, NOW_LINE, OTHER_MONTH_PAINT, SECONDARY,
     SELECTED_RING, TODAY_PAINT,
 };
 
@@ -26,8 +26,11 @@ const MONTH_LINE_PX: f32 = 19.0;
 /// What the window's chrome takes above and below the month grid (title row, ribbon, view
 /// header, weekday row, status bar), in px: the rest is six weeks of cells.
 const MONTH_CHROME_PX: f32 = 270.0;
-/// The Schedule View's label column, in px.
-const SCHEDULE_LABEL_PX: u32 = 160;
+/// The Schedule View's label column, in px: a desktop's and a phone's.
+const SCHEDULE_LABEL_PX: (u32, u32) = (160, 96);
+/// The narrowest the twelve steps of two hours of the Schedule View get, in px: their labels stand side by side.
+/// In a narrower window the day scrolls sideways.
+const SCHEDULE_DAY_MIN_PX: u32 = 12 * 44;
 
 /// The occurrence of `id` on `date` is the selected one.
 pub(crate) fn is_selected(s: &CalState, id: &str, date: NaiveDate) -> bool {
@@ -121,17 +124,20 @@ pub(crate) fn calendar_pane(s: &CalState, app: &RefAny, phone: bool, window_heig
         );
     } else if !s.notice.is_empty() {
         pane.add_child(
-            Dom::create_span_with_text(azul_appkit::l10n::t_text(&s.notice).as_str())
-                .with_id(ids::NOTICE)
-                .with_css(NOTICE),
+            InfoBar::create(azul_appkit::l10n::t_text(&s.notice).as_str())
+                .with_kind(AlertKind::Info)
+                .with_action(azul_appkit::l10n::label("azcalendar-dismiss"))
+                .with_on_action(app.clone(), on_dismiss_notice)
+                .dom()
+                .with_id(ids::NOTICE),
         );
     }
     pane.add_child(view_header(app));
     let view = match s.view {
-        ViewKind::Day | ViewKind::WorkWeek | ViewKind::Week => timegrid::time_grid(s, app),
+        ViewKind::Day | ViewKind::WorkWeek | ViewKind::Week => timegrid::time_grid(s, app, phone),
         ViewKind::Month => month_view(s, app, phone, window_height),
-        ViewKind::Schedule => schedule_view(s, app),
-        ViewKind::Agenda => agenda_view(s, app),
+        ViewKind::Schedule => schedule_view(s, app, phone),
+        ViewKind::Agenda => agenda_view(s, app, phone),
     };
     pane.with_child(view.with_id(ids::view(s.view.name())))
 }
@@ -234,7 +240,7 @@ fn month_view(s: &CalState, app: &RefAny, phone: bool, window_height: f32) -> Do
 }
 
 /// The weekday's short name in the window's language ("Mon", "Mo"): appkit's words.
-fn short_weekday(day: NaiveDate) -> String {
+pub(crate) fn short_weekday(day: NaiveDate) -> String {
     let key = format!("kit-weekday-short-{}", day.weekday().to_string().to_ascii_lowercase());
     azul_appkit::l10n::t(&key)
 }
@@ -383,8 +389,8 @@ fn month_cell(
             Dom::create_div()
                 .with_id(ids::occurrence(&e.id, day))
                 .with_css(format!(
-                    "{} border-radius: 3px; padding: 0px 4px; margin-top: 1px; height: 17px; \
-                     flex-shrink: 0; font-size: 0.75rem; overflow: hidden; {}",
+                    "display: flex; flex-direction: column; min-width: 0px; {} border-radius: 3px; padding: 0px 4px; margin-top: 1px; \
+                     height: 17px; flex-shrink: 0; font-size: 0.75rem; --azul-text-scale-max: 1; overflow: hidden; {}",
                     s.colour_of(e).bar_css(),
                     if selected { SELECTED_RING } else { "" }
                 ))
@@ -440,7 +446,9 @@ fn time_label(e: &crate::event::Event) -> String {
 
 /// The day's hours across (`#schedule`), a row per calendar shown, its events as bars; the
 /// all-day ones fill a strip at the top of their row; today has the "now" line.
-fn schedule_view(s: &CalState, app: &RefAny) -> Dom {
+fn schedule_view(s: &CalState, app: &RefAny, phone: bool) -> Dom {
+    let label_px = if phone { SCHEDULE_LABEL_PX.1 } else { SCHEDULE_LABEL_PX.0 };
+    let row_min = label_px + SCHEDULE_DAY_MIN_PX;
     let day = s.anchor;
     let occurrences = s.occurrences(day, day);
     let mut hours = Dom::create_div()
@@ -457,15 +465,15 @@ fn schedule_view(s: &CalState, app: &RefAny) -> Dom {
     }
     let mut table = Dom::create_div()
         .with_id(ids::SCHEDULE)
-        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0; overflow-y: auto; padding: 0 8px 8px 0;")
+        .with_css("display: flex; flex-direction: column; flex-grow: 1; min-height: 0; overflow: auto; padding: 0 8px 8px 0; --azul-text-scale-max: 1.2;")
         .with_child(
             Dom::create_div()
                 .with_css(format!(
-                    "display: flex; flex-direction: row; flex-shrink: 0; border-bottom: 1px \
+                    "display: flex; flex-direction: row; flex-shrink: 0; min-width: {row_min}px; border-bottom: 1px \
                      solid {LINE};"
                 ))
                 .with_child(Dom::create_div().with_css(format!(
-                    "width: {SCHEDULE_LABEL_PX}px; flex-shrink: 0;"
+                    "width: {label_px}px; flex-shrink: 0;"
                 )))
                 .with_child(hours),
         );
@@ -492,7 +500,7 @@ fn schedule_view(s: &CalState, app: &RefAny) -> Dom {
                 Dom::create_div()
                     .with_id(ids::occurrence(&e.id, day))
                     .with_css(format!(
-                        "position: absolute; left: {left:.3}%; width: {width:.3}%; top: \
+                        "position: absolute; display: flex; flex-direction: column; left: {left:.3}%; width: {width:.3}%; top: \
                          {top}px; height: {height}px; box-sizing: border-box; border-radius: \
                          3px; padding: 1px 4px; font-size: 0.6875rem; overflow: hidden; {} {}",
                         calendar.colour.bar_css(),
@@ -517,13 +525,13 @@ fn schedule_view(s: &CalState, app: &RefAny) -> Dom {
         table.add_child(
             Dom::create_div()
                 .with_css(format!(
-                    "display: flex; flex-direction: row; flex-shrink: 0; border-bottom: 1px \
+                    "display: flex; flex-direction: row; flex-shrink: 0; min-width: {row_min}px; border-bottom: 1px \
                      solid {LINE};"
                 ))
                 .with_child(
                     Dom::create_div()
                         .with_css(format!(
-                            "width: {SCHEDULE_LABEL_PX}px; flex-shrink: 0; display: flex; \
+                            "width: {label_px}px; flex-shrink: 0; display: flex; \
                              flex-direction: row; align-items: center; padding: 0 8px; \
                              box-sizing: border-box;"
                         ))
@@ -546,8 +554,9 @@ fn schedule_view(s: &CalState, app: &RefAny) -> Dom {
 // ==== List ====
 
 /// The coming days (`#agenda`): each day with events, its events as rows - time, the
-/// calendar's swatch, title, place, and how it repeats.
-fn agenda_view(s: &CalState, app: &RefAny) -> Dom {
+/// calendar's swatch, title, place, and how it repeats. A phone's row has no column for the time: it is the
+/// first word of the line under the title.
+fn agenda_view(s: &CalState, app: &RefAny, phone: bool) -> Dom {
     let days = views::days_shown(ViewKind::Agenda, s.anchor, s.week_first);
     let (first, last) = (days[0], days[days.len() - 1]);
     let occurrences = s.occurrences(first, last);
@@ -555,7 +564,6 @@ fn agenda_view(s: &CalState, app: &RefAny) -> Dom {
     if list.is_empty() {
         return ShellEmptyState::create(azul_appkit::l10n::label("azcalendar-agenda-empty"))
             .with_icon("event_available")
-            .with_detail(azul_appkit::l10n::label("azcalendar-agenda-empty-detail"))
             .with_action_label(azul_appkit::l10n::label("azcalendar-new-appointment"))
             .with_on_action(app.clone(), editor_ui::on_new_appointment)
             .dom()
@@ -575,8 +583,11 @@ fn agenda_view(s: &CalState, app: &RefAny) -> Dom {
             let e = &s.events[o.index];
             let mut text = Dom::create_div()
                 .with_css("display: flex; flex-direction: column; flex-grow: 1; min-width: 0;")
-                .with_child(Dom::create_span_with_text(e.title.as_str()).with_css(CLIPPED_TITLE));
+                .with_child(Dom::create_span_with_text(e.title.as_str()).with_css("font-weight: bold; overflow-wrap: anywhere;"));
             let mut details: Vec<String> = Vec::new();
+            if phone {
+                details.push(time_label(e));
+            }
             if !e.location.is_empty() {
                 details.push(e.location.clone());
             }
@@ -585,10 +596,15 @@ fn agenda_view(s: &CalState, app: &RefAny) -> Dom {
             }
             if !details.is_empty() {
                 text.add_child(
-                    Dom::create_span_with_text(details.join(" \u{b7} ")).with_css(CLIPPED_LINE),
+                    Dom::create_span_with_text(details.join(" \u{b7} ")).with_css(format!("{SECONDARY} overflow-wrap: anywhere;")),
                 );
             }
             let selected = is_selected(s, &e.id, o.first);
+            let time = if phone {
+                Dom::create_div()
+            } else {
+                Dom::create_span_with_text(time_label(e)).with_css(format!("width: 7rem; flex-shrink: 0; {SECONDARY}"))
+            };
             out.add_child(interactive(
                 Dom::create_div()
                     .with_id(ids::occurrence(&e.id, day))
@@ -598,12 +614,9 @@ fn agenda_view(s: &CalState, app: &RefAny) -> Dom {
                          {LINE}; {}",
                         if selected { SELECTED_RING } else { "" }
                     ))
-                    .with_child(
-                        Dom::create_span_with_text(time_label(e))
-                            .with_css(format!("width: 7rem; flex-shrink: 0; {SECONDARY}")),
-                    )
+                    .with_child(time)
                     .with_child(Dom::create_div().with_css(format!(
-                        "width: 4px; height: 28px; border-radius: 2px; margin-right: 10px; \
+                        "width: 4px; align-self: stretch; margin: 2px 10px 2px 0px; border-radius: 2px; \
                          flex-shrink: 0; {}",
                         s.colour_of(e).swatch_css()
                     )))
@@ -619,6 +632,14 @@ fn agenda_view(s: &CalState, app: &RefAny) -> Dom {
 }
 
 // ==== Callbacks ====
+
+extern "C" fn on_dismiss_notice(mut data: RefAny, _info: CallbackInfo) -> Update {
+    let Some(mut s) = data.downcast_mut::<CalState>() else {
+        return Update::DoNothing;
+    };
+    s.notice = azul_appkit::l10n::Text::default();
+    Update::RefreshDom
+}
 
 fn step(data: &mut RefAny, by: i32) -> Update {
     let Some(mut s) = data.downcast_mut::<CalState>() else {

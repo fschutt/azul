@@ -34,7 +34,7 @@ git checkout --quiet FETCH_HEAD -- apps/meet
 session diag-2-azmeet-master AzMeet mobile-e2e-iroh apps/meet/e2e/meet_sizes.json
 if ! session_ok diag-2-azmeet-master; then
   git checkout --quiet HEAD -- apps/meet
-  session diag-3-azcalendar AzCalendar mobile-e2e apps/calendar/e2e/calendar_sizes.json
+  session diag-3-azcalendar AzCalendar mobile-e2e apps/calendar/e2e/calendar_phone_sizes.json
 fi
 for f in demo-out/qa-diag-*; do
   echo "=== $f: ok=$(session_ok "${f#demo-out/qa-}" && echo yes || echo no)"

@@ -344,6 +344,14 @@
     "op": "wait_settled"
    },
    {
+    "op": "wait",
+    "ms": 500,
+    "real": true
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
     "op": "assert_exists",
     "selector": ".__azul-native-sidebar-rail"
    },

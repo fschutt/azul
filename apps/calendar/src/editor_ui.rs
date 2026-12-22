@@ -44,7 +44,7 @@ use chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
 
 use crate::{
     editor::{self, EditorForm, Repeat},
-    event, ids, timegrid, week, CalState, BODY, EDITOR_WINDOW_ID, ERROR, LABEL, PAGE, SECONDARY,
+    event, ids, timegrid, week, CalState, BODY, EDITOR_WINDOW_ID, ERROR, PAGE, SECONDARY,
 };
 
 // ==== Opening ====
@@ -250,12 +250,12 @@ extern "C" fn editor_layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
 
 /// The editor on a phone: its name over the form, one column, the form's buttons at the foot.
 fn phone_editor(s: &CalState, form: &EditorForm, app: &RefAny) -> Dom {
-    // The header: the name (it gives way with an ellipsis), Cancel and Save & Close: a long form must
+    // The header: the name (it gives way with an ellipsis), Cancel and Save: a long form must
     // not hide them at its foot.
     let header = Dom::create_div()
         .with_css("display: flex; flex-direction: row; align-items: center; padding: 12px 16px 0 16px; min-width: 0px;")
         .with_child(
-            Dom::create_span_with_text(form.window_title().as_str()).with_css(
+            Dom::create_span_with_text(form.short_title().as_str()).with_css(
                 "font-size: 1.125rem; font-weight: bold; flex-grow: 1; flex-shrink: 1; min-width: 0px; \
                  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-right: 8px;",
             ),
@@ -268,7 +268,7 @@ fn phone_editor(s: &CalState, form: &EditorForm, app: &RefAny) -> Dom {
                 .with_css("flex-shrink: 0; margin-right: 8px;"),
         )
         .with_child(
-            Button::with_type(label("azcalendar-save-close"), ButtonType::Primary)
+            Button::with_type(label("azcalendar-save"), ButtonType::Primary)
                 .with_on_click(app.clone(), on_save)
                 .dom()
                 .with_id(ids::EDITOR_SAVE)
@@ -293,7 +293,7 @@ fn ribbon(s: &CalState, form: &EditorForm, app: &RefAny) -> Dom {
     if form.existing {
         actions = actions.with_item(RibbonItem::LargeButton(button(
             "delete",
-            "azcalendar-delete",
+            crate::ui_sheet::delete_label(s.editor_occurrence.is_some()),
             on_delete,
         )));
         if s.editor_occurrence.is_some() {
@@ -414,6 +414,12 @@ fn picker_day(date: NaiveDate) -> DatePickerState {
     }
 }
 
+/// Whether the repeat picker can show the form's rule (every rule but an imported one with parts of its own).
+fn shows_picker(form: &EditorForm) -> bool {
+    let text = form.shown_rule().map(|rule| rule.to_rrule(true)).unwrap_or_default();
+    DateRepeatRule::from_rrule(text, picker_day(form.date)).into_option().is_some()
+}
+
 /// The repeat row's controls: the date repeat picker (`ids::EDITOR_REPEAT`) on the form's rule, or -
 /// for a rule of the event's own it cannot show - what the rule says and "Replace", which
 /// starts a rule the editor can show.
@@ -421,9 +427,14 @@ fn repeat_rows(s: &CalState, form: &EditorForm, app: &RefAny) -> Vec<Dom> {
     // One occurrence does not repeat by itself: the series' rule is edited with the series.
     if form.edits_one_occurrence() {
         return vec![
-            Dom::create_span_with_text(label("azcalendar-occurrence-only"))
-                .with_id(ids::EDITOR_REPEAT_OCCURRENCE)
-                .with_css(SECONDARY),
+            Dom::create_span_with_text(
+                s.editor_event
+                    .as_ref()
+                    .and_then(|e| e.repeat.as_ref().map(|rule| azul_appkit::l10n::t_said(&rule.description(e.date))))
+                    .unwrap_or_default(),
+            )
+            .with_id(ids::EDITOR_REPEAT_OCCURRENCE)
+            .with_css(SECONDARY),
         ];
     }
     let text = form
@@ -457,6 +468,14 @@ fn repeat_rows(s: &CalState, form: &EditorForm, app: &RefAny) -> Vec<Dom> {
 /// the buttons.
 fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
     let mut page = Dom::create_div().with_css(PAGE);
+    // Why it was not saved stands first: Save is at the top of a phone's window, and the form is longer than that.
+    if !form.error.is_empty() {
+        page.add_child(
+            Dom::create_span_with_text(form.error.as_str())
+                .with_id(ids::EDITOR_ERROR)
+                .with_css(ERROR),
+        );
+    }
     // Opened on an occurrence of a series: this occurrence alone, or the whole series.
     if let Some(day) = form.occurrence {
         page.add_child(row(
@@ -478,13 +497,15 @@ fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
     page.add_child(row(
         phone,
         "azcalendar-editor-subject",
-        vec![crate::text_field(
+        // a new event starts with its title: the keyboard is there at once
+        vec![crate::text_field_at_start(
             &form.title,
-            "azcalendar-add-a-title",
+            "",
             "azcalendar-editor-subject",
             ids::EDITOR_TITLE,
             app.clone(),
             on_title,
+            !form.existing,
         )],
     ));
     let attendees = || {
@@ -500,7 +521,7 @@ fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
             "azcalendar-editor-location",
             vec![crate::text_field(
                 &form.location,
-                "azcalendar-where",
+                "",
                 "azcalendar-editor-location",
                 ids::EDITOR_LOCATION,
                 app.clone(),
@@ -563,7 +584,14 @@ fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
     page.add_child(row(phone, "azcalendar-editor-end", end));
     // Repeat: the date repeat picker (daily / weekly on days / monthly / yearly, every N, the
     // end), or the event's own rule when it is one the editor cannot show.
-    page.add_child(row(phone, "azcalendar-editor-repeat", repeat_rows(s, form, app)));
+    let rows = repeat_rows(s, form, app);
+    page.add_child(if form.edits_one_occurrence() || !shows_picker(form) {
+        row(phone, "azcalendar-editor-repeat", rows)
+    } else {
+        // the picker names its own rows
+        rows.into_iter()
+            .fold(Dom::create_div().with_css("display: flex; flex-direction: column; margin-top: 10px;"), Dom::with_child)
+    });
 
     let reminders: Vec<String> = editor::reminder_choices(form.all_day)
         .iter()
@@ -619,38 +647,27 @@ fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
         );
     }
     page.add_child(row(phone, "AzMeet", meet));
-    page.add_child(Dom::create_span_with_text(label("azcalendar-notes")).with_css(LABEL));
+    page.add_child(
+        Dom::create_span_with_text(label("azcalendar-notes"))
+            .with_css(format!("font-size: 0.8125rem; margin-top: 12px; margin-bottom: 4px; {SECONDARY}")),
+    );
     page.add_child(
         TextArea::create()
             .with_text(form.notes.as_str())
-            .with_placeholder(label("azcalendar-notes"))
             .with_accessibility_name(label("azcalendar-notes"))
             .with_on_text_input(app.clone(), on_notes as TextAreaOnTextInputCallbackType)
             .dom()
             .with_id(ids::EDITOR_NOTES)
             .with_css("min-height: 120px;"),
     );
-    if !form.error.is_empty() {
-        page.add_child(
-            Dom::create_span_with_text(form.error.as_str())
-                .with_id(ids::EDITOR_ERROR)
-                .with_css(ERROR),
-        );
-    }
     let mut buttons = Dom::create_div().with_css(if phone {
-        "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; margin-top: 20px;"
+        "display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 20px;"
     } else {
         "display: flex; flex-direction: row; align-items: center; margin-top: 20px;"
     });
     if form.existing {
-        buttons.add_child(
-            Button::with_type(label("azcalendar-delete"), ButtonType::Danger)
-                .with_on_click(app.clone(), on_delete)
-                .dom()
-                .with_id(ids::EDITOR_DELETE)
-                .with_css("margin-right: 8px;"),
-        );
-        if phone && s.editor_occurrence.is_some() {
+        // a repeating event: the date it was opened on first, the whole series after it
+        if s.editor_occurrence.is_some() {
             buttons.add_child(
                 Button::create(label("azcalendar-delete-occurrence"))
                     .with_on_click(app.clone(), on_delete_occurrence)
@@ -659,6 +676,13 @@ fn form_dom(s: &CalState, form: &EditorForm, app: &RefAny, phone: bool) -> Dom {
                     .with_css("margin-right: 8px;"),
             );
         }
+        buttons.add_child(
+            Button::with_type(label(crate::ui_sheet::delete_label(s.editor_occurrence.is_some())), ButtonType::Danger)
+                .with_on_click(app.clone(), on_delete)
+                .dom()
+                .with_id(ids::EDITOR_DELETE)
+                .with_css("margin-right: 8px;"),
+        );
     }
     if !phone {
         buttons.add_child(Dom::create_div().with_css("flex-grow: 1;"));
@@ -1046,8 +1070,12 @@ fn save(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
         }
         return Update::RefreshDom;
     }
-    let said = if both { "azcalendar-both-kept" } else { "azcalendar-saved-event" };
-    s.notice = crate::l10n::say(said, &[("title", Arg::from(&title))]);
+    // the event stands in the view: only what one does not see there is said
+    s.notice = if both {
+        crate::l10n::say("azcalendar-both-kept", &[("title", Arg::from(&title))])
+    } else {
+        azul_appkit::l10n::Text::default()
+    };
     closed(s);
     timegrid::reveal(s, info, date, start);
     info.close_window();

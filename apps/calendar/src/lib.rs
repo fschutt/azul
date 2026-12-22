@@ -209,10 +209,6 @@ pub(crate) const BODY: &str = "display: flex; flex-direction: column; height: 10
                                font-family: sans-serif; font-size: 0.875rem; color: system:text; \
                                background: system:window-background; \
                                @theme(flora) { font-family: system:ui; }";
-pub(crate) const NOTICE: &str = "padding: 6px 16px; font-size: 0.8125rem; color: #2c4a7a; background: \
-                                 #e6eefc; @media (prefers-color-scheme: dark) { color: #c4d7ff; \
-                                 background: #1f2d45; } @theme(flora) { color: \
-                                 system:selection-text; background: system:selection-background; }";
 pub(crate) const LINE: &str = "system:separator";
 pub(crate) const LABEL: &str = "font-size: 0.75rem; color: system:secondary-text; margin-top: 12px; \
                                 margin-bottom: 4px; @theme(flora) { font-size: 0.6875rem; font-weight: \
@@ -691,11 +687,25 @@ pub(crate) fn text_field(
     data: RefAny,
     cb: azul::callbacks::TextInputOnTextInputCallbackType,
 ) -> Dom {
+    text_field_at_start(text, placeholder, name, id, data, cb, false)
+}
+
+/// [`text_field`] that takes the keyboard when its window opens (`at_start`).
+pub(crate) fn text_field_at_start(
+    text: &str,
+    placeholder: &str,
+    name: &str,
+    id: AzString,
+    data: RefAny,
+    cb: azul::callbacks::TextInputOnTextInputCallbackType,
+    at_start: bool,
+) -> Dom {
+    let field = |field: Dom| if at_start { field.with_attribute(azul::dom::AttributeType::Autofocus) } else { field };
     Dom::create_div()
         .with_css(
             "display: flex; flex-direction: column; flex-grow: 1; min-width: 0; margin-right: 8px;",
         )
-        .with_child(
+        .with_child(field(
             TextInput::create()
                 .with_text(text)
                 // A key of the resources, or words as they are.
@@ -704,7 +714,7 @@ pub(crate) fn text_field(
                 .with_on_text_input(data, cb)
                 .dom()
                 .with_id(id),
-        )
+        ))
 }
 
 /// A drop-down of `labels` with `selected` picked, a little gap after it: the backstage pages'
@@ -803,7 +813,9 @@ extern "C" fn layout(mut data: RefAny, info: LayoutCallbackInfo) -> Dom {
     // fallback of a platform without a native one would stand over the tab row.
     let phone = ui_frame::is_phone(s.form, info.get_window_width(), ui_frame::touch_platform());
     let body = Dom::create_body().with_css(BODY);
-    let body = if phone { body } else { body.with_menu_bar(menu_bar(&app)) };
+    // The menu bar is macOS's, at the top of the screen. In the window itself it would be a second row over the
+    // ribbon, whose groups and File menu hold every one of its entries.
+    let body = if phone || cfg!(not(target_os = "macos")) { body } else { body.with_menu_bar(menu_bar(&app)) };
     body
         .with_callback(
             EventFilter::Window(WindowEventFilter::VirtualKeyDown),
@@ -1948,7 +1960,6 @@ mod mode_tests {
     #[test]
     fn every_colour_of_the_apps_own_has_a_dark_twin() {
         for (name, css) in [
-            ("NOTICE", NOTICE),
             ("TODAY_PAINT", TODAY_PAINT),
             ("OTHER_MONTH_PAINT", OTHER_MONTH_PAINT),
             ("SELECTED_RING", SELECTED_RING),

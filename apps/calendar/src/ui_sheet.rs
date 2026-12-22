@@ -1,5 +1,5 @@
 //! The phone's quick-action sheets (azul's `ActionSheet`): an event's (a long press on an event:
-//! Edit, Join meeting, Copy meeting link, Delete This Occurrence, Delete) and File's (the `...` of
+//! Edit, Join meeting, Copy meeting link, Delete; a repeating event has "Delete only this event" and "Delete the series") and File's (the `...` of
 //! the location: Info, Open & Export, Print, Calendars, Options, About). They lie over the whole
 //! frame; a scrim tap or Escape closes them. A desktop has none (it has the ribbon, the menus and
 //! the Preview's buttons).
@@ -41,7 +41,7 @@ pub(crate) fn sheet(s: &CalState, app: &RefAny, phone: bool) -> Option<Dom> {
         SheetFor::File => {
             sheet = sheet.with_title(
                 t("azcalendar-file-sheet-title").as_str(),
-                t("azcalendar-file-sheet-detail").as_str(),
+                "",
             );
             for (i, (name, icon, _)) in nav::FILE_ITEMS.iter().enumerate() {
                 sheet = sheet.with_item(ActionSheetItem::create(label(name), *icon, i));
@@ -56,7 +56,8 @@ pub(crate) fn sheet(s: &CalState, app: &RefAny, phone: bool) -> Option<Dom> {
             };
             sheet = sheet.with_title(title.as_str(), ui_preview::when_text(event, *date).as_str());
             for i in nav::event_sheet_rows(event.meeting.is_some(), event.repeat.is_some()) {
-                let (name, icon, _, danger) = nav::EVENT_SHEET[i];
+                let (name, icon, action, danger) = nav::EVENT_SHEET[i];
+                let name = if action == EventAction::Delete { delete_label(event.repeat.is_some()) } else { name };
                 sheet = sheet.with_item(ActionSheetItem::create(label(name), icon, i).with_danger(danger));
             }
         }
@@ -140,6 +141,16 @@ pub(crate) fn run_event_action(
             chrome::delete_event(&mut s, id);
             Update::RefreshDom
         }
+    }
+}
+
+/// What Delete is called: it takes a repeating event with all of its dates, and says so.
+#[must_use]
+pub(crate) const fn delete_label(repeats: bool) -> &'static str {
+    if repeats {
+        "azcalendar-delete-series"
+    } else {
+        "azcalendar-delete"
     }
 }
 

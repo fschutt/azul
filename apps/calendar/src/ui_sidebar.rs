@@ -161,12 +161,12 @@ pub(crate) const fn pie_tone(tone: LinkTone) -> Tone {
     }
 }
 
-/// What the status slot holds: the pie of the meeting links. The slot is the app's data: with no
-/// event that has a link there is nothing to say and the slot is empty.
+/// What the status slot holds: the pie of the meeting links, while one of them waits for the server. With all of
+/// them there, or none at all, there is nothing to say and the slot is empty.
 fn statuses(s: &CalState) -> Vec<Status> {
     let total = s.events.iter().filter(|e| e.meeting.is_some()).count();
     let failed = !s.sync_error.is_empty();
-    match nav::link_status(total, s.pending_links(), s.syncing.len(), failed) {
+    match nav::link_status(total, s.pending_links(), s.syncing.len(), failed).filter(|status| status.tone != LinkTone::Good) {
         Some(status) => vec![
             Status::pie(t("azcalendar-status-links-label"), status.fraction, pie_tone(status.tone))
                 .with_text(format!("{} %", status.percent))

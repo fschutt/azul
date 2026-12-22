@@ -946,7 +946,7 @@
  },
  {
   "name": "azcalendar_phone_a_sheet_row_runs_its_command_and_a_delete_is_undoable",
-  "description": "A row of the event's sheet runs its command and closes the sheet: Delete This Occurrence skips the day of a repeating event and the notice offers Undo (a destructive action is undoable); Undo brings the occurrence back.",
+  "description": "A row of the event's sheet runs its command and closes the sheet: Delete only this event skips the day of a repeating event and the notice offers Undo (a destructive action is undoable); Undo brings the occurrence back.",
   "only_on": [
    "android",
    "ios"
@@ -1021,7 +1021,7 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "Delete This Occurrence"
+    "text": "Delete only this event"
    },
    {
     "op": "assert_response",
@@ -1036,7 +1036,7 @@
    },
    {
     "op": "find_node_by_text",
-    "text": "Delete This Occurrence"
+    "text": "Delete only this event"
    },
    {
     "op": "print_response"

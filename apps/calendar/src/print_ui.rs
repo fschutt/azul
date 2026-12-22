@@ -37,7 +37,7 @@ use chrono::{Datelike, NaiveDate, Weekday};
 
 use crate::{
     args::BackstagePage,
-    chrome, ids,
+    ids,
     print::{
         self, content_px, Day, Item, Job, Page, Settings, Style, DAY_ALL_DAY_LINES, DAY_LINE_PX,
         FOOTER_PX, HEADER_GAP_PX, HEADER_PX, MARGIN_PX, MONTH_HEAD_PX, MONTH_LINE_PX,
@@ -130,10 +130,6 @@ pub(crate) fn print_page(s: &CalState, app: &RefAny) -> Dom {
             .with_id(ids::PRINT_RUN)
             .with_css("margin-top: 16px;"),
     );
-    left.add_child(
-        Dom::create_span_with_text(label("azcalendar-print-what"))
-        .with_css(format!("font-size: 0.75rem; margin-top: 6px; {SECONDARY}")),
-    );
     if !s.print_message.is_empty() {
         let css = if s.print_failed {
             ERROR.to_string()
@@ -151,7 +147,6 @@ pub(crate) fn print_page(s: &CalState, app: &RefAny) -> Dom {
             "display: flex; flex-direction: column; flex-grow: 1; min-height: 0; padding: 20px \
              28px; color: system:text;",
         )
-        .with_child(chrome::page_title("azcalendar-file-print"))
         .with_child(
             // the page is a dialog (a sheet on a phone): the options over the preview
             Dom::create_div()

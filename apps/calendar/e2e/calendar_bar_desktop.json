@@ -393,6 +393,31 @@
     "op": "wait_settled"
    },
    {
+    "op": "key_down",
+    "key": "f",
+    "modifiers": {
+     "ctrl": true,
+     "meta": true
+    }
+   },
+   {
+    "op": "key_up",
+    "key": "f",
+    "modifiers": {
+     "ctrl": true,
+     "meta": true
+    }
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_frame"
+   },
+   {
+    "op": "wait_settled"
+   },
+   {
     "op": "text_input",
     "text": "/"
    },

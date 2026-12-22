@@ -26,7 +26,7 @@ use azul::{
     window::TransientWindowConfig,
 };
 use azul_appkit::l10n::{label, t_args, Arg};
-use chrono::{NaiveDate, NaiveTime};
+use chrono::{Datelike, NaiveDate, NaiveTime};
 
 use crate::{
     editor::EditorForm,
@@ -40,6 +40,12 @@ use crate::{
 
 /// Width of the hour labels left of the days.
 const GUTTER_PX: u32 = 56;
+/// A row over the hours (the days, the all-day events) and the hours themselves: each keeps the room of the
+/// scrollbar at its right, so that a column of the rows stands exactly over its column of the hours.
+const SAME_COLUMNS: &str = "overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable;";
+/// The hours are a drawing with a scale of its own (a pinch zooms it): their text follows the system's text
+/// size as far as the blocks of a quarter of an hour and the column of the hour labels hold it.
+const TEXT_LIMIT: &str = "--azul-text-scale-max: 1.2;";
 /// A press this soon after the popover closed by a click outside it is that click: it makes no
 /// new draft (on some systems the popover's own window reports the click first).
 const DISMISSING_PRESS: std::time::Duration = std::time::Duration::from_millis(250);
@@ -117,20 +123,20 @@ fn placements_of(s: &CalState, day: usize) -> Vec<week::Placement> {
 /// The hours view: the day-header row and the all-day row over the scroll area of the hours.
 /// Every flex box down to the scroll area has `min-height: 0`, or the area would grow to the
 /// day's height instead of scrolling over it.
-pub(crate) fn time_grid(s: &CalState, app: &RefAny) -> Dom {
+pub(crate) fn time_grid(s: &CalState, app: &RefAny, phone: bool) -> Dom {
     let days = days(s);
     let gutter = format!("width: {GUTTER_PX}px; flex-shrink: 0;");
     let hour = s.hour_px;
     let mut header = Dom::create_div()
         .with_css(format!(
-            "display: flex; flex-direction: row; flex-shrink: 0; {DAY_PAINT} border-bottom: \
+            "display: flex; flex-direction: row; flex-shrink: 0; {SAME_COLUMNS} {DAY_PAINT} border-bottom: \
              1px solid {LINE};"
         ))
         .with_child(Dom::create_div().with_css(gutter.as_str()));
     let mut all_day = Dom::create_div()
         .with_id(ids::ALL_DAY)
         .with_css(format!(
-            "display: flex; flex-direction: row; flex-shrink: 0; {DAY_PAINT} border-bottom: \
+            "display: flex; flex-direction: row; flex-shrink: 0; {SAME_COLUMNS} {DAY_PAINT} border-bottom: \
              1px solid {LINE};"
         ))
         .with_child(
@@ -178,15 +184,15 @@ pub(crate) fn time_grid(s: &CalState, app: &RefAny) -> Dom {
     let now = week::minute_of_day(chrono::Local::now().time());
     for (index, date) in days.iter().enumerate() {
         let today = *date == s.today;
-        header.add_child(day_header(*date, today));
+        header.add_child(day_header(*date, today, phone && days.len() > 1));
         all_day.add_child(all_day_cell(s, index, *date, app));
-        grid.add_child(day_column(s, index, *date, today.then_some(now), app));
+        // today's column is tinted among other days; alone there is nothing to tell it from
+        let paint = if today && days.len() > 1 { TODAY_PAINT } else { DAY_PAINT };
+        grid.add_child(day_column(s, index, *date, today.then_some(now), paint, app));
     }
     let scroll = Dom::create_div()
         .with_id(ids::WEEK_SCROLL)
-        .with_css(
-            "flex-grow: 1; flex-basis: 0px; min-height: 0; overflow-y: auto; overflow-x: hidden;",
-        )
+        .with_css(format!("flex-grow: 1; flex-basis: 0px; min-height: 0; {SAME_COLUMNS}"))
         .with_callback(
             EventFilter::Component(ComponentEventFilter::AfterMount),
             app.clone(),
@@ -194,27 +200,32 @@ pub(crate) fn time_grid(s: &CalState, app: &RefAny) -> Dom {
         )
         .with_child(grid);
     Dom::create_div()
-        .with_css(
-            "display: flex; flex-direction: column; flex-grow: 1; min-width: 0; min-height: 0; \
-             padding: 0 8px 8px 0;",
-        )
+        .with_css(format!(
+            "display: flex; flex-direction: column; flex-grow: 1; min-width: 0; min-height: 0; {TEXT_LIMIT}"
+        ))
         .with_child(header)
         .with_child(all_day)
         .with_child(scroll)
 }
 
-fn day_header(date: NaiveDate, today: bool) -> Dom {
+/// The name of a day over its column: "Tue 22". `narrow` (a phone's five or seven columns): the weekday over the number.
+fn day_header(date: NaiveDate, today: bool, narrow: bool) -> Dom {
     let colour = if today {
         "color: system:accent; font-weight: bold;"
     } else {
         ""
     };
-    Dom::create_div()
-        .with_css(format!(
-            "display: flex; flex-direction: column; flex-grow: 1; flex-basis: 0px; min-width: \
-             0; padding: 6px 8px; border-left: 1px solid {LINE}; {colour}"
-        ))
-        .with_child(Dom::create_span_with_text(week::day_label(date)))
+    let place = if narrow { "padding: 4px 0px; align-items: center;" } else { "padding: 6px 8px;" };
+    let cell = Dom::create_div().with_css(format!(
+        "display: flex; flex-direction: column; flex-grow: 1; flex-basis: 0px; min-width: \
+         0; overflow: hidden; {place} border-left: 1px solid {LINE}; {colour}"
+    ));
+    if narrow {
+        cell.with_child(Dom::create_span_with_text(views_ui::short_weekday(date)).with_css("font-size: 0.75rem;"))
+            .with_child(Dom::create_span_with_text(date.day().to_string()))
+    } else {
+        cell.with_child(Dom::create_span_with_text(week::day_label(date)))
+    }
 }
 
 /// A day's all-day events (`#all-day-<index>`): one bar each, in its calendar's colour.
@@ -235,8 +246,8 @@ fn all_day_cell(s: &CalState, index: usize, date: NaiveDate, app: &RefAny) -> Do
         cell.add_child(views_ui::interactive(
             Dom::create_div()
                 .with_css(format!(
-                    "{} border-radius: 3px; padding: 1px 6px; margin-bottom: 2px; font-size: \
-                     12px; {}",
+                    "display: flex; flex-direction: column; min-width: 0px; overflow: hidden; {} border-radius: 3px; \
+                     padding: 1px 6px; margin-bottom: 2px; font-size: 0.75rem; {}",
                     s.colour_of(e).bar_css(),
                     if selected { SELECTED_RING } else { "" }
                 ))
@@ -255,13 +266,8 @@ fn all_day_cell(s: &CalState, index: usize, date: NaiveDate, app: &RefAny) -> Do
 
 /// A day's column (`#day-<index>`): the hour lines, the events, the "now" line on today, and
 /// the draft with its popover. A press on empty time starts a click or a drag.
-fn day_column(s: &CalState, index: usize, date: NaiveDate, now: Option<u32>, app: &RefAny) -> Dom {
+fn day_column(s: &CalState, index: usize, date: NaiveDate, now: Option<u32>, paint: &str, app: &RefAny) -> Dom {
     let hour = s.hour_px;
-    let paint = if now.is_some() {
-        TODAY_PAINT
-    } else {
-        DAY_PAINT
-    };
     let target = RefAny::new(DayRef {
         app: app.clone(),
         day: index,
@@ -1074,7 +1080,8 @@ fn save_draft(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
                     "azcalendar-saved-with-link",
                     &[("title", Arg::from(&title)), ("link", Arg::from(&m.link))],
                 ),
-                None => crate::l10n::say("azcalendar-saved-event", &[("title", Arg::from(&title))]),
+                // the event stands in the grid: nothing to add
+                None => azul_appkit::l10n::Text::default(),
             };
             s.draft = None;
             reveal(s, info, date, start);
