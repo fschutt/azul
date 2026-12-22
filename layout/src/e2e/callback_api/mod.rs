@@ -705,6 +705,21 @@ impl FromApiArg for azul_core::notification::Notification {
     }
 }
 
+impl FromApiArg for azul_core::background::ServiceConfig {
+    fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
+        let text = |key: &str| AzString::from(member(v, key).as_str().unwrap_or_default().to_string());
+        match member(v, "kind").as_str() {
+            Some("periodic") => {
+                let minutes = member(v, "every_minutes").as_u64().unwrap_or_default();
+                Ok(Self::periodic(u32::try_from(minutes).unwrap_or(u32::MAX)))
+            }
+            Some("keepalive") => Ok(Self::keepalive(text("title"), text("text"), text("stop"))),
+            _ => Err(wrong(cx, field, "{kind: \"periodic\"|\"keepalive\", every_minutes?, title?, text?, stop?, ended?}", v)),
+        }
+        .map(|config| config.with_ended(text("ended")))
+    }
+}
+
 impl FromApiArg for azul_core::share::ShareRequest {
     fn from_api_arg(v: &Value, field: &str, cx: &ArgCtx<'_>) -> Result<Self, String> {
         use azul_core::share::ShareItem;

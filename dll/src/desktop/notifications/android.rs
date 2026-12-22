@@ -48,7 +48,7 @@ where
 
 /// Attaches to the JVM, resolves the helper class `name` via the activity's classloader (required
 /// on native threads), and invokes `f`.
-fn with_class<R, F>(name: &str, f: F) -> Result<R, String>
+pub(crate) fn with_class<R, F>(name: &str, f: F) -> Result<R, String>
 where
     F: for<'a> FnOnce(
         &mut jni::JNIEnv<'a>,

@@ -18,7 +18,7 @@ use azul::{
         SwitchOnToggleCallbackType, TextInputOnFocusLostCallbackType, TextInputOnTextInputCallbackType, TimerCallbackInfo,
         TimerCallbackReturn,
     },
-    dom::{DomId, DomNodeId, NodeId, ScrollIntoViewOptions},
+    dom::{DomId, DomNodeId, LifecycleEvent, NodeId, ScrollIntoViewOptions},
     prelude::*,
     str::String as AzString,
     time::{Duration, SystemTimeDiff},
@@ -1044,7 +1044,25 @@ pub fn start() {
     azlin_app_identity::this_app!().create_app(RefAny::new(app), config).run(window);
 }
 
+/// The app's life: on a phone the system lets the app look for messages now and then while it is not on the screen
+/// (`azul_appkit::background`). The next tick of the clock (`net_http.rs`) asks the service.
+extern "C" fn on_lifecycle(mut data: RefAny, info: CallbackInfo) -> Update {
+    if let Some(mut s) = data.downcast_mut::<ChatApp>() {
+        match info.get_lifecycle_event().into_option() {
+            Some(LifecycleEvent::Paused) => {
+                let brief = azul_appkit::background::sleeps(&s.kit);
+                s.net.set_brief(brief);
+            }
+            Some(LifecycleEvent::Resumed) => s.net.set_brief(false),
+            Some(LifecycleEvent::CheckNow) => s.net.look_now(),
+            _ => {}
+        }
+    };
+    Update::DoNothing
+}
+
 extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    info.set_lifecycle_handler(data.clone(), on_lifecycle);
     crate::net_http::start_tick(&mut info, &data);
     crate::peer_link::start_pump(&mut info, &data);
     crate::backup_run::start_timer(&mut info, &data);
@@ -1053,6 +1071,7 @@ extern "C" fn on_window_created(mut data: RefAny, mut info: CallbackInfo) -> Upd
         return Update::DoNothing;
     };
     kit::on_window_created(&s.kit, &mut info);
+    azul_appkit::background::offer(&s.kit, &mut info);
     if s.sample {
         load_sample(&mut s);
         apply_start_screen(&mut s);
@@ -1483,41 +1502,42 @@ fn settings_sections(s: &ChatApp, app: &RefAny) -> Vec<AppSection> {
     } else {
         t("azchat-backup-up-to-date")
     };
+    let mut rows = vec![
+        kit::row(
+            "azchat-set-name",
+            TextInput::create()
+                .with_text(s.name.as_str())
+                .with_placeholder(label("azchat-name-placeholder"))
+                .with_on_text_input(app.clone(), on_name_text as TextInputOnTextInputCallbackType)
+                .with_on_focus_lost(app.clone(), on_name_blur as TextInputOnFocusLostCallbackType)
+                .dom()
+                .with_css(crate::ui_screens::field_style())
+                .with_id(ids::SET_NAME),
+        ),
+        kit::row(
+            "azchat-set-drive-dir",
+            TextInput::create()
+                .with_text(s.drive_dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default().as_str())
+                .with_placeholder(label("azchat-drive-dir-placeholder"))
+                .with_on_text_input(app.clone(), on_drive_dir_text as TextInputOnTextInputCallbackType)
+                .with_on_focus_lost(app.clone(), on_drive_dir_blur as TextInputOnFocusLostCallbackType)
+                .dom()
+                .with_css(crate::ui_screens::field_style())
+                .with_id(ids::SET_DRIVE_DIR),
+        ),
+        kit::row("azchat-set-face", face_row(s, app)),
+        kit::row("azchat-set-notifications", switch(s.notifications, "azchat-set-notifications", ids::SET_NOTIFY, on_notify as SwitchOnToggleCallbackType)),
+    ];
+    rows.extend(azul_appkit::background::rows(&s.kit));
+    rows.extend([
+        kit::row("azchat-set-backup", switch(s.backup.on, "azchat-set-backup", ids::SET_BACKUP, on_backup as SwitchOnToggleCallbackType)),
+        kit::note(&backup_note),
+        blocked_rows(s, app),
+    ]);
     vec![AppSection {
         category: 0,
         title: "azchat-settings-chat".to_string(),
-        content: column(
-            "",
-            vec![
-                kit::row(
-                    "azchat-set-name",
-                    TextInput::create()
-                        .with_text(s.name.as_str())
-                        .with_placeholder(label("azchat-name-placeholder"))
-                        .with_on_text_input(app.clone(), on_name_text as TextInputOnTextInputCallbackType)
-                        .with_on_focus_lost(app.clone(), on_name_blur as TextInputOnFocusLostCallbackType)
-                        .dom()
-                        .with_css(crate::ui_screens::field_style())
-                        .with_id(ids::SET_NAME),
-                ),
-                kit::row(
-                    "azchat-set-drive-dir",
-                    TextInput::create()
-                        .with_text(s.drive_dir.as_ref().map(|d| d.display().to_string()).unwrap_or_default().as_str())
-                        .with_placeholder(label("azchat-drive-dir-placeholder"))
-                        .with_on_text_input(app.clone(), on_drive_dir_text as TextInputOnTextInputCallbackType)
-                        .with_on_focus_lost(app.clone(), on_drive_dir_blur as TextInputOnFocusLostCallbackType)
-                        .dom()
-                        .with_css(crate::ui_screens::field_style())
-                        .with_id(ids::SET_DRIVE_DIR),
-                ),
-                kit::row("azchat-set-face", face_row(s, app)),
-                kit::row("azchat-set-notifications", switch(s.notifications, "azchat-set-notifications", ids::SET_NOTIFY, on_notify as SwitchOnToggleCallbackType)),
-                kit::row("azchat-set-backup", switch(s.backup.on, "azchat-set-backup", ids::SET_BACKUP, on_backup as SwitchOnToggleCallbackType)),
-                kit::note(&backup_note),
-                blocked_rows(s, app),
-            ],
-        ),
+        content: column("", rows),
     }]
 }
 

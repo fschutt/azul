@@ -185,6 +185,7 @@ SHAPES = [
     (r"^HapticTarget$", '"system"|"pen" or {gamepad: <integer>}'),
     (r"^HapticRequest$", "{pattern, target?, intensity?, duration_ms?}"),
     (r"^Notification$", "{id, title, body?, payload?}"),
+    (r"^ServiceConfig$", '{kind: "periodic"|"keepalive", every_minutes?, title?, text?, stop?, ended?}'),
     (r"^NowPlayingInfo$", "{state?, title?, artist?, album?, duration_ms?, position_ms?}"),
     (r"^SelectionOwner$", "<integer> or {high, low}"),
     (r"^IcuDate$", "{year, month, day}"),

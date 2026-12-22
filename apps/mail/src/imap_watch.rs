@@ -4,10 +4,11 @@
 //! without a window; `ui_watch.rs` runs it on an azul Thread for the folder the window shows.
 //!
 //! IDLE needs a connection of its own that stays open, and the window keeps one for one folder at a
-//! time: the shown folder of the shown IMAP account on a desktop. A phone does not: the system
-//! suspends an app in the background and closes its connections, so there is nothing to wait on
-//! there. A phone gets the five-minute Send / Receive while the app is in front, and the first one
-//! the moment it comes back (the clock is due by then). The wait is cut into slices so that the
+//! time: the shown folder of the shown IMAP account on a desktop, the Inbox on a phone where the app
+//! runs on in the background. Else a phone has none: the system suspends an app in the background and
+//! closes its connections, so there is nothing to wait on there. It gets the five-minute Send / Receive
+//! while the app is in front, the first one the moment it comes back (the clock is due by then), and
+//! one whenever the system wakes it for a look. The wait is cut into slices so that the
 //! thread sees its stop signal within one slice.
 
 use std::time::Duration;

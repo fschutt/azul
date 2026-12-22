@@ -23,7 +23,7 @@ fn a_desktop_watches_the_shown_folder_of_a_signed_in_imap_account() {
 
 #[test]
 fn a_phone_a_test_run_and_an_account_that_cannot_watch_have_no_watch() {
-    assert_eq!(wanted(true, true, Some(&inbox())), None, "a phone: no connection lives in the background");
+    assert_eq!(wanted(true, true, Some(&inbox())), None, "a phone that puts the app to sleep: no connection lives there");
     assert_eq!(wanted(false, false, Some(&inbox())), None, "a test or a picture run");
     assert_eq!(wanted(false, true, None), None, "no account shown");
     for shown in [
@@ -33,6 +33,16 @@ fn a_phone_a_test_run_and_an_account_that_cannot_watch_have_no_watch() {
     ] {
         assert_eq!(wanted(false, true, Some(&shown)), None);
     }
+}
+
+/// "Always" in the settings: the app runs on, and new mail arrives in the Inbox whatever was open last.
+#[test]
+fn a_phone_that_runs_on_watches_the_inbox() {
+    assert_eq!(wanted(false, true, Some(&inbox())), Some(target("inbox")));
+    assert_eq!(watched_folder(true, Some("work")), Some("inbox"));
+    assert_eq!(watched_folder(true, None), Some("inbox"));
+    assert_eq!(watched_folder(false, Some("work")), Some("work"));
+    assert_eq!(watched_folder(false, None), None);
 }
 
 #[test]

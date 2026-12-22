@@ -91,6 +91,8 @@ pub struct PendingRequest {
     pub poll: PollFn,
     /// What [`cancel`] resumes the request with; `None`: it cannot be cancelled.
     pub on_cancel: Option<CancelFn>,
+    /// The longest the answer may take; `None`: nobody knows (a person picks a file).
+    pub at_most: Option<core::time::Duration>,
 }
 
 impl core::fmt::Debug for PendingRequest {
@@ -263,6 +265,12 @@ pub fn complete_erased(data: RefAny, on_result: ResumeCallback, result: RefAny) 
 /// per frame until it returns `Some(result)`.
 #[must_use]
 pub fn defer(data: RefAny, on_result: ResumeCallback, poll: PollFn) -> RequestId {
+    defer_at_most(data, on_result, poll, None)
+}
+
+/// [`defer`] for an answer that takes `at_most` so long, when that is known ([`answers_within`]).
+#[must_use]
+pub fn defer_at_most(data: RefAny, on_result: ResumeCallback, poll: PollFn, at_most: Option<core::time::Duration>) -> RequestId {
     let request_id = RequestId::unique();
     #[cfg(feature = "std")]
     queue::with_queue(|q| {
@@ -272,10 +280,11 @@ pub fn defer(data: RefAny, on_result: ResumeCallback, poll: PollFn) -> RequestId
             callback: on_result,
             poll,
             on_cancel: None,
+            at_most,
         });
     });
     #[cfg(not(feature = "std"))]
-    drop((data, on_result, poll));
+    drop((data, on_result, poll, at_most));
     request_id
 }
 
@@ -292,6 +301,7 @@ pub fn defer_cancellable(data: RefAny, on_result: ResumeCallback, poll: PollFn, 
             callback: on_result,
             poll,
             on_cancel: Some(on_cancel),
+            at_most: None,
         });
     });
     #[cfg(not(feature = "std"))]
@@ -315,7 +325,7 @@ pub fn cancel(request_id: RequestId) -> bool {
                 .position(|p| p.request_id == request_id && p.on_cancel.is_some())?;
             Some(q.pending.remove(at))
         });
-        let Some(PendingRequest { request_id, data, callback, poll, on_cancel }) = taken else {
+        let Some(PendingRequest { request_id, data, callback, poll, on_cancel, .. }) = taken else {
             return false;
         };
         drop(poll);
@@ -375,6 +385,21 @@ pub fn has_work() -> bool {
     }
     #[cfg(not(feature = "std"))]
     {
+        false
+    }
+}
+
+/// Whether an answer waits to be delivered or is on its way and comes within `limit` at the latest. A phone's shell keeps the phone
+/// awake for it; not for a request that a server holds until it has news.
+#[must_use]
+pub fn answers_within(limit: core::time::Duration) -> bool {
+    #[cfg(feature = "std")]
+    {
+        queue::with_queue(|q| !q.completed.is_empty() || q.pending.iter().any(|p| p.at_most.is_some_and(|at_most| at_most <= limit)))
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        let _ = limit;
         false
     }
 }

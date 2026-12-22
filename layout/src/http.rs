@@ -724,6 +724,7 @@ fn resume_without_blocking<T: Send + 'static>(
     data: azul_core::refany::RefAny,
     on_result: crate::callbacks::ResumeCallback,
     mocked: Option<T>,
+    timeout_secs: u64,
     transfer: impl FnOnce() -> T + Send + 'static,
     lost: fn() -> T,
 ) -> azul_core::task::RequestId {
@@ -740,11 +741,13 @@ fn resume_without_blocking<T: Send + 'static>(
             .spawn(move || {
                 // Fails only when the request was dropped unanswered.
                 drop(answer_tx.send(transfer()));
+                // the loop may be asleep: a phone's app that is not on the screen
+                crate::thread::wake_ui_thread();
             });
         if spawned.is_err() {
             return crate::request::complete(data, on_result, lost());
         }
-        crate::request::defer(
+        crate::request::defer_at_most(
             data,
             on_result,
             Box::new(move || match answer_rx.try_recv() {
@@ -752,11 +755,12 @@ fn resume_without_blocking<T: Send + 'static>(
                 Err(TryRecvError::Empty) => None,
                 Err(TryRecvError::Disconnected) => Some(azul_core::refany::RefAny::new(lost())),
             }),
+            Some(core::time::Duration::from_secs(timeout_secs)),
         )
     }
     #[cfg(any(not(feature = "http"), target_arch = "wasm32"))]
     {
-        let _ = lost;
+        let _ = (lost, timeout_secs);
         crate::request::complete(data, on_result, transfer())
     }
 }
@@ -954,6 +958,7 @@ impl HttpRequestConfig {
             data,
             on_result,
             mocked_http(url.as_str()).map(|result| HttpGetResult { result }),
+            self.timeout_secs,
             move || HttpGetResult {
                 result: config.http_get_blocking(url),
             },
@@ -1016,6 +1021,7 @@ impl HttpRequestConfig {
             data,
             on_result,
             mocked_http(url.as_str()).map(|result| HttpGetResult { result }),
+            self.timeout_secs,
             move || HttpGetResult {
                 result: config.request_blocking(method, url, body, content_type),
             },
@@ -1117,6 +1123,7 @@ impl HttpRequestConfig {
             data,
             on_result,
             mocked_http(url.as_str()).map(|result| HttpGetResult { result }),
+            self.timeout_secs,
             move || HttpGetResult {
                 result: config.http_post_blocking(url, body, content_type),
             },
@@ -1183,6 +1190,7 @@ impl HttpRequestConfig {
             data,
             on_result,
             mocked_download(url.as_str()).map(|result| HttpBytesResult { result }),
+            self.timeout_secs,
             move || HttpBytesResult {
                 result: config.download_bytes_blocking(url),
             },
@@ -1243,6 +1251,7 @@ impl HttpRequestConfig {
             data,
             on_result,
             mocked_reachable(url.as_str()).map(result),
+            self.timeout_secs,
             move || result(config.is_url_reachable_blocking(url)),
             || HttpReachableResult {
                 reachable: false,

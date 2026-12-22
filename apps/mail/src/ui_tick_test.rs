@@ -88,6 +88,25 @@ fn send_receive_runs_by_itself_soon_after_the_start_and_then_every_few_minutes()
 }
 
 #[test]
+fn a_look_in_the_background_asks_every_account_once_whatever_the_clock_says() {
+    let start = Instant::now();
+    let accounts = [account("ada", true), account("bob", true)];
+    let mut clock = Clock::new(start, true);
+    clock.next_auto = start + AUTO_INTERVAL;
+    clock.look_now(["ada", "bob"]);
+    clock.look_now(["ada", "bob"]);
+    let mut asked = Vec::new();
+    while let Tick::SendReceive { account } = clock.plan(start, false, &accounts) {
+        asked.push(account);
+    }
+    assert_eq!(asked, ["ada", "bob"]);
+
+    let mut still = Clock::new(start, false);
+    still.look_now(["ada"]);
+    assert_eq!(still.plan(start, false, &accounts), Tick::Nothing, "a test or a picture run asks no server");
+}
+
+#[test]
 fn a_clock_that_is_switched_off_never_runs_send_receive() {
     let start = Instant::now();
     let mut clock = Clock::new(start, false);

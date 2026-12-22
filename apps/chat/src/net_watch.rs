@@ -57,6 +57,16 @@ impl Watches {
         self.rooms.active(now);
     }
 
+    /// The phone woke the app for a look: the service is asked now.
+    pub(super) fn look_now(&mut self) {
+        self.rooms.ask_now();
+    }
+
+    /// The app is not on the screen and sleeps but for such looks: the service holds no request for it.
+    pub(super) fn set_brief(&mut self, brief: bool) {
+        self.rooms.set_brief(brief);
+    }
+
     /// The person wrote something: who is in the conversation is asked again when that was a while ago.
     pub(super) fn wrote(&mut self, now: u64) {
         self.rooms.wrote(now);

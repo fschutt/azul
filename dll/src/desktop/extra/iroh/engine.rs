@@ -632,6 +632,10 @@ impl State {
 
     fn push(&self, event: IrohEvent) {
         lock(&self.events).push_back(event);
+        // The app's timer takes it out, and the loop of an app that is not on the screen sleeps until something wakes it. The phone
+        // is not kept awake for it: the word that a peer is still there comes three times a minute.
+        #[cfg(target_os = "android")]
+        crate::desktop::shell2::android::wake_event_loop();
     }
 
     fn offer_frame(&self, peer: &Peer, track: u32, sequence: u64, data: Vec<u8>) {

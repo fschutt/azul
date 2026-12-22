@@ -69,6 +69,8 @@ pub enum UiEvent {
     /// is asked first, then a popup or a pushed view, and only then does the activity leave
     /// ([`PlatformWindow::press_back`](crate::desktop::shell2::common::event::PlatformWindow::press_back)).
     Back,
+    /// The alarm of the app's background service rang (`AzulBackground`): look for news.
+    CheckNow,
 }
 
 /// The inbox and the mirror. Everything is behind a lock or an atomic.

@@ -55,6 +55,8 @@ pub mod clipboard;
 mod gpu;
 /// The user's accessibility and display settings, read through JNI (the NDK has none of them).
 mod preferences;
+#[cfg(all(target_os = "android", feature = "android-activity", feature = "jni", feature = "ndk"))]
+mod service;
 /// System sounds: `AudioManager` effects, the user's notification tone and the camera sounds,
 /// through the `AzulSounds` helper (`scripts/android/AzulSounds.java`).
 mod sounds;
@@ -114,6 +116,9 @@ pub struct AndroidWindow {
     raster_since_post_us: u64,
     /// What the app has been told of the activity's coming and going (`android_core::lifecycle::AppPhase`: the pairs hold).
     app_phase: crate::desktop::shell2::android_core::lifecycle::AppPhase,
+    /// When the loop turns while the app is not on the screen.
+    #[cfg_attr(not(feature = "android-activity"), allow(dead_code))]
+    off_screen: crate::desktop::shell2::android_core::off_screen::OffScreen,
     /// Whether the person is at the app (`FullWindowState::window_focused`).
     in_front: crate::desktop::shell2::android_core::lifecycle::InFront,
     /// The activity was told that this window posted its first picture (`AzulActivity.firstFramePresented`: the system's starting
@@ -306,6 +311,7 @@ impl AndroidWindow {
             first_frame_signalled: false,
             first_picture: crate::desktop::shell2::android_core::first_picture::FirstPicture::default(),
             app_phase: crate::desktop::shell2::android_core::lifecycle::AppPhase::default(),
+            off_screen: crate::desktop::shell2::android_core::off_screen::OffScreen::default(),
             in_front: crate::desktop::shell2::android_core::lifecycle::InFront::default(),
             is_open: true,
             icon_provider,
@@ -870,19 +876,29 @@ pub fn android_main(app: AndroidApp) {
         let waker = app.create_waker();
         window.bridge.set_waker(move || waker.wake());
     }
+    // What a worker of the app sends is taken in at once, also while the loop is parked.
+    azul_layout::thread::set_thread_wake(Some(wake_for_threads));
+    #[cfg(all(feature = "jni", feature = "ndk"))]
+    window.tell_background_support();
     // The compiled programs of the GPU renderer are kept in the app's cache directory (`internal_data_path` is its private files directory).
     window.set_shader_cache_dir(app.internal_data_path());
 
     // Outer driver loop — exits when MainEvent::Destroy clears window.is_open.
     while window.is_open() {
-        // Block forever when we have no native surface (background); poll
-        // at frame rate when we do (foreground rendering).
+        // Block when we have no native surface (background), for ever or as long as the app's
+        // background service allows (`android_core::off_screen`); poll at frame rate when we do
+        // (foreground rendering).
         let timeout = {
             #[cfg(feature = "ndk")]
             {
                 if window.native_window.is_some() {
                     Some(window.common.frame_interval())
                 } else {
+                    #[cfg(feature = "jni")]
+                    {
+                        window.off_screen_wait()
+                    }
+                    #[cfg(not(feature = "jni"))]
                     None
                 }
             }
@@ -895,6 +911,13 @@ pub fn android_main(app: AndroidApp) {
         app.poll_events(timeout, |event| {
             handle_poll_event(&app, &mut window, event);
         });
+        let news = azul_layout::thread::take_thread_wake();
+        #[cfg(all(feature = "jni", feature = "ndk"))]
+        if news && window.native_window.is_none() {
+            window.stay_awake_for_news();
+        }
+        #[cfg(not(all(feature = "jni", feature = "ndk")))]
+        let _ = news;
 
         // The windows the app asked for are pushed over the one on screen, and the close it asked of the one
         // on top runs (`views.rs`): at this turn of the loop, outside any pass.
@@ -980,6 +1003,9 @@ pub fn android_main(app: AndroidApp) {
             window.ime_dirty = true;
             apply_ui_events(&mut window, ui_events);
         }
+
+        #[cfg(all(feature = "jni", feature = "ndk"))]
+        window.follow_background_service();
 
         // The first frame after a resume shows what the app made of the resume.
         let _ = window.hear_session_changes();
@@ -1474,6 +1500,10 @@ fn apply_ui_events(window: &mut AndroidWindow, events: Vec<UiEvent>) {
             }
             UiEvent::DisplayFeatures(flat) => apply_display_features(window, &flat),
             UiEvent::Gesture(gesture) => apply_gesture(window, gesture),
+            UiEvent::CheckNow => {
+                #[cfg(all(feature = "jni", feature = "ndk"))]
+                window.begin_background_check();
+            }
             UiEvent::TrimMemory(level) => {
                 trim_memory(window, level);
                 let tell = window.app_phase.on_trim(level);
@@ -3150,6 +3180,12 @@ fn phase_of(action: MotionAction) -> TouchPhase {
         MotionAction::Cancel => TouchPhase::Cancel,
         _ => TouchPhase::Other,
     }
+}
+
+/// A worker sent something or ended (called on its thread).
+#[cfg(all(target_os = "android", feature = "android-activity"))]
+extern "C" fn wake_for_threads() {
+    bridge::wake_event_loop();
 }
 
 /// Maps Android `Keycode` values for non-character navigation/editing keys to [`VirtualKeyCode`].

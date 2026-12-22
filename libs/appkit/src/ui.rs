@@ -139,6 +139,9 @@ pub struct Kit {
     pub font_credits: Vec<(String, String)>,
     /// The spelling of the app ([`crate::spelling::create`] puts it here): the About names the licences of the installed dictionaries.
     pub spelling: Option<RefAny>,
+    /// What the system can do for the app while it is not on the screen, once the app has offered to look for news then
+    /// ([`crate::background::offer`]).
+    pub(crate) background: azul::app::ServiceSupport,
     /// The size the main window opened at (a maximized one's restored size), from
     /// [`window_options`]: what the kept place falls back to while no normal size was seen.
     window_size: (f32, f32),
@@ -413,6 +416,7 @@ pub fn create_kit_in(
         keeps_default_size: false,
         font_credits: Vec::new(),
         spelling: None,
+        background: azul::app::ServiceSupport::NotNeeded,
         window_size: (0.0, 0.0),
         trust,
     })
@@ -1241,6 +1245,7 @@ pub fn cancel_settings(kit_ref: &RefAny, info: &mut CallbackInfo) -> Option<AppS
     }
     if restored.save {
         save_settings(kit_ref, info);
+        crate::background::follow(kit_ref, info);
     }
     // Every Cancel: the app may keep values of its own beside the kit's settings.
     if let Some(Reload { mut app, reload }) = reload {

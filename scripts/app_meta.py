@@ -53,6 +53,8 @@ KINDS = {
     "notifications": dict(ios=(), macos=(), android=("POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED")),
     # to the minute, for calendars and alarm clocks only (the rule of Google Play); every other app's reminders may come some minutes late
     "exact_alarm": dict(ios=(), macos=(), android=("USE_EXACT_ALARM",)),
+    # the app looks for news while it is not on the screen (AzulBackground.java); the person switches it on in the app
+    "background": dict(ios=(), macos=(), android=("WAKE_LOCK", "FOREGROUND_SERVICE", "FOREGROUND_SERVICE_SPECIAL_USE")),
     "screen_capture": dict(ios=(), macos=(), android=()),
 }
 BONJOUR_SERVICES = ("_irohv1._udp",)    # the service of the engine's local discovery (local_network)

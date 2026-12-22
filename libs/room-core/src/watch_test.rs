@@ -45,6 +45,27 @@ fn one_request_names_every_room_and_is_sent_again_when_it_was_answered() {
     assert_eq!(Watch::default().next(1_000, true, Some(DEVICE), None, &[], no_sign), None, "no room, no request");
 }
 
+/// A phone that wakes the app for some seconds: what it asks is answered at once, and not asked again before it sleeps.
+#[test]
+fn an_app_that_is_woken_for_a_moment_waits_for_no_news() {
+    let mut w = Watch::default();
+    let asks = [ask("r1")];
+    let held = w.next(1_000, false, Some(DEVICE), None, &asks, no_sign).unwrap();
+    assert_eq!(body(&held)["wait"], json!(BACK_WAIT_SECS));
+    w.set_brief(true);
+    let woken = 16 * 60_000;
+    let look = w.next(woken, false, Some(DEVICE), None, &asks, no_sign).expect("the request that was held is long dead");
+    assert_eq!((body(&look)["wait"].clone(), look.timeout_secs), (json!(0), LATE_SECS));
+    assert!(w.on_answer(look.id, Some(200), &quiet(woken), woken).rooms.contains(&"r1".to_string()));
+    for later in [2_000, 5_000, 10_000] {
+        assert_eq!(w.next(woken + later, false, Some(DEVICE), None, &asks, no_sign), None, "{later} ms later");
+    }
+    w.ask_now();
+    assert!(w.next(woken + 11_000, false, Some(DEVICE), None, &asks, no_sign).is_some(), "the next look");
+    w.set_brief(false);
+    assert_eq!(body(&w.next(woken + 60_000, true, Some(DEVICE), None, &asks, no_sign).unwrap())["wait"], json!(FRONT_WAIT_SECS), "on the screen again");
+}
+
 #[test]
 fn an_answer_gives_the_news_of_a_room_and_its_participants() {
     let mut w = Watch::default();

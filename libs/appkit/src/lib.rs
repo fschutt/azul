@@ -186,6 +186,8 @@ mod title_insets_tests;
 mod clickable_tests;
 
 #[cfg(feature = "azul")]
+pub mod background;
+#[cfg(feature = "azul")]
 pub mod backstage;
 #[cfg(feature = "azul")]
 pub mod command_bar;

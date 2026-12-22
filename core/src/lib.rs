@@ -437,6 +437,8 @@ pub mod tray;
 /// Native desktop notification POD types (notification content, actions, and events).
 ///
 pub mod notification;
+/// An app that goes on while it is not on the screen: the types of `CallbackInfo::start_service`.
+pub mod background;
 /// Application lifecycle POD types (`LifecycleEvent`).
 pub mod lifecycle;
 /// Share-sheet POD types: a file, a text or a link handed to another app (`CallbackInfo::share`), and what the sheet

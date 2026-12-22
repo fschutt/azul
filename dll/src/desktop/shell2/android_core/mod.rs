@@ -13,6 +13,7 @@ pub mod ime;
 pub mod keys;
 pub mod lifecycle;
 pub mod metrics;
+pub mod off_screen;
 pub mod present;
 pub mod slop;
 pub mod touch;

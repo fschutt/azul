@@ -36,6 +36,8 @@ pub mod app_target;
 /// cover (iOS / Android). Gated with the same feature as `a11y` itself.
 #[cfg(feature = "a11y")]
 pub mod a11y_snapshot;
+/// What the app wants to go on with while it is not on the screen (`CallbackInfo::start_service`).
+pub mod background;
 pub mod biometric;
 pub mod changeset;
 pub mod clipboard;

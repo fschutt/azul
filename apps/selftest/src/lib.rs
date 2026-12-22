@@ -192,6 +192,7 @@ impl SelfTest {
                 LifecycleEvent::Resumed => probes::lifecycle::RESUMED,
                 LifecycleEvent::LowMemory => 3,
                 LifecycleEvent::WillTerminate => 4,
+                LifecycleEvent::CheckNow => 5,
             });
         }
     }

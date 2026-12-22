@@ -1494,7 +1494,24 @@ pub enum CallbackApiOp {
     ///
     /// JSON: `{"op": "get_tray_event"}`
     GetTrayEvent,
-    /// Returns the active `LifecycleEvent` inside a `set_lifecycle_handler` callback (`Paused`, `Resumed`, `LowMemory`, or `WillTerminate`), or `None` elsewhere.
+    /// Keeps the app going while it is not on the screen, so that a message reaches the person: it is woken now and then, or runs on.
+    ///
+    /// The lifecycle handler hears `LifecycleEvent::CheckNow` whenever the system gives the app a moment. A second call replaces the
+    /// first. The service lasts as long as the app's process: it is asked for again at each start, and ends when the person closes the app.
+    ///
+    /// JSON: `{"op": "start_service", "config": {kind: "periodic"|"keepalive", every_minutes?, title?, text?, stop?, ended?}}`
+    StartService {
+        config: serde_json::Value,
+    },
+    /// Ends what `start_service` began.
+    ///
+    /// JSON: `{"op": "stop_service"}`
+    StopService,
+    /// Returns what this system can do for an app that is not on the screen: both kinds of a service, one of them, none, or nothing because the app runs on by itself.
+    ///
+    /// JSON: `{"op": "get_service_support"}`
+    GetServiceSupport,
+    /// Returns the active `LifecycleEvent` inside a `set_lifecycle_handler` callback (`Paused`, `Resumed`, `LowMemory`, `WillTerminate`, or `CheckNow`), or `None` elsewhere.
     ///
     /// On `Paused`, persist unsaved user state immediately as the OS may terminate the process without further warning.
     ///
@@ -2563,6 +2580,9 @@ impl CallbackApiOp {
             Self::WithdrawNotification { .. } => "withdraw_notification",
             Self::GetNotificationEvent => "get_notification_event",
             Self::GetTrayEvent => "get_tray_event",
+            Self::StartService { .. } => "start_service",
+            Self::StopService => "stop_service",
+            Self::GetServiceSupport => "get_service_support",
             Self::GetLifecycleEvent => "get_lifecycle_event",
             Self::GetOpenRequest => "get_open_request",
             Self::GetPermissionStatus { .. } => "get_permission_status",
@@ -4100,6 +4120,19 @@ pub(crate) fn dispatch(
             let out = info.get_tray_event();
             Ok(match &out { Some(v) => (&Out(v)).api_json(), None => serde_json::Value::Null })
         }
+        CallbackApiOp::StartService { config: f_config } => {
+            let a0 = arg(f_config, "config", &ArgCtx { info: &*info, dom, op: name })?;
+            let out = info.start_service(a0);
+            Ok((&Out(&out)).api_json())
+        }
+        CallbackApiOp::StopService => {
+            info.stop_service();
+            Ok(serde_json::Value::Null)
+        }
+        CallbackApiOp::GetServiceSupport => {
+            let out = info.get_service_support();
+            Ok((&Out(&out)).api_json())
+        }
         CallbackApiOp::GetLifecycleEvent => {
             let out = info.get_lifecycle_event();
             Ok(match &out { Some(v) => (&Out(v)).api_json(), None => serde_json::Value::Null })
@@ -5182,6 +5215,9 @@ pub const OP_NAMES: &[&str] = &[
     "withdraw_notification",
     "get_notification_event",
     "get_tray_event",
+    "start_service",
+    "stop_service",
+    "get_service_support",
     "get_lifecycle_event",
     "get_open_request",
     "get_permission_status",

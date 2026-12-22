@@ -7079,7 +7079,38 @@ impl CallbackInfo {
         self.get_layout_window().app_services.tray.current_tray_event()
     }
 
-    /// Returns the active `LifecycleEvent` inside a `set_lifecycle_handler` callback (`Paused`, `Resumed`, `LowMemory`, or `WillTerminate`), or `None` elsewhere.
+    /// Keeps the app going while it is not on the screen, so that a message reaches the person: it is woken now and then, or runs on.
+    ///
+    /// The lifecycle handler hears `LifecycleEvent::CheckNow` whenever the system gives the app a moment. A second call replaces the
+    /// first. The service lasts as long as the app's process: it is asked for again at each start, and ends when the person closes the app.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - What the app wants (`ServiceConfig::periodic` or `ServiceConfig::keepalive`).
+    ///
+    /// # Returns
+    ///
+    /// `true` when this system does it; `false` where it is not needed or not possible (`get_service_support`).
+    pub fn start_service(&self, config: azul_core::background::ServiceConfig) -> bool {
+        self.get_layout_window().app_services.background.start(config)
+    }
+
+    /// Ends what `start_service` began.
+    pub fn stop_service(&self) {
+        self.get_layout_window().app_services.background.stop();
+    }
+
+    /// Returns what this system can do for an app that is not on the screen: both kinds of a service, one of them, none, or nothing because the app runs on by itself.
+    ///
+    /// # Returns
+    ///
+    /// The `ServiceSupport` of this system.
+    #[must_use]
+    pub fn get_service_support(&self) -> azul_core::background::ServiceSupport {
+        self.get_layout_window().app_services.background.support()
+    }
+
+    /// Returns the active `LifecycleEvent` inside a `set_lifecycle_handler` callback (`Paused`, `Resumed`, `LowMemory`, `WillTerminate`, or `CheckNow`), or `None` elsewhere.
     ///
     /// On `Paused`, persist unsaved user state immediately as the OS may terminate the process without further warning.
     ///
@@ -7096,7 +7127,7 @@ impl CallbackInfo {
 
     /// Installs or replaces the single application-wide lifecycle handler (`callback` with `data`), typically registered during window creation.
     ///
-    /// Fires on backgrounding, foregrounding, low memory, or termination, with the event exposed via `get_lifecycle_event()`; when unset, lifecycle events are ignored.
+    /// Fires on backgrounding, foregrounding, low memory, termination, or a check in the background, with the event exposed via `get_lifecycle_event()`; when unset, lifecycle events are ignored.
     ///
     /// # Arguments
     ///

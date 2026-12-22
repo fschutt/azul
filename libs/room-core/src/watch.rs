@@ -215,6 +215,8 @@ pub struct Watch {
     asked: bool,
     look: bool,
     front: bool,
+    /// The app sleeps and is woken for some seconds now and then ([`Self::set_brief`]).
+    brief: bool,
     /// When the service last brought a message, and when it last answered.
     heard_at: u64,
     answered_at: Option<u64>,
@@ -283,6 +285,11 @@ impl Watch {
         self.look = true;
     }
 
+    /// The app is not on the screen of a phone, which wakes it for some seconds now and then: the service holds no request for it.
+    pub fn set_brief(&mut self, brief: bool) {
+        self.brief = brief;
+    }
+
     /// The service brought a message no connection had brought: somebody writes who cannot be reached, and the pauses are short again.
     pub fn heard(&mut self, now_ms: u64) {
         self.heard_at = now_ms;
@@ -329,7 +336,8 @@ impl Watch {
         }
         let node = node.filter(|_| device.is_some());
         let ticket = node.map(|n| n.ticket.clone());
-        let need = asks.iter().map(|a| a.need).max().unwrap_or(Need::None);
+        let most = if self.brief { Need::Quiet } else { Need::Soon };
+        let need = asks.iter().map(|a| a.need).max().unwrap_or(Need::None).min(most);
         let to_list = |a: &Ask, w: &Watch| {
             node.is_some_and(|n| a.announce && w.announced.get(&a.room) != Some(&n.ticket)) && !w.refused_until.get(&a.room).is_some_and(|until| now_ms < *until)
         };

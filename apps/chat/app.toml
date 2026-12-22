@@ -74,6 +74,13 @@ used_in = "apps/chat/src/engine.rs:147"   # from code: the first use in the sour
 # effect: POST_NOTIFICATIONS
 purpose = { en = "New messages appear as notifications.", de = "Neue Nachrichten erscheinen als Benachrichtigungen." }   # new
 
+[[permission]]
+kind = "background"
+used = true
+used_in = "apps/chat/src/ui.rs:1069"
+# effect: WAKE_LOCK, FOREGROUND_SERVICE, FOREGROUND_SERVICE_SPECIAL_USE
+purpose = { en = "AzChat looks for new messages while another app is on the screen, when you switch that on.", de = "AzChat sucht nach neuen Nachrichten, während eine andere App auf dem Bildschirm ist, wenn Sie das einschalten." }
+
 # What AzChat opens: the links of a conversation (azlin://chat/<room>#<secret>) in a mail, a message or an invitation. The scheme is shared
 # with the other Azlin apps (azlin://meet/..., azlin://drive/...): `hosts` narrows Android's filter to the `chat` host, and on iOS (no host
 # filter for a custom scheme) the open handler leaves the other hosts alone.

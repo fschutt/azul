@@ -7823,7 +7823,7 @@ fn notification_event_from_op(
 }
 
 /// The names `simulate_lifecycle` takes for its `event`.
-const LIFECYCLE_EVENT_NAMES: &str = "paused, resumed, low_memory, will_terminate";
+const LIFECYCLE_EVENT_NAMES: &str = "paused, resumed, low_memory, will_terminate, check_now";
 
 /// The open request a `simulate_open` step describes: the working copies are the files it names (they must exist), the links and
 /// texts ride along as items of their own.
@@ -7887,6 +7887,7 @@ fn lifecycle_event_from_op(name: &str) -> Result<azul_core::lifecycle::Lifecycle
         "resumed" => Ok(E::Resumed),
         "low_memory" | "lowmemory" => Ok(E::LowMemory),
         "will_terminate" | "willterminate" => Ok(E::WillTerminate),
+        "check_now" | "checknow" => Ok(E::CheckNow),
         _ => Err(format!("unknown event {name:?} ({LIFECYCLE_EVENT_NAMES})")),
     }
 }
@@ -14096,6 +14097,13 @@ static UNOBSERVABLE_MANAGERS: &[(&str, &str)] = &[
          layout/src/managers/lifecycle_test.rs",
     ),
     (
+        "background",
+        "owns no window state: what the APP wants to go on with while it is not on the screen \
+         (`AppServices::background`: one configuration and what the system can do), read by the phone's shell. \
+         Nothing is node-keyed, so X10 has nothing to judge. Its rules are pinned by \
+         layout/src/managers/background_test.rs",
+    ),
+    (
         "a11y",
         "HAS state (A11yManager.tree) and IS a LayoutWindow field, so this one is a real gap, not \
          an impossibility: proving a tree node still maps to a live DOM node needs an A11yNodeId \
@@ -15317,6 +15325,11 @@ fn not_fingerprintable() -> Vec<(&'static str, &'static str)> {
              are the app's, and the delivery pass consumes what it returns, so measuring it would \
              swallow the event the app was about to receive, and the app's life is not this window's, \
              so a change could not be attributed to it",
+        ),
+        (
+            "background",
+            "nothing on the WINDOW to hash: the one configuration is the app's, and only a callback of the \
+             app writes it",
         ),
         (
             "thread_owner",

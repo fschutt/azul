@@ -54,6 +54,7 @@ A kind in a file means the app uses it. Every Android app also keeps `INTERNET`,
 | `motion` | `NSMotionUsageDescription` | | `ACTIVITY_RECOGNITION` | | |
 | `notifications` | the system asks at the first post | | `POST_NOTIFICATIONS`, `RECEIVE_BOOT_COMPLETED` | | |
 | `exact_alarm` (calendars and alarm clocks only) | | | `USE_EXACT_ALARM` | | |
+| `background` (the app looks for news while it is not on the screen; switched on in the app) | | | `WAKE_LOCK`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE` | | |
 | `screen_capture` | the system picker | the system asks at the first use | the system dialog | | `--socket=wayland` and the portal |
 
 iOS and macOS show `purpose` in the system dialog. On Android and Windows it is the in-app explanation shown before the request, and on every platform it feeds the store privacy sheet.

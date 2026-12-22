@@ -1,7 +1,8 @@
 //! The thread that waits for the server to say that the shown folder changed (`imap_watch.rs`), and
 //! what the window does with the news: the clock brings the folder up to date at its next tick
 //! (`ui_tick.rs`). The watch follows what the window shows: the shown folder of the shown IMAP or JMAP
-//! account, on a desktop, once the account has signed in. A phone has none (see `imap_watch.rs`).
+//! account, on a desktop, once the account has signed in. A phone has one when the app runs on in the
+//! background (`azul_appkit::background`), for the Inbox (see `imap_watch.rs`).
 //! An IMAP server says it with IDLE for the folder. A JMAP server says it with its event stream for the
 //! whole account (`event_stream.rs`), so the Inbox is brought up to date too, where it is not the folder
 //! that shows. A server without IDLE or push, or a connection that breaks, leaves the five-minute
@@ -43,12 +44,21 @@ pub(crate) struct Shown<'a> {
     pub(crate) synced: bool,
 }
 
-/// The folder to watch, or none: not on a phone, not in a run that is a test or a picture, and only for
-/// an IMAP or JMAP account that has signed in.
-pub(crate) fn wanted(phone: bool, auto: bool, shown: Option<&Shown<'_>>) -> Option<Target> {
+/// The folder to watch, or none: not in an app that `sleeps` when another one is on the screen (a phone's),
+/// not in a run that is a test or a picture, and only for an IMAP or JMAP account that has signed in.
+pub(crate) fn wanted(sleeps: bool, auto: bool, shown: Option<&Shown<'_>>) -> Option<Target> {
     let shown = shown?;
-    (!phone && auto && shown.pushes && shown.has_secret && shown.synced)
+    (!sleeps && auto && shown.pushes && shown.has_secret && shown.synced)
         .then(|| (shown.account.to_string(), shown.folder.to_string()))
+}
+
+/// The folder of the shown account that is watched: on a phone the Inbox, whichever shows, because the watch runs on when none does.
+pub(crate) fn watched_folder(phone: bool, shown: Option<&str>) -> Option<&str> {
+    if phone {
+        Some(INBOX)
+    } else {
+        shown
+    }
 }
 
 /// The running watch and what went wrong with the last ones.
@@ -159,8 +169,9 @@ enum Event {
 /// Makes the running watch the one the window wants (the clock's tick calls it); whether the window
 /// has to be drawn again (never: a watch starts without showing anything).
 pub(crate) fn follow(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny) -> bool {
+    let phone = s.form == azul::widgets::FormFactor::Phone;
     let shown = s.current_account().and_then(|account| {
-        let folder = s.folder.as_deref()?;
+        let folder = watched_folder(phone, s.folder.as_deref())?;
         Some(Shown {
             account: account.id.as_str(),
             pushes: !account.is_azlin()
@@ -170,8 +181,8 @@ pub(crate) fn follow(s: &mut MailApp, info: &mut CallbackInfo, app: &RefAny) -> 
             synced: folder != crate::listing::OUTBOX_KEY,
         })
     });
-    let phone = s.form == azul::widgets::FormFactor::Phone;
-    let wanted = wanted(phone, s.clock.auto, shown.as_ref());
+    let sleeps = phone && azul_appkit::background::chosen(&s.kit) != azul_appkit::background::InBackground::Always;
+    let wanted = wanted(sleeps, s.clock.auto, shown.as_ref());
     for step in s.watching.step(Instant::now(), wanted) {
         match step {
             Step::Stop => {

@@ -485,6 +485,18 @@ public class AzulActivity extends NativeActivity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        AzulBackground.end(this);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        AzulBackground.leave(this);
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         // Back from a sign-in's Custom Tab without its redirect (that arrives in
@@ -500,6 +512,7 @@ public class AzulActivity extends NativeActivity {
         AzulGamepad.detach(this);
         AzulSensors.stop(this);
         AzulMediaSession.stop(this);
+        AzulBackground.destroyed(this);
         // Returns when the native side has finished: android_main has left its loop and dropped the
         // app (NativeActivity waits for it).
         super.onDestroy();

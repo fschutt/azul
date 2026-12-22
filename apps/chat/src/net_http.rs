@@ -134,6 +134,11 @@ extern "C" fn tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCallba
             let s = &mut *guard;
             shown = s.look_around(wall_ms()) || s.pictures.waits();
             s.net.set_front(front);
+            // "In the background" is the person's word that their key is read without them: on the phones that have the setting its read
+            // asks nothing. Else the app would look for messages in the background and open none.
+            if s.locked() && azul_appkit::background::chosen(&s.kit) != azul_appkit::background::InBackground::Off {
+                crate::identity::unlock(s, &mut info.callback_info);
+            }
             match s.identity.as_ref() {
                 Some(me) if s.net.enabled() => s.net.jobs(me, wall_ms(), s.current.as_deref()),
                 _ => Vec::new(),

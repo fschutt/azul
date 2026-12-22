@@ -67,6 +67,13 @@ used_in = "apps/mail/src/announce.rs:193"   # from code: the first use in the so
 # effect: POST_NOTIFICATIONS
 purpose = { en = "New mail appears as a notification.", de = "Neue E-Mails erscheinen als Benachrichtigung." }   # new
 
+[[permission]]
+kind = "background"
+used = true
+used_in = "apps/mail/src/ui_main.rs:320"
+# effect: WAKE_LOCK, FOREGROUND_SERVICE, FOREGROUND_SERVICE_SPECIAL_USE
+purpose = { en = "AzMail looks for new mail while another app is on the screen, when you switch that on.", de = "AzMail sucht nach neuer Post, während eine andere App auf dem Bildschirm ist, wenn Sie das einschalten." }
+
 # A mailto: link opens a message window with its recipients, subject and body (apps/mail/src/ui_open.rs, mailto.rs). No [[document]]
 # is declared: a .eml file has no window of its own to open in yet, and what an app declares it has to handle (the ledger of AzMail, G8).
 [links]

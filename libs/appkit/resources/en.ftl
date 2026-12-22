@@ -109,6 +109,16 @@ kit-stone-purple = Purple
 kit-stone-gold = Gold
 kit-stone-rose = Rose
 
+## What an app does while it is not on the screen of a phone (background.rs): the setting, and the notification Android shows
+kit-background = In the background
+kit-background-off = Off
+kit-background-checks = Every 15 minutes
+kit-background-always = Always
+kit-background-until = Until { $app } is closed.
+kit-background-connected = Connected
+kit-background-stop = Stop
+kit-background-ended = The phone ended { $app }. Open it to hear of news again.
+
 ## Data
 kit-section-data = Data
 kit-data-folder = Data folder

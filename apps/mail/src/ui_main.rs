@@ -316,6 +316,7 @@ pub(crate) extern "C" fn on_main_window_created(mut data: RefAny, mut info: Call
         info.set_open_handler(app.clone(), crate::ui_open::on_open);
         // the window's clock: marks set on the server, Send / Receive by itself
         crate::ui_tick::start(&mut info, &app);
+        azul_appkit::background::offer(&s.kit, &mut info);
         azul_appkit::spelling::attach(&s.spelling, &mut info, &app, ui_compose::spelling::HOOKS);
         // Here and not at the start: before the app exists the library reads no test switch, and the sample's keys
         // would be asked of the system's own keyring.
@@ -589,6 +590,7 @@ fn notify_options(s: &MailApp, app: &RefAny) -> Dom {
         Action::ToggleNotifyContent,
         ids::OPTION_NOTIFY_CONTENT,
     ));
+    rows.extend(azul_appkit::background::rows(&s.kit));
     azul_appkit::pieces::column("", rows)
 }
 

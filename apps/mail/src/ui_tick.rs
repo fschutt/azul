@@ -4,7 +4,8 @@
 //! connection) or to run Send / Receive by itself (every few minutes, each account in turn).
 //!
 //! [`Clock::plan`] decides and is pure: tested without a window. [`start`] and `on_tick` are
-//! the timer.
+//! the timer. While a phone shows another app the system says when to look (`on_lifecycle`): the
+//! clock of a sleeping phone stands still.
 
 use std::{
     collections::BTreeSet,
@@ -13,6 +14,7 @@ use std::{
 
 use azul::{
     callbacks::{TimerCallbackInfo, TimerCallbackReturn},
+    dom::LifecycleEvent,
     prelude::*,
     task::{Timer, TimerId},
     time::{Duration, SystemTimeDiff},
@@ -108,6 +110,13 @@ impl Clock {
         }
     }
 
+    /// The system gives the app a moment in the background: each of `accounts` has its Send / Receive now, one after the other.
+    pub(crate) fn look_now<'a>(&mut self, accounts: impl IntoIterator<Item = &'a str>) {
+        if self.auto {
+            accounts.into_iter().for_each(|account| self.want(account));
+        }
+    }
+
     /// The watch saw `folder` of `account` change: it is brought up to date at the next tick that has
     /// nothing else on the server to wait for. Many changes of one folder make one refresh.
     pub(crate) fn folder_changed(&mut self, account: &str, folder: &str) {
@@ -179,12 +188,31 @@ impl Clock {
 
 /// Starts the window's clock (the main window's create callback).
 pub(crate) fn start(info: &mut CallbackInfo, app: &RefAny) {
+    info.set_lifecycle_handler(app.clone(), on_lifecycle);
     let get_time = info.get_system_time_fn();
     info.add_timer(
         TimerId::unique(),
         Timer::create(app.clone(), on_tick, get_time)
             .with_interval(Duration::System(SystemTimeDiff::from_millis(TICK_MS))),
     );
+}
+
+/// The app's life: a phone lets the app look for mail now and then while it is not on the screen
+/// (`azul_appkit::background`).
+extern "C" fn on_lifecycle(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    if info.get_lifecycle_event().into_option() != Some(LifecycleEvent::CheckNow) {
+        return Update::DoNothing;
+    }
+    with_app(&mut data, |s, app| {
+        // a Send / Receive that hangs since the last look would keep this one from starting
+        crate::stop_sync(s, &mut info);
+        // nobody is there to open a locked keyring
+        let ready: Vec<String> =
+            s.accounts.iter().filter(|account| !crate::needs_keyring_read(s, account)).map(|account| account.id.clone()).collect();
+        s.clock.look_now(ready.iter().map(String::as_str));
+        tick(s, &mut info, app);
+    });
+    Update::DoNothing
 }
 
 extern "C" fn on_tick(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallbackReturn {
@@ -203,6 +231,14 @@ fn tick(s: &mut MailApp, info: &mut CallbackInfo, app: RefAny) -> bool {
     // The start reads no password: the timer takes an account that needs the keyring only after the
     // person's own action opened it (Send / Receive, a sign-in, a copy of mail).
     let opened = s.keyrings.gate().is_open();
+    // "In the background" is the person's word that their passwords are read without them: on the phones that have the setting no
+    // read of them asks anything. Else the app would look for mail in the background with none of them.
+    if !opened && azul_appkit::background::chosen(&s.kit) != azul_appkit::background::InBackground::Off {
+        // (the first read opens the gate)
+        let unread: Vec<String> =
+            s.accounts.iter().filter(|account| crate::needs_keyring_read(s, account)).map(|account| account.id.clone()).collect();
+        s.clock.look_now(unread.iter().map(String::as_str));
+    }
     let candidates: Vec<Candidate<'_>> = s
         .accounts
         .iter()

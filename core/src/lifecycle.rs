@@ -19,6 +19,10 @@ pub enum LifecycleEvent {
     /// Process is about to terminate (iOS `applicationWillTerminate`, desktop quit, or Android
     /// final `onDestroy`); mobile platforms may kill the process without delivering this event.
     WillTerminate,
+    /// The system gave an app that is not on the screen some seconds (`CallbackInfo::start_service`): look for news now,
+    /// also when a timer of yours says it is not time yet (its clock may stand while the phone sleeps), and post a
+    /// notification when there are any.
+    CheckNow,
 }
 
 impl_option!(

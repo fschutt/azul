@@ -125,6 +125,21 @@
             </intent-filter>
         </receiver>
 
+        <!-- The app goes on while it is not on the screen (CallbackInfo::start_service, AzulBackground.java): the alarm that lets it look
+             for news, the button that ends it, and the service that holds the process while connections stay open. Only this app
+             reaches them, and without the permissions of the kind `background` of an app.toml nothing starts them. -->
+        <receiver
+            android:name="com.azul.app.AzulBackground$Receiver"
+            android:exported="false" />
+        <service
+            android:name="com.azul.app.AzulBackground$Connection"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Holds the connection to the person's own mail or chat server, so that a message arrives without a push service. Switched on by the person in the app's settings." />
+        </service>
+
         <!-- Sign-in sessions (AuthSession): the activity a provider's redirect to the app's
              own scheme lands in, injected here by build-android.sh from
              AZ_ANDROID_AUTH_SCHEME (e.g. "com.example.app" for the redirect URI

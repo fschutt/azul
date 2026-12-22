@@ -32428,9 +32428,64 @@
                                 },
                                 "fn_body": "object.get_display_features()"
                             },
+                            "start_service": {
+                                "doc": [
+                                    "Keeps the app going while it is not on the screen, so that a message reaches the person: it is woken now and then, or runs on.",
+                                    "",
+                                    "The lifecycle handler hears `LifecycleEvent::CheckNow` whenever the system gives the app a moment. A second call replaces the first. The service lasts as long as the app's process: it is asked for again at each start, and ends when the person closes the app."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    },
+                                    {
+                                        "config": "ServiceConfig"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "config": [
+                                        "What the app wants (`ServiceConfig::periodic` or `ServiceConfig::keepalive`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "bool",
+                                    "doc": [
+                                        "`true` when this system does it; `false` where it is not needed or not possible (`get_service_support`)."
+                                    ]
+                                },
+                                "fn_body": "object.start_service(config)"
+                            },
+                            "stop_service": {
+                                "doc": [
+                                    "Ends what `start_service` began."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "fn_body": "object.stop_service()"
+                            },
+                            "get_service_support": {
+                                "doc": [
+                                    "Returns what this system can do for an app that is not on the screen: both kinds of a service, one of them, none, or nothing because the app runs on by itself."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "ref"
+                                    }
+                                ],
+                                "returns": {
+                                    "type": "ServiceSupport",
+                                    "doc": [
+                                        "The `ServiceSupport` of this system."
+                                    ]
+                                },
+                                "fn_body": "object.get_service_support()"
+                            },
                             "get_lifecycle_event": {
                                 "doc": [
-                                    "Returns the active `LifecycleEvent` inside a `set_lifecycle_handler` callback (`Paused`, `Resumed`, `LowMemory`, or `WillTerminate`), or `None` elsewhere.",
+                                    "Returns the active `LifecycleEvent` inside a `set_lifecycle_handler` callback (`Paused`, `Resumed`, `LowMemory`, `WillTerminate`, or `CheckNow`), or `None` elsewhere.",
                                     "",
                                     "On `Paused`, persist unsaved user state immediately as the OS may terminate the process without further warning."
                                 ],
@@ -32451,7 +32506,7 @@
                                 "doc": [
                                     "Installs or replaces the single application-wide lifecycle handler (`callback` with `data`), typically registered during window creation.",
                                     "",
-                                    "Fires on backgrounding, foregrounding, low memory, or termination, with the event exposed via `get_lifecycle_event()`; when unset, lifecycle events are ignored."
+                                    "Fires on backgrounding, foregrounding, low memory, termination, or a check in the background, with the event exposed via `get_lifecycle_event()`; when unset, lifecycle events are ignored."
                                 ],
                                 "fn_args": [
                                     {
@@ -61329,6 +61384,12 @@
                                     "doc": [
                                         "Process is about to terminate (iOS `applicationWillTerminate`, desktop quit, or Android",
                                         "final `onDestroy`); mobile platforms may kill the process without delivering this event."
+                                    ]
+                                },
+                                "CheckNow": {
+                                    "doc": [
+                                        "The system gives the app a moment in the background to look for news, as `CallbackInfo::start_service` asked (Android only);",
+                                        "it starts what it has to load, and posts a notification when it found something."
                                     ]
                                 }
                             }
@@ -265747,6 +265808,222 @@
                                 }
                             }
                         ],
+                        "repr": "C"
+                    },
+                    "ServiceKind": {
+                        "doc": [
+                            "How an app goes on in the background."
+                        ],
+                        "external": "azul_core::background::ServiceKind",
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "enum_fields": [
+                            {
+                                "Periodic": {
+                                    "doc": [
+                                        "The system wakes the app every so many minutes for a short look. Nothing is shown for it. While the phone lies",
+                                        "still the system may make the pauses longer."
+                                    ]
+                                },
+                                "Keepalive": {
+                                    "doc": [
+                                        "The app runs on, with its connections open, so that a message arrives at once. Android shows a quiet notification",
+                                        "for as long as it lasts, with a button that ends it."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "ServiceSupport": {
+                        "doc": [
+                            "What this system can do for an app in the background (`CallbackInfo::get_service_support`)."
+                        ],
+                        "external": "azul_core::background::ServiceSupport",
+                        "derive": [
+                            "Debug",
+                            "Copy",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash",
+                            "Default"
+                        ],
+                        "enum_fields": [
+                            {
+                                "NotNeeded": {
+                                    "doc": [
+                                        "The app runs on by itself (a desktop): there is nothing to switch on."
+                                    ]
+                                },
+                                "Full": {
+                                    "doc": [
+                                        "Both kinds."
+                                    ]
+                                },
+                                "PeriodicOnly": {
+                                    "doc": [
+                                        "`ServiceKind::Periodic` only. A `Keepalive` is taken as that."
+                                    ]
+                                },
+                                "Unavailable": {
+                                    "doc": [
+                                        "Neither: the system gives this app no time in the background."
+                                    ]
+                                }
+                            }
+                        ],
+                        "repr": "C"
+                    },
+                    "ServiceConfig": {
+                        "doc": [
+                            "What an app wants to go on with in the background (`CallbackInfo::start_service`)."
+                        ],
+                        "external": "azul_core::background::ServiceConfig",
+                        "derive": [
+                            "Debug",
+                            "Clone",
+                            "PartialEq",
+                            "Eq",
+                            "PartialOrd",
+                            "Ord",
+                            "Hash"
+                        ],
+                        "struct_fields": [
+                            {
+                                "title": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The first line of the quiet notification of `ServiceKind::Keepalive`."
+                                    ]
+                                },
+                                "text": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The second line: what the app does in the background."
+                                    ]
+                                },
+                                "stop": {
+                                    "type": "String",
+                                    "doc": [
+                                        "The label of the button that ends it."
+                                    ]
+                                },
+                                "ended": {
+                                    "type": "String",
+                                    "doc": [
+                                        "What a notification says when the system ended the app to make room for others: there are no more checks until it is opened again. Empty for none."
+                                    ]
+                                },
+                                "every_minutes": {
+                                    "type": "u32",
+                                    "doc": [
+                                        "Minutes from one `LifecycleEvent::CheckNow` to the next, held between 15 and 1440."
+                                    ]
+                                },
+                                "kind": {
+                                    "type": "ServiceKind",
+                                    "doc": [
+                                        "Woken now and then, or running on."
+                                    ]
+                                }
+                            }
+                        ],
+                        "constructors": {
+                            "periodic": {
+                                "doc": [
+                                    "A look every `every_minutes`, with nothing shown."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "every_minutes": "u32"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "every_minutes": [
+                                        "Minutes from one look to the next, held between 15 and 1440 (for example `15`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "ServiceConfig",
+                                    "doc": [
+                                        "The configuration for `CallbackInfo::start_service`."
+                                    ]
+                                },
+                                "fn_body": "azul_core::background::ServiceConfig::periodic(every_minutes)"
+                            },
+                            "keepalive": {
+                                "doc": [
+                                    "The app runs on, with a quiet notification of two lines and a button."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "title": "String"
+                                    },
+                                    {
+                                        "text": "String"
+                                    },
+                                    {
+                                        "stop": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "title": [
+                                        "The first line of the notification (for example `\"Chat\"`)."
+                                    ],
+                                    "text": [
+                                        "The second line (for example `\"Waiting for messages\"`)."
+                                    ],
+                                    "stop": [
+                                        "The label of the button that ends it (for example `\"Stop\"`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "ServiceConfig",
+                                    "doc": [
+                                        "The configuration for `CallbackInfo::start_service`."
+                                    ]
+                                },
+                                "fn_body": "azul_core::background::ServiceConfig::keepalive(title, text, stop)"
+                            }
+                        },
+                        "functions": {
+                            "with_ended": {
+                                "doc": [
+                                    "Sets what a notification says when the system ended the app."
+                                ],
+                                "fn_args": [
+                                    {
+                                        "self": "value"
+                                    },
+                                    {
+                                        "text": "String"
+                                    }
+                                ],
+                                "arg_docs": {
+                                    "text": [
+                                        "The sentence (for example `\"The phone ended Chat. Open it to hear of messages again.\"`)."
+                                    ]
+                                },
+                                "returns": {
+                                    "type": "ServiceConfig",
+                                    "doc": [
+                                        "Updated `ServiceConfig` with `ended` configured, allowing chained builder calls."
+                                    ]
+                                },
+                                "fn_body": "object.with_ended(text)"
+                            }
+                        },
                         "repr": "C"
                     }
                 }

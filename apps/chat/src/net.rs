@@ -194,6 +194,16 @@ impl Net {
         self.watches.active(now);
     }
 
+    /// The phone woke the app for a look at the conversations.
+    pub(crate) fn look_now(&mut self) {
+        self.watches.look_now();
+    }
+
+    /// Whether the app sleeps now but for such looks.
+    pub(crate) fn set_brief(&mut self, brief: bool) {
+        self.watches.set_brief(brief);
+    }
+
     pub(crate) fn live_count(&self) -> usize {
         self.slots.len()
     }

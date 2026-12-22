@@ -21,6 +21,7 @@ use super::{
     global_hotkey::{SharedGlobalHotkeys, WindowHotkeys},
     hid::HidChannel,
     keyring::KeyringChannels,
+    background::BackgroundService,
     lifecycle::LifecycleEvents,
     media_keys::MediaKeyQueues,
     notification::NotificationChannels,
@@ -62,6 +63,8 @@ pub struct AppServices {
     /// The app's life: the lifecycle events the shells raise, the app's handler, and the event whose delivery
     /// runs now.
     pub lifecycle: LifecycleEvents,
+    /// What the app wants to go on with while it is not on the screen, and what the system can do for it.
+    pub background: BackgroundService,
     /// The session changes (lock, sleep) the platform reports.
     pub session: SessionLog,
     /// The native notifications: requests, events, deliveries, the app handler.

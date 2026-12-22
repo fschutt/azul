@@ -913,10 +913,11 @@ pub fn take_thread_wake() -> bool {
     THREAD_WAKE_PENDING.swap(false, core::sync::atomic::Ordering::SeqCst)
 }
 
-/// Called on a worker's thread after it sent the UI thread a message or ended:
-/// calls the installed wake, once per poll the UI thread has not run yet.
+/// Called on a worker's thread after it sent the UI thread a message, answered a request
+/// (`request::defer`) or ended: calls the installed wake, once per poll the UI thread has
+/// not run yet.
 #[cfg(feature = "std")]
-fn wake_ui_thread() {
+pub(crate) fn wake_ui_thread() {
     let Some(wake) = installed_thread_wake() else {
         return;
     };
