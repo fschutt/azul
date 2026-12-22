@@ -445,9 +445,9 @@ impl Target {
 
     /// Keeps a connection on which only questions were asked and `sets` were said, as it is.
     pub(super) fn rest_as(&self, login: Login, sets: Vec<String>, conn: MySqlConn, most: Duration) {
-        let most = if self.is_tidb() { self.most + AHEAD_AT_TIDB } else { self.most };
+        let room = if self.is_tidb() { self.most + AHEAD_AT_TIDB } else { self.most };
         let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        if pool.resting.len() < most {
+        if pool.resting.len() < room {
             pool.resting.push(Resting { login, sets, conn, since: Instant::now(), most });
         }
     }
