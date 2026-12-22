@@ -127,3 +127,94 @@ fn the_copy_of_a_contact_with_another_programs_uid_is_shown() {
     let (shown, _) = run_copy("5f3e2a1c8b7d", "5f3e2a1c8b7d (conflict laptop 2026-12-21).vcf");
     assert!(shown.iter().any(|n| n == "typed on x"), "it is on the disk and in no window");
 }
+
+/// AzContacts without its window, beside other programs.
+mod other_programs {
+    use super::*;
+    use azul_pim::{shared_files::{save, scan, Known}, write_queue::WriteQueue};
+    use azul_storage::{Drive, LocalDrive};
+
+    struct Dev {
+        drive: LocalDrive,
+        known: Known,
+        queue: WriteQueue,
+        book: Vec<Contact>,
+    }
+
+    impl Dev {
+        fn look(&mut self) {
+            let found = scan(&self.drive, &["contacts/"], reads, &self.known.stamps()).expect("a scan");
+            let changes = self.known.take(found, records::kind::<Contact>);
+            records::apply(&mut self.book, &mut self.queue, &mut self.known, &changes);
+            if let Some(batch) = self.queue.take() {
+                let saved = save(&self.drive, self.known.checked(batch, &self.queue, reads), merge_file);
+                self.queue.finish(saved.failed.clone());
+                let changes = self.known.landed(&saved, records::kind::<Contact>);
+                records::apply(&mut self.book, &mut self.queue, &mut self.known, &changes);
+            }
+        }
+        fn write(&mut self, c: Contact) {
+            self.queue.put(c.key(), c.bytes());
+            self.book = vec![c];
+            self.look();
+        }
+        fn file(&self) -> String {
+            String::from_utf8(self.drive.get(&anna().key()).unwrap()).unwrap()
+        }
+    }
+
+    fn dev() -> (azul_pim::testing::TempDir, Dev) {
+        let dir = azul_pim::testing::TempDir::create();
+        let d = Dev { drive: LocalDrive::new(&dir.0), known: Known::new(), queue: WriteQueue::new(), book: Vec::new() };
+        (dir, d)
+    }
+
+    /// A program behind the bridge (Thunderbird, DAVx5) keeps properties it does not know, so the line stays as it was.
+    /// It changes the notes twice; AzContacts is open and only looks.
+    #[test]
+    fn two_edits_of_a_program_that_keeps_the_line() {
+        let (_dir, mut d) = dev();
+        d.write(Contact { notes: "first".into(), ..anna() });
+        d.look();
+        let key = anna().key();
+        let one = d.file().replace("NOTE:first", "NOTE:second");
+        assert!(one.contains("X-AZLIN-MADE") && one.contains("NOTE:second"));
+        d.drive.put(&key, one.as_bytes()).unwrap();
+        d.look();
+        d.drive.put(&key, one.replace("NOTE:second", "NOTE:the third text").as_bytes()).unwrap();
+        d.look();
+        d.look();
+        let notes: Vec<&str> = d.book.iter().map(|c| c.notes.as_str()).collect();
+        assert_eq!(notes, ["the third text"]);
+    }
+
+    /// The same, and the second edit takes the first one back.
+    #[test]
+    fn an_edit_taken_back_in_such_a_program_stays_taken_back() {
+        let (_dir, mut d) = dev();
+        d.write(Contact { notes: "first".into(), ..anna() });
+        d.look();
+        let key = anna().key();
+        let was = d.file();
+        d.drive.put(&key, was.replace("NOTE:first", "NOTE:second").as_bytes()).unwrap();
+        d.look();
+        // Back, and another field: the text is not the first one.
+        d.drive.put(&key, was.replace("anna@example.org", "anna@work.example").as_bytes()).unwrap();
+        d.look();
+        d.look();
+        assert_eq!(d.book.len(), 1);
+        assert_eq!(d.book[0].notes, "first", "the program took it back");
+    }
+
+    /// Notes with a vCard pasted into them.
+    #[test]
+    fn notes_that_hold_the_words_of_a_vcard() {
+        let (dir, mut d) = dev();
+        let notes = "from his mail: BEGIN:VCARD FN:Bo END:VCARD and the rest of the notes";
+        d.write(Contact { notes: notes.into(), ..anna() });
+        let mut z = Dev { drive: LocalDrive::new(&dir.0), known: Known::new(), queue: WriteQueue::new(), book: Vec::new() };
+        z.look();
+        assert_eq!(z.book.len(), 1);
+        assert_eq!(z.book[0].notes, notes);
+    }
+}
