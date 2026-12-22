@@ -948,6 +948,23 @@ pub fn handles_in(manifest: &str) -> Vec<String> {
     }).collect()
 }
 
+/// The file in which azproxy 0.3.0 kept several database servers of one site.
+pub static SEVERAL: &str = "topology.toml";
+
+/// Whether the site has the one database that its configuration names. A site that azproxy 0.3.0 had spread over several servers is not opened:
+/// the address in its configuration may be a server that is behind, and what is written there would be missing in the others.
+///
+/// # Errors
+///
+/// A sentence that says what to do.
+pub fn one_address(relay_dir: &Path) -> Result<(), String> {
+    let file = relay_dir.join(SEVERAL);
+    if fs_missing(&file) {
+        return Ok(());
+    }
+    Err(format!("this site was set to several database servers, and azproxy uses one: put the server that has all rows into it with relay unbind and relay bind ({} names the servers)", file.display()))
+}
+
 /// The names of the secrets that a configuration reads.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SecretsNamed {
@@ -960,16 +977,6 @@ pub struct SecretsNamed {
 /// secret is not left behind, or handed out, because another line of the file is wrong.
 #[must_use]
 pub fn secrets_named(relay_dir: &Path) -> SecretsNamed {
-    let mut found = secrets_configured(relay_dir);
-    // Each server of a topology has its own; a damaged one names none.
-    match super::topology::config::Topology::load(relay_dir) {
-        Ok(topology) => found.names.extend(topology.into_iter().flat_map(|topology| topology.nodes).map(|node| node.secret_name)),
-        Err(_) => found.unsure = true,
-    }
-    found
-}
-
-fn secrets_configured(relay_dir: &Path) -> SecretsNamed {
     if fs_missing(&relay_dir.join("config.toml")) {
         return SecretsNamed::default();
     }

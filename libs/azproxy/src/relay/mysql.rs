@@ -26,7 +26,7 @@ use rustls::{
 use zeroize::Zeroizing;
 
 use super::{
-    backend::{BackendKind, BindValue, Column, ExecCtx, QueryResult, RelayError, SqlBackend, TlsMode, Transaction},
+    backend::{BackendKind, BindValue, Column, QueryResult, RelayError, SqlBackend, TlsMode, Transaction},
     dialect::{self, Server},
 };
 use crate::sqlgate::allowlist::Kind;
@@ -1704,9 +1704,9 @@ impl SqlBackend for MySqlBackend {
         session.execute(sql, args, row_cap)
     }
 
-    fn execute_in(&self, ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+    fn execute_in(&self, kind: Kind, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
         let mut session = self.conn.lock().unwrap_or_else(PoisonError::into_inner);
-        let read_only = session.never_writes || ctx.kind != Kind::Write;
+        let read_only = session.never_writes || kind != Kind::Write;
         session.set_read_only(read_only)?;
         session.execute(sql, args, row_cap)
     }
@@ -1726,7 +1726,7 @@ impl SqlBackend for MySqlBackend {
 
 /// Inside a transaction that writes the server cannot be told that one statement only reads: the kind of the approved statement stands alone.
 impl Transaction for Session {
-    fn execute_in(&mut self, _ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+    fn execute_in(&mut self, _kind: Kind, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
         self.execute(sql, args, row_cap)
     }
 

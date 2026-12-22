@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_phone_databases_advanced",
-    "description": "The advanced part of the Databases page on the phone's layout (Pixel 8, 412 x 915, flora), with invented servers: replicas, the switch of the primary, shards and the SQL defaults.",
+    "description": "The advanced part of the Databases page on the phone's layout (Pixel 8, 412 x 915, flora), with an invented database: its address and the SQL defaults.",
     "only_on": [
       "linux",
       "windows",
@@ -69,270 +69,15 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-advdb-kind-single"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-node-0"
+        "selector": "#workspace-advdb-address"
       },
       {
         "op": "assert_exists",
         "selector": "#workspace-advdb-settings"
       },
       {
-        "op": "assert_not_exists",
-        "selector": "#workspace-advdb-node-1"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-advdb-add"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-advdb-save"
-      },
-      {
         "op": "print",
-        "text": "SHOT Advanced, opened: one database, and the SQL defaults"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-advdb-kind-replicas"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-name"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-address"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-password"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-add"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-lag"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-save"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-advdb-kind-single"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-advdb-name"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "databases-replicas"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-node-2"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-promote-1"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-remove-2"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-advdb-promote-0"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-advdb-question"
-      },
-      {
-        "op": "print",
-        "text": "SHOT A primary and two replicas, and the form that adds a fourth server"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-advdb-add"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-node-3"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-save"
-      },
-      {
-        "op": "print",
-        "text": "SHOT The fourth server is in the list and waits for Save"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "databases-promote"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-question"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-admin"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-admin-password"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-switch"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-switch-lost"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-back"
-      },
-      {
-        "op": "print",
-        "text": "SHOT The question before a replica becomes the primary"
-      },
-      {
-        "op": "take_screenshot"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-advdb-back"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-advdb-question"
-      },
-      {
-        "op": "azworkspace_scene",
-        "name": "databases-shards"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-node-2"
-      },
-      {
-        "op": "assert_exists",
-        "selector": "#workspace-advdb-claim"
-      },
-      {
-        "op": "print",
-        "text": "SHOT Two shards, one of them with a replica"
+        "text": "SHOT Advanced, opened: the address of the database, and the SQL defaults"
       },
       {
         "op": "take_screenshot"
@@ -381,7 +126,7 @@
       },
       {
         "op": "azworkspace_scene",
-        "name": "databases-replicas"
+        "name": "databases-advanced"
       },
       {
         "op": "wait_frame"
@@ -398,11 +143,11 @@
       },
       {
         "op": "assert_exists",
-        "selector": "#workspace-advdb-node-2"
+        "selector": "#workspace-advdb-settings"
       },
       {
         "op": "print",
-        "text": "SHOT The servers in dark mode"
+        "text": "SHOT The SQL defaults in dark mode"
       },
       {
         "op": "take_screenshot"

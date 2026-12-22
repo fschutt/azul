@@ -15,7 +15,7 @@ use azul_storage::{
 use serde_json::{json, Value as Json};
 use zeroize::Zeroizing;
 
-use super::backend::{base64_decode, base64_encode, BackendKind, BindValue, Column, ExecCtx, QueryResult, RelayError, SqlBackend};
+use super::backend::{base64_decode, base64_encode, BackendKind, BindValue, Column, QueryResult, RelayError, SqlBackend};
 use crate::sqlgate::allowlist::Kind;
 
 /// Maximum JSON response body accepted from `/v2/pipeline` (16 MiB).
@@ -278,8 +278,8 @@ impl SqlBackend for LibSqlBackend {
         self.describe(sql).map(|_| ())
     }
 
-    fn execute_in(&self, ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
-        if ctx.kind != Kind::Write && !self.reads.lock().unwrap_or_else(PoisonError::into_inner).contains(sql) {
+    fn execute_in(&self, kind: Kind, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+        if kind != Kind::Write && !self.reads.lock().unwrap_or_else(PoisonError::into_inner).contains(sql) {
             if !self.describe(sql)? {
                 return Err(RelayError::Denied { code: "AZ_DENIED_WRITE", message: "the statement is approved as a read, and the database says that it writes".to_string() });
             }

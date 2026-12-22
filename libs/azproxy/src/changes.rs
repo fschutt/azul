@@ -81,7 +81,6 @@ pub mod what {
     pub static DATABASE: &str = "database";
     pub static NO_DATABASE: &str = "no-database";
     pub static DATABASE_SETTINGS: &str = "database-settings";
-    pub static DATABASE_SERVERS: &str = "database-servers";
     pub static STATEMENTS: &str = "statements";
     pub static STATEMENT_ON: &str = "statement-on";
     pub static STATEMENT_OFF: &str = "statement-off";

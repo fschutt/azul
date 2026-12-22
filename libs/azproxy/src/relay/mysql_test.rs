@@ -166,9 +166,7 @@ fn serve(io: &mut (impl Read + Write), kept: &Mutex<Vec<Vec<u8>>>, answer: &(dyn
 const RULES: SessionRules = SessionRules { read_only: false, visitors: true, row_limit: 100 };
 
 fn in_kind(db: &MySqlBackend, kind: Kind, sql: &str, args: &[BindValue]) -> Result<QueryResult, RelayError> {
-    let claims = std::collections::BTreeMap::new();
-    let behind = std::sync::atomic::AtomicBool::new(false);
-    db.execute_in(&ExecCtx { kind, handle: None, scope: b"", claims: &claims, behind: &behind }, sql, args, 100)
+    db.execute_in(kind, sql, args, 100)
 }
 
 /// Review of 5b4944d2ad, rows 3, 4 and 14.

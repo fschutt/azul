@@ -34,8 +34,6 @@ desktop = ["install", "keyring-static"]
 # `acme-test-roots`: the proxy trusts the roots in `<state>/acme/test-roots.pem` for its authority and no others: the way a test bed (Pebble) is reached in
 # `smoke-acme.sh`. The program of a server and the release builds never have it.
 acme-test-roots = ["azlin-drive-cli/acme-test-roots"]
-# `real-databases`: the tests of the topology against MariaDB servers that run (`relay/topology/live_test.rs`, `AZPROXY_TEST_DBS`) run; off, they are ignored.
-real-databases = []
 # `real-relay-database`: the tests of the relay on one real server (`relay/db_test.rs`, `AZL_TEST_DB`) run; off, they are ignored.
 real-relay-database = []
 # `real-network`: the test that looks at the certificate of a server on the net (`certlook_test.rs`, `AZPROXY_LOOK`) runs; off, it is ignored.

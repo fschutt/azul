@@ -76,13 +76,10 @@ fn a_table_with_another_kind_of_hash_is_said_by_the_check() {
 
 #[test]
 fn a_password_is_read_where_the_app_writes_it() {
-    use topology::config::{Kind, Node, Role, Topology};
     let dir = azul_storage::testing::TempDir::new("azproxy-people");
     let proxy = Store::new(dir.path());
     let site = proxy.ensure_site("site.example.org").unwrap();
-    for name in ["DB_PASSWORD", "DB_OTHER"] {
-        relay_store::secret_write(&dir.path().join("secrets"), "site.example.org", name, name.as_bytes()).unwrap();
-    }
+    relay_store::secret_write(&dir.path().join("secrets"), "site.example.org", "DB_PASSWORD", b"DB_PASSWORD").unwrap();
     assert!(matches!(database_of(&site), Err(RelayError::BadConfig(why)) if why.contains("bind one first")));
     let one = relay_store::RelayConfig { site: "site.example.org".to_string(), engine: BackendKind::MySql, address: Some("mysql://shop@db0:3306/shop".to_string()), secret_name: "DB_PASSWORD".to_string(), ..relay_store::RelayConfig::default() };
     relay_store::save_config(&site.relay_dir(), &one).unwrap();
@@ -91,11 +88,10 @@ fn a_password_is_read_where_the_app_writes_it() {
         other => panic!("{other:?}"),
     };
     assert_eq!(chosen(&site), ("db0".to_string(), "DB_PASSWORD".to_string()));
-    // Several servers: the replica is first in the file, and it may be behind.
-    let replica = Node { role: Role::Replica, ..Node::new("db2", "mysql://shop@db2:3306/shop", "DB_PASSWORD") };
-    let topology = Topology { kind: Kind::Replicas, epoch: 1, nodes: vec![replica, Node::new("db1", "mysql://shop@db1:3306/shop", "DB_OTHER")], ..Topology::default() };
-    topology.save(&site.relay_dir()).unwrap();
-    assert_eq!(chosen(&site), ("db1".to_string(), "DB_OTHER".to_string()));
+    // A site of 0.3.0 with several servers: the address may be one that is behind, where a password that somebody else knows is still good.
+    std::fs::write(site.relay_dir().join(relay_store::SEVERAL), "kind = \"replicas\"\n").unwrap();
+    assert!(matches!(database_of(&site), Err(RelayError::BadConfig(why)) if why.contains("several database servers")));
+    std::fs::remove_file(site.relay_dir().join(relay_store::SEVERAL)).unwrap();
     std::fs::write(site.relay_dir().join("config.toml"), "who_may_write = \"somebody\"\n").unwrap();
     assert!(matches!(database_of(&site), Err(RelayError::BadConfig(why)) if why.contains("cannot be read")));
 }

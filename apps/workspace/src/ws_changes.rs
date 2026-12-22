@@ -187,7 +187,6 @@ fn text(entry: &Entry) -> Words {
         (what::DATABASE, "azworkspace-changes-database"),
         (what::NO_DATABASE, "azworkspace-changes-no-database"),
         (what::DATABASE_SETTINGS, "azworkspace-changes-database-settings"),
-        (what::DATABASE_SERVERS, "azworkspace-changes-database-servers"),
         (what::STATEMENTS, "azworkspace-changes-statements"),
         (what::STATEMENT_ON, "azworkspace-changes-statement-on"),
         (what::STATEMENT_OFF, "azworkspace-changes-statement-off"),

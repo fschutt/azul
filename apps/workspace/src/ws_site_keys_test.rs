@@ -17,7 +17,7 @@ fn world() -> (Workspace, Stage) {
 }
 
 fn servers() -> SampleSite {
-    SampleSite::new(Stage::NOW, false, None)
+    SampleSite::new(Stage::NOW, false)
 }
 
 fn wish(name: &str) -> Wish {

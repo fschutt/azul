@@ -531,10 +531,25 @@ pub(crate) fn run_on(ssh: &dyn SshTransport, home: &Home, to: &Servers, site: &s
 /// `azproxy relay SUB --site HOST (--proxy NAME | --network NAME)`: the same words on each server; with `--json` one object for each.
 pub(super) fn command(parsed: &Parsed, env: &Env, servers: &Servers, sub: &str, site: &str, out: &mut dyn Write) -> Result<i32, Failure> {
     let (ssh, home) = (crate::cli::CliSsh::of(env), crate::cli::home_of(env)?);
-    if matches!(sub, "topology" | "nodes" | "promote" | "settings") {
-        return super::topology::remote::command(parsed, env, &ssh, &home, servers, sub, site, out);
+    if sub == "settings" {
+        return settings_over(parsed, (&ssh, &home, servers), site, out);
     }
     command_over(parsed, env, (&ssh, &home, servers), sub, site, out)
+}
+
+/// `relay settings [NAME=VALUE...]` on each server; with `--json` one object for all of them, which AzWorkspace reads.
+fn settings_over(parsed: &Parsed, (ssh, home, servers): (&dyn SshTransport, &Home, &Servers), site: &str, out: &mut dyn Write) -> Result<i32, Failure> {
+    let words: Vec<&str> = std::iter::once("relay").chain(parsed.positionals.iter().map(String::as_str)).chain(["--site", site, "--json"]).collect();
+    let done = each(home, servers, site, |proxy| ask(ssh, home, proxy, &words, None, None))?;
+    if parsed.has("json") {
+        let rows: Vec<Value> = done.iter().map(|one| match &one.result {
+            Ok(value) => serde_json::json!({ "proxy": one.proxy, "ok": true, "answer": value }),
+            Err(failure) => serde_json::json!({ "proxy": one.proxy, "ok": false, "message": failure.message }),
+        }).collect();
+        say(out, &format!("{}\n", serde_json::json!({ "proxies": rows })))?;
+        return Ok(done.iter().find_map(|one| one.result.as_ref().err()).map_or(exit::OK, |failure| failure.exit));
+    }
+    report(&done, false, out, &mut |value: &Value| value["message"].as_str().map_or_else(|| value.to_string(), str::to_string))
 }
 
 /// [`command`] over a given connection.

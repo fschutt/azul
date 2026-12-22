@@ -17,7 +17,7 @@ fn world() -> (Workspace, Stage, Site) {
 
 fn looked(host: &str, change: impl Fn(&mut Seen)) -> KeysUi {
     let mut st = KeysUi::default();
-    let mut seen = SampleSite::new(Stage::NOW, false, None).deploy_keys("main", host).unwrap();
+    let mut seen = SampleSite::new(Stage::NOW, false).deploy_keys("main", host).unwrap();
     change(&mut seen);
     let _ = apply(&mut st, host, KeysAnswer { done: None, seen: Ok(seen) });
     st
@@ -100,7 +100,7 @@ fn the_sheet_asks_for_a_repository_only_for_a_store_and_shows_a_key_whole() {
     assert_ids(&of(&st, KeySheet::New), &["workspace-site-key-repository", "workspace-site-key-secret", "workspace-sheet-cancel", "workspace-site-key-make"], &[]);
     st.form.place = Place::Show;
     assert_ids(&of(&st, KeySheet::New), &["workspace-site-key-name"], &["workspace-site-key-repository", "workspace-site-key-secret"]);
-    let backend = SampleSite::new(Stage::NOW, false, None);
+    let backend = SampleSite::new(Stage::NOW, false);
     let wish = crate::ws_site_keys::Wish { name: "GitHub".to_string(), may: May::Preview, days: 90 };
     let _ = apply(&mut st, &site.host, run(&backend, None, "main", &site.host, KeysCall::Make { wish, into: None }));
     let dom = of(&st, KeySheet::Shown);

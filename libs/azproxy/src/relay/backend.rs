@@ -13,7 +13,7 @@ use std::{
 use serde_json::{json, Value as Json};
 use zeroize::Zeroizing;
 
-use crate::sqlgate::{normalize::Value as SqlValue, settings::is_secret_column};
+use crate::sqlgate::{allowlist::Kind, normalize::Value as SqlValue, settings::is_secret_column};
 
 /// Default maximum rows returned by one statement.
 pub const DEFAULT_ROW_CAP: usize = 1_000;
@@ -834,26 +834,17 @@ pub trait SqlBackend: Send + Sync {
     /// What the database says against it.
     fn prepare(&self, sql: &str) -> Result<(), RelayError>;
 
-    /// [`SqlBackend::execute`] with what the relay knows about the statement, for a backend that chooses a node by it. A backend makes
-    /// sure by itself that a [`Kind::Read`](crate::sqlgate::allowlist::Kind::Read) changes nothing: the kind is what the list says.
+    /// [`SqlBackend::execute`] with the kind that the list gives the statement. A backend makes sure by itself that a [`Kind::Read`] changes
+    /// nothing.
     ///
     /// # Errors
     ///
     /// As [`SqlBackend::execute`].
-    fn execute_in(&self, _ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+    fn execute_in(&self, _kind: Kind, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
         self.execute(sql, args, row_cap)
     }
 
-    /// Which part of the data the statement reads, for the cache of the answers. A backend that is one database has one part.
-    ///
-    /// # Errors
-    ///
-    /// `AZ_DENIED_SHARD` when the statement cannot be placed: then no kept answer may be given either.
-    fn part_of(&self, _ctx: &ExecCtx<'_>, _args: &[BindValue]) -> Result<Part, RelayError> {
-        Ok(Part { name: Vec::new(), look: true })
-    }
-
-    /// Begins a transaction on a connection of its own, at the primary.
+    /// Begins a transaction on a connection of its own.
     ///
     /// # Errors
     ///
@@ -872,15 +863,6 @@ pub trait SqlBackend: Send + Sync {
     }
 }
 
-/// A part of the data of a site, for the cache of the answers.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Part {
-    /// The shard. The same statement with the same values has another answer on another shard.
-    pub name: Vec<u8>,
-    /// Whether a kept answer may be given: not to a visitor who has just written.
-    pub look: bool,
-}
-
 fn no_transactions() -> RelayError {
     RelayError::Denied { code: "AZ_DENIED_TRANSACTION", message: "this database has no transactions for visitors: each statement is saved by itself".to_string() }
 }
@@ -892,7 +874,7 @@ pub trait Transaction: Send {
     /// # Errors
     ///
     /// As [`SqlBackend::execute`].
-    fn execute_in(&mut self, ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError>;
+    fn execute_in(&mut self, kind: Kind, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError>;
 
     /// Saves everything, or takes it back.
     ///
@@ -900,20 +882,6 @@ pub trait Transaction: Send {
     ///
     /// What the database says; after an error of the connection it is not known whether it was saved.
     fn end(self: Box<Self>, save: bool) -> Result<(), RelayError>;
-}
-
-/// What the relay knows about the statement it runs.
-#[derive(Clone, Copy, Debug)]
-pub struct ExecCtx<'a> {
-    pub kind: crate::sqlgate::allowlist::Kind,
-    /// The handle of an approved statement.
-    pub handle: Option<&'a str>,
-    /// Whose statement it is: the digest of the token.
-    pub scope: &'a [u8],
-    /// The verified claims of the visitor.
-    pub claims: &'a std::collections::BTreeMap<String, SqlValue>,
-    /// Set by the backend when the answer may lack a write that is known already: it is not kept in the cache then.
-    pub behind: &'a std::sync::atomic::AtomicBool,
 }
 
 /// Factory creating a fresh connection/client for [`DbPool`].
@@ -1063,8 +1031,8 @@ impl SqlBackend for DbPool {
         self.with(|conn| conn.execute(sql, args, row_cap))
     }
 
-    fn execute_in(&self, ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
-        self.with(|conn| conn.execute_in(ctx, sql, args, row_cap))
+    fn execute_in(&self, kind: Kind, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+        self.with(|conn| conn.execute_in(kind, sql, args, row_cap))
     }
 
     // A connection beside the pool: a transaction holds it for seconds, and the statements of everybody else go on.

@@ -92,8 +92,7 @@ impl SiteUi {
         (at < all.len()).then(|| all.swap_remove(at))
     }
 
-    /// Makes the advanced part the one of `host`. The servers and passwords that were typed for another site are gone: they must not reach
-    /// this one. Says whether it was another one.
+    /// Makes the advanced part the one of `host`. What was typed for another site is gone: it must not reach this one. Says whether it was another one.
     fn turn_to(&mut self, host: &str) -> bool {
         let other = self.adv.host.as_deref() != Some(host);
         if other {
@@ -330,11 +329,11 @@ pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: Sit
             let may = f.may_manage_servers(model);
             // The page that was open is gone or has another address: what is on the screen belongs to that one.
             let act = if st.turn_to(&site.host) && !matches!(act, AdvAct::Toggle) { AdvAct::Look } else { act };
-            if act.changes_servers() {
+            if act == AdvAct::SaveSettings {
                 let refused = if st.running.contains(&site.host) {
                     Some("azworkspace-advdb-running")
                 } else if site.networks.len() > 1 {
-                    // Each network has its own proxies. One that is not told goes on with the servers of before.
+                    // Each network has its own proxies. One that is not told goes on with the caps of before.
                     Some("azworkspace-advdb-several-networks")
                 } else {
                     None
@@ -343,10 +342,10 @@ pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: Sit
                     return vec![Cmd::Notice(Some(Words::new(key)))];
                 }
             }
-            match crate::ws_advdb::update(&mut st.adv, act, may, f.backends.site.has_topologies()) {
+            match crate::ws_advdb::update(&mut st.adv, act, may) {
                 Ok(None) => cmds.push(Cmd::Notice(None)),
                 Ok(Some(call)) => {
-                    if call.is_change() {
+                    if matches!(call, AdvCall::Settings(_)) {
                         st.running.insert(site.host.clone());
                         st.told.remove(&site.host);
                     }
@@ -392,7 +391,7 @@ pub(crate) fn apply(st: &mut SiteUi, model: &Workspace, answer: Answer) -> Vec<C
         Answer::Adv { host, answer } => {
             if answer.end != End::Looked {
                 st.running.remove(&host);
-                // How a change ended is never dropped: a person may have to close a server by hand because of it.
+                // How a change ended is never dropped: a server may have missed it.
                 if let Some(tell) = &answer.tell {
                     st.told.insert(host.clone(), tell.clone());
                 }
