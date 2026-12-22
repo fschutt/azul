@@ -23,7 +23,7 @@ from .scenario import load_all
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_WORK = os.path.join(HERE, "..", "state", "sync-chaos")
-DEFAULT_CATALOGUE = os.path.join(HERE, "..", "..", "planning", "research", "sync-bugs", "catalogue.toml")
+DEFAULT_CATALOGUE = os.path.join(HERE, "catalogue.toml")
 
 
 def coverage(scenarios, path):

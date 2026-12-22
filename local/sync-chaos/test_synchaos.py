@@ -32,9 +32,7 @@ def plan_text():
     if not blocks:
         raise AssertionError(f"no {PLAN_SECTION!r} heading in {PLAN}")
     return "".join(blocks)
-CATALOGUE = os.environ.get(
-    "SYNCCHAOS_CATALOGUE", os.path.join(HERE, "..", "..", "planning", "research", "sync-bugs", "catalogue.toml")
-)
+CATALOGUE = os.environ.get("SYNCCHAOS_CATALOGUE", os.path.join(HERE, "catalogue.toml"))
 
 
 class Scenarios(unittest.TestCase):
