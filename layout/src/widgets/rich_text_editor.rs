@@ -2297,10 +2297,10 @@ fn selection_in(info: &CallbackInfo, editor: Editor<'_>) -> Vec<(usize, usize, u
     touched_in(info, editor).into_iter().filter(|(_, start, end)| end > start).collect()
 }
 
-/// The same with the lines of which no letter is selected: the empty ones, and those a selection only reaches.
+/// The same with the places of which no letter is selected: the empty lines in between, and every caret.
 fn touched_in(info: &CallbackInfo, editor: Editor<'_>) -> Vec<(usize, usize, usize)> {
-    info.get_document_selection()
-        .as_ref()
+    let shown = info.get_layout_window().places_of_the_selection();
+    shown
         .iter()
         .chain(info.get_left_document_selection().iter())
         .filter_map(|s| {
@@ -2794,21 +2794,24 @@ impl RichTextEditorState {
     /// The block is named by its DOM id, so it is found on whatever page of a paged editor it stands. A
     /// block without a text of its own (a table, a picture) has no caret to give.
     fn put_caret(&mut self, info: &mut CallbackInfo, host: Option<DomNodeId>, block: usize, byte: usize) {
-        self.put_selection(info, host, (block, byte), (block, byte));
+        self.put_carets(info, host, &[((block, byte), (block, byte))]);
     }
 
-    /// The same with the text from `anchor` up to the caret at `caret` selected, each a block and a byte of
-    /// its text: what a command changed is selected for the next one, whatever runs its text has now, and
-    /// over several blocks when it was.
-    fn put_selection(
+    /// The same for several carets, each with the text from its anchor (the first of the two) up to it selected:
+    /// what a command changed is selected for the next one, whatever runs its text has now, and over several
+    /// blocks when it was. The last one is the primary.
+    #[allow(clippy::type_complexity)] // a pair of places, each a block and a byte of its text
+    fn put_carets(
         &mut self,
         info: &mut CallbackInfo,
         host: Option<DomNodeId>,
-        anchor: (usize, usize),
-        caret: (usize, usize),
+        places: &[((usize, usize), (usize, usize))],
     ) {
-        (self.caret_block, self.caret_byte) = caret;
-        if !self.doc.block(caret.0).is_some_and(|b| b.kind.has_text()) {
+        let Some((_, primary)) = places.last() else {
+            return;
+        };
+        (self.caret_block, self.caret_byte) = *primary;
+        if !self.doc.block(primary.0).is_some_and(|b| b.kind.has_text()) {
             return;
         }
         let editor = self.named();
@@ -2825,22 +2828,19 @@ impl RichTextEditorState {
                 byte: u32::try_from(byte.saturating_sub(before)).unwrap_or(u32::MAX),
             }
         };
-        info.place_caret_after_rebuild(node.dom, in_the_page(anchor), in_the_page(caret));
+        let places = places.iter().map(|(anchor, caret)| (in_the_page(*anchor), in_the_page(*caret))).collect();
+        info.place_carets_after_rebuild(node.dom, places);
     }
 
-    /// The blocks a block command acts on: those the selection touches from the first to the last, the empty
-    /// lines too, else the caret's. A line with letters of which the selection only reaches the start is not
-    /// one of them: nothing in it shows as selected.
+    /// The blocks a block command acts on: those the selection touches, the empty lines too, and those of every
+    /// caret; else the one of the last caret this state has heard of.
     fn command_blocks(&self, info: &CallbackInfo, caret: usize) -> Vec<usize> {
-        let touched = touched_in(info, self.named());
-        let is_only_reached = |&(block, _, end): &(usize, usize, usize)| {
-            end == 0 && self.doc.block(block).is_some_and(|b| !b.is_empty())
-        };
-        match touched.as_slice() {
-            [] => vec![caret],
-            [one] => vec![one.0],
-            [first, .., last] => (first.0..last.0 + usize::from(!is_only_reached(last))).collect(),
+        let mut blocks: Vec<usize> = touched_in(info, self.named()).into_iter().map(|(block, ..)| block).collect();
+        blocks.dedup();
+        if blocks.is_empty() {
+            blocks.push(caret);
         }
+        blocks
     }
 
     /// The caret's block and byte (the engine's, else the last seen).
@@ -2912,6 +2912,8 @@ impl RichTextEditorState {
         paint: bool,
     ) -> Update {
         let (block, byte) = self.caret_target(info);
+        let touched = touched_in(info, self.named());
+        let is_across = info.get_layout_window().selects_across_blocks();
         let spans = selection_in(info, self.named());
         let before = self.doc.clone();
         let depth = self.doc.block(block).map_or(0, |b| b.quote_depth);
@@ -3145,12 +3147,21 @@ impl RichTextEditorState {
         if !matches!(command, RichTextCommand::ToggleFormat(_)) {
             self.typing = OptionRichTypingStyle::None;
         }
-        // What was selected, seen from the caret at one of its ends.
-        let selected = match spans[..] {
-            [(at, start, end)] if at == block && byte == start => Some(((at, end), (at, start))),
-            [(at, start, end)] => Some(((at, start), (at, end))),
-            [first, .., last] => Some(((first.0, first.1), (last.0, last.2))),
-            [] => None,
+        // What was selected, each part seen from the caret at one of its ends, and every caret beside it; the
+        // primary last.
+        let selected = match touched[..] {
+            [first, .., last] if is_across => vec![((first.0, first.1), (last.0, last.2))],
+            [_] if spans.is_empty() => Vec::new(),
+            _ => {
+                let mut places: Vec<_> = touched
+                    .iter()
+                    .map(|&(at, start, end)| {
+                        if (at, start) == (block, byte) { ((at, end), (at, start)) } else { ((at, start), (at, end)) }
+                    })
+                    .collect();
+                places.sort_by_key(|(_, caret)| *caret == (block, byte));
+                places
+            }
         };
         match command {
             // What was selected stays so, for the next button ...
@@ -3166,10 +3177,9 @@ impl RichTextEditorState {
             | RichTextCommand::SetFontSize(_)
             | RichTextCommand::SetFontColor(_)
             | RichTextCommand::SetHighlight(_)
-                if selected.is_some() =>
+                if !selected.is_empty() =>
             {
-                let (anchor, caret) = selected.unwrap_or(((block, byte), (block, byte)));
-                self.put_selection(info, host, anchor, caret);
+                self.put_carets(info, host, &selected);
             }
             // ... the block of the caret is another element now ...
             RichTextCommand::ToggleKind(_) | RichTextCommand::Indent | RichTextCommand::Outdent => {

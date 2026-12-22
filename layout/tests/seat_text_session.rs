@@ -12,7 +12,7 @@ use azul_core::{
     dom::{Dom, DomId, DomNodeId, NodeId},
     geom::LogicalSize,
     resources::RendererResources,
-    selection::{CursorAffinity, GraphemeClusterId, TextCursor},
+    selection::{CursorAffinity, GraphemeClusterId, Selection, TextCursor},
     styled_dom::{NodeHierarchyItemId, StyledDom},
 };
 use azul_layout::{
@@ -297,7 +297,7 @@ fn a_seats_backspace_arrows_and_shift_selection_act_on_its_own_caret() {
 /// delta either way - was reported as `EverySelectionMissed` and dropped.
 #[test]
 fn overwriting_a_one_character_selection_with_one_character_is_applied() {
-    use azul_core::selection::{Selection, SelectionRange};
+    use azul_core::selection::SelectionRange;
     use azul_layout::text3::edit::{edit_text_outcome, EditOutcome, TextEdit};
     let lw = two_fields();
     let content = lw.get_text_before_textinput(DomId::ROOT_ID, NodeId::new(TEXT_B));

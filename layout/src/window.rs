@@ -3132,9 +3132,9 @@ pub struct LayoutWindow {
     /// generation (resolved + cleared at the tail of
     /// `layout_and_generate_display_list`).
     pending_caret_restore: Option<crate::managers::changeset::EditResumePoint>,
-    /// The caret a widget asked for in a page it is about to build, with the other end of what is selected
-    /// ([`Self::place_caret_after_rebuild`]).
-    pending_block_caret: Option<(DomId, BlockPlace, BlockPlace)>,
+    /// The carets a widget asked for in a page it is about to build, each with the other end of what is selected
+    /// ([`Self::place_carets_after_rebuild`]).
+    pending_block_caret: Option<(DomId, Vec<(BlockPlace, BlockPlace)>)>,
     /// The caret and the selection of the editor the focus went away from ([`crate::left_editing`]).
     pub(crate) left_editing: Option<crate::left_editing::LeftEditing>,
     /// An editor whose content the app replaced from code
@@ -8367,8 +8367,8 @@ impl LayoutWindow {
     /// emitted with the old caret and has to be rebuilt. A request whose
     /// host the new generation does not have is dropped.
     fn place_pending_caret(&mut self) -> Option<DomId> {
-        if let Some((dom_id, anchor, caret)) = self.pending_block_caret.take() {
-            if self.open_between_blocks(dom_id, &anchor, &caret) {
+        if let Some((dom_id, places)) = self.pending_block_caret.take() {
+            if self.open_at_blocks(dom_id, &places) {
                 // A reset or a resume from before it would move the caret away at a later layout.
                 self.pending_editor_reset = None;
                 self.pending_caret_restore = None;
@@ -8405,10 +8405,10 @@ impl LayoutWindow {
         Some(dom_id)
     }
 
-    /// Opens the editing from `anchor` to the caret at `caret`, a caret alone when they are one place. An
-    /// anchor in a block that is gone leaves the caret. `false`, having changed nothing, when the page has no
-    /// editable block for the caret.
-    fn open_between_blocks(&mut self, dom: DomId, anchor: &BlockPlace, caret: &BlockPlace) -> bool {
+    /// Opens the editing at each of `places`, from its anchor to its caret, a caret alone when they are one place;
+    /// the last one is the primary. An anchor in a block that is gone leaves the caret. `false`, having changed
+    /// nothing, when the page has no editable block for any caret.
+    fn open_at_blocks(&mut self, dom: DomId, places: &[(BlockPlace, BlockPlace)]) -> bool {
         let Some(lr) = self.layout_results.get(&dom) else {
             return false;
         };
@@ -8419,11 +8419,18 @@ impl LayoutWindow {
                 (DomNodeId { dom, node: NodeHierarchyItemId::from_crate_internal(Some(node)) }, place.byte)
             })
         };
-        let Some(caret) = place(caret) else {
-            return false;
-        };
-        let anchor = place(anchor).unwrap_or(caret);
-        if !self.open_between(anchor, caret) {
+        let places: Vec<_> = places
+            .iter()
+            .filter_map(|(anchor, caret)| {
+                let caret = place(caret)?;
+                Some((place(anchor).unwrap_or(caret), caret))
+            })
+            .collect();
+        let mut is_open = false;
+        for (anchor, caret) in places {
+            is_open |= self.open_between(anchor, caret, is_open);
+        }
+        if !is_open {
             return false;
         }
         if let Some(block) = self.text_edit_manager.get_editing_block() {
@@ -20040,10 +20047,10 @@ impl LayoutWindow {
         true
     }
 
-    /// [`crate::callbacks::CallbackInfo::place_caret_after_rebuild`]: the caret goes to `caret`, and what
-    /// lies between `anchor` and it is selected, by the tail of the next layout.
-    pub fn place_caret_after_rebuild(&mut self, dom: DomId, anchor: BlockPlace, caret: BlockPlace) {
-        self.pending_block_caret = Some((dom, anchor, caret));
+    /// [`crate::callbacks::CallbackInfo::place_carets_after_rebuild`]: the carets go to `places` by the tail of
+    /// the next layout, what lies between the two of a pair is selected.
+    pub fn place_carets_after_rebuild(&mut self, dom: DomId, places: Vec<(BlockPlace, BlockPlace)>) {
+        self.pending_block_caret = Some((dom, places));
     }
 
     /// Whether an editor waits for its next DOM to have its caret placed (a line that became another

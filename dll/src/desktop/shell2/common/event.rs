@@ -6492,9 +6492,9 @@ pub trait PlatformWindow {
                 ProcessEventResult::ShouldRegenerateDomCurrentWindow
             }
 
-            CallbackChange::PlaceCaretAfterRebuild { dom, anchor, caret } => {
+            CallbackChange::PlaceCaretsAfterRebuild { dom, places } => {
                 if let Some(lw) = self.get_layout_window_mut() {
-                    lw.place_caret_after_rebuild(*dom, anchor.clone(), caret.clone());
+                    lw.place_carets_after_rebuild(*dom, places.clone());
                 }
                 ProcessEventResult::DoNothing
             }

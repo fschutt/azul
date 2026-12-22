@@ -3265,8 +3265,8 @@ impl Runner {
                     .reset_editor_content(*host, *caret_at_end);
                 ProcessEventResult::ShouldRegenerateDomCurrentWindow
             }
-            CallbackChange::PlaceCaretAfterRebuild { dom, anchor, caret } => {
-                self.layout_window.place_caret_after_rebuild(*dom, anchor.clone(), caret.clone());
+            CallbackChange::PlaceCaretsAfterRebuild { dom, places } => {
+                self.layout_window.place_carets_after_rebuild(*dom, places.clone());
                 ProcessEventResult::DoNothing
             }
 
