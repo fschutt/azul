@@ -346,9 +346,38 @@ pub fn run_limited(command: &mut std::process::Command, limit: std::time::Durati
 /// `run_limited`, telling how the command ended: its exit code, the limit, or the signal.
 #[cfg(unix)]
 pub fn run_limited_how(command: &mut std::process::Command, limit: std::time::Duration, grace: std::time::Duration) -> std::io::Result<Ended> {
+    watched(command, limit, grace, &mut |_| {}, &|| false)
+}
+
+/// [`run_limited_how`] for a command that somebody may stop: `started` gets the number of its process group, `stop` is asked while it runs and
+/// ends it as the limit does, and what the command leaves running ends with it.
+#[cfg(unix)]
+pub fn run_watched(command: &mut std::process::Command, limit: std::time::Duration, grace: std::time::Duration, started: &mut dyn FnMut(u32), stop: &dyn Fn() -> bool) -> std::io::Result<Ended> {
+    let mut group = None;
+    let ended = watched(
+        command,
+        limit,
+        grace,
+        &mut |pid| {
+            group = i32::try_from(pid).ok();
+            started(pid);
+        },
+        stop,
+    );
+    if let Some(group) = group.filter(|group| *group > 1) {
+        // SAFETY: a signal to the process group that was just started here; its number is free only when no process is left in it, and then
+        // the call finds none.
+        let _ = unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+    ended
+}
+
+#[cfg(unix)]
+fn watched(command: &mut std::process::Command, limit: std::time::Duration, grace: std::time::Duration, started: &mut dyn FnMut(u32), stop: &dyn Fn() -> bool) -> std::io::Result<Ended> {
     use std::{os::unix::process::CommandExt, time::Instant};
     let mut child = when_free(|| command.process_group(0).spawn())?;
     let group = i32::try_from(child.id()).ok();
+    started(child.id());
     let began = Instant::now();
     let mut asked = None;
     loop {
@@ -361,7 +390,7 @@ pub fn run_limited_how(command: &mut std::process::Command, limit: std::time::Du
             });
         }
         match asked {
-            None if began.elapsed() >= limit => {
+            None if began.elapsed() >= limit || stop() => {
                 if let Some(group) = group {
                     // SAFETY: a signal to the process group of the child.
                     let _ = unsafe { libc::kill(-group, libc::SIGTERM) };
@@ -382,8 +411,15 @@ pub fn run_limited_how(command: &mut std::process::Command, limit: std::time::Du
 /// `run_limited`, telling how the command ended: its exit code, the limit, or the signal. The tree of the command ends with
 /// `taskkill /T /F` at the limit: Windows has no `SIGTERM` for a tree, so `grace` is unused.
 #[cfg(not(unix))]
-pub fn run_limited_how(command: &mut std::process::Command, limit: std::time::Duration, _grace: std::time::Duration) -> std::io::Result<Ended> {
+pub fn run_limited_how(command: &mut std::process::Command, limit: std::time::Duration, grace: std::time::Duration) -> std::io::Result<Ended> {
+    run_watched(command, limit, grace, &mut |_| {}, &|| false)
+}
+
+/// [`run_limited_how`] for a command that somebody may stop: `started` gets the number of its process, and `stop` is asked while it runs.
+#[cfg(not(unix))]
+pub fn run_watched(command: &mut std::process::Command, limit: std::time::Duration, _grace: std::time::Duration, started: &mut dyn FnMut(u32), stop: &dyn Fn() -> bool) -> std::io::Result<Ended> {
     let mut child = command.spawn()?;
+    started(child.id());
     let began = std::time::Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
@@ -393,7 +429,7 @@ pub fn run_limited_how(command: &mut std::process::Command, limit: std::time::Du
                 (None, None) => Ended::Unknown,
             });
         }
-        if began.elapsed() >= limit {
+        if began.elapsed() >= limit || stop() {
             kill_group(child.id());
             let _ = child.kill();
             let _ = child.wait();

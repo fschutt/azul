@@ -522,7 +522,9 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     // a step of a workflow can ask for more values to be blanked, in what it prints
     let of_a_workflow = job.spec().variables.iter().any(|(name, _)| name == crate::step_plan::IN_A_STEP);
     let blanks = secrets::Blanks::searching(hidden.clone(), of_a_workflow.then(|| job.dir.join(secrets::BLANKED_FILE)), other, job.dir.join(secrets::FOUND_FILE));
-    let engine = find_wasmer(store).and_then(|wasmer| crate::engine::select_from_env(job.spec().engine, wasmer, store));
+    // a program of this machine needs no engine, and none is fetched for it
+    let native = crate::native_linux::is_step(&job.spec().command) || crate::own_lane::is_command(job);
+    let engine = if native { Err("a native job has no engine".to_string()) } else { find_wasmer(store) }.and_then(|wasmer| crate::engine::select_from_env(job.spec().engine, wasmer, store));
     // the numbers of the job: a ring in its folder, unless the owner of the machine turned them off
     let config = metrics::Config::load(&store.root, Some(&job.work()), std::env::var("AZCI_METRICS").ok().as_deref());
     let program = metrics::program_name(&job.spec().command, &hidden);
@@ -549,6 +551,11 @@ pub fn supervise(store: &Store, job: &Job) -> Result<(), String> {
     // a native step of this node (`@linux PROGRAM ...`): the program of the node's list runs in place of Wasmer
     if crate::native_linux::is_step(&job.spec().command) {
         (state.status, state.exit, state.signal) = supervise_native(store, job, &hidden, channel.as_ref());
+        return end_job(job, before, state, stream);
+    }
+    // a command of the own lane (`azci run --native`): bash of this machine runs it in the folder of the caller
+    if crate::own_lane::is_command(job) {
+        (state.status, state.exit, state.signal) = crate::own_lane::supervise(store, job);
         return end_job(job, before, state, stream);
     }
     // threads that copy the output into the log with the secrets blanked

@@ -1990,7 +1990,7 @@ pub fn require_tool_list(catalogue: &Catalogue) -> Result<(), String> {
 pub fn repo_root() -> Option<std::path::PathBuf> {
     let here = std::env::current_dir().ok()?;
     here.ancestors()
-        .find(|folder| folder.join(".github/workflows").is_dir())
+        .find(|folder| crate::workflow::FOLDERS.iter().any(|place| folder.join(place).is_dir()))
         .map(Path::to_path_buf)
 }
 

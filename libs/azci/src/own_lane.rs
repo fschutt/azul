@@ -1,0 +1,750 @@
+//! The own lane: the jobs of a repository that the person at this machine put on its list run on the machine itself, with its own compilers
+//! and its warm build folders.
+//!
+//! `azci native allow repo OWNER/NAME` puts the repository there. Then `azci run ci:push --native` runs the jobs of its workflows here, and
+//! `azci run --native -- 'COMMAND'` one command. What is on the list is the repository that the `origin` of the checkout names; a repository
+//! that is not there, a pull request and a job that came from another machine stay in the WASM lane.
+//!
+//! A workflow job runs in a place: a checkout of azci's own below `places` of its folder, at exactly the commit of the run. Before a job
+//! everything goes that is not a file of the commit, but for the folders that a build tool marks as a cache (`CACHEDIR.TAG`, as cargo does for
+//! `target`). So the next commit compiles what it changed. When those folders grow over `AZCI_PLACE_MAX_MB` (a quarter of the disk when it is not
+//! set), they are removed before the next job, and the compile cache fills them again. A place holds one job at a time. `env: AZCI_PLACE: NAME` of a job names the place;
+//! jobs of one name take turns and share its build folders, jobs of two names run side by side.
+//!
+//! The steps get the short list of variables that native steps get, and never one that looks like a secret.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use crate::{
+    ci_run::Fate,
+    dircache::Listing,
+    follow::{self, StepLine},
+    job::{Job, Spec, State, Status, Store},
+    job_run::{self, StepReport},
+    native_linux, native_policy, nodejs, private, runner,
+    system::{self, Ended},
+    verdict::{JobVerdict, Lane},
+    workflow::{self, Workflow},
+};
+
+/// The variable of a job that names its place.
+pub static PLACE_VARIABLE: &str = "AZCI_PLACE";
+/// The place of a job that names none.
+static DEFAULT_PLACE: &str = "build";
+/// The folder of the places, in the folder of the store.
+const PLACES: &str = "places";
+/// The file in the folder of a job that makes it a command of this lane: the folder that the command runs in.
+const FOLDER_FILE: &str = "own-folder";
+/// The file in the folder of a job that marks a workflow job of this lane.
+const PLACE_FILE: &str = "own-place";
+/// The file in the folder of a job with the number of the process group that runs for it now.
+const GROUP_FILE: &str = "own-group";
+/// The mark of a folder that a build tool can make again.
+const CACHE_MARK: &str = "CACHEDIR.TAG";
+/// How long a job waits for its place.
+const MOST_WAIT: Duration = Duration::from_secs(12 * 3600);
+/// How long a command has to end after the first signal.
+pub const GRACE: Duration = Duration::from_secs(3);
+/// How long a command that names no limit may run.
+const COMMAND_LIMIT: Duration = Duration::from_secs(24 * 3600);
+const BEAT_EVERY: Duration = Duration::from_secs(1);
+const MOST_CONTROL_BYTES: u64 = 4096;
+/// What the compile cache did for a job, in the folder of the job.
+const CACHE_LOG: &str = "rustc-cache.log";
+const MOST_CACHE_LOG_BYTES: u64 = 16 << 20;
+
+// ---------------------------------------------------------------------------------------------------------------
+// who may
+
+/// The repository of the checkout when the person at this machine put it on the list, else the line to type.
+pub fn admitted(root: &Path, checkout: &Path) -> Result<String, String> {
+    admitted_from(root, checkout, "origin")
+}
+
+/// [`admitted`] for the repository that the remote `remote` of the checkout names: what a watcher follows is what runs.
+pub fn admitted_from(root: &Path, checkout: &Path, remote: &str) -> Result<String, String> {
+    if native_linux::current_uid() == 0 {
+        return Err("a native job does not start as root: run azci as a user of its own on this machine".to_string());
+    }
+    let repo = git_line(checkout, &["remote", "get-url", "--", remote])
+        .ok()
+        .and_then(|url| crate::github::repository(&url))
+        .ok_or_else(|| format!("--native runs the jobs of a repository on the list of this machine, and the remote {remote} of this checkout names none on github.com"))?
+        .to_ascii_lowercase();
+    let (list, why) = native_linux::read(root);
+    if list.repos.contains(&repo) {
+        return Ok(repo);
+    }
+    let counted = why.map(|why| format!(" ({why})")).unwrap_or_default();
+    Err(format!("{repo} is not on the list of this machine{counted}. Its jobs run natively after: azci native allow repo {repo}"))
+}
+
+/// Whether a run may use this lane for the ref it is for: a pull request holds what somebody else wrote.
+pub fn takes_event(event: Option<&str>, full_ref: Option<&str>) -> Result<(), String> {
+    let pulls = event.is_some_and(|name| name.starts_with("pull_request")) || full_ref.is_some_and(|name| name.starts_with("refs/pull/"));
+    if pulls {
+        return Err("--native is for commits of the repository itself: a pull request runs in the WASM lane".to_string());
+    }
+    Ok(())
+}
+
+/// Whether a ref holds commits of somebody else: a pull request, or a branch of another remote than origin.
+fn is_foreign(reference: &str) -> bool {
+    match reference.strip_prefix("refs/remotes/") {
+        Some(rest) => rest.strip_prefix("origin/").is_none_or(|name| ["pr/", "pull/", "pulls/", "pull-requests/", "merge-requests/"].iter().any(|word| name.starts_with(word))),
+        None => reference.starts_with("refs/pull/") || reference.starts_with("refs/merge-requests/") || reference.starts_with("refs/azci/watch/pull"),
+    }
+}
+
+/// Refuses a commit that this clone knows from a pull request or from another remote only. One that no ref holds is the person's own.
+pub fn own_commit(checkout: &Path, sha: &str) -> Result<(), String> {
+    let refs = git_line(checkout, &["for-each-ref", "--format=%(refname)", "--contains", sha])?;
+    // a pull request that was fetched and has no name yet
+    let fetched = git_line(checkout, &["rev-parse", "--git-path", "FETCH_HEAD"]).ok().and_then(|file| fs::read_to_string(checkout.join(file)).ok()).unwrap_or_default();
+    let of_a_pull = |line: &str| line.starts_with(sha) && ["refs/pull/", "refs/merge-requests/"].iter().any(|word| line.contains(word));
+    if refs.is_empty() && fetched.lines().any(of_a_pull) {
+        return Err(format!("{} was fetched from a pull request: a commit of somebody else runs in the WASM lane", crate::textfmt::id8(sha)));
+    }
+    match refs.lines().next() {
+        Some(first) if refs.lines().all(is_foreign) => Err(format!("{} is known here from {first} only: a commit of somebody else runs in the WASM lane", crate::textfmt::id8(sha))),
+        _ => Ok(()),
+    }
+}
+
+/// What becomes of a job in this lane: as in the WASM lane where its own condition, a step that publishes or another system decide, and else it
+/// runs. What only GitHub has stays with GitHub.
+pub fn fate(workflow: &Workflow, job: &workflow::Job, verdict: Option<&JobVerdict>, listing: &Listing) -> Fate {
+    match crate::ci_run::fate_of(workflow, job, None, listing) {
+        Fate::Run if unmet(job).is_some() => Fate::Block(unmet(job).unwrap_or_default()),
+        Fate::Run => match verdict {
+            Some(v) if v.lane == Lane::GitHubOnly => Fate::Lane(format!("{}: {}", v.lane.phrase(), crate::ci_run::first_blocker(v))),
+            _ => Fate::Run,
+        },
+        other => other,
+    }
+}
+
+/// What a job asks for that a machine itself does not give: its steps would run without it, and their result would say nothing.
+pub fn unmet(job: &workflow::Job) -> Option<String> {
+    if job.services {
+        Some("it has services:, which azci does not start yet".to_string())
+    } else if job.container {
+        Some("it names a container:, and a native job runs on the machine itself".to_string())
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the place of a job
+
+/// The name of a place: letters, digits, `-` and `_`.
+fn is_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The place that the variables of a job name.
+pub fn place_of(env: &[(String, String)]) -> Result<String, String> {
+    match env.iter().rev().find(|(name, _)| name == PLACE_VARIABLE) {
+        None => Ok(DEFAULT_PLACE.to_string()),
+        Some((_, name)) if is_name(name) => Ok(name.clone()),
+        Some((_, name)) => Err(format!("{PLACE_VARIABLE}: {name:?}: a place is named with letters, digits, - and _")),
+    }
+}
+
+/// A checkout of this lane, held by one job.
+#[derive(Debug)]
+pub struct Place {
+    pub dir: PathBuf,
+    _held: fs::File,
+}
+
+/// The variables that name a repository to every git below them (`git rev-parse --local-env-vars`): a hook, `git rebase -x` and a shell alias
+/// of git set them. A git of this lane that kept them would work on the repository of the person instead of the place.
+static OF_A_REPOSITORY: [&str; 15] = [
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_PREFIX", "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_IMPLICIT_WORK_TREE",
+];
+
+/// Whether this process was told a repository.
+pub fn names_a_repository() -> bool {
+    OF_A_REPOSITORY.iter().any(|name| std::env::var_os(name).is_some())
+}
+
+/// Starts this command again without the variables of a repository: every git of the run then finds the repository of the folder it is in.
+pub fn again_without_a_named_repository() -> Result<u8, String> {
+    let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    command.args(std::env::args_os().skip(1));
+    OF_A_REPOSITORY.iter().for_each(|name| drop(command.env_remove(name)));
+    let status = command.status().map_err(|e| format!("starting azci again: {e}"))?;
+    Ok(status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1))
+}
+
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let mut command = Command::new("git");
+    OF_A_REPOSITORY.iter().for_each(|name| drop(command.env_remove(name)));
+    let out = command.arg("-C").arg(dir).args(args).stdin(Stdio::null()).output().map_err(|e| format!("git: {e}"))?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()))
+    }
+}
+
+fn git_line(dir: &Path, args: &[&str]) -> Result<String, String> {
+    git(dir, args).map(|out| String::from_utf8_lossy(&out).trim().to_string())
+}
+
+fn is_commit(sha: &str) -> bool {
+    matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The commit that the checkout is at, in full.
+pub fn head_of(checkout: &Path) -> Result<String, String> {
+    git_line(checkout, &["rev-parse", "--verify", "HEAD^{commit}"]).and_then(|sha| if is_commit(&sha) { Ok(sha) } else { Err(format!("{sha:?} is no commit")) })
+}
+
+/// The first line of the message of the commit that the checkout is at; empty where git does not say.
+pub fn subject_of(checkout: &Path) -> String {
+    git_line(checkout, &["log", "-1", "--format=%s"]).unwrap_or_default()
+}
+
+/// How many files of the checkout differ from its commit: a job of this lane runs the commit.
+pub fn changed_files(checkout: &Path) -> usize {
+    git(checkout, &["status", "--porcelain", "-z", "--untracked-files=no"]).map_or(0, |out| out.split(|b| *b == 0).filter(|line| !line.is_empty()).count())
+}
+
+impl Place {
+    /// Takes the place `name` for `repo` and puts the commit `sha` of the repository at `from` into it. Waits while another job has it, and says so.
+    /// `stop` is asked while it waits.
+    #[allow(clippy::too_many_arguments)]
+    pub fn take(root: &Path, from: &Path, repo: &str, sha: &str, name: &str, wait: Duration, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Place, String> {
+        if !is_commit(sha) {
+            return Err(format!("{sha:?} is no commit"));
+        }
+        let folder = root.join(PLACES).join(repo.replace('/', "--"));
+        private::make_folder(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        let lock = folder.join(format!("{name}.lock"));
+        let held = match crate::fsio::lock_file_for(&lock, Duration::ZERO)? {
+            Some(held) => held,
+            None => {
+                say(&format!("another job has the place {name}: this one waits for it"));
+                let began = Instant::now();
+                loop {
+                    if let Some(held) = crate::fsio::lock_file_for(&lock, Duration::from_secs(1).min(wait))? {
+                        break held;
+                    }
+                    if stop() {
+                        return Err("the job was cancelled while it waited for its place".to_string());
+                    }
+                    if began.elapsed() >= wait {
+                        return Err(format!("the place {name} was not free for {} s", wait.as_secs()));
+                    }
+                }
+            }
+        };
+        let dir = folder.join(name);
+        // what lies behind a link is not azci's
+        if [&folder, &dir].iter().any(|at| fs::symlink_metadata(at).is_ok_and(|meta| meta.file_type().is_symlink())) {
+            return Err(format!("the place {} is a link: remove it", dir.display()));
+        }
+        let source = Source::of(from, sha)?;
+        if let Err(why) = prepare(&dir, &source, sha, most_kept(root), say) {
+            // a job can leave a folder that nobody may write, or a repository that git does not read: the place is made anew, once
+            say(&format!("the place {} is made anew: {why}", dir.display()));
+            remove_tree(&dir).and_then(|()| prepare(&dir, &source, sha, most_kept(root), say)).map_err(|why| format!("the place {}: {why}", dir.display()))?;
+        }
+        Ok(Place { dir, _held: held })
+    }
+}
+
+/// The clone of the person that a commit is taken from.
+struct Source {
+    /// The folder with its objects.
+    common: PathBuf,
+    /// The address of its origin.
+    url: String,
+}
+
+impl Source {
+    fn of(from: &Path, sha: &str) -> Result<Source, String> {
+        git(from, &["cat-file", "-e", &format!("{sha}^{{commit}}")]).map_err(|_| format!("the clone {} has no commit {sha}", from.display()))?;
+        Ok(Source { common: PathBuf::from(git_line(from, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?), url: git_line(from, &["remote", "get-url", "origin"])? })
+    }
+}
+
+/// Makes `dir` the checkout of `sha`. The objects are read from the clone, so a new commit costs no copy of the history.
+fn prepare(dir: &Path, source: &Source, sha: &str, most_kept: u64, say: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let Source { common, url } = source;
+    let own = dir.join(".git");
+    let there = fs::symlink_metadata(&own);
+    // a link leads to the repository of somebody else, and what follows would write there
+    if there.as_ref().is_ok_and(|meta| !meta.is_dir()) {
+        return Err("its .git is no folder".to_string());
+    }
+    let fresh = there.is_err();
+    if fresh {
+        private::make_folder(dir).map_err(|e| e.to_string())?;
+        git(dir, &["init", "-q", if sha.len() == 64 { "--object-format=sha256" } else { "--object-format=sha1" }])?;
+    }
+    settle(&own, url, sha.len() == 64)?;
+    let info = own.join("objects/info");
+    fs::create_dir_all(&info).map_err(|e| format!("{}: {e}", info.display()))?;
+    let objects = common.join("objects");
+    crate::fsio::write_whole(&info.join("alternates"), format!("{}\n", objects.display()))?;
+    // the history of a clone with a cut history ends where the clone says
+    match fs::read(common.join("shallow")) {
+        Ok(cut) => crate::fsio::write_whole(&own.join("shallow"), cut)?,
+        Err(_) => {
+            let _ = fs::remove_file(own.join("shallow"));
+        }
+    }
+    // a file that a job told git not to look at would stay as that job left it
+    if !fresh && git(dir, &["ls-files", "-v"])?.split(|b| *b == b'\n').any(|line| line.first().is_some_and(|mark| *mark != b'H')) {
+        fs::remove_file(own.join("index")).map_err(|e| format!("the index: {e}"))?;
+    }
+    git(dir, &["checkout", "-q", "--force", "--detach", sha])?;
+    let mut kept = sweep(dir)?;
+    let bytes: u64 = kept.iter().map(|name| bytes_of(&dir.join(name))).sum();
+    if bytes > most_kept {
+        say(&format!("the build folders of this place have {}, over the {} that they may have: they are made anew", crate::textfmt::size(bytes), crate::textfmt::size(most_kept)));
+        for name in std::mem::take(&mut kept) {
+            remove_tree(&dir.join(&name))?;
+        }
+    }
+    if head_of(dir)? != sha {
+        return Err(format!("it is not at {sha}"));
+    }
+    let kept = if kept.is_empty() { "nothing is kept from the job before".to_string() } else { format!("kept from the jobs before: {}", kept.join(", ")) };
+    say(&format!("{} is at {}; {kept}", dir.display(), crate::textfmt::id8(sha)));
+    Ok(())
+}
+
+/// The settings of the repository of a place, written before each job: a job can set what the next one would obey (hooks, a sparse checkout,
+/// another work tree).
+fn settle(own: &Path, url: &str, sha256: bool) -> Result<(), String> {
+    if url.contains(['\n', '\r', '"', '\\']) {
+        return Err("the address of origin holds a sign that no address has".to_string());
+    }
+    for left in ["hooks", "info/sparse-checkout", "info/attributes", "info/exclude", "info/grafts", "config.worktree", "config.lock", "index.lock", "HEAD.lock", "commondir", "refs/replace"] {
+        remove_tree(&own.join(left))?;
+    }
+    let (version, format) = if sha256 { (1, "[extensions]\n\tobjectformat = sha256\n") } else { (0, "") };
+    let text = format!("[core]\n\trepositoryformatversion = {version}\n\tfilemode = {}\n\tbare = false\n{format}[remote \"origin\"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n", cfg!(unix));
+    crate::fsio::write_whole(&own.join("config"), text)
+}
+
+/// Removes a file, a link or a folder with all that is in it, also one whose folders nobody may write. What is not there is gone already.
+fn remove_tree(path: &Path) -> Result<(), String> {
+    let Ok(meta) = fs::symlink_metadata(path) else { return Ok(()) };
+    let gone = |result: std::io::Result<()>| match result {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    };
+    if !meta.is_dir() {
+        return gone(fs::remove_file(path)).map_err(|e| format!("{}: {e}", path.display()));
+    }
+    if fs::remove_dir_all(path).is_ok() {
+        return Ok(());
+    }
+    open_folders(path);
+    gone(fs::remove_dir_all(path)).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Gives this user the right to write into the folder and into every folder below it.
+#[cfg(unix)]
+fn open_folders(folder: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut todo = vec![folder.to_path_buf()];
+    while let Some(at) = todo.pop() {
+        let _ = fs::set_permissions(&at, fs::Permissions::from_mode(0o700));
+        todo.extend(fs::read_dir(&at).into_iter().flatten().flatten().filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir())).map(|entry| entry.path()));
+    }
+}
+
+#[cfg(not(unix))]
+fn open_folders(_folder: &Path) {}
+
+/// The name of a file as git writes it.
+#[cfg(unix)]
+fn file_name(bytes: &[u8]) -> Result<PathBuf, String> {
+    Ok(PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes)))
+}
+
+#[cfg(not(unix))]
+fn file_name(bytes: &[u8]) -> Result<PathBuf, String> {
+    std::str::from_utf8(bytes).map(PathBuf::from).map_err(|_| "a file name is not UTF-8".to_string())
+}
+
+/// How much the build folders of one place may hold: `AZCI_PLACE_MAX_MB`, else a quarter of the disk.
+fn most_kept(root: &Path) -> u64 {
+    let named = std::env::var("AZCI_PLACE_MAX_MB").ok().and_then(|text| text.trim().parse::<u64>().ok());
+    named.map(|mb| mb.saturating_mul(1 << 20)).or_else(|| system::disk_kb(root).map(|(total, _)| total.saturating_mul(1024) / 4)).unwrap_or(u64::MAX)
+}
+
+/// The bytes that a folder takes on the disk. A file with two names (cargo links its results) counts once, and a link is not followed.
+fn bytes_of(folder: &Path) -> u64 {
+    let (mut sum, mut seen, mut todo) = (0u64, std::collections::HashSet::new(), vec![folder.to_path_buf()]);
+    while let Some(at) = todo.pop() {
+        for entry in fs::read_dir(&at).into_iter().flatten().flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                todo.push(entry.path());
+            } else if counts_once(&meta, &mut seen) {
+                sum = sum.saturating_add(meta.len());
+            }
+        }
+    }
+    sum
+}
+
+#[cfg(unix)]
+fn counts_once(meta: &fs::Metadata, seen: &mut std::collections::HashSet<u64>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    meta.nlink() < 2 || seen.insert(meta.ino())
+}
+
+#[cfg(not(unix))]
+fn counts_once(_meta: &fs::Metadata, _seen: &mut std::collections::HashSet<u64>) -> bool {
+    true
+}
+
+/// Removes everything that is not a file of the commit, and leaves the folders that a build tool marked as its cache. The names of those.
+fn sweep(dir: &Path) -> Result<Vec<String>, String> {
+    let list = git(dir, &["ls-files", "--others", "--directory", "-z"])?;
+    let mut kept = Vec::new();
+    for name in list.split(|b| *b == 0).filter(|name| !name.is_empty()) {
+        let name = file_name(name.strip_suffix(b"/").unwrap_or(name))?;
+        let path = dir.join(&name);
+        // a link is taken away as the link that it is
+        let is_folder = fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir());
+        if is_folder && path.join(CACHE_MARK).is_file() {
+            kept.push(name.display().to_string());
+            continue;
+        }
+        remove_tree(&path)?;
+    }
+    Ok(kept)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the job of the store that a workflow job of this lane is
+
+/// The job of the store that shows a workflow job of this lane: its log grows while a step runs, and its state says how it ended.
+pub struct Record {
+    pub job: Job,
+    _beats: runner::Heartbeat,
+}
+
+impl Record {
+    pub fn start(store: &Store, id: &str, checkout: &Path) -> Result<Record, String> {
+        let spec = Spec { command: format!("job {id}"), ..Spec::default() };
+        let job = runner::prepare(store, &spec, |_| Ok(()))?;
+        runner::note_origin(&job, "local")?;
+        runner::note_repo(&job, checkout)?;
+        crate::fsio::write_whole(&job.dir.join(PLACE_FILE), "")?;
+        let mut state = State::new(Status::Running);
+        state.started_ms = crate::clock::now_ms();
+        job.beat();
+        job.write_state(&state).map_err(|e| e.to_string())?;
+        // `azci run` reads the code of the job from here while the job runs
+        if let Some(file) = std::env::var_os("AZCI_CI_CODE_FILE") {
+            let _ = fs::write(file, job.code.to_string());
+        }
+        let beats = runner::Heartbeat::start(&job, BEAT_EVERY);
+        Ok(Record { job, _beats: beats })
+    }
+
+    pub fn total(&self, total: usize) {
+        let _ = follow::write_total(&self.job, total);
+    }
+
+    pub fn step(&self, report: &StepReport, exit: Option<i32>) {
+        let line = StepLine { number: report.number, state: report.state.word().to_string(), ms: report.ms, exit, job: None, label: report.label.clone() };
+        let _ = follow::append_step(&self.job, &line);
+        let reason = if report.reason.is_empty() { String::new() } else { format!(": {}", report.reason) };
+        crate::ci_log::line(&self.job, &format!("step {} {}: {}, {}{reason}", report.number, report.label, report.state.word(), crate::clock::seconds(report.ms)));
+    }
+
+    /// Says how the job ended. One that was cancelled stays cancelled.
+    pub fn finish(&self, passed: bool) {
+        end(&self.job, if passed { Status::Passed } else { Status::Failed }, None, None);
+    }
+}
+
+fn end(job: &Job, status: Status, exit: Option<i32>, signal: Option<i32>) {
+    let status = if job.cancel_requested() { Status::Cancelled } else { status };
+    let mut state = State::new(status);
+    (state.exit, state.signal) = (exit, signal);
+    state.started_ms = match job.state().started_ms {
+        0 => crate::clock::now_ms(),
+        began => began,
+    };
+    state.ended_ms = crate::clock::now_ms();
+    job.mark_log();
+    let _ = job.write_state(&state);
+}
+
+/// Ends what runs for a job of this lane. Whether something did.
+pub fn stop(job: &Job) -> bool {
+    let file = job.dir.join(GROUP_FILE);
+    let Some(group) = fs::read_to_string(&file).ok().and_then(|text| text.trim().parse::<u32>().ok()) else { return false };
+    let _ = fs::remove_file(&file);
+    system::kill_group(group)
+}
+
+/// The compile cache of azci for the steps of a workflow job: every compiler is asked for through this program, the packages of the workspace
+/// too, and what it did goes into the log `log`. A machine that sets `AZCI_RUSTC_CACHE=0` has none.
+pub fn cache_variables(log: &Path) -> Vec<(String, String)> {
+    let on = crate::rustc_cache::cache_enabled(&|name| std::env::var(name).ok());
+    let (Some(own), Ok(folder)) = (std::env::current_exe().ok().filter(|_| on), crate::nodehome::node_dir()) else { return Vec::new() };
+    let mut variables = vec![
+        ("RUSTC_WRAPPER".to_string(), own.display().to_string()),
+        (crate::rustc_cache::PRIMARY_VARIABLE.to_string(), "1".to_string()),
+        (crate::rustc_cache::TESTS_VARIABLE.to_string(), "0".to_string()),
+        ("AZCI_CACHE_LOG".to_string(), log.display().to_string()),
+    ];
+    if std::env::var_os("AZCI_CACHE_DIR").is_none() {
+        variables.push(("AZCI_CACHE_DIR".to_string(), folder.join("cache").display().to_string()));
+    }
+    variables
+}
+
+/// Runs `command` for a job: its process group is noted while it runs, so that a cancelled run ends it, and what it leaves running ends with it.
+pub fn run_noted(job: &Job, command: &mut Command, limit: Duration) -> std::io::Result<Ended> {
+    let file = job.dir.join(GROUP_FILE);
+    let ended = system::run_watched(command, limit, GRACE, &mut |group| drop(private::write(&file, group.to_string())), &|| job.cancel_requested());
+    let _ = fs::remove_file(&file);
+    ended
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the variables of the steps
+
+/// How far a native job gives way to the rest of the machine: `AZCI_NATIVE_NICE`, 0 (not at all) to 19, which is the default.
+fn rank(named: Option<&str>) -> u8 {
+    named.and_then(|text| text.trim().parse().ok()).filter(|rank| *rank <= 19).unwrap_or(19)
+}
+
+/// The program that starts a job: a native one gives way to everything else on the machine, unless the machine is there for the jobs.
+pub fn program(exe: &Path, native: bool) -> Command {
+    if cfg!(unix) && native {
+        let mut command = Command::new("nice");
+        command.args(["-n", &rank(std::env::var("AZCI_NATIVE_NICE").ok().as_deref()).to_string()]).arg(exe);
+        command
+    } else {
+        Command::new(exe)
+    }
+}
+
+/// The variables that a workflow job of this lane gets besides those of the list: what GitHub sets for a step, with paths of this machine.
+pub fn job_variables(place: &Path, temporary: &Path) -> Vec<(String, String)> {
+    let mut variables = Vec::new();
+    crate::github::add(&mut variables, place);
+    // the script around each step names these files itself
+    variables.retain(|(name, _)| !matches!(name.as_str(), "GITHUB_ENV" | "GITHUB_OUTPUT" | "GITHUB_PATH" | "GITHUB_WORKSPACE" | "GITHUB_STEP_SUMMARY" | "RUNNER_TEMP"));
+    // a guest has a /tmp of its own; here every job needs its own files
+    let summary = temporary.join("summary").display().to_string();
+    let temporary = temporary.display().to_string();
+    variables.extend(
+        [("GITHUB_WORKSPACE", place.display().to_string()), ("GITHUB_STEP_SUMMARY", summary), ("RUNNER_TEMP", temporary.clone()), ("TMPDIR", temporary)].map(|(name, value)| (name.to_string(), value)),
+    );
+    variables
+}
+
+/// PATH with the folder of cargo in front, which a service does not have.
+pub fn with_cargo(path: &str, cargo: Option<PathBuf>) -> String {
+    match cargo.filter(|folder| folder.is_dir()).map(|folder| folder.display().to_string()) {
+        Some(folder) if !path.split(':').any(|there| there == folder) => format!("{folder}:{path}"),
+        _ => path.to_string(),
+    }
+}
+
+/// The folder of the programs that rustup and cargo install.
+pub fn cargo_folder() -> Option<PathBuf> {
+    let home = std::env::var_os("CARGO_HOME").filter(|home| !home.is_empty()).map(PathBuf::from).or_else(|| crate::nodehome::home_folder().map(|home| home.join(".cargo")))?;
+    Some(home.join("bin"))
+}
+
+/// The first folder of PATH, with cargo's in front, that has the program.
+fn folder_of(program: &str) -> Option<PathBuf> {
+    let path = with_cargo(&std::env::var("PATH").unwrap_or_default(), cargo_folder());
+    path.split(':').filter(|folder| !folder.is_empty()).map(PathBuf::from).find(|folder| is_name(program) && folder.join(program).is_file())
+}
+
+/// Node in the major version `asked` or a later one: the one of this machine, else the pinned one of azci, which is fetched once from
+/// nodejs.org and checked. The folder of the second one, and the version.
+fn node(store: &Path, asked: &str) -> Result<(Option<PathBuf>, String), String> {
+    let digits: String = asked.trim_start_matches('v').chars().take_while(char::is_ascii_digit).collect();
+    let pin = nodejs::pin_here(crate::runtime::MANIFEST)?;
+    let floor: u32 = digits.parse().unwrap_or(pin.floor);
+    if let Some(nodejs::Seen::Ready(version)) = nodejs::system_answer().map(|answer| nodejs::judge(&answer, floor)) {
+        return Ok((None, version));
+    }
+    if pin.floor < floor {
+        return Err(format!("the job asks for Node {asked}; this machine has none, and azci has Node {}", pin.version));
+    }
+    let program = match nodejs::verified_program(store, &pin) {
+        Ok(program) => program,
+        Err(_) => {
+            // two jobs that start together fetch it once
+            let folder = store.join(PLACES);
+            private::make_folder(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+            crate::fsio::locked(&folder.join(nodejs::FOLDER), || {
+                nodejs::verified_program(store, &pin).or_else(|_| nodejs::install(store, &pin, &nodejs::Host::here(), &nodejs::fetch_archive).and_then(|_| nodejs::verified_program(store, &pin)))
+            })?
+        }
+    };
+    let folder = program.parent().ok_or("the pinned Node has no folder")?;
+    Ok((Some(folder.to_path_buf()), pin.version.clone()))
+}
+
+/// Puts `more` over `variables`, and the folders `programs` and cargo's into PATH.
+pub fn merged(mut variables: Vec<(String, String)>, more: &[(String, String)], programs: &[PathBuf]) -> Vec<(String, String)> {
+    for (name, value) in more {
+        variables.retain(|(there, _)| there != name);
+        variables.push((name.clone(), value.clone()));
+    }
+    let path = variables.iter().find(|(name, _)| name == "PATH").map_or("/usr/local/bin:/usr/bin:/bin".to_string(), |(_, value)| value.clone());
+    variables.retain(|(name, _)| name != "PATH");
+    let first: String = programs.iter().map(|folder| format!("{}:", folder.display())).collect();
+    variables.push(("PATH".to_string(), format!("{first}{}", with_cargo(&path, cargo_folder()))));
+    variables
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// one workflow job in this lane
+
+/// What `azci job --native --at SHA` runs in: the record, then the place, which is held until this is dropped.
+pub struct Own {
+    pub record: Record,
+    pub place: Place,
+    pub variables: Vec<(String, String)>,
+    /// Folders in front of PATH: the programs that an action of the job asked for.
+    pub programs: Vec<PathBuf>,
+    store: PathBuf,
+    temporary: PathBuf,
+}
+
+impl Own {
+    pub fn enter(store: &Store, checkout: &Path, sha: &str, id: &str, env: &[(String, String)]) -> Result<Own, String> {
+        let repo = admitted(&store.root, checkout)?;
+        let name = place_of(env)?;
+        let record = Record::start(store, id, checkout)?;
+        let job = record.job.clone();
+        let entered = Place::take(&store.root, checkout, &repo, sha, &name, MOST_WAIT, &|| job.cancel_requested(), &mut |text| crate::ci_log::line(&job, text)).and_then(|place| {
+            let temporary = job.dir.join("tmp");
+            private::make_folder(&temporary).map_err(|e| format!("{}: {e}", temporary.display()))?;
+            Ok((place, temporary))
+        });
+        match entered {
+            Ok((place, temporary)) => Ok(Own { variables: job_variables(&place.dir, &temporary).into_iter().chain(cache_variables(&job.dir.join(CACHE_LOG))).collect(), programs: Vec::new(), store: store.root.clone(), record, place, temporary }),
+            Err(why) => {
+                crate::ci_log::line(&job, &why);
+                record.finish(false);
+                Err(why)
+            }
+        }
+    }
+
+    /// What of this machine does for an action that sets up `tools` in the version `asked`, or why nothing does. Nothing is installed but the
+    /// pinned Node of azci.
+    pub fn stand_in(&mut self, tools: &[&str], asked: &str) -> Result<String, String> {
+        let mut found = Vec::new();
+        for tool in tools {
+            if *tool == "node" {
+                let (folder, version) = node(&self.store, asked)?;
+                self.programs.extend(folder);
+                found.push(format!("Node {version}"));
+                continue;
+            }
+            let program = if *tool == "python" { "python3" } else { *tool };
+            folder_of(program).ok_or_else(|| format!("{program} is not installed on this machine, and the job asks for it"))?;
+            found.push(program.to_string());
+        }
+        Ok(found.join(" and "))
+    }
+
+    pub fn finish(&self, passed: bool) {
+        let _ = fs::remove_dir_all(&self.temporary);
+        let log = crate::fsio::read_text_capped(&self.record.job.dir.join(CACHE_LOG), MOST_CACHE_LOG_BYTES).unwrap_or_default();
+        if let Some(text) = crate::rustc_cache::said(&log) {
+            crate::ci_log::line(&self.record.job, &text);
+        }
+        self.record.finish(passed);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// one command in this lane: `azci run --native -- 'COMMAND'`
+
+/// Makes the job a command of this lane that runs in `folder`. Only the command line of this machine calls it.
+pub fn note_command(job: &Job, folder: &Path) -> Result<(), String> {
+    crate::fsio::write_whole(&job.dir.join(FOLDER_FILE), folder.as_os_str().as_encoded_bytes())
+}
+
+/// Whether the job is a command of this lane.
+pub fn is_command(job: &Job) -> bool {
+    job.dir.join(FOLDER_FILE).is_file()
+}
+
+/// Whether programs of this machine run the job: a command or a workflow job of this lane.
+pub fn is_native(job: &Job) -> bool {
+    is_command(job) || job.dir.join(PLACE_FILE).is_file()
+}
+
+/// Runs the command of the job in its folder. How it ended: its status, exit code and signal.
+pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>) {
+    let began = Instant::now();
+    let ran = (|| -> Result<Ended, String> {
+        let folder = PathBuf::from(crate::fsio::read_text_capped(&job.dir.join(FOLDER_FILE), MOST_CONTROL_BYTES)?);
+        // the list is read again: a repository that was taken off it runs nothing more
+        admitted(&store.root, &folder)?;
+        let open = || private::append(&job.log_path()).map_err(|e| format!("{}: {e}", job.log_path().display()));
+        let vars = crate::environment::variables();
+        let own = std::env::current_exe().ok();
+        let (kept, left) = job_run::step_environment(vars, std::env::var(job_run::KEEP_VARIABLE).ok().as_deref(), own.as_deref());
+        if !left.is_empty() {
+            crate::ci_log::line(job, &job_run::left_out_text(&left));
+        }
+        let mut command = Command::new("bash");
+        command.arg("-c").arg(job.spec().command).env_clear().envs(merged(kept, &[], &[])).current_dir(&folder);
+        command.stdin(Stdio::null()).stdout(open()?).stderr(open()?);
+        private::like_the_user(&mut command);
+        run_noted(job, &mut command, COMMAND_LIMIT).map_err(|e| format!("starting bash: {e}"))
+    })();
+    let cancelled = job.cancel_requested();
+    match ran {
+        Err(why) => {
+            crate::ci_log::line(job, &why);
+            (Status::Failed, Some(127), None)
+        }
+        Ok(_) if cancelled => (Status::Cancelled, None, None),
+        Ok(Ended::Code(0)) => (Status::Passed, Some(0), None),
+        Ok(Ended::Code(code)) => (Status::Failed, Some(code), None),
+        Ok(Ended::Signal(signal)) => (Status::Failed, None, Some(signal)),
+        Ok(Ended::Limit) => {
+            crate::ci_log::line(job, &format!("the limit of {} s ended it", began.elapsed().as_secs()));
+            (Status::Failed, Some(system::LIMIT_EXIT), None)
+        }
+        Ok(Ended::Unknown) => (Status::Failed, None, None),
+    }
+}
+
+/// The words of a command line as one command for bash: one word is the command as it is written, several are the words of one program.
+pub fn command_of(words: &[String]) -> String {
+    let plain = |word: &str| !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:,+@%".contains(c));
+    match words {
+        [one] => one.clone(),
+        many => many.iter().map(|word| if plain(word) { word.clone() } else { crate::shell::quote(word) }).collect::<Vec<_>>().join(" "),
+    }
+}
+
+#[cfg(test)]
+#[path = "own_lane_test.rs"]
+mod tests;

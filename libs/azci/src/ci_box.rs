@@ -287,7 +287,7 @@ fn run_inner(store: &Store, job: &Job, program: &Path, secrets: &[u8], lease: Du
     let art = job.work().join("out").join(ci_ask::ART);
     fs::create_dir_all(&art).map_err(|e| format!("{}: {e}", art.display()))?;
     let given: Vec<(String, PathBuf)> = ask.needs.iter().enumerate().map(|(number, need)| (need.id.clone(), job.work().join("given").join(number.to_string()))).filter(|(_, dir)| dir.is_dir()).collect();
-    let line = JobLine { file: Path::new(&ask.file), key: &ask.key, id: &ask.id, art: &art, no_cache: ask.no_cache, tools: &[], files: &tools, given: &given, bust: &ask.bust, secrets: !secrets.is_empty() };
+    let line = JobLine { file: Path::new(&ask.file), key: &ask.key, id: &ask.id, art: &art, no_cache: ask.no_cache, tools: &[], files: &tools, given: &given, bust: &ask.bust, secrets: !secrets.is_empty(), native_at: None };
     let log = crate::private::append(&job.log_path()).map_err(|e| format!("the log: {e}"))?;
     let printed = crate::private::create(report).map_err(|e| format!("the report: {e}"))?;
     let mut inner = Command::new(program);

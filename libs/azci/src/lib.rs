@@ -1,4 +1,4 @@
-//! AzCI runs shell commands as CI jobs inside Wasmer (WASIX). A system program runs natively only when the person at the node put it on that node's own list, or in the built-in kvm self-test with its fixed argv.
+//! AzCI runs shell commands as CI jobs inside Wasmer (WASIX). A system program runs natively only when the person at the node put it, or the repository of its job, on that node's own list, or in the built-in kvm self-test with its fixed argv.
 //! Without arguments it opens a window; with arguments it is a command line.
 
 #[cfg(feature = "gui")]
@@ -159,6 +159,7 @@ pub mod nodehome;
 mod nodejs;
 mod nodes;
 mod offload;
+mod own_lane;
 mod pack;
 mod landlock;
 pub mod private;
@@ -176,6 +177,7 @@ mod runtime;
 mod safe_tar;
 mod said;
 pub mod runs_view;
+pub mod runs_answer;
 pub mod rustc_cache;
 mod rustc_flags;
 mod rustc_measure;
@@ -373,6 +375,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "context-pack" => return context_pack::command(rest),
         "export" => return export::command(rest),
         "check" => return check::command(rest),
+        "__runs" => return runs_answer::command(&store, rest),
         "__ci-watch" => return ci_watch::serve(&store, rest),
         "plan" => return plan::command(&store, rest),
         "cache" => return cache_cmd::command(&store, rest),
@@ -557,11 +560,13 @@ struct Run {
     timers: jobhook::Timers,
     /// `--resume-run NAME`: the run that is woken by the `resume-command` of `[agent]`.
     resume_run: Option<String>,
+    /// `--native`: bash of this machine runs the command in this folder (`own_lane.rs`).
+    native: bool,
 }
 
 /// `[--use PKG] [--tool NAME] [--engine E] [SECRETS] -- <command>`
 fn parse_run(args: &[String]) -> Result<Run, String> {
-    const USAGE: &str = "usage: azci run [--use PKG] [--tool NAME] [--engine E] \
+    const USAGE: &str = "usage: azci run [--native] [--use PKG] [--tool NAME] [--engine E] \
                          [--secret NAME]... [--repo R] [--env ENV] [--store NAME] [--json] [--and-wait [--timeout T] | --attach] [--out DIR] \
                          [--on-finish A] [--on-fail A] [--on-any A] [--on-check A] [--then-resume] [--job-timeout T] \
                          [--check-every T] [--wake-after T] [--keepalive-every T] [--force-keepalive] [--max-resumes N] [--resume-run NAME] -- '<command>'";
@@ -571,6 +576,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
     let mut secret_bytes = 0;
     let mut var_bytes = 0;
     let (mut json, mut and_wait, mut attach, mut timeout, mut out) = (false, false, false, None, None);
+    let mut native = false;
     let mut flags = jobhook::Flags::default();
     let mut args = args.iter();
     loop {
@@ -590,6 +596,7 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
             Some("--outputs") => spec.outputs = true,
             Some("--json") => json = true,
             Some("--and-wait") => and_wait = true,
+            Some("--native") => native = true,
             Some("--attach") => attach = true,
             Some("--out") => out = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
             Some("--timeout") => {
@@ -619,14 +626,14 @@ fn parse_run(args: &[String]) -> Result<Run, String> {
             _ => return Err(USAGE.to_string()),
         }
     }
-    spec.command = args.cloned().collect::<Vec<_>>().join(" ");
+    spec.command = own_lane::command_of(&args.cloned().collect::<Vec<_>>());
     if spec.command.trim().is_empty() {
         return Err(USAGE.to_string());
     }
     if let Some(sentence) = kvm::refusal(&spec.command, kvm::probe) {
         return Err(sentence);
     }
-    Ok(Run { spec, tools, wanted, secret_bytes, var_bytes, json, and_wait, attach, out, timeout, hooks: flags.hooks, job_timeout: flags.job_timeout, timers: flags.timers, resume_run: flags.resume_run })
+    Ok(Run { spec, tools, wanted, secret_bytes, var_bytes, json, and_wait, attach, out, timeout, hooks: flags.hooks, job_timeout: flags.job_timeout, timers: flags.timers, resume_run: flags.resume_run, native })
 }
 
 /// The values in these packs of secrets, longest first: what a record of the numbers must not hold.
@@ -658,6 +665,8 @@ const RUN_FORMS: &str = "azci run takes a command after `--` (azci run -- 'cargo
 /// commit of the remote runs the files of the event as it arrives.
 fn run_form(store: &Store, args: &[String]) -> Result<u8, String> {
     match args.first().map(String::as_str) {
+        // a hook of git names its repository to every git below it: a native run finds the one of its folder instead
+        _ if args.iter().take_while(|a| *a != "--").any(|a| a == "--native") && own_lane::names_a_repository() => own_lane::again_without_a_named_repository(),
         Some(first) if is_ci_form(first) && args.iter().any(|a| a == "--on-push") => {
             let rest: Vec<String> = args.iter().filter(|a| *a != "--on-push").cloned().collect();
             ci_watch::command(store, &rest)
@@ -687,6 +696,15 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
         native_linux::Place::of(store).admit(&native_linux::Step::parse(&run.spec.command)?)?;
     }
     let here = std::env::current_dir().map_err(|e| format!("this folder: {e}"))?;
+    if run.native {
+        if node.is_some() || run.out.is_some() {
+            return Err("--native runs the command on this machine, in this folder: --node and --out are for another one".to_string());
+        }
+        if !run.wanted.names.is_empty() || !run.tools.is_empty() || !run.spec.packages.is_empty() || native_linux::is_step(&run.spec.command) {
+            return Err("--native runs the command with the programs of this machine and without secrets: --secret, --tool, --use and @linux are not for it".to_string());
+        }
+        own_lane::admitted(&store.root, &here)?;
+    }
     let (config, config_notes) = agentcfg::Config::load(&store.root);
     for note in &config_notes {
         eprintln!("AzCI: {note}");
@@ -697,16 +715,25 @@ fn run(store: &Store, args: &[String], node: Option<&str>) -> Result<u8, String>
         eprintln!("AzCI: {note}");
     }
     let intent = planned.map(|p| p.intent);
-    if node.is_none() && !native_linux::is_step(&run.spec.command) {
+    if node.is_none() && !run.native && !native_linux::is_step(&run.spec.command) {
         runner::announced(store)?;
     }
     let checkout = runner::checkout_root()?;
     github::add(&mut run.spec.variables, &checkout);
-    run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
+    if !run.native {
+        run.spec.tools.extend(tool_use::fetch_for_job(store, &run.tools, &mut run.wanted)?);
+    }
     // a job on another machine is the runner of that name; its secrets travel sealed to a key made for this one job
     let secrets = secrets_of(&run.wanted, node)?;
     let copy = |work: &Path| runner::copy_checkout(&checkout, work);
     let job = match node {
+        None if run.native => {
+            let job = runner::prepare(store, &run.spec, |_| Ok(()))?;
+            own_lane::note_command(&job, &here)?;
+            runner::note_origin(&job, "local")?;
+            runner::note_repo(&job, &here)?;
+            job
+        }
         None => {
             let job = runner::prepare(store, &run.spec, copy)?;
             runner::note_origin(&job, "local")?;
@@ -966,10 +993,13 @@ fn list_jobs(store: &Store, caller: &agent::Caller, node: Option<&str>) {
     }
 }
 
-/// What runs a job: the engine of Wasmer, or `github-watch` for a watch of a GitHub run, which runs nothing in an engine.
+/// What runs a job: the engine of Wasmer, `native` for the programs of this machine, or `github-watch` for a watch of a GitHub run, which runs
+/// nothing in an engine.
 fn engine_label(job: &Job) -> &'static str {
     if ghwatch::is_watch(job) {
         "github-watch"
+    } else if own_lane::is_native(job) || native_linux::is_step(&job.spec().command) {
+        "native"
     } else {
         job.spec().engine.name()
     }
