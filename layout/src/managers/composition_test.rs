@@ -30,12 +30,14 @@ fn a_composition_begins_goes_on_and_ends_for_every_keyboard() {
         assert_eq!(told(&mut m, seat), Some((End, "\u{65e5}\u{672c}".into())));
         assert!(m.seat_preedit(seat).is_none());
 
-        let empties: [fn(&mut TextEditManager, u64); 2] =
-            [|m, seat| drop(m.clear_preedit_for_seat(seat)), |m, seat| m.set_preedit_for_seat(seat, String::new(), 0, 0)];
-        for ends in empties {
+        for is_emptied in [false, true] {
             m.set_preedit_for_seat(seat, "x".into(), 0, 1);
             let _ = m.take_composition_steps();
-            ends(&mut m, seat);
+            if is_emptied {
+                m.set_preedit_for_seat(seat, String::new(), 0, 0);
+            } else {
+                assert!(m.clear_preedit_for_seat(seat));
+            }
             assert_eq!(told(&mut m, seat), Some((End, String::new())));
         }
         // A focus that moves clears what is not there: no end of a composition that never was, and no repaint.
