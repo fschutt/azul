@@ -75,6 +75,16 @@ impl Delivery {
         self.linked = Some(linked);
     }
 
+    /// Whether the app says who is connected: then who has a record is known from the devices themselves.
+    pub(crate) fn is_told(&self) -> bool {
+        self.linked.is_some()
+    }
+
+    /// Whether some device said that it has record `id`.
+    pub(crate) fn somebody_has(&self, id: &str) -> bool {
+        self.sent.get(id).is_some_and(|sent| !sent.got.is_empty())
+    }
+
     /// `device` has these records.
     pub(crate) fn got(&mut self, device: &str, ids: &[String]) {
         for id in ids {
@@ -84,15 +94,16 @@ impl Delivery {
         }
     }
 
-    /// What record `id` needs now. `others`: the members it is for. `handed_out`: it went out over the connections.
+    /// What record `id` needs now. `others`: the members it is for. `handed_out`: it went out over the connections, and how
+    /// long it may travel (ms) before [`CONFIRM_MS`] counts.
     /// Without `now` the time does not run.
-    pub(crate) fn way<'a>(&mut self, id: &str, others: impl Iterator<Item = &'a str>, handed_out: bool, now: Option<u64>) -> Way {
+    pub(crate) fn way<'a>(&mut self, id: &str, others: impl Iterator<Item = &'a str>, handed_out: Option<u64>, now: Option<u64>) -> Way {
         let Some(linked) = &self.linked else {
             return Way::Service;
         };
         let sent = self.sent.entry(id.to_string()).or_default();
-        if handed_out && sent.since.is_none() {
-            sent.since = now;
+        if let (Some(travels), None) = (handed_out, sent.since) {
+            sent.since = now.map(|now| now + travels);
         }
         let late = sent.since.zip(now).is_some_and(|(since, now)| now.saturating_sub(since) >= CONFIRM_MS);
         let mut way = Way::Done;

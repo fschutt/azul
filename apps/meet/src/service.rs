@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// How much longer the messages of a room may take to arrive (seconds).
+const SLOW_ANSWER_SECS: u64 = 14;
+
 /// The callback a finished request resumes into, on the UI thread.
 pub(crate) type ResumeFn = extern "C" fn(RefAny, CallbackInfo, RefAny) -> Update;
 
@@ -245,6 +248,9 @@ impl HttpJob {
         } else {
             Vec::new()
         };
+        // An answer may hold a picture or a voice message, and a request may carry one.
+        let answers = if call.method == "GET" { SLOW_ANSWER_SECS } else { 0 };
+        let timeout_secs = HTTP_TIMEOUT_SECS + answers + azul_room_core::limits::travel_secs(call.body.len());
         HttpJob {
             verb: Verb::of(call.method),
             url: call.url(&chat.server),
@@ -255,7 +261,7 @@ impl HttpJob {
             chat: Some((chat.room.clone(), call.what)),
             build: None,
             watch: None,
-            timeout_secs: HTTP_TIMEOUT_SECS,
+            timeout_secs,
         }
     }
 }

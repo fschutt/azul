@@ -45,7 +45,7 @@ const LAST_PAUSE_BACK_MS: u64 = 15 * 60_000;
 /// How old the last answer may be when the person starts to do something (ms): then the service is asked once, whoever is connected.
 const STALE_MS: u64 = 15 * 60_000;
 /// How long after its time an answer may still come (seconds): then the request is given up.
-const LATE_SECS: u64 = 15;
+const LATE_SECS: u64 = 30;
 /// The least time between two requests (ms), however much is going on.
 const GAP_MS: u64 = 1_000;
 /// How long a service that does not know the request is asked the old way before it is tried again (ms).
@@ -94,6 +94,8 @@ pub struct Ask {
     pub announce: bool,
     /// It keeps the chat only, it is not in the call.
     pub chat_only: bool,
+    /// The word a voice channel's members know this person by (24 hex digits), listed with the endpoint; empty for none.
+    pub alias: String,
     pub need: Need,
 }
 
@@ -311,6 +313,9 @@ impl Watch {
                         signed_for.push(ask.room.clone());
                     }
                     one["chat_only"] = json!(ask.chat_only);
+                    if !ask.alias.is_empty() {
+                        one["alias"] = json!(ask.alias);
+                    }
                 }
                 one
             })

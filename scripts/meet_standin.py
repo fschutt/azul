@@ -58,7 +58,12 @@ MAX_PEERS = 50
 MAX_MEMBERS = 100
 MAX_BODY_BYTES = 32 * 1024
 MAX_KEY_BODY_BYTES = 1024 * 1024
-MAX_MESSAGE_BODY_BYTES = 32 * 1024
+MAX_MESSAGE_BODY_BYTES = 560 * 1024
+MAX_MESSAGE_CHARS = 512 * 1024
+# One answer ends with the message that fills it.
+MAX_ANSWER_CHARS = 600_000
+# The only name an announcement in an encrypted room keeps: a pseudonym (AzChat's voice channels).
+ALIAS_RE = re.compile(r"^[0-9a-f]{24}$")
 MAX_SEALED_CHARS = 4096
 # `POST /sync` (cf-workers/meet/src/watch.js)
 MAX_SYNC_BODY_BYTES = 512 * 1024
@@ -322,12 +327,15 @@ class Service:
             if device != caller:
                 raise Refuse(403, "not_your_record")
             sig = self.announcement_sig(room, device, node, ticket, body.get("sig", ""))
-            name = "Guest"
+            name = self.alias_of(body.get("name"))
         chat_only = room.invite_key is not None and body.get("chat_only") is True
         expires = now + self.peer_ttl_ms
         self.seat(room, node, ticket, name, device, sig, chat_only, now, expires)
         return 200, {"ok": True, "room": room.id, "expires": iso(expires), "peer_ttl_seconds": self.peer_ttl_ms // 1000,
                      "starts_at": room.starts_at, "ends_at": room.ends_at}
+
+    def alias_of(self, name):
+        return name if isinstance(name, str) and ALIAS_RE.match(name) else "Guest"
 
     def announcement_sig(self, room, device, node, ticket, sig):
         """The signature of an announcement as it is kept, checked: a member signs the ticket of its own endpoint."""
@@ -564,8 +572,8 @@ class Service:
         mid, key_id, text, sig = (str(body.get(k, "")) for k in ("id", "key_id", "body", "sig"))
         if not mid or not key_id or not text:
             raise Refuse(400, "invalid_body")
-        if len(text) > 8192:
-            raise Refuse(413, "message_too_large", limit=8192)
+        if len(text) > MAX_MESSAGE_CHARS:
+            raise Refuse(413, "message_too_large", limit=MAX_MESSAGE_CHARS)
         if sender.get("kem"):
             signed = verify_composite(caller, sig, message_input_v2(room.id, mid, key_id, text))
         else:
@@ -582,9 +590,14 @@ class Service:
         return 201, {"ok": True, "room": room.id, "id": mid, "seq": self.seq}
 
     def messages_after(self, room, after, limit):
-        found = [m for m in room.messages if m["seq"] > after][: limit + 1]
-        more = len(found) > limit
-        found = found[:limit]
+        unread = [m for m in room.messages if m["seq"] > after]
+        found, chars = [], 0
+        for m in unread[:limit]:
+            if chars >= MAX_ANSWER_CHARS:
+                break
+            found.append(m)
+            chars += len(m["body"]) + len(m["sig"])
+        more = len(found) < len(unread)
         shown = [{"seq": m["seq"], "id": m["id"], "sender": m["sender"], "key_id": m["key_id"], "body": m["body"],
                   "sig": m["sig"], "created": iso(m["created"])} for m in found]
         return shown, (shown[-1]["seq"] if shown else after), more
@@ -662,7 +675,7 @@ class Service:
             items.append({"room": room, "after": count(r.get("after")), "keys_after": count(r.get("keys_after")),
                           "members_rev": None if rev is None else count(rev), "stored": count(r.get("stored")),
                           "peers": str(r.get("peers") or ""), "announce": r.get("announce") if node else None,
-                          "chat_only": r.get("chat_only") is not False})
+                          "chat_only": r.get("chat_only") is not False, "name": self.alias_of(r.get("alias"))})
         return {"device": device, "node": node, "rooms": items, "wait": min(count(body.get("wait")), MAX_WAIT_SECONDS),
                 "stay": min(count(body.get("stay")), MAX_STAY_SECONDS)}
 
@@ -680,7 +693,8 @@ class Service:
             announce = item["announce"]
             if announce is True or isinstance(announce, str):
                 own = self.live_peers(room, now).get(node["id"])
-                if own and own["device"] == device and own["ticket"] == node["ticket"] and own["chat_only"] == item["chat_only"]:
+                if own and own["device"] == device and own["ticket"] == node["ticket"] and own["chat_only"] == item["chat_only"] \
+                        and own["name"] == item["name"]:
                     own["updated"], own["expires"] = now, max(own["expires"], expires)
                 else:
                     try:
@@ -689,7 +703,7 @@ class Service:
                         if not room.invite_key:
                             raise Refuse(409, "not_encrypted")
                         sig = self.announcement_sig(room, device, node["id"], node["ticket"], announce)
-                        self.seat(room, node["id"], node["ticket"], "Guest", device, sig, item["chat_only"], now, expires)
+                        self.seat(room, node["id"], node["ticket"], item["name"], device, sig, item["chat_only"], now, expires)
                     except Refuse as refusal:
                         refused[room.id] = refusal.body["error"]
             row = room.members.get(device)
@@ -710,7 +724,7 @@ class Service:
             own = ask["node"]["id"] if ask["node"] else None
             peers = [dict(self.peer_json(p), recent=now - p["updated"] < RECENT_MS)
                      for n, p in sorted(self.live_peers(room, now).items()) if n != own]
-            shown = "\n".join("%s %s %s %s" % (p["node_id"], p["ticket"], p["chat_only"], p["recent"]) for p in peers)
+            shown = "\n".join("%s %s %s %s %s" % (p["node_id"], p["ticket"], p["chat_only"], p["name"], p["recent"]) for p in peers)
             tag = hashlib.sha256(shown.encode("utf-8")).hexdigest()[:16] if peers else ""
             unread = ask["device"] is not None and (
                 item["members_rev"] != room.members_rev or bool(self.keys_for(room, ask["device"], item["keys_after"]))

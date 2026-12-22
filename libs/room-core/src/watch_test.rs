@@ -6,7 +6,7 @@ use super::*;
 const DEVICE: &str = "aa";
 
 fn ask(room: &str) -> Ask {
-    Ask { room: room.to_string(), seen: Seen::default(), stored: 0, announce: false, chat_only: true, need: Need::Live }
+    Ask { room: room.to_string(), seen: Seen::default(), stored: 0, announce: false, chat_only: true, alias: String::new(), need: Need::Live }
 }
 
 fn node(ticket: &str) -> Node {
@@ -389,4 +389,18 @@ fn a_flood_of_messages_costs_one_request_a_second_at_the_most() {
     let calm = day(|_| Need::Live, |_| true, &[], &[]).requests;
     let busy = day(|_| Need::Live, |_| true, &flood, &[]).requests;
     assert!(busy - calm <= 600, "ten minutes of four messages a second: {} requests more", busy - calm);
+}
+
+#[test]
+fn an_endpoint_in_a_call_is_listed_only_as_long_as_it_asks() {
+    let mut w = Watch::default();
+    let shown = Ask { announce: true, ..ask("r1") };
+    let called = Ask { chat_only: false, ..shown.clone() };
+    let stay = |asks: &[Ask]| body(&Watch::default().next(1_000, true, Some(DEVICE), Some(&node("t1")), asks, |_| "sig".to_string()).unwrap())["stay"].clone();
+    assert_eq!(stay(&[shown.clone()]), json!(STAY_SECS));
+    assert_eq!(stay(&[shown, called]), json!(0));
+    assert!(!w.failing());
+    let r = w.next(1_000, true, Some(DEVICE), None, &[ask("r1")], no_sign).unwrap();
+    w.on_answer(r.id, None, "", 2_000);
+    assert!(w.failing());
 }
