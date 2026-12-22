@@ -181,6 +181,18 @@ fn a_store_keeps_what_it_is_given_and_checks_blobs() {
 }
 
 #[test]
+fn a_file_that_was_damaged_is_whole_again_after_the_next_compile_of_its_crate() {
+    let dir = folder("mended");
+    let store = LocalStore::open(&dir, 1 << 30).unwrap();
+    let id = blob_id(b"library");
+    store.put_blob(&id, b"library").unwrap();
+    fs::write(store.blob_path(&id), b"libXXXy").unwrap();
+    // nobody read it in between: the crate has three files, and the look ended at the first bad one
+    store.put_blob(&id, b"library").unwrap();
+    assert_eq!(store.blob(&id).unwrap().as_deref(), Some(&b"library"[..]));
+}
+
+#[test]
 fn a_damaged_blob_is_no_answer_and_is_removed() {
     let dir = folder("damaged");
     let store = LocalStore::open(&dir, 1 << 30).unwrap();
