@@ -5,7 +5,8 @@ Checks: every .sh passes `bash -n`; every .py parses; tools.json and patches.jso
 sha384 equals the one in tools.json (crate_patches too: one crate and one exact version per entry, cargo rows only); every file that patches.json names under wasmer-bugs/ or experiments/ exists; the cases of tools match tools.json
 (gen_tool_cases.py --check); every row of a package of a third party ("publisher") is complete, names the file that its sha256 pins, and is past the 14-day floor
 of the supply chain (or has an owner's entry in scripts/supply-chain/cooldown-approved.toml); every row name is unique; every `guards` id of a case is a patch of patches.json, a tool or patch of tools.json or a `learnings:` reference
-(an id that is none of them is only listed: workarounds.toml is another file, kept by the app agent). Exit 1 when a check fails."""
+(an id that is none of them is only listed: workarounds.toml is another file, kept by the app agent); the CA file is the one of its row and holds no
+authority that was dropped (ca-bundle/dropped.json). Exit 1 when a check fails."""
 import ast, datetime, hashlib, importlib.util, json, pathlib, re, subprocess, sys
 try:
     import tomllib
@@ -161,6 +162,7 @@ for t in tools["tools"]:
             fail(f"tools.json {t['name']}: sha384 of {a['file']} differs")
 print(f"tools.json: {n} patch and added files exist with the sha384 they carry")
 # A patch file is known by its sha384, so no checkout may change its line ends. A Windows checkout did (run 49324470522: all nine had CRLF), unless .gitattributes says `-text`.
+patch_paths += [t["ca"]["file"] for t in tools["tools"] if "ca" in t]
 attrs = subprocess.run(["git", "check-attr", "text", "--", *patch_paths], cwd=repo, capture_output=True, text=True)
 if attrs.returncode:
     print(f"patch files: line ends not checked ({attrs.stderr.strip()[:100]})")
@@ -252,6 +254,28 @@ for t in tools["tools"]:
         if one in seen:
             fail(f"tools.json: the row {one} is there twice")
         seen.add(one)
+# ca-bundle: the file of certificate authorities is the one of the row, and it holds no authority of ca-bundle/dropped.json
+spec_ca = importlib.util.spec_from_file_location("ca_bundle_make", here / "ca-bundle" / "make.py")
+ca_make = importlib.util.module_from_spec(spec_ca)
+spec_ca.loader.exec_module(ca_make)
+for t in (t for t in tools["tools"] if "ca" in t):
+    ca, data = t["ca"], (repo / t["ca"]["file"]).read_bytes()
+    if set(ca) != {"url", "sha256", "without", "file", "sha384", "note"} or ca["url"] != f"https://curl.se/ca/cacert-{t['version']}.pem" or not re.fullmatch(r"[0-9a-f]{64}", ca["sha256"]):
+        fail(f"tools.json {t['name']}: ca has url (the dated file of curl.se, with the date that is the version), sha256, without, file, sha384 and note")
+    if hashlib.sha384(data).hexdigest() != ca["sha384"]:
+        fail(f"{ca['file']}: its sha384 differs from the one in tools.json")
+    if not ca["without"] and hashlib.sha256(data).hexdigest() != ca["sha256"]:
+        fail(f"{ca['file']}: the row takes nothing out, and the file is not the source")
+    never = ca_make.dropped()
+    if not all(re.fullmatch(r"[0-9a-f]{64}", d) for d in never) or len(never) < 4:
+        fail("ca-bundle/dropped.json: each entry has the sha256 of a certificate, 64 lower-case hex characters")
+    for one in ca["without"]:
+        if set(one) != {"sha256", "name", "why"} or one["sha256"] not in never:
+            fail(f"tools.json {t['name']}: an entry of ca.without has sha256, name and why, and stands in ca-bundle/dropped.json: {one.get('name')}")
+    for why in ca_make.faults(data, never):
+        fail(f"{ca['file']}: {why}")
+    age = (datetime.date.today() - datetime.date.fromisoformat(t["version"])).days
+    print(f"{t['name']} {t['version']}: {len(ca_make.authorities(data.decode('utf-8')))} authorities, none of the {len(never)} of dropped.json; the list is {age} days old")
 # the lines of patched sysroots: a row takes one (pin_wasixcc.sh, rows wasix-sysroot-<line>) with "wasixcc_pin": "<line>"; each line has a row
 # and its pin in pin_wasixcc.sh
 lines = sorted(t["name"][len("wasix-sysroot-"):] for t in tools["tools"] if isinstance(t.get("sysroot"), dict))

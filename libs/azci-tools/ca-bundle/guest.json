@@ -1,0 +1,9 @@
+{
+  "about": "How a job of azci sees ca-bundle.pem. libs/azci/src/guest_ca.rs does it for a job and conformance/run.py for a case; guest_ca_test.rs compares guest_ca.rs with this file.",
+  "names": ["cert.pem", "cacert.pem", "certs/ca-certificates.crt", "certs/ca-bundle.crt"],
+  "files": {"azci/node.js": "node.js", "azci/php.ini": "php.ini"},
+  "mounts": {"": "/etc/ssl", "certs": "/etc/ssl/certs"},
+  "file": "/etc/ssl/certs/ca-certificates.crt",
+  "variables": ["SSL_CERT_FILE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "REQUESTS_CA_BUNDLE", "PIP_CERT", "CARGO_HTTP_CAINFO", "AWS_CA_BUNDLE", "DENO_CERT", "NODE_EXTRA_CA_CERTS"],
+  "settings": {"PIP_USE_DEPRECATED": "legacy-certs", "PHP_INI_SCAN_DIR": "/etc/ssl/azci", "NODE_OPTIONS": "--require /etc/ssl/azci/node.js"}
+}
