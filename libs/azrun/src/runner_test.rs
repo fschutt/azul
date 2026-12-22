@@ -277,6 +277,150 @@ fn a_version_that_is_a_preview_again_leaves_the_folders_of_the_site() {
     runner.shutdown();
 }
 
+fn site_of(runner: &Arc<Runner>) -> Value {
+    runner.state(Some("blog.test")).unwrap()["sites"]["blog.test"].clone()
+}
+
+fn entry_of(site: &Value, version: u64) -> Option<Value> {
+    site["versions"].as_array().unwrap().iter().find(|entry| entry["version"].as_u64() == Some(version)).cloned()
+}
+
+/// As the template of WordPress: a job before the switch that takes a second.
+fn plan_with_a_long_job(rig: &Rig, mode: Mode, dir: &std::path::Path) -> Plan {
+    let mut plan = plan_full(rig, 2, mode, "memory_mb = 64", "", &format!("AZRUN_FAKE_JOB_DIR = \"{}\"", dir.display()));
+    plan.run.jobs = vec![job("count", "append", When::BeforeSwitch, 20), job("snapshot", "hold", When::BeforeSwitch, 20)];
+    plan
+}
+
+/// The runner switches by itself when a live version is ready, and the proxy, which looks once a second, asks for the switch while the job runs.
+/// The second of the two found its own version live, drained it as the old one, and the site was down until the next look.
+#[test]
+fn a_switch_that_is_asked_for_twice_happens_once_and_leaves_the_version_up() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    live_version(&runner, &rig, 1, "");
+    let dir = rig.scratch.path().join("jobs");
+    std::fs::create_dir_all(&dir).unwrap();
+    runner.add(plan_with_a_long_job(&rig, Mode::Live, &dir)).unwrap();
+    let second = runner.lookup("blog.test", Some(2)).unwrap();
+    second.wait_ready(Duration::from_secs(30)).unwrap();
+    wait_until("the job to run", || dir.join("hold.started").exists());
+    assert_eq!(site_of(&runner)["live"], 1, "the old version answers while the job runs");
+    runner.switch("blog.test", 2).unwrap();
+    assert_eq!(site_of(&runner)["live"], 2, "the call returns when the version is live");
+    assert_eq!(std::fs::read_to_string(dir.join("count.txt")).unwrap(), "x\n", "the jobs run once");
+    let lives = runner.logs("blog.test", 200).unwrap().iter().filter(|line| line.ends_with("v2 is live")).count();
+    assert_eq!(lives, 1, "{:?}", runner.logs("blog.test", 200).unwrap());
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!((site_of(&runner)["live"].as_u64(), second.state()), (Some(2), State::Ready));
+    runner.shutdown();
+}
+
+/// The same for a preview that goes live, announced by a proxy that looks again and again.
+#[test]
+fn a_preview_that_goes_live_stays_up_however_often_the_proxy_asks() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    live_version(&runner, &rig, 1, "");
+    let dir = rig.scratch.path().join("jobs");
+    std::fs::create_dir_all(&dir).unwrap();
+    runner.add(plan_with_a_long_job(&rig, Mode::Preview, &dir)).unwrap();
+    runner.lookup("blog.test", Some(2)).unwrap().wait_ready(Duration::from_secs(30)).unwrap();
+    wait_until("version 2 to be live", || {
+        let site = site_of(&runner);
+        assert!(runner.lookup("blog.test", None).is_ok_and(|live| live.state() == State::Ready), "one of the two answers all the time: {site}");
+        let have = entry_of(&site, 2);
+        let own = have.as_ref().and_then(|entry| entry["own_folders"].as_bool());
+        match have.as_ref().and_then(|entry| entry["state"].as_str()) {
+            Some("starting" | "ready") if own == Some(true) => drop(runner.add(plan_with_a_long_job(&rig, Mode::Live, &dir))),
+            Some("starting" | "draining") => {}
+            Some("ready") if site["live"].as_u64() == Some(2) => return true,
+            Some("ready") => drop(runner.switch("blog.test", 2)),
+            _ => drop(runner.add(plan_with_a_long_job(&rig, Mode::Live, &dir))),
+        }
+        false
+    });
+    thread::sleep(Duration::from_secs(2));
+    let site = site_of(&runner);
+    assert_eq!((site["live"].as_u64(), entry_of(&site, 2).unwrap()["state"].as_str()), (Some(2), Some("ready")), "{site}");
+    runner.shutdown();
+}
+
+/// The owner calls version 2 live and takes that back before it is ready: it does not go live by itself then.
+#[test]
+fn a_version_that_is_no_longer_called_live_does_not_go_live_when_it_is_ready() {
+    for mode in [Mode::Candidate, Mode::Preview] {
+        let rig = rig(test_limits());
+        let runner = runner(&rig);
+        live_version(&runner, &rig, 1, "");
+        let plan = |mode: Mode| plan_full(&rig, 2, mode, "memory_mb = 64", "", "AZRUN_FAKE_APP_START_DELAY_MS = \"700\"");
+        runner.add(plan(Mode::Live)).unwrap();
+        assert_eq!(site_of(&runner)["wanted_live"], 2);
+        runner.add(plan(mode)).unwrap();
+        assert!(site_of(&runner)["wanted_live"].is_null());
+        wait_until("version 2 to be ready", || entry_of(&site_of(&runner), 2).is_some_and(|entry| entry["state"] == "ready" && entry["own_folders"].as_bool() == Some(mode == Mode::Preview)));
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(site_of(&runner)["live"], 1, "{mode:?}");
+        runner.shutdown();
+    }
+}
+
+/// The owner lets a preview go live and takes it back at once: it comes back as the preview it was.
+#[test]
+fn a_preview_that_goes_live_and_is_a_preview_again_at_once_comes_back_as_one() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    live_version(&runner, &rig, 1, "");
+    let plan = |mode: Mode| plan_full(&rig, 2, mode, "memory_mb = 64", "", "");
+    runner.add(plan(Mode::Preview)).unwrap();
+    let before = runner.lookup("blog.test", Some(2)).unwrap();
+    before.wait_ready(Duration::from_secs(30)).unwrap();
+    runner.add(plan(Mode::Live)).unwrap();
+    runner.add(plan(Mode::Preview)).unwrap();
+    assert!(before.wait_ended(Duration::from_secs(30)));
+    wait_until("version 2 to be back", || entry_of(&site_of(&runner), 2).is_some_and(|entry| entry["state"] == "ready"));
+    let site = site_of(&runner);
+    assert_eq!((site["live"].as_u64(), entry_of(&site, 2).unwrap()["own_folders"].as_bool()), (Some(1), Some(true)), "{site}");
+    runner.shutdown();
+}
+
+/// A version that is stopped by a call while it ends to start anew stays away.
+#[test]
+fn a_version_that_is_stopped_while_it_starts_anew_does_not_come_back() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    live_version(&runner, &rig, 1, "");
+    let plan = |mode: Mode| plan_full(&rig, 2, mode, "memory_mb = 64", "", "");
+    runner.add(plan(Mode::Preview)).unwrap();
+    let second = runner.lookup("blog.test", Some(2)).unwrap();
+    second.wait_ready(Duration::from_secs(30)).unwrap();
+    runner.add(plan(Mode::Live)).unwrap();
+    let _ = runner.stop_version("blog.test", 2);
+    assert!(second.wait_ended(Duration::from_secs(30)));
+    let away = || entry_of(&site_of(&runner), 2).is_none_or(|entry| entry["state"] == "stopped");
+    wait_until("version 2 to be gone", away);
+    thread::sleep(Duration::from_millis(500));
+    assert!(away() && site_of(&runner)["live"] == 1, "{}", site_of(&runner));
+    runner.shutdown();
+}
+
+/// The look of the proxy that sees the new version live stops the one before, which drains already: a request that runs in it comes to its end.
+#[test]
+fn a_call_that_stops_a_version_that_drains_cuts_no_request_off() {
+    let rig = rig(test_limits());
+    let runner = runner(&rig);
+    let first = live_version(&runner, &rig, 1, "");
+    let request = first.admit().unwrap();
+    live_version(&runner, &rig, 2, "");
+    wait_until("version 1 to drain", || first.state() == State::Draining);
+    assert_eq!(runner.stop_version("blog.test", 1).unwrap()["state"], "draining");
+    thread::sleep(Duration::from_millis(300));
+    assert!(!first.is_stopping() && first.state() == State::Draining);
+    drop(request);
+    assert!(first.wait_ended(Duration::from_secs(20)), "{:?}", first.state());
+    runner.shutdown();
+}
+
 /// Before there is a live version the installer runs behind a preview link, and what it writes is the site.
 #[test]
 fn a_preview_of_a_site_that_was_never_live_works_on_the_folders_that_stay() {
