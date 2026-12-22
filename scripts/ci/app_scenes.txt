@@ -41,6 +41,7 @@ AzChat | azlin-chat | apps/chat/e2e/chat_phone_*.json | | AZCHAT_FORM=phone | -
 AzChat | azlin-chat | apps/chat/e2e/*.json | | | -
 # without a data folder AzMeet keeps no files, which one test of the transcript is about
 AzMeet | azlin-meet | apps/meet/e2e/meet_transcribe.json | --name Ada --worker http://127.0.0.1:9 --relay off --mode light --language en | AZMEET_FORM=desktop AZLIN_DATA= | -
+AzMeet | azlin-meet | apps/meet/e2e/meet_v2_phone.json | --data-dir {data}/meet --name Ada --worker http://127.0.0.1:9 --relay off --mode light --language en | AZMEET_FORM=phone | pixel8
 AzMeet | azlin-meet | apps/meet/e2e/*_phone.json | --data-dir {data}/meet --name Ada --relay off --mode light --language en | AZMEET_FORM=phone | pixel8
 AzMeet | azlin-meet | apps/meet/e2e/host/*_phone.json | --data-dir {data}/meet --name Ada --relay off --mode light --language en | AZMEET_FORM=phone | pixel8
 AzMeet | azlin-meet | apps/meet/e2e/*_sizes.json | --data-dir {data}/meet --name Ada --relay off --mode light --language en | AZMEET_FORM=phone | -
