@@ -236,10 +236,11 @@ fn seen_file(host: &Host) -> PathBuf {
     host.state.join(format!("seen-{}.json", entry.rsplit('/').next().unwrap_or(&entry)))
 }
 
-/// The copies of the signed logs of the account `account` (its id in hexadecimal digits).
-fn kept(host: &Host, account: &str) -> Kept {
+/// The copies of the signed logs of the account, for this device: one that joins again starts over, whatever it was shown before.
+fn kept(host: &Host, stored: &Stored) -> Result<Kept> {
     let entry = entry_of(&host.service);
-    Kept::at(host.state.join(format!("kept-{}", entry.rsplit('/').next().unwrap_or(&entry))).join(account))
+    let device = hex(stored.open()?.0.id.as_bytes());
+    Ok(Kept::at(host.state.join(format!("kept-{}", entry.rsplit('/').next().unwrap_or(&entry))).join(&stored.account).join(device)))
 }
 
 fn load_seen(host: &Host) -> Result<Seen> {
@@ -371,7 +372,7 @@ impl Service {
             _ => Some(hold_connect(&host)?),
         };
         let known = load_stored(&host)?;
-        let copies = known.as_ref().filter(|stored| !stored.account.is_empty()).map(|stored| kept(&host, &stored.account));
+        let copies = known.as_ref().filter(|stored| !stored.account.is_empty()).map(|stored| kept(&host, stored)).transpose()?;
         let people = People::load(host.drive.as_ref(), copies.unwrap_or_default())?;
         match (known, people) {
             (None, None) => Service::found(host, login, None),
@@ -476,7 +477,7 @@ impl Service {
         stored.account = hex(people.account.as_bytes());
         save_stored(&host, &stored)?;
         let account = people.account;
-        let people = People::load(host.drive.as_ref(), kept(&host, &stored.account))?.unwrap_or(people);
+        let people = People::load(host.drive.as_ref(), kept(&host, &stored)?)?.unwrap_or(people);
         let service = Service::over(host, Me { keys, member, names, account }, people)?;
         // The next connection tries it again.
         let _ = service.raise();
@@ -510,7 +511,7 @@ impl Service {
         let invite = SecretKeys::of_secret(&secret)?;
         check_drive(&host)?;
         let _held = hold_connect(&host)?;
-        let mut people = People::load(host.drive.as_ref(), kept(&host, &text.account))?.ok_or_else(|| missing("the account"))?;
+        let mut people = People::load(host.drive.as_ref(), Kept::default())?.ok_or_else(|| missing("the account"))?;
         if hex(people.account.as_bytes()) != text.account {
             return Err(denied("this code is of another account"));
         }
@@ -560,16 +561,13 @@ impl Service {
         let joined = PeopleOp::Join { invite: id, keys: keys.public.clone() };
         if let Err(e) = people.append(host.drive.as_ref(), &joined, &keys, Some(&invite)) {
             // A drive that sends a write again can refuse the second one because the first is there.
-            let in_already = People::load(host.drive.as_ref(), kept(&host, &hex(people.account.as_bytes())))?.filter(|people| people.devices.contains_key(&keys.id));
-            match in_already {
-                Some(now) => people = now,
-                None => {
-                    if matches!(e, DriveError::Denied { .. }) {
-                        // Not in, for good. The refusal is what matters, not an entry that stays.
-                        let _ = host.keyring.delete(&entry_of(&host.service));
-                    }
-                    return Err(e);
+            let in_already = People::load(host.drive.as_ref(), Kept::default())?.is_some_and(|people| people.devices.contains_key(&keys.id));
+            if !in_already {
+                if matches!(e, DriveError::Denied { .. }) {
+                    // Not in, for good. The refusal is what matters, not an entry that stays.
+                    let _ = host.keyring.delete(&entry_of(&host.service));
                 }
+                return Err(e);
             }
         }
         for (space, sealed) in &package.spaces {
@@ -578,6 +576,9 @@ impl Service {
         // The package opens with the code only, and the code is used up. A delete that fails leaves
         // a sealed object that nobody needs.
         let _ = host.drive.delete(&at);
+        // What an earlier device of this computer has seen says nothing about this one.
+        change_seen(&host, |seen| *seen = Seen::default())?;
+        let people = People::load(host.drive.as_ref(), kept(&host, &stored)?)?.ok_or_else(|| missing("the account"))?;
         let account = people.account;
         Service::over(host, Me { keys, member, names, account }, people)
     }

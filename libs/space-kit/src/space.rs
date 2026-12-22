@@ -670,12 +670,17 @@ impl Space {
         }
         let moment = self.moment()?;
         let loss = (moment.chain_loss, moment.people_loss);
+        let mut are_closed = true;
         for folder in self.facts(|chain, _| Ok(chain.logs()))? {
             match self.log_in(&folder).close(&moment) {
                 Err(e) if of_the_drive(&e) => return Err(e),
-                // One that is damaged is read by nobody, and its next line closes it.
-                Ok(()) | Err(_) => {}
+                // One that is damaged is read by nobody. The next look tries it again.
+                Err(_) => are_closed = false,
+                Ok(()) => {}
             }
+        }
+        if !are_closed {
+            return Ok(());
         }
         self.svc.remember_closed_logs(&self.id, loss)?;
         *self.closed.lock().unwrap_or_else(PoisonError::into_inner) = loss;

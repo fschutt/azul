@@ -409,7 +409,16 @@ impl Log<'_> {
         if is_same && !self.space.is_first_look(&known.id) {
             return Ok(known);
         }
-        let is_other = !is_same && there.as_ref().map(|bytes| self.judge(&known, &before, bytes, false)).transpose()?.is_some_and(|judged| !matches!(judged, Judged::Foreign));
+        // Whoever is out, and puts a line of his in the place of one that this device has read, stops nobody.
+        let writes_now = |line: &Signed| self.space.facts_known(|chain, people| writes_now(chain, people, &line.device, &line.member));
+        let is_other = match there.filter(|_| !is_same) {
+            Some(bytes) => match self.judge(&known, &before, &bytes, false)? {
+                Judged::Loose => true,
+                Judged::Line(line) => writes_now(&line),
+                Judged::Foreign | Judged::Ahead => false,
+            },
+            None => false,
+        };
         if is_other || (!is_same && self.space.kept().get(&self.copy_of(&known, seen.lines)).is_none()) {
             return Err(corrupt(&self.key_of(seen.lines), "this device has read another line there: somebody put the log back, or replaced the line"));
         }
@@ -456,10 +465,7 @@ impl Log<'_> {
             let device = people.devices.get(&id)?;
             (is_known || device.keys.verify(&key, LINE_DOMAIN, &raw, &sig).is_ok()).then_some((id, device.member))
         };
-        let loose = |(id, member): (DeviceId, MemberId)| {
-            let writes = matches!(chain.role(&member).map(Role::from), Some(Role::Manager | Role::Editor)) && people.is_active(&id, people.next);
-            if writes { Judged::Loose } else { Judged::Foreign }
-        };
+        let loose = |(id, member): (DeviceId, MemberId)| if writes_now(chain, people, &id, &member) { Judged::Loose } else { Judged::Foreign };
         if let Ok(body) = serde_json::from_slice::<OldBody>(&raw) {
             let is_here = body.v == 1 && body.space == space && body.log == self.folder && body.number == number;
             let Some((device, member)) = signer(&body.by).filter(|_| is_here) else { return Judged::Foreign };
@@ -858,6 +864,10 @@ impl Log<'_> {
         }
         self.write(None).map(|_| ())
     }
+}
+
+fn writes_now(chain: &Chain, people: &People, device: &DeviceId, member: &MemberId) -> bool {
+    matches!(chain.role(member).map(Role::from), Some(Role::Manager | Role::Editor)) && people.is_active(device, people.next)
 }
 
 fn is_after(at: &Reached, moment: &Moment) -> bool {

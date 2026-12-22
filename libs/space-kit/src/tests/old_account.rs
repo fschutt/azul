@@ -28,7 +28,7 @@ impl Old {
             .collect();
         let mut code = String::new();
         let mut rest = PACK;
-        let mut take = |rest: &mut &'static [u8]| {
+        let take = |rest: &mut &'static [u8]| {
             let (len, more) = rest.split_at(4);
             let (bytes, more) = more.split_at(u32::from_le_bytes(len.try_into().unwrap()) as usize);
             *rest = more;

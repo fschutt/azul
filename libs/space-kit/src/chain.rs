@@ -49,7 +49,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     keys::{id16, policy, PublicKeys, SecretKeys},
     people::{is_newer, Device, People, PeopleOp, Rank},
-    places::{self, Behind, Kept, Places, Step},
+    places::{self, Behind, Instead, Kept, Places, Step},
     uploads::{name_of, BOXES},
     util::{b64, conflict, corrupt, denied, hex, invalid, now, of_the_drive, unb64, unhex, Result, RECORD_LIMIT},
 };
@@ -90,7 +90,7 @@ pub(crate) const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_mil
 /// The most files one entry notes: with more of them it would be too long to read.
 pub(crate) const NOTED_MAX: usize = 256;
 /// The most logs of a space.
-const LOGS_MAX: usize = 100_000;
+const LOGS_MAX: usize = 20_000;
 /// The most notes that are open at a time.
 const NOTES_MAX: usize = 10_000;
 
@@ -396,10 +396,6 @@ impl Places for Chain {
         place < self.next && !self.passed.contains(&place)
     }
 
-    fn hash_after(&self, place: u64) -> Option<Hash32> {
-        self.head_as_of(place + 1)
-    }
-
     fn pass_over(&mut self, bytes: &[u8]) {
         self.head = places::passed_over(&self.head, bytes);
         self.hashes.push(self.head);
@@ -494,12 +490,30 @@ impl Chain {
 
     /// Puts what is damaged or gone back on the drive ([`places::mend`]).
     fn mend(&self, drive: &dyn Drive, people: &mut People) -> Result<Option<String>> {
-        places::mend(self, drive, &self.kept, &mut |number, bytes| {
-            let mut before = Chain { kept: self.kept.clone(), ..Chain::empty(self.space, people.account) };
-            places::replay(&mut before, &self.kept, number, &mut |chain, bytes| chain.judge(drive, people, bytes))?;
-            let holds = before.next == number && matches!(before.judge(drive, people, bytes)?, Step::Held | Step::Refused);
-            Ok(holds.then_some(before.head))
+        places::mend(self, drive, &self.kept, &mut |number, bytes, copy| {
+            let mut other = Chain { kept: self.kept.clone(), ..Chain::empty(self.space, people.account) };
+            places::replay(&mut other, &self.kept, number, &mut |chain, bytes| chain.judge(drive, people, bytes))?;
+            if other.next != number || !matches!(other.judge(drive, people, bytes)?, Step::Held | Step::Refused) {
+                return Ok(Instead::Less);
+            }
+            let has_say = |chain: &Chain, bytes: &[u8]| {
+                let by = parse_entry(&Chain::key_of(&self.space, number), bytes).ok().and_then(|(_, _, body)| id16("", &body.by).ok());
+                by.is_some_and(|by| chain.has_say(people, &DeviceId::from_bytes(by)))
+            };
+            Ok(if self.head_as_of(number + 1) == Some(other.head) {
+                Instead::Same
+            } else if !has_say(self, bytes) && has_say(&other, copy) {
+                Instead::Less
+            } else {
+                Instead::Other
+            })
         })
+    }
+
+    /// Whether a device may act now, and its member has a role here or is an owner of the account.
+    fn has_say(&self, people: &People, id: &DeviceId) -> bool {
+        let Some(device) = people.devices.get(id).filter(|_| people.is_active(id, people.next)) else { return false };
+        self.role(&device.member).is_some() || people.members.get(&device.member).is_some_and(|m| m.is_owner())
     }
 
     /// Reads the entries that came since. One request when there are none.
@@ -559,9 +573,8 @@ impl Chain {
         let key = Chain::key_of(&self.space, number);
         let (entry, raw, body) = parse_entry(&key, bytes).ok()?;
         let signer = DeviceId::from_bytes(id16(&key, &body.by).ok()?);
-        let device = people.devices.get(&signer).filter(|_| people.is_active(&signer, people.next))?;
-        let has_say = self.role(&device.member).is_some() || people.members.get(&device.member).is_some_and(|m| m.is_owner());
-        if body.v != 1 || body.seq != number || body.space != hex(self.space.as_bytes()) || !has_say {
+        let device = people.devices.get(&signer).filter(|_| self.has_say(people, &signer))?;
+        if body.v != 1 || body.seq != number || body.space != hex(self.space.as_bytes()) {
             return None;
         }
         device.keys.verify(&key, SPACE_CHAIN_DOMAIN, &raw, &unb64(&key, &entry.sig).ok()?).ok()?;

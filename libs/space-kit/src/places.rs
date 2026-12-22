@@ -145,7 +145,6 @@ pub(crate) trait Places: Clone {
     fn key(&self, place: u64) -> String;
     /// Whether an entry lies at `place`, and was not passed over.
     fn holds(&self, place: u64) -> bool;
-    fn hash_after(&self, place: u64) -> Option<Hash32>;
     /// Counts a place that does not hold.
     fn pass_over(&mut self, bytes: &[u8]);
     /// Takes the last `places` back, which were passed over.
@@ -259,14 +258,25 @@ pub(crate) fn replay<L: Places>(log: &mut L, kept: &Kept, to: u64, judge: &mut J
     Ok(passed)
 }
 
+/// What lies on the drive in the place of an entry that this device has read.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Instead {
+    /// The same entry in other bytes.
+    Same,
+    /// Nothing that holds there. Or an entry of somebody who is out by what this device has read, while whoever signed the first one is still in by
+    /// what the other one says: the one who is out has put it there.
+    Less,
+    /// An entry that holds as well.
+    Other,
+}
+
 /// Compares the places of `log`, which this device knows from its copies, with those on the drive, and mends these. Answers the key of the place where
-/// the drive goes on with another history: an entry that holds there as well, and nothing after it that says which one was first. `instead` says
-/// whether bytes hold at a place, and with which hash.
+/// the drive goes on with another history: an entry that holds there as well, and nothing that says which one was first.
 pub(crate) fn mend<L: Places>(
     log: &L,
     drive: &dyn Drive,
     kept: &Kept,
-    instead: &mut dyn FnMut(u64, &[u8]) -> Result<Option<Hash32>>,
+    instead: &mut dyn FnMut(u64, &[u8], &[u8]) -> Result<Instead>,
 ) -> Result<Option<String>> {
     let (mut other, mut follows, mut is_left) = (Vec::new(), 0, false);
     for number in 0..log.next() {
@@ -287,12 +297,11 @@ pub(crate) fn mend<L: Places>(
         return Err(corrupt(&log.key(0), "it is not there any more"));
     }
     for (number, key, there, copy) in other {
-        if let Some(bytes) = there.filter(|_| number > follows) {
-            match instead(number, &bytes)? {
-                // The same entry in other bytes.
-                Some(hash) if log.hash_after(number) == Some(hash) => continue,
-                Some(_) => return Ok(Some(key)),
-                None => {}
+        if let (Some(bytes), Some(copy)) = (there.filter(|_| number > follows), &copy) {
+            match instead(number, &bytes, copy)? {
+                Instead::Same => continue,
+                Instead::Other => return Ok(Some(key)),
+                Instead::Less => {}
             }
         }
         if let Some(copy) = copy {
@@ -337,8 +346,8 @@ pub(crate) fn damaged(key: &str, why: impl std::fmt::Display) -> DriveError {
 pub(crate) fn forked(key: &str) -> DriveError {
     corrupt(
         key,
-        "somebody put another entry there than this device has read. It goes on with what it has read, and adds nothing. Delete the file, and the \
-         device puts the first one back",
+        "somebody put another entry there than this device has read. It goes on with what it has read, and adds nothing. When the others know what \
+         this device knows, delete the file, and the device puts the first one back. When they do not, join this device again with a new code",
     )
 }
 

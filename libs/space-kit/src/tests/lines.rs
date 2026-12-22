@@ -307,6 +307,23 @@ fn lines_that_are_gone_are_put_back_by_whoever_has_read_them() {
     }
 }
 
+/// Whoever is out puts a line of before in the place of the last one, the one that closed the log for him. Those who have read the log put it right.
+#[test]
+fn whoever_is_out_does_not_open_a_log_again() {
+    let dir = folder();
+    let (owner, space, anna) = two(&dir);
+    let mine = space.log("web").unwrap();
+    mine.append("one").unwrap();
+    let (before, prev) = (space.moment().unwrap(), mine.mark(1).unwrap().unwrap());
+    owner.remove_member("anna", false).unwrap();
+    assert_eq!(mine.end().unwrap(), 2);
+    let real = space.bucket.get(&key(&mine, 2)).unwrap();
+    put_line(&mine, &anna, 1, &before, 2, &prev, "hers");
+    assert_eq!(texts(&mine.read(1, 10).unwrap()), ["one"]);
+    assert_eq!(space.bucket.get(&key(&mine, 2)).unwrap(), real);
+    assert_eq!(texts(&fresh(&dir, &owner).log("web").unwrap().read(1, 10).unwrap()), ["one"]);
+}
+
 /// A program that only writes remembers its lines, too.
 #[test]
 fn a_device_that_only_writes_puts_back_what_it_wrote() {

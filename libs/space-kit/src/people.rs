@@ -46,7 +46,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     keys::{id16, PublicKeys, SecretKeys},
-    places::{self, Behind, Kept, Places, Step},
+    places::{self, Behind, Instead, Kept, Places, Step},
     util::{b64, conflict, corrupt, create, denied, hex, now, unb64, unhex, Result, RECORD_LIMIT},
 };
 
@@ -311,10 +311,6 @@ impl Places for People {
         place < self.next && !self.passed.contains(&place)
     }
 
-    fn hash_after(&self, place: u64) -> Option<Hash32> {
-        self.head_as_of(place + 1)
-    }
-
     fn pass_over(&mut self, bytes: &[u8]) {
         self.head = places::passed_over(&self.head, bytes);
         self.hashes.push(self.head);
@@ -388,11 +384,26 @@ impl People {
     fn mend(&self, drive: &dyn Drive) -> Result<Option<String>> {
         let first = self.kept.get(&key_of(0)).ok_or_else(|| corrupt(&key_of(0), "it is not there any more"))?;
         let start = People::found(&key_of(0), &first)?;
-        places::mend(self, drive, &self.kept, &mut |number, bytes| {
-            let mut before = start.clone();
-            places::replay(&mut before, &self.kept, number, &mut People::judge)?;
-            let holds = before.next == number && matches!(People::judge(&mut before, bytes)?, Step::Held | Step::Refused);
-            Ok(holds.then_some(before.head))
+        places::mend(self, drive, &self.kept, &mut |number, bytes, copy| {
+            let mut other = start.clone();
+            places::replay(&mut other, &self.kept, number, &mut People::judge)?;
+            if other.next != number || !matches!(People::judge(&mut other, bytes)?, Step::Held | Step::Refused) {
+                return Ok(Instead::Less);
+            }
+            let signer = |bytes: &[u8]| {
+                let by = parse_entry(&key_of(number), bytes).ok().and_then(|(_, _, body)| id16("", &body.by).ok());
+                DeviceId::from_bytes(by.unwrap_or_default())
+            };
+            let (his, first) = (signer(bytes), signer(copy));
+            // A device that has just joined is not known to the other history, and not out by it.
+            let is_first_in = !other.devices.contains_key(&first) || other.is_active(&first, other.next);
+            Ok(if self.head_as_of(number + 1) == Some(other.head) {
+                Instead::Same
+            } else if !self.is_active(&his, self.next) && is_first_in {
+                Instead::Less
+            } else {
+                Instead::Other
+            })
         })
     }
 
