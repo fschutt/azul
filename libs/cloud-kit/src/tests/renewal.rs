@@ -330,6 +330,7 @@ fn lane_az_2_files_of_names_every_file_the_store_keeps_for_a_drive() {
         ban: None,
         read_only_why: None,
         archive: None,
+        closing: None,
     };
     for drive in ["d_1", "d_2"] {
         let tokens = store.on_this_device(drive).unwrap();
@@ -606,6 +607,7 @@ fn the_reminders_come_before_each_deadline_once_and_not_while_months_are_kept() 
         ban: None,
         read_only_why: None,
         archive: None,
+        closing: None,
     };
     let kept = tokens.state().unwrap();
     let first = reminder_due(&status, &kept, NOW).expect("within 30 days of the end");

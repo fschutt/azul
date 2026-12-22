@@ -160,6 +160,7 @@ fn the_drives_status_names_its_period_a_pending_lockdown_and_its_members() {
             ban: None,
             read_only_why: None,
             archive: None,
+            closing: None,
         }
     );
     assert_eq!(
@@ -176,6 +177,7 @@ fn the_drives_status_names_its_period_a_pending_lockdown_and_its_members() {
             ban: None,
             read_only_why: None,
             archive: None,
+            closing: None,
         }
     );
 }
