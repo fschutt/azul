@@ -1692,6 +1692,7 @@ fn edit_body(s: &mut MailApp, at: usize, info: &mut CallbackInfo, command: RichT
     let update = c.body.apply_command(*info, command);
     c.edited |= c.body.revision != before;
     c.body.focus(*info);
+    spelling::typed(s, at, info);
     update
 }
 
@@ -1749,6 +1750,7 @@ fn run_compose_action(app: &mut RefAny, info: &mut CallbackInfo, id: u64, action
                 c.show_link = false;
                 c.link.clear();
                 c.body.focus(*info);
+                spelling::typed(s, at, info);
                 Update::RefreshDom
             }
             ComposeAction::AttachFile => {

@@ -828,6 +828,7 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
             if open {
                 if let Some(doc) = state.library.get(&id).map(|n| n.doc.clone()) {
                     let _ = state.editor.replace_doc(*info, doc);
+                    azul_appkit::spelling::typed(&state.spelling, info, 0, &state.editor);
                 }
             }
             request_images(info, app, state);

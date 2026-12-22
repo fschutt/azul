@@ -312,6 +312,10 @@
       },
       {
         "op": "list_popups"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"is_menu\":true"
       }
     ]
   }

@@ -16,6 +16,7 @@ use azul::{
         CallbackInfo, RefAny, RichTextEditorOnChangeCallbackType,
         RichTextEditorOnLinkCallbackType, Update,
     },
+    component::ComponentEventFilter,
     css::{EventFilter, HoverEventFilter},
     dom::{Dom, DomId, DomNodeId},
     str::String as AzString,
@@ -66,6 +67,8 @@ pub fn editor_dom(s: &AppState, app: &RefAny, note: &Note, flora: bool) -> Dom {
         // a right click (the menu key and the accessibility action come the same way) and a finger that stays
         .with_callback(EventFilter::Hover(HoverEventFilter::RightMouseDown), app.clone(), on_word_menu)
         .with_callback(EventFilter::Hover(HoverEventFilter::LongPress), app.clone(), on_word_menu)
+        // the settings stood in the place of the page, perhaps with the first dictionary in them
+        .with_callback(EventFilter::Component(ComponentEventFilter::AfterMount), app.clone(), on_page_shown)
 }
 
 /// What azlin-appkit's spelling asks of the page.
@@ -85,6 +88,14 @@ fn replace_word(app: &mut RefAny, info: &mut CallbackInfo, _which: u32, change: 
         adopt_doc(&mut s);
     }
     update
+}
+
+/// The page is in the window (again): its words are looked at.
+extern "C" fn on_page_shown(mut data: RefAny, mut info: CallbackInfo) -> Update {
+    if let Some(s) = data.downcast_ref::<AppState>() {
+        spelling::shown(&s.spelling, &mut info, 0);
+    }
+    Update::DoNothing
 }
 
 /// The menu on a misspelled word; a press anywhere else stays what it was.

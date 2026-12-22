@@ -650,6 +650,8 @@ pub mod paste_html;
 /// selection end lives in - the one resolver.
 #[cfg(feature = "text_layout")]
 pub mod text_block;
+/// Marks under ranges of an editor's text: the red wave under a misspelled word.
+#[cfg(feature = "text_layout")]
 pub mod text_marks;
 /// Thread callback wrappers for the C API.
 #[cfg(feature = "text_layout")]

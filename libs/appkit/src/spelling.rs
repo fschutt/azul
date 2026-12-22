@@ -90,8 +90,9 @@ pub struct Change {
 }
 
 enum Done {
-    Loaded { dictionaries: Vec<(&'static str, Arc<Dictionary>)>, words: PersonalWords, failed: Option<SpellError> },
-    Installed,
+    Loaded { number: u64, dictionaries: Vec<(&'static str, Arc<Dictionary>)>, words: PersonalWords, failed: Option<SpellError> },
+    /// A dictionary was installed or removed.
+    Changed,
     Learned(PersonalWords),
 }
 
@@ -126,6 +127,8 @@ pub struct Spelling {
     editors: BTreeMap<u32, Editor>,
     /// A load is on its way: the timers wait for it.
     loading: usize,
+    /// The number of the last load: the answer of an older one is out of date.
+    load: u64,
     notice: Option<Text>,
     /// The dictionary whose licence texts are open on the page.
     licence: Option<&'static str>,
@@ -149,6 +152,7 @@ pub fn create(kit: &RefAny) -> RefAny {
         session: Session::default(),
         editors: BTreeMap::new(),
         loading: 0,
+        load: 0,
         notice: None,
         licence: None,
         sample,
@@ -237,9 +241,10 @@ fn load(spelling: &RefAny, info: &mut CallbackInfo) {
     }) else {
         return;
     };
-    let have = with(spelling, |s| {
+    let (number, have) = with(spelling, |s| {
         s.loading += 1;
-        s.dictionaries.clone()
+        s.load += 1;
+        (s.load, s.dictionaries.clone())
     })
     .unwrap_or_default();
     job_ui::spawn_as(
@@ -268,7 +273,7 @@ fn load(spelling: &RefAny, info: &mut CallbackInfo) {
                 failed = Some(e);
                 PersonalWords::default()
             });
-            Ok(Done::Loaded { dictionaries, words, failed })
+            Ok(Done::Loaded { number, dictionaries, words, failed })
         },
         on_done,
         None,
@@ -357,6 +362,11 @@ pub fn typed(spelling: &RefAny, info: &mut CallbackInfo, which: u32, editor: &Ri
 /// `editor` shows another text (a page was opened, a mail begun): the marks of the one before go, and it is looked at when it is laid out.
 pub fn opened(spelling: &RefAny, info: &mut CallbackInfo, which: u32, editor: &RichTextEditorState) {
     editor.set_marks(*info, RichTextSpanVec::from_vec(Vec::new()));
+    look_soon(spelling, info, which);
+}
+
+/// The editor `which` is in the window again (the settings stood in its place): for its `AfterMount`.
+pub fn shown(spelling: &RefAny, info: &mut CallbackInfo, which: u32) {
     look_soon(spelling, info, which);
 }
 
@@ -451,6 +461,10 @@ pub fn menu_on_word(spelling: &RefAny, info: &mut CallbackInfo, which: u32, edit
     let Some(at) = info.get_cursor_position().into_option() else { return false };
     let Some(place) = editor.position_at(*info, at).into_option() else { return false };
     let found = with(spelling, |s| {
+        // without a dictionary the last marks are only remembered, none is shown
+        if s.dictionaries.is_empty() {
+            return None;
+        }
         let key = key(which, place.block);
         let mark = s.session.mark_at(key, place.start)?.clone();
         let limits = SuggestLimits { words: CORRECTIONS, ..SuggestLimits::default() };
@@ -474,6 +488,8 @@ pub fn menu_on_word(spelling: &RefAny, info: &mut CallbackInfo, which: u32, edit
 
 /// Writes a picked correction into `editor`, when the word is still there. For [`Hooks::replace`].
 pub fn replace(editor: &mut RichTextEditorState, info: &CallbackInfo, change: &Change) -> Update {
+    // what was typed last counts before the word is compared
+    let _ = editor.sync(*info);
     let text = editor.doc.blocks.as_ref().get(change.block).map(|b| b.get_text());
     if text.as_ref().and_then(|t| t.as_str().get(change.range.clone())) != Some(change.old.as_str()) {
         return Update::DoNothing;
@@ -566,7 +582,7 @@ fn start_download(spelling: &RefAny, info: &mut CallbackInfo, spec: &'static Dic
             let transport = AzulTransport::foreign(USER_AGENT);
             let total = spec.total_bytes().max(1);
             let progress = |done: u64| token.progress(done as f32 / total as f32, "");
-            store.install(spec, &TransportFetch(&transport), &progress, &|| token.is_cancelled()).map(|_| Done::Installed).map_err(|e| failure_of(&e))
+            store.install(spec, &TransportFetch(&transport), &progress, &|| token.is_cancelled()).map(|_| Done::Changed).map_err(|e| failure_of(&e))
         },
         on_done,
         None,
@@ -574,7 +590,28 @@ fn start_download(spelling: &RefAny, info: &mut CallbackInfo, spec: &'static Dic
     with(spelling, |s| s.download = Some((id, spec.id)));
 }
 
-/// A job ended: a load, a download, a word was added.
+/// Removes a dictionary on a thread: another app may hold its lock for a while.
+fn remove(spelling: &RefAny, info: &mut CallbackInfo, id: &'static str) {
+    let Some((board, store, sample)) = with(spelling, |s| (s.board.clone(), s.store(), s.sample)) else { return };
+    let Some(spec) = catalog::find(id) else { return };
+    job_ui::spawn_as(
+        info,
+        spelling,
+        &board,
+        Spec { verb: "spell-job-loading", subject: "", budget: None },
+        How::Quiet,
+        move |_token| {
+            if !sample {
+                store.remove(spec).map_err(|e| failure_of(&e))?;
+            }
+            Ok(Done::Changed)
+        },
+        on_done,
+        None,
+    );
+}
+
+/// A job ended: a load, a download, a removal, a word was added.
 extern "C" fn on_done(mut spelling: RefAny, mut msg: RefAny, mut info: CallbackInfo) -> Update {
     let Some(board) = spelling.downcast_ref::<Spelling>().map(|s| s.board.clone()) else { return Update::DoNothing };
     let Some((id, outcome)) = job_ui::finished::<Done>(&mut msg, &board) else { return Update::DoNothing };
@@ -587,9 +624,12 @@ extern "C" fn on_done(mut spelling: RefAny, mut msg: RefAny, mut info: CallbackI
     })
     .unwrap_or(false);
     match outcome {
-        Outcome::Done(Done::Loaded { dictionaries, words, failed }) => {
+        Outcome::Done(Done::Loaded { number, dictionaries, words, failed }) => {
             with(&spelling, |s| {
                 s.loading = s.loading.saturating_sub(1);
+                if s.load != number {
+                    return;
+                }
                 let same = s.dictionaries.len() == dictionaries.len() && s.dictionaries.iter().zip(&dictionaries).all(|(a, b)| a.0 == b.0);
                 if !same {
                     s.session.set_dictionaries(dictionaries.iter().map(|(_, d)| d.clone()).collect());
@@ -606,7 +646,10 @@ extern "C" fn on_done(mut spelling: RefAny, mut msg: RefAny, mut info: CallbackI
             with(&spelling, |s| s.session.set_personal(words));
             look_again(&spelling, &mut info);
         }
-        Outcome::Done(Done::Installed) => load(&spelling, &mut info),
+        Outcome::Done(Done::Changed) => {
+            load(&spelling, &mut info);
+            return Update::RefreshDom;
+        }
         Outcome::Stopped(_) => {}
         Outcome::Failed(why) => {
             with(&spelling, |s| s.notice = Some(why));
@@ -692,11 +735,9 @@ fn act(spelling: &RefAny, info: &mut CallbackInfo, act: Act) -> Update {
                 s.licence = None;
                 if s.sample {
                     s.sample_installed.retain(|i| *i != id);
-                } else if let Some(Err(e)) = catalog::find(id).map(|spec| s.store().remove(spec)) {
-                    s.notice = Some(Text::from(Phrase::new(e.key())));
                 }
             });
-            load(spelling, info);
+            remove(spelling, info, id);
         }
         Act::Licence(id) => {
             let installed = with(spelling, |s| {
@@ -772,8 +813,8 @@ pub fn menu(spelling: &RefAny) -> Menu {
         } else if download.is_some_and(|(_, id)| id == spec.id) {
             items.push(MenuItem::String(item(l10n::t_args("spell-menu-stop", &[("name", Arg::from(name)), ("percent", Arg::from(percent))]), Act::Stop)));
         } else {
-            let size = size_words(spec.total_bytes());
-            items.push(MenuItem::String(item(l10n::t_args("spell-menu-download", &[("name", Arg::from(name)), ("size", Arg::from(size))]), Act::Download(spec.id))));
+            let args = [("name", Arg::from(name)), ("size", Arg::from(size_words(spec.total_bytes()))), ("licence", Arg::from(spec.licence))];
+            items.push(MenuItem::String(item(l10n::t_args("spell-menu-download", &args), Act::Download(spec.id))));
         }
     }
     if !installed.is_empty() {
