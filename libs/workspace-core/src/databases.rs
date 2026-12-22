@@ -363,12 +363,12 @@ impl Workspace {
         Ok(())
     }
 
-    /// Binds a page site (`host`) to database `id` under `alias` with `access`.
+    /// Binds a page site (`host`) to database `id` under `alias` with `access`. A site has one database: what it was bound to before goes, as on its
+    /// servers (`azproxy relay bind`).
     ///
     /// # Errors
     ///
-    /// The actor may not; `host` or `alias` is invalid; no database has `id`; `(host, alias)` is already
-    /// bound (`-bind-exists`); or the database already has [`DATABASE_BINDINGS_MAX`] bindings (`-bind-limit`).
+    /// The actor may not; `host` or `alias` is invalid; no database has `id`; or the database already has [`DATABASE_BINDINGS_MAX`] bindings (`-bind-limit`).
     pub fn bind_site(&mut self, c: &PagesCtx<'_>, id: &str, host: &str, alias: &str, access: DbAccess) -> Outcome<SiteBinding> {
         self.may_change_databases(c)?;
         let host = host.trim().to_ascii_lowercase();
@@ -382,14 +382,12 @@ impl Workspace {
         if !self.databases.list.iter().any(|d| d.id == id) {
             return Err(Words::new("azworkspace-model-unknown").arg("what", id));
         }
-        let taken = self.databases.list.iter().flat_map(|d| d.bindings.iter()).any(|b| b.host.eq_ignore_ascii_case(&host) && b.alias.eq_ignore_ascii_case(alias));
-        if taken {
-            return Err(Words::new("azworkspace-databases-bind-exists").arg("host", &host).arg("alias", alias));
-        }
-        let db = self.databases.list.iter_mut().find(|d| d.id == id).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", id))?;
-        if db.bindings.len() >= DATABASE_BINDINGS_MAX {
+        let is_other = |b: &SiteBinding| !b.host.eq_ignore_ascii_case(&host);
+        if self.database(id).is_some_and(|db| db.bindings.iter().filter(|b| is_other(b)).count() >= DATABASE_BINDINGS_MAX) {
             return Err(Words::new("azworkspace-databases-bind-limit").arg("max", DATABASE_BINDINGS_MAX));
         }
+        self.databases.list.iter_mut().for_each(|db| db.bindings.retain(is_other));
+        let db = self.databases.list.iter_mut().find(|d| d.id == id).ok_or_else(|| Words::new("azworkspace-model-unknown").arg("what", id))?;
         let binding = SiteBinding { host, alias: alias.to_string(), access };
         db.bindings.push(binding.clone());
         Ok(binding)

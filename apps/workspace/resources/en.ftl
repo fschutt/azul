@@ -4212,7 +4212,6 @@ azworkspace-databases-backend-unreachable = Could not reach the proxy server. Ch
 azworkspace-databases-bind = Bind site
 azworkspace-databases-bind-alias = Alias
 azworkspace-databases-bind-alias-ph = main
-azworkspace-databases-bind-exists = { $host } already has a binding named { $alias }.
 azworkspace-databases-bind-for = Bind a page site to { $name }.
 azworkspace-databases-bind-go = Bind site
 azworkspace-databases-bind-host = Site host

@@ -4212,7 +4212,6 @@ azworkspace-databases-backend-unreachable = Der Proxy-Server ist nicht erreichba
 azworkspace-databases-bind = Website binden
 azworkspace-databases-bind-alias = Alias
 azworkspace-databases-bind-alias-ph = main
-azworkspace-databases-bind-exists = { $host } hat bereits eine Bindung namens { $alias }.
 azworkspace-databases-bind-for = Binden Sie eine Website an { $name }.
 azworkspace-databases-bind-go = Website binden
 azworkspace-databases-bind-host = Website-Host
