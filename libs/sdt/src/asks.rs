@@ -23,9 +23,9 @@ use crate::{
     error::{Result, SdtError},
     sdtfile::SdtFile,
     path::secret_name,
-    sitemeta::{HeaderRule, SiteMeta, Source},
-    sitemeta_run::{MountSource, Port, Program, Rate, Run, When},
-    sitemeta_web::{Code, Field, FieldKind, MailTo, Runs, Scheme, Web, Who},
+    sitemeta::{HeaderRule, Routes, SiteMeta, Source},
+    sitemeta_run::{LimitRule, MountSource, Port, Program, Rate, Relay, Run, RunLimits, When},
+    sitemeta_web::{Code, Field, FieldKind, FunctionLimits, Line, Mail, MailTo, Reach, Runs, Scheme, ServerFunction, Target, Web, Who},
     statements::{ENTRY, MAX_BYTES},
     source::ReadAt,
     suite::Suite,
@@ -64,11 +64,14 @@ pub enum Group {
     Outgoing,
     /// What the page opens up: a file that looks like a secret, answers that other sites may read.
     Exposed,
+    /// What the page closes: a path that nobody reaches, one for a preview only, a limit of requests. A build that has it no more asks for
+    /// something new, so here a line of the approved build that is missing counts.
+    Closed,
 }
 
 impl Group {
     /// Every group, in the order of the review.
-    pub const ALL: [Group; 8] = [Group::Host, Group::App, Group::Secret, Group::Storage, Group::Database, Group::Statement, Group::Outgoing, Group::Exposed];
+    pub const ALL: [Group; 9] = [Group::Host, Group::App, Group::Secret, Group::Storage, Group::Database, Group::Statement, Group::Outgoing, Group::Exposed, Group::Closed];
 
     /// The word of the text form.
     #[must_use]
@@ -82,6 +85,7 @@ impl Group {
             Group::Statement => "statement",
             Group::Outgoing => "outgoing",
             Group::Exposed => "exposed",
+            Group::Closed => "closed",
         }
     }
 
@@ -206,10 +210,23 @@ impl Asks {
         self.list.binary_search(ask).is_ok() || (ask.group != Group::Statement && self.list.iter().filter(|have| have.group == ask.group).any(|have| have.covers(ask)))
     }
 
-    /// The asks of this set that `approved` does not cover: empty when the build asks for nothing new.
+    /// The asks of this set that `approved` does not cover, and what `approved` closes and this set does not: empty when the build asks for
+    /// nothing new.
     #[must_use]
-    pub fn new_over(&self, approved: &Asks) -> Vec<&Ask> {
-        self.list.iter().filter(|ask| !approved.covers(ask)).collect()
+    pub fn new_over<'a>(&'a self, approved: &'a Asks) -> Vec<&'a Ask> {
+        self.added_to(approved).into_iter().chain(self.opened_over(approved)).collect()
+    }
+
+    /// The asks of this set that `approved` does not cover, without what is closed.
+    #[must_use]
+    pub fn added_to(&self, approved: &Asks) -> Vec<&Ask> {
+        self.list.iter().filter(|ask| ask.group != Group::Closed && !approved.covers(ask)).collect()
+    }
+
+    /// What `approved` closes and this set does not close any more.
+    #[must_use]
+    pub fn opened_over<'a>(&self, approved: &'a Asks) -> Vec<&'a Ask> {
+        approved.of_group(Group::Closed).filter(|ask| self.list.binary_search(ask).is_err()).collect()
     }
 
     /// The text form: the header and one line for each ask.
@@ -306,11 +323,14 @@ pub fn of<R: ReadAt + ?Sized>(file: &SdtFile, source: &R) -> Result<Asks> {
 /// The asks that `sdt.toml` alone says.
 #[must_use]
 pub fn of_meta(meta: &SiteMeta) -> Vec<Ask> {
-    let mut list: Vec<Ask> = meta.site.hosts.iter().map(|host| Ask::new(Group::Host, &[host], None)).collect();
-    if let Some(run) = &meta.run {
+    // No field is left out with `..`: a new key of the file does not compile here until somebody has said whether it is an ask.
+    let SiteMeta { min_azproxy: _, site, package, routes, redirects, rewrites: _, headers, caches: _, limits, optimize: _, types: _, run, health: _, app_cache, relay, deploy: _, client, web, generated: _ } = meta;
+    let Routes { index: _, not_found: _, error_403: _, error_500: _, error_503: _, deny, preview_only, statics } = routes;
+    let mut list: Vec<Ask> = site.hosts.iter().map(|host| Ask::new(Group::Host, &[host], None)).collect();
+    if let Some(run) = run {
         of_run(run, &mut list);
     }
-    if let Some(app) = meta.client.as_ref().and_then(|client| client.app.as_ref()) {
+    if let Some(app) = client.as_ref().and_then(|client| client.app.as_ref()) {
         list.push(Ask::new(Group::App, &["browser"], None));
         if app.persist != crate::app::Persist::None {
             list.push(Ask::new(Group::Storage, &["browser", app.persist.word()], Some(app.quota_mb)));
@@ -319,38 +339,46 @@ pub fn of_meta(meta: &SiteMeta) -> Vec<Ask> {
             list.extend(hosts.iter().map(|host| Ask::new(Group::Outgoing, &["load", host], None)));
         }
     }
-    if let Some(relay) = &meta.relay {
-        list.push(Ask::new(Group::Database, &[&relay.alias, relay.mode.word()], None));
-        if relay.allow_write {
-            list.push(Ask::new(Group::Database, &[&relay.alias, "write"], None));
+    if let Some(relay) = relay {
+        // How long a read waits, how long an answer is kept and how many handles a visitor may name open nothing.
+        let Relay { alias, mode, row_cap, secret_name, max_running, max_read_queue: _, max_write_queue: _, cache_ttl_s: _, cache_max_mb, stmts_per_10s, conns_per_token, handles_cap: _, session_life_s, allow_write } = relay;
+        list.push(Ask::new(Group::Database, &[alias, mode.word()], None));
+        if *allow_write {
+            list.push(Ask::new(Group::Database, &[alias, "write"], None));
         }
-        for (word, amount) in [("rows", relay.row_cap), ("statements", relay.stmts_per_10s), ("running", relay.max_running), ("connections", relay.conns_per_token), ("session", relay.session_life_s), ("cache", relay.cache_max_mb)] {
-            list.push(Ask::new(Group::Database, &[&relay.alias, word], Some(amount)));
+        for (word, amount) in [("rows", row_cap), ("statements", stmts_per_10s), ("running", max_running), ("connections", conns_per_token), ("session", session_life_s), ("cache", cache_max_mb)] {
+            list.push(Ask::new(Group::Database, &[alias, word], Some(*amount)));
         }
-        list.push(Ask::new(Group::Secret, &[&relay.secret_name], None));
+        list.push(Ask::new(Group::Secret, &[secret_name], None));
     }
-    of_web(&meta.web, &mut list);
-    of_policy(if meta.run.is_some() { &[] } else { &meta.headers }, &mut list);
-    if let Some(cache) = &meta.app_cache {
+    of_web(web, &mut list);
+    of_policy(if run.is_some() { &[] } else { headers }, &mut list);
+    if let Some(cache) = app_cache {
         list.push(Ask::new(Group::App, &["cache-mb"], Some(cache.max_mb)));
     }
-    for route in &meta.routes.statics {
+    for route in statics {
         if let Source::Mount(name) = &route.from {
             list.push(Ask::new(Group::Exposed, &["stored-files", name, &route.prefix], None));
         }
     }
-    for redirect in &meta.redirects {
+    for redirect in redirects {
         if let Some(host) = other_host(&redirect.to) {
             list.push(Ask::new(Group::Outgoing, &["redirect", host], None));
         }
     }
-    for path in &meta.package.allow {
+    for path in &package.allow {
         list.push(Ask::new(Group::Exposed, &["secret-file", path], None));
     }
-    for (name, value) in meta.headers.iter().flat_map(|rule| &rule.set) {
+    for (name, value) in headers.iter().flat_map(|rule| &rule.set) {
         if name.eq_ignore_ascii_case("Access-Control-Allow-Origin") {
             list.push(Ask::new(Group::Exposed, &["read-by", value.trim()], None));
         }
+    }
+    list.extend(deny.iter().map(|path| Ask::new(Group::Closed, &["deny", path], None)));
+    list.extend(preview_only.iter().map(|path| Ask::new(Group::Closed, &["preview-only", path], None)));
+    for LimitRule { pattern, method, per_address, per_site, app_only } in limits {
+        let rate = |rate: &Option<Rate>| rate.as_ref().map_or_else(|| "-".to_string(), every);
+        list.push(Ask::new(Group::Closed, &["limit", pattern, method.as_deref().unwrap_or(ANY), &rate(per_address), &rate(per_site), if *app_only { "app" } else { "all" }], None));
     }
     list
 }
@@ -371,19 +399,21 @@ fn joined(words: &[String]) -> String {
 
 /// What `[run]` asks for.
 fn of_run(run: &Run, list: &mut Vec<Ask>) {
-    match &run.program {
+    let Run { program, command, port, workdir: _, overlap: _, server: _, secrets, env, limits, mounts, jobs } = run;
+    let RunLimits { memory_mb, request_seconds, body_mb, concurrency, queue: _, queue_seconds: _, start_seconds: _, drain_seconds: _ } = limits;
+    match program {
         Program::Package { tool, version, sha256 } => list.push(Ask::new(Group::App, &["program", tool, version, sha256], None)),
         Program::Module(path) => list.push(Ask::new(Group::App, &["module", path], None)),
     }
-    list.push(Ask::new(Group::App, &["command", &joined(&run.command)], None));
-    list.push(Ask::new(Group::App, &["memory-mb"], Some(run.limits.memory_mb)));
-    list.push(Ask::new(Group::App, &["concurrency"], Some(run.limits.concurrency)));
-    list.push(Ask::new(Group::App, &["body-mb"], Some(run.limits.body_mb)));
-    list.push(Ask::new(Group::App, &["request-seconds"], Some(run.limits.request_seconds)));
-    if let Port::Fixed(port) = run.port {
+    list.push(Ask::new(Group::App, &["command", &joined(command)], None));
+    list.push(Ask::new(Group::App, &["memory-mb"], Some(*memory_mb)));
+    list.push(Ask::new(Group::App, &["concurrency"], Some(*concurrency)));
+    list.push(Ask::new(Group::App, &["body-mb"], Some(*body_mb)));
+    list.push(Ask::new(Group::App, &["request-seconds"], Some(*request_seconds)));
+    if let Port::Fixed(port) = port {
         list.push(Ask::new(Group::App, &["port", &port.to_string()], None));
     }
-    for job in &run.jobs {
+    for job in jobs {
         let when = match job.when {
             When::Every(seconds) => format!("every {seconds} s"),
             When::AfterStart => "after start".to_string(),
@@ -391,17 +421,17 @@ fn of_run(run: &Run, list: &mut Vec<Ask>) {
         };
         list.push(Ask::new(Group::App, &["job", &job.name, &when, &joined(&job.command)], Some(job.timeout_seconds)));
     }
-    for name in &run.secrets {
+    for name in secrets {
         list.push(Ask::new(Group::Secret, &[name], None));
     }
-    for (_, value) in &run.env {
+    for (_, value) in env {
         for part in value.split("${secret:").skip(1) {
             if let Some((name, _)) = part.split_once('}') {
                 list.push(Ask::new(Group::Secret, &[name], None));
             }
         }
     }
-    for mount in &run.mounts {
+    for mount in mounts {
         if let MountSource::Persist { name, quota_mb, .. } = &mount.source {
             list.push(Ask::new(Group::Storage, &["server", name, &mount.guest], Some(*quota_mb)));
         }
@@ -562,6 +592,11 @@ fn host_of_address(address: &str) -> Option<String> {
     (!own).then(|| other_host(address).filter(|host| !host.contains('\\')).map_or_else(|| ANY.to_string(), str::to_ascii_lowercase))
 }
 
+/// `10 per 60 s`
+fn every(rate: &Rate) -> String {
+    format!("{} per {} s", rate.count, rate.per_seconds)
+}
+
 /// The visitors who may use something, as the file names them.
 fn who_text(who: &[Who]) -> String {
     let words: Vec<String> = who
@@ -596,42 +631,43 @@ fn fields_text(fields: &[Field]) -> String {
 /// Everything that decides who gets what is in the words, so a change of it asks again. What is rendered when, the title, the icon and the
 /// languages open nothing.
 fn of_web(web: &Web, list: &mut Vec<Ask>) {
-    if web.php.is_some_and(|php| php.runs == Runs::Browser) || web.pages.iter().any(|page| page.runs == Some(Runs::Browser)) {
+    let Web { app: _, php, title: _, icon: _, languages: _, idle_controls: _, prerender: _, prerender_max: _, pages, functions, line } = web;
+    let Line { tcp, udp, mail } = line;
+    if php.is_some_and(|php| php.runs == Runs::Browser) || pages.iter().any(|page| page.runs == Some(Runs::Browser)) {
         list.push(Ask::new(Group::App, &["php-in-browser"], None));
     }
-    let every = |rate: &Rate| format!("{} per {} s", rate.count, rate.per_seconds);
-    for function in &web.functions {
-        let code = match &function.code {
+    for ServerFunction { name, code, who, input, bind, output, reach, limits, hook, proposed: _ } in functions {
+        // Whoever left `proposed` in still has the function on the list: a proxy runs what is there.
+        let code = match code {
             Code::Method { class, method } => format!("{class}::{method}"),
             Code::Function(name) => name.clone(),
         };
-        let bound: Vec<String> = function.bind.iter().map(|(field, claim)| format!("{} {}", quoted(field), quoted(claim))).collect();
-        let limits = &function.limits;
-        let most = format!("{}, {} ms, {} bytes of memory, {} bytes in, {} bytes out", every(&limits.rate), limits.time_ms, limits.memory_bytes, limits.input_bytes, limits.output_bytes);
+        let bound: Vec<String> = bind.iter().map(|(field, claim)| format!("{} {}", quoted(field), quoted(claim))).collect();
+        let FunctionLimits { rate, time_ms, memory_bytes, input_bytes, output_bytes } = limits;
+        let most = format!("{}, {time_ms} ms, {memory_bytes} bytes of memory, {input_bytes} bytes in, {output_bytes} bytes out", every(rate));
         // A webhook is open to every server, and gets the raw body and these headers: a function that becomes one asks again.
-        let who = function.hook.as_ref().map_or_else(|| who_text(&function.who), |headers| format!("{}, webhook ({})", who_text(&function.who), headers.join(" ")));
-        list.push(Ask::new(Group::App, &["function", &function.name, &code, &who, &fields_text(&function.input), &bound.join(", "), &fields_text(&function.output), &most], None));
-        for reach in &function.reach {
-            let scheme = match reach.scheme {
+        let who = hook.as_ref().map_or_else(|| who_text(who), |headers| format!("{}, webhook ({})", who_text(who), headers.join(" ")));
+        list.push(Ask::new(Group::App, &["function", name, &code, &who, &fields_text(input), &bound.join(", "), &fields_text(output), &most], None));
+        for Reach { scheme, host, port } in reach {
+            let scheme = match scheme {
                 Scheme::Https => "https",
                 Scheme::Tcp => "tcp",
             };
-            list.push(Ask::new(Group::Outgoing, &["server", &format!("{scheme}://{}:{}", reach.host, reach.port), &function.name], None));
+            list.push(Ask::new(Group::Outgoing, &["server", &format!("{scheme}://{host}:{port}"), name], None));
         }
     }
-    for (word, targets) in [("tcp", &web.line.tcp), ("udp", &web.line.udp)] {
-        list.extend(targets.iter().map(|target| Ask::new(Group::Outgoing, &[word, &format!("{}:{}", target.host, target.port), &who_text(&target.who), &target.name], None)));
+    for (word, targets) in [("tcp", tcp), ("udp", udp)] {
+        list.extend(targets.iter().map(|Target { name, host, port, who }| Ask::new(Group::Outgoing, &[word, &format!("{host}:{port}"), &who_text(who), name], None)));
     }
-    if let Some(mail) = &web.line.mail {
-        let to: Vec<String> = mail
-            .to
+    if let Some(Mail { to, per_visitor, per_site }) = mail {
+        let to: Vec<String> = to
             .iter()
             .map(|to| match to {
                 MailTo::Visitor => "self".to_string(),
                 MailTo::Address(address) => quoted(address),
             })
             .collect();
-        list.push(Ask::new(Group::Outgoing, &["mail", &to.join(", "), &every(&mail.per_visitor), &every(&mail.per_site)], None));
+        list.push(Ask::new(Group::Outgoing, &["mail", &to.join(", "), &every(per_visitor), &every(per_site)], None));
     }
 }
 

@@ -275,3 +275,17 @@ fn the_computer_of_the_owner_remembers_what_it_approved() {
     remember(&home, HOST, None).unwrap();
     assert_eq!(remembered(&home, HOST), None);
 }
+
+#[test]
+fn a_later_version_without_a_limit_of_the_approved_one_waits() {
+    let setup = setup();
+    let guarded = format!("\n[[limit]]\nmatch = \"/login\"\nper_address = \"5/min\"\n{CLOSED}");
+    let (one, root) = setup.file(1, &guarded);
+    setup.approve(&setup.keys, root, true);
+    setup.accept(&one).unwrap();
+    let (open, _) = setup.file(2, CLOSED);
+    let why = setup.refused(&open);
+    assert!(why.contains("no longer closed limit /login ") && why.contains("(sdt-needs-approval)"), "{why}");
+    let (same, _) = setup.file(3, &guarded);
+    setup.accept(&same).unwrap();
+}

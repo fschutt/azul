@@ -327,3 +327,23 @@ fn a_page_whose_compressed_copy_is_something_else_is_not_shown() {
     let why = open(b"<h1>another shop</h1>").unwrap_err();
     assert!(why.contains("sdt-variant-differs"), "{why}");
 }
+
+#[test]
+fn a_version_that_opens_a_closed_path_does_not_follow_and_the_review_names_it() {
+    let world = world();
+    let guarded = format!("\n[[limit]]\nmatch = \"/login\"\nper_address = \"5/min\"\n{CLOSED}");
+    let mut ledger = Ledger::default();
+    world.send(1, &guarded);
+    let one = ledger.inbox(&world.drive, &world.card.id, NOW + 10).unwrap().open().next().unwrap().clone();
+    let base = read(&world, &one);
+    ledger.close(&one.request, None, NOW);
+    ledger.approve(approved(&one, true));
+    ledger.trust(&one.publisher, "Sam Sender", NOW).unwrap();
+    for (version, more, follows) in [(2, guarded.as_str(), true), (3, CLOSED, false)] {
+        world.send(version, more);
+        let next = ledger.inbox(&world.drive, &world.card.id, NOW + 10).unwrap().open().next().unwrap().clone();
+        let review = Review::of(&next, &read(&world, &next), Some((&base, NOW)));
+        assert_eq!((ledger.follows(&review, &[]), review.nothing_new(), review.opened.is_empty()), (follows, follows, follows), "{version}");
+        assert!(review.dropped.is_empty(), "a path that is open now is not called something it asks for no longer");
+    }
+}

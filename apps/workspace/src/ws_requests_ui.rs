@@ -234,7 +234,9 @@ pub(crate) fn ask_words(ask: &Ask) -> String {
         (Group::App, "job") => t_args("azworkspace-asks-job", &[("name", Arg::from(b)), ("when", Arg::from(c)), ("count", mb), ("command", Arg::from(ask.word(3)))]),
         (Group::App, "php-in-browser") => t("azworkspace-asks-php-browser"),
         (Group::App, "function") => {
-            let rest = ask.words.iter().skip(4).filter(|word| !word.is_empty()).cloned().collect::<Vec<_>>().join("; ");
+            // each part is named: what the visitor sends, what the server sets, what he gets
+            let parts = ["azworkspace-asks-function-in", "azworkspace-asks-function-set", "azworkspace-asks-function-out", "azworkspace-asks-function-most"].into_iter().enumerate();
+            let rest = parts.filter(|(at, _)| !ask.word(at + 4).is_empty()).map(|(at, key)| t_args(key, &[("list", Arg::from(ask.word(at + 4)))])).collect::<Vec<_>>().join("; ");
             t_args("azworkspace-asks-function", &[("name", Arg::from(b)), ("code", Arg::from(c)), ("who", Arg::from(who_words(ask.word(3)))), ("rest", Arg::from(rest))])
         }
         (Group::App, "browser") => t("azworkspace-asks-browser-app"),
@@ -273,9 +275,15 @@ pub(crate) fn ask_words(ask: &Ask) -> String {
             let name = if c.is_empty() { ask.word(4) } else { c };
             [name, b, a, ask.word(3)].into_iter().filter(|word| !word.is_empty()).collect::<Vec<_>>().join(", ")
         }
+        (Group::Closed, "deny") => t_args("azworkspace-asks-closed-deny", &[("path", Arg::from(b))]),
+        (Group::Closed, "preview-only") => t_args("azworkspace-asks-closed-preview", &[("path", Arg::from(b))]),
+        (Group::Closed, "limit") => {
+            let path = if c == ANY { b.to_string() } else { format!("{c} {b}") };
+            t_args("azworkspace-asks-closed-limit", &[("path", Arg::from(path)), ("visitor", Arg::from(ask.word(3))), ("site", Arg::from(ask.word(4)))])
+        }
         (Group::Host | Group::Secret, _) => a.to_string(),
         // what this program has no words for is shown as it is, never left out and never called something else
-        (Group::App | Group::Storage | Group::Database | Group::Outgoing, _) => ask.to_string(),
+        (Group::App | Group::Storage | Group::Database | Group::Outgoing | Group::Closed, _) => ask.to_string(),
     }
 }
 
@@ -289,6 +297,7 @@ const fn group_words(group: Group) -> &'static str {
         Group::Statement => "azworkspace-asks-statements",
         Group::Outgoing => "azworkspace-asks-outgoing",
         Group::Exposed => "azworkspace-asks-exposed",
+        Group::Closed => "azworkspace-asks-closed",
     }
 }
 
@@ -447,8 +456,13 @@ fn shown_parts(shown: &Shown, all: bool, app: &RefAny) -> Vec<Dom> {
     if shown.hidden {
         parts.push(plain(&t("azworkspace-requests-hidden")).with_id("workspace-request-hidden"));
     }
+    if !review.opened.is_empty() {
+        let mut rows = vec![heading(&t("azworkspace-requests-opened"))];
+        rows.extend(review.opened.iter().map(|ask| ask_row(&Row { ask: ask.clone(), new: true }, true)));
+        parts.push(pieces::column("gap: 2px;", rows).with_id("workspace-request-opened"));
+    }
     parts.extend(Group::ALL.into_iter().filter_map(|group| group_part(shown, group, all, app)));
-    let absent: Vec<String> = Group::ALL.into_iter().filter(|group| review.rows.iter().all(|row| row.ask.group != *group)).map(|group| t(group_words(group))).collect();
+    let absent: Vec<String> = Group::ALL.into_iter().filter(|group| *group != Group::Closed).filter(|group| review.rows.iter().all(|row| row.ask.group != *group)).map(|group| t(group_words(group))).collect();
     if !absent.is_empty() {
         parts.push(muted(&t_args("azworkspace-requests-absent", &[("list", Arg::from(absent.join(", ")))])).with_id("workspace-request-absent"));
     }

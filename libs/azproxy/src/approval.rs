@@ -25,7 +25,7 @@ use std::{fs, path::PathBuf};
 
 use azdrive_cli::tools::{exit::Failure, perm};
 use azlin_sdt::{
-    asks::{self, Asks},
+    asks::{self, Asks, Group},
     sdtfile::{self, OpenOptions, SdtFile},
     source::ReadAt,
     text::{hex, unhex},
@@ -209,7 +209,7 @@ impl Approval {
         if new.is_empty() {
             return Ok(Ok(()));
         }
-        let names: Vec<String> = new.iter().take(NAMED).map(|ask| asks::short(&ask.to_string())).collect();
+        let names: Vec<String> = new.iter().take(NAMED).map(|ask| if ask.group == Group::Closed { format!("no longer {}", asks::short(&ask.to_string())) } else { asks::short(&ask.to_string()) }).collect();
         let more = if new.len() > NAMED { format!(" and {} more", new.len() - NAMED) } else { String::new() };
         refuse(format!("it asks for something new: {}{more}", names.join(", ")))
     }

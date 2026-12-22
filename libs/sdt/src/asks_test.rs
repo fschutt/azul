@@ -250,3 +250,20 @@ fn an_open_function_that_becomes_a_webhook_asks_again() {
     let new: Vec<String> = hook.new_over(&open).into_iter().map(ToString::to_string).collect();
     assert!(new.len() == 1 && new[0].contains("webhook (Pay-Signature)"), "{new:?}");
 }
+
+#[test]
+fn what_a_page_closed_and_a_later_one_opens_is_new() {
+    const CLOSED: &str = r#", "routes": { "deny": ["/.git*", "/private/*"], "preview_only": ["/wp-admin/install.php"] }, "limits": [{ "match": "/login.php", "method": "POST", "per_address": "5/min", "scope": "app" }]"#;
+    let have = asks_of_file(CLOSED);
+    let opened = |more: &str| asks_of_file(more).new_over(&have).into_iter().map(ToString::to_string).collect::<Vec<_>>();
+    assert!(opened(CLOSED).is_empty());
+    assert_eq!(opened(&CLOSED.replace(r#", "/private/*""#, "")), ["closed deny /private/*"]);
+    assert_eq!(opened(&CLOSED.replace(r#", "preview_only": ["/wp-admin/install.php"]"#, "")), ["closed preview-only /wp-admin/install.php"]);
+    assert_eq!(opened(&CLOSED.replace("5/min", "500/min")), ["closed limit /login.php POST 5 per 60 s - app"]);
+    assert_eq!(opened("").len(), 4, "a version without any of it opens all of it");
+    // to close more is nothing new, and what is closed is on the list
+    assert!(opened(&CLOSED.replace(r#""/.git*""#, r#""/.git*", "/more/*""#)).is_empty());
+    assert_eq!(have.of_group(Group::Closed).count(), 4);
+    assert!(have.added_to(&asks_of_file("")).is_empty(), "what is closed is not asked for");
+    assert_eq!(Asks::from_text(&have.to_text()).unwrap(), have);
+}

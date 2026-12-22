@@ -40,6 +40,10 @@ fn every_ask_has_words_and_any_host_is_said() {
     assert!(mail.contains("shop@example.org") && mail.contains("200 per 86400 s") && !mail.contains("self"), "{mail}");
     assert_eq!(words(Group::Outgoing, &["radio", "x"], None), "outgoing radio x");
     assert_ne!(words(Group::App, &["php-in-browser"], None), "app php-in-browser");
+    for (list, parts) in [(["deny", "/.git*", "", "", ""], ["/.git*", ""]), (["preview-only", "/install.php", "", "", ""], ["/install.php", ""]), (["limit", "/login.php", "POST", "5 per 60 s", "-"], ["POST /login.php", "5 per 60 s"])] {
+        let said = words(Group::Closed, &list, None);
+        assert!(parts.iter().all(|part| said.contains(part)) && !said.starts_with("closed"), "{said}");
+    }
     for group in Group::ALL {
         assert_ne!(t(group_words(group)), group_words(group), "{group:?} has words");
     }

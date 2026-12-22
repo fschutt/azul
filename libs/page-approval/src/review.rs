@@ -108,6 +108,8 @@ pub struct Review {
     pub rows: Vec<Row>,
     /// What the version before asked for and this one does not.
     pub dropped: Vec<Ask>,
+    /// What the version before closed and this one leaves open: as much a thing to approve as a new row.
+    pub opened: Vec<Ask>,
     pub base: Option<Base>,
     /// The files against the version before.
     pub differ: Option<Files>,
@@ -126,8 +128,8 @@ impl Review {
     #[must_use]
     pub fn of(signed: &SignedRequest, package: &Package, base: Option<(&Package, u64)>) -> Review {
         let before = base.map(|(before, _)| before);
-        let rows = package.asks.list().iter().map(|ask| Row { ask: ask.clone(), new: before.is_some_and(|before| !before.asks.covers(ask)) }).collect();
-        let dropped = before.map(|before| before.asks.new_over(&package.asks).into_iter().cloned().collect()).unwrap_or_default();
+        let rows = package.asks.list().iter().map(|ask| Row { ask: ask.clone(), new: ask.group != asks::Group::Closed && before.is_some_and(|before| !before.asks.covers(ask)) }).collect();
+        let dropped = before.map(|before| before.asks.added_to(&package.asks).into_iter().cloned().collect()).unwrap_or_default();
         let entries = package.file.index.entries.iter().filter(|entry| entry.part == Part::File);
         let (files, unpacked) = entries.fold((0, 0u64), |(count, sum), entry| (count + 1, sum.saturating_add(entry.unpacked)));
         let differ = before.map(|before| {
@@ -146,6 +148,7 @@ impl Review {
             ends: package.file.meta.generated.as_ref().and_then(|generated| generated.valid_until),
             rows,
             dropped,
+            opened: before.map(|before| package.asks.opened_over(&before.asks).into_iter().cloned().collect()).unwrap_or_default(),
             base: base.map(|(before, at)| Base { version: before.file.meta.generated.as_ref().map_or(0, |generated| generated.version), at }),
             differ,
             packages: package.packages.len(),
@@ -156,7 +159,7 @@ impl Review {
     /// Whether it asks for nothing that the version it is compared with did not ask for. Never true without such a version.
     #[must_use]
     pub fn nothing_new(&self) -> bool {
-        self.base.is_some() && self.rows.iter().all(|row| !row.new)
+        self.base.is_some() && self.opened.is_empty() && self.rows.iter().all(|row| !row.new)
     }
 
     /// The hosts of the page.

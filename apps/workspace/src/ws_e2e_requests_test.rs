@@ -43,7 +43,7 @@ fn a_new_sender_has_a_code_and_a_known_one_has_not() {
     }
     let update = sheet(&window("sheet-request-update"));
     assert!(!has_id(&update, "workspace-request-code") && !has_id(&update, "workspace-request-compared"));
-    assert!(has_id(&update, "workspace-request-base") && has_id(&update, "workspace-request-packages"));
+    assert!(has_id(&update, "workspace-request-base") && has_id(&update, "workspace-request-packages") && has_id(&update, "workspace-request-opened"));
 }
 
 #[test]
