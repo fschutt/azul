@@ -1379,32 +1379,6 @@ alt = "Sample brush strokes, tool bar and layers in AzPaint."
 
 # ---------------------------------------------------------------------------------------------------
 [[app]]
-package = "AzCompanion"
-slug = "companion"
-name = "AzCompanion"
-platforms = ["desktop", "mobile"]
-sample = false
-
-[[app.scene]]
-platform = "mobile"
-name = "Touchpad"
-key = "touchpad"
-alt = "The phone companion touchpad with quick instruction buttons."
-steps = [
-  { op = "click", selector = "#az-demo" },
-]
-
-[[app.scene]]
-platform = "desktop"
-name = "Touchpad"
-key = "touchpad"
-alt = "The companion view with quick instruction buttons and review canvas."
-steps = [
-  { op = "click", selector = "#az-demo" },
-]
-
-# ---------------------------------------------------------------------------------------------------
-[[app]]
 package = "AzCalculator"
 slug = "calculator"
 name = "AzCalculator"
