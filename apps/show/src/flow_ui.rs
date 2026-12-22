@@ -846,10 +846,6 @@ pub fn arrive(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     let id = st.editor().map(|ed| ed.deck.id.clone());
     if st.flow_at != id {
         st.flow_at = id;
-        // the editor of the deck that was here lets go of its text: the next one stands at the same place in the window
-        if let Some(host) = node_by_id(info, HOST_ID) {
-            info.reset_editor_content(host, false);
-        }
         show_current(st, info, app);
     }
 }
@@ -957,7 +953,7 @@ pub fn arrived(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, deck: u
     }
 }
 
-/// After a command changed the deck: the editor lets go of what it knows of the old text, as the document is made again.
+/// After a command changed the deck, the text is made again from it, as a new document: the caret goes back to where it was.
 pub fn after_command(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
     if !is_shown(st) {
         return;
@@ -967,7 +963,6 @@ pub fn after_command(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny) {
         return;
     };
     let was_in_text = info.get_focused_node().into_option() == Some(host);
-    info.reset_editor_content(host, false);
     // the caret stays with the slide the person is at, or goes where the command itself takes it
     if let Some(d) = st.deck().filter(|_| was_in_text && !st.phone && st.flow_reveal.is_none()) {
         let block = crate::flow::head_of_slide(&shown_blocks(d).unwrap_or_default(), d.editor.current);
