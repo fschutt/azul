@@ -753,6 +753,17 @@ pub(crate) fn is_shown(s: &crate::MailApp, account_id: &str, path: &str) -> bool
     s.current_account().is_some_and(|account| account.id == account_id) && s.open.as_ref().is_some_and(|open| open.entry.path == path)
 }
 
+/// The view of an opened message under the header it came with. Who it is from, and that this is not certain, is said by
+/// the message as it arrived ([`message::parse_view`]): a view made of its parts has lost the lines that programs read
+/// differently.
+pub(crate) fn under_header(mut view: MessageView, outside: Option<&MessageView>) -> MessageView {
+    if let Some(outside) = outside {
+        view.from = outside.from.clone();
+        view.doubt = outside.doubt.clone().or(view.doubt);
+    }
+    view
+}
+
 /// The answer of the Thread that opened a message: it is shown when that message is still the one in the pane.
 pub(crate) fn opened(s: &mut crate::MailApp, account_id: &str, answer: &mut Opened) {
     if let Some(known) = answer.known.take() {
@@ -785,7 +796,7 @@ pub(crate) fn opened(s: &mut crate::MailApp, account_id: &str, answer: &mut Open
             // The pane draws the documents one by one, and "Download pictures" has nothing to work with.
             (open.sanitized, open.inline) = (None, Vec::new());
         }
-        open.view = Some(view);
+        open.view = Some(under_header(view, open.view.as_ref()));
     } else if !shown.parts.is_empty() || shown.bar.is_some() {
         open.sanitized = None;
         if let Some(view) = open.view.as_mut() {

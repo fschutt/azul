@@ -476,3 +476,27 @@ fn a_draft_that_stays_closed_opens_no_window() {
     assert!(mixed.parts.len() == 2, "{}", mixed.parts.len());
     assert!(matches!(hold(&mixed, ComposeKind::Draft), Hold::Closed(_)));
 }
+
+#[test]
+fn a_signature_does_not_take_the_warning_about_the_sender_away() {
+    let (ada, eve) = (Person::with_key("crypt-doubt-ada", ADA), Person::with_key("crypt-doubt-eve", "Eve <eve@evil.example>"));
+    let letter = mail("Eve <eve@evil.example>", ADA);
+    for (sign, encrypt) in [(true, false), (false, true)] {
+        let _ = eve.does(&KeyWork::Import { file: public_file(&ada.own()).into_bytes(), passphrase: None });
+        let sealed = seal(&eve.order(&letter, sign, encrypt), &letter, NOW).unwrap();
+        let raw = String::from_utf8(sealed.copies[0].bytes.clone()).unwrap();
+        for more in ["no colon here\r\n", "Fr om: Ben <ben@example.net>\r\n", "X: a\rFrom: ben@example.net\r\n"] {
+            let forged = format!("{more}{raw}").replacen("From: Eve <eve@evil.example>", &format!("From: {BEN}"), 1);
+            let outside = message::parse_view(forged.as_bytes()).unwrap();
+            assert!(outside.from.is_empty() && matches!(outside.doubt, Some(message::Doubt::Sender(_))), "{more:?}: {outside:?}");
+            let shown = ada.opens(forged.as_bytes(), &outside.from).shown.unwrap();
+            let view = under_header(shown.main_view().unwrap(), Some(&outside));
+            assert_eq!((view.from.as_str(), &view.doubt), ("", &outside.doubt), "{more:?}");
+            assert!(view.text.contains(SECRET));
+        }
+        // An honest one keeps its sender.
+        let outside = message::parse_view(raw.as_bytes()).unwrap();
+        let view = under_header(ada.opens(raw.as_bytes(), &outside.from).shown.unwrap().main_view().unwrap(), Some(&outside));
+        assert_eq!((view.from.as_str(), view.doubt), ("Eve <eve@evil.example>", None));
+    }
+}
