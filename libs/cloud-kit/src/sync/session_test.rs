@@ -328,3 +328,89 @@ fn a_rename_that_changes_only_the_case_goes_through() {
     assert!(a.rename("README.txt", "other.txt").is_err());
     assert_eq!(fs::read(folder.path().join("other.txt")).unwrap(), b"other");
 }
+
+/// The states of a big folder are merged entry by entry and not as generic JSON. What comes out is what the
+/// generic merge of the three makes, for every mix of who changed, added or removed what.
+#[test]
+fn the_merge_entry_by_entry_is_the_generic_merge() {
+    use super::{merge_states, merge_values, state_key, FileRecord, SyncStates};
+
+    let mut seed = 7_u64;
+    let mut draw = move |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    let mut change = |states: &mut SyncStates| {
+        for _ in 0..draw(6) {
+            let key = format!("k{}", draw(5));
+            match draw(9) {
+                0 => drop(states.files.remove(&key)),
+                1 => {
+                    let size = draw(3);
+                    states.files.insert(key, FileRecord { size, ..FileRecord::default() });
+                }
+                2 => states.files.entry(key).or_default().last_used = i64::try_from(draw(3)).unwrap(),
+                3 => states.files.entry(key).or_default().error = (draw(2) == 0).then(|| String::from("why")),
+                4 => {
+                    let why = format!("why {}", draw(2));
+                    states.skipped.insert(key, why);
+                }
+                5 => drop(states.skipped.remove(&key)),
+                6 => {
+                    if !states.pinned.remove(&key) {
+                        states.pinned.insert(key);
+                    }
+                }
+                7 => {
+                    if !states.freed.remove(&key) {
+                        states.freed.insert(key);
+                    }
+                }
+                _ => states.last_error = (draw(2) == 0).then(|| format!("error {}", draw(2))),
+            }
+        }
+    };
+    // An empty set is left out of the file, and the generic merge reads a missing one as no answer at all: it is
+    // written out here (see the test below).
+    let json = |states: &SyncStates| {
+        let mut value = serde_json::to_value(states).unwrap();
+        let fields = value.as_object_mut().unwrap();
+        fields.entry("freed").or_insert_with(|| serde_json::json!([]));
+        fields.entry("skipped").or_insert_with(|| serde_json::json!({}));
+        value
+    };
+    for round in 0..3000 {
+        let mut start = SyncStates::default();
+        change(&mut start);
+        let (mut mine, mut fresh) = (start.clone(), start.clone());
+        change(&mut mine);
+        change(&mut fresh);
+        let generic: SyncStates =
+            serde_json::from_value(merge_values(&json(&start), &json(&mine), &json(&fresh), state_key)).unwrap();
+        let shown = format!("round {round}: {start:?}\nmine {mine:?}\nfresh {fresh:?}");
+        merge_states(&start, &mine, &mut fresh).unwrap();
+        assert_eq!(fresh, generic, "{shown}");
+    }
+}
+
+/// The user opens the only file he had freed up while a pass runs, or frees his first one: both sets that are
+/// empty on one side keep what the other side did. (The generic merge took the pass's set whole: the opened
+/// file counted as freed again, and the choice made during the pass was gone.)
+#[test]
+fn a_set_that_is_empty_on_one_side_keeps_what_the_other_side_did() {
+    use super::{merge_states, SyncStates};
+
+    let freed = |keys: &[&str]| SyncStates {
+        freed: keys.iter().map(|key| (*key).to_string()).collect(),
+        ..SyncStates::default()
+    };
+    for (start, mine, fresh, want) in [
+        (&["a"][..], &["a", "b"][..], &[][..], &["b"][..]),
+        (&["a"], &[], &["a", "c"], &["c"]),
+        (&[], &["b"], &["c"], &["b", "c"]),
+    ] {
+        let mut merged = freed(fresh);
+        merge_states(&freed(start), &freed(mine), &mut merged).unwrap();
+        assert_eq!(merged, freed(want), "{start:?}, the pass {mine:?}, the user {fresh:?}");
+    }
+}

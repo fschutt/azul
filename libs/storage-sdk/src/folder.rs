@@ -28,7 +28,7 @@ use azcloud_kit::{
     ops,
     sync::{
         drive_store::DriveStore,
-        session::{FileState, Resolution, SyncSession, SyncSetup},
+        session::{FileState, Resolution, SyncSession, SyncSetup, SyncStates},
     },
 };
 use azlin_space_kit::Stamp;
@@ -218,6 +218,10 @@ impl SyncFolder {
     }
 
     /// Where the folder stands now, from what the last pass left. Asks nothing of the network.
+    ///
+    /// `Idle` is a promise: every file of the folder is on the drive in its newest version. A file that is
+    /// left behind for any reason (in use, a name the drive cannot hold, no space, a pass that was cut) makes
+    /// it `NeedsAttention`, and `pending` counts those files.
     #[must_use]
     pub fn status(&self) -> SyncStatus {
         let Ok(inner) = self.parts() else {
@@ -230,8 +234,13 @@ impl SyncFolder {
                 problems: 0,
             };
         };
-        let report = ops::sync_status(&inner.last());
-        let states = inner.last().states();
+        let session = inner.last();
+        let report = ops::sync_status(&session);
+        let running = inner.running_pass.load(Ordering::SeqCst);
+        // A pass that was cut could not write down that it was; the one that runs is not cut.
+        let states = if running { session.states() } else { SyncStates::as_left(session.dir()) };
+        // The rule AzDrive's own status line follows (`sync::standing`).
+        let behind = states.behind();
         let pending = states
             .files
             .keys()
@@ -243,16 +252,21 @@ impl SyncFolder {
             })
             .count();
         let worker_runs = locked(&inner.worker).as_ref().is_some_and(|w| !w.is_finished());
-        let needs_attention = report.conflicts > 0
+        let left = behind.as_ref().map_or(0, |b| usize::try_from(b.count.saturating_add(b.others)).unwrap_or(usize::MAX));
+        let needs_attention = behind.is_some()
+            || report.conflicts > 0
             || report.waiting_for_answer
             || report.cannot_sync > 0
             || report.last_error.is_some();
-        let state = if inner.running_pass.load(Ordering::SeqCst) {
+        let state = if running {
             SyncFolderState::Syncing
         } else if inner.paused.load(Ordering::SeqCst) {
             SyncFolderState::Paused
         } else if needs_attention {
             SyncFolderState::NeedsAttention
+        } else if worker_runs && report.last_pass.is_none() {
+            // The first pass of a started folder is on its way: nothing is known to be on the drive yet.
+            SyncFolderState::Syncing
         } else if worker_runs {
             SyncFolderState::Idle
         } else {
@@ -260,7 +274,7 @@ impl SyncFolder {
         };
         SyncStatus {
             state,
-            pending: crate::convert::n(pending),
+            pending: crate::convert::n(pending.max(left)),
             conflicts: report.conflicts,
             last_sync: crate::error::time(report.last_pass.and_then(|t| u64::try_from(t).ok())),
             error: crate::error::text(report.last_error),

@@ -24,6 +24,8 @@
 //! them). A rule never deletes anything: an excluded key is neither uploaded,
 //! downloaded nor deleted on either side.
 
+use std::{borrow::Cow, str::Chars};
+
 /// Why a key is skipped, for the report.
 pub const TEMP: &str = "a temporary file";
 pub const LOCK: &str = "a lock file";
@@ -136,7 +138,7 @@ pub struct Rule {
     pub pattern: String,
     /// Why it excludes.
     pub reason: String,
-    /// The pattern's names, split at `/`.
+    /// The pattern's names, split at `/` (in lower case for a rule that is matched without regard to it).
     segments: Vec<String>,
     /// Folders only.
     dir_only: bool,
@@ -172,9 +174,12 @@ impl Rule {
         }
         // P2: a rule matches in NFC, as a name is compared (a pattern typed composed takes a
         // folder a Mac named decomposed).
-        let segments: Vec<String> = core.split('/').map(super::names::nfc).collect();
+        let mut segments: Vec<String> = core.split('/').map(super::names::nfc).collect();
         let path = anchored || segments.len() > 1;
         let lowercase = !negated && (reason == BOOKKEEPING || reason == STATE || reason == INSTALL);
+        if lowercase {
+            segments = segments.iter().map(|s| s.to_lowercase()).collect();
+        }
         Some(Rule {
             pattern: p.to_string(),
             reason: reason.to_string(),
@@ -203,84 +208,75 @@ impl Rule {
         // and NTFS, and a synced file there is run with no signature chain
         // (X-DELTA-AZDRIVE-FILES-32; AZ-Y5).
         if self.lowercase {
-            return self.matches_lowercase(parts);
-        }
-        if self.path {
-            let pattern: Vec<&str> = self.segments.iter().map(String::as_str).collect();
-            match_path(&pattern, parts)
+            if self.path {
+                let parts: Vec<Cow<'_, str>> = parts.iter().map(|name| in_lowercase(name)).collect();
+                match_path(&self.segments, &parts)
+            } else {
+                parts.last().is_some_and(|name| match_name(&self.segments[0], &in_lowercase(name)))
+            }
+        } else if self.path {
+            match_path(&self.segments, parts)
         } else {
-            parts
-                .last()
-                .is_some_and(|name| match_name(&self.segments[0], name))
+            parts.last().is_some_and(|name| match_name(&self.segments[0], name))
         }
     }
+}
 
-    /// [`Rule::matches`] with both sides lowercased.
-    fn matches_lowercase(&self, parts: &[&str]) -> bool {
-        let pattern: Vec<String> = self.segments.iter().map(|s| s.to_lowercase()).collect();
-        if self.path {
-            let pattern: Vec<&str> = pattern.iter().map(String::as_str).collect();
-            let parts: Vec<String> = parts.iter().map(|p| p.to_lowercase()).collect();
-            let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
-            match_path(&pattern, &parts)
-        } else {
-            parts
-                .last()
-                .is_some_and(|name| match_name(&pattern[0], &name.to_lowercase()))
-        }
+/// `name` in lower case, borrowed when it is already.
+fn in_lowercase(name: &str) -> Cow<'_, str> {
+    if name.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
+        Cow::Borrowed(name)
+    } else {
+        Cow::Owned(name.to_lowercase())
     }
 }
 
 /// `key` in NFC, borrowed when it is already (most names are).
-fn in_nfc(key: &str) -> std::borrow::Cow<'_, str> {
+fn in_nfc(key: &str) -> Cow<'_, str> {
     use unicode_normalization::{is_nfc_quick, IsNormalized};
     if is_nfc_quick(key.chars()) == IsNormalized::Yes {
-        std::borrow::Cow::Borrowed(key)
+        Cow::Borrowed(key)
     } else {
-        std::borrow::Cow::Owned(super::names::nfc(key))
+        Cow::Owned(super::names::nfc(key))
     }
 }
 
-/// `*` (any run of characters) and `?` (one character) within one name.
+/// `*` (any run of characters) and `?` (one character) within one name. It is asked for every name with every
+/// rule, so it makes no copy of either.
 #[must_use]
 pub fn match_name(glob: &str, name: &str) -> bool {
-    let g: Vec<char> = glob.chars().collect();
-    let n: Vec<char> = name.chars().collect();
-    let (mut gi, mut ni) = (0usize, 0usize);
-    let mut star: Option<usize> = None;
-    let mut mark = 0usize;
-    while ni < n.len() {
-        if gi < g.len() && (g[gi] == '?' || g[gi] == n[ni]) {
-            gi += 1;
-            ni += 1;
-        } else if gi < g.len() && g[gi] == '*' {
-            star = Some(gi);
-            mark = ni;
-            gi += 1;
-        } else if let Some(s) = star {
-            gi = s + 1;
-            mark += 1;
-            ni = mark;
-        } else {
-            return false;
+    let (mut glob, mut name) = (glob.chars(), name.chars());
+    // Behind the last `*`: the rest of the pattern, and the rest of the name it is tried on.
+    let mut star: Option<(Chars<'_>, Chars<'_>)> = None;
+    loop {
+        match (glob.next(), name.clone().next()) {
+            (None, None) => return true,
+            (Some('*'), _) => star = Some((glob.clone(), name.clone())),
+            (Some(want), Some(is)) if want == '?' || want == is => {
+                name.next();
+            }
+            // The name is at its end, and the pattern wants more.
+            (Some(_), None) => return false,
+            // The star takes one character more.
+            (_, Some(_)) => {
+                let Some((after, from)) = star.as_mut() else { return false };
+                from.next();
+                (glob, name) = (after.clone(), from.clone());
+            }
         }
     }
-    while gi < g.len() && g[gi] == '*' {
-        gi += 1;
-    }
-    gi == g.len()
 }
 
 /// A path pattern against a path, name by name; `**` stands for any number
 /// of names.
-fn match_path(pattern: &[&str], parts: &[&str]) -> bool {
+fn match_path(pattern: &[impl AsRef<str>], parts: &[impl AsRef<str>]) -> bool {
     match pattern.split_first() {
         None => parts.is_empty(),
-        Some((first, rest)) if *first == "**" => {
+        Some((first, rest)) if first.as_ref() == "**" => {
             (0..=parts.len()).any(|i| match_path(rest, &parts[i..]))
         }
         Some((first, rest)) => match parts.split_first() {
-            Some((part, more)) => match_name(first, part) && match_path(rest, more),
+            Some((part, more)) => match_name(first.as_ref(), part.as_ref()) && match_path(rest, more),
             None => false,
         },
     }

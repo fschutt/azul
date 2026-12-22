@@ -385,7 +385,8 @@ struct Pending {
 #[derive(Default)]
 struct SmallBatch {
     files: Vec<Pending>,
-    /// Their bytes together: the batch is sent once it holds [`crate::SMALL_BATCH_BYTES`].
+    /// Their bytes together: the batch is sent once it holds [`crate::SMALL_BATCH_BYTES`], or
+    /// [`crate::SMALL_BATCH_FILES`] files.
     bytes: u64,
 }
 
@@ -669,7 +670,7 @@ pub fn run(
                         report(&progress);
                     }
                 }
-                if batch.bytes >= crate::SMALL_BATCH_BYTES {
+                if batch.bytes >= crate::SMALL_BATCH_BYTES || batch.files.len() >= crate::SMALL_BATCH_FILES {
                     batch.send(target, &mut out, &mut landed, &mut progress, report);
                 }
                 continue;

@@ -747,6 +747,98 @@ fn states_error(e: DocError) -> CloudError {
     ))
 }
 
+/// Puts what `mine` changed since `start` into `fresh`, as [`merge_values`] does with the whole of them. The
+/// files and the sets of keys - as long as the folder has files - are merged entry by entry where they are:
+/// as generic JSON the entries of a big folder took ten times their size, three times over.
+fn merge_states(start: &SyncStates, mine: &SyncStates, fresh: &mut SyncStates) -> serde_json::Result<()> {
+    let mut wrong = None;
+    merge_entries(&start.files, &mine.files, &mut fresh.files, |start, mine, fresh| {
+        let value = |record: &FileRecord| serde_json::to_value(record);
+        let merged = start.map(value).transpose().and_then(|start| {
+            let start = start.unwrap_or(Value::Null);
+            serde_json::from_value(merge_values(&start, &value(mine)?, &value(fresh)?, state_key))
+        });
+        merged.unwrap_or_else(|e| {
+            wrong = Some(e);
+            mine.clone()
+        })
+    });
+    if let Some(e) = wrong {
+        return Err(e);
+    }
+    merge_entries(&start.skipped, &mine.skipped, &mut fresh.skipped, |_, mine, _| mine.clone());
+    merge_keys(&start.pinned, &mine.pinned, &mut fresh.pinned);
+    merge_keys(&start.freed, &mine.freed, &mut fresh.freed);
+    merge_keys(&start.keep_both, &mine.keep_both, &mut fresh.keep_both);
+    // The rest is small: everything but those five.
+    let rest = |states: &SyncStates| {
+        serde_json::to_value(SyncStates {
+            files: BTreeMap::new(),
+            skipped: BTreeMap::new(),
+            pinned: BTreeSet::new(),
+            freed: BTreeSet::new(),
+            keep_both: BTreeSet::new(),
+            last_pass: states.last_pass,
+            last_error: states.last_error.clone(),
+            last_problem: states.last_problem.clone(),
+            read_only: states.read_only,
+            burst: states.burst.clone(),
+            mass_delete: states.mass_delete.clone(),
+            newer_format: states.newer_format.clone(),
+            consents: states.consents.clone(),
+            standing: states.standing.clone(),
+        })
+    };
+    let merged = merge_values(&rest(start)?, &rest(mine)?, &rest(fresh)?, state_key);
+    let merged: SyncStates = serde_json::from_value(merged)?;
+    *fresh = SyncStates {
+        files: std::mem::take(&mut fresh.files),
+        skipped: std::mem::take(&mut fresh.skipped),
+        pinned: std::mem::take(&mut fresh.pinned),
+        freed: std::mem::take(&mut fresh.freed),
+        keep_both: std::mem::take(&mut fresh.keep_both),
+        ..merged
+    };
+    Ok(())
+}
+
+/// The rule of [`merge_values`] for a map: an entry `mine` did not change since `start` is as in `fresh`; one
+/// it changed, added or removed is as in `mine` - when `fresh` changed it as well, `both` says what it is,
+/// and one that either side removed is as `mine` has it.
+fn merge_entries<V: Clone + PartialEq>(
+    start: &BTreeMap<String, V>,
+    mine: &BTreeMap<String, V>,
+    fresh: &mut BTreeMap<String, V>,
+    mut both: impl FnMut(Option<&V>, &V, &V) -> V,
+) {
+    for (key, value) in mine {
+        let was = start.get(key);
+        if was == Some(value) {
+            continue;
+        }
+        match fresh.get_mut(key) {
+            Some(theirs) if Some(&*theirs) == was => theirs.clone_from(value),
+            Some(theirs) if theirs != value => *theirs = both(was, value, theirs),
+            Some(_) => {}
+            None => {
+                fresh.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    for key in start.keys().filter(|key| !mine.contains_key(*key)) {
+        fresh.remove(key);
+    }
+}
+
+/// The rule of [`merge_values`] for a set: what `mine` added since `start` is in `fresh`, what it took out is
+/// not.
+fn merge_keys(start: &BTreeSet<String>, mine: &BTreeSet<String>, fresh: &mut BTreeSet<String>) {
+    fresh.extend(mine.difference(start).cloned());
+    for key in start.difference(mine) {
+        fresh.remove(key);
+    }
+}
+
 /// How the entries of the states' lists are told apart when a pass's results meet what the user
 /// answered meanwhile: a set of keys by the key, the consents by their kind and the keys' hash.
 fn state_key(path: &str, item: &Value) -> Option<String> {
@@ -1313,20 +1405,15 @@ impl SyncSession {
 
     /// Puts a pass's results into the states (X-AR5a-22): `mine` is the pass's copy, `start` what it
     /// read when it began. The file may have changed since - a pin, a "keep both", an answer to a
-    /// question, a file opened - and keeps what the pass did not change ([`merge_values`]: what
+    /// question, a file opened - and keeps what the pass did not change ([`merge_states`]: what
     /// the pass changed is its, what only the file changed is the file's, a list keeps what either
     /// added). The states as they are now.
     fn keep_results(&self, start: &SyncStates, mine: &SyncStates) -> CloudResult<SyncStates> {
-        let encode = |e: serde_json::Error| {
-            CloudError::failed(format!("the sync states cannot be put into JSON: {e}"))
-        };
         let given = start.consents.clone();
-        let start = serde_json::to_value(start).map_err(encode)?;
-        let mine = serde_json::to_value(mine).map_err(encode)?;
         let (merged, outcome) = self.change(|fresh| -> CloudResult<()> {
-            let theirs = serde_json::to_value(&*fresh).map_err(encode)?;
-            let merged = merge_values(&start, &mine, &theirs, state_key);
-            *fresh = serde_json::from_value(merged).map_err(encode)?;
+            merge_states(start, mine, fresh).map_err(|e| {
+                CloudError::failed(format!("the sync states cannot be put into JSON: {e}"))
+            })?;
             // A question the user answered while the pass ran, and the pass asked again, is
             // answered: the answer (a consent the pass was not given) covers it.
             let answered = |fresh: &SyncStates, kind: ConsentKind, shown: &[&str]| {
@@ -1368,7 +1455,7 @@ impl SyncSession {
         opts.own_devices.clone_from(&self.own_devices);
         let index_path = self.index_path();
         let policy = self.setup.auto_download;
-        let pins = states.clone();
+        let pins = SyncStates { pinned: states.pinned.clone(), ..SyncStates::default() };
         let fetch = |key: &str, size: u64| pins.is_pinned(key) || policy.wants(size);
         let keep_both = states.keep_both.clone();
         let target = self.target();
@@ -2489,16 +2576,21 @@ fn record(states: &mut SyncStates, report: &SyncReport, moved: &BTreeSet<String>
     let now = crate::now();
     let cloud_only: BTreeSet<&str> = report.cloud_only.iter().map(String::as_str).collect();
     let held: BTreeSet<&str> = report.held_back.iter().map(String::as_str).collect();
+    // (The old entries go as the new ones are made: a big folder's are never there twice.)
+    let mut known = std::mem::take(&mut states.files);
     let mut files: BTreeMap<String, FileRecord> = match &report.remote {
         Some(remote) => remote
             .files
             .iter()
             .map(|(key, file)| {
-                let old = states.files.get(key);
-                let last_used = if moved.contains(key) {
+                let (key, old) = match known.remove_entry(key) {
+                    Some((key, old)) => (key, Some(old)),
+                    None => (key.clone(), None),
+                };
+                let last_used = if moved.contains(&key) {
                     now
                 } else {
-                    old.map_or(file.mtime, |r| r.last_used)
+                    old.as_ref().map_or(file.mtime, |r| r.last_used)
                 };
                 // A file new on the drive whose download waited is not here yet.
                 let waits = held.contains(key.as_str());
@@ -2511,11 +2603,11 @@ fn record(states: &mut SyncStates, report: &SyncReport, moved: &BTreeSet<String>
                     held: waits,
                     ..FileRecord::default()
                 };
-                (key.clone(), record)
+                (key, record)
             })
             .collect(),
         // A stopped run: the files are as they were.
-        None => states.files.clone(),
+        None => known,
     };
     for held in &report.held {
         files.entry(held.key.clone()).or_default().conflict = Some(held.clone());
