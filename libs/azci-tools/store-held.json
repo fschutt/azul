@@ -1544,6 +1544,27 @@
    "target": "wasm32-wasix"
   },
   {
+   "build": {
+    "commit": "421d70cb6528a53b071af11374f55525d8caae14",
+    "file_sha256": "c8727aa8af370dccbb296f068a82e77f4e48528a2eba8f464bdb03ec5861b75c",
+    "host": "azbuild-vps3",
+    "ingest_sha256": "555c305041641c956f3888450ac9a51a6ad23a8d640093b1fe3368a7c79cd355",
+    "job": "FORK-p02"
+   },
+   "digest": "sha384:fc098b6168c99a7ace2b93089f4db195ac746faa6a9f09dd3aeabac62d82f95923b8795af75ae3dcc900f4a723bdad10",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "azci-bash",
+    "1.0.26",
+    "wasm32-wasix-e83"
+   ],
+   "label": "azci-bash 1.0.26",
+   "size": 1966791,
+   "stored": 598844,
+   "target": "wasm32-wasix-e83"
+  },
+  {
    "digest": "sha384:eceadfb5d5004b611f7c360fbd8e1b7f131880a52f89d6be295c1159c7336ceecaf7699fa19df212704264dd7af5d23e",
    "encoding": "identity",
    "key": [
@@ -1597,6 +1618,27 @@
    "label": "bzip2 1.0.9",
    "size": 482382,
    "stored": 59841,
+   "target": "wasm32-wasix"
+  },
+  {
+   "build": {
+    "commit": "421d70cb6528a53b071af11374f55525d8caae14",
+    "file_sha256": "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12",
+    "host": "azbuild-vps3",
+    "ingest_sha256": "555c305041641c956f3888450ac9a51a6ad23a8d640093b1fe3368a7c79cd355",
+    "job": "FORK-p02"
+   },
+   "digest": "sha384:6d4ddd51cc8b9fd136651ad0bac4f9014d6d1b635489cb2ae0051005d84b8337cae30065b20d2b8a4b5283625d1d0a8f",
+   "encoding": "identity",
+   "key": [
+    "tools",
+    "ca-bundle",
+    "2026-12-03",
+    "wasm32-wasix"
+   ],
+   "label": "ca-bundle 2026-12-03",
+   "size": 189475,
+   "stored": 189475,
    "target": "wasm32-wasix"
   },
   {
@@ -2329,6 +2371,27 @@
   },
   {
    "build": {
+    "commit": "421d70cb6528a53b071af11374f55525d8caae14",
+    "file_sha256": "b2bf6b79dceb465e51675f8fe9c95f8a13ab1c731519e434711f95e31af40280",
+    "host": "azbuild-vps3",
+    "ingest_sha256": "555c305041641c956f3888450ac9a51a6ad23a8d640093b1fe3368a7c79cd355",
+    "job": "FORK-p02"
+   },
+   "digest": "sha384:fb81bf266e87a121312f7034770dcb4682f52e31babf514de67c9972433071eaba4aeb509f99c2cc8a729cac1c3dcf91",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-coreutils",
+    "9.12-r3",
+    "wasm32-wasix-e83"
+   ],
+   "label": "wasix-coreutils 9.12-r3",
+   "size": 59517908,
+   "stored": 1865910,
+   "target": "wasm32-wasix-e83"
+  },
+  {
+   "build": {
     "commit": "21795b8bd1735e408b38aea21df20b66c03385b1",
     "file_sha256": "942885fab33cc64d9ed8c9b453e21a489231c31a2188545f5ad56fc91cca94cd",
     "host": "vps2",
@@ -2368,6 +2431,27 @@
    "size": 780061,
    "stored": 113148,
    "target": "wasm32-wasix"
+  },
+  {
+   "build": {
+    "commit": "421d70cb6528a53b071af11374f55525d8caae14",
+    "file_sha256": "f58d69ba3e1c52a96c7df27a75fce852b2a996b9c683ef7344e7aa04eeea765e",
+    "host": "azbuild-vps3",
+    "ingest_sha256": "555c305041641c956f3888450ac9a51a6ad23a8d640093b1fe3368a7c79cd355",
+    "job": "FORK-p02"
+   },
+   "digest": "sha384:ba635390eea512444a082ddd4ff32304fedd87c536276830fb4ccb49c2ba957a9e07ef94b6d2a230973743e48209ae9a",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasix-dash",
+    "0.5.13.6-r3",
+    "wasm32-wasix-e83"
+   ],
+   "label": "wasix-dash 0.5.13.6-r3",
+   "size": 800433,
+   "stored": 116014,
+   "target": "wasm32-wasix-e83"
   },
   {
    "build": {
@@ -2825,6 +2909,69 @@
    "target": "x86_64-unknown-linux-gnu"
   },
   {
+   "build": {
+    "commit": "421d70cb6528a53b071af11374f55525d8caae14",
+    "file_sha256": "8513584995e7d97e6b9d4a9b75f258f86a82920fbfbf2c9e656632f8974ba083",
+    "host": "azbuild-vps3",
+    "ingest_sha256": "fc76ae87898105d9109e0ce775885f5870092614e78934894a07d30a5aacc72d",
+    "job": "FORK-p01"
+   },
+   "digest": "sha384:35869ff9ab72bf0bc224655e7a1a3ae96f5e80a5c4d3e2b63ddc1ee08d17c631bf36d368abad6045a40c851a2690b0f7",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasmer",
+    "7.6.0-p83",
+    "aarch64-apple-darwin"
+   ],
+   "label": "wasmer 7.6.0-p83",
+   "size": 70667648,
+   "stored": 15208654,
+   "target": "aarch64-apple-darwin"
+  },
+  {
+   "build": {
+    "commit": "421d70cb6528a53b071af11374f55525d8caae14",
+    "file_sha256": "c2ca94c2bccf27d2ccade6223ba4e12bde8673822fae9c76b7c1d772c3c2502b",
+    "host": "azbuild-vps3",
+    "ingest_sha256": "fc76ae87898105d9109e0ce775885f5870092614e78934894a07d30a5aacc72d",
+    "job": "FORK-p01"
+   },
+   "digest": "sha384:c74ed7dcc731b7ed9fd361de23b423432dcedc02edfd695c9287d566c3e3fa3b9838a65f0cd1b2cd603864433e93a2ab",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasmer",
+    "7.6.0-p83",
+    "aarch64-unknown-linux-gnu"
+   ],
+   "label": "wasmer 7.6.0-p83",
+   "size": 52418920,
+   "stored": 13947807,
+   "target": "aarch64-unknown-linux-gnu"
+  },
+  {
+   "build": {
+    "commit": "421d70cb6528a53b071af11374f55525d8caae14",
+    "file_sha256": "e7e758f5e63502fd762f0cb843682da69f1f8b3ff9781c9269ccd0e55b3e38b5",
+    "host": "azbuild-vps3",
+    "ingest_sha256": "fc76ae87898105d9109e0ce775885f5870092614e78934894a07d30a5aacc72d",
+    "job": "FORK-p01"
+   },
+   "digest": "sha384:918e8176af389e83634d25305c6e4f868d7b22f8987b67c585760b05fc1b97f6b74274b31b4e437d553381b734eaf6ee",
+   "encoding": "zstd",
+   "key": [
+    "tools",
+    "wasmer",
+    "7.6.0-p83",
+    "x86_64-unknown-linux-gnu"
+   ],
+   "label": "wasmer 7.6.0-p83",
+   "size": 134721400,
+   "stored": 31005681,
+   "target": "x86_64-unknown-linux-gnu"
+  },
+  {
    "digest": "sha384:420496b814e3d3585315052c75845f0fe16d003634f1b12e66c343679f5429214d02a499ae7b737a4d58e52a2152e4ef",
    "encoding": "zstd",
    "key": [
@@ -2909,7 +3056,12 @@
    "target": "wasm32-wasix"
   }
  ],
- "plain_bytes": 3369153747,
- "stored_bytes": 957248696,
+<<<<<<< ours
+ "plain_bytes": 3626961715,
+ "stored_bytes": 1017410838,
+=======
+ "plain_bytes": 3689436322,
+ "stored_bytes": 1020181081,
+>>>>>>> theirs
  "upload_run": "local:RSTOOLS3"
 }
