@@ -99,8 +99,9 @@ def codesign_app(codesign, app, libs, meta, identity=None):
     run("--verify", "--strict", str(app))
 
 
-def macos_app(meta, program, out, libs=(), version="", build="1", deployment_target="", icons=None, sign=True, identity=None):
-    """<out>/<Name>.app with the program, the libraries `libs` [(file, name)] next to it, Info.plist, the icon and the names of every language.
+def macos_app(meta, program, out, libs=(), version="", build="1", deployment_target="", icons=None, sign=True, identity=None, resources=()):
+    """<out>/<Name>.app with the program, the libraries `libs` [(file, name)] next to it, the files `resources` [(file, path)] in Resources, Info.plist, the icon
+    and the names of every language.
     `identity`: the certificate that signs it; ad hoc without one."""
     icon = app_icons.icon_files(meta, "macos", icons or made_icons())      # first: without an icon there is no app
     codesign = shutil.which("codesign") if sign else None
@@ -112,6 +113,11 @@ def macos_app(meta, program, out, libs=(), version="", build="1", deployment_tar
     contents = app / "Contents"
     (contents / "MacOS").mkdir(parents=True)
     macos_files(meta, contents, icon, version, build, deployment_target)
+    for source, name in resources:
+        to = contents / "Resources" / name
+        to.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, to)
+        to.chmod(0o644)
     copied = []
     for source, name in libs:
         copied.append(contents / "MacOS" / name)

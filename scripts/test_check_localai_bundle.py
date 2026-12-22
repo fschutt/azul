@@ -37,7 +37,7 @@ _ICONS_VAR = mock.patch.dict(os.environ, {"AZ_APP_ICONS": _ICONS.name})
 
 
 def setUpModule():
-    icon_fixture.write(_ICONS.name, ("AzMail", "AzMeet", "AzWidgets"))      # made up: the preflight host draws no SVG
+    icon_fixture.write(_ICONS.name, ("AzMail", "AzNotes", "AzWidgets"))      # made up: the preflight host draws no SVG
     _ICONS_VAR.start()
 
 
@@ -493,7 +493,7 @@ class PublishTest(unittest.TestCase):
         return folder
 
     def test_the_archives_of_the_apps_that_offer_it_hold_the_library_and_the_others_do_not(self):
-        names = ["AzMail-linux", "AzMail-macos", "AzMail-macos-intel", "AzMail-windows.exe", "AzMeet-linux", "AzWidgets-linux", "AzWidgets-macos"]
+        names = ["AzMail-linux", "AzMail-macos", "AzMail-macos-intel", "AzMail-windows.exe", "AzNotes-linux", "AzWidgets-linux", "AzWidgets-macos"]
         with tempfile.TemporaryDirectory() as d:
             root = pathlib.Path(d)
             run = self.run_dir(root, names)
