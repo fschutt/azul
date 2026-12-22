@@ -113,6 +113,9 @@ fn a_get_gets_the_headers_the_proxy_knows_and_loses_the_ones_the_visitor_must_no
             ("Via", "1.1 evil"),
             ("Proxy-Authorization", "x"),
             ("X-Azrun-Site", "other.test"),
+            // PHP reads each of them as HTTP_X_AZPROXY_...
+            ("X-Azproxy.Everybody", "1"),
+            ("X_Azproxy-Ahead", "0123456789abcdef0123"),
             ("Cookie", "azp-bucket=7; wordpress_logged_in=abc; azp-preview=1; _ga=x"),
             ("Accept-Encoding", "br, gzip;q=0.8"),
             ("Accept", "text/html"),
@@ -125,7 +128,7 @@ fn a_get_gets_the_headers_the_proxy_knows_and_loses_the_ones_the_visitor_must_no
     for wanted in ["Host: blog.test", "X-Forwarded-For: 203.0.113.9", "X-Forwarded-Proto: https", "X-Forwarded-Host: blog.test", "Cookie: wordpress_logged_in=abc; _ga=x", "Accept-Encoding: gzip", "Accept: text/html", "If-None-Match: \"abc\""] {
         assert!(text.lines().any(|line| line == wanted), "{wanted}: {text}");
     }
-    for unwanted in ["6.6.6.6", "Forwarded: ", "X-Real-IP", "Range", "If-Range", "If-Match", "evil", "Proxy-Authorization", "other.test", "azp-bucket", "azp-preview", "X-Azrun"] {
+    for unwanted in ["6.6.6.6", "Forwarded: ", "X-Real-IP", "Range", "If-Range", "If-Match", "evil", "Proxy-Authorization", "other.test", "azp-bucket", "azp-preview", "X-Azrun", "Everybody", "Ahead"] {
         assert!(!text.contains(unwanted), "{unwanted} is removed: {text}");
     }
     assert!(text.lines().filter(|line| line.starts_with("X-Request-Id: ")).all(|line| line.len() == 14 + 32), "{text}");
