@@ -10,7 +10,10 @@ fn a_record_is_never_written_with_the_time_of_the_one_before() {
 
 #[test]
 fn a_window_that_starts_without_a_key_is_locked_and_the_keyring_is_not_asked() {
-    let app = ChatApp::new(RefAny::new(()), &AppArgs::default());
+    let mut app = ChatApp::new(RefAny::new(()), &AppArgs::default());
+    app.kept = false;
+    assert!(app.waits_for_key() && !app.locked(), "a first start has nothing to unlock");
+    app.kept = true;
     assert!(app.locked(), "the start shows the Unlock view: the device's key is not read");
     assert!(!app.gate.is_open(), "nothing opened the gate in front of the keyring");
     assert!(app.gate.admit("get").is_err(), "a read of the keyring would be refused");

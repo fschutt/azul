@@ -305,6 +305,10 @@ pub struct ChatApp {
     pub(crate) sound_on: bool,
     pub(crate) voice: crate::voice_run::VoiceDesk,
     pub(crate) keyring_step: Option<crate::identity::KeyringStep>,
+    /// Conversations of an earlier run are kept on this device: they wait for the person's Unlock.
+    pub(crate) kept: bool,
+    /// What the person asked for before the device's key was here: it is done once it is.
+    pub(crate) then: Option<Action>,
     /// The gate in front of the keyring: closed at the start, opened by the person's Unlock. Until then the keyring is not asked.
     pub(crate) gate: azul_storage::keyring::KeyringGate,
     /// The rows of the message list that are built.
@@ -404,6 +408,7 @@ impl ChatApp {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
             .or_else(|| Some(drive_setting).filter(|d| !d.trim().is_empty()).map(PathBuf::from));
+        let kept = data_root.join("chat").is_dir();
         ChatApp {
             kit: kit_ref,
             data_root,
@@ -470,6 +475,8 @@ impl ChatApp {
             sound_on,
             voice: crate::voice_run::VoiceDesk::default(),
             keyring_step: None,
+            kept,
+            then: None,
             gate: azul_storage::keyring::KeyringGate::closed(),
             win: ListWindow::at_end(),
             at_end: true,
@@ -480,10 +487,16 @@ impl ChatApp {
         }
     }
 
-    /// The device's key waits for the person's Unlock: the keyring is not asked at the start, so the store is closed until then.
-    /// A window that holds conversations already (the scenes' sample) has nothing to unlock.
+    /// The device's key was not read yet: the keyring is not asked at the start, so the store is closed until the person does
+    /// something that needs it. A window that holds conversations already (the scenes' sample) has nothing to wait for.
+    pub(crate) fn waits_for_key(&self) -> bool {
+        self.identity.is_none() && !self.sample && self.index.spaces.is_empty()
+    }
+
+    /// The window shows Unlock and nothing else: there are conversations on this device, and their key was not read yet. On a first
+    /// start there is nothing to unlock: the key is made with the first conversation (`then`).
     pub(crate) fn locked(&self) -> bool {
-        self.identity.is_none() && self.keyring_step.is_none() && !self.sample && self.index.spaces.is_empty()
+        self.kept && self.keyring_step.is_none() && self.waits_for_key()
     }
 
     pub(crate) fn now_ms(&self) -> u64 {
@@ -902,6 +915,7 @@ pub(crate) fn empty_sample(s: &mut ChatApp) {
     s.present.clear();
     s.in_voice.clear();
     s.name.clear();
+    s.identity = Identity::generate().ok();
     s.own_face = None;
     s.pictures.forget_face(&s.me);
     (s.team, s.current, s.scroll) = (None, None, None);

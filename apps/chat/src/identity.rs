@@ -159,6 +159,7 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
     let OptionKeyringResult::Some(result) = info.get_keyring_result() else {
         return Update::DoNothing;
     };
+    let app = data.clone();
     let Some(mut guard) = data.downcast_mut::<ChatApp>() else {
         return Update::DoNothing;
     };
@@ -199,7 +200,8 @@ pub(crate) extern "C" fn on_keyring_result(mut data: RefAny, mut info: CallbackI
         (Some(KeyringStep::HistoryStore), _) => s.notice = t("azchat-keyring-not-kept"),
         (None, _) => {}
     }
-    let scrolls = s.scroll.is_some();
+    crate::actions::go_on(s, &mut info, &app);
+    let scrolls = s.scroll.is_some() || s.focus.is_some();
     drop(guard);
     if scrolls {
         crate::ui::scroll_later(&mut info, &data);

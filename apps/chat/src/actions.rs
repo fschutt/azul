@@ -286,10 +286,30 @@ fn put_away(s: &mut ChatApp) {
     s.close_drawer();
 }
 
+/// The device's key is here (or none can be had): what the person asked for before it was is done now.
+pub(crate) fn go_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny) {
+    if s.identity.is_none() {
+        return;
+    }
+    let Some(action) = s.then.take() else { return };
+    // what was said about the key stays
+    let said = s.notice.clone();
+    run_on(s, info, app, action);
+    if s.notice.is_empty() {
+        s.notice = said;
+    }
+}
+
 /// `action` on the state; the window is built again afterwards.
 #[allow(clippy::too_many_lines)] // one match: a command, its effect
 pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, action: Action) {
     s.notice.clear();
+    if s.waits_for_key() && matches!(action, Action::New(_) | Action::JoinByLink | Action::OpenStorage) {
+        s.then = Some(action);
+        crate::identity::unlock(s, info);
+        go_on(s, info, app);
+        return;
+    }
     match action {
         Action::Unlock => crate::identity::unlock(s, info),
         Action::Team(team) => show_team(s, team),
