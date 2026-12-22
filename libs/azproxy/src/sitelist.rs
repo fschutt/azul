@@ -492,10 +492,15 @@ impl SiteInfo {
         })
     }
 
+    /// The share that says more than the live version: one of 100 percent for the version that is live says the same as none.
+    fn share(&self) -> Option<&RolloutInfo> {
+        self.rollout.as_ref().filter(|rollout| rollout.percent < 100 || self.live.as_ref().is_none_or(|live| live.root != rollout.new_root))
+    }
+
     /// The state a visitor depends on, as one text: two proxies that serve the same have the same text.
     fn state(&self) -> String {
         let roots = |versions: &[VersionRef]| versions.iter().map(|one| one.root.as_str()).collect::<Vec<_>>().join(",");
-        let rollout = self.rollout.as_ref().map_or_else(String::new, |rollout| format!("{}:{}:{}", rollout.percent, rollout.new_root, rollout.old_root.as_deref().unwrap_or("-")));
+        let rollout = self.share().map_or_else(String::new, |rollout| format!("{}:{}:{}", rollout.percent, rollout.new_root, rollout.old_root.as_deref().unwrap_or("-")));
         format!("{}|{}|{}|{}|{}|{}", self.mode, self.live.as_ref().map_or("-", |live| live.root.as_str()), roots(&self.staged), rollout, self.previews.open, u8::from(self.pinned))
     }
 
@@ -513,7 +518,7 @@ impl SiteInfo {
         if self.staged != other.staged {
             return Some(format!("staged {} where the others have {}", numbers(self), numbers(other)));
         }
-        if self.rollout != other.rollout {
+        if self.share() != other.share() {
             return Some(format!("{} where the others have {}", self.rollout_text(), other.rollout_text()));
         }
         if self.previews.open != other.previews.open {

@@ -174,6 +174,14 @@ fn a_rollout_on_one_server_only_is_a_difference_and_the_words_name_the_versions(
     rolling.rollout = Some(RolloutInfo { percent: 5, new_version: Some(8), new_root: "08".repeat(32), old_version: Some(7), old_root: Some("07".repeat(32)) });
     let listing = Listing { proxies: vec![proxy("one", vec![rolling.clone()]), proxy("two", vec![rolling]), proxy("three", vec![info("a.test", Some(7))])] };
     assert_eq!(listing.agreement("a.test"), "the servers do not agree: three no rollout where the others have a rollout of 5% to v8 (the rest v7)");
+    // Everybody gets the live version on both: one was told so, and the other got the site later.
+    let mut done = info("a.test", Some(7));
+    done.rollout = Some(RolloutInfo { percent: 100, new_version: Some(7), new_root: format!("{:064x}", 7), old_version: None, old_root: None });
+    let listing = Listing { proxies: vec![proxy("one", vec![done.clone()]), proxy("two", vec![info("a.test", Some(7))])] };
+    assert_eq!(listing.agreement("a.test"), "all 2 servers agree");
+    done.rollout.as_mut().unwrap().new_root = format!("{:064x}", 8);
+    let listing = Listing { proxies: vec![proxy("one", vec![done]), proxy("two", vec![info("a.test", Some(7))])] };
+    assert!(listing.agreement("a.test").starts_with("the servers do not agree: "), "v8 is about to go live on one of them");
 }
 
 fn rolling(percent: u8) -> SiteInfo {
