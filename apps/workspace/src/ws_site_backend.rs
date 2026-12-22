@@ -178,11 +178,13 @@ pub(crate) struct SampleSite {
     now: u64,
     failing: bool,
     keys: Mutex<ws_site_keys::Seen>,
+    /// How many keys took the place of another one: each has an id of its own.
+    made: std::sync::atomic::AtomicU64,
 }
 
 impl SampleSite {
     pub(crate) fn new(now: u64, failing: bool) -> SampleSite {
-        SampleSite { now, failing, keys: Mutex::new(ws_site_keys::sample(now)) }
+        SampleSite { now, failing, keys: Mutex::new(ws_site_keys::sample(now)), made: std::sync::atomic::AtomicU64::new(0) }
     }
 }
 
@@ -224,7 +226,7 @@ impl SiteBackend for SampleSite {
 
     fn deploy_key_rotate(&self, _network: &str, host: &str, id: &str, by: &str) -> Result<Made, Words> {
         let mut seen = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
-        let new = format!("{:064x}", seen.keys.len() + 100);
+        let new = format!("{:064x}", self.made.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 100);
         let key = seen.keys.iter_mut().find(|key| key.id == id).ok_or_else(|| failed("no such key"))?;
         (key.id, key.by) = (new.clone(), by.to_string());
         Ok(Made { id: new, name: key.name.clone(), key: format!("azlin-deploy-1:{host}:3:{}", "6f".repeat(32)).into(), missed: Vec::new() })

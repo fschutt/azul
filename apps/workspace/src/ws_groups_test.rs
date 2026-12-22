@@ -515,6 +515,10 @@ fn removing_a_person_takes_them_out_of_every_group_and_the_workspace() {
     let sales = group(&ws, "Sales");
     go(&mut ws, PeopleAct::OpenPerson(dora.clone()));
     go(&mut ws, PeopleAct::Sheet(GroupSheet::Offboard { address: dora.clone() }));
+    // the places are still being asked what is theirs: the removal waits, whoever presses
+    go(&mut ws, PeopleAct::Offboard(dora.clone()));
+    assert_eq!(notice_key(&ws), Some("azworkspace-access-wait"));
+    ws.access_ui.looking = 0;
     // somebody has to take over: the group Sales has no other owner
     go(&mut ws, PeopleAct::Offboard(dora.clone()));
     assert_eq!(notice_key(&ws), Some("azworkspace-access-successor-needed"));

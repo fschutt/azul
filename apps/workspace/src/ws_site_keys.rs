@@ -576,10 +576,10 @@ pub(crate) fn sample(now: u64) -> Seen {
         keys: vec![
             key("3c", "GitHub previews", May::Preview, now + 74 * day, Some((2 * 3_600, 44, "1f2e3d4c5b6a", "203.0.113.24"))),
             key("a7", "Release job", May::Ask, now + 21 * day, Some((26 * 3_600, 43, "9b0c77aa91d4", "203.0.113.24"))),
-            key("51", "Old laptop", May::Live, now - 3 * day, None),
+            key("51", "Old laptop", May::Live, now.saturating_sub(3 * day), None),
         ],
         waiting: vec![
-            Waiting { version: 43, build: "9b".repeat(32), commit: "9b0c77aa91d4".to_string(), key: "Release job".to_string(), at: now - 26 * 3_600, new: Ok(vec!["outgoing connect-src https://api.example.net".to_string()]), all: Ok(vec!["host shop.example.net".to_string(), "outgoing connect-src https://api.example.net".to_string()]), asks: "5d".repeat(32) },
+            Waiting { version: 43, build: "9b".repeat(32), commit: "9b0c77aa91d4".to_string(), key: "Release job".to_string(), at: now.saturating_sub(26 * 3_600), new: Ok(vec!["outgoing connect-src https://api.example.net".to_string()]), all: Ok(vec!["host shop.example.net".to_string(), "outgoing connect-src https://api.example.net".to_string()]), asks: "5d".repeat(32) },
         ],
         missed: Vec::new(),
     }
