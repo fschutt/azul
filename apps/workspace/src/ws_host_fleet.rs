@@ -96,6 +96,10 @@ pub(crate) fn machine_done(ws: &mut Ws, worked: bool, out: &mut Vec<Effect>) {
 
 /// What the timer does by itself.
 pub(crate) fn due(ws: &Ws, now: u64) -> Option<FleetAct> {
+    // the timer opens no keyring: without the keys of the servers every look would only say that they do not answer
+    if ws.servers_wait_for_keys() {
+        return None;
+    }
     let mut pre = Pre::of(ws);
     pre.now = now;
     let f = facts!(ws, pre, ws.view() == View::Fleet);

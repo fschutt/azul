@@ -170,6 +170,12 @@ impl AzproxyConnect {
             None => last,
         };
         let why: String = if last.is_empty() { format!("exit {status}") } else { last.chars().take(MAX_WHY_CHARS).collect() };
+        // the reason of a certificate is a line of the output: a server that repeats the token brings it nowhere
+        if let (Some(token), Ok(text)) = (token, std::str::from_utf8(&out)) {
+            if text.contains(token.expose()) {
+                out = Zeroizing::new(redact(text, &[token.expose()]).into_bytes());
+            }
+        }
         Ran { status, out, why }
     }
 

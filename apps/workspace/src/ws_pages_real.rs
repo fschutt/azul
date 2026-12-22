@@ -187,6 +187,10 @@ impl PagesBackend for AzproxyPages {
 
     fn push_file(&self, plan: &PushPlan, on: &(dyn Fn(&str, PushStep) + Sync)) -> Result<Delivery, PagesError> {
         let home = self.azproxy.home().ok_or_else(|| PagesError::Failed("azproxy has no home folder".to_string()))?;
+        let file = self.read_file(&plan.path)?;
+        if (file.version, &file.publisher) != (plan.version, &plan.publisher) {
+            return Err(PagesError::Refused(Words::new("azworkspace-file-other")));
+        }
         let proxies: Vec<(String, String)> = plan.proxies.iter().filter_map(|name| Some((home.record(name).ok()?.login.split_once('@')?.1.to_string(), name.clone()))).collect();
         // the calls to the servers say where the file is: the copy, then the script that checks it and makes it live
         let (say, heard) = std::sync::mpsc::channel::<(String, PushStep)>();
@@ -290,15 +294,14 @@ impl PagesBackend for AzproxyPages {
     }
 
     fn remove_site(&self, site: &SitePlan) -> Result<Delivery, PagesError> {
-        // what renews the certificate goes first, the token of a DNS proof with it: the folder of a removed site is kept on the server
+        // what renews the certificate goes first, the token of a DNS proof with it: the folder of a removed site is kept on the server,
+        // and no command reaches a token in it any more. While one server still has it the page stays, and the person tries again
         let off = ["acme", "off", &site.host, "--network", &site.network].map(str::to_string);
-        let renewal = self.for_network(&site.network, &off, self.keychain()?);
-        let (delivery, _) = self.for_network(&site.network, &site.remove_args(), self.keychain()?)?;
-        // a server that kept the token is told, also when it took the page down; one that did not answer is in the delivery
-        if delivery.complete() {
-            renewal?;
+        let (renewal, _) = self.for_network(&site.network, &off, self.keychain()?)?;
+        if !renewal.complete() {
+            return Ok(renewal);
         }
-        Ok(delivery)
+        self.for_network(&site.network, &site.remove_args(), self.keychain()?).map(|(delivery, _)| delivery)
     }
 
     fn set_pinned(&self, plan: &PinPlan) -> Result<Delivery, PagesError> {

@@ -809,6 +809,7 @@ impl Ws {
         self.buy.session = None;
         self.ssh_ui.agent.drafts = crate::ws_sshagent::SshDrafts::default();
         crate::ws_secrets::closed(self);
+        self.fleet_ui.let_go();
         let gate = self.services.gate.clone();
         gate.close();
         if self.services.is_real() {

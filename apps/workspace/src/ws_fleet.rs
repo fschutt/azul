@@ -94,6 +94,14 @@ pub(crate) struct FleetUi {
 }
 
 impl FleetUi {
+    /// Nobody is signed in any more: what runs reaches its end on its worker, and nothing follows it. The window knows nothing of
+    /// it any more; the server refuses a second update until the first one is over.
+    pub(crate) fn let_go(&mut self) {
+        self.run = None;
+        self.later.clear();
+        self.machines.clear();
+    }
+
     /// Whether an update or a rollback is on its way.
     pub(crate) fn running(&self) -> bool {
         self.run.as_ref().is_some_and(|run| run.running)
@@ -121,10 +129,41 @@ pub(crate) struct Tally {
     pub(crate) kept: usize,
 }
 
-/// Counts the servers of the network `id`.
+/// The id that stands for a network for the servers that are in none: a server that was found by itself, whose network this workspace
+/// has no signed list of. They are updated like a network, one after the other.
+pub(crate) const ALONE: &str = "alone";
+
+/// The proxies of the network `id`, or for [`ALONE`] the ones that are in no network.
+pub(crate) fn proxies_of(model: &Workspace, id: &str) -> Vec<String> {
+    if id != ALONE {
+        return model.network_proxies(id);
+    }
+    let listed: Vec<String> = model.networks_of_kind(NetworkKind::Pages).iter().flat_map(|network| model.network_proxies(&network.id)).collect();
+    all_proxies(model).into_iter().filter(|proxy| !listed.contains(proxy)).collect()
+}
+
+/// The name a sentence calls a group by: the one of the network, or for [`ALONE`] the names of the servers.
+pub(crate) fn group_name(model: &Workspace, id: &str) -> String {
+    if id != ALONE {
+        return model.network(id).map(|network| network.name.clone()).unwrap_or_default();
+    }
+    let name = |proxy: &String| model.server_of_program(proxy, azworkspace_core::installs::Program::Azproxy).map_or_else(|| proxy.clone(), |server| server.name.clone());
+    proxies_of(model, ALONE).iter().map(name).collect::<Vec<_>>().join(", ")
+}
+
+/// Every group that has servers of its own: the networks of pages, then [`ALONE`] when a server is in none.
+pub(crate) fn groups(model: &Workspace) -> Vec<Id> {
+    let mut ids: Vec<Id> = model.networks_of_kind(NetworkKind::Pages).into_iter().map(|network| network.id.clone()).collect();
+    if !proxies_of(model, ALONE).is_empty() {
+        ids.push(ALONE.to_string());
+    }
+    ids
+}
+
+/// Counts the servers of the group `id`.
 pub(crate) fn tally(st: &FleetUi, model: &Workspace, id: &str) -> Tally {
     let mut tally = Tally::default();
-    for proxy in model.network_proxies(id) {
+    for proxy in proxies_of(model, id) {
         tally.all += 1;
         match st.seen.get(&proxy) {
             Some(Ok(seen)) => {
@@ -144,12 +183,11 @@ pub(crate) fn outdated_machines(machines: &[Machine]) -> Vec<String> {
 
 /// The line for the list of things to look at: servers that run an older program.
 pub(crate) fn lines(st: &FleetUi, model: &Workspace) -> Vec<Line> {
-    model
-        .networks_of_kind(NetworkKind::Pages)
+    groups(model)
         .into_iter()
-        .filter_map(|network| {
-            let count = tally(st, model, &network.id).outdated;
-            (count > 0).then(|| Line { id: format!("fleet:{}", network.id), level: Level::Warn, source: network.name.clone(), words: Words::new("azworkspace-fleet-line").arg("count", count), fix: None, place: Place::Fleet })
+        .filter_map(|id| {
+            let count = tally(st, model, &id).outdated;
+            (count > 0).then(|| Line { id: format!("fleet:{id}"), level: Level::Warn, source: group_name(model, &id), words: Words::new("azworkspace-fleet-line").arg("count", count), fix: None, place: Place::Fleet })
         })
         .collect()
 }
@@ -212,7 +250,7 @@ pub(crate) fn run(job: Job, emit: &mut dyn FnMut(Answer)) -> Answer {
         }
         Call::Back { network, proxies } => {
             let done = backend.roll_back(&proxies, &mut |proxy, step| emit(Answer::Step { network: network.clone(), proxy: proxy.to_string(), step: step.clone() }));
-            Answer::Ended { back: true, result: Ok(done), seen: backend.look(&proxies), at: now(), network }
+            Answer::Ended { back: true, result: done, seen: backend.look(&proxies), at: now(), network }
         }
         Call::Adopt { reach } => Answer::Taken { result: backend.adopt(&reach), server: Some(reach.server), at: now() },
         Call::Find { reach } => Answer::Found { result: backend.find(&reach), server: reach.server, at: now() },
@@ -289,7 +327,11 @@ fn allowed(model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) -> bool {
 
 /// Starts the update or the rollback of one network. Answers whether there was something to do.
 fn start(st: &mut FleetUi, model: &Workspace, f: &Facts<'_>, network: &str, back: bool, cmds: &mut Vec<Cmd>) -> bool {
-    let proxies = model.network_proxies(network);
+    let mut proxies = proxies_of(model, network);
+    if back {
+        // a server that keeps nothing was not changed by the last update: there is nothing to take back
+        proxies.retain(|proxy| !matches!(st.seen.get(proxy), Some(Ok(seen)) if seen.kept.is_none()));
+    }
     if proxies.is_empty() {
         return false;
     }
@@ -336,7 +378,7 @@ pub(crate) fn update(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, mac
                     start(st, model, f, &network, false, &mut cmds);
                 }
                 None => {
-                    st.later = model.networks_of_kind(NetworkKind::Pages).into_iter().filter(|network| tally(st, model, &network.id).outdated > 0).map(|network| network.id.clone()).collect();
+                    st.later = groups(model).into_iter().filter(|id| tally(st, model, id).outdated > 0).collect();
                     st.machines = outdated_machines(machines);
                     follow(st, model, f, &mut cmds);
                 }
@@ -436,15 +478,25 @@ fn failed(error: &FleetError, at: u64, cmds: &mut Vec<Cmd>) {
 /// The sentence at the end of an update or a rollback.
 fn end_words(name: &str, back: bool, steps: &[(String, Step)]) -> Words {
     let version_count = steps.len();
+    let first = |wanted: fn(&Step) -> bool| steps.iter().find(|(_, step)| wanted(step)).map(|(server, _)| server);
+    // the worst first: a sentence about all the servers is only said when it is true for each of them
+    if let Some(server) = first(|step| matches!(step, Step::Unknown(_))) {
+        return Words::new("azworkspace-fleet-not-known").arg("server", server);
+    }
+    if let Some(server) = first(|step| matches!(step, Step::Broken(_))) {
+        return Words::new("azworkspace-fleet-broken").arg("server", server);
+    }
     if back {
-        return match steps.iter().find(|(_, step)| !matches!(step, Step::TakenBack | Step::Current)) {
-            Some((server, _)) => Words::new("azworkspace-fleet-back-failed").arg("server", server),
+        return match first(|step| !matches!(step, Step::TakenBack)) {
+            Some(server) => Words::new("azworkspace-fleet-back-failed").arg("server", server),
             None => Words::new("azworkspace-fleet-back-done").arg("network", name),
         };
     }
-    match steps.iter().find(|(_, step)| matches!(step, Step::Broken(_) | Step::RolledBack(_) | Step::Failed)) {
-        Some((server, Step::Broken(_))) => Words::new("azworkspace-fleet-broken").arg("server", server),
-        Some((server, _)) => Words::new("azworkspace-fleet-stopped").arg("server", server),
+    if let Some(server) = first(|step| matches!(step, Step::RolledBack(_) | Step::Failed(_))) {
+        return Words::new("azworkspace-fleet-stopped").arg("server", server);
+    }
+    match first(|step| matches!(step, Step::NoProgram)) {
+        Some(server) => Words::new("azworkspace-fleet-no-program").arg("server", server),
         None => Words::new("azworkspace-fleet-done").arg("network", name).arg("count", version_count),
     }
 }
@@ -507,7 +559,7 @@ pub(crate) fn apply(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, answ
         }
         Answer::Ended { network, back, result, seen, at } => {
             keep_looks(st, model, seen, at);
-            let name = model.network(&network).map(|n| n.name.clone()).unwrap_or_default();
+            let name = group_name(model, &network);
             if let Some(run) = st.run.as_mut().filter(|run| run.network == network) {
                 run.running = false;
             }
@@ -515,6 +567,9 @@ pub(crate) fn apply(st: &mut FleetUi, model: &mut Workspace, f: &Facts<'_>, answ
                 Ok(steps) => {
                     let good = steps.iter().all(|(_, step)| step.good());
                     let words = end_words(&name, back, &steps);
+                    for (server, why) in steps.iter().filter_map(|(server, step)| Some((server, step.log_text()?))) {
+                        cmds.push(Cmd::Log(at, Words::new("azworkspace-log-why").arg("why", format!("{server}: {why}"))));
+                    }
                     if let Some(run) = st.run.as_mut().filter(|run| run.network == network) {
                         run.steps = steps.into_iter().collect();
                     }

@@ -103,3 +103,19 @@ fn a_new_server_with_nothing_on_it_says_so_after_the_look_and_without_a_message(
     assert_eq!((ws.notice.clone(), ws.workspace.networks.list.len(), ws.running), (None, 0, 0));
     assert!(says(&ws, &id).contains("Not installed"));
 }
+
+/// Finding 5 of the review of 22 December: after a sign-out in the middle of "Update all" the buttons did nothing until the app started
+/// again.
+#[test]
+fn a_sign_out_in_the_middle_of_an_update_leaves_the_buttons_working() {
+    let mut ws = window();
+    let effects = press(&mut ws, Act::Fleet(FleetAct::Import("/old/home".to_string())));
+    settle(&mut ws, effects);
+    let effects = press(&mut ws, Act::Fleet(FleetAct::Update(None)));
+    assert!(ws.fleet_ui.running());
+    ws.lock();
+    assert!(!ws.fleet_ui.running());
+    // what ran reaches its end, and nothing follows it
+    settle(&mut ws, effects);
+    assert!(!ws.fleet_ui.running() && ws.fleet_ui.later.is_empty());
+}

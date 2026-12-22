@@ -115,10 +115,14 @@ pub enum Step {
     RolledBack(Words),
     /// It had worked, and got its old programs back because another server failed.
     TakenBack,
-    /// Nothing was changed there.
-    Failed,
+    /// Nothing was changed there. The text says why, for the activity list.
+    Failed(String),
     /// Neither the new programs nor the old ones answer.
     Broken(Words),
+    /// Nobody knows what it runs: a person looks at it. The text says why, for the activity list.
+    Unknown(String),
+    /// The release has no program for it, or it did not say what it runs.
+    NoProgram,
     /// The update ended before its turn.
     Skipped,
 }
@@ -132,10 +136,22 @@ impl Step {
             Step::Watching => Words::new("azworkspace-fleet-step-watching"),
             Step::Updated => Words::new("azworkspace-fleet-step-updated"),
             Step::Current => Words::new("azworkspace-fleet-step-current"),
-            Step::RolledBack(why) | Step::Broken(why) => why.clone(),
+            Step::RolledBack(why) => why.clone(),
+            Step::Broken(_) => Words::new("azworkspace-fleet-step-broken"),
+            Step::Unknown(_) => Words::new("azworkspace-fleet-step-unknown"),
+            Step::NoProgram => Words::new("azworkspace-fleet-step-no-program"),
             Step::TakenBack => Words::new("azworkspace-fleet-step-taken-back"),
-            Step::Failed => Words::new("azworkspace-fleet-step-failed"),
+            Step::Failed(_) => Words::new("azworkspace-fleet-step-failed"),
             Step::Skipped => Words::new("azworkspace-fleet-step-skipped"),
+        }
+    }
+
+    /// What the activity list says of it: the reason that the row has no room for.
+    #[must_use]
+    pub fn log_text(&self) -> Option<&str> {
+        match self {
+            Step::Failed(why) | Step::Unknown(why) => Some(why).map(String::as_str).filter(|why| !why.is_empty()),
+            _ => None,
         }
     }
 
@@ -277,8 +293,12 @@ pub trait FleetBackend: Send + Sync {
     /// The release could not be read: nothing was changed.
     fn update(&self, proxies: &[String], on: &mut dyn FnMut(&str, &Step)) -> Result<Vec<(String, Step)>, FleetError>;
 
-    /// Starts the kept programs of the proxies again, one after the other. A proxy that keeps none is [`Step::Current`].
-    fn roll_back(&self, proxies: &[String], on: &mut dyn FnMut(&str, &Step)) -> Vec<(String, Step)>;
+    /// Starts the kept programs of the proxies again, one after the other. A proxy that keeps none is [`Step::Failed`].
+    ///
+    /// # Errors
+    ///
+    /// A [`FleetError`] before the first server was asked.
+    fn roll_back(&self, proxies: &[String], on: &mut dyn FnMut(&str, &Step)) -> Result<Vec<(String, Step)>, FleetError>;
 
     /// Takes the proxies over that run on a server already. Nothing on the server changes.
     ///

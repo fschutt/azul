@@ -19,7 +19,7 @@ use azworkspace_core::{
     words::Words,
 };
 
-use crate::ws_connect_real::AzproxyConnect;
+use crate::{ws_connect_real::AzproxyConnect, ws_keyssh::KeySsh};
 
 /// The most proxies that are asked in one look (a network has at most 15).
 const LOOK_MOST: usize = 64;
@@ -29,6 +29,8 @@ pub(crate) struct AzproxyFleet {
     home: Option<PathBuf>,
     owner_keyring: Arc<dyn KeyringStore>,
     ssh: Arc<dyn SshTransport>,
+    /// The keyring of the ssh keys that the app keeps, for work that holds them; none in a test, whose `ssh` needs no key.
+    keyring: Option<Arc<dyn KeyringStore>>,
     /// Where the release comes from, and its key; none: the source and the key of this build.
     source: Option<(String, String)>,
     /// How long the first server runs before the others follow.
@@ -49,6 +51,7 @@ fn error_of(failure: &Failure) -> FleetError {
         "owner-key-twice" | "control-key-twice" => words("azworkspace-fleet-other-key"),
         "no-home" => words("azworkspace-fleet-no-home"),
         "name-taken" => words("azworkspace-fleet-name-taken"),
+        "other-address" => words("azworkspace-fleet-other-address"),
         "keyring-denied" | "keyring-closed" | "keyring-unavailable" => words("azworkspace-connect-no-keychain"),
         _ => FleetError::Failed(failure.message.chars().take(300).collect()),
     }
@@ -62,6 +65,11 @@ fn why_words(why: &Why) -> Words {
     }
 }
 
+/// A reason for the activity list: what azproxy says, at a length that a line can have.
+fn short(why: &str) -> String {
+    why.chars().take(300).collect()
+}
+
 /// A step of azproxy as the window shows it.
 fn step_of(step: &Went) -> Step {
     match step {
@@ -71,8 +79,10 @@ fn step_of(step: &Went) -> Step {
         Went::Current => Step::Current,
         Went::RolledBack(why) => Step::RolledBack(why_words(why)),
         Went::TakenBack => Step::TakenBack,
-        Went::Failed(_) => Step::Failed,
+        Went::Failed(why) => Step::Failed(short(why)),
         Went::Broken(why) => Step::Broken(why_words(why)),
+        Went::Unknown(why) => Step::Unknown(short(why)),
+        Went::NoProgram => Step::NoProgram,
         Went::Skipped => Step::Skipped,
     }
 }
@@ -81,7 +91,8 @@ fn step_of(step: &Went) -> Step {
 fn seen_of(seen: &Seen, release: Option<&Release>) -> ServerSeen {
     let plain = |text: &str, bin: &str| text.strip_prefix(bin).unwrap_or(text).trim().chars().take(60).collect::<String>();
     let standing = |part: Part| match release.map(|release| seen.standing(part, release)) {
-        Some(Stands::Current) => Standing::Current,
+        // a server that is ahead of the release has nothing to update
+        Some(Stands::Current | Stands::Newer) => Standing::Current,
         Some(Stands::Outdated) => Standing::Outdated,
         _ => Standing::Unknown,
     };
@@ -97,18 +108,26 @@ fn seen_of(seen: &Seen, release: Option<&Release>) -> ServerSeen {
 
 impl AzproxyFleet {
     /// azproxy's home as its command line finds it, its keyring, and the way to the servers. Reads the environment only.
-    pub(crate) fn of_this_computer(owner_keyring: Arc<dyn KeyringStore>, ssh: Arc<dyn SshTransport>) -> AzproxyFleet {
-        AzproxyFleet { home: AzproxyConnect::of_this_computer().home().map(|home| home.dir().to_path_buf()), owner_keyring, ssh, source: None, wait: CANARY_WAIT }
+    pub(crate) fn of_this_computer(owner_keyring: Arc<dyn KeyringStore>, keyring: Arc<dyn KeyringStore>, ssh: Arc<dyn SshTransport>) -> AzproxyFleet {
+        AzproxyFleet { home: AzproxyConnect::of_this_computer().home().map(|home| home.dir().to_path_buf()), owner_keyring, ssh, keyring: Some(keyring), source: None, wait: CANARY_WAIT }
     }
 
     /// A home, a source and its release key of a test; the first server is watched for no time.
     #[cfg(test)]
     pub(crate) fn at(home: PathBuf, owner_keyring: Arc<dyn KeyringStore>, ssh: Arc<dyn SshTransport>, source: (String, String)) -> AzproxyFleet {
-        AzproxyFleet { home: Some(home), owner_keyring, ssh, source: Some(source), wait: Duration::ZERO }
+        AzproxyFleet { home: Some(home), owner_keyring, ssh, keyring: None, source: Some(source), wait: Duration::ZERO }
     }
 
     fn keychain(&self) -> azproxy::keychain::Keychain {
         azproxy::keychain::Keychain::in_keyring(self.owner_keyring.clone())
+    }
+
+    /// The way to the servers of `proxies` for one update or rollback: the keys that the app keeps are read now and held until the work
+    /// is over. Somebody may sign out in the middle of it, and the way back of a server that was changed must stay open.
+    fn held(&self, home: &Home, proxies: &[String]) -> Result<Arc<dyn SshTransport>, FleetError> {
+        let Some(keyring) = &self.keyring else { return Ok(self.ssh.clone()) };
+        let keys: Vec<PathBuf> = proxies.iter().filter_map(|name| home.record(name).ok()).map(|record| record.key).collect();
+        KeySsh::new(Some(keyring.clone())).holding(&keys).map(|ssh| Arc::new(ssh) as Arc<dyn SshTransport>).map_err(FleetError::Refused)
     }
 
     fn home(&self) -> Result<Home, FleetError> {
@@ -177,29 +196,32 @@ impl FleetBackend for AzproxyFleet {
         if release.needs_newer() {
             return Err(FleetError::NeedsNewer);
         }
-        let mut hands = Fleet { ssh: self.ssh.as_ref(), home: &home, source: &source, release: &release, wait: self.wait };
+        let ssh = self.held(&home, proxies)?;
+        let mut hands = Fleet { ssh: ssh.as_ref(), home: &home, source: &source, release: &release, wait: self.wait };
         let done = upgrade::rollout(&mut hands, proxies, &mut |name, step| on(name, &step_of(step)));
         Ok(done.servers.iter().map(|(name, step)| (name.clone(), step_of(step))).collect())
     }
 
-    fn roll_back(&self, proxies: &[String], on: &mut dyn FnMut(&str, &Step)) -> Vec<(String, Step)> {
-        let Ok(home) = self.home() else { return proxies.iter().map(|name| (name.clone(), Step::Failed)).collect() };
-        proxies
+    fn roll_back(&self, proxies: &[String], on: &mut dyn FnMut(&str, &Step)) -> Result<Vec<(String, Step)>, FleetError> {
+        let home = self.home()?;
+        let ssh = self.held(&home, proxies)?;
+        Ok(proxies
             .iter()
             .map(|name| {
                 on(name, &Step::Updating);
-                let step = match upgrade::roll_back_now(self.ssh.as_ref(), &home, name) {
+                let step = match upgrade::roll_back_now(ssh.as_ref(), &home, name) {
                     Ok(upgrade::Outcome::Done(_)) => Step::TakenBack,
-                    Ok(upgrade::Outcome::Unchanged) => Step::Current,
-                    Ok(upgrade::Outcome::RolledBack { why, .. }) => Step::RolledBack(why_words(&why)),
+                    // the programs of before did not run, and what ran until now runs again
+                    Ok(upgrade::Outcome::RolledBack { why, .. }) => Step::Failed(why.text()),
                     Ok(upgrade::Outcome::Broken { why }) => Step::Broken(why_words(&why)),
-                    Err(failure) if failure.code == "nothing-kept" => Step::Current,
-                    Err(_) => Step::Failed,
+                    Ok(upgrade::Outcome::Unknown { why }) => Step::Unknown(short(&why)),
+                    Ok(upgrade::Outcome::Unchanged | upgrade::Outcome::NoProgram) => Step::Failed(String::new()),
+                    Err(failure) => Step::Failed(short(&failure.message)),
                 };
                 on(name, &step);
                 (name.clone(), step)
             })
-            .collect()
+            .collect())
     }
 
     fn adopt(&self, server: &Reach) -> Result<TakeOver, FleetError> {

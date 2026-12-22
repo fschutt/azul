@@ -1126,15 +1126,33 @@ pub(crate) fn run_timed(app: &mut RefAny, info: &mut CallbackInfo, act: Act) -> 
     carry_out(app, info, act, true)
 }
 
+/// Whether the sleep of the computer or the end of the session signed the person out just now. The timer asks at every step, and
+/// every action before it is carried out: a press in the first seconds after the computer woke up is not the person's who left it.
+fn signed_out_by_time(ws: &mut Ws) -> bool {
+    let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let away = ws.watch.step(wall, ws.started.elapsed(), crate::ws_suspend::RUNS_ON);
+    if away && ws.suspended() {
+        return true;
+    }
+    if ws.login.expire_if_due(&ws.dir, now()) {
+        ws.lock();
+        return true;
+    }
+    false
+}
+
 fn carry_out(app: &mut RefAny, info: &mut CallbackInfo, act: Act, by_timer: bool) -> Update {
     let handle = app.clone();
     let Some(mut guard) = app.downcast_mut::<Manager>() else {
         return Update::DoNothing;
     };
     let ws = &mut guard.ws;
-    if ws.login.expire_if_due(&ws.dir, now()) {
-        ws.lock();
+    if signed_out_by_time(ws) {
         return Update::RefreshDom;
+    }
+    // a dialog of the system can still lie over the login screen: what it answers is nobody's action
+    if ws.login.shown() && !matches!(act, Act::Login(_)) {
+        return Update::DoNothing;
     }
     let effects = if by_timer {
         let person = guard.ws.services.clone();
@@ -1250,13 +1268,7 @@ pub(crate) fn releases_due(ws: &Ws, now: u64) -> bool {
 pub(crate) fn on_tick(app: &mut RefAny, info: &mut TimerCallbackInfo) -> TimerCallbackReturn {
     if let Some(mut guard) = app.downcast_mut::<Manager>() {
         let ws = &mut guard.ws;
-        let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        let away = ws.watch.step(wall, ws.started.elapsed());
-        if away && ws.suspended() {
-            return TimerCallbackReturn::continue_and_refresh_dom();
-        }
-        if ws.login.expire_if_due(&ws.dir, now()) {
-            ws.lock();
+        if signed_out_by_time(ws) {
             return TimerCallbackReturn::continue_and_refresh_dom();
         }
         if ws.login.shown() {

@@ -78,6 +78,9 @@ pub struct PushPlan {
     pub network: String,
     /// The names of its proxies.
     pub proxies: Vec<String>,
+    /// What the person saw of the file: another version, or one of another publisher, is not sent in its place.
+    pub version: u64,
+    pub publisher: String,
 }
 
 /// Where a server is while a file goes to it.
@@ -129,7 +132,7 @@ impl Workspace {
         let host = crate::page_link::public_name(host, c.limits).ok_or_else(|| Words::new("azworkspace-pages-address-invalid").arg("name", host.trim()))?;
         let proxies = self.network_proxies(network);
         let name = self.network(network).map(|n| n.name.clone()).filter(|_| !proxies.is_empty()).ok_or_else(|| Words::new("azworkspace-file-no-servers"))?;
-        Ok(PushPlan { path: file.path.clone(), host, network: name, proxies })
+        Ok(PushPlan { path: file.path.clone(), host, network: name, proxies, version: file.version, publisher: file.publisher.clone() })
     }
 
     /// The file is on the servers of the network: the page is made, or the one that has this file or this address takes it.
