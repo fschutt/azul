@@ -469,6 +469,21 @@ fn the_last_copies_of_a_lost_database_stay_and_are_named() {
     }
 }
 
+/// A restore that names no network asks one server and misses none. The others are cut off by it, and until then `two` writes to the database
+/// that goes.
+#[test]
+fn a_restore_of_one_server_saves_what_the_others_write_until_they_are_cut_off() {
+    let (bench, backup) = with_database();
+    bench.away("two", true);
+    restore(&bench, &backup).unwrap();
+    bench.away("two", false);
+    let (_, old) = bench.uses("two").unwrap();
+    bench.keeps_open("one", &old);
+    let done = bench.owner().restore(&Ask { network: None, ..on("one") }, &backup, false, &mut |_| {}).unwrap();
+    assert!(done.missed.is_empty() && !bench.databases("one").contains(&old));
+    assert!(bench.backups("one").into_values().any(|rows| rows.contains("written before the cut")));
+}
+
 /// Without a server that was missed the databases of earlier restores go one by one, and what a server used until now stays once more.
 #[test]
 fn databases_from_before_earlier_restores_go_when_nobody_can_write_to_them() {

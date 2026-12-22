@@ -134,6 +134,12 @@ pub struct Owner<'a> {
     pub home: &'a Home,
 }
 
+/// A call after the time in which others may still write to a database that they were cut off from. A server that was not told, or not asked
+/// because no network was named, loses its connections within [`crate::peers::pipe::LOOK_EVERY`], when the database is lent no more.
+fn once_quiet(call: &str) -> String {
+    format!("sleep {}\n{call}", crate::peers::pipe::LOOK_EVERY.as_secs() + 2)
+}
+
 /// What a word of `steps.sh` or `nightly.sh` means.
 fn sentence(word: &str) -> Option<&'static str> {
     Some(match word {
@@ -465,7 +471,7 @@ impl Owner<'_> {
             let mut values = self.values(to)?;
             values.push(("KEEP", used.join(" ")));
             // They stay when they cannot be saved, or when the connection is gone: nobody waits for their room.
-            let _ = self.run(&to.server, &values, "let_go", DATA_SECONDS, "saving the databases from before earlier restores");
+            let _ = self.run(&to.server, &values, &once_quiet("let_go"), DATA_SECONDS, "saving the databases from before earlier restores");
         }
         on(step(4, "check"));
         self.check_all(to, &mut done);
@@ -557,10 +563,7 @@ impl Owner<'_> {
         if here.is_some() {
             if leave == Leave::WithLast {
                 // What was written while the first one was read back, and the databases from before a restore, whose rows may be in no backup.
-                // The connections of a server that could not be told end within seconds, because the database is lent no more
-                // (`peers::pipe`), and a request that runs here ends too: after that nobody writes.
-                let call = format!("sleep {}\nsave_all", crate::peers::pipe::LOOK_EVERY.as_secs() + 2);
-                let output = self.run(&to.server, &self.values(to)?, &call, DATA_SECONDS, "making the last backup").map_err(|failure| Failure::new(failure.exit, &failure.code, format!("{}. The site is not connected to its database any more; everything is still there. Run the command again, or with --without-last-backup when a database cannot be read", failure.message)))?;
+                let output = self.run(&to.server, &self.values(to)?, &once_quiet("save_all"), DATA_SECONDS, "making the last backup").map_err(|failure| Failure::new(failure.exit, &failure.code, format!("{}. The site is not connected to its database any more; everything is still there. Run the command again, or with --without-last-backup when a database cannot be read", failure.message)))?;
                 done.backup = pick(&output, "AZ-BACKUP").filter(|name| valid_backup(name)).or(done.backup);
             }
             let mut values = self.values(to)?;

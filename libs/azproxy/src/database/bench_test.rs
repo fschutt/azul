@@ -82,15 +82,20 @@ D="$BED/dbs/$LAST"
 if [ ! -d "$D" ] || [ -f "$D/damaged" ]; then echo 'ERROR 1034: incorrect key file' >&2; exit 2; fi
 N=0; while [ "$N" -lt "$(cat "$D/tables")" ]; do echo 'CREATE TABLE `t` ('; N=$((N + 1)); done
 cat "$D/rows"; echo '-- Dump completed on a day'
+[ "$(cat "$BED/open" 2>/dev/null)" != "$LAST" ] || echo 'ROW written after a backup' >> "$D/rows"
+"#;
+/// Moves the clock on. Who still has a connection ([`Bench::keeps_open`]) writes once more, and loses it.
+static SLEEP: &str = r#"#!/bin/sh
+echo $(($(cat "$BED/now") + 1)) > "$BED/now"
+if [ "$1" -ge 2 ] && [ -f "$BED/open" ]; then echo 'ROW written before the cut' >> "$BED/dbs/$(cat "$BED/open")/rows"; rm "$BED/open"; fi
 "#;
 /// The clock of the server stands at `now`; `sleep` moves it on.
 static DATE: &str = r#"#!/bin/sh
 for A in "$@"; do [ "$A" != -d ] || exec /usr/bin/date "$@"; done
 exec /usr/bin/date -d "@$(cat "$BED/now")" "$@"
 "#;
-static OTHERS: [(&str, &str); 11] = [
+static OTHERS: [(&str, &str); 10] = [
     ("df", "#!/bin/sh\necho head\necho \"- - - $(cat \"$BED/free\" 2>/dev/null || echo 90000000) - -\"\n"),
-    ("sleep", "#!/bin/sh\necho $(($(cat \"$BED/now\") + 1)) > \"$BED/now\"\n"),
     ("runuser", "#!/bin/sh\nshift 3\nexec \"$@\"\n"),
     ("chown", "#!/bin/sh\nexit 0\n"),
     ("chgrp", "#!/bin/sh\nexit 0\n"),
@@ -141,7 +146,7 @@ impl Bench {
         let home = crate::relay::remote::tests::home_with(&dir, &["one", "two"], &keys);
         let stubs = dir.path().join("bin");
         fs::create_dir_all(&stubs).unwrap();
-        for (name, text) in OTHERS.iter().copied().chain([("mariadb", MARIADB), ("mariadb-dump", DUMP), ("date", DATE)]) {
+        for (name, text) in OTHERS.iter().copied().chain([("mariadb", MARIADB), ("mariadb-dump", DUMP), ("date", DATE), ("sleep", SLEEP)]) {
             fs::write(stubs.join(name), text).unwrap();
             fs::set_permissions(stubs.join(name), fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -231,6 +236,11 @@ impl Bench {
     /// What a visitor of `server` reads.
     pub(super) fn read(&self, server: &str) -> Rows {
         self.uses(server).and_then(|(machine, name)| fs::read_to_string(self.db(&machine, &name).join("rows")).ok()).map(|text| rows_in(&text)).unwrap_or_default()
+    }
+
+    /// A connection to this database stays open after its server was cut off, and somebody writes over it, after each backup too.
+    pub(super) fn keeps_open(&self, machine: &str, database: &str) {
+        fs::write(self.machine(machine).join("open"), database).unwrap();
     }
 
     pub(super) fn damage(&self, server: &str) {
