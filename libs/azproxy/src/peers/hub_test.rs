@@ -600,6 +600,39 @@ fn two_servers_with_files_of_their_own_go_on_until_a_person_says_which_count() {
     assert!(get(&c, "/x").starts_with("HTTP/1.1 503"));
 }
 
+/// Nobody has decided between two servers that both have files. One of them is told to go on by itself while it is in two networks. When it comes
+/// back, the other one, which runs the site and has no seat, must not stop its app and send its visitors to those files.
+#[test]
+fn what_was_said_to_a_server_alone_takes_no_app_from_one_that_has_files_and_no_seat() {
+    let dir = TempDir::new("peers");
+    let (mut x, mut q, mut c) = (node(&dir, "x", true, UPLOADS), node(&dir, "q", true, UPLOADS), node(&dir, "c", false, UPLOADS));
+    has_a_file(&x);
+    has_a_file(&q);
+    start(&mut [&mut x, &mut q, &mut c]);
+    assert_eq!([seat_of(&x), seat_of(&q)], [None, None]);
+    into_a_second_network(&x);
+    seat::move_to(x.store.root(), HOST, seat::HERE).unwrap();
+    std::fs::remove_file(dir_of(&x).join("test.txt")).unwrap();
+    look_around(&[&x, &q, &c]);
+    assert!(get(&x, "/x").contains("\r\n\r\nx ") && get(&q, "/x").contains("\r\n\r\nq "), "each goes on with its own files");
+    assert_eq!(seat_of(&q), None);
+    // Also when q starts again: before its first look it does not know whether it has files.
+    let clock: Clock = Arc::new(|| 1_800_000_000);
+    let again = Hub::new(&q.store, &q.sites, &clock).unwrap();
+    again.settle_seats();
+    assert_eq!(seat_of(&q), None);
+    for (node, other) in [(&x, "q"), (&q, "x")] {
+        let problems = node.hub().status()["problems"].to_string();
+        assert!(problems.contains(other) && problems.contains("--runs-on SERVER --network main"), "{problems}");
+    }
+    for node in [&x, &q, &c] {
+        seat::move_to(node.store.root(), HOST, "q").unwrap();
+    }
+    look_around(&[&x, &q, &c]);
+    assert!([&x, &q, &c].iter().all(|node| get(node, "/x").contains("\r\n\r\nq ")));
+    assert_eq!(q.hub().status()["problems"], serde_json::json!([]));
+}
+
 #[test]
 fn a_seat_on_another_server_holds_when_nobody_else_is_in_the_network_any_more() {
     let dir = TempDir::new("peers");

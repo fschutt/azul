@@ -575,7 +575,8 @@ impl Hub {
             let better = match seats.known.get(name) {
                 Some(Ok(own)) => theirs.beats(own),
                 Some(Err(_)) => true,
-                None => seats.known.len() < seat::MOST && self.knows(name),
+                // One that was said to a server while it was alone takes no app away from a server that has files of it, or cannot say so yet.
+                None => seats.known.len() < seat::MOST && self.knows(name) && !(theirs.alone && matches!(self.app(name).need(), Need::Files | Need::Unknown)),
             };
             if better {
                 // What cannot be written down holds as long as the other server says it.
@@ -1074,9 +1075,14 @@ impl Hub {
         let apps: Vec<(String, Place, Need)> = lock(&self.apps).iter().map(|(name, app)| (name.clone(), app.place(), app.need())).collect();
         // Each of the two was told by a person that it has the files, the one while it was alone.
         let own: Vec<(String, Seat)> = lock(&self.seats).known.iter().filter_map(|(name, seat)| Some((name.clone(), seat.clone().ok()?))).collect();
+        let has_files = |report: &Report, name: &str| report.site(name).is_some_and(|site| site.need == Need::Files);
         for peer in self.partners() {
             let Some(report) = peer.report() else { continue };
-            for (name, seat) in own.iter().filter(|(name, seat)| report.seats.get(name).is_some_and(|theirs| theirs.clashes(seat))) {
+            let clash = |name: &str, seat: &Seat| match report.seats.get(name) {
+                Some(theirs) => theirs.clashes(seat),
+                None => seat.alone && seat.server != peer.id && has_files(&report, name),
+            };
+            for (name, seat) in own.iter().filter(|(name, seat)| clash(name, seat)) {
                 let runs = self.name_of(&seat.server);
                 found.push(format!("{name}: it runs on two servers, each with its own files: for {} on another one than for this server ({runs}). Say whose files count: azproxy set --site {name} --runs-on SERVER --network {}", peer.name, peer.network));
             }
@@ -1092,7 +1098,9 @@ impl Hub {
             } else if need == Need::Unknown && place == Place::Here {
                 found.push(format!("{name}: {RUNNER_SILENT}. The app goes on here, and no server is chosen for it"));
             } else if need == Need::Files {
-                let others: Vec<Arc<Peer>> = self.partners().into_iter().filter(|peer| peer.report().is_some_and(|report| report.site(&name).is_some_and(|site| site.need == Need::Files))).collect();
+                // One that was told while it was alone that it runs the app has files too, and says so by its seat.
+                let told = |report: &Report, id: &str| report.seats.get(&name).is_some_and(|seat| seat.alone && seat.server == id);
+                let others: Vec<Arc<Peer>> = self.partners().into_iter().filter(|peer| peer.report().is_some_and(|report| has_files(&report, &name) || told(&report, &peer.id))).collect();
                 if let Some(first) = others.first() {
                     let names: Vec<&str> = others.iter().map(|peer| peer.name.as_str()).collect();
                     found.push(format!("{name}: this server and {} each have files of the app, and each runs it with its own. Say whose files count: azproxy set --site {name} --runs-on SERVER --network {}", names.join(" and "), first.network));
