@@ -159,10 +159,28 @@ pub fn first_blocker(verdict: &JobVerdict) -> String {
     }
 }
 
+/// The reason of a job whose own `if:` leaves it out.
+static NOT_FOR_THE_EVENT: &str = "its `if:` is false for this event";
+/// What the note of a passed job begins with, behind its result, when a step of it did not run and nobody knows whether it had to.
+pub static STEP_LEFT_OUT: &str = "a step was left out, because its `if` is not known: ";
+
+/// Why a job did not run, in one word for a program: `if` its own condition, `need` a job before it, `github` only GitHub runs it, `publishes`
+/// it sends something out, so all of it stayed out, its other steps too.
+fn left_out(entries: &[Entry], entry: &Entry, end: &Final) -> Option<&'static str> {
+    match (end, &entry.fate) {
+        (Final::Lane(_), _) => Some("github"),
+        (Final::Skipped(_), Fate::Skip(why)) if why == NOT_FOR_THE_EVENT => Some("if"),
+        (Final::Skipped(_), Fate::Skip(_)) => Some("publishes"),
+        (Final::Skipped(_), _) if entry.needs.iter().all(|need| entries.iter().any(|there| there.id == *need)) => Some("need"),
+        (Final::Skipped(_), _) => Some("missing"),
+        _ => None,
+    }
+}
+
 /// What becomes of one job: left out, blocked, or run.
 pub fn fate_of(workflow: &Workflow, job: &Job, verdict: Option<&JobVerdict>, listing: &Listing) -> Fate {
     if matches!(job.condition, Tri::False) {
-        return Fate::Skip("its `if:` is false for this event".to_string());
+        return Fate::Skip(NOT_FOR_THE_EVENT.to_string());
     }
     if job.condition == Tri::Unknown {
         // a job that is meant for one branch does not run for a commit whose branch nobody named
@@ -415,7 +433,8 @@ pub fn drive_with(entries: &[Entry], nodes: &mut [Node], choose: &dyn Fn(&Entry,
             if let Some((node, mut done)) = ended {
                 done.node = nodes[node].name.clone();
                 used[node] = used[node].saturating_sub(1);
-                if use_memory && done.end == Final::Passed {
+                // a job with a step that nobody can say of whether it had to run is not remembered: `unchanged` would lose that word
+                if use_memory && done.end == Final::Passed && !done.note.contains(STEP_LEFT_OUT) {
                     memory.remember(&nodes[node].name, &entries[at], &done);
                 }
                 state[at] = State::Done(done);
@@ -555,6 +574,7 @@ pub fn summary_json(run: Code, event: &str, entries: &[Entry], done: &[Done], wa
         "seconds": wall_s,
         "jobs": entries.iter().zip(done).map(|(e, d)| json!({
             "id": e.id, "key": e.key, "file": e.file.display().to_string(), "state": d.end.word(), "reason": d.end.reason(),
+            "left_out": left_out(entries, e, &d.end),
             "seconds": d.seconds, "job": d.job.map(|c| c.to_string()), "node": d.node, "note": d.note, "cache": d.cache,
             "unchanged_since": match &d.end { Final::Unchanged(since) => Some(since.to_string()), _ => None },
         })).collect::<Vec<_>>(),
@@ -810,7 +830,11 @@ pub fn outcome_of(exit: Option<i32>, report: &str) -> (Final, String) {
     });
     match exit {
         Some(0) => {
-            let note = doc["result"].as_str().filter(|r| *r != "passed").map_or(String::new(), |r| format!("({r})"));
+            let mut note = doc["result"].as_str().filter(|r| *r != "passed").map_or(String::new(), |r| format!("({r})"));
+            let open = steps.iter().find(|s| s["state"] == "skipped" && s["approximated"] == true && s["reason"].as_str().is_some_and(|why| why.starts_with("its `if` is not known")));
+            if let Some(step) = open {
+                note = format!("{note} {STEP_LEFT_OUT}{}", plain(&format!("step {} {}", step["n"], step["label"].as_str().unwrap_or(""))));
+            }
             (Final::Passed, note)
         }
         Some(1) => (Final::Failed(step_with("failed").unwrap_or_else(|| "a step failed".to_string())), String::new()),

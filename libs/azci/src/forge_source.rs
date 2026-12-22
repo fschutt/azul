@@ -14,6 +14,8 @@
 //! logs = "https://ci.example.org/{run}"   # where a person can read the logs of a run; without it a status has no link
 //! ```
 
+use std::cell::RefCell;
+
 use azlin_secrets::Zeroizing;
 use serde_json::{json, Value};
 
@@ -195,13 +197,30 @@ pub trait Door {
 pub struct Rest {
     place: Place,
     token: Option<Zeroizing<String>>,
-    client: Client,
+    /// The client, and when it was made: what it allows a server without a hybrid key exchange ends after some weeks, and the service of a
+    /// person runs longer than that.
+    client: RefCell<(u64, Client)>,
 }
+
+/// A client is made anew after this long.
+const CLIENT_S: u64 = 24 * 3600;
 
 impl Rest {
     pub fn new(place: &Place, token: Option<Zeroizing<String>>) -> Result<Rest, String> {
+        Ok(Rest { place: place.clone(), token, client: RefCell::new((crate::clock::now_s(), Rest::client_for(place)?)) })
+    }
+
+    fn client_for(place: &Place) -> Result<Client, String> {
         let hosts: Vec<(String, &str)> = if place.classical { vec![(place.api_host(), CLASSICAL_REASON)] } else { Vec::new() };
-        Ok(Rest { place: place.clone(), token, client: Client::allowing(&hosts)? })
+        Client::allowing(&hosts)
+    }
+
+    fn renew(&self, now: u64) {
+        if now.saturating_sub(self.client.borrow().0) > CLIENT_S {
+            if let Ok(client) = Rest::client_for(&self.place) {
+                *self.client.borrow_mut() = (now, client);
+            }
+        }
     }
 }
 
@@ -221,7 +240,8 @@ impl Door for Rest {
         }
         let url = format!("{}/{path}", self.place.api());
         let call = Call { method, url: &url, headers: &headers, body: bytes.as_deref(), seconds: SECONDS, most: MOST_ANSWER, redirects: 0 };
-        let reply = self.client.send(&call).map_err(|why| Trouble::Down(format!("{}: {why}", self.place.host)))?;
+        self.renew(crate::clock::now_s());
+        let reply = self.client.borrow().1.send(&call).map_err(|why| Trouble::Down(format!("{}: {why}", self.place.host)))?;
         judge(&self.place, &reply, crate::clock::now_s())
     }
 }
@@ -263,13 +283,15 @@ fn judge(place: &Place, reply: &Reply, now_s: u64) -> Result<Value, Trouble> {
 
 /// `gh api`, with the login of the person: GitHub only.
 pub struct Gh<'a> {
+    /// The server that is asked: without it `gh` asks github.com for a repository of another one.
+    pub host: String,
     /// Runs `gh` with these words; what it printed, or the last line of its errors.
     pub run: Box<dyn Fn(&[&str]) -> Result<String, String> + 'a>,
 }
 
 impl Door for Gh<'_> {
     fn call(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, Trouble> {
-        let mut words = vec!["api".to_string(), "--method".to_string(), method.to_string(), path.to_string()];
+        let mut words = vec!["api".to_string(), "--hostname".to_string(), self.host.clone(), "--method".to_string(), method.to_string(), path.to_string()];
         // the fields of a status and of a comment are no secrets
         for (name, value) in body.and_then(Value::as_object).into_iter().flatten() {
             words.extend(["--raw-field".to_string(), format!("{name}={}", value.as_str().map_or_else(|| value.to_string(), str::to_string))]);
@@ -336,6 +358,20 @@ pub struct Pull {
     pub author: Author,
     pub head: String,
     pub payload: Value,
+}
+
+/// A line that stands beside a commit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct There {
+    pub context: String,
+    pub text: String,
+    /// `None` for a word that is not one of ours.
+    pub mark: Option<Mark>,
+}
+
+/// A text without the letters that GitHub refuses in a status (most emoji): the whole status would be refused with them.
+pub fn plain_letters(text: &str) -> String {
+    text.chars().map(|c| if u32::from(c) > 0xffff { '?' } else { c }).collect()
 }
 
 /// The repository on its server, through one door.
@@ -422,7 +458,7 @@ impl Host<'_> {
     /// Puts the line beside the commit.
     pub fn send(&self, sha: &str, status: &Status) -> Result<(), Trouble> {
         let kind = self.place.kind;
-        let text = crate::textfmt::cut(&crate::textfmt::one_line(&status.text, 1_000), kind.longest_text());
+        let text = crate::textfmt::cut(&crate::textfmt::one_line(&plain_letters(&status.text), 1_000), kind.longest_text());
         let mut body = json!({"state": status.mark.on(kind), "context": status.context, "description": text});
         if let Some(link) = &status.link {
             body["target_url"] = json!(link);
@@ -436,25 +472,27 @@ impl Host<'_> {
         }
     }
 
-    /// The lines beside the commit, the oldest first: their names and texts.
-    pub fn sent(&self, sha: &str) -> Result<Vec<(String, String)>, Trouble> {
+    /// The lines beside the commit, the oldest first.
+    pub fn sent(&self, sha: &str) -> Result<Vec<There>, Trouble> {
         let path = match self.place.kind {
             Kind::GitHub => format!("{}/commits/{sha}/statuses?per_page=100", self.place.base()),
             Kind::Forgejo => format!("{}/commits/{sha}/statuses?limit=50&sort=oldest", self.place.base()),
             Kind::GitLab => format!("{}/repository/commits/{sha}/statuses?all=true&per_page=100", self.place.base()),
         };
         let answer = self.get(&path)?;
-        let mut rows: Vec<(u64, String, String)> = answer
+        let mut rows: Vec<(u64, There)> = answer
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|row| {
                 let context = row["context"].as_str().or_else(|| row["name"].as_str())?;
-                Some((row["id"].as_u64().unwrap_or(0), context.to_string(), row["description"].as_str().unwrap_or("").to_string()))
+                let word = row["state"].as_str().or_else(|| row["status"].as_str()).unwrap_or("");
+                let mark = [Mark::Pending, Mark::Success, Mark::Failure, Mark::Error].into_iter().find(|mark| mark.on(self.place.kind) == word);
+                Some((row["id"].as_u64().unwrap_or(0), There { context: context.to_string(), text: row["description"].as_str().unwrap_or("").to_string(), mark }))
             })
             .collect();
-        rows.sort_by_key(|(id, _, _)| *id);
-        Ok(rows.into_iter().map(|(_, context, text)| (context, text)).collect())
+        rows.sort_by_key(|(id, _)| *id);
+        Ok(rows.into_iter().map(|(_, there)| there).collect())
     }
 
     /// Writes a comment under a pull request.

@@ -15,6 +15,13 @@ fn job(file: &str, id: &str, state: &str, reason: &str) -> Value {
     json!({"file": format!("/tmp/tree/.github/workflows/{file}"), "id": id, "state": state, "reason": reason})
 }
 
+/// A job that was left out, with the kind that the run gives it.
+fn out(file: &str, id: &str, kind: &str, reason: &str) -> Value {
+    let mut job = job(file, id, "skipped", reason);
+    job["left_out"] = json!(kind);
+    job
+}
+
 fn run(exit: u8, jobs: &[Value]) -> Value {
     json!({"v": 1, "exit": exit, "jobs": jobs})
 }
@@ -62,7 +69,7 @@ fn only_jobs_that_passed_make_a_success() {
     let of = |document: &Value| verdict(document, "ci.yml");
     let passed = job("ci.yml", "a", "passed", "");
     assert_eq!(of(&run(0, &[passed.clone(), job("ci.yml", "b", "unchanged", "")])), (Mark::Success, "2 passed (1 unchanged since an earlier run)".to_string()));
-    assert_eq!(of(&run(0, &[passed.clone(), job("ci.yml", "r", "skipped", "step 2 publishes, and a run here never publishes")])), (Mark::Success, "1 passed, 1 left out".to_string()));
+    assert_eq!(of(&run(0, &[passed.clone(), out("ci.yml", "r", "if", "its `if:` is false for this event")])), (Mark::Success, "1 passed, 1 not for this event".to_string()));
     // the other workflow is red, this one is not
     assert_eq!(of(&run(1, &[passed.clone(), job("other.yml", "b", "failed", "exit 1")])).0, Mark::Success);
     assert_eq!(of(&run(1, &[passed.clone(), job("ci.yml", "b", "failed", "exit 1")])), (Mark::Failure, "1 of 2 jobs failed: b: exit 1".to_string()));
@@ -75,8 +82,14 @@ fn only_jobs_that_passed_make_a_success() {
         (run(3, &[passed.clone(), job("ci.yml", "b", "blocked", "needs docker")]), "not run completely: b: needs docker"),
         (run(0, &[passed.clone(), job("ci.yml", "b", "a-new-word", "")]), "not run completely: b"),
         (run(0, &[passed.clone(), json!({"file": "ci.yml", "id": "b"})]), "not run completely: b"),
-        // every job stayed out, and not for the event
-        (run(0, &[job("ci.yml", "r", "skipped", "step 2 publishes, and a run here never publishes")]), "no job ran"),
+        // a job that stayed out for another reason than the event was not done, whatever the others did
+        (run(0, &[out("ci.yml", "r", "publishes", "step 2 publishes, and a run here never publishes")]), "not run completely: r: step 2 publishes"),
+        (run(0, &[passed.clone(), out("ci.yml", "test", "publishes", "step 3 publishes, and a run here never publishes")]), "not run completely: test: step 3 publishes"),
+        (run(3, &[passed.clone(), out("ci.yml", "b", "github", "GitHub-only: step 1 reads a secret")]), "not run completely: b: GitHub-only"),
+        (run(0, &[passed.clone(), out("ci.yml", "b", "missing", "it needs x, which is not in this run")]), "not run completely: b"),
+        (run(0, &[passed.clone(), job("ci.yml", "b", "skipped", "its `if:` is false for this event")]), "not run completely: b"),
+        // a step that nobody can say of whether it had to run
+        (run(0, &[json!({"file": "ci.yml", "id": "a", "state": "passed", "reason": "", "note": format!("(approximated) {STEP_LEFT_OUT}step 3 test")})]), "a: a step was left out, because its `if` is not known: step 3 test"),
         // the jobs passed and the run did not
         (json!({"exit": 1, "jobs": [passed.clone()], "missing": ["the logs did not arrive"]}), "the logs did not arrive"),
         (json!({"exit": 0}), "cannot be read"),
@@ -86,7 +99,9 @@ fn only_jobs_that_passed_make_a_success() {
         assert_eq!(mark, Mark::Error, "{document}: {text}");
         assert!(text.contains(says), "{text}");
     }
-    let not_for_it = run(0, &[job("ci.yml", "a", "skipped", "its `if:` is false for this event"), job("ci.yml", "b", "skipped", "it needs a, which was left out")]);
+    // a stand-in for a tool is a note and no step that is missing
+    assert_eq!(of(&run(0, &[json!({"file": "ci.yml", "id": "a", "state": "passed", "reason": "", "note": "(approximated)"})])).0, Mark::Success);
+    let not_for_it = run(0, &[out("ci.yml", "a", "if", "its `if:` is false for this event"), out("ci.yml", "b", "need", "it needs a, which was left out")]);
     assert_eq!(of(&not_for_it), (Mark::Success, "no job is for this event".to_string()));
 }
 
@@ -123,9 +138,13 @@ fn a_run_that_nobody_can_answer_for_is_an_error_and_never_stays_pending() {
         // the machine went down here: the book comes back from its file
         let mut after = Book::default();
         for line in book.to_lines().lines() {
-            after.read_line(line.strip_prefix("open\t").unwrap());
+            match line.split_once('\t').unwrap() {
+                ("open", text) => after.read_line(text),
+                (_, text) => after.read_name(text),
+            }
         }
         assert_eq!(after.open, book.open);
+        assert_eq!(after.to_lines(), book.to_lines());
         world.set(c(1), seen);
         world.settle(&mut after);
         assert_eq!(bed.all(SHA), ["pending", "error"], "{says}");
@@ -204,6 +223,114 @@ fn two_machines_do_not_cover_each_others_verdict() {
     a.note(open(SHA, Story::Run(c(3)), &["ci.yml"]));
     one.settle(&mut a);
     assert_eq!(bed.last(SHA)[0], ("azci / ci (push)".to_string(), "success".to_string()));
+}
+
+#[test]
+fn two_machines_that_start_at_the_same_moment_part_before_a_verdict() {
+    let bed = Bed::start();
+    let (one, two) = (World::new(&bed, "one"), World::new(&bed, "two"));
+    let (mut a, mut b) = (Book::default(), Book::default());
+    one.set(c(1), Seen::Going);
+    two.set(c(2), Seen::Going);
+    a.note(open(SHA, Story::Run(c(1)), &["ci.yml"]));
+    b.note(open(SHA, Story::Run(c(2)), &["ci.yml"]));
+    // both look before either has told anything
+    one.settle(&mut a);
+    bed.with(|inside| inside.next = vec![(200, vec![], "[]".to_string())]);
+    two.settle(&mut b);
+    assert_eq!(bed.all(SHA), ["pending", "pending"]);
+    // the first one is red; the second one is green, and later
+    one.set(c(1), Seen::Done(run(1, &[job("ci.yml", "a", "failed", "exit 1")])));
+    two.set(c(2), Seen::Done(run(0, &[job("ci.yml", "a", "passed", "")])));
+    one.settle(&mut a);
+    two.settle(&mut b);
+    assert_eq!(bed.last(SHA), [("azci / ci (push)".to_string(), "failure".to_string()), ("azci / ci (push) on two".to_string(), "success".to_string())]);
+    assert!(a.is_empty() && b.is_empty());
+
+    // the line of the second one came after the verdict of the first one: the verdict is set back
+    let other = "b".repeat(40);
+    let (mut a, mut b) = (Book::default(), Book::default());
+    a.note(open(&other, Story::Run(c(1)), &["ci.yml"]));
+    one.settle(&mut a);
+    two.set(c(2), Seen::Going);
+    b.note(open(&other, Story::Run(c(2)), &["ci.yml"]));
+    bed.with(|inside| inside.next = vec![(200, vec![], "[]".to_string())]);
+    two.settle(&mut b);
+    assert_eq!(bed.last(&other), [("azci / ci (push)".to_string(), "pending".to_string())]);
+    two.set(c(2), Seen::Done(run(0, &[job("ci.yml", "a", "passed", "")])));
+    two.settle(&mut b);
+    assert_eq!(bed.last(&other), [("azci / ci (push)".to_string(), "failure".to_string()), ("azci / ci (push) on two".to_string(), "success".to_string())]);
+}
+
+#[test]
+fn two_refs_on_one_commit_have_a_line_each() {
+    let bed = Bed::start();
+    let world = World::new(&bed, "one");
+    let mut book = Book::default();
+    let files = [("ci.yml".to_string(), "Tests".to_string())];
+    let of = |reference: &str, story: Story, event: &str| Open::new(SHA, reference, story, &files, event, false, 1_000);
+    // main is red, and the tag on the same commit is green and ends later
+    world.set(c(1), Seen::Done(run(1, &[job("ci.yml", "a", "failed", "exit 1")])));
+    world.set(c(2), Seen::Done(run(0, &[job("ci.yml", "a", "passed", "")])));
+    book.note(of("refs/heads/main", Story::Run(c(1)), "push"));
+    book.note(of("refs/tags/v1.2.0", Story::Run(c(2)), "push"));
+    world.settle(&mut book);
+    assert_eq!(bed.last(SHA), [("azci / Tests (push tag v1.2.0)".to_string(), "success".to_string()), ("azci / Tests (push)".to_string(), "failure".to_string())]);
+    // days later, after a restart: a new branch at that commit, and main again under its own name
+    let mut after = Book::default();
+    book.to_lines().lines().for_each(|line| after.read_name(line.strip_prefix("name\t").unwrap()));
+    after.note(of("refs/heads/topic", Story::Run(c(2)), "push"));
+    world.settle(&mut after);
+    assert_eq!(bed.last(SHA).iter().find(|(name, _)| name == "azci / Tests (push)").unwrap().1, "failure");
+    world.set(c(3), Seen::Done(run(0, &[job("ci.yml", "a", "passed", "")])));
+    after.note(of("refs/heads/main", Story::Run(c(3)), "push"));
+    world.settle(&mut after);
+    assert_eq!(bed.last(SHA).iter().find(|(name, _)| name == "azci / Tests (push)").unwrap().1, "success");
+}
+
+#[test]
+fn a_stranger_who_opens_a_pull_request_on_a_commit_does_not_touch_its_lines() {
+    let bed = Bed::start();
+    let world = World::new(&bed, "one");
+    let files = [("ci.yml".to_string(), "Tests".to_string())];
+    let of = |number: u32, story: Story| Open::new(SHA, &format!("refs/pull/{number}/head"), story, &files, "pull_request", false, 1_000);
+    let name = "azci / Tests (pull request)".to_string();
+    world.set(c(1), Seen::Done(run(0, &[job("ci.yml", "a", "passed", "")])));
+    // behind the run: nothing is told
+    let mut book = Book::default();
+    book.note(of(7, Story::Run(c(1))));
+    world.settle(&mut book);
+    book.note(of(8, Story::Waits("guest".to_string())));
+    assert!(book.is_empty());
+    assert_eq!(bed.last(SHA), [(name.clone(), "success".to_string())]);
+    // before the run: the run takes the name
+    let bed = Bed::start();
+    let world = World { bed: bed.clone(), place: World::new(&bed, "one").place, ..world };
+    let mut book = Book::default();
+    book.note(of(8, Story::Waits("guest".to_string())));
+    world.settle(&mut book);
+    assert_eq!(bed.last(SHA), [(name.clone(), "pending".to_string())]);
+    book.note(of(7, Story::Run(c(1))));
+    world.settle(&mut book);
+    assert_eq!(bed.last(SHA), [(name, "success".to_string())]);
+    assert!(book.is_empty());
+}
+
+#[test]
+fn a_line_that_the_server_refuses_does_not_keep_the_others_back() {
+    let bed = Bed::start();
+    let world = World::new(&bed, "one");
+    let mut book = Book::default();
+    world.set(c(1), Seen::Done(run(1, &[job("ci.yml", "a", "failed", "error: \u{1f680} gone"), job("docs.yml", "b", "passed", "")])));
+    book.note(open(SHA, Story::Run(c(1)), &["ci.yml", "docs.yml"]));
+    bed.with(|inside| inside.next = vec![(200, vec![], "[]".to_string()), (422, vec![], "{}".to_string())]);
+    world.settle(&mut book);
+    assert_eq!(bed.last(SHA), [("azci / docs (push)".to_string(), "success".to_string())]);
+    *world.now.borrow_mut() += 100;
+    world.settle(&mut book);
+    assert!(book.is_empty());
+    let text = bed.with(|inside| inside.statuses.iter().find(|(_, _, state, ..)| state == "failure").unwrap().3.clone());
+    assert!(text.ends_with("a: error: ? gone"), "{text}");
 }
 
 #[test]

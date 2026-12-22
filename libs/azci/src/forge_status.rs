@@ -5,19 +5,25 @@
 //! again until the server took it. A line says `success` only when the run kept a summary, a job of the workflow passed and none did anything
 //! else than pass or stay out because it is not for this event. Everything that is not known is an `error`: a run that was lost, stopped or done in
 //! part has no verdict, and the commit does not stay `pending` for it.
+//!
+//! One commit can be on two refs, and each has its run. The first ref has the plain name of the workflow, any other one a name with the ref in
+//! it: under one name the run that ends last would cover the other.
 
 use std::path::Path;
 
 use serde_json::{json, Value};
 
 use crate::{
-    forge_source::{number_of, Host, Mark, Status, Trouble},
+    ci_run::STEP_LEFT_OUT,
+    forge_source::{number_of, plain_letters, Host, Mark, Status, There, Trouble},
     job::Code,
     textfmt::id8,
 };
 
 /// What the watcher keeps to tell, at most.
 const MOST_OPEN: usize = 500;
+/// How many names of lines are remembered.
+const MOST_NAMES: usize = 4_000;
 /// A verdict that no server took for this long is given up.
 const GIVE_UP_S: u64 = 7 * 24 * 3600;
 /// The pause after the first failure, and the longest one.
@@ -62,9 +68,22 @@ pub struct Open {
     pub commented: bool,
 }
 
+/// Which ref of a commit has the line of a workflow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Name {
+    sha: String,
+    reference: String,
+    /// The name of the workflow's line, and the one that this ref has for it.
+    plain: String,
+    given: String,
+    /// Nothing ran for it: a pull request that waits for approval.
+    waits: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Book {
     pub open: Vec<Open>,
+    names: Vec<Name>,
     /// The server asked for a pause until this second.
     pub pause: u64,
     /// The last failure that was said: one that lasts is said once.
@@ -75,7 +94,22 @@ pub struct Book {
 /// commit.
 pub fn context_of(workflow: &str, event: &str) -> String {
     let event = if event == "pull_request" { "pull request" } else { event };
-    crate::textfmt::cut(&format!("azci / {workflow} ({event})"), LONGEST_CONTEXT)
+    crate::textfmt::cut(&format!("azci / {} ({event})", plain_letters(workflow)), LONGEST_CONTEXT)
+}
+
+/// The name of the line for a second ref of a commit: `azci / Tests (push v1.2.0)`.
+fn context_with(context: &str, reference: &str) -> String {
+    let short = match number_of(reference) {
+        Some(number) => number.to_string(),
+        None => plain_letters(reference.strip_prefix("refs/heads/").or_else(|| reference.strip_prefix("refs/tags/")).unwrap_or(reference)),
+    };
+    // the ref at the end is what makes it another name: a long workflow name is cut, and a long ref keeps its end
+    let short: String = if short.chars().count() > 60 { short.chars().skip(short.chars().count() - 60).collect() } else { short };
+    let kind = if reference.starts_with("refs/tags/") { "tag " } else { "" };
+    match context.strip_suffix(')') {
+        Some(start) => format!("{start} {kind}{short})"),
+        None => format!("{context} {kind}{short}"),
+    }
 }
 
 impl Open {
@@ -174,6 +208,23 @@ fn plural(count: usize, word: &str) -> String {
     format!("{count} {word}")
 }
 
+/// The step of a passed job that was left out without anybody knowing whether it had to run.
+fn step_left_out(job: &Value) -> Option<String> {
+    // the note begins with the result of the job in brackets, then come the words of azci
+    let note = job["note"].as_str()?;
+    let words = note.strip_prefix('(').and_then(|rest| rest.split_once(") ")).map_or(note, |(_, words)| words).trim_start();
+    words.starts_with(STEP_LEFT_OUT).then(|| words.to_string())
+}
+
+/// Whether a job did what its workflow asks for: it passed with all of its steps, or it is not for this event.
+fn is_done(job: &Value) -> bool {
+    match job["state"].as_str() {
+        Some("passed" | "unchanged") => step_left_out(job).is_none(),
+        Some("skipped") => matches!(job["left_out"].as_str(), Some("if" | "need")),
+        _ => false,
+    }
+}
+
 /// The verdict of the jobs of one workflow, out of the summary of the run.
 pub fn verdict(document: &Value, file: &str) -> (Mark, String) {
     let Some(all) = document["jobs"].as_array() else { return (Mark::Error, "the summary of the run cannot be read".to_string()) };
@@ -185,29 +236,25 @@ pub fn verdict(document: &Value, file: &str) -> (Mark, String) {
     let first = |state: &[&str]| jobs.iter().find(|job| job["state"].as_str().is_some_and(|word| state.contains(&word)));
     let count = |state: &str| jobs.iter().filter(|job| job["state"] == state).count();
     let told = |job: &Value| {
-        let reason = job["reason"].as_str().unwrap_or("");
+        let step = step_left_out(job).unwrap_or_default();
+        let reason = job["reason"].as_str().filter(|reason| !reason.is_empty()).unwrap_or(&step);
         let id = job["id"].as_str().unwrap_or("a job");
         if reason.is_empty() { id.to_string() } else { format!("{id}: {reason}") }
     };
     if let Some(job) = first(&["failed"]) {
         return (Mark::Failure, format!("{} of {} failed: {}", count("failed"), plural(jobs.len(), "jobs"), told(job)));
     }
-    // blocked, only on GitHub, or a word of a later azci: the workflow was not done
-    if let Some(job) = jobs.iter().find(|job| !matches!(job["state"].as_str(), Some("passed" | "unchanged" | "skipped"))) {
+    // blocked, only on GitHub, left out whole because one step of it publishes, or a word of a later azci: the workflow was not done
+    if let Some(job) = jobs.iter().find(|job| !is_done(job)) {
         return (Mark::Error, format!("not run completely: {}", told(job)));
     }
     let good = count("passed") + count("unchanged");
     if good == 0 {
-        // every job stays out: for this event, or because it publishes, which a run here never does
-        let other = jobs.iter().find(|job| !job["reason"].as_str().is_some_and(|why| why.contains("`if:` is false") || why.contains("which was left out")));
-        return match other {
-            None => (Mark::Success, "no job is for this event".to_string()),
-            Some(job) => (Mark::Error, format!("no job ran: {}", told(job))),
-        };
+        return (Mark::Success, "no job is for this event".to_string());
     }
     // the files that were asked for did not arrive, or the summary says that something else is wrong
     let whole = document["exit"].as_u64().unwrap_or(0);
-    let explained = all.iter().any(|job| !matches!(job["state"].as_str(), Some("passed" | "unchanged" | "skipped")));
+    let explained = all.iter().any(|job| !is_done(job));
     if whole != 0 && !explained {
         let why = document["missing"].as_array().and_then(|list| list.first()).and_then(Value::as_str).unwrap_or("the run ended with an error");
         return (Mark::Error, format!("the jobs passed, but {why}"));
@@ -217,7 +264,7 @@ pub fn verdict(document: &Value, file: &str) -> (Mark, String) {
         text.push_str(&format!(" ({} unchanged since an earlier run)", count("unchanged")));
     }
     if count("skipped") > 0 {
-        text.push_str(&format!(", {} left out", count("skipped")));
+        text.push_str(&format!(", {} not for this event", count("skipped")));
     }
     (Mark::Success, text)
 }
@@ -260,17 +307,75 @@ pub struct Around<'a> {
 }
 
 impl Book {
+    /// Gives the lines of a story their names: the one that the ref had for the workflow before, else the plain one when no other ref of the
+    /// commit has it. A pull request that waits takes no name from a run, and gives its own to one.
+    fn name_lines(&mut self, open: &mut Open) {
+        let waits = matches!(open.story, Story::Waits(_));
+        let mut lines = Vec::new();
+        for mut line in std::mem::take(&mut open.lines) {
+            if line.file.is_empty() && line.sent.is_some() {
+                // the end of a line that an earlier story has told
+                lines.push(line);
+                continue;
+            }
+            let own = self.names.iter().position(|name| name.sha == open.sha && name.reference == open.reference && name.plain == line.context);
+            if let Some(at) = own {
+                if waits && !self.names[at].waits {
+                    continue;
+                }
+                self.names[at].waits = waits;
+                line.context = self.names[at].given.clone();
+                lines.push(line);
+                continue;
+            }
+            let plain = line.context.clone();
+            let taken = |names: &[Name], context: &str| names.iter().position(|name| name.sha == open.sha && name.given == context);
+            if let Some(at) = taken(&self.names, &plain) {
+                if waits {
+                    continue;
+                }
+                if self.names[at].waits {
+                    let other = self.names.remove(at);
+                    for there in self.open.iter_mut().filter(|there| there.sha == other.sha && there.reference == other.reference) {
+                        there.lines.retain(|line| line.context != other.given);
+                    }
+                } else {
+                    let with = context_with(&plain, &open.reference);
+                    line.context = (1..).map(|n| if n == 1 { with.clone() } else { format!("{with} #{n}") }).find(|name| taken(&self.names, name).is_none()).unwrap_or(with);
+                }
+            }
+            if self.names.len() >= MOST_NAMES {
+                self.names.remove(0);
+            }
+            self.names.push(Name { sha: open.sha.clone(), reference: open.reference.clone(), plain, given: line.context.clone(), waits });
+            lines.push(line);
+        }
+        if !waits {
+            // what waited under this ref and is no workflow of the commit is ended
+            for name in self.names.iter_mut().filter(|name| name.waits && name.sha == open.sha && name.reference == open.reference) {
+                name.waits = false;
+                if !lines.iter().any(|line| line.context == name.given) {
+                    lines.push(Line { file: String::new(), context: name.given.clone(), sent: None });
+                }
+            }
+        }
+        open.lines = lines;
+    }
+
     /// Takes a new story of a commit. It takes the place of an earlier one of the same commit: lines that only the earlier one had are ended.
     pub fn note(&mut self, mut open: Open) {
         if let Some(at) = self.open.iter().position(|there| there.sha == open.sha && there.reference == open.reference) {
             for line in self.open.remove(at).lines {
-                match open.lines.iter_mut().find(|new| new.context == line.context) {
+                let names = &self.names;
+                let is = |new: &Line| new.context == line.context || names.iter().any(|name| name.sha == open.sha && name.reference == open.reference && name.plain == new.context && name.given == line.context);
+                match open.lines.iter_mut().find(|new| is(new)) {
                     Some(new) => new.sent = line.sent,
                     None if line.sent.is_some() => open.lines.push(Line { file: String::new(), ..line }),
                     None => {}
                 }
             }
         }
+        self.name_lines(&mut open);
         if open.lines.is_empty() {
             return;
         }
@@ -307,7 +412,15 @@ impl Book {
                 keep.push(open);
                 continue;
             }
-            match tell(&mut open, host, around) {
+            let before: Vec<String> = open.lines.iter().map(|line| line.context.clone()).collect();
+            let told = tell(&mut open, host, around);
+            // a name that was given up for one with the machine in it
+            for (old, line) in before.iter().zip(&open.lines).filter(|(old, line)| **old != line.context) {
+                if let Some(name) = self.names.iter_mut().find(|name| name.sha == open.sha && name.reference == open.reference && name.given == *old) {
+                    name.given = line.context.clone();
+                }
+            }
+            match told {
                 Ok(true) => {
                     self.said.clear();
                     let last = open.lines.iter().filter_map(|line| line.sent.as_ref()).map(|(mark, _)| mark.word()).collect::<Vec<_>>().join(", ");
@@ -342,9 +455,21 @@ impl Book {
         said
     }
 
-    /// One line of text for each story, for the state file of the watcher.
+    /// One line of text for each story and each name, for the state file of the watcher.
     pub fn to_lines(&self) -> String {
-        self.open.iter().map(|open| format!("open\t{}\n", open.to_json())).collect()
+        let names = self.names.iter().map(|name| format!("name\t{}\n", json!({"sha": name.sha, "ref": name.reference, "plain": name.plain, "given": name.given, "waits": name.waits})));
+        self.open.iter().map(|open| format!("open\t{}\n", open.to_json())).chain(names).collect()
+    }
+
+    /// Reads the line of a name back.
+    pub fn read_name(&mut self, text: &str) {
+        let Ok(value) = serde_json::from_str::<Value>(text) else { return };
+        let word = |name: &str| value[name].as_str().map(str::to_string);
+        if let (Some(sha), Some(reference), Some(plain), Some(given), Some(waits)) = (word("sha"), word("ref"), word("plain"), word("given"), value["waits"].as_bool()) {
+            if self.names.len() < MOST_NAMES {
+                self.names.push(Name { sha, reference, plain, given, waits });
+            }
+        }
     }
 
     /// Reads one of those lines back; one that is not understood is left out.
@@ -363,21 +488,35 @@ fn tell(open: &mut Open, host: &Host<'_>, around: &Around<'_>) -> Result<bool, T
     };
     let seen = run.map_or(Seen::Gone, |run| (around.seen)(run));
     let link = run.and_then(|run| (around.link)(run));
-    let new = open.lines.iter().any(|line| line.sent.is_none());
-    if new && run.is_some() {
-        part_from_others(open, &host.sent(&open.sha)?, around);
+    let now: Vec<(Mark, String, bool)> = open.lines.iter().map(|line| wanted(open, line, &seen)).collect();
+    // another machine is looked for before the first line and again before a verdict: two that start at the same moment do not see each other
+    // at the first look
+    let first = open.lines.iter().any(|line| line.sent.is_none());
+    let verdict = open.lines.iter().zip(&now).any(|(line, (mark, text, last))| *last && line.sent.as_ref() != Some(&(*mark, text.clone())));
+    if run.is_some() && (first || verdict) {
+        for back in part_from_others(open, &host.sent(&open.sha)?, around) {
+            host.send(&open.sha, &back)?;
+        }
     }
-    let mut ended = true;
-    for at in 0..open.lines.len() {
-        let (mark, text, last) = wanted(open, &open.lines[at], &seen);
-        ended &= last;
+    let ended = now.iter().all(|(_, _, last)| *last);
+    let mut refused = None;
+    for (at, (mark, text, last)) in now.into_iter().enumerate() {
         if open.lines[at].sent.as_ref() == Some(&(mark, text.clone())) {
             continue;
         }
         let status = Status { context: open.lines[at].context.clone(), mark, text: text.clone(), link: link.clone().filter(|_| last) };
-        host.send(&open.sha, &status)?;
-        open.lines[at].sent = Some((mark, text));
-        open.tries = 0;
+        match host.send(&open.sha, &status) {
+            Ok(()) => {
+                open.lines[at].sent = Some((mark, text));
+                open.tries = 0;
+            }
+            // one line that the server does not take does not keep the others back
+            Err(Trouble::Refused(why)) => refused = Some(why),
+            Err(trouble) => return Err(trouble),
+        }
+    }
+    if let Some(why) = refused {
+        return Err(Trouble::Refused(why));
     }
     if ended && !open.commented {
         if let (Some(number), Some(text)) = (number_of(&open.reference), comment_of(open, &seen)) {
@@ -388,15 +527,25 @@ fn tell(open: &mut Open, host: &Host<'_>, around: &Around<'_>) -> Result<bool, T
     Ok(ended)
 }
 
-/// Another machine may watch the same repository. Two runs under one name would hide a failure behind the success that is told last, so the
-/// machine that comes second tells its lines under its own name.
-fn part_from_others(open: &mut Open, there: &[(String, String)], around: &Around<'_>) {
-    for line in open.lines.iter_mut().filter(|line| line.sent.is_none()) {
-        let taken = there.iter().any(|(context, text)| *context == line.context && run_in(text).is_some_and(|run| !(around.ours)(run)));
-        if taken {
-            line.context = crate::textfmt::cut(&format!("{} on {}", line.context, around.machine), LONGEST_CONTEXT + 40);
+/// Another machine may watch the same repository. Two runs under one name would hide a failure behind the success that is told last, so a name
+/// belongs to the machine whose line stood there first, and the other one tells its lines under its own name. What it has put over a line of
+/// the first one in the meantime is set back: those lines are the answer.
+fn part_from_others(open: &mut Open, there: &[There], around: &Around<'_>) -> Vec<Status> {
+    let mut back = Vec::new();
+    for line in &mut open.lines {
+        let of_name = || there.iter().filter(|row| row.context == line.context).filter_map(|row| run_in(&row.text).map(|run| (row, (around.ours)(run))));
+        if of_name().next().is_none_or(|(_, ours)| ours) {
+            continue;
         }
+        if of_name().last().is_some_and(|(_, ours)| ours) {
+            if let Some((row, _)) = of_name().filter(|(_, ours)| !ours).last() {
+                back.push(Status { context: row.context.clone(), mark: row.mark.unwrap_or(Mark::Error), text: row.text.clone(), link: None });
+            }
+        }
+        line.context = crate::textfmt::cut(&format!("{} on {}", line.context, around.machine), LONGEST_CONTEXT + 100);
+        line.sent = None;
     }
+    back
 }
 
 /// The comment under a pull request whose run did not come out green: the jobs and why. In a block of code nothing is a link or a call to

@@ -84,6 +84,8 @@ Pull requests of the repository owner and of your own account run. `--accept ali
 
 The service tells the server of the repository about each run: a commit gets one status for each workflow, `pending` at the start and `success`, `failure` or `error` at the end. Required checks of a protected branch work with these statuses.
 
+`success` means that every job of the workflow passed with all of its steps, or is not meant for this event. A job that ran only in part, or that azci left out because it publishes or needs GitHub, makes an `error` that names it: put the steps that publish into a workflow of their own. A second branch or tag on the same commit gets its own line, such as `azci / Tests (push tag v1.2.0)`.
+
 Store a token once. It needs the right to set a commit status and nothing more:
 
 ```bash

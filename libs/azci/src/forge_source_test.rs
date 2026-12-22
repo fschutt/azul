@@ -66,7 +66,7 @@ fn each_server_gets_the_status_in_its_own_words_and_the_token_in_a_header() {
         host.send(SHA, &status(Mark::Success, "x")).unwrap();
         assert!(bed.with(|inside| inside.asked[1].body.get("target_url").is_none()));
         assert_eq!(host.sent(SHA).unwrap().len(), 2, "{kind}");
-        assert_eq!(host.sent(SHA).unwrap()[1].1, "x", "the oldest first, whatever the order of the server is");
+        assert_eq!(host.sent(SHA).unwrap()[1].text, "x", "the oldest first, whatever the order of the server is");
     }
 }
 
@@ -150,6 +150,7 @@ fn gh_is_asked_with_words_that_hold_no_secret() {
     let words = std::cell::RefCell::new(Vec::new());
     let place = Place::of("https://github.com/me/thing", "").unwrap();
     let door = Gh {
+        host: "github.com".to_string(),
         run: Box::new(|given: &[&str]| {
             words.borrow_mut().push(given.join(" "));
             match words.borrow().len() {
@@ -163,7 +164,7 @@ fn gh_is_asked_with_words_that_hold_no_secret() {
     let host = Host { place, door: Box::new(door) };
     host.send(SHA, &status(Mark::Success, "2 passed")).unwrap();
     let first = words.borrow()[0].clone();
-    assert!(first.starts_with(&format!("api --method POST repos/me/thing/statuses/{SHA} --raw-field ")), "{first}");
+    assert!(first.starts_with(&format!("api --hostname github.com --method POST repos/me/thing/statuses/{SHA} --raw-field ")), "{first}");
     for field in ["context=azci / CI (push)", "description=2 passed", "state=success"] {
         assert!(first.contains(&format!("--raw-field {field}")), "{first}");
     }

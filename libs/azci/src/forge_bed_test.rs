@@ -139,7 +139,7 @@ fn answer(inside: &mut Inside, asked: &Asked) -> Reply {
     if path.ends_with("/statuses") {
         let sha = path.trim_end_matches("/statuses").rsplit('/').next().unwrap_or("").to_string();
         // GitHub lists the newest first
-        let rows: Vec<Value> = inside.statuses.iter().enumerate().filter(|(_, (commit, ..))| *commit == sha).map(|(id, (_, name, _, text, _))| json!({"id": id + 1, "context": name, "description": text})).rev().collect();
+        let rows: Vec<Value> = inside.statuses.iter().enumerate().filter(|(_, (commit, ..))| *commit == sha).map(|(id, (_, name, state, text, _))| json!({"id": id + 1, "context": name, "state": state, "description": text})).rev().collect();
         return (200, Vec::new(), json!(rows).to_string());
     }
     match inside.pages.iter().find(|(end, _)| asked.path.ends_with(end)) {

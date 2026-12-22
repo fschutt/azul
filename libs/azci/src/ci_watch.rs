@@ -151,6 +151,7 @@ impl State {
                 ["looked"] => state.seen = Some(BTreeMap::new()),
                 ["tags"] => state.tags = true,
                 ["open", open] => state.book.read_line(open),
+                ["name", name] => state.book.read_name(name),
                 ["seen", name, sha] => {
                     state.seen.get_or_insert_with(BTreeMap::new).insert((*name).to_string(), (*sha).to_string());
                 }
@@ -1359,7 +1360,7 @@ impl Server {
         }
         let door: Box<dyn Door + 'a> = match (&self.token, self.place.kind) {
             (Some(token), _) => Box::new(Rest::new(&self.place, Some(token.clone()))?),
-            (None, Kind::GitHub) => Box::new(Gh { run: Box::new(move |words: &[&str]| git.gh(words)) }),
+            (None, Kind::GitHub) => Box::new(Gh { host: self.place.host.clone(), run: Box::new(move |words: &[&str]| git.gh(words)) }),
             (None, _) => return Ok(None),
         };
         Ok(Some(Host { place: self.place.clone(), door }))

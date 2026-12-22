@@ -615,6 +615,42 @@ fn the_json_has_every_job_with_its_state_and_reason() {
 }
 
 #[test]
+fn a_run_says_why_a_job_stayed_out_and_only_the_event_makes_that_fine() {
+    use crate::forge_status::verdict;
+    use crate::forge_source::Mark;
+    let kinds = |more: Entry, end: Final| {
+        let entries = vec![entry("a", &[]), more];
+        let passed = Done { note: "(approximated)".to_string(), ..Done::without_running(Final::Passed) };
+        let doc = summary_json(c(7), "ci:push", &entries, &[passed, Done::without_running(end)], 1);
+        let file = entries[0].file.file_name().unwrap().to_str().unwrap().to_string();
+        (doc["jobs"][1]["left_out"].as_str().map(str::to_string), verdict(&doc, &file).0)
+    };
+    let with = |fate: Fate| Entry { fate, ..entry("b", &["a"]) };
+    let skip = |why: &str| (with(Fate::Skip(why.to_string())), Final::Skipped(why.to_string()));
+    let (own, end) = skip(NOT_FOR_THE_EVENT);
+    assert_eq!(kinds(own, end), (Some("if".to_string()), Mark::Success));
+    assert_eq!(kinds(with(Fate::Run), Final::Skipped("it needs a, which was left out".to_string())), (Some("need".to_string()), Mark::Success));
+    let (publishes, end) = skip("step 3 publishes, and a run here never publishes: codecov/codecov-action sends data out");
+    assert_eq!(kinds(publishes, end), (Some("publishes".to_string()), Mark::Error));
+    // the words of a step cannot make it fine
+    let (named, end) = skip("step 3 its `if:` is false for this event publishes");
+    assert_eq!(kinds(named, end).1, Mark::Error);
+    assert_eq!(kinds(with(Fate::Lane("GitHub-only".to_string())), Final::Lane("GitHub-only".to_string())), (Some("github".to_string()), Mark::Error));
+    let lost = Entry { needs: vec!["x".to_string()], ..entry("b", &[]) };
+    assert_eq!(kinds(lost, Final::Skipped("it needs x, which is not in this run".to_string())), (Some("missing".to_string()), Mark::Error));
+    assert_eq!(kinds(entry("b", &[]), Final::Passed), (None, Mark::Success));
+}
+
+#[test]
+fn a_passed_job_names_the_step_that_was_left_out_for_an_unknown_condition() {
+    let report = r#"{"result": "approximated", "steps": [{"n": 1, "label": "tools", "state": "provided", "approximated": true, "reason": "stands in"}, {"n": 3, "label": "test", "state": "skipped", "approximated": true, "reason": "its `if` is not known, so it is left out (--unknown run runs it)"}]}"#;
+    let (end, note) = outcome_of(Some(0), report);
+    assert_eq!((end, note), (Final::Passed, format!("(approximated) {STEP_LEFT_OUT}step 3 test")));
+    let (_, note) = outcome_of(Some(0), r#"{"result": "approximated", "steps": [{"n": 1, "label": "its `if` is not known", "state": "provided", "approximated": true, "reason": "stands in"}]}"#);
+    assert_eq!(note, "(approximated)");
+}
+
+#[test]
 fn the_dry_plan_shows_the_groups_that_start_together_and_what_is_left_out() {
     let mut entries = vec![entry("a", &[]), entry("b", &[]), entry("c", &[]), entry("d", &["a", "b"]), entry("e", &["x"])];
     entries.push(Entry { fate: Fate::Skip("it publishes".to_string()), ..entry("x", &[]) });
