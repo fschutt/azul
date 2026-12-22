@@ -4849,7 +4849,7 @@ unsafe fn ime_has_marked_text(window: *const MacOSWindow) -> bool {
         w.common
             .layout_window
             .as_ref()
-            .is_some_and(|lw| lw.text_edit_manager.preedit_text.is_some())
+            .is_some_and(|lw| lw.text_edit_manager.preedit_text().is_some())
     }
 }
 
@@ -4874,11 +4874,7 @@ unsafe fn ime_selected_range(window: *const MacOSWindow) -> NSRange {
         let (preedit_selection, committed_selection) =
             w.common.layout_window.as_ref().map_or((None, None), |lw| {
                 let te = &lw.text_edit_manager;
-                let preedit_selection = (te.preedit_cursor_begin >= 0).then(|| {
-                    let begin = te.preedit_cursor_begin as usize;
-                    let end = te.preedit_cursor_end.max(te.preedit_cursor_begin) as usize;
-                    (begin, end)
-                });
+                let preedit_selection = te.preedit().and_then(|composition| composition.cursor()).map(|(begin, end)| (begin, end.max(begin)));
                 (preedit_selection, lw.focused_selection_byte_range())
             });
         let bytes = azul_layout::window::ime_selected_byte_range(
@@ -5012,7 +5008,7 @@ unsafe fn ime_unmark_text(window: *mut MacOSWindow) {
             .common
             .layout_window
             .as_ref()
-            .and_then(|lw| lw.text_edit_manager.preedit_text.clone())
+            .and_then(|lw| lw.text_edit_manager.preedit_text().map(String::from))
             .unwrap_or_default();
         if preedit.is_empty() {
             if let Some(ref mut lw) = macos_window.common.layout_window {
@@ -9482,7 +9478,7 @@ impl MacOSWindow {
                 self.common
                     .layout_window
                     .as_ref()
-                    .map(|lw| lw.text_edit_manager.preedit_text.clone())
+                    .map(|lw| lw.text_edit_manager.preedit_text().map(String::from))
             );
             // Regenerate the display list from the layout tree so it picks up
             // preedit text, cursor changes, selection changes, etc.

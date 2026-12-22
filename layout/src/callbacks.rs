@@ -7187,9 +7187,8 @@ impl CallbackInfo {
     pub fn get_composition_text(&self) -> Option<AzString> {
         let lw = self.get_layout_window();
         lw.text_edit_manager
-            .preedit_text
-            .as_ref()
-            .map(|t| AzString::from(t.clone()))
+            .preedit_text()
+            .map(AzString::from)
     }
 
     /// Returns `(begin, end)` byte offsets of the caret or selection inside `get_composition_text`, or `None` when inactive.
@@ -7201,11 +7200,10 @@ impl CallbackInfo {
     pub fn get_composition_cursor(&self) -> azul_core::events::OptionCompositionCursor {
         let lw = self.get_layout_window();
         let m = &lw.text_edit_manager;
-        if m.preedit_text.is_none() {
+        let Some(composition) = m.preedit() else {
             return azul_core::events::OptionCompositionCursor::None;
-        }
-        let begin = usize::try_from(m.preedit_cursor_begin).unwrap_or(0);
-        let end = usize::try_from(m.preedit_cursor_end).unwrap_or(begin);
+        };
+        let (begin, end) = composition.cursor().unwrap_or((0, 0));
         azul_core::events::OptionCompositionCursor::Some(azul_core::events::CompositionCursor {
             begin,
             end,
@@ -7218,10 +7216,10 @@ impl CallbackInfo {
     ///
     /// `true` if the condition holds, or `false` otherwise.
     #[must_use]
-    pub const fn is_composing(&self) -> bool {
+    pub fn is_composing(&self) -> bool {
         self.get_layout_window()
             .text_edit_manager
-            .preedit_text
+            .preedit_text()
             .is_some()
     }
 
