@@ -411,6 +411,30 @@ fn a_write_on_one_server_marks_the_kept_pages_of_all_before_the_visitor_has_the_
     assert!(page(&b).starts_with("HTTP/1.1 200"), "and the old one is there meanwhile");
 }
 
+/// What wp-cron writes: no request says that something changed.
+#[test]
+fn what_an_app_writes_while_it_answers_nobody_makes_the_pages_old_on_every_server() {
+    let dir = TempDir::new("peers");
+    let (mut a, mut b) = (node(&dir, "a", true, ""), node(&dir, "b", true, ""));
+    start(&mut [&mut a, &mut b]);
+    let old = |node: &Node| node.sites.get(HOST).unwrap().kept.due(1_800_000_000, u64::MAX / 4, 9).len();
+    for node in [&a, &b] {
+        talk(node.addr, format!("GET /page HTTP/1.1\r\nHost: {HOST}\r\nConnection: close\r\n\r\n").as_bytes());
+    }
+    let ran = |sql: &str| {
+        a.hub().app_ran(HOST, sql);
+        a.look();
+        a.hub().tell_of_writes();
+        (old(&a), old(&b))
+    };
+    assert_eq!(ran("SELECT * FROM wp_posts"), (0, 0));
+    assert_eq!(ran("UPDATE wp_options SET option_value = '1' WHERE option_name = '_transient_doing_cron'"), (0, 0), "no page shows that");
+    let request = a.hub().begin(HOST);
+    assert_eq!(ran("UPDATE wp_postmeta SET meta_value = meta_value + 1 WHERE meta_key = 'views'"), (0, 0), "a plugin that counts views would make every page old for ever");
+    drop(request);
+    assert_eq!(ran("UPDATE wp_posts SET post_status = 'publish' WHERE ID = 7"), (1, 1), "a post whose time has come");
+}
+
 #[test]
 fn a_word_about_a_write_that_did_not_arrive_is_made_up_for_by_the_next_look() {
     let dir = TempDir::new("peers");

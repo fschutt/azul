@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, PoisonError, Weak,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime},
@@ -36,7 +36,7 @@ use crate::{
     site::Site,
     sqlgate::allowlist::Allowlist,
     store::Store,
-    traffic::{SiteTraffic, Timed},
+    traffic::Timed,
 };
 
 /// How often a database that answers is asked, and one that does not.
@@ -249,7 +249,7 @@ fn files_of(store: &Store, host: &str) -> Vec<PathBuf> {
 }
 
 /// Makes a new relay from the files. The audit log is one for all of them: it has one end.
-fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<AuditLog>, String>, traffic: &Arc<SiteTraffic>) -> Result<Made, String> {
+fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<AuditLog>, String>, shared: &Shared) -> Result<Made, String> {
     let (dir, secrets) = (store.relay_dir(), store.proxy_root().join("secrets"));
     let said = |error: super::backend::RelayError| error.to_string();
     // A site with several servers uses one of them for everything: the primary, a member of the cluster that is ready now, or the router of
@@ -285,7 +285,7 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
         BackendConfig::MySql { host, port, database, tls, .. } => format!("mysql {host}:{port}/{}, TLS {}", database.as_deref().unwrap_or(""), tls.word().split(':').next().unwrap_or("")),
         _ => cfg.address.clone().unwrap_or_else(|| cfg.engine.word().to_string()),
     };
-    let pool = Arc::new(Timed::new(build_pool_with(&backend, cfg.pool_max, visitor_rules(&cfg)).map_err(said)?, Arc::clone(traffic)));
+    let pool = Arc::new(Timed::new(build_pool_with(&backend, cfg.pool_max, visitor_rules(&cfg)).map_err(said)?, Arc::clone(&shared.traffic)));
     let offers = cfg.browser != BrowserAccess::Off && list.len() > 0;
     let (read_only, most, mode) = (cfg.who_may_write == WritePolicy::ReadOnly, cfg.pool_max, cfg.mode);
     let relay = Arc::new(Relay::new(cfg, list, pool, audit));
@@ -294,8 +294,15 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
         if dialer.database().is_none() {
             return Err("the address names no database".to_string());
         }
-        let (wrote, traffic) = (Arc::clone(&relay), Arc::clone(traffic));
-        let target = Target::new(dialer, read_only, most, Duration::from_secs(10), Box::new(move |sql| wrote.app_wrote(sql)));
+        let (wrote, traffic) = (Arc::clone(&relay), Arc::clone(&shared.traffic));
+        let (hub, name) = (shared.hub().map(Arc::downgrade), host.to_string());
+        let said = move |sql: &str| {
+            wrote.app_wrote(sql);
+            if let Some(hub) = hub.as_ref().and_then(Weak::upgrade) {
+                hub.app_ran(&name, sql);
+            }
+        };
+        let target = Target::new(dialer, read_only, most, Duration::from_secs(10), Box::new(said));
         Some(Arc::new(target.counting(Box::new(move |took| traffic.database(took)))))
     } else {
         None
@@ -416,7 +423,7 @@ impl Service {
         // Known before anything can fail: whether the app has to do with this database at all.
         let uses_it = cfg.engine == BackendKind::MySql && cfg.mode == RelayMode::Text;
         self.several = !store::fs_missing(&store.relay_dir().join(topology::config::FILE));
-        let made = make(store, host, cfg, audit, &shared.traffic);
+        let made = make(store, host, cfg, audit, shared);
         self.keeper = None;
         self.trouble = made.as_ref().err().cloned();
         if self.trouble.is_some() {

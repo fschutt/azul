@@ -303,6 +303,8 @@ pub struct Kept {
     pub marks: Marks,
     /// Whether the statements of the app come through the relay: only then a page is known to be of certain tables.
     told: AtomicBool,
+    /// The app wrote while it answered nobody.
+    by_itself: AtomicBool,
     flights: Flights<Id, End>,
     pub counts: Counts,
     /// See [`Kept::steps`].
@@ -321,6 +323,7 @@ impl Default for Kept {
             turn: AtomicU64::new(1),
             marks: Marks::default(),
             told: AtomicBool::new(false),
+            by_itself: AtomicBool::new(false),
             flights: Flights::default(),
             counts: Counts::default(),
             steps: AtomicU64::new(0),
@@ -612,6 +615,19 @@ impl Kept {
     #[must_use]
     pub fn is_told(&self) -> bool {
         self.told.load(Ordering::Relaxed)
+    }
+
+    /// The app ran this statement while it answered nobody.
+    pub fn ran_by_itself(&self, sql: &str) {
+        if marks::shows(sql) {
+            self.by_itself.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether the app wrote by itself since the last call.
+    #[must_use]
+    pub fn take_by_itself(&self) -> bool {
+        self.by_itself.swap(false, Ordering::SeqCst)
     }
 
     /// The app gave a good answer to a request that changes something. A site whose statements are seen knows what that was; any other site

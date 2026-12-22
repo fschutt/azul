@@ -100,6 +100,16 @@ fn effect(sql: &str) -> Effect {
     }
 }
 
+/// Whether a statement may have changed what a page shows: a write, or the end of a transaction that may hold one.
+#[must_use]
+pub fn shows(sql: &str) -> bool {
+    match effect(sql) {
+        Effect::Writes(tables) => !housekeeping(sql, &tables),
+        Effect::Commits => true,
+        Effect::Reads(_) | Effect::Nothing => false,
+    }
+}
+
 /// Whether a write is one that no page shows.
 fn housekeeping(sql: &str, tables: &Tables) -> bool {
     let Tables::Known(names) = tables else { return false };

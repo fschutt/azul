@@ -767,7 +767,10 @@ pub struct Claim {
 fn run_app<R: io::BufRead>(hub: Option<&Arc<Hub>>, socket: &Path, site: &Site, request: &raw::Request, signed_in: bool, reader: &mut R, writer: &mut dyn Write, passed: &Passed<'_>) -> Ran {
     match hub.filter(|hub| hub.decides(passed.site)) {
         Some(hub) => pass::run(&pass::Work { hub, app: passed.site, version: site.version, root: site.root, request, signed_in, visit: passed }, reader, writer),
-        None => Ran { relayed: bridge::relay(&Link::new(socket.to_path_buf()), request, reader, writer, passed), same: true },
+        None => {
+            let _running = hub.map(|hub| hub.begin(passed.site));
+            Ran { relayed: bridge::relay(&Link::new(socket.to_path_buf()), request, reader, writer, passed), same: true }
+        }
     }
 }
 

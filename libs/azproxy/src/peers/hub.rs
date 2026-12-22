@@ -864,6 +864,26 @@ impl Hub {
         self.tell(name);
     }
 
+    /// The app sent this statement to its database. When it answers nobody at that moment it is one of wp-cron or of a person at the shell, and
+    /// no request will say that something changed. A write while a request runs is left to that request: a plugin that counts the views
+    /// writes with every page, and would make all of them old for ever.
+    pub fn app_ran(&self, name: &str, sql: &str) {
+        if lock(&self.apps).get(name).is_some_and(|app| app.running.load(Ordering::SeqCst) > 0) {
+            return;
+        }
+        self.pages(name).iter().for_each(|shared| shared.kept.ran_by_itself(sql));
+    }
+
+    /// Makes the pages old of each app that wrote by itself since the last look, here and on the others.
+    pub fn tell_of_writes(&self) {
+        let Some(sites) = self.sites.upgrade() else { return };
+        for host in sites.hosts() {
+            if sites.get(&host).is_some_and(|shared| shared.kept.take_by_itself()) {
+                self.wrote(&host);
+            }
+        }
+    }
+
     /// Tells the others about the writes to `name`, and waits until they know.
     fn tell(&self, name: &str) {
         let word = format!("changed {name} {} {}", self.boot, self.app(name).writes.load(Ordering::Relaxed));
@@ -1226,6 +1246,7 @@ impl Hub {
     pub fn look_at_apps(&self, all: bool) {
         self.look_at_runner();
         self.settle_seats();
+        self.tell_of_writes();
         if !self.partners().is_empty() {
             self.settle_jobs();
             if all {
