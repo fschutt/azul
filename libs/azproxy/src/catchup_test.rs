@@ -248,3 +248,40 @@ fn a_peer_is_asked_for_a_site_once_in_a_look() {
     let lines = CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW);
     assert_eq!((*net.files.lock().unwrap(), lines.len()), (1, 1), "{lines:?}");
 }
+
+/// Looks come every full minute or so: the site that has the first turn is not always the same one.
+#[test]
+fn each_site_has_the_first_turn_in_some_look() {
+    for sites in [2usize, 3, 10, 60] {
+        let first: std::collections::BTreeSet<usize> = (0..2_000).map(|look| turn(NOW + look * 60) % sites).collect();
+        assert_eq!(first.len(), sites);
+    }
+}
+
+/// The peer names the settings of a site after its version, and each look begins at another line: the settings are asked for first all the
+/// same, or a page that only some may see would be open to all for a moment.
+#[test]
+fn who_may_see_a_site_is_asked_before_its_new_version() {
+    struct Told {
+        key: Vec<u8>,
+        asked: Mutex<Vec<String>>,
+    }
+    impl Transport for Told {
+        fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
+            self.asked.lock().unwrap().push(call.url.rsplit('/').find(|part| ["live", "access", "file"].contains(part)).unwrap().to_string());
+            if !call.url.ends_with("/live") {
+                return Err("nothing comes".to_string());
+            }
+            let text = format!("{HOST} 7\naccess {HOST} 00\n");
+            Ok(HttpReply { status: 200, headers: Vec::new(), body: seal(&self.key, "main", "live", text.as_bytes(), &mut OsRng).unwrap() })
+        }
+    }
+    let dir = TempDir::new("azproxy-catchup");
+    let (_, b) = two(&dir);
+    deploy(&dir, &b, &keyset(), 1, b"<h1>one</h1>");
+    for look in 0..12 {
+        let net = Told { key: b.bridge_public().unwrap(), asked: Mutex::new(Vec::new()) };
+        let _ = CatchUp { store: &b, limits: &Limits::default(), transport: &net }.look(NOW + look * 60);
+        assert_eq!(*net.asked.lock().unwrap(), ["live", "access", "file"]);
+    }
+}

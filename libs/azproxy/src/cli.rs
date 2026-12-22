@@ -1545,20 +1545,24 @@ fn network_command_with(ssh: &dyn azworkspace_core::ssh::SshTransport, parsed: &
     };
     let status = networks::run(parsed, &home, out)?;
     let Some(name) = name.filter(|_| status == exit::OK) else { return Ok(status) };
-    // Compared with the list that was signed last, not with the members before: a list that could not be signed, or that no server took, is
+    // Compared with the list that was signed last, not with the members before: a list that could not be signed, or that a server missed, is
     // made up for. A server is its name and its key: one that was installed anew under its old name is another one.
     let network = home.network(name)?;
     let mut members: Vec<(String, Option<String>)> = network.members.iter().map(|member| (member.clone(), home.record(member).ok().map(|record| records::fingerprint(&record.bridge_public)))).collect();
     members.sort();
     let signed: Vec<(String, Option<String>)> = crate::proxylist::saved(&home, name)?.map(|list| list.members.into_iter().map(|member| (member.name, Some(member.id))).collect()).unwrap_or_default();
-    if members == signed && !crate::proxylist::undelivered(&home, name) {
+    if members == signed && crate::proxylist::undelivered(&home, name).is_empty() {
         return Ok(status);
     }
     let done = network_changed(&home, ssh, env, name, &crate::steer::DnsAsk::default(), None, out, err);
-    let open = crate::proxylist::undelivered(&home, name) || crate::proxylist::saved(&home, name)?.map_or(0, |list| list.members.len()) != members.len();
-    if let (true, Some((member, _))) = (open, members.first()) {
+    let mut missing = crate::proxylist::undelivered(&home, name);
+    let unsigned = crate::proxylist::saved(&home, name)?.is_none_or(|list| !list.members.iter().map(|member| &member.name).eq(members.iter().map(|(name, _)| name)));
+    if unsigned {
+        missing = members.iter().map(|(name, _)| name.clone()).collect();
+    }
+    if let Some(member) = missing.first() {
         // The members are saved already, so the same command would only say so: this one signs and gives the list that is missing.
-        let _ = writeln!(err, "azproxy: no server has the new list of {name} yet: a server that was taken out keeps its access\nNext: azproxy network add {name} {member}   (until this command ends with 0)");
+        let _ = writeln!(err, "azproxy: the new list of {name} is not on {}: a server that was taken out keeps its access there\nNext: azproxy network add {name} {member}   (until this command ends with 0)", missing.join(", "));
     }
     done
 }

@@ -48,6 +48,12 @@ pub const FILE_SECONDS: u64 = 300;
 /// The seconds after which a peer is asked for no further file in one look: the other peers, and the list of the network, have their turn.
 /// What is left comes with the next look.
 pub const PEER_LOOK_SECONDS: u64 = 60;
+/// A number that is another one at every look, also when the looks come every full minute.
+fn turn(now: u64) -> usize {
+    let hash = azul_crypto::hash::blake3_256(&now.to_be_bytes());
+    usize::from(u16::from_be_bytes([hash[0], hash[1]]))
+}
+
 /// The bytes of the nonce of the seal.
 const NONCE: usize = azlin_sdt::suite::NONCE_BYTES;
 
@@ -298,7 +304,7 @@ impl CatchUp<'_> {
         let mut done: Vec<String> = Vec::new();
         for network in proxylist::networks(self.store.root()) {
             let Ok(Some(list)) = proxylist::held(self.store.root(), &network) else { continue };
-            for peer in list.members.iter().filter(|member| member.id != own) {
+            'peers: for peer in list.members.iter().filter(|member| member.id != own) {
                 let live = Question { network: network.clone(), key: public.clone(), what: What::Live };
                 let Some((address, text)) = peer.addresses.iter().find_map(|address| self.ask(*address, peer.port, &live, &key.slot_secret, MOST_LIVE_BYTES, proxylist::PEER_SECONDS).map(|text| (*address, text))) else { continue };
                 let text = String::from_utf8_lossy(&text).to_string();
@@ -306,15 +312,24 @@ impl CatchUp<'_> {
                 let mut asked: Vec<&str> = Vec::new();
                 let mut settings: Vec<&str> = Vec::new();
                 let since = Instant::now();
-                for line in text.lines() {
-                    if let Some((host, digest)) = line.strip_prefix("access ").and_then(|rest| rest.split_once(' ')) {
-                        if settings.contains(&host) {
-                            continue;
-                        }
-                        settings.push(host);
-                        lines.extend(self.access(&network, &public, &key.slot_secret, peer, address, host, digest, now));
+                // Each look begins at another site, so that a large one whose file never comes in time does not keep its turn from the rest.
+                let mut told: Vec<&str> = text.lines().collect();
+                let sites = told.len().max(1);
+                told.rotate_left(turn(now) % sites);
+                // Who may see a site is asked before its versions, for all sites: a version is not shown before the rule that closes it.
+                for line in &told {
+                    let Some((host, digest)) = line.strip_prefix("access ").and_then(|rest| rest.split_once(' ')) else { continue };
+                    if settings.contains(&host) {
                         continue;
                     }
+                    if since.elapsed() > Duration::from_secs(PEER_LOOK_SECONDS) {
+                        lines.push(format!("{} took over {PEER_LOOK_SECONDS} seconds: the rest waits for the next look", peer.name));
+                        continue 'peers;
+                    }
+                    settings.push(host);
+                    lines.extend(self.access(&network, &public, &key.slot_secret, peer, address, host, digest, now));
+                }
+                for line in told {
                     let Some((host, version)) = line.split_once(' ') else { continue };
                     let Ok(version) = version.parse::<u64>() else { continue };
                     if asked.contains(&host) {

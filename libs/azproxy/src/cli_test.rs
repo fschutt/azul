@@ -2199,12 +2199,17 @@ mod deploy_acme {
         bed.home.control_keys(true).unwrap();
         assert_eq!(run("add main web1").0.unwrap(), 0, "what could not be signed is made up for");
         assert_eq!(run("add main web2").0.unwrap(), exit::TRY_LATER, "web2 is not reached, web1 has the list");
-        assert!(!crate::proxylist::undelivered(&bed.home, "main"));
+        assert_eq!(crate::proxylist::undelivered(&bed.home, "main"), ["web2"]);
+        // web2 may know no server that is still in, so the list is given to it again until it has it.
+        ssh.answers.lock().unwrap().push(taken());
+        let (status, _, err) = run("add main web2");
+        assert_eq!(status.unwrap(), exit::TRY_LATER);
+        assert!(err.contains("the new list of main is not on web2") && err.contains("Next: azproxy network add main web2"), "{err}");
         // Now web1 does not answer either (the script has no answer left).
         let (status, out, err) = run("remove main web2");
         assert_eq!(status.unwrap(), exit::TRY_LATER);
-        assert!(out.contains("no server has this list, and a server that was taken out keeps its access") && !out.contains("gets it from the others"), "{out}");
-        assert!(err.contains("Next: azproxy network add main web1"), "{err}");
+        assert!(out.contains("no server has this list, and a server that was taken out keeps its access") && !out.contains("gets it from"), "{out}");
+        assert!(err.contains("is not on web1") && err.contains("Next: azproxy network add main web1"), "{err}");
         assert_eq!(run("add main web1").0.unwrap(), exit::TRY_LATER, "still nobody has it: not 0");
         ssh.answers.lock().unwrap().push(taken());
         assert_eq!(run("add main web1").0.unwrap(), 0);

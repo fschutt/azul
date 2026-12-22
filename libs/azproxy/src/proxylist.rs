@@ -528,16 +528,28 @@ mod owner {
         ProxyList::parse_body(body).map(Some).map_err(|refusal| Failure::config("list-damaged", format!("{}: {refusal}", path.display())))
     }
 
-    /// The file that says that no server took the list signed last. It goes when one does.
+    /// The file that names the servers that did not take the list signed last, one in a line. It goes when all of them have it.
     fn undelivered_file(home: &Home, network: &str) -> std::path::PathBuf {
         home.dir().join("lists").join(format!("{network}.undelivered"))
     }
 
-    /// Whether no server took the list of `network` that was signed last. The next change of the network signs and gives one, and so does
-    /// `network add` with a server that is a member already.
+    /// The servers that did not take the list of `network` that was signed last. The next change of the network signs and gives one, and so
+    /// does `network add` with a server that is a member already. A server that missed two changes may know nobody that is still in, so
+    /// that the others cannot hand it the list.
     #[must_use]
-    pub fn undelivered(home: &Home, network: &str) -> bool {
-        undelivered_file(home, network).is_file()
+    pub fn undelivered(home: &Home, network: &str) -> Vec<String> {
+        std::fs::read_to_string(undelivered_file(home, network)).map(|text| text.lines().map(str::to_string).collect()).unwrap_or_default()
+    }
+
+    fn save_undelivered(home: &Home, network: &str, names: &[String]) -> Result<(), Failure> {
+        let path = undelivered_file(home, network);
+        if !names.is_empty() {
+            return perm::write_file(&path, (names.join("\n") + "\n").as_bytes(), 0o600, true);
+        }
+        match std::fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(Failure::io(&path.display().to_string(), &error)),
+            _ => Ok(()),
+        }
     }
 
     /// The list of `network` as this computer knows it now: each member with the fingerprint of its key, the addresses of the host of its
@@ -580,7 +592,7 @@ mod owner {
                 line.push_str(&format!("; given to {}", self.given.join(", ")));
             }
             for (name, why) in &self.failed {
-                line.push_str(&format!("; {name} did not take it ({why}){}", if self.given.is_empty() { "" } else { ", and gets it from the others" }));
+                line.push_str(&format!("; {name} did not take it ({why}){}", if self.given.is_empty() { "" } else { ", and gets it from a server that has it when it asks one" }));
             }
             // Nobody has it, so nobody can hand it on: what the list says is not so on any server.
             if self.given.is_empty() && !self.failed.is_empty() {
@@ -609,8 +621,7 @@ mod owner {
             perm::make_private_dir(parent)?;
         }
         // Written before the list: a command that is stopped between the two, or before a server took it, is made up for by the next one.
-        let open = undelivered_file(home, &network.name);
-        perm::write_file(&open, format!("serial {}\n", list.serial).as_bytes(), 0o600, true)?;
+        save_undelivered(home, &network.name, &network.members)?;
         perm::write_file(&path, text.as_bytes(), 0o600, true)?;
         let (mut given, mut failed) = (Vec::new(), Vec::new());
         for name in &network.members {
@@ -620,9 +631,7 @@ mod owner {
                 Err(failure) => failed.push((name.clone(), failure.message)),
             }
         }
-        if !given.is_empty() {
-            std::fs::remove_file(&open).map_err(|error| Failure::io(&open.display().to_string(), &error))?;
-        }
+        save_undelivered(home, &network.name, &failed.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())?;
         Ok(Published { list, given, failed })
     }
 }
