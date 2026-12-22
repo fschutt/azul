@@ -1018,7 +1018,7 @@ fn the_answers_of_an_app_have_hsts_only_with_a_certificate_that_somebody_vouches
     };
 
     let dir = TempDir::new("app");
-    // Every visitor gets version 2, and what it denies is answered with the files of that version and not by the app.
+    // Every visitor gets version 2, and what it denies is answered by the server and not on the way to the app.
     let closed = wasix_text().replace("deny = [\"/xmlrpc.php\"]", "deny = [\"/xmlrpc.php\", \"/inc/*\"]");
     let (old, new) = (Arc::new(version(&dir, 1)), Arc::new(with_scripts(&dir, 2, &closed)));
     let mark = store_of(&dir).state_dir().join("self-issued");
@@ -1034,14 +1034,20 @@ fn the_answers_of_an_app_have_hsts_only_with_a_certificate_that_somebody_vouches
     sites.add(HOST, Arc::clone(&shared));
     let pki = pki::make(&[HOST], pki::LONG, 1);
     let certificates = Arc::new(Certificates::new());
-    certificates.set(HOST, tls::load(&pki.chain_pem, &pki.key_pem, &Limits::default(), Policy::Hybrid, 1_800_000_000).unwrap());
+    // The table and the mark of the site say the same, as the look at the certificate leaves them.
+    let made = crate::clock::now();
+    let own = crate::selfsigned::make(HOST, made, &mut azul_crypto::rng::OsRng).unwrap();
+    let own = crate::certs::check(&own, &Limits::default(), Policy::Hybrid, made, Some(HOST)).unwrap();
+    let leaf = own.key.cert[0].as_ref().to_vec();
+    let trusting = pki::Pki { ca_der: leaf.clone(), leaf_der: leaf, chain_pem: Vec::new(), key_pem: Vec::new() };
+    certificates.set(HOST, own);
     let config = tls::server_config(Arc::clone(&certificates), Policy::Hybrid).unwrap();
     let clock: Clock = Arc::new(|| 784_111_777);
-    let server = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config, certificates }, sites, Limits::default(), clock).unwrap();
+    let server = Server::bind_mode("127.0.0.1", 0, Mode::Tls { config, certificates: Arc::clone(&certificates) }, sites, Limits::default(), clock).unwrap();
     let (addr, stop) = (server.addr(), server.stop_handle());
     let handle = thread::spawn(move || server.run());
-    let ask = |path: &str| {
-        let client = pki::client_config(&pki, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13]);
+    let ask = |trusted: &pki::Pki, path: &str| {
+        let client = pki::client_config(trusted, rustls_rustcrypto::provider_hybrid(), &[&rustls::version::TLS13]);
         let sock = TcpStream::connect(addr).unwrap();
         sock.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let mut stream = StreamOwned::new(ClientConnection::new(client, ServerName::try_from(HOST.to_string()).unwrap()).unwrap(), sock);
@@ -1052,12 +1058,13 @@ fn the_answers_of_an_app_have_hsts_only_with_a_certificate_that_somebody_vouches
     };
     let is_right = |path: &str, answer: &str| if path == "/inc/x.php" { answer.starts_with("HTTP/1.1 403") } else { answer.ends_with("app says hi") };
     for path in ["/?p=3", "/inc/x.php"] {
-        let marked = ask(path);
+        let marked = ask(&trusting, path);
         assert!(is_right(path, &marked) && !marked.contains("Strict-Transport-Security"), "{path}: {marked}");
     }
+    certificates.set(HOST, tls::load(&pki.chain_pem, &pki.key_pem, &Limits::default(), Policy::Hybrid, 1_800_000_000).unwrap());
     std::fs::remove_file(&mark).unwrap();
     for path in ["/?p=3", "/inc/x.php"] {
-        let good = ask(path);
+        let good = ask(&pki, path);
         assert!(is_right(path, &good) && good.contains("Strict-Transport-Security: max-age=15552000"), "{path}: {good}");
     }
     // What the sign-in refuses for the app: the site is closed, because its settings cannot be read.
@@ -1066,10 +1073,10 @@ fn the_answers_of_an_app_have_hsts_only_with_a_certificate_that_somebody_vouches
     std::fs::create_dir_all(access.parent().unwrap()).unwrap();
     std::fs::write(&access, "nonsense").unwrap();
     let _ = shared.visitor.look(&store, 784_111_777);
-    let good = ask("/?p=3");
+    let good = ask(&pki, "/?p=3");
     assert!(good.starts_with("HTTP/1.1 503") && good.contains("Strict-Transport-Security"), "{good}");
     std::fs::write(&mark, "").unwrap();
-    let marked = ask("/?p=3");
+    let marked = ask(&pki, "/?p=3");
     assert!(marked.starts_with("HTTP/1.1 503") && !marked.contains("Strict-Transport-Security"), "{marked}");
     stop.stop();
     handle.join().unwrap();
