@@ -113,6 +113,12 @@ Nothing was restored. Enough is {enough}. To restore as this user anyway, add --
     ))
 }
 
+/// The collations of the server that a dump goes into. A server that does not say is asked no further: then the dump goes on as it is.
+fn known_collations(cx: &Ctx<'_, '_>, plan: &RestorePlan) -> Vec<String> {
+    let Some(out) = restore_plan::collations(plan).and_then(|spec| run_probe(cx, &spec, "").ok()) else { return Vec::new() };
+    String::from_utf8_lossy(&out).lines().filter_map(|line| line.split('\t').next()).map(|name| name.trim().to_ascii_lowercase()).filter(|name| !name.is_empty()).take(10_000).collect()
+}
+
 fn word_of(plan: &RestorePlan, target: &str) -> String {
     match &plan.target {
         Target::Database { .. } => format!("{} database {target}", plan.engine),
@@ -271,6 +277,7 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
         None => "azdrive".to_string(),
     };
 
+    let mut replaced = Vec::new();
     let got = match (&plan.target, &plan.sink) {
         (Target::Path(path), Sink::File) => {
             let mut part = perm::PartFile::create(path, 0o600, there)?;
@@ -298,9 +305,10 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
                 remove_empty(path)?;
             }
             let sql = matches!(plan.engine.as_str(), "mysql" | "mariadb");
+            let known = known_collations(cx, &plan);
             let fed = feed(cx, spec, "restore db", &left, &mut |mut stdin| {
                 if sql {
-                    return give_sql(drive, &key, &secret, &target, stdin);
+                    return give_sql(drive, &key, &secret, &target, (&known, &mut replaced), stdin);
                 }
                 get_stream(drive, &key, &mut *stdin, Some(&secret), false, &[], &Control::none()).map_err(|e| from_ops(&e, "restore db"))
             });
@@ -333,7 +341,11 @@ pub fn db(cx: &mut Ctx<'_, '_>) -> Result<(), Failure> {
             "created": created,
             "overwritten": there,
             "integrity_check": checked,
+            "collations_replaced": replaced,
         }));
+    }
+    if !replaced.is_empty() {
+        cx.note(&format!("restore db: this server does not know the collation {}: its tables have the unicode_ci of their character set now", replaced.join(", ")));
     }
     cx.note(&format!(
         "restore db: {} into {said} ({} from the backup of {} UTC by {}, with {tool})",
@@ -462,10 +474,19 @@ pub(super) fn feed(cx: &Ctx<'_, '_>, spec: &ProcSpec, what: &str, left: &str, gi
 
 /// Gives an SQL dump of mysql to the client for one database. Of a dump of several databases only the
 /// statements of that one go on. One without the database that was asked for restores nothing.
-fn give_sql(drive: &dyn Drive, key: &str, secret: &DropSecret, target: &str, stdin: Box<dyn Write + Send>) -> Result<StreamGetReport, Failure> {
+fn give_sql(
+    drive: &dyn Drive,
+    key: &str,
+    secret: &DropSecret,
+    target: &str,
+    (known, replaced): (&[String], &mut Vec<String>),
+    stdin: Box<dyn Write + Send>,
+) -> Result<StreamGetReport, Failure> {
     let mut lines = SqlLines::new(stdin, Mode::Pick(target.to_string()));
+    lines.known = known.to_vec();
     let got = get_stream(drive, key, &mut lines, Some(secret), false, &[], &Control::none());
     let end = lines.finish();
+    replaced.clone_from(&lines.replaced);
     if let Some(why) = lines.refused {
         return Err(Failure::new(exit::REFUSED, DUMP_REFUSED, format!("restore db: {why}")));
     }

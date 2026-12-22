@@ -74,6 +74,61 @@ pub struct SqlLines<W: Write> {
     pub left_out: u64,
     /// Why the dump was not passed on.
     pub refused: Option<&'static str>,
+    /// The collations that the server knows. Empty when it did not say: then every name stays.
+    pub known: Vec<String>,
+    /// The collations that the server does not know and that got the name of another one.
+    pub replaced: Vec<String>,
+    /// The statement that goes by names collations: a table, the settings of a database or of the session. The rows never do.
+    names: bool,
+}
+
+/// The collation that stands for `name`: the server knows `<character set>_unicode_ci`, and the two ignore the same, case and accents. A
+/// name that tells one of them apart stays, for the server to refuse: with another one two rows could count as one.
+fn stand_in(name: &str, known: &[String]) -> Option<String> {
+    let name = name.to_ascii_lowercase();
+    let (set, rest) = name.split_once('_')?;
+    // MariaDB lists its newest ones without the character set.
+    let is_known = known.iter().any(|one| one.eq_ignore_ascii_case(&name) || one.eq_ignore_ascii_case(rest));
+    let nearest = format!("{set}_unicode_ci");
+    (!is_known && name.ends_with("_ci") && !name.contains("_as_") && known.contains(&nearest)).then_some(nearest)
+}
+
+/// The line with a name the server knows behind each `COLLATE` (and in `SET collation_connection = `). What is in quotes stays as it is.
+fn with_known(line: &[u8], known: &[String], replaced: &mut Vec<String>) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(line).ok()?;
+    let (mut out, mut from, mut at) = (String::new(), 0, 0);
+    // Whether the last word asks for a name, with nothing but spaces and an equals sign behind it.
+    let mut asks = false;
+    while let Some(c) = text.get(at..)?.chars().next() {
+        if matches!(c, '\'' | '"' | '`') {
+            let mut escaped = false;
+            let end = text.get(at + 1..)?.char_indices().find(|(_, inner)| {
+                let ends = *inner == c && !escaped;
+                escaped = *inner == '\\' && !escaped && c != '`';
+                ends
+            });
+            // A quote written twice is two strings side by side, which is the same for this.
+            (at, asks) = (end.map_or(text.len(), |(len, _)| at + 1 + len + 1), false);
+        } else if c.is_alphanumeric() || c == '_' || c == '$' {
+            let len = text.get(at..)?.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).unwrap_or(text.len() - at);
+            let word = text.get(at..at + len)?;
+            if let Some(nearest) = stand_in(word, known).filter(|_| asks) {
+                out.push_str(text.get(from..at)?);
+                out.push_str(&nearest);
+                from = at + len;
+                if !replaced.iter().any(|one| one == word) {
+                    replaced.push(word.to_string());
+                }
+            }
+            asks = ["COLLATE", "COLLATION_CONNECTION", "COLLATION_DATABASE"].iter().any(|one| word.eq_ignore_ascii_case(one));
+            at += len;
+        } else {
+            asks = asks && (c == '=' || c.is_ascii_whitespace());
+            at += c.len_utf8();
+        }
+    }
+    out.push_str(text.get(from..)?);
+    (from > 0).then(|| out.into_bytes())
 }
 
 /// Whether the words start with these, in capitals or not. `DATABASE` and `SCHEMA` are the same word.
@@ -256,6 +311,9 @@ impl<W: Write> SqlLines<W> {
             without_triggers: false,
             left_out: 0,
             refused: None,
+            known: Vec::new(),
+            replaced: Vec::new(),
+            names: false,
         }
     }
 
@@ -270,6 +328,11 @@ impl<W: Write> SqlLines<W> {
 
     fn put(&mut self, fate: Fate, line: &[u8]) -> io::Result<()> {
         self.line = fate;
+        if fate == Fate::Pass && self.names && !self.known.is_empty() {
+            if let Some(line) = with_known(line, &self.known, &mut self.replaced) {
+                return self.out.write_all(&line);
+            }
+        }
         match fate {
             Fate::Pass => self.out.write_all(line),
             Fate::Drop => Ok(()),
@@ -279,6 +342,7 @@ impl<W: Write> SqlLines<W> {
     /// Decides about the line that starts with `self.start`, and writes that start or what stands for it.
     fn decide(&mut self) -> io::Result<()> {
         let line = std::mem::take(&mut self.start);
+        self.names = self.names && self.statement.is_some();
         let other = if self.skip_database { Fate::Drop } else { Fate::Pass };
         if let Some(fate) = self.statement {
             return self.go_on(fate, line);
@@ -299,6 +363,7 @@ impl<W: Write> SqlLines<W> {
         self.table = false;
         let (fate, line) = self.judge(&words, line)?;
         self.statement = Some(fate);
+        self.names = self.table || (!self.routine() && (starts(&words, "ALTER DATABASE") || first_word(&words) == "SET"));
         self.put(fate, &line)
     }
 

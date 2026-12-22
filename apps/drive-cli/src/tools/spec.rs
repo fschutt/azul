@@ -665,6 +665,8 @@ fails, and the message says so.\n\n\
 Restoring needs the secret key, which belongs on the owner's computer and stays off the backup \
 host. From a mysql dump of several databases only the statements of the database named by --to are applied, and statements \
 for the whole server (its replication, its settings) are left out. \
+A collation of another server (utf8mb4_unicode_520_ci on TiDB, utf8mb4_0900_ai_ci on an older MariaDB) becomes the unicode_ci of its character set, \
+and one line names it. \
 The SQL of a dump runs with the rights of --user, and everyone who holds the public key can make a backup. So for postgres, mysql and mariadb \
 the server is asked first what the user reaches, and a user that reaches other databases is refused (code 2). Enough is a user for \
 the restored database alone. --with-access-to-other-databases restores as an administrator, for a backup from a computer you trust. A mongodb backup goes back with mongorestore, and mongosh \
