@@ -24,6 +24,7 @@ use std::{
     fs,
     io::ErrorKind,
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 
@@ -33,6 +34,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::{
     error::{CloudError, CloudResult, Context},
     lock::{HeldLock, LockDir},
+    sealing::{Keyrings, Sealing},
     secrets::FileSecrets,
 };
 
@@ -98,11 +100,23 @@ fn random_name() -> String {
 }
 
 /// The state folder of one device.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct StateDir {
     root: PathBuf,
     /// Whether its secrets file may hold a drive's keys (the user said so).
     allow: Allow,
+    /// The key in a keyring that seals its secrets file.
+    sealing: Option<Arc<Sealing>>,
+}
+
+impl std::fmt::Debug for StateDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StateDir")
+            .field("root", &self.root)
+            .field("allow", &self.allow)
+            .field("sealed", &self.sealing.is_some())
+            .finish()
+    }
 }
 
 impl StateDir {
@@ -118,7 +132,15 @@ impl StateDir {
         Ok(StateDir {
             root: root.to_path_buf(),
             allow: Allow::Nothing,
+            sealing: None,
         })
+    }
+
+    /// This folder with its secrets file sealed by a key in `keyrings` ([`crate::sealing`]).
+    #[must_use]
+    pub fn sealed_with(mut self, keyrings: Keyrings) -> StateDir {
+        self.sealing = Some(Arc::new(Sealing::new(keyrings, &self.root)));
+        self
     }
 
     /// This folder with the user's word on keeping a drive's keys in its secrets file
@@ -164,7 +186,11 @@ impl StateDir {
     /// The secrets file.
     #[must_use]
     pub fn secrets(&self) -> FileSecrets {
-        FileSecrets::new(self.root.join(SECRETS_FILE)).allowing(self.allow)
+        let secrets = FileSecrets::new(self.root.join(SECRETS_FILE)).allowing(self.allow);
+        match &self.sealing {
+            Some(sealing) => secrets.sealed_by(sealing.clone()),
+            None => secrets,
+        }
     }
 
     /// This device, minted the first time: named `name`, else what
