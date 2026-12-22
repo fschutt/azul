@@ -338,11 +338,14 @@ impl Home {
     ///
     /// # Errors
     ///
-    /// A usage failure (64) for a name that cannot be one, an IO failure (74).
+    /// A usage failure (64) for a name that cannot be one, (78) for a network that could not be read back (members that are not in
+    /// order, or too many), an IO failure (74).
     pub fn save_network(&self, network: &Network) -> Result<(), Failure> {
         if !valid_name(&network.name) {
             return Err(Failure::usage(format!("{:?} cannot name a network: use letters, digits, . _ - (at most {NAME_MAX})", network.name)));
         }
+        // what cannot be read back would take the network away from every command
+        azlin_sdt::network::read_network(&network.name, &network.to_text()).map_err(|error| proxy_failure(&error))?;
         let _lock = self.lock()?;
         perm::make_private_dir(&self.networks_dir())?;
         perm::write_file(&self.networks_dir().join(&network.name), network.to_text().as_bytes(), 0o600, true)

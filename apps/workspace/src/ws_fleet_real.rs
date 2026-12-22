@@ -5,7 +5,7 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use azproxy::{
-    Failure, Network,
+    Failure,
     fleet::{self, Address, Owner, Seen, Standing as Stands},
     home::Home,
     home_import,
@@ -245,12 +245,9 @@ impl FleetBackend for AzproxyFleet {
             over.other_owner |= adopted.owner == Owner::Other;
             over.proxies.push(self.taken(&home, &adopted.record));
             for list in &adopted.networks {
-                let known: Vec<String> = list.members.iter().filter(|member| home.record(&member.name).is_ok_and(|record| azproxy::records::fingerprint(&record.bridge_public) == member.id)).map(|member| member.name.clone()).collect();
-                over.others.extend(list.members.iter().filter(|member| !known.contains(&member.name)).filter_map(|member| Some((member.name.clone(), member.addresses.first()?.to_string()))));
                 // the network of azproxy's home: made, or with one member more
-                let mut network = home.network(&list.network).unwrap_or(Network { name: list.network.clone(), epoch: 0, members: Vec::new() });
-                network.members.extend(known.iter().filter(|name| !network.members.contains(name)).cloned().collect::<Vec<_>>());
-                home.save_network(&network).map_err(|failure| failed(&failure))?;
+                let network = fleet::join(&home, list).map_err(|failure| failed(&failure))?;
+                over.others.extend(list.members.iter().filter(|member| !network.members.contains(&member.name)).filter_map(|member| Some((member.name.clone(), member.addresses.first()?.to_string()))));
                 over.networks.push(TakenNetwork { name: list.network.clone(), members: network.members });
             }
         }

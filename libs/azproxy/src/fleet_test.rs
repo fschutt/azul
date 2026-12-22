@@ -151,3 +151,47 @@ fn a_server_that_is_ahead_of_the_release_is_not_out_of_date() {
         assert_eq!((seen.standing(Part::Proxy, &new), seen.outdated(&new)), (expected, expected == Standing::Outdated), "{version} {serial}");
     }
 }
+
+/// Finding 7 of the review of 22 December: a member that joined was put at the end of the list, and a list that is out of order is one
+/// that nothing reads: the network was gone for every command.
+#[test]
+fn servers_join_a_network_in_any_order_and_the_network_can_be_read() {
+    let dir = TempDir::new("azproxy-fleet");
+    let home = Home::new(dir.path().join("home"));
+    let (one, two) = (public(), public());
+    let list = list_of(&[("vps1", &one, "203.0.113.10"), ("vps2", &two, "203.0.113.11")]);
+    let record = |name: &str, key: &[u8], host: &str| {
+        let ssh = Scripted::on(host, 22, 7).answering(vec![output(0, &answer(key, "", ""), "")]);
+        adopt_at(&ssh, &home, &Address { login: format!("root@{host}"), ..address(&ssh) }, &Instance::default(), Some(name), NOW).unwrap();
+    };
+    record("vps2", &two, "203.0.113.11");
+    assert_eq!(join(&home, &list).unwrap().members, ["vps2"]);
+    record("vps1", &one, "203.0.113.10");
+    assert_eq!(join(&home, &list).unwrap().members, ["vps1", "vps2"]);
+    assert_eq!(home.network("mesh").unwrap().members, ["vps1", "vps2"]);
+    // a list out of order is not written, and a network that cannot be read is not taken for one that is not there
+    let wrong = Network { name: "mesh".to_string(), epoch: 0, members: vec!["vps2".to_string(), "vps1".to_string()] };
+    assert!(home.save_network(&wrong).is_err());
+    std::fs::write(home.dir().join("networks/mesh"), wrong.to_text()).unwrap();
+    assert!(join(&home, &list).is_err());
+    assert_eq!(std::fs::read_to_string(home.dir().join("networks/mesh")).unwrap(), wrong.to_text(), "it is left for a person to look at");
+}
+
+/// A server that was away holds an old list. It brings back nobody whom this computer has taken out since.
+#[test]
+fn an_old_list_brings_back_no_member_that_was_taken_out() {
+    let dir = TempDir::new("azproxy-fleet");
+    let home = Home::new(dir.path().join("home"));
+    let keys = home.control_keys(true).unwrap().keys;
+    let (one, two) = (public(), public());
+    for (name, key, host) in [("vps1", &one, "203.0.113.10"), ("vps2", &two, "203.0.113.11")] {
+        let ssh = Scripted::on(host, 22, 7).answering(vec![output(0, &answer(key, "", ""), "")]);
+        adopt_at(&ssh, &home, &Address { login: format!("root@{host}"), ..address(&ssh) }, &Instance::default(), Some(name), NOW).unwrap();
+    }
+    let mut newer = list_of(&[("vps1", &one, "203.0.113.10")]);
+    newer.serial = 5;
+    std::fs::create_dir_all(home.dir().join("lists")).unwrap();
+    std::fs::write(home.dir().join("lists/mesh.txt"), proxylist::sign(&newer, &keys, NOW, &mut OsRng).unwrap()).unwrap();
+    let old = list_of(&[("vps1", &one, "203.0.113.10"), ("vps2", &two, "203.0.113.11")]);
+    assert_eq!(join(&home, &old).unwrap().members, ["vps1"]);
+}

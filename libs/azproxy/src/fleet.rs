@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use azdrive_cli::tools::exit::{self, Failure};
+use azlin_sdt::network::Network;
 use azrun::unit::Names;
 use azul_crypto::sig::VerifyKeys;
 use azworkspace_core::{
@@ -17,7 +18,7 @@ use azworkspace_core::{
 };
 
 use crate::{
-    home::{split_login, valid_name, Home, ProxyRecord, NAME_MAX},
+    home::{proxy_failure, split_login, valid_name, Home, ProxyRecord, NAME_MAX},
     install::default_name,
     proxylist::{self, ProxyList, MAX_LISTS, MAX_PROXIES},
     records::MAX_SIGNATURE_HEX,
@@ -432,6 +433,31 @@ fn adopt_at(ssh: &dyn SshTransport, home: &Home, address: &Address, instance: &I
         (Some(_), _) => Owner::Other,
     };
     Ok(Adopted { record, owner, networks })
+}
+
+/// Puts the servers of `list` that this computer has records of into the network of that name. The network is made when there is none;
+/// one that is there and cannot be read is a failure and never taken for one that is not there. `list` is one of [`Adopted::networks`]:
+/// this computer signed it. When this computer holds a newer list of the network, that one counts: a server that was away knows
+/// nothing of a member that was taken out since.
+///
+/// # Errors
+///
+/// A damaged record of the network (78), more members than a network has (2), the disk (74).
+pub fn join(home: &Home, list: &ProxyList) -> Result<Network, Failure> {
+    let failed = |error: &azlin_sdt::SdtError| proxy_failure(error);
+    let there = home.network_names().contains(&list.network);
+    let mut network = if there { home.network(&list.network)? } else { Network::new(&list.network).map_err(|error| failed(&error))? };
+    let mine = proxylist::saved(home, &list.network)?.filter(|mine| mine.serial >= list.serial);
+    let before = network.members.len();
+    for member in &mine.as_ref().unwrap_or(list).members {
+        if home.record(&member.name).is_ok_and(|record| crate::records::fingerprint(&record.bridge_public) == member.id) {
+            network.add(&member.name).map_err(|error| failed(&error))?;
+        }
+    }
+    if !there || network.members.len() != before {
+        home.save_network(&network)?;
+    }
+    Ok(network)
 }
 
 /// The folder of a proxy home that a person picked: the folder itself, or the `home` in it.
