@@ -19,6 +19,7 @@ use std::{
 use serde_yaml::Value as Yaml;
 
 use crate::{
+    ci_ref,
     event::Event,
     expr::{self, Context, Tri, Value},
 };
@@ -165,6 +166,18 @@ pub struct Step {
     pub continue_on_error: bool,
 }
 
+/// What the reader knew when it read a job: the event, the matrix with its values, the literal `env`. It takes no part in a comparison.
+#[derive(Clone, Debug, Default)]
+pub struct Known(pub Context);
+
+impl PartialEq for Known {
+    fn eq(&self, _: &Known) -> bool {
+        true
+    }
+}
+
+impl Eq for Known {}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
     /// The name in the file.
@@ -184,6 +197,19 @@ pub struct Job {
     /// The `if:` names a status function (`always()`, `failure()`, `cancelled()`): the job is not skipped because a job it
     /// needs was.
     pub status_check: bool,
+    /// The names that the `if:` reads, those of the calling job too.
+    pub asks: Vec<String>,
+    /// Those of them that follow from the ref without saying so: an input that the caller works out from it, an output of a job that reads it.
+    pub asks_of_ref: Vec<String>,
+    /// The job works something out from the ref, in an expression or in a script.
+    pub speaks_of_ref: bool,
+    /// The inputs that a calling job works out from the ref.
+    pub gives_of_ref: Vec<String>,
+    /// The `if:` as written, while it can still be answered (`needs.X.result` of a job that is left out).
+    pub condition_text: String,
+    pub known: Known,
+    /// The `with` of a job that calls a workflow.
+    pub call: Yaml,
     /// The cell, as `name` and its value as text.
     pub matrix: Vec<(String, String)>,
     pub timeout_minutes: Option<u32>,
@@ -197,6 +223,39 @@ pub struct Job {
     pub env: BTreeMap<String, String>,
     /// The `env` of the job and of the workflow whose value needs the run, as written.
     pub env_open: BTreeMap<String, String>,
+}
+
+impl Job {
+    /// The `if:` asks for the ref, and that is not known.
+    fn waits_for_the_ref(&self) -> bool {
+        self.condition == Tri::Unknown && (!self.asks_of_ref.is_empty() || self.asks.iter().any(|name| ci_ref::about(name) && self.known.0.get(name).is_unknown()))
+    }
+
+    /// The answer of the `if:` when the jobs `skipped` are left out.
+    fn judged_after(&self, skipped: &BTreeSet<String>) -> Tri {
+        if self.condition_text.is_empty() || skipped.is_empty() || !self.asks.iter().any(|name| name.to_ascii_lowercase().starts_with("needs")) {
+            return self.condition;
+        }
+        let mut context = self.known.0.clone();
+        for key in skipped {
+            context.set(&format!("needs.{key}.result"), Value::Text("skipped".to_string()));
+            context.set_null_under(&format!("needs.{key}.outputs"));
+        }
+        expr::condition(&self.condition_text, &context)
+    }
+
+    /// Takes note of the outputs that the `if:` reads of one of the jobs `speaking`, which work them out from the ref.
+    fn ask_outputs_of(&mut self, speaking: &[String]) {
+        let reads = |name: &str| {
+            let name = name.to_ascii_lowercase();
+            name == "needs" || name.strip_prefix("needs.").is_some_and(|rest| speaking.iter().any(|key| rest.strip_prefix(key.to_ascii_lowercase().as_str()).is_some_and(|more| more.is_empty() || more.starts_with(".outputs"))))
+        };
+        if speaking.is_empty() {
+            return;
+        }
+        let found: Vec<String> = self.asks.iter().filter(|name| reads(name) && !self.asks_of_ref.contains(name)).cloned().collect();
+        self.asks_of_ref.extend(found);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -788,6 +847,63 @@ fn complete_dispatch(inputs: &[DispatchInput], facts: &mut Context, file: &str, 
     Ok(())
 }
 
+/// What a job gives the workflow that it calls: its `with`, each value with its kind. A value that needs the run is not known.
+fn give_inputs(with: &Yaml, context: &Context, facts: &mut Context) {
+    for (name, value) in with.as_mapping().into_iter().flatten().take(MOST_ENV) {
+        let Some(name) = name.as_str() else { continue };
+        let value = match value {
+            Yaml::String(text) => expr::value_of(text, context),
+            other => Value::from_yaml(other),
+        };
+        facts.set(&format!("inputs.{name}"), value);
+    }
+}
+
+/// The inputs of a called file that its caller did not give: the default of the file, else an empty text, false or 0, as on GitHub.
+fn complete_call(yaml: &Yaml, facts: &mut Context) {
+    let Some(Yaml::Mapping(events)) = get(yaml, "on") else { return };
+    let Some(call) = events.get("workflow_call") else { return };
+    let given: BTreeSet<String> = facts.under("inputs").into_iter().map(|(name, _)| name).collect();
+    for (name, input) in get(call, "inputs").and_then(Yaml::as_mapping).into_iter().flatten().take(MOST_ENV) {
+        let Some(name) = name.as_str() else { continue };
+        if given.contains(&name.to_ascii_lowercase()) {
+            continue;
+        }
+        let value = match (get(input, "default"), get(input, "type").and_then(text_of).as_deref()) {
+            (Some(Yaml::String(text)), _) => expr::value_of(text, facts),
+            (Some(value), _) => Value::from_yaml(value),
+            (None, Some("boolean")) => Value::Bool(false),
+            (None, Some("number")) => Value::Number(0.0),
+            (None, _) => Value::Text(String::new()),
+        };
+        facts.set(&format!("inputs.{name}"), value);
+    }
+    facts.set_null_under("inputs");
+}
+
+/// The name that a job has in the `needs` of another one: the key of the two files that they share, and one name below it. A called workflow
+/// is one name for all its jobs.
+fn name_in_needs(own: &str, need: &str) -> String {
+    let own: Vec<&str> = own.split(" / ").collect();
+    let need: Vec<&str> = need.split(" / ").collect();
+    let shared = own[..own.len() - 1].iter().zip(&need).take_while(|(a, b)| a == b).count();
+    need[..(shared + 1).min(need.len())].join(" / ")
+}
+
+/// Whether a value of `outputs` or `env` holds the ref.
+fn holds_the_ref(yaml: Option<&Yaml>) -> bool {
+    yaml.and_then(Yaml::as_mapping).is_some_and(|map| map.values().filter_map(Yaml::as_str).any(|text| ci_ref::names_it(text) || ci_ref::works_out(text)))
+}
+
+/// Whether a step works something out from the ref: a line of its script or its `if:`, or a script that writes outputs and names the ref. The
+/// inputs of an action do not decide what a job gives.
+fn step_works_out(step: &Yaml) -> bool {
+    let run = get(step, "run").and_then(text_of).unwrap_or_default();
+    let lower = run.to_ascii_lowercase();
+    let writes = lower.contains("github_output") || lower.contains("::set-output");
+    holds_the_ref(get(step, "env")) || get(step, "if").and_then(text_of).is_some_and(|text| ci_ref::works_out(&text)) || (writes && ci_ref::names_it(&run)) || run.lines().any(ci_ref::works_out)
+}
+
 /// Whether an `if:` names a status function: `always()`, `failure()` or `cancelled()`.
 fn names_status(source: &str) -> bool {
     let squeezed: String = source.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
@@ -817,6 +933,9 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
     }
     let mut reader = Reader { options, diagnostics: Vec::new(), actions: BTreeMap::new() };
     let mut run_facts = options.facts.clone();
+    if !top {
+        complete_call(&yaml, &mut run_facts);
+    }
     if top {
         if let Value::Text(event) = run_facts.get("github.event_name") {
             match dispatch_inputs(&yaml) {
@@ -848,6 +967,8 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
     };
     out.events = events_of(&yaml);
 
+    // a job can read the ref through a variable of the whole file
+    let env_speaks = holds_the_ref(workflow_env_yaml);
     // (key, needs as written) for each expanded job
     let mut needs: Vec<(usize, Vec<String>)> = Vec::new();
     for (key, job) in jobs {
@@ -931,6 +1052,14 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
                 .iter()
                 .filter_map(|(k, v)| Some((k.clone(), scalar_text(v)?)))
                 .collect();
+            let works_out = holds_the_ref(get(job, "outputs")) || holds_the_ref(get(job, "env")) || get(job, "steps").and_then(Yaml::as_sequence).is_some_and(|steps| steps.iter().any(step_works_out));
+            let gives_of_ref = get(job, "with")
+                .and_then(Yaml::as_mapping)
+                .into_iter()
+                .flatten()
+                .filter(|(_, value)| scalar_text(value).is_some_and(|text| ci_ref::speaks_of(&text)))
+                .filter_map(|(name, _)| Some(name.as_str()?.to_ascii_lowercase()))
+                .collect();
             needs.push((out.jobs.len(), needed.clone()));
             out.jobs.push(Job {
                 key: key.to_string(),
@@ -942,6 +1071,13 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
                 conditional: get(job, "if").is_some(),
                 condition,
                 status_check: get(job, "if").and_then(scalar_text).is_some_and(|source| names_status(&source)),
+                asks: get(job, "if").and_then(scalar_text).map(|source| if source.contains("${{") { expr::references_in(&source) } else { expr::references(&source) }).unwrap_or_default(),
+                asks_of_ref: Vec::new(),
+                speaks_of_ref: env_speaks || works_out,
+                gives_of_ref,
+                condition_text: get(job, "if").and_then(scalar_text).unwrap_or_default(),
+                call: get(job, "with").cloned().unwrap_or_default(),
+                known: Known(context),
                 matrix: shown,
                 timeout_minutes: timeout,
                 max_parallel,
@@ -953,6 +1089,10 @@ fn read_inner(text: &str, file: &str, options: &Options, top: bool) -> Result<Wo
                 env_open,
             });
         }
+    }
+    let speaking: Vec<String> = out.jobs.iter().filter(|job| job.speaks_of_ref).map(|job| job.key.clone()).collect();
+    for job in &mut out.jobs {
+        job.ask_outputs_of(&speaking);
     }
     // needs name the keys of jobs: a job with a matrix is all its cells
     let mut ids: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -1046,25 +1186,71 @@ impl Workflow {
     }
 
     /// A job whose `if:` is false is skipped, and so is every job that needs it, and so on, unless the `if:` of that job names
-    /// a status function (`always()`): GitHub does the same. A job whose `if:` is not known stays not known.
+    /// a status function (`always()`): GitHub does the same. A job whose `if:` asks how a job ended that is left out gets the answer. A job
+    /// whose `if:` is not known stays not known.
     pub fn settle(&mut self) {
         for _ in 0..=self.jobs.len() {
-            let skipped: BTreeSet<&str> =
-                self.jobs.iter().filter(|j| j.condition == Tri::False).map(|j| j.id.as_str()).collect();
-            let more: Vec<usize> = self
-                .jobs
-                .iter()
-                .enumerate()
-                .filter(|(_, j)| j.condition != Tri::False && !j.status_check && j.needs.iter().any(|n| skipped.contains(n.as_str())))
-                .map(|(i, _)| i)
-                .collect();
-            if more.is_empty() {
-                return;
+            let skipped: BTreeSet<String> =
+                self.jobs.iter().filter(|j| j.condition == Tri::False).map(|j| j.id.clone()).collect();
+            let keys = self.skipped_keys();
+            let left_out: Vec<bool> = self.needs_of(&skipped).iter().map(|groups| groups.values().any(|(some, all)| *some && *all)).collect();
+            let mut moved = false;
+            for (job, left_out) in self.jobs.iter_mut().zip(left_out) {
+                let before = job.condition;
+                if before != Tri::False && !job.status_check && left_out {
+                    job.condition = Tri::False;
+                } else if before == Tri::Unknown {
+                    job.condition = job.judged_after(&keys);
+                }
+                moved |= job.condition != before;
             }
-            for i in more {
-                self.jobs[i].condition = Tri::False;
+            if !moved {
+                break;
             }
         }
+        // a called workflow has ended when some of its jobs did not run: nothing waits for those
+        let skipped: BTreeSet<String> = self.jobs.iter().filter(|job| job.condition == Tri::False).map(|job| job.id.clone()).collect();
+        let part: Vec<bool> = self.needs_of(&skipped).iter().map(|groups| groups.values().any(|(some, all)| *some && !*all)).collect();
+        for (job, part) in self.jobs.iter_mut().zip(part) {
+            if part {
+                job.needs.retain(|need| !skipped.contains(need));
+            }
+        }
+        // how a job ended is as open as the ref that its own `if:` waits for
+        let open: Vec<String> = self.jobs.iter().filter(|job| job.waits_for_the_ref()).map(|job| job.key.to_ascii_lowercase()).collect();
+        for job in self.jobs.iter_mut().filter(|job| job.condition == Tri::Unknown) {
+            let of_open = |name: &&String| name.to_ascii_lowercase().strip_prefix("needs.").and_then(|rest| rest.strip_suffix(".result")).is_some_and(|key| open.iter().any(|there| there == key));
+            let found: Vec<String> = job.asks.iter().filter(of_open).filter(|name| !job.asks_of_ref.contains(name)).cloned().collect();
+            job.asks_of_ref.extend(found);
+        }
+    }
+
+    /// For each job, by the names that its `needs` has in the file: whether some of the jobs behind the name are `skipped`, and whether all are.
+    fn needs_of(&self, skipped: &BTreeSet<String>) -> Vec<BTreeMap<String, (bool, bool)>> {
+        let keys: BTreeMap<&str, &str> = self.jobs.iter().map(|job| (job.id.as_str(), job.key.as_str())).collect();
+        let of = |job: &Job| {
+            let mut groups: BTreeMap<String, (bool, bool)> = BTreeMap::new();
+            for need in &job.needs {
+                let Some(key) = keys.get(need.as_str()) else { continue };
+                let group = groups.entry(name_in_needs(&job.key, key)).or_insert((false, true));
+                let out = skipped.contains(need);
+                *group = (group.0 || out, group.1 && out);
+            }
+            groups
+        };
+        self.jobs.iter().map(of).collect()
+    }
+
+    /// The names that `needs` can have for jobs of which none runs: a job with all its cells, a called workflow with all its jobs.
+    fn skipped_keys(&self) -> BTreeSet<String> {
+        let mut all: BTreeMap<String, bool> = BTreeMap::new();
+        for job in &self.jobs {
+            let ends = job.key.match_indices(" / ").map(|(at, _)| at).chain([job.key.len()]);
+            for end in ends {
+                *all.entry(job.key[..end].to_string()).or_insert(true) &= job.condition == Tri::False;
+            }
+        }
+        all.into_iter().filter(|(_, skipped)| *skipped).map(|(key, _)| key).collect()
     }
 
     fn include_called_at(&mut self, options: &Options, depth: usize) {
@@ -1078,6 +1264,8 @@ impl Workflow {
             return;
         }
         let mut jobs: Vec<Job> = Vec::new();
+        // the called files that read the ref: what they give is worked out from it
+        let mut speaking: Vec<String> = Vec::new();
         let mut replaced: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for job in std::mem::take(&mut self.jobs) {
             let Some(path) = job.reusable.clone() else {
@@ -1086,8 +1274,13 @@ impl Workflow {
             };
             let relative = Path::new(path.trim_start_matches("./"));
             let inside = relative.components().all(|c| matches!(c, Component::Normal(_)));
+            let mut open_inputs: Vec<String> = Vec::new();
             let read_it = if inside {
-                let called = Options { root: options.root.clone(), facts: options.facts.without("inputs") };
+                let mut facts = options.facts.without("inputs");
+                give_inputs(&job.call, &job.known.0, &mut facts);
+                // an input that is worked out is known in the called file: only one that is not is still open
+                open_inputs = job.gives_of_ref.iter().filter(|name| facts.get(&format!("inputs.{name}")).is_unknown()).cloned().collect();
+                let called = Options { root: options.root.clone(), facts };
                 read_path(&root.join(relative), &called, false)
             } else {
                 Err(format!("{path}: a called workflow must be a file inside the checkout"))
@@ -1101,6 +1294,10 @@ impl Workflow {
                 }
             };
             called.include_called_at(options, depth + 1);
+            called.settle();
+            if called.jobs.iter().any(|inner| inner.speaks_of_ref) {
+                speaking.push(job.key.clone());
+            }
             if jobs.len() + called.jobs.len() > MOST_EXPANDED {
                 self.diagnostics
                     .push(format!("{}: the called workflow would make more than {MOST_EXPANDED} jobs", job.id));
@@ -1122,7 +1319,13 @@ impl Workflow {
                 inner.key = format!("{} / {}", job.key, inner.key);
                 inner.id = id;
                 inner.condition = both(job.condition, inner.condition);
+                // it is answered with the names of its own file, which are gone now
+                inner.condition_text = String::new();
                 inner.conditional = inner.conditional || job.conditional;
+                let given = inner.asks.iter().filter(|name| name.to_ascii_lowercase().strip_prefix("inputs.").is_some_and(|name| open_inputs.iter().any(|given| given == name)));
+                let given: Vec<String> = given.cloned().collect();
+                inner.asks_of_ref.extend(given.into_iter().chain(job.asks_of_ref.iter().cloned()));
+                inner.asks.extend(job.asks.iter().cloned());
                 jobs.push(inner);
             }
             for (action_path, action) in called.actions {
@@ -1133,6 +1336,7 @@ impl Workflow {
             replaced.insert(job.id.clone(), ids);
         }
         for job in &mut jobs {
+            job.ask_outputs_of(&speaking);
             job.needs = job
                 .needs
                 .iter()

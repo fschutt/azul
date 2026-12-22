@@ -791,6 +791,20 @@ pub fn parts(text: &str) -> Vec<String> {
     out
 }
 
+/// The expression of a text that is one `${{ }}` and nothing else.
+fn alone(text: &str) -> Option<&str> {
+    text.trim().strip_prefix("${{").and_then(|rest| rest.strip_suffix("}}")).filter(|inner| !inner.contains("${{") && !inner.contains("}}"))
+}
+
+/// The value of a text of the file: an expression that stands alone keeps its kind (`${{ inputs.flag }}` is true or false), any other text is
+/// filled.
+pub fn value_of(text: &str, context: &Context) -> Value {
+    match alone(text) {
+        Some(inner) => evaluate(inner, context),
+        None => interpolate(text, context),
+    }
+}
+
 /// The names read by every `${{ }}` of a text, once each, in the order they come.
 pub fn references_in(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();

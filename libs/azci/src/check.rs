@@ -22,6 +22,7 @@ use crate::{
     apt_index, apt_library,
     catalogue::{Catalogue, State},
     ci_files,
+    ci_ref::RunRef,
     event::Event,
     expr::Tri,
     kvm,
@@ -1847,16 +1848,12 @@ fn deep_apt(
     Ok(apt_index::DeepSummary::of(&deep, &report.packages, image.name, &loaded.release))
 }
 
-/// A workflow file read for a run: the event, the branch of a push, and the called workflows when `called` says so. The folder of the
+/// A workflow file read for a run: the event, the ref, and the called workflows when `called` says so. The folder of the
 /// checkout comes with it.
-pub fn read_for(file: &Path, event: Option<&Event>, branch: Option<&str>, called: bool) -> Result<(Workflow, Option<std::path::PathBuf>), String> {
+pub fn read_for(file: &Path, event: Option<&Event>, at: Option<&RunRef>, called: bool) -> Result<(Workflow, Option<std::path::PathBuf>), String> {
     let mut options = crate::workflow::options_with(file, event);
-    if let (Some(event), Some(branch)) = (event, branch) {
-        if event.name == "push" {
-            options.facts.set("github.ref", crate::expr::Value::Text(format!("refs/heads/{branch}")));
-            options.facts.set("github.ref_name", crate::expr::Value::Text(branch.to_string()));
-            options.facts.set("github.ref_type", crate::expr::Value::Text("branch".to_string()));
-        }
+    if let Some(at) = at {
+        at.put(&mut options.facts);
     }
     let root = options.root.clone();
     let mut workflow = crate::workflow::read_file(file, &options)?;
@@ -1890,14 +1887,20 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     let options = parse(args)?;
     let word = options.ci.clone().or_else(|| options.files.is_empty().then(|| ci_files::DEFAULT_WORD.to_string()));
     let mut notes: Vec<String> = Vec::new();
-    let mut branch: Option<String> = None;
+    let mut at: Option<RunRef> = None;
     let (files, event): (Vec<std::path::PathBuf>, Option<Event>) = match &word {
         Some(word) => {
             let root = repo_root().ok_or("no .github/workflows here; name a workflow file")?;
             let name = ci_files::event_of(word)?;
-            branch = ci_files::current_branch(&root);
-            let selection = ci_files::select(&root, &name, branch.as_deref())?;
+            at = crate::ci_run::ref_of(&crate::ci_run::Arguments::default(), &root, Some(&name), &crate::ci_run::variable)?.0;
+            let mut selection = ci_files::select(&root, &name, at.as_ref())?;
             notes = selection.notes;
+            // a check starts nothing: a file that is out because the branch is not known is looked at, and its line says what keeps it out
+            let open = at.as_ref().is_none_or(|at| name.starts_with("pull_request") && at.base().is_none());
+            if open {
+                selection.files.extend(std::mem::take(&mut selection.kept_out).into_iter().map(|(file, _)| file));
+                selection.files.sort();
+            }
             if selection.files.is_empty() {
                 return Err(format!("{word} starts no workflow file here:\n  {}", notes.join("\n  ")));
             }
@@ -1924,7 +1927,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
     // the package indexes of the call: read at the first file that installs packages, shared by the files after it
     let mut library: Option<apt_library::Library> = None;
     for file in &files {
-        let (workflow, root) = read_for(file, event.as_ref(), branch.as_deref(), options.called)?;
+        let (workflow, root) = read_for(file, event.as_ref(), at.as_ref(), options.called)?;
         let report = check(&workflow, &catalogue, root.as_deref());
         code = code.max(report.exit_code());
         let mut document = report.json();
@@ -1963,8 +1966,7 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         // the restore steps of the step cache: what a restore would say, from the index of the entries
         let step_lines = match root.as_deref() {
             Some(checkout) => {
-                let reference = branch.as_deref().map(|name| crate::ci_run::full_ref(checkout, name));
-                let run_info = crate::step_plan::Run::for_event(checkout, event.as_ref().map(|e| e.name.as_str()), reference.as_deref(), options.bust.clone());
+                let run_info = crate::step_plan::Run::for_event(checkout, event.as_ref().map(|e| e.name.as_str()), at.as_ref().map(RunRef::full), options.bust.clone());
                 crate::step_plan::lines_for(&workflow, checkout, &mut *step_cache, &run_info)
             }
             None => Vec::new(),

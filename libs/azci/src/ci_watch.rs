@@ -1,7 +1,9 @@
 //! `azci run ci:push --on-push [--remote origin] [--every S]`: a new commit on the remote is run as it arrives.
 //!
-//! The watcher asks the remote for its branches (`ci:push`) or its pull requests (`ci:pr`) with `git ls-remote`, a call over the git
-//! transport. A ref that has a new commit gets a run of `azci run` for that commit. The run that still goes for the commit that the ref
+//! The watcher asks the remote for its branches and tags (`ci:push`) or its pull requests (`ci:pr`) with `git ls-remote`, a call over the git
+//! transport. A ref that has a new commit gets a run of `azci run` for that commit, and the run is told the ref in full (`--as refs/heads/main`):
+//! a workflow that is meant for one branch starts for that branch only. When no workflow of the commit is for the ref, no run starts. The run that
+//! still goes for the commit that the ref
 //! held is stopped first. At most [`MOST_RUNS_GOING`] runs go at once: a ref that is new while they go waits, stays unseen and is taken
 //! at a later look. A pull request runs when its author and the owner of its head repository are the owner of the repository, the account
 //! that `gh` is logged in with, or an account that `--accept ACCOUNTS` adds; `--accept any` runs the pull requests of every account.
@@ -24,7 +26,9 @@ use std::{
 };
 
 use crate::{
-    ci_files, ci_run,
+    ci_files,
+    ci_ref::{self, RunRef},
+    ci_run,
     job::{Code, Store},
     service::{self, Manager, Unit},
     textfmt::id8,
@@ -33,12 +37,15 @@ use crate::{
 pub const DEFAULT_EVERY_S: u64 = 60;
 const LEAST_EVERY_S: u64 = 10;
 const MOST_EVERY_S: u64 = 86_400;
-/// The most refs of a remote that are followed.
+/// The most branches or pull requests of a remote that are followed, and the most tags.
 const MOST_REFS: usize = 2000;
+const MOST_TAGS: usize = 10_000;
 /// The most runs of the watcher that go at the same time.
 pub const MOST_RUNS_GOING: usize = 2;
 /// The most questions for the author of a pull request that one look asks `gh`.
 pub const MOST_AUTHOR_ASKS: usize = 10;
+/// The most workflow files of a commit that are looked at.
+const MOST_FILES: usize = 500;
 /// The most accounts that `--accept` names.
 pub const MOST_ACCOUNTS: usize = 50;
 /// The longest pause after a failed question of `gh`, in looks.
@@ -84,13 +91,23 @@ pub struct State {
     pub looks: u64,
     pub ask_from: u64,
     pub ask_pause: u64,
+    /// The tags of the remote were noted once: a state of an earlier azci knows branches only, and its first look at the tags starts no run.
+    pub tags: bool,
+    /// How often the branches of a pull request were asked for without an answer. It is not kept over a restart.
+    pub unsaid: BTreeMap<String, u32>,
 }
+
+/// So many failed questions for the branches of a pull request, and it runs without the workflows that ask for them.
+const MOST_UNSAID: u32 = 3;
 
 impl State {
     pub fn to_text(&self) -> String {
         let mut out = String::from("azci-watch 1\n");
         if let Some(seen) = &self.seen {
             out.push_str("looked\n");
+            if self.tags {
+                out.push_str("tags\n");
+            }
             for (name, sha) in seen {
                 out.push_str(&format!("seen\t{name}\t{sha}\n"));
             }
@@ -114,6 +131,7 @@ impl State {
             let parts: Vec<&str> = line.split('\t').collect();
             match parts.as_slice() {
                 ["looked"] => state.seen = Some(BTreeMap::new()),
+                ["tags"] => state.tags = true,
                 ["seen", name, sha] => {
                     state.seen.get_or_insert_with(BTreeMap::new).insert((*name).to_string(), (*sha).to_string());
                 }
@@ -151,22 +169,33 @@ impl State {
     }
 }
 
-/// The refs and commits of the answer of `git ls-remote`, for the refs that match the patterns (`refs/heads/`, or the pull
-/// requests `refs/pull/N/head`), and the number of refs that the cap of [`MOST_REFS`] left out.
+/// The refs and commits of the answer of `git ls-remote`, for the refs that match the patterns (`refs/heads/` and `refs/tags/`, or the pull
+/// requests `refs/pull/N/head`), and the number of refs that the caps of [`MOST_REFS`] and [`MOST_TAGS`] left out. A signed tag counts with the
+/// commit that it names.
 pub fn parse_refs_counted(answer: &str, pull_requests: bool) -> (BTreeMap<String, String>, usize) {
-    let mut out = BTreeMap::new();
-    let mut dropped = 0;
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    let (mut dropped, mut tags) = (0, 0);
     for line in answer.lines() {
         let Some((sha, name)) = line.split_once('\t') else { continue };
         let fine_sha = (40..=64).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit());
+        // `refs/tags/v1^{}` comes behind `refs/tags/v1` and has the commit
+        if let Some(tag) = name.strip_suffix("^{}") {
+            if let Some(there) = out.get_mut(tag).filter(|_| fine_sha) {
+                *there = sha.to_string();
+            }
+            continue;
+        }
+        let tag = !pull_requests && name.starts_with("refs/tags/") && name.len() > "refs/tags/".len();
         let wanted = if pull_requests {
             name.strip_prefix("refs/pull/").and_then(|rest| rest.strip_suffix("/head")).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
         } else {
-            name.starts_with("refs/heads/") && name.len() > "refs/heads/".len()
+            tag || name.starts_with("refs/heads/") && name.len() > "refs/heads/".len()
         };
         if fine_sha && wanted && ref_name_is_fine(name) {
-            if out.len() < MOST_REFS {
+            let room = if tag { tags < MOST_TAGS } else { out.len() - tags < MOST_REFS };
+            if room {
                 out.insert(name.to_string(), sha.to_string());
+                tags += usize::from(tag);
             } else {
                 dropped += 1;
             }
@@ -189,9 +218,18 @@ pub fn ref_name_is_fine(name: &str) -> bool {
     name.split('/').all(|part| !part.starts_with('.') && !part.ends_with(".lock"))
 }
 
+/// What the workflow files of a commit come to for one event and ref.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Files {
+    /// The names of those that it starts.
+    pub started: Vec<String>,
+    /// For each one that a filter keeps out, the line that says why.
+    pub kept_out: Vec<String>,
+}
+
 /// What is asked of git.
 pub trait Git {
-    /// The answer of `git ls-remote` for the branches or the pull requests of the remote.
+    /// The answer of `git ls-remote` for the branches and tags or the pull requests of the remote.
     fn ls_remote(&self, remote: &str, pull_requests: bool) -> Result<String, String>;
     /// Brings the commit of the ref to a ref of this repository that only the watcher uses, and says which commit it is.
     fn fetch(&self, remote: &str, reference: &str) -> Result<String, String>;
@@ -199,6 +237,15 @@ pub trait Git {
     fn forget(&self, reference: &str) -> Result<(), String>;
     /// The account that opened the pull request of a ref `refs/pull/N/head`, and the owner of its head repository.
     fn author(&self, remote: &str, reference: &str) -> Result<Author, String>;
+    /// The branch that the pull request of a ref goes into, and the one it comes from. `None`: this server cannot be asked. An error is a
+    /// question that failed: it is asked again.
+    fn branches(&self, _remote: &str, _reference: &str) -> Result<Option<(String, String)>, String> {
+        Ok(None)
+    }
+    /// The workflow files of a fetched commit that the event starts for the ref. `None`: not looked at, the run finds out.
+    fn workflows(&self, _sha: &str, _event: &str, _at: &RunRef) -> Result<Option<Files>, String> {
+        Ok(None)
+    }
     /// The account that owns the repository of the remote, as GitHub says it.
     fn owner(&self, remote: &str) -> Result<Account, String>;
     /// The account that `gh` is logged in with.
@@ -209,8 +256,8 @@ pub trait Git {
 
 /// What starts and stops the runs.
 pub trait Runs {
-    /// Starts `azci run ci:EVENT` for the commit; the code of the run.
-    fn start(&self, word: &str, sha: &str) -> Result<Code, String>;
+    /// Starts `azci run ci:EVENT` for the commit as what its ref says; the code of the run.
+    fn start(&self, word: &str, sha: &str, at: &RunRef) -> Result<Code, String>;
     /// Whether the run is still going.
     fn going(&self, run: Code) -> bool;
     /// Stops the run and the jobs it started.
@@ -396,13 +443,19 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
     state.looks += 1;
     let mut lines = Vec::new();
     if dropped > 0 {
-        lines.push(format!("{} of {} are followed: {} more are left out", MOST_REFS, MOST_REFS + dropped, dropped));
+        lines.push(format!("{} of {} are followed: {} more are left out", current.len(), current.len() + dropped, dropped));
     }
+    let tags = current.keys().filter(|name| name.starts_with("refs/tags/")).count();
+    if let Some(seen) = state.seen.as_mut().filter(|_| !pull_requests && !state.tags) {
+        seen.extend(current.iter().filter(|(name, _)| name.starts_with("refs/tags/")).map(|(name, sha)| (name.clone(), sha.clone())));
+    }
+    state.tags = !pull_requests;
     if pull_requests && watch.accept.any {
         lines.push("pull requests of every account run here".to_string());
     }
     let Some(before) = state.seen.clone() else {
-        lines.push(format!("{}: {} {} are there; a new commit on one of them runs {}", watch.remote, current.len(), if pull_requests { "pull requests" } else { "branches" }, watch.word));
+        let there = if pull_requests { format!("{} pull requests", current.len()) } else { format!("{} and {}", counted(current.len() - tags, "branch", "branches"), counted(tags, "tag", "tags")) };
+        lines.push(format!("{}: {there} are there; a new commit on one of them runs {}", watch.remote, watch.word));
         state.seen = Some(current);
         return Ok(lines);
     };
@@ -510,7 +563,40 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
                 continue;
             }
         };
-        match watch.runs.start(&watch.word, &fetched) {
+        let branches = match pull_requests.then(|| watch.git.branches(&watch.remote, reference)) {
+            None => None,
+            Some(Ok(branches)) => branches,
+            // a head that is taken now would leave out the workflows that ask for the branch, for good
+            Some(Err(why)) => {
+                let times = state.unsaid.entry(reference.clone()).or_default();
+                *times += 1;
+                if *times < MOST_UNSAID {
+                    lines.push(format!("{reference}: the branch that it goes into is not known ({why}); it is asked again at the next look"));
+                    continue;
+                }
+                None
+            }
+        };
+        state.unsaid.remove(reference);
+        let at = match ref_of(reference, branches, before.contains_key(reference)) {
+            Ok((at, note)) => {
+                lines.extend(note);
+                at
+            }
+            Err(why) => {
+                lines.push(format!("{reference}: {why}: not run"));
+                seen.insert(reference.clone(), sha.clone());
+                continue;
+            }
+        };
+        // a commit that no workflow is for needs no run; a file that cannot be read is said by the run
+        if let Some(files) = watch.git.workflows(&fetched, &name, &at).ok().flatten().filter(|files| files.started.is_empty()) {
+            let why = if files.kept_out.is_empty() { String::new() } else { format!(": {}", files.kept_out.join("; ")) };
+            lines.push(format!("{reference}: no workflow of {} is for it{why}", id8(&fetched)));
+            seen.insert(reference.clone(), sha.clone());
+            continue;
+        }
+        match watch.runs.start(&watch.word, &fetched, &at) {
             Ok(run) => {
                 lines.push(format!("{reference}: {} is new, {} runs it as run {run}", id8(&fetched), watch.word));
                 state.active.insert(reference.clone(), Active { sha: fetched, run });
@@ -556,8 +642,22 @@ pub fn look(watch: &Watch, state: &mut State) -> Result<Vec<String>, String> {
     }
     state.authors.retain(|name, (head, _)| current.get(name) == Some(head));
     state.refused.retain(|name, head| current.get(name) == Some(head));
+    state.unsaid.retain(|name, _| current.contains_key(name));
     state.seen = Some(seen);
     Ok(lines)
+}
+
+/// What a run of this ref is told: a branch and a tag as they are, a pull request with the branch it goes into and whether it is new. Without that
+/// branch the workflows that ask for it stay out, and a line says so.
+fn ref_of(reference: &str, branches: Option<(String, String)>, seen_before: bool) -> Result<(RunRef, Option<String>), String> {
+    let Some(number) = reference.strip_prefix("refs/pull/").and_then(|rest| rest.strip_suffix("/head")) else {
+        return RunRef::parse(reference).map(|at| (at, None));
+    };
+    let at = RunRef::parse(&format!("refs/pull/{number}/merge"))?.doing(if seen_before { "synchronize" } else { "opened" })?;
+    Ok(match branches {
+        Some((base, head)) => (at.between(Some(&base), Some(&head))?, None),
+        None => (at, Some(format!("{reference}: the server does not say which branch it goes into: a workflow that filters pull requests by branch is not started"))),
+    })
 }
 
 /// What one round of the service did: the lines to say, and the reason when the save fails. A state whose save failed stays in
@@ -581,11 +681,13 @@ pub struct RealGit {
     /// A folder of the watcher where the answers of the calls are written while they go.
     pub scratch: PathBuf,
     calls: Cell<u64>,
+    /// The branches of each pull request that `gh` was asked for.
+    pulls: RefCell<BTreeMap<String, (String, String)>>,
 }
 
 impl RealGit {
     pub fn new(repo: PathBuf, scratch: PathBuf) -> RealGit {
-        RealGit { repo, scratch, calls: Cell::new(0) }
+        RealGit { repo, scratch, calls: Cell::new(0), pulls: RefCell::new(BTreeMap::new()) }
     }
 
     /// Runs the command for at most `CALL_LIMIT`, with the prompts of git and gh switched off, and gives what it printed.
@@ -627,8 +729,11 @@ pub fn limited_text(command: &mut Command, scratch: &Path, number: u64, limit: D
 
 impl Git for RealGit {
     fn ls_remote(&self, remote: &str, pull_requests: bool) -> Result<String, String> {
-        let pattern = if pull_requests { "refs/pull/*/head" } else { "refs/heads/*" };
-        self.git(&["ls-remote", "--", remote, pattern])
+        if pull_requests {
+            self.git(&["ls-remote", "--", remote, "refs/pull/*/head"])
+        } else {
+            self.git(&["ls-remote", "--", remote, "refs/heads/*", "refs/tags/*"])
+        }
     }
 
     fn fetch(&self, remote: &str, reference: &str) -> Result<String, String> {
@@ -657,15 +762,48 @@ impl Git for RealGit {
             "--repo",
             &repository,
             "--json",
-            "author,headRepositoryOwner",
+            "author,headRepositoryOwner,baseRefName,headRefName",
             "--jq",
-            "[.author.id,.author.login,.headRepositoryOwner.id,.headRepositoryOwner.login]|@tsv",
+            "[.author.id,.author.login,.headRepositoryOwner.id,.headRepositoryOwner.login,.baseRefName,.headRefName]|@tsv",
         ])?;
         let parts: Vec<&str> = text.split('\t').collect();
         match parts.as_slice() {
-            [who_id, who_login, head_id, head_login] => Ok(Author { who: account_of(who_id, who_login)?, head: account_of(head_id, head_login).map_err(|why| format!("the repository of the head of {reference}: {why}"))? }),
-            _ => Err(format!("gh named {text:?} for {reference}: an author and a head owner are expected")),
+            [who_id, who_login, head_id, head_login, base, head] => {
+                self.pulls.borrow_mut().insert(reference.to_string(), ((*base).to_string(), (*head).to_string()));
+                Ok(Author { who: account_of(who_id, who_login)?, head: account_of(head_id, head_login).map_err(|why| format!("the repository of the head of {reference}: {why}"))? })
+            }
+            _ => Err(format!("gh named {text:?} for {reference}: an author, a head owner and two branches are expected")),
         }
+    }
+
+    fn branches(&self, remote: &str, reference: &str) -> Result<Option<(String, String)>, String> {
+        // the base of a pull request can be changed: the answer that is kept is used once
+        if let Some(known) = self.pulls.borrow_mut().remove(reference) {
+            return Ok(Some(known));
+        }
+        let number = reference.strip_prefix("refs/pull/").and_then(|rest| rest.strip_suffix("/head")).ok_or_else(|| format!("{reference} is not a pull request"))?;
+        // `--accept any` follows other servers too
+        let Ok(repository) = self.repository(remote) else { return Ok(None) };
+        let text = self.gh(&["pr", "view", number, "--repo", &repository, "--json", "baseRefName,headRefName", "--jq", "[.baseRefName,.headRefName]|@tsv"])?;
+        text.split_once('\t').map(|(base, head)| Some((base.to_string(), head.to_string()))).ok_or_else(|| format!("gh named {text:?} for {reference}: two branches are expected"))
+    }
+
+    fn workflows(&self, sha: &str, event: &str, at: &RunRef) -> Result<Option<Files>, String> {
+        let listed = self.git(&["ls-tree", "-r", "--name-only", "-z", sha, "--", ".github/workflows/"])?;
+        let folder = self.scratch.join(format!("files-{}-{}", std::process::id(), self.calls.get()));
+        let files = folder.join(".github/workflows");
+        fs::create_dir_all(&files).map_err(|e| format!("{}: {e}", files.display()))?;
+        let written = listed.split('\0').filter_map(|path| path.strip_prefix(".github/workflows/")).filter(|name| !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.')).take(MOST_FILES).try_for_each(|name| {
+            let text = self.git(&["show", &format!("{sha}:.github/workflows/{name}")])?;
+            fs::write(files.join(name), text).map_err(|e| format!("{name}: {e}"))
+        });
+        let found = written.and_then(|()| ci_files::select(&folder, event, Some(at)));
+        let _ = fs::remove_dir_all(&folder);
+        let found = found?;
+        Ok(Some(Files {
+            started: found.files.iter().filter_map(|file| Some(file.file_name()?.to_str()?.to_string())).collect(),
+            kept_out: found.kept_out.into_iter().map(|(_, line)| line).collect(),
+        }))
     }
 
     fn owner(&self, remote: &str) -> Result<Account, String> {
@@ -774,9 +912,9 @@ impl RealRuns {
     }
 }
 
-/// The words of `azci` that start the run of one commit: the form `azci run ci:EVENT` with the commit and the code of the run.
-fn run_arguments(word: &str, sha: &str, run: &str) -> Vec<String> {
-    ["run", word, "--ref", sha, "--run", run].iter().map(|a| (*a).to_string()).collect()
+/// The words of `azci` that start the run of one commit: the form `azci run ci:EVENT` with the commit, its ref and the code of the run.
+fn run_arguments(word: &str, sha: &str, run: &str, at: &RunRef) -> Vec<String> {
+    ["run", word, "--ref", sha, "--run", run].iter().map(|a| (*a).to_string()).chain(ci_ref::words(at)).collect()
 }
 
 /// The line that says what `azci uninstall --watcher` found: a service that it took away, or none that was there.
@@ -803,14 +941,14 @@ fn process_is_alive(_pid: u32) -> bool {
 }
 
 impl Runs for RealRuns {
-    fn start(&self, word: &str, sha: &str) -> Result<Code, String> {
+    fn start(&self, word: &str, sha: &str, at: &RunRef) -> Result<Code, String> {
         self.reap();
         let (run, dir) = ci_run::new_run(&self.store)?;
         let spawned = (|| -> Result<Child, String> {
             let log = fs::File::create(dir.join("watch.log")).map_err(|e| format!("{}: {e}", dir.display()))?;
             let mut command = Command::new(&self.exe);
             command
-                .args(run_arguments(word, sha, &run.to_string()))
+                .args(run_arguments(word, sha, &run.to_string(), at))
                 .args(&self.extra)
                 .current_dir(&self.repo)
                 .env("AZCI_HOME", &self.store.root)

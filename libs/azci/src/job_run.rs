@@ -1608,6 +1608,7 @@ struct ReadAsk<'a> {
 /// that ran, as `steps.ID.outputs.NAME`. The job is `workflow.jobs[at]`.
 fn read_plan(ask: &ReadAsk<'_>, facts: &[(String, String)], say_cells: bool) -> Result<(Workflow, usize, Plan), String> {
     let mut options_file = workflow::options_near(Path::new(ask.file));
+    crate::github::put_given(&mut options_file.facts, &|name| std::env::var(name).ok());
     for (name, value) in facts {
         options_file.facts.set(name, crate::expr::Value::Text(value.clone()));
     }

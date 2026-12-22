@@ -8,8 +8,8 @@ use crate::scratch::Scratch;
 
 #[test]
 fn the_run_of_a_commit_starts_with_the_form_of_azci_run_that_main_takes() {
-    let words = run_arguments("ci:push", "78a1e424", "yup-g96x-47p");
-    assert_eq!(words, ["run", "ci:push", "--ref", "78a1e424", "--run", "yup-g96x-47p"]);
+    let words = run_arguments("ci:push", "78a1e424", "yup-g96x-47p", &RunRef::parse("refs/heads/topic").unwrap());
+    assert_eq!(words, ["run", "ci:push", "--ref", "78a1e424", "--run", "yup-g96x-47p", "--as", "refs/heads/topic"]);
     assert_eq!(crate::removed_word(&words[0], &words[1..]), None, "the first word of a run is a word that azci takes");
 }
 
@@ -114,6 +114,16 @@ impl Git for FakeGit {
         Ok(Author { who, head: self.account_of(&head) })
     }
 
+    fn branches(&self, _remote: &str, reference: &str) -> Result<Option<(String, String)>, String> {
+        if self.broken.borrow().contains("branches") {
+            return Err("gh: not logged in".to_string());
+        }
+        if self.broken.borrow().contains("no branches") {
+            return Ok(None);
+        }
+        Ok(Some(("main".to_string(), format!("topic-{}", reference.len()))))
+    }
+
     fn owner(&self, _remote: &str) -> Result<Account, String> {
         self.owner.borrow().as_deref().map(|login| self.account_of(login)).ok_or_else(|| "the address of origin is not a github.com repository".to_string())
     }
@@ -135,6 +145,8 @@ static EVERYONE: Accepted = Accepted { any: true, accounts: Vec::new(), incomple
 #[derive(Default)]
 struct FakeRuns {
     started: RefCell<Vec<(String, String)>>,
+    /// What each run was told of its ref.
+    refs: RefCell<Vec<RunRef>>,
     going: RefCell<BTreeSet<Code>>,
     stopped: RefCell<Vec<Code>>,
 }
@@ -144,7 +156,8 @@ fn c(n: u64) -> Code {
 }
 
 impl Runs for FakeRuns {
-    fn start(&self, word: &str, commit: &str) -> Result<Code, String> {
+    fn start(&self, word: &str, commit: &str, at: &RunRef) -> Result<Code, String> {
+        self.refs.borrow_mut().push(at.clone());
         let run = c(self.started.borrow().len() as u64 + 1);
         self.started.borrow_mut().push((word.to_string(), commit.to_string()));
         self.going.borrow_mut().insert(run);
@@ -190,9 +203,9 @@ fn the_first_look_notes_what_is_there_and_starts_no_run() {
     git.set("refs/tags/v1", sha(3));
     let mut state = State::default();
     let lines = look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
-    assert_eq!(lines, ["origin: 2 branches are there; a new commit on one of them runs ci:push"]);
+    assert_eq!(lines, ["origin: 2 branches and 1 tag are there; a new commit on one of them runs ci:push"]);
     assert!(runs.started.borrow().is_empty());
-    assert_eq!(state.seen.as_ref().unwrap().len(), 2, "a tag is no branch");
+    assert_eq!(state.seen.as_ref().unwrap().len(), 3);
 }
 
 #[test]
@@ -413,14 +426,16 @@ fn a_new_commit_pushed_to_a_local_bare_repository_is_seen_and_run_once() {
     git(&work, &["init", "--quiet"]);
     git(&work, &["remote", "add", "origin", &bare.display().to_string()]);
     fs::write(work.join("a.txt"), "one").unwrap();
-    git(&work, &["add", "a.txt"]);
+    fs::create_dir_all(work.join(".github/workflows")).unwrap();
+    fs::write(work.join(".github/workflows/ci.yml"), "on: push\njobs: {}\n").unwrap();
+    git(&work, &["add", "a.txt", ".github"]);
     git(&work, &["commit", "--quiet", "-m", "one"]);
     git(&work, &["push", "--quiet", "origin", "HEAD:refs/heads/main"]);
     let (real, runs) = (RealGit::new(work.clone(), root.join("scratch")), FakeRuns::default());
     let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE };
     let mut state = State::default();
     let first = look(&w, &mut state).unwrap();
-    assert!(first[0].contains("1 branches are there"), "{first:?}");
+    assert!(first[0].contains("1 branch and 0 tags are there"), "{first:?}");
     assert!(runs.started.borrow().is_empty());
     fs::write(work.join("a.txt"), "two").unwrap();
     git(&work, &["commit", "--quiet", "-am", "two"]);
@@ -884,7 +899,7 @@ fn a_run_that_fails_to_start_takes_its_folder_away() {
     let store = Store { root: root.join("store") };
     let runs = RealRuns::new(root.join("a-program-that-is-absent"), root.clone(), store.clone(), Vec::new());
     for _ in 0..3 {
-        let why = runs.start("ci:pr", &sha(1)).unwrap_err();
+        let why = runs.start("ci:pr", &sha(1), &RunRef::parse("refs/pull/7/merge").unwrap()).unwrap_err();
         assert!(why.contains("a-program-that-is-absent"), "{why}");
     }
     let left = fs::read_dir(store.root.join("ci")).map_or(0, |entries| entries.count());
@@ -1138,4 +1153,152 @@ fn an_account_that_github_fails_to_name_is_asked_again_and_an_app_is_compared_by
     git.unknown.borrow_mut().clear();
     let (again, _) = accepted(&["carol".to_string(), "dependabot[bot]".to_string()], false, "origin", &git);
     assert!(!again.incomplete && again.accounts.len() == 4);
+}
+
+/// A bare remote and a clone of it, with a workflow for master (it releases), one for tags, one for pull requests into master and one for all.
+fn remote_with_workflows(name: &str) -> (Scratch, PathBuf) {
+    let root = scratch(name);
+    let (bare, work) = (root.join("origin.git"), root.join("work"));
+    fs::create_dir_all(&bare).unwrap();
+    fs::create_dir_all(work.join(".github/workflows")).unwrap();
+    git(&bare, &["init", "--bare", "--quiet"]);
+    git(&work, &["init", "--quiet", "-b", "master"]);
+    git(&work, &["remote", "add", "origin", &bare.display().to_string()]);
+    for (file, on) in [("release.yml", "push: {branches: [master]}"), ("tags.yml", "push: {tags: ['v*']}"), ("pr.yml", "pull_request: {branches: [main]}")] {
+        fs::write(work.join(".github/workflows").join(file), format!("on: {{{on}}}\njobs: {{}}\n")).unwrap();
+    }
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "--quiet", "-m", "one"]);
+    git(&work, &["push", "--quiet", "origin", "HEAD:refs/heads/master"]);
+    (root, work)
+}
+
+fn told(runs: &FakeRuns) -> Vec<String> {
+    runs.refs.borrow().iter().map(|at| ci_ref::words(at).join(" ")).collect()
+}
+
+#[test]
+fn a_workflow_for_master_starts_for_master_and_for_nothing_else() {
+    let (root, work) = remote_with_workflows("for-master");
+    let (real, runs) = (RealGit::new(work.clone(), root.join("scratch")), FakeRuns::default());
+    let w = Watch { remote: "origin".to_string(), word: "ci:push".to_string(), git: &real, runs: &runs, accept: &EVERYONE };
+    let mut state = State::default();
+    look(&w, &mut state).unwrap();
+    // another branch: no workflow is for it, and no run is made
+    git(&work, &["commit", "--quiet", "--allow-empty", "-m", "topic"]);
+    git(&work, &["push", "--quiet", "origin", "HEAD:refs/heads/topic"]);
+    // a branch that is named like a tag of the release is a branch
+    git(&work, &["push", "--quiet", "origin", "HEAD:refs/heads/v2"]);
+    let lines = look(&w, &mut state).unwrap();
+    assert!(runs.started.borrow().is_empty(), "{lines:?}");
+    assert_eq!(lines.iter().filter(|line| line.contains("no workflow of")).count(), 2, "{lines:?}");
+    assert!(look(&w, &mut state).unwrap().is_empty(), "it is said once");
+    // the tag, with a message of its own: the run is for its commit, and is told that it is a tag
+    git(&work, &["tag", "-a", "v2", "-m", "two"]);
+    git(&work, &["push", "--quiet", "origin", "refs/tags/v2"]);
+    look(&w, &mut state).unwrap();
+    assert_eq!(told(&runs), ["--as refs/tags/v2"]);
+    assert_eq!(runs.started.borrow()[0].1, git(&work, &["rev-parse", "HEAD"]));
+    // master itself
+    git(&work, &["push", "--quiet", "origin", "HEAD:refs/heads/master"]);
+    look(&w, &mut state).unwrap();
+    assert_eq!(told(&runs), ["--as refs/tags/v2", "--as refs/heads/master"]);
+}
+
+#[test]
+fn a_pull_request_of_a_fork_is_told_its_base() {
+    let (root, work) = remote_with_workflows("fork");
+    struct Forge<'a>(&'a RealGit, FakeGit);
+    impl Git for Forge<'_> {
+        fn ls_remote(&self, remote: &str, pull_requests: bool) -> Result<String, String> {
+            self.0.ls_remote(remote, pull_requests)
+        }
+        fn fetch(&self, remote: &str, reference: &str) -> Result<String, String> {
+            self.0.fetch(remote, reference)
+        }
+        fn forget(&self, reference: &str) -> Result<(), String> {
+            self.0.forget(reference)
+        }
+        fn author(&self, remote: &str, reference: &str) -> Result<Author, String> {
+            self.1.author(remote, reference)
+        }
+        fn branches(&self, remote: &str, reference: &str) -> Result<Option<(String, String)>, String> {
+            self.1.branches(remote, reference)
+        }
+        fn workflows(&self, sha: &str, event: &str, at: &RunRef) -> Result<Option<Files>, String> {
+            self.0.workflows(sha, event, at)
+        }
+        fn owner(&self, remote: &str) -> Result<Account, String> {
+            self.1.owner(remote)
+        }
+        fn login(&self) -> Result<Account, String> {
+            self.1.login()
+        }
+        fn account(&self, login: &str) -> Result<Account, String> {
+            self.1.account(login)
+        }
+    }
+    let real = RealGit::new(work.clone(), root.join("scratch"));
+    let forge = Forge(&real, owned());
+    let runs = FakeRuns::default();
+    let accept = accounts(&["owner", "guest"]);
+    let w = Watch { remote: "origin".to_string(), word: "ci:pr".to_string(), git: &forge, runs: &runs, accept: &accept };
+    let mut state = State::default();
+    look(&w, &mut state).unwrap();
+    forge.1.authors.borrow_mut().insert(pull(7), "guest".to_string());
+    git(&work, &["commit", "--quiet", "--allow-empty", "-m", "from a fork"]);
+    git(&work, &["push", "--quiet", "origin", "HEAD:refs/pull/7/head"]);
+    look(&w, &mut state).unwrap();
+    assert_eq!(told(&runs), ["--as refs/pull/7/merge --base main --head topic-16 --action opened"]);
+    // the question for the base fails: nothing starts, and the commit is not forgotten
+    forge.1.broken.borrow_mut().insert("branches".to_string());
+    git(&work, &["commit", "--quiet", "--allow-empty", "-m", "again"]);
+    git(&work, &["push", "--quiet", "--force", "origin", "HEAD:refs/pull/7/head"]);
+    let lines = look(&w, &mut state).unwrap();
+    assert_eq!(runs.started.borrow().len(), 1);
+    assert!(lines.iter().any(|line| line.contains("the branch that it goes into is not known (gh: not logged in); it is asked again at the next look")), "{lines:?}");
+    forge.1.broken.borrow_mut().clear();
+    look(&w, &mut state).unwrap();
+    assert_eq!(told(&runs).get(1).map(String::as_str), Some("--as refs/pull/7/merge --base main --head topic-16 --action synchronize"));
+    // a server that cannot be asked: the only workflow asks for the base, so nothing starts, and the line says which filter it was
+    forge.1.broken.borrow_mut().insert("no branches".to_string());
+    git(&work, &["commit", "--quiet", "--allow-empty", "-m", "a third"]);
+    git(&work, &["push", "--quiet", "--force", "origin", "HEAD:refs/pull/7/head"]);
+    let lines = look(&w, &mut state).unwrap();
+    assert_eq!(runs.started.borrow().len(), 2);
+    assert!(lines.iter().any(|line| line.contains("no workflow of") && line.contains("pr.yml: not started by pull_request")), "{lines:?}");
+    // a question that fails for good does not hold a pull request for ever: at the third time it runs without the workflows for a branch
+    forge.1.broken.borrow_mut().clear();
+    forge.1.broken.borrow_mut().insert("branches".to_string());
+    fs::write(work.join(".github/workflows/any.yml"), "on: pull_request\njobs: {}\n").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "--quiet", "-m", "a fourth"]);
+    git(&work, &["push", "--quiet", "--force", "origin", "HEAD:refs/pull/7/head"]);
+    look(&w, &mut state).unwrap();
+    look(&w, &mut state).unwrap();
+    assert_eq!(runs.started.borrow().len(), 2);
+    look(&w, &mut state).unwrap();
+    assert_eq!(told(&runs).get(2).map(String::as_str), Some("--as refs/pull/7/merge --action synchronize"));
+}
+
+#[test]
+fn the_tags_that_are_there_run_nothing_when_an_earlier_azci_followed_branches_only() {
+    let (git, runs) = (FakeGit::default(), FakeRuns::default());
+    git.set("refs/heads/main", sha(1));
+    git.set("refs/tags/v1", sha(2));
+    let mut state = State::parse(&format!("azci-watch 1\nlooked\nseen\trefs/heads/main\t{}\n", sha(1)));
+    assert!(!state.tags);
+    assert!(look(&watch(&git, &runs, "ci:push"), &mut state).unwrap().is_empty());
+    assert!(runs.started.borrow().is_empty() && State::parse(&state.to_text()).tags);
+    // from now on a new tag runs
+    git.set("refs/tags/v2", sha(2));
+    look(&watch(&git, &runs, "ci:push"), &mut state).unwrap();
+    assert_eq!(told(&runs), ["--as refs/tags/v2"]);
+}
+
+#[test]
+fn a_signed_tag_counts_with_its_commit() {
+    let answer = format!("{}\trefs/heads/main\n{}\trefs/tags/v1\n{}\trefs/tags/v1^{{}}\n{}\trefs/tags/x^{{}}\n", sha(1), sha(2), sha(3), sha(4));
+    let refs = parse_refs(&answer, false);
+    assert_eq!(refs, BTreeMap::from([("refs/heads/main".to_string(), sha(1)), ("refs/tags/v1".to_string(), sha(3))]));
 }

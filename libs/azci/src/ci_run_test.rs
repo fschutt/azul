@@ -793,6 +793,7 @@ fn the_arguments_name_an_event_or_files_and_the_options() {
         word: Some("ci:pr".to_string()),
         files: vec![],
         reference: Some("v1".to_string()),
+        at: None,
         node: Some("here".to_string()),
         parallel: Some(3),
         dry: true,
@@ -819,9 +820,12 @@ fn the_arguments_name_an_event_or_files_and_the_options() {
 
 #[test]
 fn a_commit_id_is_not_a_branch() {
-    assert!(is_sha("6a5c37703f"));
-    assert!(is_sha("6a5c37703f6a5c37703f6a5c37703f6a5c37703f"));
-    assert!(!is_sha("master") && !is_sha("abc") && !is_sha("v1.2.3"));
+    let at = |text: &str| parse(&words(text)).map(|options| options.at.map(|at| at.variables()));
+    let pull = at("ci:pr --as refs/pull/7/merge --base main --head topic").unwrap().unwrap();
+    assert_eq!(pull.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>(), ["GITHUB_REF=refs/pull/7/merge", "GITHUB_REF_NAME=7/merge", "GITHUB_REF_TYPE=branch", "GITHUB_BASE_REF=main", "GITHUB_HEAD_REF=topic"]);
+    for bad in ["--as main", "--as refs/heads/", "--as refs/heads/a..b", "--as refs/pull/x/merge", "--base main", "--as refs/heads/x --base main", "--as refs/pull/7/merge --base a:b", "--as refs/pull/7/merge --base --head"] {
+        assert!(at(bad).is_err(), "{bad}");
+    }
 }
 
 #[test]
@@ -892,7 +896,7 @@ fn run_fake_for(name: &str, no_cache: bool, event: Option<&str>, reference: Opti
     let exe = fake_azci(&dir);
     let run = dir.join("run");
     fs::create_dir_all(run.join("art/build")).unwrap();
-    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache, event: event.map(str::to_string), reference: reference.map(str::to_string), bust: Vec::new(), jobserver: None };
+    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache, event: event.map(str::to_string), reference: reference.map(|full| RunRef::parse(full).unwrap()), bust: Vec::new(), jobserver: None };
     let mut job = entry("test[linux]", &["build", "unseen"]);
     job.key = "test".to_string();
     job.file = PathBuf::from("/w/rust.yml");
@@ -952,7 +956,7 @@ fn the_event_and_the_ref_of_the_run_reach_the_job_as_github_variables() {
 }
 
 #[test]
-fn the_ref_of_a_run_is_a_full_ref_of_a_branch_or_a_tag() {
+fn the_ref_of_a_run_is_named_in_full_or_not_known() {
     let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-fullref-{}", std::process::id())));
     fs::create_dir_all(&dir).unwrap();
     let git = |args: &[&str]| {
@@ -963,10 +967,184 @@ fn the_ref_of_a_run_is_a_full_ref_of_a_branch_or_a_tag() {
     git(&["commit", "-q", "--allow-empty", "-m", "one"]);
     git(&["tag", "v1"]);
     git(&["branch", "work"]);
-    assert_eq!(full_ref(&dir, "refs/heads/main"), "refs/heads/main");
-    assert_eq!(full_ref(&dir, "work"), "refs/heads/work");
-    assert_eq!(full_ref(&dir, "v1"), "refs/tags/v1");
-    assert_eq!(full_ref(&dir, "elsewhere"), "refs/heads/elsewhere");
+    git(&["branch", "both"]);
+    git(&["tag", "both"]);
+    git(&["update-ref", "refs/remotes/origin/far", "HEAD"]);
+    git(&["branch", "abcdef1"]);
+    let head = Command::new("git").arg("-C").arg(&dir).args(["rev-parse", "HEAD"]).output().unwrap();
+    let head = String::from_utf8(head.stdout).unwrap().trim().to_string();
+    let nothing = |_: &str| None;
+    let of = |text: &str, event: Option<&str>| ref_of(&parse(&words(text)).unwrap(), &dir, event, &nothing).map(|(at, _)| at.map(|at| at.full().to_string()));
+    let known = |text: &str| of(text, Some("push")).unwrap();
+    assert_eq!(known("--ref refs/heads/main").as_deref(), Some("refs/heads/main"));
+    assert_eq!(known("--ref work").as_deref(), Some("refs/heads/work"));
+    assert_eq!(known("--ref v1").as_deref(), Some("refs/tags/v1"));
+    assert_eq!(known("--ref origin/far").as_deref(), Some("refs/heads/far"));
+    // a remote may keep pull requests beside the branches, and may have a slash in its name
+    git(&["remote", "add", "origin", "https://example.org/a/b"]);
+    git(&["config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/origin/pr/*"]);
+    git(&["update-ref", "refs/remotes/origin/pr/7", "HEAD"]);
+    git(&["remote", "add", "team/up", "https://example.org/c/b"]);
+    git(&["update-ref", "refs/remotes/team/up/main", "HEAD"]);
+    assert_eq!(known("--ref origin/far").as_deref(), Some("refs/heads/far"));
+    assert_eq!(known("--ref origin/pr/7"), None);
+    assert_eq!(known("--ref team/up/main").as_deref(), Some("refs/heads/main"));
+    // a branch can look like a commit
+    assert_eq!(known("--ref abcdef1").as_deref(), Some("refs/heads/abcdef1"));
+    // a commit is on no branch for sure, also when a branch has it
+    assert_eq!(known(&format!("--ref {head}")), None);
+    // git takes a whole id for the commit, also when a branch is named like it
+    git(&["update-ref", &format!("refs/heads/{head}"), "HEAD"]);
+    assert_eq!(known(&format!("--ref {head}")), None);
+    git(&["update-ref", "-d", &format!("refs/heads/{head}")]);
+    assert_eq!(known(&format!("--ref {}", &head[..12])), None);
+    assert_eq!(known("--ref HEAD~0"), None);
+    assert_eq!(known(&format!("--ref {head} --as refs/heads/topic")).as_deref(), Some("refs/heads/topic"));
+    let why = of("--ref both", Some("push")).unwrap_err();
+    assert!(why.contains("refs/heads/both") && why.contains("refs/tags/both"), "{why}");
+    // without --ref it is the branch of the checkout, and that of a second worktree too
+    assert_eq!(known("").as_deref(), Some("refs/heads/main"));
+    let second = dir.join("second");
+    git(&["worktree", "add", "-q", &second.display().to_string(), "work"]);
+    assert_eq!(ci_ref::of_checkout(&second).unwrap().full(), "refs/heads/work");
+    git(&["checkout", "-q", "--detach"]);
+    assert_eq!(known(""), None);
+    // a pull request by hand goes into the main branch of the clone, when the clone knows it
+    git(&["checkout", "-q", "main"]);
+    let pull = |text: &str, variable: &dyn Fn(&str) -> Option<String>| ref_of(&parse(&words(text)).unwrap(), &dir, Some("pull_request"), variable).unwrap();
+    let base = || pull("", &nothing).0.and_then(|at| at.base().map(str::to_string));
+    assert_eq!(base(), None);
+    assert!(pull("", &nothing).1.unwrap().contains("is not known: --as refs/pull/NUMBER/merge --base BRANCH says it"));
+    git(&["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+    git(&["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk"]);
+    assert_eq!(base().as_deref(), Some("trunk"));
+    assert!(pull("", &nothing).1.unwrap().starts_with("taken as a pull request into trunk"));
+    // the commit that --ref names comes from its own branch and not from that of the checkout
+    assert_eq!(pull("--ref work", &nothing).0.unwrap().head(), Some("work"));
+    assert_eq!(pull(&format!("--ref {head}"), &nothing).0.unwrap().head(), None);
+    // in a job of a pull request on GitHub the variables say all of it
+    let github = |of: &'static [(&'static str, &'static str)]| move |name: &str| of.iter().find(|(there, _)| *there == name).map(|(_, value)| value.to_string());
+    let there = github(&[("GITHUB_ACTIONS", "true"), ("GITHUB_REF", "refs/pull/9/merge"), ("GITHUB_BASE_REF", "release"), ("GITHUB_HEAD_REF", "fix")]);
+    let (at, line) = pull("", &there);
+    assert_eq!((at.map(|at| ci_ref::words(&at).join(" ")), line), (Some("--as refs/pull/9/merge --base release --head fix".to_string()), None));
+    let there = github(&[("GITHUB_ACTIONS", "true"), ("GITHUB_REF", "refs/tags/v9")]);
+    let push = |text: &str| ref_of(&parse(&words(text)).unwrap(), &dir, Some("push"), &there).unwrap().0.map(|at| at.full().to_string());
+    assert_eq!(push("").as_deref(), Some("refs/tags/v9"));
+    assert_eq!(push("--ref work").as_deref(), Some("refs/heads/work"));
+    // outside of GitHub the variables are those of a terminal, and say nothing
+    let terminal = github(&[("GITHUB_REF", "refs/tags/v9")]);
+    assert_eq!(ref_of(&Arguments::default(), &dir, Some("push"), &terminal).unwrap().0.unwrap().full(), "refs/heads/main");
+}
+
+#[test]
+fn a_job_for_one_branch_runs_on_that_branch_only() {
+    let text = "on: push\njobs:\n  test:\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n  release:\n    if: github.ref == 'refs/heads/master' && github.repository != ''\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n  tag:\n    if: github.ref_type == 'tag'\n    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n";
+    let fates = |full: Option<&str>| -> Vec<String> {
+        let mut options = workflow::Options::default();
+        options.facts.set("github.repository", crate::expr::Value::Text("a/b".to_string()));
+        if let Some(full) = full {
+            RunRef::parse(full).unwrap().put(&mut options.facts);
+        }
+        let flow = workflow::read(text, "t.yml", &options).unwrap();
+        let listing = Listing::new(Path::new("/there-is-no-such-checkout"));
+        flow.jobs
+            .iter()
+            .map(|job| match fate_of(&flow, job, None, &listing) {
+                Fate::Run => "run".to_string(),
+                Fate::Skip(_) => "skip".to_string(),
+                Fate::Block(why) => format!("block: {why}"),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    };
+    assert_eq!(fates(Some("refs/heads/master")), ["run", "run", "skip"]);
+    assert_eq!(fates(Some("refs/heads/topic")), ["run", "skip", "skip"]);
+    assert_eq!(fates(Some("refs/tags/master")), ["run", "skip", "run"]);
+    let bare = fates(None);
+    assert_eq!(bare[0], "run");
+    assert!(bare[1].starts_with("block: its `if:` asks for github.ref,") && bare[2].starts_with("block: its `if:` asks for github.ref_type,"), "{bare:?}");
+}
+
+/// The fates of the jobs of a file in a checkout, called files with it.
+fn fates_in(root: &Path, file: &str, at: Option<&RunRef>) -> Vec<(String, String)> {
+    let event = Event::from_args(Some("push"), &[]).unwrap();
+    let (flow, _) = check::read_for(&root.join(".github/workflows").join(file), event.as_ref(), at, true).unwrap();
+    let listing = Listing::new(root);
+    let word = |fate: Fate| match fate {
+        Fate::Run => "run".to_string(),
+        Fate::Skip(_) => "skip".to_string(),
+        Fate::Block(why) => format!("block: {why}"),
+        other => format!("{other:?}"),
+    };
+    flow.jobs.iter().map(|job| (job.id.clone(), word(fate_of(&flow, job, None, &listing)))).collect()
+}
+
+#[test]
+fn a_job_that_asks_for_the_branch_in_another_way_starts_for_no_other_branch() {
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-ways-{}", std::process::id())));
+    let folder = root.join(".github/workflows");
+    fs::create_dir_all(&folder).unwrap();
+    let job = |name: &str, more: &str| format!("  {name}:\n{more}    runs-on: ubuntu-22.04\n    steps:\n      - run: echo\n");
+    let asks = |name: &str, needs: &str, condition: &str| job(name, &format!("{needs}    if: {condition}\n"));
+    let mut text = "on: push\njobs:\n".to_string();
+    text += &asks("event", "", "github.event.ref == 'refs/heads/master'");
+    text += &asks("index", "", "github['ref'] == 'refs/heads/master'");
+    text += &asks("into", "", "github.event.pull_request.base.ref == 'master'");
+    text += &asks("default", "", "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)");
+    text += "  gate:\n    runs-on: ubuntu-22.04\n    outputs: {release: '${{ steps.a.outputs.r }}'}\n    steps:\n      - id: a\n        run: echo \"r=${GITHUB_REF##*/}\" >> \"$GITHUB_OUTPUT\"\n";
+    text += &asks("gated", "    needs: gate\n", "needs.gate.outputs.release == 'master'");
+    text += "  files:\n    runs-on: ubuntu-22.04\n    outputs: {rust: '${{ steps.a.outputs.r }}'}\n    steps:\n      - id: a\n        run: echo r=1 >> \"$GITHUB_OUTPUT\"\n";
+    text += &asks("changed", "    needs: files\n", "needs.files.outputs.rust == '1'");
+    // the usual way to find what changed: it reads the branches for git, and says nothing about them
+    text += "  diff:\n    runs-on: ubuntu-22.04\n    outputs: {docs: '${{ steps.a.outputs.r }}'}\n    steps:\n      - uses: actions/checkout@v4\n        with: {ref: '${{ github.head_ref }}'}\n      - run: echo on $GITHUB_REF_NAME\n      - id: a\n        run: |\n          git fetch origin ${{ github.event.pull_request.base.sha }}\n          git diff --name-only origin/$GITHUB_BASE_REF | grep docs && echo r=1 >> \"$GITHUB_OUTPUT\"\n";
+    text += &asks("docs", "    needs: diff\n", "needs.diff.outputs.docs == '1'");
+    text += &asks("release", "", "github.ref == 'refs/heads/master'");
+    text += &asks("after", "    needs: release\n", "always() && needs.release.result == 'success'");
+    text += &asks("cleanup", "    needs: release\n", "always() && needs.release.result != 'failure'");
+    text += &asks("called", "    needs: call\n", "always() && needs.call.result != 'skipped'");
+    text += "  call:\n    uses: ./.github/workflows/called.yml\n    with:\n      release: ${{ github.ref == 'refs/heads/master' }}\n      open: ${{ github.ref_name == github.event.repository.default_branch }}\n      plain: ${{ github.sha }}\n";
+    // it runs when some of the jobs of the called file ran
+    text += &job("behind", "    needs: call\n");
+    // a gate that has the ref in a variable of the job, one that gives it out, one that writes a block, one that asks grep
+    for (name, env, value, script) in [
+        ("var", "    env: {BRANCH: '${{ github.ref_name }}'}\n", "steps.a.outputs.r", "[ \"$BRANCH\" = main ] && echo r=1 >> \"$GITHUB_OUTPUT\""),
+        ("direct", "", "github.ref_name", "echo"),
+        ("block", "", "steps.a.outputs.r", "{\n            echo \"r=$GITHUB_REF_NAME\"\n          } >> \"$GITHUB_OUTPUT\""),
+        ("grep", "", "steps.a.outputs.r", "if echo \"$GITHUB_REF\" | grep -q main; then\n            echo r=1 >> \"$GITHUB_OUTPUT\"\n          fi"),
+    ] {
+        text += &format!("  gate-{name}:\n{env}    runs-on: ubuntu-22.04\n    outputs: {{r: '${{{{ {value} }}}}'}}\n    steps:\n      - id: a\n        run: |\n          {script}\n");
+        text += &asks(&format!("by-{name}"), &format!("    needs: gate-{name}\n"), &format!("needs.gate-{name}.outputs.r == 'main'"));
+    }
+    fs::write(folder.join("a.yml"), text).unwrap();
+    let mut called = "on:\n  workflow_call:\n    inputs:\n      release: {type: boolean}\n      open: {type: boolean}\n      plain: {type: string}\njobs:\n".to_string();
+    called += &asks("open", "", "inputs.open");
+    called += &asks("release", "", "inputs.release");
+    called += &asks("plain", "", "inputs.plain != ''");
+    fs::write(folder.join("called.yml"), called).unwrap();
+
+    let at = |full: &str| RunRef::parse(full).unwrap();
+    let of = |at: Option<&RunRef>| -> std::collections::BTreeMap<String, String> { fates_in(&root, "a.yml", at).into_iter().collect() };
+    let topic = of(Some(&at("refs/heads/topic")));
+    for name in ["event", "index", "into"] {
+        assert_eq!(topic[name], "skip", "{name}");
+    }
+    for name in ["release", "after", "call / release"] {
+        assert_eq!(topic[name], "skip", "{name}");
+    }
+    for name in ["default", "gated", "by-var", "by-direct", "by-block", "by-grep", "call / open"] {
+        assert!(topic[name].starts_with("block: its `if:` asks for "), "{name}: {}", topic[name]);
+    }
+    for name in ["gate", "files", "changed", "diff", "docs", "cleanup", "called", "behind", "call / plain"] {
+        assert_eq!(topic[name], "run", "{name}");
+    }
+    let master = of(Some(&at("refs/heads/master")));
+    for name in ["event", "index", "docs", "release", "after", "call / release", "call / plain"] {
+        assert_eq!(master[name], "run", "{name}");
+    }
+    let bare = of(None);
+    for name in ["event", "index", "into", "default", "gated", "release", "after", "call / release"] {
+        assert!(bare[name].starts_with("block: its `if:` asks for "), "{name}: {}", bare[name]);
+    }
 }
 
 #[cfg(unix)]

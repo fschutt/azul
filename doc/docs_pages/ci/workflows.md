@@ -90,7 +90,7 @@ azci export .github/workflows/ci.yml --dir scripts --job test
 
 - `azci check [FILE.yml | ci:EVENT]`: `--json`, `--plan`, `--event NAME`, `--input NAME=VALUE`, `--manifest FILE`, `--no-called`, `--bust-cache NAMES`. Exit 0, or 3 when a job fits none of the nodes.
 - `azci plan [FILE.yml]`: `--steps`, `--explain`, `--json`, `--all`, `--network none|fake:FILE.toml`, `--costs FILE`, `--like JOB`, `--seconds N`, `--event`, `--input`. A made-up network is a file of `[[node]]` entries with `name`, `count`, `os`, `arch`, `cores`, `memory_gb`, `speed`, `link_mbps`, `tier`, `native`, `tools`, `pool`, `start_delay_s`, `queue_delay_s` and `same_os`.
-- `azci run ci:EVENT | FILE.yml`: `--ref REF`, `--parallel N`, `--dry`, `--no-cache`, `--bust-cache NAMES`, `--manifest FILE`.
+- `azci run ci:EVENT | FILE.yml`: `--ref REF`, `--as FULLREF` (run the commit as what was pushed to `refs/heads/main` or `refs/tags/v1`), `--base BRANCH` with `--as refs/pull/7/merge`, `--parallel N`, `--dry`, `--no-cache`, `--bust-cache NAMES`, `--manifest FILE`.
 - `azci job FILE.yml JOB`: `--assume JOB=DIR`, `--collect DIR`, `--native`, `--forge NODE`, `--keep-going`, `--cell VALUE`, `--unknown run|skip`, `--json`.
 - `azci inventory FILE.yml`: jobs, longest chain, programs, actions.
 - `azci export FILE.yml --dir D --job ID`: scripts of the Linux cells, and `D/steps.txt` with a line for each job.

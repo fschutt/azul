@@ -72,6 +72,7 @@ mod bundled;
 mod dircache;
 mod ci_cache;
 mod ci_files;
+mod ci_ref;
 mod ci_run;
 mod ci_watch;
 mod https;
