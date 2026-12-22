@@ -1660,7 +1660,10 @@ fn an_artifact_and_a_cache_with_a_secret_of_the_job_are_not_kept() {
     let workflow = of(flow);
     let plan = plan_of_first(&workflow);
     let mut door = at_the_door("loot", Vec::new());
-    let (work, into, caches) = (door.fake.work.clone(), scratch("loot-into"), scratch("loot-caches"));
+    // a folder of its own around it: other tests leave their parts in the shared one while they run
+    let (work, around, caches) = (door.fake.work.clone(), scratch("loot-into"), scratch("loot-caches"));
+    let into = around.join("into");
+    fs::create_dir(&into).unwrap();
     fs::write(work.join("clean.txt"), "nothing").unwrap();
     fs::create_dir_all(work.join("loot")).unwrap();
     fs::write(work.join("loot/x"), crate::cache_goprog::base64_encode(HELD.as_bytes())).unwrap();
