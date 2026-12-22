@@ -133,7 +133,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "is not installed on this server"
+        "text": "The copy program is not on the server"
       },
       {
         "op": "assert_response",

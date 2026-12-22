@@ -1,7 +1,7 @@
 [
   {
     "name": "azworkspace_desktop_server_change",
-    "description": "A server that is in the list is changed on a desktop window (1280 x 800, flora): the form holds what is there, Cancel leaves it as it is. Then the page with the older servers.",
+    "description": "A server that is in the list is changed on a desktop window (1280 x 800, flora): the form holds what is there (its Cancel is pressed in the phone scene). Then the page with the older servers.",
     "only_on": [
       "linux",
       "windows",
@@ -99,44 +99,6 @@
       },
       {
         "op": "take_screenshot"
-      },
-      {
-        "op": "scroll_into_view",
-        "selector": "#workspace-sheet-close"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "click",
-        "selector": "#workspace-sheet-close"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "wait_settled",
-        "timeout_ms": 3000
-      },
-      {
-        "op": "wait_frame"
-      },
-      {
-        "op": "assert_not_exists",
-        "selector": "#workspace-server-save"
       },
       {
         "op": "azworkspace_scene",

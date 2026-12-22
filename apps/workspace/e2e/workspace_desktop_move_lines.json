@@ -413,7 +413,7 @@
       },
       {
         "op": "find_node_by_text",
-        "text": "Each line goes in as \"DNS only\"."
+        "text": "Each line goes in as “DNS only”."
       },
       {
         "op": "assert_response",
