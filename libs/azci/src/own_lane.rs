@@ -14,7 +14,8 @@
 //! the build folders are over the rest, those that were used longest ago go first, and the compile cache fills them again. A place holds one job at a time. `env: AZCI_PLACE: NAME` of a job names the place;
 //! jobs of one name take turns and share its build folders, jobs of two names run side by side.
 //!
-//! The steps get the short list of variables that native steps get, and never one that looks like a secret.
+//! The steps get the short list of variables that native steps get, and never one that looks like a secret. `sudo` and its like are never the
+//! real ones.
 
 use std::{
     fs,
@@ -751,6 +752,52 @@ pub fn merged(mut variables: Vec<(String, String)>, more: &[(String, String)], p
 // ---------------------------------------------------------------------------------------------------------------
 // one workflow job in this lane
 
+/// The programs that act for another user of the machine. In this lane none of them is the real one, also where the machine would let it through
+/// without a password: a job changes nothing outside of its folders.
+static OTHER_USER: [&str; 4] = ["sudo", "su", "doas", "pkexec"];
+
+/// Programs of these names that say no, in a folder of the job for the front of its PATH, and the same as functions of bash: a script can put
+/// another folder in front.
+fn guard(job: &Job) -> Result<(PathBuf, Vec<(String, String)>), String> {
+    let folder = job.dir.join("guard");
+    private::make_folder(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let mut functions = Vec::new();
+    for name in OTHER_USER {
+        let says = format!("echo \"{name}: not run, a job changes nothing of this machine: $*\" >&2");
+        let file = folder.join(name);
+        crate::fsio::write_whole(&file, format!("#!/bin/sh\n{says}\nexit 1\n"))?;
+        #[cfg(unix)]
+        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o700)).map_err(|e| crate::fsio::io_error(&file, &e))?;
+        functions.push((format!("BASH_FUNC_{name}%%"), format!("() {{ {says}; return 1; }}")));
+    }
+    Ok((folder, functions))
+}
+
+/// The first of [`OTHER_USER`] that a script names by its path (`/usr/bin/sudo`), where no PATH helps: such a script is not started. The scripts of
+/// the checkout that it starts are read too.
+pub fn as_another_user(root: &Path, script: &str) -> Option<String> {
+    fn found(root: &Path, text: &str, depth: usize) -> Option<String> {
+        let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | '(' | ')' | '=' | '&' | '|');
+        for name in OTHER_USER {
+            for (at, mark) in text.match_indices(&format!("bin/{name}")) {
+                if !text[at + mark.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/')) {
+                    let from = text[..at].rfind(ends).map_or(0, |end| end + text[end..].chars().next().map_or(1, char::len_utf8));
+                    return Some(text[from..at + mark.len()].to_string());
+                }
+            }
+        }
+        if depth == 0 {
+            return None;
+        }
+        text.split(ends).filter(|word| word.contains(['/', '.']) && job_run::plain_relative(word)).take(200).find_map(|word| {
+            let file = root.join(word);
+            let text = file.is_file().then(|| crate::fsio::read_text_capped(&file, 1 << 20).ok()).flatten().filter(|text| text.starts_with("#!"))?;
+            found(root, &text, depth - 1)
+        })
+    }
+    found(root, script, 3).map(|path| format!("it names {path}, and a job changes nothing of this machine"))
+}
+
 /// What `azci job --native --at SHA` runs in: the record, then the place, which is held until this is dropped.
 pub struct Own {
     pub record: Record,
@@ -771,10 +818,10 @@ impl Own {
         let entered = Place::take(&store.root, checkout, &repo, sha, &name, MOST_WAIT, &|| job.cancel_requested(), &mut |text| crate::ci_log::line(&job, text)).and_then(|place| {
             let temporary = job.dir.join("tmp");
             private::make_folder(&temporary).map_err(|e| format!("{}: {e}", temporary.display()))?;
-            Ok((place, temporary))
+            Ok((place, temporary, guard(&job)?))
         });
         match entered {
-            Ok((place, temporary)) => Ok(Own { variables: job_variables(&place.dir, &temporary).into_iter().chain(cache_variables(&store.root, &job.dir.join(CACHE_LOG))).collect(), programs: Vec::new(), store: store.root.clone(), record, place, temporary }),
+            Ok((place, temporary, (guard, functions))) => Ok(Own { variables: job_variables(&place.dir, &temporary).into_iter().chain(cache_variables(&store.root, &job.dir.join(CACHE_LOG))).chain(functions).collect(), programs: vec![guard], store: store.root.clone(), record, place, temporary }),
             Err(why) => {
                 crate::ci_log::line(&job, &why);
                 record.finish(false);
@@ -843,8 +890,13 @@ pub fn supervise(store: &Store, job: &Job) -> (Status, Option<i32>, Option<i32>)
         if !left.is_empty() {
             crate::ci_log::line(job, &job_run::left_out_text(&left));
         }
+        let text = job.spec().command;
+        if let Some(why) = as_another_user(&folder, &text) {
+            return Err(format!("the command is not run: {why}"));
+        }
+        let (guard, functions) = guard(job)?;
         let mut command = Command::new("bash");
-        command.arg("-c").arg(job.spec().command).env_clear().envs(merged(kept, &[], &[])).current_dir(&folder);
+        command.arg("-c").arg(text).env_clear().envs(merged(kept, &functions, &[guard])).current_dir(&folder);
         command.stdin(Stdio::null()).stdout(open()?).stderr(open()?);
         private::like_the_user(&mut command);
         run_noted(job, &mut command, COMMAND_LIMIT).map_err(|e| format!("starting bash: {e}"))

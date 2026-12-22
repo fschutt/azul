@@ -1070,6 +1070,11 @@ fn missing_handler(number: usize) -> String {
     )
 }
 
+/// `sudo` in a guest: there is one user, so it runs what follows. Its own flags go, and `NAME=value` in front of the command is set for it.
+static SUDO: &str = r#"sudo() { local e=(); while [ $# -gt 0 ]; do case $1 in --) shift; break ;; -[ughpCDRTU]) shift; [ $# = 0 ] || shift ;; -*) shift ;; *=*) e+=("$1"); shift ;; *) break ;; esac; done; [ $# = 0 ] && return; if [ ${#e[@]} = 0 ]; then "$@"; else env "${e[@]}" "$@"; fi; }
+export -f sudo
+"#;
+
 /// The first program that step `number` did not find: from the file of [`missing_handler`], else from its output (a shell that lost the
 /// variables of the step, and a program that starts others, say it there only).
 fn missing_program(work: &Path, number: usize, said: &said::Said) -> Option<String> {
@@ -1111,6 +1116,7 @@ fn wrapper_text(arch: Arch, place: Place, docker: &str, job_env: &[(String, Stri
     text.push_str(&export::prelude(arch));
     if place == Place::Guest {
         text.push_str(&missing_handler(number));
+        text.push_str(SUDO);
         text.push_str(docker);
     }
     text.push_str("AZCI_ROOT=\"$PWD\"\n");
@@ -1686,6 +1692,11 @@ pub fn run_with(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut
         if let Act::Asks(run, why, gh) = &planned.act {
             let runs = exec.answers() && (!gh || options.tools.iter().any(|tool| tool == "gh"));
             planned.act = if runs { (**run).clone() } else { Act::Never(why.clone()) };
+        }
+        if let Some((script, _)) = planned.act.script().filter(|_| exec.has_own_place()) {
+            if let Some(why) = own_lane::as_another_user(&work, script) {
+                planned.act = Act::NoRun(why);
+            }
         }
         let planned = &planned;
         let halted = live.hold();

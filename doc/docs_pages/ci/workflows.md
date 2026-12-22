@@ -113,7 +113,7 @@ A tag that asks for another version than the store has is told in the result, fo
 
 ## GitHub
 
-`api.github.com` answers from this machine: the runs and artifacts are those of azci, a release is a folder, a comment and a label are kept in a file, and `POST .../dispatches` starts a run here. The job gets a `GITHUB_TOKEN` that counts for this run only. The result of a step says what it wrote and where that is. A call that azci does not know gets status 501 with its name, and nothing is done. `azci run --secret GITHUB_TOKEN` sends the calls of an action to GitHub itself.
+`api.github.com` answers from this machine: the runs and artifacts are those of azci, a release is a folder, a comment and a label are kept in a file, and `POST .../dispatches` starts a run here. The job gets a `GITHUB_TOKEN` that counts for this run only. `gh` works the same way: it reads runs, releases, pull requests, issues, labels and checks, and what it makes is kept here. `git push` to the repository of the job goes into a store of azci on this machine, so the next step, `gh pr create` and the jobs behind it see the branch, and your clone stays as it is. The result of a step says what it wrote and where that is. A call that azci does not know gets status 501 with its name, and nothing is done. `azci run --secret GITHUB_TOKEN` sends the calls of an action to GitHub itself.
 
 ## The network of a job
 

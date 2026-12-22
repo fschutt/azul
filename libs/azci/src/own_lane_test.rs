@@ -520,3 +520,30 @@ fn a_service_keeps_the_settings_of_its_machine_and_no_secret() {
     let names: Vec<&str> = kept.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["AZCI_NATIVE_NICE", "AZCI_STEP_KEEP", "CARGO_BUILD_JOBS"]);
 }
+
+#[cfg(unix)]
+#[test]
+fn sudo_and_its_like_are_never_the_real_ones() {
+    let base = folder("sudo");
+    let store = Store::open_at(base.join("store")).unwrap();
+    let job = store.create(&Spec { command: "true".to_string(), ..Spec::default() }).unwrap();
+    let (guard, functions) = guard(&job).unwrap();
+    // in front of every folder of the machine, by a script that puts another folder in front, and by a program that is no shell
+    let say = |script: &str, program: &str| {
+        let out = Command::new(program).arg("-c").arg(script).env_clear().envs(merged(vec![("PATH".to_string(), "/usr/local/bin:/usr/bin:/bin".to_string())], &functions, &[guard.clone()])).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    for name in OTHER_USER {
+        for (script, program) in [(format!("{name} -n true x"), "bash"), (format!("{name} -n true x"), "sh"), (format!("PATH=/usr/bin:/bin; {name} -n true x"), "bash"), (format!("bash -c '{name} -n true x'"), "bash")] {
+            let (code, said) = say(&script, program);
+            assert!(code == Some(1) && said.contains(&format!("{name}: not run, a job changes nothing of this machine: -n true x")), "{program}: {script}: {code:?} {said}");
+        }
+    }
+    // a path goes around every PATH: such a script is not started
+    fs::create_dir_all(base.join("scripts")).unwrap();
+    fs::write(base.join("scripts/a.sh"), "#!/bin/bash\nbash scripts/b.sh\n").unwrap();
+    fs::write(base.join("scripts/b.sh"), "#!/bin/bash\n\"/usr/bin/sudo\" reboot\n").unwrap();
+    for (script, path) in [("/usr/bin/sudo ls", Some("/usr/bin/sudo")), ("x=$(/bin/su -c id)", Some("/bin/su")), ("bash scripts/a.sh", Some("/usr/bin/sudo")), ("/usr/bin/sudoku; /usr/bin/summary /usr/bin/su.txt", None), ("sudo ls; echo \u{e4}/bin/x", None)] {
+        assert_eq!(as_another_user(&base, script).map(|why| why.contains(&format!("it names {}, ", path.unwrap_or("?")))), path.map(|_| true), "{script}");
+    }
+}

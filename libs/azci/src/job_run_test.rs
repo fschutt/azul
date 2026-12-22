@@ -1703,3 +1703,16 @@ fn an_artifact_of_two_steps_is_put_together() {
     assert!(into.join("all/deep/x.txt").exists() && into.join("all/e.txt").exists());
     assert!(report.steps[1].reason.contains(&into.join("all").display().to_string()), "{}", report.steps[1].reason);
 }
+
+#[cfg(unix)]
+#[test]
+fn sudo_in_a_guest_runs_what_follows() {
+    let run = |script: &str| {
+        let out = Command::new("bash").arg("-c").arg(format!("{SUDO}{script}")).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    for (script, says) in [("sudo echo a b", "a b"), ("sudo -E -n -u root -- echo 'x y'", "x y"), ("sudo A=1 B='2 3' bash -c 'echo $A$B'", "12 3"), ("f() { echo f; }; sudo f", "f"), ("bash -c 'sudo echo in'", "in"), ("sudo -v", "")] {
+        assert_eq!(run(script), (Some(0), says.to_string()), "{script}");
+    }
+    assert_eq!(run("sudo false").0, Some(1));
+}
