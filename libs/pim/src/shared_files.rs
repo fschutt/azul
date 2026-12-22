@@ -468,7 +468,7 @@ impl Known {
     fn against_copy(&self, copy: &Version, main: &Version, bytes: &[u8]) -> Against {
         match lineage::relate(copy, main) {
             Relation::Same | Relation::Older => Against::Nothing,
-            _ if copy.is_before(main) => Against::Nothing,
+            _ if copy.is_held_by(main) => Against::Nothing,
             // It does not say what it was made from, and it lost its place: from what is unknown.
             Relation::Unsaid => Against::Base(None),
             Relation::Newer | Relation::Beside => against(copy, Some((main, bytes)), &self.past, &self.seen, true),
@@ -526,7 +526,7 @@ impl Known {
         let Some(file) = self.seen.get(key) else {
             return Vec::new();
         };
-        let held = |copy: &Seen| copy.version.text == file.version.text || copy.version.is_before(&file.version);
+        let held = |copy: &Seen| copy.version.text == file.version.text || copy.version.is_held_by(&file.version);
         self.copies
             .iter()
             .filter(|(copy, main)| *main == key && self.seen.get(*copy).is_some_and(held))
@@ -549,7 +549,7 @@ impl Known {
                 !self.is_missing(copy)
                     && !self.is_missing(main)
                     && match (self.seen.get(*copy), self.seen.get(*main)) {
-                        (Some(copy), Some(main)) => copy.version.is_before(&main.version),
+                        (Some(copy), Some(main)) => copy.version.is_held_by(&main.version),
                         _ => false,
                     }
             })
@@ -569,7 +569,7 @@ impl Known {
             };
             let there = !self.missing.contains(copy) && !self.missing.contains(main);
             // The same version: the other one, for which the tool made the copy, may still come.
-            let open = theirs.version.id != own.version.id && !theirs.version.is_before(&own.version);
+            let open = theirs.version.id != own.version.id && !theirs.version.is_held_by(&own.version);
             let in_window = theirs.version.text == own.version.text
                 || self.also.get(main).is_some_and(|line| line.holds(&theirs.version.line));
             if there && open && in_window && !self.named.contains(&theirs.version.id) && ours(main) {

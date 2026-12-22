@@ -361,6 +361,13 @@ impl Version {
         self.text != other.text && had(&other.line, self) && !had(&self.line, other)
     }
 
+    /// Whether everything that was done in this version is in `other`, another one: what two devices merged from
+    /// the same versions may differ in its text, but holds nothing the other one does not.
+    #[must_use]
+    pub fn is_held_by(&self, other: &Version) -> bool {
+        self.id != other.id && (other.line.holds(&self.line) || self.is_before(other))
+    }
+
     /// As [`Version::is_before`], by the events alone.
     #[must_use]
     pub fn is_named_by(&self, other: &Version) -> bool {

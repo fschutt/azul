@@ -130,6 +130,19 @@ fn a_joined_line_is_the_same_from_both_sides_and_in_any_order() {
     assert_eq!(merged, made_from(JSON.as_bytes(), &b.join(a)), "two devices write the same file");
 }
 
+/// Two devices merged the same versions and chose another text: neither holds an edit the other one lacks.
+#[test]
+fn two_merges_of_the_same_versions_hold_each_other() {
+    let one = version_of(&made(JSON, &[]));
+    let (a, b) = (version_of(&made(&JSON.replace("rent", "a"), &[&one])), version_of(&made(&JSON.replace("rent", "b"), &[&one])));
+    let both = a.line.join(&b.line);
+    let x = version_of(&with_line(JSON.replace("rent", "a").as_bytes(), &both));
+    let y = version_of(&with_line(JSON.replace("rent", "b").as_bytes(), &both));
+    assert!(x.is_held_by(&y) && y.is_held_by(&x));
+    assert!(!x.is_before(&y) && !x.is_held_by(&x.clone()), "the same version is no other one");
+    assert!(a.is_held_by(&x) && !x.is_held_by(&a) && !a.is_held_by(&b));
+}
+
 #[test]
 fn a_file_with_no_place_for_a_line_stays_as_it_is() {
     let line = version_of(&made(JSON, &[])).line;
