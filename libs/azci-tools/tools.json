@@ -1849,6 +1849,7 @@
     {
       "name": "gh",
       "version": "2.106.1",
+      "needs_engine": "7.6.0-p64",
       "env": [
         "GH_TOKEN",
         "GITHUB_TOKEN"
