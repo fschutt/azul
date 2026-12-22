@@ -4,9 +4,11 @@
 #include <pthread.h>
 #include <semaphore.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <sys/mman.h>
 #include "t.h"
 #define N 65536
+#define TEXT offsetof(struct room, text)
 #define RW (PROT_READ | PROT_WRITE)
 struct room { sem_t there, back; pthread_mutex_t lock; pthread_cond_t cond; atomic_int sum; int plain, turn; char text[64]; };
 static void *map(size_t n, int flags, int fd) { void *p = mmap(0, n, RW, flags, fd, 0); if (p == MAP_FAILED) { printf("mmap: %s\n", err(errno)); exit(0); } return p; }
@@ -46,15 +48,15 @@ int main(int argc, char **argv) {
 
   int f = open("f", O_CREAT | O_RDWR, 0644); T(ftruncate(f, N) == 0); struct room *r = map(N, MAP_SHARED, f);
   share("== a file", r);
-  char b[64] = ""; strcpy(r->text, "through the mapping"); T(pread(f, b, sizeof b, offsetof(struct room, text)) == sizeof b && !strcmp(b, "through the mapping"));
-  T(pwrite(f, "THROUGH", 7, offsetof(struct room, text)) == 7 && !strcmp(r->text, "THROUGH the mapping"));
+  char b[64] = ""; strcpy(r->text, "through the mapping"); T(pread(f, b, sizeof b, TEXT) == sizeof b && !strcmp(b, "through the mapping"));
+  T(pwrite(f, "THROUGH", 7, TEXT) == 7 && !strcmp(r->text, "THROUGH the mapping"));
   CHILD("another descriptor", int g = open("f", O_RDWR); struct room *o = map(N, MAP_SHARED, g); T(o != r); T(!strcmp(o->text, "THROUGH the mapping")); strcpy(o->text, "from another"));
   T(!strcmp(r->text, "from another")); R(msync(r, N, MS_SYNC)); R(munmap(r, N));
-  T(pread(f, b, sizeof b, offsetof(struct room, text)) == sizeof b && !strcmp(b, "from another"));
+  T(pread(f, b, sizeof b, TEXT) == sizeof b && !strcmp(b, "from another"));
   int ro = open("f", O_RDONLY); T(mmap(0, N, RW, MAP_SHARED, ro, 0) == MAP_FAILED && errno == EACCES);
-  char *p = map(N, MAP_PRIVATE, f); p[offsetof(struct room, text)] = 'F';
-  CHILD("private", T(!strcmp(p + offsetof(struct room, text), "From another")); p[offsetof(struct room, text)] = 'X'); T(!strcmp(p + offsetof(struct room, text), "From another"));
-  T(pread(f, b, sizeof b, offsetof(struct room, text)) == sizeof b && !strcmp(b, "from another")); R(munmap(p, N));
+  char *p = map(N, MAP_PRIVATE, f); p[TEXT] = 'F';
+  CHILD("private", T(!strcmp(p + TEXT, "From another")); p[TEXT] = 'X'); T(!strcmp(p + TEXT, "From another"));
+  T(pread(f, b, sizeof b, TEXT) == sizeof b && !strcmp(b, "from another")); R(munmap(p, N));
 
   shm_unlink("/azci-room"); T(shm_open("/azci-room", O_RDWR, 0) == -1 && errno == ENOENT);
   int d = shm_open("/azci-room", O_CREAT | O_EXCL | O_RDWR, 0600); T(d >= 0); T(ftruncate(d, N) == 0); struct stat st; T(fstat(d, &st) == 0 && st.st_size == N);
