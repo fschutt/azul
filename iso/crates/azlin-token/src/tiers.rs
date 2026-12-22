@@ -636,6 +636,7 @@ fn scheduled_changes(view: &PriceView, now: i64) -> Vec<ScheduledChange> {
 fn legal_wire() -> Legal {
     Legal {
         withdrawal_consent: Some(String::from("I agree that the service starts immediately and acknowledge that I lose my right of withdrawal once the service has begun (§ 356 (5) BGB).")),
+        withdrawal_consent_by_language: std::collections::BTreeMap::new(),
         sepa_prenotification: Some(String::from("The amount will be debited from your account on the 1st of each month; the first debit follows the free month.")),
         small_amount_invoice: true,
     }

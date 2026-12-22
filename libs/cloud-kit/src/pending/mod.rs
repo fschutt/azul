@@ -1565,6 +1565,7 @@ fn claim_drive(
             checkout,
             bundle.drive_id(),
             bundle.tier.as_deref(),
+            bundle.period_tokens.as_ref().map(|tokens| tokens.issue_key.as_str()),
             paid,
         );
         let complete = kept.is_ok() && paid.receipt.is_some();
@@ -1626,6 +1627,7 @@ fn paid_record(
         months: paid.months_paid.filter(|m| *m > 0).unwrap_or(paid.months),
         at,
         receipt: paid.receipt.clone(),
+        withdrawal_code: None,
     }
 }
 
@@ -1635,15 +1637,15 @@ fn keep_paid(
     checkout: &PendingCheckout,
     drive_id: &str,
     signup_tier: Option<&str>,
+    issue_key: Option<&str>,
     paid: &Paid,
 ) -> CloudResult<()> {
-    shared.paid()?.keep(&paid_record(
-        checkout,
-        drive_id,
-        signup_tier,
-        paid,
-        crate::now(),
-    ))
+    let mut record = paid_record(checkout, drive_id, signup_tier, paid, crate::now());
+    // The page that takes the code is Azlin's: another operator has its own way.
+    record.withdrawal_code = issue_key.filter(|_| checkout.operator().is_none()).and_then(|key| {
+        crate::token::OrderKey { checkout_id: checkout.checkout_id.clone(), issue_key: key.to_string() }.withdrawal_code()
+    });
+    shared.paid()?.keep(&record)
 }
 
 /// Puts the list in line with what the record of `checkout`'s payment came to - `record`, kept
@@ -1719,7 +1721,7 @@ fn claim_months(
     // (X-DELTA-MONEY5-6). Recorded first, a cut at any write leaves an entry that is polled again
     // and claims again, and the records are idempotent. A record that cannot be kept never holds
     // the months back: `kept` says so, the claim goes on.
-    let kept = keep_paid(shared, checkout, drive_id, Some(signup.tier.as_str()), paid);
+    let kept = keep_paid(shared, checkout, drive_id, Some(signup.tier.as_str()), Some(&grant.issue_key), paid);
     let complete = kept.is_ok() && paid.receipt.is_some();
     let record = note_receipt(shared, checkout, Recorded::of(kept), complete);
     match claimed(shared, &checkout.checkout_id, drive_id, Some(&grant)) {
