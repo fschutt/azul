@@ -374,6 +374,7 @@ pub static CASES: &[(&str, fn(Make<'_>))] = &[
     ("the member list makes the account, and only its owner's newer list changes it", member_list),
     ("a new account has nothing and the default limits", new_account),
     ("a paid top-up credits once, however often it is asked, redeemed or announced", topup_once),
+    ("the code of a top-up is told to the machine that ordered it", codes),
     ("a payment that is short, in another currency, forged or failed credits nothing", bad_payments),
     ("the same order is the same top-up, and its key names one order", same_order),
     ("a top-up is a pack, in the currency of the account", packs_and_currency),
@@ -463,6 +464,33 @@ fn new_account(make: Make<'_>) {
     assert_eq!((s.account.monthly_micros, s.account.on, s.currency.as_str(), s.month.as_str()), (5_000_000, true, "EUR", "2026-12"));
     assert!(!s.storage_writable && s.auto.is_none() && s.notices.is_empty());
     assert_eq!(code(net.hold('o', "j1", 100)), is(402, "spend_limit"));
+}
+
+/// The code of a top-up is its own secret: its id does not tell it, and only the machine that ordered
+/// is told.
+fn codes(make: Make<'_>) {
+    let mut net = Net::new(make);
+    let mut codes = Vec::new();
+    for _ in 0..2 {
+        let t = net.open_topup(5);
+        net.world.payment(&t, Payment::Paid, net.now);
+        let paid = net.topup_state(&t.id).code.expect("a code");
+        let secret = paid.strip_prefix("AZKT-").expect("the prefix").to_string();
+        let own = t.id.trim_start_matches("tu_");
+        assert!(secret.len() >= 26 && !paid.contains(&t.id) && secret != own, "{paid} of {}", t.id);
+        for guess in [format!("AZKT-{}", t.id), format!("AZKT-{own}"), secret.clone()] {
+            assert_eq!(code(net.redeem(&guess)), is(400, "bad_code"), "{guess}");
+        }
+        let path = format!("/v1/credits/topup/{}", t.id);
+        let other: TopupAnswer = net.get('m', &path).expect("a member sees where it stands");
+        assert_eq!((other.state.as_str(), other.code), ("paid", None));
+        let (_, unsigned) = net.world.call("GET", &path, &[], b"", net.now);
+        assert!(!String::from_utf8_lossy(&unsigned).contains("AZKT"));
+        assert!(net.redeem(&paid).is_ok());
+        codes.push(secret);
+    }
+    assert_ne!(codes[0][..8], codes[1][..8]);
+    assert_eq!(net.balance().0, 10_000_000);
 }
 
 fn topup_once(make: Make<'_>) {

@@ -7,6 +7,8 @@ use azlin_contract::{
     minor_digits, Currency,
 };
 
+use azul_crypto::rng::{OsRng, Rng};
+
 use super::{config::{Config, MAX_LEASE_S}, Caller};
 use crate::{
     amount::{Micros, PER_UNIT},
@@ -190,6 +192,26 @@ pub fn storage_due<'a>(prices: &Prices, project: &str, days: impl Iterator<Item 
         }
     }
     due
+}
+
+/// What the code of a paid top-up starts with.
+pub const CODE: &str = "AZKT-";
+
+/// The code of a new top-up: 128 random bits, and nothing of the top-up's id, which stands in
+/// addresses and logs. Only the machine that ordered the top-up is told it.
+///
+/// # Errors
+/// 500 when the system gives no randomness.
+pub fn redeem_code() -> Result<String, Refused> {
+    let mut random = [0u8; 16];
+    OsRng.fill(&mut random).map_err(|_| refused(500, "internal", "The system gives no randomness."))?;
+    Ok(format!("{CODE}{}", super::hex(&random)))
+}
+
+/// Whether `given` is the code `kept`, in the same time wherever they differ.
+#[must_use]
+pub fn same_code(kept: &str, given: &str) -> bool {
+    azul_crypto::ct::ct_eq(kept.as_bytes(), given.as_bytes())
 }
 
 /// The answer to another wish to refund a top-up that was refunded: `paid` went back.

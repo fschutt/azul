@@ -224,7 +224,8 @@ pub struct TopupAnswer {
     pub url: String,
     /// `open`, `paid`, `expired` or `failed`.
     pub state: String,
-    /// When paid: the redeem code of the credit tokens.
+    /// When paid, and only for the machine that ordered it: the redeem code of the credit. It is no part
+    /// of the id, which stands in addresses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
 }

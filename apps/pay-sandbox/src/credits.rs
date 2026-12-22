@@ -44,6 +44,8 @@ use crate::{engine::Request, engine::Response, kit};
 
 /// The most accounts, top-ups, holds and owner devices the stand-in keeps.
 const MOST: usize = 1000;
+/// The wrong codes an account may try in a minute.
+const WRONG_CODES: u32 = 20;
 /// The rows of an export page.
 const PAGE: usize = 50;
 const SHAPE: &str = "Azlin credits (TEST)";
@@ -68,6 +70,9 @@ enum State {
 
 struct Topup {
     account: String,
+    /// The machine that ordered it, which alone is told its code; none for an automatic one.
+    device: Option<String>,
+    code: String,
     order: Order,
     /// The order's key, and what it said.
     key: String,
@@ -86,8 +91,8 @@ struct Topup {
 }
 
 impl Topup {
-    fn new(account: String, order: Order, key: String, said: String, state: State) -> Topup {
-        Topup { account, order, key, said, state, back: 0, credited: 0, moves: 0, refund: None, refund_failed: false, refunds: 0 }
+    fn new(account: String, device: Option<String>, code: String, order: Order, key: String, said: String, state: State) -> Topup {
+        Topup { account, device, code, order, key, said, state, back: 0, credited: 0, moves: 0, refund: None, refund_failed: false, refunds: 0 }
     }
 }
 
@@ -122,6 +127,8 @@ pub struct FakeCredits {
     owners: BTreeSet<String>,
     charges_fail: bool,
     refunds_fail: bool,
+    /// The codes that fitted nothing, by minute and account.
+    wrong_codes: BTreeMap<(u64, String), u32>,
     next: u64,
 }
 
@@ -177,6 +184,7 @@ impl FakeCredits {
             owners: BTreeSet::new(),
             charges_fail: false,
             refunds_fail: false,
+            wrong_codes: BTreeMap::new(),
             next: 0,
         }
     }
@@ -216,11 +224,19 @@ impl FakeCredits {
                 let b: RedeemRequest = body(req)?;
                 let caller = self.caller(req, path, &b.account, now)?;
                 orders::machine(&caller)?;
-                let id = b.code.strip_prefix("AZKT-").unwrap_or("").to_string();
-                let known = self.topups.get(&id).is_some_and(|t| t.account == b.account && t.state != State::Open && t.state != State::Expired);
-                if !known {
-                    return Err(refused(400, "bad_code", "This code is unknown."));
+                self.wrong_codes.retain(|(minute, _), _| *minute == now / 60);
+                let wrong = self.wrong_codes.entry((now / 60, b.account.clone())).or_default();
+                if *wrong >= WRONG_CODES {
+                    return Err(refused(429, "rate_limited", "Too many codes; try again in a minute."));
                 }
+                let over = |t: &Topup| t.state != State::Open && t.state != State::Expired;
+                // every code of the account is compared, whichever fits
+                let own = self.topups.iter().filter(|(_, t)| t.account == b.account && over(t));
+                let found = own.fold(None, |found, (id, t)| if orders::same_code(&t.code, &b.code) { Some(id.clone()) } else { found });
+                let Some(id) = found else {
+                    *wrong += 1;
+                    return Err(refused(400, "bad_code", "This code is unknown."));
+                };
                 self.book(&id, today)?;
                 ok(&self.status(&b.account, &caller, today)?)
             }
@@ -281,9 +297,10 @@ impl FakeCredits {
                 let unknown = || refused(404, "no_such_topup", "This top-up is unknown.");
                 let account = self.topups.get(&id).map(|t| t.account.clone()).ok_or_else(unknown)?;
                 // a stranger learns nothing about a top-up, not even that it is there
-                self.caller(req, path, &account, now).map_err(|e| if e.1.code == "unknown_device" { unknown() } else { e })?;
+                let caller = self.caller(req, path, &account, now).map_err(|e| if e.1.code == "unknown_device" { unknown() } else { e })?;
+                let (device, _) = orders::machine(&caller)?;
                 self.book(&id, today)?;
-                ok(&self.topup_answer(&id, base))
+                ok(&self.topup_answer(&id, base, device))
             }
             ("GET", p) if p.starts_with("/pay/") => self.pay_page(&p["/pay/".len()..]),
             ("POST", p) if p.starts_with("/pay/") => {
@@ -467,7 +484,7 @@ impl FakeCredits {
     fn topup(&mut self, req: &Request<'_>, path: &str, base: &str, now: u64) -> Answer {
         let b: TopupOrder = body(req)?;
         let caller = self.caller(req, path, &b.account, now)?;
-        let (_, owner) = orders::machine(&caller)?;
+        let (device, owner) = orders::machine(&caller)?;
         let key = self.request_source(req, path, b.key.as_deref(), &b.account, now).0;
         let a = self.accounts.get(&b.account).ok_or_else(|| refused(404, "no_account", "This account is unknown."))?;
         let order = orders::topup(&b, &a.ledger, &self.config, owner)?;
@@ -477,7 +494,7 @@ impl FakeCredits {
                 return Err(refused(422, "key_reused", "This key named another top-up."));
             }
             let id = id.clone();
-            return ok(&self.topup_answer(&id, base));
+            return ok(&self.topup_answer(&id, base, device));
         }
         let methods = azul_pay_methods::Registry::builtin().map_err(|e| refused(500, "internal", e.to_string()))?;
         let method = orders::method_id(order.method.as_deref());
@@ -493,12 +510,13 @@ impl FakeCredits {
         }
         self.next += 1;
         let id = format!("tu_{}", self.next);
-        let t = Topup::new(b.account, order, key, said, State::Open);
+        let t = Topup::new(b.account, Some(device.to_string()), orders::redeem_code()?, order, key, said, State::Open);
         self.topups.insert(id.clone(), t);
-        ok(&self.topup_answer(&id, base))
+        ok(&self.topup_answer(&id, base, device))
     }
 
-    fn topup_answer(&self, id: &str, base: &str) -> Option<TopupAnswer> {
+    /// Where a top-up stands, for the machine `device`.
+    fn topup_answer(&self, id: &str, base: &str, device: &str) -> Option<TopupAnswer> {
         let t = self.topups.get(id)?;
         let state = match t.state {
             State::Open => "open",
@@ -510,7 +528,7 @@ impl FakeCredits {
             id: id.to_string(),
             url: format!("{base}/credits/pay/{id}"),
             state: state.to_string(),
-            code: (t.state == State::Paid).then(|| format!("AZKT-{id}")),
+            code: (t.state == State::Paid && t.device.as_deref() == Some(device)).then(|| t.code.clone()),
         })
     }
 
@@ -739,7 +757,8 @@ impl FakeCredits {
         if paid {
             let id = format!("tu_{}", self.next);
             let order = Order { amount, currency, method: None, country: None, keep_method: false };
-            let t = Topup::new(account.into(), order, charge.0.clone(), String::new(), State::Paid);
+            // nobody ordered it, so nobody is told a code; the credit comes by itself
+            let t = Topup::new(account.into(), None, String::new(), order, charge.0.clone(), String::new(), State::Paid);
             self.topups.insert(id.clone(), t);
             let _ = self.book(&id, today);
         }
