@@ -474,28 +474,20 @@ fn what_a_later_line_brings_is_not_done_again() {
     let mut w = World::new(34, 3);
     write(&mut w, 0, 0, "hello");
     w.settle();
-    let before = w.shared.borrow().members.latest();
-    // The second types an X, which the first sees before it is in the log.
+    // The second has a changed program: it shows the first an X, and says something else to the log.
     write(&mut w, 1, 5, "X");
     tick(&mut w.sites[1]);
-    let theirs = Line::Changes(w.sites[1].session.replica.steps_from(0)).encode();
-    // The first types an "a", and its line is on the way: the answer to it was lost.
+    let mut theirs = w.sites[1].session.replica.steps_from(0);
+    theirs[0].ops = vec![Op::Set { owner: Owner::Root, field: "title".into(), value: crate::Value::text("no X"), light: false }];
+    // The first types an "a", and its line is on the way: the answer to it was lost. Then it goes on behind the X.
     write(&mut w, 0, 0, "a");
     let mine = w.sites[0].session.replica.line_to_add().expect("a line");
     tick(&mut w.sites[0]);
-    assert_eq!(text(w.replica(0)), "ahelloX");
-    // It goes on behind the X; meanwhile the second is put out, and the X is refused.
     write(&mut w, 0, 7, "b");
-    set_role(&w, 1, Role::None);
-    let after = w.shared.borrow().members.latest();
-    let add = |w: &World, by: u8, rights: u64, body: Vec<u8>| {
-        let mut s = w.shared.borrow_mut();
-        let number = s.log.len() as u64 + 1;
-        s.log.push(Entry { number, by: person(by), rights, body });
-    };
-    add(&w, 2, after, Line::Changes(Vec::new()).encode());
-    add(&w, 1, before, theirs);
-    add(&w, 0, after, mine);
+    assert_eq!(text(w.replica(0)), "ahelloXb");
+    let rights = w.shared.borrow().members.latest();
+    sign(&w, 1, rights, &Line::Changes(theirs));
+    sign(&w, 0, rights, &Line::decode(&mine).expect("a line"));
     rounds(&mut w, &[1], 4, 5_000);
     for site in [0, 2] {
         assert_eq!(text(w.replica(site)), "ahellob", "site {site}");
