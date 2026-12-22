@@ -266,11 +266,12 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             Err(Passed::Nothing(why)) => return fail(out, Some(why)),
             Err(Passed::Cut) => return fail(out, None),
         };
-        out.flush()?;
         let took = started.elapsed();
+        // Before the app knows that it is done: what it asks next is asked after the write.
         if writes {
             target.wrote(&text);
         }
+        out.flush()?;
         let is_ok = copy.as_ref().is_some_and(|copy| copy.get(4) == Some(&0));
         let whole = copy.filter(|copy| is_whole(copy));
         before = match (does, whole) {

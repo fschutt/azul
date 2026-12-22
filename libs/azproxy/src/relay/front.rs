@@ -966,8 +966,9 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
             }
             return Ok(false);
         }
-        out.flush()?;
+        // Before the app knows that it is done: what it asks next is asked after the write.
         wrote();
+        out.flush()?;
         if command == COM_RESET_CONNECTION && target.keep_read_only(conn).is_err() {
             return Ok(false);
         }

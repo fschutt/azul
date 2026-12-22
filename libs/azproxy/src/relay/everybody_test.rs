@@ -105,8 +105,7 @@ fn what_was_written_and_is_the_same_is_good_again_without_a_page_that_waits() {
     let first = bed.page(EVERYBODY);
     bed.page(EVERYBODY);
     bed.app(APP_USER).query("INSERT INTO wp_options (option_name, option_value) VALUES ('_transient_x', '1')", 1);
-    until("the options were asked again", || bed.answers.counts().same >= 1);
-    bed.asked();
+    until("the options were asked again", || bed.answers.counts().same >= 1 && bed.asked().is_empty() && bed.answers.take_old(1).is_empty());
     assert_eq!(bed.page(EVERYBODY), first);
     assert_eq!(bed.asked(), Vec::<String>::new());
 }
