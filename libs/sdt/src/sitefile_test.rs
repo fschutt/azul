@@ -58,6 +58,14 @@ fn every_template_of_before_says_the_same_in_the_new_form_and_gives_the_same_sig
 }
 
 #[test]
+fn a_site_that_wants_nothing_asked_ahead_needs_a_proxy_that_knows_the_word() {
+    let template = TEMPLATES.iter().find(|template| template.name == "wordpress").unwrap();
+    let text = crate::templates::fill(template.files.iter().find(|file| file.path == FILE).unwrap().text, "x", "x");
+    let site = read(&text.replacen("\"overlap\": false,", "\"overlap\": false, \"ask_ahead\": false,", 1));
+    assert_eq!((site.meta.min_azproxy.as_deref(), site.meta.run.map(|run| run.ask_ahead)), (Some("0.3.2"), Some(false)));
+}
+
+#[test]
 fn the_templates_are_the_old_ones_in_the_new_form() {
     for (name, text) in OLD {
         let template = TEMPLATES.iter().find(|template| template.name == name).unwrap();
@@ -162,7 +170,7 @@ fn the_format_and_a_newer_file_are_looked_at_before_the_names() {
     refused("{ \"format\": 2, \"new_key\": 1 }", "sdt-toml-version", "azproxy.json line 1, format: write \"format\": 3");
     refused("{ \"format\": \"3\" }", "sdt-toml-version", "azproxy.json line 1, format: write \"format\": 3");
     refused("{ \"new_key\": 1, \"format\": 4 }", "sdt-toml-version", "azproxy.json line 1, format: this azproxy reads format 3, and the file has 4: azproxy update");
-    refused("{ \"new_key\": 1, \"min_azproxy\": \"0.4.0\", \"format\": 3 }", "sdt-toml-version", "azproxy.json line 1, min_azproxy: the file asks for azproxy 0.4.0, and this one is 0.3.1: azproxy update");
+    refused("{ \"new_key\": 1, \"min_azproxy\": \"0.4.0\", \"format\": 3 }", "sdt-toml-version", "azproxy.json line 1, min_azproxy: the file asks for azproxy 0.4.0, and this one is 0.3.2: azproxy update");
     refused(&site("\"$schema\": 1"), "sdt-toml-type", "azproxy.json line 4, $schema: $schema is the address or the path of the schema, as text");
 }
 
