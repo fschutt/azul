@@ -28,7 +28,7 @@ pub fn generate_asd(version: &str) -> String {
 (asdf:defsystem #:azul
   :description     "CFFI bindings for the Azul GUI framework"
   :author          "Azul contributors"
-  :license         "MPL-2.0 OR MIT OR Apache-2.0"
+  :license         "MIT"
   :version         "{version}"
   :homepage        "https://azul.rs"
   :depends-on      (#:cffi #:cffi-libffi)

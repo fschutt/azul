@@ -24,4 +24,7 @@ wheel.
 
 ## License
 
-MIT. See https://github.com/maps4print/azul.
+MIT. See https://github.com/fschutt/azul.
+
+The library in this package contains WebRender, which is under the MPL-2.0:
+https://github.com/fschutt/azul/tree/master/webrender

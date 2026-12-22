@@ -46,7 +46,7 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://azul.rs/"
-Repository = "https://github.com/maps4print/azul"
+Repository = "https://github.com/fschutt/azul"
 
 [tool.maturin]
 # Path to the crate that produces the `azul` pyo3 extension. Relative to this

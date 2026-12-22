@@ -143,7 +143,7 @@ FROM debian:bookworm-slim AS runtime
 ARG LLVM_VERSION=21
 LABEL org.opencontainers.image.source="https://github.com/fschutt/azul"
 LABEL org.opencontainers.image.description="Pre-lifted WASM base image for azul web apps (AZ_BACKEND=web)"
-LABEL org.opencontainers.image.licenses="MPL-2.0"
+LABEL org.opencontainers.image.licenses="MIT"
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \

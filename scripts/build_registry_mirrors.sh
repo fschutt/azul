@@ -1210,7 +1210,7 @@ homepage: https://azul.rs
 
 crystal: ">= 1.10.0"
 
-license: MPL-2.0 OR MIT OR Apache-2.0
+license: MIT
 
 libraries:
   libazul: "$V"
@@ -1332,7 +1332,7 @@ write_landing_pages() {
   landing ui/maven "Maven repository" "&lt;repository&gt;&lt;id&gt;azul-rs&lt;/id&gt;&lt;url&gt;https://azul.rs/ui/maven&lt;/url&gt;&lt;/repository&gt;
 &lt;dependency&gt;&lt;groupId&gt;rs.azul&lt;/groupId&gt;&lt;artifactId&gt;azul&lt;/artifactId&gt;&lt;version&gt;$V&lt;/version&gt;&lt;/dependency&gt;"
   landing ui/apt "apt repository" "echo 'deb [trusted=yes] https://azul.rs/ui/apt stable main' | sudo tee /etc/apt/sources.list.d/azul.list
-sudo apt update &amp;&amp; sudo apt install azul"
+sudo apt update &amp;&amp; sudo apt install -y azul"
   landing ui/rpm "dnf / yum / zypper repository" "sudo curl -o /etc/yum.repos.d/azul.repo https://azul.rs/ui/rpm/azul.repo
 sudo dnf install azul"
   landing ui/arch "pacman repository" "# /etc/pacman.conf

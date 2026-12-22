@@ -200,6 +200,7 @@ jobs:
           && python3 scripts/test_android_release_sign.py && python3 scripts/test_ios_sideload.py
           && python3 scripts/test_check_localai_bundle.py && python3 scripts/test_speech_engine.py
           && python3 scripts/test_docs_lock.py && python3 scripts/test_counted_tests.py && python3 scripts/test_app_scenes.py && python3 scripts/test_check_guide_samples.py && python3 scripts/test_arch_guard.py
+          && python3 scripts/test_run_install_steps.py && python3 scripts/test_published_release.py
           && python3 -I scripts/test_e2e_pixel_diff.py
 
       # The disk images, the notarizing, the .msix and the winget files of the offered apps (apps/offered.toml): with stand-ins for the tools of
@@ -5865,7 +5866,7 @@ jobs:
           find nfpm-config -name "azul.h" -exec cp {} target/packages/ \;
           find nfpm-config -name "azul*.hpp" -exec cp {} target/packages/ \;
           find nfpm-config -name "nfpm.yaml" -exec cp {} target/packages/ \;
-          cp LICENSE target/packages/
+          cat LICENSE packaging/NOTICE.txt > target/packages/LICENSE
           ls -la target/packages/
 
       - name: Build .deb, .rpm, Arch and Alpine packages
@@ -5990,7 +5991,7 @@ jobs:
             # died on `Matching "./azul03.hpp": file does not exist` - swallowed by
             # a warning, so the deb/rpm for arm64/ppc64/s390x/riscv64 never existed.
             find nfpm-config -name 'azul*.hpp' -exec cp {} "$outdir/" \; 2>/dev/null || true
-            cp LICENSE "$outdir/" 2>/dev/null || true
+            cat LICENSE packaging/NOTICE.txt > "$outdir/LICENSE"
             sed "s/^arch:.*/arch: ${nfpm_arch}/" "$BASE_YAML" > "$outdir/nfpm.yaml"
             ( cd "$outdir" && \
               nfpm pkg --config nfpm.yaml --packager deb --target . && \
@@ -8771,6 +8772,7 @@ jobs:
           rm -rf "$pkg" && mkdir -p "$pkg"
           cp target/codegen/node/azul.js "$pkg/azul.js"
           cp target/codegen/node/package.json "$pkg/package.json"
+          cat LICENSE packaging/NOTICE.txt > "$pkg/LICENSE"
           cp target/release/libazul.so "$pkg/libazul.so"
           [ -f dll-share/libazul.dylib ] && cp dll-share/libazul.dylib "$pkg/libazul.dylib" && echo "npm: + libazul.dylib" || true
           [ -f dll-share/azul.dll ] && cp dll-share/azul.dll "$pkg/azul.dll" && echo "npm: + azul.dll" || true
@@ -8845,6 +8847,7 @@ jobs:
           pkg=target/package/ruby
           rm -rf "$pkg" && mkdir -p "$pkg/lib"
           cp target/codegen/azul.gemspec "$pkg/azul.gemspec"
+          cat LICENSE packaging/NOTICE.txt > "$pkg/LICENSE"
           cp target/codegen/azul.rb "$pkg/lib/azul.rb"
           cp target/release/libazul.so "$pkg/lib/libazul.so"
           [ -f dll-share/libazul.dylib ] && cp dll-share/libazul.dylib "$pkg/lib/libazul.dylib" && echo "ruby: + libazul.dylib" || true
@@ -8855,7 +8858,7 @@ jobs:
             s = File.read(path)
             s = s.sub(/s\.version\s*=\s*.*/, "s.version     = '#{v}'")
             s = s.sub(/s\.files\s*=\s*\[.*?\]/m,
-                      "s.files = Dir['lib/**/*']")
+                      "s.files = Dir['lib/**/*', 'LICENSE']")
             File.write(path, s)
             puts "gemspec version => #{v}"
           RUBY
@@ -8925,6 +8928,7 @@ jobs:
           pkg=target/package/nuget
           rm -rf "$pkg" && mkdir -p "$pkg/runtimes/linux-x64/native"
           cp target/codegen/Azul.csproj "$pkg/Azul.csproj"
+          cat LICENSE packaging/NOTICE.txt > "$pkg/LICENSE"
           cp target/codegen/Azul.cs "$pkg/Azul.cs"
           cp target/release/libazul.so "$pkg/runtimes/linux-x64/native/libazul.so"
           if [ -f dll-share/libazul.dylib ]; then mkdir -p "$pkg/runtimes/osx-arm64/native"; cp dll-share/libazul.dylib "$pkg/runtimes/osx-arm64/native/libazul.dylib"; echo "nuget: + osx-arm64"; fi
@@ -9004,6 +9008,8 @@ jobs:
           cp target/codegen/java/*.java "$src/com/azul/" 2>/dev/null || \
             echo "::warning::no generated java sources found"
           cp target/release/libazul.so "$nat/src/main/resources/linux-x86-64/libazul.so"
+          mkdir -p "$nat/src/main/resources/META-INF"
+          cat LICENSE packaging/NOTICE.txt > "$nat/src/main/resources/META-INF/LICENSE"
           if [ -f dll-share/libazul.dylib ]; then mkdir -p "$nat/src/main/resources/darwin-aarch64"; cp dll-share/libazul.dylib "$nat/src/main/resources/darwin-aarch64/libazul.dylib"; echo "maven: + darwin-aarch64"; fi
           if [ -f dll-share/azul.dll ]; then mkdir -p "$nat/src/main/resources/win32-x86-64"; cp dll-share/azul.dll "$nat/src/main/resources/win32-x86-64/azul.dll"; echo "maven: + win32-x86-64"; fi
           # Central wants a sources jar and a javadoc jar. This one class gives both jars something to hold.
@@ -9037,8 +9043,8 @@ jobs:
               <developer><name>Felix Schütt</name><email>felix.schuett@maps4print.com</email></developer>
             </developers>
             <scm>
-              <connection>scm:git:https://github.com/maps4print/azul.git</connection>
-              <url>https://github.com/maps4print/azul</url>
+              <connection>scm:git:https://github.com/fschutt/azul.git</connection>
+              <url>https://github.com/fschutt/azul</url>
             </scm>
             <properties>
               <maven.compiler.source>11</maven.compiler.source>
