@@ -203,6 +203,7 @@ mod sched_psi;
 #[allow(dead_code)]
 mod sched_tag;
 mod service;
+mod services;
 mod shell;
 mod speculate;
 mod split;

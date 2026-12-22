@@ -87,6 +87,11 @@ impl Runtime for WasmerChild {
                 let out = self.command(&[]).args(["run", "--help"]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", self.program.display()))?;
                 Ok(String::from_utf8_lossy(&out.stdout).contains("--net-via"))
             }
+            // the guests of a job share a loopback of their own
+            "net-loopback" => {
+                let out = self.command(&[]).args(["run", "--help"]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", self.program.display()))?;
+                Ok(String::from_utf8_lossy(&out.stdout).contains("--net-loopback"))
+            }
             other => Err(format!("unknown engine feature {other:?}")),
         }
     }

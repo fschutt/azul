@@ -1,0 +1,298 @@
+//! `services:` of a job in WASM: the database or the cache that its steps talk to.
+//!
+//! Each service is a guest of its own beside the steps. What it listens on is a Unix socket in a folder that only this user may open
+//! (`--net-loopback` of the engine), never a port of the machine: nobody else reaches it, and two jobs have the same port side by side. The steps
+//! of a job on a runner find it at `localhost:PORT` by its `ports:`, those of a job in a container by its name, as at GitHub. A service has no way
+//! out, and it ends with its job, however that ends.
+//!
+//! The image is not run. A package of the tool store stands in for it, and the run says which one, and that its version is another one when it is.
+
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use crate::{
+    docker_image::Image,
+    expr::{Context, Value},
+    job::{Job, Spec, Store},
+    runner,
+};
+
+/// The first port of the machine that a service gets whose `ports:` names none: GitHub takes a free one, and a step reads which.
+const FIRST_FREE: u16 = 32_768;
+const MOST: usize = 20;
+/// The longest that a job waits for a service.
+const READY: Duration = Duration::from_secs(300);
+/// The end of a service that was asked to end.
+const ENDS: Duration = Duration::from_secs(10);
+
+/// Why a job with services does not run on an engine of before.
+pub static NO_NETWORK: &str = "the engine of this machine has no network inside of a job (azci update brings a newer one)";
+
+/// A service as the workflow names it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Service {
+    /// Its key: its name in the network of a job in a container.
+    pub key: String,
+    pub image: String,
+    pub env: Vec<(String, String)>,
+    /// The port at the job, and the one of the service. `None`: `ports:` names something that is no TCP port.
+    pub ports: Option<Vec<(u16, u16)>>,
+    /// The words of `options`.
+    pub options: String,
+}
+
+impl Service {
+    /// `ports:` of a workflow: `6379`, `6379/tcp`, `16379:6379`, `127.0.0.1:16379:6379`. `None`: a port that is no TCP port.
+    pub fn ports_of(texts: &[String], next: &mut u16) -> Option<Vec<(u16, u16)>> {
+        let number = |text: &str| text.parse::<u16>().ok().filter(|port| *port > 0);
+        texts
+            .iter()
+            .map(|text| {
+                let text = text.strip_suffix("/tcp").unwrap_or(text);
+                let parts: Vec<&str> = text.rsplitn(3, ':').collect();
+                let own = number(parts.first()?)?;
+                let at_job = match parts.get(1) {
+                    Some(port) => number(port)?,
+                    None => {
+                        *next += 1;
+                        *next - 1
+                    }
+                };
+                Some((at_job, own))
+            })
+            .collect()
+    }
+
+    /// What `${{ job.services.redis.ports['6379'] }}` is.
+    pub fn put(&self, context: &mut Context) {
+        for (at_job, own) in self.ports() {
+            context.set(&format!("job.services.{}.ports.{own}", self.key), Value::Text(at_job.to_string()));
+        }
+    }
+
+    fn ports(&self) -> &[(u16, u16)] {
+        self.ports.as_deref().unwrap_or_default()
+    }
+
+    fn env(&self, name: &str) -> Option<&str> {
+        self.env.iter().rev().find(|(there, _)| there == name).map(|(_, value)| value.as_str())
+    }
+}
+
+/// The first port that is free for the services of a job.
+pub fn first_port() -> u16 {
+    FIRST_FREE
+}
+
+/// A package of the store that is a server.
+struct Kind {
+    /// The names of images, without a registry.
+    images: &'static [&'static str],
+    tool: &'static str,
+    /// What a person calls it, with its version.
+    title: &'static str,
+    /// The first number of the version that a tag names when it asks for this one.
+    major: &'static str,
+    port: u16,
+    script: fn(&Service) -> Result<String, String>,
+    #[cfg(unix)]
+    answers: fn(&mut std::os::unix::net::UnixStream) -> bool,
+}
+
+static KINDS: [Kind; 1] = [Kind {
+    images: &["redis", "redis/redis", "valkey/valkey", "bitnami/redis", "bitnami/valkey"],
+    tool: "wasix-valkey",
+    title: "Valkey 9.2",
+    major: "9",
+    port: 6379,
+    script: valkey,
+    #[cfg(unix)]
+    answers: valkey_answers,
+}];
+
+/// Images that people name and that nothing stands in for yet, with the reason.
+static NOT_YET: [(&[&str], &str); 3] = [
+    (&["postgres", "postgis/postgis", "pgvector/pgvector", "bitnami/postgresql", "timescale/*"], "the PostgreSQL of the tool store takes one user at a time and listens nowhere"),
+    (&["mysql", "mysql/mysql-server", "mariadb", "bitnami/mysql", "bitnami/mariadb"], "the tool store has no MariaDB"),
+    (&["redis/redis-stack", "redis/redis-stack-server"], "the modules of Redis Stack are not in the tool store"),
+];
+
+fn valkey(service: &Service) -> Result<String, String> {
+    let password = service.env("REDIS_PASSWORD").or_else(|| service.env("VALKEY_PASSWORD")).filter(|text| !text.is_empty());
+    let password = password.map(|text| format!(" --requirepass {}", crate::shell::quote(text))).unwrap_or_default();
+    Ok(format!("exec valkey-server --bind 0.0.0.0 --port 6379 --protected-mode no --save '' --appendonly no{password}"))
+}
+
+#[cfg(unix)]
+fn valkey_answers(stream: &mut std::os::unix::net::UnixStream) -> bool {
+    use std::io::{Read, Write};
+    let mut answer = [0u8; 7];
+    // one with a password says `-NOAUTH`, and while it reads its files `-LOADING`
+    stream.write_all(b"PING\r\n").is_ok() && stream.read_exact(&mut answer).is_ok() && (answer == *b"+PONG\r\n" || answer.starts_with(b"-NOAUTH"))
+}
+
+fn kind_of(service: &Service) -> Result<(&'static Kind, Image), String> {
+    let named = |why: String| format!("the service {}: {why}", service.key);
+    let image = Image::parse(&service.image).map_err(named)?;
+    let name = image.name.strip_prefix("library/").unwrap_or(&image.name).to_string();
+    if let Some(kind) = KINDS.iter().find(|kind| kind.images.contains(&name.as_str())) {
+        return Ok((kind, image));
+    }
+    let known = NOT_YET.iter().find(|(names, _)| names.iter().any(|known| known.strip_suffix('*').map_or(*known == name, |start| name.starts_with(start))));
+    Err(named(known.map_or_else(|| format!("nothing in the tool store stands in for the image {}", image.text), |(_, why)| (*why).to_string())))
+}
+
+/// The tools of the store that the services of a job are, or why one of them is not to be had.
+pub fn tools(services: &[Service]) -> Result<Vec<String>, String> {
+    if services.len() > MOST {
+        return Err(format!("the job has {} services, and at most {MOST} are started", services.len()));
+    }
+    let of = |service: &Service| {
+        if service.ports.is_none() {
+            return Err(format!("the service {}: its ports: name something that is no TCP port", service.key));
+        }
+        if let Some((name, _)) = service.env.iter().find(|(_, value)| value.contains("${{")) {
+            return Err(format!("the service {}: {name} is not known before the run, as a secret is not", service.key));
+        }
+        kind_of(service).map(|(kind, _)| kind.tool.to_string())
+    };
+    services.iter().map(of).collect()
+}
+
+/// What stands in for the image, in the words of the log.
+fn title(kind: &Kind, image: &Image) -> String {
+    let asked = image.version().split('.').next().unwrap_or("");
+    // Redis 7 and Valkey 9 speak one protocol, and still a job may have wanted the older one
+    let other = if asked.is_empty() || asked == kind.major { "" } else { ", another version than the workflow names" };
+    format!("{} for {}{other}", kind.title, image.text)
+}
+
+/// The network inside of a job: a folder for its steps, and one for each service.
+pub struct Loopback {
+    folder: PathBuf,
+    /// Held as long as this process lives: a service whose job is gone ends.
+    _alive: std::fs::File,
+}
+
+impl Loopback {
+    pub fn new() -> Result<Loopback, String> {
+        // the name of a Unix socket is short: the folder of a store may be too deep for it
+        let own = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|folder| folder.is_absolute() && folder.is_dir());
+        let above = own.unwrap_or_else(std::env::temp_dir);
+        let above = above.canonicalize().map_err(|e| crate::fsio::io_error(&above, &e))?;
+        let folder = above.join(crate::door_secrets::word("azci-")?.chars().take(17).collect::<String>());
+        std::fs::create_dir(&folder).map_err(|e| crate::fsio::io_error(&folder, &e))?;
+        for inner in [folder.clone(), folder.join("job")] {
+            crate::private::make_folder(&inner).map_err(|e| crate::fsio::io_error(&inner, &e))?;
+        }
+        let alive = crate::fsio::lock_file(&folder.join("alive"))?.ok_or("the lock of the services is taken")?;
+        Ok(Loopback { folder, _alive: alive })
+    }
+
+    /// The folder of the steps of the job.
+    pub fn of_the_job(&self) -> PathBuf {
+        self.folder.join("job")
+    }
+
+    fn of_a_service(&self, at: usize) -> PathBuf {
+        self.folder.join(at.to_string())
+    }
+}
+
+impl Drop for Loopback {
+    fn drop(&mut self) {
+        let _ = crate::own_lane::remove_tree(&self.folder);
+    }
+}
+
+/// The services of a job while its steps run.
+pub struct Running {
+    jobs: Vec<(String, Job)>,
+}
+
+/// The folder of each service by its name, for a job in a container: it asks for `redis:6379`.
+pub fn by_name(services: &[Service], loopback: &Loopback) -> BTreeMap<String, PathBuf> {
+    services.iter().enumerate().map(|(at, service)| (service.key.to_ascii_lowercase(), loopback.of_a_service(at))).collect()
+}
+
+/// Starts the services and waits until each one answers. `like`: what every guest of the job has. `via`: the way of a service to the door, which
+/// is closed to it.
+#[cfg(unix)]
+pub fn start(store: &Store, like: &Spec, services: &[Service], in_container: bool, loopback: &Loopback, via: &mut dyn FnMut(&str) -> Result<crate::door_guest::Via, String>) -> Result<Running, String> {
+    let mut running = Running { jobs: Vec::new() };
+    for (at, service) in services.iter().enumerate() {
+        let (kind, image) = kind_of(service)?;
+        let folder = loopback.of_a_service(at);
+        crate::private::make_folder(&folder).map_err(|e| crate::fsio::io_error(&folder, &e))?;
+        if !in_container {
+            for (at_job, own) in service.ports() {
+                // a server listens on one family of addresses or on both
+                for end in ["", ".6"] {
+                    let link = loopback.of_the_job().join(format!("{at_job}{end}"));
+                    std::os::unix::fs::symlink(folder.join(format!("{own}{end}")), &link).map_err(|_| format!("the service {}: the port {at_job} of the job is taken by another service", service.key))?;
+                }
+            }
+        }
+        let tools = crate::tool_use::fetch_for_job(store, &[kind.tool.to_string()], &mut crate::secrets::Wanted::default())?;
+        let spec = Spec { command: (kind.script)(service)?, tools, packages: Vec::new(), variables: Vec::new(), seed: None, outputs: false, trace: false, ..like.clone() };
+        let job = runner::prepare(store, &spec, |_| Ok(()))?;
+        job.ends_with(&loopback.folder.join("alive")).map_err(|e| e.to_string())?;
+        crate::door_guest::note(&job.work(), Some(&crate::door_guest::Via { loopback: Some(folder), ..via(&format!("service {}", service.key))? }))?;
+        runner::launch(store, &job, &[])?;
+        running.jobs.push((format!("{}: {}", service.key, title(kind, &image)), job));
+    }
+    for (at, service) in services.iter().enumerate() {
+        let (kind, _) = kind_of(service)?;
+        let (said, job) = &running.jobs[at];
+        let began = Instant::now();
+        let folder = loopback.of_a_service(at);
+        loop {
+            if is_ready(kind, &folder) {
+                break;
+            }
+            if job.state().status.is_final() || began.elapsed() > READY {
+                let why = if began.elapsed() > READY { format!("it did not answer in {} s", READY.as_secs()) } else { "it ended".to_string() };
+                return Err(format!("the service {said}: {why}; its log: azci logs {}\n{}", job.code, crate::stepwise::last_lines(&job.log_path())));
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let at_job: Vec<String> = if in_container { vec![format!("{}:{}", service.key, kind.port)] } else { service.ports().iter().map(|(at_job, _)| format!("localhost:{at_job}")).collect() };
+        let place = if at_job.is_empty() { "no port of it is open to the job".to_string() } else { at_job.join(", ") };
+        crate::say(&format!("service {said}: ready after {:.1} s, {place} (azci logs {})", began.elapsed().as_secs_f64(), job.code));
+    }
+    Ok(running)
+}
+
+#[cfg(not(unix))]
+pub fn start(_: &Store, _: &Spec, _: &[Service], _: bool, _: &Loopback, _: &mut dyn FnMut(&str) -> Result<crate::door_guest::Via, String>) -> Result<Running, String> {
+    Err("services: need Unix sockets, which this system does not have for azci".to_string())
+}
+
+#[cfg(unix)]
+fn is_ready(kind: &Kind, folder: &Path) -> bool {
+    [kind.port.to_string(), format!("{}.6", kind.port)].iter().any(|name| {
+        std::os::unix::net::UnixStream::connect(folder.join(name)).is_ok_and(|mut stream| {
+            let wait = Some(Duration::from_secs(2));
+            stream.set_read_timeout(wait).is_ok() && stream.set_write_timeout(wait).is_ok() && (kind.answers)(&mut stream)
+        })
+    })
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        for (_, job) in &self.jobs {
+            let _ = job.request_cancel();
+        }
+        let began = Instant::now();
+        while began.elapsed() < ENDS && self.jobs.iter().any(|(_, job)| !job.state().status.is_final()) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "services_test.rs"]
+mod tests;

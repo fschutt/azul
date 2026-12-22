@@ -144,8 +144,8 @@ pub fn fate(workflow: &Workflow, job: &workflow::Job, verdict: Option<&JobVerdic
 
 /// What a job asks for that a machine itself does not give: its steps would run without it, and their result would say nothing.
 pub fn unmet(job: &workflow::Job) -> Option<String> {
-    if job.services {
-        Some("it has services:, which azci does not start yet".to_string())
+    if !job.services.is_empty() {
+        Some("it has services:, which azci starts for jobs in WASM".to_string())
     } else if job.container {
         Some("it names a container:, and a native job runs on the machine itself".to_string())
     } else {

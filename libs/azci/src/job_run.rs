@@ -2750,8 +2750,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     if let Some(why) = own_at.as_ref().and_then(|_| own_lane::unmet(job)) {
         return Err(format!("the job {}: {why}", job.id));
     }
-    if job.services && !native {
-        return Err(format!("the job {} has services:, which azci does not start yet: its steps would run without them", job.id));
+    if !native {
+        crate::services::tools(&job.services).map_err(|why| format!("the job {}: {why}", job.id))?;
     }
     let set = crate::workaround_cmd::load(Some(store))?;
     let facts = workaround::Facts::new(Some(root.clone()));
@@ -2824,11 +2824,25 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         if let Some(file) = std::env::var_os("AZCI_CI_CODE_FILE") {
             let _ = fs::write(file, workspace.job.code.to_string());
         }
+        let engine = crate::engine::select_from_env(like.engine, runner::announced(store)?, store)?;
+        let mut services = None;
+        if let Some(keeper) = keeper.as_mut().filter(|keeper| keeper.has_a_door() && crate::door_guest::engine_has_loopback(&*engine)) {
+            // a step reaches the servers that another step has left running, and the services
+            let loopback = crate::services::Loopback::new()?;
+            let running = crate::services::start(store, &like, &job.services, job.container, &loopback, &mut |label| keeper.for_a_service(label))?;
+            let names = if job.container { crate::services::by_name(&job.services, &loopback) } else { Default::default() };
+            keeper.join(loopback.of_the_job(), names);
+            // in this order: the servers end, and then their network goes
+            services = Some((running, loopback));
+        } else if !job.services.is_empty() {
+            return Err(format!("the job {} has services:, and {}", job.id, crate::services::NO_NETWORK));
+        }
         let mut exec = GuestExec { store, workspace, like, secrets, last: None, grant: action_js::Grant::default(), keeper, named: std::collections::BTreeSet::new(), said: crate::door::Said::default() };
         options.seed_out = Some(store.root.join("seed-out"));
         let report = run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?;
         // a job that did not run completely did not pass, for `azci wait CODE` too
         exec.workspace.finish(report.exit_code() == 0);
+        drop(services);
         counting.measured(crate::stats::usage(store, &exec.workspace.job));
         report
     };

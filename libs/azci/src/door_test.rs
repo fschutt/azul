@@ -481,3 +481,29 @@ fn the_log_of_the_door_names_the_secret_and_the_host_before_it_goes() {
     ]);
     assert!(!text.contains(TOKEN) && !text.contains(&*bed.job["NPM_TOKEN"]) && !text.contains("query"));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_job_in_a_container_reaches_a_service_by_its_name() {
+    use std::os::unix::net::UnixListener;
+    let folder = Scratch::new(std::env::temp_dir().join(format!("azci-door-service-{}", std::process::id())));
+    std::fs::create_dir_all(&*folder).unwrap();
+    let listener = UnixListener::bind(folder.join("6379")).unwrap();
+    let served = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut heard = [0u8; 4];
+        stream.read_exact(&mut heard).unwrap();
+        stream.write_all(b"+PONG").unwrap();
+        heard
+    });
+    let bed = bed(r#"{"version": 1}"#, &[]);
+    bed.door.serves(BTreeMap::from([("redis".to_string(), folder.to_path_buf())]));
+    let pass = bed.step();
+    let (mut stream, status) = bed.greet(&pass.word, "redis:6379");
+    assert_eq!(status, 200);
+    stream.write_all(b"PING").unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    assert_eq!((served.join().unwrap(), answer.as_str()), (*b"PING", "+PONG"));
+    assert_eq!((bed.greet(&pass.word, "redis:1").1, bed.greet(&pass.word, "postgres:5432").1), (502, 403));
+}
