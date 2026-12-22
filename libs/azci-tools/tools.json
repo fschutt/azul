@@ -4434,6 +4434,42 @@
         ],
         "expect": "cargo-hack 0.6.47"
       }
+    },
+    {
+      "name": "wasix-cbindgen",
+      "version": "0.29.4",
+      "license": {
+        "spdx": "MPL-2.0",
+        "files": "the licence files of the tag",
+        "sha256": {
+          "LICENSE": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"
+        }
+      },
+      "needed_by": "Rust libraries that write or check their C header as a CI step: cbindgen in the engine",
+      "why": "A single file or a crate with parse.expand off needs nothing else; for a whole crate it starts cargo metadata.",
+      "get": "build",
+      "base": {
+        "repo": "https://github.com/mozilla/cbindgen",
+        "ref": "v0.29.4",
+        "commit": "b826cb8911488fe8a209d2b693492c0c673e8cca"
+      },
+      "cargo": {
+        "args": [
+          "--bin",
+          "cbindgen"
+        ],
+        "bin": "cbindgen",
+        "rustflags": [
+          "-C",
+          "link-arg=-lc"
+        ]
+      },
+      "smoke": {
+        "args": [
+          "--version"
+        ],
+        "expect": "cbindgen 0.29.4"
+      }
     }
   ]
 }
