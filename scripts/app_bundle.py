@@ -80,9 +80,10 @@ def codesign_app(codesign, app, libs, meta, identity=None):
     """Signs the .app inside out: the signature of the bundle seals the ones of the libraries. Without `identity` ad hoc, which is enough on the
     Mac that made it. With one ("Developer ID Application: ...") under the hardened runtime, with the time of Apple and the entitlements of the app."""
     def run(*command):
-        done = subprocess.run([codesign, *command], capture_output=True, text=True)
-        if done.returncode:
-            raise app_meta.MetaError(f"codesign {command[-1]}: {done.stderr.strip()[:500] or f'exit {done.returncode}'}")
+        try:
+            subprocess.run([codesign, *command], check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as e:
+            raise app_meta.MetaError(f"codesign {command[-1]}: {(e.stderr or '').strip()[:500] or f'exit {e.returncode}'}") from e
 
     if not identity:
         for target in [*libs, app]:
