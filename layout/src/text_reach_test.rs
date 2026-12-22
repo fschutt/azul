@@ -72,6 +72,56 @@ fn rect(lw: &LayoutWindow, class: &str) -> LogicalRect {
     lw.get_node_layout_rect(node(lw, class)).expect("laid out")
 }
 
+/// The engine's own text field in the form of AzWidgets: a caption over it, columns side by side that go one under
+/// the other where there is no room, a card around them.
+fn form(columns: &str) -> LayoutWindow {
+    let field = |text: &str| {
+        let input = crate::widgets::text_input::TextInput::create().with_text(text.to_string().into()).dom();
+        boxed("captioned", vec![boxed("caption", vec![self::text("Full name")]), input])
+    };
+    let mut dom = Dom::create_body().with_child(boxed(
+        "card",
+        vec![boxed("columns", vec![boxed("column", vec![field("some words")]), boxed("column", vec![field("others")])])],
+    ));
+    let css = format!(
+        "* {{ margin: 0; padding: 0; }} body {{ font-size: 14px; width: 800px; }} \
+         .card, .captioned {{ display: flex; flex-direction: column; padding: 18px; }} .columns {{ {columns} }} \
+         .column {{ display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; flex-basis: 260px; min-width: 0px; }}"
+    );
+    let (css, _) = azul_css::parser2::new_from_str(&css);
+    let mut lw = LayoutWindow::new(FcFontCache::build()).expect("a window");
+    lw.settings.window.patch_verify = true;
+    lw.current_window_state = state();
+    lw.set_system_animations(false);
+    lay_out(&mut lw, StyledDom::create(&mut dom, css));
+    lw
+}
+
+/// Fifty letters in the first field of the form, far more than it is wide: not one lays the page out. (The first ones
+/// may: the line becomes one that scrolls.)
+#[test]
+fn a_letter_in_the_engines_own_field_lays_nothing_out() {
+    use crate::widgets::text_input::{TEXT_INPUT_CONTAINER_CLASS, TEXT_INPUT_LABEL_CLASS};
+    for columns in [
+        "display: flex; flex-direction: row; flex-wrap: wrap; gap: 32px;",
+        "display: flex; flex-direction: row; gap: 32px;",
+        "display: flex; flex-direction: column;",
+        "",
+    ] {
+        let mut lw = form(columns);
+        let host = node(&lw, TEXT_INPUT_CONTAINER_CLASS);
+        let line = node(&lw, TEXT_INPUT_LABEL_CLASS).node.into_crate_internal().expect("a node");
+        lw.focus_manager.set_focused_node(Some(host));
+        let end = azul_core::selection::TextCursor {
+            cluster_id: azul_core::selection::GraphemeClusterId { source_run: 0, start_byte_in_run: 9 },
+            affinity: azul_core::selection::CursorAffinity::Trailing,
+        };
+        assert!(lw.start_editing_at(end, DomId::ROOT_ID, line), "premise: a caret in the field");
+        let laid_out: Vec<usize> = (0..100).filter(|i| types(&mut lw, ["a", "W", " "][i % 3])).collect();
+        assert!(laid_out.len() <= 1, "{columns:?}: the letters {laid_out:?} lay the page out");
+    }
+}
+
 /// Types `content` at the end of the first line, as a shell does; answers whether the page is laid out for it, and
 /// lays it out then.
 fn types(lw: &mut LayoutWindow, content: &str) -> bool {
@@ -99,6 +149,23 @@ fn types_only(lw: &mut LayoutWindow, content: &str) -> bool {
     let landed = lw.apply_pending_text_and_reveal();
     assert!(landed.landed(), "premise: {content:?} is typed");
     landed.changeset.needs_relayout
+}
+
+/// Takes the letter before the caret away, and says whether the page has to be laid out for it (and lays it out then).
+fn deletes(lw: &mut LayoutWindow) -> bool {
+    let back = azul_core::events::SelectionOp::new(
+        azul_core::events::SelectionDirection::Backward,
+        azul_core::events::SelectionStep::Character,
+        azul_core::events::SelectionMode::Delete,
+    );
+    let host = node(lw, "edit");
+    assert!(lw.apply_selection_op(host, &back), "premise: a letter goes");
+    let asked = lw.content_overlay.any_text_needs_ancestor_relayout();
+    if asked {
+        let page = lw.layout_results.remove(&DomId::ROOT_ID).map(|shown| shown.styled_dom).expect("a page");
+        lay_out(lw, page);
+    }
+    asked
 }
 
 /// The pages of the programs: nothing is laid out while the line has room.
@@ -142,6 +209,7 @@ fn a_letter_in_a_box_as_wide_as_its_text_lays_the_page_out() {
     for (name, css) in [
         ("beside", ".around { display: flex; flex-direction: row; }"),
         ("on a line", ".edit { display: inline-block; }"),
+        ("in a row that wraps, as wide as its text", ".around { display: flex; flex-direction: row; flex-wrap: wrap; }"),
         ("floating", ".edit { float: left; white-space: nowrap; }"),
         ("max-content", ".edit { width: max-content; }"),
     ] {
@@ -286,22 +354,8 @@ fn a_deletion_in_a_box_that_has_to_give_way_lays_the_page_out() {
     for _ in 0..3 {
         let _ = types(&mut lw, "wwww");
     }
-    let host = node(&lw, "edit");
-    let back = azul_core::events::SelectionOp::new(
-        azul_core::events::SelectionDirection::Backward,
-        azul_core::events::SelectionStep::Character,
-        azul_core::events::SelectionMode::Delete,
-    );
-    let mut laid_out = 0;
     // (The window holds every deletion that asks for no layout against one.)
-    for _ in 0..18 {
-        assert!(lw.apply_selection_op(host, &back), "premise: a letter goes");
-        if lw.content_overlay.any_text_needs_ancestor_relayout() {
-            laid_out += 1;
-            let shown = lw.layout_results.remove(&DomId::ROOT_ID).map(|shown| shown.styled_dom).expect("a page");
-            lay_out(&mut lw, shown);
-        }
-    }
+    let laid_out = (0..18).filter(|_| deletes(&mut lw)).count();
     assert!(laid_out > 0, "the box became narrower with its text");
 }
 
@@ -348,4 +402,149 @@ fn a_typed_letter_does_not_write_the_page_and_a_text_of_the_app_does() {
     let line = node(&lw, "line").node.into_crate_internal().expect("a node");
     assert!(lw.set_node_text(DomId::ROOT_ID, NodeId::new(line.index() + 1), &"of the app".into()), "premise: another text");
     assert!(lw.dom_written_since_its_pass(DomId::ROOT_ID), "a text of the app");
+}
+
+/// Pages where the text inside an item is only a part of what gives it its width: beside a neighbour in a row inside it,
+/// or with a basis in a unit of the window. The window holds every letter that asks for no layout against one.
+#[test]
+fn a_no_is_right_where_the_text_is_not_all_there_is() {
+    let pages = [
+        (
+            "a row that wraps and grows",
+            ".outer { display: flex; flex-direction: row; } \
+             .form { display: flex; flex-direction: row; flex-wrap: wrap; flex-grow: 1; } \
+             .edit { flex-grow: 1; flex-shrink: 1; flex-basis: 100px; min-width: 0px; white-space: nowrap; } \
+             .beside { width: 200px; } .side { width: 300px; }",
+        ),
+        (
+            "a row that grows",
+            ".outer { display: flex; flex-direction: row; } .form { display: flex; flex-direction: row; flex-grow: 1; } \
+             .edit { flex-grow: 1; flex-shrink: 1; flex-basis: 100px; min-width: 0px; white-space: nowrap; } \
+             .beside { width: 200px; } .side { width: 300px; }",
+        ),
+        (
+            "a row with a width",
+            ".outer { display: flex; flex-direction: row; } .form { display: flex; flex-direction: row; width: 500px; } \
+             .edit { flex-grow: 1; white-space: nowrap; } .beside { width: 300px; } .side { width: 700px; }",
+        ),
+        (
+            "a basis of the window",
+            ".form { display: flex; flex-direction: row; flex-wrap: wrap; } \
+             .edit { flex-basis: 20vw; min-width: 0px; white-space: nowrap; } .beside { width: 300px; }",
+        ),
+        (
+            "padding on the item that grows",
+            ".outer { display: block; } .form { display: flex; flex-direction: row; width: 650px; } \
+             .edit { flex-grow: 1; padding: 0px 50px; } .beside { width: 300px; }",
+        ),
+        (
+            "half of the room",
+            ".outer { display: block; } .form { display: flex; flex-direction: row; width: 650px; } \
+             .edit { flex-grow: 0.5; } .beside { width: 100px; }",
+        ),
+        (
+            "half of what is missing",
+            ".outer { display: block; } .form { display: flex; flex-direction: row; width: 300px; } \
+             .edit { flex-grow: 1; flex-shrink: 0.5; min-width: 0px; white-space: nowrap; } \
+             .beside { width: 200px; flex-shrink: 0; }",
+        ),
+        (
+            "an indent",
+            ".outer { display: block; } .form { display: flex; flex-direction: row; width: 400px; } \
+             .edit { flex-grow: 1; flex-shrink: 1; flex-basis: 0px; white-space: nowrap; text-indent: 40px; } \
+             .beside { flex-grow: 1; flex-shrink: 1; flex-basis: 0px; }",
+        ),
+        (
+            "edges between two pixels",
+            ".outer { display: block; } .form { display: flex; flex-direction: row; width: 400px; } \
+             .edit { display: flex; flex-direction: column; flex-grow: 1; flex-shrink: 1; flex-basis: 0px; \
+             padding: 0px 4.04px; white-space: nowrap; } \
+             .beside { flex-grow: 1; flex-shrink: 1; flex-basis: 0px; }",
+        ),
+        (
+            "a basis in the place of a width",
+            ".outer { display: flex; flex-direction: row; } .form { display: flex; flex-direction: row; } \
+             .edit { display: flex; flex-direction: column; width: 300px; flex-basis: 100px; flex-grow: 1; min-width: 0px; \
+             white-space: nowrap; } \
+             .beside { width: 50px; } .side { width: 100px; }",
+        ),
+        ("a page as wide as its content", "body { width: max-content; } .edit { white-space: nowrap; }"),
+    ];
+    let types_and_deletes = |css: &str| {
+        let host = boxed("edit", vec![boxed("line", vec![text("some words")]), boxed("next", vec![text("below")])])
+            .with_contenteditable(true);
+        let form = boxed("form", vec![host, boxed("beside", vec![text("beside")])]);
+        let mut dom = Dom::create_body().with_child(boxed("outer", vec![form, boxed("side", vec![text("at the side")])]));
+        let css = format!("* {{ margin: 0; padding: 0; }} body {{ font-size: 14px; width: 800px; }} {css}");
+        let (css, _) = azul_css::parser2::new_from_str(&css);
+        let mut lw = page("");
+        let _ = lw.layout_results.remove(&DomId::ROOT_ID);
+        lw.layout_cache.reset_incremental();
+        lay_out(&mut lw, StyledDom::create(&mut dom, css));
+        for letter in 0..90 {
+            let _ = types(&mut lw, ["w", "a", " "][letter % 3]);
+        }
+        for _ in 0..40 {
+            let _ = deletes(&mut lw);
+        }
+        assert!(rect(&lw, "form").size.width > 0.0, "premise: the page is laid out");
+    };
+    // (Every page is tried, so one run names all that are wrong.)
+    let is_wrong = |css: &str| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| types_and_deletes(css))).is_err();
+    let wrong: Vec<&str> = pages.into_iter().filter(|(_, css)| is_wrong(css)).map(|(name, _)| name).collect();
+    assert!(wrong.is_empty(), "a letter asked for no layout and a layout moves a box: {wrong:?}");
+}
+
+/// The page of the text apps (AzNotes, AzWriter): the engine's rich text on a paper as wide as the canvas, or as wide as
+/// it may be and centred there, beside a sidebar. The boxes are those of azlin-appkit's canvas.
+#[test]
+fn a_letter_on_the_paper_of_a_text_app_lays_nothing_out() {
+    use crate::widgets::{
+        rich_text::doc::{RichBlock, RichTextDoc},
+        rich_text_editor::{RichTextEditor, RichTextEditorState},
+    };
+    for paper in [
+        "display: flex; flex-direction: column; position: relative; flex-grow: 1; flex-shrink: 0; box-sizing: border-box; \
+         width: 100%; padding: 6px 6px 40px;",
+        "display: flex; flex-direction: column; position: relative; flex-grow: 1; flex-shrink: 0; box-sizing: border-box; \
+         width: 100%; max-width: 400px; padding: 6px 6px 40px;",
+        "display: block; position: relative; flex-shrink: 0; box-sizing: border-box; width: 420px; padding: 30px;",
+    ] {
+        let words = |text: &str| RichBlock::paragraph(text);
+        let doc = RichTextDoc::from_blocks(vec![words("a first one"), words("some words"), words("a last one")]);
+        let host = RichTextEditor::create(RichTextEditorState::create(doc)).content_dom();
+        let mut dom = Dom::create_body().with_child(boxed(
+            "window",
+            vec![
+                boxed("side", vec![text("a sidebar")]),
+                boxed("pane", vec![boxed("canvas", vec![boxed("paper", vec![host])])]),
+            ],
+        ));
+        let css = format!(
+            "* {{ margin: 0; }} body {{ font-size: 14px; width: 800px; height: 600px; }} \
+             .window {{ display: flex; flex-direction: row; height: 600px; }} .side {{ width: 200px; flex-shrink: 0; }} \
+             .pane {{ display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px; }} \
+             .canvas {{ display: flex; flex-direction: column; align-items: center; flex-grow: 1; flex-shrink: 1; \
+             min-height: 0px; min-width: 0px; overflow-y: auto; overflow-x: hidden; }} .paper {{ {paper} }}"
+        );
+        let (css, _) = azul_css::parser2::new_from_str(&css);
+        let mut lw = page("");
+        let _ = lw.layout_results.remove(&DomId::ROOT_ID);
+        lw.layout_cache.reset_incremental();
+        lay_out(&mut lw, StyledDom::create(&mut dom, css));
+        let host = node(&lw, crate::widgets::rich_text_editor::RICH_TEXT_HOST_CLASS);
+        let lines: Vec<NodeId> = {
+            let nodes = lw.layout_results[&DomId::ROOT_ID].styled_dom.node_data.as_container();
+            let is_line = |n: &NodeId| matches!(nodes[*n].get_node_type(), azul_core::dom::NodeType::P);
+            (0..nodes.len()).map(NodeId::new).filter(is_line).collect()
+        };
+        lw.focus_manager.set_focused_node(Some(host));
+        let end = azul_core::selection::TextCursor {
+            cluster_id: azul_core::selection::GraphemeClusterId { source_run: 0, start_byte_in_run: 9 },
+            affinity: azul_core::selection::CursorAffinity::Trailing,
+        };
+        assert!(lw.start_editing_at(end, DomId::ROOT_ID, lines[1]), "premise: a caret in the second paragraph");
+        let laid_out = (0..120).filter(|i| types(&mut lw, ["a", "W", "i", " "][i % 4])).count();
+        assert!((1..=6).contains(&laid_out), "{paper:?}: {laid_out} layouts for 120 letters, one for each new line");
+    }
 }

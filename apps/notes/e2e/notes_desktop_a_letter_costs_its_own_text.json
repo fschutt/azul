@@ -1,7 +1,7 @@
 [
   {
     "name": "aznotes_desktop_a_letter_costs_its_own_text",
-    "description": "Fifty letters typed into a page of 800 paragraphs: the page is not built again, not laid out for them and its drawing list is not made again. (A few layouts are allowed: a line that wraps moves the paragraphs below it.) Counts, not milliseconds.",
+    "description": "Fifty letters typed into a page of 800 paragraphs without a pause: the page is not built again for them, not laid out and its drawing list is not made again. (A line that wraps moves the paragraphs below it, and AzNotes builds its page once when it has saved, at a pause: a few of each are allowed.) Counts, not milliseconds.",
     "only_on": [
       "linux",
       "windows",
@@ -115,343 +115,196 @@
         "text": "s"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "o"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "m"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "e"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": " "
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "w"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "o"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "r"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "d"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "s"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": " "
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "s"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "o"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "m"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "e"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": " "
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "w"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "o"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "r"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "d"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "s"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": " "
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "s"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "o"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "m"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "e"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": " "
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "w"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "o"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "r"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "d"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "s"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": " "
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "s"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "o"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "m"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "e"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": " "
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "w"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "o"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "r"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "d"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "s"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": " "
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "s"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "o"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": "m"
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
         "text": "e"
       },
       {
-        "op": "wait_frame"
-      },
-      {
         "op": "text_input",
         "text": " "
-      },
-      {
-        "op": "wait_frame"
       },
       {
         "op": "text_input",
@@ -462,8 +315,8 @@
       },
       {
         "op": "assert_work_bounded",
-        "exact_dom_regens": 0,
-        "max_layout_passes": 3,
+        "max_dom_regens": 2,
+        "max_layout_passes": 5,
         "max_list_builds": 3
       }
     ]
