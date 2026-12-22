@@ -276,6 +276,7 @@ pub fn run(args: &Args) {
     let (mut changed, mut looked, mut first, mut right, mut saved_at) = (false, 0u64, None, None, 0u64);
     // How long what was written waited until it was in the log.
     let mut waited: Vec<u64> = Vec::new();
+    let mut session = 0u64;
     let (mut was_away, mut back) = (false, 0u64);
     let (mut most_kb, mut told, mut standing) = (0u64, 0u64, String::new());
     let mut handles: BTreeMap<u64, [u8; 32]> = BTreeMap::new();
@@ -304,6 +305,10 @@ pub fn run(args: &Args) {
         let report = it.tick(now);
         hands.saved();
         changed |= report.changed;
+        if let Some(me) = it.document().map(|d| d.me().session).filter(|s| *s != session) {
+            session = me;
+            hands.say(format!("# session {me:x} {now}"));
+        }
         if report.right != right {
             right = report.right;
             hands.say(format!("# right {right:?} {now}"));
