@@ -1595,13 +1595,19 @@ impl PlatformWindow for WaylandWindow {
 
     // Tooltip Methods (Wayland Implementation)
 
-    fn show_tooltip_from_callback(&mut self, text: &str, anchor: azul_core::geom::LogicalRect) {
+    fn show_tooltip_window(&mut self, tip: &azul_layout::tooltip::TooltipView) {
         // Wayland tooltips are popups anchored on the parent surface, which is
-        // the space `anchor` is in.
-        self.show_tooltip(text, anchor);
+        // the space the placement is in.
+        self.show_tooltip(tip);
     }
 
-    fn hide_tooltip_from_callback(&mut self) {
+    fn fade_tooltip_window(&mut self, opacity: f32) {
+        if let Some(tooltip) = self.tooltip.as_mut() {
+            tooltip.set_opacity(opacity);
+        }
+    }
+
+    fn hide_tooltip_window(&mut self) {
         self.hide_tooltip();
     }
 
@@ -9462,9 +9468,11 @@ impl PlatformWindow for WaylandPopup {
         self.pending_window_creates.push(options);
     }
 
-    fn show_tooltip_from_callback(&mut self, _text: &str, _anchor: azul_core::geom::LogicalRect) {}
+    fn show_tooltip_window(&mut self, _tip: &azul_layout::tooltip::TooltipView) {}
 
-    fn hide_tooltip_from_callback(&mut self) {}
+    fn fade_tooltip_window(&mut self, _opacity: f32) {}
+
+    fn hide_tooltip_window(&mut self) {}
 
     fn sync_window_state(&mut self) {}
 
@@ -10129,10 +10137,9 @@ impl WaylandWindow {
         self.request_redraw();
     }
 
-    /// Show a tooltip with `text` for `anchor`, the box it explains on this
-    /// window's surface (logical coordinates): an `xdg_popup` the compositor
-    /// places by the tooltip rule (see `tooltip.rs`).
-    fn show_tooltip(&mut self, text: &str, anchor: azul_core::geom::LogicalRect) {
+    /// Show `tip`, placed on this window's surface (logical coordinates): an
+    /// `xdg_popup` the compositor places by the tooltip rule (see `tooltip.rs`).
+    fn show_tooltip(&mut self, tip: &azul_layout::tooltip::TooltipView) {
         // Create tooltip if needed
         if self.tooltip.is_none() {
             match tooltip::TooltipWindow::new(
@@ -10163,7 +10170,7 @@ impl WaylandWindow {
         #[allow(clippy::cast_precision_loss)] // a DPI
         let dpi = self.common.current_window_state().size.dpi as f32 / 96.0;
         if let Some(tooltip) = self.tooltip.as_mut() {
-            if let Err(e) = tooltip.show(text, anchor, dpi) {
+            if let Err(e) = tooltip.show(tip, dpi) {
                 log_error!(
                     LogCategory::Platform,
                     "[Wayland] Failed to show tooltip: {}",

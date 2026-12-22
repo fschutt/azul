@@ -123,10 +123,6 @@ struct Runner {
     /// asserted afterwards was asserted against a window where that something
     /// never happened.
     unsupported_changes: Vec<String>,
-    /// The tooltip a callback asked to show and has not hidden. A desktop shows it in a window of its own; the runner has none, so the
-    /// request is a recorded fact of the run (as a sound or a haptic is), not work the runner skipped: a pointer that rests on a
-    /// button with a tooltip is no failure.
-    tooltip: Option<String>,
     /// The redraw a rendered frame asked for, i.e. the platform loop's
     /// `request_redraw()`.
     ///
@@ -292,7 +288,6 @@ impl Runner {
             accessibility_override: azul_css::accessibility::AccessibilityPreferences::default(),
             system_language_override: None,
             unsupported_changes: Vec::new(),
-            tooltip: None,
             pending_redraw: false,
             coalesce_frame: false,
             frame_owed: false,
@@ -305,6 +300,15 @@ impl Runner {
 
     fn now(&self) -> azul_core::task::Instant {
         (self.system_callbacks.get_system_time_fn.cb)()
+    }
+
+    /// Bring the window's tooltip up to date, as a shell does after its pass. What a shell would show
+    /// is in the manager (`TooltipManager::visible_text`); its timer is one of the window's.
+    fn sync_tooltip(&mut self) {
+        let now = self.now();
+        let _shown = self
+            .layout_window
+            .tooltip_step(&now, &self.window_state, &SystemStyle::default());
     }
 
     /// One frame of the scroll easings (a smooth `scroll_into_view`, the glide of a key that scrolls a box), on the
@@ -760,6 +764,9 @@ impl Runner {
         // from it so the NEXT op's hit test cannot read geometry that a
         // display-list-only path (the render-only arms above) just moved. See
         // [`Runner::rebuild_hit_tester`].
+        if !self.layout_window.tooltip.is_idle() {
+            self.sync_tooltip();
+        }
         self.rebuild_hit_tester();
         self.purge_ended_touch_points();
     }
@@ -1449,6 +1456,8 @@ impl Runner {
         if synthetic_events.is_empty() {
             return dismissal;
         }
+        // As in the shells' pass, and before the callbacks: one of them may show its own tip.
+        self.layout_window.tooltip.note_events(&synthetic_events);
 
         let mut result = dismissal;
 
@@ -1975,6 +1984,9 @@ impl Runner {
         // Finalize pending focus changes (caret init for contenteditable) —
         // the DLL's end-of-pass `SystemChange::FinalizePendingFocusChanges`.
         self.layout_window.finalize_pending_focus_changes();
+        if depth == 0 {
+            self.sync_tooltip();
+        }
 
         // DELIBERATE DEVIATION, floored not faithful: the DLL returns `result`
         // as-is, so a pass whose events changed nothing observable returns
@@ -2373,7 +2385,9 @@ impl Runner {
                     _ => {}
                 }
             }
-            all_changes.extend(changes);
+            all_changes.extend(changes.into_iter().map(|change| {
+                crate::tooltip::with_cause(change, planned.event_type, hit_node)
+            }));
 
             if should_stop_propagation && !propagation_stopped {
                 propagation_stopped = true;
@@ -3916,13 +3930,19 @@ impl Runner {
                 });
                 ProcessEventResult::DoNothing
             }
-            CallbackChange::ShowTooltip { text, .. } => {
-                // No tooltip window headless: the request is recorded, nothing is drawn.
-                self.tooltip = Some(text.as_str().to_string());
+            CallbackChange::ShowTooltip { text, anchor, cause } => {
+                self.layout_window.tooltip.ask(*cause, text, *anchor);
+                self.sync_tooltip();
                 ProcessEventResult::DoNothing
             }
-            CallbackChange::HideTooltip => {
-                self.tooltip = None;
+            CallbackChange::HideTooltip { cause } => {
+                self.layout_window.tooltip.withdraw(*cause);
+                self.sync_tooltip();
+                ProcessEventResult::DoNothing
+            }
+            CallbackChange::TooltipTimer => {
+                self.layout_window.tooltip.note_timer();
+                self.sync_tooltip();
                 ProcessEventResult::DoNothing
             }
 

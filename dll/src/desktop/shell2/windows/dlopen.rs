@@ -686,6 +686,9 @@ pub struct User32Functions {
         unsafe extern "system" fn(u32, *mut winapi::um::winuser::POINTER_TOUCH_INFO) -> BOOL,
     >,
 
+    /// The opacity of a `WS_EX_LAYERED` window (`LWA_ALPHA`).
+    pub SetLayeredWindowAttributes: unsafe extern "system" fn(HWND, u32, u8, u32) -> BOOL,
+
     // Messages
     pub SendMessageW: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
     /// Creates an `HICON` from `ICONINFO` (expects straight-alpha 32bpp color bitmap, unlike `AlphaBlend`).
@@ -876,6 +879,12 @@ pub enum DWM_SYSTEMBACKDROP_TYPE {
 /// `DWMWINDOWATTRIBUTE` constants for `DwmSetWindowAttribute`.
 pub const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 pub const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+/// Windows 11: how the corners of a window are drawn.
+pub const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+/// Its value for the small radius of a tooltip.
+pub const DWMWCP_ROUNDSMALL: i32 = 3;
+/// Windows 11: the colour (`COLORREF`) of the line around a window.
+pub const DWMWA_BORDER_COLOR: u32 = 34;
 
 /// `MARGINS` structure for `DwmExtendFrameIntoClientArea`.
 #[repr(C)]
@@ -1130,6 +1139,7 @@ impl Win32Libraries {
                 GetPointerTouchInfo: user32_dll.get_symbol("GetPointerTouchInfo").ok(),
 
                 // Messages
+                SetLayeredWindowAttributes: user32_dll.get_symbol("SetLayeredWindowAttributes")?,
                 SendMessageW: user32_dll.get_symbol("SendMessageW")?,
                 CreateIconIndirect: user32_dll.get_symbol("CreateIconIndirect")?,
                 DestroyIcon: user32_dll.get_symbol("DestroyIcon")?,

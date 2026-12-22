@@ -11542,7 +11542,7 @@ pub fn render_text_run_to_pixmap(
         font_size_px,
         text_color,
         bg_color,
-        padding_px,
+        (padding_px, padding_px),
         dpi_factor,
         LogicalSize::new(f32::INFINITY, f32::INFINITY),
     )
@@ -11553,7 +11553,8 @@ pub fn render_text_run_to_pixmap(
 /// ([`wrap_text_lines`]), and lines that would make the text taller than
 /// `max_text_size.height` are left out. Both limits are the TEXT's, padding not
 /// counted. The pixmap is as wide as the widest line and as tall as the lines,
-/// plus the padding on every side - the size the tooltip's surface is shown at.
+/// plus the padding (left and right, above and below) - the size the tooltip's
+/// surface is shown at.
 #[cfg(all(feature = "std", feature = "text_layout", feature = "font_loading"))]
 #[must_use]
 // bounded pixel-dimension casts; explicit a*b+c kept (see render_box_shadow)
@@ -11569,7 +11570,7 @@ pub fn render_wrapped_text_to_pixmap(
     font_size_px: f32,
     text_color: ColorU,
     bg_color: ColorU,
-    padding_px: f32,
+    (padding_x, padding_y): (f32, f32),
     dpi_factor: f32,
     max_text_size: LogicalSize,
 ) -> Option<AzulPixmap> {
@@ -11636,8 +11637,8 @@ pub fn render_wrapped_text_to_pixmap(
     let mut glyphs = Vec::new();
     let mut text_width: f32 = 0.0;
     for (row, line) in lines.iter().enumerate() {
-        let baseline_y = padding_px + ascent + row as f32 * line_height;
-        let mut pen_x = padding_px;
+        let baseline_y = padding_y + ascent + row as f32 * line_height;
+        let mut pen_x = padding_x;
         for c in text[line.clone()].chars() {
             let gid = parsed.lookup_glyph_index(c as u32).unwrap_or(0);
             let advance = f32::from(parsed.get_horizontal_advance(gid)) * scale;
@@ -11654,12 +11655,12 @@ pub fn render_wrapped_text_to_pixmap(
             });
             pen_x += advance;
         }
-        text_width = text_width.max(pen_x - padding_px);
+        text_width = text_width.max(pen_x - padding_x);
     }
 
     // 4. Size the pixmap to the shaped lines (logical units; device pixels via dpi).
-    let logical_w = (text_width + padding_px * 2.0).max(1.0);
-    let logical_h = (line_height * lines.len().max(1) as f32 + padding_px * 2.0).max(1.0);
+    let logical_w = (text_width + padding_x * 2.0).max(1.0);
+    let logical_h = (line_height * lines.len().max(1) as f32 + padding_y * 2.0).max(1.0);
     let w = ((logical_w * dpi_factor).ceil() as u32).max(1);
     let h = ((logical_h * dpi_factor).ceil() as u32).max(1);
 
