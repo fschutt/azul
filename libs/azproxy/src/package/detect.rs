@@ -356,7 +356,7 @@ fn composer_facts(tree: &Tree, found: &mut Detection) {
         found.refusals.push(Refusal {
             code: "pkg-no-vendor",
             text: format!("{} has no vendor folder: the packages of composer.json are not installed", if app.is_empty() { "the repository".to_string() } else { app.clone() }),
-            fix: "run composer install --no-dev in the folder before you package (P2 runs it in the WASM engine: azproxy package --build)".to_string(),
+            fix: "run composer install --no-dev in the folder before you package".to_string(),
         });
     }
     let mut blocked: Vec<String> = Vec::new();
