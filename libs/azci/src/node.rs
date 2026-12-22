@@ -711,12 +711,22 @@ fn add(store: &Store, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The key a person logs in with when none is named: the first of the usual names in the folder of ssh below `home`.
+pub(crate) fn usual_key(home: &Path) -> Result<PathBuf, String> {
+    ["id_ed25519", "id_ecdsa", "id_rsa"]
+        .iter()
+        .map(|name| home.join(".ssh").join(name))
+        .find(|path| path.is_file())
+        .ok_or_else(|| "no id_ed25519, id_ecdsa or id_rsa in the folder .ssh of the person; name a key with --key FILE".to_string())
+}
+
 /// What `azci node add` and `azci install --ssh` were told.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AddArgs {
     /// `USER@HOST[:PORT]`; with `by_name` the name that the machine announced.
     pub target: String,
-    pub key: String,
+    /// The file of the key; without one, [`usual_key`].
+    pub key: Option<String>,
     pub name: Option<String>,
     pub binary: Option<PathBuf>,
     /// The fingerprint of the host key that ssh must see.
@@ -727,13 +737,13 @@ pub(crate) struct AddArgs {
 
 impl AddArgs {
     pub(crate) fn parse(args: &[String]) -> Result<AddArgs, String> {
-        const USAGE: &str = "usage: azci node add USER@HOST --key FILE (`azci node --help` lists the forms)";
-        let (mut target, mut key) = (None, None);
+        const USAGE: &str = "usage: azci node add USER@HOST [--key FILE] (`azci node --help` lists the forms)";
+        let mut target = None;
         let mut told = AddArgs::default();
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
-                "--key" => key = Some(args.next().ok_or(USAGE)?.clone()),
+                "--key" => told.key = Some(args.next().ok_or(USAGE)?.clone()),
                 "--name" => told.name = Some(args.next().ok_or(USAGE)?.clone()),
                 "--binary" => told.binary = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
                 "--host-key" => told.host_key = Some(args.next().ok_or(USAGE)?.clone()),
@@ -743,7 +753,7 @@ impl AddArgs {
                 _ => return Err(USAGE.to_string()),
             }
         }
-        Ok(AddArgs { target: target.ok_or(USAGE)?, key: key.ok_or(USAGE)?, ..told })
+        Ok(AddArgs { target: target.ok_or(USAGE)?, ..told })
     }
 }
 
@@ -753,7 +763,13 @@ pub fn add_node(store: &Store, args: &[String]) -> Result<Node, String> {
     let (login, port) = parse_target(&told.target)?;
     // by the name a machine announced: its address and its port
     let (login, port, found) = crate::lan::target(&login, port, told.by_name, told.host_key.as_deref(), store)?;
-    let given = &told.key;
+    let given = &match told.key {
+        Some(key) => key,
+        None => {
+            let home = crate::nodehome::home_folder().ok_or("the folder of the person is unknown; name the key with --key FILE")?;
+            usual_key(&home)?.to_string_lossy().into_owned()
+        }
+    };
     if store_name(Path::new(given)).is_some() {
         return Err(format!(
             "the key {given:?} is kept in the key store of AzWorkspace, and this command reads a key from a file. Use AzWorkspace for this node, or give --key FILE"

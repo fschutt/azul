@@ -10,6 +10,23 @@ fn a_target_is_user_at_host_and_maybe_a_port() {
     }
 }
 
+#[test]
+fn a_machine_is_added_with_the_key_that_ssh_would_take_when_none_is_named() {
+    let words = |line: &str| line.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+    let told = AddArgs::parse(&words("me@box --name box")).unwrap();
+    assert_eq!((told.target.as_str(), told.key.as_deref(), told.name.as_deref()), ("me@box", None, Some("box")));
+    assert_eq!(AddArgs::parse(&words("me@box --key k")).unwrap().key.as_deref(), Some("k"));
+    assert!(AddArgs::parse(&words("me@box --key")).is_err() && AddArgs::parse(&words("--key k")).is_err());
+
+    let home = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-usual-key-{}", std::process::id())));
+    fs::create_dir_all(home.join(".ssh")).unwrap();
+    assert!(usual_key(&home).unwrap_err().contains("--key FILE"), "nothing there: the way out is named");
+    fs::write(home.join(".ssh/id_rsa"), "x").unwrap();
+    assert!(usual_key(&home).unwrap().ends_with(".ssh/id_rsa"));
+    fs::write(home.join(".ssh/id_ed25519"), "x").unwrap();
+    assert!(usual_key(&home).unwrap().ends_with(".ssh/id_ed25519"), "the newer kind first");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_file_with_bsd_flags_is_packed_for_another_machine_with_the_flags_left_out() {

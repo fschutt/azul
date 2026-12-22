@@ -772,5 +772,5 @@ fn the_line_that_the_window_shows_is_one_that_azci_takes() {
     assert_eq!((words[0].as_str(), words[1].as_str()), ("install", "--ssh"), "{line}");
     let args = node::AddArgs::parse(&words[2..]).unwrap();
     assert_eq!(args.target, "me@box.example:2222");
-    assert_eq!((args.key.as_str(), args.name.as_deref(), args.host_key.as_deref()), ("/home/me/a key", Some("box"), Some(FP)));
+    assert_eq!((args.key.as_deref(), args.name.as_deref(), args.host_key.as_deref()), (Some("/home/me/a key"), Some("box"), Some(FP)));
 }

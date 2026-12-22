@@ -38,7 +38,7 @@ pub static COMMANDS: &[Cmd] = &[
             ("--ssh", "USER@HOST", "install azci on that Linux machine over ssh (USER@HOST:PORT names a port)"),
             ("--lan", "USER@NAME", "the machine announced NAME on the local network; --host-key gives the key that ssh must see"),
             ("--host-key", "FP", "the ssh host key of that machine, written SHA256:FP: ssh takes exactly this key"),
-            ("--key", "FILE", "the ssh key to log in with"),
+            ("--key", "FILE", "the ssh key to log in with (the first of id_ed25519, id_ecdsa and id_rsa in your .ssh folder)"),
             ("--name", "NAME", "the name of the machine in the list"),
             ("--binary", "FILE", "the azci program to copy there (the default is the newest release); FILE.release and FILE.release.sig, signed by the release key, stand beside it"),
             ("--allow-classical-kex", "", "ssh offers the post-quantum key exchanges first and then its classical ones, for a machine that offers only those; the install says so in one line"),
@@ -901,7 +901,7 @@ pub static COMMANDS: &[Cmd] = &[
         name: "node",
         group: Group::Machines,
         tops: &[
-            ("azci node add USER@HOST --key FILE", "put the program on a Linux machine over ssh and add it as a node"),
+            ("azci node add USER@HOST", "put the program on a Linux machine over ssh and add it as a node"),
             ("azci node ls", "the nodes, the version each one runs, and why one was last lost"),
             ("azci node update NAME", "replace the program on a node"),
             ("azci node ignore-version NAME", "stop the line that says a node runs another azci"),
@@ -910,7 +910,7 @@ pub static COMMANDS: &[Cmd] = &[
         ],
         sentence: "The ssh nodes: machines that run your jobs.",
         usages: &[
-            "azci node add USER@HOST --key FILE",
+            "azci node add USER@HOST",
             "azci node add USER@HOST:PORT --key FILE --name NAME --host-key SHA256:HASH --binary FILE",
             "azci node ls",
             "azci node update NAME",
@@ -925,7 +925,7 @@ pub static COMMANDS: &[Cmd] = &[
         ],
         examples: &[("a new node", "azci node add me@box.local --key ~/.ssh/id_ed25519 --name box"), ("every node and its version", "azci node ls"), ("every node to the newest azci", "azci node update --all")],
         flags: &[
-            ("--key", "FILE", "the ssh key to log in with"),
+            ("--key", "FILE", "the ssh key to log in with (the first of id_ed25519, id_ecdsa and id_rsa in your .ssh folder)"),
             ("--name", "NAME", "the name of the node"),
             ("--binary", "FILE", "the azci program to copy there (the default is the newest release); FILE.release and FILE.release.sig, signed by the release key, stand beside it"),
             ("--allow-classical-kex", "", "with add: ssh offers the post-quantum key exchanges first and then its classical ones, for a machine that offers only those"),
