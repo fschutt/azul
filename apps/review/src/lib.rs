@@ -370,6 +370,8 @@ pub struct AppState {
     pub clip_by_key: bool,
     /// The file the clip that records goes to as it is spoken (`clip_part`).
     pub clip_part: Option<clip_part::ClipPart>,
+    /// When the last clip's file began, Unix ms: its name. No two of this window's have the same.
+    clip_began_ms: u64,
     /// The files (their keys) that have nothing to tell any more once an archive with what is here now is on the disk: the finished
     /// clips' own, and the archive the disk had refused.
     pub taken_in: Vec<String>,
@@ -518,6 +520,7 @@ impl AppState {
             clips: Vec::new(),
             clip_by_key: false,
             clip_part: None,
+            clip_began_ms: 0,
             taken_in: Vec::new(),
             left_in: None,
             level_samples: 0,
@@ -875,6 +878,12 @@ impl AppState {
         self.notes.iter().find(|n| n.id == id).map_or_else(Vec::new, |n| request_strokes::pick(n, &self.strokes))
     }
 
+    /// The pens that drew while the words of conversation `id` were said ([`request_strokes::pens_during`]).
+    #[must_use]
+    pub fn pens_of_request(&self, id: u64) -> Vec<model::Semantic> {
+        self.notes.iter().find(|n| n.id == id).map_or_else(Vec::new, |n| request_strokes::pens_during(n, &self.strokes))
+    }
+
     /// Whether the workspace has anything to show in the tree.
     #[must_use]
     pub fn has_entries(&self) -> bool {
@@ -1186,7 +1195,8 @@ impl AppState {
         let clip = self.recording.as_mut()?;
         if self.clip_part.is_none() && clip.samples.is_empty() {
             let file = self.open.as_ref().map_or("", |f| f.display.as_str());
-            self.clip_part = clip_part::ClipPart::begin(&self.data_root, &self.root, file, clip.sample_rate, agent_window::unix_now_ms());
+            self.clip_began_ms = agent_window::unix_now_ms().max(self.clip_began_ms.saturating_add(1));
+            self.clip_part = clip_part::ClipPart::begin(&self.data_root, &self.root, file, clip.sample_rate, self.clip_began_ms);
         }
         clip.samples.extend_from_slice(samples);
         if let Some(part) = self.clip_part.as_mut() {

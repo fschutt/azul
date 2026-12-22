@@ -28,7 +28,6 @@ use crate::{
     agent_process::Host,
     agent_review::Reply,
     agent_settings::{AgentSettings, Env, Keys, Problem, TaskSettings},
-    agent_stroke::Meaning,
     chips, code, conversation_request,
     model::Semantic,
     ui, AppState,
@@ -138,7 +137,10 @@ struct InFlight {
 
 /// What the window keeps of its agents.
 pub struct Hub {
+    /// The settings in effect.
     pub settings: AgentSettings,
+    /// The settings as the file has them: the same, unless a switch of this run names a backend.
+    pub saved: AgentSettings,
     /// What was wrong with the settings (for the log).
     pub problems: Vec<Problem>,
     pub pool: Pool,
@@ -173,7 +175,7 @@ impl Hub {
         let env: Vec<(String, String)> = env.into_iter().collect();
         let path = env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| v.clone());
         let home = env.iter().find(|(k, _)| k == "HOME").map(|(_, v)| v.clone());
-        let (settings, problems) = settings_of(values, backend);
+        let (saved, settings, problems) = settings_of(values, backend);
         let keys = Keys { env: Env::from_pairs(env), keychain: Some(Arc::new(AzulKeychain)) };
         let mut wiring = Wiring::new(keys, Host::new(path.as_deref(), home.as_deref()), settings.limits());
         wiring.scratch = Some(data_root.join("agent-scratch"));
@@ -182,6 +184,7 @@ impl Hub {
         let pool = Pool::new(settings.max_concurrent);
         Self {
             settings,
+            saved,
             problems,
             pool,
             wiring: Arc::new(wiring),
@@ -205,10 +208,8 @@ impl Hub {
 
     /// The settings file was put back to what it was (Cancel in the settings).
     pub fn reload(&mut self, values: &BTreeMap<String, String>) {
-        let (settings, problems) = settings_of(values, self.forced);
-        self.settings = settings;
-        self.problems = problems;
-        self.page = crate::agent_settings_ui::Page::default();
+        (self.saved, self.settings, self.problems) = settings_of(values, self.forced);
+        self.page = self.page.after_cancel();
         self.settings_changed();
     }
 
@@ -264,15 +265,16 @@ impl Hub {
     }
 }
 
-/// The settings of the file's rows, with one backend for every task where a switch names it.
-fn settings_of(values: &BTreeMap<String, String>, forced: Option<BackendKind>) -> (AgentSettings, Vec<Problem>) {
-    let (mut settings, problems) = AgentSettings::from_values(values);
+/// The settings of the file's rows; the ones in effect, which are one backend's for every task where a switch names it; what is wrong with them.
+fn settings_of(values: &BTreeMap<String, String>, forced: Option<BackendKind>) -> (AgentSettings, AgentSettings, Vec<Problem>) {
+    let (saved, problems) = AgentSettings::from_values(values);
+    let mut settings = saved.clone();
     if let Some(kind) = forced {
         for task in Task::all() {
             settings.tasks.insert(task, TaskSettings::defaults(task, kind));
         }
     }
-    (settings, problems)
+    (saved, settings, problems)
 }
 
 /// What an answer is to the reviewer: the reply, or why there is none in words (this app's, then the agent's own).
@@ -331,11 +333,12 @@ fn refused(error: &AgentError) -> String {
     t_args(error.l10n_key(), &args)
 }
 
-/// What a conversation asks for: a question (the question pen is in hand, or drew what it is about) is answered from the code of the
-/// workspace; everything else is a change to propose.
+/// What a conversation asks for: a question is answered from the code of the workspace, everything else is a change to propose. The pens that
+/// drew while it was said (`drew`) tell; when none did, the one `in_hand`. (A question mark from before, near by, is another conversation's.)
 #[must_use]
-pub fn task_of(strokes: &[crate::agent_stroke::StrokeInput], in_hand: Semantic) -> Task {
-    if in_hand == Semantic::Question || strokes.iter().any(|s| s.meaning == Some(Meaning::Question)) {
+pub fn task_of(drew: &[Semantic], in_hand: Semantic) -> Task {
+    let question = if drew.is_empty() { in_hand == Semantic::Question } else { drew.contains(&Semantic::Question) };
+    if question {
         Task::Exploration
     } else {
         Task::Editing
@@ -360,7 +363,7 @@ pub fn ask(data: &mut RefAny, info: &mut CallbackInfo, note_id: u64) -> Update {
             return Update::DoNothing;
         }
         let strokes = s.strokes_for_request(note_id);
-        let task = task_of(&strokes, s.ink_meaning());
+        let task = task_of(&s.pens_of_request(note_id), s.ink_meaning());
         let now = s.voice.now_ms();
         let timeout = s.hub.settings.task(task).timeout_secs;
         let started = match s.hub.pool.start(note_id, task, now, timeout) {

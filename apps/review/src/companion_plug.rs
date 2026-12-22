@@ -458,6 +458,8 @@ impl Glue {
             queue.clear();
         }
         self.pending.clear();
+        // (the new host has no picture to give, whatever the one before it sent)
+        self.thumb.forget();
         self.host = Some(host);
         self.state = State::On;
         self.ticket_known = false;

@@ -6,7 +6,13 @@
 //! used is in effect for the next question, and in the settings file. A key that was pasted where its name belongs is refused, taken out of
 //! the field, and kept nowhere.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 use azul::{
     callbacks::{
@@ -49,6 +55,16 @@ pub enum Trial {
     Done(TestReport),
 }
 
+/// Ends the agent a "Test" started when nobody waits for its answer any more (another row was chosen, Cancel, the window closed).
+#[derive(Debug, Default)]
+struct Stop(Arc<AtomicBool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// What the page keeps beside the settings themselves.
 #[derive(Debug, Default)]
 pub struct Page {
@@ -57,11 +73,20 @@ pub struct Page {
     /// What was typed and is not in use (a number that is none, an address that is none), so that the field still shows it.
     typed: BTreeMap<(Option<Task>, &'static str), String>,
     trials: BTreeMap<Task, Trial>,
+    /// The tests that run, one of a task at most.
+    running: BTreeMap<Task, Stop>,
     more: bool,
     asked: u64,
 }
 
 impl Page {
+    /// The page as it is after Cancel: nothing typed, nothing tried. The count of the tests goes on, so that the late answer of one from before
+    /// is not taken for the next one's.
+    #[must_use]
+    pub fn after_cancel(&self) -> Self {
+        Self { asked: self.asked, more: self.more, ..Self::default() }
+    }
+
     /// How the try of `task` stands.
     #[must_use]
     pub fn trial(&self, task: Task) -> Option<&Trial> {
@@ -131,16 +156,17 @@ impl AppState {
     /// A row of the agents' settings was changed to `value`. The settings file's rows that are different now (none: it cannot be used, and
     /// the page says why). `task`: `None` for a setting of all agents.
     pub fn set_agent_row(&mut self, task: Option<Task>, key: &'static str, value: &str) -> Vec<(String, String)> {
-        let before = self.hub.settings.to_values();
+        let (before, kept) = (self.hub.settings.clone(), self.hub.saved.to_values());
         let at = (task, key);
-        let answer = match task {
-            Some(task) => self.hub.settings.set(task, key, value),
-            None => match value.trim().parse::<u64>() {
-                Ok(n) if key == agent_settings::KEY_MAX_CONCURRENT => Ok(self.hub.settings.set_max_concurrent(n)),
-                Ok(n) => Ok(self.hub.settings.set_limit_scale(n)),
-                Err(_) => Err(Problem::not_a_number(key, value)),
-            },
-        };
+        // the file's settings beside the ones in effect: a switch of this run (`--agent`) names a backend that is nobody's choice for good
+        let _same = self.hub.saved.set_row(task, key, value);
+        let answer = self.hub.settings.set_row(task, key, value);
+        if let (Some(task), true) = (task, key == "backend" && answer.is_ok()) {
+            self.hub.settings.tasks.insert(task, self.hub.saved.task(task));
+            // what was typed for the service before is not for this one
+            self.hub.page.typed.retain(|(of, _), _| *of != Some(task));
+            self.hub.page.problems.retain(|(of, _), _| *of != Some(task));
+        }
         self.hub.page.typed.remove(&at);
         self.hub.page.problems.remove(&at);
         match answer {
@@ -157,23 +183,30 @@ impl AppState {
                 self.hub.page.problems.insert(at, problem);
             }
         }
+        let rows = self.hub.saved.to_values().into_iter().filter(|(k, v)| kept.get(k) != Some(v)).collect();
+        if self.hub.settings == before {
+            // (a field that is left as it was changes nothing, and the test that runs goes on)
+            return rows;
+        }
         if let Some(task) = task {
             // an answer of the settings before says nothing about these
             self.hub.page.trials.remove(&task);
+            self.hub.page.running.remove(&task);
         }
         self.hub.settings_changed();
-        let after = self.hub.settings.to_values();
-        after.into_iter().filter(|(k, v)| before.get(k) != Some(v)).collect()
+        rows
     }
 
-    /// "Test" of `task`: the request and the settings a thread asks with; the number its answer carries.
-    pub fn begin_agent_test(&mut self, task: Task) -> (u64, Request, Limits, Factory) {
+    /// "Test" of `task`: what a thread asks with. A test of it that still runs is ended.
+    pub fn begin_agent_test(&mut self, task: Task) -> TestJob {
         self.hub.page.asked += 1;
         let number = self.hub.page.asked;
         self.hub.page.trials.insert(task, Trial::Asked(number));
+        let stop = Arc::new(AtomicBool::new(false));
+        self.hub.page.running.insert(task, Stop(stop.clone()));
         let language = crate::voice::language_of(&self.kit);
         let (limits, make) = self.hub.for_test(task);
-        (number, test_request(&language), limits, make)
+        TestJob { number, request: test_request(&language), limits, make, stop }
     }
 
     /// The answer of a test came; whether it is the one that is waited for.
@@ -181,6 +214,7 @@ impl AppState {
         if self.hub.page.trials.get(&task) != Some(&Trial::Asked(number)) {
             return false;
         }
+        self.hub.page.running.remove(&task);
         self.hub.page.trials.insert(task, Trial::Done(report));
         true
     }
@@ -370,11 +404,11 @@ extern "C" fn on_model_typed(mut data: RefAny, mut info: CallbackInfo, state: Co
     Update::DoNothing
 }
 
-/// What is typed counts at every key as far as it can be used, so that it is not lost when the window closes; a number or a key's name is
-/// looked at when the field is left (half of one is not wrong yet).
+/// A program's path counts at every key, so that it is not lost when the window closes; everything else is looked at when the field is left
+/// (half a number, half an argument is not what was meant).
 extern "C" fn on_typed(mut data: RefAny, mut info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
     if let Some(tag) = tag_of(&mut data) {
-        if matches!(tag.key, "program" | "args") {
+        if tag.key == "program" {
             change(&tag, &mut info, state.get_text().as_str());
         }
     }
@@ -397,9 +431,20 @@ extern "C" fn on_more(mut data: RefAny, _info: CallbackInfo) -> Update {
 
 // ==== the test ====
 
+/// What the thread of a "Test" is given.
+pub struct TestJob {
+    /// Tells its answer from a late one.
+    pub number: u64,
+    pub request: Request,
+    pub limits: Limits,
+    pub make: Factory,
+    /// Set when nobody waits for the answer.
+    pub stop: Arc<AtomicBool>,
+}
+
 struct TestInit {
     task: Task,
-    job: Option<(u64, Request, Limits, Factory)>,
+    job: Option<TestJob>,
 }
 
 struct TestDone {
@@ -424,13 +469,13 @@ extern "C" fn on_test(mut data: RefAny, mut info: CallbackInfo) -> Update {
 
 /// Asks, with the clock of the task's own time limit, and says what came of it. (An agent that panics is an answer too.)
 #[must_use]
-pub fn try_agent(request: &Request, limits: &Limits, make: Factory) -> TestReport {
+pub fn try_agent(request: &Request, limits: &Limits, make: Factory, stop: &AtomicBool) -> TestReport {
     let mut asked = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut backend: Box<dyn Backend> = make()?;
         asked = Some(backend.identity());
         let mut clock = WallClock::new();
-        run_task(backend.as_mut(), request, limits, &mut Control::new(&mut clock, &|| false))
+        run_task(backend.as_mut(), request, limits, &mut Control::new(&mut clock, &|| stop.load(Ordering::Relaxed)))
     }))
     .unwrap_or_else(|_| Err(AgentError::Unsupported { why: "the agent stopped unexpectedly".to_string() }));
     let asked = asked.unwrap_or(crate::agent_backend::Identity { kind: BackendKind::ClaudePrint, model: String::new() });
@@ -438,10 +483,11 @@ pub fn try_agent(request: &Request, limits: &Limits, make: Factory) -> TestRepor
 }
 
 extern "C" fn test_worker(mut init: RefAny, mut sender: ThreadSender, _receiver: ThreadReceiver) {
-    let Some((task, (number, request, limits, make))) = init.downcast_mut::<TestInit>().and_then(|mut i| Some((i.task, i.job.take()?))) else {
+    let Some((task, job)) = init.downcast_mut::<TestInit>().and_then(|mut i| Some((i.task, i.job.take()?))) else {
         return;
     };
-    let report = try_agent(&request, &limits, make);
+    let number = job.number;
+    let report = try_agent(&job.request, &job.limits, job.make, &job.stop);
     println!("AZREVIEW_AGENT_TEST {} {} {} ms", task.key(), if report.ok { "ok" } else { "failed" }, report.latency_ms);
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_tested as WriteBackCallbackType,

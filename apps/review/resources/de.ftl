@@ -429,7 +429,7 @@ azreview-agent-problem-key-invalid = { $field }: den Schlüssel als env:NAME (ei
 azreview-agent-problem-key-secret = { $field }: das sieht nach einem Schlüssel selbst aus. Niemals einen Schlüssel in die Einstellungen legen. Ihn in einer Umgebungsvariable oder im Schlüsselbund halten und hier nur deren Namen schreiben
 azreview-agent-problem-arg-forbidden = { $field }: { $arg } ist hier nicht erlaubt, da es die Agenten-Rechte ausweiten würde
 azreview-agent-problem-model-required = { $field }: ein Modell nennen
-azreview-agent-problem-url-invalid = { $field }: { $text } ist keine gültige http://- oder https://-Adresse
+azreview-agent-problem-url-invalid = { $field }: { $text } ist keine gültige https://-Adresse (http:// geht nur für diesen Rechner)
 azreview-agent-problem-unknown-field = { $field }: keine solche Einstellung ({ $word })
 
 ## Das Layout: der Dateibaum, die rechte Leiste, die untere Leiste

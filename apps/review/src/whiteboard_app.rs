@@ -678,6 +678,7 @@ impl Whiteboard {
 
     /// The open board is replaced by an empty one (then maybe read: `loading`).
     fn start_empty(&mut self, loading: bool) {
+        self.forget_spoken();
         let _repaired = self.board.replace_with(BoardData::default());
         self.history = History::default();
         self.history_revision = 0;
@@ -932,6 +933,12 @@ impl Whiteboard {
         Notice::HistoryFull { snapshots: history::MAX_SNAPSHOTS, items: history::MAX_HISTORY_ITEMS, megabytes: history::MAX_HISTORY_BYTES / (1024 * 1024) }
     }
 
+    /// What was said before is said of another board, or is kept: the next snapshot does not offer it.
+    fn forget_spoken(&mut self) {
+        self.spoken = None;
+        self.keeps_spoken = false;
+    }
+
     /// Something was said while `session` recorded: the next snapshot may keep it with its reason ([`Self::keep_spoken`]).
     pub fn hear(&mut self, session: &str, line: &crate::recorder_manifest::TranscriptLine) {
         self.spoken.get_or_insert_with(history::Evidence::default).hear(session, line);
@@ -976,8 +983,7 @@ impl Whiteboard {
         self.history_revision += 1;
         // What was flagged is recorded now, and what was said is said about what comes next.
         self.relocated.clear();
-        self.spoken = None;
-        self.keeps_spoken = false;
+        self.forget_spoken();
         Ok(id)
     }
 

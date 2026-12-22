@@ -124,15 +124,23 @@ fn what_goes_in_begins_with_a_line_that_is_no_answer_and_then_the_instructions_a
 }
 
 #[test]
-fn the_folder_is_the_workspace_for_an_exploration_and_an_empty_one_for_the_rest() {
+fn it_never_runs_in_the_folder_that_is_reviewed_and_an_exploration_gets_it_to_read() {
     with_call(Task::Exploration, |call| {
-        assert_eq!(
-            spec(&config(), call).cwd,
-            Some(PathBuf::from("/work/space"))
-        );
+        // (a folder the CLI runs in is one it trusts: it would start what its `.gemini/settings.json` names)
+        let s = spec(&config(), call).expect("a program to run");
+        assert_eq!(s.cwd, Some(PathBuf::from("/tmp/agent-scratch")));
+        let at = s.args.iter().position(|a| a == "--include-directories").expect("the workspace");
+        assert_eq!(s.args[at + 1], "/work/space");
+        assert!(s.args[1].contains("/work/space"), "and it is told where it is: {}", s.args[1]);
+        let mut c = config();
+        c.scratch = None;
+        assert!(matches!(spec(&c, call), Err(AgentError::Unsupported { .. })), "no folder of its own: it does not run in the workspace instead");
+        let other = Call { request: call.request, system: String::new(), prompt: String::new(), workdir: Some(PathBuf::from("/work/a,/etc")), tools: call.tools, diagnostics: Vec::new() };
+        assert!(matches!(spec(&config(), &other), Err(AgentError::Unsupported { .. })), "a comma would name a second folder");
     });
     with_call(Task::Editing, |call| {
-        let s = spec(&config(), call);
+        let s = spec(&config(), call).expect("a program to run");
+        assert!(!s.args.contains(&"--include-directories".to_string()));
         assert_eq!(s.cwd, Some(PathBuf::from("/tmp/agent-scratch")));
         assert_eq!(s.stdin, input_text(call).into_bytes());
         assert_eq!(s.timeout_ms, 90_000);
@@ -140,7 +148,7 @@ fn the_folder_is_the_workspace_for_an_exploration_and_an_empty_one_for_the_rest(
         let mut c = config();
         c.key = Some(Secret::new("a-key-of-the-user"));
         c.scratch = None;
-        let s = spec(&c, call);
+        let s = spec(&c, call).expect("a program to run");
         assert_eq!(s.cwd, None);
         assert_eq!(
             s.env_set,
