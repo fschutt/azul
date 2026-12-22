@@ -83,7 +83,7 @@ impl Backends {
 
     /// The stand-ins: empty machines at the time `now`, a mesh with a few machines and one request, an install that works.
     pub(crate) fn sample(now: u64) -> Backends {
-        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()), databases: Arc::new(FakeDatabases::sample(now)), site: Arc::new(crate::ws_site_backend::SampleSite::new(now, false, None)), fleet: Arc::new(FakeFleet::up_to_date()), runs: Arc::new(FakeRuns::sample(now)), times: Arc::new(crate::ws_times::SampleTimes(now)) }
+        Backends { pages: Arc::new(FakePages::new(now)), mesh: Arc::new(FakeMesh::sample(now)), install: Arc::new(FakeInstall::new()), connect: Arc::new(FakeConnect::new()), databases: Arc::new(FakeDatabases::sample(now)), site: Arc::new(crate::ws_site_backend::SampleSite::new(now, false)), fleet: Arc::new(FakeFleet::up_to_date()), runs: Arc::new(FakeRuns::sample(now)), times: Arc::new(crate::ws_times::SampleTimes(now)) }
     }
 }
 

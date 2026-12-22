@@ -95,18 +95,14 @@ fn what_was_typed_for_one_site_never_reaches_another() {
     let (mut model, first, _) = two_sites();
     let (stage, mut st) = (stage(&model), SiteUi::default());
     open(&mut st, &model, &stage);
-    st.adv.passwords.push(("DB_DB2".to_string(), azworkspace_core::stalwart_plan::Secret::new("geheim")));
-    st.adv.dirty = true;
+    st.adv.set(crate::ws_advdb::AdvField::Columns, "pin");
     // The page is taken away in another section: nobody picked a site, and the next one is shown.
     model.pages.list.retain(|page| page.address != first.host);
     let shown = st.shown(&model).unwrap().host;
     assert_ne!(shown, first.host);
-    for act in [AdvAct::Save, AdvAct::Tell, AdvAct::Promote("db2".to_string()), AdvAct::SaveSettings] {
-        st.adv.host = Some(first.host.clone());
-        let cmds = update(&mut st, &model, &stage.facts(), adv(act));
-        assert!(matches!(job(&cmds).unwrap().call, Call::Adv(AdvCall::Look)), "it looks at the other site and changes nothing");
-        assert!(st.adv.passwords.is_empty() && !st.adv.dirty && st.adv.host.as_deref() == Some(shown.as_str()));
-    }
+    let cmds = update(&mut st, &model, &stage.facts(), adv(AdvAct::SaveSettings));
+    assert!(matches!(job(&cmds).unwrap().call, Call::Adv(AdvCall::Look)), "it looks at the other site and changes nothing");
+    assert!(st.adv.columns.is_empty() && st.adv.host.as_deref() == Some(shown.as_str()));
 }
 
 #[test]
@@ -186,9 +182,6 @@ impl SiteBackend for TwoNetworks {
     fn is_sample(&self) -> bool {
         true
     }
-    fn has_topologies(&self) -> bool {
-        false
-    }
     fn day(&self, _: &str, _: &str) -> Result<SiteDay, Words> {
         unreachable!()
     }
@@ -204,13 +197,7 @@ impl SiteBackend for TwoNetworks {
             _ => Err(Words::new("azworkspace-pages-backend-unreachable")),
         }
     }
-    fn relay(&self, _: &str, _: &str, _: &[&str], _: Option<&azworkspace_core::stalwart_plan::Secret>) -> Result<Vec<crate::ws_site_backend::Said>, Words> {
-        unreachable!()
-    }
-    fn promote(&self, _: &str, _: &str, _: &str, _: bool, _: Option<(&str, &azworkspace_core::stalwart_plan::Secret)>) -> Result<(Vec<String>, Vec<String>), Words> {
-        unreachable!()
-    }
-    fn secret(&self, _: &str, _: &str, _: &str, _: &azworkspace_core::stalwart_plan::Secret) -> Result<(), Words> {
+    fn relay(&self, _: &str, _: &str, _: &[&str]) -> Result<Vec<crate::ws_site_backend::Said>, Words> {
         unreachable!()
     }
 }

@@ -20,7 +20,7 @@ use crate::{
     relay::{
         backend::{BackendConfig, BackendKind, BindValue, RelayError, SqlBackend},
         mysql::SessionRules,
-        store as relay_store, topology,
+        store as relay_store,
     },
     store::Store,
 };
@@ -44,18 +44,14 @@ pub fn of_relay(site: Store) -> Connect {
     Arc::new(move || Ok(crate::relay::build_pool_with(&database_of(&site)?, POOL_SIZE, SessionRules { read_only: true, visitors: false, row_limit: 2 })? as Arc<dyn SqlBackend>))
 }
 
-/// The server that knows the passwords: the one of the site, or with several of them the one that its app writes to. A replica may be
-/// behind, and a password that was changed because somebody else knew it would still be good there.
+/// The database that knows the passwords: the one that the app of the site writes to.
 fn database_of(site: &Store) -> Result<BackendConfig, RelayError> {
     let (relay, secrets, host) = (site.relay_dir(), site.proxy_root().join("secrets"), site.site_name().unwrap_or_default());
     if !relay.join("config.toml").exists() {
         return Err(RelayError::BadConfig("the site has no database: bind one first (azproxy relay bind)".to_string()));
     }
     let config = relay_store::load_config(&relay).map_err(|why| RelayError::BadConfig(format!("the settings of the database cannot be read: {why}")))?;
-    match topology::app_database(&relay, &secrets, &host, Duration::from_secs(config.backend_timeout_s.clamp(1, 120)))? {
-        Some(address) => Ok(address),
-        None => relay_store::backend_of(&config, &secrets, &host).map_err(RelayError::BadConfig),
-    }
+    relay_store::one_address(&relay).and_then(|()| relay_store::backend_of(&config, &secrets, &host)).map_err(RelayError::BadConfig)
 }
 
 /// The row of a person.

@@ -25,7 +25,6 @@ pub mod route;
 pub mod service;
 pub mod settings;
 pub mod store;
-pub mod topology;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -49,7 +48,7 @@ use crate::sqlgate::{
 
 use self::{
     audit::{AuditEvent, AuditLog, Decision},
-    backend::{BackendConfig, BackendKind, BindValue, DbPool, ExecCtx, QueryResult, RelayError, SqlBackend},
+    backend::{BackendConfig, BackendKind, BindValue, DbPool, QueryResult, RelayError, SqlBackend},
     libsql::LibSqlBackend,
     mysql::{Dialer, MySqlBackend, SessionRules},
     store::{BrowserAccess, RelayConfig, WritePolicy},
@@ -363,15 +362,6 @@ impl Drop for TicketGuard<'_> {
     }
 }
 
-/// Builds the pool of a configuration for statements of our own, which may write: closing a server for writes is one.
-///
-/// # Errors
-///
-/// As [`build_pool_with`].
-pub fn build_pool(cfg: &BackendConfig, pool_max: usize) -> Result<Arc<DbPool>, RelayError> {
-    build_pool_with(cfg, pool_max, SessionRules { read_only: false, visitors: false, row_limit: backend::HARD_ROW_CAP })
-}
-
 /// One connection that asks and changes nothing, for `check`.
 ///
 /// # Errors
@@ -438,10 +428,10 @@ impl VisitorTransaction {
         if inner.is_some() { Ok(()) } else { Err(transaction_over()) }
     }
 
-    fn execute(&self, ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+    fn execute(&self, kind: Kind, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
         self.in_time()?;
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let result = inner.as_mut().ok_or_else(transaction_over)?.execute_in(ctx, sql, args, row_cap);
+        let result = inner.as_mut().ok_or_else(transaction_over)?.execute_in(kind, sql, args, row_cap);
         if result.as_ref().is_err_and(RelayError::is_connection_error) {
             *inner = None;
         }
@@ -890,21 +880,17 @@ impl Relay {
             // A setting of a driver: every statement runs on a session that is set already.
             return Ok((QueryResult::empty_ok(0, None), false));
         }
-        let behind = std::sync::atomic::AtomicBool::new(false);
-        let ctx = ExecCtx { kind: stmt.kind, handle: Some(&stmt.handle), scope: &scope, claims: &visitor.claims, behind: &behind };
-        // Asked before the cache: a statement that no shard may answer gets no kept answer either.
-        let part = self.backend.part_of(&ctx, &stmt.args)?;
-        // An answer that holds no value of the token is the same for every visitor of its part of the data.
+        // An answer that holds no value of the token is the same for every visitor.
         let owner = if stmt.personal { scope.as_slice() } else { b"".as_slice() };
         // Inside a transaction a visitor sees what he has written and nobody else does: nothing of that is kept, or taken from what is.
         let key = (stmt.kind == Kind::Read && transaction.is_none()).then(|| {
             let values: Vec<Vec<u8>> = stmt.args.iter().map(BindValue::cache_bytes).collect();
-            let parts: Vec<&[u8]> = [owner, part.name.as_slice()].into_iter().chain(values.iter().map(Vec::as_slice)).collect();
+            let parts: Vec<&[u8]> = std::iter::once(owner).chain(values.iter().map(Vec::as_slice)).collect();
             resultcache::key_of(&stmt.id, &parts)
         }).flatten();
         let mark = {
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(resultcache::Lookup::Hit(bytes)) = key.as_ref().filter(|_| part.look).map(|key| cache.get(key, self.now_ms())) {
+            if let Some(resultcache::Lookup::Hit(bytes)) = key.as_ref().map(|key| cache.get(key, self.now_ms())) {
                 if let Some(result) = serde_json::from_slice::<Json>(bytes).ok().and_then(|value| QueryResult::from_json(&value).ok()) {
                     return Ok((result, true));
                 }
@@ -921,9 +907,9 @@ impl Relay {
                 if stmt.kind == Kind::Write {
                     transaction.wrote.lock().unwrap_or_else(PoisonError::into_inner).push(stmt.tables.clone());
                 }
-                transaction.execute(&ctx, &stmt.sql, &stmt.args, row_cap)
+                transaction.execute(stmt.kind, &stmt.sql, &stmt.args, row_cap)
             }
-            None => self.backend.execute_in(&ctx, &stmt.sql, &stmt.args, row_cap),
+            None => self.backend.execute_in(stmt.kind, &stmt.sql, &stmt.args, row_cap),
         };
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if stmt.kind == Kind::Write {
@@ -933,7 +919,7 @@ impl Relay {
         let mut result = result?;
         result.apply_row_cap(row_cap);
         result.strip_secret_columns(&self.config.secret_columns);
-        if let (Some(key), false, Ok(bytes)) = (&key, behind.load(std::sync::atomic::Ordering::Relaxed), serde_json::to_vec(&result.to_json(false))) {
+        if let (Some(key), Ok(bytes)) = (&key, serde_json::to_vec(&result.to_json(false))) {
             cache.put_since(key, &bytes, &stmt.tables, mark, self.now_ms());
         }
         Ok((result, false))

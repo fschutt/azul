@@ -25,7 +25,7 @@ use crate::{
     limits::Limits,
     proxy_protocol::Trusted,
     relay::{
-        backend::{BackendKind, BindValue, Column, ExecCtx, QueryResult, RelayError, SqlBackend, Transaction},
+        backend::{BackendKind, BindValue, Column, QueryResult, RelayError, SqlBackend, Transaction},
         service::SiteRelay,
         store::{BrowserAccess, RelayConfig, WritePolicy},
         Relay, VisitorClaims,
@@ -34,7 +34,7 @@ use crate::{
     site::Site,
     sites::Sites,
     sqlgate::{
-        allowlist::{Allowlist, Entry, Rule},
+        allowlist::{Allowlist, Entry, Kind, Rule},
         normalize::{normalize, Dialect, Limits as TextLimits, Value as Claim},
     },
 };
@@ -81,7 +81,7 @@ struct FakeTransaction {
 }
 
 impl Transaction for FakeTransaction {
-    fn execute_in(&mut self, _ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], _row_cap: usize) -> Result<QueryResult, RelayError> {
+    fn execute_in(&mut self, _kind: Kind, sql: &str, args: &[BindValue], _row_cap: usize) -> Result<QueryResult, RelayError> {
         self.db.run("tx: ", sql, args)
     }
     fn end(mut self: Box<Self>, save: bool) -> Result<(), RelayError> {

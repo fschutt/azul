@@ -27,7 +27,6 @@ use super::{
     front::{Front, Target, APP_USER},
     mysql::Dialer,
     store::{self, BrowserAccess, RelayConfig, RelayMode, WritePolicy},
-    topology,
     visitor_rules, PackageLimits, Relay,
 };
 use crate::{
@@ -209,8 +208,6 @@ pub struct Service {
     retry: Option<Instant>,
     /// How many times in a row that was needed.
     tries: u32,
-    /// The site has a topology: when the server of the app is away, another one may have taken its place.
-    several: bool,
     about: String,
     /// What the log said last: the state and its sentence, without a number that counts up.
     said: String,
@@ -240,11 +237,10 @@ struct Made {
 fn files_of(store: &Store, host: &str) -> Vec<PathBuf> {
     let dir = store.relay_dir();
     let secrets = store.proxy_root().join("secrets").join(host);
-    let mut files: Vec<PathBuf> = ["config.toml", CA_FILE, "statements.json", "statements.toml", "statements.text.toml", "disabled.txt", "topology.toml"].iter().map(|name| dir.join(name)).collect();
+    let mut files: Vec<PathBuf> = ["config.toml", CA_FILE, "statements.json", "statements.toml", "statements.text.toml", "disabled.txt", store::SEVERAL].iter().map(|name| dir.join(name)).collect();
     if let Ok(cfg) = store::load_config(&dir) {
         files.extend(std::iter::once(cfg.secret_name).chain(cfg.token_secret_name).map(|name| secrets.join(name)));
     }
-    files.extend(topology::secret_names(&dir).into_iter().map(|name| secrets.join(name)));
     files
 }
 
@@ -252,14 +248,8 @@ fn files_of(store: &Store, host: &str) -> Vec<PathBuf> {
 fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<AuditLog>, String>, shared: &Shared) -> Result<Made, String> {
     let (dir, secrets) = (store.relay_dir(), store.proxy_root().join("secrets"));
     let said = |error: super::backend::RelayError| error.to_string();
-    // A site with several servers uses one of them for everything: the primary, a member of the cluster that is ready now, or the router of
-    // a sharded database. Reads are not spread over the replicas yet ([`topology::open`] does that): a visitor who wrote through another
-    // proxy could miss his own write. A topology that cannot be used is an error, for writes could go to the wrong server.
-    let wait = Duration::from_secs(cfg.backend_timeout_s.clamp(1, 120));
-    let backend = match topology::app_database(&dir, &secrets, host, wait).map_err(said)? {
-        Some(one) => one,
-        None => store::backend_of(&cfg, &secrets, host)?,
-    };
+    store::one_address(&dir)?;
+    let backend = store::backend_of(&cfg, &secrets, host)?;
     // The list is for the visitors alone: whatever is wrong with it, the app of the site keeps its database.
     let (list, note) = match store::load_allowlist(&dir, cfg.browser_text, cfg.handles_cap) {
         Ok((list, left_out)) if left_out.is_empty() => (list, None),
@@ -272,14 +262,6 @@ fn make(store: &Store, host: &str, mut cfg: RelayConfig, audit: Result<Arc<Audit
             cfg.browser = BrowserAccess::Off;
             (None, Some(Note { all: true, text: format!("no statement of visitors runs, because the audit log cannot be opened: {why}") }))
         }
-    };
-    // Which shard a visitor may ask is checked by the router alone: without it the statements of one tenant would reach the rows of another.
-    let sharded = topology::config::Topology::load(&dir).is_ok_and(|topology| topology.is_some_and(|topology| topology.kind == topology::config::Kind::Sharded));
-    let note = if sharded {
-        cfg.browser = BrowserAccess::Off;
-        Some(Note { all: true, text: "no statement of visitors runs: the database is sharded, and the shard of a visitor is not checked yet".to_string() })
-    } else {
-        note
     };
     let about = match &backend {
         BackendConfig::MySql { host, port, database, tls, .. } => format!("mysql {host}:{port}/{}, TLS {}", database.as_deref().unwrap_or(""), tls.word().split(':').next().unwrap_or("")),
@@ -373,9 +355,6 @@ impl Service {
         }
         let stamp = stamp(&files_of(store, &host));
         let gone = self.front.as_ref().is_some_and(|front| !front.in_place());
-        if self.several && self.retry.is_none() && (self.trouble.is_some() || matches!(self.keeper.as_ref().and_then(Keeper::health), Some(Err(_)))) {
-            self.later();
-        }
         if stamp != self.stamp || (self.trouble.is_none() && self.audit.is_some() && matches!(self.keeper.as_ref().and_then(Keeper::health), Some(Ok(())))) {
             self.tries = 0;
         }
@@ -422,7 +401,6 @@ impl Service {
         }
         // Known before anything can fail: whether the app has to do with this database at all.
         let uses_it = cfg.engine == BackendKind::MySql && cfg.mode == RelayMode::Text;
-        self.several = !store::fs_missing(&store.relay_dir().join(topology::config::FILE));
         let made = make(store, host, cfg, audit, shared);
         self.keeper = None;
         self.trouble = made.as_ref().err().cloned();

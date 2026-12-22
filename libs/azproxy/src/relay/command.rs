@@ -336,16 +336,11 @@ pub fn look(cfg: &RelayConfig, root: &Path, host: &str) -> Health {
     let started = Instant::now();
     let (relay_dir, secrets) = (Store::new(root).site(host).map(|site| site.relay_dir()).unwrap_or_default(), root.join("secrets"));
     let checked = |backend: BackendConfig| super::check_pool(&backend).and_then(|pool| pool.check().map(|()| pool)).map_err(|error| error.to_string());
-    // With several servers each of them is asked; the statements and the rights are looked at where the app goes, when it goes to one.
-    let result = match super::topology::check(&relay_dir, &secrets, host) {
-        Ok(None) => store::backend_of(cfg, &secrets, host).and_then(checked).map(Some),
-        Ok(Some(())) => super::topology::app_database(&relay_dir, &secrets, host, super::backend::DEFAULT_TIMEOUT).ok().flatten().map(checked).transpose(),
-        Err(why) => Err(why),
-    };
+    let result = store::one_address(&relay_dir).and_then(|()| store::backend_of(cfg, &secrets, host)).and_then(checked);
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let mut failing = Vec::new();
     let (mut note, mut against, mut translations) = (None, None, Vec::new());
-    if let Ok(Some(pool)) = &result {
+    if let Ok(pool) = &result {
         // A list that was cut may hide a right.
         let ask = |question: &str| pool.execute(question, &[], 200).and_then(|answer| if answer.truncated { Err(RelayError::BadConfig("the database user has more than 200 lines of rights".to_string())) } else { dialect::lines(&answer.rows) });
         let server = if cfg.engine == BackendKind::MySql { ask("SELECT VERSION(), @@version_comment").map(|said| dialect::Server::of(&said.join(" "))).unwrap_or_default() } else { dialect::Server::default() };
@@ -394,8 +389,8 @@ fn failing_json(health: &Health) -> Vec<Value> {
 /// call that was cut short finds the names again. The statements and the audit log stay.
 fn unbind(root: &Path, relay_dir: &Path, host: &str) -> Result<bool, Failure> {
     let secrets = root.join("secrets").join(host);
-    // The topology goes first: with it left behind, the next database of the site would be ignored. A damaged one names no secrets; they stay then.
-    let several = [super::topology::config::FILE, super::topology::router::NODES_FILE].map(|name| relay_dir.join(name));
+    // What a version of before kept about several servers goes too: with it left behind the next database would not be used ([`store::one_address`]).
+    let several = [store::SEVERAL, "nodes.json"].map(|name| relay_dir.join(name));
     let named = store::secrets_named(relay_dir);
     let secret_files = named.names.into_iter().chain([APP_SECRET.to_string()]).map(|name| secrets.join(name));
     let files = several.into_iter().chain(secret_files).chain([relay_dir.join(CA_FILE), relay_dir.join("config.toml")]);
@@ -589,17 +584,6 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
     };
     let note = |what: &str, name: &str, more: &str| changes::note_or_say(&root, env.now, &Change { who: &changes::login(env), what, site: host, name, more });
     match sub {
-        "topology" | "nodes" | "promote" => {
-            let load = || super::topology::config::Topology::load(&relay_dir).ok().flatten();
-            let before = load();
-            let result = super::topology::command::run(sub, parsed, env, &root, host, out);
-            // Also after a failure: a switch can fail at its last step.
-            if let Some(now) = load().filter(|now| before.as_ref() != Some(now)) {
-                let primaries: Vec<&str> = now.nodes.iter().filter(|node| node.role == super::topology::config::Role::Primary).map(|node| node.name.as_str()).collect();
-                note(changes::what::DATABASE_SERVERS, &primaries.join(" "), &format!("{} servers, epoch {}", now.nodes.len(), now.epoch));
-            }
-            result
-        }
         "settings" => {
             let words = &parsed.positionals[1..];
             let text = super::settings::run(words, &relay_dir, parsed.has("json")).map_err(refused)?;
@@ -612,16 +596,12 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
         "bind" => {
             let first = store::fs_missing(&relay_dir.join("config.toml"));
             let (cfg, authority) = bind(parsed, env, &relay_dir, host)?;
-            // The topology wins over the configuration, so a new address has to go there too.
-            let single = super::topology::rebound(&relay_dir, &cfg).map_err(refused)?;
+            store::one_address(&relay_dir).map_err(refused)?;
             if let Some(pem) = authority {
                 perm::make_private_dir(&relay_dir)?;
                 perm::write_file(&relay_dir.join(CA_FILE), &pem, 0o600, true)?;
             }
             store::save_config(&relay_dir, &cfg).map_err(refused)?;
-            if let Some(single) = single {
-                single.save(&relay_dir).map_err(refused)?;
-            }
             note(changes::what::DATABASE, &cfg.alias, &format!("{}, {}, TLS {}", cfg.engine.word(), cfg.who_may_write.word(), cfg.tls.word()));
             let changes = if first && cfg.mode == RelayMode::Text { format!(". {FIRST_BIND}") } else { String::new() };
             done(out, format!("{host} uses {} ({}, TLS {}){changes}", cfg.address.as_deref().unwrap_or("the address in its secret"), cfg.who_may_write.word(), cfg.tls.word()))
@@ -678,7 +658,7 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write) -> Result<i32, Failu
             done(out, format!("statement {id} of {host} is refused from now on"))
         }
         "audit" => audit_command(parsed, &relay_dir, out),
-        other => Err(Failure::usage(format!("relay: {other:?} is none of bind, unbind, check, add, push-statements, statements, approve, disable, enable, audit, settings, topology, nodes and promote"))),
+        other => Err(Failure::usage(format!("relay: {other:?} is none of bind, unbind, check, add, push-statements, statements, approve, disable, enable, audit and settings"))),
     }
 }
 

@@ -21,7 +21,7 @@ use azdrive_cli::tools::{exit::Failure, perm};
 use serde_json::{json, Value};
 
 use crate::{
-    relay::backend::{BackendKind, BindValue, ExecCtx, Part, QueryResult, RelayError, SqlBackend, Transaction},
+    relay::backend::{BackendKind, BindValue, QueryResult, RelayError, SqlBackend, Transaction},
     store::Store,
 };
 
@@ -696,12 +696,8 @@ impl SqlBackend for Timed {
         self.timed(|| self.inner.execute(sql, args, row_cap))
     }
 
-    fn part_of(&self, ctx: &ExecCtx<'_>, args: &[BindValue]) -> Result<Part, RelayError> {
-        self.inner.part_of(ctx, args)
-    }
-
-    fn execute_in(&self, ctx: &ExecCtx<'_>, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
-        self.timed(|| self.inner.execute_in(ctx, sql, args, row_cap))
+    fn execute_in(&self, kind: crate::sqlgate::allowlist::Kind, sql: &str, args: &[BindValue], row_cap: usize) -> Result<QueryResult, RelayError> {
+        self.timed(|| self.inner.execute_in(kind, sql, args, row_cap))
     }
 
     // The statements inside of a transaction go around this counter.

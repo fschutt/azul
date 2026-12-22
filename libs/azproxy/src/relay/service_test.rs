@@ -354,39 +354,18 @@ fn the_log_says_when_the_relay_is_ready_and_a_full_disk_once() {
     assert!(key.contains(starting.word.text()) || key.contains("audit"), "the state is part of what is news: {key}");
 }
 
-/// A site with several servers: everything goes to the primary, a promotion is followed, and a topology that cannot be used never falls back
-/// to the one address of the configuration.
+/// A site that 0.3.0 had spread over several servers: the address of its configuration may be one that is behind, so it is not opened, and it
+/// is after the owner named one.
 #[test]
-fn a_site_with_a_topology_uses_the_primary_and_follows_it() {
-    use crate::relay::topology::config::{Kind, Node, Role, Topology};
+fn a_site_of_several_servers_is_not_opened_with_one_of_them() {
     let mut rig = rig();
-    let (one, two) = (closed_port(), closed_port());
-    rig.bind(one);
+    rig.bind(closed_port());
     rig.secret("DB_PASSWORD", "pw");
-    rig.secret("DB_TWO", "pw");
-    let node = |name: &str, port: u16, secret: &str, role: Role| Node { role, tls: crate::relay::backend::TlsMode::Disabled, ..Node::new(name, &format!("mysql://u@127.0.0.1:{port}/wp"), secret) };
-    let roles = |a: Role, b: Role| vec![node("a", one, "DB_PASSWORD", a), node("b", two, "DB_TWO", b)];
-    let first = Topology { kind: Kind::Replicas, nodes: roles(Role::Replica, Role::Primary), ..Topology::default() };
-    first.save(&rig.store.relay_dir()).unwrap();
-    rig.until("the primary of the topology, not the address of the configuration", |state| state.note.contains(&format!("127.0.0.1:{two}")));
-    let link = id(&rig);
-    assert!(link.is_some());
-    Topology { epoch: first.epoch + 1, nodes: roles(Role::Primary, Role::Replica), ..first.clone() }.save(&rig.store.relay_dir()).unwrap();
-    rig.until("the new primary", |state| state.note.contains(&format!("127.0.0.1:{one}")));
-    assert_eq!(id(&rig), link, "the app keeps its way");
-    assert!(crate::relay::store::secrets_named(&rig.store.relay_dir()).names.contains(&"DB_TWO".to_string()), "no app is given the password of a server");
-    // Shards: the app goes to their router, and visitors to nobody, because the shard of a visitor is not checked yet.
-    let shard = |name: &str, port: u16| Node { shard: name.to_string(), ..node(name, port, "DB_PASSWORD", Role::Primary) };
-    let sharded = Topology { kind: Kind::Sharded, epoch: first.epoch + 2, nodes: vec![shard("s1", one), shard("s2", two), node("router", closed_port(), "DB_PASSWORD", Role::Router)], shard_claim: Some("tenant".to_string()), shard_map: crate::relay::topology::config::even_map(&["s1".to_string(), "s2".to_string()]), ..Topology::default() };
-    std::fs::remove_file(rig.store.relay_dir().join("topology.toml")).unwrap();
-    sharded.save(&rig.store.relay_dir()).unwrap();
-    rig.until("no visitor", |state| state.note.contains("sharded"));
-    assert_eq!(rig.shared.relay().unwrap().visitors().unwrap().config().browser, BrowserAccess::Off);
-    assert_eq!(id(&rig), link);
-    std::fs::write(rig.store.relay_dir().join("topology.toml"), "kind = \"what\"\n").unwrap();
-    rig.look();
-    assert!(rig.shared.relay().unwrap().visitors().is_none() && id(&rig) == link, "{:?}", rig.state());
-    assert!(rig.shared.relay().unwrap().app().is_some() && rig.front_target_is_shut());
+    std::fs::write(rig.store.relay_dir().join(crate::relay::store::SEVERAL), "kind = \"replicas\"\n").unwrap();
+    rig.until("the owner is told", |state| state.note.contains("several database servers"));
+    assert!(rig.shared.relay().unwrap().visitors().is_none() && rig.front_target_is_shut());
+    std::fs::remove_file(rig.store.relay_dir().join(crate::relay::store::SEVERAL)).unwrap();
+    rig.until("the one database", |state| state.note.contains("127.0.0.1:"));
 }
 
 #[test]
