@@ -13,7 +13,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC=$PWD; TOP="$(cd .. && pwd)"; NATIVE="$TOP/native"; J="${AZCI_JOBS:-2}"; PRE=/postgresql
 CLIENTS="psql pg_dump scripts pgbench pg_ctl pg_controldata pg_resetwal pg_checksums pg_basebackup pg_waldump"
-CONTRIB="amcheck auto_explain basic_archive bloom btree_gin btree_gist citext cube dict_int dict_xsyn file_fdw fuzzystrmatch hstore intarray isn lo ltree pageinspect
+CONTRIB="amcheck auto_explain basic_archive bloom btree_gin btree_gist citext cube dict_int dict_xsyn file_fdw fuzzystrmatch hstore isn lo ltree pageinspect
   passwordcheck pg_buffercache pg_freespacemap pg_logicalinspect pg_overexplain pg_prewarm pg_stat_statements pg_surgery pg_trgm pg_visibility pg_walinspect pgcrypto
   pgrowlocks pgstattuple seg sslinfo tablefunc tcn test_decoding tsm_system_rows tsm_system_time unaccent uuid-ossp"
 SQL_ONLY="earthdistance intagg"
@@ -21,7 +21,7 @@ SPI="autoinc insert_username moddatetime refint"
 # modules: one line per module, <file name without .so>:<folder>
 modules() {
   local d; echo plpgsql:src/pl/plpgsql/src; echo dict_snowball:src/backend/snowball; echo pgoutput:src/backend/replication/pgoutput
-  echo libpqwalreceiver:src/backend/replication/libpqwalreceiver; echo dblink:contrib/dblink; echo postgres_fdw:contrib/postgres_fdw # these talk to other servers with libpq
+  echo _int:contrib/intarray; echo libpqwalreceiver:src/backend/replication/libpqwalreceiver; echo dblink:contrib/dblink; echo postgres_fdw:contrib/postgres_fdw # these talk to other servers with libpq
   for d in src/backend/utils/mb/conversion_procs/*/; do d="${d%/}"; echo "${d##*/}:$d"; done
   for d in $CONTRIB; do echo "$d:contrib/$d"; done
   for d in $SPI; do echo "$d:contrib/spi"; done
@@ -36,6 +36,18 @@ run() { local log="$TOP/$1.log" c; shift; c="$*"; "$@" > "$log" 2>&1 || { grep -
 # mk: make without shared libraries (an empty $(shlib)): everything is linked into the programs
 mk() { make -j"$J" shlib= "$@"; }
 wasm() { [ "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')" = 0061736d ]; }
+# server_libpq: libpq for the inside of the server (subscriptions, dblink, postgres_fdw), into mods/libpq. libpq and the server bring functions of the same
+# name, one with malloc and one with palloc. In a shared library each has its own; in one program they need two names, so that libpq and what it brings
+# are compiled once more with a header that puts libpq_ in front of these names.
+server_libpq() {
+  local o="$TOP/mods/libpq" a; rm -rf "${o:?}"; mkdir -p "$o"
+  run libpq-names mk -C src/common libpgcommon_shlib.a; run libpq-names2 mk -C src/port libpgport_shlib.a
+  wasixnm --defined-only src/common/libpgcommon_shlib.a src/port/libpgport_shlib.a 2> "$o/nm.log" | awk '$2 ~ /[TDBRV]/ { print "#define " $3 " libpq_" $3 }' | sort -u > "$o/names.h"
+  [ "$(wc -l < "$o/names.h")" -gt 100 ] || { echo "postgresql: no names for libpq" >&2; exit 4; }
+  rm -f src/common/*_shlib.o src/common/libpgcommon_shlib.a src/port/*_shlib.o src/port/libpgport_shlib.a src/interfaces/libpq/*.o src/interfaces/libpq/libpq.a
+  for a in common:libpgcommon_shlib port:libpgport_shlib interfaces/libpq:libpq; do run "server-${a#*:}" mk -C "src/${a%%:*}" "${a#*:}.a" COPT="-include $o/names.h"; cp "src/${a%%:*}/${a#*:}.a" "$o/"; done
+  rm -f src/common/*_shlib.o src/common/libpgcommon_shlib.a src/port/*_shlib.o src/port/libpgport_shlib.a src/interfaces/libpq/*.o src/interfaces/libpq/libpq.a
+}
 export WASIXCC_WASM_EXCEPTIONS=yes
 case "${1:-}" in server | clients | install) export WCC_INCLUDE="$HERE/compat/wasix_compat.h" ;; esac
 case "${1:-}" in
@@ -78,10 +90,10 @@ server)
   run port mk -C src/port
   run common mk -C src/common
   run snowball-sql mk -C src/backend/snowball snowball_create.sql
-  run libpq mk -C src/interfaces/libpq libpq.a
+  server_libpq
   bash "$HERE/modules.sh" "$TOP" "$J" < <(modules)
   run modules wcc -O2 -pthread -I"$HERE/compat" -I"$TOP/mods" -Isrc/include -c "$HERE/modules.c" -o "$TOP/mods/modules.o"
-  run backend mk -C src/backend postgres LDFLAGS_EX_BE="$TOP/mods/modules.o $(tr '\n' ' ' < "$TOP/mods/objects") $SRC/src/interfaces/libpq/libpq.a -Wl,-z,stack-size=8388608"
+  run backend mk -C src/backend postgres LDFLAGS_EX_BE="$TOP/mods/modules.o $(tr '\n' ' ' < "$TOP/mods/objects") $TOP/mods/libpq/libpq.a $TOP/mods/libpq/libpgcommon_shlib.a $TOP/mods/libpq/libpgport_shlib.a -Wl,-z,stack-size=8388608"
   wasm src/backend/postgres || { echo "postgresql: postgres is no wasm file" >&2; exit 4; }
   ;;
 clients)
@@ -99,7 +111,7 @@ install)
   S="$D$PRE/share"
   mkdir -p "$S/extension" "$S/tsearch_data" "$D$PRE/lib"
   cp src/pl/plpgsql/src/plpgsql.control src/pl/plpgsql/src/plpgsql--1.0.sql "$S/extension/"
-  for d in $CONTRIB $SQL_ONLY spi dblink postgres_fdw; do cp $(ls contrib/"$d"/*.control contrib/"$d"/*--*.sql 2> "$TOP/none.log") "$S/extension/" 2>> "$TOP/none.log" || true; done
+  for d in $CONTRIB $SQL_ONLY spi intarray dblink postgres_fdw; do cp $(ls contrib/"$d"/*.control contrib/"$d"/*--*.sql 2> "$TOP/none.log") "$S/extension/" 2>> "$TOP/none.log" || true; done
   cp contrib/unaccent/unaccent.rules contrib/dict_xsyn/xsyn_sample.rules "$S/tsearch_data/"
   cp src/backend/snowball/snowball_create.sql "$S/"
   cp src/backend/snowball/stopwords/*.stop "$S/tsearch_data/"
