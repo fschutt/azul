@@ -128,21 +128,21 @@ fn two_scroll_offsets_differ_by_more_than_a_tenth_of_a_pixel() {
 
 #[test]
 fn the_ops_arguments_are_the_command_they_stand_for() {
-    assert_eq!(parse_op(r#"{"op": "fit"}"#), Ok(ViewportOp::Fit));
-    assert_eq!(parse_op(r#"{"op": "reset"}"#), Ok(ViewportOp::Reset));
-    assert_eq!(parse_op(r#"{"op": "page_step"}"#), Ok(ViewportOp::PageStep(1)), "a key is a page forward unless it says more");
-    assert_eq!(parse_op(r#"{"op": "page_step", "steps": -2}"#), Ok(ViewportOp::PageStep(-2)));
-    assert_eq!(parse_op(r#"{"op": "page_step", "steps": 900}"#), Ok(ViewportOp::PageStep(8)), "held to the most a command may ask for");
-    let gesture = parse_op(r#"{"op": "gesture", "id": 7, "phase": "begin", "pan_y": 0.25, "zoom": 1.5, "focus": "center"}"#);
+    assert_eq!(parse_op(r#"{"command": "fit"}"#), Ok(ViewportOp::Fit));
+    assert_eq!(parse_op(r#"{"command": "reset"}"#), Ok(ViewportOp::Reset));
+    assert_eq!(parse_op(r#"{"command": "page_step"}"#), Ok(ViewportOp::PageStep(1)), "a key is a page forward unless it says more");
+    assert_eq!(parse_op(r#"{"command": "page_step", "steps": -2}"#), Ok(ViewportOp::PageStep(-2)));
+    assert_eq!(parse_op(r#"{"command": "page_step", "steps": 900}"#), Ok(ViewportOp::PageStep(8)), "held to the most a command may ask for");
+    let gesture = parse_op(r#"{"command": "gesture", "id": 7, "phase": "begin", "pan_y": 0.25, "zoom": 1.5, "focus": "center"}"#);
     assert_eq!(gesture, Ok(ViewportOp::Gesture { id: 7, phase: Phase::Begin, pan_x: 0.0, pan_y: 0.25, zoom: 1.5, focus: Focus::Center }));
-    let plain = parse_op(r#"{"op": "gesture"}"#);
+    let plain = parse_op(r#"{"command": "gesture"}"#);
     assert_eq!(plain, Ok(ViewportOp::Gesture { id: 1, phase: Phase::Update, pan_x: 0.0, pan_y: 0.0, zoom: 1.0, focus: Focus::Pen }));
 }
 
 #[test]
 fn an_op_that_is_none_of_the_four_or_no_json_is_a_sentence_for_the_script() {
     assert!(parse_op("{").unwrap_err().contains("no JSON"));
-    assert!(parse_op(r#"{"op": "teleport"}"#).unwrap_err().contains("one of gesture, fit, page_step, reset"));
+    assert!(parse_op(r#"{"command": "teleport"}"#).unwrap_err().contains("one of gesture, fit, page_step, reset"));
     assert!(parse_op("{}").is_err());
 }
 

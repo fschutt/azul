@@ -454,7 +454,7 @@ pub const OP_NAME: &str = "azreview_companion_viewport";
 pub fn parse_op(args: &str) -> Result<ViewportOp, String> {
     let json: serde_json::Value = serde_json::from_str(args).map_err(|e| format!("the arguments are no JSON: {e}"))?;
     let number = |key: &str, default: f32| json.get(key).and_then(serde_json::Value::as_f64).map_or(default, |v| v as f32);
-    match json.get("op").and_then(serde_json::Value::as_str) {
+    match json.get("command").and_then(serde_json::Value::as_str) {
         Some("fit") => Ok(ViewportOp::Fit),
         Some("reset") => Ok(ViewportOp::Reset),
         Some("page_step") => {
@@ -474,7 +474,7 @@ pub fn parse_op(args: &str) -> Result<ViewportOp, String> {
             let id = json.get("id").and_then(serde_json::Value::as_u64).map_or(1, |id| u32::try_from(id).unwrap_or(u32::MAX));
             Ok(ViewportOp::Gesture { id, phase, pan_x: number("pan_x", 0.0), pan_y: number("pan_y", 0.0), zoom: number("zoom", 1.0), focus })
         }
-        other => Err(format!("\"op\" is one of gesture, fit, page_step, reset, not {other:?}")),
+        other => Err(format!("\"command\" is one of gesture, fit, page_step, reset, not {other:?}")),
     }
 }
 
@@ -482,9 +482,9 @@ pub fn parse_op(args: &str) -> Result<ViewportOp, String> {
 pub fn register_ops(config: &mut AppConfig) {
     let def = format!(
         "{{\"name\":\"{OP_NAME}\",\"summary\":\"play a viewport command of the phone companion (no phone, no network)\",\
-         \"description\":\"op: gesture, fit, page_step or reset; for a gesture: id, phase (begin, update, end), pan_x and pan_y (sheet widths), \
+         \"description\":\"command: gesture, fit, page_step or reset; for a gesture: id, phase (begin, update, end), pan_x and pan_y (sheet widths), \
          zoom (a factor since the begin), focus (pen or center); for page_step: steps. Answers where the window is.\",\
-         \"args\":[{{\"name\":\"op\",\"type\":\"string\"}},{{\"name\":\"id\",\"type\":\"number\"}},{{\"name\":\"phase\",\"type\":\"string\"}},\
+         \"args\":[{{\"name\":\"command\",\"type\":\"string\"}},{{\"name\":\"id\",\"type\":\"number\"}},{{\"name\":\"phase\",\"type\":\"string\"}},\
          {{\"name\":\"pan_x\",\"type\":\"number\"}},{{\"name\":\"pan_y\",\"type\":\"number\"}},{{\"name\":\"zoom\",\"type\":\"number\"}},\
          {{\"name\":\"focus\",\"type\":\"string\"}},{{\"name\":\"steps\",\"type\":\"number\"}}],\"examples\":[]}}"
     );
