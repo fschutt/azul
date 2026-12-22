@@ -12,7 +12,7 @@ use azul::{
     css::ColorU,
     option::{OptionColorU, OptionString},
     str::String as AzString,
-    vec::{RichRunVec, RichTableRowVec, StringVec, U32Vec},
+    vec::{RichBlockVec, RichRunVec, RichTableRowVec, StringVec, U32Vec},
     widgets::{RichAlign, RichBlock, RichBlockKind, RichCheck, RichFont, RichFormats, RichImage, RichRun, RichTable, RichTableRow, RichTextDoc},
 };
 
@@ -30,7 +30,10 @@ pub fn body() -> Place {
 }
 
 fn color(value: &OptionColorU) -> Value {
-    value.as_ref().map_or(Value::Null, |c| Value::Int(i64::from(u32::from_be_bytes([c.r, c.g, c.b, c.a]))))
+    match value {
+        OptionColorU::Some(c) => Value::Int(i64::from(u32::from_be_bytes([c.r, c.g, c.b, c.a]))),
+        OptionColorU::None => Value::Null,
+    }
 }
 
 fn color_back(value: Option<&Value>) -> OptionColorU {
@@ -53,8 +56,12 @@ fn attrs(run: &RichRun) -> Attrs {
             out.insert(Arc::from(name), value);
         }
     };
-    put("link", run.link.as_ref().map_or(Value::Null, |l| Value::text(l.as_str())));
-    put("font", run.font.family.as_ref().map_or(Value::Null, |l| Value::text(l.as_str())));
+    let text = |value: &OptionString| match value {
+        OptionString::Some(text) => Value::text(text.as_str()),
+        OptionString::None => Value::Null,
+    };
+    put("link", text(&run.link));
+    put("font", text(&run.font.family));
     put("size", if run.font.half_points == 0 { Value::Null } else { Value::Int(i64::from(run.font.half_points)) });
     put("color", color(&run.font.color));
     put("mark", color(&run.font.highlight));
@@ -280,7 +287,7 @@ pub fn from_node(node: &Node) -> Shown {
     if blocks.is_empty() {
         starts.push((0, String::new()));
     } else {
-        doc.put_blocks(blocks);
+        doc.blocks = RichBlockVec::from_vec(blocks);
     }
     Shown { doc, starts }
 }
