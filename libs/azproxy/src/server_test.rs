@@ -168,6 +168,43 @@ fn one_connection_more_than_the_cap_is_a_503_and_the_next_one_is_served_when_a_s
     running.finish();
 }
 
+/// A connection from a balancer has a thread from the start, and so has every one of a listener that only redirects. As many as may work at the
+/// same moment have one, and not as many as may be open.
+#[test]
+fn a_connection_that_needs_a_thread_is_refused_when_as_many_have_one_as_may() {
+    let dir = TempDir::new("azproxy-server");
+    let shared = Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site()))));
+    let limits = Limits { requests: 2, connections: 100, read_seconds: 60, ..Limits::default() };
+    let running = Running::start_behind(one_site(shared), limits, "127.0.0.1");
+    let silent: Vec<TcpStream> = (0..2).map(|_| TcpStream::connect(running.addr).unwrap()).collect();
+    let mut refused = String::new();
+    for _ in 0..100 {
+        if running.watch.open() == 2 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    for _ in 0..50 {
+        refused = talk(running.addr, b"");
+        if refused.contains("too many requests") {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(refused.starts_with("HTTP/1.1 503 ") && refused.contains("too many requests"), "{refused}");
+    drop(silent);
+    let mut served = String::new();
+    for _ in 0..50 {
+        served = talk(running.addr, b"\r\n\r\n\0\r\nQUIT\n\x21\x11\0\x0c\xcb\0\x71\x07\x7f\0\0\x01\x9c\x40\0\x50GET / HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n");
+        if served.starts_with("HTTP/1.1 200 ") {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(served.starts_with("HTTP/1.1 200 "), "their places are free again: {served}");
+    running.finish();
+}
+
 #[test]
 fn a_refused_client_that_sent_a_body_still_reads_the_whole_503() {
     let limits = Limits { connections: 1, ..Limits::default() };
@@ -179,7 +216,7 @@ fn a_refused_client_that_sent_a_body_still_reads_the_whole_503() {
     let mut raw = b"POST / HTTP/1.1\r\nConnection: close\r\nContent-Length: 40000\r\n\r\n".to_vec();
     raw.extend(vec![b'x'; 40_000]);
     let refused = talk(running.addr, &raw);
-    assert!(refused.starts_with("HTTP/1.1 503 ") && refused.contains("too many connections: the server answers at most 1 at the same moment (its setting connections)"), "{refused}");
+    assert!(refused.starts_with("HTTP/1.1 503 ") && refused.contains("too many connections: the server holds at most 1 at the same moment (its setting connections)"), "{refused}");
     drop(holder);
     running.finish();
 }
@@ -1157,7 +1194,7 @@ fn a_request_that_announces_a_body_closes_the_connection_so_the_body_is_never_a_
 #[test]
 fn a_kept_connection_that_sends_nothing_more_is_closed_after_the_keep_alive_time() {
     let dir = TempDir::new("azproxy-server");
-    let limits = Limits { read_seconds: 1, ..Limits::default() };
+    let limits = Limits { keep_alive_seconds: 1, ..Limits::default() };
     let running = Running::start(Arc::new(Shared::new(Some(decoded(&dir, "v1", 1, &small_site())))), limits);
     let mut stream = TcpStream::connect(running.addr).unwrap();
     stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();

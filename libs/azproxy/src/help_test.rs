@@ -102,7 +102,7 @@ fn the_limits_text_prints_the_numbers_the_program_uses() {
     let limits = Limits::default();
     assert!(text.contains("header-bytes") && text.contains(&limits.header_bytes.to_string()));
     assert!(text.contains("container-bytes") && text.contains("poll-seconds"));
-    assert!(text.contains("LimitNOFILE") && text.contains("65536") && text.contains(&format!("default of {} requests", limits.connections)), "{text}");
+    assert!(text.contains("LimitNOFILE") && text.contains("65536") && text.contains(&format!("default of {} connections", limits.connections)), "{text}");
     assert!(text.contains(&format!("(per-address is {}, the most it can be)", limits.per_address)), "{text}");
 }
 

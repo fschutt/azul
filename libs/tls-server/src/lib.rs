@@ -57,8 +57,10 @@ use rustls::{
 pub mod der;
 #[cfg(any(test, feature = "testing"))]
 pub mod pki;
+mod now;
 mod wire;
 
+pub use now::{Came, Shake, Step};
 pub use wire::Wire;
 
 use der::Facts;

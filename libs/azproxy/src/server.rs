@@ -1,6 +1,7 @@
-//! The listener: one thread for each connection, at most [`Limits::connections`] at the same moment, one
-//! request on each, then the connection is closed. A client that is slow to send its head, or that sends a
-//! head that is too long, is dropped; one more connection than the cap is answered with a 503 and dropped.
+//! The listener. At most [`Limits::connections`] connections are open at the same moment; one more is answered with a 503 and dropped.
+//! On Linux the ones that wait are held by a few threads, which answer from memory what is there ([`crate::hot`]), and a request that needs
+//! more has a thread of its own for as long as it takes. Elsewhere, and behind a balancer until the address of the visitor is known, a
+//! connection has its thread from the start. A client that is slow to send its head, or that sends a head that is too long, is dropped.
 //! The live version is [`Shared`]: a request takes the version that is live when it starts and keeps it to
 //! its end, so a switch to a newer version never cuts an answer in two.
 //!
@@ -448,6 +449,64 @@ pub struct Server {
 
 /// The connections that another server of the network may hold besides the ones that count as visitors.
 const MOST_SERVER_LINKS: usize = 256;
+/// What the threads of one listener share.
+pub(crate) struct Lane {
+    mode: Mode,
+    sites: Arc<Sites>,
+    limits: Limits,
+    clock: Clock,
+    /// The connections that are open.
+    active: Arc<AtomicUsize>,
+    /// The requests that have a thread now.
+    busy: Arc<AtomicUsize>,
+    /// The threads for the requests that need one ([`crate::pool`]).
+    pool: Arc<crate::pool::Pool>,
+    /// The self-check of the page for a host that no site here serves ([`crate::unknown`]).
+    host_check: Arc<crate::unknown::HostCheck>,
+    #[cfg(target_os = "linux")]
+    hot: std::sync::OnceLock<Arc<crate::hot::Hot>>,
+}
+
+/// Where a connection comes from, and the places it holds until it is dropped.
+pub(crate) struct Origin {
+    address: Option<IpAddr>,
+    local: Option<SocketAddr>,
+    /// `None` for a link of another server of the network, which is no visitor.
+    _slot: Option<Slot>,
+    /// The place of its address, or of the visitor that a balancer names.
+    _own: Option<AddressSlot>,
+}
+
+/// A connection that is ready for requests.
+pub(crate) struct Line {
+    pub wire: Wire,
+    /// What the client sent after the last request that was answered.
+    pub rest: Vec<u8>,
+    /// The requests that were answered.
+    pub served: usize,
+    /// The name of the handshake (SNI).
+    pub server_name: Option<String>,
+    /// The write timeout the socket has, set again only when it changes.
+    set: Option<Duration>,
+    origin: Origin,
+}
+
+impl Origin {
+    pub fn line(self, wire: Wire) -> Line {
+        let server_name = match &wire {
+            Wire::Tls(stream) => stream.server_name().map(str::to_string),
+            Wire::Plain(_) => None,
+        };
+        Line { wire, rest: Vec::new(), served: 0, server_name, set: None, origin: self }
+    }
+}
+
+impl Line {
+    pub fn socket(&self) -> &TcpStream {
+        self.wire.socket()
+    }
+}
+
 /// How many refused connections are read to their end at once.
 const MOST_DRAINING: usize = 16;
 /// How much of what a refused client sent is read and thrown away.
@@ -618,9 +677,9 @@ enum HeadError {
 
 pub(crate) use crate::tls::Wire;
 
-/// The seconds a kept connection waits for the start of its next request.
+/// The seconds a connection that has a thread of its own waits for the start of its next request.
 pub const KEEP_ALIVE_SECONDS: u64 = 5;
-/// The requests one connection carries at most; the response to the last one closes it.
+/// The requests one connection carries at most when it has a thread of its own; the response to the last one closes it.
 pub const MOST_REQUESTS_PER_CONNECTION: usize = 1000;
 
 /// Reads the head of a request within `seconds`. `rest` holds what the client sent after the head before (the next request of a
@@ -817,53 +876,165 @@ fn behind_balancer(stream: &TcpStream, counts: &Arc<AddressCounts>, limits: &Lim
     }
 }
 
-/// Answers one connection. `behind` is the count of the addresses of this listener when the connection comes from a balancer
-/// (`proxy-from`): it starts with a PROXY header, which is read here, and the address in it is counted here.
-fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock: &Clock, behind: Option<&Arc<AddressCounts>>, check: &crate::unknown::HostCheck) {
-    let _ = stream.set_nodelay(true);
-    let mut address = stream.peer_addr().ok().map(|peer| peer.ip());
-    let local = stream.local_addr().ok();
-    let now = clock();
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(limits.write_seconds)));
-    let mut early = None;
-    let mut _visitor_slot = None;
-    if let Some(counts) = behind {
-        match behind_balancer(&stream, counts, limits, &mut address, now) {
-            Ok(slot) => _visitor_slot = slot,
-            Err(_) if mode.is_tls() => return,
-            Err(response) => early = Some(response),
+impl Lane {
+    pub(crate) fn is_tls(&self) -> bool {
+        self.mode.is_tls()
+    }
+
+    pub(crate) fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    pub(crate) fn vouched(&self, server_name: Option<&str>) -> bool {
+        crate::certs::vouched_over(&self.mode, server_name)
+    }
+
+    pub(crate) fn sites(&self) -> &Sites {
+        &self.sites
+    }
+
+    pub(crate) fn now(&self) -> u64 {
+        (self.clock)()
+    }
+
+    pub(crate) fn tls(&self) -> Option<(&TlsConfig, &Certificates)> {
+        match &self.mode {
+            Mode::Tls { config, certificates } => Some((config, certificates)),
+            _ => None,
         }
     }
-    let mut server_name = None;
-    let mut wire = match mode {
-        Mode::Tls { config, certificates } => match TlsStream::accept(config, certificates, stream, Instant::now() + Duration::from_secs(limits.read_seconds)) {
-            Ok(tls) => {
-                // The handshake used the time that was left of its own; a response gets the full write time.
-                let _ = tls.socket().set_write_timeout(Some(Duration::from_secs(limits.write_seconds)));
-                server_name = tls.server_name().map(str::to_string);
-                Wire::Tls(Box::new(tls))
+
+    /// How long a connection may wait for its next request, or for its first one.
+    pub(crate) fn wait(&self, served: usize) -> Duration {
+        Duration::from_secs(if served == 0 { self.limits.read_seconds } else { self.limits.keep_alive_seconds })
+    }
+
+    /// How long a connection that only waits is left alone: less when most places are taken, so that new visitors find one.
+    pub(crate) fn patience(&self) -> Duration {
+        let (open, most) = (self.active.load(Ordering::Relaxed), self.limits.connections);
+        let seconds = if open >= most - most / 10 {
+            1
+        } else if open >= most - most / 4 {
+            KEEP_ALIVE_SECONDS
+        } else {
+            return Duration::MAX;
+        };
+        Duration::from_secs(seconds)
+    }
+
+    /// A place for one more thread, or `None` when as many have one as may. It is counted at once, so that many who come in the same moment do
+    /// not all find the last one free.
+    fn place(&self) -> Option<Slot> {
+        let before = self.busy.fetch_add(1, Ordering::SeqCst);
+        let place = Slot(Arc::clone(&self.busy));
+        (before < self.limits.requests).then_some(place)
+    }
+
+    /// Takes a new connection. `None` when it needs a thread and there is none: it is given back. `behind` is the count of the addresses of this listener when it comes from a balancer (`proxy-from`): it
+    /// starts with a PROXY header, whose address is counted there.
+    fn begin(self: &Arc<Lane>, stream: TcpStream, origin: Origin, behind: Option<Arc<AddressCounts>>) -> Result<(), TcpStream> {
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(self.limits.write_seconds)));
+        #[cfg(target_os = "linux")]
+        if let (Some(hot), None) = (self.hot.get(), &behind) {
+            if !self.is_tls() {
+                hot.park(origin.line(Wire::Plain(stream)));
+            } else if stream.set_nonblocking(true).is_ok() {
+                hot.shake(crate::hot::Fresh { shake: crate::tls::Shake::new(stream), until: Instant::now() + Duration::from_secs(self.limits.read_seconds), rest: origin });
             }
-            Err(_) => return,
-        },
-        _ => Wire::Plain(stream),
-    };
-    let mut rest = Vec::new();
-    // The write timeout the socket has now, kept from one response to the next so that it is set again only when it changes.
-    let mut set = None;
-    let mut served = 0usize;
-    // What this connection saw of the pages in memory, and the buffer of their heads.
-    let (mut seat, mut memory) = (crate::kept::serve::Seat::default(), Vec::new());
-    loop {
-        let now = if served == 0 { now } else { clock() };
+            return Ok(());
+        }
+        let Some(place) = self.place() else { return Err(stream) };
+        let lane = Arc::clone(self);
+        let _ = self.pool.run(Box::new(move || lane.open(stream, origin, behind, Some(place))));
+        Ok(())
+    }
+
+    /// Takes a connection of another server of the network. It has a thread for as long as it lasts, and takes no place of a visitor.
+    fn link(self: &Arc<Lane>, stream: TcpStream, origin: Origin) {
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(self.limits.write_seconds)));
+        let lane = Arc::clone(self);
+        let _ = self.pool.run(Box::new(move || lane.open(stream, origin, None, None)));
+    }
+
+    /// The start of a connection that has a thread: the header of the balancer, then the handshake.
+    fn open(self: &Arc<Lane>, stream: TcpStream, mut origin: Origin, behind: Option<Arc<AddressCounts>>, place: Option<Slot>) {
+        let mut early = None;
+        if let Some(counts) = behind {
+            match behind_balancer(&stream, &counts, &self.limits, &mut origin.address, self.now()) {
+                Ok(slot) => origin._own = slot,
+                Err(_) if self.is_tls() => return,
+                Err(response) => early = Some(response),
+            }
+        }
+        let wire = match &self.mode {
+            Mode::Tls { config, certificates } => match TlsStream::accept(config, certificates, stream, Instant::now() + Duration::from_secs(self.limits.read_seconds)) {
+                Ok(tls) => {
+                    // The handshake used the time that was left of its own; a response gets the full write time.
+                    let _ = tls.socket().set_write_timeout(Some(Duration::from_secs(self.limits.write_seconds)));
+                    Wire::Tls(Box::new(tls))
+                }
+                Err(_) => return,
+            },
+            _ => Wire::Plain(stream),
+        };
+        self.talk(origin.line(wire), early, place);
+    }
+
+    /// Gives a request that the memory did not answer to a thread of its own, or a 503 when too many have one.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn hand_over(self: &Arc<Lane>, mut line: Line) {
+        let Some(place) = self.place() else {
+            let mut response = http::plain(503, &self.limits.requests_sentence(), self.now());
+            response.headers.push(("Retry-After", "1".to_string()));
+            // The socket does not wait: the answer goes out as far as there is room for it, which there is for the first one.
+            let _ = http::write_response(&mut line.wire, &response, None);
+            line.wire.finish();
+            return;
+        };
+        if line.socket().set_nonblocking(false).is_err() {
+            return;
+        }
+        let lane = Arc::clone(self);
+        let _ = self.pool.run(Box::new(move || lane.talk(line, None, Some(place))));
+    }
+
+    /// Gives a connection back that waits for its next request; `Some` when there is nobody who holds it.
+    fn park(&self, line: Line) -> Option<Line> {
+        #[cfg(target_os = "linux")]
+        if let Some(hot) = self.hot.get() {
+            hot.park(line);
+            return None;
+        }
+        Some(line)
+    }
+
+    /// Answers the requests of a connection on this thread: all of them, or this one when the connection can wait elsewhere for the next.
+    /// `early` is an answer that is due before any request; the place of the thread is free again when it ends.
+    fn talk(&self, line: Line, early: Option<http::Response>, _place: Option<Slot>) {
+        let mut line = Some(line);
+        let mut early = early;
+        while let Some(now) = line.take() {
+            line = self.one(now, early.take()).and_then(|line| self.park(line));
+        }
+    }
+
+    /// Answers one request. Gives the connection back when it stays open.
+    fn one(&self, line: Line, early: Option<http::Response>) -> Option<Line> {
+        let Line { mut wire, mut rest, mut served, server_name, mut set, origin } = line;
+        let Lane { mode, sites, limits, clock, host_check: check, .. } = self;
+        let (address, local) = (origin.address, origin.local);
+        let now = clock();
         // The first request has `read-seconds`; the next one has to start within the keep-alive time, or the connection closes.
         let wait = if served == 0 { limits.read_seconds } else { limits.read_seconds.min(KEEP_ALIVE_SECONDS) };
-        let head = match early.take() {
+        let head = match early {
             Some(response) => Err(HeadError::Early(response)),
             None => read_head(&mut wire, limits, &mut rest, wait),
         };
         // What is in memory answers first; everything else goes the long way.
         if let (Ok(head), false) = (&head, matches!(mode, Mode::Redirect { .. })) {
-            memory.clear();
+            let (mut seat, mut memory) = (crate::kept::serve::Seat::default(), Vec::new());
             let asked = Instant::now();
             if let Some(given) = seat.give(sites, head, server_name.as_deref(), mode.is_tls(), crate::certs::vouched_over(mode, server_name.as_deref()), now, served + 1 < MOST_REQUESTS_PER_CONNECTION, &mut memory) {
                 let len = given.body.map_or(0, |body| body.len());
@@ -879,16 +1050,14 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
                     Some(body) => paced.write_all(&memory).and_then(|()| paced.write_all(body)),
                     None => paced.write_all(&memory),
                 };
-                let written = written.and_then(|()| paced.flush());
+                written.and_then(|()| paced.flush()).ok()?;
                 set = paced.set;
-                if written.is_err() {
-                    return;
-                }
                 if !given.keep {
-                    break;
+                    end(wire);
+                    return None;
                 }
                 served += 1;
-                continue;
+                return Some(Line { wire, rest, served, server_name, set, origin });
             }
         }
         // The sign-in answers its own paths on every site, before the app and the files.
@@ -901,11 +1070,10 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
         if let (Ok(head), None) = (&head, &taken) {
             if let Some(claim) = crate::relay::route::claims(head, mode, sites, server_name.as_deref(), now) {
                 if crate::relay::route::serve(&claim, &mut rest, &mut wire, address, mode.is_tls(), limits.read_seconds, served + 1 < MOST_REQUESTS_PER_CONNECTION) {
-                    served += 1;
-                    continue;
+                    return Some(Line { wire, rest, served: served + 1, server_name, set, origin });
                 }
                 wire.finish();
-                return;
+                return None;
             }
         }
         // A request for the app of a site goes to the runner, whatever its method; the files of the version are answered below.
@@ -915,20 +1083,20 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
                 if crate::app::serve(&claim, head, std::mem::take(&mut rest), &mut wire, address, mode.is_tls(), limits.read_seconds, now) {
                     wire.finish();
                 }
-                return;
+                return None;
             }
         }
         // Another server of a network asks for a link: from here on the connection is one.
         if let (Ok(head), Mode::Redirect { .. }, Some(hub)) = (&head, mode, sites.hub()) {
             if let Some(network) = http::parse(head).ok().and_then(|request| crate::peers::answer::wanted(&request, head)) {
                 crate::peers::answer::serve(hub, &network, wire, address, rest, limits);
-                return;
+                return None;
             }
         }
         let mut keep = false;
         let (mut response, site) = match head {
             // The client closed, or said nothing in time (after a response that kept the connection open, the normal end).
-            Err(HeadError::Gone) => return,
+            Err(HeadError::Gone) => return None,
             Err(HeadError::TooLarge) => (http::plain(431, "the request head is too long", now), None),
             Err(HeadError::ProxyHeader) => (http::plain(400, "this connection starts with a PROXY protocol header, and its address is not in proxy-from: list the address of the balancer in proxy-from, or turn the header off at the balancer", now), None),
             Err(HeadError::Early(response)) => (response, None),
@@ -958,19 +1126,19 @@ fn answer(stream: TcpStream, mode: &Mode, sites: &Sites, limits: &Limits, clock:
         http::set_connection(&mut response, keep);
         let seconds = response_seconds(limits.write_seconds, if response.send_body { response.body.len() } else { 0 });
         let mut paced = Paced { wire: &mut wire, deadline: Instant::now() + Duration::from_secs(seconds), each: Duration::from_secs(limits.write_seconds), set };
-        let written = http::write_response(&mut paced, &response, site.as_deref()).and_then(|()| paced.flush());
+        http::write_response(&mut paced, &response, site.as_deref()).and_then(|()| paced.flush()).ok()?;
         set = paced.set;
-        if written.is_err() {
-            return;
+        if keep {
+            return Some(Line { wire, rest, served: served + 1, server_name, set, origin });
         }
-        if !keep {
-            break;
-        }
-        served += 1;
+        end(wire);
+        None
     }
+}
+/// Ends a connection after its last answer. Whatever else the client sent is read and dropped for a moment, so that closing does not reset
+/// the connection under an answer that is still on its way.
+fn end(mut wire: Wire) {
     wire.finish();
-    // Whatever else the client sent is read and dropped for a moment, so that closing does not reset the
-    // connection under an answer that is still on its way.
     let deadline = Instant::now() + Duration::from_secs(1);
     let mut left = 64 * 1024usize;
     let mut sink = [0u8; 4096];
@@ -1102,18 +1270,41 @@ impl Server {
     /// Answers connections until [`Stop::stop`], with one accepting thread for each CPU up to [`MOST_ACCEPTORS`].
     pub fn run(self) {
         let acceptors = thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).clamp(1, MOST_ACCEPTORS);
+        let lane = Arc::new(Lane {
+            mode: self.mode.clone(),
+            sites: Arc::clone(&self.sites),
+            limits: self.limits.clone(),
+            clock: Arc::clone(&self.clock),
+            active: Arc::clone(&self.active),
+            busy: Arc::default(),
+            pool: Arc::clone(&self.pool),
+            host_check: Arc::clone(&self.host_check),
+            #[cfg(target_os = "linux")]
+            hot: std::sync::OnceLock::new(),
+        });
+        // The listener that only redirects has nothing in memory.
+        #[cfg(target_os = "linux")]
+        if !matches!(self.mode, Mode::Redirect { .. }) {
+            if let Some(hot) = crate::hot::Hot::start(&lane) {
+                let _ = lane.hot.set(hot);
+            }
+        }
         thread::scope(|scope| {
             for _ in 1..acceptors {
                 let Ok(listener) = self.listener.try_clone() else { break };
-                let server = &self;
-                let _ = thread::Builder::new().name("azproxy-accept".to_string()).spawn_scoped(scope, move || server.accept_from(&listener));
+                let (server, lane) = (&self, &lane);
+                let _ = thread::Builder::new().name("azproxy-accept".to_string()).spawn_scoped(scope, move || server.accept_from(&listener, lane));
             }
-            self.accept_from(&self.listener);
+            self.accept_from(&self.listener, &lane);
         });
+        #[cfg(target_os = "linux")]
+        if let Some(hot) = lane.hot.get() {
+            hot.stop();
+        }
     }
 
     /// One accepting thread. The one that sees the flag of [`Stop`] wakes the next before it ends.
-    fn accept_from(&self, listener: &TcpListener) {
+    fn accept_from(&self, listener: &TcpListener, lane: &Arc<Lane>) {
         for stream in listener.incoming() {
             if self.stop.load(Ordering::SeqCst) {
                 wake(self.addr());
@@ -1128,11 +1319,8 @@ impl Server {
             // port does not keep them out. What is over that cap counts as a visitor.
             let of_server = matches!(self.mode, Mode::Redirect { .. }) && peer.is_some_and(|ip| self.sites.hub().is_some_and(|hub| hub.is_server_at(ip)));
             if let Some(held) = peer.filter(|_| of_server).and_then(|ip| AddressCounts::enter(&self.server_links, ip, MOST_SERVER_LINKS)) {
-                let (mode, sites, limits, clock, check) = (self.mode.clone(), Arc::clone(&self.sites), self.limits.clone(), Arc::clone(&self.clock), Arc::clone(&self.host_check));
-                let _ = self.pool.run(Box::new(move || {
-                    let _held = held;
-                    answer(stream, &mode, &sites, &limits, &clock, None, &check);
-                }));
+                let origin = Origin { address: peer, local: stream.local_addr().ok(), _slot: None, _own: Some(held) };
+                lane.link(stream, origin);
                 continue;
             }
             let count = self.active.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1161,12 +1349,12 @@ impl Server {
                 },
                 _ => None,
             };
-            let (mode, sites, limits, clock, check) = (self.mode.clone(), Arc::clone(&self.sites), self.limits.clone(), Arc::clone(&self.clock), Arc::clone(&self.host_check));
-            let _ = self.pool.run(Box::new(move || {
-                let _slot = slot;
-                let _own = own;
-                answer(stream, &mode, &sites, &limits, &clock, behind.as_ref(), &check);
-            }));
+            let origin = Origin { address: peer, local: stream.local_addr().ok(), _slot: Some(slot), _own: own };
+            if let Err(stream) = lane.begin(stream, origin, behind) {
+                if !self.mode.is_tls() {
+                    self.refuse(stream, &self.limits.requests_sentence());
+                }
+            }
         }
     }
 }

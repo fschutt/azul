@@ -11,12 +11,16 @@ use azlin_sdt::Limits as SdtLimits;
 pub struct Limits {
     /// The bytes of a request head (the request line and the headers).
     pub header_bytes: usize,
-    /// The requests answered at the same moment. One more is answered with 503 and closed.
+    /// The connections that are open at the same moment. One more is answered with 503 and closed.
     pub connections: usize,
+    /// The requests at the same moment that need a thread of their own: for the app, a file from the disk, a body. One more is answered with 503.
+    pub requests: usize,
     /// The requests answered at the same moment for one address (an IPv4 address, or an IPv6 /64). One more is answered with 503 and closed.
     pub per_address: usize,
     /// The seconds a client has to send its request head.
     pub read_seconds: u64,
+    /// The seconds a connection stays open for the next request.
+    pub keep_alive_seconds: u64,
     /// The seconds a client has to take the next piece of a response.
     pub write_seconds: u64,
     /// The seconds between two looks at the place.
@@ -60,16 +64,21 @@ pub const DEFAULT_SURGE_HEADROOM_MB: u64 = 256;
 /// The memory threshold in MiB above which [`DEFAULT_SURGE_HEADROOM_MB`] is reserved automatically.
 pub const SURGE_HEADROOM_MIN_MEMORY_MB: u64 = 512;
 
-/// The requests answered at the same moment by default. The value is a number to start from: a thread and a file for each, so a
-/// small server holds some thousands (the unit has [`UNIT_OPEN_FILES`] files), and an operator who sees 503s raises it.
-pub const DEFAULT_CONNECTIONS: usize = 1024;
-/// The requests for one address by default: the most `per-address` can be, so no address is held below the cap of all requests. An
+/// The connections that are open at the same moment by default. One that waits costs a file and its buffers, and no thread.
+pub const DEFAULT_CONNECTIONS: usize = 10_000;
+/// The most that the settings allow: they fit into the files of the unit ([`UNIT_OPEN_FILES`]) with two more for each request that waits for an
+/// app or a disk.
+pub const MOST_CONNECTIONS: usize = 50_000;
+/// The requests at the same moment that need a thread, by default. The value is a number to start from: a thread and a file for each, so a
+/// small server holds some thousands, and an operator who sees 503s raises it.
+pub const DEFAULT_REQUESTS: usize = 1024;
+/// The connections of one address by default: the most `per-address` can be, so no address is held below the cap of all connections. An
 /// office or a mobile carrier shares one address among thousands of visitors, so a cap per address stays an operator's choice.
-pub const DEFAULT_PER_ADDRESS: usize = 4096;
+pub const DEFAULT_PER_ADDRESS: usize = MOST_CONNECTIONS;
 
 impl Default for Limits {
     fn default() -> Limits {
-        Limits { header_bytes: 8 * 1024, connections: DEFAULT_CONNECTIONS, per_address: DEFAULT_PER_ADDRESS, read_seconds: 10, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 0, sites: 16, memory_mb: 2048, surge_headroom_mb: DEFAULT_SURGE_HEADROOM_MB, link_private: false, record_days: 30, sdt: SdtLimits::default() }
+        Limits { header_bytes: 8 * 1024, connections: DEFAULT_CONNECTIONS, requests: DEFAULT_REQUESTS, per_address: DEFAULT_PER_ADDRESS, read_seconds: 10, keep_alive_seconds: 60, write_seconds: 30, poll_seconds: 60, backoff_seconds: 900, refuse_older: true, versions_kept: 3, chain_bytes: 64 * 1024, chain_certs: 8, key_bytes: 8 * 1024, renew_days: 0, sites: 16, memory_mb: 2048, surge_headroom_mb: DEFAULT_SURGE_HEADROOM_MB, link_private: false, record_days: 30, sdt: SdtLimits::default() }
     }
 }
 
@@ -82,11 +91,13 @@ pub struct Setting {
 }
 
 /// The settings of azproxy itself, in the order the help prints them.
-pub static SETTINGS: [Setting; 18] = [
+pub static SETTINGS: [Setting; 20] = [
     Setting { name: "header-bytes", what: "the size of a request head", least: 1024, most: 65_536 },
-    Setting { name: "connections", what: "requests answered at the same moment; one more gets a 503 that names this setting", least: 1, most: 4096 },
-    Setting { name: "per-address", what: "requests answered at the same moment for one address (an IPv6 address counts by its /64); the default, the highest value, lets one address use every connection, because offices and mobile carriers share one address", least: 1, most: 4096 },
+    Setting { name: "connections", what: "visitors who are connected at the same moment, most of them waiting between two pages; one more gets a 503 that names this setting", least: 1, most: MOST_CONNECTIONS as u64 },
+    Setting { name: "busy-requests", what: "requests at the same moment that an app, a disk or a body keeps waiting; one more gets a 503 that names this setting", least: 1, most: 4096 },
+    Setting { name: "per-address", what: "the same for one address (an IPv6 address counts by its /64); the default, the highest value, lets one address use every place, because offices and mobile carriers share one address", least: 1, most: MOST_CONNECTIONS as u64 },
     Setting { name: "read-seconds", what: "time a client has to send its request", least: 1, most: 300 },
+    Setting { name: "keep-alive-seconds", what: "time a visitor stays connected after an answer; less while most places are taken", least: 1, most: 3600 },
     Setting { name: "write-seconds", what: "time a client has to take the next piece of a response", least: 1, most: 3600 },
     Setting { name: "poll-seconds", what: "time between two looks at the place", least: 5, most: 86_400 },
     Setting { name: "backoff-seconds", what: "longest wait between two looks while the place is out of reach", least: 5, most: 86_400 },
@@ -170,8 +181,10 @@ impl Limits {
         match name {
             "header-bytes" => self.header_bytes = wide,
             "connections" => self.connections = wide,
+            "busy-requests" => self.requests = wide,
             "per-address" => self.per_address = wide,
             "read-seconds" => self.read_seconds = number,
+            "keep-alive-seconds" => self.keep_alive_seconds = number,
             "write-seconds" => self.write_seconds = number,
             "poll-seconds" => self.poll_seconds = number,
             "backoff-seconds" => self.backoff_seconds = number,
@@ -227,16 +240,22 @@ impl Limits {
         self.per_address >= self.connections
     }
 
-    /// The sentence of the 503 for one request more than `connections`.
+    /// The sentence of the 503 for one connection more than `connections`.
     #[must_use]
     pub fn connections_sentence(&self) -> String {
-        format!("too many connections: the server answers at most {} at the same moment (its setting connections); try again", self.connections)
+        format!("too many connections: the server holds at most {} at the same moment (its setting connections); try again", self.connections)
     }
 
-    /// The sentence of the 503 for one request more than `per_address` from one address.
+    /// The sentence of the 503 for one request more than `requests`.
+    #[must_use]
+    pub fn requests_sentence(&self) -> String {
+        format!("too many requests: the server works on at most {} at the same moment (its setting busy-requests); try again", self.requests)
+    }
+
+    /// The sentence of the 503 for one connection more than `per_address` from one address.
     #[must_use]
     pub fn per_address_sentence(&self) -> String {
-        format!("too many connections from your address: the server answers at most {} for one address (its setting per-address); finish the ones that are open, then try again", self.per_address)
+        format!("too many connections from your address: the server holds at most {} for one address (its setting per-address); finish the ones that are open, then try again", self.per_address)
     }
 
     /// Lowers `connections` to what `open_files` (the soft limit of open files) can carry, and says so: each connection holds a file,
@@ -322,12 +341,14 @@ impl Limits {
 
     /// The value of every setting, in the order of [`SETTINGS`].
     #[must_use]
-    pub fn values(&self) -> [u64; 18] {
+    pub fn values(&self) -> [u64; 20] {
         [
             self.header_bytes as u64,
             self.connections as u64,
+            self.requests as u64,
             self.per_address as u64,
             self.read_seconds,
+            self.keep_alive_seconds,
             self.write_seconds,
             self.poll_seconds,
             self.backoff_seconds,

@@ -284,6 +284,31 @@ struct Book {
     saved_requests: u64,
 }
 
+/// Answers from memory that one thread counted for itself: at a hundred thousand a second, counters that all cores write would cost more
+/// than the answers.
+#[derive(Clone, Debug, Default)]
+pub struct Many {
+    /// The ones that were pages of the app; the others were files.
+    pages: u64,
+    requests: u64,
+    bands: [u64; 32],
+}
+
+impl Many {
+    /// Counts one good answer.
+    pub fn count(&mut self, page: bool, took: Duration) {
+        let took = micros(took);
+        self.requests += 1;
+        self.pages += u64::from(page);
+        self.bands[BANDS.iter().position(|end| took <= *end).unwrap_or(31)] += 1;
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.requests == 0
+    }
+}
+
 /// The counters of one site.
 #[derive(Debug, Default)]
 pub struct SiteTraffic {
@@ -321,6 +346,19 @@ impl SiteTraffic {
         }
         if version > 0 {
             self.version(version).count(status, way, fault, address);
+        }
+    }
+
+    /// Adds what a thread counted for itself. No share is on while answers are counted so: visitors need not be told apart.
+    pub fn add(&self, version: u64, many: &Many) {
+        self.counters.requests.fetch_add(many.requests, Relaxed);
+        self.counters.cache_hits.fetch_add(many.pages, Relaxed);
+        self.counters.cache_asks.fetch_add(many.pages, Relaxed);
+        for (band, count) in self.counters.bands.iter().zip(many.bands).filter(|(_, count)| *count > 0) {
+            band.fetch_add(count, Relaxed);
+        }
+        if version > 0 {
+            self.version(version).requests.fetch_add(many.requests, Relaxed);
         }
     }
 

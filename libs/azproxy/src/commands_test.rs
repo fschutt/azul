@@ -152,7 +152,7 @@ fn the_connections_that_are_open_are_shown_while_the_proxy_counts_them() {
     assert!(!show(&proxy, &config, 1000, None).contains("connections"), "no count yet");
     crate::status::Connections { checked: 990, open: 5, addresses: vec![("203.0.113.7".to_string(), 3), ("2001:db8::/64".to_string(), 2)] }.save(&proxy).unwrap();
     let text = show(&proxy, &config, 1000, None);
-    assert!(text.contains("connections   5 open now (at most 1024 for each listener, setting connections); the address with the most is 203.0.113.7 with 3 (no cap for one address: setting per-address)"), "{text}");
+    assert!(text.contains("connections   5 open now (at most 10000 for each listener, setting connections); the address with the most is 203.0.113.7 with 3 (no cap for one address: setting per-address)"), "{text}");
     let capped = Config { root: dir.path().to_path_buf(), ..Config::default() };
     let mut limits = Limits::default();
     limits.set("per-address", "8").unwrap();

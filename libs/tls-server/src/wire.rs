@@ -38,6 +38,14 @@ impl Wire {
         }
     }
 
+    #[must_use]
+    pub fn socket(&self) -> &TcpStream {
+        match self {
+            Wire::Plain(stream) => stream,
+            Wire::Tls(stream) => stream.socket(),
+        }
+    }
+
     /// The time one write may take.
     ///
     /// # Errors

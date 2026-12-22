@@ -15,7 +15,7 @@ use super::{
     table::View,
     End, Id, Kept,
 };
-use crate::{server::Shared, site::Site, sites::Sites};
+use crate::{server::Shared, site::Site, sites::Sites, traffic::Many};
 
 /// The most sites whose view a seat keeps.
 const MOST_VIEWS: usize = 64;
@@ -80,6 +80,35 @@ impl Seat {
         copy.touch(now);
         shared.touch(now);
         Some(Given { body: copy.answer(&ask, date, keep, secure && hsts, out), keep, shared, version: view.version, kind: copy.kind })
+    }
+}
+
+/// What a thread answered since it told the counters of the sites last.
+#[derive(Default)]
+pub struct Batch {
+    sites: Vec<(Arc<Shared>, u64, Many)>,
+}
+
+impl Batch {
+    pub fn count(&mut self, given: &Given<'_>, took: Duration) {
+        let page = given.kind == Kind::Page;
+        if let Some((_, _, many)) = self.sites.iter_mut().find(|(shared, version, _)| Arc::ptr_eq(shared, given.shared) && *version == given.version) {
+            return many.count(page, took);
+        }
+        let mut many = Many::default();
+        many.count(page, took);
+        self.sites.push((Arc::clone(given.shared), given.version, many));
+    }
+
+    /// Tells the counters. A site that nobody asked for since the last time is let go.
+    pub fn flush(&mut self) {
+        self.sites.retain_mut(|(shared, version, many)| {
+            let many = std::mem::take(many);
+            if !many.is_empty() {
+                shared.traffic.add(*version, &many);
+            }
+            !many.is_empty()
+        });
     }
 }
 

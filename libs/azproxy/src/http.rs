@@ -86,15 +86,16 @@ pub fn head_end(buffer: &[u8]) -> Option<(usize, usize)> {
 /// that was cut in two by the reads), so each read costs its own bytes and not all that came before.
 #[must_use]
 pub fn head_end_from(buffer: &[u8], from: usize) -> Option<(usize, usize)> {
-    let mut at = from.min(buffer.len());
-    while at < buffer.len() {
-        if buffer[at..].starts_with(b"\r\n\r\n") {
-            return Some((at, at + 4));
+    let from = from.min(buffer.len());
+    let mut at = from;
+    // Only the ends of the lines are looked at.
+    while let Some(next) = buffer[at..].iter().position(|byte| *byte == b'\n') {
+        let end = at + next;
+        match &buffer[end + 1..] {
+            [b'\n', ..] => return Some((end, end + 2)),
+            [b'\r', b'\n', ..] if end > from && buffer[end - 1] == b'\r' => return Some((end - 1, end + 3)),
+            _ => at = end + 1,
         }
-        if buffer[at..].starts_with(b"\n\n") {
-            return Some((at, at + 2));
-        }
-        at += 1;
     }
     None
 }

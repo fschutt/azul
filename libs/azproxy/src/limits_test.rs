@@ -7,7 +7,7 @@ fn a_setting_is_set_inside_its_range_and_refused_outside_it() {
     limits.set("poll-seconds", "60").unwrap();
     limits.set("versions-kept", "5").unwrap();
     assert_eq!((limits.connections, limits.poll_seconds, limits.versions_kept), (200, 60, 5));
-    for (name, value) in [("connections", "0"), ("connections", "5000"), ("poll-seconds", "4"), ("header-bytes", "10"), ("versions-kept", "101"), ("read-seconds", "x"), ("read-seconds", "-1")] {
+    for (name, value) in [("connections", "0"), ("connections", "50001"), ("poll-seconds", "4"), ("header-bytes", "10"), ("versions-kept", "101"), ("read-seconds", "x"), ("read-seconds", "-1")] {
         let error = limits.set(name, value).unwrap_err();
         assert_eq!(error.exit, 64, "{name}={value}");
         assert!(error.message.contains(name), "{}", error.message);
@@ -136,7 +136,7 @@ fn the_requests_for_one_address_are_set_inside_their_range() {
     limits.set("per-address", "3").unwrap();
     assert!(!limits.per_address_is_off());
     assert_eq!((limits.per_address, limits.value_of("per-address")), (3, Some(3)));
-    for value in ["0", "4097", "x"] {
+    for value in ["0", "50001", "x"] {
         assert_eq!(limits.set("per-address", value).unwrap_err().exit, 64, "{value}");
     }
 }
@@ -187,9 +187,9 @@ fn a_record_is_valid_for_thirty_days_unless_the_setting_says_otherwise() {
 }
 
 #[test]
-fn the_defaults_hold_a_thousand_requests_and_set_no_cap_for_one_address() {
+fn the_defaults_hold_ten_thousand_connections_and_set_no_cap_for_one_address() {
     let limits = Limits::default();
-    assert_eq!((limits.connections, limits.per_address), (1024, 4096));
+    assert_eq!((limits.connections, limits.requests, limits.per_address), (10_000, 1024, MOST_CONNECTIONS));
     assert!(limits.per_address_is_off(), "an office or a mobile carrier shares one address");
     let most_connections = SETTINGS.iter().find(|setting| setting.name == "connections").unwrap().most;
     let most_per_address = SETTINGS.iter().find(|setting| setting.name == "per-address").unwrap().most;
@@ -201,7 +201,7 @@ fn the_defaults_hold_a_thousand_requests_and_set_no_cap_for_one_address() {
     assert!(!capped.per_address_is_off());
     let mut few = Limits::default();
     few.set("connections", "5").unwrap();
-    assert!(few.per_address_is_off(), "a per-address of 4096 is above any cap of all requests");
+    assert!(few.per_address_is_off(), "the default of per-address is above any cap of all connections");
 }
 
 #[test]

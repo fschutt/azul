@@ -957,6 +957,7 @@ dependencies = [
  "azlin-workspace-core",
  "azul-dll",
  "mimalloc",
+ "rustix 1.1.6",
  "rustls",
  "rustls-rustcrypto-azul",
  "serde_json",

@@ -57,6 +57,8 @@ pub mod install;
 #[cfg(feature = "install")]
 pub mod server_program;
 pub mod issue;
+#[cfg(target_os = "linux")]
+mod hot;
 pub mod kept;
 pub mod keychain;
 pub mod lan;

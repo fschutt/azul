@@ -101,9 +101,11 @@ A proxy serves many sites, each by its host (`pages.example.org`). Every site ha
 * `[routes] preview_only` of a site of the kind wasix: paths that go to the app only for a browser that holds an active preview link
   (the cookie `azp-preview`); every other visitor gets 403, as for `deny`. The WordPress template names its installer there, so the
   owner installs the first version through `azproxy preview` and nobody else can.
-* Visitors: the proxy answers at most `connections` requests at the same moment (1024 by default; the unit lets it open 65536
-  files). One address (an IPv6 address by its /64) has no cap of its own by default, because offices and mobile carriers share one
-  address; a lower `per-address` caps each address. The 503 for one request more names the setting. Behind a balancer, the setting
+* Visitors: the proxy holds at most `connections` connections at the same moment (10,000 by default; the unit lets it open 65536 files).
+  One that waits for its next request costs its buffers and no thread, for `keep-alive-seconds`. What needs a thread of its own (the app, a
+  file from the disk, a body) is capped by `busy-requests` (1024). One address (an IPv6 address by its /64) has no cap of its own by
+  default, because offices and mobile carriers share one address; a lower `per-address` caps each address. The 503 for one more names the
+  setting. Behind a balancer, the setting
   `proxy-from` (`install --proxy-from LIST`) lists its addresses: a connection from one of them starts with a PROXY protocol v2 header that
   names the visitor, and the caps and the share of a version use that address. A response has
   `write-seconds` plus one second for each 64 KiB of its body for its whole length. A client that takes a few

@@ -81,6 +81,11 @@ azlin-tls = { path = "../tls" }
 serde_json = "1"
 zeroize = { version = "1.8", features = ["alloc"] }
 
+# The calls of Linux that wait for many connections at once (epoll, eventfd), with the unsafe part inside: this crate forbids it, and the tree
+# has rustix already.
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "event", "process", "thread"] }
+
 # The allocator of the program of a server (musl): the one of musl has a single lock for all threads (see main.rs).
 [target.'cfg(target_env = "musl")'.dependencies]
 mimalloc = { version = "0.1", default-features = false }
@@ -104,6 +109,12 @@ required-features = ["link-sim"]
 name = "sign_list"
 path = "examples/sign_list.rs"
 required-features = ["link-sim"]
+
+# The client of `bench/run.sh`, which measures how many requests a second a server answers from memory.
+[[example]]
+name = "load"
+path = "bench/load.rs"
+required-features = ["loopback-bench"]
 
 [[bin]]
 name = "azproxy"
