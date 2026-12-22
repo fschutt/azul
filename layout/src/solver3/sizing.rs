@@ -2685,15 +2685,53 @@ pub(crate) fn percentage_height_computes_to_auto(
         )
 }
 
+/// The `aspect-ratio` that decides the height of `node`, whose `height` is auto: its width is given,
+/// so its used height is the width over the ratio before its content is laid out
+/// (`calculate_used_size_for_node`).
+fn ratio_that_sizes_an_auto_height(
+    styled_dom: &StyledDom,
+    node: NodeId,
+    node_state: &StyledNodeState,
+) -> Option<f32> {
+    let width = get_css_width(styled_dom, node, node_state);
+    if width.is_auto() || matches!(width, MultiValue::Exact(LayoutWidth::Auto)) {
+        return None;
+    }
+    preferred_ratio(styled_dom, node, node_state)
+}
+
+/// The `aspect-ratio` of `node`, width over height, where one is set.
+#[allow(clippy::cast_precision_loss)] // small integer aspect-ratio components (e.g. 2000/1000)
+fn preferred_ratio(
+    styled_dom: &StyledDom,
+    node: NodeId,
+    node_state: &StyledNodeState,
+) -> Option<f32> {
+    match crate::solver3::getters::get_aspect_ratio_property(styled_dom, node, node_state) {
+        MultiValue::Exact(azul_css::props::style::effects::StyleAspectRatio::Ratio(ratio))
+            if ratio.width > 0 && ratio.height > 0 =>
+        {
+            Some(ratio.width as f32 / ratio.height as f32)
+        }
+        _ => None,
+    }
+}
+
 /// Whether a box's `height` (`None` = auto) gives its children NO height to
 /// resolve their percentages against - `auto`, or a percentage that computes
 /// to auto ([`percentage_height_computes_to_auto`]) - so its used height
 /// before layout is only a placeholder. A table box keeps its used height
 /// for its children: the table algorithm decides the heights of a table, its
 /// rows and its cells (CSS 2.2 17.5.3), and a cell's percentage child
-/// resolves against the cell. Asked by `cache::prepare_layout_context` and
+/// resolves against the cell. So does a box whose auto height follows from its
+/// width by `aspect-ratio`: it is known before the content, a definite height
+/// as in Chrome (the picture that fills a 16 / 9 stage with `height: 100%`
+/// was laid out as if it had none: 150 px, the height of a replaced element
+/// without a size). Asked by `cache::prepare_layout_context` and
 /// `fc::layout_bfc`, the two places that hand a box's height to its children.
 pub(crate) fn height_is_auto_for_children(
+    styled_dom: &StyledDom,
+    node: Option<NodeId>,
     formatting_context: FormattingContext,
     height: Option<&LayoutHeight>,
     containing_block_height_is_definite: bool,
@@ -2707,9 +2745,16 @@ pub(crate) fn height_is_auto_for_children(
             | FormattingContext::TableColumnGroup
             | FormattingContext::TableCaption
     );
-    height.is_none()
+    let is_auto = height.is_none()
         || (!table_box
-            && percentage_height_computes_to_auto(height, containing_block_height_is_definite))
+            && percentage_height_computes_to_auto(height, containing_block_height_is_definite));
+    let sized_by_its_ratio = || {
+        node.is_some_and(|id| {
+            let state = &styled_dom.styled_nodes.as_container()[id].styled_node_state;
+            ratio_that_sizes_an_auto_height(styled_dom, id, state).is_some()
+        })
+    };
+    is_auto && (table_box || !sized_by_its_ratio())
 }
 
 /// The constraints an inline formatting context's content is measured in
@@ -3903,26 +3948,15 @@ pub fn calculate_used_size_for_node(
     // The ratio is applied to the content box here (box-sizing:border-box, which would
     // fold in padding+border, is not yet handled). Replaced elements use their intrinsic
     // ratio in the block above.
-    #[allow(clippy::cast_precision_loss)] // small integer aspect-ratio components (e.g. 2000/1000)
-    let (resolved_width, resolved_height) = if is_replaced {
-        (resolved_width, resolved_height)
-    } else if let MultiValue::Exact(azul_css::props::style::effects::StyleAspectRatio::Ratio(ar)) =
-        crate::solver3::getters::get_aspect_ratio_property(styled_dom, id, node_state)
-    {
-        let ratio = if ar.height == 0 {
-            0.0
-        } else {
-            ar.width as f32 / ar.height as f32
-        };
-        if ratio > 0.0 && height_is_auto && !width_is_auto {
+    let (resolved_width, resolved_height) = match preferred_ratio(styled_dom, id, node_state) {
+        // (the children's percentages see this height: `height_is_auto_for_children`)
+        Some(ratio) if !is_replaced && height_is_auto && !width_is_auto => {
             (resolved_width, resolved_width / ratio)
-        } else if ratio > 0.0 && width_is_auto && !height_is_auto {
-            (resolved_height * ratio, resolved_height)
-        } else {
-            (resolved_width, resolved_height)
         }
-    } else {
-        (resolved_width, resolved_height)
+        Some(ratio) if !is_replaced && width_is_auto && !height_is_auto => {
+            (resolved_height * ratio, resolved_height)
+        }
+        _ => (resolved_width, resolved_height),
     };
 
     // +spec:min-max-sizing:58869e - sizing properties

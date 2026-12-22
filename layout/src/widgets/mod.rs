@@ -500,6 +500,8 @@ pub mod tree_view;
 ///
 /// See `video.rs`.
 pub mod video;
+/// How a film's picture fits the box that shows it.
+pub mod video_fit;
 /// Wizard layout widget.
 ///
 /// The frame of a multi-page dialog: the steps rail, the current page and
