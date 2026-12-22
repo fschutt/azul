@@ -9,7 +9,7 @@ use azul_core::{callbacks::Update, window::VirtualKeyCode};
 use azul_layout::{
     callbacks::CallbackInfo,
     widgets::{
-        text_area::{TextArea, TextAreaState},
+        text_area::{TextArea, TextAreaOnTextInputCallbackType, TextAreaState},
         text_input::{OnTextInputReturn, TextInputValid},
     },
 };
@@ -29,7 +29,7 @@ extern "C" fn page(mut data: RefAny, _info: LayoutCallbackInfo) -> Dom {
     Dom::create_body().with_css("padding: 20px;").with_child(
         TextArea::create()
             .with_text(text.into())
-            .with_on_text_input(handle, on_text)
+            .with_on_text_input(handle, on_text as TextAreaOnTextInputCallbackType)
             .dom(),
     )
 }
