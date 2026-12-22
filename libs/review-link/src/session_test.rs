@@ -658,6 +658,7 @@ fn another_project_a_broken_promise_and_too_much_talk_end_the_connection() {
     let mut other = Rude::dials(&mut room, "other", "anna");
     other.greets(&mut room, "another project");
     assert!(other.hears(&room).contains(&Talk::No(Refused::OtherProject)));
+    room.run(LAST_WORD_MS);
     assert_eq!(room.net.open_connections(), 0);
 
     let mut liar = Rude::dials(&mut room, "liar", "anna");
@@ -665,6 +666,7 @@ fn another_project_a_broken_promise_and_too_much_talk_end_the_connection() {
     liar.says(&mut room, &Talk::Ask { promise: [1; 32] });
     liar.says(&mut room, &Talk::Reveal { number: [2; 32] });
     assert!(liar.hears(&room).contains(&Talk::No(Refused::Tampered)));
+    room.run(LAST_WORD_MS);
     assert!(room.at("anna").session.questions().is_empty());
     assert_eq!(room.net.open_connections(), 0);
 
