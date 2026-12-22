@@ -745,19 +745,13 @@ name = "azlin-pair"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "azlin-proto",
- "chacha20poly1305 0.10.1",
- "hkdf 0.12.4",
+ "azlin-crypto",
+ "base64 0.22.1",
  "iroh",
- "p256 0.13.2",
- "qrcode",
- "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.21",
  "tokio",
- "x25519-dalek 2.0.1",
  "zeroize",
 ]
 
@@ -801,6 +795,7 @@ version = "0.1.0"
 dependencies = [
  "azlin-contract",
  "azlin-crypto",
+ "azlin-pair",
  "azlin-pay-methods",
  "base64 0.22.1",
  "blake3",
