@@ -53,6 +53,9 @@ pub const GRACE: Duration = Duration::from_secs(3);
 const COMMAND_LIMIT: Duration = Duration::from_secs(24 * 3600);
 const BEAT_EVERY: Duration = Duration::from_secs(1);
 const MOST_CONTROL_BYTES: u64 = 4096;
+/// What the compile cache did for a job, in the folder of the job.
+const CACHE_LOG: &str = "rustc-cache.log";
+const MOST_CACHE_LOG_BYTES: u64 = 16 << 20;
 
 // ---------------------------------------------------------------------------------------------------------------
 // who may
@@ -296,6 +299,22 @@ pub fn stop(job: &Job) -> bool {
     system::kill_group(group)
 }
 
+/// The compile cache of azci for the steps of a workflow job: every compiler is asked for through this program, the packages of the workspace
+/// too, and what it did goes into the log `log`. A machine that sets `AZCI_RUSTC_CACHE=0` has none.
+pub fn cache_variables(log: &Path) -> Vec<(String, String)> {
+    let on = crate::rustc_cache::cache_enabled(&|name| std::env::var(name).ok());
+    let (Some(own), Ok(folder)) = (std::env::current_exe().ok().filter(|_| on), crate::nodehome::node_dir()) else { return Vec::new() };
+    let mut variables = vec![
+        ("RUSTC_WRAPPER".to_string(), own.display().to_string()),
+        (crate::rustc_cache::PRIMARY_VARIABLE.to_string(), "1".to_string()),
+        ("AZCI_CACHE_LOG".to_string(), log.display().to_string()),
+    ];
+    if std::env::var_os("AZCI_CACHE_DIR").is_none() {
+        variables.push(("AZCI_CACHE_DIR".to_string(), folder.join("cache").display().to_string()));
+    }
+    variables
+}
+
 /// Runs `command` for a job: its process group is noted while it runs, so that a cancelled run ends it, and what it leaves running ends with it.
 pub fn run_noted(job: &Job, command: &mut Command, limit: Duration) -> std::io::Result<Ended> {
     let file = job.dir.join(GROUP_FILE);
@@ -419,7 +438,7 @@ impl Own {
             Ok((place, temporary))
         });
         match entered {
-            Ok((place, temporary)) => Ok(Own { variables: job_variables(&place.dir, &temporary), programs: Vec::new(), store: store.root.clone(), record, place, temporary }),
+            Ok((place, temporary)) => Ok(Own { variables: job_variables(&place.dir, &temporary).into_iter().chain(cache_variables(&job.dir.join(CACHE_LOG))).collect(), programs: Vec::new(), store: store.root.clone(), record, place, temporary }),
             Err(why) => {
                 crate::ci_log::line(&job, &why);
                 record.finish(false);
@@ -448,6 +467,10 @@ impl Own {
 
     pub fn finish(&self, passed: bool) {
         let _ = fs::remove_dir_all(&self.temporary);
+        let log = crate::fsio::read_text_capped(&self.record.job.dir.join(CACHE_LOG), MOST_CACHE_LOG_BYTES).unwrap_or_default();
+        if let Some(text) = crate::rustc_cache::said(&log) {
+            crate::ci_log::line(&self.record.job, &text);
+        }
         self.record.finish(passed);
     }
 }

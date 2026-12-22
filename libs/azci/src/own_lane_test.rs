@@ -247,3 +247,12 @@ fn a_service_finds_cargo_and_a_step_gets_the_paths_of_its_place() {
     assert!(Path::new(&value("GITHUB_STEP_SUMMARY")).starts_with(base.join("tmp")));
     assert!(variables.iter().all(|(name, _)| name != "GITHUB_ENV" && name != "GITHUB_OUTPUT"));
 }
+
+#[test]
+fn the_compilers_of_a_job_go_through_the_cache_and_say_so_in_a_log_of_the_job() {
+    let log = Path::new("/jobs/x/rustc-cache.log");
+    let variables = cache_variables(log);
+    let value = |name: &str| variables.iter().find(|(there, _)| there == name).map(|(_, value)| value.as_str());
+    assert_eq!(value("RUSTC_WRAPPER"), std::env::current_exe().unwrap().to_str());
+    assert_eq!((value("AZCI_CACHE_PRIMARY"), value("AZCI_CACHE_LOG")), (Some("1"), log.to_str()));
+}
