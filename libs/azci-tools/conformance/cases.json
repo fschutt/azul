@@ -219,12 +219,7 @@
    ],
    "script": "bash -c 'sh -c \"kill -9 \\$\\$\"'",
    "want": 137,
-   "programs": [],
-   "gap": "a program that a signal ended gives 127 or 134 instead of 128+n (fork PR #31)",
-   "today_code": [
-    127,
-    134
-   ]
+   "programs": []
   },
   {
    "id": "bash-terminated",
@@ -236,12 +231,7 @@
    ],
    "script": "bash -c 'sh -c \"kill -TERM \\$\\$\"'",
    "want": 143,
-   "programs": [],
-   "gap": "a program that a signal ended gives 127 or 134 instead of 128+n (fork PR #31)",
-   "today_code": [
-    127,
-    134
-   ]
+   "programs": []
   },
   {
    "id": "bash-child-101",
@@ -467,11 +457,6 @@
    "want": 137,
    "programs": [
     "dash"
-   ],
-   "gap": "a program that a signal ended gives 127 or 134 instead of 128+n (fork PR #31)",
-   "today_code": [
-    127,
-    134
    ]
   },
   {
@@ -486,11 +471,6 @@
    "want": 143,
    "programs": [
     "dash"
-   ],
-   "gap": "a program that a signal ended gives 127 or 134 instead of 128+n (fork PR #31)",
-   "today_code": [
-    127,
-    134
    ]
   },
   {
@@ -1068,17 +1048,10 @@
    "tools": [
     "bash"
    ],
-   "script": "read -r l < <(head -c 300000000 /dev/zero); echo reached",
-   "want": [
-    137,
-    134,
-    127,
-    2,
-    1,
-    79
-   ],
+   "script": "read -r l < <(yes); echo $l reached",
+   "want": 0,
    "programs": [],
-   "says": "larger than 256 MiB"
+   "stdout": "y reached\n"
   },
   {
    "id": "bash-trap-exit",
@@ -1310,15 +1283,9 @@
     "bash"
    ],
    "script": "echo a; echo b > >(cat); echo reached",
-   "want": [
-    137,
-    134,
-    127,
-    2,
-    1
-   ],
+   "want": 0,
    "programs": [],
-   "says": "process substitution >(...) is not supported here"
+   "says": "a\nreached\nb"
   },
   {
    "id": "bash-procsub-write-form-in-a-pipeline",
@@ -1329,15 +1296,9 @@
     "bash"
    ],
    "script": "echo b | tee >(cat) > /dev/null; echo reached; exit 0",
-   "want": [
-    137,
-    134,
-    127,
-    2,
-    1
-   ],
+   "want": 0,
    "programs": [],
-   "says": "process substitution >(...) is not supported here"
+   "says": "b\nreached"
   },
   {
    "id": "bash-procsub-write-form-exec",
@@ -1348,15 +1309,9 @@
     "bash"
    ],
    "script": "exec > >(tee log) 2>&1\necho reached\nexit 0",
-   "want": [
-    137,
-    134,
-    127,
-    2,
-    1
-   ],
+   "want": 0,
    "programs": [],
-   "says": "process substitution >(...) is not supported here"
+   "says": "reached"
   },
   {
    "id": "bash-procsub-write-form-in-a-script",
@@ -1367,15 +1322,9 @@
     "bash"
    ],
    "script": "printf 'echo a\\necho b | tee >(cat) > /dev/null\\necho reached\\n' > t.sh; bash t.sh",
-   "want": [
-    137,
-    134,
-    127,
-    2,
-    1
-   ],
+   "want": 0,
    "programs": [],
-   "says": "process substitution >(...) is not supported here"
+   "says": "a\nb\nreached"
   },
   {
    "id": "bash-exec-missing",
@@ -2172,9 +2121,7 @@
    "want": 41,
    "programs": [
     "python3"
-   ],
-   "gap": "a child that a signal ended is not told apart from one that exited (fork PR #31)",
-   "today_code": 1
+   ]
   },
   {
    "id": "python-missing",
@@ -5209,13 +5156,7 @@
    "script": "echo a > f; exec 3< f; while read -r -u 3 l; do echo got $l; done; echo end",
    "want": 0,
    "programs": [],
-   "says": "got a\nend",
-   "gap": "the engine refuses dup2 onto the descriptors 3 to 5, where a program finds its folders; the shell ends the script with an error",
-   "today": "keeps file descriptor",
-   "today_code": [
-    2,
-    127
-   ]
+   "says": "got a\nend"
   },
   {
    "id": "bash-return-after-a-substitution",
@@ -5255,11 +5196,7 @@
     "bash"
    ],
    "script": "( kill -TERM $$ ); echo after; exit 0",
-   "want": [
-    143,
-    27,
-    127
-   ],
+   "want": 143,
    "programs": []
   },
   {
@@ -5271,11 +5208,7 @@
     "bash"
    ],
    "script": "die() { echo dead; kill $$; exit 1; }; x=$(die); echo after; exit 0",
-   "want": [
-    143,
-    27,
-    127
-   ],
+   "want": 143,
    "programs": []
   },
   {
@@ -5386,13 +5319,7 @@
    "script": "echo a > l; ( while read -r x <&3; do echo got $x; done 3< l ); echo ok; exit 0",
    "want": 0,
    "programs": [],
-   "stdout": "got a\nok\n",
-   "gap": "the engine refuses dup2 onto the descriptors 3 to 5, where a program finds its folders; the shell ends the script with an error",
-   "today": "keeps file descriptor",
-   "today_code": [
-    2,
-    127
-   ]
+   "stdout": "got a\nok\n"
   },
   {
    "id": "bash-procsub-leaves-a-server",
@@ -5405,9 +5332,7 @@
    "script": "SECONDS=0; read -r x < <(echo up; sleep 9 &); [ $SECONDS -lt 6 ] && echo $x",
    "want": 0,
    "programs": [],
-   "stdout": "up\n",
-   "gap": "<( ) waits until the last process that holds its output has closed it; bash goes on when the reader has what it wants",
-   "today_code": 1
+   "stdout": "up\n"
   },
   {
    "id": "bash-procsub-for-a-command-in-the-background",
@@ -5431,15 +5356,9 @@
     "bash"
    ],
    "script": "x=$(echo b > >(cat)); echo reached; exit 0",
-   "want": [
-    137,
-    134,
-    127,
-    2,
-    1
-   ],
+   "want": 0,
    "programs": [],
-   "says": "process substitution >(...) is not supported here"
+   "says": "reached"
   },
   {
    "id": "bash-script-throttle",
@@ -5507,13 +5426,7 @@
    "files": {
     "in.sh": "echo a > l\nx=$( ( cat <&3 ) 3< l )\n[ \"$x\" = a ]\n"
    },
-   "stdout": "",
-   "gap": "the engine refuses dup2 onto the descriptors 3 to 5, where a program finds its folders; the shell ends the script with an error",
-   "today": "keeps file descriptor",
-   "today_code": [
-    2,
-    127
-   ]
+   "stdout": ""
   },
   {
    "id": "bash-refused-descriptor-in-a-pipeline",
@@ -5529,13 +5442,7 @@
    "files": {
     "in.sh": "echo a > l\necho b | while read -r y; do while read -r x <&3; do echo $x; done 3< l; done\necho reached\n"
    },
-   "stdout": "a\nreached\n",
-   "gap": "the engine refuses dup2 onto the descriptors 3 to 5, where a program finds its folders; the shell ends the script with an error",
-   "today": "keeps file descriptor",
-   "today_code": [
-    2,
-    127
-   ]
+   "stdout": "a\nreached\n"
   },
   {
    "id": "bash-script-wait-n-finds-every-ended-job",
@@ -5621,12 +5528,6 @@
    "want": 1,
    "programs": [
     "grep"
-   ],
-   "gap": "the engine refuses dup2 onto the descriptors 3 to 5, where a program finds its folders; the shell ends the script with an error",
-   "today": "keeps file descriptor",
-   "today_code": [
-    2,
-    127
    ]
   },
   {
@@ -5647,13 +5548,7 @@
     "list": "a\nb\n",
     "a": "good\n",
     "b": "bad\n"
-   },
-   "gap": "the engine refuses dup2 onto the descriptors 3 to 5, where a program finds its folders; the shell ends the script with an error",
-   "today": "keeps file descriptor",
-   "today_code": [
-    2,
-    127
-   ]
+   }
   },
   {
    "id": "bash-descriptor-5-and-a-program",
@@ -5672,13 +5567,7 @@
    "files": {
     "f": "x\n"
    },
-   "stdout": "x\nf\n",
-   "gap": "the engine refuses dup2 onto the descriptors 3 to 5, where a program finds its folders; the shell ends the script with an error",
-   "today": "keeps file descriptor",
-   "today_code": [
-    2,
-    127
-   ]
+   "stdout": "x\nf\n"
   },
   {
    "id": "bash-descriptor-swap",
@@ -5690,13 +5579,7 @@
    ],
    "script": "err=$( { sh -c 'echo bad >&2' 2>&1 1>&3; } 3>&1 ); [ -z \"$err\" ] || exit 1",
    "want": 1,
-   "programs": [],
-   "gap": "the engine refuses dup2 onto the descriptors 3 to 5, where a program finds its folders; the shell ends the script with an error",
-   "today": "keeps file descriptor",
-   "today_code": [
-    2,
-    127
-   ]
+   "programs": []
   },
   {
    "id": "bash-descriptors-6-to-9-and-a-program",
@@ -5783,10 +5666,7 @@
    "files": {
     "a.pl": "for my $s (qw(TERM KILL ABRT)) { system('/bin/sh','-c',\"kill -$s \\$\\$; exit 9\"); print \"$s: exit=\", $?>>8, \" sig=\", $?&127, \"\\n\" }\n"
    },
-   "says": "TERM: exit=0 sig=15\nKILL: exit=0 sig=9\nABRT: exit=0 sig=6",
-   "gap": "the engine tells a parent that a child ended by a signal has exit code 127, never that a signal ended it (fork PR #31)",
-   "today": "TERM: exit=127 sig=0\nKILL: exit=127 sig=0\nABRT: exit=127 sig=0",
-   "today_code": 0
+   "says": "TERM: exit=0 sig=15\nKILL: exit=0 sig=9\nABRT: exit=0 sig=6"
   },
   {
    "id": "perl-system-missing",
@@ -5822,10 +5702,7 @@
    "files": {
     "a.pl": "for my $n (0,1,2,127) { my $o = `echo out$n; exit $n`; chomp $o; print \"$o exit=\", $?>>8, \"\\n\" }\nmy $o = `echo k; kill -TERM \\$\\$`; chomp $o; print \"$o sig=\", $?&127, \"\\n\";\n"
    },
-   "says": "out127 exit=127\nk sig=15",
-   "gap": "the engine tells a parent that a child ended by a signal has exit code 127, never that a signal ended it (fork PR #31)",
-   "today": "out127 exit=127\nk sig=0",
-   "today_code": 0
+   "says": "out127 exit=127\nk sig=15"
   },
   {
    "id": "perl-pipe-close",
@@ -6020,10 +5897,7 @@
    "files": {
     "build.ninja": "rule r\n  command = kill -TERM $$$$\n  description = R\nbuild o: r\n"
    },
-   "says": "interrupted by user",
-   "gap": "the engine tells a parent that a child ended by a signal has exit code 127, never that a signal ended it (fork PR #31)",
-   "today": "FAILED: [code=127]",
-   "today_code": 127
+   "says": "interrupted by user"
   },
   {
    "id": "ninja-keep-going",
@@ -6077,10 +5951,7 @@
    "files": {
     "a.cmake": "execute_process(COMMAND /bin/sh -c \"kill -TERM $$\" RESULT_VARIABLE r)\nmessage(NOTICE \"r=${r}\")\n"
    },
-   "says": "r=Subprocess terminated",
-   "gap": "the engine tells a parent that a child ended by a signal has exit code 127, never that a signal ended it (fork PR #31)",
-   "today": "r=127",
-   "today_code": 0
+   "says": "r=Subprocess terminated"
   },
   {
    "id": "cmake-execute-process-fatal",
@@ -6115,10 +5986,7 @@
    "files": {
     "a.cmake": "execute_process(COMMAND /no/such/program RESULT_VARIABLE r)\nmessage(NOTICE \"r=${r}\")\n"
    },
-   "says": "r=No such file or directory",
-   "gap": "the engine gives posix_spawn of a missing program ENOEXEC, not ENOENT (engine-bugs/spawn-missing-program)",
-   "today": "r=exec format error",
-   "today_code": 0
+   "says": "r=no such file or directory"
   },
   {
    "id": "cmake-fatal-error",
@@ -6374,10 +6242,7 @@
    "programs": [
     "gawk"
    ],
-   "says": "127 271",
-   "gap": "the engine tells a parent that a child ended by a signal has exit code 127, never that a signal ended it (fork PR #31)",
-   "today": "127 127",
-   "today_code": 0
+   "says": "127 271"
   },
   {
    "id": "m4-syscmd",
@@ -6860,6 +6725,9 @@
    "want": 3,
    "programs": [
     "node"
+   ],
+   "flags": [
+    "--experimental-napi"
    ]
   },
   {
@@ -7382,16 +7250,7 @@
     "bash"
    ],
    "script": "bash ./t.sh",
-   "want": [
-    42,
-    1,
-    2,
-    27,
-    79,
-    127,
-    134,
-    137
-   ],
+   "want": 42,
    "programs": [],
    "files": {
     "t.sh": "printf 'a\\nb\\n' > l; n=0; exec 3< l; while read -r -u 3 x; do n=$((n+1)); done; [ $n = 2 ] && exit 42; echo \"$n lines\"; exit 0\n"
@@ -7406,16 +7265,7 @@
     "bash"
    ],
    "script": "bash ./t.sh",
-   "want": [
-    42,
-    1,
-    2,
-    27,
-    79,
-    127,
-    134,
-    137
-   ],
+   "want": 42,
    "programs": [],
    "files": {
     "t.sh": "printf 'a\\n' > l; ( while read -r x <&3; do echo work > done; done 3< l ); [ -e done ] && exit 42; exit 0\n"
@@ -7430,16 +7280,7 @@
     "bash"
    ],
    "script": "bash ./t.sh",
-   "want": [
-    42,
-    1,
-    2,
-    27,
-    79,
-    127,
-    134,
-    137
-   ],
+   "want": 42,
    "programs": [],
    "files": {
     "t.sh": "printf 'a\\n' > l; while read -r x <&3; do echo work > done; done 3< l | cat; [ -e done ] && exit 42; exit 0\n"
@@ -7454,16 +7295,7 @@
     "bash"
    ],
    "script": "bash ./t.sh",
-   "want": [
-    42,
-    1,
-    2,
-    27,
-    79,
-    127,
-    134,
-    137
-   ],
+   "want": 42,
    "programs": [],
    "files": {
     "t.sh": "err=$( { sh -c 'echo bad >&2' 2>&1 1>&3; } 3>&1 ); [ -z \"$err\" ] || exit 42; echo clean; exit 0\n"
@@ -7478,16 +7310,7 @@
     "bash"
    ],
    "script": "for i in 1 2 3 4 5; do bash ./t.sh; r=$?; [ $r = 0 ] && exit 0; done; exit $r",
-   "want": [
-    42,
-    1,
-    2,
-    27,
-    79,
-    127,
-    134,
-    137
-   ],
+   "want": 42,
    "programs": [],
    "files": {
     "t.sh": "printf 'a\\n' > l; ( while read -r x <&3; do echo work > done; done 3< l ); [ -e done ] && exit 42; exit 0\n"
@@ -7502,16 +7325,7 @@
     "bash"
    ],
    "script": "for i in 1 2 3 4 5; do bash ./t.sh; r=$?; [ $r = 0 ] && exit 0; done; exit $r",
-   "want": [
-    42,
-    1,
-    2,
-    27,
-    79,
-    127,
-    134,
-    137
-   ],
+   "want": 42,
    "programs": [],
    "files": {
     "t.sh": "printf 'a\\n' > l; while read -r x <&3; do echo work > done; done 3< l | cat; [ -e done ] && exit 42; exit 0\n"
@@ -7526,16 +7340,7 @@
     "bash"
    ],
    "script": "for i in 1 2 3 4 5; do bash ./t.sh; r=$?; [ $r = 0 ] && exit 0; done; exit $r",
-   "want": [
-    42,
-    1,
-    2,
-    27,
-    79,
-    127,
-    134,
-    137
-   ],
+   "want": 42,
    "programs": [],
    "files": {
     "t.sh": "err=$( { sh -c 'echo bad >&2' 2>&1 1>&3; } 3>&1 ); [ -z \"$err\" ] || exit 42; echo clean; exit 0\n"
@@ -7575,20 +7380,12 @@
     "bash"
    ],
    "script": ". ./lib.sh; echo deployed; exit 0",
-   "want": [
-    1,
-    2,
-    27,
-    79,
-    127,
-    134,
-    137
-   ],
+   "want": 0,
    "programs": [],
-   "stdout": "",
    "files": {
     "lib.sh": "log() { echo \"$@\" > >(cat); }\n"
-   }
+   },
+   "says": "deployed"
   },
   {
    "id": "bash-r1-procsub-write-form-in-backquotes",
@@ -7599,17 +7396,9 @@
     "bash"
    ],
    "script": "out=`echo a 2> >(cat)`; echo done; exit 0",
-   "want": [
-    1,
-    2,
-    27,
-    79,
-    127,
-    134,
-    137
-   ],
+   "want": 0,
    "programs": [],
-   "stdout": ""
+   "says": "done"
   },
   {
    "id": "bash-r1-return-after-a-pipeline",
@@ -7633,16 +7422,7 @@
     "bash"
    ],
    "script": "bash ./t.sh",
-   "want": [
-    42,
-    1,
-    2,
-    27,
-    79,
-    127,
-    134,
-    137
-   ],
+   "want": 42,
    "programs": [],
    "files": {
     "t.sh": "exec 3>&1; echo FAILED > log; [ \"$(cat log)\" = FAILED ] && exit 42; echo clean; exit 0\n"
@@ -7657,16 +7437,7 @@
     "bash"
    ],
    "script": "bash ./t.sh",
-   "want": [
-    42,
-    1,
-    2,
-    27,
-    79,
-    127,
-    134,
-    137
-   ],
+   "want": 42,
    "programs": [],
    "files": {
     "t.sh": "exec 3>&1; exec 3>&-; echo FAILED > log; [ \"$(cat log)\" = FAILED ] && exit 42; echo clean; exit 0\n"
@@ -7681,16 +7452,7 @@
     "bash"
    ],
    "script": "bash ./t.sh",
-   "want": [
-    42,
-    1,
-    2,
-    27,
-    79,
-    127,
-    134,
-    137
-   ],
+   "want": 42,
    "programs": [],
    "files": {
     "t.sh": "exec 4>&1; echo FAILED > log; [ \"$(cat log)\" = FAILED ] && exit 42; echo clean; exit 0\n"
@@ -7705,16 +7467,7 @@
     "bash"
    ],
    "script": "bash ./t.sh",
-   "want": [
-    42,
-    1,
-    2,
-    27,
-    79,
-    127,
-    134,
-    137
-   ],
+   "want": 42,
    "programs": [],
    "files": {
     "t.sh": "exec 4>&1; exec 4>&-; echo FAILED > log; [ \"$(cat log)\" = FAILED ] && exit 42; echo clean; exit 0\n"
@@ -7729,16 +7482,7 @@
     "bash"
    ],
    "script": "bash ./t.sh",
-   "want": [
-    42,
-    1,
-    2,
-    27,
-    79,
-    127,
-    134,
-    137
-   ],
+   "want": 42,
    "programs": [],
    "files": {
     "t.sh": "exec 5>&1; echo FAILED > log; [ \"$(cat log)\" = FAILED ] && exit 42; echo clean; exit 0\n"
@@ -7753,16 +7497,7 @@
     "bash"
    ],
    "script": "bash ./t.sh",
-   "want": [
-    42,
-    1,
-    2,
-    27,
-    79,
-    127,
-    134,
-    137
-   ],
+   "want": 42,
    "programs": [],
    "files": {
     "t.sh": "exec 5>&1; exec 5>&-; echo FAILED > log; [ \"$(cat log)\" = FAILED ] && exit 42; echo clean; exit 0\n"
@@ -7777,16 +7512,7 @@
     "bash"
    ],
    "script": "bash ./t.sh",
-   "want": [
-    42,
-    1,
-    2,
-    27,
-    79,
-    127,
-    134,
-    137
-   ],
+   "want": 42,
    "programs": [],
    "files": {
     "t.sh": "echo bad > a.txt; echo a.txt > l; while read -r x <&3; do [ \"$(cat $x)\" = bad ] && exit 42; done 3< l; echo clean; exit 0\n"
@@ -7801,13 +7527,7 @@
     "bash"
    ],
    "script": "bash ./in.sh; exit $?",
-   "want": [
-    27,
-    79,
-    127,
-    134,
-    143
-   ],
+   "want": 143,
    "programs": [],
    "files": {
     "in.sh": "die() { echo \"$*\" >&2; kill -TERM $$; exit 1; }\nprintf 'a\\nb\\n' | while read l; do [ $l = a ] || die \"bad $l\"; done\necho deployed\n"
@@ -7822,13 +7542,7 @@
     "bash"
    ],
    "script": "bash ./in.sh; exit $?",
-   "want": [
-    27,
-    79,
-    127,
-    134,
-    143
-   ],
+   "want": 143,
    "programs": [],
    "files": {
     "in.sh": "( kill -TERM $$ )\necho after\nexit 0\n"
@@ -7900,10 +7614,7 @@
     "bash"
    ],
    "script": "bash ./t.sh",
-   "want": [
-    143,
-    127
-   ],
+   "want": 143,
    "programs": [],
    "files": {
     "t.sh": "die() { echo \"failed: $1\" >&2; kill -TERM $$; }\nprintf 'a\\nb\\n' | while read -r l; do [ \"$l\" = b ] && die \"$l\"; done\necho after; exit 0\n"
@@ -7918,10 +7629,7 @@
     "bash"
    ],
    "script": "bash ./t.sh",
-   "want": [
-    143,
-    127
-   ],
+   "want": 143,
    "programs": [],
    "files": {
     "t.sh": "( kill -TERM $$ ); echo after; exit 0\n"
@@ -9323,6 +9031,100 @@
    "programs": [
     "wasix-cargo-hack"
    ]
+  },
+  {
+   "id": "bash-procsub-compare",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash",
+    "diffutils"
+   ],
+   "script": "diff <(printf 'a\\nb\\n') <(printf 'a\\nc\\n') > /dev/null",
+   "want": 1,
+   "programs": [
+    "diff"
+   ]
+  },
+  {
+   "id": "bash-procsub-write-form-to-the-end",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'exec > >(while read -r l; do sleep 0.2; echo \"$l\"; done > log); for i in 1 2 3 4 5; do echo $i; done'; cat log",
+   "want": 0,
+   "stdout": "1\n2\n3\n4\n5\n",
+   "programs": []
+  },
+  {
+   "id": "bash-dev-fd",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "cat /dev/fd/7 7<<X\na\nX\necho b | cat /dev/stdin",
+   "want": 0,
+   "stdout": "a\nb\n",
+   "programs": []
+  },
+  {
+   "id": "bash-background-killed",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "bash -c 'while :; do sleep 0.1; done' & kill $!; wait $!",
+   "want": 143,
+   "programs": []
+  },
+  {
+   "id": "dash-wait-for-one-of-two",
+   "judged": [
+    "wasix-dash"
+   ],
+   "tools": [
+    "wasix-dash"
+   ],
+   "script": "dash -c 'sleep 1 & sh -c \"exit 4\" & wait $!'",
+   "want": 4,
+   "programs": [
+    "dash"
+   ]
+  },
+  {
+   "id": "bash-touch-is-now",
+   "judged": [
+    "bash"
+   ],
+   "tools": [
+    "bash"
+   ],
+   "script": "echo a > old; sleep 1.1; echo b > new; touch old; [ old -nt new ]; r=$?; [ old -nt new ] || sleep 0; exit $r",
+   "want": 0,
+   "programs": []
+  },
+  {
+   "id": "git-many-files",
+   "judged": [
+    "git"
+   ],
+   "tools": [
+    "git"
+   ],
+   "script": "for d in 1 2 3 4 5 6 7 8 9 10 11 12; do mkdir -p a$d/b; for f in $(seq 1 150); do echo $f > a$d/b/file_$f.txt; done; done; git init -q . && git add -A && git -c user.name=a -c user.email=a@b commit -q -m x && for i in 1 2 3 4 5; do git diff --quiet || exit 9; done; echo x >> a7/b/file_9.txt; git diff --quiet",
+   "want": 1,
+   "programs": [
+    "git"
+   ],
+   "timeout": 400
   }
  ]
 }
