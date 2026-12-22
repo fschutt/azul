@@ -227,9 +227,15 @@ pub(crate) fn status_text(
     // (azlin-cloud-kit's `standing`): else what is missing, how many, and the first names.
     let behind = states.behind();
     // No connection: since when, and what waits. (Another reason why the drive was not reached, a
-    // certificate that is not Azlin's, has words of its own.)
+    // certificate that is not Azlin's, has words of its own.) A drive that is full or takes no writes:
+    // which files wait here.
     let network = states.last_problem.as_ref().is_none_or(|problem| problem.code == "network");
-    if let Some(behind) = behind.as_ref().filter(|b| b.why == Why::Offline && b.since.is_some() && network) {
+    let says_more = |b: &&Behind| match b.why {
+        Why::Offline => b.since.is_some() && network,
+        Why::DriveFull | Why::ReadOnly => b.count > 0,
+        _ => false,
+    };
+    if let Some(behind) = behind.as_ref().filter(says_more) {
         return behind_text(behind);
     }
     // A storage or token server error in the errors table's words (this device was removed, a key that
