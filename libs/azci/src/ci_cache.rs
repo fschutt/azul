@@ -166,7 +166,10 @@ pub fn engine_mark() -> String {
     let choice = crate::engine::Choice::in_effect().name();
     let own = std::env::var_os("AZCI_WASMER").filter(|named| !named.is_empty()).map(|named| own_engine(Path::new(&named)));
     let base: Vec<&str> = crate::tool_use::BASE.iter().map(|base| base.digest).collect();
-    mark_of(own.or_else(crate::runtime::pin_here).as_deref(), &base, choice)
+    // the pinned engines of every system: machines of two systems and one build of azci say the same, and a pass of any of them is forgotten
+    // when its engine changes
+    let pinned = || crate::cache::id_of(azul_crypto::hash::HashRole::Id, &[crate::runtime::pins().as_bytes()]);
+    mark_of(Some(&own.unwrap_or_else(pinned)), &base, choice)
 }
 
 /// The Wasmer that `AZCI_WASMER` names: its place, length and time. One that cannot be looked at is another one each time, so nothing is remembered.
@@ -194,6 +197,12 @@ fn mark_of(engine: Option<&str>, base: &[&str], choice: &str) -> String {
 pub fn about(event: Option<&str>, at: Option<&RunRef>) -> String {
     let reference = at.map_or_else(|| "a ref that is not known".to_string(), |at| crate::ci_ref::words(at).join(" "));
     format!("{} {reference}", event.unwrap_or("no event"))
+}
+
+/// The digests of bash and coreutils, which every job runs from. A pass that was judged by another bash is no pass of this one: a build of
+/// it lost the exit code of a pipeline.
+fn base_mark() -> String {
+    crate::tool_use::BASE.iter().map(|base| base.digest).collect::<Vec<_>>().join(" ")
 }
 
 /// The print of every job that has one, in the order of `entries`. A job has none when it is not cacheable, when it does not run,
@@ -227,7 +236,8 @@ pub fn prints(entries: &[Entry], tree: &Tree, root: &Path, engine: &str, about: 
             }
             let workflow = workflow_name(&entry.file, root);
             let text = format!(
-                "azci-ci-print 2\nengine {engine}\nabout {about}\ntree {}\nworkflow {workflow}\nkey {}\nid {}\ntools {}\nneeds {needs}",
+                "azci-ci-print 3\nengine {engine}\nabout {about}\nbase {}\ntree {}\nworkflow {workflow}\nkey {}\nid {}\ntools {}\nneeds {needs}",
+                base_mark(),
                 tree.digest_for(&workflow, &entry.reads),
                 entry.key,
                 entry.id,
@@ -320,6 +330,9 @@ pub struct Files {
     pub dircache: PathBuf,
     /// The node that is this machine.
     pub here: String,
+    /// The checkout and its files when the prints were made. A job copies them when it starts: a pass is remembered only when they are
+    /// still the same at its end. `None` for a checkout that belongs to the run alone.
+    pub at_start: Option<(PathBuf, Tree)>,
 }
 
 impl Files {
@@ -389,6 +402,10 @@ impl Memory for Files {
         }
         let Some(print) = entry.print.as_deref() else { return };
         let Some(run) = self.run else { return };
+        // the files were edited while the run went on: what passed may not be what the print says
+        if self.at_start.as_ref().is_some_and(|(root, tree)| Tree::read(root).ok().as_ref() != Some(tree)) {
+            return;
+        }
         let _ = fs::create_dir_all(self.of_node(node));
         let art = done.art.as_ref().map_or(String::new(), |a| a.display().to_string());
         let text = format!(

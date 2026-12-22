@@ -23,6 +23,8 @@ fn entry(id: &str, needs: &[&str]) -> Entry {
     Entry {
         file: PathBuf::from("/r/.github/workflows/a.yml"),
         key: id.to_string(),
+        cell: id.to_string(),
+        stays: None,
         id: id.to_string(),
         needs: needs.iter().map(ToString::to_string).collect(),
         always: false,
@@ -33,6 +35,8 @@ fn entry(id: &str, needs: &[&str]) -> Entry {
         cacheable: true,
         reads: Reads::Whole,
         print: None,
+        secrets: Vec::new(),
+        pages: None,
     }
 }
 
@@ -210,7 +214,7 @@ fn a_folder_that_is_not_a_checkout_says_so() {
 
 fn files_in(name: &str) -> (Files, Scratch) {
     let root = scratch(name);
-    let files = Files { dir: root.join("memory"), run: Some(c(10)), run_dir: root.join("run"), dircache: root.join("dircache"), here: "here".to_string() };
+    let files = Files { dir: root.join("memory"), run: Some(c(10)), run_dir: root.join("run"), dircache: root.join("dircache"), here: "here".to_string(), at_start: None };
     (files, root)
 }
 
@@ -441,4 +445,34 @@ fn the_print_of_a_job_follows_the_files_it_reads() {
     let after = prints(&entries, &changed, Path::new("/r"), "e", "push --as refs/heads/main");
     assert_ne!(before[0], after[0], "the job that reads the checkout is changed");
     assert_eq!(before[1], after[1], "the job that reads no file is not");
+}
+
+#[test]
+fn a_pass_is_not_remembered_when_the_files_were_edited_during_the_run() {
+    let root = crate::scratch::Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-edited-{}", std::process::id())));
+    let repo = root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&repo).args(args).output().unwrap().status.success(), "git {args:?}");
+    git(&["init", "-q"]);
+    fs::write(repo.join("a.txt"), "broken").unwrap();
+    git(&["add", "a.txt"]);
+    let at_start = Some((repo.clone(), Tree::read(&repo).unwrap()));
+    let files = Files { dir: root.join("memory"), run: Some(Code::from_value(10).unwrap()), run_dir: root.join("run"), dircache: root.join("dircache"), here: "here".to_string(), at_start };
+    let build = printed("build");
+    let passed = Done::without_running(Final::Passed);
+    // the person repairs the file while the run goes on, and the job passes with it
+    fs::write(repo.join("a.txt"), "repaired").unwrap();
+    files.remember("here", &build, &passed);
+    assert_eq!(files.recall("here", &build), None, "the print is the one of the broken file");
+    fs::write(repo.join("a.txt"), "broken").unwrap();
+    files.remember("here", &build, &passed);
+    assert!(files.recall("here", &build).is_some());
+}
+
+#[test]
+fn the_mark_of_a_build_is_the_same_on_every_system() {
+    let pins = crate::runtime::pins();
+    assert_eq!(pins.split(' ').count(), 3, "{pins}");
+    assert!(pins.split(' ').all(|pin| pin.starts_with("sha384:")), "{pins}");
+    assert!(engine_mark().contains(env!("CARGO_PKG_VERSION")));
 }

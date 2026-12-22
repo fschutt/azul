@@ -58,6 +58,8 @@ pub const LEAST_PORT: u16 = 1024;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub disk_max_mb: Option<u64>,
+    /// `[disk] keep_free_mb`: how much of the disk stays free (`disk_guard.rs`).
+    pub disk_keep_free_mb: Option<u64>,
     pub relay: Option<String>,
     pub request_minutes: Option<u64>,
     /// `[mesh] notify`: false keeps the window from posting a system notification when a machine wants to join.
@@ -91,6 +93,10 @@ pub struct Settings {
     pub storage_location: Option<String>,
     /// `[storage] when_full`: what happens over `[jobs] max_mb`.
     pub storage_when_full: Option<WhenFull>,
+    /// `[storage] keep_days`: how many days azci's files stay in the places a person named; 0 or no line keeps them.
+    pub storage_keep_days: Option<u64>,
+    /// `[jobs] runs_days`: how many days the logs and the artifacts of a workflow run stay on this machine.
+    pub jobs_runs_days: Option<u64>,
     /// `[logs] passed_minutes`: how long the log of a passed job stays after its end.
     pub logs_passed_minutes: Option<u64>,
     /// `[logs] failed_days`: how long the log of a failed, cancelled or lost job stays after its end.
@@ -227,11 +233,21 @@ pub fn parse(text: &str, name: &str) -> Settings {
             Some(_) => eprintln!("AzCI: {name}: [disk] max_mb must be a whole number of MiB above 0, ignored"),
             None => {}
         }
+        match disk.get("keep_free_mb").map(toml::Value::as_integer) {
+            Some(Some(mb)) if mb >= 0 => settings.disk_keep_free_mb = Some(mb as u64),
+            Some(_) => eprintln!("AzCI: {name}: [disk] keep_free_mb must be a whole number of MiB, ignored"),
+            None => {}
+        }
     }
     if let Some(jobs) = table.get("jobs").and_then(toml::Value::as_table) {
         match jobs.get("keep_failed").map(toml::Value::as_integer) {
             Some(Some(n)) if n >= 0 => settings.jobs_keep_failed = Some(n as u64),
             Some(_) => eprintln!("AzCI: {name}: [jobs] keep_failed must be a whole number from 0 to 100, ignored"),
+            None => {}
+        }
+        match jobs.get("runs_days").map(toml::Value::as_integer) {
+            Some(Some(n)) if (1..=3650).contains(&n) => settings.jobs_runs_days = Some(n as u64),
+            Some(_) => eprintln!("AzCI: {name}: [jobs] runs_days must be a whole number from 1 to 3650, ignored"),
             None => {}
         }
         match jobs.get("third_party").map(toml::Value::as_bool) {
@@ -291,6 +307,11 @@ pub fn parse(text: &str, name: &str) -> Settings {
             // `location = ""` is how `azci set storage-location off` says no location
             Some(Some("")) => {}
             Some(_) => eprintln!("AzCI: {name}: [storage] location is drive:FOLDER or the whole path of a folder, ignored"),
+            None => {}
+        }
+        match storage.get("keep_days").map(toml::Value::as_integer) {
+            Some(Some(days)) if (0..=3650).contains(&days) => settings.storage_keep_days = Some(days as u64),
+            Some(_) => eprintln!("AzCI: {name}: [storage] keep_days must be a whole number from 0 to 3650, ignored"),
             None => {}
         }
         match storage.get("when_full").map(|v| v.as_str().and_then(WhenFull::parse)) {

@@ -2,7 +2,7 @@
 //! the one that every job of `azci run` goes through; the tests put a stand-in on the same seam, so the protocol is
 //! proven without a Wasmer.
 //!
-//! A job on a box gets NO secret: the pack handed to the runner is empty.
+//! The secrets of a job come packed beside it; they go to the runner over the standard input of its process.
 //!
 //! A job is known by its code on the box. `Executor::open` finds a job again from its code, for a message that comes after
 //! the submitter went away, on another connection, or after the box was started again.
@@ -14,7 +14,8 @@ use std::{
 };
 
 use crate::{
-    job::{Code, Job, Spec, Store},
+    ci_ask, ci_box,
+    job::{Code, Job, Spec, Status, Store},
     runner,
 };
 
@@ -44,12 +45,21 @@ pub trait Running: Send {
     fn finished(&mut self) -> Option<Finished>;
     /// Stops the job.
     fn cancel(&mut self);
+    /// The machine that sent the job asked for it just now.
+    fn heard(&self) {}
+    /// The machine that sent the job has its files.
+    fn fetched(&self) {}
 }
 
 /// Starts jobs.
 pub trait Executor: Send + Sync {
     /// Makes the job's folder, lets `fill` put the files in it and starts the command. Blocks while it does.
     fn start(&self, spec: &Spec, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String>;
+    /// [`start`](Executor::start) with the packed secrets of the job and the id of the machine that sent it. A runner that cannot keep them out of its files refuses.
+    fn start_with(&self, spec: &Spec, secrets: &[u8], sender: &str, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
+        let _ = sender;
+        if secrets.is_empty() { self.start(spec, fill) } else { Err("this machine takes no job with secrets".to_string()) }
+    }
     /// The job with this code, running or ended, or `None` when this machine has no such job.
     fn open(&self, code: &str) -> Option<Box<dyn Running>>;
 }
@@ -61,21 +71,30 @@ pub struct RunnerExecutor {
 
 impl Executor for RunnerExecutor {
     fn start(&self, spec: &Spec, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
+        self.start_with(spec, &[], "", fill)
+    }
+
+    fn start_with(&self, spec: &Spec, secrets: &[u8], sender: &str, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
         runner::find_wasmer(&self.store).map_err(|why| format!("this machine cannot run jobs: {why}"))?;
+        if ci_ask::is_ask(&spec.command) {
+            let job = ci_box::start(&self.store, spec, secrets, sender, fill)?;
+            return Ok(Box::new(RunnerRunning { store: self.store.clone(), job }));
+        }
         let mut spec = spec.clone();
         // the runner keeps the list of the files the job wrote
         spec.outputs = true;
-        let job = runner::start(&self.store, &spec, &[], |work| fill(work))?;
-        Ok(Box::new(RunnerRunning { job }))
+        let job = runner::start(&self.store, &spec, secrets, |work| fill(work))?;
+        Ok(Box::new(RunnerRunning { store: self.store.clone(), job }))
     }
 
     fn open(&self, code: &str) -> Option<Box<dyn Running>> {
         let job = self.store.job(Code::parse(code)?).ok()?;
-        Some(Box::new(RunnerRunning { job }))
+        Some(Box::new(RunnerRunning { store: self.store.clone(), job }))
     }
 }
 
 struct RunnerRunning {
+    store: Store,
     job: Job,
 }
 
@@ -102,12 +121,31 @@ impl Running for RunnerRunning {
         if !state.status.is_final() {
             return None;
         }
-        let work = self.job.work();
-        Some(Finished { status: state.status.name().to_string(), exit: state.exit, outputs: written(&self.job, &work), work, seconds: state.duration_ms() / 1000 })
+        let ci = ci_box::is_one(&self.job);
+        if ci && state.status == Status::Lost {
+            ci_box::reap(&self.store, &self.job);
+        }
+        let work = if ci { ci_box::out_of(&self.job) } else { self.job.work() };
+        let (mut status, mut exit) = (state.status, state.exit);
+        // a job whose list of files was not written (a full disk) did not pass: its files would be missing without a word
+        if status == Status::Passed && !self.job.dir.join("outputs").is_file() {
+            (status, exit) = (Status::Failed, None);
+        }
+        Some(Finished { status: status.name().to_string(), exit, outputs: written(&self.job, &work), work, seconds: state.duration_ms() / 1000 })
     }
 
     fn cancel(&mut self) {
         let _ = runner::cancel(&self.job);
+    }
+
+    fn heard(&self) {
+        if ci_box::is_one(&self.job) {
+            ci_box::heard(&self.job);
+        }
+    }
+
+    fn fetched(&self) {
+        ci_box::fetched(&self.job);
     }
 }
 

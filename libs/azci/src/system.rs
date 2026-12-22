@@ -213,6 +213,21 @@ pub fn memory_bytes() -> Option<u64> {
     None
 }
 
+/// When the process `pid` started, as a word that is the same for every question about one process and differs for a later process with
+/// the same number: the start time of `/proc`, elsewhere the one that `ps` prints. `None` when there is no such process.
+pub fn started(pid: u32) -> Option<String> {
+    if cfg!(target_os = "linux") {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // the name in brackets may hold spaces and brackets: the numbers follow the last one, the start time is the 20th of them
+        let boot = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+        let ticks = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?;
+        return Some(format!("{ticks}-{}", boot.trim()));
+    }
+    let out = std::process::Command::new("ps").args(["-o", "lstart=", "-p", &pid.to_string()]).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).split_whitespace().collect::<Vec<_>>().join("-");
+    (!text.is_empty()).then_some(text)
+}
+
 /// Ends the process group of `pid`, with `SIGKILL`: the process and the processes it started. Whether a group was signalled:
 /// a pid of 0 or 1 (`kill(-1)` signals every process of the user, `kill(0)` the group of azci itself), the group of azci, a
 /// process that sits in the group of another process and a process of another user are left alone, because a pid out of a pid file may

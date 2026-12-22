@@ -24,6 +24,10 @@ pub const MAX_TREE_FILES: usize = 200_000;
 pub const MAX_TREE_BYTES: u64 = 8 << 30;
 /// Files a job sends back.
 pub const MAX_OUTPUT_FILES: usize = 20_000;
+/// Files a job sends back that are named in the message that ends it. A longer list is a file of its own.
+pub const MAX_LISTED_OUTPUTS: usize = 2_000;
+/// The most bytes of such a list.
+pub const MAX_OUTPUT_LIST: u64 = 16 << 20;
 /// Bytes of the files a job sends back.
 pub const MAX_OUTPUT_BYTES: u64 = 4 << 30;
 /// The longest path of a file in a tree.
@@ -32,8 +36,8 @@ pub const MAX_PATH_BYTES: usize = 1024;
 pub const LOG_CHUNK: usize = 32 << 10;
 /// Members in one list: the founder and the machines that joined.
 pub const MAX_DEVICES: usize = 16;
-/// Connections at once.
-pub const MAX_CONNECTIONS: usize = 16;
+/// Connections at once from members: a workflow run holds one for each of its jobs here and one to ask how the machine is.
+pub const MAX_CONNECTIONS: usize = 48;
 /// Streams at once on one connection.
 pub const MAX_STREAMS: usize = 64;
 /// Jobs at once on a box.
@@ -92,6 +96,17 @@ pub const FIND_BOX: Duration = Duration::from_secs(25);
 pub const MAX_CANDIDATES: usize = 8;
 /// How often the log of a running job is looked at.
 pub const LOG_POLL: Duration = Duration::from_millis(150);
+/// How often the log of a job goes to a machine that asked for it compressed.
+pub const PACK_EVERY: Duration = Duration::from_secs(1);
+/// How long the machine with a job of a workflow run may stay silent before the run counts it as lost.
+pub const CI_GIVE_UP: Duration = Duration::from_secs(180);
+/// The most bytes of a job's log that the machine that sent it takes. A workflow job is stopped by its own machine a little earlier.
+pub const MAX_LOG_BYTES: u64 = (1 << 30) + (64 << 20);
+/// How long the machine that sent a job waits for its end, in seconds: longer than a job may run there. After that the job is lost,
+/// whatever the other machine says.
+pub const MAX_FOLLOW_S: u64 = MAX_JOB_S + 1800;
+/// How long the other machine has to end a job after a cancel.
+pub const CANCEL_WAIT: Duration = Duration::from_secs(30);
 /// The longest a job may run on a box, in seconds. A longer job is cancelled and said so.
 pub const MAX_JOB_S: u64 = 6 * 3600;
 /// The largest file of a release of azci: a static program is 35 MB today.

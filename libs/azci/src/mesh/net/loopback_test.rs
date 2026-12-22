@@ -681,7 +681,7 @@ fn local_job(name: &str, node: &str, command: &str, text: &str) -> (Store, Job, 
 }
 
 fn setup_of(home: Home, identity: Identity, give_up: Duration) -> Setup {
-    Setup { home, identity, relay: None, lan: Lan::Off, give_up, alone_wait: crate::fsio::LOCK_GRACE }
+    Setup { home, identity, relay: None, lan: Lan::Off, give_up, alone_wait: crate::fsio::LOCK_GRACE, secrets: azlin_secrets::Zeroizing::new(Vec::new()) }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1131,4 +1131,136 @@ async fn a_pong_names_the_other_members_and_a_connection_puts_its_address_in_fro
     let (_again, conn) = dial(&first_key, &founder).await;
     client::ping(&conn).await.unwrap();
     until("the founder to put the address in front", || (client::hints_of(&founder.home, &a_id) == [first.addr, stale]).then_some(())).await;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// secrets, long logs, and the jobs of a workflow run
+
+/// A shell that takes the secrets of a job and shows them to the test.
+struct SecretExecutor {
+    shell: Arc<ShellExecutor>,
+    got: Mutex<Vec<u8>>,
+}
+
+impl Executor for SecretExecutor {
+    fn start(&self, spec: &Spec, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
+        self.shell.start(spec, fill)
+    }
+
+    fn start_with(&self, spec: &Spec, secrets: &[u8], sender: &str, fill: &mut dyn FnMut(&Path) -> Result<(), String>) -> Result<Box<dyn Running>, String> {
+        assert!(!sender.is_empty(), "the box says who sent the job");
+        *self.got.lock().unwrap() = secrets.to_vec();
+        self.shell.start(spec, fill)
+    }
+
+    fn open(&self, code: &str) -> Option<Box<dyn Running>> {
+        self.shell.open(code)
+    }
+}
+
+const PACK: &[u8] = b"TOKEN\0hush-hush\0";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_secrets_of_a_job_reach_the_runner_of_the_box_and_no_file_of_either_machine() {
+    let exec = Arc::new(SecretExecutor { shell: ShellExecutor::new("loop-secret-exec"), got: Mutex::new(Vec::new()) });
+    let kept = founder_home("loop-secret-box");
+    let box_node = serve(kept.clone(), "box", exec.clone(), Duration::from_secs(60)).await;
+    let (home, lap, _, _kept) = join_and_accept(&box_node, "macs").await;
+    let (store, job, _kept) = local_job("loop-secret-job", &name_of(&box_node), "cat input.txt", "hello\n");
+    let setup = Setup { secrets: azlin_secrets::Zeroizing::new(PACK.to_vec()), ..setup_of(home.clone(), lap, Duration::from_secs(60)) };
+    follow_in(&setup, &store, &job).await.unwrap();
+    assert_eq!(job.state().status, Status::Passed, "{}", job.log_tail(9));
+    assert_eq!(*exec.got.lock().unwrap(), PACK);
+    for root in [home.dir.clone(), store.root.clone(), box_node.home.dir.clone(), exec.shell.base.to_path_buf()] {
+        let mut names = Vec::new();
+        files_below(&root, &root, &mut names);
+        for name in names {
+            let bytes = fs::read(root.join(&name)).unwrap_or_default();
+            assert!(!bytes.windows(9).any(|w| w == b"hush-hush"), "{name} holds the secret");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_runner_that_takes_no_secrets_gets_no_job_with_one() {
+    let exec = ShellExecutor::new("loop-nosecret-exec");
+    let kept = founder_home("loop-nosecret-box");
+    let box_node = serve(kept.clone(), "box", exec.clone(), Duration::from_secs(60)).await;
+    let (home, lap, _, _kept) = join_and_accept(&box_node, "macn").await;
+    let (store, job, _kept) = local_job("loop-nosecret-job", &name_of(&box_node), "echo ran", "x");
+    let setup = Setup { secrets: azlin_secrets::Zeroizing::new(PACK.to_vec()), ..setup_of(home, lap, Duration::from_secs(60)) };
+    follow_in(&setup, &store, &job).await.unwrap();
+    assert_eq!((job.state().status, exec.started()), (Status::Failed, 0));
+    assert!(job.log_tail(9).contains("takes no job with secrets"), "{}", job.log_tail(9));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_log_that_is_written_at_the_end_comes_whole() {
+    let exec = ShellExecutor::new("loop-long-exec");
+    let kept = founder_home("loop-long-box");
+    let box_node = serve(kept.clone(), "box", exec.clone(), Duration::from_secs(60)).await;
+    let (home, lap, _, _kept) = join_and_accept(&box_node, "macl").await;
+    let (store, job, _kept) = local_job("loop-long-job", &name_of(&box_node), "i=0; while [ $i -lt 40000 ]; do echo \"line $i of a log that is long enough to need more than one piece\"; i=$((i+1)); done; echo the end", "x");
+    follow_in(&setup_of(home, lap, Duration::from_secs(60)), &store, &job).await.unwrap();
+    let log = fs::read_to_string(job.log_path()).unwrap();
+    assert_eq!(log.lines().count(), 40001);
+    assert!(log.ends_with("the end\n"));
+    assert_eq!(log, fs::read_to_string(exec.base.join("job-0/log.txt")).unwrap());
+}
+
+/// A job of this machine that is a workflow job for `node`: `parts` names the files that go there.
+fn workflow_job(name: &str, node: &str, command: &str) -> (Store, Job, crate::scratch::Scratch) {
+    let (store, job, kept) = local_job(name, node, command, "x");
+    let (src, index) = (store.root.join("src"), store.root.join("index"));
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("input.txt"), "from the run\n").unwrap();
+    super::ci_net::write_index(&src, &["input.txt".to_string()], &index).unwrap();
+    fs::write(job.dir.join("parts"), json!({"src": src, "index": index, "given": []}).to_string()).unwrap();
+    (store, job, kept)
+}
+
+fn fault_file(job: &Job) -> String {
+    fs::read_to_string(job.dir.join("fault")).unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflow_job_gets_the_files_of_the_run_and_a_box_that_is_gone_is_told_apart_from_one_that_says_no() {
+    let exec = ShellExecutor::new("loop-ci-exec");
+    let kept = founder_home("loop-ci-box");
+    let box_node = serve(kept.clone(), "box", exec.clone(), Duration::from_secs(60)).await;
+    let (home, lap, _, _kept) = join_and_accept(&box_node, "macc").await;
+    let setup = |give_up| setup_of(home.clone(), keys::load_or_create(&home).unwrap(), give_up);
+    drop(lap);
+    let (store, good, _kept) = workflow_job("loop-ci-a", &name_of(&box_node), "cat input.txt");
+    follow_in(&setup(Duration::from_secs(60)), &store, &good).await.unwrap();
+    assert_eq!(fs::read_to_string(good.log_path()).unwrap(), "from the run\n", "it ran on the files of the run");
+    // the shell of this test passed and gives no answer: the job never reads as passed, not even for a moment
+    assert!(fault_file(&good).starts_with("lost no answer came back"), "{}", fault_file(&good));
+    assert_eq!(good.state().status, Status::Lost);
+
+    // the box says no: the job never ran
+    let (store, refused, _kept) = workflow_job("loop-ci-b", &name_of(&box_node), " ");
+    follow_in(&setup(Duration::from_secs(60)), &store, &refused).await.unwrap();
+    assert_eq!(refused.state().status, Status::Failed);
+    assert!(fault_file(&refused).starts_with("turned-away "), "{}", fault_file(&refused));
+
+    // the box does not know the job any more: whatever it did, its result is gone
+    let (store, forgotten, _kept) = workflow_job("loop-ci-c", &name_of(&box_node), "x");
+    remote::write(&forgotten, &Record { node: name_of(&box_node), job: Some("job-99".to_string()), ..Record::default() }).unwrap();
+    follow_in(&setup(Duration::from_secs(60)), &store, &forgotten).await.unwrap();
+    assert!(fault_file(&forgotten).starts_with("lost "), "{}", fault_file(&forgotten));
+    assert_ne!(forgotten.state().status, Status::Passed);
+
+    // the box is gone in the middle of the job
+    let (store, orphan, _kept) = workflow_job("loop-ci-d", &name_of(&box_node), "sleep 30");
+    let wait = setup(Duration::from_millis(200));
+    let follower = follow_in(&wait, &store, &orphan);
+    let unplug = async {
+        until("the box to have started the job", || remote::read(&orphan).and_then(|record| record.job)).await;
+        box_node._endpoint.close().await;
+    };
+    let (ended, ()) = tokio::time::timeout(Duration::from_secs(120), async { tokio::join!(follower, unplug) }).await.expect("the follower gives up");
+    ended.unwrap();
+    assert_eq!(orphan.state().status, Status::Lost);
+    assert!(fault_file(&orphan).starts_with("lost no answer for"), "{}", fault_file(&orphan));
 }

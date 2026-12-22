@@ -30,7 +30,7 @@ use super::{
     keys::Identity,
     limits::*,
     pair::{self, Joined},
-    release, signed,
+    release, seal, signed,
     util::{s, Home},
     wire::{recv_frame, recv_json, send_json, text, Frame},
 };
@@ -646,8 +646,14 @@ pub struct Files {
     pub tools: Vec<(String, PathBuf)>,
 }
 
-/// The signed job, and the hashes of it that this machine serves to the box.
-fn signed_job(identity: &Identity, target: &str, store: &BlobStore, files: Files, spec: &Spec, now: u64, detach: bool) -> Result<(Value, Served), SubmitError> {
+/// The packed secrets of a job and the key that the box made for them.
+pub struct Secrets<'a> {
+    pub key: azul_crypto::kem::KemPublic,
+    pub pack: &'a [u8],
+}
+
+/// The request with the signed job, and the hashes of it that this machine serves to the box.
+fn signed_job(identity: &Identity, target: &str, store: &BlobStore, files: Files, spec: &Spec, now: u64, detach: bool, secrets: Option<Secrets<'_>>) -> Result<(Value, Served), SubmitError> {
     let early = |why: String| SubmitError { why, ran: false };
     let tree = store.put(&files.manifest.to_bytes()).map_err(early)?;
     let served = blobs::served();
@@ -660,9 +666,15 @@ fn signed_job(identity: &Identity, target: &str, store: &BlobStore, files: Files
             map.insert(id, path);
         }
     }
-    let body = signed::Body { detach, ..signed::new_body(identity, target, &tree, &spec.to_text(), now).map_err(early)? };
-    let envelope = signed::sign(identity, &body).map_err(early)?;
-    Ok((envelope, served))
+    let text = spec.to_text();
+    let sealed = secrets.map(|s| seal::seal_for(&s.key, &identity.id_hex(), target, &tree, &text, s.pack)).transpose().map_err(early)?;
+    let (sealed, bytes) = sealed.map_or((None, None), |(what, bytes)| (Some(what), Some(bytes)));
+    let body = signed::Body { detach, sealed, ..signed::new_body(identity, target, &tree, &text, now).map_err(early)? };
+    let mut request = json!({"t": "job", "job": signed::sign(identity, &body).map_err(early)?});
+    if let Some(bytes) = bytes {
+        request["sealed"] = json!(super::util::hex(&bytes));
+    }
+    Ok((request, served))
 }
 
 /// Sends `spec` with `files` to the box on `conn` as a job signed for `target`, writes the log to `log`, and when `out` is
@@ -680,9 +692,9 @@ pub async fn submit(
     now: u64,
     log: &mut (dyn Write + Send),
 ) -> Result<Outcome, SubmitError> {
-    let (envelope, served) = signed_job(identity, target, store, files, spec, now, false)?;
+    let (request, served) = signed_job(identity, target, store, files, spec, now, false, None)?;
     let serving = tokio::spawn(serve_blobs(conn.clone(), served));
-    let result = submit_on(conn, store, &envelope, out, log).await;
+    let result = submit_on(conn, store, &request, out, log).await;
     serving.abort();
     result
 }
@@ -690,10 +702,17 @@ pub async fn submit(
 /// Sends the job as one that goes on by itself on the box: this returns when the box has the files and has started the
 /// command, with the code of the job on the box. The connection may end after that. The first lines of the box (that the
 /// files are there) are dropped, so that the log of the job stays what the job wrote.
+#[cfg(test)]
 pub async fn start_detached(conn: &Connection, identity: &Identity, target: &str, store: &BlobStore, files: Files, spec: &Spec, now: u64) -> Result<String, SubmitError> {
-    let (envelope, served) = signed_job(identity, target, store, files, spec, now, true)?;
+    start_sealed(conn, identity, target, store, files, spec, now, None).await
+}
+
+/// [`start_detached`] with the secrets of the job, sealed to the key that the box made for them.
+#[allow(clippy::too_many_arguments)]
+pub async fn start_sealed(conn: &Connection, identity: &Identity, target: &str, store: &BlobStore, files: Files, spec: &Spec, now: u64, secrets: Option<Secrets<'_>>) -> Result<String, SubmitError> {
+    let (request, served) = signed_job(identity, target, store, files, spec, now, true, secrets)?;
     let serving = tokio::spawn(serve_blobs(conn.clone(), served));
-    let result = start_on(conn, &envelope).await;
+    let result = start_on(conn, &request).await;
     serving.abort();
     result
 }
@@ -707,15 +726,16 @@ async fn frame_within(recv: &mut RecvStream, limit: Duration) -> Result<Frame, S
     }
 }
 
-async fn start_on(conn: &Connection, envelope: &Value) -> Result<String, SubmitError> {
-    start_on_within(conn, envelope, Duration::from_secs(FRAME_WAIT_S), Duration::from_secs(START_WAIT_S)).await
+async fn start_on(conn: &Connection, request: &Value) -> Result<String, SubmitError> {
+    start_on_within(conn, request, Duration::from_secs(FRAME_WAIT_S), Duration::from_secs(START_WAIT_S)).await
 }
 
-/// `answer` is the wait for the first words of the box; once it accepted the job it pulls the files and starts the command,
+/// `request` is the message with the signed job. `answer` is the wait for the first words of the box; once it accepted the job it pulls the files and starts the command,
 /// which takes the longer wait `work` between two frames.
-pub(crate) async fn start_on_within(conn: &Connection, envelope: &Value, answer: Duration, work: Duration) -> Result<String, SubmitError> {
+pub(crate) async fn start_on_within(conn: &Connection, request: &Value, answer: Duration, work: Duration) -> Result<String, SubmitError> {
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| SubmitError { why: e.to_string(), ran: false })?;
-    send_json(&mut send, &json!({"t": "job", "job": envelope})).await.map_err(|why| SubmitError { why, ran: false })?;
+    // a message that did not leave whole starts no job; one that left may have, unless the box says otherwise
+    send_json(&mut send, request).await.map_err(|why| SubmitError { why, ran: false })?;
     let mut accepted = false;
     loop {
         match frame_within(&mut recv, if accepted { work } else { answer }).await {
@@ -737,9 +757,10 @@ pub(crate) async fn start_on_within(conn: &Connection, envelope: &Value, answer:
 }
 
 #[cfg(test)]
-async fn submit_on(conn: &Connection, store: &BlobStore, envelope: &Value, out: Option<&Path>, log: &mut (dyn Write + Send)) -> Result<Outcome, SubmitError> {
+async fn submit_on(conn: &Connection, store: &BlobStore, request: &Value, out: Option<&Path>, log: &mut (dyn Write + Send)) -> Result<Outcome, SubmitError> {
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| SubmitError { why: e.to_string(), ran: false })?;
-    send_json(&mut send, &json!({"t": "job", "job": envelope})).await.map_err(|why| SubmitError { why, ran: false })?;
+    // a message that did not leave whole starts no job; one that left may have, unless the box says otherwise
+    send_json(&mut send, request).await.map_err(|why| SubmitError { why, ran: false })?;
     let mut accepted = false;
     let done = loop {
         match recv_frame(&mut recv).await {
@@ -781,7 +802,20 @@ fn outcome_of(done: &Value, files: usize, written: Vec<String>) -> Outcome {
 /// The files that the box says the job wrote, taken into the folder `out` (when there is one): the paths and how many.
 async fn take_outputs(conn: &Connection, store: &BlobStore, done: &Value, out: Option<&Path>, log: &mut (dyn Write + Send)) -> Result<(Vec<String>, usize), String> {
     let Some(dir) = out else { return Ok((Vec::new(), 0)) };
-    let list = done.get("outputs").and_then(Value::as_array).cloned().unwrap_or_default();
+    let list = match done.get("outputs_file") {
+        None => done.get("outputs").and_then(Value::as_array).cloned().unwrap_or_default(),
+        Some(file) => {
+            let (id, size) = (text(file, "h")?.to_string(), file.get("s").and_then(Value::as_u64).ok_or("the list of the job's files has no size")?);
+            if !blobs::valid_id(&id) || size > MAX_OUTPUT_LIST {
+                return Err(format!("the list of the job's files is {} MiB; the most is {} MiB", size >> 20, MAX_OUTPUT_LIST >> 20));
+            }
+            blobs::fetch(conn, store, &[blobs::Want { id: id.clone(), size }], &mut |_done: u64, _total: u64| {}).await?;
+            let bytes = store.read(&id, MAX_OUTPUT_LIST as usize)?;
+            let _ = fs::remove_file(store.path(&id));
+            let list: Value = serde_json::from_slice(&bytes).map_err(|e| format!("the list of the job's files: {e}"))?;
+            list.get("files").and_then(Value::as_array).cloned().ok_or("the list of the job's files has no files")?
+        }
+    };
     if list.len() > MAX_OUTPUT_FILES {
         let _ = writeln!(log, "[mesh] the job wrote {} files; at most {MAX_OUTPUT_FILES} come back, none were taken", list.len());
         return Ok((Vec::new(), 0));
@@ -892,11 +926,16 @@ pub async fn attach(
     now: u64,
 ) -> Result<Outcome, Follow> {
     let (mut send, mut recv) = ask_job(conn, identity, target, "attach", job, offset, now).await?;
+    let mut taken = offset;
     // the stream stays open until the files are here: the box serves them until it hears no more
     let done = loop {
         match recv_frame(&mut recv).await {
             Err(why) => return Err(Follow::Broken(format!("the connection to the box broke: {why}"))),
             Ok(Frame::Log(bytes)) => {
+                taken = taken.saturating_add(bytes.len() as u64);
+                if taken > MAX_LOG_BYTES {
+                    return Err(Follow::Refused(format!("the log of the job is over {} MiB", MAX_LOG_BYTES >> 20)));
+                }
                 log.write_all(&bytes).map_err(|e| Follow::Refused(format!("the log of the job: {e}")))?;
                 let _ = log.flush();
             }

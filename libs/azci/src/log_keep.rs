@@ -70,6 +70,8 @@ const LONGEST_LINE: u64 = 1 << 20;
 const SINCE: &str = "logs-kept-since";
 /// The file of a job folder that says the storage location holds the log: `<bytes> <ms>`.
 const STORED: &str = "log-stored";
+/// The file of a job folder that says why the log did not reach the storage location.
+const MISSED: &str = "log-missed";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Policy {
@@ -171,7 +173,9 @@ pub fn kept_since(store: &Store, at: u64) -> (u64, bool) {
 
 /// How long the log of `job` stays after its end, in milliseconds.
 fn stays_ms(job: &Job, failed: bool, policy: &Policy) -> u64 {
-    if failed && !holds(job) {
+    // a log that should be in the storage location and is not (the drive is full) stays as long as the log of a failure
+    let missed = job.dir.join(MISSED).exists();
+    if (failed || missed) && !holds(job) {
         policy.failed_ms
     } else {
         policy.passed_ms
@@ -226,7 +230,7 @@ pub fn sweep(store: &Store, policy: &Policy, at: u64, since: u64) -> Aged {
         }
         let Some((failed, end)) = ended_at(&job, at) else { continue };
         let stays = stays_ms(&job, failed, policy);
-        if at.saturating_sub(end.max(since)) <= stays {
+        if at.saturating_sub(end.max(since)) <= stays || crate::retention::held(&job) {
             continue;
         }
         let why = if holds(&job) {
@@ -267,9 +271,13 @@ pub fn holds(job: &Job) -> bool {
 }
 
 /// Puts the log of `job` into `folder` and notes its size. The size is read first: a log that grows during the put is put again.
-pub fn put(job: &Job, folder: &Folder) -> Result<u64, String> {
+pub fn put(store: &Store, job: &Job, folder: &Folder) -> Result<u64, String> {
     let bytes = job.log_bytes();
-    folder.put(&name_of(job.code), &job.log_path())?;
+    if let Err(why) = crate::kept_places::put(store, folder, &name_of(job.code), &job.log_path(), bytes) {
+        let _ = crate::private::write(&job.dir.join(MISSED), format!("{why}\n"));
+        return Err(why);
+    }
+    let _ = fs::remove_file(job.dir.join(MISSED));
     crate::private::write(&job.dir.join(STORED), format!("{bytes} {}\n", now_ms())).map_err(|e| format!("noting the copy of the log: {e}"))?;
     Ok(bytes)
 }
@@ -277,7 +285,7 @@ pub fn put(job: &Job, folder: &Folder) -> Result<u64, String> {
 /// Brings the log of `job` back from `folder` into its folder.
 pub fn fetch(store: &Store, job: &Job, folder: &Folder) -> Result<(), String> {
     let scratch = store.root.join("log-fetch");
-    let found = folder.get(&name_of(job.code), &scratch)?.ok_or_else(|| format!("{} holds no log of job {}", folder.name(), job.code))?;
+    let found = folder.get_sealed(&name_of(job.code), &scratch)?.ok_or_else(|| format!("{} holds no log of job {}", folder.name(), job.code))?;
     let part = job.dir.join("log.part");
     let copied = fs::File::open(&found).and_then(|mut from| io::copy(&mut from, &mut crate::private::create(&part)?)).and_then(|_| fs::rename(&part, job.log_path()));
     if matches!(folder, Folder::Drive { .. }) {
@@ -300,14 +308,14 @@ pub fn bring_back(store: &Store, job: &Job) -> Result<(), String> {
 }
 
 /// The copy of a finished log for the storage location, when the settings ask for one. `None`: no copy is due.
-fn put_final(job: &Job, policy: &Policy, failed: bool) -> Option<Result<u64, String>> {
+fn put_final(store: &Store, job: &Job, policy: &Policy, failed: bool) -> Option<Result<u64, String>> {
     let due = match policy.stream {
         Stream::All => true,
         Stream::Failed => failed,
         Stream::None => false,
     };
     let folder = policy.location.as_ref().filter(|_| due && policy.streams(&job.spec().command))?;
-    Some(put(job, folder))
+    Some(put(store, job, folder))
 }
 
 /// Adds a line of azci to the log of a job.
@@ -320,6 +328,7 @@ fn note_in_log(job: &Job, line: &str) {
 /// The copies of the log of a running job: a thread puts the log into the storage location every `every` while the job runs, when
 /// the settings ask for all logs. The thread ends when the value is dropped.
 pub struct Streamer {
+    store: Store,
     policy: Policy,
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
@@ -328,14 +337,14 @@ pub struct Streamer {
 impl Streamer {
     /// The streamer of a job by the settings of `ci.toml`.
     pub fn start(store: &Store, job: &Job) -> Streamer {
-        Streamer::with(job, Policy::load(store).0, Duration::from_millis(PUT_EVERY_MS))
+        Streamer::with(store, job, Policy::load(store).0, Duration::from_millis(PUT_EVERY_MS))
     }
 
-    pub fn with(job: &Job, policy: Policy, every: Duration) -> Streamer {
+    pub fn with(store: &Store, job: &Job, policy: Policy, every: Duration) -> Streamer {
         let stop = Arc::new(AtomicBool::new(false));
         let live = policy.location.clone().filter(|_| policy.stream == Stream::All && policy.streams(&job.spec().command));
         let thread = live.map(|folder| {
-            let (job, flag) = (job.clone(), stop.clone());
+            let (store, job, flag) = (store.clone(), job.clone(), stop.clone());
             let slice = Duration::from_millis(50).min(every);
             thread::spawn(move || {
                 let mut sent = 0;
@@ -350,14 +359,14 @@ impl Streamer {
                     }
                     // a log that has grown since the last put goes again
                     if job.log_bytes() > sent {
-                        if let Ok(bytes) = put(&job, &folder) {
+                        if let Ok(bytes) = put(&store, &job, &folder) {
                             sent = bytes;
                         }
                     }
                 }
             })
         });
-        Streamer { policy, stop, thread }
+        Streamer { store: store.clone(), policy, stop, thread }
     }
 
     fn halt(&mut self) {
@@ -377,7 +386,7 @@ impl Streamer {
             }
         }
         ended()?;
-        if let Some(Err(why)) = put_final(job, &self.policy, failed) {
+        if let Some(Err(why)) = put_final(&self.store, job, &self.policy, failed) {
             note_in_log(job, &format!("the log did not reach the storage location: {why}"));
         }
         Ok(())
@@ -401,7 +410,7 @@ pub fn keep_step(store: &Store, command: &str, log: &Path, exit: Option<i32>, si
     let state = State { status: Status::Failed, exit, signal, started_ms, ended_ms: now_ms() };
     job.write_state(&state).map_err(|e| format!("the state of the log of the step: {e}"))?;
     let policy = Policy::load(store).0;
-    if let Some(Err(why)) = put_final(&job, &policy, true) {
+    if let Some(Err(why)) = put_final(store, &job, &policy, true) {
         note_in_log(&job, &format!("the log did not reach the storage location: {why}"));
     }
     Ok(job.code)

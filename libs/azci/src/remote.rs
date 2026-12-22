@@ -107,17 +107,17 @@ pub fn prepare(store: &Store, node: &str, spec: &Spec, out: Option<&Path>, check
     }
 }
 
-/// Starts the process that sends the job to the box and follows it.
-pub fn launch(store: &Store, job: &Job) -> Result<(), String> {
-    spawn(store, job).map_err(|why| runner::failed(job, why))
+/// Starts the process that sends the job to the box and follows it. The packed secrets of the job go to it over its standard input.
+pub fn launch(store: &Store, job: &Job, secrets: &[u8]) -> Result<(), String> {
+    spawn(store, job, secrets).map_err(|why| runner::failed(job, why))
 }
 
-fn spawn(store: &Store, job: &Job) -> Result<(), String> {
-    runner::spawn_process(store, job, "__remote", &[], &job.dir.join("remote.err"))
+fn spawn(store: &Store, job: &Job, secrets: &[u8]) -> Result<(), String> {
+    runner::spawn_process(store, job, "__remote", secrets, &job.dir.join("remote.err"))
 }
 
 /// Whether an end of the job was written into its folder (by its follower, when the box said how the job ended).
-fn ended(job: &Job) -> bool {
+pub fn ended(job: &Job) -> bool {
     let written = fs::read_to_string(job.dir.join("state")).ok().and_then(|text| State::parse(&text));
     written.is_some_and(|state| state.status.is_final())
 }
@@ -125,7 +125,7 @@ fn ended(job: &Job) -> bool {
 /// Whether the follower of the job ended with no answer, so that the job can be followed again: it has a code on the box, its state
 /// is not an end that was written, and nobody has said a word for a while. A job that ended (even as lost, when the box said so)
 /// is left as it is.
-fn needs_follower(job: &Job) -> bool {
+pub fn needs_follower(job: &Job) -> bool {
     let Some(record) = read(job) else { return false };
     record.job.is_some() && job.state().status == Status::Lost && !ended(job)
 }
@@ -133,7 +133,7 @@ fn needs_follower(job: &Job) -> bool {
 /// A command that names the code of such a job starts a follower again, so that the job goes on being copied from the box.
 pub fn revive(store: &Store, job: &Job) {
     if needs_follower(job) {
-        let _ = spawn(store, job);
+        let _ = spawn(store, job, &[]);
     }
 }
 

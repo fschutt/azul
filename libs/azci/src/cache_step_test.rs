@@ -963,3 +963,19 @@ fn a_step_entry_is_signed_by_the_signer_process_and_believed_for_its_public_keys
     let trust = ListTrust::new(Some(keys), Err("no pool list".to_string()));
     assert!(trust.keys(&id).is_ok());
 }
+
+#[cfg(unix)]
+#[test]
+fn an_output_or_a_manifest_behind_a_link_is_not_read() {
+    let root = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-step-behind-{}", std::process::id())));
+    let (work, outside) = (root.join("work"), root.join("outside"));
+    fs::create_dir_all(work.join("x")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("Cargo.toml"), "//registry/:_authToken=hush-hush").unwrap();
+    std::os::unix::fs::symlink(outside.canonicalize().unwrap(), work.join("x/s")).unwrap();
+    for path in ["x/s", "x/s/", "x/s/Cargo.toml"] {
+        assert!(collect_outputs(&work, &[path.to_string()]).unwrap_err().contains("is a link"), "{path}");
+    }
+    let why = manifests_of(&work, &["x/s/Cargo.toml".to_string()]).unwrap_err();
+    assert!(why.contains("through a link") && !why.contains("hush-hush"), "{why}");
+}

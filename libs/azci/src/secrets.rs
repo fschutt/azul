@@ -50,6 +50,8 @@ SCOPE is --repo R, --env E or --runner R; without one, the organization.";
 
 /// The secrets of a job, by name.
 pub type Values = BTreeMap<String, Zeroizing<String>>;
+/// The same as one piece of bytes ([`pack`]).
+pub type Packed = Zeroizing<Vec<u8>>;
 
 fn say_usage() -> String {
     format!("usage:\n{USAGE}")
@@ -252,6 +254,17 @@ pub fn for_job(wanted: &Wanted, runner: &str) -> Result<Values, String> {
     for_job_in(&root()?, keychain::keyring(Dialogs::Never), wanted, runner)
 }
 
+/// [`for_job`] for the jobs of one run on several runners: the person is asked once. A runner for which a secret is missing gets the
+/// reason in its place.
+pub fn for_runners(wanted: &Wanted, runners: &[String]) -> Result<Vec<Result<Values, String>>, String> {
+    if wanted.names.is_empty() && wanted.store.is_none() {
+        return Ok(runners.iter().map(|_| Ok(Values::new())).collect());
+    }
+    person_is_here(crate::agent::strict_caller().is_agent(), wanted, &mut ask_on_the_terminal)?;
+    let root = root()?;
+    Ok(runners.iter().map(|runner| for_job_in(&root, keychain::keyring(Dialogs::Never), wanted, runner)).collect())
+}
+
 /// The check before a job takes secrets from the keyring: a person starts it, or one types yes
 /// for it. `confirm` shows the question and answers `None` when there is nobody to ask.
 pub fn person_is_here(
@@ -418,7 +431,7 @@ pub fn mask(text: &[u8], hidden: &[String]) -> Vec<u8> {
 
 /// Blanks the front of `text` and tells how far it got. A secret that starts before `upto` is blanked whole, also when it ends
 /// behind `upto`; the bytes from the returned position on wait for the next piece of the line.
-fn mask_front(text: &[u8], hidden: &[String], upto: usize) -> (Vec<u8>, usize) {
+pub(crate) fn mask_front(text: &[u8], hidden: &[String], upto: usize) -> (Vec<u8>, usize) {
     let mut out = Vec::with_capacity(upto);
     let mut at = 0;
     while at < upto {

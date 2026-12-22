@@ -34,6 +34,8 @@ fn entry(id: &str, needs: &[&str]) -> Entry {
     Entry {
         file: PathBuf::from("w.yml"),
         key: id.to_string(),
+        cell: id.to_string(),
+        stays: None,
         id: id.to_string(),
         needs: needs.iter().map(ToString::to_string).collect(),
         always: false,
@@ -44,6 +46,8 @@ fn entry(id: &str, needs: &[&str]) -> Entry {
         cacheable: true,
         reads: ci_cache::Reads::Whole,
         print: None,
+        secrets: Vec::new(),
+        pages: None,
     }
 }
 
@@ -364,7 +368,7 @@ fn jobs_that_wait_for_each_other_end_with_a_reason() {
 #[test]
 fn a_need_that_is_not_in_the_run_is_said() {
     let (done, _) = go(&[entry("a", &["missing"])], 2, &[]);
-    assert_eq!(done[0].end, Final::Skipped("it needs missing, which is not in this run".to_string()));
+    assert_eq!(done[0].end, Final::Blocked("it needs missing, which is not in this run".to_string()));
 }
 
 #[test]
@@ -831,10 +835,11 @@ fn a_job_that_ended_without_a_report_says_the_last_line_of_its_log() {
     assert_eq!(end, Final::Failed("azci job ended with exit 2: /node/tools.sqlite.db: Locking error: the file is locked by another process".to_string()));
     let (end, _) = outcome_with_log(None, "  ", "AzCI: stopped");
     assert_eq!(end, Final::Failed("azci job ended with a signal: stopped".to_string()));
-    // a report that is there names the step, and a job that passed has no such line
+    // a report that is there names the step
     let (end, _) = outcome_with_log(Some(1), r#"{"steps":[{"n":2,"label":"t","state":"failed","reason":"x"}]}"#, "AzCI: other");
     assert_eq!(end, Final::Failed("step 2 t: x".to_string()));
-    assert_eq!(outcome_with_log(Some(0), "", "AzCI: x").0, Final::Passed);
+    // exit 0 without a report is no pass either
+    assert_eq!(outcome_with_log(Some(0), "", "AzCI: x").0, Final::Failed("azci job ended with exit 0: x".to_string()));
     assert_eq!(outcome_with_log(Some(2), "", "").0, Final::Failed("did not run completely: a step could not run here".to_string()));
 }
 
@@ -857,6 +862,7 @@ fn the_arguments_name_an_event_or_files_and_the_options() {
         no_cache: false,
         bust: vec![],
         run: None,
+        ..Arguments::default()
     });
     assert!(parse(&words("ci:push --no-cache")).unwrap().no_cache);
     assert_eq!(parse(&words("ci:push --bust-cache codegen,docs")).unwrap().bust, ["codegen", "docs"]);
@@ -951,7 +957,7 @@ fn run_fake_for(name: &str, no_cache: bool, event: Option<&str>, reference: Opti
     let exe = fake_azci(&dir);
     let run = dir.join("run");
     fs::create_dir_all(run.join("art/build")).unwrap();
-    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache, event: event.map(str::to_string), reference: reference.map(|full| RunRef::parse(full).unwrap()), bust: Vec::new(), jobserver: None };
+    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache, event: event.map(str::to_string), reference: reference.map(|full| RunRef::parse(full).unwrap()), bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default() };
     let mut job = entry("test[linux]", &["build", "unseen"]);
     job.key = "test".to_string();
     job.file = PathBuf::from("/w/rust.yml");
@@ -1223,7 +1229,7 @@ fn a_job_that_asks_for_the_branch_in_another_way_starts_for_no_other_branch() {
 fn a_program_that_is_not_there_is_a_job_that_did_not_start() {
     let dir = Scratch::new(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/azci-ci-nospawn-{}", std::process::id())));
     fs::create_dir_all(&dir).unwrap();
-    let mut spawner = Spawner { exe: dir.join("not-there"), root: dir.clone(), dir: dir.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None };
+    let mut spawner = Spawner { exe: dir.join("not-there"), root: dir.clone(), dir: dir.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default() };
     let why = spawner.start(&entry("a", &[]), &[]).err().unwrap();
     assert!(why.contains("not-there"), "{why}");
 }
@@ -1320,7 +1326,7 @@ fn two_jobs_that_differ_in_punctuation_have_two_sets_of_files() {
     let exe = fake_azci(&dir);
     let run = dir.join("run");
     fs::create_dir_all(&run).unwrap();
-    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None };
+    let mut spawner = Spawner { exe, root: dir.clone(), dir: run.clone(), no_cache: false, event: None, reference: None, bust: Vec::new(), jobserver: None, store: None, secrets: ci_secrets::Held::default() };
     let mut running = Vec::new();
     for id in ["Build (linux, x64)", "Build (linux_x64)"] {
         let mut job = entry(id, &[]);
@@ -1476,4 +1482,266 @@ fn a_job_with_a_multi_line_argument_is_blocked_and_the_reason_names_the_step_and
     let entries = planned(include_str!("../testdata/multi-line-steps.yml"));
     let Fate::Block(why) = fate(&entries, "test_lib_e2e_build") else { panic!("{:?}", fate(&entries, "test_lib_e2e_build")) };
     assert!(why.contains("step 1") && why.contains("a multi-line argument of python3 is cut at the first line in the WASM lane"), "{why}");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// several machines
+
+/// A machine for the tests: `script` says what becomes of the tries in turn, and the last word stays.
+struct Machine {
+    name: &'static str,
+    script: Rc<RefCell<Vec<&'static str>>>,
+    log: Rc<RefCell<Vec<String>>>,
+    open: bool,
+    takes: bool,
+    load: f64,
+}
+
+struct OneTry {
+    word: &'static str,
+    fault: Option<Fault>,
+}
+
+impl Running for OneTry {
+    fn poll(&mut self) -> Option<Done> {
+        // what a machine that is gone says is a pass here on purpose: a fault must win over every end
+        let end = match self.word {
+            "fails" => Final::Failed("step 1".to_string()),
+            _ => Final::Passed,
+        };
+        self.fault = match self.word {
+            "lost" => Some(Fault::Lost("no answer".to_string())),
+            "busy" => Some(Fault::TurnedAway("it runs 4 jobs already".to_string())),
+            _ => None,
+        };
+        Some(Done { job: Some(c(7)), ..Done::without_running(end) })
+    }
+
+    fn fault(&self) -> Option<Fault> {
+        self.fault.clone()
+    }
+}
+
+impl Launcher for Machine {
+    fn start(&mut self, entry: &Entry, _: &[String]) -> Result<Box<dyn Running>, String> {
+        self.log.borrow_mut().push(format!("{} on {}", entry.id, self.name));
+        let mut script = self.script.borrow_mut();
+        let word = if script.len() > 1 { script.remove(0) } else { script[0] };
+        Ok(Box::new(OneTry { word, fault: None }))
+    }
+
+    fn takes(&self, _: &Entry) -> Result<(), String> {
+        if self.takes { Ok(()) } else { Err("another version".to_string()) }
+    }
+
+    fn open(&mut self) -> Result<(), String> {
+        if self.open { Ok(()) } else { Err("it does not answer".to_string()) }
+    }
+
+    fn load(&self) -> f64 {
+        self.load
+    }
+}
+
+fn machine(name: &'static str, log: &Rc<RefCell<Vec<String>>>, script: &[&'static str]) -> Machine {
+    Machine { name, script: Rc::new(RefCell::new(script.to_vec())), log: log.clone(), open: true, takes: true, load: 0.0 }
+}
+
+fn spread_with(entries: &[Entry], machines: &mut [Machine], slots: usize, limits: Limits, memo: &Memo) -> Vec<Done> {
+    let mut nodes: Vec<Node> = machines.iter_mut().map(|m| Node { name: m.name.to_string(), slots, launcher: m }).collect();
+    let mut pauses = 0;
+    drive_patient(entries, &mut nodes, &|_, _| 0, memo, true, limits, &mut |_| {
+        pauses += 1;
+        assert!(pauses < 10_000, "the run does not end");
+        std::thread::sleep(Duration::from_millis(1));
+    })
+}
+
+fn quick() -> Limits {
+    Limits { patience: Duration::from_millis(40), rest: Duration::from_millis(5), at_once: usize::MAX }
+}
+
+#[test]
+fn a_job_whose_machine_is_lost_runs_once_more_elsewhere_and_the_second_result_counts() {
+    let log = Rc::default();
+    let memo = Memo::default();
+    let done = spread_with(&[printed("a", &[]), entry("b", &["a"])], &mut [machine("box", &log, &["lost"]), machine("pc", &log, &["passes"])], 1, quick(), &memo);
+    assert_eq!(*log.borrow(), ["a on box", "a on pc", "b on box", "b on pc"], "each job once more, on the other machine");
+    assert_eq!((done[0].end.clone(), done[0].node.as_str()), (Final::Passed, "pc"));
+    assert!(done[0].note.contains("second try: box: no answer"), "{}", done[0].note);
+    assert!(memo.recall("box", &printed("a", &[])).is_none(), "the machine that lost it has not passed it");
+}
+
+#[test]
+fn a_job_that_is_lost_twice_is_red_and_is_not_tried_again() {
+    let log = Rc::default();
+    let mut machines = [machine("box", &log, &["lost"]), machine("pc", &log, &["lost"]), machine("mac", &log, &["passes"])];
+    let done = spread_with(&[entry("a", &[])], &mut machines, 1, quick(), &Memo::default());
+    assert_eq!(log.borrow().len(), 2);
+    assert!(matches!(&done[0].end, Final::Failed(why) if why.contains("lost twice: box: no answer; pc: no answer")), "{:?}", done[0]);
+    assert_eq!(exit_code(&done), 1);
+}
+
+#[test]
+fn a_lost_job_with_no_other_machine_is_red_and_never_goes_back() {
+    let log = Rc::default();
+    let done = spread_with(&[entry("a", &[])], &mut [machine("box", &log, &["lost", "passes"])], 4, quick(), &Memo::default());
+    assert_eq!(*log.borrow(), ["a on box"]);
+    assert!(matches!(&done[0].end, Final::Failed(why) if why.contains("no other machine takes it")), "{:?}", done[0]);
+    // the other machine is there and closed: the wait ends, and the run is red
+    let mut pc = machine("pc", &log, &["passes"]);
+    pc.open = false;
+    let done = spread_with(&[entry("a", &[])], &mut [machine("box", &log, &["lost"]), pc], 1, quick(), &Memo::default());
+    assert_eq!(exit_code(&done), 1, "{:?}", done[0]);
+}
+
+#[test]
+fn a_job_that_fails_is_not_run_again() {
+    let log = Rc::default();
+    let done = spread_with(&[entry("a", &[])], &mut [machine("box", &log, &["fails"]), machine("pc", &log, &["passes"])], 1, quick(), &Memo::default());
+    assert_eq!(log.borrow().len(), 1);
+    assert_eq!(done[0].end, Final::Failed("step 1".to_string()));
+}
+
+#[test]
+fn a_job_that_is_turned_away_goes_on_and_uses_no_try() {
+    let log = Rc::default();
+    let mut machines = [machine("box", &log, &["busy", "busy", "lost"]), machine("pc", &log, &["passes"])];
+    machines[1].load = 5.0;
+    let done = spread_with(&[entry("a", &[])], &mut machines, 1, quick(), &Memo::default());
+    assert_eq!(done[0].end, Final::Passed);
+    // a machine that never has room ends the job, and the run is not green
+    let done = spread_with(&[entry("a", &[])], &mut [machine("box", &log, &["busy"])], 1, Limits { rest: Duration::ZERO, ..quick() }, &Memo::default());
+    assert!(matches!(&done[0].end, Final::Blocked(why) if why.contains("runs 4 jobs already")), "{:?}", done[0]);
+    assert_eq!(exit_code(&done), 3);
+}
+
+#[test]
+fn a_job_that_no_machine_takes_is_blocked_with_every_reason() {
+    let log = Rc::default();
+    let (mut a, mut b) = (machine("box", &log, &["passes"]), machine("pc", &log, &["passes"]));
+    (a.takes, b.takes) = (false, false);
+    let done = spread_with(&[entry("a", &[])], &mut [a, b], 1, quick(), &Memo::default());
+    assert_eq!(done[0].end, Final::Blocked("no machine takes it: box: another version; pc: another version".to_string()));
+    let mut shut = machine("box", &log, &["passes"]);
+    shut.open = false;
+    let done = spread_with(&[entry("a", &[])], &mut [shut], 1, quick(), &Memo::default());
+    assert!(matches!(&done[0].end, Final::Blocked(why) if why.contains("box: it does not answer")), "{:?}", done[0]);
+    assert!(log.borrow().is_empty());
+    assert_eq!(exit_code(&done), 3);
+}
+
+#[test]
+fn jobs_go_to_the_machine_with_the_most_room_and_the_longest_chain_goes_first() {
+    let log = Rc::default();
+    let mut machines = [machine("busy", &log, &["passes"]), machine("idle", &log, &["passes"])];
+    machines[0].load = 0.9;
+    let entries = [entry("lint", &[]), entry("build", &[]), entry("test", &["build"]), entry("pack", &["test"])];
+    let done = spread_with(&entries, &mut machines, 2, quick(), &Memo::default());
+    assert!(done.iter().all(|d| d.end == Final::Passed));
+    assert_eq!(log.borrow()[..2], ["build on idle", "lint on idle"], "two jobs wait behind build");
+    assert_eq!(chains(&entries), [0, 2, 1, 0]);
+    assert_eq!(chains(&[entry("a", &["b"]), entry("b", &["a"])]).len(), 2, "a ring ends");
+}
+
+#[test]
+fn the_jobs_at_one_time_are_counted_over_all_machines() {
+    let log = Rc::new(RefCell::new(Log::default()));
+    let (mut a, mut b) = (Fake { name: "a", log: log.clone(), ticks: 3, fail: vec![] }, Fake { name: "b", log: log.clone(), ticks: 3, fail: vec![] });
+    let entries: Vec<Entry> = ["v", "w", "x", "y", "z"].iter().map(|id| entry(id, &[])).collect();
+    let mut nodes = [Node { name: "a".to_string(), slots: 4, launcher: &mut a }, Node { name: "b".to_string(), slots: 4, launcher: &mut b }];
+    let done = drive_patient(&entries, &mut nodes, &|_, _| 0, &Memo::default(), true, Limits { at_once: 3, ..quick() }, &mut |_| {});
+    assert_eq!(log.borrow().most, 3);
+    assert!(done.iter().all(|d| d.end == Final::Passed));
+}
+
+#[test]
+fn an_exit_code_of_0_without_a_report_is_a_failure() {
+    for report in ["", "{}", "{\"result\":\"pas", "{\"result\":\"failed\",\"steps\":[]}"] {
+        assert!(matches!(outcome_of(Some(0), report).0, Final::Failed(why) if why.contains("ended with 0, but")), "{report}");
+    }
+    assert_eq!(exit_code(&[]), 3, "a run without a job is not green");
+}
+
+#[test]
+fn a_run_whose_process_was_killed_is_lost_and_a_broken_summary_is_no_pass() {
+    let store = store_in("lostrun");
+    let dir = store.root.join("ci").join(c(71).to_string());
+    fs::create_dir_all(&dir).unwrap();
+    let held = crate::fsio::lock_file(&dir.join(LOCK)).unwrap().unwrap();
+    assert_eq!(run_state(&dir), RunState::Running);
+    drop(held);
+    // a child of another test may hold the open file for a moment
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(run_state(&dir), RunState::Lost);
+    assert!(!is_going(&store, c(71)));
+    assert_eq!(watch_run(&store, &[c(71).to_string()]).unwrap(), 1);
+    assert!(status_text(&store, Some(c(71))).unwrap().contains("lost"));
+    for (text, exit) in [("", 1), ("{\"jobs\":", 1), ("{}", 1), ("{\"exit\":3,\"jobs\":[]}", 3), ("{\"jobs\":[]}", 3), ("{\"jobs\":[{\"state\":\"blocked\"}]}", 3), ("{\"jobs\":[{\"id\":\"a\"}]}", 3)] {
+        fs::write(dir.join("run.json"), text).unwrap();
+        assert_eq!(watch_run(&store, &[c(71).to_string()]).unwrap(), exit, "{text:?}");
+    }
+}
+
+#[test]
+fn jobs_of_one_id_in_two_files_are_two_jobs_with_their_own_needs() {
+    let of = |file: &str, id: &str, needs: &[&str]| Entry { file: PathBuf::from(file), ..entry(id, needs) };
+    let mut entries = [of("a.yml", "build", &[]), of("a.yml", "test", &["build"]), of("b.yml", "lint", &[]), of("b.yml", "build", &["lint"]), of("b.yml", "pack", &["test"])];
+    tell_apart(&mut entries);
+    let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+    assert_eq!(ids, ["a.yml/build", "test", "lint", "b.yml/build", "pack"]);
+    assert_eq!(entries[1].needs, ["a.yml/build"]);
+    assert_eq!(entries[4].needs, ["b.yml/test"], "a job of another file is not the one it waits for");
+    assert_eq!(entries[3].cell, "build", "azci job is asked for the job of the file");
+    let folders: BTreeSet<PathBuf> = entries.iter().map(|e| art_of(Path::new("run"), &e.id)).collect();
+    assert_eq!(folders.len(), entries.len());
+    let (done, _) = go(&entries, 2, &[]);
+    assert!(matches!(&done[4].end, Final::Blocked(why) if why.contains("not in this run")), "{:?}", done[4]);
+    // one file: nothing changes
+    let mut one = [of("a.yml", "build", &[]), of("a.yml", "test", &["build"])];
+    tell_apart(&mut one);
+    assert_eq!((one[0].id.as_str(), one[1].needs[0].as_str()), ("build", "build"));
+    // two files of one name in two folders
+    let mut two = [of("x/ci.yml", "build", &[]), of("y/ci.yml", "build", &[])];
+    tell_apart(&mut two);
+    assert_eq!((two[0].id.as_str(), two[1].id.as_str()), ("x/ci.yml/build", "y/ci.yml/build"));
+}
+
+#[test]
+fn a_job_that_asks_the_repository_stays_on_the_machine_that_has_it() {
+    let flow = "jobs:
+  plain:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: ls
+  named:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: me/other
+          path: other
+      - run: ls
+  at_ref:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - run: ls
+  history:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: git diff --quiet
+";
+    let workflow = workflow::read(flow, "w.yml", &Options::default()).unwrap();
+    let stays = |key: &str, tools: &[&str]| {
+        let job = workflow.jobs.iter().find(|j| j.key == key).unwrap();
+        job_run::stays_with_the_repository(&workflow, job, None, &tools.iter().map(ToString::to_string).collect())
+    };
+    assert_eq!(stays("plain", &["jq"]), None);
+    assert!(stays("history", &["git"]).is_some_and(|why| why.contains("run git")));
+    assert!(stays("named", &[]).is_some() && stays("at_ref", &[]).is_some());
 }

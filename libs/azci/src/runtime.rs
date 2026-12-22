@@ -272,9 +272,10 @@ fn pinned_in(manifest: &str, target: &str) -> Option<String> {
     whole.then(|| format!("sha384:{hex}"))
 }
 
-/// The digest of the engine that is pinned for this machine.
-pub(crate) fn pin_here() -> Option<String> {
-    pinned_in(MANIFEST, target(std::env::consts::OS, std::env::consts::ARCH)?)
+/// The digests of the engines that are pinned for every system, as one text.
+pub(crate) fn pins() -> String {
+    let systems = [("linux", "x86_64"), ("linux", "aarch64"), ("macos", "aarch64")];
+    systems.iter().filter_map(|(os, cpu)| target(os, cpu)).map(|system| pinned_in(MANIFEST, system).unwrap_or_else(|| "none".to_string())).collect::<Vec<_>>().join(" ")
 }
 
 /// The version under which the store has that engine. A build with other patches has one of its own (`7.6.0-p28`): an azci from before asks

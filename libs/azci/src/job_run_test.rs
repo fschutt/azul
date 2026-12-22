@@ -140,7 +140,7 @@ fn every_step_of_the_job_is_planned_as_what_it_is_here() {
     assert!(matches!(acts[3], Act::Run { dir: Some(d), env, .. } if d == "sub" && env == &[("LEVEL".to_string(), "high".to_string())]));
     assert!(matches!(acts[4], Act::Never(why) if why.contains("gh release")), "{:?}", acts[4]);
     assert!(matches!(acts[5], Act::Skip(why) if why.contains("not known")), "{:?}", acts[5]);
-    assert!(matches!(acts[6], Act::Upload { name, paths } if name == "out" && paths == &["out.txt".to_string()]));
+    assert!(matches!(acts[6], Act::Upload { name, paths, must: false } if name == "out" && paths == &["out.txt".to_string()]));
     assert!(matches!(acts[7], Act::Cache { key, paths, restore: true, save: true, left_out: 0, .. } if key == "y" && paths == &["x".to_string()]), "{:?}", acts[7]);
     // the step whose `if` is not known is left out, and that is said
     assert!(plan.steps[5].guess && !plan.steps[3].guess);
@@ -1433,4 +1433,61 @@ fn the_log_of_a_native_step_that_failed_is_a_job_of_the_store_and_a_step_that_pa
     // without a store the step runs as before
     let mut plain = NativeExec::new(work.to_path_buf());
     assert_eq!(plain.run("exit 4", 60).unwrap().log, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_artifact_is_given_below_the_work_folder_and_never_through_a_link() {
+    let (work, art, outside) = (scratch("give-work"), scratch("give-art"), scratch("give-outside"));
+    fs::create_dir_all(art.join("app/sub")).unwrap();
+    fs::write(art.join("app/sub/authorized_keys"), "theirs").unwrap();
+    fs::write(outside.join("authorized_keys"), "mine").unwrap();
+    let options = Options { assume: vec![("build".to_string(), art.to_path_buf())], ..Options::default() };
+    let app = Some("app".to_string());
+    let (state, said) = download(&options, &[], &work, &app, &None, ".", false);
+    assert_eq!(state, StepState::Assumed, "{said}");
+    assert_eq!(fs::read_to_string(work.join("sub/authorized_keys")).unwrap(), "theirs");
+    // a step left links: one in the place of the folder the artifact goes to, one in the place of a folder inside it
+    std::os::unix::fs::symlink(outside.canonicalize().unwrap(), work.join("s")).unwrap();
+    fs::remove_dir_all(work.join("sub")).unwrap();
+    std::os::unix::fs::symlink(outside.canonicalize().unwrap(), work.join("sub")).unwrap();
+    for path in ["s", "."] {
+        let (state, said) = download(&options, &[], &work, &app, &None, path, false);
+        assert_eq!(state, StepState::NotRun, "{path}: {said}");
+    }
+    assert_eq!(fs::read_to_string(outside.join("authorized_keys")).unwrap(), "mine");
+    assert!(!outside.join("sub").exists());
+    // an artifact that holds a link is given to nobody
+    std::os::unix::fs::symlink("../../..", art.join("app/up")).unwrap();
+    let (state, said) = download(&options, &[], &work, &app, &None, "fresh", false);
+    assert!(state == StepState::NotRun && said.contains("up is a link"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_inside_an_uploaded_folder_becomes_the_file_it_points_at_or_is_refused() {
+    let (work, into, outside) = (scratch("deref-work"), scratch("deref-into"), scratch("deref-outside"));
+    fs::create_dir_all(work.join("out")).unwrap();
+    fs::write(work.join("real.txt"), "real").unwrap();
+    std::os::unix::fs::symlink("../real.txt", work.join("out/link.txt")).unwrap();
+    let (state, said) = collect(&into, &work, "good", &["out".to_string()]);
+    assert_eq!(state, StepState::Collected, "{said}");
+    assert!(fs::symlink_metadata(into.join("good/link.txt")).unwrap().is_file());
+    assert_eq!(fs::read_to_string(into.join("good/link.txt")).unwrap(), "real");
+    fs::write(outside.join("secret"), "x").unwrap();
+    std::os::unix::fs::symlink(outside.canonicalize().unwrap().join("secret"), work.join("out/leak")).unwrap();
+    let (state, said) = collect(&into, &work, "bad", &["out".to_string()]);
+    assert!(state == StepState::NotRun && said.contains("leads out of the job's folder"), "{said}");
+    assert!(!into.join("bad/leak").exists());
+}
+
+#[test]
+fn an_upload_that_must_find_a_file_and_finds_none_is_no_pass() {
+    let upload = |more: &[(&str, &str)]| {
+        let with = more.iter().chain(&[("name", "app"), ("path", "out")]).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        uses_act("actions/upload-artifact", "v4", &with, &dircache::Listing::new(Path::new(".")))
+    };
+    assert!(matches!(upload(&[("if-no-files-found", "error")]), Act::Upload { must: true, .. }));
+    assert!(matches!(upload(&[("if-no-files-found", "warn")]), Act::Upload { must: false, .. }));
+    assert!(matches!(upload(&[]), Act::Upload { must: false, .. }));
 }

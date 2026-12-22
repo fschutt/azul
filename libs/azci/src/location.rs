@@ -14,6 +14,8 @@ use crate::{https, tools::Database};
 
 /// `azdrive get` ends with this when the drive has no such file.
 const NOT_ON_DRIVE: i32 = 66;
+/// `azdrive put` ends with this when the drive is full.
+const DRIVE_FULL: i32 = 11;
 /// The most bytes one request to a web store asks for.
 pub const LARGEST_PART: u64 = 1 << 20;
 /// A longer answer is refused.
@@ -256,6 +258,21 @@ fn on_drive(folder: &str, name: &str) -> String {
     }
 }
 
+/// Why a file did not get into a place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PutError {
+    /// There is no room: a file less may help.
+    Full(String),
+    Other(String),
+}
+
+impl std::fmt::Display for PutError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (PutError::Full(why) | PutError::Other(why)) = self;
+        f.write_str(why)
+    }
+}
+
 impl Folder {
     /// The folder `folder` of the Azlin Drive: `azdrive` is the program of `AZCI_AZDRIVE`, else `azdrive` of the PATH.
     pub fn of_drive(folder: &str) -> Folder {
@@ -308,6 +325,78 @@ impl Folder {
         match self {
             Folder::Drive { .. } if before.is_file() => Ok(Some(before)),
             _ => self.get(name, scratch),
+        }
+    }
+
+    /// [`put`](Folder::put) for what is not public (logs, artifacts): on a drive the file is sealed on this machine to the public key that
+    /// `azdrive` was logged in with, and without that key it is not sent.
+    pub fn put_sealed(&self, name: &str, file: &Path) -> Result<(), PutError> {
+        match self {
+            Folder::Disk(root) => {
+                let to = root.join(name);
+                let failed = |e: std::io::Error| {
+                    let why = format!("{}: {e}", to.display());
+                    if matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded) { PutError::Full(why) } else { PutError::Other(why) }
+                };
+                if let Some(parent) = to.parent() {
+                    fs::create_dir_all(parent).map_err(failed)?;
+                }
+                let part = PathBuf::from(format!("{}.{}.part", to.display(), std::process::id()));
+                fs::copy(file, &part).and_then(|_| fs::rename(&part, &to)).map_err(|e| {
+                    let _ = fs::remove_file(&part);
+                    failed(e)
+                })
+            }
+            Folder::Drive { program, folder } => {
+                let from = file.display().to_string();
+                let out = azdrive(program, &["put", &from, &on_drive(folder, name)]).map_err(PutError::Other)?;
+                match out.status.code() {
+                    Some(0) => Ok(()),
+                    // the same code says that the drive does not take a file of this size: a file less would not help then
+                    Some(DRIVE_FULL) if complaint(&out).contains("is full") || complaint(&out).contains("storage-full") => Err(PutError::Full(complaint(&out))),
+                    _ => Err(PutError::Other(complaint(&out))),
+                }
+            }
+        }
+    }
+
+    /// [`get`](Folder::get) for a file of [`put_sealed`](Folder::put_sealed): `azdrive` opens it with the secret key it is told of
+    /// (`AZDRIVE_SECRET_FILE`). A file that was kept as it is comes as it is.
+    pub fn get_sealed(&self, name: &str, scratch: &Path) -> Result<Option<PathBuf>, String> {
+        let Folder::Drive { program, folder } = self else { return self.get(name, scratch) };
+        fs::create_dir_all(scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+        let here = scratch.join(name.replace('/', "-"));
+        let out = azdrive(program, &["get", &on_drive(folder, name), &here.display().to_string(), "--force"])?;
+        match out.status.code() {
+            Some(0) => Ok(Some(here)),
+            Some(NOT_ON_DRIVE) => Ok(None),
+            _ => Err(complaint(&out)),
+        }
+    }
+
+    /// Removes a file, and on a disk the folders below this one that are empty then. A file that is not there counts as removed.
+    pub fn remove(&self, name: &str) -> Result<(), String> {
+        match self {
+            Folder::Disk(root) => {
+                let file = root.join(name);
+                match fs::remove_file(&file) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("{}: {e}", file.display())),
+                    _ => {}
+                }
+                for folder in file.ancestors().skip(1).take_while(|folder| *folder != root.as_path() && folder.starts_with(root)) {
+                    if fs::remove_dir(folder).is_err() {
+                        break;
+                    }
+                }
+                Ok(())
+            }
+            Folder::Drive { program, folder } => {
+                let out = azdrive(program, &["rm", &on_drive(folder, name)])?;
+                match out.status.code() {
+                    Some(0 | NOT_ON_DRIVE) => Ok(()),
+                    _ => Err(complaint(&out)),
+                }
+            }
         }
     }
 

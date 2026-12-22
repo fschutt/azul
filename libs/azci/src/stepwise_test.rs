@@ -8,7 +8,7 @@ fn workspace(name: &str) -> Held<Workspace> {
     let store = Store { root: root.to_path_buf() };
     let job = store.create(&Spec::default()).expect("a job");
     fs::write(job.work().join("generated.txt"), "made by the run").expect("a file of the run");
-    Held::new(Workspace { job }, root)
+    Held::new(Workspace { job, secrets: azlin_secrets::Zeroizing::new(Vec::new()) }, root)
 }
 
 #[test]

@@ -1,0 +1,179 @@
+//! The network side of a workflow run: the list of the files of a run with their digests, the files of one job, and the thread that asks
+//! every member how it is.
+
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+
+use serde_json::Value;
+
+use crate::{
+    ci_ask,
+    ci_remote::{Facts, Member, Parts},
+    fsio,
+    job::Store,
+};
+
+use super::{
+    blobs::{self, Entry, Manifest},
+    client::{self, Target},
+    endpoint::{self, Lan},
+    keys,
+    util::Home,
+};
+
+/// The pause between two questions to a member that answers.
+const ASK_EVERY: Duration = Duration::from_secs(5);
+/// How long a start waits for the first answers. A member that answers later takes jobs from then on.
+const FIRST_ANSWERS: Duration = Duration::from_secs(6);
+/// The most bytes of the list of files.
+const MOST_INDEX_BYTES: usize = 128 << 20;
+
+/// Writes the list of the files `names` below `src`, with the digest of each.
+pub fn write_index(src: &Path, names: &[String], to: &Path) -> Result<(), String> {
+    let (manifest, _) = blobs::build_manifest(src, names)?;
+    fsio::write_whole(to, manifest.to_bytes())
+}
+
+/// The files of a job: the ones of the checkout as the list has them, and the artifacts below [`ci_ask::GIVEN`].
+pub fn files_of(parts: &Parts) -> Result<(Manifest, HashMap<String, PathBuf>), String> {
+    let mut manifest = Manifest::parse(&fsio::read_capped(&parts.index, MOST_INDEX_BYTES)?)?;
+    let mut paths: HashMap<String, PathBuf> = manifest.entries.iter().filter(|e| e.link.is_none()).map(|e| (e.id.clone(), parts.src.join(&e.path))).collect();
+    for (number, dir) in parts.given.iter().enumerate() {
+        for row in ci_ask::rows_of(dir, super::limits::MAX_TREE_FILES)? {
+            let from = dir.join(&row.path);
+            #[cfg(unix)]
+            let exec = std::fs::metadata(&from).is_ok_and(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o111 != 0);
+            #[cfg(not(unix))]
+            let exec = false;
+            paths.entry(row.digest.clone()).or_insert(from);
+            manifest.entries.push(Entry { path: format!("{}/{number}/{}", ci_ask::GIVEN, row.path), id: row.digest, size: row.bytes, exec, link: None });
+        }
+    }
+    // the same checks the other machine makes, before anything is sent
+    let manifest = Manifest::parse(&manifest.to_bytes())?;
+    Ok((manifest, paths))
+}
+
+/// What a pong says of workflow jobs. An answer without the part is an azci that takes none.
+pub fn facts_of(pong: &Value) -> Facts {
+    let ci = &pong["ci"];
+    Facts {
+        seen: Some(Instant::now()),
+        silent: String::new(),
+        protocol: ci["v"].as_u64().unwrap_or(0),
+        engine: ci["engine"].as_str().unwrap_or("").chars().take(200).collect(),
+        slots: ci["slots"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0).min(crate::ci_box::MOST_SLOTS),
+        closed: ci["closed"].as_str().unwrap_or("").chars().take(200).collect(),
+        load: ci["load"].as_f64().filter(|load| load.is_finite() && *load >= 0.0).unwrap_or(0.0),
+    }
+}
+
+/// The part of a pong that [`facts_of`] reads. `busy` is the number of workflow jobs that run for others.
+pub fn pong_part(store: Option<&Store>, slots: usize, busy: usize) -> Value {
+    let closed = match store.map_or(Ok(()), crate::ci_box::ready) {
+        Err(why) => why,
+        Ok(()) if busy >= slots => format!("it runs {busy} jobs already"),
+        Ok(()) => String::new(),
+    };
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    serde_json::json!({
+        "v": ci_ask::PROTOCOL, "engine": crate::ci_cache::engine_mark(), "slots": slots, "busy": busy, "closed": closed,
+        "load": crate::system::load_average().unwrap_or(0.0) / cores as f64,
+    })
+}
+
+/// The members of the network, asked again and again while the run goes on.
+pub struct Fleet {
+    pub members: Vec<Member>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Fleet {
+    /// Asks every other member, and returns when each has answered or a few seconds are over. A machine in no network has no members.
+    pub fn start(store: &Store) -> Result<Fleet, String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        // the watcher starts runs without a person: no keyring asks then
+        let home = if std::io::IsTerminal::is_terminal(&std::io::stdin()) { Home::open()? } else { Home::open_quietly()? };
+        if super::devices::load(&home)?.is_none() {
+            return Ok(Fleet { members: Vec::new(), stop, thread: None });
+        }
+        let identity = keys::load_or_create(&home)?;
+        let targets = client::targets(&home, &identity.id_hex())?;
+        let members: Vec<Member> = targets.iter().map(|t| Member::new(&t.name)).collect();
+        if members.is_empty() {
+            return Ok(Fleet { members, stop, thread: None });
+        }
+        let relay = crate::mesh::settings::load(store).relay;
+        let pairs: Vec<(Target, Member)> = targets.into_iter().zip(members.iter().cloned()).collect();
+        let ending = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("ci-fleet".to_string())
+            .spawn(move || {
+                let Ok(runtime) = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() else { return };
+                runtime.block_on(async {
+                    let bound = match endpoint::bind(&identity, relay.as_deref(), Lan::Look).await {
+                        Ok(bound) => Arc::new(bound),
+                        Err(why) => return pairs.iter().for_each(|(_, member)| member.silent(why.clone())),
+                    };
+                    let asking: Vec<_> = pairs.into_iter().map(|(target, member)| tokio::spawn(ask_always(bound.clone(), target, member))).collect();
+                    while !ending.load(Ordering::Relaxed) {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    asking.iter().for_each(tokio::task::JoinHandle::abort);
+                    bound.endpoint.close().await;
+                });
+            })
+            .map_err(|e| format!("asking the other machines: {e}"))?;
+        let began = Instant::now();
+        while began.elapsed() < FIRST_ANSWERS && members.iter().any(|m| m.now().seen.is_none()) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(Fleet { members, stop, thread: Some(thread) })
+    }
+}
+
+impl Drop for Fleet {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Asks one member every few seconds, over one connection for as long as it holds.
+async fn ask_always(bound: Arc<endpoint::Bound>, target: Target, member: Member) {
+    loop {
+        let conn = match target.endpoint_id() {
+            Ok(id) => endpoint::connect(&bound.endpoint, id, &target.hints).await,
+            Err(why) => Err(why),
+        };
+        match conn {
+            Err(why) => member.silent(why),
+            Ok(conn) => loop {
+                match client::ping(&conn).await {
+                    Ok(pong) => member.set(facts_of(&pong)),
+                    Err(why) => {
+                        member.silent(why);
+                        conn.close(0u32.into(), b"again");
+                        break;
+                    }
+                }
+                tokio::time::sleep(ASK_EVERY).await;
+            },
+        }
+        tokio::time::sleep(ASK_EVERY).await;
+    }
+}
+
+#[cfg(test)]
+#[path = "ci_net_test.rs"]
+mod tests;

@@ -205,7 +205,45 @@ fn copy_into(from: &Path, to: &Path, room: &mut u64) -> Result<(), String> {
     Ok(())
 }
 
+/// The folder below the folder of a node that holds the caches of the jobs from other machines, one for each sender and repository.
+pub const FROM: &str = "dircache-from";
+/// The most bytes such a cache keeps.
+pub const MOST_FROM_BYTES: u64 = 4 << 30;
+
+/// Where the directory cache of a job is: the one of this machine for its own jobs. A job that another machine sent has a cache of its own,
+/// so that it neither reads what the jobs here kept nor leaves something under a key they will ask for. `sender` is what
+/// `ci_box` says of it.
+pub fn place(node: &Path, sender: Option<&str>) -> PathBuf {
+    match sender {
+        None => node.join("dircache"),
+        Some(sender) => node.join(FROM).join(&hex_of(sender.as_bytes())[..32]),
+    }
+}
+
+/// Copies an entry of the cache to `rel` below the work folder through open folders: a step can have left a link there that names any
+/// place of this machine.
+fn copy_back(from: &Path, work: &Path, rel: &str, room: &mut u64) -> Result<(), String> {
+    let meta = fs::symlink_metadata(from).map_err(|e| format!("{}: {e}", from.display()))?;
+    if meta.is_file() {
+        *room = room.checked_sub(meta.len()).ok_or_else(|| format!("{}: {} bytes are too big for the {room} bytes of room that are left", from.display(), meta.len()))?;
+    }
+    if !(rel.is_empty() && meta.is_dir()) {
+        crate::step_place::copy_below(work, rel, from)?;
+    }
+    if meta.is_dir() {
+        for entry in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
+            let entry = entry.map_err(|e| format!("{}: {e}", from.display()))?;
+            copy_back(&entry.path(), work, &crate::step_place::joined(rel, &entry.file_name().to_string_lossy()), room)?;
+        }
+    }
+    Ok(())
+}
+
 impl DirCache {
+    fn most_total(&self) -> u64 {
+        if self.root.parent().is_some_and(|parent| parent.ends_with(FROM)) { MOST_FROM_BYTES } else { MOST_TOTAL_BYTES }
+    }
+
     fn entry(&self, key: &str) -> PathBuf {
         self.root.join(hex_of(key.as_bytes()))
     }
@@ -247,7 +285,7 @@ impl DirCache {
         for (i, path) in paths.iter().enumerate() {
             let from = entry.join("data").join(i.to_string());
             if fs::symlink_metadata(&from).is_ok() {
-                copy_into(&from, &work.join(path), &mut room).map_err(|e| format!("cache: {e}"))?;
+                copy_back(&from, work, &crate::step_place::joined("", path), &mut room).map_err(|e| format!("cache: {e}"))?;
             }
         }
         // the entry was used: the oldest go first
@@ -263,7 +301,13 @@ impl DirCache {
         if entry.exists() {
             return Ok(Saved::Exists);
         }
-        let present: Vec<(usize, &String)> = paths.iter().enumerate().filter(|(_, p)| fs::symlink_metadata(work.join(p)).is_ok()).collect();
+        // a path that leads through a link names files of this machine, not of the job
+        // without the slash at its end, which would make the system follow a link that the path itself is
+        let plain: Vec<String> = paths.iter().map(|p| crate::step_place::joined("", p)).collect();
+        if let Some(link) = plain.iter().filter_map(|p| p.rsplit_once('/')).find_map(|(folder, _)| crate::step_place::link_on_the_way(work, folder)) {
+            return Err(format!("cache: a path goes through the link {}", link.display()));
+        }
+        let present: Vec<(usize, &String)> = plain.iter().enumerate().filter(|(_, p)| fs::symlink_metadata(work.join(p)).is_ok()).collect();
         if present.is_empty() {
             return Ok(Saved::Absent);
         }
@@ -291,7 +335,7 @@ impl DirCache {
             let _ = fs::remove_dir_all(&tmp);
             return Ok(Saved::Exists);
         }
-        self.trim(MOST_TOTAL_BYTES);
+        self.trim(self.most_total());
         Ok(Saved::Stored(total))
     }
 

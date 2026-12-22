@@ -38,9 +38,8 @@ use crate::{
     lanes::{LaneModel, Reason},
     native_linux, runner, secrets,
     shell::{self, Shell},
-    speculate::copy_tree,
     step_class::{self, Class, Context as ClassContext, PathState},
-    step_plan,
+    step_place, step_plan,
     stepwise::{tail_of, Workspace},
     swallow,
     system::{signal_text, Ended, LIMIT_EXIT},
@@ -69,7 +68,8 @@ const DEEPEST_SCRIPT: usize = 2;
 pub enum Act {
     Run { script: String, interpreter: &'static str, env: Vec<(String, String)>, dir: Option<String>, keep_going: bool },
     Download { name: Option<String>, pattern: Option<String>, path: String, merge: bool },
-    Upload { name: String, paths: Vec<String> },
+    /// `must`: a step that finds no file has failed (`if-no-files-found: error`).
+    Upload { name: String, paths: Vec<String>, must: bool },
     /// `actions/cache`: restore the folders, and save them when the job has passed. `left_out` paths were not below the job's folder.
     Cache { key: String, restore_keys: Vec<String>, paths: Vec<String>, restore: bool, save: bool, left_out: usize },
     Toolchain { command: String },
@@ -260,7 +260,15 @@ fn uses_act(action: &str, version: &str, with: &std::collections::BTreeMap<Strin
     }
     if is("actions/upload-artifact") {
         let paths = with.get("path").map(|p| p.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('!')).map(str::to_string).collect()).unwrap_or_default();
-        return Act::Upload { name: with.get("name").cloned().unwrap_or_else(|| "artifact".to_string()), paths };
+        return Act::Upload { name: with.get("name").cloned().unwrap_or_else(|| "artifact".to_string()), paths, must: with.get("if-no-files-found").is_some_and(|v| v == "error") };
+    }
+    // the pages of a site are an artifact; where they go is the business of the run (`ci_pages.rs`)
+    if is("actions/upload-pages-artifact") {
+        let (name, paths) = crate::ci_pages::upload_of(with);
+        return Act::Upload { name, paths, must: true };
+    }
+    if is("actions/configure-pages") {
+        return Act::Skip("the address of the pages is the one that azproxy serves".to_string());
     }
     if is("actions/cache") {
         return cache_act(action, with, listing);
@@ -426,6 +434,10 @@ pub trait Exec {
     fn begin(&mut self, _total: usize) {}
     /// A step has ended (also one that was left out): whoever follows the job may be told.
     fn progress(&mut self, _report: &StepReport) {}
+    /// The next command gets these secrets of the job and no other.
+    fn give(&mut self, _names: &std::collections::BTreeSet<String>) -> Result<(), String> {
+        Ok(())
+    }
     /// The seeded files of this run are in `folder` of the host: a guest gets it at `/seed` for the steps that follow.
     fn seeded(&mut self, _folder: &Path) {}
 }
@@ -472,6 +484,8 @@ pub struct GuestExec<'a> {
     pub store: &'a Store,
     pub workspace: Workspace,
     pub like: Spec,
+    /// The packed secrets of the job. A step gets the ones that its own `env:` or the one of the job reads.
+    pub secrets: secrets::Packed,
     /// The guest job and the exit code of the step that has just run, for the line of `steps` that `progress` writes.
     pub last: Option<(Code, Option<i32>)>,
 }
@@ -479,6 +493,11 @@ pub struct GuestExec<'a> {
 impl Exec for GuestExec<'_> {
     fn place(&self) -> Place {
         Place::Guest
+    }
+
+    fn give(&mut self, names: &std::collections::BTreeSet<String>) -> Result<(), String> {
+        self.workspace.secrets = crate::ci_secrets::only(&self.secrets, names)?;
+        Ok(())
     }
 
     fn seeded(&mut self, folder: &Path) {
@@ -490,6 +509,7 @@ impl Exec for GuestExec<'_> {
     }
 
     fn run(&mut self, command: &str, limit_s: u64) -> Result<Ran, String> {
+        let _weave = crate::ci_log::Weave::start(self.store, &self.workspace.job);
         let run = self.workspace.run_step_limited(self.store, command, &self.like, limit_s)?;
         let exit = run.exit.or(run.passed.then_some(0));
         self.last = Some((run.code, exit));
@@ -505,6 +525,8 @@ impl Exec for GuestExec<'_> {
         let (job, exit) = self.last.take().map_or((None, None), |(job, exit)| (Some(job), exit));
         let line = StepLine { number: report.number, state: report.state.word().to_string(), ms: report.ms, exit, job, label: report.label.clone() };
         let _ = follow::append_step(&self.workspace.job, &line);
+        let reason = if report.reason.is_empty() { String::new() } else { format!(": {}", report.reason) };
+        crate::ci_log::line(&self.workspace.job, &format!("step {} {}: {}, {}{reason}", report.number, report.label, report.state.word(), crate::clock::seconds(report.ms)));
     }
 }
 
@@ -738,11 +760,11 @@ fn wrapper_text(arch: Arch, place: Place, job_env: &[(String, String)], number: 
     }
     text.push_str("AZCI_ROOT=\"$PWD\"\n");
     for (key, value) in job_env {
-        text.push_str(&format!("export {key}={}\n", shell::quote(value)));
+        text.push_str(&format!("export {key}={}\n", crate::ci_secrets::shell_value(value)));
     }
     text.push_str("azci_carry\n( ");
     for (key, value) in env {
-        text.push_str(&format!("export {key}={}; ", shell::quote(value)));
+        text.push_str(&format!("export {key}={}; ", crate::ci_secrets::shell_value(value)));
     }
     if let Some(dir) = dir {
         text.push_str(&format!("cd {} && ", shell::quote(dir)));
@@ -799,8 +821,8 @@ fn download(options: &Options, uploads: &[(String, String)], work: &Path, name: 
         if let Some(link) = linked {
             return (StepState::NotRun, format!("artifact {artifact} is left out: {} is a link", link.display()));
         }
-        let to = work.join(&below);
-        if let Err(why) = fs::create_dir_all(&to).map_err(|e| crate::fsio::io_error(&to, &e)).and_then(|_| copy_tree(from, &to)) {
+        let to = if name.is_some() || merge { step_place::joined("", path) } else { step_place::joined(path, artifact) };
+        if let Err(why) = give_artifact(from, work, &to) {
             return (StepState::NotRun, format!("copying artifact {artifact}: {why}"));
         }
     }
@@ -808,16 +830,47 @@ fn download(options: &Options, uploads: &[(String, String)], work: &Path, name: 
     (StepState::Assumed, format!("assumed: {} from the folder given for it, {total} bytes", names.join(", ")))
 }
 
-/// The first link on the way from `work` to `relative` (the path itself or a folder before it), when there is one.
-pub(crate) fn link_on_the_way(work: &Path, relative: &str) -> Option<PathBuf> {
-    let mut at = work.to_path_buf();
-    for part in relative.split('/').filter(|p| !p.is_empty() && *p != ".") {
-        at.push(part);
-        if fs::symlink_metadata(&at).is_ok_and(|meta| meta.file_type().is_symlink()) {
-            return Some(at);
-        }
+pub(crate) use step_place::link_on_the_way;
+
+/// Copies the files of an artifact to the folder `to` of the work folder. A step before this one can have left a link in the work folder that
+/// names any place of this machine, so every file goes through open folders; an artifact holds no link.
+fn give_artifact(from: &Path, work: &Path, to: &str) -> Result<(), String> {
+    if !to.is_empty() {
+        // an artifact without a file still makes its folder
+        step_place::copy_below(work, to, from)?;
     }
-    None
+    for path in crate::speculate::scan(from).keys() {
+        let source = from.join(path);
+        if fs::symlink_metadata(&source).map_err(|e| crate::fsio::io_error(&source, &e))?.file_type().is_symlink() {
+            return Err(format!("{path} is a link: an artifact holds files and folders only"));
+        }
+        step_place::copy_below(work, &step_place::joined(to, &path.replace('\\', "/")), &source)?;
+    }
+    Ok(())
+}
+
+/// Copies a file or a folder of the work folder into an artifact, links as the files they point at (as `actions/upload-artifact` does). A
+/// link that leads out of the work folder, or to a folder, is refused.
+fn take_artifact(work: &Path, source: &Path, to: &Path) -> Result<(), String> {
+    fn take(inside: &Path, from: &Path, to: &Path) -> Result<(), String> {
+        let failed = |e: std::io::Error| crate::fsio::io_error(from, &e);
+        let meta = fs::symlink_metadata(from).map_err(failed)?;
+        if meta.is_dir() {
+            fs::create_dir_all(to).map_err(|e| crate::fsio::io_error(to, &e))?;
+            for entry in fs::read_dir(from).map_err(failed)? {
+                let entry = entry.map_err(failed)?;
+                take(inside, &entry.path(), &to.join(entry.file_name()))?;
+            }
+            return Ok(());
+        }
+        let real = if meta.file_type().is_symlink() { from.canonicalize().map_err(failed)? } else { from.to_path_buf() };
+        if meta.file_type().is_symlink() && !(real.starts_with(inside) && real.is_file()) {
+            return Err(format!("{} is a link that leads out of the job's folder or to a folder", from.display()));
+        }
+        fs::copy(&real, to).map(|_| ()).map_err(failed)
+    }
+    let inside = work.canonicalize().map_err(|e| crate::fsio::io_error(work, &e))?;
+    take(&inside, source, to)
 }
 
 /// The reason of a collect that meets a link: a link leads out of the folder of the job, and only the files themselves are copied.
@@ -844,7 +897,7 @@ fn collect(into: &Path, work: &Path, name: &str, paths: &[String]) -> (StepState
         let path = path.trim_end_matches('/');
         match path.rsplit_once('/').map_or(("", path), |(a, b)| (a, b)) {
             (folder, last) if last.contains('*') => {
-                if let Some(link) = link_on_the_way(work, folder) {
+                if let Some(link) = step_place::link_on_the_way(work, folder) {
                     return link_reason(path, &link);
                 }
                 let names: Vec<PathBuf> = fs::read_dir(work.join(folder))
@@ -860,7 +913,7 @@ fn collect(into: &Path, work: &Path, name: &str, paths: &[String]) -> (StepState
                 sources.extend(names);
             }
             _ => {
-                if let Some(link) = link_on_the_way(work, path) {
+                if let Some(link) = step_place::link_on_the_way(work, path) {
                     return link_reason(path, &link);
                 }
                 sources.push(work.join(path));
@@ -874,9 +927,9 @@ fn collect(into: &Path, work: &Path, name: &str, paths: &[String]) -> (StepState
     for source in sources {
         let done = if source.is_dir() {
             let to = if one_folder { target.clone() } else { target.join(source.file_name().unwrap_or_default()) };
-            fs::create_dir_all(&to).map_err(|e| crate::fsio::io_error(&to, &e)).and_then(|_| copy_tree(&source, &to))
+            fs::create_dir_all(&to).map_err(|e| crate::fsio::io_error(&to, &e)).and_then(|_| take_artifact(work, &source, &to))
         } else if source.exists() {
-            fs::copy(&source, target.join(source.file_name().unwrap_or_default())).map(|_| ()).map_err(|e| crate::fsio::io_error(&source, &e))
+            take_artifact(work, &source, &target.join(source.file_name().unwrap_or_default()))
         } else {
             continue;
         };
@@ -1144,6 +1197,23 @@ fn tools_besides(needed: std::collections::BTreeMap<String, usize>, named: &[Str
     needed.into_iter().filter(|(tool, _)| !base(tool) && !named.contains(tool)).map(|(tool, step)| (tool, step + 1)).collect()
 }
 
+/// Why a job has to run on the machine that starts the run: it asks the repository of the checkout. Another machine gets the files and
+/// neither the history nor the branch nor the address it was cloned from, so the job would find other files there, or git would find
+/// no change where there is one.
+pub fn stays_with_the_repository(workflow: &Workflow, job: &Job, plan: Option<&Plan>, tools: &std::collections::BTreeSet<String>) -> Option<String> {
+    if tools.contains("git") {
+        return Some("its steps run git, and the repository is on the machine that starts the run".to_string());
+    }
+    let mut flat = Vec::new();
+    export::flat(workflow, &job.steps, 0, &mut Scope::of(job), &mut flat);
+    let names = |step: &workflow::Step| match &step.what {
+        What::Uses { action, with, .. } if action == "actions/checkout" => ["repository", "ref"].iter().any(|input| with.get(*input).is_some_and(|value| !value.trim().is_empty())),
+        _ => false,
+    };
+    let other = plan.is_some_and(|plan| plan.steps.iter().any(|step| matches!(&step.act, Act::CheckoutOther(_) | Act::Checkout { unknown: Some(_), .. })));
+    (other || flat.iter().any(|(step, ..)| names(step))).then(|| "it checks out a repository or a ref by name, and the repository is on the machine that starts the run".to_string())
+}
+
 /// The one reason of the closed list why a step cannot run in a guest, found by reading its script alone, and what shows it.
 /// `None`: no reason is known, so the step has to run in a guest. `wasm-lib-fails` is not found by reading: it needs a run
 /// that failed, and is named with the library and the run.
@@ -1199,7 +1269,6 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
     let work = exec.work();
     let place = exec.place();
     let limit_s = options.step_limit_s.unwrap_or_else(|| job.timeout_minutes.map_or(DEFAULT_LIMIT_S, |m| u64::from(m) * 60));
-    let _ = fs::create_dir_all(work.join(WORK));
     let lanes = LaneModel::built_in();
     let mut steps: Vec<StepReport> = Vec::new();
     // set when a step that had to run did not: the steps after it would run on files that are not there
@@ -1341,9 +1410,12 @@ pub fn run(plan: &Plan, job: &Job, uploads: &[(String, String)], exec: &mut dyn 
                     stopped = halt(options, format!("step {} could not run", planned.number));
                 }
             }
-            (Act::Upload { name, paths }, _) => match &options.collect {
+            (Act::Upload { name, paths, must }, _) => match &options.collect {
                 Some(into) => {
-                    let (state, reason) = collect(into, &work, name, paths);
+                    let (mut state, mut reason) = collect(into, &work, name, paths);
+                    if *must && state == StepState::Collected && fs::read_dir(into.join(name)).map_or(true, |mut files| files.next().is_none()) {
+                        (state, reason) = (StepState::NotRun, format!("no file was found for the artifact {name} ({})", paths.join(", ")));
+                    }
                     report.state = state;
                     report.reason = reason;
                 }
@@ -1522,14 +1594,18 @@ fn run_script(exec: &mut dyn Exec, plan: &Plan, planned: &Planned, report: &mut 
         return;
     }
     let _ = fs::remove_file(work.join(missing_file(number)));
-    let written = fs::write(work.join(WORK).join(format!("script.{number}.sh")), format!("{script}\n"))
-        .and_then(|_| fs::write(work.join(WORK).join(format!("step.{number}.sh")), wrapper_text(plan.arch, exec.place(), &plan.job_env, number, interpreter, &step_env, dir)));
+    // through open folders: a step before this one can have put a link in the place of the folder of the scripts
+    let put = |name: String, text: String| step_place::stream_below(&work, &format!("{WORK}/{name}"), &mut text.as_bytes(), 0o644);
+    let written = put(format!("script.{number}.sh"), format!("{script}\n"))
+        .and_then(|()| put(format!("step.{number}.sh"), wrapper_text(plan.arch, exec.place(), &plan.job_env, number, interpreter, &step_env, dir)));
     if let Err(why) = written {
         report.state = StepState::NotRun;
         report.reason = format!("the script could not be written: {why}");
         return;
     }
-    match exec.run(&format!("bash {WORK}/step.{number}.sh"), limit_s) {
+    let names = crate::ci_secrets::marked_in(plan.job_env.iter().chain(&step_env).map(|(_, value)| value.as_str()));
+    let ran = exec.give(&names).and_then(|()| exec.run(&format!("bash {WORK}/step.{number}.sh"), limit_s));
+    match ran {
         Ok(ran) => {
             report.ms = ran.ms;
             report.tail = ran.tail;
@@ -1771,6 +1847,8 @@ struct ReadAsk<'a> {
     cell: Option<&'a str>,
     unknown: Unknown,
     root: &'a Path,
+    /// The names of the secrets that the job is given.
+    secrets: &'a [String],
 }
 
 /// Reads the file and plans the job. `facts` are what is known about the run besides the file: the outputs of the restore steps
@@ -1783,6 +1861,7 @@ fn read_plan(ask: &ReadAsk<'_>, facts: &[(String, String)], say_cells: bool) -> 
     }
     let mut workflow = workflow::read_file(Path::new(ask.file), &options_file)?;
     workflow.include_called(&options_file);
+    crate::ci_secrets::mark(&mut workflow, ask.secrets);
     let named = ask.job_name.to_string();
     let cells = export::chosen(&workflow, std::slice::from_ref(&named))?;
     let job = match ask.cell {
@@ -1823,7 +1902,13 @@ fn run_with_step_cache(
     let mut run_info = step_plan::Run::of(ask.root, busted);
     // the files of the deps are read in the work copy of the job, and the outputs come to it and are kept from it
     run_info.root = exec.work();
-    let mut cache = step_plan::open_cache();
+    // the step cache is one for the whole machine: a job that another machine sent neither reads what the jobs here kept nor leaves something
+    // that they, or the jobs of a third machine, would take
+    let mut cache: Box<dyn step_plan::Cache> = if std::env::var_os(crate::ci_box::SENDER).is_some() {
+        Box::new(step_plan::Closed("the job came from another machine, and the step cache is for the jobs of this one".to_string()))
+    } else {
+        step_plan::open_cache()
+    };
     let staging = store.root.join("step-staging").join(std::process::id().to_string());
     fs::create_dir_all(&staging).map_err(|e| format!("{}: {e}", staging.display()))?;
     let done = step_plan::restore_all(plan0, &mut *cache, &run_info, &staging);
@@ -1835,6 +1920,14 @@ fn run_with_step_cache(
     let (workflow, at, plan) = read_plan(ask, &step_plan::facts_of(&done), false)?;
     let job = &workflow.jobs[at];
     let mut report = run(&plan, job, uploads, exec, options, found);
+    // The guest could write into the `.git` of its folder, and git on this machine starts the programs that its settings name: it goes before
+    // the files are listed for a save. They are listed without git then, as they were for the restore.
+    if exec.place() == Place::Guest && !report.failed() {
+        if let Err(why) = repo_steps::without_repository(&exec.work()) {
+            crate::say(&format!("azci step-cache: nothing is kept: {why}"));
+            return Ok(report);
+        }
+    }
     step_plan::save_all(&plan, &mut report, &done, &mut *cache, &run_info);
     Ok(report)
 }
@@ -1851,7 +1944,9 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
     let mut options = Options::default();
     let mut like = Spec::default();
     let mut tool_names = Vec::new();
+    let mut tool_files: Vec<tool_use::Used> = Vec::new();
     let mut busted: Vec<String> = Vec::new();
+    let mut secrets = azlin_secrets::Zeroizing::new(Vec::new());
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -1885,6 +1980,10 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             }
             "--forge" => forge = Some(it.next().ok_or(USAGE)?.clone()),
             "--allow-public" => allow_public = true,
+            // what a run hands to the job: the packed secrets on the standard input, read before anything else starts
+            "--secrets-stdin" => {
+                std::io::Read::read_to_end(&mut std::io::Read::take(std::io::stdin(), crate::secrets::LARGEST_PACK as u64), &mut secrets).map_err(|e| format!("reading the job's secrets: {e}"))?;
+            }
             "--keep-going" => {
                 options.keep_going = true;
                 forward.push(arg.clone());
@@ -1917,6 +2016,8 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
             }
             "--use" => like.packages.push(it.next().ok_or(USAGE)?.clone()),
             "--tool" => tool_names.push(it.next().ok_or(USAGE)?.clone()),
+            // the very files that the machine which sent the job took: this one has them already
+            "--tool-file" => tool_files.push(it.next().and_then(|text| tool_use::Used::parse(text)).ok_or("--tool-file: that is not a tool")?),
             "--engine" => like.engine = crate::job::Engine::parse(it.next().ok_or(USAGE)?)?,
             other if other.starts_with("--") => return Err(format!("unknown option {other}")),
             other if file.is_none() => file = Some(other.to_string()),
@@ -1929,8 +2030,14 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         native_gate(&|name| std::env::var(name).ok())?;
     }
     let root = runner::checkout_root()?;
-    options.dircache = crate::nodehome::node_dir().ok().map(|dir| dir.join("dircache"));
-    let asked = ReadAsk { file: &file, job_name: &job_name, cell: cell.as_deref(), unknown, root: &root };
+    // a job that another machine sent has caches of its own (`ci_box.rs`)
+    let sender = std::env::var(crate::ci_box::SENDER).ok().filter(|sender| !sender.is_empty());
+    options.dircache = crate::nodehome::node_dir().ok().map(|dir| dircache::place(&dir, sender.as_deref()));
+    let secret_names: Vec<String> = crate::secrets::unpack(&secrets)?.into_keys().collect();
+    if !secrets.is_empty() && (native || forge.is_some()) {
+        return Err("--secrets-stdin is for a job in the WASM lane".to_string());
+    }
+    let asked = ReadAsk { file: &file, job_name: &job_name, cell: cell.as_deref(), unknown, root: &root, secrets: &secret_names };
     let (mut workflow, mut at, mut plan) = read_plan(&asked, &[], true)?;
     // a job with restore steps is planned as if every restore missed: the packages and the tools of the steps that a hit leaves out
     // are made ready too
@@ -1982,9 +2089,14 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?
     } else {
         let wasmer = runner::announced(store)?;
-        for (tool, step) in tools_wanted(&workflow, job, &root, &tool_names) {
-            crate::say(&format!("tool {tool} added: step {step} needs it"));
-            tool_names.push(tool);
+        if tool_files.is_empty() {
+            for (tool, step) in tools_wanted(&workflow, job, &root, &tool_names) {
+                crate::say(&format!("tool {tool} added: step {step} needs it"));
+                tool_names.push(tool);
+            }
+        } else {
+            // the machine that sent the job has found out what its steps need
+            tool_names = tool_files.iter().filter(|used| !tool_use::is_base(used)).map(|used| used.name.clone()).collect();
         }
         options.repository = tool_names.iter().any(|tool| tool == "git").then(|| root.clone());
         options.tools.clone_from(&tool_names);
@@ -1998,17 +2110,28 @@ pub fn command(store: &Store, args: &[String]) -> Result<u8, String> {
         like.variables.extend(plan.job_env.iter().filter(|(name, _)| name == crate::job_memory::JOB_VARIABLE).cloned());
         // the files of GITHUB_ENV and GITHUB_OUTPUT are in the folder of the job, where the steps after a step find them
         like.variables.retain(|(name, _)| name != "GITHUB_ENV" && name != "GITHUB_OUTPUT");
-        like.tools = tool_use::fetch_for_job(store, &tool_names, &mut secrets::Wanted::default())?;
+        like.tools = if tool_files.is_empty() {
+            tool_use::fetch_for_job(store, &tool_names, &mut secrets::Wanted::default())?
+        } else {
+            for used in &tool_files {
+                if !tool_use::has(store, used) {
+                    return Err(format!("the file {} of the tool {} is not on this machine", used.digest, used.name));
+                }
+                eprintln!("tools: this run uses {}", used.name);
+            }
+            tool_files
+        };
         runner::warm_up(store, &*crate::engine::select_from_env(like.engine, wasmer, store)?, &like)?;
         let workspace = Workspace::new(store, &root, &like, &format!("job {}", job.id))?;
         // `ci run` reads the code of the job from here while the job runs
         if let Some(file) = std::env::var_os("AZCI_CI_CODE_FILE") {
             let _ = fs::write(file, workspace.job.code.to_string());
         }
-        let mut exec = GuestExec { store, workspace, like, last: None };
+        let mut exec = GuestExec { store, workspace, like, secrets, last: None };
         options.seed_out = Some(store.root.join("seed-out"));
         let report = run_with_step_cache(store, &asked, &plan, job, &uploads, &mut exec, &mut options, &found, busted)?;
-        exec.workspace.finish(!report.failed());
+        // a job that did not run completely did not pass, for `azci wait CODE` too
+        exec.workspace.finish(report.exit_code() == 0);
         report
     };
     record_workarounds(store, &root, metrics_to.as_deref(), &used_workarounds(&report, &plan, job, &found))?;

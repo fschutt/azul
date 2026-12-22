@@ -756,6 +756,18 @@ fn set_command(store: &Store, rest: &[String]) -> Result<u8, String> {
             Some(when) => set_plain(store, json_out, key, ("storage", "when_full"), &format!("\"{}\"", when.name()), json!(when.name())),
             None => Err("storage-when-full is evict or fail".to_string()),
         },
+        [key, value] if key == "disk-keep-free" => {
+            let mb = settings::parse_size_mb(value)?;
+            set_plain(store, json_out, key, ("disk", "keep_free_mb"), &mb.to_string(), json!(mb))
+        }
+        [key, value] if key == "storage-keep-days" => {
+            let days = whole_in_range(key, value, 0, log_keep::MOST_FAILED_DAYS)?;
+            set_plain(store, json_out, key, ("storage", "keep_days"), &days.to_string(), json!(days))
+        }
+        [key, value] if key == "runs-days" => {
+            let days = whole_in_range(key, value, 1, log_keep::MOST_FAILED_DAYS)?;
+            set_plain(store, json_out, key, ("jobs", "runs_days"), &days.to_string(), json!(days))
+        }
         [key, value] if key == "logs-passed-minutes" => {
             let minutes = whole_in_range(key, value, 1, log_keep::MOST_PASSED_MINUTES)?;
             set_plain(store, json_out, key, ("logs", "passed_minutes"), &minutes.to_string(), json!(minutes))

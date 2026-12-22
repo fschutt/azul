@@ -123,7 +123,7 @@ pub trait Cache {
     }
 }
 
-/// The cache of a machine whose store is closed: every restore is a miss that gives the reason, and a save reports that reason.
+/// A cache that is closed for this job: every restore is a miss that gives the reason, and a save reports that reason.
 pub struct Closed(pub String);
 
 impl Cache for Closed {

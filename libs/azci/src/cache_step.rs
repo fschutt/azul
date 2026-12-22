@@ -510,6 +510,9 @@ fn manifests_of(root: &Path, all: &[String]) -> Result<Vec<(String, toml::Table)
     let mut found = Vec::new();
     for path in all.iter().filter(|p| *p == "Cargo.toml" || p.ends_with("/Cargo.toml")) {
         let full = root.join(path);
+        if crate::step_place::link_on_the_way(root, path).is_some() {
+            return Err(format!("{path} is reached through a link: only the files of the checkout are read"));
+        }
         let text = fs::read_to_string(&full).map_err(|e| io_err(&full, e))?;
         let table: toml::Table = toml::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
         found.push((path.trim_end_matches("Cargo.toml").trim_end_matches('/').to_string(), table));
@@ -1672,6 +1675,10 @@ fn refused(record: &Record, why: &str) -> SaveReport {
 
 /// The files under the output paths, with their hashes. Errors name the file.
 fn collect_outputs(root: &Path, outputs: &[String]) -> Result<Vec<FileInfo>, String> {
+    // a step can leave a link in the place of a folder that names any place of this machine
+    if let Some(link) = outputs.iter().find_map(|path| crate::step_place::link_on_the_way(root, path)) {
+        return Err(format!("{} is a link: an output holds files", link.display()));
+    }
     let mut found: BTreeMap<String, FileInfo> = BTreeMap::new();
     let mut stack: Vec<String> = outputs.to_vec();
     while let Some(path) = stack.pop() {

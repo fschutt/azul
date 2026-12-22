@@ -158,7 +158,7 @@ fn at(folder: &Path) -> Command {
 }
 
 /// Takes away what stands at `folder/.git`: a step of the job may have made it, and git on this machine runs the programs that its settings name.
-fn without_repository(folder: &Path) -> Result<(), String> {
+pub(crate) fn without_repository(folder: &Path) -> Result<(), String> {
     let there = folder.join(".git");
     let gone = match std::fs::symlink_metadata(&there) {
         Err(_) => return Ok(()),

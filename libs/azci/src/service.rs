@@ -82,8 +82,10 @@ pub fn unit_text(manager: Manager, unit: &Unit) -> String {
         Manager::Systemd => {
             let exec: Vec<String> = std::iter::once(unit.program.display().to_string()).chain(unit.args.iter().cloned()).map(|w| systemd_word(&w)).collect();
             let env: String = unit.env.iter().map(|(k, v)| format!("Environment={}\n", systemd_word(&format!("{k}={v}")))).collect();
+            // the jobs that a listener started are processes of their own and go on when it is restarted (an update); it takes them up again
+            let kill = if unit.args.iter().any(|arg| arg == "__serve") { "KillMode=process\n" } else { "" };
             format!(
-                "[Unit]\nDescription={}\n\n[Service]\nType=simple\nWorkingDirectory={}\n{env}ExecStart={}\nRestart=on-failure\nRestartSec=30\n\n[Install]\nWantedBy=default.target\n",
+                "[Unit]\nDescription={}\n\n[Service]\nType=simple\n{kill}WorkingDirectory={}\n{env}ExecStart={}\nRestart=on-failure\nRestartSec=30\n\n[Install]\nWantedBy=default.target\n",
                 unit.about.replace('\n', " "),
                 systemd_word(&unit.folder.display().to_string()),
                 exec.join(" ")

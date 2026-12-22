@@ -39,6 +39,8 @@ pub const MOST_KEEP_FAILED: u64 = 100;
 pub const MAX_MB: u64 = 8192;
 /// A job whose last sign of life is older than this has ended, in milliseconds.
 pub const LOST_FOR_MS: u64 = 30 * 60 * 1000;
+/// How many days the files of a workflow run stay here, when `ci.toml` says nothing.
+pub const RUNS_DAYS: u64 = 14;
 /// The sweep of a start looks again after this long, in milliseconds.
 const EVERY_MS: u64 = 60_000;
 /// The file of the AzCI folder that notes when the last sweep ran.
@@ -121,6 +123,31 @@ fn held_by(job: &Job) -> u64 {
     job.log_bytes() + if job.work().is_dir() { job.work_bytes() } else { 0 }
 }
 
+/// Keeps every sweep away from the files of a job until it is dropped: a step that ended is a finished job at once, and its files are taken
+/// over after that. The note names this process, so the hold of a process that was killed counts for nothing.
+pub struct Hold(Job);
+
+impl Hold {
+    pub fn on(job: &Job) -> Hold {
+        let pid = std::process::id();
+        let _ = crate::private::write(&job.dir.join("held"), format!("{pid} {}", crate::system::started(pid).unwrap_or_default()));
+        Hold(job.clone())
+    }
+}
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.0.dir.join("held"));
+    }
+}
+
+/// Whether a process that is alive holds the files of the job.
+pub fn held(job: &Job) -> bool {
+    let note = fs::read_to_string(job.dir.join("held")).unwrap_or_default();
+    let Some((pid, since)) = note.split_once(' ') else { return false };
+    pid.parse().is_ok_and(|pid| !since.is_empty() && crate::system::started(pid).as_deref() == Some(since))
+}
+
 /// Whether a new job may start: with `[storage] when_full = "fail"` a store whose finished jobs hold more than `[jobs] max_mb` refuses
 /// it and says so.
 pub fn admit(store: &Store) -> Result<(), String> {
@@ -156,6 +183,10 @@ pub fn sweep(store: &Store, policy: &Policy, at: u64) -> Swept {
     let mut failed_seen = 0;
     for job in store.jobs() {
         let Some(failed) = ended(&job, at) else { continue };
+        // the machine that sent it has not fetched its files yet
+        if crate::ci_box::waits(&job, at) || held(&job) {
+            continue;
+        }
         let log = job.log_bytes();
         if log > 0 {
             logs.push((job.clone(), log));
@@ -205,6 +236,26 @@ pub fn sweep(store: &Store, policy: &Policy, at: u64) -> Swept {
     swept
 }
 
+/// The disk is low: the files of finished jobs go, the oldest first, until `bytes` are free or none is left. With `[storage] when_full =
+/// "fail"` they stay. The line says what went.
+pub fn free_up(store: &Store, bytes: u64) -> Option<String> {
+    let (mut policy, _) = Policy::load(store);
+    if policy.when_full == WhenFull::Fail {
+        return None;
+    }
+    let at = now_ms();
+    let held: u64 = store.jobs().iter().filter(|job| ended(job, at).is_some()).map(held_by).sum();
+    policy.max_bytes = policy.max_bytes.min(held.saturating_sub(bytes));
+    let swept = sweep(store, &policy, at);
+    let freed = swept.bytes + swept.log_bytes;
+    // then the logs and artifacts of runs that ended, the oldest first
+    let runs = if freed < bytes { crate::ci_outputs::sweep(store, u64::MAX, 0, at) } else { crate::kept_places::Kept::default() };
+    (swept.folders + swept.logs + runs.count > 0).then(|| {
+        let freed = crate::textfmt::size(freed + runs.bytes);
+        format!("removed {} job folders and {} logs of finished jobs and the files of {} runs, {freed}", swept.folders, swept.logs, runs.count)
+    })
+}
+
 /// What every start of azci does: the sweep once a minute, with a line on stderr when it removed folders.
 pub fn sweep_at_start(store: &Store) {
     let at = now_ms();
@@ -232,6 +283,16 @@ pub fn sweep_at_start(store: &Store) {
     log_keep::sweep(store, &logs, at, since);
     if let Some(line) = sweep(store, &policy, at).line() {
         eprintln!("AzCI: {line}");
+    }
+    let days = settings::load(store).jobs_runs_days.unwrap_or(RUNS_DAYS);
+    let most = if policy.when_full == WhenFull::Fail { u64::MAX } else { policy.max_bytes };
+    let runs = crate::ci_outputs::sweep(store, days, most, at);
+    if runs.count > 0 {
+        eprintln!("AzCI: removed the logs and artifacts of {} runs, {}", runs.count, crate::textfmt::size(runs.bytes));
+    }
+    let kept = crate::kept_places::sweep(store, at);
+    if kept.count > 0 {
+        eprintln!("AzCI: removed {} files from the places they were sent to, {} ([storage] keep_days)", kept.count, crate::textfmt::size(kept.bytes));
     }
 }
 

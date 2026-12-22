@@ -39,7 +39,7 @@ use crate::textfmt::id12;
 
 use super::{
     blobs::{self, BlobStore, Manifest, Served, Want},
-    client,
+    ci_net, client,
     devices::{self, Device, List, Signed},
     endpoint,
     exec::{Executor, Finished, Running},
@@ -47,10 +47,10 @@ use super::{
     leave,
     limits::*,
     pair::{self, Asking},
-    release,
+    release, seal,
     signed::{self, Nonces, Senders},
     util::{hex, s, Home},
-    wire::{recv_json, send_json, send_log, text},
+    wire::{recv_json, send_json, send_log, send_log_packed, text},
 };
 
 /// The close code of a connection from a machine that is not a member and has no business here.
@@ -134,6 +134,11 @@ pub struct Server {
     list_lock: Mutex<()>,
     endpoint: Mutex<Option<Endpoint>>,
     jobs: Arc<Semaphore>,
+    /// The places of the jobs of workflow runs, counted apart from the single jobs.
+    ci_jobs: Arc<Semaphore>,
+    ci_slots: usize,
+    /// The keys that wait for the secrets of a job.
+    seal_keys: Mutex<seal::Keys>,
     /// Connections on their way up: one place each until the handshake is done.
     handshakes: Arc<Semaphore>,
     /// The places of members, and the places of strangers: the two kinds are counted apart.
@@ -219,6 +224,9 @@ impl Server {
             list_lock: Mutex::new(()),
             endpoint: Mutex::new(None),
             jobs: Arc::new(Semaphore::new(MAX_JOBS)),
+            ci_jobs: Arc::new(Semaphore::new(crate::ci_box::slots())),
+            ci_slots: crate::ci_box::slots(),
+            seal_keys: Mutex::new(seal::Keys::default()),
             handshakes: Arc::new(Semaphore::new(MAX_HANDSHAKES)),
             connections: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
             strangers: Arc::new(Semaphore::new(MAX_STRANGERS)),
@@ -694,6 +702,7 @@ impl Server {
     /// Accepts connections until the endpoint is closed.
     pub async fn run(self: Arc<Self>, endpoint: Endpoint) {
         *locked(&self.endpoint) = Some(endpoint.clone());
+        self.take_up_again();
         while let Some(incoming) = endpoint.accept().await {
             let from = match incoming.remote_addr() {
                 IncomingAddr::Ip(address) => address.ip().to_string(),
@@ -715,6 +724,16 @@ impl Server {
                     Err(_) => me.say(&format!("a connection from {from} took more than {HANDSHAKE_S} seconds to come up")),
                 }
             });
+        }
+    }
+
+    /// The workflow jobs that an earlier process of this listener started and that still run hold their places again.
+    fn take_up_again(self: &Arc<Self>) {
+        let Some(store) = &self.store else { return };
+        for job in crate::ci_box::going(store) {
+            let (Ok(permit), Some(running)) = (self.ci_jobs.clone().try_acquire_owned(), self.exec.open(&job.code.text())) else { continue };
+            let me = self.clone();
+            tokio::spawn(async move { me.watch_alone(running, permit).await });
         }
     }
 
@@ -809,6 +828,7 @@ impl Server {
                 "join-relay" => self.relay_stream(&conn, &session, &mut send, &first).await,
                 "leave" => self.leave_stream(&session, &mut send, &first).await,
                 "job" => self.job_stream(&conn, &session, &mut send, &mut recv, &first).await,
+                "seal-key" => self.seal_key_stream(&session, &mut send, &first).await,
                 "control" => self.control_stream(&conn, &session, &mut send, &mut recv, &first).await,
                 "get" => blobs::serve_get(&mut send, &first, &session.served).await,
                 other => Err(format!("a request of kind {other:?}")),
@@ -847,6 +867,12 @@ impl Server {
         send_json(send, &json!({"t": "left", "epoch": epoch})).await
     }
 
+    /// A member that wants to send a job with secrets gets a key for them, made for that one job and signed.
+    async fn seal_key_stream(&self, session: &Session, send: &mut SendStream, request: &Value) -> Result<(), String> {
+        let answer = locked(&self.seal_keys).offer(&self.identity, &session.remote, request)?;
+        send_json(send, &answer).await
+    }
+
     async fn ping_stream(&self, send: &mut SendStream) -> Result<(), String> {
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         let free_mb = super::super::settings::disk_free_kb(&self.home.dir).map_or(0, |kb| kb / 1024);
@@ -862,6 +888,7 @@ impl Server {
                 "cores": cores, "free_mb": free_mb, "disk_max_mb": self.limit_bytes >> 20,
                 "jobs": running, "azci": env!("CARGO_PKG_VERSION"), "epoch": epoch, "founder": self.owner.is_some(),
                 "target": release::target(), "releases": releases, "kvm": kvm.usable, "kvm_why": kvm.why, "hints": self.hints_now(),
+                "ci": ci_net::pong_part(self.store.as_ref(), self.ci_slots, self.ci_slots - self.ci_jobs.available_permits().min(self.ci_slots)),
             }),
         )
         .await
@@ -1065,8 +1092,9 @@ impl Server {
         if spec.command.trim().is_empty() || spec.command.len() > MAX_COMMAND_BYTES || spec.tools.len() > MAX_TOOLS {
             return send_json(send, &reject("the job has no command, a command over the cap or too many tools")).await;
         }
-        let Ok(permit) = self.jobs.clone().try_acquire_owned() else {
-            return send_json(send, &reject(&format!("the box runs {MAX_JOBS} jobs already"))).await;
+        let (places, most) = if crate::ci_ask::is_ask(&spec.command) { (&self.ci_jobs, self.ci_slots) } else { (&self.jobs, MAX_JOBS) };
+        let Ok(permit) = places.clone().try_acquire_owned() else {
+            return send_json(send, &reject(&format!("the box runs {most} jobs already"))).await;
         };
         // the nonce is taken last: a job the box refuses for a reason of its own (a full box, a bad command) leaves the table as it was
         let taken = locked(&self.nonces).take(&body.nonce, body.expires, now, &device.id);
@@ -1074,8 +1102,22 @@ impl Server {
             self.say(&format!("refused a job from {}: {why}", device.name));
             return send_json(send, &reject(&why)).await;
         }
+        let secrets = match &body.sealed {
+            None => azlin_secrets::Zeroizing::new(Vec::new()),
+            Some(sealed) => {
+                let opened = super::util::unhex(text(request, "sealed").unwrap_or(""), MAX_CONTROL / 2)
+                    .and_then(|bytes| locked(&self.seal_keys).open(&self.identity.id_hex(), &device.id, sealed, &bytes, &body.tree, &body.spec));
+                match opened {
+                    Ok(pack) => pack,
+                    Err(why) => {
+                        self.say(&format!("refused a job from {}: {why}", device.name));
+                        return send_json(send, &reject(&why)).await;
+                    }
+                }
+            }
+        };
         send_json(send, &json!({"t": "accepted"})).await?;
-        self.say(&format!("job from {}: {}", device.name, spec.command.lines().next().unwrap_or("")));
+        self.say(&format!("job from {}: {}", device.name, crate::textfmt::one_line(spec.command.lines().next().unwrap_or(""), 200)));
         let failed = |why: String| json!({"t": "failed", "why": why, "ran": false});
         let files = match self.take_files(conn, &body.tree, &spec).await {
             Ok(files) => files,
@@ -1089,9 +1131,10 @@ impl Server {
         let blob_store = self.blobs.clone();
         let exec = self.exec.clone();
         let spec_for_exec = spec.clone();
+        let sender = device.id.clone();
         let started = tokio::task::spawn_blocking(move || {
             let mut fill = |work: &Path| blobs::materialize(&manifest, &blob_store, work);
-            exec.start(&spec_for_exec, &mut fill)
+            exec.start_with(&spec_for_exec, &secrets, &sender, &mut fill)
         })
         .await
         .map_err(s)?;
@@ -1117,7 +1160,7 @@ impl Server {
             running.cancel();
             return Err(why);
         }
-        self.follow(conn, session, send, recv, &mut running, Tail { offset: 0, ends_with_connection: true }).await
+        self.follow(conn, session, send, recv, &mut running, Tail { offset: 0, ends_with_connection: true, pack: false }).await
     }
 
     /// A job that runs on its own: the box looks at it until it has ended (and stops it when it runs too long). The place it holds
@@ -1141,10 +1184,11 @@ impl Server {
 
     /// Streams the log of a job until the job has ended, then its answer and the files it wrote.
     async fn follow(&self, conn: &Connection, session: &Session, send: &mut SendStream, recv: &mut RecvStream, running: &mut Box<dyn Running>, tail: Tail) -> Result<(), String> {
-        let Tail { mut offset, ends_with_connection } = tail;
+        let Tail { mut offset, ends_with_connection, pack } = tail;
         let began = Instant::now();
         let mut tick = tokio::time::interval(LOG_POLL);
         let mut over_time = false;
+        let mut sent_at: Option<Instant> = None;
         let finished: Finished = loop {
             tokio::select! {
                 _ = tick.tick() => {}
@@ -1156,9 +1200,17 @@ impl Server {
                     return Ok(());
                 }
             }
+            running.heard();
+            // looked at before the log is read: what was written before the end is in the log then
+            let finished = running.finished();
+            if finished.is_none() && pack && sent_at.is_some_and(|at| at.elapsed() < PACK_EVERY) {
+                continue;
+            }
             let bytes = running.read_log(offset);
             if !bytes.is_empty() {
-                if send_log(send, &bytes).await.is_err() {
+                sent_at = Some(Instant::now());
+                let sent = if pack { send_log_packed(send, &bytes).await } else { send_log(send, &bytes).await };
+                if sent.is_err() {
                     if ends_with_connection {
                         running.cancel();
                     }
@@ -1166,10 +1218,10 @@ impl Server {
                 }
                 offset += bytes.len() as u64;
             }
-            if let Some(finished) = running.finished() {
-                let rest = running.read_log(offset);
-                if !rest.is_empty() {
-                    send_log(send, &rest).await?;
+            if let Some(finished) = finished {
+                // a long log comes in pieces: the end of the job is told after the last one
+                if !bytes.is_empty() {
+                    continue;
                 }
                 break finished;
             }
@@ -1192,18 +1244,31 @@ impl Server {
                 (Vec::new(), Vec::new())
             }
         };
+        // a list that is too long for one message goes as a file of its own, by its hash
+        let listed = (entries.len() > MAX_LISTED_OUTPUTS)
+            .then(|| -> Result<(String, u64), String> {
+                let bytes = serde_json::to_vec(&json!({"v": 1, "files": entries})).map_err(s)?;
+                Ok((self.blobs.put(&bytes)?, bytes.len() as u64))
+            })
+            .transpose()?;
         if let Ok(mut served) = session.served.lock() {
             for (id, path) in paths {
                 served.insert(id, path);
             }
+            if let Some((id, _)) = &listed {
+                served.insert(id.clone(), self.blobs.path(id));
+            }
         }
-        send_json(
-            send,
-            &json!({"t": "done", "status": finished.status, "exit": finished.exit, "outputs": entries, "seconds": finished.seconds}),
-        )
-        .await?;
+        let mut done = json!({"t": "done", "status": finished.status, "exit": finished.exit, "outputs": [], "seconds": finished.seconds});
+        match listed {
+            Some((id, size)) => done["outputs_file"] = json!({"h": id, "s": size}),
+            None => done["outputs"] = json!(entries),
+        }
+        send_json(send, &done).await?;
         // the submitter fetches the files, then says so; the files are served on other streams of this connection
-        let _ = tokio::time::timeout(Duration::from_secs(1800), recv_json(recv)).await;
+        if matches!(tokio::time::timeout(Duration::from_secs(1800), recv_json(recv)).await, Ok(Ok(_))) {
+            running.fetched();
+        }
         if let Ok(mut served) = session.served.lock() {
             served.clear();
         }
@@ -1240,10 +1305,11 @@ impl Server {
         let Some(mut running) = self.exec.open(&control.job) else {
             return send_json(send, &reject(&format!("this box has no job {} (its folder was cleaned)", control.job))).await;
         };
+        running.heard();
         match control.op.as_str() {
             "attach" => {
                 send_json(send, &json!({"t": "attached", "job": control.job})).await?;
-                self.follow(conn, session, send, recv, &mut running, Tail { offset: control.offset, ends_with_connection: false }).await
+                self.follow(conn, session, send, recv, &mut running, Tail { offset: control.offset, ends_with_connection: false, pack: control.pack }).await
             }
             "cancel" => {
                 self.say(&format!("{} stops job {}", device.name, control.job));
@@ -1329,6 +1395,8 @@ struct Tail {
     offset: u64,
     /// The job is stopped when the connection goes or stops being read (a job that is not detached); else it goes on.
     ends_with_connection: bool,
+    /// The log goes once a second and compressed.
+    pack: bool,
 }
 
 /// What a box says of a job: `running`, or how it ended.

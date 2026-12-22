@@ -293,3 +293,21 @@ fn the_first_start_with_the_rules_of_the_logs_counts_an_old_log_from_that_start(
     assert!(!has_log(&failed));
     assert!(failed.log_removed().expect("a reason").contains("stays 7 days ([logs] failed_days of ci.toml)"));
 }
+
+#[test]
+fn files_that_a_living_process_still_takes_over_are_left_alone_on_the_fullest_disk() {
+    let store = store("held");
+    let step = job(&store, Status::Passed, 2 << 20);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let newest = job(&store, Status::Passed, 1);
+    let hold = Hold::on(&step);
+    assert!(held(&step) && !held(&newest));
+    sweep(&store, &policy(0, 0), now_ms());
+    assert!(has_work(&step), "the oldest and the largest, and held");
+    // the note of a process that is gone holds nothing
+    fs::write(newest.dir.join("held"), format!("{} 1-another-start", std::process::id())).unwrap();
+    assert!(!held(&newest));
+    drop(hold);
+    sweep(&store, &policy(0, 0), now_ms());
+    assert!(!has_work(&step));
+}

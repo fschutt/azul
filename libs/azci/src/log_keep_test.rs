@@ -208,14 +208,14 @@ fn a_log_goes_to_a_folder_and_comes_back() {
     let folder = Folder::Disk(kept.clone());
     let failed = job(&store, Status::Failed, "one\ntwo\n", T);
     assert!(!holds(&failed));
-    assert_eq!(put(&failed, &folder), Ok(8));
+    assert_eq!(put(&store, &failed, &folder), Ok(8));
     let there = kept.join(format!("logs/{}.log", failed.code));
     assert_eq!(fs::read_to_string(&there).expect("the copy"), "one\ntwo\n");
     assert!(holds(&failed));
     // a log that grew since the put is held again after the next put
     fs::write(failed.log_path(), "one\ntwo\nthree\n").expect("a longer log");
     assert!(!holds(&failed));
-    assert_eq!(put(&failed, &folder), Ok(14));
+    assert_eq!(put(&store, &failed, &folder), Ok(14));
     assert!(holds(&failed));
     // a log that the location holds leaves this folder with the time of a passed log, also the log of a failed job
     let policy = kept_in(folder.clone(), Stream::All);
@@ -251,7 +251,7 @@ fn a_log_that_is_asked_for_comes_back_or_the_answer_says_why_it_is_gone() {
     let stored = job(&store, Status::Failed, "stored\n", T);
     let policy = Policy::load(&store).0;
     assert_eq!(policy.location, Some(Folder::Disk(kept.clone())), "the location of ci.toml is read");
-    Streamer::with(&stored, policy.clone(), Duration::from_secs(3600)).finish(&stored, true, || Ok(())).expect("the end of the job");
+    Streamer::with(&store, &stored, policy.clone(), Duration::from_secs(3600)).finish(&stored, true, || Ok(())).expect("the end of the job");
     sweep(&store, &policy, T + DAY, 0);
     assert!(!has_log(&stored));
     assert_eq!(bring_back(&store, &stored), Ok(()));
@@ -279,7 +279,7 @@ fn a_log_goes_to_a_drive_through_azdrive_and_comes_back() {
     .expect("a stand-in for azdrive");
     let drive = Folder::Drive { program: vec!["sh".to_string(), script.display().to_string()], folder: "team/ci".to_string() };
     let one = job(&store, Status::Passed, "from the drive\n", T);
-    assert_eq!(put(&one, &drive), Ok(15));
+    assert_eq!(put(&store, &one, &drive), Ok(15));
     assert!(store.root.join(format!("bucket/team/ci/logs/{}.log", one.code)).is_file());
     sweep(&store, &kept_in(drive.clone(), Stream::All), T + DAY, 0);
     assert!(!has_log(&one));
@@ -299,7 +299,7 @@ fn the_streamer_puts_a_growing_log_while_the_job_runs_and_the_whole_log_at_its_e
     let folder = Folder::Disk(kept.clone());
     let running = job(&store, Status::Running, "first\n", 0);
     let there = kept.join(format!("logs/{}.log", running.code));
-    let stream = Streamer::with(&running, kept_in(folder.clone(), Stream::All), Duration::from_millis(60));
+    let stream = Streamer::with(&store, &running, kept_in(folder.clone(), Stream::All), Duration::from_millis(60));
     assert!(until(|| fs::read_to_string(&there).is_ok_and(|text| text == "first\n")), "the log is in the location while the job runs");
     fs::write(running.log_path(), "first\nsecond\n").expect("a longer log");
     assert!(until(|| fs::read_to_string(&there).is_ok_and(|text| text == "first\nsecond\n")), "a log that grew goes again");
@@ -315,7 +315,7 @@ fn the_streamer_puts_a_growing_log_while_the_job_runs_and_the_whole_log_at_its_e
     assert!(holds(&running));
     // an end that cannot be recorded is the error of the job
     let other = job(&store, Status::Running, "x\n", 0);
-    let why = Streamer::with(&other, defaults(), Duration::from_secs(3600)).finish(&other, true, || Err("the disk is full".to_string())).expect_err("an error");
+    let why = Streamer::with(&store, &other, defaults(), Duration::from_secs(3600)).finish(&other, true, || Err("the disk is full".to_string())).expect_err("an error");
     assert_eq!(why, "the disk is full");
 }
 
@@ -326,24 +326,24 @@ fn stream_failed_puts_the_log_of_a_failed_job_once_and_stream_none_puts_zero_log
     let copy = |job: &Job| kept.join(format!("logs/{}.log", job.code));
     let policy = kept_in(Folder::Disk(kept.clone()), Stream::Failed);
     let passed = job(&store, Status::Passed, "fine\n", T);
-    Streamer::with(&passed, policy.clone(), Duration::from_millis(20)).finish(&passed, false, || Ok(())).expect("the end");
+    Streamer::with(&store, &passed, policy.clone(), Duration::from_millis(20)).finish(&passed, false, || Ok(())).expect("the end");
     assert!(!copy(&passed).exists());
     let failed = job(&store, Status::Failed, "broken\n", T);
-    let stream = Streamer::with(&failed, policy, Duration::from_millis(20));
+    let stream = Streamer::with(&store, &failed, policy, Duration::from_millis(20));
     thread::sleep(Duration::from_millis(200));
     assert!(!copy(&failed).exists(), "while the job runs its result is open, so the log waits");
     stream.finish(&failed, true, || Ok(())).expect("the end");
     assert_eq!(fs::read_to_string(copy(&failed)).expect("the copy"), "broken\n");
     let quiet = job(&store, Status::Failed, "stays here\n", T);
-    Streamer::with(&quiet, kept_in(Folder::Disk(kept.clone()), Stream::None), Duration::from_millis(20)).finish(&quiet, true, || Ok(())).expect("the end");
+    Streamer::with(&store, &quiet, kept_in(Folder::Disk(kept.clone()), Stream::None), Duration::from_millis(20)).finish(&quiet, true, || Ok(())).expect("the end");
     assert!(!copy(&quiet).exists());
     // the classes of the list: the log of a build stays here, the log of a release goes
     let publishers = Policy { kinds: vec![Class::Publisher], ..kept_in(Folder::Disk(kept.clone()), Stream::All) };
     let build = job_of(&store, "cargo build", Status::Failed, "build\n", T);
-    Streamer::with(&build, publishers.clone(), Duration::from_millis(20)).finish(&build, true, || Ok(())).expect("the end");
+    Streamer::with(&store, &build, publishers.clone(), Duration::from_millis(20)).finish(&build, true, || Ok(())).expect("the end");
     assert!(!copy(&build).exists());
     let release = job_of(&store, "cargo publish -p azul-css", Status::Passed, "release\n", T);
-    Streamer::with(&release, publishers, Duration::from_millis(20)).finish(&release, false, || Ok(())).expect("the end");
+    Streamer::with(&store, &release, publishers, Duration::from_millis(20)).finish(&release, false, || Ok(())).expect("the end");
     assert!(copy(&release).is_file());
 }
 
@@ -355,7 +355,7 @@ fn a_copy_that_fails_is_a_line_of_the_log() {
     let blocked = store.root.join("a-file");
     fs::write(&blocked, "x").expect("a file");
     let one = job(&store, Status::Failed, "broken\n", T);
-    Streamer::with(&one, kept_in(Folder::Disk(blocked), Stream::All), Duration::from_secs(3600)).finish(&one, true, || Ok(())).expect("the end of the job");
+    Streamer::with(&store, &one, kept_in(Folder::Disk(blocked), Stream::All), Duration::from_secs(3600)).finish(&one, true, || Ok(())).expect("the end of the job");
     let log = fs::read_to_string(one.log_path()).expect("the log");
     assert!(log.starts_with("broken\nAzCI: the log did not reach the storage location: "), "{log}");
     assert!(!holds(&one));
@@ -411,7 +411,7 @@ fn the_end_of_a_job_shortens_its_log_before_the_copy_goes() {
     let kept = store.root.join("kept");
     let one = job(&store, Status::Running, "a\nb\nan error\nc\nd\n", 0);
     let policy = Policy { shorten: 1, ..kept_in(Folder::Disk(kept.clone()), Stream::All) };
-    Streamer::with(&one, policy, Duration::from_secs(3600)).finish(&one, true, || Ok(())).expect("the end of the job");
+    Streamer::with(&store, &one, policy, Duration::from_secs(3600)).finish(&one, true, || Ok(())).expect("the end of the job");
     let short = "AzCI: 2 lines left out ([logs] shorten of ci.toml)\nan error\nAzCI: 1 line left out ([logs] shorten of ci.toml)\nd\n";
     assert_eq!(fs::read_to_string(one.log_path()).expect("the log"), short);
     assert_eq!(fs::read_to_string(kept.join(format!("logs/{}.log", one.code))).expect("the copy"), short);
@@ -445,4 +445,23 @@ fn the_log_of_a_step_that_failed_outside_a_guest_is_a_job_of_the_store() {
     assert_eq!((state.exit, state.signal), (None, Some(9)));
     let why = keep_step(&store, "bash x", &store.root.join("no-such-log"), Some(1), None, T).expect_err("a message");
     assert!(why.starts_with("the log of the step: "), "{why}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_log_of_a_passed_job_that_a_full_drive_did_not_take_stays_as_long_as_a_failure() {
+    let store = store("fulldrive");
+    fs::create_dir_all(&store.root).expect("a folder");
+    let script = store.root.join("azdrive.sh");
+    fs::write(&script, "echo 'the drive is full' >&2\nexit 11\n").expect("a stand-in for azdrive");
+    let drive = Folder::Drive { program: vec!["sh".to_string(), script.display().to_string()], folder: "ci".to_string() };
+    let one = job(&store, Status::Passed, "worth keeping\n", T);
+    let policy = kept_in(drive, Stream::All);
+    Streamer::with(&store, &one, policy.clone(), Duration::from_secs(3600)).finish(&one, false, || Ok(())).expect("the end");
+    assert!(one.log_tail(3).contains("did not reach the storage location: drive:ci is full"), "{}", one.log_tail(3));
+    assert!(crate::kept_places::full_line(&store).is_some_and(|line| line.starts_with("drive:ci was full at")));
+    sweep(&store, &policy, T + DAY, 0);
+    assert!(has_log(&one), "a passed log would be gone after ten minutes");
+    sweep(&store, &policy, T + policy.failed_ms + 1, 0);
+    assert!(!has_log(&one));
 }

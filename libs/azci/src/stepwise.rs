@@ -16,6 +16,8 @@ use crate::{
 /// The folder the steps carry on: a job that is made and never started.
 pub struct Workspace {
     pub job: Job,
+    /// The packed secrets of the job: each step gets them over the standard input of its shell. They are in no file.
+    pub secrets: azlin_secrets::Zeroizing<Vec<u8>>,
 }
 
 /// What one step did.
@@ -76,7 +78,7 @@ impl Workspace {
         let mut state = State::new(Status::Running);
         state.started_ms = now_ms();
         let _ = job.write_state(&state);
-        Ok(Workspace { job })
+        Ok(Workspace { job, secrets: azlin_secrets::Zeroizing::new(Vec::new()) })
     }
 
     pub fn work(&self) -> std::path::PathBuf {
@@ -115,10 +117,12 @@ impl Workspace {
     fn exec(&self, store: &Store, command: &str, like: &Spec, trace: bool, carry: bool, limit_s: Option<u64>) -> Result<StepRun, String> {
         let spec = Spec { command: command.to_string(), trace, ..like.clone() };
         let job = runner::prepare(store, &spec, |work| copy_tree(&self.work(), work))?;
+        // until its files are in the workspace no sweep takes them, however full the disk is
+        let _hold = crate::retention::Hold::on(&job);
         let before = scan(&job.work());
         // `ci cancel` looks here for the guest that is going
         let _ = fs::write(self.job.dir.join("current"), job.code.to_string());
-        runner::launch(store, &job, &[])?;
+        runner::launch(store, &job, &self.secrets)?;
         let mut limited = false;
         let state = match limit_s {
             None => runner::wait(&job),
@@ -146,6 +150,10 @@ impl Workspace {
         } else {
             (Reads::default(), 0, 0)
         };
+        // a folder that is gone would read as a step that removed every file
+        if !job.work().is_dir() {
+            return Err(format!("the files of the step are gone (job {})", job.code));
+        }
         let writes = changes(&before, &scan(&job.work()));
         if carry {
             apply(&writes, &job.work(), &self.work())?;

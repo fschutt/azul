@@ -185,3 +185,52 @@ fn a_long_key_is_shortened_for_a_job_line() {
     assert_eq!(short_key(&"k".repeat(24)), "k".repeat(24));
     assert_eq!(short_key(&"k".repeat(25)), format!("{}...", "k".repeat(24)));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_work_folder_leads_neither_a_restore_nor_a_save_out_of_it() {
+    let (work, kept, outside) = (scratch("link-work"), scratch("link-cache"), scratch("link-outside"));
+    let cache = DirCache { root: kept.to_path_buf() };
+    put(&work, "s/deps/id", "mine");
+    let paths = words(&["s/deps"]);
+    assert_eq!(cache.save("k", &paths, &work, 1 << 20), Ok(Saved::Stored(4)));
+    // a step replaces the folder by a link to a place of the machine that holds a file of the same name
+    put(&outside, "deps/id", "the key of the person");
+    fs::remove_dir_all(work.join("s")).unwrap();
+    std::os::unix::fs::symlink(outside.canonicalize().unwrap(), work.join("s")).unwrap();
+    assert!(cache.restore("k", &paths, &work).is_err());
+    assert_eq!(fs::read_to_string(outside.join("deps/id")).unwrap(), "the key of the person", "nothing was written through the link");
+    assert!(cache.save("other", &paths, &work, 1 << 20).unwrap_err().contains("goes through the link"));
+    assert_eq!(cache.lookup("other", &[], &paths), Hit::Miss, "and nothing was read through it");
+}
+
+#[test]
+fn the_cache_of_a_job_from_another_machine_is_apart() {
+    let node = Path::new("/n");
+    assert_eq!(place(node, None), Path::new("/n/dircache"));
+    let (a, b) = (place(node, Some("id-a me/repo")), place(node, Some("id-b me/repo")));
+    assert!(a != b && a.starts_with("/n/dircache-from") && a != place(node, Some("id-a me/other")));
+    assert_eq!(DirCache { root: a }.most_total(), MOST_FROM_BYTES);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_slash_at_the_end_of_a_path_does_not_make_a_save_follow_a_link() {
+    let (work, kept, outside) = (scratch("slash-work"), scratch("slash-cache"), scratch("slash-outside"));
+    put(&outside, "id", "the key of the person");
+    fs::create_dir_all(work.join("x")).unwrap();
+    std::os::unix::fs::symlink(outside.canonicalize().unwrap(), work.join("x/s")).unwrap();
+    let cache = DirCache { root: kept.to_path_buf() };
+    let _ = cache.save("k", &words(&["x/s/"]), &work, 1 << 20);
+    let mut folders = vec![kept.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for item in fs::read_dir(folder).unwrap().flatten() {
+            let kind = item.file_type().unwrap();
+            if kind.is_dir() {
+                folders.push(item.path());
+            } else if kind.is_file() {
+                assert!(!fs::read_to_string(item.path()).unwrap().contains("the key of the person"), "{}", item.path().display());
+            }
+        }
+    }
+}

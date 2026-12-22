@@ -206,6 +206,10 @@ impl Home {
 
 /// Whether a path of a tree is a plain relative path: no root, no `..`, no empty part, no NUL, not too long.
 pub fn plain_relative(path: &str) -> bool {
+    // on Windows a backslash is a separator too, and a colon names a drive or a stream
+    if cfg!(windows) && path.contains(['\\', ':']) {
+        return false;
+    }
     if path.is_empty() || path.len() > super::limits::MAX_PATH_BYTES || path.contains('\0') || path.starts_with('/') {
         return false;
     }
