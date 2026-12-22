@@ -1,4 +1,4 @@
-//! The router against MariaDB servers that run: `AZPROXY_TEST_DBS=DIR cargo test ... -- --ignored live::`. DIR holds `secret/pw`, `tls/ca.crt` and
+//! The router against MariaDB servers that run: `AZPROXY_TEST_DBS=DIR cargo test --features real-databases ... live::`. DIR holds `secret/pw`, `tls/ca.crt` and
 //! `run/NAME.pid`; p1, r2, r3 are on the ports 25301 to 25303 (GTID replication), g1, g2, g3 on 25311 to 25313 (Galera).
 
 use std::{
@@ -182,7 +182,7 @@ fn kill(name: &str) {
 
 /// Replication, a planned switch under load, then the new primary is killed and the last replica takes over.
 #[test]
-#[ignore = "needs the MariaDB servers of the test bed"]
+#[cfg_attr(not(feature = "real-databases"), ignore = "needs the MariaDB servers of the test bed")]
 fn a_primary_is_switched_and_killed_under_load() {
     direct("p1", "DELETE FROM shop.visits");
     let dir = azul_storage::testing::TempDir::new("azproxy-live");
@@ -259,7 +259,7 @@ fn a_primary_is_switched_and_killed_under_load() {
 
 /// Who may switch and who may not, on a real server.
 #[test]
-#[ignore = "needs the MariaDB servers of the test bed"]
+#[cfg_attr(not(feature = "real-databases"), ignore = "needs the MariaDB servers of the test bed")]
 fn a_user_with_no_rights_switches_nothing_and_a_privileged_site_is_refused() {
     let writable = |name: &str| number(&direct(name, "SELECT @@global.read_only")) == 0;
     let before = ["p1", "r2", "r3"].map(writable);
@@ -272,7 +272,7 @@ fn a_user_with_no_rights_switches_nothing_and_a_privileged_site_is_refused() {
 
 /// The old primary comes back with writes that nobody else has.
 #[test]
-#[ignore = "needs the MariaDB servers of the test bed"]
+#[cfg_attr(not(feature = "real-databases"), ignore = "needs the MariaDB servers of the test bed")]
 fn an_old_primary_with_leftovers_is_not_taken_back() {
     // r2 and r3 get nothing for a while, and p1 dies with ten writes of its own.
     for name in ["r2", "r3"] {
@@ -325,20 +325,20 @@ fn received_and_not_applied(domain: u32) {
 
 /// "Has read all relay log" is what such a replica says while writes are left.
 #[test]
-#[ignore = "needs the MariaDB servers of the test bed"]
+#[cfg_attr(not(feature = "real-databases"), ignore = "needs the MariaDB servers of the test bed")]
 fn what_a_replica_with_several_threads_received_is_not_lost() {
     received_and_not_applied(0);
 }
 
 /// Here the place in the log is the last one too: the writes of the other domain are done.
 #[test]
-#[ignore = "needs the MariaDB servers of the test bed"]
+#[cfg_attr(not(feature = "real-databases"), ignore = "needs the MariaDB servers of the test bed")]
 fn a_long_change_in_a_domain_of_its_own_is_not_lost() {
     received_and_not_applied(1);
 }
 
 #[test]
-#[ignore = "needs the Galera cluster of the test bed"]
+#[cfg_attr(not(feature = "real-databases"), ignore = "needs the Galera cluster of the test bed")]
 fn a_cluster_goes_on_when_one_server_is_killed() {
     direct("g1", "DELETE FROM shop.visits");
     let topology = Topology { kind: Kind::MultiPrimary, nodes: ["g1", "g2", "g3"].map(|name| node(name, Role::Member, "shop")).to_vec(), ..Topology::default() };
@@ -378,7 +378,7 @@ fn a_cluster_goes_on_when_one_server_is_killed() {
 
 /// Two servers that do not know each other, as two shards.
 #[test]
-#[ignore = "needs the MariaDB servers of the test bed"]
+#[cfg_attr(not(feature = "real-databases"), ignore = "needs the MariaDB servers of the test bed")]
 fn every_tenant_is_on_one_shard_only() {
     let shard = |name: &str, shard: &str| Node { shard: shard.to_string(), ..node(name, Role::Primary, "shop") };
     let topology = Topology { kind: Kind::Sharded, nodes: vec![shard("p1", "a"), shard("g1", "b")], shard_claim: Some("tenant".to_string()), shard_map: even_map(&["a".to_string(), "b".to_string()]), ..Topology::default() };
