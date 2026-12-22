@@ -267,6 +267,10 @@ fn the_report_of_a_check_names_the_certificate() {
     assert!(text.contains(&format!("AZ-CERT-SHA256={}\n", hex(&azul_crypto::compat::sha256(&pki.leaf_der)))), "{text}");
     assert!(text.contains("AZ-CERT-NAMES=a.test,b.test\n") && text.contains(&format!("AZ-CERT-NOT-AFTER={}\n", pki::LONG.1)), "{text}");
     assert!(text.contains(&format!("AZ-CERT-DAYS={}\n", (pki::LONG.1 - NOW) / 86_400)), "{text}");
+    assert!(text.ends_with("AZ-CERT-SELF=no\n"), "{text}");
+    let mut own = Vec::new();
+    check_report(&crate::selfsigned::make("a.test", NOW, &mut azul_crypto::rng::testing::SeqRng::counting(3, 256)).unwrap(), &limits(), NOW, None, &mut own).unwrap();
+    assert!(String::from_utf8(own).unwrap().ends_with("AZ-CERT-SELF=yes\n"));
     assert!(check_report(b"nope", &limits(), NOW, None, &mut Vec::new()).is_err());
 }
 
@@ -566,3 +570,4 @@ fn a_certificate_that_has_run_out_is_looked_at_again_whatever_the_date_of_the_fi
     put(&store, &bundle_of(&fresh));
     assert_eq!(keeper.look(&store, &limits(), 1_800_100_000 + 20).0.state, State::Serving);
 }
+

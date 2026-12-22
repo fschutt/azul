@@ -77,7 +77,8 @@ pub fn script_failure(output: &Output, step: &str) -> Failure {
         "stop" => ("stop-failed", "the service could not be stopped (systemctl disable --now failed)".to_string()),
         "trust" => ("trust", "the proxy could not take the public control key of this computer (azproxy trust failed on the server)".to_string()),
         "no-certificate" => ("no-certificate", "the server has no certificate for the site to give".to_string()),
-        "no-dns-token" => ("no-dns-token", "the server has no token to write the DNS record of the proof with: give it again with --dns-01 cloudflare --token - < FILE".to_string()),
+        "on-acme" => ("certificate-on-acme", "the site is kept by ACME there, and this certificate is its own issuer: the authority's would take its place at once. Take the site off ACME first (azproxy acme off HOST)".to_string()),
+        "no-dns-token" => ("no-dns-token", "the server has no token to write the DNS record of the proof with: --dns-01 cloudflare --token - < FILE gives one to every server".to_string()),
         "site-needed" => ("site-needed", "the proxy has no site yet, or has more than one: say which with --site HOST (azproxy status --proxy NAME lists the sites)".to_string()),
         "link" => {
             let path = output.stderr.lines().find_map(|line| line.strip_prefix("AZ-LINK=")).unwrap_or("a folder");

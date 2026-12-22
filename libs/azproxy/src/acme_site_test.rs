@@ -14,7 +14,7 @@ fn limits() -> Limits {
 /// A certificate that lives `lifetime_days` and has `left_days` left at [`NOW`].
 fn held(lifetime_days: u64, left_days: u64) -> Held {
     let not_after = NOW + left_days * DAY;
-    Held { not_before: not_after - lifetime_days * DAY, not_after, serial: vec![2], authority_key: Some(vec![7; 20]) }
+    Held { not_before: not_after - lifetime_days * DAY, not_after, serial: vec![2], authority_key: Some(vec![7; 20]), self_issued: false }
 }
 
 fn settings() -> Settings {
@@ -112,6 +112,9 @@ fn the_renewal_point_is_a_third_of_the_lifetime_of_the_certificate_itself() {
     let mut thirty = limits();
     thirty.renew_days = 30;
     assert_eq!(renew_point(&thirty, &held(45, 45)), 30 * DAY, "renew-days is the person's own word");
+    let short = held(15, 15);
+    let first = first_try(&seed(1), &thirty, &short, &State::never());
+    assert!((short.not_after - 10 * DAY..=short.not_after - 5 * DAY).contains(&first), "an order comes at two thirds of the lifetime at the earliest: {first}");
 }
 
 #[test]
@@ -130,7 +133,7 @@ fn the_first_tries_of_six_servers_are_spread_and_none_is_later_than_a_week_befor
         assert_eq!(first_try(&seed(1), &limits(), &certificate, &State::never()), first_try(&seed(1), &limits(), &certificate, &State::never()), "the same server has the same place");
     }
     let short = held(6, 6);
-    assert_eq!(first_try(&seed(1), &limits(), &short, &State::never()), short.not_before, "a certificate of six days has no week to spare: it is renewed from its start");
+    assert_eq!(first_try(&seed(1), &limits(), &short, &State::never()), short.not_after - 2 * DAY, "a certificate of six days has no week to spare: it is renewed at a third of its lifetime");
 }
 
 #[test]
@@ -185,8 +188,8 @@ fn a_failed_try_holds_the_next_back_and_a_limit_is_waited_out_and_a_person_may_a
 fn a_server_that_takes_the_certificate_waits_for_the_last_chance_and_asks_as_any_server_when_it_has_none() {
     let state = State::never();
     let fresh = held(90, 89);
-    let chance = last_chance(&fresh);
-    assert_eq!(chance, fresh.not_after - RETRY_DAYS * DAY);
+    assert_eq!(last_chance(&fresh), fresh.not_after - RETRY_DAYS * DAY);
+    let chance = taking_due(&seed(1), &fresh);
     assert!(chance > first_try(&seed(1), &limits(), &fresh, &state), "the place in the window is before the last chance");
     assert_eq!(decide_taking(&seed(1), NOW, Some(&fresh), &state, &limits(), false, true), Decision::Wait(chance));
     assert_eq!(decide_taking(&seed(1), chance - 1, Some(&fresh), &state, &limits(), false, true), Decision::Wait(chance));
@@ -198,8 +201,11 @@ fn a_server_that_takes_the_certificate_waits_for_the_last_chance_and_asks_as_any
     assert_eq!(decide_taking(&seed(1), NOW, None, &state, &limits(), false, true), Decision::Order(Why::First), "with no certificate it asks, as after the hold ran out");
     assert_eq!(decide_taking(&seed(1), NOW, Some(&held(90, 0)), &state, &limits(), false, true), Decision::Order(Why::Expired));
     assert_eq!(decide_taking(&seed(1), NOW, Some(&fresh), &state, &limits(), true, true), Decision::Order(Why::Asked), "a person's request is a request");
+    let note = note_with(&seed(1), NOW, Some(&fresh), &state, &settings(), &limits(), Some("web2"));
+    assert!(note.contains(&format!("this proxy asks the authority itself from {}", der::utc_text(chance))), "the day and the minute at which it does: {note}");
     let short = held(6, 6);
-    assert_eq!(last_chance(&short), short.not_before, "a certificate of six days has no week to spare");
+    assert_eq!(last_chance(&short), short.not_after - 2 * DAY, "a certificate of six days has no week to spare: a third of it");
+    assert_eq!(last_chance(&held(21, 21)), held(21, 21).not_after - RETRY_DAYS * DAY);
     let mut failed = State::never();
     failed.failed(chance - 100, "no");
     assert_eq!(decide_taking(&seed(1), chance, Some(&fresh), &failed, &limits(), false, true), Decision::Wait(failed.next), "a failure is waited out as for any server");
@@ -419,7 +425,7 @@ fn a_site_that_leaves_acme_keeps_its_certificate_and_loses_everything_that_renew
     let proxy = proxy_with_account(&dir, THUMB);
     let site = proxy.site(HOST).unwrap();
     crate::acme_dns::Config::cloudflare(b"tok".to_vec(), 0).unwrap().save(&site).unwrap();
-    let gone = [site.acme_file(), crate::acme_dns::file(&site), site.acme_orderer_file(), site.acme_now_file(), site.acme_hold_file(), site.acme_state_file()];
+    let gone = [site.acme_file(), crate::acme_dns::file(&site), site.acme_orderer_file(), site.acme_now_file(), Request::open_file(&site), site.acme_hold_file(), site.acme_state_file()];
     perm::make_private_dir(&site.tls_dir()).unwrap();
     for path in gone.iter().skip(2).chain([&site.bundle_file()]) {
         std::fs::write(path, "x").unwrap();
@@ -428,4 +434,142 @@ fn a_site_that_leaves_acme_keeps_its_certificate_and_loses_everything_that_renew
     assert!(gone.iter().all(|path| !path.exists()) && site.bundle_file().exists());
     assert_eq!(note_of_site(&site, &limits(), 1, None), None);
     assert!(!leave(&site).unwrap(), "a second time says that the site was not kept by ACME");
+}
+
+/// Puts a bundle in place as an authority would have given it, for `names`.
+fn bundle(site: &Store, names: &[&str], seed: u8) {
+    let pki = crate::pki::make(names, (NOW - DAY, NOW + 80 * DAY), seed);
+    perm::write_file(&site.bundle_file(), &certs::join_bundle(&pki.chain_pem, &pki.key_pem), 0o600, true).unwrap();
+}
+
+#[test]
+fn a_request_asks_the_authority_only_when_the_site_does_not_have_what_is_asked_for() {
+    let dir = TempDir::new("azproxy-acme-site");
+    let site = proxy_with_account(&dir, THUMB).site(HOST).unwrap();
+    let wanted = |settings: &Settings| Wanted::of(&site, HOST, settings, &limits(), NOW);
+    let more = Settings { names: vec!["b.test".to_string()], ..settings() };
+    assert_eq!(wanted(&settings()), Wanted::Again, "the same settings and no certificate");
+    bundle(&site, &[HOST], 1);
+    assert_eq!(wanted(&settings()), Wanted::Nothing);
+    assert_eq!(wanted(&Settings { contact: Some("me@example.org".to_string()), terms: None, ..settings() }), Wanted::Nothing, "another contact is no other certificate");
+    for (what, other) in [("names", more.clone()), ("the proof", Settings { way: Way::Dns, ..settings() }), ("the authority", Settings { directory: acme::LETS_ENCRYPT_STAGING.to_string(), ..settings() })] {
+        assert_eq!(wanted(&other), Wanted::Changed, "{what}");
+    }
+    // The settings are there and the certificate is not (a command that was cut off, a file that was put back).
+    perm::write_file(&site.acme_file(), more.to_text().as_bytes(), 0o600, true).unwrap();
+    assert_eq!(wanted(&more), Wanted::Again);
+    bundle(&site, &["b.test", HOST], 1);
+    assert_eq!(wanted(&more), Wanted::Nothing);
+    let mut state = State::never();
+    state.failed(NOW - 60, "no");
+    state.save(&site).unwrap();
+    assert_eq!(wanted(&more), Wanted::Again, "a person who asks again after a failure is not told that all is well");
+    std::fs::remove_file(site.acme_state_file()).unwrap();
+    // A request before this one that is not fulfilled: the certificate in place is not the one that was asked for, whatever names it has.
+    for path in [site.acme_now_file(), Request::open_file(&site)] {
+        assert_eq!(wanted(&more), Wanted::Nothing);
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(wanted(&more), Wanted::Again, "{}", path.display());
+        std::fs::remove_file(path).unwrap();
+    }
+    std::fs::remove_file(site.acme_file()).unwrap();
+    assert_eq!(wanted(&settings()), Wanted::Changed, "a site that was not kept by ACME");
+}
+
+#[test]
+fn a_file_that_is_its_own_issuer_is_none_of_the_authority_and_is_not_counted() {
+    let dir = TempDir::new("azproxy-acme-site");
+    let site = proxy_with_account(&dir, THUMB).site(HOST).unwrap();
+    let hand_made = crate::selfsigned::make(HOST, NOW, &mut azul_crypto::rng::testing::SeqRng::counting(1, 256)).unwrap();
+    perm::write_file(&site.bundle_file(), &hand_made, 0o600, true).unwrap();
+    assert_eq!(Wanted::of(&site, HOST, &settings(), &limits(), NOW), Wanted::Again);
+    let held = held_of_site(&site, HOST, &limits(), NOW);
+    assert!(held.as_ref().unwrap().self_issued && held_from_authority(held.clone()).is_none());
+    let note = note_of_site(&site, &limits(), NOW, held.as_ref()).unwrap();
+    assert!(note.starts_with("no certificate yet: this proxy asks the authority for one now"), "{note}");
+    assert_eq!(short_of_site(&site, NOW), Some(("asking for the first certificate".to_string(), false)));
+}
+
+#[test]
+fn a_new_request_takes_the_wait_of_the_old_one_away_and_the_same_one_keeps_what_was_found() {
+    let dir = TempDir::new("azproxy-acme-site");
+    let site = proxy_with_account(&dir, THUMB).site(HOST).unwrap();
+    let mut state = State::never();
+    state.limited(NOW, None, "too many");
+    for (wanted, asked, kept) in [(Wanted::Nothing, false, true), (Wanted::Again, true, true), (Wanted::Changed, true, false)] {
+        state.save(&site).unwrap();
+        let _ = std::fs::remove_file(site.acme_now_file());
+        wanted.leave(&site).unwrap();
+        assert_eq!((site.acme_now_file().exists(), site.acme_state_file().exists()), (asked, kept), "{wanted:?}");
+    }
+}
+
+#[test]
+fn a_site_whose_name_was_dropped_or_that_was_given_another_file_does_not_say_that_it_is_renewed_elsewhere() {
+    let dir = TempDir::new("azproxy-acme-site");
+    let proxy = proxy_with_account(&dir, THUMB);
+    let (first, shop) = (proxy.site(HOST).unwrap(), proxy.ensure_site("shop.test").unwrap());
+    let name = |names: &[&str]| perm::write_file(&first.acme_file(), Settings { names: names.iter().map(|name| (*name).to_string()).collect(), ..settings() }.to_text().as_bytes(), 0o600, true).unwrap();
+    name(&["shop.test"]);
+    bundle(&first, &[HOST, "shop.test"], 1);
+    std::fs::create_dir_all(shop.tls_dir()).unwrap();
+    std::fs::copy(first.bundle_file(), shop.bundle_file()).unwrap();
+    let copied = sha256(&std::fs::read(shop.bundle_file()).unwrap());
+    std::fs::write(Origin::file(&shop), Origin { host: HOST.to_string(), bundles: vec![copied, [7; 32]] }.to_text()).unwrap();
+    let held = held_of_site(&shop, "shop.test", &limits(), NOW);
+    let said = || (note_of_site(&shop, &limits(), NOW, held.as_ref()).is_some(), short_of_site(&shop, NOW).is_some());
+    assert_eq!(said(), (true, true));
+    let mut state = State::never();
+    state.failed(NOW - 60, "no");
+    state.save(&first).unwrap();
+    assert_eq!(short_of_site(&shop, NOW), Some((format!("comes with {HOST} (WARNING: renewal failed 1 time)"), true)));
+    std::fs::remove_file(first.acme_state_file()).unwrap();
+    name(&["other.test"]);
+    assert_eq!(said(), (false, false), "the certificate is good for 80 days and nothing renews it: the row warns as it does for a file of a person");
+    name(&["shop.test"]);
+    bundle(&shop, &["shop.test"], 3);
+    assert_eq!(said(), (false, false), "a file that did not come from there, put by a program that leaves the line about its origin");
+}
+
+#[test]
+fn a_site_that_the_renewed_certificate_does_not_reach_says_so() {
+    let dir = TempDir::new("azproxy-acme-site");
+    let proxy = proxy_with_account(&dir, THUMB);
+    let (first, shop) = (proxy.site(HOST).unwrap(), proxy.ensure_site("shop.test").unwrap());
+    perm::write_file(&first.acme_file(), Settings { names: vec!["shop.test".to_string()], ..settings() }.to_text().as_bytes(), 0o600, true).unwrap();
+    std::fs::create_dir_all(shop.tls_dir()).unwrap();
+    let old = crate::pki::make(&[HOST, "shop.test"], (NOW - 80 * DAY, NOW + 10 * DAY), 1);
+    let old = certs::join_bundle(&old.chain_pem, &old.key_pem);
+    std::fs::write(shop.bundle_file(), &old).unwrap();
+    std::fs::write(Origin::file(&shop), Origin { host: HOST.to_string(), bundles: vec![sha256(&old)] }.to_text()).unwrap();
+    std::fs::create_dir_all(first.tls_dir()).unwrap();
+    std::fs::write(first.bundle_file(), &old).unwrap();
+    assert_eq!(short_of_site(&shop, NOW), Some((format!("comes with {HOST}"), false)));
+    bundle(&first, &[HOST, "shop.test"], 2);
+    assert_eq!(short_of_site(&shop, NOW), Some((format!("comes with {HOST} (URGENT: the renewed one did not come)"), true)));
+}
+
+#[test]
+fn servers_that_take_a_certificate_ask_at_different_times_and_go_apart_after_a_failure() {
+    let certificate = held(90, 60);
+    let dues: std::collections::BTreeSet<u64> = (0..6).map(|n| taking_due(&seed(n), &certificate)).collect();
+    assert_eq!(dues.len(), 6);
+    let chance = last_chance(&certificate);
+    assert!(dues.iter().all(|due| (chance..chance + DAY).contains(due)), "{dues:?}");
+    let gaps: Vec<u64> = dues.iter().zip(dues.iter().skip(1)).map(|(a, b)| b - a).collect();
+    assert!(gaps.iter().all(|gap| *gap > 60), "more than the time of an order lies between these six: {gaps:?}");
+    let short = Held { not_before: NOW, not_after: NOW + 600, ..held(90, 0) };
+    assert!((0..6).all(|n| (NOW + 400..NOW + 410).contains(&taking_due(&seed(n), &short))), "a certificate of ten minutes: at a third of it, and ten seconds for the places");
+    let next = |n: u8, failures: u32| {
+        let mut state = State::never();
+        (0..failures).for_each(|_| state.failed(NOW, "no"));
+        state.apart(&seed(n));
+        state.next
+    };
+    for failures in [1, 2, 8] {
+        let wait = backoff(failures);
+        let nexts: std::collections::BTreeSet<u64> = (0..6).map(|n| next(n, failures)).collect();
+        assert!(nexts.len() == 6 && nexts.iter().all(|at| (NOW + wait..NOW + wait + wait / 4).contains(at)), "{nexts:?}");
+    }
+    assert_ne!(next(1, 1) - backoff(1), next(1, 2) - backoff(2), "another place after each failure");
 }
