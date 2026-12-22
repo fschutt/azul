@@ -286,7 +286,7 @@ pub static PHPBB: Platform = Platform {
     ],
     exclude: &["docs/*"],
     own: &[
-        "adm/", "assets/", "config/default/", "docs/", "includes/", "install/", "language/en/", "phpbb/", "styles/prosilver/", "styles/all/", "posting.php", "ucp.php",
+        "adm/", "assets/", "config/default/", "docs/", "includes/", "install/", "language/en/", "phpbb/", "styles/prosilver/", "styles/all/", "ext/phpbb/viglink/", "posting.php", "ucp.php",
     ],
     ..NOTHING
 };
