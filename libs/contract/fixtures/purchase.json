@@ -1,0 +1,190 @@
+{
+  "approved": {
+    "amount_cents": 5999,
+    "checkout_id": "ck_dnaedi6xhmvgfmjw3pr62a4py4",
+    "months": 12,
+    "months_paid": 12,
+    "provider": "stripe",
+    "recurring": false,
+    "sealed_signup": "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",
+    "settles": "instant",
+    "status": "approved",
+    "tier": "1TB"
+  },
+  "checkout": {
+    "amount_cents": 5999,
+    "checkout_id": "ck_dnaedi6xhmvgfmjw3pr62a4py4",
+    "currency": "EUR",
+    "expires_at": "2286-11-20T17:46:39Z",
+    "first_month_free": true,
+    "ladder_version": 1,
+    "method": "card",
+    "mock": false,
+    "months": 12,
+    "pay_url": "http://127.0.0.1:8081/v1/pay/ck_dnaedi6xhmvgfmjw3pr62a4py4",
+    "price_lock": {
+      "ends_at": null,
+      "next": null,
+      "renews": null,
+      "version": 1
+    },
+    "provider": "stripe",
+    "recurring": false,
+    "return": {
+      "cancel": "http://127.0.0.1:8081/return/cancel",
+      "pending": "http://127.0.0.1:8081/return/pending",
+      "success": "http://127.0.0.1:8081/return/ok"
+    },
+    "surface": {
+      "kind": "page",
+      "url": "https://checkout.stripe.com/c/pay/cs_test_0001"
+    },
+    "tier": "1TB",
+    "vat": {
+      "country": "DE",
+      "gross_cents": 5999,
+      "net_cents": 5041,
+      "rate_permille": 190,
+      "rule": "single_item",
+      "scheme": "domestic",
+      "vat_cents": 958
+    },
+    "vat_country": "DE",
+    "withdrawal_consent_required": true
+  },
+  "new_claim": "s3:ERERERERERERERERERERERERERERERERERERERERERE=",
+  "old_claim": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI=",
+  "orders": [
+    {
+      "claim": "new_claim",
+      "request": {
+        "claim_kem": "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",
+        "method": "sepa",
+        "months": 12,
+        "tier": "1TB"
+      },
+      "what": "a new drive, by a payment page"
+    },
+    {
+      "claim": "old_claim",
+      "request": {
+        "claim_key": "D6poTtKIZ7l/Smot7l34zpdOdrcBjj8iocTPJnhXDyA=",
+        "method": "sepa",
+        "months": 12,
+        "tier": "1TB"
+      },
+      "what": "a new drive, by an app of 9 December 2026"
+    },
+    {
+      "claim": "new_claim",
+      "request": {
+        "claim_kem": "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",
+        "method": "card",
+        "months": 12,
+        "provider": "stripe",
+        "surface": "page",
+        "tier": "1TB",
+        "vat_country": "DE",
+        "withdrawal_consent": true
+      },
+      "what": "a new drive, by a provider"
+    },
+    {
+      "claim": "new_claim",
+      "request": {
+        "claim_kem": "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",
+        "method": "cash",
+        "months": 12,
+        "tier": "1TB",
+        "vat_country": "DE",
+        "withdrawal_consent": true
+      },
+      "what": "a new drive, by cash"
+    },
+    {
+      "claim": "new_claim",
+      "request": {
+        "claim_kem": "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",
+        "method": "card",
+        "months": 12,
+        "provider": "stripe",
+        "renews": {
+          "checkout_id": "ck_earlier",
+          "issue_key": "ik_earlier"
+        },
+        "surface": "page",
+        "tier": "1TB",
+        "vat_country": "DE",
+        "withdrawal_consent": true
+      },
+      "what": "the next months under the price lock"
+    },
+    {
+      "claim": "new_claim",
+      "request": {
+        "claim_kem": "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",
+        "grant": "period_tokens",
+        "method": "card",
+        "months": 12,
+        "provider": "stripe",
+        "surface": "page",
+        "tier": "1TB",
+        "upgrade": false,
+        "vat_country": "DE",
+        "withdrawal_consent": true
+      },
+      "what": "period tokens for a drive"
+    }
+  ],
+  "signup": {
+    "claim": {
+      "max": 3,
+      "ticket": "lkdSGwoVnzHGUfkJsKmTvxXO6qMSSGU5fHSbdj1Bxwk",
+      "window_days": 30
+    },
+    "credentials": {
+      "access_key_id": "AZTAAAAAAIAAAAATLLG6DTXMT76HE",
+      "expires_at": "2026-10-06T12:00:00Z",
+      "secret_access_key": "_cdaay2ESvZd59nfDWNh_IsjK47RxvykcxRUyXK6IRE",
+      "session_token": "v1.AQNkX3gDZC14AAABBW93bmVygOihrA2Ai6esDQEJrWbw53ZP_jk.e5m4a_hdzRSA4fDUH1jTmNR0UnRaij9tLj5l3cWZZTk"
+    },
+    "drive": {
+      "id": "d_x",
+      "location": {
+        "auth": {
+          "account_url": "http://127.0.0.1:8081",
+          "drive_id": "d_x",
+          "type": "azlin"
+        },
+        "bucket": "d-x",
+        "endpoint": "http://127.0.0.1:9000",
+        "kind": "s3",
+        "path_style": true,
+        "region": "us-east-1"
+      },
+      "name": "Azlin Storage"
+    },
+    "drive_token": "dt_f_p.0.pending-token",
+    "failover": [],
+    "lockdown_pending_until": null,
+    "map": {
+      "cluster": "eu1",
+      "epoch": 1,
+      "hash": "360bf8ba63e50c0334a4838e55bef644a924976d9751540c58f12c1859456f39"
+    },
+    "nodes": [],
+    "notices": [],
+    "period_tokens": {
+      "checkout_id": "ck_dnaedi6xhmvgfmjw3pr62a4py4",
+      "issue_key": "58DUDKXlD37wcxB1OhIqsh4ckyOpj6u3lSko3I76tw8",
+      "months": 12,
+      "recurring": false
+    },
+    "period_until": "2026-11-13T00:00:00Z",
+    "quota_bytes": 1073741824,
+    "read_only": false,
+    "read_only_reason": null,
+    "restore": null,
+    "tier": "1TB"
+  }
+}

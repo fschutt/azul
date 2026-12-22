@@ -36,12 +36,8 @@ use azul_crypto::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use zeroize::Zeroizing;
 
-/// The word of the associated data of a suite 3 claim. A zero byte and the checkout id follow.
-pub const CLAIM_CONTEXT_V2: &[u8] = b"azlin-claim-v2\0";
-/// The request field of an X25519 claim key (claim contract v1).
-pub const CLAIM_KEY_FIELD: &str = "claim_key";
-/// The request field of a suite 3 claim key.
-pub const CLAIM_KEM_FIELD: &str = "claim_kem";
+pub use azlin_contract::{claim_context, CLAIM_CONTEXT_V2, CLAIM_KEM_FIELD, CLAIM_KEY_FIELD};
+
 /// What the keyring text of a suite 3 claim key starts with. Base64 has no colon, so a text of the
 /// first form never starts with it.
 const STRONG_MARK: &str = "s3:";
@@ -49,15 +45,6 @@ const STRONG_MARK: &str = "s3:";
 const KEY_LEN: usize = 32;
 /// The bytes of the name a claim key gives its order.
 const NAME_LEN: usize = 8;
-
-/// The associated data of a suite 3 claim for `checkout_id`.
-#[must_use]
-pub fn claim_context(checkout_id: &str) -> Vec<u8> {
-    let mut context = Vec::with_capacity(CLAIM_CONTEXT_V2.len() + checkout_id.len());
-    context.extend_from_slice(CLAIM_CONTEXT_V2);
-    context.extend_from_slice(checkout_id.as_bytes());
-    context
-}
 
 /// Why a claim key could not be made or a sealed sign-up not opened.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -7,6 +7,25 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The field of `POST /v1/checkout` that names a suite 3 claim key: the standard padded base64 of
+/// the suite number (2 bytes, big endian) and the public bundle. The sign-up of the paid drive is
+/// sealed to it, bound to [`claim_context`]. An order names exactly one claim key; both fields,
+/// or none, is a 400 `claim_key_required`.
+pub const CLAIM_KEM_FIELD: &str = "claim_kem";
+/// The field of an X25519 claim key (claim contract v1): the standard padded base64 of its 32
+/// bytes. No app that is built now sends it; the ones published before the suite 3 key do.
+pub const CLAIM_KEY_FIELD: &str = "claim_key";
+/// The word of the associated data of a sign-up sealed to a suite 3 key. A zero byte and the
+/// checkout id follow.
+pub const CLAIM_CONTEXT_V2: &[u8] = b"azlin-claim-v2\0";
+
+/// What a sign-up sealed to a suite 3 key is bound to: it opens for the checkout `checkout_id`
+/// alone.
+#[must_use]
+pub fn claim_context(checkout_id: &str) -> Vec<u8> {
+    [CLAIM_CONTEXT_V2, checkout_id.as_bytes()].concat()
+}
+
 /// A refused pick-up: the `{"error": ...}` body (its `message` is for logs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "error", rename_all = "snake_case")]
