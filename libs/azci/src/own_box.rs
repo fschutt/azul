@@ -615,7 +615,8 @@ impl Sealed {
     pub fn step(&self, script: &str, variables: &[(String, String)]) -> Command {
         let mut command = podman(&self.folder);
         command.args(["exec", "--workdir", &self.begin]);
-        for (name, value) in translated(variables, &self.names, self.node) {
+        let memory = (crate::compile_room::VARIABLE.to_string(), self.limits.memory.to_string());
+        for (name, value) in translated(variables, &self.names, self.node).into_iter().chain([memory]) {
             // podman reads the value of a variable that is named alone: nothing of it stands in the list of the processes. Its own ones are said
             if matches!(name.as_str(), "PATH" | "HOME") {
                 command.args(["--env", &format!("{name}={value}")]);

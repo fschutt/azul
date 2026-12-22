@@ -137,7 +137,11 @@ impl Drop for Room {
 
 /// Waits until the memory of the slice has room for `limits` beside the boxes that stand.
 pub fn room(folder: &Path, name: &str, limits: Limits, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Room, String> {
-    let all = memory_mb().unwrap_or(0) / 2;
+    room_in(memory_mb().unwrap_or(0) / 2, folder, name, limits.memory, std::time::Duration::from_secs(3), stop, say)
+}
+
+/// The same for `wants` of `all` megabytes. One alone always has room.
+pub fn room_in(all: u64, folder: &Path, name: &str, wants: u64, again: std::time::Duration, stop: &dyn Fn() -> bool, say: &mut dyn FnMut(&str)) -> Result<Room, String> {
     crate::private::make_folder(folder).map_err(|e| crate::fsio::io_error(folder, &e))?;
     let file = folder.join(format!("{name}.wants"));
     let mut told = false;
@@ -151,11 +155,11 @@ pub fn room(folder: &Path, name: &str, limits: Limits, stop: &dyn Fn() -> bool, 
                     None => sum += fs::read_to_string(&entry).ok().and_then(|text| text.trim().parse::<u64>().ok()).unwrap_or(all),
                 }
             }
-            if sum > 0 && sum + limits.memory > all {
+            if sum > 0 && sum + wants > all {
                 return Ok(None);
             }
             let held = crate::fsio::lock_file(&file)?.ok_or("the job has a box already")?;
-            fs::write(&file, limits.memory.to_string()).map_err(|e| crate::fsio::io_error(&file, &e))?;
+            fs::write(&file, wants.to_string()).map_err(|e| crate::fsio::io_error(&file, &e))?;
             Ok(Some(held))
         })?;
         if let Some(held) = taken {
@@ -167,7 +171,7 @@ pub fn room(folder: &Path, name: &str, limits: Limits, stop: &dyn Fn() -> bool, 
         if !std::mem::replace(&mut told, true) {
             say(&format!("the native jobs that run have the {all} MB of memory that all together may take: this one waits"));
         }
-        std::thread::sleep(std::time::Duration::from_secs(3));
+        std::thread::sleep(again);
     }
 }
 

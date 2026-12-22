@@ -831,11 +831,17 @@ fn dep_info(program: &str, call: &Call, args: &[String], scratch: &Path) -> Resu
 
 /// Runs rustc. With `capture` its messages are also kept (and still printed at once: cargo reads them
 /// while the compile goes on). Returns the exit code and the messages. With `AZCI_RUSTC_MEASURE` set, the
-/// call is measured (see `rustc_measure.rs`).
-fn run_real(args: &[String], extra: &[String], capture: bool) -> Result<(u8, Vec<u8>), String> {
+/// call is measured (see `rustc_measure.rs`). `bytes`: the size of what the compile reads, when it is known.
+fn run_real(args: &[String], extra: &[String], capture: bool, bytes: Option<u64>) -> Result<(u8, Vec<u8>), String> {
     let measure = args.get(1..).and_then(Plan::from_env);
     let added = Added::from_env(args.get(1..).unwrap_or_default());
-    run_real_added(args, extra, capture, measure, &added)
+    // a question to the compiler takes nothing
+    let turn = args.iter().any(|arg| arg == "--crate-name").then(|| crate::compile_room::turn(args, bytes)).flatten();
+    let done = run_real_added(args, extra, capture, measure, &added);
+    if let Some(turn) = turn {
+        turn.done(matches!(done, Ok((0, _))));
+    }
+    done
 }
 
 #[cfg(test)]
@@ -1307,7 +1313,7 @@ fn passthrough(args: &[String]) -> u8 {
 }
 
 fn passthrough_with(args: &[String], extra: &[String]) -> u8 {
-    match run_real(args, extra, false) {
+    match run_real(args, extra, false, None) {
         Ok((code, _)) => code,
         Err(why) => {
             eprintln!("AzCI: {why}");
@@ -1368,7 +1374,7 @@ fn macro_compile(config: &Config, args: &[String]) -> u8 {
             return passthrough(args);
         }
     };
-    let code = match run_real(args, &remap_flags(&prepared), false) {
+    let code = match run_real(args, &remap_flags(&prepared), false, Some(prepared.in_bytes)) {
         Ok((code, _)) => code,
         Err(why) => {
             eprintln!("AzCI: {why}");
@@ -1474,7 +1480,7 @@ pub fn run_with(config: &Config, chain: &ChainStore, args: &[String]) -> u8 {
     // a miss, or a hit that is run again to be compared
     let compile_start = Instant::now();
     let extra = remap_flags(&prepared);
-    let (code, stderr) = match run_real(args, &extra, true) {
+    let (code, stderr) = match run_real(args, &extra, true, Some(prepared.in_bytes)) {
         Ok(done) => done,
         Err(why) => {
             eprintln!("AzCI: {why}");

@@ -165,6 +165,7 @@ pub mod nodehome;
 mod nodejs;
 mod nodes;
 mod offload;
+mod compile_room;
 mod own_box;
 mod own_lane;
 mod own_limits;
