@@ -253,8 +253,8 @@ pub struct TransferReport {
     /// The items renamed in place, `(from, to)`: what an Undo puts back, and nothing it did not
     /// do (AZ-U17).
     pub moved: Vec<(String, String)>,
-    /// The files written at the target, by their source key.
-    pub copied: Vec<String>,
+    /// The files written at the target, `(source key, target key)`.
+    pub copied: Vec<(String, String)>,
     /// The folders of a move that stay because something is still in them.
     pub left: Vec<String>,
 }
@@ -774,8 +774,9 @@ impl TransferQueue {
     pub fn status_text(&self) -> Text {
         let waiting = Phrase::new("azdrive-queue-waiting").arg("count", self.waiting());
         let Some(job) = self.running() else {
-            return match self.waiting() {
-                0 => Text::default(),
+            return match (self.waiting(), self.paused().len()) {
+                (0, 0) => Text::default(),
+                (0, paused) => Phrase::new("azdrive-queue-paused").arg("count", paused).into(),
                 _ => waiting.into(),
             };
         };

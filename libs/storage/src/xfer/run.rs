@@ -60,9 +60,10 @@ pub struct Report {
     /// The items renamed in place, `(from, to)`: what an Undo puts back - and nothing it did not
     /// do.
     pub moved: Vec<(String, String)>,
-    /// The files that were written at the target, by their source key: what a run that goes on with
-    /// a stopped plan does not copy again.
-    pub copied: Vec<String>,
+    /// The files that were written at the target, `(source key, target key)`: what a run that goes on
+    /// with a stopped plan does not copy again. Both, because one file can be picked twice for two
+    /// places (a folder, and a file in it).
+    pub copied: Vec<(String, String)>,
     /// The folders of a move that were not removed because something is still in them: the files
     /// that were skipped or failed, or were made there since the plan.
     pub left: Vec<String>,
@@ -453,7 +454,7 @@ impl SmallBatch {
             match result {
                 Ok(()) => {
                     out.done += 1;
-                    out.copied.push(file.source_key.clone());
+                    out.copied.push((file.source_key.clone(), file.target_key.clone()));
                     landed.push(Landing {
                         key: file.source_key,
                         seen: file.seen,
@@ -689,7 +690,7 @@ pub fn run(
         match result {
             Ok(len) => {
                 out.done += 1;
-                out.copied.push(file.source_key.clone());
+                out.copied.push((file.source_key.clone(), file.target_key.clone()));
                 // A copy between two folders of this computer carries what the file carries
                 // besides its bytes (tags, labels, the resource fork); what the disk of the copy
                 // would not take decides what happens to the source (X-DELTA-AZDRIVE-FILES-16).

@@ -3040,7 +3040,12 @@ pub(crate) fn take_rotated(s: &mut DriveState) {
         let Some(index) = s.slot_index(&session.drive_id) else {
             continue;
         };
-        s.slots[index].secret = Some(session.secret.clone());
+        // A thread that still held a drive when it was locked can refresh its session afterwards: the
+        // keychain has it, and the drive stays locked until the user's Unlock reads it there. A session
+        // the keychain did not take is kept: it is the only copy.
+        if session.unsaved.is_some() || !unlock::waits_for_user(s, &session.drive_id) {
+            s.slots[index].secret = Some(session.secret.clone());
+        }
         if let Some(why) = session.unsaved {
             let name = s.slots[index].name();
             s.error(
@@ -4110,7 +4115,7 @@ pub(crate) extern "C" fn on_job_done(
     let shown = s.popup.show_waiting();
     // The answer is handled: this job no longer holds a close back.
     drop(claim);
-    suspend::after_job(s);
+    suspend::after_job(&mut info, &handle, s);
     closing::after_job(&mut info, s);
     if refresh || shown {
         Update::RefreshDom

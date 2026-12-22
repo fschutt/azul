@@ -2,14 +2,25 @@
 //! at the source or at the target at every moment, nothing is copied twice, and nothing that came to
 //! the target meanwhile is written over.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 
 use azul_appkit::l10n::Text;
-use azul_storage::{meta::MemoryBucket, xfer::Choice, Drive};
+use azul_storage::{
+    config::{DriveAuth, DriveEntry, DriveLocation},
+    meta::MemoryBucket,
+    testing::TempDir,
+    xfer::Choice,
+    Drive,
+};
 
 use crate::{
     fileops::{plan_transfer, run_transfer, JobState, Plan, SourceItem, TransferKind, TransferQueue, TransferReport},
-    suspend::{what_is_left, Before},
+    scene::DriveScene,
+    suspend::{is_open, lock_encrypted, pause_transfers, paused_of, what_is_left, Before},
+    take_rotated, DriveState, Popup, Rotated, Slot, TransferJob,
 };
 
 /// Big enough to go by itself: small files of a disk go in one batch.
@@ -162,4 +173,172 @@ fn a_paused_transfer_keeps_its_place_and_lets_the_others_run() {
     queue.pause(a);
     queue.cancel(a);
     assert_eq!(queue.jobs()[0].state, JobState::Cancelled, "Cancel ends a paused one");
+}
+
+/// One file picked twice for two places - a folder of a search's results, and a file in it: the pause fell
+/// between its two copies, and both are there in the end.
+#[test]
+fn a_file_picked_for_two_places_arrives_at_both() {
+    let (from, to) = (bucket(&["invoice/a.bin"]), bucket(&[]));
+    let picked = [
+        SourceItem { key: "invoice/".to_string(), is_folder: true, size: None },
+        SourceItem { key: "invoice/a.bin".to_string(), is_folder: false, size: None },
+    ];
+    let plan = plan_transfer(&from, &picked, &to, "", TransferKind::Copy, "Copy").expect("a plan");
+    assert_eq!(plan.files.len(), 2, "premise: two places");
+    let first = run_until(&plan, &from, &to, TransferKind::Copy, 1);
+    assert_eq!(first.done, 1, "premise: it stopped between the two: {first:?}");
+    let left = what_is_left(plan, &after(&first), &to).expect("a look");
+    assert_eq!(left.files.len(), 1);
+    let last = run_until(&left, &from, &to, TransferKind::Copy, usize::MAX);
+    assert!(last.failed.is_empty(), "{last:?}");
+    for place in ["invoice/a.bin", "a.bin"] {
+        assert_eq!(to.get(place).expect(place), content("invoice/a.bin"));
+    }
+}
+
+const VAULT: &str = "vault";
+
+/// A window with an encrypted drive that is open.
+fn window(tmp: &TempDir) -> DriveState {
+    let sandbox = Some(tmp.0.join("sandbox").to_string_lossy().into_owned());
+    let mut s = DriveScene { sandbox, ..DriveScene::default() }
+        .into_state()
+        .unwrap_or_else(|why| panic!("no state: {why}"));
+    let mut slot = Slot::new(DriveEntry {
+        id: VAULT.to_string(),
+        name: "Vault".to_string(),
+        location: DriveLocation::S3 {
+            endpoint: "https://s3.example.com".to_string(),
+            region: "eu-central-1".to_string(),
+            bucket: "vault".to_string(),
+            path_style: false,
+            auth: DriveAuth::Azlin {
+                drive_id: "d_1".to_string(),
+                account_url: String::new(),
+                encrypted: true,
+                key_id: None,
+            },
+        },
+    });
+    slot.secret = Some(azcloud_kit::Zeroizing::new("a session".to_string()));
+    s.slots.push(slot);
+    s
+}
+
+fn vault(s: &DriveState) -> &Slot {
+    s.slots.iter().find(|slot| slot.entry.id == VAULT).expect("the vault")
+}
+
+fn refreshed(s: &DriveState, unsaved: Option<&str>) {
+    s.rotated.lock().expect("the queue").push(Rotated {
+        drive_id: VAULT.to_string(),
+        secret: azcloud_kit::Zeroizing::new("a newer session".to_string()),
+        unsaved: unsaved.map(str::to_string),
+    });
+}
+
+/// The thread that was told to stop can refresh the drive's session after the lock: the drive stays locked,
+/// and no paused transfer opens it.
+#[test]
+fn a_session_refreshed_after_the_lock_does_not_open_the_drive() {
+    let tmp = TempDir::new("azdrive-away");
+    let mut s = window(&tmp);
+    assert!(is_open(&s, VAULT), "premise: it is open");
+    lock_encrypted(&mut s);
+    assert!(vault(&s).locked() && !is_open(&s, VAULT));
+
+    refreshed(&s, None);
+    take_rotated(&mut s);
+    assert!(vault(&s).locked(), "the keychain has the session; Unlock reads it there");
+
+    // The keychain did not take it: this copy is the only one. It is kept, and opens nothing by itself.
+    refreshed(&s, Some("no space"));
+    take_rotated(&mut s);
+    assert!(vault(&s).secret.is_some());
+    assert!(!is_open(&s, VAULT), "a paused transfer waits for the user");
+}
+
+/// Transfer `id` from the vault to `target`, running, with a conflict nobody decided yet.
+fn running(s: &mut DriveState, target: &str) -> u64 {
+    let (from, to) = (bucket(&["a.bin"]), bucket(&["a.bin"]));
+    let plan = planned(&from, &to, &["a.bin"], TransferKind::Copy);
+    assert!(plan.unresolved().is_some(), "premise: a conflict");
+    let id = s.queue.push(Text::plain("a"));
+    s.queue.start(id, 1);
+    s.transfers.insert(
+        id,
+        TransferJob {
+            kind: TransferKind::Copy,
+            source_id: VAULT.to_string(),
+            target_id: target.to_string(),
+            source: Some(Arc::new(from)),
+            target: Some(Arc::new(to)),
+            items: items(&["a.bin"]),
+            target_prefix: String::new(),
+            plan: Some(plan),
+            cancel: Arc::new(AtomicBool::new(false)),
+            auto: None,
+            action: 0,
+            paused: false,
+            before: Before::default(),
+        },
+    );
+    id
+}
+
+fn state_of(s: &DriveState, id: u64) -> JobState {
+    s.queue.jobs().iter().find(|job| job.id == id).expect("the job").state.clone()
+}
+
+/// Its thread looks for what is left of a plan with an open conflict: it is paused when that thread has
+/// answered, or a second one would start beside it. One that asks the user has no thread.
+#[test]
+fn a_transfer_is_paused_at_once_only_when_it_asks_the_user() {
+    let tmp = TempDir::new("azdrive-away");
+    let mut s = window(&tmp);
+    let looking = running(&mut s, "elsewhere");
+    pause_transfers(&mut s, VAULT);
+    assert_eq!(state_of(&s, looking), JobState::Running);
+    assert!(s.transfers[&looking].cancel.load(Ordering::SeqCst), "it is told to stop");
+    s.queue.stopped(looking);
+    s.transfers.remove(&looking);
+
+    let asking = running(&mut s, "elsewhere");
+    s.popup.open_when_free(Popup::Conflict { id: asking, apply_all: false });
+    pause_transfers(&mut s, VAULT);
+    assert_eq!(state_of(&s, asking), JobState::Paused);
+    assert!(!s.popup.drop_conflict(asking), "its question is gone");
+    assert_eq!(paused_of(&s, VAULT), [asking], "a removal of the drive ends it");
+    assert!(paused_of(&s, "another").is_empty());
+}
+
+/// A paused transfer keeps no drive of the window: its handle would hold the keys through a later Lock.
+#[test]
+fn a_paused_transfer_holds_neither_drive() {
+    let tmp = TempDir::new("azdrive-away");
+    let mut s = window(&tmp);
+    let home = s.slots[0].entry.id.clone();
+    let id = running(&mut s, &home);
+    pause_transfers(&mut s, VAULT);
+    let job = &s.transfers[&id];
+    assert!(job.source.is_none() && job.target.is_none());
+    // A place that is no drive of the window has no keys and could not be opened again.
+    s.queue.stopped(id);
+    s.transfers.remove(&id);
+    let id = running(&mut s, "a folder");
+    pause_transfers(&mut s, VAULT);
+    let job = &s.transfers[&id];
+    assert!(job.source.is_none() && job.target.is_some());
+}
+
+/// The status line and the Transfers button count a paused transfer: its Cancel is behind them.
+#[test]
+fn a_paused_transfer_is_named_in_the_status_line() {
+    let mut queue = TransferQueue::default();
+    let id = queue.push(Text::plain("a"));
+    queue.start(id, 1);
+    queue.pause(id);
+    assert!(!queue.is_idle());
+    assert_ne!(queue.status_text(), Text::default());
 }

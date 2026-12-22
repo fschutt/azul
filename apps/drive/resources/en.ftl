@@ -327,6 +327,7 @@ azdrive-drive-removed = "{ $name }" was removed from AzDrive. Its files stay whe
 azdrive-pick-not-a-folder = "{ $path }" is not a folder of a drive.
 azdrive-preview-folder = Folder: open it to see its contents.
 azdrive-queue-waiting = { $count } waiting
+azdrive-queue-paused = { $count } paused
 azdrive-queue-progress = { $done } of { $total } ({ $percent }%)
 azdrive-undo-rename = Undo rename of "{ $name }"
 azdrive-close-waits = { $count ->

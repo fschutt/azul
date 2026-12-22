@@ -325,6 +325,7 @@ azdrive-drive-removed = „{ $name }“ wurde aus AzDrive entfernt. Seine Dateie
 azdrive-pick-not-a-folder = „{ $path }“ ist kein Ordner eines Laufwerks.
 azdrive-preview-folder = Ordner: Öffnen, um seinen Inhalt anzuzeigen.
 azdrive-queue-waiting = { $count } in der Warteschlange
+azdrive-queue-paused = { $count } angehalten
 azdrive-queue-progress = { $done } von { $total } ({ $percent } %)
 azdrive-undo-rename = Umbenennen von „{ $name }“ rückgängig machen
 azdrive-close-waits = { $count ->

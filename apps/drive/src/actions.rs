@@ -2339,6 +2339,22 @@ pub(crate) fn transfer_planned(
     }
     let mut plan = match result {
         Ok(plan) => plan,
+        Err(e) if s.transfers.get(&id).is_some_and(|job| job.before.done > 0) => {
+            // The rest of a paused transfer: the target did not answer. It ends as a run that failed,
+            // with what its runs before did.
+            let name = s
+                .transfers
+                .get(&id)
+                .and_then(|job| job.items.first())
+                .map(|item| item.key.trim_end_matches('/').to_string())
+                .unwrap_or_default();
+            let failed = TransferReport {
+                failed: vec![(name, drive_error_text(&e))],
+                ..TransferReport::default()
+            };
+            transfer_ran(info, app, s, id, failed);
+            return;
+        }
         Err(e) => {
             let job = s.transfers.remove(&id);
             let why = drive_error_text(&e);
@@ -2460,8 +2476,17 @@ pub(crate) fn cancel_transfer(info: &mut CallbackInfo, app: &RefAny, s: &mut Dri
     if asking || waiting {
         // No thread runs for it (it waits, or waits for the answer of a conflict): it is
         // cancelled now.
-        transfer_stopped(s, id);
-        pump_queue(info, app, s);
+        if s.transfers.get(&id).is_some_and(|job| job.before.done > 0) {
+            // What it did before it was paused is told, listed and undone as after any Cancel.
+            let stopped = TransferReport {
+                cancelled: true,
+                ..TransferReport::default()
+            };
+            transfer_ran(info, app, s, id, stopped);
+        } else {
+            transfer_stopped(s, id);
+            pump_queue(info, app, s);
+        }
         // A close that waited for it alone goes on: no job's answer comes to do it.
         crate::closing::after_job(info, s);
     }
@@ -4324,6 +4349,7 @@ pub(crate) fn drive_forgotten(
     name: &str,
     keys_kept: bool,
 ) {
+    crate::suspend::drive_gone(info, app, s, drive_id);
     if let Some(index) = s.slot_index(drive_id) {
         s.slots.remove(index);
     }

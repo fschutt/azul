@@ -738,6 +738,10 @@ pub(crate) fn add_slot(
         }
     };
     s.slots[index].secret = secret.clone().map(azcloud_kit::Zeroizing::new);
+    if secret.is_some() {
+        // It was locked, and its keys came another way than by Unlock.
+        s.unlocks.unlocked(&id);
+    }
     if from_dialog {
         cancel(s);
         s.selected_drive = Some(index);
