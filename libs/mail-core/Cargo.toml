@@ -48,7 +48,7 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 # The memory of the key exchange group each host took (`kx_memory`). The provider itself comes from azlin-tls.
 rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }
 # The TLS client policy: the hybrid groups for every host, a classical group only for a host the caller names.
-azlin-tls = { path = "../tls" }
+azlin-tls = { path = "../tls", features = ["shared-config"] }
 # The Mozilla roots when the host hands in no set of its own (tls.rs); in Cargo.lock already.
 webpki-roots = "1.0"
 
@@ -71,6 +71,8 @@ testing = ["azlin-storage/testing"]
 encryption = ["azlin-storage/encryption"]
 
 [dev-dependencies]
+# Whether a client asks what the person has blocked (`azlin_trust::testing`).
+azlin-trust = { path = "../trust", features = ["testing"] }
 # The one temporary folder for tests (azul_storage::testing::TempDir).
 azlin-storage = { path = "../storage", features = ["testing"] }
 # Keyrings whose locks are in the test's folder (SharedKeyring::with_lock_root).

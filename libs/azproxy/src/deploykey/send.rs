@@ -22,6 +22,7 @@ use azlin_sdt::{
     pack::FixedLedger,
     text::{hex, unhex},
 };
+use azlin_tls::trust::Blocked;
 use azul_crypto::Rng;
 use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde_json::{json, Value};
@@ -117,7 +118,8 @@ fn connect(site: &str, at: &At, roots: &Arc<RootCertStore>) -> Result<Box<dyn St
         return Ok(Box::new(socket));
     }
     let name = ServerName::try_from(site.to_string()).map_err(|_| format!("{site:?} is not a host name"))?;
-    let config = ClientConfig::builder_with_provider(Arc::new(azlin_tls::strict_provider()))
+    let blocked = Blocked::read_of_this_person()?;
+    let config = ClientConfig::builder_with_provider(Arc::new(blocked.guard(azlin_tls::strict_provider())))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|error| error.to_string())?
         .with_root_certificates(Arc::clone(roots))

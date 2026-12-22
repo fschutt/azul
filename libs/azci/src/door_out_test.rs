@@ -21,3 +21,8 @@ fn a_name_that_leads_into_this_machine_leads_nowhere() {
     let why = web.send(Sending { host: "localhost", port: 443, method: "GET", target: "/a b", headers: &[], body: None }).err().unwrap();
     assert!(why.contains("cannot be sent") && !why.contains("a b"), "{why}");
 }
+
+#[test]
+fn it_follows_what_the_person_has_blocked() {
+    azlin_trust::testing::follows_the_shared_config(module_path!(), "it_follows_what_the_person_has_blocked", || Web::new(&[]).is_ok_and(|web| web.0.unreadable().is_none()));
+}

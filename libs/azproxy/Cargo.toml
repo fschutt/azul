@@ -86,7 +86,7 @@ azlin-tls-server = { path = "../tls-server" }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 # The TLS policy of a client, the same for every program: which key exchange groups the relay offers to the database of a site, and the
 # look at the certificate that a visitor is shown (`certlook.rs`: the owner's side, and `probe --tls` on the server) with the Mozilla roots.
-azlin-tls = { path = "../tls" }
+azlin-tls = { path = "../tls", features = ["shared-config"] }
 webpki-roots = "1.0"
 serde_json = "1"
 # The WebSockets of the pages (`src/line/hand.rs`): one thread waits for all of them (epoll, kqueue) instead of one thread for each. It was in the lock file
@@ -104,6 +104,8 @@ rustix = { version = "1", default-features = false, features = ["std", "event", 
 mimalloc = { version = "0.1", default-features = false }
 
 [dev-dependencies]
+# Whether a client asks what the person has blocked (`azlin_trust::testing`).
+azlin-trust = { path = "../trust", features = ["testing"] }
 # The throwaway certificates of the tests, and the TLS client that they ask with.
 azlin-tls-server = { path = "../tls-server", features = ["testing"] }
 rustls-rustcrypto = { package = "rustls-rustcrypto-azul", version = "0.1.5" }

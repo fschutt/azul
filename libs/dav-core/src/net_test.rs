@@ -67,3 +67,16 @@ fn nobody_there_is_no_connection_and_a_broken_root_connects_nowhere() {
     let trust = Trust { roots: Some(vec!["no certificate".into()]), ..Trust::default() };
     assert!(matches!(Net::new(&trust), Err(NetError::Certificate(_))));
 }
+
+/// The roots come from the app; this client itself has to ask what the person has blocked.
+#[test]
+fn it_follows_what_the_person_has_blocked() {
+    use azul_core::tls_testing::{serve_tls, TestCa};
+    azlin_trust::testing::follows_the_shared_config(module_path!(), "it_follows_what_the_person_has_blocked", || {
+        let ca = TestCa::new("azlin test dav");
+        let (port, _seen) = serve_tls(ca.server_for_loopback());
+        let trust = Trust { roots: Some(vec![ca.cert_pem.clone()]), ..Trust::default() };
+        let url = Url::parse(&format!("https://127.0.0.1:{port}/dav/")).unwrap();
+        Net::new(&trust).unwrap().send(&report(&url, 100)).is_ok()
+    });
+}

@@ -211,3 +211,11 @@ fn the_database_and_its_log_are_0600_under_umask_002() {
         assert_private_tree(&folder);
     });
 }
+
+/// The token of a store goes over this client.
+#[test]
+fn it_follows_what_the_person_has_blocked() {
+    azlin_trust::testing::follows_the_shared_config(module_path!(), "it_follows_what_the_person_has_blocked", || {
+        super::agents().unreadable().is_none()
+    });
+}

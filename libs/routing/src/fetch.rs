@@ -338,6 +338,21 @@ mod tests {
         assert!(format!("{broken:?}").contains("trusted root 0"), "{broken:?}");
     }
 
+    /// The roots come from the app; this client itself has to ask what the person has blocked.
+    #[test]
+    fn it_follows_what_the_person_has_blocked() {
+        use azul_core::tls_testing::{serve_tls, TestCa};
+        azlin_trust::testing::follows_the_shared_config(module_path!(), "it_follows_what_the_person_has_blocked", || {
+            let ca = TestCa::new("azlin test routing");
+            let (port, _seen) = serve_tls(ca.server_for_loopback());
+            let url = format!("https://127.0.0.1:{port}/route");
+            Fetcher::new(AGENT, Duration::ZERO, Arc::new(ResponseCache::in_memory(8)))
+                .trusting(&[ca.cert_pem.clone()])
+                .fetch(&get(&url, &[]), "r", 60, &mut || false)
+                .is_ok()
+        });
+    }
+
     /// A service whose host has no post-quantum key exchange group is refused: the error names
     /// the host and the groups. The agent does not fall back to a classical group.
     #[test]

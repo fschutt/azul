@@ -5,7 +5,11 @@
 
 use std::time::Duration;
 
-use azlin_tls::{agents::Agents, ClientTls};
+use azlin_tls::{
+    agents::Agents,
+    trust::{Blocked, Trust},
+    ClientTls,
+};
 
 /// How long a ping may take.
 pub const TIMEOUT: Duration = Duration::from_secs(10);
@@ -75,11 +79,11 @@ impl Default for UreqPinger {
 impl UreqPinger {
     #[must_use]
     pub fn new() -> UreqPinger {
-        UreqPinger::with_root_certs(ureq::tls::RootCerts::WebPki)
+        UreqPinger::believing(Trust::public_of_this_person(), ClientTls::strict())
     }
 
-    /// A pinger that trusts `roots` (a test's throw-away root, or the Mozilla roots), with the
-    /// hybrid groups for every host.
+    /// A pinger that trusts `roots` and nothing else (a test's throw-away root), with the hybrid groups for
+    /// every host.
     #[must_use]
     pub fn with_root_certs(roots: ureq::tls::RootCerts) -> UreqPinger {
         UreqPinger::with_policy(roots, ClientTls::strict())
@@ -89,13 +93,13 @@ impl UreqPinger {
     /// (`ClientTls::allowing`: the host, why, who set it).
     #[must_use]
     pub fn with_policy(roots: ureq::tls::RootCerts, tls: ClientTls) -> UreqPinger {
+        let blocked = Blocked::none();
+        UreqPinger::believing(Ok(Trust { roots, blocked }), tls)
+    }
+
+    fn believing(trust: Result<Trust, String>, tls: ClientTls) -> UreqPinger {
         // One TLS configuration for each agent, and the group each host took.
-        let agents = Agents::new(tls, |provider| {
-            let tls = ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::Rustls)
-                .unversioned_rustls_crypto_provider(provider)
-                .root_certs(roots.clone())
-                .build();
+        let make = |tls| {
             let config = ureq::Agent::config_builder()
                 .tls_config(tls)
                 .http_status_as_error(false)
@@ -107,8 +111,10 @@ impl UreqPinger {
                 azlin_tls::agents::connector(crate::transport::TLS_MEMORY_HOSTS),
                 ureq::unversioned::resolver::DefaultResolver::default(),
             )
-        });
-        UreqPinger { agents }
+        };
+        UreqPinger {
+            agents: Agents::following(trust, tls, make),
+        }
     }
 }
 
@@ -119,12 +125,13 @@ impl Pinger for UreqPinger {
             end -= 1;
         }
         let body = body.get(..end).unwrap_or("");
+        let agents = &self.agents;
         let response = if body.is_empty() {
-            self.agents.for_url(url).get(url).call()
+            agents.for_url(url).get(url).call()
         } else {
-            self.agents.for_url(url).post(url).send(body.as_bytes())
+            agents.for_url(url).post(url).send(body.as_bytes())
         }
-        .map_err(|e| without(&self.agents.describe(url, &e), url))?;
+        .map_err(|e| without(&agents.describe(url, &e), url))?;
         let status = response.status().as_u16();
         if (200..300).contains(&status) {
             Ok(())

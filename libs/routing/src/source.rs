@@ -439,7 +439,7 @@ impl HttpClient {
     pub(crate) fn new() -> HttpClient {
         let tls = azlin_tls::ClientTls::strict();
         HttpClient {
-            agents: agents_trusting(ureq::tls::RootCerts::WebPki, &tls),
+            agents: agents_trusting(azlin_tls::trust::Trust::public().roots, &tls),
             tls,
             pems: None,
             trust_error: None,
@@ -473,7 +473,7 @@ impl HttpClient {
     fn rebuilt(mut self) -> HttpClient {
         let roots = match &self.pems {
             Some(pems) => http_roots(pems),
-            None => Ok(ureq::tls::RootCerts::WebPki),
+            None => Ok(azlin_tls::trust::Trust::public().roots),
         };
         match roots {
             Ok(roots) => {
@@ -519,12 +519,12 @@ fn http_roots(pems: &[String]) -> Result<ureq::tls::RootCerts, String> {
 
 #[cfg(feature = "http")]
 fn agents_trusting(roots: ureq::tls::RootCerts, tls: &azlin_tls::ClientTls) -> azlin_tls::agents::Agents {
-    azlin_tls::agents::Agents::new(tls.clone(), |provider| {
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(provider)
-            .root_certs(roots.clone())
-            .build();
+    // The roots come from the app; what the person has blocked may also be an intermediate, which no list of roots has.
+    let trust = azlin_tls::trust::Trust {
+        roots,
+        blocked: azlin_tls::trust::Blocked::of_this_person(),
+    };
+    azlin_tls::agents::Agents::trusting(&trust, tls.clone(), |tls| {
         let config = ureq::Agent::config_builder()
             .tls_config(tls)
             .http_status_as_error(false)

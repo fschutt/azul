@@ -5,7 +5,11 @@
 
 use std::{sync::Arc, time::Duration};
 
-use azlin_tls::{agents::Agents, ClientTls};
+use azlin_tls::{
+    agents::Agents,
+    trust::{Blocked, Trust as Believed},
+    ClientTls,
+};
 
 use crate::http::{Http, NetError, Request, Response};
 
@@ -60,21 +64,18 @@ impl Net {
     pub fn new(trust: &Trust) -> Result<Net, NetError> {
         let roots = match &trust.roots {
             Some(pems) => root_certs(pems)?,
-            None => ureq::tls::RootCerts::WebPki,
+            None => Believed::public().roots,
         };
         let now = azlin_tls::unix_now();
+        // The roots come from the app; what the person has blocked may also be an intermediate, which no list of roots has.
         let mut tls = ClientTls::strict();
         for host in &trust.older_encryption {
             tls = tls
                 .allowing(host, "the person allowed the older encryption for this contacts and calendar server", "azlin-dav-core", now)
                 .map_err(|e| NetError::Other(format!("{host}: {e:?}")))?;
         }
-        let agents = Agents::new(tls, |provider| {
-            let tls = ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::Rustls)
-                .unversioned_rustls_crypto_provider(provider)
-                .root_certs(roots.clone())
-                .build();
+        let believed = Believed { roots, blocked: Blocked::of_this_person() };
+        let agents = Agents::trusting(&believed, tls, |tls| {
             let config = ureq::Agent::config_builder()
                 .tls_config(tls)
                 .http_status_as_error(false)

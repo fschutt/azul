@@ -69,8 +69,8 @@ pub fn test_roots_file(_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// The transport to a real authority: the Mozilla roots, a classical key exchange group for the one host of the directory
-/// ([`UreqTransport::for_acme`]). The one to the API of the DNS host has the Mozilla roots and the hybrid groups only, in every program. In a program built with the feature `acme-test-roots`, a file of roots ([`test_roots_file`]) that is there
+/// The transport to a real authority: the Mozilla roots without what the person has blocked, a classical key exchange group for the one host of the directory
+/// ([`UreqTransport::for_acme`]). The one to the API of the DNS host has the same roots and the hybrid groups only, in every program. In a program built with the feature `acme-test-roots`, a file of roots ([`test_roots_file`]) that is there
 /// makes the roots of a test bed the only ones that are trusted; a program for a server has no such feature, and `roots_file` is `None`.
 ///
 /// # Errors

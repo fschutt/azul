@@ -27,13 +27,15 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 # builds (the pure-Rust RustCrypto provider, the Mozilla roots), so no crate enters Cargo.lock.
 ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"], optional = true }
 # The TLS client policy: the hybrid groups for every host, a classical group only for a host the caller names.
-azlin-tls = { path = "../tls", features = ["ureq"], optional = true }
+azlin-tls = { path = "../tls", features = ["ureq", "shared-config"], optional = true }
 
 [features]
 default = []
 http = ["dep:ureq", "dep:azlin-tls"]
 
 [dev-dependencies]
+# Whether a client asks what the person has blocked (`azlin_trust::testing`).
+azlin-trust = { path = "../trust", features = ["testing"] }
 # Throwaway roots and a loopback TLS server (azul-core's tls_testing) for the trust tests of
 # the downloads. Tests only: the crate itself stays without azul types.
 azul-core = { path = "../../core", default-features = false, features = ["std", "tls-testing"] }

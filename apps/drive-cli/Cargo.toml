@@ -29,7 +29,7 @@ zeroize = { version = "1.8", features = ["alloc"] }
 # (rustls, the pure-Rust RustCrypto provider, the Mozilla roots), so no crate enters Cargo.lock.
 ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 # The TLS client policy: the hybrid groups for every host, a classical group only for a host the caller names (`with_policy`).
-azlin-tls = { path = "../../libs/tls", features = ["ureq"] }
+azlin-tls = { path = "../../libs/tls", features = ["ureq", "shared-config"] }
 
 # ---- feature `cloud`: `azdrive cloud <verb>`, the account and the files of an Azlin drive (the former `azcloud`) ----
 # Every crate is in Cargo.lock already: azlin-cloud-kit is the kit the desktop apps share, the rest is what its command
@@ -47,6 +47,8 @@ dirs = { version = "6", optional = true }
 libc = "0.2"
 
 [dev-dependencies]
+# Whether a client asks what the person has blocked (`azlin_trust::testing`).
+azlin-trust = { path = "../../libs/trust", features = ["testing"] }
 # The tests of the cloud verbs are a TEST build: their transport reaches the servers on this computer
 # (`azul_storage::trust::test_build`); a shipped `azdrive` sends to Azlin hosts only. `testing::TempDir` too.
 azlin-storage = { path = "../../libs/storage", features = ["testing"] }

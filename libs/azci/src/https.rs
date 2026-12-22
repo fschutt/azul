@@ -1,5 +1,6 @@
 //! The HTTPS client of AzCI, in the program: ureq with the TLS policy of `azlin-tls` (the hybrid key exchange groups only, no
-//! classical fallback) and the roots of the web. No `curl` is asked. An answer with an error status is an answer; `Err` is no
+//! classical fallback) and the roots of the web without what the person has blocked for all programs of ours
+//! (`~/.azlin/config.json`, `trust`). No `curl` is asked. An answer with an error status is an answer; `Err` is no
 //! answer. Redirects are followed only as often as the caller allows (never, for the tool store).
 
 use std::{
@@ -13,6 +14,7 @@ use std::{
 
 use azlin_tls::{
     agents::{connector, Agents},
+    trust::Trust,
     ClientTls,
 };
 use ureq::unversioned::{
@@ -173,12 +175,7 @@ impl Client {
     fn with_policy(redirects: u32, policy: ClientTls) -> Client {
         let phases = Arc::new(Phases::default());
         let seen = phases.clone();
-        let agents = Agents::new(policy, move |provider| {
-            let tls = ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::Rustls)
-                .unversioned_rustls_crypto_provider(provider)
-                .root_certs(ureq::tls::RootCerts::WebPki)
-                .build();
+        let agents = Agents::following(Trust::public_of_this_person(), policy, move |tls| {
             let config = ureq::Agent::config_builder().tls_config(tls).http_status_as_error(false).max_redirects(redirects).build();
             let connector = TimedConnector { inner: connector(TLS_MEMORY_HOSTS), phases: seen.clone() };
             let resolver = TimedResolver { inner: DefaultResolver::default(), phases: seen.clone() };

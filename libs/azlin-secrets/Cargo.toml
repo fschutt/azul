@@ -22,8 +22,12 @@ zeroize = { version = "1.8", features = ["alloc"] }
 # The default transport reaches servers and files inside the program. HTTPS: ureq with the hybrid-only TLS policy of azlin-tls and
 # the roots of the web. SQLite: turso, pure Rust (the published fork, default features off). The same versions and features as
 # libs/azci, so Cargo.lock keeps its packages.
-azlin-tls = { path = "../../libs/tls", features = ["ureq"] }
+azlin-tls = { path = "../../libs/tls", features = ["ureq", "shared-config"] }
 ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 turso = { package = "turso-azul", version = "0.7.4", default-features = false }
 # turso pulls aegis, whose build.rs compiles C AES with `cc`; `pure-rust` skips the C build, as in azlin-password-core and azci.
 aegis = { version = "0.9", features = ["pure-rust"] }
+
+[dev-dependencies]
+# Whether a client asks what the person has blocked (`azlin_trust::testing`).
+azlin-trust = { path = "../trust", features = ["testing"] }

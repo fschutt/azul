@@ -9,22 +9,32 @@
 //! - `app-made-by-hand`: `App::create(` is written in the files of the list only, so many times, each with the reason why
 //!   azul's connections follow the shared config all the same, or why there are none. Where the reason is a function
 //!   ([`SETS_IT`]), the text of the program is read for the call.
+//! - `roots-by-hand`: a client of its own (rustls, ureq) with the Mozilla roots does not follow the shared config. Such a
+//!   client takes `azlin_tls::trust::Trust` and `Agents::trusting`, which have the roots and the blocked keys in one
+//!   piece. `RootCerts::WebPki` and `webpki_roots::TLS_SERVER_ROOTS` are written in the files of the list only.
+//! - `client-by-hand`: a TLS client that is not made by `Agents::trusting` or `Agents::following` has to put the blocked keys
+//!   into its provider itself. `ClientConfig::builder`, `azlin_tls::strict_provider`, `Agents::strict`, `Agents::new` and
+//!   ureq's own agents are written in the files of the list only, each with the way it does that.
+//! - `nothing-blocked`: `Blocked::none` and `Trust::public` believe what the person has blocked. The list says why each may.
 //! - `trust-set-by-hand`: `with_trust_roots(` and `set_trust_roots(` are the business of the shared way and of the kit.
 //!
-//! What this gate does not see: a client with roots of its own (rustls, ureq, reqwest with the Mozilla roots). azci, azctl,
-//! the secret stores of AzWorkspace and some command lines have such clients, and those do not follow the shared config
-//! (LEDGER, the row of 22 December). The programs under `examples/` are not read: they show azul to other people, and the one
+//! What this gate does not see: azctl and the server programs under `iso`, a workspace of their own, whose clients (reqwest) have
+//! the Mozilla roots; and the places a person connects AzDrive to that are read by other crates (`libs/storage`: PostgreSQL and
+//! MySQL through sqlx, FTPS and `rediss://` through opendal), which believe every authority of the system. The programs under `examples/` are not read: they show azul to other people, and the one
 //! that ships, azul-widgets, is made by `create_app`. Comments and test items are not read. A file that stops using a rule has
 //! to leave the list.
 
 use std::path::{Path, PathBuf};
 
-use azul_srcgate::{calls, code, method_calls, workspace, Allow, Budget, Gate, Located, Orphans, Root, Rule};
+use azul_srcgate::{calls, code, idents, method_calls, workspace, Allow, Budget, Gate, Located, Orphans, Root, Rule};
 
 const ROOTS: &[Root] = &[Root { dir: "apps", min_files: 150 }, Root { dir: "libs", min_files: 250 }];
 
 const MADE: &str = "app-made-by-hand";
 const TRUST: &str = "trust-set-by-hand";
+const ROOTS_BY_HAND: &str = "roots-by-hand";
+const CLIENT: &str = "client-by-hand";
+const NOTHING_BLOCKED: &str = "nothing-blocked";
 
 fn made(t: &[Located]) -> Vec<usize> {
     calls(t, "App::create")
@@ -37,7 +47,178 @@ fn trust_set(t: &[Located]) -> Vec<usize> {
     lines
 }
 
+/// The Mozilla roots, by the names ureq and webpki give them.
+fn mozilla(t: &[Located]) -> Vec<usize> {
+    let mut lines = idents(t, "WebPki");
+    lines.extend(idents(t, "TLS_SERVER_ROOTS"));
+    lines.sort_unstable();
+    lines.dedup();
+    lines
+}
+
+/// The calls that make a TLS client, or its provider, without what the person has blocked.
+const CLIENTS: &[&str] = &[
+    "ClientConfig::builder",
+    "ClientConfig::builder_with_provider",
+    "ClientConfig::builder_with_details",
+    "ClientConfig::with_platform_verifier",
+    "azlin_tls::strict_provider",
+    "strict_provider",
+    "Agents::strict",
+    "Agents::new",
+    "Agent::new_with_defaults",
+    "ureq::agent",
+    "ureq::get",
+    "ureq::post",
+    "ureq::put",
+];
+
+fn clients(t: &[Located]) -> Vec<usize> {
+    let mut lines: Vec<usize> = CLIENTS.iter().flat_map(|path| calls(t, path)).collect();
+    lines.sort_unstable();
+    lines
+}
+
+fn nothing_blocked(t: &[Located]) -> Vec<usize> {
+    let mut lines = calls(t, "Blocked::none");
+    lines.extend(calls(t, "Trust::public"));
+    lines.sort_unstable();
+    lines
+}
+
 const ALLOWED: &[Allow] = &[
+    Allow::exactly(
+        "libs/tls/src/trust.rs",
+        ROOTS_BY_HAND,
+        1,
+        "Trust::public: the one place, for who has no list of its own",
+    ),
+    Allow::exactly(
+        "libs/mail-core/src/tls.rs",
+        ROOTS_BY_HAND,
+        1,
+        "root_store without the roots of an app (a command line, a test); what a blocked key has signed is refused all the same",
+    ),
+    Allow::exactly(
+        "libs/azproxy/src/certlook.rs",
+        ROOTS_BY_HAND,
+        1,
+        "browser_roots: what a browser of a stranger believes, for `look`. `deploy` takes the same roots, and its connection has the blocked keys",
+    ),
+    Allow::exactly(
+        "libs/azproxy/src/certlook.rs",
+        CLIENT,
+        2,
+        "shown: a handshake that says what a stranger's browser would see at a site, blocked or not; nothing is sent",
+    ),
+    Allow::exactly(
+        "libs/azproxy/src/deploykey/send.rs",
+        CLIENT,
+        2,
+        "connect: `Blocked::read_of_this_person` guards its provider (send_test.rs, it_follows_what_the_person_has_blocked)",
+    ),
+    Allow::exactly(
+        "libs/azproxy/src/relay/mysql.rs",
+        CLIENT,
+        1,
+        "build_tls_config: `ClientTls::blocking` with `Blocked::read_of_this_person` (mysql_test.rs, the same test); the mail to visitors takes it too",
+    ),
+    Allow::exactly(
+        "libs/mail-core/src/tls.rs",
+        CLIENT,
+        1,
+        "configuration: the provider comes from `strict`, which has the blocked keys, or from the memory of a mail server, which is made with it",
+    ),
+    Allow::exactly(
+        "libs/mail-core/src/submit.rs",
+        CLIENT,
+        1,
+        "install_crypto_provider: `Blocked::guard` around it (submit.rs, it_follows_what_the_person_has_blocked)",
+    ),
+    Allow::exactly(
+        "libs/tls/src/lib.rs",
+        CLIENT,
+        1,
+        "ClientTls::strict_provider: guarded with the blocked keys of the policy",
+    ),
+    Allow::exactly(
+        "libs/tls/src/lib.rs",
+        NOTHING_BLOCKED,
+        1,
+        "ClientTls::strict: the policy before `blocking`, which `Agents::following` calls",
+    ),
+    Allow::exactly(
+        "libs/tls/src/agents.rs",
+        CLIENT,
+        2,
+        "Agents::following, after `ClientTls::blocking`, and Agents::strict itself",
+    ),
+    Allow::exactly(
+        "libs/tls/src/agents.rs",
+        NOTHING_BLOCKED,
+        1,
+        "Agents::following with a list that cannot be read: the roots stand next to `Blocked::everything`",
+    ),
+    Allow::exactly(
+        "libs/tls/src/trust.rs",
+        NOTHING_BLOCKED,
+        2,
+        "Trust::public itself, and the roots of `Trust::from_lists`, next to the keys of the list",
+    ),
+    Allow::exactly(
+        "libs/tls/src/run_ca.rs",
+        CLIENT,
+        1,
+        "Guest: azci tries the door on its own machine, with the root of that door only",
+    ),
+    Allow::exactly(
+        "libs/tls-server/src/pki.rs",
+        CLIENT,
+        1,
+        "client_config: a throw-away authority of a test and nothing else",
+    ),
+    Allow::exactly(
+        "libs/workspace-testbeds/src/test_cert.rs",
+        CLIENT,
+        1,
+        "client_config_with: the throw-away authority of a test bed, or none at all",
+    ),
+    Allow::exactly(
+        "libs/tls/examples/probe.rs",
+        NOTHING_BLOCKED,
+        1,
+        "a tool that says which groups a host takes, for a developer; it signs in nowhere",
+    ),
+    Allow::exactly(
+        "apps/drive-cli/src/transport.rs",
+        NOTHING_BLOCKED,
+        1,
+        "only: the roots a caller names itself, a test's or those of a test bed",
+    ),
+    Allow::exactly(
+        "apps/drive-cli/src/tools/ping.rs",
+        NOTHING_BLOCKED,
+        1,
+        "with_policy: the roots a caller names itself, a test's",
+    ),
+    Allow::exactly(
+        "apps/drive-cli/src/cloud/https.rs",
+        NOTHING_BLOCKED,
+        2,
+        "HttpsTransport::new, for a caller without a shared config (a test), and the roots of `agents`, next to the keys its caller gives",
+    ),
+    Allow::exactly(
+        "apps/bridge/src/transport.rs",
+        NOTHING_BLOCKED,
+        1,
+        "the roots alone: `with_root_certs` puts `Blocked::of_this_person` next to them",
+    ),
+    Allow::exactly(
+        "libs/routing/src/source.rs",
+        NOTHING_BLOCKED,
+        2,
+        "the roots alone: `agents_trusting` puts `Blocked::of_this_person` next to them",
+    ),
     Allow::exactly(
         "libs/app-identity/src/lib.rs",
         MADE,
@@ -116,7 +297,7 @@ const ALLOWED: &[Allow] = &[
         "libs/azci/src/gui.rs",
         MADE,
         1,
-        "azci's window: no connection through azul (azci's own client has the Mozilla roots, whatever the shared config says)",
+        "azci's window: no connection through azul (azci's own client takes `Trust::public_of_this_person`)",
     ),
     Allow::exactly(
         "libs/azci/src/keychain.rs",
@@ -177,6 +358,45 @@ fn rules() -> Vec<Rule> {
                 "config.set_trust_roots(roots);",
             ],
             &["let roots = config.trust_roots.clone();", "fn with_trust_roots(mut self) -> Self { self }"],
+        ),
+        Rule::new(
+            ROOTS_BY_HAND,
+            mozilla,
+            &[
+                "let tls = TlsConfig::builder().root_certs(ureq::tls::RootCerts::WebPki).build();",
+                "None => RootCerts::WebPki,",
+                "store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());",
+            ],
+            &[
+                "let trust = Trust::public();",
+                "let verifier = WebPkiServerVerifier::builder(roots).build();",
+                "let text = \"RootCerts::WebPki\";",
+            ],
+        ),
+        Rule::new(
+            CLIENT,
+            clients,
+            &[
+                "let config = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();",
+                "let config = ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions();",
+                "let provider = Arc::new(azlin_tls::strict_provider());",
+                "let agents = Agents::strict(|tls| agent(tls));",
+                "let agents = azlin_tls::agents::Agents::new(ClientTls::strict(), make);",
+                "let answer = ureq::get(url).call();",
+            ],
+            &[
+                "let agents = Agents::trusting(&trust, ClientTls::strict(), make);",
+                "let agents = Agents::following(Trust::of_this_person(), ClientTls::strict(), make);",
+                "let provider = strict().strict_provider();",
+                "let server = ServerConfig::builder_with_provider(provider);",
+                "let config = ureq::Agent::config_builder().tls_config(tls).build();",
+            ],
+        ),
+        Rule::new(
+            NOTHING_BLOCKED,
+            nothing_blocked,
+            &["let blocked = Blocked::none();", "let trust = azlin_tls::trust::Trust::public();"],
+            &["let blocked = Blocked::of_this_person();", "let trust = Trust::public_of_this_person();"],
         ),
     ]
 }

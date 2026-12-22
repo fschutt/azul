@@ -453,3 +453,15 @@ fn a_right_on_a_database_whose_name_is_no_utf8_counts() {
     let dialer = Dialer::new("127.0.0.1", db.port, "app", Zeroizing::new("pw".into()), None, &TlsMode::Disabled, Duration::from_secs(3)).unwrap();
     assert!(matches!(dialer.dial(OWN_LOGIN).unwrap().has_reading_rights(), Err(RelayError::BadConfig(_))));
 }
+
+/// The password of a site's database, and of the mail server of its visitors, goes over this configuration.
+#[test]
+fn it_follows_what_the_person_has_blocked() {
+    azlin_trust::testing::follows_the_shared_config(module_path!(), "it_follows_what_the_person_has_blocked", || {
+        match build_tls_config(&TlsMode::VerifySystem, "db.example", "a test") {
+            // a machine without a bundle of roots says so
+            Err(RelayError::Tls(why)) => !why.contains("nowhere.pem"),
+            other => other.is_ok(),
+        }
+    });
+}

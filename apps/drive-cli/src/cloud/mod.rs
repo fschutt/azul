@@ -170,11 +170,11 @@ fn net_on(args: &Args) -> Result<Net> {
     // The shared config's trusted roots; a root it names that cannot be read stops the run rather
     // than trust more than the user asked for.
     let settings = Settings::from_process(&args.flags(), &os_dirs());
-    let roots = settings
-        .trust
-        .and_then(|trust| trust.certificates_pem())
-        .map_err(|why| anyhow::anyhow!("the trusted roots: {why}"))?;
-    let https = HttpsTransport::trusting(HTTPS_TIMEOUT, Some(&roots))?;
+    let named = |why| anyhow::anyhow!("the trusted roots: {why}");
+    let trust = settings.trust.map_err(named)?;
+    let roots = trust.certificates_pem().map_err(named)?;
+    let blocked = azlin_tls::trust::Blocked::keys_of(&trust.distrusted).map_err(named)?;
+    let https = HttpsTransport::trusting(HTTPS_TIMEOUT, Some(&roots), blocked)?;
     let base = https.clone();
     let others = https.for_others();
     let of_others: TransportFactory =

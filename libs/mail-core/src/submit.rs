@@ -186,7 +186,8 @@ fn install_crypto_provider() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         // Another part of the process may have installed one first: that one is used.
-        let _ = azlin_tls::strict_provider().install_default();
+        let blocked = azlin_tls::trust::Blocked::of_this_person();
+        let _ = blocked.guard(azlin_tls::strict_provider()).install_default();
     });
 }
 
@@ -820,5 +821,14 @@ mod trust_roots_tests {
             assert!(saw(&forged, security, vec![ours.cert_pem.clone()]).is_err(), "{security:?}");
             assert!(saw(&forged, security, vec![forged.cert_pem.clone()]).is_ok(), "{security:?}");
         }
+    }
+
+    /// The roots come from the app; the provider of the whole process has to know what the person has blocked.
+    #[test]
+    fn it_follows_what_the_person_has_blocked() {
+        azlin_trust::testing::follows_the_shared_config(module_path!(), "it_follows_what_the_person_has_blocked", || {
+            let ours = TestCa::new("azlin test submit");
+            saw(&ours, SubmitSecurity::ImplicitTls, vec![ours.cert_pem.clone()]).is_ok()
+        });
     }
 }

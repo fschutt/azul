@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use azlin_tls::trust::Blocked;
 use azul_storage::{transport::is_dns_failure, HttpCall, Method, Transport};
 
 use super::{proxy_for, root_certs, roots_of_operators, HttpsTransport, Proxy, HTTPS_TIMEOUT};
@@ -153,7 +154,7 @@ fn a_server_outside_the_trusted_roots_is_refused_and_one_inside_answers() {
         limits: azul_storage::CallLimits::json(),
     };
     let trusting = |pems: Vec<String>| {
-        HttpsTransport::trusting(HTTPS_TIMEOUT, Some(&pems)).unwrap()
+        HttpsTransport::trusting(HTTPS_TIMEOUT, Some(&pems), Blocked::none()).unwrap()
     };
     assert!(trusting(vec![a.cert_pem.clone()]).send(&call).is_err());
     assert!(seen.recv().unwrap().is_err(), "b's server is outside the set");
@@ -168,6 +169,15 @@ fn a_server_outside_the_trusted_roots_is_refused_and_one_inside_answers() {
     assert!(narrowed.send(&call).is_err());
     assert!(seen.recv().unwrap().is_err(), "b is distrusted");
     assert_eq!(trusting(vec![b.cert_pem.clone()]).send(&call).unwrap().status, 200);
+
+    // The key is blocked and the root is still in the set, as with an intermediate, which no set has: every one of the
+    // transports refuses, Azlin's own hosts included.
+    let (roots, key) = ([b.cert_pem.clone()], Blocked::keys_of(&[b.cert_pem.clone()]).unwrap());
+    let blocking = HttpsTransport::trusting(HTTPS_TIMEOUT, Some(&roots), key.clone()).unwrap();
+    assert!(blocking.send(&call).is_err());
+    assert!(blocking.for_others().send(&call).is_err());
+    let ours = HttpsTransport::pinned_to(HTTPS_TIMEOUT, None, key, Some(&[&b.cert_pem])).unwrap();
+    assert!(ours.send(&call).is_err());
 }
 
 /// The three kinds of a shipped command line, by the host each one refuses before any connection: a drive's requests stay
@@ -224,7 +234,7 @@ fn an_authority_of_a_config_file_opens_no_connection_to_an_operator() {
 
     let id = "0".repeat(64);
     let card = OperatorTrust::new(&id, "Test", "https://127.0.0.1:1", &[], true, Vec::new()).unwrap();
-    let mut transport = HttpsTransport::trusting(HTTPS_TIMEOUT, Some(&named)).unwrap();
+    let mut transport = HttpsTransport::trusting(HTTPS_TIMEOUT, Some(&named), Blocked::none()).unwrap();
     let (port, seen) = serve_tls(own.server_for_loopback());
     let call = HttpCall {
         method: Method::Get,
@@ -269,7 +279,7 @@ fn a_certificate_of_another_authority_opens_no_azlin_connection_and_a_foreign_ho
     let ours = TestCa::new("the authority of our hosts");
     let other = TestCa::new("another public authority");
     let named = [ours.cert_pem.clone(), other.cert_pem.clone()];
-    let azlin = HttpsTransport::pinned_to(HTTPS_TIMEOUT, Some(&named), Some(&[&ours.cert_pem])).unwrap();
+    let azlin = HttpsTransport::pinned_to(HTTPS_TIMEOUT, Some(&named), Blocked::none(), Some(&[&ours.cert_pem])).unwrap();
     let call = |port: u16| HttpCall {
         method: Method::Get,
         url: format!("https://127.0.0.1:{port}/v1/tiers"),
@@ -288,5 +298,5 @@ fn a_certificate_of_another_authority_opens_no_azlin_connection_and_a_foreign_ho
     assert!(!azlin.trusts_public_roots());
     // The roots that ship do parse, all of them.
     let shipped = azul_storage::trust::azlin_roots(false);
-    assert!(HttpsTransport::pinned_to(HTTPS_TIMEOUT, None, shipped).is_ok());
+    assert!(HttpsTransport::pinned_to(HTTPS_TIMEOUT, None, Blocked::none(), shipped).is_ok());
 }

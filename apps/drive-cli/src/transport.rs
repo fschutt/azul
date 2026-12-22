@@ -1,6 +1,6 @@
 //! How the requests to the storage leave the process: ureq with rustls and the pure-Rust
 //! RustCrypto provider (exactly the HTTP client azul-layout builds for the apps, without
-//! libazul), trusting the Mozilla roots. A signed request must not go anywhere else, so
+//! libazul), trusting the Mozilla roots without what the person has blocked. A signed request must not go anywhere else, so
 //! redirects are not followed, and every status comes back as an answer.
 //!
 //! The client offers the hybrid key exchange groups only. A host that takes none of them is
@@ -13,7 +13,11 @@ use std::{
     time::Duration,
 };
 
-use azlin_tls::{agents::Agents, ClientTls};
+use azlin_tls::{
+    agents::Agents,
+    trust::{Blocked, Trust},
+    ClientTls,
+};
 use azul_storage::{HttpCall, HttpReply, Method, Transport};
 
 /// A request (and its answer's body) may take this long at most.
@@ -42,14 +46,15 @@ impl Default for UreqTransport {
 }
 
 impl UreqTransport {
-    /// A transport that trusts the Mozilla roots.
+    /// A transport that trusts the Mozilla roots without what the person has blocked for all programs of ours
+    /// (`distrusted_roots` in the `trust` section of the shared config).
     #[must_use]
     pub fn new() -> UreqTransport {
-        UreqTransport::with_root_certs(ureq::tls::RootCerts::WebPki)
+        UreqTransport::believing(Trust::public_of_this_person(), ClientTls::strict(), None, true)
     }
 
-    /// A transport that trusts `roots` (a test's throw-away root, or the Mozilla roots), with the
-    /// hybrid groups for every host.
+    /// A transport that trusts `roots` and nothing else (a test's throw-away root), with the hybrid groups
+    /// for every host.
     #[must_use]
     pub fn with_root_certs(roots: ureq::tls::RootCerts) -> UreqTransport {
         UreqTransport::with_policy(roots, ClientTls::strict())
@@ -59,22 +64,22 @@ impl UreqTransport {
     /// too (`ClientTls::allowing`: the host, why, who set it).
     #[must_use]
     pub fn with_policy(roots: ureq::tls::RootCerts, tls: ClientTls) -> UreqTransport {
-        UreqTransport::with_policy_and_connect(roots, tls, None, true)
+        UreqTransport::believing(Ok(only(roots)), tls, None, true)
     }
 
-    /// The transport of a program that follows a link that a person gave it: the Mozilla roots, the hybrid groups, and a host that
+    /// The transport of a program that follows a link that a person gave it: the roots of [`UreqTransport::new`], the hybrid groups, and a host that
     /// resolves to an address of this computer or of a private network is refused when the connection is made, unless `private_ok`
     /// (the setting `link-private` of azproxy: the address that the name had when it was resolved is the one that is checked, so a
     /// name that answers differently the next time cannot pass).
     #[must_use]
     pub fn for_links(private_ok: bool) -> UreqTransport {
-        UreqTransport::with_policy_and_connect(ureq::tls::RootCerts::WebPki, ClientTls::strict(), None, private_ok)
+        UreqTransport::believing(Trust::public_of_this_person(), ClientTls::strict(), None, private_ok)
     }
 
     /// [`UreqTransport::with_policy`] with the time the connection may take to be made (`None`: only the time of the whole request), and
     /// whether the addresses of this computer and of private networks may be connected to.
-    fn with_policy_and_connect(
-        roots: ureq::tls::RootCerts,
+    fn believing(
+        trust: Result<Trust, String>,
         tls: ClientTls,
         connect: Option<Duration>,
         private_ok: bool,
@@ -82,12 +87,7 @@ impl UreqTransport {
         // The connector keeps one TLS configuration and the group each host took, so a host
         // without the first hybrid group costs its retry once (every request sets timeouts, and
         // ureq builds a configuration for each such request).
-        let agents = Agents::new(tls, |provider| {
-            let tls = ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::Rustls)
-                .unversioned_rustls_crypto_provider(provider)
-                .root_certs(roots.clone())
-                .build();
+        let make = |tls| {
             let config = ureq::Agent::config_builder()
                 .tls_config(tls)
                 .http_status_as_error(false)
@@ -104,8 +104,18 @@ impl UreqTransport {
                     private_ok,
                 },
             )
-        });
-        UreqTransport { agents }
+        };
+        UreqTransport {
+            agents: Agents::following(trust, tls, make),
+        }
+    }
+}
+
+/// The authorities `roots`, which a caller names itself, and no key blocked.
+fn only(roots: ureq::tls::RootCerts) -> Trust {
+    Trust {
+        roots,
+        blocked: Blocked::none(),
     }
 }
 
@@ -134,14 +144,14 @@ impl UreqTransport {
             })
     }
 
-    /// A transport for the certificate authority at `directory_url`: the Mozilla roots and [`UreqTransport::acme_policy`].
+    /// A transport for the certificate authority at `directory_url`: the roots of [`UreqTransport::new`] and [`UreqTransport::acme_policy`].
     ///
     /// # Errors
     ///
     /// As [`UreqTransport::acme_policy`].
     pub fn for_acme(directory_url: &str, now: u64) -> Result<UreqTransport, String> {
-        Ok(UreqTransport::with_policy_and_connect(
-            ureq::tls::RootCerts::WebPki,
+        Ok(UreqTransport::believing(
+            Trust::public_of_this_person(),
             UreqTransport::acme_policy(directory_url, now)?,
             Some(ACME_CONNECT_TIMEOUT),
             true,
@@ -170,8 +180,8 @@ impl UreqTransport {
         if certificates.is_empty() {
             return Err("the trust file holds no certificate (a block that begins with -----BEGIN CERTIFICATE-----)".to_string());
         }
-        Ok(UreqTransport::with_policy_and_connect(
-            ureq::tls::RootCerts::from(certificates),
+        Ok(UreqTransport::believing(
+            Ok(only(ureq::tls::RootCerts::from(certificates))),
             UreqTransport::acme_policy(directory_url, now)?,
             Some(ACME_CONNECT_TIMEOUT),
             true,
@@ -270,12 +280,13 @@ impl Transport for UreqTransport {
     fn send(&self, call: &HttpCall) -> Result<HttpReply, String> {
         let url = call.url.as_str();
         let budget = call.budget();
+        let agents = &self.agents;
         let response = match call.method {
             Method::Get | Method::Head | Method::Delete => {
                 let mut request = match call.method {
-                    Method::Get => self.agents.for_url(url).get(url),
-                    Method::Head => self.agents.for_url(url).head(url),
-                    _ => self.agents.for_url(url).delete(url),
+                    Method::Get => agents.for_url(url).get(url),
+                    Method::Head => agents.for_url(url).head(url),
+                    _ => agents.for_url(url).delete(url),
                 }
                 .config()
                 .timeout_global(Some(budget.overall))
@@ -288,9 +299,9 @@ impl Transport for UreqTransport {
             }
             Method::Put | Method::Post | Method::Patch => {
                 let mut request = match call.method {
-                    Method::Put => self.agents.for_url(url).put(url),
-                    Method::Post => self.agents.for_url(url).post(url),
-                    _ => self.agents.for_url(url).patch(url),
+                    Method::Put => agents.for_url(url).put(url),
+                    Method::Post => agents.for_url(url).post(url),
+                    _ => agents.for_url(url).patch(url),
                 }
                 .config()
                 .timeout_global(Some(budget.overall))
@@ -307,7 +318,7 @@ impl Transport for UreqTransport {
             }
             other => return Err(format!("azdrive does not send {} requests", other.as_str())),
         }
-        .map_err(|e| self.agents.describe(url, &e))?;
+        .map_err(|e| agents.describe(url, &e))?;
         let status = response.status().as_u16();
         let headers: Vec<(String, String)> = response
             .headers()

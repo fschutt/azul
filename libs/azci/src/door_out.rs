@@ -1,7 +1,7 @@
 //! What the door of a run sends on to the internet (`door.rs`).
 //!
 //! The name is looked up here and not in the guest, and only a public address is used: a name that leads into the network of this machine leads
-//! nowhere. TLS is checked as everywhere in azci: with the roots of the web, and with a post-quantum key exchange unless the owner of the machine
+//! nowhere. TLS is checked as everywhere in azci: with the roots of the web without what is blocked on this machine, and with a post-quantum key exchange unless the owner of the machine
 //! has approved the older one for that host. No redirect is followed: the guest asks for the next address, and the door looks at that too.
 
 use std::{
@@ -12,6 +12,7 @@ use std::{
 
 use azlin_tls::{
     agents::{connector, Agents},
+    trust::Trust,
     ClientTls,
 };
 use ureq::{
@@ -115,8 +116,7 @@ impl Web {
         for (host, reason) in GITHUB.iter().map(|host| (*host, GITHUB_REASON)).chain(approved.filter(|(host, _)| !GITHUB.contains(host))) {
             policy = policy.allowing(host, reason, "azci", azlin_tls::unix_now()).map_err(|why| format!("{host} cannot be allowed a classical key exchange: {why:?}"))?;
         }
-        Ok(Web(Agents::new(policy, |provider| {
-            let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::Rustls).unversioned_rustls_crypto_provider(provider).root_certs(ureq::tls::RootCerts::WebPki).build();
+        Ok(Web(Agents::following(Trust::public_of_this_person(), policy, |tls| {
             // a proxy in the environment of azci would look the name up itself
             let config = ureq::Agent::config_builder()
                 .tls_config(tls)

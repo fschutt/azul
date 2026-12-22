@@ -41,7 +41,7 @@ roxmltree = { version = "0.21.1", default-features = false }
 ureq = { version = "3.3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 # The TLS client policy: the hybrid groups for every host, the provider and the agents built in one place. The bridge talks to
 # the Azlin service only, so it builds a strict client and names no allowance.
-azlin-tls = { path = "../../libs/tls", features = ["ureq"] }
+azlin-tls = { path = "../../libs/tls", features = ["ureq", "shared-config"] }
 # The per-install password (the OS's random source).
 getrandom = "0.2"
 # HTTP Digest for WebDAV (Windows' WebClient takes no Basic over http): RustCrypto's MD5, already in
@@ -89,6 +89,8 @@ tray = ["dep:azul", "dep:azlin-app-identity", "os-keyring", "azlin-appkit/azul"]
 test-hooks = ["azlin-cloud-kit/test-hooks"]
 
 [dev-dependencies]
+# Whether a client asks what the person has blocked (`azlin_trust::testing`).
+azlin-trust = { path = "../../libs/trust", features = ["testing"] }
 # A temporary folder for the tests (azul_storage::testing::TempDir), and - in a build with `os-keyring`
 # - the keyring a test reaches (`azlin_keyring()`): a map of the process, never the owner's system
 # keychain (X-TESTFIX-AZUL2-4). The feature does nothing without azlin-storage-azul's `azul` feature,

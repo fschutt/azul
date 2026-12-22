@@ -306,3 +306,14 @@ fn the_number_of_most_servers_counts() {
     assert_eq!((near.len(), far.len()), (1, 1));
     assert_eq!(of(&[1 << 52]).0.len(), 0, "a number that no package carries");
 }
+
+/// The ticket and the package of a deploy go over this connection.
+#[test]
+fn it_follows_what_the_person_has_blocked() {
+    azlin_trust::testing::follows_the_shared_config(module_path!(), "it_follows_what_the_person_has_blocked", || {
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = At { address: door.local_addr().unwrap(), plain: false };
+        // The handshake comes with the first byte: this is about the client that is made.
+        connect("site.example", &at, &Arc::new(crate::certlook::browser_roots())).is_ok()
+    });
+}

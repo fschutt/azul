@@ -29,7 +29,11 @@ use std::{
 };
 
 use anyhow::anyhow;
-use azlin_tls::agents::{connector, host_of, Agents};
+use azlin_tls::{
+    agents::{connector, host_of, Agents},
+    trust::{Blocked, Trust},
+    ClientTls,
+};
 use azul_storage::{
     operator::OperatorTrust, transport::DNS_FAILED, trust::TrustClass, HttpCall, HttpReply, Method,
     TransferBudget, Transport,
@@ -37,7 +41,7 @@ use azul_storage::{
 use ureq::{
     config::Config,
     http,
-    tls::{Certificate, RootCerts, TlsConfig, TlsProvider},
+    tls::{Certificate, RootCerts},
     unversioned::{
         resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
         transport::NextTimeout,
@@ -81,6 +85,8 @@ pub struct HttpsTransport {
     /// The roots its agents trust: Azlin's own hosts those of `azul_storage::roots` (a shipped build), everybody else's
     /// the shared config's set; `None`: the compiled-in Mozilla roots.
     roots: Option<RootCerts>,
+    /// The keys that sign nothing any more, on every connection of this transport, Azlin's own hosts included.
+    blocked: Blocked,
     /// The shared config's set, for the transport of everybody else's hosts ([`HttpsTransport::for_others`]).
     named: Option<RootCerts>,
     /// The roots of the transports of storage operators ([`roots_of_operators`]).
@@ -152,16 +158,15 @@ enum Proxy {
 fn agents_for(
     timeout: Duration,
     roots: Option<&RootCerts>,
+    blocked: &Blocked,
     addresses: Arc<BTreeMap<String, Vec<SocketAddr>>>,
     way: Proxy,
 ) -> Agents {
-    let roots = roots.cloned().unwrap_or(RootCerts::WebPki);
-    Agents::strict(move |provider| {
-        let tls = TlsConfig::builder()
-            .provider(TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(provider)
-            .root_certs(roots.clone())
-            .build();
+    let trust = Trust {
+        roots: roots.cloned().unwrap_or(Trust::public().roots),
+        blocked: blocked.clone(),
+    };
+    Agents::trusting(&trust, ClientTls::strict(), move |tls| {
         let config = ureq::Agent::config_builder()
             .tls_config(tls)
             .http_status_as_error(false)
@@ -387,7 +392,7 @@ impl HttpsTransport {
     ///
     /// Never today: the agents are built, not connected.
     pub fn new(timeout: Duration) -> anyhow::Result<HttpsTransport> {
-        HttpsTransport::trusting(timeout, None)
+        HttpsTransport::trusting(timeout, None, Blocked::none())
     }
 
     /// [`HttpsTransport::new`] trusting exactly the roots in `pems` (PEM text, one certificate each:
@@ -396,14 +401,15 @@ impl HttpsTransport {
     /// # Errors
     ///
     /// A root that does not parse.
-    pub fn trusting(timeout: Duration, pems: Option<&[String]>) -> anyhow::Result<HttpsTransport> {
-        HttpsTransport::pinned_to(timeout, pems, azul_storage::trust::azlin_roots(azul_storage::trust::test_build()))
+    pub fn trusting(timeout: Duration, pems: Option<&[String]>, blocked: Blocked) -> anyhow::Result<HttpsTransport> {
+        HttpsTransport::pinned_to(timeout, pems, blocked, azul_storage::trust::azlin_roots(azul_storage::trust::test_build()))
     }
 
     /// [`HttpsTransport::trusting`] with the roots of Azlin's hosts as an argument (the tests set both).
     pub(super) fn pinned_to(
         timeout: Duration,
         pems: Option<&[String]>,
+        blocked: Blocked,
         azlin: Option<&[&str]>,
     ) -> anyhow::Result<HttpsTransport> {
         let test_build = azul_storage::trust::test_build();
@@ -414,11 +420,12 @@ impl HttpsTransport {
         let of_operators = pems
             .map(|pems| root_certs(&roots_of_operators(pems, test_build)?))
             .transpose()?;
-        let agents = agents_for(timeout, roots.as_ref(), Arc::new(BTreeMap::new()), Proxy::OfTheSystem);
+        let agents = agents_for(timeout, roots.as_ref(), &blocked, Arc::new(BTreeMap::new()), Proxy::OfTheSystem);
         Ok(HttpsTransport {
             agents,
             timeout,
             roots,
+            blocked,
             named,
             of_operators,
             pinned: Arc::new(Mutex::new(Pinned::default())),
@@ -435,9 +442,10 @@ impl HttpsTransport {
     pub fn for_operator(&self, operator: &OperatorTrust) -> HttpsTransport {
         let way = proxy_for(Some(operator));
         HttpsTransport {
-            agents: agents_for(self.timeout, self.of_operators.as_ref(), Arc::new(BTreeMap::new()), way),
+            agents: agents_for(self.timeout, self.of_operators.as_ref(), &self.blocked, Arc::new(BTreeMap::new()), way),
             timeout: self.timeout,
             roots: self.of_operators.clone(),
+            blocked: self.blocked.clone(),
             named: self.named.clone(),
             of_operators: self.of_operators.clone(),
             pinned: Arc::new(Mutex::new(Pinned::default())),
@@ -452,9 +460,10 @@ impl HttpsTransport {
     #[must_use]
     pub fn for_others(&self) -> HttpsTransport {
         HttpsTransport {
-            agents: agents_for(self.timeout, self.named.as_ref(), Arc::new(BTreeMap::new()), Proxy::OfTheSystem),
+            agents: agents_for(self.timeout, self.named.as_ref(), &self.blocked, Arc::new(BTreeMap::new()), Proxy::OfTheSystem),
             timeout: self.timeout,
             roots: self.named.clone(),
+            blocked: self.blocked.clone(),
             named: self.named.clone(),
             of_operators: self.of_operators.clone(),
             pinned: Arc::new(Mutex::new(Pinned::default())),
@@ -481,7 +490,7 @@ impl HttpsTransport {
         if pinned.agents.is_none() {
             let known = Arc::new(pinned.addresses.clone());
             let way = proxy_for(self.operator.as_deref());
-            pinned.agents = Some(agents_for(self.timeout, self.roots.as_ref(), known, way));
+            pinned.agents = Some(agents_for(self.timeout, self.roots.as_ref(), &self.blocked, known, way));
         }
         pinned.agents.clone()
     }

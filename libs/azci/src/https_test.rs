@@ -181,3 +181,8 @@ fn a_request_that_got_no_answer_is_a_line_with_status_zero_and_the_tally_leaves_
     assert_eq!(tally("").requests, 0);
     let _ = fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn it_follows_what_the_person_has_blocked() {
+    azlin_trust::testing::follows_the_shared_config(module_path!(), "it_follows_what_the_person_has_blocked", || Client::new(0).agents.unreadable().is_none());
+}

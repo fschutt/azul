@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use azlin_tls::ClientTls;
+use azlin_tls::{trust::Blocked, ClientTls};
 use azul_crypto::compat::sha256;
 use rustls::{
     pki_types::{pem::PemObject, CertificateDer, ServerName},
@@ -252,13 +252,15 @@ fn load_system_roots() -> Result<RootCertStore, RelayError> {
 pub(crate) static WHY_CLASSICAL: &str = "the owner of the site entered this database, and it may not take a post-quantum key exchange yet";
 
 /// The TLS of a connection to `host`, a server of somebody else that the owner named; `why` says what it is, for the log of the policy.
+/// A password goes over it, so nothing counts that a key has signed which the person who runs this program has blocked.
 pub(crate) fn build_tls_config(tls: &TlsMode, host: &str, why: &str) -> Result<Arc<ClientConfig>, RelayError> {
     let roots = match tls {
         TlsMode::Disabled | TlsMode::Plaintext => return Err(RelayError::Tls("TLS is off for this database".to_string())),
         TlsMode::VerifySystem => load_system_roots()?,
         TlsMode::VerifyCa(path) => load_ca_certs(path)?,
     };
-    let policy = ClientTls::strict().allowing(host, why, "azproxy relay", azlin_tls::unix_now()).map_err(|_| RelayError::BadConfig("the host of the database is no name for a TLS rule".to_string()))?;
+    let blocked = Blocked::read_of_this_person().map_err(RelayError::Tls)?;
+    let policy = ClientTls::strict().blocking(blocked).allowing(host, why, "azproxy relay", azlin_tls::unix_now()).map_err(|_| RelayError::BadConfig("the host of the database is no name for a TLS rule".to_string()))?;
     let config = ClientConfig::builder_with_provider(policy.provider_for(host))
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|e| RelayError::Tls(format!("TLS provider rejected protocol versions: {e}")))?

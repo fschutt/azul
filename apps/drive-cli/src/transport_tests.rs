@@ -229,3 +229,28 @@ fn a_transport_for_links_that_may_go_private_tries_the_address() {
     };
     assert!(refused.contains("private network"), "{refused}");
 }
+
+/// What an error says when the server's certificate is not believed: `true` when it is not the list of the person.
+fn without_a_word_about_the_list(why: &str) -> bool {
+    assert!(why.contains("invalid peer certificate") || why.contains("nowhere.pem"), "{why}");
+    !why.contains("nowhere.pem")
+}
+
+#[test]
+fn a_transfer_follows_what_the_person_has_blocked() {
+    use azul_core::tls_testing::{serve_tls, TestCa};
+    azlin_trust::testing::follows_the_shared_config(module_path!(), "a_transfer_follows_what_the_person_has_blocked", || {
+        let (port, _seen) = serve_tls(TestCa::new("azlin test transfer").server_for_loopback());
+        let why = |transport: UreqTransport| transport.send(&link_call(&format!("https://127.0.0.1:{port}/"))).unwrap_err();
+        without_a_word_about_the_list(&why(UreqTransport::new())) && without_a_word_about_the_list(&why(UreqTransport::for_links(true)))
+    });
+}
+
+#[test]
+fn a_ping_follows_what_the_person_has_blocked() {
+    use azul_core::tls_testing::{serve_tls, TestCa};
+    azlin_trust::testing::follows_the_shared_config(module_path!(), "a_ping_follows_what_the_person_has_blocked", || {
+        let (port, _seen) = serve_tls(TestCa::new("azlin test ping").server_for_loopback());
+        without_a_word_about_the_list(&UreqPinger::new().ping(&format!("https://127.0.0.1:{port}/"), "").unwrap_err())
+    });
+}

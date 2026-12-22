@@ -1,5 +1,5 @@
 //! The default transport: HTTPS and SQLite inside the program. HTTPS is ureq with the hybrid-only TLS policy of `azlin-tls`
-//! and the roots of the web; SQLite is turso (pure Rust, the engine of the database of a run's measurements). A machine
+//! and the certificate authorities the person has set for all programs of ours; SQLite is turso (pure Rust, the engine of the database of a run's measurements). A machine
 //! reaches servers and the local file with this crate alone.
 
 use std::{
@@ -11,7 +11,11 @@ use std::{
     time::Duration,
 };
 
-use azlin_tls::agents::{connector, Agents};
+use azlin_tls::{
+    agents::{connector, Agents},
+    trust::Trust,
+    ClientTls,
+};
 use turso::{params::Params, Builder, Value};
 use ureq::unversioned::resolver::DefaultResolver;
 
@@ -82,14 +86,10 @@ fn shown(value: &Value) -> String {
     }
 }
 
-/// The agents of one request: the hybrid key exchange groups only, the roots of the web, redirects returned as they are.
+/// The agents of one request: the hybrid key exchange groups only, the authorities that count on this computer, redirects
+/// returned as they are. The token of a store goes over these connections.
 fn agents() -> Agents {
-    Agents::strict(|provider| {
-        let tls = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .unversioned_rustls_crypto_provider(provider)
-            .root_certs(ureq::tls::RootCerts::WebPki)
-            .build();
+    Agents::following(Trust::of_this_person(), ClientTls::strict(), |tls| {
         let config = ureq::Agent::config_builder().tls_config(tls).http_status_as_error(false).max_redirects(0).build();
         ureq::Agent::with_parts(config, connector(TLS_MEMORY_HOSTS), DefaultResolver::default())
     })
@@ -97,6 +97,7 @@ fn agents() -> Agents {
 
 impl Transport for Builtin {
     fn http(&self, request: &HttpRequest) -> Result<HttpResponse, String> {
+        // Read for every request, so an authority that is blocked now counts no more from now on.
         let agents = agents();
         let url = request.url.as_str();
         let agent = agents.for_url(url);

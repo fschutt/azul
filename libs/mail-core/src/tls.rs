@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-use azlin_tls::{ClientTls, TlsRefusal};
+use azlin_tls::{trust::Blocked, ClientTls, TlsRefusal};
 use lettre::transport::smtp::client::TlsParameters;
 use rustls::client::Resumption;
 use rustls::pki_types::{pem::PemObject, CertificateDer};
@@ -73,12 +73,18 @@ static PRESET_CLASSICAL: [(&str, &str); 2] = [
     ),
 ];
 
+/// The hybrid groups for every host, and nothing believed that a key has signed which the person has blocked: the roots
+/// come from the app and hold no intermediates.
+fn strict() -> ClientTls {
+    ClientTls::strict().blocking(Blocked::of_this_person())
+}
+
 /// The policy of a new memory: the hybrid groups for every host, and a classical group for the
 /// servers of [`PRESET_CLASSICAL`] and for none else. Each is named with its reason, and the reason
 /// is written to the log with every connection that uses one.
 fn preset_policy() -> ClientTls {
     let now = azlin_tls::unix_now();
-    PRESET_CLASSICAL.iter().fold(ClientTls::strict(), |policy, (host, reason)| {
+    PRESET_CLASSICAL.iter().fold(strict(), |policy, (host, reason)| {
         let kept = policy.clone();
         policy.allowing(host, reason, PRESET_SET_BY, now).unwrap_or(kept)
     })
@@ -297,7 +303,7 @@ pub fn client_config(
     Ok(Arc::new(configuration(
         roots,
         extra_ca,
-        Arc::new(azlin_tls::strict_provider()),
+        Arc::new(strict().strict_provider()),
     )?))
 }
 

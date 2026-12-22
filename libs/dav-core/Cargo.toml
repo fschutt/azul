@@ -20,7 +20,7 @@ azlin-pim = { path = "../pim" }
 # The one way a file is put in place (durable), the locks two programs share, the keyring trait, uuids.
 azlin-storage = { path = "../storage" }
 # The TLS client policy (the hybrid groups, a classical group only for a host that is named) and its agents.
-azlin-tls = { path = "../tls", features = ["ureq"], optional = true }
+azlin-tls = { path = "../tls", features = ["ureq", "shared-config"], optional = true }
 # SHA-256 of a name (the item files' names); a role of the one crypto crate.
 azlin-crypto = { path = "../crypto" }
 serde = { version = "1", features = ["derive"] }
@@ -56,6 +56,10 @@ testing = ["azlin-storage/testing"]
 real-server = ["testing", "net"]
 
 [dev-dependencies]
+# Whether a client asks what the person has blocked (`azlin_trust::testing`).
+azlin-trust = { path = "../trust", features = ["testing"] }
+# Throwaway roots and a loopback TLS server (azul-core's tls_testing). Tests only: the crate itself stays without azul types.
+azul-core = { path = "../../core", default-features = false, features = ["std", "tls-testing"] }
 azlin-storage = { path = "../storage", features = ["testing"] }
 azlin-pim = { path = "../pim", features = ["test-util"] }
 

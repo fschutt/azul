@@ -18,7 +18,11 @@ use std::{
     time::Duration,
 };
 
-use azlin_tls::agents::Agents;
+use azlin_tls::{
+    agents::Agents,
+    trust::{Blocked, Trust},
+    ClientTls,
+};
 use azul_storage::{transport::DNS_FAILED, HttpCall, HttpReply, Method, Transport};
 use ureq::unversioned::{
     resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
@@ -170,7 +174,7 @@ impl UreqTransport {
     pub fn new() -> UreqTransport {
         UreqTransport {
             public_roots: true,
-            ..UreqTransport::with_root_certs(ureq::tls::RootCerts::WebPki)
+            ..UreqTransport::with_root_certs(Trust::public().roots)
         }
     }
 
@@ -192,12 +196,12 @@ impl UreqTransport {
         // keeps one TLS configuration and the group each host took, so a host without the first
         // hybrid group costs its retry once (every request sets timeouts, and ureq builds a
         // configuration for each such request).
-        let agents = Agents::strict(|provider| {
-            let tls = ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::Rustls)
-                .unversioned_rustls_crypto_provider(provider)
-                .root_certs(roots.clone())
-                .build();
+        // `roots` is the shared config's set; what the person has blocked may also be an intermediate, which it does not have.
+        let trust = Trust {
+            roots,
+            blocked: Blocked::of_this_person(),
+        };
+        let agents = Agents::trusting(&trust, ClientTls::strict(), |tls| {
             let config = ureq::Agent::config_builder()
                 .tls_config(tls)
                 .http_status_as_error(false)
@@ -528,6 +532,25 @@ mod tests {
         assert!(seen.recv().expect("seen").is_err(), "b is distrusted");
         let only_b = UreqTransport::trusting(std::slice::from_ref(&b.cert_pem)).expect("b");
         assert_eq!(only_b.send(&call).expect("trusted").status, 200);
+    }
+
+    /// The roots come from the shared config's set; the client itself has to ask for the blocked keys.
+    #[test]
+    fn it_follows_what_the_person_has_blocked() {
+        use azul_core::tls_testing::{serve_tls, TestCa};
+        azlin_trust::testing::follows_the_shared_config(module_path!(), "it_follows_what_the_person_has_blocked", || {
+            let ca = TestCa::new("azlin test bridge");
+            let (port, _seen) = serve_tls(ca.server_for_loopback());
+            let call = HttpCall {
+                method: Method::Get,
+                url: format!("https://127.0.0.1:{port}/bucket"),
+                headers: Vec::new(),
+                body: Vec::new(),
+                content_type: String::new(),
+                limits: azul_storage::CallLimits::json(),
+            };
+            UreqTransport::trusting(&[ca.cert_pem.clone()]).expect("the root").send(&call).is_ok()
+        });
     }
 
     /// The bridge talks to the Azlin service only, and the service has the post-quantum groups: a
