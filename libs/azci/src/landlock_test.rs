@@ -99,6 +99,38 @@ fn a_job_the_user_starts_here_is_the_owners_and_a_job_from_elsewhere_follows_its
     assert_eq!(owner_of_job(Arrival::Remote, Some("mallory/azul"), &owners), JobOwner::ThirdParty);
 }
 
+/// The keyring answers every program of the user, so a machine whose keys are there takes no third-party job. Keys in files are hidden by the
+/// jail, and the jobs of the owner run either way.
+#[test]
+fn a_machine_whose_keys_are_in_the_keyring_refuses_third_party_jobs() {
+    let base = folder("keyring");
+    let get = |name: &str| match name {
+        "AZCI_MESH_HOME" => Some(base.display().to_string()),
+        "AZCI_CACHE_SIGN_KEY" => Some(base.join("sign/cache-sign.key").display().to_string()),
+        _ => None,
+    };
+    let refused = |line: &str| line.starts_with("AzCI: third-party job refused: ") && line.contains("is in the keyring") && !line.contains('\n');
+    std::fs::write(base.join("node.key"), "azci-node-key 1\n").unwrap();
+    if let Err(line) = jail_for_job(JobOwner::ThirdParty, true, &get) {
+        assert!(!refused(&line), "a key in its file: {line}");
+    }
+    for name in ["node.key", "owner-home-ab12.key"] {
+        let before = std::fs::read(base.join(name)).unwrap_or_default();
+        std::fs::write(base.join(name), "azlin-key-ref 1\nstore=keyring\nitem=mesh/node/ab12\nid=ab12\n").unwrap();
+        let line = jail_for_job(JobOwner::ThirdParty, true, &get).unwrap_err();
+        assert!(refused(&line) && line.contains(name), "{line}");
+        assert!(jail_for_job(JobOwner::Own, true, &get).unwrap().is_none());
+        std::fs::write(base.join(name), before).unwrap();
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[cfg(feature = "mesh")]
+#[test]
+fn the_jail_knows_the_first_bytes_of_a_reference() {
+    assert!(azul_storage::key_file::REFERENCE_HEADER.as_bytes().starts_with(REFERENCE));
+}
+
 #[test]
 fn the_keys_of_the_mesh_are_found_beside_the_key_of_the_machine() {
     let base = std::env::temp_dir().join(format!("azci-landlock-keys-{}", std::process::id()));
