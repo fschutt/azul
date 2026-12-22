@@ -12,7 +12,8 @@
 # The commit is fetched by its full id from https://github.com/fschutt/azul. The compilers: rustc of rust-toolchain.toml with
 # the two musl targets, its own rust-lld, and the clang of the host for the C code of the allocator, with the headers of the
 # two musl-dev packages of Ubuntu below (pinned by SHA-256).
-# WORK (default ~/warm/azproxy-release) keeps the checkout and the build between runs; JOBS (default 4) is cargo's -j.
+# WORK (default ~/warm/azproxy-release) keeps the checkout and the headers between runs, never what was compiled; JOBS (default 4) is
+# cargo's -j. Before a release is signed the same commit is built on a second host, and the SHA-256 lines of both built.txt compared.
 set -euo pipefail
 export LC_ALL=C.UTF-8 GIT_TERMINAL_PROMPT=0
 
@@ -58,7 +59,12 @@ git -C "$SRC" clean -q -ffdx
 [ "$(git -C "$SRC" rev-parse HEAD)" = "$SHA" ] || die "the checkout is not $SHA"
 cd "$SRC"
 
-export CARGO_TARGET_DIR="$WORK/target" CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never
+# these programs run as root on servers: nothing that another build left goes into them, so no compiler cache of the host (it may be
+# shared) and a new, empty folder for every build
+export RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never
+CARGO_TARGET_DIR="$(mktemp -d "$WORK/target.XXXXXXXX")"
+export CARGO_TARGET_DIR
+trap 'rm -rf -- "${CARGO_TARGET_DIR:?}"' EXIT
 export CARGO_PROFILE_RELEASE_DEBUG=false CARGO_PROFILE_RELEASE_STRIP=symbols
 rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl > /dev/null
 for arch in x86_64 aarch64; do

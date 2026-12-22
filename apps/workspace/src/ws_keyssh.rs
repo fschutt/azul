@@ -3,7 +3,12 @@
 //! computer. Both offer post-quantum key exchanges only: a server that has none is refused with words that say so, as the
 //! command lines refuse it.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use azul_storage::keyring::KeyringStore;
 use azworkspace_core::{
@@ -18,19 +23,44 @@ use crate::ws_keystore::StoreSsh;
 pub(crate) struct KeySsh {
     /// The keyring of the keys the app keeps; none in a run without one.
     keyring: Option<Arc<dyn KeyringStore>>,
+    /// The keys that one piece of work holds, by their names ([`KeySsh::holding`]).
+    held: BTreeMap<String, Arc<StoreSsh>>,
 }
 
 impl KeySsh {
     pub(crate) fn new(keyring: Option<Arc<dyn KeyringStore>>) -> KeySsh {
-        KeySsh { keyring }
+        KeySsh { keyring, held: BTreeMap::new() }
+    }
+
+    /// The same for one piece of work that must reach its end: the kept keys among `keys` are read now and stay in memory as long as
+    /// this value lives, whatever becomes of the keyring.
+    ///
+    /// # Errors
+    ///
+    /// A key that the keyring does not give. Nothing was asked of a server then.
+    pub(crate) fn holding(&self, keys: &[PathBuf]) -> Outcome<KeySsh> {
+        let mut held = BTreeMap::new();
+        for name in keys.iter().filter_map(|key| azproxy::sshkey::store_name(key)) {
+            let Some(keyring) = &self.keyring else { return Err(Words::new("azworkspace-connect-no-keychain")) };
+            if !held.contains_key(name) {
+                let ssh = StoreSsh::device(keyring.clone(), name.to_string());
+                ssh.ready()?;
+                held.insert(name.to_string(), Arc::new(ssh));
+            }
+        }
+        Ok(KeySsh { keyring: self.keyring.clone(), held })
     }
 
     /// The transport for one target.
-    fn of(&self, target: &Target) -> Outcome<Box<dyn SshTransport>> {
-        match (azproxy::sshkey::store_name(&target.key_path), &self.keyring) {
-            (Some(name), Some(keyring)) => Ok(Box::new(StoreSsh::device(keyring.clone(), name.to_string()))),
+    fn of(&self, target: &Target) -> Outcome<Arc<dyn SshTransport>> {
+        let kept = azproxy::sshkey::store_name(&target.key_path);
+        if let Some(ssh) = kept.and_then(|name| self.held.get(name)) {
+            return Ok(ssh.clone());
+        }
+        match (kept, &self.keyring) {
+            (Some(name), Some(keyring)) => Ok(Arc::new(StoreSsh::device(keyring.clone(), name.to_string()))),
             (Some(_), None) => Err(Words::new("azworkspace-connect-no-keychain")),
-            (None, _) => Ok(Box::new(PolicySsh::new(OpenSsh::default(), None, azul_appkit::update::unix_now())?)),
+            (None, _) => Ok(Arc::new(PolicySsh::new(OpenSsh::default(), None, azul_appkit::update::unix_now())?)),
         }
     }
 }

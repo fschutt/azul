@@ -134,3 +134,35 @@ fn the_machines_of_azci_follow_one_after_the_other_and_stop_at_a_failure() {
     assert!(machine_done(&mut st, false).is_none());
     assert!(st.machines.is_empty());
 }
+
+/// A server that was found by itself has no signed list that says its network: it is shown and updated all the same.
+#[test]
+fn a_server_in_no_network_is_shown_updated_and_taken_back() {
+    let (stage, mut model, mut st, fleet) = imported(FakeFleet::new());
+    let network = mesh(&model);
+    model.networks.list.clear();
+    assert!(model.network(&network).is_none());
+    assert_eq!((groups(&model), proxies_of(&model, ALONE)), (vec![ALONE.to_string()], vec!["vps1".to_string(), "vps2".to_string()]));
+    let line = lines(&st, &model);
+    assert_eq!((line.len(), line[0].source.as_str()), (1, "vps1, vps2"));
+    press(&stage, &mut st, &mut model, FleetAct::Update(None));
+    assert!(lines(&st, &model).is_empty() && fleet.calls().contains(&"update vps1 vps2".to_string()));
+    press(&stage, &mut st, &mut model, FleetAct::Back(ALONE.to_string()));
+    assert_eq!(lines(&st, &model).len(), 1);
+}
+
+/// Findings 4, 6 and 10 of the review of 22 December: the sentence at the end is true for every server it speaks of.
+#[test]
+fn the_sentence_at_the_end_says_no_more_than_is_known() {
+    let words = |back: bool, steps: &[(&str, Step)]| end_words("mesh", back, &steps.iter().map(|(name, step)| ((*name).to_string(), step.clone())).collect::<Vec<_>>()).key;
+    let why = || Words::new("azworkspace-fleet-why-other");
+    let unknown = || Step::Unknown("lost".to_string());
+    assert_eq!(words(false, &[("a", Step::TakenBack), ("b", unknown())]), "azworkspace-fleet-not-known");
+    assert_eq!(words(false, &[("a", Step::Broken(why())), ("b", Step::RolledBack(why()))]), "azworkspace-fleet-broken");
+    assert_eq!(words(false, &[("a", Step::TakenBack), ("b", Step::Failed(String::new()))]), "azworkspace-fleet-stopped");
+    assert_eq!(words(false, &[("a", Step::Updated), ("b", Step::NoProgram)]), "azworkspace-fleet-no-program");
+    assert_eq!(words(false, &[("a", Step::Updated), ("b", Step::Current)]), "azworkspace-fleet-done");
+    assert_eq!(words(true, &[("a", Step::TakenBack), ("b", Step::Failed("it keeps nothing".to_string()))]), "azworkspace-fleet-back-failed");
+    assert_eq!(words(true, &[("a", unknown())]), "azworkspace-fleet-not-known");
+    assert_eq!(words(true, &[("a", Step::TakenBack)]), "azworkspace-fleet-back-done");
+}

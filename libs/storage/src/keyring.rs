@@ -202,14 +202,33 @@ impl KeyringGate {
         true
     }
 
+    /// Opens the gate for a keyring that was made in the session `session`, unless that session is over. The question and the answer are
+    /// one step: a [`KeyringGate::close`] between them cannot leave the gate open.
+    ///
+    /// # Errors
+    ///
+    /// [`KeyringError::Deferred`] when the session is over.
+    pub fn open_in(&self, session: usize, why: &'static str) -> Result<bool, KeyringError> {
+        let mut held = self.state.why.lock().unwrap_or_else(|e| e.into_inner());
+        if self.state.session.load(Ordering::SeqCst) != session {
+            return Err(KeyringError::Deferred);
+        }
+        let opened = !self.state.opened.swap(true, Ordering::SeqCst);
+        if opened {
+            *held = Some(why);
+        }
+        Ok(opened)
+    }
+
     /// Closes the gate (on sign-out or session expiry), refusing later keyring operations until
     /// another explicit action calls [`KeyringGate::open`]. Answers `true` when this call closed
     /// an open gate and `false` when it was already closed.
     pub fn close(&self) -> bool {
+        // under the lock that `open_in` holds while it asks and opens
+        let mut held = self.state.why.lock().unwrap_or_else(|e| e.into_inner());
         self.state.session.fetch_add(1, Ordering::SeqCst);
-        let was_open = self.state.opened.swap(false, Ordering::SeqCst);
-        *self.state.why.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        was_open
+        *held = None;
+        self.state.opened.swap(false, Ordering::SeqCst)
     }
 
     /// The number of the session: it rises with every [`KeyringGate::close`].
@@ -277,8 +296,9 @@ pub struct GatedKeyring<K> {
     gate: KeyringGate,
     /// The person's action this keyring serves: its first operation opens the gate.
     opens: Option<&'static str>,
-    /// The session this keyring was made in. After a [`KeyringGate::close`] it reads nothing and opens nothing: work that
-    /// started before a sign-out cannot open the gate again.
+    /// The session this keyring was made in. A keyring that opens the gate reads nothing after a [`KeyringGate::close`] and opens
+    /// nothing: work that started before a sign-out cannot open the gate again. One that never opens it ([`GatedKeyring::new`]) asks
+    /// the gate alone, so it reads again once the next session is open.
     session: usize,
 }
 
@@ -307,10 +327,7 @@ impl<K> GatedKeyring<K> {
 
     fn admit(&self, op: &str) -> Result<(), KeyringError> {
         if let Some(why) = self.opens {
-            if self.session != self.gate.session() {
-                return Err(KeyringError::Deferred);
-            }
-            self.gate.open(why);
+            self.gate.open_in(self.session, why)?;
         }
         self.gate.admit(op)
     }
@@ -586,5 +603,40 @@ mod keyring_gate_tests {
         assert!(gate.is_open());
         assert_eq!(gate.opened_by(), Some("sign in again"));
         assert!(gate.admit("get").is_ok());
+    }
+
+    /// Work that began before a sign-out neither reads a key nor opens the gate again, also not after the next sign-in.
+    #[test]
+    fn a_keyring_of_a_session_that_is_over_reads_nothing_and_opens_nothing() {
+        let gate = KeyringGate::closed();
+        let ring = || GatedKeyring::new(MemoryKeyring::default(), gate.clone()).opening_for("a press");
+        let before = ring();
+        before.set("a key", "x").unwrap();
+        assert_eq!((before.get("a key"), gate.opened_by()), (Ok(Some("x".to_string())), Some("a press")));
+        gate.close();
+        assert_eq!((before.get("a key"), gate.is_open()), (Err(KeyringError::Deferred), false));
+        let after = ring();
+        assert_eq!((after.get("a key"), gate.is_open()), (Ok(None), true));
+        assert_eq!(before.get("a key"), Err(KeyringError::Deferred));
+        assert_eq!(gate.open_in(0, "an old session"), Err(KeyringError::Deferred));
+        assert_eq!(gate.open_in(gate.session(), "this one"), Ok(false), "it is open already");
+    }
+
+    /// The question "is it still my session" and the opening were two steps, and a sign-out between them left the gate open.
+    #[test]
+    fn a_sign_out_at_any_moment_leaves_the_gate_closed() {
+        for _ in 0..200 {
+            let gate = KeyringGate::closed();
+            let session = gate.session();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for _ in 0..50 {
+                        let _ = gate.open_in(session, "old work");
+                    }
+                });
+                scope.spawn(|| gate.close());
+            });
+            assert!(!gate.is_open());
+        }
     }
 }

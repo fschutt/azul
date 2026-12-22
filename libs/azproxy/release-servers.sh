@@ -54,7 +54,8 @@ AZLIN_MANIFEST_NEEDS_CLIENT="${AZLIN_MANIFEST_NEEDS_CLIENT:-$level}" bash "$HERE
 cat "$OUT/azproxy/manifest"
 cat << NEXT
 
-Nothing is signed or published yet. With the release key:
+Nothing is signed or published yet. Before you sign: run build-servers.sh with the same commit on a second host that shares nothing with
+$HOST, and compare the "file" lines of its built.txt with $OUT/build/built.txt. Then, with the release key:
   azlin_sign sign SECRET_FILE $OUT/azproxy/manifest $OUT/azproxy/manifest.sig
 Then upload the folder $OUT/azproxy as the rows
   (azproxy-install, $SERIAL, manifest) and (azproxy-install, $SERIAL, manifest.sig)

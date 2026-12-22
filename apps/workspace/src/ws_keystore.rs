@@ -113,6 +113,15 @@ impl StoreSsh {
         StoreSsh { keys: Arc::new(NoKeys), source: Source::Throwaway, client: Mutex::new(None) }
     }
 
+    /// Reads the key now, so that later calls need the store no more.
+    ///
+    /// # Errors
+    ///
+    /// As a call would give: the key is not in the store, the store refuses, no transport takes the key.
+    pub(crate) fn ready(&self) -> Outcome<()> {
+        self.client().map(|_| ())
+    }
+
     /// The transport of this key: made at the first call, the same one after it.
     ///
     /// # Errors

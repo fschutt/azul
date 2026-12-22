@@ -1,14 +1,25 @@
 //! Whether the computer slept, or the app was held, for more than [`MOST_AWAY`]: then the person may have left it, and the
 //! window signs out. A window without the cursor is not that: the app runs on.
 //!
-//! The timer asks twice at every step: what the clock on the wall says, and how long the program ran. The second one stands
-//! still while the computer sleeps, so the difference is the time it was away. A step that comes late because the program was
-//! busy has no difference.
+//! The timer asks twice at every step: what the clock on the wall says, and how long the program ran. On a Mac and on Linux the
+//! second one stands still while the computer sleeps, so the difference is the time it was away, and a step that comes late because
+//! the program was busy has no difference.
+//!
+//! On Windows the second clock goes on during the sleep (`QueryPerformanceCounter`), and on a phone an app that is held while the
+//! phone is awake has both clocks running. There the steps themselves are the clock: they come every [`STEP`], and one that is more
+//! than [`MOST_AWAY`] late was not carried out by anybody. Every action of the person is a step too, so that the first press after
+//! the sleep is refused and not only the next tick.
 
 use std::time::Duration;
 
 /// The longest time away that keeps the person signed in.
 pub(crate) const MOST_AWAY: Duration = Duration::from_secs(5);
+
+/// How often the timer of the window steps.
+pub(crate) const STEP: Duration = Duration::from_secs(3);
+
+/// Whether the clock of a running program goes on while it is held or the computer sleeps.
+pub(crate) const RUNS_ON: bool = cfg!(any(windows, target_os = "android", target_os = "ios"));
 
 /// The two clocks at the last step of the timer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -17,11 +28,15 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    /// One step: the time since 1970, and the time the program has run. Answers whether it was away for more than
-    /// [`MOST_AWAY`] since the step before.
-    pub(crate) fn step(&mut self, wall: Duration, running: Duration) -> bool {
+    /// One step: the time since 1970, the time the program has run, and whether that clock goes on in a sleep ([`RUNS_ON`]). Answers
+    /// whether the program was away for more than [`MOST_AWAY`] since the step before.
+    pub(crate) fn step(&mut self, wall: Duration, running: Duration, runs_on: bool) -> bool {
         let before = self.last.replace((wall, running));
-        before.is_some_and(|(then_wall, then_running)| wall.saturating_sub(then_wall).saturating_sub(running.saturating_sub(then_running)) > MOST_AWAY)
+        before.is_some_and(|(then_wall, then_running)| {
+            let passed = wall.saturating_sub(then_wall);
+            let ran = running.saturating_sub(then_running);
+            passed.saturating_sub(ran) > MOST_AWAY || (runs_on && passed > STEP + MOST_AWAY)
+        })
     }
 }
 

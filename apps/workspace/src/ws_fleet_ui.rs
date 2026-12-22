@@ -14,13 +14,13 @@ use azworkspace_core::{
     fleet::{NodeSeen, ServerSeen, Standing, Step},
     installs::Program,
     mesh::{Machine, MachineState, UpdateState},
-    networks::{Network, NetworkKind},
+    networks::Network,
 };
 
 use crate::{
     screen::Facts,
     ws_actions::Act,
-    ws_fleet::{outdated_machines, tally, FleetAct, FleetSheet, FleetUi, Run},
+    ws_fleet::{group_name, groups, outdated_machines, proxies_of, tally, FleetAct, FleetSheet, FleetUi, Run},
     ws_group_sheets::said_words,
     ws_groups_ui::{gbutton, tag, GREEN, GREY, YELLOW},
     ws_look::{self, button, card, controls, danger, dot, frame_page, grey_dot, heading, muted, plain, primary},
@@ -72,8 +72,8 @@ fn standing(seen: Option<&Result<ServerSeen, azworkspace_core::words::Words>>, s
         let level = match step {
             Step::Updating | Step::Watching | Step::Skipped => None,
             Step::Updated | Step::Current => Some(Level::Ok),
-            Step::TakenBack | Step::RolledBack(_) | Step::Failed => Some(Level::Warn),
-            Step::Broken(_) => Some(Level::Fail),
+            Step::TakenBack | Step::RolledBack(_) | Step::Failed(_) | Step::NoProgram => Some(Level::Warn),
+            Step::Broken(_) | Step::Unknown(_) => Some(Level::Fail),
         };
         return (level, ws_look::say(&step.words()));
     }
@@ -87,7 +87,7 @@ fn standing(seen: Option<&Result<ServerSeen, azworkspace_core::words::Words>>, s
     }
 }
 
-fn server_row(st: &FleetUi, model: &Workspace, network: &Network, proxy: &str, run: Option<&Run>, id: &str) -> Dom {
+fn server_row(st: &FleetUi, model: &Workspace, network: Option<&Network>, proxy: &str, run: Option<&Run>, id: &str) -> Dom {
     let server = model.server_of_program(proxy, Program::Azproxy);
     let (name, host) = server.map_or((proxy, ""), |s| (s.name.as_str(), s.host.as_str()));
     let seen = st.seen.get(proxy);
@@ -95,7 +95,7 @@ fn server_row(st: &FleetUi, model: &Workspace, network: &Network, proxy: &str, r
     let mut tags = Vec::new();
     if let Some(Ok(seen)) = seen {
         tags.extend(seen.nodes.iter().map(node_tag));
-        if let Some((_, serial)) = seen.lists.iter().find(|(list, _)| *list == network.name) {
+        if let Some((_, serial)) = seen.lists.iter().find(|(list, _)| network.is_some_and(|network| *list == network.name)) {
             tags.push(tag(&t_args("azworkspace-fleet-list-tag", &[("serial", Arg::from(*serial as usize))]), GREY));
         }
     }
@@ -113,11 +113,13 @@ fn server_row(st: &FleetUi, model: &Workspace, network: &Network, proxy: &str, r
     .with_id(id)
 }
 
-/// The card of a network of pages.
-fn network_card(st: &FleetUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, network: &Network, index: usize) -> Dom {
-    let proxies = model.network_proxies(&network.id);
-    let count = tally(st, model, &network.id);
-    let run = st.run.as_ref().filter(|run| run.network == network.id);
+/// The card of a network of pages, or of the servers that are in none ([`ALONE`]).
+fn network_card(st: &FleetUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, id: &str, index: usize) -> Dom {
+    let network = model.network(id);
+    let title = network.map_or_else(|| t("azworkspace-fleet-alone"), |network| network.name.clone());
+    let proxies = proxies_of(model, id);
+    let count = tally(st, model, id);
+    let run = st.run.as_ref().filter(|run| run.network == id);
     let state = if count.all == 0 {
         t("azworkspace-networks-no-servers")
     } else if count.silent == count.all {
@@ -129,10 +131,10 @@ fn network_card(st: &FleetUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, ne
     } else {
         String::new()
     };
-    let mut rows = vec![pieces::flex_row("gap: 10px; align-items: baseline; flex-wrap: wrap;", vec![pieces::block("font-weight: bold; font-size: 16px;", pieces::text(network.name.as_str())), muted(&state)])];
+    let mut rows = vec![pieces::flex_row("gap: 10px; align-items: baseline; flex-wrap: wrap;", vec![pieces::block("font-weight: bold; font-size: 16px;", pieces::text(title.as_str())), muted(&state)])];
     rows.extend(proxies.iter().enumerate().map(|(i, proxy)| server_row(st, model, network, proxy, run, &format!("workspace-fleet-{index}-server-{i}"))));
     let off = why_off(st, model, f);
-    let id = network.id.clone();
+    let id = id.to_string();
     let mut buttons = Vec::new();
     if count.outdated > 0 {
         buttons.push(change(app, "azworkspace-fleet-update", &format!("workspace-fleet-{index}-update"), act(FleetAct::Update(Some(id.clone()))), off));
@@ -142,13 +144,13 @@ fn network_card(st: &FleetUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, ne
         let off = off.filter(|reason| *reason != "azworkspace-fleet-needs-newer");
         buttons.push(change(app, "azworkspace-fleet-back", &format!("workspace-fleet-{index}-back"), act(FleetAct::AskBack(id.clone())), off));
     }
-    if count.all > 0 {
+    if count.all > 0 && network.is_some() {
         buttons.push(change(app, "azworkspace-fleet-list", &format!("workspace-fleet-{index}-list"), act(FleetAct::Publish(id.clone())), off.filter(|reason| *reason != "azworkspace-fleet-needs-newer")));
     }
     if !buttons.is_empty() {
         rows.push(controls(buttons));
     }
-    if count.all > 0 {
+    if let Some(network) = network.filter(|_| count.all > 0) {
         let on = network.updates.auto;
         rows.push(switch(app, &format!("workspace-fleet-{index}-auto"), &t("azworkspace-fleet-auto"), on, act(FleetAct::Auto { network: id, on: !on }), f.may_manage_servers(model)));
     }
@@ -176,8 +178,8 @@ fn machine_row(app: &RefAny, machine: &Machine, index: usize, off: Option<&'stat
 
 /// The Servers view of the updates.
 pub(crate) fn page(st: &FleetUi, mesh: &MeshUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Dom {
-    let networks: Vec<&Network> = model.networks_of_kind(NetworkKind::Pages);
-    let outdated = networks.iter().map(|network| tally(st, model, &network.id).outdated).sum::<usize>() + outdated_machines(&mesh.machines).len();
+    let groups = groups(model);
+    let outdated = groups.iter().map(|id| tally(st, model, id).outdated).sum::<usize>() + outdated_machines(&mesh.machines).len();
     let off = why_off(st, model, f);
     let nothing = if outdated == 0 { Some("azworkspace-nothing-to-update") } else { None };
     let mut buttons = vec![change(app, "azworkspace-check", "workspace-fleet-look", act(FleetAct::Look), (f.running > 0).then_some("azworkspace-busy"))];
@@ -206,10 +208,10 @@ pub(crate) fn page(st: &FleetUi, mesh: &MeshUi, model: &Workspace, f: &Facts<'_>
         Some(Err(words)) => children.push(pieces::flex_row("gap: 8px; align-items: center;", vec![dot(Level::Warn), plain(&ws_look::say(words))]).with_id("workspace-fleet-no-release")),
         None => {}
     }
-    if networks.is_empty() && mesh.machines.is_empty() {
+    if groups.is_empty() && mesh.machines.is_empty() {
         children.push(card("workspace-fleet-empty", vec![plain(&t("azworkspace-fleet-empty"))]));
     }
-    children.extend(networks.iter().enumerate().map(|(i, network)| network_card(st, model, f, app, network, i)));
+    children.extend(groups.iter().enumerate().map(|(i, id)| network_card(st, model, f, app, id, i)));
     if !st.others.is_empty() {
         let names: Vec<String> = st.others.iter().map(|(name, address)| format!("{name} ({address})")).collect();
         children.push(card("workspace-fleet-others", vec![muted(&t_args("azworkspace-fleet-others", &[("servers", Arg::from(names.join(", ")))])), controls(vec![button(app, "azworkspace-server-add", "workspace-fleet-add", Act::AddServerSheet)])]));
@@ -227,7 +229,7 @@ pub(crate) fn sheet(model: &Workspace, f: &Facts<'_>, app: &RefAny, sheet: &Flee
     let close = |label: &str| button(app, label, "workspace-sheet-close", act(FleetAct::Close));
     let (title, mut rows, buttons) = match sheet {
         FleetSheet::Back { network } => {
-            let name = model.network(network).map(|n| n.name.clone()).unwrap_or_default();
+            let name = group_name(model, network);
             let ask = plain(&t_args("azworkspace-fleet-back-ask", &[("network", Arg::from(name))]));
             ("azworkspace-fleet-back", vec![ask], vec![close("azworkspace-cancel"), danger(app, "azworkspace-fleet-back", "workspace-fleet-back-go", act(FleetAct::Back(network.clone())))])
         }

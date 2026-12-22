@@ -158,7 +158,7 @@ impl FleetBackend for FakeFleet {
                 on(name, &Step::Updating);
                 if state.silent.contains(name) {
                     failed = true;
-                    Step::Failed
+                    Step::Failed("it does not answer".to_string())
                 } else if state.breaks.as_ref() == Some(name) {
                     failed = true;
                     Step::RolledBack(Words::new("azworkspace-fleet-why-site").arg("site", "wp.example.org"))
@@ -192,7 +192,7 @@ impl FleetBackend for FakeFleet {
             .map(|name| {
                 let had = state.updated.contains(name);
                 state.updated.retain(|one| one != name);
-                let step = if had { Step::TakenBack } else { Step::Current };
+                let step = if had { Step::TakenBack } else { Step::Failed("it keeps no older program".to_string()) };
                 on(name, &step);
                 (name.clone(), step)
             })

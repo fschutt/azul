@@ -59,7 +59,7 @@ impl Backends {
             mesh: Arc::new(AzciMesh::of_this_computer(Some(keyring.clone()))),
             connect: Arc::new(azproxy()),
             databases: Arc::new(AzproxyDatabases::new(azproxy())),
-            fleet: Arc::new(AzproxyFleet::of_this_computer(owner_keyring.clone(), ssh.clone())),
+            fleet: Arc::new(AzproxyFleet::of_this_computer(owner_keyring.clone(), keyring.clone(), ssh.clone())),
             install: Arc::new(AzproxyInstall::of_this_computer(Some(keyring), Some(owner_keyring.clone()))),
         }
     }
