@@ -1204,7 +1204,7 @@ fn a_request_without_a_body_runs_only_when_the_one_who_asked_knows_that_it_may()
     let (mut a, mut b) = (node(&dir, "a", false, ""), node(&dir, "b", true, ""));
     start(&mut [&mut a, &mut b]);
     let request = raw::read_request(&mut std::io::Cursor::new(format!("POST /order HTTP/1.1\r\nHost: {HOST}\r\nContent-Length: 0\r\n\r\n")), 65536).unwrap();
-    let visit = azrun::bridge::Visit { site: HOST, version: None, peer: a.addr.ip(), https: false, body_cap: 100, wait: Duration::from_secs(5), add_headers: &[], error_page: None };
+    let visit = azrun::bridge::Visit { site: HOST, version: None, peer: a.addr.ip(), https: false, body_cap: 100, wait: Duration::from_secs(5), add_headers: &[], error_page: None, ahead: None };
     let text = super::pass::question(HOST, Some(1), &request, false, &visit, true);
     let peer = Arc::clone(&a.hub().peers()[0]);
     // The `go` arrives and the asker is cut off before it could say another word: it will ask elsewhere.

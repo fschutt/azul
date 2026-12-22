@@ -90,6 +90,8 @@ pub struct Run {
     pub port: Port,
     pub workdir: String,
     pub overlap: bool,
+    /// The proxy asks the database ahead for a person who is signed in.
+    pub ask_ahead: bool,
     pub server: bool,
     pub secrets: Vec<String>,
     pub env: Vec<(String, String)>,
@@ -203,7 +205,7 @@ pub struct LimitRule {
     pub app_only: bool,
 }
 
-pub(crate) static RUN_KEYS: [(&str, &str); 13] = [
+pub(crate) static RUN_KEYS: [(&str, &str); 14] = [
     ("runtime", "runtime = { tool = \"php\", version = \"8.3.2102\", sha256 = \"sha256-...\" }"),
     ("module", "module = \"files/app.wasm\""),
     ("command", "command = [\"php\", \"-S\", \"127.0.0.1:${PORT}\", \"-t\", \"/app\"]"),
@@ -212,6 +214,7 @@ pub(crate) static RUN_KEYS: [(&str, &str); 13] = [
     ("network", "network = \"loopback\""),
     ("overlap", "overlap = false"),
     ("server", "server = true"),
+    ("ask_ahead", "ask_ahead = false"),
     ("secrets", "secrets = [\"WP_SECRET\"]"),
     ("env", "[run.env]"),
     ("limits", "limits = { memory_mb = 512 }"),
@@ -411,6 +414,7 @@ pub(crate) fn parse_run(rd: &Rd<'_>) -> Result<Run> {
         }
     }
     let overlap = rd.bool_opt("overlap")?.unwrap_or(false);
+    let ask_ahead = rd.bool_opt("ask_ahead")?.unwrap_or(true);
     let secrets = rd.strs_opt("secrets", 64, 64)?.unwrap_or_default();
     for (at, name) in secrets.iter().enumerate() {
         if !name_ok(name, 64, true) {
@@ -427,7 +431,7 @@ pub(crate) fn parse_run(rd: &Rd<'_>) -> Result<Run> {
     if workdir != "/" && !mounts.iter().any(|mount| workdir == mount.guest || workdir.starts_with(&format!("{}/", mount.guest.trim_end_matches('/')))) {
         return Err(rd.fail("sdt-toml-value", "workdir", format!("workdir {workdir} lies in no mount: it is a folder inside one of the guest paths of [[run.mount]]")));
     }
-    Ok(Run { program, command, port, workdir: workdir.to_string(), overlap, server, secrets, env, limits, mounts, jobs })
+    Ok(Run { program, command, port, workdir: workdir.to_string(), overlap, ask_ahead, server, secrets, env, limits, mounts, jobs })
 }
 
 fn parse_env(rd: &Rd<'_>, secrets: &[String]) -> Result<Vec<(String, String)>> {

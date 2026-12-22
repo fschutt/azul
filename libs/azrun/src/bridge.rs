@@ -388,7 +388,11 @@ pub const RENDERER: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1));
 /// The header that says so to the app ([`crate::phpwire`]). A visitor who sends it does not get through with it.
 pub static EVERYBODY: &str = "X-Azproxy-Everybody";
 
+/// The header with the name of a request that the relay asks ahead for: letters and digits.
+pub static AHEAD: &str = "X-Azproxy-Ahead";
+
 /// What the proxy knows about one request of a visitor.
+#[derive(Clone, Copy)]
 pub struct Visit<'a> {
     pub site: &'a str,
     /// The version to ask for (a preview), or the live one.
@@ -403,6 +407,8 @@ pub struct Visit<'a> {
     pub add_headers: &'a [(String, String)],
     /// The page the site shows when the runner cannot serve (its `error_503`).
     pub error_page: Option<&'a [u8]>,
+    /// The name of the request at the relay of the database, when something is asked ahead for it.
+    pub ahead: Option<&'a str>,
 }
 
 /// How a relayed request ended.
@@ -422,8 +428,8 @@ pub struct Relayed {
 }
 
 fn drop_from_request(name: &str) -> bool {
-    // PHP has one name for `X-Forwarded-For` and `X_Forwarded_For`.
-    let lower = name.to_ascii_lowercase().replace('_', "-");
+    // PHP has one name for `X-Forwarded-For`, `X_Forwarded_For` and `X-Forwarded.For`.
+    let lower = name.to_ascii_lowercase().replace(|sign: char| !sign.is_ascii_alphanumeric(), "-");
     ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "content-length", "expect", "host", "cookie", "accept-encoding", "forwarded", "x-real-ip", "via", "range", "x-request-id"]
         .contains(&lower.as_str())
         || lower.starts_with("x-forwarded-")
@@ -481,6 +487,9 @@ fn runner_head(request: &Request, visit: &Visit<'_>, body: &Framing) -> String {
     head.push_str(&format!("X-Request-Id: {}\r\nX-Azrun-Site: {}\r\n", new_request_id(), visit.site));
     if let Some(version) = visit.version {
         head.push_str(&format!("X-Azrun-Version: {version}\r\n"));
+    }
+    if let Some(name) = visit.ahead {
+        head.push_str(&format!("{AHEAD}: {name}\r\n"));
     }
     if visit.peer == RENDERER {
         head.push_str(&format!("{EVERYBODY}: 1\r\n"));

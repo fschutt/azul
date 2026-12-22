@@ -11,6 +11,7 @@
 //! What stands behind the name of a table is asked of the database ([`Behind`]): a view is never kept, and a write to a table with a trigger or a
 //! cascade counts for every table. Until that is known nothing is kept.
 
+pub mod ahead;
 pub mod judge;
 pub mod written;
 
@@ -151,14 +152,19 @@ pub struct Counts {
 impl Counts {
     /// The counts for a person; `None` while nothing is kept.
     #[must_use]
-    pub fn words(&self) -> Option<String> {
+    pub fn words(&self, (ahead, used): (u64, u64)) -> Option<String> {
         let of_100 = |part: u64, all: u64| part * 100 / all.max(1);
-        (self.entries > 0).then(|| format!("{} answers kept for the pages ({} KB), {} of 100 questions answered from them; {} asked again, {} of 100 were the same", self.entries, self.bytes / 1024, of_100(self.given, self.asked), self.again, of_100(self.same, self.again)))
+        let kept = (self.entries > 0).then(|| format!("{} answers kept for the pages ({} KB), {} of 100 questions answered from them; {} asked again, {} of 100 were the same", self.entries, self.bytes / 1024, of_100(self.given, self.asked), self.again, of_100(self.same, self.again)));
+        let ahead = (ahead > 0).then(|| format!("{ahead} questions asked ahead for signed-in people, {} of 100 used", of_100(used, ahead)));
+        let words: Vec<String> = kept.into_iter().chain(ahead).collect();
+        (!words.is_empty()).then(|| words.join("; "))
     }
 }
 
 pub struct Answers {
     pub written: written::Written,
+    /// What is asked ahead for the persons who are signed in, who get nothing of the rest.
+    pub ahead: ahead::Ahead,
     inner: Mutex<Inner>,
     /// Something was written, or an answer came again.
     turned: Condvar,
@@ -202,7 +208,7 @@ impl Answers {
     #[must_use]
     pub fn new(most: usize) -> Answers {
         Answers {
-            written: written::Written::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most, down: AtomicBool::new(false), missed: AtomicU64::new(0),
+            written: written::Written::default(), ahead: ahead::Ahead::default(), inner: Mutex::new(Inner { seen: vec![0; SEEN], untold: Some(BTreeSet::new()), ..Inner::default() }), turned: Condvar::new(), behind: RwLock::new(None), look: AtomicBool::new(true), most, down: AtomicBool::new(false), missed: AtomicU64::new(0),
             given: AtomicU64::new(0), asked: AtomicU64::new(0), again: AtomicU64::new(0), same: AtomicU64::new(0), started: Instant::now(),
         }
     }
@@ -401,7 +407,7 @@ impl Answers {
     }
 
     /// The tables that count when `tables` are written, `None` for all.
-    fn counted(&self, tables: &Tables) -> Option<Vec<String>> {
+    pub(crate) fn counted(&self, tables: &Tables) -> Option<Vec<String>> {
         match tables {
             Tables::Known(names) => {
                 let behind = self.behind.read().unwrap_or_else(PoisonError::into_inner);

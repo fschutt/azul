@@ -467,6 +467,12 @@ fn a_run_table_has_its_ranges_and_its_shapes() {
 }
 
 #[test]
+fn the_database_is_asked_ahead_when_the_site_does_not_say_no() {
+    let of = |more: &str| read(&WORDPRESS_EXAMPLE.replace("workdir = \"/app\"", &format!("workdir = \"/app\"{more}"))).unwrap().run.unwrap().ask_ahead;
+    assert_eq!((of(""), of("\nask_ahead = true"), of("\nask_ahead = false")), (true, true, false));
+}
+
+#[test]
 fn the_mounts_have_their_shapes() {
     let wp = |from: &str, to: &str| WORDPRESS_EXAMPLE.replace(from, to);
     let uploads = "quota_mb = 2048, preview = \"ro\"";
