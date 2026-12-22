@@ -1173,7 +1173,7 @@ impl Together {
         if self.me.is_some() && self.table.state.is_some() {
             self.beside.announce(&place, now);
             let alone = !self.peers.iter().any(|p| p.who.is_some());
-            if now.saturating_sub(self.others_at) >= if alone { OTHERS_EVERY_MS / 4 } else { OTHERS_EVERY_MS } {
+            if self.window.trouble.is_none() && now.saturating_sub(self.others_at) >= if alone { OTHERS_EVERY_MS / 4 } else { OTHERS_EVERY_MS } {
                 self.others_at = now;
                 let _ = self.jobs.send(Job::Others);
                 self.rounds += 1;

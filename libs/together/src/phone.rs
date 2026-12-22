@@ -61,6 +61,13 @@ impl Phone {
         for _ in 0..TIMES {
             if lines.up {
                 lines.out.push((id, bytes.to_vec()));
+            } else {
+                // One wait for somebody to come, and no more: there is other work.
+                lines = self.0 .1.wait_timeout_while(lines, AGAIN, |l| !l.up && !l.closed).unwrap_or_else(PoisonError::into_inner).0;
+                if !lines.up {
+                    break;
+                }
+                lines.out.push((id, bytes.to_vec()));
             }
             let until = Instant::now() + AGAIN;
             while let Some(left) = until.checked_duration_since(Instant::now()) {
@@ -95,6 +102,7 @@ impl Phone {
 
     pub(crate) fn set_up(&self, up: bool) {
         self.lock().up = up;
+        self.0 .1.notify_all();
     }
 
     pub(crate) fn close(&self) {

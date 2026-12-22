@@ -48,6 +48,17 @@ pub(crate) enum Job {
     Stop,
 }
 
+impl Job {
+    /// Whether `other`, which was asked before, need not be done when this is.
+    fn is_enough_for(&self, other: &Job) -> bool {
+        match (self, other) {
+            (Job::Look { from, all }, Job::Look { from: before, all: lists }) => from == before && (*all || !lists),
+            (Job::Others, Job::Others) | (Job::Snapshots, Job::Snapshots) | (Job::Here { .. }, Job::Here { .. }) => true,
+            _ => false,
+        }
+    }
+}
+
 /// Who may do what now, and what the state of the lists is.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Table {
@@ -134,11 +145,18 @@ impl Worker {
             for job in std::mem::take(&mut waiting) {
                 match job {
                     Job::Question { device, .. } => asked.entry(device).or_default().push_back(job),
-                    job => waiting.push_back(job),
+                    job => {
+                        // Of several looks the last one is enough. (Without a network each takes long to fail, and
+                        // what waits behind them would wait for minutes when it is back.)
+                        waiting.retain(|other| !job.is_enough_for(other));
+                        waiting.push_back(job);
+                    }
                 }
             }
             // Its own work first, then a question of everybody who waits, one after the other.
-            let mut now: Vec<Job> = waiting.pop_front().into_iter().collect();
+            // Of its own, who is there comes first: others wait for the answer.
+            let first = waiting.iter().position(|j| matches!(j, Job::Prove { .. } | Job::Check { .. } | Job::Stop)).unwrap_or(0);
+            let mut now: Vec<Job> = waiting.remove(first).into_iter().collect();
             for _ in 0..asked.len().min(8) {
                 let next = asked.range((Excluded(turn), Unbounded)).next().or_else(|| asked.iter().next()).map(|(d, _)| *d);
                 let Some(device) = next else { break };
@@ -153,10 +171,6 @@ impl Worker {
             for job in now {
                 if matches!(job, Job::Stop) {
                     return;
-                }
-                // Of several looks the last one is enough.
-                if matches!(job, Job::Look { .. }) && waiting.iter().any(|j| matches!(j, Job::Look { .. })) {
-                    continue;
                 }
                 let before = self.said(desk.document());
                 let is_look = matches!(job, Job::Look { .. });
