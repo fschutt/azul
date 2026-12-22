@@ -287,37 +287,16 @@ fn a_table_with_a_signature_column_says_what_signs_it() {
     }
 }
 
-/// The register's `id -> status` (`notes/audits/closeout-2026-11/ISSUES.tsv`: id first, status the
-/// eleventh column).
-fn register() -> BTreeMap<String, String> {
-    read("notes/audits/closeout-2026-11/ISSUES.tsv")
-        .lines()
-        .skip(1)
-        .filter_map(|l| {
-            let c: Vec<&str> = l.split('\t').collect();
-            Some((c.first()?.to_string(), c.get(10)?.to_string()))
-        })
-        .collect()
-}
-
-/// What is wrong with `allows`, judged against `register`: a [`Basis::Open`] row that is not in the
-/// register, or that it calls FIXED or a duplicate (the allowance outlived its finding, or never had
-/// one), and a [`Basis::Decided`] that names no decision of ARCH28 section 5 (`Q<number>`).
-fn judge_allows(allows: &[Allow], register: &BTreeMap<String, String>) -> Vec<String> {
+/// What is wrong with `allows`: a [`Basis::Open`] that names no finding, and a [`Basis::Decided`] that
+/// names no decision of ARCH28 section 5 (`Q<number>`).
+fn judge_allows(allows: &[Allow]) -> Vec<String> {
     let mut wrong = Vec::new();
     for a in allows {
         match a.basis {
-            Basis::Open(id) => match register.get(id).map(|s| s.split(':').next().unwrap_or("")) {
-                None => wrong.push(format!(
-                    "{}: {id} is no row of the register, so nothing ends this allowance",
-                    a.table
-                )),
-                Some("FIXED" | "DUPLICATE-OF") => wrong.push(format!(
-                    "{}: {id} is closed in the register, so the allowance is stale: delete it with the fix",
-                    a.table
-                )),
-                Some(_) => {}
-            },
+            Basis::Open(id) if !crate::pins::gate::kit::annotation::id_is_valid(id) => {
+                wrong.push(format!("{}: {id} names no finding", a.table));
+            }
+            Basis::Open(_) => {}
             Basis::Decided(q) => {
                 let number = q.strip_prefix('Q').unwrap_or("");
                 if number.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) {
@@ -329,42 +308,22 @@ fn judge_allows(allows: &[Allow], register: &BTreeMap<String, String>) -> Vec<St
     wrong
 }
 
-/// (7) REVIEW28-delta X-DELTA-NODE-DATA-2: 68087410 listed the allowances B2-6, X-AR2-A2, X-AR2-A4,
-/// X-AR2-A9 and WO-1 as exceptions that stay, and the register called each FIXED by that commit. An
-/// allowance now names a register row that is open, or an owner's decision; when its row is closed, or
-/// was never there, the gate fails until the allowance is deleted with the fix.
+/// X-DELTA-NODE-DATA-2: an allowance names a finding, or an owner's decision; with the fix of the
+/// finding the allowance is deleted.
 #[test]
-fn x_delta_node_data_2_an_allowance_names_an_open_register_row_or_a_decision() {
-    let register = register();
-    assert!(
-        register.len() > 800,
-        "the register is read: {} rows",
-        register.len()
-    );
+fn x_delta_node_data_2_an_allowance_names_a_finding_or_a_decision() {
     let all: Vec<Allow> = ADVISORY_ALLOWS
         .iter()
         .chain(UNSIGNED_ACTED_ON)
         .copied()
         .collect();
-    let wrong = judge_allows(&all, &register);
+    let wrong = judge_allows(&all);
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The judge tells the cases apart: an open row and a decision pass; a closed row, a duplicate, a row
-/// that is not there and a decision that is no `Q<number>` fail.
+/// The judge tells the cases apart.
 #[test]
-fn x_delta_node_data_2_the_judge_fails_a_closed_or_missing_row() {
-    let register: BTreeMap<String, String> = [
-        ("X-1", "OPEN"),
-        ("X-2", "FIXED:abc123"),
-        ("X-3", "DUPLICATE-OF:X-1"),
-        ("X-4", "PARTIAL:abc123"),
-        ("X-5", "NEEDS-RUN"),
-        ("X-6", "OWNER"),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.to_string(), v.to_string()))
-    .collect();
+fn x_delta_node_data_2_the_judge_fails_a_basis_that_names_nothing() {
     let allow = |basis| Allow {
         table: "t",
         used: None,
@@ -372,23 +331,20 @@ fn x_delta_node_data_2_the_judge_fails_a_closed_or_missing_row() {
         why: "w",
     };
     for ok in [
-        Basis::Open("X-1"),
-        Basis::Open("X-4"),
-        Basis::Open("X-5"),
-        Basis::Open("X-6"),
+        Basis::Open("X-DELTA-ARCH31-1"),
+        Basis::Open("X-AR2-A2"),
         Basis::Decided("Q9"),
     ] {
-        assert!(judge_allows(&[allow(ok)], &register).is_empty(), "{ok:?}");
+        assert!(judge_allows(&[allow(ok)]).is_empty(), "{ok:?}");
     }
     for bad in [
-        Basis::Open("X-2"),
-        Basis::Open("X-3"),
-        Basis::Open("X-9"),
+        Basis::Open(""),
+        Basis::Open("later"),
         Basis::Decided("9"),
         Basis::Decided("Q"),
         Basis::Decided("Qx"),
     ] {
-        assert_eq!(judge_allows(&[allow(bad)], &register).len(), 1, "{bad:?}");
+        assert_eq!(judge_allows(&[allow(bad)]).len(), 1, "{bad:?}");
     }
 }
 

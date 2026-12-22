@@ -23,22 +23,21 @@ so may a release built with `--features dynamic-dev` (never one that is signed a
 
 ## Building it here
 
-azul's checkout sits next to this one (`../azul`, as the root `Cargo.toml` expects):
+In azul's root folder:
 
 ```sh
-# 1. libazul from azul's checkout, with the bindings it was generated with
-cd ../azul
+# 1. libazul, with the bindings it was generated with
 cargo run -r -p azul-doc codegen all
 cargo build -r -p azul-dll --features build-dll   # target/release/libazul.{dylib,a}
 
 # 2. AzCtl, libazul linked in
-cd ../azul-apps
-AZ_LINK_PATH=$PWD/../azul/target/release/libazul.a cargo build -r -p AzCtl
+cd apps/azctl
+AZ_LINK_PATH=$PWD/../../target/release/libazul.a cargo build -r
 otool -L target/release/AzCtl | grep -i libazul   # prints nothing
 ```
 
 While working on AzCtl, a debug build against the shared library relinks in seconds:
-`AZ_LINK_PATH=$PWD/../azul/target/azul-lib cargo build -p AzCtl` (the folder azul's README
+`AZ_LINK_PATH=$PWD/../../target/azul-lib cargo build` (the folder azul's README
 copies `libazul.dylib` into). Add `--features dev` for the local test environment (below).
 
 ## The dev feature: the local test environment, never shipped
@@ -50,8 +49,8 @@ key and the run key as release keys. What is signed and shipped is built as abov
 Every build that runs the local stack names it:
 
 ```sh
-AZ_LINK_PATH=$PWD/../azul/target/release/libazul.a cargo build -r -p AzCtl --features dev
-AZ_LINK_PATH=$PWD/../azul/target/azul-lib cargo build -p AzCtl --features dev   # debug, quick relink
+AZ_LINK_PATH=$PWD/../../target/release/libazul.a cargo build -r --features dev
+AZ_LINK_PATH=$PWD/../../target/azul-lib cargo build --features dev   # debug, quick relink
 ```
 
 `AzCtl --cli version` says which one it is: `(host, dev)` for a dev build, `(host)` for the
@@ -69,15 +68,4 @@ azul's static link also copies the archive into azul-dll's rlib in AzCtl's targe
 1 GB under `target/release/deps/libazul.rlib`).
 
 On macOS the linker keeps one of each. On Linux lld stops with `duplicate symbol: rust_eh_personality`
-while it links azul-dll: build with `RUSTFLAGS='-C link-arg=-Wl,--allow-multiple-definition'` (the
-workflow does), and use the same flags for `cargo test`, or cargo builds everything again.
-
-## In CI
-
-`.github/workflows/azctl-standalone.yml` builds the same way on macOS and Linux and uploads the
-executable. It runs only when started by hand (Actions > AzCtl standalone > Run workflow; azul-apps'
-CI stays off otherwise), with no input: libazul is built from the azul commit `iso/AZUL_CONTRACT`
-names, so the signing app speaks the contract the nodes and the token server were built for (the job
-checks it first: `cargo test -p azlin-proto rf12_pin_azul_contract`). Its signing and notarization step
-stays off until the Apple Developer ID exists (about 2026-11-21); until then the artifact is
-unsigned.
+while it links azul-dll: build with `RUSTFLAGS='-C link-arg=-Wl,--allow-multiple-definition'`, and use the same flags for `cargo test`, or cargo builds everything again.

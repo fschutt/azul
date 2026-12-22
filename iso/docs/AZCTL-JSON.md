@@ -1594,7 +1594,7 @@ under `refused`, never shown as a price.
 
 `prices draft list`: `[{"name","tiers","computed","updated_at","draft"}]` (a bare array in the
 envelope's body). `prices competitors show`: `{"newest":{a table} or null,"versions":[..],"refused":[..],
-"seed":{the seed table}}`. `prices report [--out FILE] [--params FILE] [--offline]`: `{"path","bytes"}`.
+"seed":{the seed table}}`.
 
 ---
 

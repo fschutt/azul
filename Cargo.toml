@@ -143,6 +143,11 @@ members = [
 ]
 exclude = [
     ".claude-agents",
+    # The storage server and azctl: a workspace of their own, with their own toolchain, lock file and targets. AzCtl
+    # links azctl, whose SQLite is not the one sqlx brings into this workspace (cargo allows one crate that links
+    # `sqlite3`), so it has a workspace and a lock of its own too.
+    "iso",
+    "apps/azctl",
     "tests",
     "experiments",
     "third_party",

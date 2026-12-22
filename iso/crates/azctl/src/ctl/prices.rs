@@ -19,7 +19,7 @@
 //! Every change is planned first (`--dry-run`) and asks before it runs, as the rest of azctl.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use azlin_proto::args;
 use azlin_proto::ladder::{self, Competitors, LadderParams, Margin, Period, Price, Share};
@@ -38,7 +38,7 @@ use super::config::CtlConfig;
 use super::control::Ctl;
 use super::map;
 use super::out::{self, Action};
-pub use super::prices_charts::{explorer_html, Chart};
+pub use super::prices_charts::Chart;
 use super::target::{Target, TargetKind, Targets};
 
 /// The fills the margins are shown at, permille of the quota used.
@@ -2124,68 +2124,6 @@ pub fn show_text(d: &ShowDoc) -> String {
     );
     out.push('\n');
     out
-}
-
-// ---- report -----------------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ReportDoc {
-    pub path: String,
-    pub bytes: usize,
-}
-
-/// `prices report`: the pricing explorer page with the environment's competitor table, ladders
-/// and the cost model's running costs.
-pub async fn report(
-    ctl: Option<&Ctl>,
-    env: &str,
-    params: Option<&Path>,
-    out_path: Option<&Path>,
-) -> anyhow::Result<ReportDoc> {
-    let doc = compute(
-        ctl,
-        env,
-        params,
-        &ParamFlags::default(),
-        None,
-        &ScenarioInput::default(),
-    )
-    .await?;
-    let (drafts, active) = match ctl {
-        Some(ctl) => {
-            let d = drafts(ctl)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .map(|d| (d.name, d.draft.ladder))
-                .collect::<Vec<_>>();
-            (d, active_ladder(ctl, env).await.unwrap_or_default())
-        }
-        None => (
-            prices::seeds()
-                .into_iter()
-                .map(|l| (l.name.clone(), l))
-                .collect(),
-            None,
-        ),
-    };
-    // the running costs come from the cost model in finance.toml (its defaults without one)
-    let model = super::finance::load_config()
-        .map(|c| c.model)
-        .unwrap_or_default();
-    let html = explorer_html(&doc.competitors, &drafts, active.as_ref(), &model)
-        .map_err(|e| anyhow::anyhow!(e))?;
-    let path: PathBuf = out_path
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("pricing-explorer.html"));
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(&path, html.as_bytes())?;
-    Ok(ReportDoc {
-        path: path.display().to_string(),
-        bytes: html.len(),
-    })
 }
 
 // ---- formatting -------------------------------------------------------------------------------

@@ -89,7 +89,7 @@ The full-flow round, by hand (the Mac as processes, the Linux PC also with `--vm
 | `azctl test s3tests` | the Ceph s3-tests subset of `tests/s3tests-subset.txt` (pytest) | Python, `AZLIN_TEST_HOOKS` builds |
 | `azctl test overflow` | the remote-s3 overflow block against `s3s-fs`, `bucket move` both ways, remote reconciliation | `s3s-fs` |
 | `azctl test warp --duration 5m` | MinIO's warp benchmark | `azctl build fetch --only warp` |
-| `azctl test gui [--only azcloud]` | the azul apps' own suites against the cluster: the token API as the apps use it, azcloud (files, folder and `.azlin` sync, S3 over iroh), AzMail's Azlin account | `../azul` built (its apps and `examples/azcloud-api`) |
+| `azctl test gui [--only azcloud]` | the azul apps' own suites against the cluster: the token API as the apps use it, azcloud (files, folder and `.azlin` sync, S3 over iroh), AzMail's Azlin account | `../azul` built (its apps and `apps/drive-cli`) |
 | `azctl test client [--iroh]` | the AzDrive client crate (`crates/azlin-client`): signup, put/get/list/delete, CAS, a 23 MiB multipart + parallel-range object, failover to a direct node URL, the iroh round trip (`--iroh`, builds with the feature) against the running environment (`dev up --processes` or `--vms`) | a running environment |
 
 ## Watching the storage grow on this computer
@@ -222,7 +222,6 @@ written only where the rule allows it; otherwise its test fails and says what to
 | pin | kept in | its test | rule |
 |---|---|---|---|
 | control.sql's hash | `SCHEMA_SHA256`, `SCHEMA_SHA256_AT` (epoch, version) in `crates/azctl/src/ctl/schema.rs` | `rf12_pin_control_sql_schema_hash` | a changed control.sql is pinned only at a higher `schema::VERSION`, after its `schema/migrations/NNN.sql` and its `STEPS` line, or at a later `schema::EPOCH`: a squash (control.sql the one schema at version 1 again, the migrations deleted) is one commit and one regeneration |
-| the azul contract | `AZUL_CONTRACT` (`contract`, `fixtures`, `commit`) | `rf12_pin_azul_contract` (azlin-proto) | the version and fixtures digest of the contract this build compiled from `../azul`; `commit` an azul commit that holds exactly that `examples/azlin-contract` and is pushed (a remote branch holds it). The pinned commit stays while it fits; else the checkout's HEAD or upstream is taken. An unpushed contract change cannot be pinned: push it in azul first |
 | the Raft entries' bytes | `crates/azlin-proto/src/tests/raft_golden.txt` | `rf12_pin_raft_golden` (azlin-proto) | one line per `RaftRequest` example (name, protocol, bytes); a variant without a line fails with the line it needs and `UPDATE_PINS=1` appends it; a pinned line is never rewritten: a changed shape is a new variant with a higher protocol. Nested enums (`QuotaCheck`, `ExemptReason`, `LiveSubject`, `LiveState`) need an example for every variant |
 | what each Raft entry's apply does (C06) | `crates/azinit/src/s3d/meta/raft_apply_golden.txt` | `rf12_pin_c06_every_raft_entry_variant_applies_as_its_pinned_digest` (azinit) | BLAKE3 of the answer and of every meta.db table but the derived counter `bucket_retained` (kept by the apply from `objects`, rebuilt at every open: not state of the log) after one example of every variant applied to the same start; a missing line is printed and `UPDATE_PINS=1` appends it, a changed one is never rewritten (a changed apply is a new variant with a higher protocol). The branches that start does not reach (a restore that undoes a key, a page after its cursor, a session that replaces a key, a put over a share's version, a piece relocated to no locator) are `b5_ts2_the_branches_the_starting_state_does_not_reach_apply_as_the_spec_says`: the answer and the rows by hand, no digest; it also pins ARCH28 Q7 (a restore gives back the key's latest version at `as_of`) |
 | the Raft responses' bytes | `crates/azlin-proto/src/tests/raft_response_golden.txt` | `rf12_pin_raft_response_golden` (azlin-proto) | the same for `RaftResponse`, which meta.db stores with a request id and reads back |
@@ -243,7 +242,6 @@ Lists that a type or a macro can make are made, not pinned:
   table in `crates/azinit/src/s3d/state.rs` (`rf12_the_state_registry_is_one_table_and_each_row_states_its_carry`).
 - Every other enum's `ALL` must name every variant of its enum (`rf12_every_all_list_names_every_variant_of_its_enum`
   reads them from the code); one that leaves a variant out on purpose says why in that test's `ALL_SUBSETS`.
-- `local/e2e.sh` reads the checks `--only` takes from its own `check <name> <function>` lines.
 
 ## Source gates
 
@@ -337,34 +335,11 @@ tests cannot drift apart: `every_fact_names_its_row_and_the_row_names_it` reads 
 fact is a row and that the row's `pinned_by` names `every_fact_of_this_os_holds`. The Linux facts run in the colima VM
 (`tools/state/tr29/linuxtests.sh`); the rows that need a namespace, root, an account or hardware stay the ledger's `verify` command.
 
-## CI
+## The gate before a commit
 
-azul-apps runs no CI: every suite runs locally, and the repository is pushed only as a backup. The
-workflows under `.github/workflows/` are manual (`workflow_dispatch`; the last recorded run was on 2026-10-05): `iso.yml` (unit, e2e, quick
-chaos, COMMANDS.md against the built azctl, the money paths end to end, both Workers, image binaries,
-kernel boot, macOS and Windows host builds, every supply-chain gate of `scripts/supply-chain/run_all.sh`),
-`iso-nightly.yml` (an hour of random faults, 10,000 simulation seeds, fuzzing, the established-tool
-checks), `iso-weekly.yml` (a 12 h soak, warp, pinned inputs), `iso-kernel-check.yml` (kernel bump + CVE
-check), `iso-release.yml` (the release build, see RELEASES.md). Run one with
-`gh workflow run iso.yml` or from the Actions tab.
-
-### The gates on the CI itself, and the one before a commit
-
-The workflows are read as YAML, not as text. `scripts/workflow_lint.py` (needs PyYAML; `AZ_REQUIRE=1` makes a
-missing module a failure, not a skip) holds ten rules: actions pinned by commit with a version comment,
-`permissions: contents: read`, no input, matrix value or step output inside a `run:` line (it goes through
-`env:`), no secret in the environment of a step that installs or builds, `persist-credentials: false`, every tool
-install pinned and equal to `scripts/tool-pins.toml` (the one place for the versions), a tag input only through
-`.github/actions/release-tag`, no commit id outside `uses:`, a concurrency group that names the inputs that select
-what runs, and no gate excused by `continue-on-error` or `|| true`. `scripts/manifests_built.py` asks that a job
-builds every `Cargo.toml` (the fuzz crate and the Workers are outside the workspace: `--locked`, their lock beside
-them). Both run in the `check` job and in `cargo test` (`ci_gates_tests.rs`), and each rule has a planted case in
-`scripts/test_workflow_lint.py`. A rule is never weakened to pass a workflow: an exception is a row in the
-script's tables, with its reason.
-
-CI is started by hand, so the gate before a commit is `scripts/ci-local.sh`: rustfmt on the changed files,
-clippy `-D warnings --all-targets` per changed crate (CI's line), the Linux build of the node
-(`cargo zigbuild`), the Workers' wasm check, the fuzz crate and the lint. `--lints` adds the compiler's sweep
+The gate before a commit is `scripts/ci-local.sh`: rustfmt on the changed files,
+clippy `-D warnings --all-targets` per changed crate , the Linux build of the node
+(`cargo zigbuild`), the Workers' wasm check, and the fuzz crate. `--lints` adds the compiler's sweep
 (`scripts/lints.py`, ARCH30-2): one clippy per crate that holds data paths (iso: azlin-proto, azlin-token, azinit,
 azctl; the six azul crates - azul-storage, azcloud-kit, AzDrive, azul-bridge, AzMail, azul-mail-core - are not in the
 run: the baseline has no row for them, so a run failed each at its first site, and they join with the lane that has

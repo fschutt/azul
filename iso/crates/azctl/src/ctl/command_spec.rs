@@ -415,7 +415,6 @@ pub const COMMANDS: &[CommandSpec] = &[
     read("prices competitors show"),
     change("prices competitors seed").on(PRICES).plan(),
     change("prices competitors apply").on(PRICES).plan(),
-    local("prices report"),
     read("drives bans"),
     destructive("drives ban").on(DRIVE).plan(),
     change("drives unban").on(DRIVE).plan(),

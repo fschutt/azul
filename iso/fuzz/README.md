@@ -7,10 +7,7 @@ cargo +nightly fuzz list
 cargo +nightly fuzz run needle -- -max_total_time=1800
 ```
 
-The nightly workflow (`iso-nightly.yml`) runs every target for 30 minutes and uploads any crash as an
-artifact; azul-apps runs no CI on a push, so it runs only by hand. Its matrix is read from this manifest's
-`[[bin]]` names (a list kept by hand fell nine targets behind), and `iso.yml`'s `check` job builds every
-target (`cargo check --manifest-path fuzz/Cargo.toml --bins --locked`), because `cargo fuzz run` builds only
+`cargo check --manifest-path fuzz/Cargo.toml --bins --locked` builds every target; `cargo fuzz run` builds only
 the target it is asked for. A crash input becomes a unit test in the crate that owns the parser.
 
 This crate is outside the workspace and has a `Cargo.lock` of its own, made from the shipped one so tokio,
@@ -35,7 +32,7 @@ The shard store's formats: `needle` decodes both needle headers (block pieces an
 block table; `shard_rpc` the framed shard RPC bodies between servers, receipts, and the mapping of a
 chunk range to its data shards.
 
-AzDrive's client-side compression (azul's `examples/azlin-compress` and `examples/azlin-preflate`, by path from the azul checkout next to this one):
+AzDrive's client-side compression (azul's `libs/compress` and `libs/preflate`, by path from the azul checkout next to this one):
 
 | target | what |
 |---|---|

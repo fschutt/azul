@@ -39,7 +39,7 @@ set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ISO="$(cd "$HERE/../.." && pwd)"
-AZUL_SC="${AZUL_SC:-$ISO/../../azul/scripts/supply-chain}"
+AZUL_SC="${AZUL_SC:-$ISO/../scripts/supply-chain}"
 cd "$ISO"
 
 KEEP=0 COOLDOWN=0 UPDATE=0
@@ -55,13 +55,7 @@ done
 
 if [ ! -d "$AZUL_SC" ]; then
   cat >&2 <<EOF
-error: the gate scripts are not at $AZUL_SC
-
-They live in the azul checkout beside this one (the same sibling path iso already uses for the
-contract crate). Either clone azul next to azul-apps, or point AZUL_SC at its
-scripts/supply-chain directory:
-
-    AZUL_SC=/path/to/azul/scripts/supply-chain iso/scripts/supply-chain/run_all.sh
+error: the gate scripts are not at $AZUL_SC (azul's scripts/supply-chain)
 EOF
   exit 2
 fi
@@ -105,11 +99,10 @@ python3 "$AZUL_SC/lockfile_guard.py" --lock "$ISO/Cargo.lock" --vendor "$VENDOR"
   --check vendor --check yanked --check cksum \
   --json "$REPORTS/lockfile.json" || rc=1
 
-step "1b   The root lock's copy of azctl's tree is iso's (the AzCtl GUI links azctl by path)"
-# The apps workspace's Cargo.lock (the repository root's) holds azctl's tree again; every gate
-# here judges iso/Cargo.lock, so they cover that copy only while each crate in it is the exact
-# version iso's lock has.
-python3 "$HERE/root_lock_matches.py" "$ISO/../Cargo.lock" "$ISO/Cargo.lock" || rc=1
+step "1b   AzCtl's lock holds azctl's tree as iso's does (it links azctl by path)"
+# apps/azctl/Cargo.lock holds azctl's tree again; every gate here judges iso/Cargo.lock, so they cover that copy
+# only while each crate in it is the exact version iso's lock has.
+python3 "$HERE/root_lock_matches.py" "$ISO/../apps/azctl/Cargo.lock" "$ISO/Cargo.lock" || rc=1
 
 step "2/6  Environment access from build-time code"
 # --workflows: this repository's workflow files hold the secret names that must never be read by

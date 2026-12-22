@@ -624,9 +624,10 @@ fn s9a_the_decoder_refuses_what_is_not_canonical() {
         Err(CanonError::BadValue("AnchorSet"))
     );
     // a blob above its bound, and a count above the bytes that are left
+    let over = azlin_regbase::SEALED_BLOB_MAX.get() as usize + 1;
     let mut w = Writer::new();
-    w.count(513);
-    w.raw(&[0; 513]);
+    w.count(over);
+    w.raw(&vec![0; over]);
     assert!(from_slice::<SealedBlob>(&w.into_bytes()).is_err());
     let mut w = Writer::new();
     w.count(u32::MAX as usize);

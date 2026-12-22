@@ -105,7 +105,7 @@ the lossy case.
 
 ## 3. Integrating AzDrive: the `azcloud-api` crate
 
-The integration code lives next to the GUI, in `azul/examples/azcloud-api/` (with `azcloud-kit`; not in this
+The integration code lives next to the GUI, in `azul/apps/drive-cli/` (with `azcloud-kit`; not in this
 repo), so AzDrive, AzMeet and a CLI share one crate; it exists there, with the `azcloud` CLI
 (`src/bin/azcloud.rs`), and its state is tracked in the azul repo. The plan it was built from: It links `azlin-client` (path or git dependency on
 `fschutt/azul-apps`, `iso/crates/azlin-client`, features `iroh`) and adds what a GUI needs on top:
@@ -116,7 +116,7 @@ repo), so AzDrive, AzMeet and a CLI share one crate; it exists there, with the `
 | `Drive` | one `Bucket` with **transport preference**: try iroh to the first ready node (its `sign_pubkey` is the iroh id; `iroh_addrs` from the refresh when the token server passes them through, else discovery), fall back to HTTPS on connect error or timeout; remember the choice per session; re-try iroh every few minutes | `Transport::Iroh` / `Transport::http()`, `Bucket::send` failover; the preference loop is new |
 | `Sync` | the §13 sync: metadata repo CAS (`put_if`), content-addressed blobs (BLAKE3 key = hash), parallel multipart/ranges, a local index; conflict = CAS loss → re-read, merge, retry | `put_if`, `put`, `get_parallel`; the index and merge are new |
 | `Share` | public links (`presign_get`, the token server's link routes), lockdown and restore (two POSTs with the drive token) | `S3Client::presign_get`; the routes exist on the token server |
-| `azcloud` CLI (`examples/azcloud-api/src/bin/azcloud.rs`) | `azcloud signup`, `azcloud up <file>`, `azcloud down <key> <file>`, `azcloud ls`, `azcloud sync <dir>`, `azcloud transport` (shows iroh or https and why) | new; it is the e2e test when run against `azctl dev up --processes` (or `--vms`) with `AZLIN_TOKEN_URL` |
+| `azcloud` CLI (`apps/drive-cli/src`) | `azcloud signup`, `azcloud up <file>`, `azcloud down <key> <file>`, `azcloud ls`, `azcloud sync <dir>`, `azcloud transport` (shows iroh or https and why) | new; it is the e2e test when run against `azctl dev up --processes` (or `--vms`) with `AZLIN_TOKEN_URL` |
 
 The e2e test for the crate is the CLI itself, scripted: signup, upload a 1 MiB and a 50 MiB file, download
 both and compare hashes, `sync` a directory twice (second run uploads nothing), kill one node

@@ -16,7 +16,7 @@ serde_json = "1"
 azlin-proto = { path = "../crates/azlin-proto" }
 # the token server's router and the payment providers' webhook parsers
 azlin-token = { path = "../crates/azlin-token" }
-azlin-contract = { path = "../../../azul/examples/azlin-contract" }
+azlin-contract = { path = "../../libs/contract" }
 # the S3 front (s3_config, the stub store) and the store's pure parts
 azinit = { path = "../crates/azinit", features = ["fuzzing"] }
 # s3s and tokio: a compatible range only. azinit, which this crate depends on by path, takes both from the
@@ -27,8 +27,8 @@ http = "1.3"
 tokio = { version = "1", features = ["rt"] }
 # AzDrive's client-side compression: the container, the segments, the transforms (Lepton and
 # deflate reconstruction), and the vendored preflate on its own
-azlin-compress = { path = "../../../azul/examples/azlin-compress" }
-azlin-preflate = { path = "../../../azul/examples/azlin-preflate" }
+azlin-compress = { path = "../../libs/compress" }
+azlin-preflate = { path = "../../libs/preflate" }
 # real deflate streams and PNG chunk CRCs for the compression targets' inputs
 flate2 = "1"
 crc32fast = "1"

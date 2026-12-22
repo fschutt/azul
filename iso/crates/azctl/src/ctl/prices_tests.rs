@@ -231,42 +231,6 @@ fn a_change_that_costs_customers_more_needs_its_notice() {
     );
 }
 
-#[test]
-fn the_report_is_the_pricing_explorer_with_our_table_ladders_and_running_costs() {
-    let competitors = ladder::seed_competitors();
-    let drafts = vec![("decided".to_string(), decided(0, 0))];
-    let active = decided(1, T0);
-    let model = azlin_tax::costmodel::Model::default();
-    let html = explorer_html(&competitors, &drafts, Some(&active), &model).expect("the page");
-    assert!(html.starts_with("<!doctype html>") || html.starts_with("<!DOCTYPE html>"));
-    assert!(!html.contains("<script src"), "no external script");
-    let open = r#"<script id="data" type="application/json">"#;
-    let start = html.find(open).expect("the data block") + open.len();
-    let len = html[start..].find("</script>").expect("its end");
-    let data: serde_json::Value = serde_json::from_str(&html[start..start + len]).expect("JSON");
-    for provider in competitors.providers() {
-        assert!(
-            data["providers"]
-                .as_array()
-                .is_some_and(|a| a.contains(&serde_json::json!(provider))),
-            "{provider}"
-        );
-    }
-    assert_eq!(
-        data["competitors"].as_array().map(Vec::len),
-        Some(competitors.plans.len())
-    );
-    assert!(data["ladders"]["decided"].is_array(), "the drafts");
-    assert!(data["ladders"]["active"].is_array(), "the active ladder");
-    let per_server: i64 = model.per_server.iter().map(|i| i.cents).sum();
-    assert_eq!(
-        data["assumptions"]["rent_monthly"],
-        serde_json::json!(per_server as f64 / 100.0),
-        "the cost model's server rent"
-    );
-    assert!(data["mix"].is_array(), "the page's own assumptions stay");
-}
-
 // ---- the prices in other currencies, frozen when a version is signed ----
 
 use azul_pay_methods::currency::{CurrencyConverter, ECB_DATE};

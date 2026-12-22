@@ -50,7 +50,7 @@ Commands:
   selftest     A test object end to end: put, head, get and blake3, list, delete, gone; every step timed
   reports      Content reports (DSA): list the open ones, decide one
   payments     Chargebacks, SEPA returns and refunds (§18.10): accept a loss, stop a mandate; never a drive
-  prices       Price ladders: the active one and every signed version, drafts, the plan, apply (signed with the operator's key, for new customers), a change for existing customers with its notice, the competitor table, the ladder function, the pricing explorer
+  prices       Price ladders: the active one and every signed version, drafts, the plan, apply (signed with the operator's key, for new customers), a change for existing customers with its notice, the competitor table, the ladder function
   drives       Abuse (CONTRACT ban v1): ban a drive with a grace period, lift a ban, delete the objects behind a reported share link
   archive      The cold archive of drives locked unpaid past their read-only time: the review list (every unpaid drive's timeline and the next step), a locked drive's files to an offline disk and back. Nothing here deletes a customer's data
   finance      Azlin's own VAT (iso/docs/PRICES.md): revenue, the UStVA, the OSS return, the DATEV export, the evidence, the rates, the deadlines, the costs, a projection
@@ -1485,7 +1485,7 @@ Starts AzDrive of the azul checkout on the local environment (with its own data 
 azctl dev open-azdrive [OPTIONS]
 
 Options:
-      --azul <AZUL>  The azul checkout (else $AZUL_DIR, else ../azul next to this repository)
+      --azul <AZUL>  The azul checkout (else $AZUL_DIR, else the one this azctl belongs to)
       --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
       --dry-run      
       --yes          Answer yes to confirmations (scripted tests against a test account only)
@@ -1662,7 +1662,7 @@ The azul apps' own end-to-end suites (token, azcloud, azmail) against the runnin
 azctl test gui [OPTIONS]
 
 Options:
-      --azul <AZUL>  The azul checkout (else $AZUL_DIR, else ../azul next to this repository)
+      --azul <AZUL>  The azul checkout (else $AZUL_DIR, else the one this azctl belongs to)
       --env <ENV>    Environment: trial | live (dev commands use their own `dev` environment)
       --only <ONLY>  Only these suites (token, azcloud, azmail)
       --yes          Answer yes to confirmations (scripted tests against a test account only)
@@ -3588,7 +3588,7 @@ Options:
 
 ### `azctl prices`
 
-Price ladders: the active one and every signed version, drafts, the plan, apply (signed with the operator's key, for new customers), a change for existing customers with its notice, the competitor table, the ladder function, the pricing explorer
+Price ladders: the active one and every signed version, drafts, the plan, apply (signed with the operator's key, for new customers), a change for existing customers with its notice, the competitor table, the ladder function
 
 ```
 azctl prices [OPTIONS] <COMMAND>
@@ -3621,8 +3621,6 @@ Options:
   --effective D [--announce D] [--tiers ..] [--note ..]`, `prices draft seed|compute|set|delete`,
   `prices competitors seed|apply --file F`: actions (`--dry-run` plans, `--yes` runs; signing asks
   for the operator's key from the keychain, `azctl map key init` makes it).
-- `prices report [--out FILE] [--params FILE] [--offline]`: the pricing explorer
-  (`planning/research/pricing-explorer.html`) with this environment's data.
 
 #### `azctl prices show`
 
@@ -3948,23 +3946,6 @@ Options:
       --yes          Answer yes to confirmations (scripted tests against a test account only)
       --json         One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
   -h, --help         Print help
-```
-
-#### `azctl prices report`
-
-Write the pricing explorer (one HTML page, no network) with this environment's competitor table, ladders and running costs
-
-```
-azctl prices report [OPTIONS]
-
-Options:
-      --env <ENV>        Environment: trial | live (dev commands use their own `dev` environment)
-      --out <OUT>        
-      --params <PARAMS>  
-      --yes              Answer yes to confirmations (scripted tests against a test account only)
-      --json             One JSON document on stdout instead of text (iso/docs/AZCTL-JSON.md); never asks, a question is an error unless --yes answers it
-      --offline          Without the database: the seed table and the seed drafts
-  -h, --help             Print help
 ```
 
 ### `azctl drives`

@@ -1,14 +1,8 @@
-# Every tool the CI installs, once (REVIEW28 T2-14, X-AR4-33; ARCH28 RF32). The workflows carry the
-# versions too - a `cargo install` line, a `toolchain:` input, a download with its SHA-256 - and
-# scripts/workflow_lint.py (WL6) compares every one of them with this file, so a version cannot
-# change in one place only, and a tool nobody listed here cannot be installed.
-#
-# Changing a pin: edit this file AND the workflow lines, run `python3 scripts/workflow_lint.py`
-# (`AZ_REQUIRE=1`), read the diff. A download's SHA-256 is of the file as the vendor publishes it:
-# compare it with the vendor's own sums before you write it down.
+# The tools the checks of iso/ use, each at one version. A download's SHA-256 is of the file as the vendor
+# publishes it: compare it with the vendor's own sums before you write it down.
 
 [rust]
-# = iso/rust-toolchain.toml's channel (the lint checks that too)
+# = iso/rust-toolchain.toml's channel
 toolchain = "1.100.1"
 # cargo-fuzz needs a nightly; a dated one, so a night's result says which compiler it was.
 nightly = "nightly-2026-10-28"

@@ -119,7 +119,7 @@ fn s9b_26_grant_facts_map_onto_credential_claims() {
 #[test]
 fn s9b_26_golden_fixture_when_s5_lands() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../../azul/examples/azlin-contract/fixtures/credential_v2.valid.cbor");
+        .join("../../../libs/contract/fixtures/credential_v2.valid.cbor");
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == ErrorKind::NotFound => {
