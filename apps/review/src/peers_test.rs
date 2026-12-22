@@ -138,6 +138,7 @@ fn two_windows_join_and_the_one_goes_where_the_other_shows() {
 
 #[test]
 fn another_folder_is_another_session() {
+    let _words = crate::l10n::in_english();
     let mut two = Two::new();
     two.join(Answer::Person);
     assert!(!two.anna.is_stale(1) && two.anna.is_stale(2));
@@ -148,6 +149,7 @@ fn another_folder_is_another_session() {
 
 #[test]
 fn a_name_is_the_users_or_the_systems() {
+    let _words = crate::l10n::in_english();
     let mut g = window("Anna's Mac");
     assert_eq!(g.name(), "Anna's Mac");
     assert!(g.set_name(" Desk\n "));
