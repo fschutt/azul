@@ -3,9 +3,9 @@
 //! Such a person gets no kept answer ([`super`]): each question of a page goes to the database, one after the other, and with a way of 200 ms a page of
 //! the admin area takes ten seconds. So the proxy remembers which questions a page asked, and when the same person opens it again, it asks all of them
 //! at once as soon as the app is at its database ([`crate::relay::everybody`]). An answer is given to that one request, once, and soon after it was
-//! asked: it is what the database would have said to the request itself, and who asks a second time to see a change asks the database. What the request
-//! writes takes the answers of those tables away, for itself too. They are asked again after the write where a server gives every connection what
-//! another one has written ([`Visit::wrote`]).
+//! asked: it is what the database would have said to the request itself. A question that the page asks twice is asked twice, the second time after the
+//! first answer was given, so a page that waits for a change sees it. What the request writes takes the answers of those tables away, for itself too.
+//! They are asked again after the write where a server gives every connection what another one has written ([`Visit::wrote`]).
 //!
 //! The list of questions holds personal values. It is in memory alone, for a person and a page, with a cap of size and age, and no log names a text.
 //! Only what [`super::judge`] calls a plain read is on it, and never a statement whose rows are counted for the next one.
