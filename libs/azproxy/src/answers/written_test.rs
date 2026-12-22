@@ -22,9 +22,9 @@ fn a_write_makes_what_was_asked_before_it_old_and_nothing_else() {
 fn a_commit_shows_the_writes_of_the_last_minutes() {
     let written = Written::default();
     written.write(["posts"].into_iter(), 1_000);
-    written.write(["terms"].into_iter(), 200_000);
+    written.write(["terms"].into_iter(), 700_000);
     let asked = written.now();
-    assert_eq!(written.commits(210_000), names(&["terms"]));
+    assert_eq!(written.commits(710_000), names(&["terms"]));
     assert!(written.last(&names(&["terms"])) > asked && written.last(&names(&["posts"])) < asked);
 }
 

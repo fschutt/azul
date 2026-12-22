@@ -39,6 +39,9 @@ fn an_answer_is_good_until_one_of_its_tables_is_written() {
     assert!(answers.get(&key("a")).is_some());
     answers.ran("UPDATE posts SET a = 1");
     assert_eq!(answers.get(&key("a")), None);
+    keep(&answers, "a", 10, 1);
+    answers.ran("SET autocommit = 1");
+    assert_eq!(answers.get(&key("a")), None, "what a transaction wrote is seen from now on");
     // One that was asked before the write came is no answer from after it.
     let tick = answers.written.now();
     answers.ran("UPDATE posts SET a = 2");

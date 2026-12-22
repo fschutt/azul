@@ -40,7 +40,7 @@ use super::{
     mysql::{lenenc, native_scramble, read_nul_text, Dialer, Login, MySqlConn, SERVER_MORE_RESULTS_EXISTS},
 };
 use crate::{
-    answers::Answers,
+    answers::{ends_silently, Answers},
     sqlgate::{allowlist::Kind, tokens::Token},
 };
 
@@ -918,7 +918,7 @@ pub(super) fn commands(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&
             out.flush()?;
             continue;
         }
-        let writes = matches!(command, COM_QUERY | COM_STMT_PREPARE).then(|| String::from_utf8_lossy(&message[1..message.len().min(4096)]).into_owned()).filter(|text| Kind::guess(text) == Kind::Write);
+        let writes = matches!(command, COM_QUERY | COM_STMT_PREPARE).then(|| String::from_utf8_lossy(&message[1..message.len().min(4096)]).into_owned()).filter(|text| Kind::guess(text) == Kind::Write || ends_silently(text));
         match (command, &writes) {
             (COM_STMT_PREPARE, Some(text)) if prepared.len() < MAX_PREPARED_WRITES => prepared.push(text.clone()),
             // More than anybody prepares: an empty text names no table, and every answer goes.

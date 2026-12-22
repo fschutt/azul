@@ -166,8 +166,8 @@ impl Keeper {
                             if let Some(target) = target.as_ref().filter(|_| visitors && answer.is_ok()) {
                                 *found.against.lock().unwrap_or_else(PoisonError::into_inner) = target.against_visitors();
                             }
-                            // Every server asks for itself: this is about the way from here.
-                            if let Some(answers) = relay.answers() {
+                            // Only for a database that the app itself uses. Every server asks for itself: this is about the way from here.
+                            if let Some(answers) = relay.answers().filter(|_| target.is_some()) {
                                 answers.set_down(answer.is_err());
                             }
                             *found.health.lock().unwrap_or_else(PoisonError::into_inner) = Some(answer);

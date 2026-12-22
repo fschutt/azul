@@ -14,7 +14,7 @@ use std::{
 };
 
 /// The longest time between a write in a transaction and its `COMMIT` that is thought of.
-const TRANSACTION_MS: u64 = 120_000;
+const TRANSACTION_MS: u64 = 600_000;
 /// The most tables that have a note of their own. A site that has more (or a text that makes names up) writes all of them at once.
 const MOST_TABLES: usize = 20_000;
 

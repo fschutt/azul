@@ -144,8 +144,8 @@ impl Line {
 enum Before {
     /// It was asked of the database, or there was none.
     There,
-    /// It was given, with this count.
-    Given(Option<Arc<[u8]>>),
+    /// It was given and never went to the database: its count, when that is kept too, and its text.
+    Given(Option<Arc<[u8]>>, String),
     /// It was asked and is kept with its count.
     Counts(Box<Waiting>),
 }
@@ -213,10 +213,10 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                 let is_set = matches!(does, Does::Sets) && answers.knows_set(&key) && sets.len() < MOST_SETS;
                 let said = match (&does, &before) {
                     (Does::Reads { .. }, _) => answers.get_any(&key),
-                    (Does::FoundRows, Before::Given(Some(count))) => Some(Said { rows: Arc::clone(count), count: None }),
+                    (Does::FoundRows, Before::Given(Some(count), _)) => Some(Said { rows: Arc::clone(count), count: None }),
                     _ => None,
                 };
-                before = Before::Given(said.as_ref().and_then(|said| said.count.clone()));
+                before = Before::Given(said.as_ref().and_then(|said| said.count.clone()), String::new());
                 if is_set {
                     sets.push(text);
                     say(out, &ok_packet())?;
@@ -245,20 +245,18 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
                     count_it();
                     out.write_all(&said.rows)?;
                     out.flush()?;
-                    before = Before::Given(said.count);
+                    before = Before::Given(said.count, text);
                     continue;
                 }
             }
             Does::FoundRows => match &before {
-                Before::Given(Some(count)) => {
+                Before::Given(Some(count), _) => {
                     count_it();
                     out.write_all(count)?;
                     out.flush()?;
                     continue;
                 }
-                // The statement that it counts never went to the database.
-                Before::Given(None) => break (last, message),
-                Before::There | Before::Counts(_) => {}
+                Before::Given(None, _) | Before::There | Before::Counts(_) => {}
             },
             Does::Sets | Does::Passes => {}
         }
@@ -282,6 +280,14 @@ pub(super) fn serve(input: &mut BufReader<&UnixStream>, out: &mut BufWriter<&Uni
             shared.refused.fetch_add(1, Relaxed);
             say(out, &error_packet(1142, "42000", &format!("{what} is not run for an app of this site")))?;
             continue;
+        }
+        // The database counts the rows of the last statement that it saw: the one before has to be asked there too.
+        if let (Does::FoundRows, Before::Given(None, counted)) = (&does, &before) {
+            match line.ask(target, counted, &mut io::sink(), &mut |conn| target.wait_for(conn, input)) {
+                Ok(_) => {}
+                Err(Passed::Nothing(why)) => return fail(out, Some(why)),
+                Err(Passed::Cut) => return fail(out, None),
+            }
         }
         let writes = matches!(does, Does::Passes) && Kind::guess(&text) == Kind::Write;
         if writes {

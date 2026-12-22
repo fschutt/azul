@@ -81,6 +81,14 @@ fn a_page_is_made_without_a_question_once_all_of_it_was_asked_twice() {
     assert_eq!(bed.page(EVERYBODY), first);
     assert_eq!(bed.asked(), Vec::<String>::new());
     assert_eq!(bed.answers.counts().given, 3);
+    // The count of a statement that nobody said was to be counted: it is asked again behind it.
+    let mut app = bed.app(EVERYBODY);
+    for (text, count) in [("SET NAMES utf8mb4", 1), ("SET SESSION sql_mode='NO_ZERO_DATE'", 1), (OPTIONS, 5)] {
+        app.query(text, count);
+    }
+    app.query(COUNT, 5);
+    let texts: Vec<String> = bed.asked().iter().filter_map(|line| line.split_once(":03 ").map(|(_, text)| text.to_string())).filter(|text| text.starts_with("SELECT")).collect();
+    assert_eq!(texts, [OPTIONS, COUNT]);
 }
 
 #[test]

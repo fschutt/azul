@@ -175,6 +175,13 @@ pub struct Answers {
     started: Instant,
 }
 
+/// Whether the statement ends a transaction by the switch that makes each statement one of its own.
+#[must_use]
+pub fn ends_silently(sql: &str) -> bool {
+    let start: String = sql.trim_start().chars().take(200).collect::<String>().to_ascii_uppercase();
+    start.starts_with("SET") && start.contains("AUTOCOMMIT")
+}
+
 /// The bytes of memory that the server has; 1 GB where it does not say.
 #[must_use]
 pub fn server_memory() -> u64 {
@@ -354,11 +361,12 @@ impl Answers {
                     self.look.store(true, Ordering::SeqCst);
                 }
             }
-            Effect::Commits => {
+            // `SET autocommit = 1` ends a transaction as `COMMIT` does.
+            effect if effect == Effect::Commits || (effect == Effect::Nothing && ends_silently(sql)) => {
                 let names = self.written.commits(self.ms());
                 self.note_untold(Some(&names.iter().map(|name| name.to_string()).collect::<Vec<_>>()));
             }
-            Effect::Reads(_) | Effect::Nothing => {}
+            _ => {}
         }
     }
 
