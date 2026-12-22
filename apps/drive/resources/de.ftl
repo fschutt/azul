@@ -1801,6 +1801,36 @@ azdrive-receipts-row = { $date }: { $drive }, { $tier }, { $months ->
        *[other] { $months } Monate
     } { $amount }
 azdrive-receipts-save = Als PDF speichern
+azdrive-withdraw-title = Vertrag widerrufen
+azdrive-withdraw-looking = Bestellungen werden gesucht…
+azdrive-withdraw-none = Keine Bestellung dieses Laufwerks kann noch widerrufen werden. Ein Monatsplan lässt sich kündigen.
+azdrive-withdraw-contract = Vertrag
+azdrive-withdraw-contract-says = Azlin Storage { $tier }, { $months ->
+        [one] 1 Monat
+       *[other] { $months } Monate
+    } ({ $order })
+azdrive-withdraw-ordered = Bestellt
+azdrive-withdraw-until = Widerruf bis
+azdrive-withdraw-refund = Erstattung
+azdrive-withdraw-refund-by = Erstattung bis
+azdrive-withdraw-name = Name
+azdrive-withdraw-name-missing = Der Name fehlt
+azdrive-withdraw-drive-says = Nach der bezahlten Zeit wird das Laufwerk schreibgeschützt und später gesperrt. Die Dateien bleiben erhalten.
+azdrive-withdraw-choose = Widerrufen
+azdrive-withdraw-show = Anzeigen
+azdrive-withdraw-confirm = Widerruf bestätigen
+azdrive-withdraw-close = Schließen
+azdrive-withdraw-done-title = Widerruf eingegangen
+azdrive-withdraw-declaration = Hiermit widerrufe ich den Vertrag.
+azdrive-withdraw-received = Eingegangen
+azdrive-withdraw-received-at = { $day }, { $time }
+azdrive-withdraw-mail = Per E-Mail senden
+azdrive-withdraw-no-mail = Es öffnete sich kein E-Mail-Programm. Speichern Sie die PDF-Datei.
+azdrive-withdraw-file = Azlin Widerruf
+azdrive-withdraw-over = Die Widerrufsfrist ist abgelaufen. Ein Monatsplan lässt sich kündigen.
+azdrive-withdraw-failed = Der Widerruf wurde nicht gesendet: { $why }
+azdrive-receipt-withdraw = Widerruf ohne die App
+azdrive-receipt-withdraw-says = pay.azlin.io/withdraw, Code { $code }
 azdrive-receipt-title = Zahlungsbeleg
 azdrive-receipt-subtitle = Azlin Storage
 azdrive-receipt-note = Diese Seite nennt, was der Token-Server für diese Zahlung gebucht hat. Das ist keine Steuerberatung.
@@ -1809,8 +1839,6 @@ azdrive-receipt-checkout = Bestellung
 azdrive-receipt-drive = Laufwerk
 azdrive-receipt-tier = Speicher
 azdrive-receipt-months = Bezahlte Monate
-azdrive-receipt-withdraw = Widerruf ohne die App
-azdrive-receipt-withdraw-says = pay.azlin.io/withdraw, Code { $code }
 azdrive-receipt-date = Datum
 azdrive-receipt-service = Leistung
 azdrive-receipt-amount = Bezahlter Betrag
@@ -2844,3 +2872,25 @@ azdrive-page-warnings-more = { $count ->
        *[other] Dazu kommen { $count } weitere Hinweise. Verpacken Sie den Ordner mit azproxy package, um alle zu lesen.
     }
 azdrive-page-builds-not-kept = Der Build steht nicht in der Liste der Builds von { $host } ({ $why }): azproxy deploy kann ihn nicht mit seiner Nummer nennen.
+
+# Laufwerk hinzufügen > Speicheranbieter
+azdrive-operators-title = Speicheranbieter
+azdrive-operators-built-in = Eingebaut
+azdrive-operators-test-name = TEST { $name }
+azdrive-operators-no-card = Die Karte fehlt. Fügen Sie sie erneut hinzu.
+azdrive-operators-link = Link des Anbieters
+azdrive-operators-look = Nachsehen
+azdrive-operators-file = Karte öffnen
+azdrive-operators-use-test = Testcluster verwenden
+azdrive-operators-add = Anbieter hinzufügen
+azdrive-operators-remove = Entfernen
+azdrive-operators-remove-name = { $name } entfernen
+azdrive-operators-ask-new = Hat Ihnen der Anbieter diesen Fingerabdruck genannt?
+azdrive-operators-ask-newer = Das ist eine neuere Karte. Stimmt die Adresse?
+azdrive-operators-have = Diese Karte haben Sie schon.
+azdrive-operators-ask-remove = { $name } entfernen?
+azdrive-operators-ask-remove-drives = { $name } entfernen? Diese Laufwerke stehen still, bis Sie die Karte erneut hinzufügen: { $drives }
+azdrive-operators-no-link = Ein Link beginnt mit { $start }
+azdrive-operators-not-added = Dieses Laufwerk gehört zu einem Speicheranbieter, den dieser Computer nicht kennt ({ $fingerprint }). Fügen Sie seine Karte hinzu.
+azdrive-operators-card-missing = Die Karte von { $name } ({ $fingerprint }) fehlt oder wurde verändert. Fügen Sie sie erneut hinzu.
+azdrive-operators-failed = Das hat nicht geklappt: { $why }

@@ -1803,6 +1803,36 @@ azdrive-receipts-row = { $date }: { $drive }, { $tier }, { $months ->
        *[other] { $months } months
     } { $amount }
 azdrive-receipts-save = Save as PDF
+azdrive-withdraw-title = Withdraw from contract
+azdrive-withdraw-looking = Looking for orders…
+azdrive-withdraw-none = No order of this drive can be withdrawn from any more. A monthly plan can be canceled.
+azdrive-withdraw-contract = Contract
+azdrive-withdraw-contract-says = Azlin Storage { $tier }, { $months ->
+        [one] 1 month
+       *[other] { $months } months
+    } ({ $order })
+azdrive-withdraw-ordered = Ordered
+azdrive-withdraw-until = Withdraw until
+azdrive-withdraw-refund = Refund
+azdrive-withdraw-refund-by = Refund by
+azdrive-withdraw-name = Name
+azdrive-withdraw-name-missing = The name is missing
+azdrive-withdraw-drive-says = When the paid time is over, the drive becomes read-only and is locked later. The files are kept.
+azdrive-withdraw-choose = Withdraw
+azdrive-withdraw-show = Show
+azdrive-withdraw-confirm = Confirm withdrawal
+azdrive-withdraw-close = Close
+azdrive-withdraw-done-title = Withdrawal received
+azdrive-withdraw-declaration = I hereby withdraw from the contract.
+azdrive-withdraw-received = Received
+azdrive-withdraw-received-at = { $day }, { $time }
+azdrive-withdraw-mail = Send by mail
+azdrive-withdraw-no-mail = No mail program opened. Save the PDF.
+azdrive-withdraw-file = Azlin withdrawal
+azdrive-withdraw-over = The time to withdraw is over. A monthly plan can be canceled.
+azdrive-withdraw-failed = The withdrawal was not sent: { $why }
+azdrive-receipt-withdraw = Withdraw without the app
+azdrive-receipt-withdraw-says = pay.azlin.io/withdraw, code { $code }
 azdrive-receipt-title = Payment receipt
 azdrive-receipt-subtitle = Azlin Storage
 azdrive-receipt-note = This page lists what the token server booked for this payment. It gives no tax advice.
@@ -1811,8 +1841,6 @@ azdrive-receipt-checkout = Order
 azdrive-receipt-drive = Drive
 azdrive-receipt-tier = Storage
 azdrive-receipt-months = Months paid
-azdrive-receipt-withdraw = Withdraw without the app
-azdrive-receipt-withdraw-says = pay.azlin.io/withdraw, code { $code }
 azdrive-receipt-date = Date
 azdrive-receipt-service = Service
 azdrive-receipt-amount = Amount paid
@@ -2846,3 +2874,25 @@ azdrive-page-warnings-more = { $count ->
        *[other] And { $count } more notes. Package the folder with azproxy package to read them all.
     }
 azdrive-page-builds-not-kept = The build is not in the list of builds of { $host } ({ $why }): azproxy deploy cannot name it by its number.
+
+# Add drive > Storage operators
+azdrive-operators-title = Storage operators
+azdrive-operators-built-in = Built in
+azdrive-operators-test-name = TEST { $name }
+azdrive-operators-no-card = Its card is missing. Add it again.
+azdrive-operators-link = Link from the operator
+azdrive-operators-look = Look up
+azdrive-operators-file = Open a card
+azdrive-operators-use-test = Use the test cluster
+azdrive-operators-add = Add operator
+azdrive-operators-remove = Remove
+azdrive-operators-remove-name = Remove { $name }
+azdrive-operators-ask-new = Is this the fingerprint the operator told you?
+azdrive-operators-ask-newer = This is a newer card. Is the address right?
+azdrive-operators-have = You have this card.
+azdrive-operators-ask-remove = Remove { $name }?
+azdrive-operators-ask-remove-drives = Remove { $name }? These drives stop until its card is added again: { $drives }
+azdrive-operators-no-link = A link starts with { $start }
+azdrive-operators-not-added = This drive is from a storage operator that is not on this computer ({ $fingerprint }). Add its card.
+azdrive-operators-card-missing = The card of { $name } ({ $fingerprint }) is missing or was changed. Add it again.
+azdrive-operators-failed = That did not work: { $why }
