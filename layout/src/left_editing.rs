@@ -16,17 +16,20 @@
 use alloc::{string::String, vec::Vec};
 
 use azul_core::{
-    dom::{DomId, DomNodeId, NodeId},
-    events::{EventFilter, FocusEventFilter},
+    dom::{DomId, DomNodeId, NodeData, NodeId},
+    events::{
+        EventFilter, EventType, FocusEventFilter, PreCallbackFilterResult, SelectionDirection, SelectionMode,
+        SyntheticEvent, SystemChange,
+    },
     selection::{CursorAffinity, DocumentPosition, DocumentSelectionSpan, SelectionRange, TextBlock, TextCursor},
-    styled_dom::NodeHierarchyItemId,
+    styled_dom::{NodeHierarchyItemId, StyledDom},
 };
 
 use azul_css::AzString;
 
 use crate::{
     block_content::{BlockContent, FlatByte},
-    managers::NodeIdMap,
+    managers::{hover::seat_of_event, NodeIdMap},
     text_block::EditHost,
     window::LayoutWindow,
 };
@@ -116,6 +119,45 @@ impl LayoutWindow {
         })
     }
 
+    /// Backspace at the start of a line and Delete at its end take no letter: they join two lines, take an item
+    /// out of its list, make a paragraph of a heading. The window takes both keys for itself before any
+    /// callback runs; there they are given back, to the editor and to the default action, which heard of
+    /// neither.
+    pub fn give_back_the_keys_at_the_edge_of_a_line(
+        &self,
+        filtered: &mut PreCallbackFilterResult,
+        events: &[SyntheticEvent],
+    ) {
+        let PreCallbackFilterResult { system_changes, user_events } = filtered;
+        system_changes.retain(|change| {
+            let SystemChange::ApplySelectionOp { target, op, seat_id } = change else {
+                return true;
+            };
+            // The first keyboard's one caret: with several every one takes its letter, and what an editor does
+            // with these keys it does at the first keyboard's caret.
+            let is_one = *seat_id == azul_core::window::PRIMARY_POINTER_SEAT
+                && self.text_edit_manager.multi_cursor.as_ref().is_some_and(|mc| mc.local_len() == 1);
+            let is_in_blocks =
+                || is_one && self.find_contenteditable_host(*target).is_some_and(|host| self.is_host_of_blocks(host));
+            if !matches!(op.mode, SelectionMode::Delete) || !is_in_blocks() {
+                return true;
+            }
+            let is_at_the_edge = self.build_editing_query_state_for_seat(*seat_id, Some(*target)).is_some_and(|caret| {
+                match op.direction {
+                    SelectionDirection::Backward => caret.cursor_at_block_start,
+                    SelectionDirection::Forward => caret.cursor_at_block_end,
+                }
+            });
+            if is_at_the_edge {
+                let pressed = |event: &&SyntheticEvent| {
+                    event.event_type == EventType::KeyDown && seat_of_event(event) == *seat_id
+                };
+                user_events.extend(events.iter().filter(pressed).cloned());
+            }
+            !is_at_the_edge
+        });
+    }
+
     /// The text of the host of blocks `node` is in, as one number; `None` in a plain field and outside of
     /// every host.
     fn reading_of_the_host_of_blocks(&self, node: DomNodeId) -> Option<u64> {
@@ -167,7 +209,8 @@ impl LayoutWindow {
         let Some(caret) = self.document_caret().filter(|_| is_in_blocks) else {
             return false;
         };
-        if self.document_selection_spans().is_empty() {
+        let carets = self.text_edit_manager.multi_cursor.as_ref().map_or(0, |mc| mc.local_len());
+        if carets < 2 && self.document_selection_spans().is_empty() {
             return true;
         }
         // Of a selection over several blocks the end that moved, as an arrow key leaves it.
@@ -264,6 +307,11 @@ impl LayoutWindow {
         self.clipboard_of_ranges(&ranges)
     }
 
+    /// The caret at `byte` of the text of the element `node`; its end when the text is shorter.
+    pub(crate) fn caret_in_element(&self, node: DomNodeId, byte: u32) -> Option<TextCursor> {
+        self.range_in_block(node, byte, byte).map(|(_, range)| range.end)
+    }
+
     /// The text block of the element `node`, and the range from the byte `anchor` of its text to the caret at
     /// `caret`.
     fn range_in_block(&self, node: DomNodeId, anchor: u32, caret: u32) -> Option<(TextBlock, SelectionRange)> {
@@ -296,6 +344,42 @@ impl LayoutWindow {
         // The session stands at the anchor, as a drag leaves it.
         self.open_session(from, at);
         let _ = self.set_cross_block_selection(from, at.start, to, until.end);
+        true
+    }
+
+    /// Puts the caret in front of the first text of the host of blocks `node` is in. `false`, having changed
+    /// nothing, for a field and for a host that is not laid out.
+    pub(crate) fn open_at_the_top(&mut self, node: DomNodeId) -> bool {
+        let first = self
+            .find_contenteditable_host(node)
+            .filter(|host| self.is_host_of_blocks(*host))
+            .and_then(|host| self.text_blocks_within(host.dom_node()).first().copied());
+        let Some((first, caret)) = first.and_then(|first| Some((first, self.block_edge_caret(first, false)?))) else {
+            return false;
+        };
+        let caret = self.caret_past_markers(first, caret);
+        self.open_session(first, SelectionRange { start: caret, end: caret });
+        true
+    }
+
+    /// The editor the focus was in has gone with a rebuild, and `page` has one with the same DOM id: it shows
+    /// another document now. Who wrote in the one before goes on in this one, from its top.
+    pub fn follow_the_editor(&mut self, gone: &NodeData, dom: DomId, page: &StyledDom) -> bool {
+        let id_of = |node: &NodeData| {
+            let ids = node.attributes().as_ref();
+            ids.iter().find_map(|attribute| attribute.as_id().map(String::from))
+        };
+        let Some(id) = id_of(gone).filter(|_| gone.is_contenteditable()) else {
+            return false;
+        };
+        let nodes = page.node_data.as_ref();
+        let Some(next) = nodes.iter().position(|node| node.is_contenteditable() && node.has_id(&id)) else {
+            return false;
+        };
+        self.focus_mounted_autofocus(DomNodeId {
+            dom,
+            node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(next))),
+        });
         true
     }
 

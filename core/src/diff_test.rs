@@ -5431,3 +5431,72 @@ mod audit_diff_first_tests {
         assert!(!changed_nodes_are_adoptable(&arena(&before), &after, &changed, identity));
     }
 }
+
+/// Two fields that stand at the same place in two pages, one after the other: the words typed into the first are
+/// not the second one's (the name of a team stood in the field for the first message).
+#[cfg(test)]
+mod a_field_with_another_name {
+    use super::*;
+    use crate::{
+        dom::{DomId, IdOrClass, NodeData, NodeType},
+        styled_dom::NodeHierarchyItem,
+        task::{Instant, SystemTick},
+    };
+
+    /// `body > div (around) > div (the field) > p > text`, the text as the page builds it.
+    fn page(around: Option<&str>, field: Option<&str>, key: Option<u64>) -> Vec<NodeData> {
+        let named = |name: Option<&str>| match name {
+            Some(name) => NodeData::create_div().with_ids_and_classes(vec![IdOrClass::Id(name.into())].into()),
+            None => NodeData::create_div(),
+        };
+        let mut edited = named(field);
+        edited.set_contenteditable(true);
+        if let Some(key) = key {
+            edited.set_key(key);
+        }
+        vec![
+            NodeData::create_node(NodeType::Body),
+            named(around),
+            edited,
+            NodeData::create_node(NodeType::P),
+            NodeData::create_text_do_not_use_without_block_level_wrapper(""),
+        ]
+    }
+
+    /// How many of the five nodes are the same ones in the next page.
+    fn kept(old: &[NodeData], new: &[NodeData]) -> usize {
+        let chain: Vec<NodeHierarchyItem> = (0..5)
+            .map(|i| NodeHierarchyItem {
+                parent: i,
+                previous_sibling: 0,
+                next_sibling: 0,
+                last_child: if i < 4 { i + 2 } else { 0 },
+            })
+            .collect();
+        let now = Instant::Tick(SystemTick { tick_counter: 0 });
+        let (a, b) = (OrderedMap::default(), OrderedMap::default());
+        reconcile_dom(old, new, &chain, &chain, &a, &b, DomId::ROOT_ID, now, NodeIdentityConfig::default())
+            .node_moves
+            .len()
+    }
+
+    #[test]
+    fn is_another_field() {
+        let (name, message) = (page(None, Some("name"), None), page(None, Some("message"), None));
+        assert_eq!(kept(&name, &message), 2, "what is around it stays, the field and its text do not");
+        assert_eq!(kept(&name, &name), 5);
+        // Named by what is around it.
+        let (dialog, chat) = (page(Some("dialog"), None, None), page(Some("chat"), None, None));
+        assert_eq!(kept(&dialog, &chat), 2);
+        assert_eq!(kept(&dialog, &dialog), 5);
+        // Without a name a field is known by its place, as every node.
+        assert_eq!(kept(&page(None, None, None), &page(None, None, None)), 5);
+    }
+
+    /// A key says more than an id: a page of the editor, whose id names the line it begins with.
+    #[test]
+    fn with_the_same_key_is_the_same_field() {
+        assert_eq!(kept(&page(None, Some("page-1"), Some(7)), &page(None, Some("page-2"), Some(7))), 5);
+        assert_eq!(kept(&page(None, Some("page"), Some(7)), &page(None, Some("page"), Some(8))), 2);
+    }
+}

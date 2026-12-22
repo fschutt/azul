@@ -954,6 +954,43 @@ fn compute_subtree_hashes(node_data: &[NodeData], hierarchy: &[NodeHierarchyItem
     hashes
 }
 
+/// For each node of a text that can be edited, the name of that text: the key of the editable element, else
+/// its id, else the id of the nearest element around it that has one. `None` beside every such text.
+///
+/// Nodes are known by their place, and two fields of two screens often stand at the same one. The words a
+/// person typed belong to the field they were typed in: a field with another name is another field, or the
+/// name typed into a dialog stands in the message field of the page behind it.
+fn names_of_edited_texts(node_data: &[NodeData], hierarchy: &[NodeHierarchyItem]) -> Vec<Option<u64>> {
+    use core::hash::{Hash, Hasher};
+
+    if !node_data.iter().any(NodeData::is_contenteditable) {
+        return vec![None; node_data.len()];
+    }
+    let hash_of = |name: &str| {
+        let mut hasher = crate::hash::DefaultHasher::new();
+        name.hash(&mut hasher);
+        hasher.finish()
+    };
+    let mut names: Vec<Option<u64>> = vec![None; node_data.len()];
+    // The nearest id at or above each node. The arena is in document order: a parent comes before its children.
+    let mut ids: Vec<Option<u64>> = vec![None; node_data.len()];
+    for (idx, node) in node_data.iter().enumerate() {
+        let parent = hierarchy
+            .get(idx)
+            .and_then(NodeHierarchyItem::parent_id)
+            .map(|parent| parent.index())
+            .filter(|parent| *parent < idx);
+        let own_id = node.attributes().as_ref().iter().find_map(AttributeType::as_id).map(hash_of);
+        ids[idx] = own_id.or_else(|| parent.and_then(|parent| ids[parent]));
+        names[idx] = if node.is_contenteditable() {
+            Some(node.get_key().or(ids[idx]).unwrap_or(0))
+        } else {
+            parent.and_then(|parent| names[parent])
+        };
+    }
+    names
+}
+
 /// Diffs two DOM frames and generates lifecycle events (`Mount`, `Unmount`, `Resize`, `Update`).
 ///
 /// Matches nodes in passes from strongest to weakest identity:
@@ -1098,6 +1135,12 @@ pub(crate) fn reconcile_dom_metered(
             }
             out
         };
+    let old_texts = names_of_edited_texts(old_node_data, old_hierarchy);
+    let new_texts = names_of_edited_texts(new_node_data, new_hierarchy);
+    let is_another_text = |old: NodeId, new_idx: usize| match (old_texts[old.index()], new_texts[new_idx]) {
+        (Some(old), Some(new)) => old != new,
+        _ => false,
+    };
     let old_containers = container_identities(old_node_data, old_hierarchy);
     let new_containers = container_identities(new_node_data, new_hierarchy);
     // Duplicate subtrees within a container are deferred to B1 positional matching so
@@ -1138,7 +1181,7 @@ pub(crate) fn reconcile_dom_metered(
             // them) and leave the queue with it: every entry is looked at once.
             while let Some(old_id) = queue.pop_front() {
                 work.subtree += 1;
-                if !old_nodes_consumed[old_id.index()] {
+                if !old_nodes_consumed[old_id.index()] && !is_another_text(old_id, new_idx) {
                     old_nodes_consumed[old_id.index()] = true;
                     matched[new_idx] = Some(old_id);
                     break;
@@ -1207,6 +1250,7 @@ pub(crate) fn reconcile_dom_metered(
             != core::mem::discriminant(new_node.get_node_type())
             || terminal_key_of(old_node) != terminal_key_of(new_node)
             || identity.classes_differ(old_node, new_node)
+            || is_another_text(old_id, new_idx)
         {
             continue;
         }
@@ -1222,7 +1266,9 @@ pub(crate) fn reconcile_dom_metered(
             continue;
         }
         if let Some(queue) = old_by_rec_key.get_mut(&new_rec_keys[new_idx]) {
-            if let Some(old_id) = pop_first_unconsumed(queue, &old_nodes_consumed) {
+            if let Some(old_id) = pop_first_unconsumed(queue, &old_nodes_consumed)
+                .filter(|old_id| !is_another_text(*old_id, new_idx))
+            {
                 old_nodes_consumed[old_id.index()] = true;
                 matched[new_idx] = Some(old_id);
                 matched_by_rec_key[new_idx] = true;
@@ -1265,6 +1311,7 @@ pub(crate) fn reconcile_dom_metered(
         let hash = new_node.calculate_node_data_hash();
         if let Some(old_id) =
             ShallowTiers::claim(&mut tiers.content, hash, gate, &old_nodes_consumed, work)
+                .filter(|old_id| !is_another_text(*old_id, new_idx))
         {
             old_nodes_consumed[old_id.index()] = true;
             matched[new_idx] = Some(old_id);
@@ -1279,7 +1326,9 @@ pub(crate) fn reconcile_dom_metered(
             gate,
             &old_nodes_consumed,
             work,
-        ) {
+        )
+        .filter(|old_id| !is_another_text(*old_id, new_idx))
+        {
             old_nodes_consumed[old_id.index()] = true;
             matched[new_idx] = Some(old_id);
         }

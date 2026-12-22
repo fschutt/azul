@@ -18972,6 +18972,16 @@ impl LayoutWindow {
             return true;
         }
 
+        // One nobody has written in yet is read, and written in, from its top.
+        let container = DomNodeId {
+            dom: pending.dom_id,
+            node: NodeHierarchyItemId::from_crate_internal(Some(pending.container_node_id)),
+        };
+        if self.open_at_the_top(container) {
+            self.request_session_reveal();
+            return true;
+        }
+
         // Now we can safely read the layout (the layout pass has completed):
         // the text block the seed's text is in, with its MATERIALIZED layout
         // (`TextTarget`). A bare TEXT LEAF owns no inline layout - it (and the
@@ -20678,7 +20688,7 @@ impl LayoutWindow {
     /// blank editable line the one position it owns ([`TextTarget`]).
     ///
     /// [`TextTarget`]: crate::text_block::TextTarget
-    fn block_edge_caret(&self, block: TextBlock, end: bool) -> Option<TextCursor> {
+    pub(crate) fn block_edge_caret(&self, block: TextBlock, end: bool) -> Option<TextCursor> {
         let target = self.text_target(block)?;
         if end {
             target.last_caret()
@@ -30184,30 +30194,14 @@ impl LayoutWindow {
         let Some(host_node) = host.node.into_crate_internal() else {
             return;
         };
-        let is_editable = self.layout_results.get(&host.dom).is_some_and(|lr| {
-            solver3::getters::is_node_contenteditable_inherited(&lr.styled_dom, host_node)
-        });
-        if !is_editable {
-            return;
-        }
         let has_caret = self.text_edit_manager.get_editing_block().is_some_and(|block| {
             block.dom() == host.dom
                 && block
                     .element()
                     .is_none_or(|element| self.node_is_self_or_descendant(host.dom, element, host_node))
         });
-        if has_caret {
-            return;
-        }
-        let Some(first) = self.text_blocks_within(host).first().copied() else {
-            return;
-        };
-        if first.element().is_none_or(|element| element == host_node) {
-            return;
-        }
-        if let Some(caret) = self.block_edge_caret(first, false) {
-            let caret = self.caret_past_markers(first, caret);
-            self.open_session(first, SelectionRange { start: caret, end: caret });
+        if !has_caret {
+            let _ = self.open_at_the_top(host);
         }
     }
 

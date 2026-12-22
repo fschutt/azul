@@ -127,7 +127,7 @@ fn slide_blocks(blocks: &[FlowBlock], slide: usize) -> Vec<(usize, &FlowBlock)> 
 /// ([`unit_of`]) at the same moment. Whether anything was drawn.
 fn draw_rules(state: &mut RichTextEditorState) -> bool {
     let typing = match state.history.group {
-        RichEditGroup::Typing(block) => Some(block),
+        RichEditGroup::Typing(block) | RichEditGroup::Deleting(block) => Some(block),
         RichEditGroup::None => None,
     };
     let is_dashes = |block: &RichBlock| block.kind == RichBlockKind::Paragraph && mark_of(block) == Mark::Rule;

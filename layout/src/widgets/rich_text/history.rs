@@ -22,6 +22,8 @@ pub enum RichEditGroup {
     None,
     /// Typing into block `index`.
     Typing(usize),
+    /// Taking letters away from block `index`.
+    Deleting(usize),
 }
 
 /// Snapshots of the document before each undoable step.
@@ -155,6 +157,18 @@ mod tests {
         assert_eq!(again, doc("abc"));
         assert!(history.can_undo());
         assert!(!history.can_redo());
+    }
+
+    /// A paragraph that is typed and then taken away again letter by letter is there after one undo.
+    #[test]
+    fn what_was_deleted_comes_back_by_itself() {
+        let mut history = RichTextHistory::create();
+        history.record(&doc(""), RichEditGroup::Typing(0));
+        history.record(&doc("ab"), RichEditGroup::Deleting(0));
+        history.record(&doc("a"), RichEditGroup::Deleting(0));
+        assert_eq!(history.undo(&doc("")), Some(doc("ab")));
+        assert_eq!(history.undo(&doc("ab")), Some(doc("")));
+        assert!(!history.can_undo());
     }
 
     #[test]

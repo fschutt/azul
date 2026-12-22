@@ -10780,7 +10780,7 @@ pub trait PlatformWindow {
         // Filter events via the configurable input interpreter callback.
         // Default: standard desktop keybindings (arrows, Ctrl+C/V, etc.)
         // Can be replaced on LayoutWindow for vim, game controls, etc.
-        let pre_filter = if let Some(layout_window) = self.get_layout_window() {
+        let mut pre_filter = if let Some(layout_window) = self.get_layout_window() {
             use azul_core::events::{InputInterpreterInfo, InputInterpreterState};
             let seat_focus = azul_core::events::seat_focus_of_events(
                 &synthetic_events,
@@ -10875,6 +10875,9 @@ pub trait PlatformWindow {
                 user_events: synthetic_events.clone(),
             }
         };
+        if let Some(lw) = self.get_layout_window() {
+            lw.give_back_the_keys_at_the_edge_of_a_line(&mut pre_filter, &synthetic_events);
+        }
 
         // Track overall processing result
         let mut result = ProcessEventResult::DoNothing;

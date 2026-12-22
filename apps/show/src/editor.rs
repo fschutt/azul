@@ -494,11 +494,12 @@ impl Editor {
         true
     }
 
-    /// Element `id`'s text is edited from now on (a fresh editor state): typing starts a step of its own.
+    /// Element `id`'s text is edited from now on: typing starts a step of its own. The editor's state is made here
+    /// and not with each build of the page, or each build would show another document and take the caret away.
     fn start_editing(&mut self, id: u64) {
         self.history.seal();
         self.editing = Some(id);
-        self.text = None;
+        self.text = self.edited_body_mut().map(|body| crate::text::state_for(body, id, None));
     }
 
     /// Ends the text editing (the text was synced by the caller).

@@ -38,6 +38,11 @@ fn a_line_with_another_look_and_the_same_text_keeps_its_caret() {
     assert_eq!(changed_place(&plain, &bold, (1, 2)), (1, 2));
     assert_eq!(changed_place(&plain, &bold, (0, 2)), (1, 3), "from another line: to its end");
     assert_eq!(changed_place(&plain, &plain, (1, 2)), (1, 2));
+
+    // Both lines were a list and are none any more (an undo).
+    let items = RichTextDoc::from_blocks(["One", "Two"].map(|t| RichBlock::text(RichBlockKind::Bullet(0), t)).to_vec());
+    assert_eq!(changed_place(&items, &plain, (0, 1)), (0, 1));
+    assert_eq!(changed_place(&items, &plain, (9, 9)), (1, 3), "never in front of the last line");
 }
 
 #[test]

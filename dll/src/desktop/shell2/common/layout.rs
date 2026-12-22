@@ -1643,8 +1643,7 @@ pub fn regenerate_layout(
     // Emit `FocusLost` / `Blur` for any focused node removed by this rebuild while `old_node_data`
     // is still available.
     let focus_lost = layout_window.focus_manager.take_focus_lost_to_unmount();
-    let lost_primary_focus = !focus_lost.is_empty()
-        && layout_window.focus_manager.get_focused_node().is_none();
+    let had_the_focus = !focus_lost.is_empty();
     for lost in focus_lost {
         use azul_core::events::{
             EventData, EventFilter, EventSource, EventType, FocusEventFilter,
@@ -1656,6 +1655,9 @@ pub fn regenerate_layout(
         let Some(nd) = pending.old_node_data.get(idx) else {
             continue;
         };
+        if layout_window.focus_manager.get_focused_node().is_none() {
+            let _ = layout_window.follow_the_editor(nd, lost.dom, &styled_dom);
+        }
         let blur = SyntheticEvent::new(
             EventType::Blur,
             EventSource::Lifecycle,
@@ -1671,6 +1673,8 @@ pub fn regenerate_layout(
             }
         }
     }
+
+    let lost_primary_focus = had_the_focus && layout_window.focus_manager.get_focused_node().is_none();
 
     // If a popup loses its focused node on rebuild, focus the first `autofocus` node in its new
     // content before applying runtime states so keyboard navigation is not stranded.

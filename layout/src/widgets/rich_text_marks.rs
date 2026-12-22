@@ -15,23 +15,24 @@ use azul_core::{
 };
 use azul_css::AzString;
 
-use super::{model_path, page_place, part_bounds, OptionRichTextSpan, PagePlace, RichTextEditorState, RichTextSpan, RichTextSpanVec};
+use super::{model_path, Editor, page_place, part_bounds, OptionRichTextSpan, PagePlace, RichTextEditorState, RichTextSpan, RichTextSpanVec};
 use crate::{
     callbacks::CallbackInfo,
     widgets::rich_text::{doc::floor_char_boundary, history::RichEditGroup},
 };
 
-/// The hosts of the editor `host_id` in the window: the one, or its pages, each with the place it shows.
-fn hosts(info: &CallbackInfo, host_id: &str) -> Vec<(DomNodeId, PagePlace)> {
+/// The hosts of `editor` in the window: the one, or its pages, each with the place it shows.
+fn hosts(info: &CallbackInfo, editor: Editor<'_>) -> Vec<(DomNodeId, PagePlace)> {
     let whole = PagePlace { first: 0, start_byte: 0, cut: None };
     let node = |dom: DomId, node: NodeId| DomNodeId { dom, node: NodeHierarchyItemId::from_crate_internal(Some(node)) };
     for (dom, result) in &info.get_layout_window().layout_results {
-        if let Some(id) = info.get_node_id_by_id_attribute(*dom, host_id) {
-            return alloc::vec![(node(*dom, id), whole)];
+        if let Some(host) = info.get_node_id_by_id_attribute(*dom, editor.id).map(|id| node(*dom, id)) {
+            return if editor.is_shown_in(info, host) { alloc::vec![(host, whole)] } else { Vec::new() };
         }
         let pages: Vec<(DomNodeId, PagePlace)> = (0..result.styled_dom.node_data.len())
             .map(|i| node(*dom, NodeId::new(i)))
-            .filter_map(|n| Some((n, page_place(host_id, info.get_node_id(n)?.as_str())?)))
+            .filter_map(|n| Some((n, page_place(editor.id, info.get_node_id(n)?.as_str())?)))
+            .filter(|(host, _)| editor.is_shown_in(info, *host))
             .collect();
         if !pages.is_empty() {
             return pages;
@@ -57,7 +58,7 @@ impl RichTextEditorState {
     /// * `info` - Info parameter (`CallbackInfo`, `CallbackInfo` callback wrapper).
     /// * `marks` - The marked ranges, each in one block (`RichTextSpanVec`); empty for none.
     pub fn set_marks(&self, mut info: CallbackInfo, marks: RichTextSpanVec) {
-        for (host, place) in hosts(&info, self.host_id.as_str()) {
+        for (host, place) in hosts(&info, self.named()) {
             // the elements of the blocks this host shows, in their order
             let mut blocks = Vec::new();
             let mut child = info.get_first_child(host);
@@ -96,12 +97,11 @@ impl RichTextEditorState {
     pub fn position_at(&self, info: CallbackInfo, position: LogicalPosition) -> OptionRichTextSpan {
         let find = || {
             let at = info.get_document_position_at(position).into_option()?;
-            let host_id = self.host_id.as_str();
-            let block = *model_path(&info, host_id, at.node)?.first()? as usize;
+            let block = *model_path(&info, self.named(), at.node)?.first()? as usize;
             if !self.doc.block(block)?.kind.has_text() {
                 return None;
             }
-            let byte = part_bounds(&info, host_id, at.node, block).0 + at.text_byte as usize;
+            let byte = part_bounds(&info, self.named(), at.node, block).0 + at.text_byte as usize;
             Some(RichTextSpan { block, start: byte, end: byte })
         };
         find().into()
@@ -120,8 +120,10 @@ impl RichTextEditorState {
     ///
     /// Resulting `Update` value from `RichTextEditorState::replace_span`.
     pub fn replace_span(&mut self, mut info: CallbackInfo, span: RichTextSpan, text: AzString) -> Update {
+        let host = self.host_node(&info);
         let _ = self.sync_text(&mut info, false);
         if self.replace_in_doc(span, text.as_str()) {
+            self.put_caret(&mut info, host, self.caret_block, self.caret_byte);
             Update::RefreshDom
         } else {
             Update::DoNothing
