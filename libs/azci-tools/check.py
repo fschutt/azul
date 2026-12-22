@@ -198,7 +198,13 @@ for key in ("linux_amd64",):
 if not isinstance(node22.get("floor"), int):
     fail("tools.json node22: floor is the lowest major version, a number")
 print("tools.json: node22 has an archive of nodejs.org with a sha256 for linux_amd64")
+wasmer = next(t for t in tools["tools"] if t["name"] == "wasmer")
 for t in tools["tools"]:
+    need = re.fullmatch(r"7\.6\.0-p(\d+)", str(t.get("needs_engine", "7.6.0-p0")))
+    if not need or int(need[1]) > len(wasmer["patches"]) or ("needs_engine" in t and t.get("get") != "build"):
+        fail(f"tools.json {t['name']}: needs_engine is the store version of the engine that a built row was proven with (7.6.0-p{len(wasmer['patches'])} is the newest)")
+    if t.get("wasixcc_pin") == "azlin9" and "needs_engine" not in t:
+        fail(f"tools.json {t['name']}: a program with the libc azlin9 does not start in an engine before 7.6.0-p64: say so (needs_engine)")
     if "revision" in t and not (isinstance(t["revision"], int) and t["revision"] >= 2 and t.get("get") == "build"):
         fail(f"tools.json {t['name']}: revision counts the builds of one version, from 2 on, and only of a row that is built")
 # the engines: the sha384 of the patched Wasmer of each target that the store holds (upload.py refuses other bytes). The regress run is a run id, or says where and when it ran.

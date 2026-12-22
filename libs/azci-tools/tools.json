@@ -526,6 +526,7 @@
     {
       "name": "azci-bash",
       "version": "1.0.26",
+      "needs_engine": "7.6.0-p64",
       "license": "GPL-3.0-or-later",
       "needed_by": "every run: step: the shell each guest job starts from (tool_use.rs BASE pins its digest). bash 5.1.16 of github.com/wasix-org/bash at commit fc8096485478055f4fcf31402004fdd8ff6b72b7, built by libs/azci-tools/bash-wasix/build.sh with the current wasix-libc and packed as wasmer/bash with the commands bash and sh. 1.0.25 (the package of the registry) and wasix-bash 1.0.25 hide a failure before the last command of a pipeline",
       "get": "build",
@@ -774,6 +775,7 @@
       "name": "git",
       "version": "2.51.0",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "needed_by": "checkout and scripts (83 calls)",
       "get": "build",
       "wasixcc_pin": "azlin9",
@@ -786,6 +788,7 @@
     {
       "name": "curl",
       "version": "8.24.0",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "curl AND Apache-2.0 AND Zlib AND MIT",
         "files": "COPYING of the release; the tree holds the licences of OpenSSL, zlib and nghttp2",
@@ -855,6 +858,7 @@
       "name": "awk",
       "version": "20261106",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "needed_by": "run: steps and scripts (26 calls): the one true awk, POSIX awk with -F, -v and printf",
       "get": "build",
       "wasixcc_pin": "azlin9",
@@ -867,6 +871,7 @@
       "name": "jq",
       "version": "1.8.1",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "needed_by": "scripts (18 calls)",
       "get": "build",
       "wasixcc_pin": "azlin9",
@@ -879,6 +884,7 @@
       "name": "lua5.4",
       "version": "5.4.9",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "needed_by": "Lua 5.4 scripts: the apt package lua5.4 of scripts/check_widget_snippets.sh (azci check, item 12 of 17 Dec 2026); the interpreter next to luac5.4",
       "get": "build",
       "wasixcc_pin": "azlin9",
@@ -891,6 +897,7 @@
       "name": "luac5.4",
       "version": "5.4.9",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "needed_by": "luac -p, the Lua syntax check of doc/widget_snippets/check_snippets.py and scripts/check.sh when luajit is missing; the apt package lua5.4 (azci check, item 12 of 17 Dec 2026)",
       "get": "build",
       "wasixcc_pin": "azlin9",
@@ -983,6 +990,7 @@
     {
       "name": "perl",
       "version": "5.44.0",
+      "needs_engine": "7.6.0-p64",
       "needed_by": "perl -c on the Perl binding (rust.yml, bindings_syntax_linux), cpanm of that job, the Perl scripts of dpkg-dev",
       "why": "flock is a no-op lock: it checks its arguments and succeeds, but holds no lock, because the engine has no advisory locks (ledger L-FLOCK-NOOP). Two processes that lock one file are not kept apart; run autoreconf and cpanm on one cache at a time.",
       "get": "build",
@@ -1754,6 +1762,7 @@
     {
       "name": "ninja",
       "version": "1.13.2",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "Apache-2.0",
         "files": "COPYING of the release",
@@ -2034,6 +2043,7 @@
       "name": "wasix-bison",
       "version": "3.8.2",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "license": "GPL-3.0-or-later",
       "needed_by": "PostgreSQL and other C builds in the engine that generate their parsers (gram.y); ticket BISONWASM5: the output on PostgreSQL 18.7 gram.y equals native bison 3.8.2. Built by libs/azci-tools/bison-wasix/build.sh into a tree (bin/bison, share/bison) that the package mounts at /bison; bison runs m4 by name, so a job adds the m4 package",
       "get": "build",
@@ -2069,6 +2079,7 @@
       "name": "wasix-flex",
       "version": "2.6.4",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "license": "BSD-3-Clause-flex",
       "needed_by": "PostgreSQL and other C builds in the engine that generate their scanners (scan.l); ticket FLEXWASM4: the output on PostgreSQL 18.7 scan.l equals native flex 2.6.4. Built by libs/azci-tools/flex-wasix/build.sh; the bison release is a dependency only for its newer config.sub. flex runs m4 by name: a job sets M4=m4 and adds the m4 package",
       "get": "build",
@@ -2178,6 +2189,7 @@
       "name": "wasix-valkey",
       "version": "9.2.1",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "BSD-3-Clause AND MIT AND BSD-2-Clause AND BSL-1.0",
         "files": "COPYING and the folder LICENSES of the release (Lua: deps/lua/COPYRIGHT)",
@@ -2216,6 +2228,7 @@
       "name": "wasix-diffutils",
       "version": "3.12",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "license": "GPL-3.0-or-later",
       "needed_by": "configure scripts and libtool in the engine (AUTOTOOLS11: libtool calls diff and cmp) and jobs that need GNU diff3 or sdiff. GNU diffutils 3.12 (ftp.gnu.org, signed by Jim Meyering), built by libs/azci-tools/diffutils-wasix/build.sh into a tree (bin/diff, cmp, diff3, sdiff) that the package mounts at /diffutils; diff3 and sdiff run /diffutils/bin/diff. Ticket DIFFUTILS3: two builds pack to one sha256, smoke 10/10",
       "get": "build",
@@ -2318,6 +2331,7 @@
       "name": "wasix-ruff",
       "version": "0.17.5",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "MIT",
         "files": "LICENSE of the tag (it also carries the notices of the code that ruff took from other projects)",
@@ -2386,6 +2400,7 @@
       "name": "wasix-coreutils",
       "version": "9.12",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "license": "GPL-3.0-or-later",
       "needed_by": "configure scripts, Makefiles and shell jobs in the engine that call the POSIX utilities (ls, cp, mv, mkdir -p, install, chmod, sort, cut, tr, sha256sum, date, touch, stat). GNU coreutils 9.12 (ftp.gnu.org, signed by Padraig Brady), built by libs/azci-tools/coreutils-wasix/build.sh against the azlin3 sysroots into a tree (bin/ with 103 commands, NOT-BUILT.txt names chcon, chroot, nice, runcon and stdbuf) that the package mounts at /coreutils; bin/[ is in the tree, test is its command. Ticket COREUTILS6: two builds pack to one sha256",
       "get": "build",
@@ -3799,6 +3814,7 @@
       "name": "wasix-libxml2",
       "version": "2.15.4",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "MIT",
         "files": "Copyright of the release",
@@ -3862,6 +3878,7 @@
       "name": "wasix-bc",
       "version": "1.08.2",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "GPL-3.0-or-later AND LGPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -3925,6 +3942,7 @@
       "name": "wasix-cpio",
       "version": "2.15",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -3978,6 +3996,7 @@
       "name": "wasix-dash",
       "version": "0.5.13.6",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "BSD-3-Clause AND GPL-2.0-or-later",
         "files": "COPYING of the release",
@@ -4032,6 +4051,7 @@
       "name": "wasix-gperf",
       "version": "3.3",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -4085,6 +4105,7 @@
       "name": "wasix-nasm",
       "version": "3.02",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "BSD-2-Clause",
         "files": "LICENSE of the release",
@@ -4148,6 +4169,7 @@
       "name": "wasix-re2c",
       "version": "4.6",
       "revision": 2,
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "Public-Domain",
         "files": "LICENSE of the release",
@@ -4200,6 +4222,7 @@
     {
       "name": "cmake",
       "version": "4.5.1",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "LICENSE.rst of the release",
@@ -4327,6 +4350,7 @@
     {
       "name": "wasix-m4",
       "version": "1.4.21",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -4388,6 +4412,7 @@
     {
       "name": "wasix-make",
       "version": "4.4.1",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -4469,6 +4494,7 @@
     {
       "name": "wasix-gawk",
       "version": "5.4.2",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "COPYING of the release",
@@ -4535,6 +4561,7 @@
     {
       "name": "autotools",
       "version": "2.73",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "GPL-3.0-or-later AND GPL-2.0-or-later AND (Artistic-1.0-Perl OR GPL-1.0-or-later)",
         "files": "COPYING of the autoconf release; the tree holds the COPYING files of automake, libtool, m4 and perl",
@@ -4697,6 +4724,7 @@
     {
       "name": "postgresql",
       "version": "18.7",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "PostgreSQL AND Zlib",
         "files": "COPYRIGHT of the release; the tree holds LICENSE.zlib",
@@ -4920,6 +4948,7 @@
     {
       "name": "ruby",
       "version": "3.4.13",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "(Ruby OR BSD-2-Clause) AND Apache-2.0 AND MIT AND Zlib",
         "files": "COPYING and BSDL of the release; the tree holds the licences of OpenSSL, libyaml and zlib",
@@ -5287,6 +5316,7 @@
     {
       "name": "wasix-sysroot-azlin9",
       "version": "2026-10-02.1-azlin9",
+      "needs_engine": "7.6.0-p64",
       "needed_by": "every guest program that we build for our engine: the fixes of wasix-sysroot-azlin8, what the engine can do and stock Wasmer cannot (real modes, owners and ids, access, an end by a signal, EINTR, sessions and process groups, file locks, statfs, AF_UNIX names, fchdir), and libc faults of getcwd, poll, select, sigsuspend, epoll and terminal calls. The five sysroots of wasixcc 0.4.7, built from the wasix-libc tag v2026-10-02.1 with our 59 patches. The pin line azlin9 in pin_wasixcc.sh reads this row",
       "engine": "the Wasmer of the row wasmer from fschutt/wasmer azci-engine-16 on; an older engine refuses every program built with this line when it starts: unknown import wasix_32v1.<call>",
       "get": "build",
@@ -5676,6 +5706,7 @@
     {
       "name": "wasix-esbuild",
       "version": "0.28.2",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "MIT",
         "files": "the licence files of the tag",
@@ -5709,6 +5740,7 @@
     {
       "name": "wasix-yq",
       "version": "4.54.3",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "MIT",
         "files": "the licence files of the tag",
@@ -5747,6 +5779,7 @@
     {
       "name": "wasix-actionlint",
       "version": "1.7.12",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "MIT",
         "files": "the licence files of the tag",
@@ -5780,6 +5813,7 @@
     {
       "name": "wasix-shfmt",
       "version": "3.15.0",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "the licence files of the tag",
@@ -5812,6 +5846,7 @@
     {
       "name": "wasix-gofumpt",
       "version": "0.12.0",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "the licence files of the tag",
@@ -5843,6 +5878,7 @@
     {
       "name": "go",
       "version": "1.27.5",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "LICENSE and PATENTS of the release, in the package as /goroot/LICENSE and /goroot/PATENTS"
@@ -5934,6 +5970,7 @@
     {
       "name": "wasix-gotestsum",
       "version": "1.13.0",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "Apache-2.0",
         "files": "the licence files of the tag",
@@ -5973,6 +6010,7 @@
     {
       "name": "wasix-staticcheck",
       "version": "2026.2.2",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "MIT",
         "files": "the licence files of the tag",
@@ -6013,6 +6051,7 @@
     {
       "name": "wasix-govulncheck",
       "version": "1.10.0",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "the licence files of the tag",
@@ -6044,6 +6083,7 @@
     {
       "name": "wasix-goimports",
       "version": "0.53.0",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "BSD-3-Clause",
         "files": "the licence files of the tag",
@@ -6077,6 +6117,7 @@
     {
       "name": "wasix-gitleaks",
       "version": "8.30.1",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "MIT",
         "files": "the licence files of the tag",
@@ -6122,6 +6163,7 @@
     {
       "name": "wasix-golangci-lint",
       "version": "2.15.0",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "GPL-3.0-or-later",
         "files": "the licence files of the tag",
@@ -6179,6 +6221,7 @@
     {
       "name": "wasix-just",
       "version": "1.59.0",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "CC0-1.0",
         "files": "the licence files of the tag",
@@ -6223,6 +6266,7 @@
     {
       "name": "wasix-cargo-machete",
       "version": "0.10.1",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "MIT",
         "files": "the licence files of the tag",
@@ -6267,6 +6311,7 @@
     {
       "name": "wasix-cargo-sort",
       "version": "2.1.5",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "MIT OR Apache-2.0",
         "files": "the tag has no licence file: its Cargo.toml names MIT/Apache-2.0",
@@ -6302,6 +6347,7 @@
     {
       "name": "wasix-cargo-hack",
       "version": "0.6.47",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "Apache-2.0 OR MIT",
         "files": "the licence files of the tag",
@@ -6350,6 +6396,7 @@
     {
       "name": "wasix-cbindgen",
       "version": "0.29.4",
+      "needs_engine": "7.6.0-p64",
       "license": {
         "spdx": "MPL-2.0",
         "files": "the licence files of the tag",

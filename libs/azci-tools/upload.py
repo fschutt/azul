@@ -427,10 +427,10 @@ def provenance(t, label):
 def conformance_refusal(t, out):
     """Why the exit status of this tool is not proven, or None. The record is conformance.json beside ingest.json, written by conformance/run.py: a tool
     that turns a failure into a success must not reach a node, and a smoke test cannot see it (the Go and the bash of the first store passed theirs)."""
-    wasm, engine = t.get("target", TARGET) == TARGET, t["name"] == "wasmer"
+    wasm, engine = target_of(t).startswith(TARGET), t["name"] == "wasmer"
     if (not wasm and not engine) or t["name"].startswith("wasix-sysroot-"):
         return None  # a program of a release, a signed text, a sysroot
-    target = t.get("target", TARGET)
+    target = target_of(t)
     other = engine and target != "x86_64-unknown-linux-gnu"  # the platform of the suite; an engine for another one has a record of its own
     file = out / (f"conformance-{target}.json" if other else "conformance.json")
     if other and not file.is_file():
@@ -457,6 +457,9 @@ def conformance_refusal(t, out):
         return f"the conformance suite has no case for it: add one to conformance/cases.json (what must fail, and with which code) and one that must succeed"
     if row["sha384"] != digest:
         return "the conformance suite ran with another file of this tool"
+    pin = engine_pin("x86_64-unknown-linux-gnu") or {}
+    if "-e" in target.removeprefix(TARGET) and record.get("engine_sha384") != f"sha384:{pin.get('sha384')}":
+        return "the conformance suite ran with another engine than the pinned one, and the row says that it needs that"
     if not row["proven"]:
         return f"the conformance suite does not prove it: {json.dumps(row['cases'])[:300]}"
     return None
@@ -506,6 +509,15 @@ def patch_set_of(spec):
     return "sha384:" + hashlib.sha384("".join(p["sha384"] + "\n" for p in row.get("patches", [])).encode()).hexdigest()
 
 
+def target_of(t):
+    """The target of a tool in the store: that of the machine for a native program, else the guest. A row that says "needs_engine" (7.6.0-p64) was proven
+    with that engine and needs it: wasm32-wasix-e64. An azci with an older engine does not know such a target and goes on with the build it has."""
+    if t.get("target"):
+        return t["target"]
+    row = next((p for p in tools_spec()["tools"] if p["name"] == t["name"] and p.get("version") == t.get("version")), {})
+    return f"{TARGET}-e{row['needs_engine'].rsplit('-p', 1)[1]}" if row.get("needs_engine") else TARGET
+
+
 def engine_pin(target):
     """What tools.json pins for the engine of a target (engines), or None."""
     return next((p for p in tools_spec()["tools"] if p["name"] == "wasmer"), {}).get("engines", {}).get(target)
@@ -520,7 +532,7 @@ def store_version(t):
         return f"{t['version']}-r{row['revision']}" if "revision" in row else t["version"]
     if t.get("source") != "build":
         return t["version"]
-    return (engine_pin(t.get("target", TARGET)) or {}).get("store_version", t["version"])
+    return (engine_pin(target_of(t)) or {}).get("store_version", t["version"])
 
 
 def check_engine(t, data):
@@ -528,7 +540,7 @@ def check_engine(t, data):
     each target ("engines"). Bytes of another build are not stored: the store would hold an engine that no regress run has seen."""
     if t["name"] != "wasmer" or t["source"] != "build":
         return
-    target = t.get("target", TARGET)
+    target = target_of(t)
     spec = tools_spec()
     pinned = engine_pin(target)
     if pinned is None:
@@ -557,7 +569,7 @@ def object_key(table, t):
     """The key of an object as the store has it, as a list of words: tools (name, version, target) or an artifact (the seven columns of its key)."""
     if table == "artifacts":
         return ["artifacts", *[t[k] for k in ARTIFACT_KEY]]
-    return ["tools", t["name"], t["version"], t.get("target", TARGET)]
+    return ["tools", t["name"], t["version"], target_of(t)]
 
 
 def dry_run(out, list_file=None):
@@ -582,7 +594,7 @@ def dry_run(out, list_file=None):
             sizes[digest] = (stored, encoding)
             total_plain += len(data)
             total_stored += stored
-        target = t.get("target", TARGET) if table == "tools" else t["target"]
+        target = target_of(t) if table == "tools" else t["target"]
         key = label if table == "tools" else "/".join(t[k][:19] if k in ("module", "patch_set") else t[k] for k in ARTIFACT_KEY)
         print(f"{table:9} {key[:58]:58} {target:22} {len(data):12d} {stored:12d} {encoding:8} {digest[:26]}")
         objects.append({"key": object_key(table, t), "label": label, "target": target, "size": len(data), "digest": digest, "stored": stored, "encoding": encoding})
@@ -670,7 +682,7 @@ def export_folder(out, folder):
             artifacts.append(row)
         else:
             origin, env = extra
-            row = {"name": t["name"], "version": t["version"], "target": t.get("target", TARGET), "digest": digest, "size": len(data),
+            row = {"name": t["name"], "version": t["version"], "target": target_of(t), "digest": digest, "size": len(data),
                                   "chunks": chunks, "file": pathlib.Path(t["file"]).name, "source": t["source"], "smoke": t["smoke"], "uploaded_at": now,
                                   "provenance": origin, "env": env, "encoding": encoding, "stored_size": stored_size}
             tools.append(row)
@@ -728,7 +740,7 @@ def upload(db, out, list_file):
                 continue
         else:
             origin, env = extra
-            key = (t["name"], t["version"], t.get("target", TARGET))
+            key = (t["name"], t["version"], target_of(t))
             where = " WHERE name = ? AND version = ? AND target = ?"
             have = db.run("SELECT provenance FROM tools" + where + " AND digest = ?", (*key, digest))
             if have:

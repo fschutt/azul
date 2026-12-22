@@ -88,6 +88,8 @@ pub struct BasePackage {
     /// published file does not carry them.
     pub package: &'static str,
     pub version: &'static str,
+    /// The target of its row in the store, with the engine that it needs.
+    pub target: &'static str,
     /// `sha384:<hex>` of the file that `tools.json` pins by its SHA-256.
     pub digest: &'static str,
 }
@@ -99,12 +101,14 @@ pub static BASE: [BasePackage; 2] = [
         tool: "azci-bash",
         package: "wasmer/bash",
         version: "1.0.26",
-        digest: "sha384:1737e12ab4c1b7b9fa070b61528337cb2ac9b9d18e4c95c467bb03455ff400c7516e991c9ad1ddf45ea53f746cd39bb5",
+        target: "wasm32-wasix-e64",
+        digest: "sha384:dff0a51a7c3cf45f89cde64e83200aafaf5f0b939b12e95b2d20ea32b73c3dcd3d4e1ef24de03e7d38e0109200838b58",
     },
     BasePackage {
         tool: "coreutils",
         package: "wasmer/coreutils",
         version: "1.0.27",
+        target: "wasm32-wasix",
         digest: "sha384:3a0eec50c20787e33d0c0da964c11302eab54a4904222f4b422647efe858805d97739e350efb6b9546d9cd15a620c622",
     },
 ];
@@ -158,7 +162,7 @@ pub fn received_command(command: &str) -> String {
 
 /// One package of the base from the store: the build that the pin names, with the digest that the pin names.
 fn bring_base(store: &Store, setup: &Setup, base: &BasePackage) -> Result<Used, String> {
-    let build = (base.tool, base.version, "wasm32-wasix");
+    let build = (base.tool, base.version, base.target);
     let found = replicate::bring_build(setup, &Bundled, build, &folder(store), &mut |line| eprintln!("tools: {line}"))?
         .ok_or_else(|| format!("the tool store has no {} {}", base.tool, base.version))?;
     let used = Used { package: found.file.ends_with(".webc"), name: found.tool.name, digest: found.digest };
