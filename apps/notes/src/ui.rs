@@ -754,7 +754,7 @@ fn overlay_dom(s: &AppState, app: &RefAny, look: &Look) -> Dom {
                 &t_args(
                     "aznotes-trash-notebook-what",
                     &[
-                        ("name", Arg::from(model::notebook_label(path))),
+                        ("name", Arg::from(model::notebook_name(path))),
                         ("count", Arg::from(s.library.count_in(path))),
                     ],
                 ),

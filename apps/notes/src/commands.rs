@@ -164,7 +164,6 @@ pub(crate) fn find_notebook(library: &Library, words: &str) -> Option<String> {
         .iter()
         .find(|p| p.to_lowercase() == wanted)
         .or_else(|| paths.iter().find(|p| model::notebook_name(p).to_lowercase() == wanted))
-        .or_else(|| paths.iter().find(|p| model::notebook_label(p).to_lowercase() == wanted))
         .cloned()
 }
 

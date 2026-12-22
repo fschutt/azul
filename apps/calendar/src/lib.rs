@@ -418,6 +418,8 @@ pub(crate) struct CalState {
     // ---- FILE > Calendars ----
     pub(crate) calendar_name: String,
     pub(crate) calendar_error: String,
+    /// A calendar's name as it is typed (the calendar's id, the text), until it is stored.
+    pub(crate) calendar_typed: Option<(String, String)>,
     // ---- FILE > Print ----
     /// The print style and range the Print page shows.
     pub(crate) print: print::Settings,
@@ -1842,6 +1844,7 @@ pub fn start() {
         io_failed: false,
         calendar_name: String::new(),
         calendar_error: String::new(),
+        calendar_typed: None,
         print: print::Settings::for_view(view, anchor, week_first),
         print_preview: print_ui::Preview::default(),
         print_message: String::new(),

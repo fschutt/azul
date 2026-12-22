@@ -1055,10 +1055,10 @@ fn save(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
     let events = crate::outside::with_changes_outside(&s.events, s.editor_event.as_ref(), events);
     let both = events.len() > before;
     // The window shows the last one next: the event, or the occurrence.
-    let Some((date, start, title)) = events.last().map(|e| (e.date, e.start, e.title.clone()))
-    else {
+    let Some(last) = events.last().cloned() else {
         return Update::DoNothing;
     };
+    let (date, start, title) = (last.date, last.start, last.title.clone());
     let stored = match crate::server_events::store_date(s, &events) {
         Some(stored) => stored,
         None => events.into_iter().try_for_each(|event| s.store_event(event).map(drop)),
@@ -1070,6 +1070,7 @@ fn save(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
         }
         return Update::RefreshDom;
     }
+    crate::chrome::show_calendar_of(s, &last);
     // the event stands in the view: only what one does not see there is said
     s.notice = if both {
         crate::l10n::say("azcalendar-both-kept", &[("title", Arg::from(&title))])

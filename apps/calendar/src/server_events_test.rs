@@ -39,7 +39,7 @@ fn at(h: u32) -> NaiveTime {
     NaiveTime::from_hms_opt(h, 0, 0).unwrap()
 }
 
-fn state(dir: &Path) -> CalState {
+pub(crate) fn state(dir: &Path) -> CalState {
     CalState {
         from_server: ServerEvents::new(Some(dir.to_path_buf()), &dir.join("Azlin"), &dir.join("Azlin/calendar")),
         data_dir: dir.join("Azlin/calendar"),
@@ -119,6 +119,7 @@ fn state(dir: &Path) -> CalState {
         io_failed: false,
         calendar_name: String::new(),
         calendar_error: String::new(),
+        calendar_typed: None,
         print: crate::print::Settings::for_view(ViewKind::Week, day(1), chrono::Weekday::Mon),
         print_preview: crate::print_ui::Preview::default(),
         print_message: String::new(),

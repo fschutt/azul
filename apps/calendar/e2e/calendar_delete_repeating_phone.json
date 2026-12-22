@@ -172,6 +172,14 @@
       },
       {
         "op": "find_node_by_text",
+        "text": "Deleted the event on"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "find_node_by_text",
         "text": "Undo"
       },
       {
@@ -181,6 +189,35 @@
       {
         "op": "print",
         "text": "SHOT Only that date is gone, and Undo is offered"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "click",
+        "selector": "#__azcal_view-next"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "find_node_by_text",
+        "text": "Team standup"
+      },
+      {
+        "op": "assert_response",
+        "contains": "\"found\":true"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The next day still has it"
       },
       {
         "op": "take_screenshot"

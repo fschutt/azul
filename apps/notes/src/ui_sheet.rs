@@ -127,7 +127,7 @@ fn page_sheet(s: &AppState, sheet: ActionSheet, id: &str) -> Option<ActionSheet>
 /// A notebook's actions.
 fn notebook_sheet(sheet: ActionSheet, path: &str) -> ActionSheet {
     let parent = path.rsplit_once('/').map_or_else(String::new, |(parent, _)| crate::model::place_label(parent));
-    let mut sheet = sheet.with_title(crate::model::notebook_label(path), parent);
+    let mut sheet = sheet.with_title(crate::model::notebook_name(path), parent);
     for (i, row) in nav::NOTEBOOK_SHEET.iter().enumerate() {
         sheet = sheet.with_item(ActionSheetItem::create(label(row.label), row.icon, nav::sheet_tag(i)).with_danger(row.danger));
     }

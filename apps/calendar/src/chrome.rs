@@ -415,10 +415,11 @@ pub(crate) fn calendars_page(s: &CalState, app: &RefAny) -> Dom {
                             "azcalendar-calendar-name-of",
                             &[("name", Arg::from(crate::calendar_name(c)))],
                         ))
+                        .with_on_text_input(target(), on_calendar_name_typed)
                         .with_on_virtual_key_down(target(), on_calendar_rename as TextInputOnVirtualKeyDownCallbackType)
                         .with_on_focus_lost(target(), on_calendar_name_left as TextInputOnFocusLostCallbackType)
                         .dom()
-                        .with_id(ids::calendar_name(index)),
+                        .with_id(ids::calendar_name(&c.id)),
                 ),
             crate::drop_down(
                 colours.clone(),
@@ -705,6 +706,7 @@ pub(crate) extern "C" fn on_next_seven_days(mut data: RefAny, _info: CallbackInf
 /// Shows the backstage on `page`. Print opens on what the window shows (Outlook's way): the
 /// view's print style, a page of it around the view's day.
 pub(crate) fn open_backstage(s: &mut CalState, page: BackstagePage) {
+    store_typed_name(s);
     if page == BackstagePage::Print && s.backstage != Some(BackstagePage::Print) {
         s.print = print::Settings::for_view(s.view, s.anchor, s.week_first);
         s.print_message.clear();
@@ -1293,42 +1295,84 @@ extern "C" fn on_calendar_rename(
         return crate::typed();
     }
     OnTextInputReturn {
-        update: rename_calendar(&mut data, &state),
+        update: name_done(&mut data, &state),
         valid: TextInputValid::Yes,
     }
 }
 
-/// The field of a calendar's name is left: what stands in it is the name.
-extern "C" fn on_calendar_name_left(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> Update {
-    rename_calendar(&mut data, &state)
+/// A letter in the field of a calendar's name: the name is kept, so that it is stored also when the page is shut from under the field.
+extern "C" fn on_calendar_name_typed(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> OnTextInputReturn {
+    let _ = with_calendar(&mut data, |s, id| {
+        s.calendar_typed = Some((id, state.get_text().as_str().to_string()));
+        Update::DoNothing
+    });
+    crate::typed()
 }
 
-/// The calendar of `data` takes the name typed into its field. An empty one is refused, the same one writes nothing.
-fn rename_calendar(data: &mut RefAny, state: &TextInputState) -> Update {
-    let name = state.get_text().as_str().trim().to_string();
+/// The field of a calendar's name is left: what stands in it is the name.
+extern "C" fn on_calendar_name_left(mut data: RefAny, _info: CallbackInfo, state: TextInputState) -> Update {
+    name_done(&mut data, &state)
+}
+
+/// Runs `f` on the app's state and the id of the calendar a row of the page is for.
+fn with_calendar(data: &mut RefAny, f: impl FnOnce(&mut CalState, String) -> Update) -> Update {
     let Some((mut app, id)) = data
         .downcast_ref::<CalendarRef>()
         .map(|r| (r.app.clone(), r.id.clone()))
     else {
         return Update::DoNothing;
     };
-    with_state(&mut app, |s| {
-        if name.is_empty() {
-            s.calendar_error = t("azcalendar-calendar-needs-name");
-            return Update::RefreshDom;
-        }
-        let Some(c) = s.calendars.iter_mut().find(|c| c.id == id) else {
-            return Update::DoNothing;
-        };
-        if crate::calendar_name(c) == name {
-            return Update::DoNothing;
-        }
-        c.name = name;
-        let c = c.clone();
-        s.store_calendar(&c);
-        s.calendar_error.clear();
-        Update::RefreshDom
+    with_state(&mut app, |s| f(s, id))
+}
+
+/// The name in a calendar's field is the calendar's.
+fn name_done(data: &mut RefAny, state: &TextInputState) -> Update {
+    let text = state.get_text().as_str().to_string();
+    with_calendar(data, |s, id| {
+        s.calendar_typed = None;
+        if rename_calendar(s, &id, &text) { Update::RefreshDom } else { Update::DoNothing }
     })
+}
+
+/// The page is shut: a name that was typed and not stored yet is stored. An empty one is left as it was, there is nobody to tell.
+pub(crate) fn store_typed_name(s: &mut CalState) {
+    if let Some((id, name)) = s.calendar_typed.take() {
+        if !name.trim().is_empty() {
+            let _ = rename_calendar(s, &id, &name);
+        }
+    }
+    s.calendar_error.clear();
+}
+
+/// The calendar `id` is called `name`. An empty name is refused, the same one writes nothing. Whether the page shows something new.
+pub(crate) fn rename_calendar(s: &mut CalState, id: &str, name: &str) -> bool {
+    let name = name.trim();
+    let Some(at) = s.calendars.iter().position(|c| c.id == id) else {
+        return false;
+    };
+    if name.is_empty() {
+        s.calendar_error = t("azcalendar-calendar-needs-name");
+        return true;
+    }
+    let had_error = !s.calendar_error.is_empty();
+    s.calendar_error.clear();
+    if crate::calendar_name(&s.calendars[at]) == name {
+        return had_error;
+    }
+    s.calendars[at].name = name.to_string();
+    let c = s.calendars[at].clone();
+    s.store_calendar(&c);
+    true
+}
+
+/// The calendar of an event that was just saved is shown, or the event would be nowhere on the screen.
+pub(crate) fn show_calendar_of(s: &mut CalState, event: &event::Event) {
+    let id = s.calendar_id_of(event);
+    if s.hidden.contains(&id) {
+        if let Some(index) = s.calendars.iter().position(|c| c.id == id) {
+            let _ = toggle_calendar(s, index);
+        }
+    }
 }
 
 extern "C" fn on_calendar_colour(mut data: RefAny, _info: CallbackInfo, index: usize) -> Update {

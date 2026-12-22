@@ -143,10 +143,11 @@ fn ymd(date: NaiveDate) -> String {
     date.format("%Y%m%d").to_string()
 }
 
-/// The backstage Calendars page's name field, colour and Remove of the calendar at `index`.
+/// The name's field on the Calendars page. It goes by the calendar, not by its place: the list is sorted again when another device
+/// changed it, and a name half typed stays with its calendar.
 #[must_use]
-pub fn calendar_name(index: usize) -> AzString {
-    named(&format!("calendar-name-{index}"))
+pub fn calendar_name(id: &str) -> AzString {
+    named(&format!("calendar-name-{}", if id.is_empty() { "default" } else { id }))
 }
 
 #[must_use]

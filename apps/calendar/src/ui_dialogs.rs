@@ -49,6 +49,7 @@ extern "C" fn on_close(mut data: RefAny, _info: CallbackInfo, _state: ModalState
     let Some(mut s) = data.downcast_mut::<CalState>() else {
         return Update::DoNothing;
     };
+    chrome::store_typed_name(&mut s);
     s.backstage = None;
     Update::RefreshDom
 }

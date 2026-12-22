@@ -163,7 +163,12 @@ extern "C" fn on_queued(mut data: RefAny, info: TimerCallbackInfo) -> TimerCallb
                 None => Update::DoNothing,
             },
             action::DELETE => match &selected {
-                Some((id, day)) => ui_sheet::run_event_action(&mut data, &mut callback_info, EventAction::Delete, id, *day),
+                // of a series the selected event is one date: that one goes, as the command says
+                Some((id, day)) => {
+                    let repeats = data.downcast_ref::<CalState>().is_some_and(|s| s.events.iter().any(|e| e.id == *id && e.repeat.is_some()));
+                    let action = if repeats { EventAction::DeleteOccurrence } else { EventAction::Delete };
+                    ui_sheet::run_event_action(&mut data, &mut callback_info, action, id, *day)
+                }
                 None => Update::DoNothing,
             },
             _ => Update::DoNothing,

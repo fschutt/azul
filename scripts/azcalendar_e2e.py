@@ -2,7 +2,7 @@
 """AzCalendar on the Office scaffold, headless, through its debug server.
 
 NOTE (2026-12-02, the app-frame refactor): this script was written for the Office scaffold (the
-FILE backstage, the ribbon's Month / Schedule View buttons found by their text, `#shell-backstage`,
+FILE backstage, the ribbon's Month / Timeline buttons found by their text, `#shell-backstage`,
 `#shell-ribbon`, the To-Do bar) and has NOT been moved to the new window, so none of its stages is
 claimed to pass on it. The window is azul's app frame now: the views, the sheets, File's pages
 (dialogs, opened by the op `azcal_page`), the Preview, the phone layout and the editor are covered by
@@ -21,10 +21,10 @@ start. The shell's own ids (`#shell-backstage`, `#shell-ribbon`) have no app pre
 
 Stages (each runs even when one before it failed; `--only` / `--skip` pick them):
 
-  views     Ctrl/Cmd+Alt+1..6 switch Day, Work Week, Week, Month, Schedule View and List: each
+  views     Ctrl/Cmd+Alt+1..6 switch Day, Work Week, Week, Month, Timeline and List: each
             view's root (#view-<name>) is there, the hours views have their day columns (#day-N:
             1 / 5 / 7), the month its grid (#month-<first day of the month>), and stdout says
-            `AZCAL_VIEW <name> <first> <last>`. The ribbon's "Month" and "Schedule View" do the
+            `AZCAL_VIEW <name> <first> <last>`. The ribbon's "Month" and "Timeline" do the
             same; FILE opens the backstage (#shell-backstage) and Escape closes it again.
   import    writes an .ics file (a weekly event with an EXDATE, an all-day event over two days,
             an event at a time in Europe/Berlin through the file's VTIMEZONE), FILE > Open &
@@ -252,7 +252,7 @@ def stage_views(app, ctx):
     w.key("3", primary=True, alt=True)
     w.click(text="Month")
     w.wait_for(wi.sel("view-month"))
-    w.click(text="Schedule View")
+    w.click(text="Timeline")
     w.wait_for(wi.sel("view-schedule"))
     w.key("3", primary=True, alt=True)
     w.wait_for(wi.sel("view-week"))

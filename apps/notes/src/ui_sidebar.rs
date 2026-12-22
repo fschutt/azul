@@ -78,7 +78,7 @@ fn pages_title(s: &AppState) -> String {
         Scope::All => t("aznotes-pages-all"),
         Scope::Pinned => t("aznotes-pages-pinned"),
         Scope::Trash => t("aznotes-pages-trash"),
-        Scope::Notebook(path) => t_args("aznotes-pages-in", &[("name", Arg::from(crate::model::notebook_label(path)))]),
+        Scope::Notebook(path) => t_args("aznotes-pages-in", &[("name", Arg::from(crate::model::notebook_name(path)))]),
         Scope::Tag(tag) => t_args("aznotes-pages-tagged", &[("tag", Arg::from(tag.as_str()))]),
     }
 }

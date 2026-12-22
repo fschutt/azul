@@ -1073,8 +1073,10 @@ fn save_draft(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
         }
     };
     let (date, start) = (event.date, event.start);
+    let shown = event.clone();
     match s.store_event(event) {
         Ok(_) => {
+            crate::chrome::show_calendar_of(s, &shown);
             s.notice = match &meeting {
                 Some(m) => crate::l10n::say(
                     "azcalendar-saved-with-link",

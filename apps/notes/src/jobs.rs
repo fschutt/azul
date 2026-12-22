@@ -636,8 +636,10 @@ fn apply(info: &mut CallbackInfo, app: &RefAny, state: &mut AppState, outcome: O
                     .filter(|mine| !mine.dirty && mine.key() != note.key() && !removed.contains(&mine.key()))
                     .map(|mine| (mine.file_modified, mine.key(), mine.saved.clone()));
                 if let Some((modified, key, text)) = second {
-                    // the same text at two places is a move on its way: only another text is worth a word
-                    if crate::markdown::parse_note(&text, 0).1 != note.doc {
+                    // The same text at two places is a move on its way: only another text is worth a word, and one word, though the
+                    // second file is found at every look.
+                    let differs = Note::from_file(&key, &text, modified).is_some_and(|other| other.doc != note.doc);
+                    if differs && state.second_files_said.insert((note.id.clone(), key.clone(), modified)) {
                         state.notice = t_args("aznotes-changed-on-disk", &[("title", Arg::from(note.shown_title()))]);
                         any = true;
                     }

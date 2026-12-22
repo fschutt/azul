@@ -116,7 +116,6 @@ pub(crate) fn location(s: &AppState, app: &RefAny, window_width: f32) -> Dom {
             .iter()
             .position(|n| &n.path == path)
             .map_or(0, |i| nav::tag_of(NavTarget::Notebook(i)));
-        let name = if path == model::DEFAULT_NOTEBOOK { model::notebook_label(path) } else { name.clone() };
         bar = bar.with_parent(LocationCrumb::create(name.as_str(), tag));
     }
     if let Some(note) = s.open_note() {
