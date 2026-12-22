@@ -143,7 +143,8 @@ pub fn backend_of(cfg: &RelayConfig, secrets_dir: &Path, host: &str) -> Result<B
     let secret = text(&cfg.secret_name)?;
     if let Some(address) = &cfg.address {
         let address = DbAddress::parse(cfg.engine, address).map_err(|error| error.to_string())?;
-        return Ok(address.with_secret(secret, cfg.tls.clone(), wait));
+        let tls = secrets_dir.parent().map_or_else(|| cfg.tls.clone(), |root| cfg.tls.clone().of_site(root, host));
+        return Ok(address.with_secret(secret, tls, wait));
     }
     let token = cfg.token_secret_name.as_deref().map(text).transpose()?;
     let mut parsed = parse_backend_url(secret.trim(), token, Some(cfg.tls.clone())).map_err(|error| error.to_string())?;
@@ -188,6 +189,8 @@ pub struct RelayConfig {
     pub write_claim: String,
     pub secret_columns: Vec<String>,
     pub tls: TlsMode,
+    /// The database runs on this server, and the relays of the other servers of the network may reach it ([`crate::peers::pipe`]).
+    pub lend: bool,
     pub backend_timeout_s: u64,
     pub pool_max: usize,
     pub audit_max_mb: u64,
@@ -224,6 +227,7 @@ impl Default for RelayConfig {
             write_claim: "can_write".to_string(),
             secret_columns: vec!["password".to_string(), "password_hash".to_string(), "user_pass".to_string(), "user_activation_key".to_string(), "session_tokens".to_string(), "pass_hash".to_string(), "api_key".to_string(), "secret".to_string()],
             tls: TlsMode::VerifySystem,
+            lend: false,
             backend_timeout_s: 10,
             pool_max: 8,
             audit_max_mb: 16,
@@ -268,6 +272,7 @@ impl RelayConfig {
         let cols: Vec<String> = self.secret_columns.iter().map(|c| toml_string(c)).collect();
         out.push_str(&format!("secret_columns = [{}]\n", cols.join(", ")));
         out.push_str(&format!("tls = {}\n", toml_string(&self.tls.word())));
+        out.push_str(&format!("lend = {}\n", self.lend));
         out.push_str(&format!("backend_timeout_s = {}\n", self.backend_timeout_s.clamp(1, 120)));
         out.push_str(&format!("pool_max = {}\n", self.pool_max.clamp(1, 64)));
         out.push_str(&format!("audit_max_mb = {}\n", self.audit_max_mb.clamp(1, 1024)));
@@ -374,6 +379,9 @@ impl RelayConfig {
         }
         if let Some(s) = get_str(&table, "tls") {
             cfg.tls = TlsMode::parse(s).map_err(|e| e.to_string())?;
+        }
+        if let Some(b) = get_bool(&table, "lend") {
+            cfg.lend = b;
         }
         if let Some(n) = get_u64(&table, "backend_timeout_s") {
             cfg.backend_timeout_s = n.clamp(1, 120);

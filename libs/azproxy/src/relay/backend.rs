@@ -66,6 +66,18 @@ pub enum TlsMode {
     VerifySystem,
     /// Require TLS verifying the server certificate against the given CA PEM file.
     VerifyCa(PathBuf),
+    /// The database runs on another server of the network and listens on that server's loopback address: it is reached over the sealed link
+    /// between the servers ([`crate::peers::pipe`]).
+    Link(ServerLink),
+}
+
+/// The server of a [`TlsMode::Link`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerLink {
+    /// Its name in the signed list of the network.
+    pub server: String,
+    /// The state folder of this proxy and the site: known where a connection is made, not in the configuration.
+    pub place: Option<(PathBuf, String)>,
 }
 
 impl Default for TlsMode {
@@ -83,6 +95,16 @@ impl TlsMode {
             TlsMode::Plaintext => "plaintext".to_string(),
             TlsMode::VerifySystem => "verify-system".to_string(),
             TlsMode::VerifyCa(path) => format!("verify-ca:{}", path.display()),
+            TlsMode::Link(link) => format!("link:{}", link.server),
+        }
+    }
+
+    /// The same for the site `site` of the proxy in `root`: a link needs both to find its way.
+    #[must_use]
+    pub fn of_site(self, root: &std::path::Path, site: &str) -> TlsMode {
+        match self {
+            TlsMode::Link(link) => TlsMode::Link(ServerLink { place: Some((root.to_path_buf(), site.to_string())), ..link }),
+            other => other,
         }
     }
 
@@ -98,13 +120,19 @@ impl TlsMode {
             "plaintext" => Ok(TlsMode::Plaintext),
             "required" | "verify-system" | "verify_full" | "verify-full" | "verify_identity" | "system" => Ok(TlsMode::VerifySystem),
             _ => {
+                if let Some(server) = trimmed.strip_prefix("link:") {
+                    if !crate::home::valid_name(server) {
+                        return Err(RelayError::BadConfig("link: needs the name of a server of the network".to_string()));
+                    }
+                    return Ok(TlsMode::Link(ServerLink { server: server.to_string(), place: None }));
+                }
                 if let Some(path) = trimmed.strip_prefix("verify-ca:").or_else(|| trimmed.strip_prefix("verify_ca:")) {
                     if path.trim().is_empty() {
                         return Err(RelayError::BadConfig("verify-ca requires a CA certificate path".to_string()));
                     }
                     Ok(TlsMode::VerifyCa(PathBuf::from(path.trim())))
                 } else {
-                    Err(RelayError::BadConfig("tls mode must be disabled, verify-system, or verify-ca:PATH".to_string()))
+                    Err(RelayError::BadConfig("tls mode must be disabled, verify-system, verify-ca:PATH or link:SERVER".to_string()))
                 }
             }
         }

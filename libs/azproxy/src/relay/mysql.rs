@@ -26,10 +26,13 @@ use rustls::{
 use zeroize::Zeroizing;
 
 use super::{
-    backend::{BackendKind, BindValue, Column, ExecCtx, QueryResult, RelayError, SqlBackend, TlsMode, Transaction},
+    backend::{BackendKind, BindValue, Column, ExecCtx, QueryResult, RelayError, ServerLink, SqlBackend, TlsMode, Transaction},
     dialect::{self, Server},
 };
-use crate::sqlgate::allowlist::Kind;
+use crate::{
+    peers::pipe::{self, Pipe},
+    sqlgate::allowlist::Kind,
+};
 
 /// Maximum single MySQL packet payload (16 MiB - 1).
 const MAX_PACKET_LEN: usize = 0x00FF_FFFF;
@@ -117,6 +120,8 @@ const SYSTEM_CA_PATHS: [&str; 6] = [
 enum WireStream {
     Plain(TcpStream),
     Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+    /// The database of another server of the network, over the link between the servers.
+    Link(Box<Pipe>),
     Closed,
 }
 
@@ -125,6 +130,7 @@ impl Read for WireStream {
         match self {
             WireStream::Plain(s) => s.read(buf),
             WireStream::Tls(s) => s.read(buf),
+            WireStream::Link(s) => s.read(buf),
             WireStream::Closed => Err(io::Error::new(io::ErrorKind::NotConnected, "stream closed")),
         }
     }
@@ -135,6 +141,7 @@ impl Write for WireStream {
         match self {
             WireStream::Plain(s) => s.write(buf),
             WireStream::Tls(s) => s.write(buf),
+            WireStream::Link(s) => s.write(buf),
             WireStream::Closed => Err(io::Error::new(io::ErrorKind::NotConnected, "stream closed")),
         }
     }
@@ -143,14 +150,16 @@ impl Write for WireStream {
         match self {
             WireStream::Plain(s) => s.flush(),
             WireStream::Tls(s) => s.flush(),
+            WireStream::Link(s) => s.flush(),
             WireStream::Closed => Ok(()),
         }
     }
 }
 
 impl WireStream {
-    fn is_tls(&self) -> bool {
-        matches!(self, WireStream::Tls(_))
+    /// Whether nobody on the way can read what is sent: under TLS, or over the link between two servers.
+    fn is_sealed(&self) -> bool {
+        matches!(self, WireStream::Tls(_) | WireStream::Link(_))
     }
 
     fn set_read_timeout(&self, time: Duration) -> Result<(), RelayError> {
@@ -158,6 +167,10 @@ impl WireStream {
         match self {
             WireStream::Plain(s) => s.set_read_timeout(time),
             WireStream::Tls(s) => s.sock.set_read_timeout(time),
+            WireStream::Link(s) => {
+                s.set_read_time(time.unwrap_or_default());
+                Ok(())
+            }
             WireStream::Closed => Ok(()),
         }
         .map_err(map_io_err)
@@ -166,7 +179,7 @@ impl WireStream {
     fn into_plain(self) -> Result<TcpStream, RelayError> {
         match self {
             WireStream::Plain(tcp) => Ok(tcp),
-            WireStream::Tls(_) => Err(RelayError::Tls("TLS already active".to_string())),
+            WireStream::Tls(_) | WireStream::Link(_) => Err(RelayError::Tls("TLS already active".to_string())),
             WireStream::Closed => Err(RelayError::Io("stream already closed".to_string())),
         }
     }
@@ -254,7 +267,7 @@ pub(crate) static WHY_CLASSICAL: &str = "the owner of the site entered this data
 /// The TLS of a connection to `host`, a server of somebody else that the owner named; `why` says what it is, for the log of the policy.
 pub(crate) fn build_tls_config(tls: &TlsMode, host: &str, why: &str) -> Result<Arc<ClientConfig>, RelayError> {
     let roots = match tls {
-        TlsMode::Disabled | TlsMode::Plaintext => return Err(RelayError::Tls("TLS is off for this database".to_string())),
+        TlsMode::Disabled | TlsMode::Plaintext | TlsMode::Link(_) => return Err(RelayError::Tls("TLS is off for this database".to_string())),
         TlsMode::VerifySystem => load_system_roots()?,
         TlsMode::VerifyCa(path) => load_ca_certs(path)?,
     };
@@ -802,6 +815,8 @@ pub struct Dialer {
     password: Zeroizing<String>,
     database: Option<String>,
     tls: Option<Arc<ClientConfig>>,
+    /// The server of the network that has the database, when it is not reached by its address.
+    link: Option<ServerLink>,
     timeout: Duration,
 }
 
@@ -818,14 +833,22 @@ impl Dialer {
     /// machine that nobody chose ([`TlsMode::Plaintext`]).
     #[allow(clippy::too_many_arguments)]
     pub fn new(host: &str, port: u16, user: &str, password: Zeroizing<String>, database: Option<&str>, tls: &TlsMode, timeout: Duration) -> Result<Dialer, RelayError> {
+        let mut link = None;
         let tls = match tls {
+            TlsMode::Link(_) if !super::backend::is_loopback_host(host) => {
+                return Err(RelayError::BadConfig("a database on another server of the network is named by the loopback address of that server: 127.0.0.1".to_string()));
+            }
+            TlsMode::Link(to) => {
+                link = Some(to.clone());
+                None
+            }
             TlsMode::Disabled if !super::backend::is_loopback_host(host) => {
                 return Err(RelayError::BadConfig("TLS is off and the database is on another machine: set tls to verify-system, or to plaintext if the password and every row may cross the network unprotected".to_string()));
             }
             TlsMode::Disabled | TlsMode::Plaintext => None,
             mode => Some(build_tls_config(mode, host, WHY_CLASSICAL)?),
         };
-        Ok(Dialer { host: host.to_string(), port, user: user.to_string(), password, database: database.map(str::to_string), tls, timeout })
+        Ok(Dialer { host: host.to_string(), port, user: user.to_string(), password, database: database.map(str::to_string), tls, link, timeout })
     }
 
     /// The dialer of a configuration.
@@ -1159,12 +1182,25 @@ impl MySqlConn {
         Err(last)
     }
 
+    /// The way over the link between the servers. It is looked for anew each time: the list of the network changes without this relay.
+    fn linked(link: &ServerLink, timeout: Duration) -> Result<WireStream, RelayError> {
+        let (root, site) = link.place.as_ref().ok_or_else(|| RelayError::BadConfig("a database of another server of the network cannot be one of several servers".to_string()))?;
+        let pipe = pipe::way(root, &link.server).map_err(RelayError::Io)?.open(site).map_err(|error| if error.kind() == io::ErrorKind::TimedOut { RelayError::Timeout(error.to_string()) } else { RelayError::Io(error.to_string()) })?;
+        let _ = pipe.set_write_time(timeout);
+        Ok(WireStream::Link(Box::new(pipe)))
+    }
+
     fn connect(dialer: &Dialer, login: Login) -> Result<MySqlConn, RelayError> {
-        let tcp = MySqlConn::tcp(dialer)?;
-        let _ = tcp.set_write_timeout(Some(dialer.timeout));
-        let _ = tcp.set_nodelay(true);
+        let stream = if let Some(link) = &dialer.link {
+            MySqlConn::linked(link, dialer.timeout)?
+        } else {
+            let tcp = MySqlConn::tcp(dialer)?;
+            let _ = tcp.set_write_timeout(Some(dialer.timeout));
+            let _ = tcp.set_nodelay(true);
+            WireStream::Plain(tcp)
+        };
         let mut conn = MySqlConn {
-            stream: WireStream::Plain(tcp),
+            stream,
             ahead: Vec::new(),
             ahead_at: 0,
             next_seq: 0,
@@ -1269,7 +1305,7 @@ impl MySqlConn {
                         // Fast auth succeeded; next packet is OK or ERR.
                     }
                     Some(0x04) => {
-                        if !self.stream.is_tls() {
+                        if !self.stream.is_sealed() {
                             return Err(RelayError::Tls("caching_sha2_password full auth requires TLS".to_string()));
                         }
                         let mut pw_nul = Zeroizing::new(Vec::with_capacity(password.len() + 1));
