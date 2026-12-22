@@ -913,7 +913,12 @@ pub(crate) extern "C" fn on_undo(mut data: RefAny, _info: CallbackInfo) -> Updat
     with_state(&mut data, |s| {
         if let Some(previous) = s.undo.take() {
             let title = previous.title.clone();
-            let _ = s.store_event(previous);
+            let back = match s.events.iter().find(|e| e.id == previous.id) {
+                // The series is there: only the skipped day comes back, whatever else changed since.
+                Some(now) => event::Event { except: previous.except, ..now.clone() },
+                None => previous,
+            };
+            let _ = s.store_event(back);
             s.notice = crate::l10n::say("azcalendar-restored-event", &[("title", Arg::from(title))]);
         }
         Update::RefreshDom

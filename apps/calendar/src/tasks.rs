@@ -136,7 +136,9 @@ pub fn toggle_done(task: &mut Task, now: NaiveDateTime) -> Option<Task> {
         task.reopen(now);
         None
     } else {
-        task.complete(crate::event::new_event_id(), now)
+        // The same id on every device: two that tick it off leave one next occurrence.
+        let next = task.next_id();
+        task.complete(next, now)
     }
 }
 

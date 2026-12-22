@@ -151,6 +151,7 @@ pub(crate) fn open_form(
         (760.0, 820.0)
     };
     s.editor_opened = Some(form.clone());
+    s.editor_event = s.events.iter().find(|e| e.id == form.id).cloned();
     s.editor_asking = false;
     s.editor = Some(form);
     s.from_server.forget_base();
@@ -178,6 +179,7 @@ fn closed(s: &mut CalState) {
     }
     s.from_server.forget_base();
     s.editor_opened = None;
+    s.editor_event = None;
     s.editor_asking = false;
     s.editor_occurrence = None;
 }
@@ -1025,6 +1027,9 @@ fn save(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
             return Update::RefreshDom;
         }
     };
+    let before = events.len();
+    let events = crate::outside::with_changes_outside(&s.events, s.editor_event.as_ref(), events);
+    let both = events.len() > before;
     // The window shows the last one next: the event, or the occurrence.
     let Some((date, start, title)) = events.last().map(|e| (e.date, e.start, e.title.clone()))
     else {
@@ -1041,7 +1046,8 @@ fn save(data: &mut RefAny, info: &mut CallbackInfo) -> Update {
         }
         return Update::RefreshDom;
     }
-    s.notice = crate::l10n::say("azcalendar-saved-event", &[("title", Arg::from(&title))]);
+    let said = if both { "azcalendar-both-kept" } else { "azcalendar-saved-event" };
+    s.notice = crate::l10n::say(said, &[("title", Arg::from(&title))]);
     closed(s);
     timegrid::reveal(s, info, date, start);
     info.close_window();
