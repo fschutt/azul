@@ -996,6 +996,14 @@ azworkspace-monitor-no-dashboard = Dieses Dashboard gibt es nicht.
 azworkspace-monitor-no-panel = Dieses Panel gibt es nicht.
 azworkspace-monitor-shipped = Ein Dashboard, das mit der App kommt, lässt sich nicht ändern. Zuerst duplizieren.
 azworkspace-monitor-title-empty = Einen Titel eingeben
+azworkspace-monitor-limit-rules = Höchstens { $max } eigene Regeln möglich.
+azworkspace-monitor-no-rule = Diese Regel gibt es nicht, oder sie gehört zur App.
+azworkspace-monitor-rule-counter = Dieser Wert wächst nur. Eine Regel kann fragen, um wie viel er steigt.
+azworkspace-monitor-rule-filter = Der Filter nennt ein Merkmal, das kein Messwert haben kann.
+azworkspace-monitor-rule-long = Die Minutenwerte werden nicht so lange behalten. Höchstens { $hours } Stunden.
+azworkspace-monitor-rule-state = „Ansehen“ oder „defekt“ wählen.
+azworkspace-monitor-rule-value = Diesen Wert hat dieser Messwert nie.
+azworkspace-monitor-rule-window = Die Minuten fehlen, in denen der Wert steigt.
 
 ## Die Tabs Diagramme und Warnungen
 azworkspace-view-graphs = Diagramme

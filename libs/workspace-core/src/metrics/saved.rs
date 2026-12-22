@@ -152,7 +152,7 @@ fn title_ok(text: &str) -> Outcome<String> {
 }
 
 impl Monitor {
-    fn next_id(&mut self, prefix: &str) -> String {
+    pub(super) fn next_id(&mut self, prefix: &str) -> String {
         let id = format!("{prefix}-{}", self.counter);
         self.counter += 1;
         id

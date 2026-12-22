@@ -996,6 +996,14 @@ azworkspace-monitor-no-dashboard = This dashboard is not there.
 azworkspace-monitor-no-panel = This panel is not there.
 azworkspace-monitor-shipped = A dashboard that comes with the app cannot be changed. Duplicate it first.
 azworkspace-monitor-title-empty = Enter a title
+azworkspace-monitor-limit-rules = You can keep { $max } rules of your own.
+azworkspace-monitor-no-rule = This rule is not there, or it comes with the app.
+azworkspace-monitor-rule-counter = This number only grows. A rule can ask how much it rises.
+azworkspace-monitor-rule-filter = The filter names a label that no metric can have.
+azworkspace-monitor-rule-long = Minutes are not kept long enough for this rule. Choose at most { $hours } hours.
+azworkspace-monitor-rule-state = Choose “look at it” or “broken”.
+azworkspace-monitor-rule-value = This metric never has this value.
+azworkspace-monitor-rule-window = Say in how many minutes it rises.
 
 ## The Graphs and Alerts tabs
 azworkspace-view-graphs = Graphs
