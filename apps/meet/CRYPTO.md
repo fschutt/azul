@@ -272,7 +272,9 @@ rooms above the mesh cap passes through other members (`routes.rs`); they are me
 
 Outside a call an endpoint stays listed for up to two and a half hours after its last request, also
 when the app was closed. The whole list goes only to a member that signs its request; everybody
-else who knows the room's number reads the endpoints of the last five minutes.
+else who knows the room's number reads the endpoints of the last five minutes, and of the others in the
+call only the device key and "Guest" or the pseudonym: that they are there, without a ticket. AzMeet
+shows them by the names of the members and never dials them.
 
 Among the connected devices of a room exactly one asks the Worker (`azlin-room-core`, `duty.rs`):
 the one with the lowest device id, those on battery last, the same rule on every device. Every 20

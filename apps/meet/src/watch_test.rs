@@ -188,3 +188,19 @@ fn in_a_call_with_somebody_who_asks_this_side_does_not() {
     on_words(&mut s, 77, vec![Word { rev: 9, ..word }]);
     assert!(s.watch.duty.word("room-a", NOW).is_some_and(|w| w.rev == 1));
 }
+
+/// The waiting room of somebody the service gives no tickets: it says who is there all the same, each person once.
+#[test]
+fn somebody_without_a_ticket_is_shown_in_the_waiting_room_and_not_dialed() {
+    let members = [("me", "Ada"), ("d-ben", "Ben"), ("d-cleo", "Cleo")];
+    let chat = chatroom::ChatRoom::sample("room-a", "", chatroom::RoomKind::Meeting, "me", &members, &[], 0);
+    let ben = PeerRecord { device: Some(String::from("d-ben")), name: String::from("Ben"), ..peer("node-b", false) };
+    let viewer = PeerRecord { device: Some(String::from("d-dora")), name: String::from("Dora"), ..peer("node-d", true) };
+    let shown = ["d-cleo", "d-ben", "me", "d-stranger"].map(String::from);
+    assert_eq!(names_in_call(Some(&chat), &[ben, viewer], &shown, "me"), ["Ben", "Cleo"]);
+    assert!(names_in_call(None, &[], &shown, "me").is_empty(), "nobody can say who that is");
+    let text = r#"{"peers":[{"name":"Guest","device":"d-cleo","chat_only":false},{"node_id":"n","ticket":"t","device":"d-ben","chat_only":false}]}"#;
+    let json = Json::parse(AzString::from(text)).into_result().expect("json");
+    assert_eq!(devices_without_ticket(&json), ["d-cleo"]);
+    assert_eq!(peers_from(&json).iter().map(|p| p.node_id.as_str()).collect::<Vec<_>>(), ["n"], "only one of them can be dialed");
+}

@@ -585,7 +585,7 @@ fn look_at(s: &mut MeetState, server: &str, id: &str, fresh: bool) -> bool {
         return changed;
     }
     if stage == Stage::Waiting && waited {
-        return people_waiting_for(s, &listed);
+        return people_waiting_for(s, id, &listed, &devices_without_ticket(&json));
     }
     if s.chat_link.as_ref().is_some_and(|link| link.room == id) {
         let connected = connected_nodes(s);

@@ -473,6 +473,39 @@ pub(crate) fn peers_from(json: &Json) -> Vec<PeerRecord> {
         .collect()
 }
 
+/// The devices of a peers list the service only says to be in the call: whoever is no member of the room reads a ticket no longer than
+/// some minutes after its device asked. They are shown and never dialed; `peers_from` leaves them out, as an older app does.
+pub(crate) fn devices_without_ticket(json: &Json) -> Vec<String> {
+    let Some(list) = json.get_key("peers").into_option() else {
+        return Vec::new();
+    };
+    (0..list.len())
+        .filter_map(|i| list.get_index(i).into_option())
+        .filter(|p| json_text(p, "ticket").is_none())
+        .filter(|p| p.get_key("chat_only").into_option().and_then(|v| v.as_bool().into_option()) == Some(false))
+        .filter_map(|p| json_text(&p, "device"))
+        .collect()
+}
+
+/// The names of who is in the call: the peers a member signed for (`listed`), and the devices the service only says to be there
+/// (`shown`), each device once and never this one (`own`). A device that is no member of the room is left out.
+pub(crate) fn names_in_call(chat: Option<&chatroom::ChatRoom>, listed: &[PeerRecord], shown: &[String], own: &str) -> Vec<String> {
+    let mut seen: BTreeSet<&str> = BTreeSet::from([own]);
+    let mut names = Vec::new();
+    for p in listed.iter().filter(|p| !p.chat_only) {
+        if p.device.as_deref().is_none_or(|device| seen.insert(device)) {
+            names.push(p.name.clone());
+        }
+    }
+    for device in shown {
+        let Some(member) = chat.and_then(|chat| chat.member(device)) else { continue };
+        if seen.insert(device) {
+            names.push(member_name(&member.name));
+        }
+    }
+    names
+}
+
 /// The peers of `listed` whose announcement a member of `chat` signed, each with that member's
 /// name (CRYPTO.md section 10); every other is left out, and logged once per read.
 pub(crate) fn verified_peers(
@@ -983,7 +1016,7 @@ pub(crate) extern "C" fn on_waiting_peers(data: RefAny, _info: CallbackInfo, res
             let meeting = room.waiting.as_ref().map(|found| found.room.clone()).unwrap_or_default();
             let me = room.node_id.clone();
             let listed = verified_peers(s.chats.get(&meeting), peers_from(&json), &me);
-            if people_waiting_for(s, &listed) {
+            if people_waiting_for(s, &meeting, &listed, &devices_without_ticket(&json)) {
                 Update::RefreshDom
             } else {
                 Update::DoNothing
@@ -998,15 +1031,12 @@ pub(crate) extern "C" fn on_waiting_peers(data: RefAny, _info: CallbackInfo, res
 }
 
 /// The waiting room says who is in the call: a member who keeps only the room's chat (its view) is not. True when that changed.
-pub(crate) fn people_waiting_for(s: &mut MeetState, listed: &[PeerRecord]) -> bool {
+pub(crate) fn people_waiting_for(s: &mut MeetState, meeting: &str, listed: &[PeerRecord], shown: &[String]) -> bool {
+    let own = s.identity.as_ref().map(|me| me.device().to_string()).unwrap_or_default();
+    let names = names_in_call(s.chats.get(meeting), listed, shown, &own);
     let Some(room) = s.room.as_mut() else {
         return false;
     };
-    let names: Vec<String> = listed
-        .iter()
-        .filter(|p| p.node_id != room.node_id && !p.chat_only)
-        .map(|p| p.name.clone())
-        .collect();
     if room.waiting_people.as_ref() == Some(&names) {
         return false;
     }
