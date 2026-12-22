@@ -30,6 +30,6 @@ let result;
 try {
   result = { ok: await (where === "worker" ? inWorker() : where === "service" ? inServiceWorker() : suites[name](args)) };
 } catch (error) {
-  result = { error: String(error?.stack ?? error) };
+  result = { error: `${error?.message ?? error}\n${error?.stack ?? ""}` };
 }
 await fetch("/result", { method: "POST", body: JSON.stringify({ name, where, args, isolated: self.crossOriginIsolated, ...result }) });

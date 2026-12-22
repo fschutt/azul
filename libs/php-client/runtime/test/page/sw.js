@@ -7,7 +7,7 @@ onmessage = (event) => {
   event.waitUntil(
     suites[name](args).then(
       (result) => event.ports[0].postMessage({ result }),
-      (error) => event.ports[0].postMessage({ error: String(error?.stack ?? error) }),
+      (error) => event.ports[0].postMessage({ error: `${error?.message ?? error}\n${error?.stack ?? ""}` }),
     ),
   );
 };

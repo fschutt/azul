@@ -119,7 +119,7 @@ export const suites = {
     await expect("refused", `var_dump(@fsockopen('other.test', 80, $no, $text), $no, $text);`, "bool(false)\nint(111)\nstring(34) \"other.test:80 is not in the list\"\n".replace("string(34)", `string(${"other.test:80 is not in the list".length})`));
     await expect("no TLS and no unix socket", `var_dump(@stream_socket_client('ssl://echo.test:7'), @stream_socket_client('unix:///tmp/s'));`, "bool(false)\nbool(false)\n");
     await expect("datagram", `$f = stream_socket_client('udp://echo.test:7'); fwrite($f, 'ping'); echo fread($f, 100);`, "ping");
-    await expect("mail", `var_dump(mail('self', 'Größe', "text\\n", 'Reply-To: a@b.example'), mail('stranger@c.example', 's', 'b'));`, `bool(true)\n\nWarning: mail(): The mail was not sent: not this address in /app/t.php on line 1\nbool(false)\n`);
+    await expect("mail", `var_dump(mail('self', 'Größe', "text\\n", 'Reply-To: a@b.example'), mail('stranger@c.example', 's', 'b'));`, "\nWarning: mail(): The mail was not sent: not this address in /app/t.php on line 1\nbool(true)\nbool(false)\n");
     const t = performance.now();
     await expect("sleep", `usleep(300000); echo 'up';`, "up");
     if (php.waiting === "jspi" && performance.now() - t < 280) throw new Error("usleep() did not wait");
