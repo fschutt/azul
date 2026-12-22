@@ -160,7 +160,7 @@ fn the_engines_numbers_become_the_links() {
 
 #[test]
 fn the_defaults_are_no_relay_and_a_new_key() {
-    assert_eq!(IrohOptions::default(), IrohOptions { secret_key: None, relay: false, advertised: None, local_discovery: true, dial_only: false });
+    assert_eq!(IrohOptions::default(), IrohOptions { alpn: ALPN, secret_key: None, relay: false, advertised: None, local_discovery: true, dial_only: false });
 }
 
 // ---- the transport (needs the engine)
