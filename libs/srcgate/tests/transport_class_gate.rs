@@ -74,6 +74,14 @@ const ALLOWED: &[Allow] = &[
         "a feed, an article and its pictures are anybody's",
     ),
     Allow::exactly(
+        "libs/appkit/src/update/azul_engine.rs",
+        FOREIGN,
+        1,
+        "the second source of the app updates (the GitHub release) and a mirror that a person names; \
+         our own address goes over the Azlin pool, and what comes from either is believed for its \
+         signature only",
+    ),
+    Allow::exactly(
         "libs/appkit/src/ai_remote.rs",
         FOREIGN,
         1,

@@ -13,15 +13,13 @@
 //!   (2.1.0). [Update now] [Later] [Skip this version]";
 //! - "Update now" writes the request for AzWorkspace, starts it with `--apply <key>` and
 //!   closes the app's window (the app's own close guard still asks to save); the manager installs
-//!   once the app's process is gone and starts the app again. A copy the manager did not install
-//!   opens azul's update dialog instead (`SysDialogType::UpdateVersion`), notify-only.
+//!   once the app's process is gone and starts the app again. For a copy that somebody unpacked it
+//!   opens the app's page, where the download is; a copy of a package manager has no such button.
 
 use std::path::{Path, PathBuf};
 
 use azul::{
     callbacks::{TimerCallbackInfo, TimerCallbackReturn, UpdateMode},
-    dialog::SysDialogType,
-    option::OptionString,
     prelude::*,
     str::String as AzString,
     task::{
@@ -34,11 +32,11 @@ use azul::{
 
 use super::{
     audience_for, background_round, install_dir, machine_cohort, manifest_url_for, read_json,
-    register, request_apply, same_program, unix_now, AppPaths, ApplyRequest, AzulEngine, InstallKind,
-    Registration, Release, Round, RoundOutcome, Staged, Starting, UpdateEngine, MANAGER_KEY,
+    register, request_apply, same_program, unix_now, AppPaths, ApplyRequest, Audience, AzulEngine,
+    InstallKind, Registration, Release, Round, RoundOutcome, Staged, Starting, UpdateEngine, MANAGER_KEY,
 };
 use crate::{
-    anchors::{self, UpdatePolicy},
+    anchors,
     azlin_config::AzlinConfig,
     l10n::{t, t_args, Arg},
     pieces,
@@ -75,6 +73,8 @@ pub struct AppUpdates {
     /// The running program is the manager's install: "Update now" goes through the manager,
     /// and only then is anything staged for it.
     managed: bool,
+    /// Somebody else installs this copy (a package manager): the banner only tells.
+    told: bool,
     /// What the banner offers (`None`: no banner).
     offer: Option<Offer>,
     /// "Later": the banner stays away until then.
@@ -97,14 +97,15 @@ impl AppUpdates {
         let proof = anchors::update_policy(&updates).ok()?;
         let policy = updates.policy_for(self.key);
         let manifest_url = manifest_url_for(&updates, self.key, policy.channel)?;
-        let (cohort, problem) = machine_cohort(&AzulEngine, &self.config, &updates);
+        let engine = AzulEngine::default();
+        let (cohort, problem) = machine_cohort(&engine, &self.config, &updates);
         if let Some(problem) = problem {
             eprintln!("[{}] {problem}", self.key);
         }
         let kind = if self.managed {
             InstallKind::UserWritable
         } else {
-            AzulEngine.install_kind(&self.binary)
+            engine.install_kind(&self.binary)
         };
         Some(Round {
             paths: self.paths.clone(),
@@ -176,23 +177,13 @@ pub fn start(kit_ref: &RefAny, config: &mut AppConfig, key: &'static str) {
         println!("AZLIN_UPDATE_OFFER {key} {} staged", offer.release.version);
     }
 
-    // The engine's own update paths (its update dialog, `check_for_updates`) know the app too,
-    // notify-only: an app never replaces its own program.
+    // libazul's own updater is for apps that bring a minisign key. An Azlin app never replaces its own
+    // program, and no list of ours is read there.
     config.updates.mode = UpdateMode::NotifyOnly;
     config.updates.app_name = AzString::from(key);
     config.updates.current_version = AzString::from(version);
-    config.updates.channel = AzString::from(policy.channel.name());
-    if let Some(url) = manifest_url_for(&updates, key, policy.channel) {
-        config.updates.manifest_url = OptionString::Some(AzString::from(url));
-    }
-    // The engine's own dialog proves an update with the key compiled into this build; a build
-    // that carries none checks for none and says so once.
-    match anchors::update_policy(&updates) {
-        Ok(UpdatePolicy::Signed(keys)) => {
-            config.updates.root_public_key = AzString::from(keys.as_text());
-        }
-        Ok(UpdatePolicy::DigestOnly) => {}
-        Err(why) => eprintln!("[{key}] {why}"),
+    if let Err(why) = anchors::update_policy(&updates) {
+        eprintln!("[{key}] {why}");
     }
 
     k.updates = Some(AppUpdates {
@@ -203,6 +194,7 @@ pub fn start(kit_ref: &RefAny, config: &mut AppConfig, key: &'static str) {
         paths,
         config: config_path,
         managed,
+        told: false,
         offer,
         later_until: 0,
         checking: false,
@@ -242,6 +234,7 @@ extern "C" fn on_tick(mut data: RefAny, mut info: TimerCallbackInfo) -> TimerCal
         return TimerCallbackReturn::continue_unchanged();
     };
     u.checking = true;
+    u.told = round.audience == Audience::NotifyOnly;
     drop(k);
     info.callback_info.add_thread(
         ThreadId::unique(),
@@ -264,7 +257,7 @@ extern "C" fn round_worker(mut init: RefAny, mut sender: ThreadSender, _receiver
     else {
         return;
     };
-    let outcome = background_round(&AzulEngine, &round, now);
+    let outcome = background_round(&AzulEngine::default(), &round, now);
     let _sent = sender.send(ThreadReceiveMsg::WriteBack(ThreadWriteBackMsg::create(
         on_round,
         RefAny::new(outcome),
@@ -327,7 +320,11 @@ pub fn banner(kit_ref: &RefAny) -> Option<Dom> {
     }
     let line = if u.note.is_empty() {
         t_args(
-            "kit-update-banner",
+            if u.told {
+                "kit-update-banner-elsewhere"
+            } else {
+                "kit-update-banner"
+            },
             &[
                 ("app", Arg::from(u.name)),
                 ("version", Arg::from(offer.release.version.as_str())),
@@ -345,17 +342,20 @@ pub fn banner(kit_ref: &RefAny) -> Option<Dom> {
         };
         b.dom().with_id(AzString::from(id))
     };
+    let mut children = vec![
+        Dom::create_icon(AzString::from("system_update_alt")),
+        pieces::block("flex-grow: 1;", pieces::text(line)),
+    ];
+    if !u.told {
+        children.push(button("kit-update-now", "kit-update-now", true, on_update_now));
+    }
+    children.push(button("kit-update-later", "kit-update-later", false, on_later));
+    children.push(button("kit-update-skip", "kit-update-skip", false, on_skip));
     Some(
         pieces::flex_row(
             "gap: 8px; padding: 4px 10px; flex-shrink: 0; \
              background: rgba(47, 74, 133, 0.12); border-bottom: 1px solid rgba(47, 74, 133, 0.35);",
-            vec![
-                Dom::create_icon(AzString::from("system_update_alt")),
-                pieces::block("flex-grow: 1;", pieces::text(line)),
-                button("kit-update-now", "kit-update-now", true, on_update_now),
-                button("kit-update-later", "kit-update-later", false, on_later),
-                button("kit-update-skip", "kit-update-skip", false, on_skip),
-            ],
+            children,
         )
         .with_id(AzString::from("kit-update-banner")),
     )
@@ -369,8 +369,13 @@ fn manager_program(u: &AppUpdates) -> Option<PathBuf> {
     program.exists().then_some(program)
 }
 
+/// The page of the app whose downloads are in `folder`: they are called by the same word.
+fn page_of(release: &Release) -> String {
+    format!("https://azlin.io/apps/{}", release.folder).trim_end_matches('/').to_string()
+}
+
 /// "Update now": the manager's install asks the manager (the request, the manager started with
-/// `--apply <key>`, the window closed); any other copy opens azul's update dialog.
+/// `--apply <key>`, the window closed); any other copy opens the app's page.
 extern "C" fn on_update_now(mut data: RefAny, mut info: CallbackInfo) -> Update {
     let Some(mut k) = data.downcast_mut::<Kit>() else {
         return Update::DoNothing;
@@ -382,9 +387,13 @@ extern "C" fn on_update_now(mut data: RefAny, mut info: CallbackInfo) -> Update 
         return Update::DoNothing;
     };
     if !u.managed {
-        drop(k);
-        info.invoke_system_dialog(SysDialogType::UpdateVersion);
-        return Update::DoNothing;
+        return match crate::files::open_external(&page_of(&offer.release)) {
+            Ok(()) => Update::DoNothing,
+            Err(e) => {
+                u.note = t_args("kit-update-failed", &[("reason", Arg::from(e))]);
+                Update::RefreshDom
+            }
+        };
     }
     let request = ApplyRequest {
         version: offer.release.version.clone(),

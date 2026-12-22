@@ -296,6 +296,29 @@ kit-update-later = Later
 kit-update-skip = Skip this version
 kit-update-failed = The update could not be started: { $reason }
 kit-update-no-manager = Azlin Workspace was not found. Close the app and open Azlin Workspace to finish the update.
+kit-update-banner-elsewhere = { $app } { $version } is available through your package manager.
+
+## Why an update is refused (update::engine)
+kit-update-refused-no-key = This version cannot check updates. Download the app again from azlin.io.
+kit-update-refused-unreadable = The update server sent something that is no list of updates.
+kit-update-refused-newer = These updates need a newer Azlin Workspace from azlin.io.
+kit-update-refused-unsigned = The updates are not signed by Azlin. Nothing was installed.
+kit-update-refused-retired-key = The updates are signed with a key that Azlin has replaced. Nothing was installed.
+kit-update-refused-ran-out = The list of updates has run out. Check the date of this computer, or try again later.
+kit-update-refused-clock = The date of this computer is wrong. Set it, then check for updates again.
+kit-update-refused-older = The update server offers less than this computer has had. Nothing was installed.
+kit-update-refused-wrong-channel = The update server sent the list of another channel.
+kit-update-refused-no-build = There is no version for this system yet.
+kit-update-refused-damaged = The download is damaged. Try it again.
+kit-update-refused-bad-package = The package cannot be unpacked. Nothing was installed.
+kit-update-refused-offline = The update server cannot be reached.
+kit-update-refused-record = The record of earlier updates cannot be read.
+kit-update-refused-busy = Another update of this app is running.
+kit-update-refused-in-use = The app is still open. Close it and try again.
+kit-update-refused-not-writable = The install folder cannot be written to. Choose another folder.
+kit-update-refused-disk-full = The disk of this computer is full.
+kit-update-refused-changed = The previous version was changed on this computer and is not restored.
+kit-update-refused-no-previous = There is no previous version to go back to.
 
 ## Office files (office.rs: what the apps say when a Word, Excel or PowerPoint file comes in)
 kit-office-refuse-empty = The file is empty.

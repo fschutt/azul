@@ -12,15 +12,15 @@
 //! - `request.json` ([`ApplyRequest`]): the app's "Update now". The app never replaces its own
 //!   binary: it writes the request, starts the manager and quits; the manager installs the
 //!   staged version once the app's process is gone and starts the app again.
-//! - `state/<channel>/`: the update engine's bookkeeping for the app (the highest version seen,
-//!   the accepted signing-key generation). One per channel: leaving the beta must not make the
-//!   stable release look like a downgrade. `staging/`: the downloads.
+//! - `state/`: what this computer has seen of the app's updates (azlin-app-release's `marks`): the
+//!   root and the release key for every channel, the date and the version for each. `staging/`: the
+//!   downloads.
 //!
 //! The policy is the shared config's `updates` section ([`UpdatesSection`]); the machine's
-//! rollout cohort is drawn once and kept there. The engine's calls (check a manifest, stage,
-//! verify) go through [`UpdateEngine`]: azul's updater ([`AzulEngine`], feature `azul`), a fake
-//! in the tests. [`background_round`] is one app's check-and-stage, the same in the app and in
-//! the manager.
+//! rollout cohort is drawn once and kept there. The engine's calls (look at the list of a channel,
+//! stage, verify) go through [`UpdateEngine`]: [`engine::ListEngine`] over azul's HTTP client
+//! ([`AzulEngine`], feature `azul`), a fake in the tests. [`background_round`] is one app's
+//! check-and-stage, the same in the app and in the manager. [`install`] puts a version in place.
 //!
 //! Inside an app, `app` (feature `azul`) is the kit: the registration at the start, the periodic
 //! check, the banner over the window and its "Update now".
@@ -29,6 +29,8 @@
 
 use std::path::{Path, PathBuf};
 
+pub use azul_app_release::marks::Place;
+use azul_app_release::{bundle::Bundle, files::sha384_of_file, list::ReleaseFile, text::hex};
 use azul_storage::{
     beneath::Dir,
     ctl::Quiet,
@@ -37,10 +39,12 @@ use azul_storage::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
-    anchors::UpdatePolicy,
+    anchors::{self, UpdatePolicy},
     azlin_config::{AzlinConfig, Channel, UpdatesSection},
 };
 
+pub mod engine;
+pub mod install;
 /// The update kit inside an app: registration, the periodic check, the banner, "Update now".
 #[cfg(feature = "azul")]
 pub mod app;
@@ -100,16 +104,29 @@ impl AppPaths {
         self.registry.join(REQUEST_FILE)
     }
 
-    /// The engine's state for `channel`: the rollback marks (the highest version verified, the
-    /// signing-key generation accepted, the clock floor) live there, so they are kept per app AND
-    /// channel - the first check of a channel never used starts from none, and a retired signing
-    /// key whose statement has not expired is accepted again until a release of that channel has
-    /// verified (X-DELTA-AZDRIVE-KEYS-33, open: the key generation and the clock floor should be
-    /// the app's and only the version the channel's; keeping them so needs the engine to take a
-    /// second folder, which is a change of its C API).
+    /// The app's own state for `channel`: the newest version installed from it.
     #[must_use]
     pub fn state(&self, channel: Channel) -> PathBuf {
         self.registry.join("state").join(channel.name())
+    }
+
+    /// The folder of what holds for every app: `<azlin>/apps/.updates`. No uninstall takes it along.
+    #[must_use]
+    pub fn shared(&self) -> PathBuf {
+        self.registry.with_file_name(".updates")
+    }
+
+    /// What this computer has seen on `channel` (azlin-app-release's `Marks`): the keys and the date of
+    /// the list for all apps, the newest version for this one.
+    #[must_use]
+    pub fn marks(&self, channel: Channel) -> Place {
+        Place::new(&self.shared(), &self.registry.join("state"), channel.name())
+    }
+
+    /// The lock of the app's folders: outside of them, so an uninstall keeps it to its end.
+    #[must_use]
+    pub fn lock_file(&self) -> PathBuf {
+        self.shared().join(format!("{}.lock", self.key))
     }
 
     /// Where updates are downloaded to.
@@ -151,14 +168,14 @@ pub fn install_dir(azlin_dir: &Path, updates: &UpdatesSection) -> PathBuf {
     }
 }
 
-/// The manifest URL of the app `key` on `channel`: the config's template with `{app}` and
-/// `{channel}` filled in. `None` when no source is configured.
+/// The address of the list for the app `key` on `channel`: the config's template with `{app}` and
+/// `{channel}` filled in, else the build's own source ([`anchors::UPDATE_SOURCES`]). `None` only in a
+/// test build whose config names none: a test never asks the live address.
 #[must_use]
 pub fn manifest_url_for(updates: &UpdatesSection, key: &str, channel: Channel) -> Option<String> {
-    let template = updates.manifest_url.as_deref().map(str::trim)?;
-    if template.is_empty() {
-        return None;
-    }
+    let ours = (!anchors::layers_honoured()).then_some(anchors::UPDATE_SOURCES[0].list);
+    let named = updates.manifest_url.as_deref().map(str::trim);
+    let template = named.filter(|url| !url.is_empty()).or(ours)?;
     Some(
         template
             .replace("{app}", key)
@@ -182,30 +199,47 @@ pub fn unix_now() -> u64 {
 // The shared files
 // ---------------------------------------------------------------------------
 
-/// One release, as the engine's `ReleaseInfo` describes it, in a form that can be kept in a
-/// file: the staged update and the installed versions keep theirs, so a file is checked against
-/// its own digest and signatures right before it is installed.
+/// One release, in a form that can be kept in a file: the staged update and the installed versions
+/// keep theirs, with the whole chain that vouches for it, so a file is checked again from the root key
+/// on right before it is installed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Release {
-    /// The version, as the manifest says it.
+    /// The version.
     pub version: String,
-    /// Where the program of this platform is.
+    /// The channel of the list it stands in.
+    pub channel: String,
+    /// The word of the app in the addresses of the site and of its downloads (`docs`).
+    pub folder: String,
+    /// Where the file for this system is, and where else.
     pub download_url: String,
-    /// The changelog's address, and the changelog itself when the source carried it.
-    pub changelog_md_url: String,
-    pub changelog_md_inline: String,
-    /// The `sha256:` pin of the download (empty: none).
+    pub mirrors: Vec<String>,
+    /// `sha384:` and the hash of the file, to look at. What counts is in the proof. In a test build
+    /// without signatures: the `sha256:` pin of the manifest.
     pub digest: String,
-    /// The signature chain: the artifact's minisign signature, the root-signed statement that
-    /// names the signing key, and the statement's signature. Empty when unsigned.
-    pub signature: String,
-    pub signing_key_statement: String,
-    pub signing_key_statement_sig: String,
-    /// The signed release statement that binds the artifact's hash to the app, the version and
-    /// the platform it is for, and the signing key's signature of it.
-    pub release_statement: String,
-    pub release_statement_sig: String,
+    /// What is new: the language and one sentence each.
+    pub notes: Vec<(String, String)>,
+    /// The program in the version's folder. Written when it is installed; what is signed says it.
+    pub program: String,
+    /// The signed list and the keys that lead to it. `None` in a test build without signatures.
+    pub proof: Option<Bundle>,
+}
+
+impl Release {
+    /// What is new in `language` (`de`, `de-AT`), one sentence each; the English sentences when there are none in it.
+    #[must_use]
+    pub fn notes_in(&self, language: &str) -> Vec<&str> {
+        let of = |language: &str| -> Vec<&str> {
+            let notes = self.notes.iter().filter(|(l, _)| l == language);
+            notes.map(|(_, text)| text.as_str()).collect()
+        };
+        let found = of(language.split('-').next().unwrap_or(language));
+        if found.is_empty() {
+            of("en")
+        } else {
+            found
+        }
+    }
 }
 
 /// `current.json`: which version of an app is where.
@@ -458,17 +492,21 @@ pub enum Check {
     Failed(String),
 }
 
-/// One manifest check's question.
+/// One check's question.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckRequest<'a> {
-    /// The app's manifest (the config's template filled in).
+    /// The app's key.
+    pub app: &'a str,
+    /// Where the list is ([`manifest_url_for`]).
     pub manifest_url: &'a str,
+    /// What the list has to prove.
+    pub policy: &'a UpdatePolicy,
     /// The installed version (`0` before the first install).
     pub current_version: &'a str,
     /// The channel the manifest is read for.
     pub channel: Channel,
-    /// The app's engine state for the channel ([`AppPaths::state`]).
-    pub state_dir: &'a Path,
+    /// What this computer has seen on the channel ([`AppPaths::marks`]).
+    pub marks: &'a Place,
     /// The machine's rollout cohort.
     pub cohort: u8,
     /// The rollout gate the answer goes through.
@@ -477,146 +515,74 @@ pub struct CheckRequest<'a> {
 
 /// A file an engine has verified, with the hash of the bytes it looked at: the only thing
 /// [`UpdateEngine::stage`] and [`UpdateEngine::verify`] hand back, and the only thing installing
-/// takes. A path is not a proof; this is, as far as the engine is trusted - and the installer
-/// hashes the COPY it puts in place ([`copy_verified`]), so a file swapped after the check is not
-/// installed (REVIEW Y6, X-AR5b-26).
+/// takes. A path is not a proof; this is, as far as the engine is trusted - and [`install::place`] hashes
+/// the bytes again while it unpacks them, so a file swapped after the check is not installed
+/// (REVIEW Y6, X-AR5b-26).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verified {
-    file: PathBuf,
-    sha256: String,
-}
-
-/// The SHA-256 of the file `path`, 64 lowercase hex digits.
-///
-/// # Errors
-///
-/// Why the file could not be read.
-pub fn sha256_of_file(path: &Path) -> Result<String, String> {
-    std::fs::File::open(path)
-        .and_then(azul_storage::sigv4::sha256_hex_of)
-        .map_err(|e| format!("{}: {e}", path.display()))
+    path: PathBuf,
+    sha384: [u8; 48],
+    /// The line of the signed list; `None` in a test build without signatures.
+    file: Option<ReleaseFile>,
 }
 
 impl Verified {
-    /// The verified file `file`, hashed now. Only an [`UpdateEngine`] makes one, right after the
-    /// check that passed; nothing else calls this.
+    /// The file `path`, which was just compared with the line `file` of a signed list. Only an
+    /// [`UpdateEngine`] makes one.
+    #[must_use]
+    pub fn listed(path: PathBuf, file: ReleaseFile) -> Verified {
+        Verified {
+            path,
+            sha384: file.sha384,
+            file: Some(file),
+        }
+    }
+
+    /// The bare program `path` that no signed list names, hashed now. Only an [`UpdateEngine`] of a
+    /// test build makes one, right after the check that passed.
     ///
     /// # Errors
     ///
     /// Why the file could not be read.
-    pub fn of(file: PathBuf) -> Result<Verified, String> {
-        let sha256 = sha256_of_file(&file)?;
-        Ok(Verified { file, sha256 })
-    }
-
-    /// The verified file `file`, hashed now, which has to be the file the engine's check read:
-    /// `claimed_sha256` is the hash that check reported for the bytes it looked at. A file
-    /// swapped between that check and this call has another hash and is refused here, not
-    /// installed (REVIEW Y6: the check and the use are one read).
-    ///
-    /// # Errors
-    ///
-    /// Why the file could not be read, or that it is not the file that was checked.
-    pub fn checked(file: PathBuf, claimed_sha256: &str) -> Result<Verified, String> {
-        let verified = Verified::of(file)?;
-        if verified.sha256.eq_ignore_ascii_case(claimed_sha256.trim()) {
-            Ok(verified)
-        } else {
-            Err(format!(
-                "{} changed after it was checked (the check read sha256:{}, it is sha256:{}): \
-                 not used",
-                verified.file.display(),
-                claimed_sha256.trim(),
-                verified.sha256
-            ))
-        }
+    pub fn of(path: PathBuf) -> Result<Verified, String> {
+        let (sha384, _) = sha384_of_file(&path).map_err(|e| e.detail)?;
+        Ok(Verified {
+            path,
+            sha384,
+            file: None,
+        })
     }
 
     /// The verified file.
     #[must_use]
     pub fn path(&self) -> &Path {
-        &self.file
+        &self.path
     }
 
-    /// The SHA-256 of the bytes that passed, 64 lowercase hex digits.
+    /// The SHA-384 of the bytes that passed.
     #[must_use]
-    pub fn sha256(&self) -> &str {
-        &self.sha256
+    pub const fn sha384(&self) -> &[u8; 48] {
+        &self.sha384
     }
 
-    /// The same proof for the file now called `file` (it was renamed; its bytes are the
-    /// bytes that passed).
+    /// The same as hex.
     #[must_use]
-    pub fn renamed(self, file: PathBuf) -> Verified {
-        Verified { file, ..self }
+    pub fn sha384_hex(&self) -> String {
+        hex(&self.sha384)
     }
-}
 
-/// Copies the verified file to `to` and checks the COPY: the bytes about to become the program
-/// are the bytes that passed (REVIEW Y6). A copy that is not removed and an error that says why.
-///
-/// # Errors
-///
-/// That the file could not be copied, or that it is no longer the file that was verified.
-pub fn copy_verified(verified: &Verified, to: &Path) -> Result<(), String> {
-    copy_durably(verified.path(), to).map_err(|e| format!("{}: {e}", verified.path().display()))?;
-    let actual = std::fs::File::open(to)
-        .and_then(azul_storage::sigv4::sha256_hex_of)
-        .map_err(|e| format!("{}: {e}", to.display()));
-    match actual {
-        Ok(actual) if actual == verified.sha256 => Ok(()),
-        Ok(actual) => {
-            let _ = std::fs::remove_file(to);
-            Err(format!(
-                "{} changed after it was verified (it was sha256:{}, it is sha256:{actual}): \
-                 not installed",
-                verified.path().display(),
-                verified.sha256
-            ))
-        }
-        Err(why) => {
-            let _ = std::fs::remove_file(to);
-            Err(why)
-        }
+    /// The line of the signed list.
+    #[must_use]
+    pub const fn file(&self) -> Option<&ReleaseFile> {
+        self.file.as_ref()
     }
-}
 
-/// The bits `fs::copy` would give the copy of `from`: its own (a program stays a program).
-#[cfg(unix)]
-fn bits_of(meta: &std::fs::Metadata) -> u32 {
-    use std::os::unix::fs::PermissionsExt;
-    meta.permissions().mode() & 0o777
-}
-
-/// The bits of a copy on a system with no mode bits: the usual ones (the system's own rules decide).
-#[cfg(not(unix))]
-fn bits_of(_meta: &std::fs::Metadata) -> u32 {
-    0o644
-}
-
-/// Copies `from` to `to` through [`azul_storage::durable`]: staged beside `to`, with the bits of
-/// `from`, synced, renamed over it. A copy never shows half a file, and a failed one leaves nothing
-/// behind. (`fs::copy` wrote `to` in place.)
-fn copy_durably(from: &Path, to: &Path) -> std::io::Result<()> {
-    let mut source = std::fs::File::open(from)?;
-    let bits = bits_of(&source.metadata()?);
-    let parent = to
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let name = to
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?;
-    let dir = Dir::open_following(parent)?;
-    durable::publish(
-        &dir,
-        name,
-        &mut source,
-        Publish::new(Expect::Any, Mode::FromSource(bits), &Quiet),
-    )
-    .map(|_| ())
-    .map_err(std::io::Error::from)
+    /// The same proof for the file now called `path` (it was renamed; its bytes are the bytes that
+    /// passed).
+    #[must_use]
+    pub fn renamed(self, path: PathBuf) -> Verified {
+        Verified { path, ..self }
+    }
 }
 
 /// The update engine's calls. Blocking: the app and the manager make them on a `Thread`.
@@ -636,7 +602,7 @@ pub trait UpdateEngine: Send + Sync {
         release: &Release,
         staging_dir: &Path,
         policy: &UpdatePolicy,
-        state_dir: &Path,
+        marks: &Place,
     ) -> Result<Verified, String>;
     /// Checks a staged file once more before it is installed: what `policy` demands, on the
     /// bytes that are there now.
@@ -650,7 +616,7 @@ pub trait UpdateEngine: Send + Sync {
         file: &Path,
         release: &Release,
         policy: &UpdatePolicy,
-        state_dir: &Path,
+        marks: &Place,
     ) -> Result<Verified, String>;
     /// What kind of installation `program` is.
     fn install_kind(&self, program: &Path) -> InstallKind;
@@ -774,12 +740,14 @@ pub enum RoundOutcome {
 /// maintenance window say so, stage what it found and keep it in `staged.json`. An update staged
 /// before is not fetched again. Blocking: run it on a `Thread`.
 pub fn background_round(engine: &dyn UpdateEngine, round: &Round, now_unix: u64) -> RoundOutcome {
-    let state_dir = round.paths.state(round.channel);
+    let marks = round.paths.marks(round.channel);
     let release = match engine.check(&CheckRequest {
+        app: &round.paths.key,
         manifest_url: &round.manifest_url,
+        policy: &round.policy,
         current_version: &round.current_version,
         channel: round.channel,
-        state_dir: &state_dir,
+        marks: &marks,
         cohort: round.cohort,
         audience: round.audience,
     }) {
@@ -818,7 +786,7 @@ pub fn background_round(engine: &dyn UpdateEngine, round: &Round, now_unix: u64)
         &release,
         &round.paths.staging(),
         &round.policy,
-        &state_dir,
+        &marks,
     ) {
         Ok(verified) => {
             if let Err(why) = keep_as(&verified, &kept) {
@@ -868,172 +836,36 @@ fn prune_staging(paths: &AppPaths, keep: &Path) {
 }
 
 // ---------------------------------------------------------------------------
-// azul's updater
+// The engine of the apps
 // ---------------------------------------------------------------------------
 
-/// The engine of the apps: azul's updater (`ReleaseInfo::check_program`, `stage`,
-/// `verify_staged`, `InstallKind::detect_for`).
+/// The engine of the apps: [`engine::ListEngine`] over azul's HTTP client, and what only libazul
+/// knows (the kind of an installation, the cohort, the maintenance window).
 #[cfg(feature = "azul")]
-#[derive(Clone, Copy, Debug, Default)]
-pub struct AzulEngine;
+#[derive(Default)]
+pub struct AzulEngine {
+    kept: std::sync::Mutex<engine::KeptLists>,
+}
 
 #[cfg(feature = "azul")]
-mod azul_engine {
-    use std::path::{Path, PathBuf};
+mod azul_engine;
 
-    use azul::{
-        callbacks::{UpdateAudience, UpdateCheckResult, UpdateStageResult},
-        misc::{InstallKind as AzInstallKind, ReleaseInfo},
-        str::String as AzString,
-        vec::StringPairVec,
-    };
-
-    use super::{
-        Audience, AzulEngine, Check, CheckRequest, InstallKind, Release, UpdateEngine,
-        UpdatePolicy, Verified,
-    };
-
-    fn az(text: &str) -> AzString {
-        AzString::from(text)
-    }
-
-    /// What libazul's C API takes of a policy: the root keys as text and the explicit
-    /// `allow_unsigned` (only a digest-only policy sets it, and then the text is empty).
-    fn policy_args(policy: &UpdatePolicy) -> (String, bool) {
-        match policy {
-            UpdatePolicy::Signed(keys) => (keys.as_text(), false),
-            UpdatePolicy::DigestOnly => (String::new(), true),
+/// A reason of an engine as a sentence of the window: a refusal in its language, anything else as it is.
+/// What exactly was wrong goes to the log.
+#[cfg(feature = "azul")]
+#[must_use]
+pub fn said(why: &str) -> String {
+    match engine::refusal_key(why) {
+        Some(key) => {
+            eprintln!("[update] {why}");
+            crate::l10n::t(key)
         }
-    }
-
-    fn path_text(path: &Path) -> AzString {
-        AzString::from(path.to_string_lossy().as_ref())
-    }
-
-    /// azul's `ReleaseInfo` of a kept release.
-    fn release_info(r: &Release) -> ReleaseInfo {
-        ReleaseInfo {
-            version: az(&r.version),
-            download_url: az(&r.download_url),
-            changelog_md_url: az(&r.changelog_md_url),
-            changelog_md_inline: az(&r.changelog_md_inline),
-            digest: az(&r.digest),
-            signature: az(&r.signature),
-            signing_key_statement: az(&r.signing_key_statement),
-            signing_key_statement_sig: az(&r.signing_key_statement_sig),
-            release_statement: az(&r.release_statement),
-            release_statement_sig: az(&r.release_statement_sig),
-            download_headers: StringPairVec::from_vec(Vec::new()),
-        }
-    }
-
-    /// A kept release of azul's `ReleaseInfo` (the download headers are a registry's
-    /// short-lived token: not kept).
-    fn release_of(r: &ReleaseInfo) -> Release {
-        Release {
-            version: r.version.as_str().to_string(),
-            download_url: r.download_url.as_str().to_string(),
-            changelog_md_url: r.changelog_md_url.as_str().to_string(),
-            changelog_md_inline: r.changelog_md_inline.as_str().to_string(),
-            digest: r.digest.as_str().to_string(),
-            signature: r.signature.as_str().to_string(),
-            signing_key_statement: r.signing_key_statement.as_str().to_string(),
-            signing_key_statement_sig: r.signing_key_statement_sig.as_str().to_string(),
-            release_statement: r.release_statement.as_str().to_string(),
-            release_statement_sig: r.release_statement_sig.as_str().to_string(),
-        }
-    }
-
-    impl UpdateEngine for AzulEngine {
-        fn check(&self, q: &CheckRequest<'_>) -> Check {
-            let audience = match q.audience {
-                Audience::Gated => UpdateAudience::AutoUpdate,
-                Audience::NotifyOnly => UpdateAudience::NotifyOnly,
-                Audience::Tester => UpdateAudience::Tester,
-            };
-            match ReleaseInfo::check_program(
-                az(q.manifest_url),
-                az(q.current_version),
-                az(q.channel.name()),
-                path_text(q.state_dir),
-                q.cohort,
-                audience,
-            ) {
-                UpdateCheckResult::UpToDate => Check::UpToDate,
-                UpdateCheckResult::Available(release) => Check::Available(release_of(&release)),
-                UpdateCheckResult::Error(why) => Check::Failed(why.as_str().to_string()),
-            }
-        }
-
-        fn stage(
-            &self,
-            app: &str,
-            release: &Release,
-            staging_dir: &Path,
-            policy: &UpdatePolicy,
-            state_dir: &Path,
-        ) -> Result<Verified, String> {
-            let (root, allow_unsigned) = policy_args(policy);
-            match release_info(release).stage(
-                az(app),
-                path_text(staging_dir),
-                az(&root),
-                allow_unsigned,
-                path_text(state_dir),
-            ) {
-                // The check reported the hash of the bytes it read: the file must still be them.
-                UpdateStageResult::Staged(staged) => {
-                    Verified::checked(PathBuf::from(staged.path.as_str()), staged.sha256.as_str())
-                }
-                UpdateStageResult::Error(why) => Err(why.as_str().to_string()),
-            }
-        }
-
-        fn verify(
-            &self,
-            app: &str,
-            file: &Path,
-            release: &Release,
-            policy: &UpdatePolicy,
-            state_dir: &Path,
-        ) -> Result<Verified, String> {
-            let (root, allow_unsigned) = policy_args(policy);
-            match release_info(release).verify_staged(
-                az(app),
-                path_text(file),
-                az(&root),
-                allow_unsigned,
-                path_text(state_dir),
-            ) {
-                UpdateStageResult::Staged(staged) => {
-                    Verified::checked(PathBuf::from(staged.path.as_str()), staged.sha256.as_str())
-                }
-                UpdateStageResult::Error(why) => Err(why.as_str().to_string()),
-            }
-        }
-
-        fn install_kind(&self, program: &Path) -> InstallKind {
-            match AzInstallKind::detect_for(path_text(program)) {
-                AzInstallKind::SystemPackageManager => InstallKind::SystemPackageManager,
-                AzInstallKind::Snap => InstallKind::Snap,
-                AzInstallKind::Flatpak => InstallKind::Flatpak,
-                AzInstallKind::WindowsStore => InstallKind::WindowsStore,
-                AzInstallKind::UserWritable => InstallKind::UserWritable,
-                AzInstallKind::ReadOnly => InstallKind::ReadOnly,
-                // a store delivers the updates of such a program: nobody here may replace it
-                AzInstallKind::AppStore => InstallKind::ReadOnly,
-            }
-        }
-
-        fn draw_cohort(&self) -> u8 {
-            ReleaseInfo::draw_rollout_bucket()
-        }
-
-        fn within_window(&self, rule: &str, now_unix: u64) -> bool {
-            rule.trim().is_empty() || ReleaseInfo::within_maintenance_window(az(rule), now_unix)
-        }
+        None => why.to_string(),
     }
 }
+
+#[cfg(test)]
+mod testkit;
 
 #[cfg(test)]
 mod tests {
@@ -1072,7 +904,7 @@ mod tests {
             release: &Release,
             staging_dir: &Path,
             _: &UpdatePolicy,
-            _: &Path,
+            _: &Place,
         ) -> Result<Verified, String> {
             if let Some(why) = &self.stage_error {
                 return Err(why.clone());
@@ -1089,7 +921,7 @@ mod tests {
             file: &Path,
             _: &Release,
             _: &UpdatePolicy,
-            _: &Path,
+            _: &Place,
         ) -> Result<Verified, String> {
             Verified::of(file.to_path_buf())
         }
@@ -1132,6 +964,10 @@ mod tests {
         let p = AppPaths::new(Path::new("/h/.azlin"), Path::new("/h/.azlin/apps"), "azwriter");
         assert_eq!(p.registration(), Path::new("/h/.azlin/apps/azwriter/current.json"));
         assert_eq!(p.state(Channel::Beta), Path::new("/h/.azlin/apps/azwriter/state/beta"));
+        // what holds for every app is outside of the folder that an uninstall removes
+        assert_eq!(p.marks(Channel::Beta).folder(), p.state(Channel::Beta));
+        assert_eq!(p.marks(Channel::Beta).keys_file(), Path::new("/h/.azlin/apps/.updates/all/update-state.json"));
+        assert_eq!(p.lock_file(), Path::new("/h/.azlin/apps/.updates/azwriter.lock"));
         assert_eq!(p.current(), Path::new("/h/.azlin/apps/azwriter/current"));
         assert_eq!(p.prev(), Path::new("/h/.azlin/apps/azwriter/prev"));
         let mut updates = UpdatesSection::default();
@@ -1141,14 +977,41 @@ mod tests {
     }
 
     #[test]
-    fn the_manifest_url_names_the_app_and_the_channel_and_none_is_configured_by_default() {
+    fn the_list_is_where_the_config_says_or_at_the_builds_own_source() {
         let mut updates = UpdatesSection::default();
-        assert_eq!(manifest_url_for(&updates, "azwriter", Channel::Stable), None);
+        let ours = manifest_url_for(&updates, "azwriter", Channel::Beta);
+        if anchors::layers_honoured() {
+            assert_eq!(ours, None, "a test build never asks the live address");
+        } else {
+            assert_eq!(
+                ours.as_deref(),
+                Some("https://azlin.io/dl/updates/beta.json")
+            );
+        }
+        updates.manifest_url = Some("  ".to_string());
+        assert_eq!(manifest_url_for(&updates, "azwriter", Channel::Beta), ours);
         updates.manifest_url = Some("https://example.org/{app}/{channel}/updates.json".to_string());
         assert_eq!(
             manifest_url_for(&updates, "azwriter", Channel::Beta).as_deref(),
             Some("https://example.org/azwriter/beta/updates.json")
         );
+    }
+
+    #[test]
+    fn the_news_of_a_release_come_in_the_language_of_the_window_or_in_english() {
+        let note = |language: &str, text: &str| (language.to_string(), text.to_string());
+        let release = Release {
+            notes: vec![
+                note("en", "One."),
+                note("en", "Two."),
+                note("de", "Eins."),
+            ],
+            ..Release::default()
+        };
+        assert_eq!(release.notes_in("de-AT"), ["Eins."]);
+        assert_eq!(release.notes_in("en-US"), ["One.", "Two."]);
+        assert_eq!(release.notes_in("fr"), ["One.", "Two."]);
+        assert!(Release::default().notes_in("de").is_empty());
     }
 
     #[test]
@@ -1357,23 +1220,6 @@ mod tests {
     /// REVIEW Y4: staged.json is a file any process of the user (or a synced folder) can write; the
     /// file a staged update is kept in is built by the code from the app and the version.
     #[test]
-    fn y6_a_file_must_still_be_the_bytes_the_engines_check_read() {
-        let dir = TempDir::new("update-checked");
-        let file = dir.path().join("AzWriter.download");
-        std::fs::write(&file, b"program 2.0.0").unwrap();
-        let read = Verified::of(file.clone()).unwrap();
-        // The hash the check reported is the file's: accepted (any case).
-        let ok = Verified::checked(file.clone(), &read.sha256().to_ascii_uppercase()).unwrap();
-        assert_eq!(ok.sha256(), read.sha256());
-        // A file swapped after the check hashes differently: refused.
-        std::fs::write(&file, b"EVIL program").unwrap();
-        let refused = Verified::checked(file.clone(), read.sha256()).unwrap_err();
-        assert!(refused.contains("changed after it was checked"), "{refused}");
-        // A hash that is not even a hash: refused.
-        assert!(Verified::checked(file, "").is_err());
-    }
-
-    #[test]
     fn y4_the_staged_file_is_where_the_code_keeps_it_not_where_staged_json_says() {
         let dir = TempDir::new("update-y4");
         let engine = FakeEngine::answering(Check::Available(release("2.0.0")));
@@ -1441,29 +1287,6 @@ mod tests {
         assert!(!dir.path().join("escape").exists());
     }
 
-    #[test]
-    fn y6_the_copy_that_is_installed_is_the_file_that_was_verified() {
-        let dir = TempDir::new("update-verified");
-        let file = dir.path().join("AzWriter.download");
-        std::fs::write(&file, b"program 2.0.0").unwrap();
-        let verified = Verified::of(file.clone()).unwrap();
-        assert_eq!(verified.sha256().len(), 64);
-        let copy = dir.path().join("next-AzWriter");
-        copy_verified(&verified, &copy).expect("the verified bytes copy");
-        assert_eq!(std::fs::read(&copy).unwrap(), b"program 2.0.0");
-
-        // A same-user process swaps the file after the check: nothing is installed, no copy stays.
-        std::fs::write(&file, b"EVIL program").unwrap();
-        let other = dir.path().join("next-2");
-        let refused = copy_verified(&verified, &other).unwrap_err();
-        assert!(refused.contains("changed after it was verified"), "{refused}");
-        assert!(!other.exists(), "a refused copy is removed");
-        // A file that is gone is an error too, not a pass.
-        std::fs::remove_file(&file).unwrap();
-        assert!(copy_verified(&verified, &dir.path().join("next-3")).is_err());
-        assert!(Verified::of(file).is_err());
-    }
-
     /// X-AR5a-6: the registration, the staged update and the request are written through
     /// `durable::replace`, which stages a file of its own beside the name. The old code wrote
     /// `<name>.json.tmp` - one name for the app and the manager - so anything standing there (a
@@ -1495,41 +1318,6 @@ mod tests {
                 .iter()
                 .all(|n| n == "request.json" || n == "request.json.tmp"),
             "{names:?}"
-        );
-    }
-
-    /// X-AR5a-6: the install copy is put in place by rename, not written in place: a program that
-    /// runs the file being replaced (or a reader that has it open) keeps the bytes it had.
-    #[cfg(unix)]
-    #[test]
-    fn x_ar5a_6_the_install_copy_replaces_the_file_it_does_not_write_into_it() {
-        use std::{io::Read, os::unix::fs::PermissionsExt};
-        let dir = TempDir::new("update-copy-durable");
-        let file = dir.path().join("AzWriter.download");
-        std::fs::write(&file, b"program 2.0.0").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let verified = Verified::of(file).unwrap();
-        let copy = dir.path().join("AzWriter");
-        std::fs::write(&copy, b"program 1.0.0 (running)").unwrap();
-        let mut running = std::fs::File::open(&copy).unwrap();
-        copy_verified(&verified, &copy).expect("the verified bytes copy");
-        let mut seen = String::new();
-        running.read_to_string(&mut seen).unwrap();
-        assert_eq!(
-            seen, "program 1.0.0 (running)",
-            "the old file was not written into"
-        );
-        assert_eq!(std::fs::read(&copy).unwrap(), b"program 2.0.0");
-        let mode = std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o755, "a program stays a program: {mode:o}");
-        let names: Vec<String> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(
-            names.len(),
-            2,
-            "the download, the copy, nothing else: {names:?}"
         );
     }
 

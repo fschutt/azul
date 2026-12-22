@@ -6,10 +6,12 @@
 //! write - and an empty string meant "no check": whoever could write that file, or answer at the
 //! update address, installed what they liked (REVIEW Y1, Y2). Now:
 //!
-//! - [`UPDATE_ROOT_KEYS`] is the minisign ROOT public key (the current one and, during a
-//!   rotation, the next). It is EMPTY until the owner's key ceremony - nothing is generated or
-//!   guessed here - and an empty list is "updates are not available in this build"
-//!   ([`NoRootKey`]), never "unsigned updates are fine".
+//! - [`UPDATE_ROOT_KEYS`] names the ROOT key by its hash (the current one and, during a rotation,
+//!   the next). It is EMPTY until the owner's key ceremony - nothing is generated or guessed here -
+//!   and an empty list is "updates are not available in this build" ([`NoRootKey`]), never "unsigned
+//!   updates are fine". What the key vouches for is azlin-app-release's to check.
+//! - [`UPDATE_SOURCES`] says where the list of the releases and their files are. An address is no
+//!   anchor: what comes from there is believed for its signature, whoever sends it.
 //! - [`update_policy`] is the one function that turns an app's configuration into an
 //!   [`UpdatePolicy`]. A build with the cargo feature `test-hooks` also reads the config's
 //!   `updates.root_public_key` and `updates.allow_unsigned` (an E2E stack signs its fixtures with
@@ -107,15 +109,45 @@ pub fn token_server_choice<'a>(
     }
 }
 
-/// The minisign ROOT public key(s) of every Azlin app, base64 as in a `.pub` file's second line:
-/// the current one and, while a rotation is under way, the next.
+/// The ROOT key(s) of the updates of every Azlin app: the current one and, while a rotation is under
+/// way, the next. An entry is `number:suite:SHA-384 of the public key`, the line that
+/// `azlin-release pin` prints (libs/app-release).
 ///
 /// PLACEHOLDER: this list is EMPTY until the owner's key ceremony (REVIEW Y1, ARCH28 question Q1).
 /// Nothing generates a key pair or guesses a key; an empty list makes the whole update chain
 /// refuse - the manager and the apps say "updates are not available in this build". To ship
-/// updates, replace the empty list with the public key(s) the ceremony produced; the test
-/// `every_compiled_root_key_parses` then pins that each one is a key the updater will read.
+/// updates, replace the empty list with the line the ceremony printed
+/// (scripts/release_custody/ROOT_KEY.md); the test `every_compiled_root_key_parses` then pins that
+/// it is one.
 pub const UPDATE_ROOT_KEYS: &[&str] = &[];
+
+/// The lowest number of a RELEASE key that this build still takes. Raised in the same change that
+/// publishes the next release key, so a computer that has never seen an update does not believe the
+/// key that was replaced either.
+pub const UPDATE_KEY_FLOOR: u64 = 1;
+
+/// A place that carries updates: the address of the list of a channel, and of a file of a release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UpdateSource {
+    /// `{channel}` is `stable` or `beta`.
+    pub list: &'static str,
+    /// `{folder}`, `{tag}` and `{name}` are filled in from the signed list.
+    pub file: &'static str,
+}
+
+/// Where a build looks for updates when its config names no other source: our own address first
+/// (doc/workers/downloads), then the files of the GitHub release that it copies. Both only carry
+/// ([`UPDATE_ROOT_KEYS`] vouches), so losing one of them loses nothing.
+pub const UPDATE_SOURCES: [UpdateSource; 2] = [
+    UpdateSource {
+        list: "https://azlin.io/dl/updates/{channel}.json",
+        file: "https://azlin.io/dl/{folder}/{name}",
+    },
+    UpdateSource {
+        list: "https://github.com/fschutt/azul/releases/download/app-updates/{channel}.json",
+        file: "https://github.com/fschutt/azul/releases/download/{tag}/{name}",
+    },
+];
 
 /// The newest release of an app that a FIRST install must not take, per app key: `(key, version)`.
 ///
@@ -142,51 +174,92 @@ pub fn release_floor<'a>(floors: &'a [(&'a str, &'a str)], key: &str) -> &'a str
 /// The sentence every UI starts with when a build cannot prove an update.
 pub const NOT_AVAILABLE: &str = "updates are not available in this build";
 
-/// The root key(s) an update's signature chain ends in: one or more base64 minisign public keys,
-/// each checked to be a key. There is no empty value and no `Default`.
+/// The root key(s) an update's signature chain ends in, each checked to be the name of a key
+/// (`number:suite:SHA-384`), and the lowest release key that counts. There is no empty value and no
+/// `Default`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RootKeys(Vec<String>);
+pub struct RootKeys {
+    pins: Vec<String>,
+    key_floor: u64,
+}
 
 impl RootKeys {
-    /// Reads one or more base64 keys separated by commas, semicolons or white space.
+    /// Reads one or more entries separated by commas or white space. The lowest release key is this
+    /// build's ([`UPDATE_KEY_FLOOR`]).
     ///
     /// # Errors
     ///
-    /// Why the text is no list of keys: an empty text, or an entry that is no minisign public
-    /// key (a typo in the second key does not leave the first one standing alone).
+    /// Why the text is no list of keys: an empty text, or an entry that names no key (a typo in the
+    /// second one does not leave the first one standing alone).
     pub fn parse(text: &str) -> Result<RootKeys, String> {
-        let keys = text
-            .split([',', ';', ' ', '\t', '\r', '\n'])
-            .map(str::trim)
-            .filter(|key| !key.is_empty())
-            .map(|key| {
-                minisign_verify::PublicKey::from_base64(key)
-                    .map(|_| key.to_string())
-                    .map_err(|e| format!("{key:?} is no minisign public key ({e})"))
+        let pins = text
+            .split([',', ' ', '\t', '\r', '\n'])
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                if names_a_root(entry) {
+                    Ok(entry.to_string())
+                } else {
+                    Err(format!(
+                        "{entry:?} names no root key (number:suite:SHA-384 of the public key)"
+                    ))
+                }
             })
             .collect::<Result<Vec<_>, _>>()?;
-        if keys.is_empty() {
+        if pins.is_empty() {
             return Err("there is no key in it".to_string());
         }
-        Ok(RootKeys(keys))
+        Ok(RootKeys {
+            pins,
+            key_floor: UPDATE_KEY_FLOOR,
+        })
     }
 
-    /// The keys as the text the update engine takes (comma-separated).
+    /// The entries as one text (comma-separated).
     #[must_use]
     pub fn as_text(&self) -> String {
-        self.0.join(",")
+        self.pins.join(",")
     }
+
+    /// The lowest number of a release key that counts.
+    #[must_use]
+    pub const fn key_floor(&self) -> u64 {
+        self.key_floor
+    }
+}
+
+/// Whether `entry` has the form of azlin-app-release's `RootPin`. That library reads it for real; this
+/// crate is linked by programs that install nothing and has no use for the rest of it. A test of
+/// azlin-appkit, which has both, holds the two to the same answers.
+fn names_a_root(entry: &str) -> bool {
+    let number = |text: &str, most: usize| {
+        (1..=most).contains(&text.len())
+            && !text.starts_with('0')
+            && text.bytes().all(|b| b.is_ascii_digit())
+    };
+    let mut parts = entry.split(':');
+    let (Some(n), Some(suite), Some(digits), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    number(n, 15)
+        && number(suite, 5)
+        && suite.parse::<u16>().is_ok()
+        && digits.len() == 96
+        && digits
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 /// What an app's updates have to prove.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdatePolicy {
-    /// The whole chain: a root-signed signing-key statement and a signature of the artifact by
-    /// the key it names. What a shipped build uses.
+    /// The whole chain (azlin-app-release): the root names the release key, the release key signs
+    /// the list, the list names every file by its hash. What a shipped build uses.
     Signed(RootKeys),
-    /// The manifest's sha256 pin only: it protects against corruption and a swapped file, not
-    /// against whoever can write the manifest. Only a test build can have it (a config that
-    /// spells `updates.allow_unsigned`), and every UI says "unsigned".
+    /// The sha256 pin of an unsigned manifest only: it protects against corruption and a swapped
+    /// file, not against whoever can write the manifest. Only a test build can have it (a config
+    /// that spells `updates.allow_unsigned`), and every UI says "unsigned".
     DigestOnly,
 }
 
@@ -299,11 +372,9 @@ mod tests {
     use super::*;
     use crate::azlin_config::AzlinConfig;
 
-    /// minisign's own documentation key: a valid public key that signs nothing of ours.
-    const KEY: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
-    /// A second well-formed key (the documentation key with one character of its key bytes
-    /// changed: a key as far as its text goes, a key of nobody).
-    const OTHER: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpUWucNSCh1CBM0QTaLn73Y7GFO3";
+    /// Two entries in the right form: the hash of three letters, and one of nothing. Keys of nobody.
+    const KEY: &str = "1:3:cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7";
+    const OTHER: &str = "2:3:38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b";
 
     fn updates(json: &str) -> UpdatesSection {
         AzlinConfig::parse(json).0.updates
@@ -408,7 +479,14 @@ mod tests {
         assert!(
             matches!(&rotating, UpdatePolicy::Signed(k) if k.as_text() == format!("{KEY},{OTHER}"))
         );
-        for bad in [&["junk"][..], &[KEY, "junk"][..], &[""][..], &["  "][..]] {
+        let minisign = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+        for bad in [
+            &["junk"][..],
+            &[KEY, "junk"][..],
+            &[""][..],
+            &["  "][..],
+            &[minisign][..],
+        ] {
             assert!(
                 matches!(policy_of(bad), Err(NoRootKey::Unreadable(_))),
                 "{bad:?} is no key"
@@ -424,14 +502,38 @@ mod tests {
     #[test]
     fn root_keys_are_read_from_a_list_and_a_typo_spoils_the_list() {
         assert_eq!(
-            RootKeys::parse(&format!(" {KEY} ;\n{OTHER}"))
+            RootKeys::parse(&format!(" {KEY} ,\n{OTHER}"))
                 .unwrap()
                 .as_text(),
             format!("{KEY},{OTHER}")
         );
         assert!(RootKeys::parse("").is_err());
-        assert!(RootKeys::parse(" , ; ").is_err());
+        assert!(RootKeys::parse(" ,  ").is_err());
         assert!(RootKeys::parse(&format!("{KEY} oops")).is_err());
+        assert!(
+            RootKeys::parse(&KEY.to_uppercase()).is_err(),
+            "one spelling only"
+        );
+        assert_eq!(RootKeys::parse(KEY).unwrap().key_floor(), UPDATE_KEY_FLOOR);
+        const { assert!(UPDATE_KEY_FLOOR >= 1) };
+    }
+
+    /// Two sources, both over https, on two hosts: one that is away does not stop the updates.
+    #[test]
+    fn the_sources_are_two_places_and_fill_in_what_the_list_says() {
+        let host = |url: &str| url.split('/').nth(2).unwrap_or_default().to_string();
+        for source in UPDATE_SOURCES {
+            assert!(
+                source.list.starts_with("https://") && source.file.starts_with("https://"),
+                "{source:?}"
+            );
+            assert!(
+                source.list.contains("{channel}") && source.file.ends_with("/{name}"),
+                "{source:?}"
+            );
+            assert_eq!(host(source.list), host(source.file));
+        }
+        assert_ne!(host(UPDATE_SOURCES[0].list), host(UPDATE_SOURCES[1].list));
     }
 
     /// REVIEW Y2: the config file is the lowest layer of the stack, writable by any process of
@@ -484,7 +586,7 @@ mod tests {
         assert_eq!(update_policy(&spelled), Ok(UpdatePolicy::DigestOnly));
         // A key that is no key refuses, allow_unsigned or not.
         let typo =
-            updates(r#"{"updates": {"root_public_key": "RWQ-typo", "allow_unsigned": true}}"#);
+            updates(r#"{"updates": {"root_public_key": "1:3:typo", "allow_unsigned": true}}"#);
         assert!(matches!(
             update_policy(&typo),
             Err(NoRootKey::Unreadable(_))

@@ -28,6 +28,8 @@ azlin-storage = { path = "../storage" }
 azlin-storage-azul = { path = "../storage-azul", optional = true }
 # The shared config (anchors, azlin_config, data, phrase, args), re-exported here under the old paths.
 azlin-appkit-config = { path = "../appkit-config" }
+# What an update has to prove, the download, the package and the swap (`update`). No libazul, no window.
+azlin-app-release = { path = "../app-release" }
 # The one table of a currency's decimals (`l10n::money` writes an amount in them): serde only,
 # in the tree already (azlin-cloud-kit, azlin-pay).
 azlin-contract = { path = "../contract" }
@@ -89,6 +91,11 @@ trust = ["azlin-appkit-config/trust"]
 test-hooks = ["azlin-appkit-config/test-hooks"]
 
 [dev-dependencies]
+# The signing side, for the tests that install a release of throwaway keys.
+azlin-app-release = { path = "../app-release", features = ["sign"] }
+azlin-crypto = { path = "../crypto", features = ["os-rng"] }
+tar = { version = "0.4", default-features = false }
+flate2 = "1"
 # The Material icon names azul registers (azul-layout's `icons` feature). The icon sweep checks
 # every app against them. In the tree already.
 material-icons = "0.3"

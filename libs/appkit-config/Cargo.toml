@@ -18,10 +18,6 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 azlin-storage = { path = "../storage" }
-# The update root key (`anchors`): a key is checked as the updater will read it, so a constant or a
-# test config that is no minisign key is an error here and not at the first update. In the tree
-# through azul-layout's `updater`; no dependencies of its own.
-minisign-verify = "0.2"
 # The roots the shared config's `trust` section names, as certificates (feature `trust`):
 # azul's own TrustRoots, for a process without libazul (the Azlin Bridge, the command line).
 azul-core = { path = "../../core", default-features = false, features = ["std", "tls-roots"], optional = true }

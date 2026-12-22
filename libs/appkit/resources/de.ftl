@@ -287,6 +287,29 @@ kit-update-later = Später
 kit-update-skip = Diese Version überspringen
 kit-update-failed = Das Update konnte nicht gestartet werden: { $reason }
 kit-update-no-manager = Azlin Workspace wurde nicht gefunden. Die App schließen und Azlin Workspace öffnen, um das Update abzuschließen.
+kit-update-banner-elsewhere = { $app } { $version } gibt es über Ihre Paketverwaltung.
+
+## Warum ein Update abgelehnt wird (update::engine)
+kit-update-refused-no-key = Diese Version kann keine Updates prüfen. Die App neu von azlin.io laden.
+kit-update-refused-unreadable = Der Update-Server hat etwas geschickt, das keine Liste von Updates ist.
+kit-update-refused-newer = Diese Updates brauchen ein neueres Azlin Workspace von azlin.io.
+kit-update-refused-unsigned = Die Updates sind nicht von Azlin signiert. Es wurde nichts installiert.
+kit-update-refused-retired-key = Die Updates sind mit einem Schlüssel signiert, den Azlin ersetzt hat. Es wurde nichts installiert.
+kit-update-refused-ran-out = Die Liste der Updates ist abgelaufen. Das Datum dieses Computers prüfen oder es später noch einmal versuchen.
+kit-update-refused-clock = Das Datum dieses Computers ist falsch. Das Datum einstellen und erneut nach Updates suchen.
+kit-update-refused-older = Der Update-Server bietet weniger an, als dieser Computer schon hatte. Es wurde nichts installiert.
+kit-update-refused-wrong-channel = Der Update-Server hat die Liste eines anderen Kanals geschickt.
+kit-update-refused-no-build = Für dieses System gibt es noch keine Version.
+kit-update-refused-damaged = Der Download ist beschädigt. Den Download wiederholen.
+kit-update-refused-bad-package = Das Paket lässt sich nicht entpacken. Es wurde nichts installiert.
+kit-update-refused-offline = Der Update-Server ist nicht erreichbar.
+kit-update-refused-record = Die Aufzeichnung früherer Updates lässt sich nicht lesen.
+kit-update-refused-busy = Ein anderes Update dieser App läuft gerade.
+kit-update-refused-in-use = Die App ist noch geöffnet. Die App schließen und es noch einmal versuchen.
+kit-update-refused-not-writable = In den Installationsordner kann nicht geschrieben werden. Einen anderen Ordner wählen.
+kit-update-refused-disk-full = Der Speicher dieses Computers ist voll.
+kit-update-refused-changed = Die vorherige Version wurde auf diesem Computer verändert und wird nicht wiederhergestellt.
+kit-update-refused-no-previous = Es gibt keine vorherige Version.
 
 ## Office-Dateien (office.rs: was die Apps sagen, wenn eine Word-, Excel- oder PowerPoint-Datei hereinkommt)
 kit-office-refuse-empty = Die Datei ist leer.

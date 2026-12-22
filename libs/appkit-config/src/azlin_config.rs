@@ -985,8 +985,8 @@ pub struct UpdatesSection {
     /// `~/.azlin/apps`).
     pub install_dir: Option<String>,
     /// `manifest_url`: where an app's update manifest is, with `{app}` (the
-    /// app's key, `azwriter`) and `{channel}` filled in. `None`: no source
-    /// is configured and nothing can be checked.
+    /// app's key, `azwriter`) and `{channel}` filled in. `None`: the sources
+    /// of the build ([`crate::anchors::UPDATE_SOURCES`]).
     pub manifest_url: Option<String>,
     /// `maintenance_window`: when unattended update work may run, azul's
     /// RRULE subset (`None`: any time).

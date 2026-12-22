@@ -21,11 +21,11 @@
 //!    brings it), and what would fetch, stage or install a program is compiled out:
 //!    `stage_program_update` and its kin answer that the store delivers the updates.
 //!
-//! v1 ships the `HttpManifestSource` (a small JSON manifest) and the policy
-//! engine (install-kind backstops, anti-downgrade, check cooldown,
-//! suspend). Signature verification (minisign chain), GitHub/OCI sources
-//! and the atomic self-update swap are the documented next rungs — the
-//! manifest format already carries the digest field they need.
+//! Who uses it: an app of anybody that is built with azul and pins a minisign root key
+//! (`AppConfig.updates.root_public_key`). It reads a JSON manifest, a GitHub release or an OCI
+//! registry, checks the minisign chain and the digest, and swaps one bare executable. The SHA-256 in
+//! it is the one of those formats. The Azlin apps have a chain of their own, with signature sets
+//! under suite 3, SHA-384 and packages (libs/app-release), and do not call this.
 
 use std::path::{Path, PathBuf};
 
