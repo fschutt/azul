@@ -32,23 +32,34 @@ impl Server {
             return None;
         }
         let root = outcome.build_dir.join("app").join(docroot);
+        // A port that is free now can be taken by another test before PHP has it: then PHP ends at once, and another one is tried.
+        let server = (0..10).find_map(|_| Server::on_a_port(&root)).expect("php -S gets no port");
+        Some(server)
+    }
+
+    fn on_a_port(root: &std::path::Path) -> Option<Server> {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         // Without the settings of the build: they name /app, which is the folder in the app runner only.
         let child = Command::new("php")
             .args(["-n", "-d", "display_errors=1", "-S", &format!("127.0.0.1:{port}"), "-t"])
-            .arg(&root)
+            .arg(root)
             .arg(root.join(ROUTER_NAME))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .expect("php is on the machine that tests the router (or AZL_NO_PHP=1 says it is not)");
-        let server = Server { child, port };
+        let mut server = Server { child, port };
         let started = Instant::now();
         while TcpStream::connect(("127.0.0.1", port)).is_err() {
+            if server.child.try_wait().unwrap().is_some() {
+                return None;
+            }
             assert!(started.elapsed() < Duration::from_secs(20), "php -S does not answer");
             std::thread::sleep(Duration::from_millis(30));
         }
-        Some(server)
+        // Who answers is this PHP and not the program that took the port.
+        std::thread::sleep(Duration::from_millis(100));
+        server.child.try_wait().unwrap().is_none().then_some(server)
     }
 
     /// The status, the head and the body of the answer to `GET path`, sent as it is.
