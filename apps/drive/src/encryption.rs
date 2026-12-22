@@ -112,20 +112,20 @@ pub(crate) fn index_profile(cache_root: Option<PathBuf>, restore: RestoreSource)
         lazy: true,
         packing: true,
         restore,
+        // The rounds count the days and keep the list of what leaves (`azul_storage::meta::leaving`); nothing is
+        // deleted before this says `ReclaimOptions::delete()`.
         reclaim: ReclaimOptions::shadow(),
     }
 }
 
-/// The drive index's provider with this computer's copies under `cache_root`, for a provider that
-/// opens no copy of an index: the maintenance round reads the copy's floor and runs under the
-/// bucket's lease, and the slot's own provider ([`restoring_provider`]) takes the announcement.
-/// What opens an index goes through [`restoring_provider`] or the slot's provider
-/// (`AutoEncrypted::provider`).
+/// The drive index's provider with this computer's copies under `cache_root` for a bucket that belongs to no
+/// account: the test commands and the tests. The app itself takes [`restoring_provider`] or the slot's
+/// provider (`AutoEncrypted::provider`), which knows when the drive was restored.
 pub(crate) fn meta_provider(cache_root: Option<PathBuf>) -> MetaIndexProvider {
     MetaIndexProvider::new(index_profile(
         cache_root,
-        // gate:restore-none allow: a maintenance round opens no copy of an index, and the slot's provider takes the announcement [X-DELTA-AZDRIVE-SYNC-3]
-        RestoreSource::none("a maintenance round opens no copy of an index"),
+        // gate:restore-none allow: a bucket of the test commands has no token server to ask [X-DELTA-AZDRIVE-SYNC-3]
+        RestoreSource::none("a bucket of no account has no token server to ask"),
     ))
 }
 
@@ -762,9 +762,9 @@ pub(crate) fn pack_reads_lines(source_id: &str, target_id: &str) -> Vec<String> 
         .collect()
 }
 
-/// The log line of the reclaimer's round at the end of a maintenance round
-/// ([`MetaIndexProvider::last_reclaim`]): in shadow mode what it would delete - the evidence the
-/// switch to deleting waits for - or why the round could not read the drive. `None`: no round ran.
+/// The log line of the round that deletes what is past its ninety days
+/// ([`azul_storage::encrypted::Upkept::reclaim`]): what it deleted, what is on the list, what holds it back - or
+/// why the round could not read the drive. `None`: no round was due.
 fn reclaim_marker(
     drive: &str,
     outcome: Option<Result<azul_storage::meta::ReclaimReport, String>>,
@@ -776,11 +776,12 @@ fn reclaim_marker(
 }
 
 /// One maintenance round of the drive `drive`'s index in `bucket`
-/// (`MetaIndexProvider::maintain`), with this computer's key from `keyring`: what it did to the
+/// ([`IndexProvider::upkeep`]), with this computer's key from `keyring`: what it did to the
 /// index, and to the packs of the drive's small files. `None`: there is no index yet, or
-/// another computer's round holds the lease.
+/// another computer's round holds the lease. `provider` is the drive's own: it knows whether the
+/// drive was restored, and without that nothing is deleted.
 fn run_maintenance(
-    provider: &MetaIndexProvider,
+    provider: &dyn IndexProvider,
     bucket: &Arc<dyn Drive>,
     keyring: &dyn KeyringStore,
     drive: &str,
@@ -790,19 +791,17 @@ fn run_maintenance(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| String::from("azdrive-enc-err-no-key"))?;
     // The round knows the drive: it refuses a manifest older than this computer's copy has seen.
-    let maintained = provider
-        .maintain_drive(drive, Arc::clone(bucket), &drive_key, rules)
-        .map_err(|e| e.to_string())?;
-    // What the reclaimer's round at its end came to (in shadow mode: what it would delete).
-    if let Some(line) = reclaim_marker(drive, provider.last_reclaim()) {
-        println!("{line}");
-    }
-    // The packs of small files, when the index's round ran (there is an index): uploads a
-    // crash left half done cleared up, sparse packs repacked, retired packs deleted after
-    // their grace period.
-    let Some(index) = maintained else {
+    let Some(upkept) = provider
+        .upkeep(drive, Arc::clone(bucket), &drive_key, rules)
+        .map_err(|e| e.to_string())?
+    else {
         return Ok(None);
     };
+    let index = upkept.index;
+    if let Some(line) = reclaim_marker(drive, upkept.reclaim) {
+        println!("{line}");
+    }
+    // The packs of small files: uploads a crash left half done cleared up, sparse packs repacked.
     let packs = open_encrypted(Arc::clone(bucket), keyring, drive, provider)
         .and_then(|encrypted| encrypted.maintain_packs(now_unix()))
         .map_err(|e| e.to_string())?;
@@ -3325,13 +3324,18 @@ pub(crate) fn run(job: EncryptionJob, keyrings: &crate::keyrings::Keyrings) -> E
             EncryptionOutcome::LockedDown { drive_id, result }
         }
         EncryptionJob::Maintain { drive_id, auto } => {
-            let result = run_maintenance(
-                &meta_provider(drive_index_root()),
-                auto.bucket(),
-                &keyring,
-                auto.drive(),
-                &Maintenance::default(),
-            );
+            let result = auto
+                .provider()
+                .ok_or_else(|| String::from("azdrive-enc-err-no-index"))
+                .and_then(|provider| {
+                    run_maintenance(
+                        provider.as_ref(),
+                        auto.bucket(),
+                        &keyring,
+                        auto.drive(),
+                        &Maintenance::default(),
+                    )
+                });
             EncryptionOutcome::Maintained { drive_id, result }
         }
         EncryptionJob::SaveKit { path, bytes } => EncryptionOutcome::KitSaved {

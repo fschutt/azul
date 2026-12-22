@@ -22,6 +22,7 @@ fn x_delta_sync7_3_dry_run_is_refused_by_every_command_that_does_not_read_it() {
         "rotate",
         "reencrypt",
         "packs",
+        "leaving",
         "up",
         "rm",
         "lockdown",

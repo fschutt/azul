@@ -57,7 +57,7 @@ fn every_verb_of_the_usage_has_a_row_and_every_row_a_verb() {
     let mut in_usage = verbs_of_the_usage();
     in_usage.remove("help");
     assert_eq!(rows, in_usage, "the table and the usage list different commands");
-    assert_eq!(rows.len(), 29);
+    assert_eq!(rows.len(), 30);
 }
 
 #[test]

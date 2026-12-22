@@ -20,7 +20,7 @@
 //! | [`account`] | `config`, `signup`, `invite`, `join`, `status`, `info`, `refresh`, `transport`, `lockdown`, `restore`, `gc` |
 //! | [`operator`] | `operator add`, `list`, `remove`, `test`, `prices`: storage operators other than Azlin, and the way to the server of a drive |
 //! | [`files`] | `up`, `down`, `ls`, `rm`, and the encrypted drive and the drive index they open |
-//! | `keys` (feature `encryption`) | `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`, `mail-drop`, `git-remote` |
+//! | `keys` (feature `encryption`) | `encryption`, `encrypt`, `unlock`, `recover`, `rotate`, `reencrypt`, `packs`, `leaving`, `mail-drop`, `git-remote` |
 //! | [`https`] | the transport of the kit: HTTPS with the trusted roots of the shared config |
 //!
 //! No global state: the transports and the dialer are handed in.
@@ -124,10 +124,12 @@ fn run_verb(args: &Args, net: &Net) -> Result<Output> {
         #[cfg(feature = "encryption")]
         "packs" => keys::cmd_packs(&settings, net, args),
         #[cfg(feature = "encryption")]
+        "leaving" => keys::cmd_leaving(&settings, net, args),
+        #[cfg(feature = "encryption")]
         "git-remote" => keys::cmd_git_remote(&settings, net, args),
         #[cfg(not(feature = "encryption"))]
         "encryption" | "encrypt" | "unlock" | "recover" | "mail-drop" | "rotate" | "reencrypt"
-        | "packs" | "git-remote" => {
+        | "packs" | "leaving" | "git-remote" => {
             bail!("{command}: this azdrive was built without the feature `encryption`")
         }
         "info" => account::cmd_info(&settings, net, args),

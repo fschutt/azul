@@ -14,11 +14,7 @@ use azul_crypto::hash::blake3_256;
 use azul_storage::{
     crypto::{DriveKey, ObjectId},
     encrypted::{EncryptedDrive, MemoryIndex},
-    meta::{
-        open_encrypted_drive,
-        reclaim::{GO_CLEAN_ROUNDS, GO_DAYS, GO_DEVICES},
-        GoEvidence, MemoryBucket, ReclaimMode, Standing,
-    },
+    meta::{open_encrypted_drive, MemoryBucket, ReclaimMode},
     ops::list_all,
     packing::{PackOptions, RETIRED_GRACE_SECS},
     testing::TempDir,
@@ -147,28 +143,7 @@ fn packing_drive(
     open_encrypted_drive(Arc::clone(bucket), key.clone(), device, device, Some(index_dir), false)
         .unwrap()
         .with_packing(options.with_journal(cache.join("packs")))
-        // The drive's upkeep deletes the packs it retired (a drive ships in shadow mode: it only
-        // reports; the test is about the pack lifecycle itself): configured to delete, with the
-        // evidence of its shadow rounds given (X-DELTA-SYNC2-2: the one gate gives the licence only
-        // to a drive whose rounds showed everything the switch to deleting asks for).
         .with_reclaim(ReclaimMode::Delete)
-        .with_reclaim_standing(Arc::new(|now| {
-            Some(Standing {
-                at: now,
-                evidence: GoEvidence {
-                    clean_rounds: GO_CLEAN_ROUNDS,
-                    days: GO_DAYS,
-                    devices: GO_DEVICES,
-                    drive_devices: GO_DEVICES,
-                    rederived_live_equal: Some(true),
-                    window_rederived: Some(true),
-                    clock_agrees: Some(true),
-                    byte_budget_ok: true,
-                    floor_known: true,
-                    restore_source: true,
-                },
-            })
-        }))
 }
 
 #[test]
@@ -270,14 +245,12 @@ fn five_thousand_small_files_sync_read_back_half_deleted_repacked_and_all_verifi
     assert!(report.packs_read >= 1, "{report:?}");
     assert_eq!(report.files_moved, FILES / 2, "{report:?}");
     assert!(report.bytes_after < report.bytes_before, "{report:?}");
-    // An hour past the grace: the repack's own commits (stamped when each flush landed, seconds after
-    // `now`) are old by then too, and no state inside the window names the packs it retired - a
-    // second past the grace left the commit before the repack as the state the window began with.
-    let collected = laptop.collect_retired(now + RETIRED_GRACE_SECS + 3_600).unwrap();
-    assert!(collected >= report.packs_read, "{collected} collected: {report:?}");
+    // The old packs are versions of the drive like every other: the upkeep deletes none of them, and they
+    // leave with the drive's rounds after ninety days (azlin-storage `meta::leaving`).
+    assert_eq!(laptop.collect_retired(now + RETIRED_GRACE_SECS + 3_600).unwrap(), 0);
     let left = data_objects(&bucket);
     for pack in &packs {
-        assert!(!left.contains(pack), "{pack} was repacked and collected");
+        assert!(left.contains(pack), "{pack} is still a version of its files");
     }
 
     // Every remaining file verified, on both devices.

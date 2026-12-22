@@ -36,9 +36,13 @@ commands:
                                  with --erase-old-versions --yes the old versions - the objects the
                                  old key still opens - are erased for good once it is done; one
                                  unreadable file keeps them all
-  packs [--grace-days D]         the packs small files share: uploads a crash left half done
-                                 cleared up, packs under half live repacked, retired packs
-                                 deleted D days after they were retired (default 30)
+  packs                          the packs small files share: uploads a crash left half done
+                                 cleared up, packs under half live repacked
+  leaving [--keep | --go-on | --clean]
+                                 the old versions and deleted files that leave the drive in the
+                                 next week, after 90 days. --keep keeps everything for 90 days
+                                 more, --go-on takes that back, --clean deletes what is past its
+                                 time now (an idle AzDrive does it every day)
   mail-drop [--classic] [--cloudflare-account ID --cloudflare-token-file F] [--worker W]
                                  incoming mail for the encrypted drive: its hybrid drop key
                                  (suite 5, ML-KEM-1024); with your Cloudflare account and API

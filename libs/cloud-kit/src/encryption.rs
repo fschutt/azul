@@ -46,9 +46,9 @@ use azul_storage::{
         keystate::Op,
         DriveKey, KeyId,
     },
-    encrypted::{EncryptedDrive, Recorded},
+    encrypted::{EncryptedDrive, Recorded, Upkept},
     keyring::KeyringStore,
-    meta::{git, reclaim::ReclaimReport, DriveBucket},
+    meta::{git, reclaim::ReclaimReport, DriveBucket, Leaves, Maintenance},
     rotation::{self, ReencryptState, Rotated},
     trust::EncState,
     Drive, DriveError, S3Config, S3Drive,
@@ -517,6 +517,63 @@ impl Account {
         };
         let bucket: Arc<dyn Drive> = Arc::new(self.bucket_drive()?);
         Ok(provider.purge_confirmed(&self.record().id, bucket, &drive_key, &confirmation)?)
+    }
+
+    /// This device's key of the drive and its bucket, for the upkeep of its index.
+    fn key_and_bucket(
+        &self,
+        keyring: &dyn KeyringStore,
+    ) -> CloudResult<(DriveKey, Arc<dyn Drive>)> {
+        let Some(drive_key) = self.unlock_key(keyring)? else {
+            fail!("this device has no key for drive {}", self.record().id);
+        };
+        Ok((drive_key, Arc::new(self.bucket_drive()?)))
+    }
+
+    /// The old versions and deleted files that leave the drive in the next days, and when
+    /// ([`IndexProvider::leaves`]).
+    ///
+    /// # Errors
+    ///
+    /// No key on this device; the provider's or the bucket's.
+    pub fn leaves(
+        &self,
+        keyring: &dyn KeyringStore,
+        provider: &dyn IndexProvider,
+    ) -> CloudResult<Leaves> {
+        let (key, bucket) = self.key_and_bucket(keyring)?;
+        Ok(provider.leaves(&self.record().id, bucket, &key)?)
+    }
+
+    /// Keeps every old version and deleted file for ninety days more, or goes on as before
+    /// ([`IndexProvider::keep_leaving`]).
+    ///
+    /// # Errors
+    ///
+    /// No key on this device; the provider's or the bucket's.
+    pub fn keep_leaving(
+        &self,
+        keyring: &dyn KeyringStore,
+        provider: &dyn IndexProvider,
+        keep: bool,
+    ) -> CloudResult<()> {
+        let (key, bucket) = self.key_and_bucket(keyring)?;
+        Ok(provider.keep_leaving(&self.record().id, bucket, &key, keep)?)
+    }
+
+    /// One round of upkeep of the drive's index, as an idle AzDrive runs it ([`IndexProvider::upkeep`]):
+    /// what is past its ninety days leaves the drive with it. `None` when another device is at it.
+    ///
+    /// # Errors
+    ///
+    /// No key on this device; the provider's or the bucket's.
+    pub fn upkeep(
+        &self,
+        keyring: &dyn KeyringStore,
+        provider: &dyn IndexProvider,
+    ) -> CloudResult<Option<Upkept>> {
+        let (key, bucket) = self.key_and_bucket(keyring)?;
+        Ok(provider.upkeep(&self.record().id, bucket, &key, &Maintenance::default())?)
     }
 
     /// Turns incoming mail on for the encrypted drive: its AZD1 drop key (X25519 only; the bucket's,

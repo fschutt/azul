@@ -40,7 +40,6 @@ pub(super) static VALUE_FLAGS: &[&str] = &[
     "--cloudflare-token-file",
     "--recovery-out",
     "--worker",
-    "--grace-days",
     "--operator",
 ];
 
@@ -55,6 +54,9 @@ pub(super) static SWITCHES: &[&str] = &[
     "--no-refresh",
     "--allow-plain-secrets",
     "--erase-old-versions",
+    "--keep",
+    "--go-on",
+    "--clean",
     "--classic",
 ];
 

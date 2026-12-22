@@ -1207,19 +1207,40 @@ azdrive cloud reencrypt --erase-old-versions --yes
 Tidy the packs that small files share.
 
 ```text
-azdrive cloud packs [--grace-days DAYS]
+azdrive cloud packs
 ```
 
-Small files share packs. This clears up the uploads that a crash left half done, repacks the packs that are less than half live, and deletes the retired packs a number of days after they were retired.
-
-Flags:
-
-- `--grace-days DAYS`: days between the retiring of a pack and its deleting; default 30
+Small files share packs. This clears up the uploads that a crash left half done, and repacks the packs that are less than half live. The old packs leave the drive after 90 days, like every old version.
 
 Examples:
 
 ```bash
-azdrive cloud packs --grace-days 14
+azdrive cloud packs
+```
+
+### `azdrive cloud leaving`
+
+Show the old versions and deleted files that leave the drive next.
+
+```text
+azdrive cloud leaving [--keep | --go-on | --clean]
+```
+
+The drive keeps old versions and deleted files for 90 days. Then they leave it, and their space is free again. This lists what leaves in the next week. An idle AzDrive deletes what is past its time every day; on a server run --clean once a day.
+
+What a link opens stays as long as the link. The 90 days begin with the first cleaning that sees the change, and the deleting starts 90 days after the last change that an older version of the programs made.
+
+Flags:
+
+- `--keep`: keep everything for 90 days more
+- `--go-on`: take --keep back
+- `--clean`: delete what is past its time now
+
+Examples:
+
+```bash
+azdrive cloud leaving
+azdrive cloud leaving --clean
 ```
 
 ### `azdrive cloud mail-drop`

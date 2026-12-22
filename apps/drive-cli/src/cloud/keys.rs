@@ -1,5 +1,5 @@
 //! The keys of an encrypted drive: `encryption`, `encrypt`, `unlock`, `recover`, `rotate`,
-//! `reencrypt`, `packs`, `mail-drop`, `git-remote`, and the recovery code every one of them that
+//! `reencrypt`, `packs`, `leaving`, `mail-drop`, `git-remote`, and the recovery code every one of them that
 //! makes one shows once. The whole module is the feature `encryption`.
 
 use std::path::PathBuf;
@@ -408,19 +408,177 @@ pub(super) fn reencrypt_output(
     (value, text)
 }
 
+/// What `azdrive cloud leaving` was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LeavingAsked {
+    Look,
+    Keep,
+    GoOn,
+    Clean,
+}
+
+pub(super) fn leaving_asked(args: &Args) -> Result<LeavingAsked> {
+    match (args.on("--keep"), args.on("--go-on"), args.on("--clean")) {
+        (false, false, false) => Ok(LeavingAsked::Look),
+        (true, false, false) => Ok(LeavingAsked::Keep),
+        (false, true, false) => Ok(LeavingAsked::GoOn),
+        (false, false, true) => Ok(LeavingAsked::Clean),
+        _ => bail!("azdrive cloud leaving: only one of --keep, --go-on and --clean"),
+    }
+}
+
+/// `azdrive cloud leaving`: the old versions and deleted files that leave the drive next.
+pub(super) fn cmd_leaving(settings: &Settings, net: &Net, args: &Args) -> Result<Output> {
+    let asked = leaving_asked(args)?;
+    let account = encrypted_account(settings, net, args)?;
+    let device = account.state().device(args.value("--device-name"))?;
+    let restore = announced_restore(account.record().restore.clone());
+    let provider = index_provider(account.state(), &device.name, restore);
+    let keyring = account.state().secrets();
+    match asked {
+        LeavingAsked::Look => {
+            // A copy of the index on this device, so that a later --clean knows how new the drive is.
+            encrypted_drive(settings, net, args)?;
+            let leaves = account.leaves(&keyring, provider.as_ref())?;
+            Ok(leaves_output(&leaves))
+        }
+        LeavingAsked::Keep | LeavingAsked::GoOn => {
+            let keep = asked == LeavingAsked::Keep;
+            account.keep_leaving(&keyring, provider.as_ref(), keep)?;
+            let text = if keep {
+                "every old version and deleted file stays for 90 days more\n"
+            } else {
+                "old versions and deleted files leave after 90 days again\n"
+            };
+            Ok((json!({"ok": true, "keep": keep}), text.to_string()))
+        }
+        LeavingAsked::Clean => {
+            encrypted_drive(settings, net, args)?;
+            let done = account.upkeep(&keyring, provider.as_ref())?;
+            clean_output(done)
+        }
+    }
+}
+
+/// The list as JSON and as text.
+pub(super) fn leaves_output(leaves: &azul_storage::meta::Leaves) -> Output {
+    let day = |secs: u64| azul_storage::time::iso8601(secs)[..10].to_string();
+    let files: Vec<Value> = leaves
+        .files
+        .iter()
+        .map(|file| {
+            json!({
+                "path": file.path,
+                "size": file.size,
+                "deleted": file.deleted,
+                "released_at": file.released,
+                "leaves_at": file.leaves,
+            })
+        })
+        .collect();
+    let value = json!({
+        "ok": true,
+        "count": leaves.count,
+        "bytes": leaves.bytes,
+        "first_leaves_at": leaves.first,
+        "kept_until": leaves.kept_until,
+        "counting_since": leaves.counting_since,
+        "files": files,
+    });
+    let mut text = String::new();
+    if leaves.count == 0 {
+        text.push_str(
+            "nothing leaves the drive in the next week; old versions and deleted files stay for 90 days\n",
+        );
+    } else {
+        for file in &leaves.files {
+            let what = if file.deleted { "deleted" } else { "replaced" };
+            let released = u64::try_from(file.released).unwrap_or(0);
+            text.push_str(&format!(
+                "{}  {:>12}  {}  ({what} {})\n",
+                day(file.leaves),
+                file.size,
+                file.path,
+                day(released)
+            ));
+        }
+        if leaves.count > leaves.files.len() {
+            text.push_str(&format!(
+                "and {} more\n",
+                leaves.count - leaves.files.len()
+            ));
+        }
+        text.push_str(&format!(
+            "{} old versions and deleted files, {} bytes, leave from {}\n",
+            leaves.count,
+            leaves.bytes,
+            day(leaves.first.unwrap_or(0))
+        ));
+    }
+    if let Some(until) = leaves.kept_until {
+        text.push_str(&format!("everything is kept until {}\n", day(until)));
+    }
+    if let Some(since) = leaves.counting_since {
+        text.push_str(&format!("the days are counted since {}\n", day(since)));
+    }
+    (value, text)
+}
+
+/// What `azdrive cloud leaving --clean` did.
+pub(super) fn clean_output(done: Option<azul_storage::encrypted::Upkept>) -> Result<Output> {
+    let Some(done) = done else {
+        bail!("another device is tidying the drive: try again in a few minutes");
+    };
+    let report = match done.reclaim {
+        Some(Ok(report)) => report,
+        Some(Err(why)) => bail!("{why}"),
+        None => {
+            return Ok((
+                json!({"ok": true, "deleted": 0, "bytes": 0, "today": true}),
+                String::from("the drive was cleaned in the last day already\n"),
+            ))
+        }
+    };
+    let held = report
+        .held
+        .as_ref()
+        .map(ToString::to_string)
+        .or_else(|| report.stopped.as_ref().map(ToString::to_string));
+    let mut text = format!(
+        "{} objects deleted, {} bytes free again\n",
+        report.deleted, report.deleted_bytes
+    );
+    if let Some(why) = &held {
+        text.push_str(&format!("nothing more is deleted yet: {why}\n"));
+    }
+    if let Some(since) = report.link_since {
+        text.push_str(&format!(
+            "a link of {} keeps every old version since then\n",
+            &azul_storage::time::iso8601(since)[..10]
+        ));
+    }
+    Ok((
+        json!({
+            "ok": report.failed == 0,
+            "deleted": report.deleted,
+            "bytes": report.deleted_bytes,
+            "failed": report.failed,
+            "listed": report.listed,
+            "held": held,
+            "link_since": report.link_since,
+            "counting_since": report.counting_since,
+        }),
+        text,
+    ))
+}
+
 /// The upkeep of an encrypted drive's packs of small files: what an idle AzDrive does every six
 /// hours, now.
 pub(super) fn cmd_packs(settings: &Settings, net: &Net, args: &Args) -> Result<Output> {
     let drive = encrypted_drive(settings, net, args)?;
-    let mut options = drive.packing().cloned().unwrap_or_default();
-    if let Some(days) = args.number::<u64>("--grace-days")? {
-        options.retired_grace_secs = days * 86_400;
-    }
-    let drive = drive.with_packing(options);
     let before = drive.pack_summary()?;
     let upkeep = drive.maintain_packs(azul_storage::time::now_unix())?;
     let after = drive.pack_summary()?;
-    let retired = drive.retired_packs().len();
     let repack = &upkeep.repack;
     let summary = |s: &azul_storage::packing::PackSummary| {
         json!({
@@ -443,13 +601,11 @@ pub(super) fn cmd_packs(settings: &Settings, net: &Net, args: &Args) -> Result<O
         "files_damaged": repack.files_damaged,
         "bytes_before": repack.bytes_before,
         "bytes_after": repack.bytes_after,
-        "collected": upkeep.collected,
-        "retired": retired,
     });
     let text = format!(
         "before: {} files in {} packs ({} of {} bytes live), {} files in objects of their own\n\
          {} stale uploads cleared up; {} packs repacked into {} ({} files moved, {} -> {} \
-         bytes), {} packs with no file left; {} retired packs deleted, {} waiting\n\
+         bytes), {} packs with no file left\n\
          after: {} files in {} packs ({} of {} bytes live)\n",
         before.packed_files,
         before.packs,
@@ -463,8 +619,6 @@ pub(super) fn cmd_packs(settings: &Settings, net: &Net, args: &Args) -> Result<O
         repack.bytes_before,
         repack.bytes_after,
         repack.packs_emptied,
-        upkeep.collected,
-        retired,
         after.packed_files,
         after.packs,
         after.live_bytes,

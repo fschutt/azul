@@ -188,12 +188,29 @@ erased for good once every file is done; one unreadable file keeps them all.",
     CommandSpec {
         name: "cloud packs",
         summary: "tidy the packs that small files share",
-        usage: "cloud packs [--grace-days DAYS]",
+        usage: "cloud packs",
         details: "Small files share packs. This clears up the uploads that a crash left half done, \
-repacks the packs that are less than half live, and deletes the retired packs a number of days \
-after they were retired.",
-        flags: &[valued("grace-days", "DAYS", "days between the retiring of a pack and its deleting; default 30")],
-        examples: &["azdrive cloud packs --grace-days 14"],
+and repacks the packs that are less than half live. The old packs leave the drive after 90 days, \
+like every old version.",
+        flags: &[],
+        examples: &["azdrive cloud packs"],
+    },
+    CommandSpec {
+        name: "cloud leaving",
+        summary: "show the old versions and deleted files that leave the drive next",
+        usage: "cloud leaving [--keep | --go-on | --clean]",
+        details: "The drive keeps old versions and deleted files for 90 days. Then they leave it, \
+and their space is free again. This lists what leaves in the next week. An idle AzDrive \
+deletes what is past its time every day; on a server run --clean once a day.\n\n\
+What a link opens stays as long as the link. The 90 days begin with the first cleaning that sees \
+the change, and the deleting starts 90 days after the last change that an older version of the \
+programs made.",
+        flags: &[
+            switch("keep", "keep everything for 90 days more"),
+            switch("go-on", "take --keep back"),
+            switch("clean", "delete what is past its time now"),
+        ],
+        examples: &["azdrive cloud leaving", "azdrive cloud leaving --clean"],
     },
     CommandSpec {
         name: "cloud mail-drop",

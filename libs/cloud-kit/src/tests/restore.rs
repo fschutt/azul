@@ -124,8 +124,8 @@ fn the_whole_drive_comes_back_as_it_was_as_one_more_commit() {
     let history = laptop.history().unwrap();
     assert_eq!(history.len(), 3);
     assert_eq!(
-        history[0].1.message,
-        format!("Restore the drive as of {}", crate::rfc3339(as_of))
+        history[0].1.message.lines().next(),
+        Some(format!("Restore the drive as of {}", crate::rfc3339(as_of)).as_str())
     );
     // Another device sees the restored drive.
     let mut phone = device(&bucket, &clock, "phone", false);
