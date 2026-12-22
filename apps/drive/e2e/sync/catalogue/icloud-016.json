@@ -25,7 +25,7 @@
   },
   {
     "name": "another device deletes the parent folder: the synced files go to the trash, the excluded ones are never deleted",
-    "description": "ICLOUD-016: evicting or deleting the parent deleted its .nosync children. Rules D2, D6 and P11: a delete applies to the synced files only (into the trash); an excluded item the drive never saw is left in place or moved, never deleted.",
+    "description": "ICLOUD-016: evicting or deleting the parent deleted its .nosync children. Rules D2, D6 and P11: a delete applies to the synced files only (into the trash); an excluded item the drive never saw is left in place or moved, never deleted. The delete was confirmed on the device that made it, and the drive carries that: the other device does not ask again.",
     "steps": [
       { "op": "drive_create", "remote": "r2", "encrypted": false },
       { "op": "drive_open", "device": "c", "remote": "r2" },
@@ -44,9 +44,7 @@
       { "op": "drive_answer", "device": "d", "question": "mass_delete", "delete_too": true },
       { "op": "drive_sync", "device": "d" },
       { "op": "drive_sync", "device": "c", "expect": "any" },
-      { "op": "drive_check", "check": "problem", "device": "c", "code": "mass-delete-held" },
-      { "op": "drive_answer", "device": "c", "question": "mass_delete", "delete_too": true },
-      { "op": "drive_wait_idle" },
+      { "op": "drive_check", "check": "problem", "device": "c", "code": "mass-delete-held", "absent": true },
       { "op": "drive_sync", "device": "c" },
       { "op": "drive_check", "check": "file", "device": "c", "path": "Documents/a.txt", "absent": true },
       { "op": "drive_check", "check": "trash_has", "device": "c", "text": "synced a" },

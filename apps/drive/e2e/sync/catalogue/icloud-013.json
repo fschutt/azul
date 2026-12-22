@@ -1,7 +1,7 @@
 [
   {
     "name": "a folder swapped for a link to outside between the scan and the write: the write fails, never redirected",
-    "description": "ICLOUD-013 (sync-chaos sec-toctou-dir-swap): CVE-2024-44131, fileproviderd wrote into an attacker's directory after a parent was swapped for a symlink mid-copy. Rules S3 and S2: the descriptor walk fails at the link, nothing is written outside, the problem is listed (through-link), the drive keeps both files.",
+    "description": "ICLOUD-013 (sync-chaos sec-toctou-dir-swap): CVE-2024-44131, fileproviderd wrote into an attacker's directory after a parent was swapped for a symlink mid-copy. Rules S3 and S2: the descriptor walk fails at the link, nothing is written outside, the problem is listed (through-link), the drive keeps both files. The folder goes out of the synced folder: renamed inside it, it would be the user's own rename.",
     "steps": [
       { "op": "drive_create", "remote": "r", "encrypted": false },
       { "op": "drive_open", "device": "a", "remote": "r" },
@@ -15,7 +15,7 @@
       { "op": "drive_write", "device": "a", "path": "sub/two.txt", "text": "two" },
       { "op": "drive_sync", "device": "a" },
       { "op": "drive_sync", "device": "b", "pause_at": "download-start" },
-      { "op": "drive_rename", "device": "b", "from": "sub", "to": "sub.moved" },
+      { "op": "drive_rename", "device": "b", "from": "sub", "to": "{run}/elsewhere/sub" },
       { "op": "drive_symlink", "device": "b", "path": "sub", "target": "{outside}/victim" },
       { "op": "drive_cont", "device": "b" },
       { "op": "drive_wait", "device": "b", "expect": "any" },

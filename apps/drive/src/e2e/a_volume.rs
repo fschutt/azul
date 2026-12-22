@@ -17,7 +17,8 @@ use super::{
 };
 
 /// A file system as `fs` names it (`apfs:16m`, `fat32:40m`, `exfat:16m`, `ext4:64m`,
-/// `apfs-cs:16m` - case-sensitive -, `hfs:16m`): its kind and size in MiB.
+/// `apfs-cs:16m` - case-sensitive -, `hfs:16m`, `native:16m` - this system's own: APFS, ext4): its kind
+/// and size in MiB.
 pub(super) fn parse_fs(spec: &str) -> Result<(String, u64), String> {
     let (kind, size) = spec.split_once(':').unwrap_or((spec, "32m"));
     let mib = size
@@ -25,8 +26,9 @@ pub(super) fn parse_fs(spec: &str) -> Result<(String, u64), String> {
         .parse::<u64>()
         .map_err(|_| format!("'{spec}': the size is no number of MiB"))?;
     match kind {
+        "native" => Ok((String::from(if cfg!(target_os = "macos") { "apfs" } else { "ext4" }), mib)),
         "apfs" | "apfs-cs" | "hfs" | "fat32" | "exfat" | "ext4" => Ok((kind.to_string(), mib)),
-        other => Err(format!("no file system '{other}' (apfs, apfs-cs, hfs, fat32, exfat, ext4)")),
+        other => Err(format!("no file system '{other}' (native, apfs, apfs-cs, hfs, fat32, exfat, ext4)")),
     }
 }
 
@@ -236,7 +238,7 @@ pub(super) fn mount_inside(args: &Args) -> Answer {
         Ok((d.name.clone(), d.root.clone(), h.run.clone()))
     })?;
     let path = need(args, "path")?.trim_matches('/').to_string();
-    let spec = str_arg(args, "fs").unwrap_or("apfs:16m").to_string();
+    let spec = str_arg(args, "fs").unwrap_or("native:16m").to_string();
     let at = root.join(&path);
     let label = format!("{name}-{}", path.replace('/', "-"));
     let volume = make(&run_dir, &label, &spec, &at)?;
@@ -273,6 +275,7 @@ mod tests {
         assert_eq!(parse_fs("apfs:16m").unwrap(), (String::from("apfs"), 16));
         assert_eq!(parse_fs("fat32:40M").unwrap(), (String::from("fat32"), 40));
         assert_eq!(parse_fs("exfat").unwrap(), (String::from("exfat"), 32));
+        assert_ne!(parse_fs("native:16m").unwrap().0, "native");
         assert!(parse_fs("ntfs:16m").is_err());
         assert!(parse_fs("ext4:big").is_err());
     }

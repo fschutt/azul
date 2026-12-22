@@ -1,7 +1,7 @@
 [
   {
     "name": "links to outside folders and link loops in the root are listed and never followed; the pass ends at once",
-    "description": "SYNCCOM-026 (Sync.com): symlinks/aliases/junctions unsupported, 'circular path' errors, linked folders synced every 20 minutes. Rules S1/S2/O1 (sync-chaos sec-symlink-out-file, sec-write-through-local-link): one policy, links inert and listed, a loop ends the scan.",
+    "description": "SYNCCOM-026 (Sync.com): symlinks/aliases/junctions unsupported, 'circular path' errors, linked folders synced every 20 minutes. Rules S1/S2/O1 (sync-chaos sec-symlink-out-file, sec-write-through-local-link): one policy, links inert and listed, a loop ends the scan. Links that stay inside the folder are synced as links; the ones to outside are listed.",
     "steps": [
       { "op": "drive_harness" },
       { "op": "drive_create", "remote": "r" },
@@ -18,10 +18,10 @@
       { "op": "drive_sync", "device": "a", "timeout_ms": 20000 },
       { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "linked" },
       { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "key.txt" },
-      { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "loop" },
+      { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "loop", "absent": true },
       { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "up" },
       { "op": "drive_check", "check": "remote_never_has" },
-      { "op": "drive_check", "check": "remote_count", "count": 1 },
+      { "op": "drive_check", "check": "remote_file", "key": "ok.txt", "text": "plain" },
       { "op": "drive_sync", "device": "b" },
       { "op": "drive_check", "check": "file", "device": "b", "path": "linked", "absent": true },
       { "op": "drive_check", "check": "file", "device": "b", "path": "ok.txt", "text": "plain" },

@@ -1,7 +1,7 @@
 [
   {
     "name": "an alias-like bookmark file and a symlink in the root: after the first pass, 20 cycles transfer nothing",
-    "description": "KDRIVE-009 (kDrive): Finder aliases in the folder were rewritten from the online version over and over and the sync never reached 'up to date'. Rules S6 and S1: an alias is a small file and syncs once as such; a link is inert (listed, never followed); every later pass on either device is quiet. sync-chaos sec-macos-alias.",
+    "description": "KDRIVE-009 (kDrive): Finder aliases in the folder were rewritten from the online version over and over and the sync never reached 'up to date'. Rules S6 and S1: an alias is a small file and syncs once as such; a link is inert (listed, never followed); every later pass on either device is quiet. sync-chaos sec-macos-alias. Links that stay inside the folder are synced as links; the ones to outside are listed.",
     "steps": [
       { "op": "drive_create", "remote": "r" },
       { "op": "drive_open", "device": "a", "remote": "r" },
@@ -15,8 +15,8 @@
       { "op": "drive_sync", "device": "a" },
       { "op": "drive_sync", "device": "b" },
       { "op": "drive_check", "check": "file", "device": "b", "path": "Shortcut to report", "same_as": "{root:a}/Shortcut to report" },
-      { "op": "drive_check", "check": "link", "device": "b", "path": "link-to-docs", "absent": true },
-      { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "link-to-docs" },
+      { "op": "drive_check", "check": "link", "device": "b", "path": "link-to-docs" },
+      { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "link-to-docs", "absent": true },
       { "op": "drive_sync", "device": "a" },
       { "op": "assert_response", "path": "result.up", "equals": 0 },
       { "op": "assert_response", "path": "result.down", "equals": 0 },

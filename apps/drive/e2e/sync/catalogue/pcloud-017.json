@@ -48,6 +48,8 @@
       { "op": "drive_sync", "device": "b", "expect": "any" },
       { "op": "drive_check", "check": "problem", "device": "b", "code_any": ["hash-mismatch", "remote-entry-unreadable"], "key": "report.pdf" },
       { "op": "drive_check", "check": "no_temp_files", "device": "b" },
+      { "op": "drive_write", "device": "a", "path": "report.pdf", "size": 3000000, "seed": 20 },
+      { "op": "drive_sync", "device": "a" },
       { "op": "drive_tamper", "remote": "r", "action": "reorder_chunks", "key": "report.pdf" },
       { "op": "drive_sync", "device": "b", "expect": "any" },
       { "op": "drive_check", "check": "problem", "device": "b", "code_any": ["hash-mismatch", "remote-entry-unreadable"], "key": "report.pdf", "when": "last" },

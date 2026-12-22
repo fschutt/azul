@@ -30,7 +30,7 @@
       { "op": "drive_pair", "device": "a" },
       { "op": "drive_wait_idle" },
       { "op": "drive_write", "device": "a", "path": "big.bin", "size": 8388608, "seed": 9 },
-      { "op": "drive_fault", "device": "a", "cut_after_ops": 3 },
+      { "op": "drive_fault", "device": "a", "cut_after_ops": 1 },
       { "op": "drive_sync", "device": "a", "expect": "any" },
       { "op": "drive_check", "check": "problem", "device": "a", "code_any": ["remote-offline", "transient"], "when": "last" },
       { "op": "drive_status", "device": "a" },

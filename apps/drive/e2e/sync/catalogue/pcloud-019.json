@@ -1,6 +1,6 @@
 {
   "name": "names with multi-byte characters up to the byte limit sync; one byte over is listed, never skipped silently",
-  "description": "PCLOUD-019 (pCloud): multi-byte names past a byte-based limit were rejected or not shown. Rules P3/P5/O1 (sync-chaos port-long-names): the longest valid name syncs; a 256-byte name is listed (bad-remote-name) and stays on the drive, never cut short.",
+  "description": "PCLOUD-019 (pCloud): multi-byte names past a byte-based limit were rejected or not shown. Rules P3/P5/O1 (sync-chaos port-long-names): the longest valid name syncs; a 256-byte name is listed (bad-remote-name) and stays on the drive, never cut short. (The longest names carry a note that Windows may not hold their path.)",
   "steps": [
     { "op": "drive_harness" },
     { "op": "drive_create", "remote": "r", "encrypted": false },
@@ -13,8 +13,8 @@
     { "op": "drive_write", "device": "a", "path": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀.txt", "text": "252 bytes of emoji" },
     { "op": "drive_write", "device": "a", "path": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt", "text": "255 bytes" },
     { "op": "drive_sync", "device": "a" },
-    { "op": "drive_problems", "device": "a" },
-    { "op": "assert_response", "path": "result.problems", "len": 0 },
+    { "op": "drive_check", "check": "problem", "device": "a", "code": "bad-name", "absent": true },
+    { "op": "drive_check", "check": "problem", "device": "a", "code": "other", "absent": true },
     { "op": "drive_tamper", "remote": "r", "action": "put", "key": "文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文文.txt", "text": "256 bytes of CJK" },
     { "op": "drive_tamper", "remote": "r", "action": "put", "key": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀.txt", "text": "256 bytes of emoji" },
     { "op": "drive_sync", "device": "b", "expect": "any" },

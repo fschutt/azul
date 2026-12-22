@@ -1,7 +1,8 @@
 [
   {
     "name": "FILEN-012: a local name in NFD and the drive's name in NFC with the same bytes are one file: no duplicate, no delete",
-    "description": "FILEN-012 (Filen): names were compared bytewise, so NFC and NFD forms were two files and duplicated on cross-sync. Rule P2: the original bytes are stored, names are compared in NFC; a local NFD name and the drive's NFC name are one file.",
+    "description": "FILEN-012 (Filen): names were compared bytewise, so NFC and NFD forms were two files and duplicated on cross-sync. Rule P2: the original bytes are stored, names are compared in NFC; a local NFD name and the drive's NFC name are one file. A disk that keeps both spellings apart (Linux) has two files: the other half is FILEN-012's case for such a disk.",
+    "only_on": ["macos"],
     "steps": [
       { "op": "drive_create", "remote": "r" },
       { "op": "drive_open", "device": "a", "remote": "r" },

@@ -31,11 +31,11 @@
   },
   {
     "name": "a save just before the app quits or the machine sleeps is sent first (or the quit says why)",
-    "description": "PCLOUD-008 (pCloud): users set a 6-minute timer before shutting down. Rules A2/E2: a pending change is flushed at quit, and a pass follows a save within seconds without the user asking.",
+    "description": "PCLOUD-008 (pCloud): users set a 6-minute timer before shutting down. Rules A2/E2: a pending change is flushed at quit, and a pass follows a save within seconds without the user asking. (The runner sets the wait for a quiet folder to zero; with it a pass waits two seconds and then sends the save.)",
     "steps": [
       { "op": "drive_harness" },
       { "op": "drive_create", "remote": "r" },
-      { "op": "drive_open", "device": "a", "remote": "r", "settle_ms": 2000 },
+      { "op": "drive_open", "device": "a", "remote": "r" },
       { "op": "drive_open", "device": "b", "remote": "r" },
       { "op": "drive_pair", "device": "a" },
       { "op": "drive_pair", "device": "b" },

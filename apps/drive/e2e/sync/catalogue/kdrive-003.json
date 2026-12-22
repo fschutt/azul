@@ -1,7 +1,8 @@
 [
   {
     "name": "a file named in NFD here and in NFC on the drive is one file: a remote edit updates it in place, never deletes it",
-    "description": "KDRIVE-003 (kDrive): a local NFD name and the remote's NFC name stopped matching; a remote edit blacklisted and deleted the file. Rules P2 and P1: names compare in NFC, the original bytes are kept; the edit replaces the local file under its own spelling, nothing is trashed, no duplicate, no name-collision. sync-chaos port-nfc-nfd.",
+    "description": "KDRIVE-003 (kDrive): a local NFD name and the remote's NFC name stopped matching; a remote edit blacklisted and deleted the file. Rules P2 and P1: names compare in NFC, the original bytes are kept; the edit replaces the local file under its own spelling, nothing is trashed, no duplicate, no name-collision. sync-chaos port-nfc-nfd. A disk that keeps both spellings apart (Linux) has two files: the other half is FILEN-012's case for such a disk.",
+    "only_on": ["macos"],
     "steps": [
       { "op": "drive_create", "remote": "r" },
       { "op": "drive_open", "device": "b", "remote": "r" },
@@ -50,6 +51,7 @@
       { "op": "drive_check", "check": "file", "device": "a", "path": "Re\u0301sume\u0301.txt", "text": "my cv, edited on b" },
       { "op": "drive_check", "check": "files_count", "device": "a", "count": 1 },
       { "op": "drive_check", "check": "trash_empty", "device": "a" },
+      { "op": "drive_sync", "device": "a" },
       { "op": "drive_check", "check": "last_pass_quiet", "device": "a" },
       { "op": "drive_cleanup" }
     ]

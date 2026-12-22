@@ -19,7 +19,7 @@
     { "op": "drive_sync", "device": "a", "crash_at": "after-blob", "expect": "crash", "timeout_ms": 600000 },
     { "op": "drive_status", "device": "a" },
     { "op": "assert_response", "path": "result.status", "not_contains": "up-to-date" },
-    { "op": "drive_sync", "device": "a", "crash_at": "after-commit", "expect": "crash", "timeout_ms": 600000 },
+    { "op": "drive_sync", "device": "a", "crash_at": "before-base-save", "expect": "crash" },
     { "op": "drive_sync", "device": "a", "timeout_ms": 600000 },
     { "op": "drive_status", "device": "a" },
     { "op": "assert_response", "path": "result.status", "contains": "up-to-date" },

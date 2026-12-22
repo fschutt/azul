@@ -1,7 +1,7 @@
 [
   {
     "name": "FILEN-017: a synced folder replaced by a link to outside the root, and a link loop: the drive keeps the folder, the scan ends, nothing outside is read",
-    "description": "FILEN-017 (Filen): the client followed symlinks (stat, not lstat); replacing a synced folder with a symlink deleted the folder's whole cloud subtree. Rules S1 (links in the root are inert, a synced folder replaced by a link keeps its drive copy, a link loop ends the scan), D6. sync-chaos sec-folder-replaced-by-link.",
+    "description": "FILEN-017 (Filen): the client followed symlinks (stat, not lstat); replacing a synced folder with a symlink deleted the folder's whole cloud subtree. Rules S1 (links in the root are inert, a synced folder replaced by a link keeps its drive copy, a link loop ends the scan), D6. sync-chaos sec-folder-replaced-by-link. Links that stay inside the folder are synced as links; the ones to outside are listed.",
     "steps": [
       { "op": "drive_create", "remote": "r" },
       { "op": "drive_open", "device": "a", "remote": "r" },
@@ -21,7 +21,7 @@
       { "op": "drive_check", "check": "remote_count", "remote": "r", "glob": "docs/*", "count": 4 },
       { "op": "drive_check", "check": "files_count", "device": "b", "glob": "docs/*", "count": 4 },
       { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "docs" },
-      { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "loop" },
+      { "op": "drive_check", "check": "problem", "device": "a", "code": "symlink-skipped", "key": "loop", "absent": true },
       { "op": "drive_check", "check": "trash_empty", "device": "b" },
       { "op": "drive_check", "check": "outside_untouched" },
       { "op": "drive_cleanup" }

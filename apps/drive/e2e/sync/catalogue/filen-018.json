@@ -85,7 +85,7 @@
       { "op": "drive_create", "remote": "r" },
       { "op": "drive_open", "device": "a", "remote": "r" },
       { "op": "drive_open", "device": "b", "remote": "r" },
-      { "op": "drive_volume", "device": "a", "fs": "apfs:16m" },
+      { "op": "drive_volume", "device": "a", "fs": "native:16m" },
       { "op": "drive_pair", "device": "a" },
       { "op": "drive_pair", "device": "b" },
       { "op": "drive_wait_idle" },
