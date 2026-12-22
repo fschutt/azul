@@ -46,15 +46,3 @@ fn a_desktop_has_no_sheet_and_a_phone_has_one_only_while_a_row_was_pressed_and_h
     st.sheet_doc = Some(5);
     assert!(sheet(&st, &RefAny::new(()), true).is_none(), "a row that is not there");
 }
-
-#[test]
-fn the_formatting_menu_has_the_ten_rows_the_quadrant_leaves_out_and_none_twice() {
-    assert_eq!(FORMAT_ROWS.len(), 10);
-    for quick in crate::ui_location::BAND_QUICK {
-        assert!(!FORMAT_ROWS.contains(&quick), "{quick:?} is in the quadrant");
-    }
-    for (i, quick) in FORMAT_ROWS.iter().enumerate() {
-        assert!(!FORMAT_ROWS[i + 1..].contains(quick), "{quick:?} twice");
-        assert_eq!(Quick::of_tag(quick.tag()), Some(*quick), "a row's tag runs its own formatting");
-    }
-}

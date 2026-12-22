@@ -125,11 +125,15 @@ mod structure {
         Area { width: 1280.0, phone: false, lift: 0.0 }
     }
 
-    /// Every text node under `dom` (itself first).
+    /// Every text and every hint under `dom` (itself first).
     fn texts(dom: &Dom, out: &mut Vec<String>) {
         if let Some(t) = dom.root.node_type.get_text().into_option() {
             out.push(t.as_str().to_string());
         }
+        out.extend(dom.root.get_attributes().as_ref().iter().filter_map(|attribute| match attribute {
+            azul::dom::AttributeType::Placeholder(hint) => Some(hint.as_str().to_string()),
+            _ => None,
+        }));
         for child in dom.children.as_ref() {
             texts(child, out);
         }

@@ -321,7 +321,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 3
+    "expected": 4
    },
    {
     "op": "assert_exists",

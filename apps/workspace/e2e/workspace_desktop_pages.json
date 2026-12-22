@@ -168,11 +168,11 @@
         "selector": "#workspace-page-detail"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": "#workspace-page-mode-link"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": "#workspace-page-mode-proxy"
       },
       {
@@ -372,7 +372,7 @@
         "selector": "#workspace-page-not-allowed"
       },
       {
-        "op": "assert_exists",
+        "op": "assert_not_exists",
         "selector": "#workspace-page-mode-proxy"
       },
       {

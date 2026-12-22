@@ -245,6 +245,8 @@ pub mod rail_budget;
 #[cfg(feature = "azul")]
 pub mod ribbon;
 #[cfg(feature = "azul")]
+pub mod text_ribbon;
+#[cfg(feature = "azul")]
 pub mod share;
 #[cfg(feature = "azul")]
 pub mod shell;

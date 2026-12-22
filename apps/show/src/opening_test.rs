@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use azul_appkit::job::Board;
+use azul_appkit::{flow::Quick as TextTool, job::Board};
 
 use super::*;
 use crate::{
@@ -124,7 +124,7 @@ fn the_commands_that_look_are_allowed_and_every_other_waits_for_the_whole_file()
     for cmd in [Command::CloseDeck, Command::View(View::Sorter), Command::GoToSlide(1), Command::Zoom(10), Command::ZoomFit, Command::RibbonTab(2)] {
         assert!(!edits_the_deck(&cmd), "{cmd:?}");
     }
-    for cmd in [Command::Save, Command::Delete, Command::Bold, Command::Paste, Command::NewSlide(LayoutKind::Blank), Command::StartShow { from_current: false }, Command::ExportPdf, Command::SaveCopyPptx, Command::Rename("x".into())] {
+    for cmd in [Command::Save, Command::Delete, Command::Text(TextTool::Bold), Command::Text(TextTool::Paste), Command::NewSlide(LayoutKind::Blank), Command::StartShow { from_current: false }, Command::ExportPdf, Command::SaveCopyPptx, Command::Rename("x".into())] {
         assert!(edits_the_deck(&cmd), "{cmd:?}");
     }
 }

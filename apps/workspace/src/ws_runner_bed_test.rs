@@ -16,7 +16,7 @@ fn told(bed: &std::path::Path, name: &str) -> String {
 }
 
 #[test]
-#[ignore = "needs the bed that scripts/runner_bed.sh makes (AZ_RUNNER_BED)"]
+#[cfg_attr(not(feature = "real-runner-bed"), ignore = "needs the bed that scripts/runner_bed.sh makes (AZ_RUNNER_BED)")]
 fn a_runner_is_installed_listed_asked_updated_and_removed_with_real_programs() {
     let bed = PathBuf::from(std::env::var("AZ_RUNNER_BED").expect("scripts/runner_bed.sh sets AZ_RUNNER_BED"));
     let home = bed.join("owner");

@@ -2,10 +2,7 @@
 //! `/heading 2`). The kit's `command_bar` is the field and the popup. This file is what AzWriter registers, what each command runs and
 //! how a search walks the blocks.
 
-use azul::{
-    callbacks::{CallbackInfo, RefAny},
-    widgets::RichBlockKind,
-};
+use azul::callbacks::{CallbackInfo, RefAny};
 use azul_appkit::{
     command_bar::{BarHost, BarState, Command as BarCommand, Reply, SearchStatus},
     flow::Quick,
@@ -16,66 +13,52 @@ use crate::{
     commands, place,
 };
 
-/// The registered commands, in the order a prefix offers them. A command's action is its position in [`command_of`].
-pub(crate) static COMMANDS: [BarCommand; 26] = [
-    BarCommand::new("bold", 0).keys("Mod+B"),
-    BarCommand::new("italic", 1).keys("Mod+I"),
-    BarCommand::new("underline", 2).keys("Mod+U"),
-    BarCommand::new("strike", 3).keys("Mod+Shift+X"),
-    BarCommand::new("code", 4).keys("Mod+E"),
-    BarCommand::new("heading 1", 5).keys("Mod+1"),
-    BarCommand::new("heading 2", 6).keys("Mod+2"),
-    BarCommand::new("heading 3", 7).keys("Mod+3"),
-    BarCommand::new("bullets", 8).keys("Mod+Shift+8"),
-    BarCommand::new("numbers", 9).keys("Mod+Shift+7"),
-    BarCommand::new("checklist", 10).keys("Mod+Shift+9"),
-    BarCommand::new("quote", 11),
-    BarCommand::new("indent", 12).keys("Tab"),
-    BarCommand::new("outdent", 13).keys("Shift+Tab"),
-    BarCommand::new("bigger", 14),
-    BarCommand::new("smaller", 15),
-    BarCommand::new("highlight", 16),
-    BarCommand::new("color", 17),
-    BarCommand::new("undo", 18).keys("Mod+Z"),
-    BarCommand::new("redo", 19).keys("Mod+Shift+Z"),
-    BarCommand::new("pages", 20),
-    BarCommand::new("reflow", 21),
-    BarCommand::new("save", 22).keys("Mod+S"),
-    BarCommand::new("export pdf", 23).keys("Mod+P"),
-    BarCommand::new("word count", 24),
-    BarCommand::new("collaboration", 25).aliases(&["share"]).keywords(&["together"]),
+/// The registered commands, in the order a prefix offers them: the kit's tools of a text, then AzWriter's own, whose action is their
+/// position in [`command_of`].
+pub(crate) static COMMANDS: [BarCommand; 28] = [
+    Quick::Bold.command(),
+    Quick::Italic.command(),
+    Quick::Underline.command(),
+    Quick::Strike.command(),
+    Quick::Code.command(),
+    Quick::Heading1.command(),
+    Quick::Heading2.command(),
+    Quick::Heading3.command(),
+    Quick::Bullets.command(),
+    Quick::Numbers.command(),
+    Quick::Checklist.command(),
+    Quick::Quote.command(),
+    Quick::CodeBlock.command(),
+    Quick::Indent.command(),
+    Quick::Outdent.command(),
+    Quick::SizeUp.command(),
+    Quick::SizeDown.command(),
+    Quick::Highlight.command(),
+    Quick::FontColor.command(),
+    Quick::Rule.command(),
+    Quick::Undo.command(),
+    Quick::Redo.command(),
+    BarCommand::new("pages", 0),
+    BarCommand::new("reflow", 1),
+    BarCommand::new("save", 2).keys("Mod+S"),
+    BarCommand::new("export pdf", 3).keys("Mod+P"),
+    BarCommand::new("word count", 4),
+    BarCommand::new("collaboration", 5).aliases(&["share"]).keywords(&["together"]),
 ];
 
-/// What the command with this tag runs.
+/// What the command with this action runs.
 #[must_use]
-pub(crate) fn command_of(tag: usize) -> Option<Command> {
-    Some(match tag {
-        0 => Command::Quick(Quick::Bold),
-        1 => Command::Quick(Quick::Italic),
-        2 => Command::Quick(Quick::Underline),
-        3 => Command::Quick(Quick::Strike),
-        4 => Command::Quick(Quick::Code),
-        5 => Command::kind(RichBlockKind::Heading(1)),
-        6 => Command::kind(RichBlockKind::Heading(2)),
-        7 => Command::kind(RichBlockKind::Heading(3)),
-        8 => Command::Quick(Quick::Bullets),
-        9 => Command::Quick(Quick::Numbers),
-        10 => Command::Quick(Quick::Checklist),
-        11 => Command::Quick(Quick::Quote),
-        12 => Command::Quick(Quick::Indent),
-        13 => Command::Quick(Quick::Outdent),
-        14 => Command::Quick(Quick::SizeUp),
-        15 => Command::Quick(Quick::SizeDown),
-        16 => Command::Quick(Quick::Highlight),
-        17 => Command::Quick(Quick::FontColor),
-        18 => Command::Quick(Quick::Undo),
-        19 => Command::Quick(Quick::Redo),
-        20 => Command::View(View::Pages),
-        21 => Command::View(View::Flow),
-        22 => Command::Save,
-        23 => Command::ExportPdf,
-        24 => Command::WordCount,
-        25 => Command::ToggleCollab,
+pub(crate) fn command_of(action: usize) -> Option<Command> {
+    if let Some(tool) = Quick::of_command(action) {
+        return Some(Command::Quick(tool));
+    }
+    Some(match action {
+        0 => Command::View(View::Pages),
+        1 => Command::View(View::Flow),
+        2 => Command::Save,
+        3 => Command::ExportPdf,
+        4 => Command::WordCount,
+        5 => Command::ToggleCollab,
         _ => return None,
     })
 }

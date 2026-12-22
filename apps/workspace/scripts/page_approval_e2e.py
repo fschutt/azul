@@ -191,8 +191,8 @@ class Bed:
             "HOME": self.path("ada"), "AZPROXY_HOME": self.path("ada/azproxy"), "AZLIN_CONFIG": self.path("ada/.azlin/config.json"), "TMPDIR": self.path("ada/tmp"),
             "AZ_KEYRING_FILE": self.path("ada/keyring.json"), "AZWORKSPACE_FORM": form,
         }
-        # The requests are the fourth page under Pages in the side bar, which a phone shows after a press on its toggle.
-        there_ = click("#workspace-nav-pages" if form == "desktop" else ".__azul-native-sidebar-toggle", ms=700) + click("#workspace-nav-pages-3", ms=1500)
+        # The requests are the third page under Pages in the side bar (nobody has a Link page here, so there is no page of share links), which a phone shows after a press on its toggle.
+        there_ = click("#workspace-nav-pages" if form == "desktop" else ".__azul-native-sidebar-toggle", ms=700) + click("#workspace-nav-pages-2", ms=1500)
         first = [step for step in steps if step.get("selector") == LOGIN][:1]
         login = click(LOGIN, ms=4000) if first else []
         return self.app("AzWorkspace", name, self.start(form) + login + there_ + [step for step in steps if step not in first], env, ["--screen", "workspace"])

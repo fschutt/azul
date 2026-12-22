@@ -20,19 +20,19 @@ use azul::{
     callbacks::{ButtonOnClickCallbackType, LocationOnEventCallbackType},
     prelude::*,
     widgets::{
-        Button, ButtonType, LocationBar, LocationCrumb, LocationEvent, LocationEventKind, PreviewDetail, RichBlockKind, RichCheck,
-        RichFormat, RichTextCommand,
+        Button, ButtonType, LocationBar, LocationCrumb, LocationEvent, LocationEventKind, PreviewDetail, SidebarQuickState,
     },
 };
 use azul_appkit::{
     command_bar::command_bar,
     edit_line::band_button,
+    flow::{quick_state, Quick},
     home_band::{HomeBand, Row, LEAD_PX},
     l10n::{label, t, t_args, Arg},
 };
 
 use crate::{
-    actions::{self, action_ref, on_action, Action},
+    actions::{action_ref, on_action, Action},
     ids,
     model::{self, Note, Scope},
     nav::{self, NavTarget},
@@ -143,8 +143,11 @@ pub(crate) fn band(s: &AppState, app: &RefAny, phone: bool, window_width: f32) -
     let place = place(s);
     let has_page = s.open_note().is_some();
     let idle = (!has_page).then_some("aznotes-no-note-open");
-    let bold = has_page && s.editor.is_current_format(RichFormat::Bold);
-    let checklist = has_page && s.editor.is_current_kind(RichBlockKind::Check(RichCheck { indent: 0, checked: false }));
+    let editor = has_page.then_some(&s.editor);
+    let tool = |tool: Quick| {
+        let lit = tool.is_toggle().then(|| quick_state(tool, editor) == SidebarQuickState::On);
+        band_action(app, tool.icon(), tool.key(), Action::Tool(tool), lit, idle, phone)
+    };
     let band = HomeBand::create(
         ids::BAND.as_str(),
         Row::Hidden,
@@ -153,9 +156,9 @@ pub(crate) fn band(s: &AppState, app: &RefAny, phone: bool, window_width: f32) -
     )
     .with_buttons(vec![
         band_action(app, "note_add", "aznotes-new-page", Action::NewPage, None, None, phone),
-        band_action(app, "undo", "aznotes-undo", Action::Command(RichTextCommand::Undo), None, idle, phone),
-        band_action(app, "format_bold", "aznotes-tool-bold", actions::format(RichFormat::Bold), Some(bold), idle, phone),
-        band_action(app, "checklist", "aznotes-tool-checklist", actions::checklist(), Some(checklist), idle, phone),
+        tool(Quick::Undo),
+        tool(Quick::Bold),
+        tool(Quick::Checklist),
     ])
     .with_phone(phone);
     if phone {

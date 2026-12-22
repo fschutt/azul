@@ -68,7 +68,7 @@ android)
   export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.0.12077973"
   ndkbin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
   for target in aarch64-linux-android x86_64-linux-android; do
-    rustup target add "$target" >/dev/null
+    az_rustup_target_add "$target" || exit 3
     lower="${target//-/_}"; upper="$(echo "$lower" | tr '[:lower:]' '[:upper:]')"
     export "CC_${lower}=$ndkbin/${target}24-clang" "CXX_${lower}=$ndkbin/${target}24-clang++" "AR_${lower}=$ndkbin/llvm-ar"
     export "CARGO_TARGET_${upper}_LINKER=$ndkbin/${target}24-clang" "CARGO_TARGET_${upper}_AR=$ndkbin/llvm-ar"
@@ -79,7 +79,8 @@ android)
   ;;
 ios)
   target="aarch64-apple-ios-sim"
-  rustup target add "$target" >/dev/null
+  . "$here/sdk_install.sh"
+  az_rustup_target_add "$target" || exit 3
   report "backend=$backend target=$target"
   cargo build --release --manifest-path "$manifest" $features --target "$target" 2>&1 | tail -4
   ls -l "$here/ssh_phone_proof/target/$target/release/ssh_phone_proof" | awk '{print "SIZE_BYTES=" $5}'

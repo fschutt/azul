@@ -38,7 +38,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 2
+    "expected": 3
    },
    {
     "op": "get_accessibility_tree"
@@ -69,7 +69,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 2
+    "expected": 3
    },
    {
     "op": "resize",
@@ -89,7 +89,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 2
+    "expected": 3
    },
    {
     "op": "resize",
@@ -109,7 +109,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 2
+    "expected": 3
    },
    {
     "op": "resize",
@@ -129,7 +129,7 @@
    {
     "op": "assert_node_count",
     "selector": ".__azul-native-sidebar-quick-button",
-    "expected": 2
+    "expected": 3
    },
    {
     "op": "take_screenshot"

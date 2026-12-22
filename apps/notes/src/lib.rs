@@ -81,7 +81,7 @@ use azul::{
     image::ImageRef,
     widgets::{FormFactor, SidebarState},
 };
-use azul_appkit::{about::AboutInfo, args::AppSpec, shortcuts::Shortcut, ui as kit};
+use azul_appkit::{about::AboutInfo, args::AppSpec, shortcuts::{with_text, Shortcut}, ui as kit};
 use azul_storage::{Drive, LocalDrive};
 
 pub use crate::args::Args;
@@ -119,22 +119,14 @@ pub const ABOUT: AboutInfo = AboutInfo {
 pub const APP_CATEGORIES: [&str; 2] = ["Editor", "Storage"];
 
 /// The keyboard shortcuts (the settings page and F1 list them).
-pub const SHORTCUTS: [Shortcut; 16] = [
+pub const SHORTCUTS: [Shortcut; 8] = [
     Shortcut::new("aznotes-notes", "Mod+N", "aznotes-new-note"),
     Shortcut::new("aznotes-notes", "Mod+F", "aznotes-shortcut-palette"),
     Shortcut::new("aznotes-notes", "Mod+S", "aznotes-shortcut-save"),
     Shortcut::new("aznotes-notes", "Mod+Shift+P", "aznotes-shortcut-pin"),
     Shortcut::new("aznotes-notes", "Mod+Shift+H", "aznotes-version-history"),
     Shortcut::new("aznotes-notes", "Escape", "aznotes-shortcut-escape"),
-    Shortcut::new("aznotes-shortcut-editing", "Mod+Z / Mod+Shift+Z", "aznotes-shortcut-undo"),
-    Shortcut::new("aznotes-shortcut-editing", "Mod+B / I / U", "aznotes-shortcut-bold"),
-    Shortcut::new("aznotes-shortcut-editing", "Mod+Shift+X", "aznotes-strikethrough"),
-    Shortcut::new("aznotes-shortcut-editing", "Mod+E", "aznotes-inline-code"),
-    Shortcut::new("aznotes-shortcut-editing", "Mod+Shift+K", "aznotes-link"),
-    Shortcut::new("aznotes-shortcut-editing", "Mod+0 / 1 / 2 / 3", "aznotes-shortcut-styles"),
-    Shortcut::new("aznotes-shortcut-editing", "Mod+Shift+7 / 8 / 9", "aznotes-shortcut-lists"),
-    Shortcut::new("aznotes-shortcut-editing", "Mod+Enter", "aznotes-shortcut-tick"),
-    Shortcut::new("aznotes-shortcut-editing", "Tab / Shift+Tab", "aznotes-shortcut-indent"),
+    Shortcut::new("kit-shortcut-group-text", "Mod+Shift+K", "aznotes-link"),
     Shortcut::new("aznotes-shortcut-panes-group", "F6 / Shift+F6", "aznotes-shortcut-panes"),
 ];
 
@@ -406,7 +398,7 @@ impl AppState {
 // ==== Start ====
 
 pub fn start(args: Args) {
-    let kit_ref = kit::create_kit(SPEC, ABOUT, &SHORTCUTS, &APP_CATEGORIES, args.app.clone());
+    let kit_ref = kit::create_kit(SPEC, ABOUT, &with_text(&SHORTCUTS), &APP_CATEGORIES, args.app.clone());
     let (root, settings) = {
         let mut k = kit_ref.clone();
         let found = k.downcast_ref::<kit::Kit>().map(|k| {

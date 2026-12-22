@@ -218,14 +218,12 @@ fn padded(frame: Dom, pads: (f32, f32, f32)) -> Dom {
     Dom::create_div().with_css(padding_css(pads)).with_child(frame)
 }
 
-/// `content` (the settings page, the backstage) kept clear of the system bars on a window that draws under them: a box padded by the
-/// insets on all four sides, and risen by the keyboard. A window the engine insets itself gets the content as it is.
+/// `content` (the settings page, the backstage, AzMail's message window) in a box that keeps clear of the system bars on a window that draws
+/// under them, and rises by the keyboard on every window: the keyboard lies over a window that the engine insets itself too. The box is there
+/// at no inset as well, so that the content stays the same node, and its text keeps the keyboard, when the keyboard comes.
 #[must_use]
 pub fn clear_of_bars(content: Dom, info: &LayoutCallbackInfo) -> Dom {
-    if !window_draws_under_the_bars(info) {
-        return content;
-    }
-    let insets = Insets::of(info);
+    let insets = page_insets(&Insets::of(info), window_draws_under_the_bars(info));
     Dom::create_div()
         .with_css(format!(
             "display: flex; flex-direction: column; flex-grow: 1; min-height: 0px; min-width: 0px; \
@@ -236,6 +234,15 @@ pub fn clear_of_bars(content: Dom, info: &LayoutCallbackInfo) -> Dom {
             insets.left
         ))
         .with_child(content)
+}
+
+/// What a page that is no frame keeps clear of: the bars and the keyboard, or the keyboard alone in a window the engine insets itself.
+fn page_insets(insets: &Insets, draws_under_the_bars: bool) -> Insets {
+    if draws_under_the_bars {
+        *insets
+    } else {
+        insets.inside_root()
+    }
 }
 
 /// The room the tab strip keeps at the window's edges for the OS's window controls the sidebar does not cover, the width it is laid out

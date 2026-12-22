@@ -141,8 +141,7 @@ fn the_tools_are_the_view_switch_the_notes_the_zoom_and_the_theme_colour_and_kee
     assert_eq!(tags, wanted, "in the order of the list");
     let icons: Vec<&str> = quick.iter().map(|q| q.icon.as_str()).collect();
     assert_eq!(icons, vec!["view_compact", "notes", "zoom_out", "fit_screen", "zoom_in", "palette"]);
-    assert!(quick.iter().all(|q| q.tag < TAG_LIMIT));
-    assert_eq!(TAG_LIMIT, azul_appkit::flow_rules::TAG_LIMIT, "the same limit the kit's quick buttons keep");
+    assert!(quick.iter().all(|q| q.tag >= TAG_LIMIT), "the tags below are the kit's tools of a text");
     assert!(quick.iter().all(|q| q.group.as_str().is_empty()), "no Insert group: the Insert tab has them");
 }
 
@@ -232,7 +231,7 @@ fn the_theme_colour_button_carries_a_bar_of_the_decks_accent() {
     st.open.push(deck("a", "d", &["Title"]));
     let quick = build(&st, &RefAny::new(())).quick_access.as_slice().to_vec();
     let accent = st.open[0].editor.deck.theme.colors.accent;
-    let swatch = quick[Quick::ThemeColour.tag()].swatch.into_option().expect("a bar on the theme colour button");
+    let swatch = quick[Quick::ThemeColour.tag() - TAG_LIMIT].swatch.into_option().expect("a bar on the theme colour button");
     assert_eq!((swatch.r, swatch.g, swatch.b), (accent.r, accent.g, accent.b));
 }
 
@@ -256,9 +255,12 @@ fn a_short_phone_keeps_every_tool_and_the_rest_of_the_sidebar_is_as_it_was() {
     let _words = crate::l10n::in_english();
     let mut st = state();
     st.open.push(deck("a", "d", &["Title"]));
+    st.phone = true;
     let note = azul_appkit::rail_budget_rules::RailNote::default();
     let sidebar = azul_appkit::rail_budget::fit_to(build(&st, &RefAny::new(())), OWN_QUICK, 0, "AzShow", &note);
-    assert_eq!(sidebar.quick_access.as_slice().len(), SHOW_QUICK.len());
+    let quick = sidebar.quick_access.as_slice();
+    assert_eq!(quick.len(), SHOW_QUICK.len() + 1);
+    assert_eq!(quick.last().map(|q| q.tag), Some(TextTool::Undo.tag()), "a phone takes a slip back with Undo on the rail");
     assert_eq!(titles(&sidebar), vec!["Open documents", "Slides"]);
 }
 

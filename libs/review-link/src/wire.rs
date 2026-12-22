@@ -361,7 +361,7 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, DecodeError> {
     if bytes.len() > MAX_FRAME_BYTES {
         return Err(DecodeError::TooLarge { len: bytes.len(), max: MAX_FRAME_BYTES });
     }
-    let mut r = Reader { bytes, at: 0 };
+    let mut r = Reader::new(bytes);
     let magic = r.u8("header")?;
     let version = r.u8("header")?;
     let kind = r.u8("header")?;
@@ -682,8 +682,9 @@ fn check_thumbnail(width: u16, height: u16, format: ThumbFormat, len: usize) -> 
     Ok(())
 }
 
-struct Writer {
-    buf: Vec<u8>,
+/// Writes the fields of a frame (the phone's here, a session's in `session_wire.rs`).
+pub(crate) struct Writer {
+    pub(crate) buf: Vec<u8>,
 }
 
 impl Writer {
@@ -691,19 +692,19 @@ impl Writer {
         Writer { buf: vec![MAGIC, WIRE_VERSION, kind] }
     }
 
-    fn u8(&mut self, v: u8) {
+    pub(crate) fn u8(&mut self, v: u8) {
         self.buf.push(v);
     }
 
-    fn u16(&mut self, v: u16) {
+    pub(crate) fn u16(&mut self, v: u16) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
-    fn u32(&mut self, v: u32) {
+    pub(crate) fn u32(&mut self, v: u32) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
-    fn bytes(&mut self, v: &[u8]) {
+    pub(crate) fn bytes(&mut self, v: &[u8]) {
         self.buf.extend_from_slice(v);
     }
 
@@ -722,7 +723,7 @@ impl Writer {
         self.finite(rect.h, field)
     }
 
-    fn string(&mut self, s: &str, field: &'static str, max: usize) -> Result<(), EncodeError> {
+    pub(crate) fn string(&mut self, s: &str, field: &'static str, max: usize) -> Result<(), EncodeError> {
         if s.len() > max || s.len() > usize::from(u16::MAX) {
             return Err(EncodeError::TooLong { field, len: s.len(), max });
         }
@@ -748,24 +749,29 @@ impl Writer {
     }
 }
 
-struct Reader<'a> {
+/// Reads the fields of a frame; every read checks that the bytes are there.
+pub(crate) struct Reader<'a> {
     bytes: &'a [u8],
     at: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize, field: &'static str) -> Result<&'a [u8], DecodeError> {
+    pub(crate) fn new(bytes: &'a [u8]) -> Reader<'a> {
+        Reader { bytes, at: 0 }
+    }
+
+    pub(crate) fn take(&mut self, n: usize, field: &'static str) -> Result<&'a [u8], DecodeError> {
         let end = self.at.checked_add(n).filter(|end| *end <= self.bytes.len()).ok_or(DecodeError::Truncated { field })?;
         let slice = &self.bytes[self.at..end];
         self.at = end;
         Ok(slice)
     }
 
-    fn u8(&mut self, field: &'static str) -> Result<u8, DecodeError> {
+    pub(crate) fn u8(&mut self, field: &'static str) -> Result<u8, DecodeError> {
         Ok(self.take(1, field)?[0])
     }
 
-    fn flag(&mut self, field: &'static str) -> Result<bool, DecodeError> {
+    pub(crate) fn flag(&mut self, field: &'static str) -> Result<bool, DecodeError> {
         match self.u8(field)? {
             0 => Ok(false),
             1 => Ok(true),
@@ -773,12 +779,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn u16(&mut self, field: &'static str) -> Result<u16, DecodeError> {
+    pub(crate) fn u16(&mut self, field: &'static str) -> Result<u16, DecodeError> {
         let b = self.take(2, field)?;
         Ok(u16::from_le_bytes([b[0], b[1]]))
     }
 
-    fn u32(&mut self, field: &'static str) -> Result<u32, DecodeError> {
+    pub(crate) fn u32(&mut self, field: &'static str) -> Result<u32, DecodeError> {
         let b = self.take(4, field)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
@@ -797,7 +803,7 @@ impl<'a> Reader<'a> {
     }
 
     /// A list's length, against its cap, before anything is reserved for it.
-    fn count(&mut self, field: &'static str, max: usize) -> Result<usize, DecodeError> {
+    pub(crate) fn count(&mut self, field: &'static str, max: usize) -> Result<usize, DecodeError> {
         let len = usize::from(self.u16(field)?);
         if len > max {
             return Err(DecodeError::TooLong { field, len, max });
@@ -805,7 +811,7 @@ impl<'a> Reader<'a> {
         Ok(len)
     }
 
-    fn string(&mut self, field: &'static str, max: usize) -> Result<String, DecodeError> {
+    pub(crate) fn string(&mut self, field: &'static str, max: usize) -> Result<String, DecodeError> {
         let len = self.count(field, max)?;
         let raw = self.take(len, field)?;
         core::str::from_utf8(raw).map(str::to_string).map_err(|_| DecodeError::BadUtf8 { field })
@@ -830,7 +836,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The frame must end here.
-    fn end(&self) -> Result<(), DecodeError> {
+    pub(crate) fn end(&self) -> Result<(), DecodeError> {
         let extra = self.bytes.len() - self.at;
         if extra == 0 {
             Ok(())

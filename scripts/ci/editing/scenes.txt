@@ -116,10 +116,11 @@ settle
 line 0 p: one three
 bold
 
-== bold_ahead | text | Bold with nothing selected is for the letters typed next
+== bold_ahead | text | Bold with nothing selected is for the letters typed next, and stays theirs behind Return
 type one
 press Bold
 type two
+key Return
 settle
 line 0 p: onetwo
 bold
@@ -222,6 +223,7 @@ type same
 settle
 press Bold
 type b
+key Return
 settle
 back
 line 0 p: same

@@ -310,7 +310,7 @@ fn fake_app_entry() {
 
 /// Runs only as a job (`AZRUN_FAKE_JOB_DIR` is set). The last word of the command says what it does: `ok` writes a file in the folder,
 /// `fail` exits with 3, `sleep` waits for half a minute, `hold` writes `hold.started`, waits a second and writes `hold.ended`,
-/// `append` adds a line to `count.txt`, `env` writes the environment it was given into `env.txt`.
+/// `append` adds a line to `count.txt`, `grow` makes the database that `where.txt` names longer, `env` writes the environment it was given into `env.txt`.
 #[test]
 fn fake_job_entry() {
     let Ok(dir) = std::env::var("AZRUN_FAKE_JOB_DIR") else { return };
@@ -324,6 +324,10 @@ fn fake_job_entry() {
             std::fs::write(dir.join("hold.started"), "x").unwrap();
             thread::sleep(Duration::from_secs(1));
             std::fs::write(dir.join("hold.ended"), "x").unwrap();
+        }
+        "grow" => {
+            let database = std::fs::read_to_string(dir.join("where.txt")).unwrap();
+            std::fs::OpenOptions::new().append(true).open(database).unwrap().write_all(&[0u8; 4096]).unwrap();
         }
         "append" => {
             let mut file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("count.txt")).unwrap();

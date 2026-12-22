@@ -8,6 +8,7 @@
 //! group of the runner, reads the uploads and nobody else does. The guest has no chmod; the folders are as the host made them.
 
 use std::{
+    collections::BTreeMap,
     fs,
     io,
     os::unix::fs::DirBuilderExt,
@@ -183,6 +184,15 @@ pub fn clear_stale_locks(paths: &[MountPath]) -> usize {
         }
     }
     removed
+}
+
+/// The SQLite files in the exclusive folders of a site, each with its length. A process of the engine that has a database open keeps the length
+/// that the file had then: when another process has made it longer, every request of it fails until it starts again.
+#[must_use]
+pub fn databases(paths: &[MountPath]) -> BTreeMap<PathBuf, u64> {
+    let exclusive = paths.iter().filter(|path| path.persist.as_ref().is_some_and(|persist| persist.exclusive));
+    let files = exclusive.filter_map(|path| fs::read_dir(&path.host).ok()).flat_map(|entries| entries.flatten().map(|entry| entry.path()));
+    files.filter(|file| is_sqlite_file(file)).filter_map(|file| fs::metadata(&file).ok().map(|meta| (file, meta.len()))).collect()
 }
 
 fn is_sqlite_file(path: &Path) -> bool {

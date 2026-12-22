@@ -9,12 +9,13 @@ fn blocks(texts: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn every_command_has_its_own_name_and_an_action_that_is_its_position_and_runs_something() {
-    for (i, command) in COMMANDS.iter().enumerate() {
-        assert_eq!(command.action, i, "{}", command.name);
+fn every_command_runs_something_and_the_apps_own_have_their_position() {
+    for command in &COMMANDS {
         assert!(command_of(command.action).is_some(), "{}", command.name);
     }
-    assert!(command_of(COMMANDS.len()).is_none());
+    let own: Vec<usize> = COMMANDS.iter().map(|command| command.action).filter(|action| Quick::of_command(*action).is_none()).collect();
+    assert_eq!(own, (0..own.len()).collect::<Vec<_>>());
+    assert!(command_of(own.len()).is_none());
 }
 
 #[test]
@@ -26,7 +27,7 @@ fn the_table_has_no_problem_the_kit_knows_of() {
 fn a_name_finds_the_command() {
     let run = |typed: &str| COMMANDS.iter().find(|c| c.name == typed).and_then(|c| command_of(c.action));
     assert_eq!(run("bold"), Some(Command::Quick(Quick::Bold)));
-    assert_eq!(run("heading 2"), Some(Command::kind(RichBlockKind::Heading(2))));
+    assert_eq!(run("heading 2"), Some(Command::Quick(Quick::Heading2)));
     assert_eq!(run("pages"), Some(Command::View(View::Pages)));
     assert_eq!(run("word count"), Some(Command::WordCount), "the count of pages and words is there on demand");
     assert_eq!(run("collaboration"), Some(Command::ToggleCollab), "collaboration is switched with a command: the rows carry no invitation");

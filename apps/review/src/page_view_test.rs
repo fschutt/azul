@@ -309,6 +309,11 @@ fn the_page_keys_go_to_the_head_of_the_next_and_the_previous_page_and_stop_at_th
     assert_near(next.looking.at.1, 0.0, "the head of the page");
     let back = apply(&g, next.looking, &mut held, ViewportOp::PageStep(-1), ctx);
     assert_eq!(back.looking.page, 0);
+    // the strip gives its place back a hair short of what it was scrolled to: it is at that page all the same, and the key goes back
+    let stands = next.looking.scroll(&g);
+    let now = Looking::from_scroll(&g, next.looking.zoom, (stands.0 - 0.0001, stands.1));
+    assert_eq!((now.page, now.at.0), (1, 0.0));
+    assert_eq!(apply(&g, now, &mut held, ViewportOp::PageStep(-1), ctx).looking.page, 0);
     let before_first = apply(&g, Looking::HOME, &mut held, ViewportOp::PageStep(-3), ctx);
     assert_eq!(before_first.looking.page, 0, "the first page is the end");
     let past_last = apply(&g, Looking::HOME, &mut held, ViewportOp::PageStep(8), ctx);

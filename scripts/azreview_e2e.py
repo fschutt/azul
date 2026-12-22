@@ -1234,7 +1234,17 @@ def companion_view(args, logs, out, binary):
         app.screenshot(os.path.join(out, "35-cv-zoomed.png"))
         strip = app.rect(STRIP)
 
-        # 3. a loop drawn at that zoom is round the lines it was drawn round
+        # 3. a loop drawn at that zoom is round the lines it was drawn round (the pinch about the middle has pushed the beginnings of the lines
+        # out at the left: a drag brings them back, whichever way round the drag is set)
+        for number, pan in ((2, 1.0), (3, -1.0)):
+            viewport_op(app, op="gesture", id=number, phase="begin", focus="center")
+            viewport_op(app, op="gesture", id=number, phase="update", pan_x=pan, focus="center")
+            viewport_op(app, op="gesture", id=number, phase="end", pan_x=pan, focus="center")
+            app.frame(6)
+            if state(app)["strip_scroll"][0] < 1.0:
+                break
+        else:
+            raise Failure("a drag does not bring the left edge of the page back: %s" % state(app)["strip_scroll"])
         first = visible_lines(app, strip, 3)
         draw_loop(app, scrolled_line_box(app, strip, first, first + 2))
         app.until("the loop is armed", lambda: len(board_of(app)["armed"]) == 1)
@@ -2058,6 +2068,101 @@ def review_session(args, logs, out, binary):
             "and the microphone is asked to open and to close with each")
 
 
+def peers_key(app, name):
+    app.click(selector="#__azreview_peers-" + name)
+    app.frame(3)
+
+
+def peers(args, logs, out, binary):
+    """Two AzReviews on this computer, each with data of its own, and the real local network between them (so it is run by name: a
+    computer without multicast has no neighbours). Off at a first start; switched on in both they find each other, both show the same
+    code, and nobody is in before both said yes; the one drives the other's screen until it is taken back; the one goes where the other
+    goes; Leave ends it on both sides."""
+    apps = []
+
+    def said(app):
+        return state(app)["peers"]
+
+    def until(what, holds, seconds=60):
+        end = time.time() + seconds
+        while time.time() < end:
+            for app in apps:
+                app.frame(1)
+            if holds():
+                return
+            time.sleep(0.2)
+        raise Failure("timed out waiting for %s: %s" % (what, [said(app) for app in apps]))
+
+    try:
+        for i, name in enumerate(("one", "two")):
+            folder = os.path.join(logs, "peers-" + name, "project")
+            os.makedirs(os.path.dirname(folder), exist_ok=True)
+            fixture(folder)
+            argv = [folder, "--data-dir", os.path.join(logs, "peers-" + name, "data"), "--size", "%dx%d" % (WIDTH, HEIGHT), "--language", "en",
+                    "--dwell-input", "off", "--standby", "off", "--agent", "mock", "--agent-auto", "off"]
+            app = e2e.App("review-peers-" + name, binary, argv, args.debug_port + 14 + i, logs, args.timeout)
+            apps.append(app)
+            app.until("AzReview's window", lambda: app.has_id(STRIP))
+            show_files(app)
+            pick(app, "src", "lib.rs")
+            app.until("lib.rs open", lambda: state(app)["tree"]["open"] == os.path.join("src", "lib.rs"))
+            if said(app)["status"] != "off" or said(app)["has_key"]:
+                raise Failure("the review with others is not off at a first start: %s" % said(app))
+            app.click(selector="#__azreview_settings")
+            app.until("the settings page", lambda: app.has_id("appkit-settings"))
+            app.click(selector="#appkit-category-session")
+            app.click_within("#__azreview_setting-peers", "On")
+            app.screenshot(os.path.join(out, "40-peers-settings-%s.png" % name))
+            app.click(selector="#appkit-settings-ok")
+        one, two = apps
+        until("the two to find each other", lambda: said(one)["neighbours"] and said(two)["neighbours"])
+        one.screenshot(os.path.join(out, "40-peers-nearby.png"))
+        # a no, first: the other one is told so (the last word before a connection ends has to arrive)
+        peers_key(two, "join")
+        until("the question on both", lambda: all(said(app)["questions"] == ["Join"] for app in apps))
+        peers_key(one, "no")
+        until("the no to arrive", lambda: "declined" in (said(two)["said"] or ""))
+        until("both to be free again", lambda: not said(one)["questions"] and not said(two)["questions"] and said(one)["neighbours"])
+        if not one.has_id("__azreview_peers-join"):
+            raise Failure("whoever declined is not offered the other one any more: %s" % said(one))
+        peers_key(one, "join")
+        until("the code on both", lambda: all(said(app)["questions"] == ["Join"] for app in apps))
+        codes = [app.texts_within("#__azreview_peers-code") for app in apps]
+        if not codes[0] or codes[0] != codes[1]:
+            raise Failure("the two show different codes: %s" % codes)
+        one.screenshot(os.path.join(out, "40-peers-code.png"))
+        peers_key(one, "mine")
+        one.frame(20)
+        if said(one)["members"] or said(two)["members"]:
+            raise Failure("one yes was enough to join")
+        peers_key(two, "mine")
+        until("both in the session", lambda: all(len(said(app)["members"]) == 1 for app in apps))
+        one.screenshot(os.path.join(out, "40-peers-joined.png"))
+        viewport_op(one, op="page_step", steps=1)
+        peers_key(one, "drive")
+        until("the page of the one on the other", lambda: state(two)["visible_page"] == 1 and said(two)["driven"])
+        two.screenshot(os.path.join(out, "40-peers-driven.png"))
+        peers_key(two, "take-back")
+        until("the screen to be free again", lambda: said(one)["lead"] == "None" and not said(two)["driven"])
+        peers_key(two, "follow")
+        viewport_op(one, op="page_step", steps=1)
+        until("the one that follows on the third page", lambda: state(two)["visible_page"] == 2)
+        peers_key(one, "leave")
+        until("nobody to be left", lambda: not any(said(app)["members"] for app in apps))
+        if " left" not in (said(two)["said"] or ""):
+            raise Failure("the other one is not told that this one left: %s" % said(two))
+        for app in apps:
+            no_lint(app, "the review of two computers")
+    except Failure:
+        for app in apps:
+            print("---- stdout ----\n%s---- stderr ----\n%s" % (e2e.tail(app.out_path), e2e.tail(app.err_path)))
+        raise
+    finally:
+        for app in apps:
+            app.stop()
+    apps[0].log("PASS: two AzReviews find each other, join with a yes on both sides, one drives the other and is sent back, one follows, both leave")
+
+
 def notes_in(path):
     with zipfile.ZipFile(path) as z:
         return json.loads(z.read("session.json").decode("utf-8")).get("notes", [])
@@ -2065,7 +2170,7 @@ def notes_in(path):
 
 def run_all(args, logs, out):
     binary = e2e.find_binary("AzReview", args.bin, "AZREVIEW_BIN")
-    # AZREVIEW_E2E_ONLY=body (the first nine checks of the docstring), slash, progress, growth, ink, whiteboard, companion, review, dictation, stream, mic (by hand: it opens the microphone) or conversations runs that step alone (the others each take minutes).
+    # AZREVIEW_E2E_ONLY=body (the first nine checks of the docstring), slash, progress, growth, ink, whiteboard, companion, review, dictation, stream, mic (by hand: it opens the microphone), peers (by name: two programs and a network with multicast) or conversations runs that step alone (the others each take minutes).
     only = os.environ.get("AZREVIEW_E2E_ONLY", "")
     if only == "body":
         body(args, logs, out)
@@ -2093,6 +2198,9 @@ def run_all(args, logs, out):
         return True
     if only == "companion":
         companion_view(args, logs, out, binary)
+        return True
+    if only == "peers":
+        peers(args, logs, out, binary)
         return True
     if only == "dictation":
         if not fake_speech():

@@ -8,6 +8,6 @@
     <widgets:wizard-component label="Dictionaries" size_bytes="57671680" description="Spell checking for 12 languages"/>
   </field>
   <field name="intro"/>
-  <field name="total_label"/>
+  <field name="total_label" value="Space required:" unset="true"/>
   <omit name="theme" reason="The style toggle of the page sets the theme."/>
 </widget>

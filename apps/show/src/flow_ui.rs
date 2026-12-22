@@ -23,10 +23,10 @@ use azul::{
     task::{Timer, TimerId},
     time::{Duration, SystemTimeDiff},
     window::{CursorAffinity, TextCursor},
-    widgets::{RichAlign, RichBlock, RichBlockKind, RichFormat, RichTextCommand, RichTextEditor, RichTextEditorState},
+    widgets::{RichAlign, RichBlock, RichBlockKind, RichTextEditor, RichTextEditorState},
 };
 use azul_appkit::{
-    flow::{self, FlowOptions},
+    flow::{self, FlowOptions, Quick as TextTool},
     l10n::{label, t, t_args, Arg},
     pieces::clickable,
     typeface::DOCUMENT_TEXT_CSS,
@@ -35,6 +35,7 @@ use azul_appkit::{
 use crate::{
     app::{command as command_data, AppState, Command, OpenDeck, Screen, View},
     commands::on_command,
+    editor::Editor,
     flow::{detail_of, FlowBlock},
     flow_doc::{mark_of, parse_object_src, Mark},
     flow_labels::{self, Look},
@@ -391,6 +392,7 @@ fn take(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, state: RichTex
     let slides = editor.deck.slides.len();
     let (was_untouched, was_dirty) = (is_untouched(session), editor.dirty);
     let place = changed_place(session.state().doc.blocks.as_ref(), state.doc.blocks.as_ref());
+    let update = flow::after_change(session.state(), &state);
     let edited = session.report(editor, state, &object_word);
     // the editor puts the caret behind the last block after its undo, and that may be a label: it goes to what the undo changed
     let stepped = session.has_stepped().then(|| text_near(session.state().doc.blocks.as_ref(), place.0)).flatten();
@@ -414,7 +416,7 @@ fn take(st: &mut AppState, info: &mut CallbackInfo, app: &RefAny, state: RichTex
         st.flow_titles = false;
         Update::RefreshDom
     } else {
-        Update::DoNothing
+        update
     }
 }
 
@@ -459,7 +461,7 @@ extern "C" fn on_flow_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
             };
             if object {
                 info.prevent_default();
-                return crate::commands::run(&mut data, Command::Paste, &mut info);
+                return crate::commands::run(&mut data, Command::Text(TextTool::Paste), &mut info);
             }
             return Update::DoNothing;
         }
@@ -480,7 +482,7 @@ extern "C" fn on_flow_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         return Update::DoNothing;
     }
     info.prevent_default();
-    crate::commands::run(&mut data, if back { Command::Undo } else { Command::Redo }, &mut info)
+    crate::commands::run(&mut data, Command::Text(if back { TextTool::Undo } else { TextTool::Redo }), &mut info)
 }
 
 /// Whether a person can type in the block: a label or a line between two slides is no text.
@@ -679,8 +681,8 @@ pub fn sync(st: &mut AppState, info: &mut CallbackInfo) -> bool {
     true
 }
 
-/// Runs a command of the editor on the document (a button of the ribbon, of the band's lists), then gives the keyboard back to the text.
-fn edit(st: &mut AppState, info: &mut CallbackInfo, command: RichTextCommand) -> Update {
+/// A tool of the text (a button of the ribbon, of the band's lists) works on the document.
+fn edit(st: &mut AppState, info: &mut CallbackInfo, tool: TextTool) -> Update {
     let Some(d) = st.deck_mut() else {
         return Update::DoNothing;
     };
@@ -689,12 +691,41 @@ fn edit(st: &mut AppState, info: &mut CallbackInfo, command: RichTextCommand) ->
         return Update::DoNothing;
     };
     let mut state = session.state().clone();
-    let _ = state.apply_command(*info, command);
+    let _ = flow::press(&mut state, info, tool);
     let _ = session.report(editor, state, &object_word);
     // the undo that was asked for here is no key the text heard
     let _ = session.take_stepped();
-    session.state().focus(*info);
     Update::RefreshDom
+}
+
+/// A tool of the text while the flow is shown. `None`: an object is chosen, and the tool is its, as it is on the slide.
+fn press(st: &mut AppState, info: &mut CallbackInfo, tool: TextTool, chosen: bool) -> Option<Update> {
+    match tool {
+        TextTool::Undo => Some(undo_or_redo(st, info, true)),
+        TextTool::Redo => Some(undo_or_redo(st, info, false)),
+        TextTool::Paste if chosen || object_is_newest(st, info) => copy_in_text(st, info, Editor::paste),
+        _ if chosen => None,
+        // the size of a text is the slide's: the flow draws none
+        TextTool::SizeUp | TextTool::SizeDown => {
+            st.message = t("azshow-slides-only");
+            Some(Update::RefreshDom)
+        }
+        _ => {
+            if let (TextTool::Cut | TextTool::Copy, Some(ed)) = (tool, st.editor_mut()) {
+                ed.clipboard.clear();
+            }
+            Some(edit(st, info, tool))
+        }
+    }
+}
+
+/// Objects that `copy` puts on the slide (a pasted one, a second one) stand in the text too.
+fn copy_in_text(st: &mut AppState, info: &CallbackInfo, copy: fn(&mut Editor)) -> Option<Update> {
+    let ed = st.editor_mut()?;
+    copy(ed);
+    let ids = ed.selected_ids();
+    stand_in_text(st, info, &ids);
+    Some(Update::RefreshDom)
 }
 
 /// Undo (`back`) or Redo: the editor's step while it has one, else the deck's.
@@ -704,7 +735,7 @@ fn undo_or_redo(st: &mut AppState, info: &mut CallbackInfo, back: bool) -> Updat
         .and_then(|d| d.flow.as_ref().filter(|s| s.is_newest(&d.editor)))
         .is_some_and(|s| if back { s.state().can_undo() } else { s.state().can_redo() });
     if editors {
-        return edit(st, info, if back { RichTextCommand::Undo } else { RichTextCommand::Redo });
+        return edit(st, info, if back { TextTool::Undo } else { TextTool::Redo });
     }
     if let Some(ed) = st.editor_mut() {
         let _ = if back { ed.undo() } else { ed.redo() };
@@ -953,32 +984,10 @@ pub fn command(app: &RefAny, st: &mut AppState, cmd: &Command, info: &mut Callba
         return None;
     }
     let chosen = st.editor().is_some_and(|ed| !ed.selection.is_empty());
-    // with an object chosen a command is the object's, as it is on the slide
-    let editors = match cmd {
-        _ if chosen => None,
-        C::Bold => Some(RichTextCommand::ToggleFormat(RichFormat::Bold)),
-        C::Italic => Some(RichTextCommand::ToggleFormat(RichFormat::Italic)),
-        C::Underline => Some(RichTextCommand::ToggleFormat(RichFormat::Underline)),
-        C::Strike => Some(RichTextCommand::ToggleFormat(RichFormat::Strike)),
-        C::Bullets => Some(RichTextCommand::ToggleKind(RichBlockKind::Bullet(0))),
-        C::Indent(d) => Some(if *d < 0 { RichTextCommand::Outdent } else { RichTextCommand::Indent }),
-        C::Align(a) => Some(RichTextCommand::SetAlign(crate::text::rich_align(*a))),
-        C::Cut => Some(RichTextCommand::Cut),
-        C::Copy => Some(RichTextCommand::Copy),
-        C::Paste if !object_is_newest(st, info) => Some(RichTextCommand::Paste),
-        _ => None,
-    };
-    if let Some(command) = editors {
-        if matches!(cmd, C::Cut | C::Copy) {
-            if let Some(ed) = st.editor_mut() {
-                ed.clipboard.clear();
-            }
-        }
-        return Some(edit(st, info, command));
+    if let C::Text(tool) = cmd {
+        return press(st, info, *tool, chosen);
     }
     Some(match cmd {
-        C::Undo => undo_or_redo(st, info, true),
-        C::Redo => undo_or_redo(st, info, false),
         C::SelectAll => {
             if let Some(host) = node_by_id(info, HOST_ID) {
                 info.set_focus(FocusTarget::Id(host));
@@ -993,17 +1002,7 @@ pub fn command(app: &RefAny, st: &mut AppState, cmd: &Command, info: &mut Callba
             Update::DoNothing
         }
         C::Duplicate if !chosen => Update::DoNothing,
-        C::Paste | C::Duplicate => {
-            let ed = st.editor_mut()?;
-            if matches!(cmd, C::Paste) {
-                ed.paste();
-            } else {
-                ed.duplicate();
-            }
-            let ids = ed.selected_ids();
-            stand_in_text(st, info, &ids);
-            Update::RefreshDom
-        }
+        C::Duplicate => copy_in_text(st, info, Editor::duplicate)?,
         C::Table | C::Chart(_) | C::Video => {
             let ed = st.editor_mut()?;
             let id = match cmd {
@@ -1066,7 +1065,7 @@ pub fn command(app: &RefAny, st: &mut AppState, cmd: &Command, info: &mut Callba
             Update::RefreshDom
         }
         // the size, the ink and the font of a text, the zoom and the previews are the slide's: the flow draws none of them
-        C::Grow(_) | C::TextColor(_) | C::Font(_) if !chosen => {
+        C::TextColor(_) | C::Font(_) if !chosen => {
             st.message = t("azshow-slides-only");
             Update::RefreshDom
         }
@@ -1082,11 +1081,10 @@ pub fn command(app: &RefAny, st: &mut AppState, cmd: &Command, info: &mut Callba
     })
 }
 
-/// Whether the format holds at the caret, for the buttons of the ribbon; `None` while the flow is not shown.
+/// The text the flow shows, for the buttons of the ribbon; `None` while the flow is not shown.
 #[must_use]
-pub fn has_format(st: &AppState, format: RichFormat) -> Option<bool> {
-    let session = st.deck()?.flow.as_ref().filter(|_| is_shown(st))?;
-    Some(session.state().is_current_format(format))
+pub fn shown_text(st: &AppState) -> Option<&RichTextEditorState> {
+    Some(st.deck()?.flow.as_ref().filter(|_| is_shown(st))?.state())
 }
 
 #[cfg(test)]

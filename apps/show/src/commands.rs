@@ -15,12 +15,13 @@ use azul::{
     str::String as AzString,
     task::{TerminateTimer, Timer, TimerId},
     time::{Duration, SystemTimeDiff},
-    widgets::{RichFormat, RichTextCommand},
+    widgets::{RichFormat, RichTextEditorState},
     window::{WindowCreateOptions, WindowDecorations, WindowFrame},
 };
 
 use azul_appkit::{
     docs,
+    flow::{self, Quick as TextTool},
     l10n::{t, t_args, Arg},
 };
 
@@ -30,9 +31,10 @@ use crate::{
         TransitionFrom, View,
     },
     args::StartScreen,
+    editor::Editor,
     flow_ui, limits,
     markdown::{ExportOptions, ImportOptions},
-    model::{showcase_deck, Deck, FontScheme, LayoutKind, ObjectKind, ShowMove, ShowState},
+    model::{showcase_deck, Align, Deck, FontScheme, LayoutKind, ObjectKind, ShowMove, ShowState},
     quick,
     render::{self, RenderOptions},
     storage::Job,
@@ -40,6 +42,9 @@ use crate::{
     text, themes,
     view_choice::{self, Origin},
 };
+
+/// How much larger or smaller one press makes the text of a box, in the units of the slide.
+const GROW_STEP: f32 = 4.0;
 
 /// The name of the file at `path` without its folder, for a sentence the person reads: the whole path when it has no name (`/`, `..`).
 #[must_use]
@@ -412,28 +417,56 @@ fn node_by_id(info: &CallbackInfo, id: &str) -> Option<DomNodeId> {
     (node.into_raw() != 0).then_some(DomNodeId { dom, node })
 }
 
-/// B / I / U / S: in the text being edited the shared editor's format
-/// command (over its selection, or the typing style at its caret); over the
-/// whole text of the selected boxes otherwise.
-pub fn format(s: &mut AppState, info: &mut CallbackInfo, format: RichFormat) -> Update {
-    sync_editing(s, info);
-    let Some(ed) = s.editor_mut() else {
-        return Update::DoNothing;
+/// A tool of the text that is edited in its box: the shared editor's, over its selection or at its caret. `None`: the tool is not the
+/// text's: no box is edited, the tool is the whole box's (its size, its alignment, its bullets), or the newest step is the deck's.
+fn press_in_box(ed: &mut Editor, info: &mut CallbackInfo, tool: TextTool) -> Option<Update> {
+    let of_the_text = match tool {
+        TextTool::Bold | TextTool::Italic | TextTool::Underline | TextTool::Strike => true,
+        TextTool::Cut | TextTool::Copy | TextTool::Paste => true,
+        TextTool::Undo => ed.newest_text().is_some_and(RichTextEditorState::can_undo),
+        TextTool::Redo => ed.newest_text().is_some_and(RichTextEditorState::can_redo),
+        _ => false,
     };
-    let Some(id) = ed.editing else {
-        ed.with_bodies(|b| text::toggle_all(b, format));
-        return Update::RefreshDom;
-    };
+    let id = ed.editing.filter(|_| of_the_text)?;
     let stored = ed.text.take();
-    let Some(body) = ed.edited_body_mut() else {
-        return Update::DoNothing;
-    };
-    let mut state = text::state_for(body, id, stored.as_ref());
-    let update = state.apply_command(*info, RichTextCommand::ToggleFormat(format));
-    // The ribbon took the focus: back into the text.
-    state.focus(*info);
+    let mut state = text::state_for(ed.edited_body_mut()?, id, stored.as_ref());
+    let _ = flow::press(&mut state, info, tool);
     ed.type_text(state);
-    update
+    Some(Update::RefreshDom)
+}
+
+/// A tool of the text on the chosen boxes as a whole, and on the deck.
+fn press_on_boxes(ed: &mut Editor, tool: TextTool) -> Update {
+    match tool {
+        TextTool::Undo | TextTool::Redo => {
+            ed.stop_editing();
+            let _ = if tool == TextTool::Undo { ed.undo() } else { ed.redo() };
+        }
+        TextTool::SizeUp => ed.grow_text(GROW_STEP),
+        TextTool::SizeDown => ed.grow_text(-GROW_STEP),
+        // a cell of a table is edited: it has no formats, and its clipboard keys are the engine's
+        TextTool::Cut | TextTool::Copy | TextTool::Paste | TextTool::Bold | TextTool::Italic | TextTool::Underline | TextTool::Strike
+            if ed.editing.is_some() =>
+        {
+            return Update::DoNothing;
+        }
+        TextTool::Cut => ed.cut(),
+        TextTool::Copy => ed.copy(),
+        TextTool::Paste => ed.paste(),
+        TextTool::Bold => ed.with_bodies(|b| text::toggle_all(b, RichFormat::Bold)),
+        TextTool::Italic => ed.with_bodies(|b| text::toggle_all(b, RichFormat::Italic)),
+        TextTool::Underline => ed.with_bodies(|b| text::toggle_all(b, RichFormat::Underline)),
+        TextTool::Strike => ed.with_bodies(|b| text::toggle_all(b, RichFormat::Strike)),
+        TextTool::Bullets => ed.toggle_bullets(),
+        TextTool::Outdent => ed.indent(-1),
+        TextTool::Indent => ed.indent(1),
+        TextTool::AlignLeft => ed.set_align(Align::Left),
+        TextTool::AlignCenter => ed.set_align(Align::Center),
+        TextTool::AlignRight => ed.set_align(Align::Right),
+        TextTool::AlignJustify => ed.set_align(Align::Justify),
+        _ => return Update::DoNothing,
+    }
+    Update::RefreshDom
 }
 
 /// Starts the show from the first slide or the current one: the window goes
@@ -1341,18 +1374,22 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             let object = s.editor().and_then(|ed| ed.selected_ids().first().copied());
             return ask_for_picture(s, app, object);
         }
-        C::Bold => return format(s, info, RichFormat::Bold),
-        C::Italic => return format(s, info, RichFormat::Italic),
-        C::Underline => return format(s, info, RichFormat::Underline),
-        C::Strike => return format(s, info, RichFormat::Strike),
+        C::Text(tool) => {
+            if matches!(tool, TextTool::Cut | TextTool::Copy) && s.editor().is_some_and(|ed| ed.editing.is_none()) {
+                s.object_copied_over = flow_ui::clipboard_text(info);
+            }
+            let Some(ed) = s.editor_mut() else {
+                return Update::DoNothing;
+            };
+            let update = press_in_box(ed, info, tool).unwrap_or_else(|| press_on_boxes(ed, tool));
+            flow_ui::after_command(s, info, app);
+            return update;
+        }
         _ => {}
     }
 
     // A pick in the TRANSITIONS / ANIMATIONS galleries plays at once, as
     // PowerPoint previews it.
-    if matches!(cmd, C::Cut | C::Copy) && s.editor().is_some_and(|ed| ed.editing.is_none()) {
-        s.object_copied_over = flow_ui::clipboard_text(info);
-    }
     let on_canvas = s.view == View::Slides;
     let preview_transition_after = on_canvas && matches!(cmd, C::Transition(_));
     let preview_build_after = on_canvas && matches!(cmd, C::Animation(Some(_)));
@@ -1361,25 +1398,13 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
     };
     let editing = ed.editing.is_some();
     match cmd {
-        C::Undo => {
-            ed.stop_editing();
-            ed.undo();
-        }
-        C::Redo => {
-            ed.stop_editing();
-            ed.redo();
-        }
-        // While a text is edited the engine owns the clipboard keys.
-        C::Cut if !editing => ed.cut(),
-        C::Copy if !editing => ed.copy(),
-        C::Paste if !editing => ed.paste(),
         C::Duplicate if !editing => ed.duplicate(),
         C::Delete if !editing => ed.delete_selection(),
         C::SelectAll if !editing => {
             let all: Vec<usize> = (0..ed.slide().elements.len()).collect();
             ed.select_indices(&all);
         }
-        C::Cut | C::Copy | C::Paste | C::Duplicate | C::Delete | C::SelectAll => return Update::DoNothing,
+        C::Duplicate | C::Delete | C::SelectAll => return Update::DoNothing,
         C::NewSlide(layout) => {
             if !limits::can_add_slides(ed.deck.slides.len(), 1) {
                 s.message = t_args("azshow-too-many-slides", &[("count", Arg::from(limits::MAX_SLIDES))]);
@@ -1407,10 +1432,6 @@ pub fn apply(app: &RefAny, s: &mut AppState, cmd: Command, info: &mut CallbackIn
             ed.duplicate_slides();
         }
         C::DeleteSlides => ed.delete_slides(),
-        C::Align(a) => ed.set_align(a),
-        C::Bullets => ed.toggle_bullets(),
-        C::Indent(d) => ed.indent(d),
-        C::Grow(d) => ed.grow_text(d as f32 * 4.0),
         C::TextColor(c) => ed.set_text_color(c),
         C::Font(f) => ed.set_font(f),
         C::Shape(kind) => {

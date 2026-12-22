@@ -295,7 +295,9 @@ pub(crate) fn begin(m: &mut Manager, name: Option<&str>, applying: bool) {
     m.install_open = false;
     if section != m.ws.section || tab != m.ws.tab {
         m.ws.open_section(section);
-        m.ws.tab = tab;
+        // Not every tab of a section is always there.
+        let view = section.views().get(tab);
+        m.ws.tab = m.ws.views().iter().position(|one| Some(one) == view).unwrap_or(0);
     }
 }
 

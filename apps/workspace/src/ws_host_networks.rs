@@ -2,7 +2,7 @@
 //! does with what the screen asks. The tab of the networks is there from the second network of a kind on.
 
 use azul::prelude::*;
-use azworkspace_core::networks::NetworkKind;
+use azworkspace_core::{networks::NetworkKind, pages::PageMode};
 
 use crate::{
     ws::{Sheet, Ws},
@@ -29,9 +29,12 @@ impl Ws {
         self.views_of(self.section)
     }
 
-    /// The views of `section`: its own, and the networks from the second one of its kind.
+    /// The views of `section`: its own, and the networks from the second one of its kind. The share links while there is
+    /// a page that has one, or can be given one.
     pub(crate) fn views_of(&self, section: Section) -> Vec<View> {
         let mut views = section.views().to_vec();
+        let links = PageMode::OFFERED.contains(&PageMode::Link) || self.workspace.pages.list.iter().any(|page| page.mode == PageMode::Link);
+        views.retain(|view| links || *view != View::Links);
         if kind_of(section).is_some_and(|kind| self.workspace.networks_shown(kind)) {
             views.push(View::Networks);
         }

@@ -43,6 +43,17 @@ impl PageMode {
     /// Both modes, in the order the screens show them.
     pub const ALL: [PageMode; 2] = [PageMode::Link, PageMode::Proxy];
 
+    /// The modes a page can be given, the one of a new page first. Nothing serves a Link page yet, so none is made: a
+    /// page that is one stays one until somebody gives it servers. `PageMode::Link` comes back here with the page that
+    /// opens it.
+    pub const OFFERED: &'static [PageMode] = &[PageMode::Proxy];
+
+    /// The modes the card of a page shows: the offered ones, and the one it has.
+    #[must_use]
+    pub fn choices(self) -> Vec<PageMode> {
+        PageMode::ALL.into_iter().filter(|mode| *mode == self || PageMode::OFFERED.contains(mode)).collect()
+    }
+
     /// The name of the mode, as a localization key.
     #[must_use]
     pub fn label(self) -> Words {

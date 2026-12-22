@@ -15,12 +15,14 @@ use azul::{
     },
     dom::Dom,
     str::String as AzString,
-    widgets::{DropDown, Ribbon, RibbonGallery, RibbonGalleryCell, RibbonGroup, RibbonItem, RibbonTab},
+    widgets::{DropDown, RichFormat, SidebarQuickState, Ribbon, RibbonGallery, RibbonGalleryCell, RibbonGroup, RibbonItem, RibbonTab},
 };
 use azul_appkit::{
+    flow::{quick_state, Quick as TextTool},
     l10n::{t_args, Arg},
     ribbon::{button, column, group, icon_button, large, row, small, toggle, RibbonCommand},
     shell::{self, Strip},
+    text_ribbon::{with_groups, TextTools},
 };
 
 use crate::{
@@ -186,28 +188,61 @@ fn swatch_cell(color: &str, label: &str) -> RibbonGalleryCell {
     )
 }
 
+/// The tools of a slide's text: a deck keeps no headings, quotes or code, and its lists have bullets alone.
+static TEXT_TOOLS: [TextTool; 18] = [
+    TextTool::Paste,
+    TextTool::Cut,
+    TextTool::Copy,
+    TextTool::Bold,
+    TextTool::Italic,
+    TextTool::Underline,
+    TextTool::Strike,
+    TextTool::SizeUp,
+    TextTool::SizeDown,
+    TextTool::Bullets,
+    TextTool::Outdent,
+    TextTool::Indent,
+    TextTool::AlignLeft,
+    TextTool::AlignCenter,
+    TextTool::AlignRight,
+    TextTool::AlignJustify,
+    TextTool::Undo,
+    TextTool::Redo,
+];
+
+/// What a tool's button shows: the text at the caret in the flow and in a box that is edited, else the chosen box as a whole. Undo is never
+/// grey: a cell and the notes make steps without the window being built again. Redo is, until there is a step to do again.
+pub(crate) fn tool_state(st: &AppState, tool: TextTool) -> SidebarQuickState {
+    let ed = st.editor();
+    let text = flow_ui::shown_text(st).or_else(|| ed.and_then(Editor::newest_text));
+    let on_off = |on: bool| if on { SidebarQuickState::On } else { SidebarQuickState::Off };
+    let plain_if = |can: bool| if can { SidebarQuickState::Plain } else { SidebarQuickState::Disabled };
+    match (tool, text) {
+        (TextTool::Undo, _) => return plain_if(ed.is_some()),
+        (TextTool::Redo, _) => return plain_if(text.is_some_and(|t| t.can_redo()) || ed.is_some_and(Editor::can_redo)),
+        (_, Some(_)) => return quick_state(tool, text),
+        _ => {}
+    }
+    let body = ed.and_then(|e| e.slide().element(*e.selection.keys.as_ref().first()?)?.body());
+    let have = |format| on_off(body.is_some_and(|b| text::all_have(b, format)));
+    let align = |align| on_off(body.and_then(|b| b.paragraphs.first()).map_or(Align::Left, |p| p.align) == align);
+    match tool {
+        TextTool::Bold => have(RichFormat::Bold),
+        TextTool::Italic => have(RichFormat::Italic),
+        TextTool::Underline => have(RichFormat::Underline),
+        TextTool::Strike => have(RichFormat::Strike),
+        TextTool::Bullets => on_off(body.is_some_and(|b| !b.paragraphs.is_empty() && b.paragraphs.iter().all(|p| p.bullet))),
+        TextTool::AlignLeft => align(Align::Left),
+        TextTool::AlignCenter => align(Align::Center),
+        TextTool::AlignRight => align(Align::Right),
+        TextTool::AlignJustify => align(Align::Justify),
+        _ => SidebarQuickState::Plain,
+    }
+}
+
 fn home_tab(app: &RefAny, st: &AppState) -> RibbonTab {
     let ed = st.editor();
-    let body = ed.and_then(|e| {
-        e.selection
-            .keys
-            .as_ref()
-            .first()
-            .and_then(|id| e.slide().element(*id))
-            .and_then(|el| el.body())
-    });
-    use azul::widgets::RichFormat as F;
-    // In the text being edited: the format at the caret or over the
-    // selection (the shared editor's); else the whole selected text's.
-    let edited = ed.and_then(|e| e.editing.and(e.text.as_ref()));
-    let has = |format: F| match (flow_ui::has_format(st, format), edited) {
-        (Some(on), _) => on,
-        (None, Some(state)) => state.is_current_format(format),
-        (None, None) => body.is_some_and(|b| text::all_have(b, format)),
-    };
-    let align = body
-        .and_then(|b| b.paragraphs.first())
-        .map_or(Align::Left, |p| p.align);
+    let tools = TextTools::create(app, &TEXT_TOOLS, Command::Text, None).with_state(|tool| tool_state(st, tool));
     let layout_index = ed
         .map(|e| LayoutKind::ALL.iter().position(|l| *l == e.slide().layout).unwrap_or(0))
         .unwrap_or(0);
@@ -217,118 +252,70 @@ fn home_tab(app: &RefAny, st: &AppState) -> RibbonTab {
 
     // the groups of the Home tab of a presentation program, in its order: the clipboard, the slides (with the layouts), the font, the
     // paragraph and the drawing (the shapes, how they stand on each other and their quick styles); the editing group is last
-    RibbonTab::create(s(TABS[1]))
-        .with_icon(TAB_ICONS[1])
-        .with_group(group(
-            "azshow-clipboard",
-            vec![
-                large(app, "content_paste", "azshow-paste", Command::Paste),
-                column(vec![
-                    small(app, "content_cut", "azshow-cut", Command::Cut),
-                    small(app, "content_copy", "azshow-copy", Command::Copy),
-                    small(app, "control_point_duplicate", "azshow-duplicate", Command::Duplicate),
-                ]),
-            ],
-        ))
-        .with_group(
-            group(
-                "azshow-slides",
-                vec![
-                    large(app, "add_box", "azshow-new-slide", Command::NewSlide(NEW_SLIDE_LAYOUT)),
-                    gallery(
-                        app,
-                        GalleryKind::Layout,
-                        LayoutKind::ALL.iter().map(|l| layout_cell(*l)).collect(),
-                        layout_index,
-                    ),
-                    column(vec![
-                        small(app, "restart_alt", "azshow-reset", Command::ResetSlide),
-                        small(app, "segment", "azshow-section", Command::AddSection),
-                        small(app, "visibility_off", "azshow-hide-slide", Command::ToggleHidden),
-                    ]),
-                ],
-            )
-            .with_fills_space(false),
-        )
-        .with_group(group(
-            "azshow-font",
-            vec![column(vec![
-                row(vec![
-                    icon_button(app, "format_bold", "azshow-bold", Command::Bold, has(F::Bold)),
-                    icon_button(app, "format_italic", "azshow-italic", Command::Italic, has(F::Italic)),
-                    icon_button(app, "format_underlined", "azshow-underline", Command::Underline, has(F::Underline)),
-                    icon_button(app, "strikethrough_s", "azshow-strikethrough", Command::Strike, has(F::Strike)),
-                ]),
-                row(vec![
-                    icon_button(app, "text_increase", "azshow-increase-font-size", Command::Grow(1), false),
-                    icon_button(app, "text_decrease", "azshow-decrease-font-size", Command::Grow(-1), false),
-                    icon_button(app, "format_color_text", "azshow-font-color-accent", Command::TextColor(Some(accent)), false),
-                    icon_button(app, "format_color_reset", "azshow-font-color-automatic", Command::TextColor(None), false),
-                ]),
-            ])],
-        ))
-        .with_group(group(
-            "azshow-paragraph",
-            vec![column(vec![
-                row(vec![
-                    icon_button(
-                        app,
-                        "format_list_bulleted",
-                        "azshow-bullets",
-                        Command::Bullets,
-                        body.is_some_and(|b| !b.paragraphs.is_empty() && b.paragraphs.iter().all(|p| p.bullet)),
-                    ),
-                    icon_button(app, "format_indent_decrease", "azshow-decrease-list-level", Command::Indent(-1), false),
-                    icon_button(app, "format_indent_increase", "azshow-increase-list-level", Command::Indent(1), false),
-                ]),
-                row(vec![
-                    icon_button(app, "format_align_left", "azshow-align-left", Command::Align(Align::Left), align == Align::Left),
-                    icon_button(app, "format_align_center", "azshow-center", Command::Align(Align::Center), align == Align::Center),
-                    icon_button(app, "format_align_right", "azshow-align-right", Command::Align(Align::Right), align == Align::Right),
-                    icon_button(app, "format_align_justify", "azshow-justify", Command::Align(Align::Justify), align == Align::Justify),
-                ]),
-            ])],
-        ))
-        .with_group(group(
-            "azshow-drawing",
-            vec![
-                column(
-                    ShapeKind::ALL
-                        .chunks(3)
-                        .map(|three| {
-                            row(three
-                                .iter()
-                                .map(|k| icon_button(app, k.icon(), &word("shape", k.label()), Command::Shape(*k), false))
-                                .collect())
-                        })
-                        .collect(),
-                ),
-                column(vec![
-                    small(app, "flip_to_front", "azshow-bring-front", Command::Arrange(ZOrder::BringToFront)),
-                    small(app, "flip_to_back", "azshow-send-back", Command::Arrange(ZOrder::SendToBack)),
-                    small(app, "workspaces", "azshow-group", Command::Group),
-                ]),
-                column(vec![
-                    small(app, "format_color_fill", "azshow-fill", Command::Fill(Some(accent))),
-                    small(app, "palette", "azshow-fill-2", Command::Fill(Some(accent2))),
-                    small(app, "border_color", "azshow-outline", Command::Outline(Some(ink))),
-                ]),
-            ],
-        ))
-        .with_group(group(
-            "azshow-editing",
-            vec![
-                column(vec![
-                    small(app, "search", "azshow-find", Command::Find(false)),
-                    small(app, "find_replace", "azshow-replace", Command::Find(true)),
-                    small(app, "select_all", "azshow-select-all", Command::SelectAll),
-                ]),
-                column(vec![
-                    small(app, "undo", "azshow-undo", Command::Undo),
-                    small(app, "redo", "azshow-redo", Command::Redo),
-                ]),
-            ],
-        ))
+    let slides = group(
+        "azshow-slides",
+        vec![
+            large(app, "add_box", "azshow-new-slide", Command::NewSlide(NEW_SLIDE_LAYOUT)),
+            gallery(
+                app,
+                GalleryKind::Layout,
+                LayoutKind::ALL.iter().map(|l| layout_cell(*l)).collect(),
+                layout_index,
+            ),
+            column(vec![
+                small(app, "restart_alt", "azshow-reset", Command::ResetSlide),
+                small(app, "segment", "azshow-section", Command::AddSection),
+                small(app, "visibility_off", "azshow-hide-slide", Command::ToggleHidden),
+            ]),
+        ],
+    )
+    .with_fills_space(false);
+    let drawing = group(
+        "azshow-drawing",
+        vec![
+            column(
+                ShapeKind::ALL
+                    .chunks(3)
+                    .map(|three| {
+                        row(three
+                            .iter()
+                            .map(|k| icon_button(app, k.icon(), &word("shape", k.label()), Command::Shape(*k), false))
+                            .collect())
+                    })
+                    .collect(),
+            ),
+            column(vec![
+                small(app, "flip_to_front", "azshow-bring-front", Command::Arrange(ZOrder::BringToFront)),
+                small(app, "flip_to_back", "azshow-send-back", Command::Arrange(ZOrder::SendToBack)),
+                small(app, "workspaces", "azshow-group", Command::Group),
+            ]),
+            column(vec![
+                small(app, "format_color_fill", "azshow-fill", Command::Fill(Some(accent))),
+                small(app, "palette", "azshow-fill-2", Command::Fill(Some(accent2))),
+                small(app, "border_color", "azshow-outline", Command::Outline(Some(ink))),
+            ]),
+        ],
+    );
+    let colors = vec![
+        icon_button(app, "format_color_text", "azshow-font-color-accent", Command::TextColor(Some(accent)), false),
+        icon_button(app, "format_color_reset", "azshow-font-color-automatic", Command::TextColor(None), false),
+    ];
+    let find = vec![
+        small(app, "search", "azshow-find", Command::Find(false)),
+        small(app, "find_replace", "azshow-replace", Command::Find(true)),
+        small(app, "select_all", "azshow-select-all", Command::SelectAll),
+    ];
+    with_groups(
+        RibbonTab::create(s(TABS[1])).with_icon(TAB_ICONS[1]),
+        vec![
+            tools.clipboard(vec![small(app, "control_point_duplicate", "azshow-duplicate", Command::Duplicate)]),
+            Some(slides),
+            tools.font(Vec::new(), colors),
+            tools.paragraph(Vec::new()),
+            Some(drawing),
+            tools.undo(find),
+        ],
+    )
 }
 
 fn insert_tab(app: &RefAny) -> RibbonTab {

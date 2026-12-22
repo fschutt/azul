@@ -56,15 +56,20 @@ fn the_page_sheet_holds_the_card_and_a_close_button() {
 }
 
 #[test]
-fn the_form_of_a_new_link_page_has_a_file_a_name_a_mode_and_a_link_field() {
+fn the_form_of_a_new_page_offers_only_what_serves_a_page() {
     let _words = crate::l10n::in_english();
-    let ws = window();
+    let mut ws = window();
     let (_, dom) = show(&ws, &PageSheet::Add);
-    for id in ["workspace-page-file", "workspace-page-name", "workspace-page-draft-link", "workspace-page-draft-proxy", "workspace-page-link", "workspace-page-save", "workspace-sheet-cancel"] {
+    for id in ["workspace-page-file", "workspace-page-name", "workspace-page-address-field", "workspace-page-save", "workspace-sheet-cancel"] {
         assert!(has_id(&dom, id), "{id}");
     }
-    assert!(!has_id(&dom, "workspace-page-address-field"));
-    assert!(!has_id(&dom, "workspace-page-draft-vm-0"));
+    for id in ["workspace-page-draft-link", "workspace-page-draft-proxy", "workspace-page-link"] {
+        assert!(!has_id(&dom, id), "nothing serves a Link page, and one way is no question: {id}");
+    }
+    // The form of a Link page waits for the page that opens it.
+    ws.pages_ui.mode = PageMode::Link;
+    let (_, dom) = show(&ws, &PageSheet::Add);
+    assert!(has_id(&dom, "workspace-page-link") && !has_id(&dom, "workspace-page-address-field"));
 }
 
 #[test]

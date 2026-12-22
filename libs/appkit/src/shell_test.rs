@@ -33,6 +33,16 @@ fn a_writing_apps_band_starts_folded_on_a_phone_and_never_on_a_desktop() {
 }
 
 #[test]
+fn a_page_of_its_own_rises_with_the_keyboard_whoever_keeps_clear_of_the_bars() {
+    let up = Insets::new(24.0, 0.0, 34.0, 0.0, 336.0);
+    assert_eq!(page_insets(&up, true).lift(), 336.0);
+    assert_eq!(page_insets(&up, true).top, 24.0);
+    assert_eq!(page_insets(&up, false).lift(), 302.0, "the root of the window ends above the bottom bar already");
+    assert_eq!(page_insets(&up, false).top, 0.0);
+    assert!(page_insets(&Insets::default(), false).is_none());
+}
+
+#[test]
 fn a_build_for_a_desktop_leaves_the_bars_to_the_engine() {
     assert_eq!(draws_under_the_bars(), cfg!(any(target_os = "android", target_os = "ios")));
 }

@@ -154,7 +154,7 @@ fn a_sheet_opens_with_its_form_empty_or_with_what_it_is_about() {
     assert_eq!(shape(&cmds), ["unfocus", "quiet", "open"]);
     assert!(matches!(cmds.last(), Some(Cmd::Open(PageSheet::Add))));
     assert_eq!(st.drafts, PagesDrafts::default());
-    assert_eq!((st.mode, st.vms.len(), st.networks.len()), (PageMode::Link, 0, 0));
+    assert_eq!((st.mode, st.vms.len(), st.networks.len()), (PageMode::Proxy, 0, 0));
     let id = page(&model, "Company site");
     open(&mut st, &mut model, &stage, PageSheet::Rename { id: id.clone() });
     assert_eq!(st.drafts.name, "Company site");
@@ -209,6 +209,7 @@ fn a_link_page_is_added_with_its_link_and_the_part_that_opens_it_goes_to_the_key
     let sheet = open(&mut st, &mut model, &stage, PageSheet::Add);
     st.drafts.file = "Report.sdt".to_string();
     st.drafts.link = LINK.to_string();
+    st.mode = PageMode::Link;
     let cmds = update(&mut st, &mut model, &stage.facts(), Some(&sheet), PagesAct::SavePage);
     assert_eq!(shape(&cmds), ["quiet", "save", "keep-share", "close"]);
     let id = page(&model, "Report");
@@ -268,6 +269,7 @@ fn a_link_that_is_refused_in_the_form_is_cleared_and_adds_nothing() {
     let sheet = open(&mut st, &mut model, &stage, PageSheet::Add);
     st.drafts.file = "Report.sdt".to_string();
     st.drafts.link = "http://view.example.org/s/1".to_string();
+    st.mode = PageMode::Link;
     let before = model.clone();
     let cmds = update(&mut st, &mut model, &stage.facts(), Some(&sheet), PagesAct::SavePage);
     assert_eq!(shape(&cmds), ["notice"]);

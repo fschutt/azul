@@ -456,8 +456,9 @@ pub extern "C" fn on_text_change(mut data: RefAny, _info: CallbackInfo, state: R
     let Some(ed) = guard.editor_mut() else {
         return Update::DoNothing;
     };
+    let update = ed.text.as_ref().map_or(Update::RefreshDom, |before| azul_appkit::flow::after_change(before, &state));
     let _ = ed.type_text(state);
-    Update::DoNothing
+    update
 }
 
 // ==== A table edited in place ====

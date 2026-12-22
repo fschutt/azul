@@ -17,7 +17,7 @@ use azul::{
 };
 use azul_appkit::{
     docs_ui::{self, DocEvent},
-    flow,
+    flow::{self, Quick},
     l10n::{t, t_args, Arg},
     sidebar::{self as kit_sidebar, Place},
     sidebar_rules::{Plan, Row, Section, Tool, ToolPlace, ToolState},
@@ -28,9 +28,9 @@ use crate::{
     commands, ids, model, nav,
 };
 
-/// How many buttons of the sidebar are the app's own and stay at any height: all seven. The rail shows three of them (the view switch,
-/// the outline and the settings), so a short phone has no tool to leave out.
-const OWN_QUICK: usize = 7;
+/// How many buttons of the sidebar stay at any height: the app's own seven, Undo and Redo. The rail shows five of them at the most (the view
+/// switch, the outline, the settings, Undo, and Redo while there is a step to do again), so a short phone has no tool to leave out.
+const OWN_QUICK: usize = 9;
 
 /// The tags of the app's own tools, above the kit's formatting tags.
 pub(crate) const VIEW_TAG: usize = flow::TAG_LIMIT;
@@ -66,7 +66,8 @@ const DOC_ICON: &str = "description";
 #[must_use]
 pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
     let place = Place { state: st.sidebar, form: FormFactor::Auto, surface: SidebarSurface::Theme };
-    kit_sidebar::build(&plan(st), &place, app, on_sidebar as SidebarOnEventCallbackType)
+    let sidebar = kit_sidebar::build(&plan(st), &place, app, on_sidebar as SidebarOnEventCallbackType);
+    flow::rail_with_undo(sidebar, st.phone, |tool| flow::quick_state(tool, st.doc().map(|doc| &doc.editor)))
 }
 
 /// What the sidebar holds: the open documents, the outline and (in the page layout) the pages of the shown document, and the tools.
@@ -235,7 +236,10 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
             ZOOM_RESET_TAG => Command::Zoom(0),
             ZOOM_IN_TAG => Command::Zoom(10),
             ABOUT_TAG => Command::About,
-            _ => return Update::DoNothing,
+            tag => match Quick::of_tag(tag) {
+                Some(tool) => Command::Quick(tool),
+                None => return Update::DoNothing,
+            },
         };
         return commands::run(&mut data, command, &mut info);
     }

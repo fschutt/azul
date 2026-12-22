@@ -14,6 +14,7 @@ use azul::{
 };
 use azul_appkit::{
     docs::{self, DocRow, DocSync},
+    flow::Quick as TextTool,
     job::Board,
     l10n::{t, t_args, Arg},
 };
@@ -28,7 +29,7 @@ use crate::{
     opening::{Opening, Pictures},
     pane,
     model::{
-        Align, AnimationEffect, Background, Blank, ChartKind, Color, Deck, ImageFit, LayoutKind, ObjectKind, ShapeKind,
+        AnimationEffect, Background, Blank, ChartKind, Color, Deck, ImageFit, LayoutKind, ObjectKind, ShapeKind,
         ShowState, SlideSize, TransitionKind, ZOrder,
     },
     storage::DeckSummary,
@@ -903,11 +904,9 @@ pub enum Command {
     /// Opens a list of actions at the button that asked for it: a menu, on a phone an action sheet (`insert`).
     Overflow(crate::insert::Overflow),
     // ---- edit ----
-    Undo,
-    Redo,
-    Cut,
-    Copy,
-    Paste,
+    /// A tool of the text (azlin-appkit's `text_ribbon`): of the caret's text in the flow and in a box that is edited, of the chosen boxes
+    /// as a whole otherwise.
+    Text(TextTool),
     Duplicate,
     Delete,
     SelectAll,
@@ -925,15 +924,7 @@ pub enum Command {
     ToggleHidden,
     DuplicateSlides,
     DeleteSlides,
-    // ---- text ----
-    Bold,
-    Italic,
-    Underline,
-    Strike,
-    Align(Align),
-    Bullets,
-    Indent(i8),
-    Grow(i32),
+    // ---- the look of a text ----
     TextColor(Option<Color>),
     Font(Option<String>),
     // ---- drawing / insert ----

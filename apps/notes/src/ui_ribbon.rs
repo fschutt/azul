@@ -17,13 +17,14 @@ use azul::{
     callbacks::{ButtonOnClickCallbackType, RibbonOnTabClickCallbackType},
     prelude::*,
     widgets::{
-        Ribbon, RibbonButton, RibbonGroup, RibbonItem, RibbonTab, RichBlockKind, RichCheck, RichFormat,
-        RichTextCommand, SidebarState, TabStyle,
+        Ribbon, RibbonButton, RibbonGroup, RibbonItem, RibbonTab, SidebarState, TabStyle,
     },
 };
 use azul_appkit::{
+    flow::Quick,
     l10n::label,
     shell::{dress_ribbon, Strip},
+    text_ribbon::{with_groups, TextTools},
 };
 
 use crate::{
@@ -40,6 +41,27 @@ pub(crate) const FILE_TAB: usize = 0;
 pub(crate) const HOME_TAB: usize = 1;
 /// The place of the last tab (View).
 const LAST_TAB: usize = 3;
+
+/// The tools of a page's text: Markdown keeps every one of them, and no alignment, sizes or colours. No Paste: pressed from the search bar, it
+/// would put the clipboard at the end of the page, until the editor tells such a press apart (chain EDIT).
+static TEXT_TOOLS: [Quick; 16] = [
+    Quick::Bold,
+    Quick::Italic,
+    Quick::Underline,
+    Quick::Strike,
+    Quick::Code,
+    Quick::Bullets,
+    Quick::Numbers,
+    Quick::Checklist,
+    Quick::Outdent,
+    Quick::Indent,
+    Quick::Heading1,
+    Quick::Heading2,
+    Quick::Heading3,
+    Quick::Quote,
+    Quick::Undo,
+    Quick::Redo,
+];
 
 /// The ribbon: the tab strip and the active tab's band.
 pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
@@ -65,15 +87,8 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
     let in_trash = actions::open_in_trash(s);
     let pinned = s.open_note().is_some_and(|n| n.meta.pinned);
 
-    // what the caret stands in, for the toggles
-    let kind = |k: RichBlockKind| has_page && s.editor.is_current_kind(k);
-    let fmt = |f: RichFormat| has_page && s.editor.is_current_format(f);
-    let format_toggle = |icon: &str, text: &str, f: RichFormat| {
-        RibbonItem::SmallButton(page_only(button(icon, text, actions::format(f)).with_toggled(fmt(f))))
-    };
-    let kind_toggle = |icon: &str, text: &str, action: Action, k: RichBlockKind| {
-        RibbonItem::SmallButton(page_only(button(icon, text, action).with_toggled(kind(k))))
-    };
+    let tools = TextTools::create(app, &TEXT_TOOLS, Action::Tool, s.open.as_ref().map(|_| &s.editor))
+        .with_refused((!has_page).then_some("aznotes-no-note-open"));
 
     let file = RibbonTab::create(label("aznotes-tab-file"))
         .with_icon("folder")
@@ -97,46 +112,10 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
         .with_location(ui_location::band(s, app, strip.phone, strip.width));
     // A phone's Home is the band alone: the page's commands are the long press sheet's and the formats the rail's.
     if !strip.phone {
-        home = home
-            .with_group(page_group)
-            .with_group(
-                RibbonGroup::create(label("aznotes-group-undo"))
-                    .with_item(page_small("undo", "aznotes-undo", Action::Command(RichTextCommand::Undo)))
-                    .with_item(page_small("redo", "aznotes-redo", Action::Command(RichTextCommand::Redo))),
-            )
-            .with_group(
-                RibbonGroup::create(label("aznotes-group-format"))
-                    .with_item(format_toggle("format_bold", "aznotes-tool-bold", RichFormat::Bold))
-                    .with_item(format_toggle("format_italic", "aznotes-tool-italic", RichFormat::Italic))
-                    .with_item(format_toggle("format_underlined", "aznotes-tool-underline", RichFormat::Underline))
-                    .with_item(format_toggle("format_strikethrough", "aznotes-strikethrough", RichFormat::Strike))
-                    .with_item(format_toggle("code", "aznotes-inline-code", RichFormat::Code)),
-            )
-            .with_group(
-                RibbonGroup::create(label("aznotes-group-styles"))
-                    .with_icon("style")
-                    .with_item(kind_toggle("looks_one", "aznotes-tool-heading-1", actions::heading(1), RichBlockKind::Heading(1)))
-                    .with_item(kind_toggle("looks_two", "aznotes-tool-heading-2", actions::heading(2), RichBlockKind::Heading(2)))
-                    .with_item(kind_toggle("looks_3", "aznotes-tool-heading-3", actions::heading(3), RichBlockKind::Heading(3)))
-                    .with_item(RibbonItem::SmallButton(page_only(
-                        button("format_quote", "aznotes-tool-quote", Action::Command(RichTextCommand::ToggleQuote))
-                            .with_toggled(has_page && s.editor.is_current_quoted()),
-                    ))),
-            )
-            .with_group(
-                RibbonGroup::create(label("aznotes-group-lists"))
-                    .with_icon("format_list_bulleted")
-                    .with_item(kind_toggle("format_list_bulleted", "aznotes-tool-bullets", actions::bullets(), RichBlockKind::Bullet(0)))
-                    .with_item(kind_toggle("format_list_numbered", "aznotes-tool-numbers", actions::numbers(), RichBlockKind::Numbered(0)))
-                    .with_item(kind_toggle(
-                        "checklist",
-                        "aznotes-tool-checklist",
-                        actions::checklist(),
-                        RichBlockKind::Check(RichCheck { indent: 0, checked: false }),
-                    ))
-                    .with_item(page_small("format_indent_decrease", "aznotes-tool-outdent", Action::Command(RichTextCommand::Outdent)))
-                    .with_item(page_small("format_indent_increase", "aznotes-tool-indent", Action::Command(RichTextCommand::Indent))),
-            );
+        home = with_groups(
+            home,
+            vec![Some(page_group), tools.font(Vec::new(), Vec::new()), tools.paragraph(Vec::new()), tools.styles(), tools.undo(Vec::new())],
+        );
     }
 
     // ---- Insert ----
@@ -145,8 +124,8 @@ pub(crate) fn ribbon(s: &AppState, app: &RefAny, strip: &Strip) -> Dom {
         .with_group(
             RibbonGroup::create(label("aznotes-group-insert"))
                 .with_item(page_big("link", "aznotes-link", Action::Link))
-                .with_item(page_big("data_object", "aznotes-tool-code-block", actions::code_block()))
-                .with_item(page_big("horizontal_rule", "aznotes-tool-rule", Action::Command(RichTextCommand::InsertRule))),
+                .with_item(page_big(Quick::CodeBlock.icon(), Quick::CodeBlock.key(), Action::Tool(Quick::CodeBlock)))
+                .with_item(page_big(Quick::Rule.icon(), Quick::Rule.key(), Action::Tool(Quick::Rule))),
         );
 
     // ---- View ----

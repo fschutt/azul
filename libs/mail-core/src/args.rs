@@ -147,7 +147,7 @@ pub const ABOUT: AboutInfo = AboutInfo {
 /// act on exactly these; the kit adds Mod+, (settings), F1 (this table) and Escape.
 /// The groups and actions are keys of AzMail's resources (the kit's table says them in the
 /// window's language).
-pub const SHORTCUTS: [Shortcut; 11] = [
+pub const SHORTCUTS: [Shortcut; 8] = [
     Shortcut::new("azmail-module-mail", "Mod+N", "azmail-cmd-new-mail"),
     Shortcut::new("azmail-module-mail", "Mod+R", "azmail-cmd-reply"),
     Shortcut::new("azmail-module-mail", "Mod+Shift+R", "azmail-cmd-reply-all"),
@@ -156,9 +156,6 @@ pub const SHORTCUTS: [Shortcut; 11] = [
     Shortcut::new("azmail-module-mail", "Escape", "azmail-shortcut-leave-file"),
     Shortcut::new("azmail-compose-tab-message", "Mod+Enter", "azmail-compose-send"),
     Shortcut::new("azmail-compose-tab-message", "Mod+S", "azmail-shortcut-save-draft"),
-    Shortcut::new("azmail-compose-tab-message", "Mod+B", "azmail-compose-bold"),
-    Shortcut::new("azmail-compose-tab-message", "Mod+I", "azmail-compose-italic"),
-    Shortcut::new("azmail-compose-tab-message", "Mod+U", "azmail-compose-underline"),
 ];
 
 /// AzMail's own categories on the kit's settings page (File > Options; before Appearance,

@@ -5,12 +5,13 @@ use azul_appkit::command_bar_rules::check;
 use super::*;
 
 #[test]
-fn every_command_has_its_own_name_and_an_action_that_is_its_position_and_runs_something() {
-    for (i, command) in COMMANDS.iter().enumerate() {
-        assert_eq!(command.action, i, "{}", command.name);
+fn every_command_runs_something_and_the_apps_own_have_their_position() {
+    for command in &COMMANDS {
         assert!(command_of(command.action).is_some(), "{}", command.name);
     }
-    assert!(command_of(COMMANDS.len()).is_none());
+    let own: Vec<usize> = COMMANDS.iter().map(|command| command.action).filter(|action| TextTool::of_command(*action).is_none()).collect();
+    assert_eq!(own, (0..own.len()).collect::<Vec<_>>());
+    assert!(command_of(own.len()).is_none());
 }
 
 #[test]

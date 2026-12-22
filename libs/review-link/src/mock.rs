@@ -30,13 +30,15 @@ pub struct Knobs {
     /// The local network finds an endpoint by its key alone, wherever it is now (the engine's local discovery): a dial of a bare key
     /// reaches the endpoint at its current address. Off: only a ticket of the address it has now leads there.
     pub discovery: bool,
+    /// What was sent and has not arrived is lost when either end closes the connection, as the transport has it. Off: it still arrives.
+    pub close_loses: bool,
     /// Seeds the generator behind the loss and the jitter.
     pub seed: u64,
 }
 
 impl Default for Knobs {
     fn default() -> Self {
-        Knobs { latency_ms: 5, jitter_ms: 0, loss_percent: 0, reorder_percent: 0, bytes_per_second: None, down: false, discovery: false, seed: 1 }
+        Knobs { latency_ms: 5, jitter_ms: 0, loss_percent: 0, reorder_percent: 0, bytes_per_second: None, down: false, discovery: false, close_loses: false, seed: 1 }
     }
 }
 
@@ -192,6 +194,9 @@ fn close(net: &mut Net, cid: u64, at: Millis, reason: &str) {
         return;
     }
     conn.open = false;
+    if net.knobs.close_loses {
+        conn.flights.iter_mut().for_each(VecDeque::clear);
+    }
     let (ends, handles) = (conn.ends.clone(), conn.handles);
     for side in 0..2 {
         if let Some(e) = net.endpoints.get_mut(&ends[side]) {

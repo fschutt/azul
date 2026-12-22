@@ -24,13 +24,14 @@
 //! document is. Nothing here keeps one.
 
 use azul::{
-    callbacks::{CallbackInfo, CallbackType, RefAny},
+    callbacks::{CallbackInfo, CallbackType, RefAny, Update},
     css::{ColorU, EventFilter, HoverEventFilter},
     dom::{AttributeType, Dom},
     option::OptionColorU,
+    str::String as AzString,
     widgets::{
-        RichBlockKind, RichCheck, RichFormat, RichTextCommand, RichTextEditorState,
-        SidebarQuickAction, SidebarQuickState,
+        RichAlign, RichBlockKind, RichCheck, RichFormat, RichTextCommand, RichTextEditorState,
+        Sidebar, SidebarQuickAction, SidebarQuickState,
     },
 };
 
@@ -143,6 +144,11 @@ fn plain_if(enabled: bool) -> SidebarQuickState {
     }
 }
 
+/// The alignment of the line the caret is in.
+fn current_align(editor: &RichTextEditorState) -> RichAlign {
+    editor.doc.blocks.as_slice().get(editor.caret_block).map_or(RichAlign::Left, |block| block.align)
+}
+
 /// The state of a button for the caret in `editor`: a toggle shows what the text under the caret
 /// is, undo and redo wait for something to undo, and with no document open everything is
 /// disabled.
@@ -169,7 +175,22 @@ pub fn quick_state(quick: Quick, editor: Option<&RichTextEditorState>) -> Sideba
         Quick::Quote => on_off(editor.is_current_quoted()),
         Quick::FontColor => on_off(editor.current_font().color.into_option().is_some()),
         Quick::Highlight => on_off(editor.current_font().highlight.into_option().is_some()),
-        Quick::SizeDown | Quick::SizeUp | Quick::Outdent | Quick::Indent => SidebarQuickState::Plain,
+        Quick::Heading1 => on_off(editor.is_current_kind(RichBlockKind::Heading(1))),
+        Quick::Heading2 => on_off(editor.is_current_kind(RichBlockKind::Heading(2))),
+        Quick::Heading3 => on_off(editor.is_current_kind(RichBlockKind::Heading(3))),
+        Quick::CodeBlock => on_off(matches!(editor.current_kind(), RichBlockKind::Code(_))),
+        Quick::AlignLeft => on_off(current_align(editor) == RichAlign::Left),
+        Quick::AlignCenter => on_off(current_align(editor) == RichAlign::Center),
+        Quick::AlignRight => on_off(current_align(editor) == RichAlign::Right),
+        Quick::AlignJustify => on_off(current_align(editor) == RichAlign::Justify),
+        Quick::SizeDown
+        | Quick::SizeUp
+        | Quick::Outdent
+        | Quick::Indent
+        | Quick::Paste
+        | Quick::Cut
+        | Quick::Copy
+        | Quick::Rule => SidebarQuickState::Plain,
     }
 }
 
@@ -191,11 +212,36 @@ pub fn quick_access(editor: Option<&RichTextEditorState>, set: &[Quick]) -> Vec<
         .collect()
 }
 
+/// The tools of a phone's rail with Redo behind Undo once there is a step to do again (`redo`: its state). Behind it, so that Undo does not
+/// move under the finger that taps it.
+#[must_use]
+pub fn with_redo(tools: &[Quick], redo: SidebarQuickState) -> Vec<Quick> {
+    let there = redo != SidebarQuickState::Disabled;
+    tools.iter().flat_map(|tool| [Some(*tool), (there && *tool == Quick::Undo).then_some(Quick::Redo)]).flatten().collect()
+}
+
+/// The sidebar with Undo as the last button of a phone's rail, and Redo behind it when there is a step to do again: nothing else on a phone's
+/// screen takes a slip back, and a phone has no keys for it. A desktop has both in the ribbon. `state`: what the buttons show.
+#[must_use]
+pub fn rail_with_undo(sidebar: Sidebar, phone: bool, state: impl Fn(Quick) -> SidebarQuickState) -> Sidebar {
+    if !phone {
+        return sidebar;
+    }
+    let mut buttons = sidebar.quick_access.as_slice().to_vec();
+    buttons.extend(
+        with_redo(&[Quick::Undo], state(Quick::Redo))
+            .into_iter()
+            .map(|tool| SidebarQuickAction::create(label(tool.key()), tool.icon()).with_tag(tool.tag()).with_state(state(tool))),
+    );
+    sidebar.with_quick_access(buttons)
+}
+
 /// The editor commands a tap on `quick` runs on the document in `editor`. The size buttons step
 /// through Word's sizes from the size under the caret; Heading cycles paragraph, 1, 2, 3 and back.
 #[must_use]
 pub fn quick_commands(quick: Quick, editor: &RichTextEditorState) -> Vec<RichTextCommand> {
     let toggle = |format| vec![RichTextCommand::ToggleFormat(format)];
+    let kind = |kind| vec![RichTextCommand::ToggleKind(kind)];
     match quick {
         Quick::Undo => vec![RichTextCommand::Undo],
         Quick::Redo => vec![RichTextCommand::Redo],
@@ -206,18 +252,15 @@ pub fn quick_commands(quick: Quick, editor: &RichTextEditorState) -> Vec<RichTex
         Quick::Code => toggle(RichFormat::Code),
         Quick::SizeDown => vec![RichTextCommand::SetFontSize(step_size(editor.current_font().half_points, false))],
         Quick::SizeUp => vec![RichTextCommand::SetFontSize(step_size(editor.current_font().half_points, true))],
-        Quick::Bullets => vec![RichTextCommand::ToggleKind(RichBlockKind::Bullet(0))],
-        Quick::Numbers => vec![RichTextCommand::ToggleKind(RichBlockKind::Numbered(0))],
-        Quick::Checklist => vec![RichTextCommand::ToggleKind(RichBlockKind::Check(RichCheck {
-            indent: 0,
-            checked: false,
-        }))],
+        Quick::Bullets => kind(RichBlockKind::Bullet(0)),
+        Quick::Numbers => kind(RichBlockKind::Numbered(0)),
+        Quick::Checklist => kind(RichBlockKind::Check(RichCheck { indent: 0, checked: false })),
         Quick::Heading => {
             let level = match editor.current_kind() {
                 RichBlockKind::Heading(level) => Some(level),
                 _ => None,
             };
-            vec![RichTextCommand::ToggleKind(RichBlockKind::Heading(heading_target(level)))]
+            kind(RichBlockKind::Heading(heading_target(level)))
         }
         Quick::Quote => vec![RichTextCommand::ToggleQuote],
         Quick::Outdent => vec![RichTextCommand::Outdent],
@@ -230,13 +273,43 @@ pub fn quick_commands(quick: Quick, editor: &RichTextEditorState) -> Vec<RichTex
             &HIGHLIGHTS,
             rgb_of(editor.current_font().highlight),
         )))],
+        Quick::Paste => vec![RichTextCommand::Paste],
+        Quick::Cut => vec![RichTextCommand::Cut],
+        Quick::Copy => vec![RichTextCommand::Copy],
+        Quick::Heading1 => kind(RichBlockKind::Heading(1)),
+        Quick::Heading2 => kind(RichBlockKind::Heading(2)),
+        Quick::Heading3 => kind(RichBlockKind::Heading(3)),
+        Quick::AlignLeft => vec![RichTextCommand::SetAlign(RichAlign::Left)],
+        Quick::AlignCenter => vec![RichTextCommand::SetAlign(RichAlign::Center)],
+        Quick::AlignRight => vec![RichTextCommand::SetAlign(RichAlign::Right)],
+        Quick::AlignJustify => vec![RichTextCommand::SetAlign(RichAlign::Justify)],
+        Quick::CodeBlock => kind(RichBlockKind::Code(AzString::from_const_str(""))),
+        Quick::Rule => vec![RichTextCommand::InsertRule],
     }
 }
 
-/// Applies `commands` to the document in `editor` and gives the focus back to the text (a button
-/// of the rail or the ribbon took it). `true` when the document changed: the app then asks for a
-/// new page. The caller must have folded what was typed and not reported yet into `editor`
-/// first (`RichTextEditorState::sync`).
+/// A tool was pressed, wherever it stands: it does its work on the text in `editor`. `true` when the document changed.
+pub fn press(editor: &mut RichTextEditorState, info: &mut CallbackInfo, tool: Quick) -> bool {
+    let commands = quick_commands(tool, editor);
+    run(editor, info, commands)
+}
+
+/// What an app answers when the editor reports its text, `before` as the app kept it and `after` as it is now: the window is built again when a
+/// tool shows something else (there is a step to take back, the caret stands in bold text), and stays as it is while a person types on.
+#[must_use]
+pub fn after_change(before: &RichTextEditorState, after: &RichTextEditorState) -> Update {
+    let same = QUICK_ALL.iter().all(|tool| quick_state(*tool, Some(before)) == quick_state(*tool, Some(after)));
+    if same {
+        Update::DoNothing
+    } else {
+        Update::RefreshDom
+    }
+}
+
+/// Applies `commands` to the document in `editor`. `true` when the document changed: the app then asks for a new page. The editor works
+/// on the caret and the selection as they were before the button took the focus, and puts all three back by itself; a text that had no caret yet
+/// (a document that was just opened) gets the keyboard here. The caller must have folded what was typed and not reported yet into `editor` first
+/// (`RichTextEditorState::sync`).
 pub fn run(editor: &mut RichTextEditorState, info: &mut CallbackInfo, commands: Vec<RichTextCommand>) -> bool {
     let before = editor.revision;
     for command in commands {

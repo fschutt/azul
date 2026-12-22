@@ -1,5 +1,7 @@
 //! A phone's message window: what its tools stand for and when the Cc and Bcc rows show.
 
+use azul_appkit::{flow::Quick, text_ribbon::BAR};
+
 use super::*;
 
 #[test]
@@ -10,11 +12,8 @@ fn every_tool_of_the_two_bars_stands_for_one_action() {
         (TOOL_SAVE, ComposeAction::Save),
         (TOOL_DISCARD, ComposeAction::Discard),
         (TOOL_SEND, ComposeAction::Send),
-        (TOOL_BOLD, ComposeAction::Bold),
-        (TOOL_ITALIC, ComposeAction::Italic),
-        (TOOL_UNDERLINE, ComposeAction::Underline),
-        (TOOL_BULLETS, ComposeAction::Bullets),
-        (TOOL_NUMBERING, ComposeAction::Numbering),
+        ("undo", ComposeAction::Text(Quick::Undo)),
+        ("bold", ComposeAction::Text(Quick::Bold)),
         (TOOL_LINK, ComposeAction::ToggleLink),
         (TOOL_RECIPIENTS, ComposeAction::ToggleRecipients),
     ];
@@ -38,14 +37,10 @@ fn the_tool_ids_are_all_different() {
         TOOL_SAVE,
         TOOL_DISCARD,
         TOOL_SEND,
-        TOOL_BOLD,
-        TOOL_ITALIC,
-        TOOL_UNDERLINE,
-        TOOL_BULLETS,
-        TOOL_NUMBERING,
         TOOL_LINK,
         TOOL_RECIPIENTS,
     ];
+    assert!(BAR.iter().all(|tool| !ids.contains(&tool.slash())), "a tool of the kit has the id of one of ours");
     let mut sorted = ids.to_vec();
     sorted.sort_unstable();
     sorted.dedup();

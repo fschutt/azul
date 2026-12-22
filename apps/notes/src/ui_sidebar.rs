@@ -233,7 +233,7 @@ fn own_tools() -> Vec<Tool> {
 /// New page.
 fn quick_actions(s: &AppState) -> Vec<SidebarQuickAction> {
     let editor = s.open.as_ref().map(|_| &s.editor);
-    let mut out = flow::quick_access(editor, &FORMAT_QUICK);
+    let mut out = flow::quick_access(editor, &flow::with_redo(&FORMAT_QUICK, flow::quick_state(Quick::Redo, editor)));
     out.extend(kit_sidebar::tools(&own_tools()));
     out
 }

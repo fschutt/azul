@@ -12,7 +12,7 @@
 //! | Subject  [ text field           ]|
 //! | the text of the message          |
 //! | (on its paper, as high as it can)|
-//! | B  I  U  list  1.  link          |  the formatting, above the keyboard
+//! | undo  B  I  U  list  1.  link    |  the formatting, above the keyboard
 //! +----------------------------------+
 //! ```
 //!
@@ -26,13 +26,13 @@ use azul::{
     callbacks::ToolbarOnEventCallbackType,
     prelude::*,
     str::String as AzString,
-    widgets::{RichBlockKind, RichFormat, Toolbar, ToolbarEvent, ToolbarEventKind, ToolbarItem},
+    widgets::{Toolbar, ToolbarEvent, ToolbarEventKind, ToolbarItem},
 };
-use azul_appkit::l10n::label;
+use azul_appkit::{l10n::label, text_ribbon::bar_tool};
 
 use super::{
     address_input, attachments_row, azlin_bar, compose_ref, crypt_bar, editor_dom, field_input, link_bar, local_bar,
-    refused_bar, run_compose_action, send_label, status_bar, target_of, with_compose, Compose, ComposeAction, ComposeField, ComposeStatus,
+    refused_bar, run_compose_action, send_label, status_bar, target_of, text_tools, with_compose, Compose, ComposeAction, ComposeField, ComposeStatus,
 };
 use crate::ids;
 
@@ -45,11 +45,6 @@ const TOOL_ATTACH: &str = "attach";
 const TOOL_SAVE: &str = "save";
 const TOOL_DISCARD: &str = "discard";
 const TOOL_SEND: &str = "send";
-const TOOL_BOLD: &str = "bold";
-const TOOL_ITALIC: &str = "italic";
-const TOOL_UNDERLINE: &str = "underline";
-const TOOL_BULLETS: &str = "bullets";
-const TOOL_NUMBERING: &str = "numbering";
 const TOOL_LINK: &str = "link";
 const TOOL_RECIPIENTS: &str = "recipients";
 const TOOL_SIGN: &str = "sign";
@@ -64,16 +59,11 @@ pub(crate) fn action_of(tool: &str) -> Option<ComposeAction> {
         TOOL_SAVE => ComposeAction::Save,
         TOOL_DISCARD => ComposeAction::Discard,
         TOOL_SEND => ComposeAction::Send,
-        TOOL_BOLD => ComposeAction::Bold,
-        TOOL_ITALIC => ComposeAction::Italic,
-        TOOL_UNDERLINE => ComposeAction::Underline,
-        TOOL_BULLETS => ComposeAction::Bullets,
-        TOOL_NUMBERING => ComposeAction::Numbering,
         TOOL_LINK => ComposeAction::ToggleLink,
         TOOL_RECIPIENTS => ComposeAction::ToggleRecipients,
         TOOL_SIGN => ComposeAction::ToggleSign,
         TOOL_ENCRYPT => ComposeAction::ToggleEncrypt,
-        _ => return None,
+        tool => ComposeAction::Text(bar_tool(tool)?),
     })
 }
 
@@ -155,42 +145,11 @@ fn top_tools(c: &Compose, app: &RefAny) -> Dom {
         .with_child(toolbar)
 }
 
-/// The formatting of the text at the caret: Bold, Italic, Underline, Bullets, Numbering, Link.
+/// The kit's row of tools for the text at the caret, and the link.
 fn bottom_tools(c: &Compose, app: &RefAny) -> Dom {
-    let body = &c.body;
-    let toggle = |id: &str, name: &str, icon: &str, on: bool| {
-        ToolbarItem::create_toggle(AzString::from(id), label(name), AzString::from(icon), on)
-    };
-    let items = vec![
-        toggle(TOOL_BOLD, "azmail-compose-bold", "format_bold", body.is_current_format(RichFormat::Bold)),
-        toggle(TOOL_ITALIC, "azmail-compose-italic", "format_italic", body.is_current_format(RichFormat::Italic)),
-        toggle(
-            TOOL_UNDERLINE,
-            "azmail-compose-underline",
-            "format_underlined",
-            body.is_current_format(RichFormat::Underline),
-        ),
-        ToolbarItem::create_separator(),
-        toggle(
-            TOOL_BULLETS,
-            "azmail-compose-bullets",
-            "format_list_bulleted",
-            body.is_current_kind(RichBlockKind::Bullet(0)),
-        ),
-        toggle(
-            TOOL_NUMBERING,
-            "azmail-compose-numbering",
-            "format_list_numbered",
-            body.is_current_kind(RichBlockKind::Numbered(0)),
-        ),
-        ToolbarItem::create_separator(),
-        toggle(TOOL_LINK, "azmail-compose-link", "link", c.show_link),
-    ];
-    let toolbar = c
-        .fit_bottom
-        .apply(Toolbar::create(label("azmail-compose-formatting")).with_items(items))
-        .with_on_event(compose_ref(app, c.id), on_formatting_tool as ToolbarOnEventCallbackType)
-        .dom()
+    let link = ToolbarItem::create_toggle(AzString::from(TOOL_LINK), label("azmail-compose-link"), AzString::from("link"), c.show_link);
+    let toolbar = text_tools(c, app)
+        .bar(vec![ToolbarItem::create_separator(), link], &c.fit_bottom, compose_ref(app, c.id), on_formatting_tool as ToolbarOnEventCallbackType)
         .with_id(ids::COMPOSE_FORMAT);
     Dom::create_div()
         .with_css("flex-shrink: 0; min-width: 0px; padding: 0px 4px; border-top: 1px solid system:separator;")

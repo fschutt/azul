@@ -77,15 +77,18 @@ fn add(st: &PagesUi, model: &Workspace, f: &Facts<'_>, app: &RefAny) -> Vec<Dom>
     rows.push(field(app, key(PageField::File), st.drafts.get(PageField::File), "azworkspace-pages-file", "azworkspace-pages-file-placeholder", "workspace-page-file", "gap: 3px;"));
     rows.push(field(app, key(PageField::Name), st.drafts.get(PageField::Name), "azworkspace-pages-name", "azworkspace-pages-name-placeholder", "workspace-page-name", "gap: 3px;"));
     rows.push(muted(&t("azworkspace-pages-name-note")));
-    rows.push(heading(&t("azworkspace-pages-detail-mode")));
-    let chips: Vec<Dom> = PageMode::ALL
+    let chips: Vec<Dom> = PageMode::OFFERED
         .iter()
         .map(|mode| {
             let slug = if *mode == PageMode::Proxy { "proxy" } else { "link" };
             chip(app, &ws_look::say(&mode.label()), &format!("workspace-page-draft-{slug}"), act(PagesAct::DraftMode(*mode)), st.mode == *mode)
         })
         .collect();
-    rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
+    // One way only is no question.
+    if chips.len() > 1 {
+        rows.push(heading(&t("azworkspace-pages-detail-mode")));
+        rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
+    }
     match st.mode {
         PageMode::Link => {
             rows.push(muted(&t("azworkspace-pages-mode-note-link")));

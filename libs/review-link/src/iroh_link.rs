@@ -34,6 +34,8 @@ pub use crate::discovery::MAX_NEWS;
 /// How an endpoint is bound.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IrohOptions {
+    /// The application protocol name: the phone companion's ([`ALPN`], the default) or a session's ([`crate::limits::SESSION_ALPN`]).
+    pub alpn: &'static str,
     /// The endpoint's identity as the last run kept it; `None` makes a new one (read it back with [`IrohLink::secret_key`]).
     pub secret_key: Option<[u8; 32]>,
     /// Traffic may go through the public relay servers when there is no direct path. Off: the local network only.
@@ -51,7 +53,7 @@ pub struct IrohOptions {
 
 impl Default for IrohOptions {
     fn default() -> Self {
-        IrohOptions { secret_key: None, relay: false, advertised: None, local_discovery: true, dial_only: false }
+        IrohOptions { alpn: ALPN, secret_key: None, relay: false, advertised: None, local_discovery: true, dial_only: false }
     }
 }
 
@@ -67,7 +69,7 @@ impl IrohLink {
     /// [`IrohLink::bind`] binds. An app that wants more of the engine (a port) adds it to this and calls [`IrohLink::bind_config`].
     #[must_use]
     pub fn config(options: &IrohOptions) -> IrohConfig {
-        let mut config = IrohConfig::create(ALPN)
+        let mut config = IrohConfig::create(options.alpn)
             .with_relay_mode(relay_mode(options.relay))
             .with_max_frame_bytes(u32::try_from(MAX_FRAME_BYTES).unwrap_or(u32::MAX))
             .with_local_discovery(options.local_discovery);

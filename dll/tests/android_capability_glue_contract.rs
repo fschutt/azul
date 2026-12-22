@@ -55,7 +55,7 @@ fn body<'a>(src: &'a str, signature: &str) -> &'a str {
 /// `PlatformCapability::{sensors, gamepad, geolocation}` report supported on Android matching the
 /// shipped Java helpers (`AzulSensors`, `AzulGamepad`, `AzulGeolocation`; AN-2).
 ///
-/// Mutation: Android arm of `sensors()` returning `cap(false, ..)`.
+/// Mutation: Android arm of `sensors()` or of `gamepad_of(os)` returning `cap(false, ..)`.
 #[test]
 fn the_capability_probes_do_not_deny_the_helpers_that_ship() {
     for helper in ["AzulSensors", "AzulGamepad", "AzulGeolocation"] {
@@ -65,7 +65,6 @@ fn the_capability_probes_do_not_deny_the_helpers_that_ship() {
     let rust = rust_code("dll/src/desktop/extra/capability.rs");
     for (function, backend) in [
         ("pubfnsensors()->PlatformCapability{", "\"SensorManager(JNI)\""),
-        ("pubfngamepad()->PlatformCapability{", "\"InputDevice(JNI)\""),
         ("pubfngeolocation()->PlatformCapability{", "\"LocationManager(JNI)\""),
     ] {
         let probe = body(&rust, function);
@@ -76,6 +75,10 @@ fn the_capability_probes_do_not_deny_the_helpers_that_ship() {
         assert!(android < at);
         assert!(!probe[android..at].contains("cap(false"), "no refusal between the Android test and its answer");
     }
+    // this one is asked by the name of the system
+    assert!(body(&rust, "pubfngamepad()->PlatformCapability{").contains("gamepad_of(std::env::consts::OS)"));
+    let pads = body(&rust, "fngamepad_of(os:&str)->PlatformCapability{");
+    assert!(pads.contains("\"android\"=>cap(true,\"InputDevice(JNI)\""), "the Android arm answers available with InputDevice (JNI)");
 }
 
 /// `AzulMediaSession.start` passes `Handler(Looper.getMainLooper())` to `setCallback` (since
@@ -145,7 +148,7 @@ fn a_haptic_primitive_the_hardware_cannot_play_falls_back() {
 }
 
 /// On `InitWindow`, CPU windows immediately present the retained frame (when `retained_frame_fits` matches
-/// the new surface size) before requesting layout, preventing ~130 ms black frames on task resume.
+/// the new surface size, and the app has not asked for another page meanwhile) before requesting layout, preventing ~130 ms black frames on task resume.
 ///
 /// Mutation: removing the early `render_frame` call in `InitWindow`.
 #[test]
@@ -155,7 +158,7 @@ fn the_retained_frame_goes_on_a_new_surface_before_the_layout() {
     let init = body(&shell[arm..], "=>");
     let gpu = init.find("window.gpu_surface_created();").expect("the GPU path takes the surface first");
     let gate = init
-        .find("window.draws_on_cpu()&&crate::desktop::shell2::android_core::present::retained_frame_fits(retained,surface_px)")
+        .find("window.draws_on_cpu()&&!window.common.regeneration_pending()&&crate::desktop::shell2::android_core::present::retained_frame_fits(retained,surface_px)")
         .expect("the retained frame is posted only to a CPU window and only at the surface's size");
     let post = init[gate..].find("render_frame(window)").expect("it is posted") + gate;
     let layout = init.find("window.common.request_regeneration(reason)").expect("the layout is requested");

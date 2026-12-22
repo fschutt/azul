@@ -54,7 +54,8 @@ fn every_command_has_an_icon_a_title_and_one_action() {
     let mut seen: Vec<usize> = Vec::new();
     for command in &COMMANDS {
         assert!(!command.icon.is_empty(), "{} has no icon", command.name);
-        assert!(command.title.starts_with("aznotes-"), "{} has no title key", command.name);
+        let of_the_kit = Quick::of_command(command.action).is_some_and(|tool| tool.key() == command.title);
+        assert!(command.title.starts_with("aznotes-") || of_the_kit, "{} has no title key", command.name);
         assert!(!seen.contains(&command.action), "{} repeats an action", command.name);
         seen.push(command.action);
     }
@@ -96,7 +97,7 @@ fn a_section_is_all_pinned_trash_a_tag_or_a_notebook() {
 }
 
 #[test]
-fn the_words_after_a_name_say_which_notebook_page_section_or_level() {
+fn the_words_after_a_name_say_which_notebook_page_or_section() {
     let lib = library();
     let shown = Scope::All;
     assert_eq!(action_of(id::MOVE, "archive", &lib, &shown), Ok(Action::MoveTo("Archive".to_string())));
@@ -105,9 +106,7 @@ fn the_words_after_a_name_say_which_notebook_page_section_or_level() {
     assert_eq!(action_of(id::OPEN, "zzz", &lib, &shown), Err("aznotes-cmd-no-page"));
     assert_eq!(action_of(id::SHOW, "pinned", &lib, &shown), Ok(Action::ShowScope(Scope::Pinned)));
     assert_eq!(action_of(id::SHOW, "zzz", &lib, &shown), Err("aznotes-cmd-no-section"));
-    assert_eq!(action_of(id::HEADING, "2", &lib, &shown), Ok(actions::heading(2)));
-    assert_eq!(action_of(id::HEADING, "", &lib, &shown), Ok(actions::heading(1)));
-    assert_eq!(action_of(id::HEADING, "9", &lib, &shown), Err("aznotes-cmd-heading-level"));
+    assert_eq!(action_of(Quick::Heading2.command().action, "", &lib, &shown), Ok(Action::Tool(Quick::Heading2)));
     assert_eq!(action_of(id::SORT, "title", &lib, &shown), Ok(Action::Sort(SortKey::Title)));
     assert_eq!(action_of(id::SORT, "size", &lib, &shown), Err("aznotes-cmd-sort-key"));
     assert_eq!(action_of(id::THEME, "flat", &lib, &shown), Ok(Action::SetTheme("flat")));
@@ -128,7 +127,7 @@ fn renaming_and_trashing_a_notebook_act_on_the_notebook_that_is_shown() {
 
 #[test]
 fn the_commands_that_need_a_page_or_a_page_in_the_trash_are_named() {
-    for name in ["pin", "history", "trash", "export pdf", "bold", "heading", "undo", "link"] {
+    for name in ["pin", "history", "trash", "export pdf", "bold", "heading 1", "undo", "link"] {
         let command = COMMANDS.iter().find(|c| c.name == name).expect("a command");
         assert!(needs_page(command.action), "{name}");
     }

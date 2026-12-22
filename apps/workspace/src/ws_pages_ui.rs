@@ -156,12 +156,16 @@ pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, files: &crate::ws_
     rows.extend(crate::ws_openfile_ui::part(files, model, f, app, page));
     // how it is served
     rows.push(heading(&t("azworkspace-pages-detail-mode")));
-    let chips: Vec<Dom> = PageMode::ALL
+    let chips: Vec<Dom> = page
+        .mode
+        .choices()
         .iter()
         .map(|mode| {
             let press = act(PagesAct::Mode { page: id.to_string(), mode: *mode });
-            // the other way clears what this one has: the address, the servers and the versions there, or the share link
-            let loses = page.mode != *mode && (!page.address.is_empty() || !page.vms.is_empty() || !page.networks.is_empty() || page.link.is_some());
+            // the other way clears what this one has: the address, the servers and the versions there, or the share link;
+            // and there is no way back to one that is not offered
+            let one_way = !PageMode::OFFERED.contains(&page.mode);
+            let loses = page.mode != *mode && (one_way || !page.address.is_empty() || !page.vms.is_empty() || !page.networks.is_empty() || page.link.is_some());
             let press = if loses { Act::Ask(Box::new(press)) } else { press };
             let text = ws_look::say(&mode.label());
             let on = page.mode == *mode;
@@ -169,7 +173,9 @@ pub(crate) fn page_card(model: &Workspace, deploy: &DeployUi, files: &crate::ws_
             if may { chip(app, &text, &id, press, on) } else { button_text(app, &text, &id, press) }
         })
         .collect();
-    rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
+    if chips.len() > 1 {
+        rows.push(pieces::flex_row("gap: 8px; flex-wrap: wrap;", chips));
+    }
     rows.push(muted(&t(if page.mode == PageMode::Proxy { "azworkspace-pages-mode-note-proxy" } else { "azworkspace-pages-mode-note-link" })));
     match page.mode {
         PageMode::Proxy => {

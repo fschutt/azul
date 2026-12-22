@@ -16,6 +16,7 @@ use azul::{
 };
 use azul_appkit::{
     docs_ui::{self, DocEvent},
+    flow::{rail_with_undo, Quick as TextTool},
     l10n::{t, t_args, Arg},
     sidebar::{self as kit_sidebar, Place},
     sidebar_rules::{Plan, Row, Section, Tool, ToolPlace, ToolState},
@@ -29,8 +30,8 @@ use crate::{
     quick::{next_view, Quick, SHOW_QUICK, TOOLS},
 };
 
-/// How many buttons of the sidebar are the app's own and stay at any height of a phone's window: all six.
-const OWN_QUICK: usize = TOOLS;
+/// How many buttons of the sidebar stay at any height of a phone's window: the app's own six, Undo and Redo.
+const OWN_QUICK: usize = TOOLS + 2;
 
 /// The icon of an open deck's row: with `azul-appkit/haiku-icons`, flora draws a picture frame for it.
 const DECK_ICON: &str = "slideshow";
@@ -40,7 +41,8 @@ const DECK_ICON: &str = "slideshow";
 #[must_use]
 pub(crate) fn build(st: &AppState, app: &RefAny) -> Sidebar {
     let place = Place { state: st.sidebar, form: FormFactor::Auto, surface: SidebarSurface::Theme };
-    kit_sidebar::build(&plan(st), &place, app, on_sidebar as SidebarOnEventCallbackType)
+    let sidebar = kit_sidebar::build(&plan(st), &place, app, on_sidebar as SidebarOnEventCallbackType);
+    rail_with_undo(sidebar, st.phone, |tool| crate::ribbon::tool_state(st, tool))
 }
 
 /// What the sidebar holds: the open decks, the slides of the shown one, and the tools.
@@ -225,7 +227,10 @@ extern "C" fn on_sidebar(mut data: RefAny, mut info: CallbackInfo, event: Sideba
                 };
                 commands::run(&mut data, command, &mut info)
             }
-            None => Update::DoNothing,
+            None => match TextTool::of_tag(event.tag) {
+                Some(tool) => commands::run(&mut data, Command::Text(tool), &mut info),
+                None => Update::DoNothing,
+            },
         };
     }
     if let Some(doc_event) = docs_ui::doc_event(&event) {

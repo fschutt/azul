@@ -432,7 +432,9 @@ fn prefixed(line: &[u8], out: &mut Hits) {
                 Some(count) => body.len() == count && (!known.upper || body.iter().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())),
                 None => body.len() >= known.min,
             };
-            if fits && !placeholder_token(body) {
+            // A deploy key has the name of its site in it, which may be any word (`yourshop.example.org`): only what follows it is judged.
+            let judged = if known.kind == "azlin-deploy-key" { body.rsplit(|&byte| byte == b':').next().unwrap_or(body) } else { body };
+            if fits && !placeholder_token(judged) {
                 out.push((known.kind, known.class, Some((at, end))));
             }
         }

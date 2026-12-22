@@ -319,11 +319,11 @@ The pages that people send to the admin, on a desktop window (1280 x 800, flora)
 
 ## workspace_desktop_page_sheets
 
-What lies over the Pages section on a desktop window (1280 x 800, flora), as dialogs: one page, the form that adds a page as a Link page, the same form as a Proxy page with an address and two web servers ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, the question before a page is taken out, and the form that adds a web server.
+What lies over the Pages section on a desktop window (1280 x 800, flora), as dialogs: one page, the form that adds a page, the same form with an address and two web servers ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, the question before a page is taken out, and the form that adds a web server.
 
 1. One page in a sheet: how it is served, its address, machines and versions
-2. Add a page: the file, the name, how it is served, and the field of the share link
-3. Add a Proxy page: the address, the web servers to tick and the sentence that the proxy reads the page in clear text
+2. Add a page: the file, the name and the address
+3. Add a page, filled in: the address, the web servers to tick and the sentence that the proxy reads the page in clear text
 4. An address that names a machine was typed: it is refused, in words, and nothing is added
 5. The address of a page: one field and the note that the lines for the DNS follow
 6. A share link to paste: one field and the note that only its end is kept in sight
@@ -660,11 +660,11 @@ The pages that people send to the admin, on a phone (flora): the page before req
 
 ## workspace_phone_page_sheets
 
-What lies over the Pages section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one page, the form that adds a page as a Link page, the same form as a Proxy page with an address and two web servers ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, the question before a page is taken out, and the form that adds a web server.
+What lies over the Pages section on the phone's layout (Pixel 8, 412 x 915, flora), as bottom sheets: one page, the form that adds a page, the same form with an address and two web servers ticked, an address that was refused because it names a machine and not a name, the address of a page, the share link to paste, a share link that was refused (and the field is empty again), the versions of a page, the question before a page is taken out, and the form that adds a web server.
 
 1. One page in a sheet: how it is served, its address, machines and versions
-2. Add a page: the file, the name, how it is served, and the field of the share link
-3. Add a Proxy page: the address, the web servers to tick and the sentence that the proxy reads the page in clear text
+2. Add a page: the file, the name and the address
+3. Add a page, filled in: the address, the web servers to tick and the sentence that the proxy reads the page in clear text
 4. An address that names a machine was typed: it is refused, in words, and nothing is added
 5. The address of a page: one field and the note that the lines for the DNS follow
 6. A share link to paste: one field and the note that only its end is kept in sight

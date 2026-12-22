@@ -290,6 +290,7 @@ pub extern "C" fn on_editor_change(
     };
     let was_dirty = doc.is_dirty();
     let before = doc.generation;
+    let update = azul_appkit::flow::after_change(&doc.editor, &state);
     doc.adopt(state);
     let changed = doc.generation != before;
     let dirty = doc.is_dirty();
@@ -305,7 +306,7 @@ pub extern "C" fn on_editor_change(
     if dirty != was_dirty {
         Update::RefreshDom
     } else {
-        Update::DoNothing
+        update
     }
 }
 

@@ -3649,7 +3649,7 @@ pub fn start() {
     let kit_ref = kit::create_kit(
         args::SPEC,
         args::ABOUT,
-        &args::SHORTCUTS,
+        &azul_appkit::shortcuts::with_text(&args::SHORTCUTS),
         &args::APP_CATEGORIES,
         args.kit.clone(),
     );
