@@ -147,3 +147,46 @@ fn a_page_whose_version_was_not_written_is_written_all_the_same() {
     let next = run_job(&drive, save("one", "two"));
     assert!(matches!(next, Outcome::Saved { result: Ok(()), other_kept: false, .. }), "{next:?}");
 }
+
+/// Another device writes a page while its notebook moves: what it wrote is at the new place.
+#[test]
+fn a_page_written_while_its_notebook_moves_is_copied_again() {
+    let temp = Temp::new("moving");
+    let drive = LocalDrive::new(&temp.0);
+    drive.put(KEY, b"one").expect("the page");
+    let tag = copy_there(&drive, KEY, "notes/Job/a.md").expect("the copy");
+    drive.put(KEY, b"written on the phone").expect("another device's edit");
+    delete_copied(&drive, KEY, "notes/Job/a.md", tag).expect("the move");
+    assert_eq!(drive.get("notes/Job/a.md").expect("the page"), b"written on the phone");
+    assert!(drive.get(KEY).is_err());
+}
+
+/// A page moved on one device and edited on another has two files: the newer one is the page.
+#[test]
+fn of_two_files_of_a_page_the_newer_one_is_shown_and_the_other_is_a_version() {
+    let file = |key: &str, text: &str, modified| FileText { key: key.into(), text: text.into(), modified };
+    let (pages, others) = one_file_per_page(vec![
+        file("notes/Home/a.md", "moved", 5),
+        file("notes/Work/a.md", "edited", 9),
+        file("notes/Work/b.md", "alone", 1),
+    ]);
+    assert_eq!(pages.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), ["edited", "alone"]);
+    assert_eq!(others.iter().map(|f| f.text.as_str()).collect::<Vec<_>>(), ["moved"]);
+    let temp = Temp::new("two-files");
+    let drive = LocalDrive::new(&temp.0);
+    for _ in 0..2 {
+        let kept = run_job(&drive, Job::KeepVersion { id: "a".into(), time: 5, text: "moved".into() });
+        assert!(matches!(kept, Outcome::Done { result: Ok(()), .. }), "{kept:?}");
+    }
+    assert_eq!(versions(&drive).len(), 1);
+}
+
+/// The disk is away: the folder is empty for a moment, and no page is gone.
+#[test]
+fn an_empty_folder_takes_no_page_out_of_the_window() {
+    let temp = Temp::new("away");
+    let drive = LocalDrive::new(&temp.0);
+    let known = vec![(KEY.to_string(), 1_u64)].into_iter().collect();
+    let seen = run_job(&drive, Job::Rescan { known });
+    assert!(matches!(&seen, Outcome::Rescanned { removed, .. } if removed.is_empty()), "{seen:?}");
+}

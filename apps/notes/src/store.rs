@@ -74,6 +74,8 @@ pub enum Job {
         keys: Vec<String>,
         prefixes: Vec<String>,
     },
+    /// Puts `text` into the history of the page `id`, as its version of `time`.
+    KeepVersion { id: String, time: u64, text: String },
     /// Writes one small text object (a notebook marker, the settings).
     PutText { key: String, text: String },
     /// Moves every object under each `(from prefix, to prefix)` to the same place under the other
@@ -219,7 +221,7 @@ pub fn trash_moves(path: &str) -> Vec<(String, String)> {
 /// Returns how many objects moved.
 fn move_trees(drive: &dyn Drive, moves: &[(String, String)]) -> Result<usize, String> {
     let mut made: Vec<String> = Vec::new();
-    let mut originals: Vec<String> = Vec::new();
+    let mut originals: Vec<(String, String, Option<String>)> = Vec::new();
     for (from, to) in moves {
         let objects = list_all(drive, from).map_err(|e| e.to_string())?;
         for info in objects {
@@ -228,32 +230,72 @@ fn move_trees(drive: &dyn Drive, moves: &[(String, String)]) -> Result<usize, St
                 continue;
             };
             let key = format!("{to}{rest}");
-            // Another device has a page there already (it moved the notebook too): its text is a version.
-            if let (Some((_, id)), Ok(there)) = (model::parse_note_key(&key), drive.get(&key)) {
-                if drive.get(&info.key).is_ok_and(|mine| mine != there) {
-                    put_version(drive, &id, azul_storage::time::now_unix(), &there)?;
+            match copy_there(drive, &info.key, &key) {
+                Ok(tag) => originals.push((info.key, key.clone(), tag)),
+                Err(e) => {
+                    for done in &made {
+                        let _ = drive.delete(done);
+                    }
+                    return Err(format!("{}: {e}", info.name()));
                 }
-            }
-            if let Err(e) = drive.copy(&info.key, &key) {
-                for done in &made {
-                    let _ = drive.delete(done);
-                }
-                return Err(format!("{}: {e}", info.name()));
             }
             made.push(key);
-            originals.push(info.key);
         }
     }
     let mut first_error = None;
-    for key in &originals {
-        if let Err(e) = drive.delete(key) {
-            first_error.get_or_insert_with(|| format!("{key}: {e}"));
+    for (from, to, tag) in originals {
+        if let Err(e) = delete_copied(drive, &from, &to, tag) {
+            first_error.get_or_insert_with(|| format!("{from}: {e}"));
         }
     }
     match first_error {
         Some(e) => Err(e),
         None => Ok(made.len()),
     }
+}
+
+/// Copies the object `from` to `to`, and says which version of it (its tag) was there before. A page that is
+/// at `to` already with another text (another device moved the notebook too) becomes a version of it.
+fn copy_there(drive: &dyn Drive, from: &str, to: &str) -> Result<Option<String>, String> {
+    let tag = drive.head(from).map_err(|e| e.to_string())?.etag;
+    if let (Some((_, id)), Ok(there)) = (model::parse_note_key(to), drive.get(to)) {
+        if drive.get(from).is_ok_and(|mine| mine != there) {
+            put_version(drive, &id, azul_storage::time::now_unix(), &there)?;
+        }
+    }
+    drive.copy(from, to).map_err(|e| e.to_string())?;
+    Ok(tag)
+}
+
+/// Deletes the object `from` that was copied to `to` in the version `tag`. When another device wrote it
+/// since, what it wrote is copied first.
+fn delete_copied(drive: &dyn Drive, from: &str, to: &str, mut tag: Option<String>) -> Result<(), String> {
+    for _ in 0..ROUNDS {
+        let done = match &tag {
+            Some(tag) => drive.delete_many(&[BatchDelete::new(from).of_version(tag)]).pop().unwrap_or(Ok(())),
+            None => drive.delete(from),
+        };
+        match done {
+            Ok(()) | Err(DriveError::NotFound { .. }) => return Ok(()),
+            Err(DriveError::Conflict { .. }) => tag = copy_there(drive, from, to)?,
+            Err(DriveError::Unsupported(_)) => tag = None,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err(format!("{from} keeps changing"))
+}
+
+/// One file for each page: of two (a page moved here and edited there) the newer one is the page, and the
+/// texts of the others are returned, to be versions of it.
+#[must_use]
+pub fn one_file_per_page(mut files: Vec<FileText>) -> (Vec<FileText>, Vec<FileText>) {
+    files.sort_by(|a, b| (b.modified, &b.key).cmp(&(a.modified, &a.key)));
+    let mut seen = HashSet::new();
+    let (mut pages, others): (Vec<FileText>, Vec<FileText>) = files
+        .into_iter()
+        .partition(|f| model::parse_note_key(&f.key).is_none_or(|(_, id)| seen.insert(id)));
+    pages.sort_by(|a, b| a.key.cmp(&b.key));
+    (pages, others)
 }
 
 fn read_text(drive: &dyn Drive, info: &ObjectInfo) -> Result<FileText, String> {
@@ -337,6 +379,14 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
             },
         },
         Job::Rescan { known } => match list_all(drive, model::NOTES_ROOT) {
+            // Not one file where there were pages: the folder is away (a disk, a share). The window keeps
+            // what it has.
+            Ok(objects) if objects.is_empty() && !known.is_empty() => Outcome::Rescanned {
+                changed: Vec::new(),
+                removed: Vec::new(),
+                markers: Vec::new(),
+                errors: Vec::new(),
+            },
             Ok(objects) => {
                 let (notes, markers) = classify(&objects);
                 let (notes, left_out) = capped(notes);
@@ -414,6 +464,10 @@ pub fn run_job(drive: &dyn Drive, job: Job) -> Outcome {
         }
         Job::MoveTrees { moves } => Outcome::Moved {
             result: move_trees(drive, &moves),
+        },
+        Job::KeepVersion { id, time, text } => Outcome::Done {
+            result: put_version(drive, &id, time, text.as_bytes()),
+            what: id,
         },
         Job::PutText { key, text } => Outcome::Done {
             result: drive.put(&key, text.as_bytes()).map_err(err),
