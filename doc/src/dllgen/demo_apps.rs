@@ -238,6 +238,10 @@ pub struct App {
     /// release asset and no count, so `Manifest` never holds it (`apps_of_the_release`).
     #[serde(default)]
     pub qa_only: bool,
+    /// The app was taken out of the release: no run builds it, so it has no file and no page links one. The site still
+    /// writes its pages, with `noindex`, as those of a hidden demo.
+    #[serde(default)]
+    pub cut: bool,
     /// `demo` until the app ships. The apps page shows no label for it any more; the field stays
     /// because the manifest lists it.
     #[serde(default)]
@@ -356,12 +360,13 @@ pub fn is_az_name(name: &str) -> bool {
 // The names of the built files (the same functions as scripts/demo_apps.py's)
 // ---------------------------------------------------------------------------------------------
 
-/// The built files of an app, in column order: `columns_of` of `scripts/demo_apps.py`.
+/// The built files of an app, in column order: `columns_of` of `scripts/demo_apps.py`. An app that is cut from the
+/// release has none.
 pub fn columns_of(app: &App) -> Vec<Column> {
     COLUMNS
         .iter()
         .copied()
-        .filter(|c| app.platforms.contains(&c.platform()))
+        .filter(|c| !app.cut && app.platforms.contains(&c.platform()))
         .collect()
 }
 

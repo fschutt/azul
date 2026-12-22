@@ -48,6 +48,11 @@ fn button(label: &str, id: &str, data: RefAny, cb: ButtonOnClickCallbackType, ki
     b.dom().with_id(s(id))
 }
 
+/// Whether Install apps waits for other work. An install that is on its way holds nothing: the same button shows it again.
+pub(crate) fn install_waits(m: &Manager) -> bool {
+    m.busy && !crate::wizard::installs(&m.wizard)
+}
+
 /// The Apps view: the buttons for every app, then a card per installed app.
 pub(crate) fn apps_page(m: &Manager, app: &RefAny) -> Dom {
     let pending = apps::updatable_count(m);
@@ -59,7 +64,7 @@ pub(crate) fn apps_page(m: &Manager, app: &RefAny) -> Dom {
         String::new()
     };
     let all_held = if m.busy || pending == 0 { t("azworkspace-nothing-to-update") } else { String::new() };
-    let mut children = vec![controls(vec![
+    let mut buttons = vec![
         button(&t("azworkspace-check"), "workspace-check", app.clone(), apps::on_check, ButtonType::Default, &check_held),
         button(
             &t_args("azworkspace-update-all", &[("count", Arg::from(pending))]),
@@ -69,7 +74,13 @@ pub(crate) fn apps_page(m: &Manager, app: &RefAny) -> Dom {
             ButtonType::Primary,
             &all_held,
         ),
-    ])];
+    ];
+    // more apps can be installed at any time; an empty list has the button in its card
+    if crate::can_install(m) && !m.apps.is_empty() {
+        let held = if install_waits(m) { t("azworkspace-busy") } else { String::new() };
+        buttons.push(button(&t("azworkspace-install-start"), "workspace-install-start", app.clone(), crate::ws_overview::on_install, ButtonType::Default, &held));
+    }
+    let mut children = vec![controls(buttons)];
     if !model::has_source(&m.updates) && !m.sample_apps {
         children.push(muted(&t("azworkspace-source-none")).with_id(s("workspace-no-source")));
     }
@@ -91,6 +102,9 @@ pub(crate) fn apps_page(m: &Manager, app: &RefAny) -> Dom {
 fn versions(a: &Installed) -> String {
     let installed = a.registration.version.as_str();
     let arg = |key: &str, other: &str| t_args(key, &[("installed", Arg::from(installed)), ("available", Arg::from(other))]);
+    if a.entry.is_retired() && !matches!(a.status, Status::Working | Status::Failed(_)) {
+        return arg("azworkspace-app-retired", "");
+    }
     match &a.status {
         Status::Unchecked => installed.to_string(),
         Status::Checking => arg("azworkspace-app-checking", ""),
@@ -133,7 +147,7 @@ fn app_card(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
             if matches!(a.status, Status::Available(_) | Status::Staged(_) | Status::Skipped(_)) {
                 buttons.push(button(&t("azworkspace-update"), &format!("workspace-update-{key}"), apps::row_ref(app, key), apps::on_update, ButtonType::Primary, &held));
             }
-            if let Some(previous) = &a.previous {
+            if let Some(previous) = a.previous.as_ref().filter(|_| !a.entry.is_retired()) {
                 let label = t_args("azworkspace-revert-to", &[("version", Arg::from(previous.as_str()))]);
                 buttons.push(button(&label, &format!("workspace-revert-{key}"), apps::row_ref(app, key), apps::on_revert, ButtonType::Default, &held));
             }
@@ -141,6 +155,12 @@ fn app_card(m: &Manager, a: &Installed, app: &RefAny) -> Dom {
                 buttons.push(button(&t("azworkspace-uninstall"), &format!("workspace-uninstall-{key}"), apps::row_ref(app, key), apps::on_ask_uninstall, ButtonType::Default, &held));
             }
         }
+        // nobody updates it any more, so there is no command to copy: it is removed where it came from
+        owner if a.entry.is_retired() => lines.push(muted(&match owner {
+            Owner::Elsewhere => t("azworkspace-owner-elsewhere"),
+            Owner::ReadOnly => t("azworkspace-owner-readonly"),
+            other => t_args("azworkspace-uninstall-through", &[("manager", Arg::from(other.name()))]),
+        })),
         owner => {
             lines.push(muted(&match owner {
                 Owner::Elsewhere => t("azworkspace-owner-elsewhere"),
@@ -194,7 +214,7 @@ pub(crate) fn settings_page(m: &Manager, app: &RefAny) -> Dom {
     let each: Vec<Dom> = m
         .apps
         .iter()
-        .filter(|a| !a.entry.is_runtime())
+        .filter(|a| !a.entry.is_runtime() && !a.entry.is_retired())
         .map(|a| {
             let key = a.entry.key;
             setting(

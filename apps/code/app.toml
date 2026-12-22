@@ -8,7 +8,7 @@ schema = 1
 slug = "code"   # from code: scripts/site_screens.toml, doc/site_map.toml
 package = "AzCode"   # from code: scripts/demo_apps.toml
 dir = "apps/code"   # from code: scripts/demo_apps.toml
-ships = true
+ships = false   # cut from the release (owner 2026-12-21): scripts/demo_apps.toml has `cut = true`
 platforms = ["linux", "macos", "windows", "android", "ios"]   # from code: scripts/demo_apps.toml (macos = arm64 and intel)
 bundle_id = "io.azlin.code"   # new: one scheme io.azlin.<slug> for Apple, Android, Windows and Linux
 homepage = "https://code.azlin.io"   # from code: api.json apps.AzCode.web

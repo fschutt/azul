@@ -7111,7 +7111,7 @@
                     {
                         "title": "A4 pages when you need them",
                         "text": [
-                            "Switch to Page layout in the View tab for A4 sheets, page breaks, and page counts.",
+                            "Switch to Page layout in the sidebar for A4 sheets, page breaks, and page counts.",
                             "On a phone, pages scale automatically to fit the screen width."
                         ],
                         "shots": [
@@ -7162,7 +7162,7 @@
                 "docs": [
                     "## Writing in Flow view",
                     "",
-                    "By default, AzWriter opens new documents in Flow view, where text wraps to your window width without page margins so you can focus on writing. Start a blank document with Ctrl+N (Cmd+N on macOS). The status bar shows your live word and page count, and AzWriter saves automatically when you switch away and asks before closing unsaved work.",
+                    "By default, AzWriter opens new documents in Flow view, where text wraps to your window width without page margins so you can focus on writing. Start a blank document with Ctrl+N (Cmd+N on macOS). The line over the title shows your live word and page count, and AzWriter saves automatically when you switch away and asks before closing unsaved work.",
                     "",
                     "<!-- shot:desktop:document -->",
                     "",
@@ -7180,7 +7180,7 @@
                     "",
                     "## Switching to A4 page layout",
                     "",
-                    "When preparing a document to print or share as a PDF, open the View tab and switch to Page layout. Text flows across A4 sheets with page breaks and a page list in the sidebar. View preferences are saved separately per device, so you can draft in Flow view on a phone and review pages on desktop.",
+                    "When preparing a document to print or share as a PDF, press Page layout in the sidebar. Text flows across A4 sheets with page breaks and a page list in the sidebar. View preferences are saved separately per device, so you can draft in Flow view on a phone and review pages on desktop.",
                     "",
                     "<!-- shot:desktop:pages -->",
                     "",
@@ -7269,7 +7269,7 @@
                     {
                         "title": "Formulas and live grid",
                         "text": [
-                            "Enter formulas with function autocomplete and see results immediately alongside selection totals in the status bar."
+                            "Enter formulas with function autocomplete and see results immediately, with the totals of the selection in the sidebar."
                         ],
                         "shots": [
                             {
@@ -7316,9 +7316,9 @@
                         ]
                     },
                     {
-                        "title": "Workbooks and sheet tabs",
+                        "title": "Workbooks and sheets",
                         "text": [
-                            "Switch between open workbooks, sheets, and named ranges from the sidebar, or use the sheet tabs below the grid."
+                            "Switch between open workbooks, sheets, and named ranges from the sidebar."
                         ],
                         "shots": [
                             {
@@ -7329,7 +7329,7 @@
                             {
                                 "scene": "sidebar",
                                 "device": "desktop",
-                                "alt": "Sidebar showing two open workbooks alongside sheet tabs along the bottom."
+                                "alt": "Sidebar showing two open workbooks, the sheets and the names."
                             }
                         ]
                     },
@@ -7354,7 +7354,7 @@
                     "",
                     "<!-- shot:desktop:workbook -->",
                     "",
-                    "Start a formula with = to see matching function suggestions and open the Insert Function list. Selecting any group of cells shows its sum, average, and count in the status bar.",
+                    "Start a formula with = to see matching function suggestions and open the Insert Function list. Selecting any group of cells shows its sum, average, and count in the sidebar.",
                     "",
                     "## Formatting numbers and styles",
                     "",
@@ -7370,7 +7370,7 @@
                     "",
                     "## Sorting, filtering, and sheets",
                     "",
-                    "Sort rows, filter tables, remove duplicates, freeze header rows or columns, and find and replace values from the Data and View tabs. Keep up to eight workbooks open in the sidebar and switch sheets with the bottom tabs.",
+                    "Sort rows, filter tables, remove duplicates, freeze header rows or columns, and find and replace values from the Data and View tabs. Keep up to eight workbooks open in the sidebar and switch sheets there too.",
                     "",
                     "## Charts and PDF export",
                     "",
@@ -7463,7 +7463,7 @@
                     {
                         "title": "Speaker notes and presenter view",
                         "text": [
-                            "Write talking points under each slide and view them alongside the next slide preview and timer while presenting."
+                            "Write talking points beside each slide and view them alongside the next slide preview and timer while presenting."
                         ],
                         "shots": [
                             {
@@ -7474,7 +7474,7 @@
                             {
                                 "scene": "notes",
                                 "device": "desktop",
-                                "alt": "Speaker notes pane below the active slide with thumbnails on the left."
+                                "alt": "Speaker notes pane at the right of the active slide with thumbnails on the left."
                             }
                         ]
                     },
@@ -7638,7 +7638,7 @@
                             {
                                 "scene": "html-mail",
                                 "device": "desktop",
-                                "alt": "HTML message showing the Download pictures bar before remote images load."
+                                "alt": "HTML message with the bar that says how many pictures are held back."
                             }
                         ]
                     },
@@ -7719,7 +7719,7 @@
                     "",
                     "## Composing, replying, and threads",
                     "",
-                    "Click New Message (Ctrl+N) to compose with rich text formatting, attachments, signatures, and server-synced drafts, or draft offline in Local Folders. Replies group into conversations with message counts, and quoted lines are marked with margin bars in both light and dark modes.",
+                    "Click New Email (Ctrl+N) to compose with rich text formatting, attachments, signatures, and server-synced drafts, or draft offline in Local Folders. Replies group into conversations with message counts, and quoted lines are marked with margin bars in both light and dark modes.",
                     "",
                     "## Sending reliably with the Outbox",
                     "",
@@ -8594,11 +8594,11 @@
                     "Large directories open immediately without waiting for background indexing.",
                     "",
                     "- Eight folder layouts from extra-large thumbnails to details, with sorting and grouping.",
-                    "- Browser-style location tabs and a bottom quick-filter and command bar.",
+                    "- Location tabs in one list, and a search and command bar at the top.",
                     "- Ranked search across filenames and document text, grouped by folder.",
                     "- Preview pane and Space Quick Look for images, text, PDFs, audio, and video.",
                     "- Unified transfer queue for copy, move, and delete with conflict prompts.",
-                    "- Run commands directly from the bottom bar, including /sh inside the open folder.",
+                    "- Run commands directly from the search bar, including /sh inside the open folder.",
                     "- Displays the active git branch chip inside repositories.",
                     "- Connect S3 storage, cloud/network drives, and databases browsable as tables.",
                     "- Pair any S3 or Azlin drive with a local folder for automatic sync.",
@@ -8621,26 +8621,26 @@
                     {
                         "title": "Search filenames and contents",
                         "text": [
-                            "Type in the bottom bar for instant matches, then expand full search ranked by filename and matching file text."
+                            "Type in the search bar for instant matches, then expand full search ranked by filename and matching file text."
                         ],
                         "shots": [
                             {
                                 "scene": "search",
                                 "device": "desktop",
-                                "alt": "Quick results panel above the search bar showing filename and content hits."
+                                "alt": "Quick results panel under the search bar showing filename and content hits."
                             }
                         ]
                     },
                     {
                         "title": "Tabs and quick commands",
                         "text": [
-                            "Keep multiple folders open in tabs and start a line with / in the footer bar to jump folders or run shell commands."
+                            "Keep multiple folders open in tabs and start a line with / in the search bar to jump folders or run shell commands."
                         ],
                         "shots": [
                             {
                                 "scene": "tabs",
                                 "device": "desktop",
-                                "alt": "Two open folder tabs with command output shown in the bottom bar."
+                                "alt": "A folder with two tabs open and the output of a command at the foot of the window."
                             }
                         ]
                     },
@@ -8667,9 +8667,9 @@
                     "",
                     "<!-- shot:desktop:layouts -->",
                     "",
-                    "## Tabs and the quick bar",
+                    "## Tabs and the search bar",
                     "",
-                    "Open folders in browser-style tabs, click breadcrumbs in the path bar (or click edit to type a path), and see the current git branch when browsing a repository. Type in the bottom bar to filter files, or start with / for commands such as /go or /sh.",
+                    "Open folders in tabs and switch between them in the list of tabs, click breadcrumbs in the path bar (or click edit to type a path), and see the current git branch when browsing a repository. Type in the search bar to filter files, or start with / for commands such as /go or /sh.",
                     "",
                     "<!-- shot:desktop:tabs -->",
                     "",
@@ -10538,7 +10538,7 @@
                 "web": "https://workspace.azlin.io",
                 "description": [
                     "Azlin Workspace is your control center for managing domains, mail servers, team permissions, CI runners, and Azlin desktop apps.",
-                    "A setup wizard installs selected apps locally without administrator rights, while later launches open the Overview dashboard.",
+                    "Every start opens the Overview dashboard, and Install apps puts the apps you pick into your own folder without administrator rights.",
                     "- Overview shows cluster status tiles for Servers, Domains, Mail, and Updates plus an action checklist.",
                     "- Register servers using public keys; private keys are never displayed.",
                     "- Domains show DNS setup status via checklists, copyable records, or supported provider tokens.",
@@ -10620,7 +10620,7 @@
                     {
                         "title": "Install and update Azlin apps",
                         "text": [
-                            "Pick apps in the setup wizard to install into your own user directory with no admin prompts.",
+                            "Press Install apps in Updates and pick the apps to install into your own user directory with no admin prompts.",
                             "Switch Stable or Beta channels and use Update, Revert, or Uninstall anytime."
                         ],
                         "shots": [
@@ -10647,9 +10647,9 @@
                     "- [Publish a page](/apps/workspace/docs/publish-a-page): Serve a page from your own Pages VMs or a share link, with versions and rollback.",
                     "- [Mail to your storage](/apps/workspace/docs/mail-to-storage): Copy mail to your team drive and choose what happens to the server copy.",
                     "",
-                    "## Initial setup wizard",
+                    "## Installing the apps",
                     "",
-                    "On first launch, a guided wizard installs selected Azlin apps into a user-owned folder without requiring administrator rights. On the Welcome page, you can optionally provide a custom storage server address and team drive ID, or skip both for standard setup.",
+                    "Press Install apps in Updates. A guided wizard installs the Azlin apps you pick into a folder of your own without administrator rights. On the Welcome page, you can optionally provide a custom storage server address and team drive ID, or skip both for standard setup.",
                     "",
                     "<!-- shot:desktop:welcome -->",
                     "",
@@ -305011,7 +305011,7 @@
                                 },
                                 "KeepBoth": {
                                     "doc": [
-                                        "Keep both: the other side's file gets a conflict name."
+                                        "Keep both: this device's file gets a conflict name."
                                     ]
                                 }
                             }

@@ -120,8 +120,6 @@ mod offload;
 mod pack;
 mod landlock;
 pub mod private;
-#[cfg(feature = "gui")]
-mod password_vault;
 mod profile;
 mod python_reads;
 mod ready;

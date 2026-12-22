@@ -144,7 +144,7 @@ pub enum SyncResolution {
     KeepMine,
     /// Take the other side's file.
     TakeTheirs,
-    /// Keep both: the other side's file gets a conflict name.
+    /// Keep both: this device's file gets a conflict name.
     KeepBoth,
 }
 

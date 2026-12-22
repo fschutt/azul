@@ -8,7 +8,7 @@ Mail stays on your server. When storage is linked, the copy program on the serve
 
 ## Set up
 1. Open Settings, sub-page Storage. "Where is your storage?" asks for the Storage server, with `storage.azlin.io` as the default, and an optional Team drive ID. The answer is saved on this computer only.
-2. Open Mail, sub-page Sync. With no storage the page says "Your mail stays on your server only. If the server is lost, the mail is lost." Press "Add storage".
+2. Open Mail, sub-page Sync. With no storage the page says "Mail is on the server only. Add storage to keep a copy." Press "Add storage".
 3. The page "Copy to your drive" asks for three things: Bucket, for example `mail-drops`, Region, `auto` by default, and the public key of the drive. You can paste the text of `drop.json` in the key field. Optionally add the Folder of the drive on this computer. Press Save.
 4. Press "Set up the copy". The steps install the programs that move your mail, write the names of your domain, link the server to your drive and start the two services, then write the rules for the sync. Each step says how it is undone.
 5. The page shows when the copy runs: per mailbox the counts of copied, checked, deleted and kept messages and the last lines of the log. "Copy the log" puts it on the clipboard.
@@ -16,9 +16,9 @@ Mail stays on your server. When storage is linked, the copy program on the serve
 <!-- scene: mail-to-storage-sync -->
 
 ## Use it
-Per mailbox, set "Delete the copy on the server after it is safe in your storage" On or Off. Choose "Wait before deleting": No wait, 1 hour, 24 hours, 7 days or 30 days. Press "Stop deleting" at any time; "Go on deleting" resumes.
+Per mailbox, set "Delete mail from the server once it is in storage" On or Off. Choose "Wait before deleting": No wait, 1 hour, 24 hours, 7 days or 30 days. Press "Stop deleting" at any time; "Go on deleting" resumes.
 
-The first time the copy program finds mail that was on the server before the copy began, you choose once: "Copy them and keep them on the server" or "Copy them, then delete each one from the server after it is checked". The second choice needs deleting to be on.
+The first time the copy program finds mail that was on the server before the copy began, you choose once: "Copy and keep" or "Copy, then delete". The second choice needs deleting to be on.
 
 Press "Run the steps again" to repeat the setup, Change to edit the inputs and Remove to forget them. The server keeps what it has.
 

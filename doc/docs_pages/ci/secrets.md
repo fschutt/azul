@@ -54,12 +54,6 @@ azci secret set --store libsql URL TOKEN --name team
 azci secret store use team
 ```
 
-Copy the secrets into a new AzPasswordManager vault:
-
-```bash
-azci secret to-password-manager
-```
-
 ## Reference
 
 - `azci secret set NAME [--repo R | --env E | --runner R]`: with none of them, the secret belongs to the organization.
