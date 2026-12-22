@@ -169,6 +169,10 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
             Update::RefreshDom
         }
         (VirtualKeyCode::Escape, _, _) => {
+            // the system's BACK arrives as an Escape: a step back in the app does not leave it as well
+            if info.is_system_back() && (s.about_open || s.overlay != Overlay::None || s.history.is_some()) {
+                info.prevent_default();
+            }
             if s.about_open {
                 s.about_open = false;
                 Update::RefreshDom

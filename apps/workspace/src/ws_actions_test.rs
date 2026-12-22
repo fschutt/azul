@@ -32,6 +32,23 @@ fn jobs(effects: &[Effect]) -> Vec<&'static str> {
     effects.iter().filter_map(|e| if let Effect::Job(job) = e { Some(job.name()) } else { None }).collect()
 }
 
+// ---- the phone's Back ----
+
+#[test]
+fn back_closes_the_open_server_then_shows_the_overview_then_leaves() {
+    let mut ws = finished();
+    let server = ws.workspace.servers[0].id.clone();
+    ws.open_section(Section::Servers);
+    let _ = reduce(&mut ws, Act::OpenServer(server.clone()));
+    assert!(ws.step_back());
+    assert_eq!((ws.section, ws.server_open.as_deref()), (Section::Servers, None));
+    ws.server_open = Some(server);
+    ws.open_section(Section::Mail);
+    assert!(ws.step_back(), "a server that is open on another page is none of this one's");
+    assert_eq!(ws.section, Section::Overview);
+    assert!(!ws.step_back(), "nothing to go back to: the phone leaves the app");
+}
+
 // ---- domains ----
 
 #[test]

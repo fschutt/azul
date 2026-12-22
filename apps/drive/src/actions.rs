@@ -1450,6 +1450,7 @@ pub(crate) extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -
     let s = &mut *guard;
     if s.popup.is_some() || s.backstage_shown().is_some() {
         if command == Command::Escape {
+            info.prevent_default();
             close_popup(&mut info, &app, s);
             s.backstage = None;
             return Update::RefreshDom;
@@ -1491,9 +1492,25 @@ pub(crate) extern "C" fn on_key_down(mut data: RefAny, mut info: CallbackInfo) -
         info.prevent_default();
         return Update::RefreshDom;
     }
+    // The system's BACK arrives as an Escape: what is open over the folder closes, several selected files are let go, then the folder that was shown before this
+    // one shows. In the first one the key is not taken, and the phone leaves the app.
+    let command = if info.is_system_back() && !escape_closes(s) {
+        if !s.history.can_go_back() {
+            return Update::DoNothing;
+        }
+        Command::Back
+    } else {
+        command
+    };
     info.prevent_default();
     run_command(&mut info, &app, s, command);
     Update::RefreshDom
+}
+
+/// Whether Escape has something to close in the window ([`Command::Escape`]), or several selected files to let go of (on a phone the row
+/// at the top is always selected).
+fn escape_closes(s: &DriveState) -> bool {
+    s.selection.len() > 1 || s.tab_overview || s.editing_path || s.search_open || !s.search.is_empty() || s.find.is_some() || s.picker.is_some()
 }
 
 /// The window was resized: the grid's rows for the arrow keys. The window is built again only

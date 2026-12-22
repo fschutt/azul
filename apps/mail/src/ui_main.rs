@@ -1525,7 +1525,12 @@ pub(crate) fn run_action_in(s: &mut MailApp, info: &mut CallbackInfo, app: RefAn
         Action::SpamCheck => crate::ui_spam::open(s, info, app),
         Action::RestoreMail => crate::ui_held::open(s, info, app),
         Action::Encryption => crate::ui_crypt::open_page(s),
-        Action::Back => back(s),
+        Action::Back => {
+            // the system's BACK arrives as an Escape: a step back in the app does not leave it as well
+            if back(s) && info.is_system_back() {
+                info.prevent_default();
+            }
+        }
         Action::Print => ui_backstage::print_now(s, info, app),
         Action::Shortcuts | Action::Options => {
             // A window of its own, as Outlook 2010's Options dialog; File (or whatever
@@ -1684,13 +1689,14 @@ pub(crate) fn leave_backstage(s: &mut MailApp) {
 /// BACK or Escape: closes the nearest layer over the mail view, the topmost first
 /// ([`crate::nav::back_target`]): a phone's sheet, File's pages. A phone's open drawer closes
 /// itself on Escape (the sidebar family's `AppFrame`), so it is not a step here.
-fn back(s: &mut MailApp) {
+fn back(s: &mut MailApp) -> bool {
     use crate::nav::{back_target, BackLayer};
     match back_target(s.sheet.is_some(), s.backstage.is_some()) {
         BackLayer::Sheet => s.sheet = None,
         BackLayer::Backstage => leave_backstage(s),
-        BackLayer::Nothing => {}
+        BackLayer::Nothing => return false,
     }
+    true
 }
 
 // ==== The ribbon ====

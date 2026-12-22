@@ -847,6 +847,8 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         Some(VirtualKeyCode::Escape) if m.ws.sheet != ws::Sheet::None => m.ws.close_sheet(),
         // Escape asks before the install is left, as its Cancel does
         Some(VirtualKeyCode::Escape) if m.install_open => wizard::cancel(m),
+        // the system's BACK arrives as an Escape
+        Some(VirtualKeyCode::Escape) if info.is_system_back() && m.ws.step_back() => {}
         Some(VirtualKeyCode::F5) if m.ws.view() == ws_nav::View::Fleet && !m.install_open => {
             drop(guard);
             return ws_actions::run(&mut data, &mut info, ws_actions::Act::Fleet(ws_fleet::FleetAct::Look));

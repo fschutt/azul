@@ -4847,7 +4847,12 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
             }
             backstage_pane(info, app, s, OPTIONS_PANE);
         }),
-        Some(VirtualKeyCode::Escape) => with_app(&mut data, &mut info, |_, _, s| {
+        Some(VirtualKeyCode::Escape) => with_app(&mut data, &mut info, |info, _, s| {
+            // the system's BACK arrives as an Escape: a step back in the app does not leave it as well
+            let panel = s.view.edit_mode == CellGridEditMode::None && s.panel != Panel::None;
+            if info.is_system_back() && (s.format.is_some() || s.screen == Screen::Backstage || panel) {
+                info.prevent_default();
+            }
             if s.format.is_some() {
                 s.format = None;
             } else if s.screen == Screen::Backstage {

@@ -414,9 +414,9 @@ fn escape_closes_a_dialog_before_the_edit_under_it() {
     actions::begin_edit(&mut app, "m", "the message");
     app.draft = String::from("the message, longer");
     app.reading = Reading::Join(String::new());
-    actions::escape(&mut app);
+    actions::escape(&mut app, false);
     assert!(matches!(app.reading, Reading::Conversation) && app.editing.is_some());
     assert_eq!(app.draft, "the message, longer");
-    actions::escape(&mut app);
+    actions::escape(&mut app, false);
     assert_eq!((app.editing.is_none(), app.draft.as_str()), (true, "half a word"));
 }

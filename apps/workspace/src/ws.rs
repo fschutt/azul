@@ -1066,6 +1066,18 @@ impl Ws {
         views[self.tab.min(views.len() - 1)]
     }
 
+    /// One step back on a phone: the open server closes, then the overview shows. False on the overview: the phone leaves the app.
+    pub(crate) fn step_back(&mut self) -> bool {
+        if self.view() == View::Servers && self.server_open.take().is_some() {
+            return true;
+        }
+        let elsewhere = self.section != Section::Overview;
+        if elsewhere {
+            self.open_section(Section::Overview);
+        }
+        elsewhere
+    }
+
     /// Goes to `section`, on its first tab.
     pub(crate) fn open_section(&mut self, section: Section) {
         self.section = section;

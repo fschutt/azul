@@ -510,7 +510,12 @@ pub(crate) fn run_on(s: &mut ChatApp, info: &mut CallbackInfo, app: &RefAny, act
             put_away(s);
             azul_appkit::ui::open_settings(&s.kit, Some("Shortcuts"));
         }
-        Action::Escape => escape(s),
+        Action::Escape => {
+            let back = info.is_system_back();
+            if escape(s, back) && back {
+                info.prevent_default();
+            }
+        }
         Action::BackToConversation => s.reading = Reading::Conversation,
         Action::Send => send_draft(s),
         Action::CancelContext => {
@@ -736,49 +741,53 @@ pub(crate) fn write_to(s: &mut ChatApp, device: &str) {
 }
 
 /// What Escape closes first: what lies over the window, the recording, a dialog, the search, the edit, the quote, the thread, the pinned
-/// messages. With nothing open the list goes to its end and is read.
-pub(crate) fn escape(s: &mut ChatApp) {
+/// messages. With nothing open the list goes to its end and is read. Answers whether something was open: a phone's `back` is an Escape
+/// too, and without a step to take it leaves the app. It never drops what is being said into the microphone.
+pub(crate) fn escape(s: &mut ChatApp, back: bool) -> bool {
     if s.over.is_open() {
         s.over = Over::Nothing;
-        return;
+        return true;
     }
     if s.voice.is_recording() {
-        s.voice.drop_recording();
-        return;
+        if !back {
+            s.voice.drop_recording();
+        }
+        return true;
     }
     // a dialog lies over the field with the edit and the quote
     if !matches!(s.reading, Reading::Conversation) {
         s.reading = Reading::Conversation;
-        return;
+        return true;
     }
     if s.people_over || (s.phone && s.sidebar == SidebarState::Expanded) {
         put_away(s);
-        return;
+        return true;
     }
     if !s.query.is_empty() || s.search_open {
         s.query.clear();
         s.search_open = false;
         s.fields_changed = true;
-        return;
+        return true;
     }
     if s.editing.is_some() {
         s.end_edit();
-        return;
+        return true;
     }
     if s.quote.take().is_some() {
-        return;
+        return true;
     }
     if s.thread.is_some() {
         s.show_thread(None);
-        return;
+        return true;
     }
     if s.side == Side::Pins {
         s.side = Side::People;
-        return;
+        return true;
     }
     s.hit = None;
     s.mark_read();
     to_end(s);
+    false
 }
 
 /// The next or the previous conversation of the column; `new`: of all of them, with something new.

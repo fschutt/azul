@@ -313,7 +313,11 @@ extern "C" fn on_key(mut data: RefAny, mut info: CallbackInfo) -> Update {
         });
     }
     if key == VirtualKeyCode::Escape {
-        return with_tasks(&mut data, &mut info, |_info, _app, s| {
+        return with_tasks(&mut data, &mut info, |info, _app, s| {
+            // the system's BACK arrives as an Escape: a step back in the app does not leave it as well
+            if info.is_system_back() && (s.sheet.is_some() || s.confirm.is_some() || s.page.is_some() || s.editing_list.is_some()) {
+                info.prevent_default();
+            }
             if s.sheet.is_some() {
                 s.sheet = None;
             } else if s.confirm.is_some() {
