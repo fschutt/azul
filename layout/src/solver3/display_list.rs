@@ -7834,13 +7834,7 @@ where
         if let Some(text_selection) = self.ctx.text_selections.get(&self.ctx.styled_dom.dom_id) {
             let local_ranges = text_selection.affected_blocks.get(&block);
             // Remote / seat ranges are keyed by their text block too.
-            let remote_ranges: Vec<&(
-                azul_core::selection::SelectionOwner,
-                azul_core::selection::SelectionRange,
-            )> = text_selection
-                .remote_ranges
-                .get(&block)
-                .map_or_default(|ranges| ranges.iter().collect());
+            let remote_ranges = text_selection.remote_ranges.get(&block).map_or(&[][..], Vec::as_slice);
             if local_ranges.is_some() || !remote_ranges.is_empty() {
                 // Get inline layout using the unified helper that handles IFC membership
                 // This is critical: text nodes don't have their own inline_layout_result,
@@ -7871,15 +7865,8 @@ where
                 // nothing about whether another participant has a range. A
                 // local caret sitting in a field must not erase everybody
                 // else's highlight.
-                for (owner, range) in remote_ranges {
-                    let color = match self.ctx.owner_colors.get(owner) {
-                        Some(c) => remote_selection_tint(*c),
-                        // An owner the app never registered a colour for. It
-                        // still gets painted - a range nobody can see is
-                        // indistinguishable from a bug - just in the node's
-                        // own `::selection` colour.
-                        None => style.bg_color,
-                    };
+                for (color, range) in remote_ranges {
+                    let color = remote_selection_tint(*color);
                     for mut rect in layout.get_selection_rects(range) {
                         rect.origin.x += content_box_offset_x;
                         rect.origin.y += content_box_offset_y;
@@ -8130,18 +8117,7 @@ where
                 .unwrap_or(dom_id)
         };
 
-        // Find the index of the last (primary) cursor that belongs to this DOM/node,
-        // so preedit underline is only drawn on the actual primary cursor.
-        let primary_idx_for_this_node = self
-            .ctx
-            .cursor_locations
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, loc)| loc.block == block)
-            .map(|(i, _)| i);
-
-        for (i, location) in self.ctx.cursor_locations.iter().enumerate() {
+        for location in &self.ctx.cursor_locations {
             let cursor = &location.cursor;
             // Only the carets in THIS block, and none over selected text.
             if location.block != block || location.ends_a_selection {
@@ -8203,46 +8179,18 @@ where
 
             // Blink: keep the caret item present every frame (stable item count for
             // incremental damage) but make it invisible in the off phase by zeroing alpha.
-            // PER-PARTICIPANT COLOUR (U1). A shared editing session paints
-            // each person's caret in their own colour; `caret-color` answers
-            // "what colour is the caret in this field", which is a different
-            // question and cannot name a person. An owner the app has not
-            // registered - the local caret included - falls back to the CSS
-            // value, so a single-user app is unaffected.
-            let owner_color = self
-                .ctx
-                .owner_colors
-                .get(&location.owner)
-                .copied()
-                .unwrap_or(style.color);
+            // Its own colour, else the one the page gives a caret.
+            let shown = location.color.unwrap_or(style.color);
             let caret_color = if self.ctx.cursor_is_visible {
-                owner_color
+                shown
             } else {
-                ColorU {
-                    a: 0,
-                    ..owner_color
-                }
+                ColorU { a: 0, ..shown }
             };
-            builder.push_cursor_rect(rect, caret_color, owner_color);
+            builder.push_cursor_rect(rect, caret_color, shown);
 
-            // Preedit underline only on the primary cursor for this node
-            let is_primary = primary_idx_for_this_node == Some(i);
-            // The primary's composition comes from the context; a seat's
-            // travels with its location (9b-ii-a-i-d-ii-c).
-            // (`is_primary` is "the last location on this node", which a
-            // seat's can be when the primary edits elsewhere - only a LOCAL
-            // location carries the primary's composition.)
-            let composing: Option<(u32, f32)> = if is_primary && location.owner.is_local() {
-                self.ctx
-                    .preedit_text
-                    .as_ref()
-                    .filter(|p| !p.is_empty())
-                    .map(|p| (p.len() as u32, p.chars().count() as f32))
-            } else if location.preedit_bytes > 0 {
-                Some((location.preedit_bytes, location.preedit_chars as f32))
-            } else {
-                None
-            };
+            // What is being composed at this caret is underlined.
+            let composing = (location.preedit_bytes > 0)
+                .then_some((location.preedit_bytes, location.preedit_chars as f32));
             {
                 if let Some((preedit_bytes, preedit_chars)) = composing {
                     {

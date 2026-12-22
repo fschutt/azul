@@ -322,7 +322,7 @@ fn selection_spanning_delete_merges_into_one_replace_changeset() {
     // Pre-apply: caret collapsed at the selection start, selection cleared.
     assert!(lw.text_edit_manager.get_cross_block_selection().is_none());
     let mc = lw.text_edit_manager.multi_cursor.as_ref().expect("caret");
-    assert_eq!(mc.block, text_block(&lw, P1));
+    assert_eq!(mc.block(), Some(text_block(&lw, P1)));
 }
 
 #[test]

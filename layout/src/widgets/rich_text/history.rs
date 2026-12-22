@@ -10,7 +10,10 @@
 //! host (`CallbackInfo::reset_editor_content`), which drops the engine's
 //! own per-host histories, so nothing else is left to undo.
 
-use super::doc::{RichTextDoc, RichTextDocVec};
+use super::{
+    doc::{RichBlock, RichTextDoc, RichTextDocVec},
+    together::docs_with,
+};
 
 /// Which kind of step the last recorded one was: consecutive steps of the
 /// same group are one undo step.
@@ -78,6 +81,21 @@ impl RichTextHistory {
         }
         self.undo_stack = RichTextDocVec::from_vec(undo);
         self.redo_stack = RichTextDocVec::from_vec(Vec::new());
+    }
+
+    /// Somebody else made `after` of the document `before`: every version that is kept takes the change in, so
+    /// that an undo removes nothing of theirs. A version they wrote over is not kept any longer.
+    pub(crate) fn take_in(&mut self, before: &[RichBlock], after: &[RichBlock]) {
+        let steps = |history: &Self| history.undo_stack.as_ref().len() + history.redo_stack.as_ref().len();
+        let were = steps(self);
+        for stack in [&mut self.undo_stack, &mut self.redo_stack] {
+            let versions = core::mem::take(stack).into_library_owned_vec();
+            let taken = docs_with(versions, before, after).into_iter().flatten().collect();
+            *stack = RichTextDocVec::from_vec(taken);
+        }
+        if steps(self) != were {
+            self.break_group();
+        }
     }
 
     /// Ends the current group: the next step is a step of its own (the

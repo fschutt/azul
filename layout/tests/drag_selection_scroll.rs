@@ -96,7 +96,7 @@ fn focus_end(lw: &LayoutWindow) -> Option<(NodeId, u32)> {
         return Some((block.first_node(), last.end.cluster_id.start_byte_in_run));
     }
     let mc = lw.text_edit_manager.multi_cursor.as_ref()?;
-    let node = mc.block.first_node();
+    let node = mc.block().expect("a session").first_node();
     let cursor = match &mc.get_primary()?.selection {
         Selection::Cursor(c) => *c,
         Selection::Range(r) => r.end,

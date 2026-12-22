@@ -215,7 +215,7 @@ PAIRS = [
      "assert_notification with id \"n1\" reports count 1 (withdrawing never posts)",
      ["post_notification", "withdraw_notification"], []),
     ("remote-selection", "call `set_remote_selections` for owner 7 with the one range "
-     "{start: {byte: 0}, end: {byte: 5}}", "call `clear_remote_selections` for owner 7", None,
+     "{node: \"#t\", start_byte: 0, end_byte: 5}", "call `clear_remote_selections` for owner 7", None,
      ["set_remote_selections", "clear_remote_selections"], []),
     ("owner-color", "call `set_selection_owner_color` for owner 7 to \"#ff0000\"",
      "call `clear_selection_owner_color` for owner 7", None,

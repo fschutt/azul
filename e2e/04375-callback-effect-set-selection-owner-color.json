@@ -36,19 +36,11 @@
     {
       "op": "set_remote_selections",
       "owner": 1,
-      "selections": [
+      "spans": [
         {
           "node": "#editor",
-          "start": {
-            "run": 0,
-            "byte": 0,
-            "affinity": "leading"
-          },
-          "end": {
-            "run": 0,
-            "byte": 11,
-            "affinity": "leading"
-          }
+          "start_byte": 0,
+          "end_byte": 11
         }
       ]
     },

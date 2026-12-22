@@ -256,6 +256,46 @@ settle
 line 0 p: onex
 line 1 p: twox
 
+== two_carets_delete | text | Backspace and Paste reach both carets, Escape leaves the one that was set last, one Undo takes it all back
+type one
+key Return
+type two
+settle
+two carets 0, 1
+type xy
+settle
+key Backspace
+settle
+line 0 p: onex
+line 1 p: twox
+paste -a
+settle
+line 0 p: onex-a
+line 1 p: twox-a
+key Escape
+type z
+settle
+line 0 p: onex-az
+line 1 p: twox-a
+key ctrl+z
+settle
+line 0 p: onex
+line 1 p: twox
+
+== two_selections | text | a word is selected in two lines, Bold, and both are written over
+type one
+key Return
+type two
+settle
+two carets 0, 1
+key shift+Left x3
+press Bold
+type x
+settle
+line 0 p: x
+line 1 p: x
+bold
+
 == accent | text, area, field | a dead key: the accent alone, then the letter
 type caf
 write ´ > é

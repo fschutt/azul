@@ -321,8 +321,8 @@ pub fn autoscroll_anchor(
 ) -> Option<DomNodeId> {
     let session_block = lw
         .text_selection_drag_anchor
-        .and(lw.text_edit_manager.multi_cursor.as_ref())
-        .map(|mc| mc.block.container_dom_node());
+        .and(lw.text_edit_manager.get_editing_block())
+        .map(|block| block.container_dom_node());
     focused.or(session_block).or(hovered)
 }
 

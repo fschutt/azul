@@ -668,7 +668,7 @@ impl LayoutWindow {
     #[must_use]
     pub fn accessible_selection(&self) -> Option<AccessibleSelection> {
         let mc = self.text_edit_manager.multi_cursor.as_ref()?;
-        let block = mc.block;
+        let block = mc.block()?;
         // The host of the caret's own text: an inline host
         // (`<p>Name: <span contenteditable>`) lies INSIDE the paragraph that
         // is the caret's block, and asked of the block it was never found.

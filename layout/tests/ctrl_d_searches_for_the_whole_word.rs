@@ -92,7 +92,8 @@ fn selected_bytes(lw: &LayoutWindow) -> Vec<(usize, usize)> {
         .multi_cursor
         .as_ref()
         .expect("a session is open");
-    mc.local_selections()
+    mc.selections
+        .iter()
         .map(|s| match s.selection {
             Selection::Cursor(c) => {
                 let at = content.flat_byte_of(&c).0;

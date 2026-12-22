@@ -158,7 +158,8 @@ impl Editor {
             cluster_id: GraphemeClusterId { source_run: run, start_byte_in_run: byte },
             affinity: CursorAffinity::Leading,
         };
-        assert!(lw.start_editing_at(caret, DomId::ROOT_ID, node, 0), "a caret in the block");
+        let line = DomNodeId { dom: DomId::ROOT_ID, node: NodeHierarchyItemId::from_crate_internal(Some(node)) };
+        assert!(lw.add_app_cursor(line, caret), "a caret in the block");
         Self { window, app }
     }
 

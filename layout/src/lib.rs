@@ -649,6 +649,8 @@ pub mod paste_html;
 /// The caret and the selection of an editor the focus went away from.
 #[cfg(feature = "text_layout")]
 pub mod left_editing;
+#[cfg(feature = "text_layout")]
+pub mod people;
 /// Text blocks: which inline formatting context a node, a caret or a
 /// selection end lives in - the one resolver.
 #[cfg(feature = "text_layout")]

@@ -15,7 +15,7 @@ use azul_core::{
     id::NodeId,
     resources::RendererResources,
     selection::{
-        CursorAffinity, GraphemeClusterId, IdentifiedSelection, MultiCursorState, Selection,
+        CursorAffinity, GraphemeClusterId, MultiCursorState, Selection,
         SelectionId, SelectionOwner, SelectionRange, TextCursor,
     },
     styled_dom::{NodeHierarchyItemId, StyledDom},
@@ -90,13 +90,7 @@ fn select(lw: &mut LayoutWindow, dom: DomId, node: NodeId, start: TextCursor, en
     let block = lw
         .text_block_of(dom_node)
         .expect("the text leaf is in a text block");
-    let mut mc = MultiCursorState::new_with_cursor(start, block, 0);
-    mc.selections = vec![IdentifiedSelection {
-        id: SelectionId::new(),
-        selection: Selection::Range(SelectionRange { start, end }),
-        // The engine's own selection: the person at this machine (U1).
-        owner: SelectionOwner::LOCAL,
-    }];
+    let mc = MultiCursorState::new(SelectionOwner::LOCAL, block, Selection::Range(SelectionRange { start, end }), 0);
     lw.text_edit_manager.multi_cursor = Some(mc);
 }
 

@@ -334,8 +334,9 @@ fn enter_splits_the_paragraph_and_moves_the_caret_through_the_shell_pipeline() {
             .multi_cursor
             .as_ref()
             .expect("a caret exists after the split was acked");
-        let caret_node = mc.block.container();
-        assert_eq!(mc.block.dom(), nested2, "caret stays in the nested dom");
+        let block = mc.block().expect("a caret");
+        let caret_node = block.container();
+        assert_eq!(block.dom(), nested2, "caret stays in the nested dom");
 
         let lr = lw.layout_results.get(&nested2).unwrap();
         let hierarchy = lr.styled_dom.node_hierarchy.as_container();

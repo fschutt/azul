@@ -44,7 +44,7 @@ use azul_core::{
     },
     selection::{
         CursorAffinity, GraphemeClusterId, Selection, SelectionAnchor, SelectionFocus,
-        SelectionRange, SelectionState, TextBlock, TextCursor, TextSelection,
+        IdentifiedSelection, MultiCursorState, SelectionRange, TextBlock, TextCursor, TextSelection,
     },
     spaces::{
         BorderBoxLocal, ContentBoxLocal, ContentInset, Inclusivity, ScrollOffset,
@@ -75,7 +75,7 @@ use rust_fontconfig::FcFontCache;
 use crate::icu::IcuLocalizerHandle;
 use crate::{
     callbacks::{Callback, ExternalSystemCallbacks, MenuCallback},
-    left_editing::BlockPlace,
+    left_editing::{BlockPlace, PlacedCarets},
     managers::{
         gpu_state::GpuStateManager, scroll_state::ScrollManager, selection::ClipboardExtract,
         virtual_view::VirtualViewManager,
@@ -2106,6 +2106,7 @@ const fn memory_walk_coverage_is_exhaustive(w: &LayoutWindow) {
         currently_dragging_thumb: _,
         pending_caret_restore: _,
         pending_block_caret: _,
+        pending_people: _,
         left_editing: _,
         pending_editor_reset: _,
         structural_history_suppression: _,
@@ -3147,9 +3148,11 @@ pub struct LayoutWindow {
     /// generation (resolved + cleared at the tail of
     /// `layout_and_generate_display_list`).
     pending_caret_restore: Option<crate::managers::changeset::EditResumePoint>,
-    /// The caret a widget asked for in a page it is about to build, with the other end of what is selected
-    /// ([`Self::place_caret_after_rebuild`]).
-    pending_block_caret: Option<(DomId, BlockPlace, BlockPlace)>,
+    /// The carets a widget asked for in a page it is about to build, each with the other end of what is selected
+    /// ([`Self::place_carets_after_rebuild`]).
+    pending_block_caret: Option<(DomId, Vec<(BlockPlace, BlockPlace)>, PlacedCarets)>,
+    /// Who else is in the text of each editor, for the page that is about to be built.
+    pending_people: Vec<crate::people::People>,
     /// The caret and the selection of the editor the focus went away from ([`crate::left_editing`]).
     pub(crate) left_editing: Option<crate::left_editing::LeftEditing>,
     /// An editor whose content the app replaced from code
@@ -4989,6 +4992,7 @@ impl LayoutWindow {
             acked_text_revision: 0,
             pending_caret_restore: None,
             pending_block_caret: None,
+            pending_people: Vec::new(),
             left_editing: None,
             pending_editor_reset: None,
             structural_history_suppression: None,
@@ -5544,13 +5548,10 @@ impl LayoutWindow {
         // of a fully synced paragraph: no overlay entry survives the GC).
         let mut restored_dom: Option<DomId> = None;
         if result.is_ok() {
-            restored_dom = self.place_pending_caret();
             // The caret a structural edit (Enter split, merge, their undo)
-            // resumes at - or a reset editor's - is that edit's caret: show
-            // it, after this very layout.
-            if restored_dom.is_some() {
-                self.request_session_reveal();
-            }
+            // resumes at - or a reset editor's - is that edit's caret: shown
+            // after this very layout.
+            restored_dom = self.place_pending_caret();
         }
 
         // The page was laid out with the typed text (`Self::put_typed_texts_in`), but as plain runs of its
@@ -5653,7 +5654,8 @@ impl LayoutWindow {
                 .text_edit_manager
                 .multi_cursor
                 .as_ref()
-                .map_or(DomId::ROOT_ID, |mc| mc.block.dom());
+                .and_then(azul_core::selection::MultiCursorState::block)
+                .map_or(DomId::ROOT_ID, |block| block.dom());
             if self.scroll_focused_cursor_into_view() {
                 self.regenerate_display_list_for_dom(caret_dom);
             }
@@ -5914,11 +5916,10 @@ impl LayoutWindow {
             return out;
         }
         if let Some(mc) = &self.text_edit_manager.multi_cursor {
-            let (Some(node), Some(node_id)) = (mc.block.element_dom_node(), mc.block.element())
-            else {
-                return out;
-            };
             for sel in &mc.selections {
+                let (Some(node), Some(node_id)) = (sel.block.element_dom_node(), sel.block.element()) else {
+                    continue;
+                };
                 if let Selection::Range(range) = &sel.selection {
                     let a = self.resolve_cursor_to_text_byte(node.dom, node_id, &range.start);
                     let b = self.resolve_cursor_to_text_byte(node.dom, node_id, &range.end);
@@ -5976,18 +5977,20 @@ impl LayoutWindow {
             })
     }
 
-    /// The primary caret as an app-facing position, if an editing session
-    /// is active (see `CallbackInfo::get_document_caret`). `None` in an
-    /// anonymous block, which has no element whose text a byte could index.
+    /// The caret as an app-facing position, if an editing session is active (see
+    /// `CallbackInfo::get_document_caret`): the primary one, or the end that moved of a selection over several
+    /// blocks. `None` in an anonymous block, which has no element whose text a byte could index.
     #[must_use]
     pub fn document_caret(&self) -> Option<azul_core::selection::DocumentPosition> {
-        let mc = self.text_edit_manager.multi_cursor.as_ref()?;
-        let node = mc.block.element_dom_node()?;
-        let node_id = mc.block.element()?;
-        let cursor = self.text_edit_manager.get_primary_cursor()?;
+        let across = self.text_edit_manager.get_cross_block_selection().map(|s| (s.focus.block, s.focus.cursor));
+        let (block, cursor) = across.or_else(|| {
+            let caret = self.text_edit_manager.multi_cursor.as_ref()?.get_primary()?;
+            Some((caret.block, caret.cursor()))
+        })?;
+        let node = block.element_dom_node()?;
         Some(azul_core::selection::DocumentPosition {
             node,
-            text_byte: self.resolve_cursor_to_text_byte(node.dom, node_id, &cursor),
+            text_byte: self.resolve_cursor_to_text_byte(node.dom, block.element()?, &cursor),
         })
     }
 
@@ -6136,11 +6139,7 @@ impl LayoutWindow {
     /// multi-cursor for seat 0, the seat's own caret otherwise.
     #[must_use]
     pub fn cursor_of_seat(&self, seat_id: u64) -> Option<TextCursor> {
-        if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-            self.text_edit_manager.get_primary_cursor()
-        } else {
-            self.text_edit_manager.seat_caret(seat_id).map(|c| c.cursor)
-        }
+        self.text_edit_manager.caret_of(seat_id).map(|c| c.cursor())
     }
 
     /// `build_editing_query_state` read against seat `seat_id`'s caret
@@ -6213,14 +6212,14 @@ impl LayoutWindow {
             self.text_edit_manager
                 .multi_cursor
                 .as_ref()
-                .filter(|mc| !document_selection && mc.block.dom() == focus.dom)
-                .and_then(|mc| Some((mc.block, mc.get_primary()?.selection)))
+                .filter(|_| !document_selection)
+                .and_then(azul_core::selection::MultiCursorState::get_primary)
+                .copied()
         } else {
-            self.text_edit_manager
-                .seat_caret(seat_id)
-                .filter(|c| c.node.dom == focus.dom)
-                .map(|c| (c.block, c.selection()))
-        };
+            self.text_edit_manager.caret_of(seat_id)
+        }
+        .filter(|c| c.block.dom() == focus.dom)
+        .map(|c| (c.block, c.selection));
         let (at_start, at_end) = session.map_or((false, false), |(caret_block, selection)| {
             let Some(element) = self.edit_element(host.dom_node(), Some(caret_block)) else {
                 return (false, false);
@@ -6661,11 +6660,7 @@ impl LayoutWindow {
 
         // The block the SEAT's caret is in (the primary's session block for
         // seat 0): what the edit acts on.
-        let caret_block = if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-            self.text_edit_manager.get_editing_block()
-        } else {
-            self.text_edit_manager.seat_caret(seat_id).map(|c| c.block)
-        };
+        let caret_block = self.text_edit_manager.caret_of(seat_id).map(|c| c.block);
         let (target, operation) = match action {
             DefaultAction::SplitBlockAtCursor { target } => {
                 let node_id = target.node.into_crate_internal()?;
@@ -7129,17 +7124,8 @@ impl LayoutWindow {
         let cursor = self.cursor_of_seat(seat_id)?;
         // Which node does the caret live on? (initialize_editing puts it on
         // the text child; element-level editing puts it on the node itself.)
-        let caret_node = if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-            self.text_edit_manager
-                .multi_cursor
-                .as_ref()
-                .and_then(|mc| mc.block.element())
-        } else {
-            self.text_edit_manager
-                .seat_caret(seat_id)
-                .and_then(|c| c.node.node.into_crate_internal())
-        }
-        .unwrap_or(node_id);
+        let caret_node =
+            self.text_edit_manager.caret_of(seat_id).and_then(|c| c.block.element()).unwrap_or(node_id);
 
         // Walk the caret's node up to the DIRECT child of `node`.
         let mut direct_child = caret_node;
@@ -7460,10 +7446,10 @@ impl LayoutWindow {
             ));
         }
         let mc = self.text_edit_manager.multi_cursor.as_ref()?;
-        if mc.local_len() != 1 {
+        if mc.selections.len() != 1 {
             return None;
         }
-        let block = mc.block;
+        let block = mc.block()?;
         let element = block.element()?;
         let (start, end) = match mc.get_primary()?.selection {
             Selection::Cursor(c) => (c, c),
@@ -7745,8 +7731,8 @@ impl LayoutWindow {
             .text_edit_manager
             .multi_cursor
             .as_ref()
-            .filter(|mc| mc.local_len() == 1)
-            .map(|mc| (mc.block, mc.to_selections()))
+            .filter(|mc| mc.selections.len() == 1)
+            .and_then(|mc| Some((mc.block()?, mc.selections.iter().map(|s| s.selection).collect::<Vec<_>>())))
         else {
             return false;
         };
@@ -7777,7 +7763,7 @@ impl LayoutWindow {
         let text_after = new_content.split_off(generated.min(new_content.len()));
         self.record_paste_undo(target, node_id, text_before, &text_after, &selections);
         if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-            mc.update_from_edit_result(&[Selection::Cursor(cursor)]);
+            mc.update_from_edit_result(block, &[Selection::Cursor(cursor)]);
         }
         // The paste brought its own formatting; a typing style is over.
         self.text_edit_manager.typing_style = None;
@@ -8343,11 +8329,10 @@ impl LayoutWindow {
     /// list item's text was run 0 while its carets name run 1, and the shift
     /// went to a run no caret was in.
     fn shift_carets_across_generation(&mut self) {
-        let Some((key, dom_id, node_id)) =
-            self.text_edit_manager.multi_cursor.as_ref().and_then(|mc| {
-                Some((mc.contenteditable_key, mc.block.dom(), mc.block.element()?))
-            })
-        else {
+        let Some((key, block, dom_id, node_id)) = self.text_edit_manager.multi_cursor.as_ref().and_then(|mc| {
+            let block = mc.block()?;
+            Some((mc.contenteditable_key, block, block.dom(), block.element()?))
+        }) else {
             self.caret_text_snapshot = None;
             return;
         };
@@ -8361,9 +8346,7 @@ impl LayoutWindow {
             if *snapshot_key == key && *snapshot_node == node_id {
                 let changes = crate::text3::edit::run_text_diff(before, &now);
                 if !changes.is_empty() {
-                    if let Some(mc) = self.text_edit_manager.multi_cursor.as_mut() {
-                        mc.shift_all_across_diff(&changes);
-                    }
+                    self.text_edit_manager.shift_across_diff(block, &changes, None);
                     self.text_edit_manager.mark_dirty();
                 }
             }
@@ -8402,7 +8385,6 @@ impl LayoutWindow {
             return false;
         };
         self.regenerate_display_list_for_dom(dom_id);
-        self.request_session_reveal();
         true
     }
 
@@ -8413,19 +8395,35 @@ impl LayoutWindow {
     /// block, or at the start of its first, opened as a click opens a
     /// session. Returns the DOM the caret landed in: its display list was
     /// emitted with the old caret and has to be rebuilt. A request whose
-    /// host the new generation does not have is dropped.
+    /// host the new generation does not have is dropped. The caret is shown, and other people with it whom
+    /// the app named for this page.
     fn place_pending_caret(&mut self) -> Option<DomId> {
-        if let Some((dom_id, anchor, caret)) = self.pending_block_caret.take() {
-            if self.open_between_blocks(dom_id, &anchor, &caret) {
+        let people = core::mem::take(&mut self.pending_people);
+        for people in &people {
+            self.set_people(people);
+        }
+        let own = self.place_own_pending_caret();
+        if own.is_some_and(|(_, reveals)| reveals) {
+            self.request_session_reveal();
+        }
+        own.map(|(dom, _)| dom).or(people.first().map(|people| people.dom))
+    }
+
+    /// The caret of this keyboard, and whether the page scrolls to it.
+    fn place_own_pending_caret(&mut self) -> Option<(DomId, bool)> {
+        if let Some((dom_id, places, how)) = self.pending_block_caret.take() {
+            if how == PlacedCarets::Left {
+                self.leave_at_blocks(dom_id, &places);
+            } else if self.open_at_blocks(dom_id, &places) {
                 // A reset or a resume from before it would move the caret away at a later layout.
                 self.pending_editor_reset = None;
                 self.pending_caret_restore = None;
-                return Some(dom_id);
+                return Some((dom_id, how == PlacedCarets::Shown));
             }
         }
         if let Some(resume) = self.pending_caret_restore.take() {
             if let Some(dom_id) = self.restore_caret_from_resume_point(&resume) {
-                return Some(dom_id);
+                return Some((dom_id, true));
             }
         }
         let reset = self.pending_editor_reset.take()?;
@@ -8450,34 +8448,41 @@ impl LayoutWindow {
                 end: caret,
             },
         );
-        Some(dom_id)
+        Some((dom_id, true))
     }
 
-    /// Opens the editing from `anchor` to the caret at `caret`, a caret alone when they are one place. An
-    /// anchor in a block that is gone leaves the caret. `false`, having changed nothing, when the page has no
-    /// editable block for the caret.
-    fn open_between_blocks(&mut self, dom: DomId, anchor: &BlockPlace, caret: &BlockPlace) -> bool {
-        let Some(lr) = self.layout_results.get(&dom) else {
-            return false;
-        };
-        let place = |place: &BlockPlace| {
-            let nodes = lr.styled_dom.node_data.as_ref();
-            let node = NodeId::new(nodes.iter().position(|n| n.has_id(place.block.as_str()))?);
-            solver3::getters::is_node_contenteditable_inherited(&lr.styled_dom, node).then(|| {
-                (DomNodeId { dom, node: NodeHierarchyItemId::from_crate_internal(Some(node)) }, place.byte)
-            })
-        };
-        let Some(caret) = place(caret) else {
-            return false;
-        };
-        let anchor = place(anchor).unwrap_or(caret);
-        if !self.open_between(anchor, caret) {
+    /// Opens the editing at each of `places`, from its anchor to its caret, a caret alone when they are one place;
+    /// the last one is the primary. An anchor in a block that is gone leaves the caret. `false`, having changed
+    /// nothing, when the page has no editable block for any caret.
+    fn open_at_blocks(&mut self, dom: DomId, places: &[(BlockPlace, BlockPlace)]) -> bool {
+        if !self.open_places(dom, places) {
             return false;
         }
         if let Some(block) = self.text_edit_manager.get_editing_block() {
             self.let_the_focus_follow(block);
         }
         true
+    }
+
+    /// [`Self::open_at_blocks`], and the focus stays where it is.
+    pub(crate) fn open_places(&mut self, dom: DomId, places: &[(BlockPlace, BlockPlace)]) -> bool {
+        let editable = |place: &BlockPlace| {
+            let (node, byte) = self.place_on_the_page(dom, place)?;
+            let id = node.node.into_crate_internal()?;
+            self.is_node_contenteditable_inherited_internal(dom, id).then_some((node, byte))
+        };
+        let places: Vec<_> = places
+            .iter()
+            .filter_map(|(anchor, caret)| {
+                let caret = editable(caret)?;
+                Some((editable(anchor).unwrap_or(caret), caret))
+            })
+            .collect();
+        let mut is_open = false;
+        for (anchor, caret) in places {
+            is_open |= self.open_between(anchor, caret, is_open);
+        }
+        is_open
     }
 
     /// The caret went to `block` and the focus is on another editing host (the page before, in an editor
@@ -8859,7 +8864,6 @@ impl LayoutWindow {
             styled_dom.dom_id,
             false,
             Vec::new(),
-            Default::default(), // owner_colors (U1): geometry pass paints nothing
             Vec::new(),         // seat_focus_rings (9b-ii-a-i-d-iii): geometry pass paints no ring
             false,              // paint_selection_handles (U2-a): likewise
             None,
@@ -11315,7 +11319,6 @@ impl LayoutWindow {
         // clock while it edits, and are simply shown when there is none.
         let cursor_is_visible = self.cursor_is_visible_now();
         let cursor_locations = self.text_edit_manager.build_cursor_locations();
-        let owner_colors = self.text_edit_manager.owner_colors.clone();
         let seat_focus_rings = self.seat_focus_rings();
         // The live selection goes through the LAYOUT path too. Only the
         // display-list-only path (`regenerate_display_list_for_dom`) painted
@@ -11461,7 +11464,6 @@ impl LayoutWindow {
                     // THE LIVE registry (U1). Every other `layout_document`
                     // call here is a geometry or headless pass that paints no
                     // caret, which is why they pass an empty map.
-                    owner_colors,
                     seat_focus_rings,
                     self.text_edit_manager.selection_handles,
                     preedit,
@@ -15777,17 +15779,6 @@ impl LayoutWindow {
         states.get(&node_id).copied()
     }
 
-    /// Set selection state for a DOM (no-op: `selection_manager` removed, `multi_cursor` handles
-    /// this)
-    pub fn set_selection(&mut self, _dom_id: DomId, _selection: SelectionState) {
-        // no-op: selection_manager removed
-    }
-
-    /// Get selection state for a DOM (always None: `selection_manager` removed)
-    pub const fn get_selection(&self, _dom_id: DomId) -> Option<&SelectionState> {
-        None
-    }
-
     /// The `VirtualViews` a relayout of `root_dom` may keep as they are: every
     /// view whose host node still carries exactly the `VirtualViewNode` - the
     /// callback and its dataset instance - it was last invoked for, in a host
@@ -18787,12 +18778,8 @@ impl LayoutWindow {
                             .iter()
                             .any(|sel| matches!(sel.selection, Selection::Range(_)))
                 })
-                .is_some_and(|mc| {
-                    !self.is_node_contenteditable_inherited_internal(
-                        mc.block.dom(),
-                        mc.block.container(),
-                    )
-                });
+                .and_then(azul_core::selection::MultiCursorState::block)
+                .is_some_and(|block| !self.is_node_contenteditable_inherited_internal(block.dom(), block.container()));
             // Likewise a selection over static text that spans BLOCKS: it
             // sits in `cross_block`, beside a session that is only its anchor
             // caret, and `clear_editing` would end it.
@@ -19014,7 +19001,8 @@ impl LayoutWindow {
             .text_edit_manager
             .multi_cursor
             .as_ref()
-            .and_then(|mc| (mc.block.dom() == pending.dom_id).then(|| mc.block.first_node()))
+            .and_then(azul_core::selection::MultiCursorState::block)
+            .and_then(|block| (block.dom() == pending.dom_id).then(|| block.first_node()))
             .is_some_and(|session_node| {
                 session_node == pending.text_node_id
                     || self.node_is_self_or_descendant(
@@ -19840,13 +19828,13 @@ impl LayoutWindow {
                 return false;
             };
             // Several carets each grow inside their own block.
-            if mc.local_len() != 1 {
+            if mc.selections.len() != 1 {
                 return false;
             }
-            let block = mc.block;
             let Some(primary) = mc.get_primary() else {
                 return false;
             };
+            let block = primary.block;
             let (a, f) = match primary.selection {
                 Selection::Cursor(c) => (c, c),
                 Selection::Range(r) => (r.start, r.end),
@@ -20073,11 +20061,10 @@ impl LayoutWindow {
         let Some(mc) = self.text_edit_manager.multi_cursor.as_ref() else {
             return false;
         };
-        if mc.local_len() != 1 {
+        if mc.selections.len() != 1 {
             return false;
         }
-        let block = mc.block;
-        let Some(Selection::Cursor(caret)) = mc.get_primary().map(|p| p.selection) else {
+        let Some((block, Selection::Cursor(caret))) = mc.get_primary().map(|p| (p.block, p.selection)) else {
             return false;
         };
         if matches!(op.step, SelectionStep::Line) {
@@ -20138,10 +20125,21 @@ impl LayoutWindow {
         true
     }
 
-    /// [`crate::callbacks::CallbackInfo::place_caret_after_rebuild`]: the caret goes to `caret`, and what
-    /// lies between `anchor` and it is selected, by the tail of the next layout.
-    pub fn place_caret_after_rebuild(&mut self, dom: DomId, anchor: BlockPlace, caret: BlockPlace) {
-        self.pending_block_caret = Some((dom, anchor, caret));
+    /// [`crate::callbacks::CallbackInfo::place_carets_after_rebuild`]: the carets go to `places` by the tail of
+    /// the next layout, what lies between the two of a pair is selected.
+    pub fn place_carets_after_rebuild(
+        &mut self,
+        dom: DomId,
+        places: Vec<(BlockPlace, BlockPlace)>,
+        how: PlacedCarets,
+    ) {
+        self.pending_block_caret = Some((dom, places, how));
+    }
+
+    /// [`Self::show_people`] in the page that is about to be built.
+    pub fn show_people_after_rebuild(&mut self, people: crate::people::People) {
+        self.pending_people.retain(|other| (other.dom, &other.editor) != (people.dom, &people.editor));
+        self.pending_people.push(people);
     }
 
     /// Whether an editor waits for its next DOM to have its caret placed (a line that became another
@@ -20223,11 +20221,9 @@ impl LayoutWindow {
             .collect();
         let stale_seats: Vec<u64> = self
             .text_edit_manager
-            .seat_carets
+            .seats
             .iter()
-            .filter(|(_, caret)| {
-                caret.node.dom == dom_id && caret.node.node.into_crate_internal().is_some_and(inside)
-            })
+            .filter(|(_, state)| state.block().is_some_and(|block| block.dom() == dom_id && inside(block.container())))
             .map(|(&seat, _)| seat)
             .collect();
         let key = self.contenteditable_session_key(dom_id, host_node);
@@ -20256,7 +20252,7 @@ impl LayoutWindow {
         self.pending_block_caret = None;
         self.left_editing = None;
         for seat in stale_seats {
-            self.text_edit_manager.seat_carets.remove(&seat);
+            self.text_edit_manager.seats.remove(&seat);
         }
         self.text_edit_manager.clear_cross_block_selection();
         self.text_edit_manager.typing_style = None;
@@ -20346,8 +20342,8 @@ impl LayoutWindow {
         }
         let target_node = target.node.into_crate_internal()?;
         let mc = self.text_edit_manager.multi_cursor.as_ref()?;
-        let block = mc.block;
-        if mc.local_len() != 1 || block.dom() != target.dom {
+        let block = mc.block()?;
+        if mc.selections.len() != 1 || block.dom() != target.dom {
             return None;
         }
         let selection = mc.get_primary().map(|p| p.selection)?;
@@ -20527,102 +20523,77 @@ impl LayoutWindow {
         let Some(text_target) = self.keyboard_text_target(seat_id, target) else {
             return false;
         };
-        // (d6f) Hoisted (and Arc-cloned, severing the `self` borrow)
-        // before `text_edit_manager` is borrowed mutably — the closures
-        // below can then resolve without touching `self`.
-        let layout = text_target.layout.clone();
-        let dense = text_target.dense.clone();
-        let blank = self.blank_runs(text_target.block);
-
-        if seat_id != azul_core::window::PRIMARY_POINTER_SEAT {
-            return self.apply_seat_selection_op(
-                seat_id,
-                target,
-                text_target.block,
-                op,
-                &layout,
-                dense.as_deref(),
-            );
+        let is_first = seat_id == azul_core::window::PRIMARY_POINTER_SEAT;
+        let block = text_target.block;
+        let deletes = matches!(op.mode, SelectionMode::Delete);
+        let extends = matches!(op.mode, SelectionMode::Extend);
+        if self.text_edit_manager.caret_of(seat_id).is_none_or(|caret| caret.block != block) {
+            // A key that names a text the first keyboard's caret is not in moves nothing; another keyboard
+            // without a caret there begins at the end of the text, where its first letter would go too.
+            let end = (!is_first).then(|| self.block_edge_caret(block, true)).flatten();
+            let Some(end) = end else {
+                return deletes && self.delete_selection_for_seat(seat_id, target, matches!(op.direction, SelectionDirection::Forward)).is_some();
+            };
+            let key = self.contenteditable_session_key(dom_id, block.container());
+            self.text_edit_manager.open_seat(seat_id, block, Selection::Cursor(end), key);
         }
-
-        match op.mode {
-            SelectionMode::Move | SelectionMode::Extend => {
-                // The session's cursors index the SESSION's block: a move that
-                // resolved another block (the key or the app named a node the
-                // session is not in) has no caret there to move, and stepping
-                // the session's cursors over that block's layout put them at
-                // unrelated places.
-                if self.text_edit_manager.get_editing_block() != Some(text_target.block) {
-                    return false;
-                }
-                let extend = matches!(op.mode, SelectionMode::Extend);
-                // A plain arrow is not confined to the caret's block: at its
-                // edge it goes on into the next block of the host.
-                if !extend && self.move_caret_through_host(op) {
-                    return true;
-                }
-                // Only a CHARACTER step collapses an active range to its edge
-                // (the Left/Right rule). Word, visual-line, Home/End and
-                // document jumps are movements and must actually be performed.
-                let collapse = matches!(op.step, SelectionStep::Character);
-                let verify = self.dense_text_verify();
-                if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-                    // The end typing leaves and the edge of its character are one place with two
-                    // names: a selection from the one to the other is a range of nothing, with no
-                    // highlight and no caret.
-                    if extend {
-                        for sel in mc.selections.iter_mut().filter(|s| s.owner.is_local()) {
-                            sel.selection = match sel.selection {
-                                Selection::Cursor(c) => Selection::Cursor(layout.on_a_cluster(c)),
-                                Selection::Range(r) => Selection::Range(SelectionRange {
-                                    start: layout.on_a_cluster(r.start),
-                                    end: layout.on_a_cluster(r.end),
-                                }),
-                            };
-                        }
-                    }
-                    for _ in 0..op.repeat.max(1) {
-                        mc.move_all_cursors_with(extend, collapse, |c| {
-                            Self::resolve_step_with(
-                                verify,
-                                dense.as_deref(),
-                                &layout,
-                                &blank,
-                                c,
-                                op.direction,
-                                op.step,
-                            )
-                        });
-                    }
-                }
-                self.repaint_carets(dom_id);
-                true
-            }
-            SelectionMode::Delete => {
-                // Step 1: if step > Character, expand cursors to ranges first
-                if !matches!(op.step, SelectionStep::Character) {
-                    let verify = self.dense_text_verify();
-                    if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-                        for _ in 0..op.repeat.max(1) {
-                            mc.move_all_cursors(true, |c| {
-                                Self::resolve_step_with(
-                                    verify,
-                                    dense.as_deref(),
-                                    &layout,
-                                    &blank,
-                                    c,
-                                    op.direction,
-                                    op.step,
-                                )
-                            });
-                        }
-                    }
-                }
-                // Step 2: delete the expanded ranges (or single char for Character step)
-                let forward = matches!(op.direction, SelectionDirection::Forward);
-                self.delete_selection(target, forward).is_some()
-            }
+        // A plain arrow is not confined to the caret's block: at its edge it goes on into the next block of the
+        // host.
+        if is_first && matches!(op.mode, SelectionMode::Move) && self.move_caret_through_host(op) {
+            return true;
         }
+        // Backspace and Delete take what is selected, or one character; Ctrl with them first selects from a
+        // caret up to the end of the word or the line.
+        if !(deletes && matches!(op.step, SelectionStep::Character)) {
+            // How a step goes in each text with a caret, read before the carets are borrowed.
+            let blocks = self.text_edit_manager.carets_of(seat_id).map_or_default(MultiCursorState::blocks);
+            let texts: BTreeMap<TextBlock, _> = blocks
+                .into_iter()
+                .filter_map(|block| {
+                    let text = self.text_target(block)?;
+                    Some((block, (text.dense.clone(), text.layout.clone(), self.blank_runs(block))))
+                })
+                .collect();
+            let verify = self.dense_text_verify();
+            let Some(carets) = self.text_edit_manager.carets_of_mut(seat_id) else {
+                return false;
+            };
+            // The end typing leaves and the edge of its character are one place with two
+            // names: a selection from the one to the other is a range of nothing, with no
+            // highlight and no caret.
+            if extends {
+                for sel in &mut carets.selections {
+                    let Some((_, layout, _)) = texts.get(&sel.block) else {
+                        continue;
+                    };
+                    sel.selection = match sel.selection {
+                        Selection::Cursor(c) => Selection::Cursor(layout.on_a_cluster(c)),
+                        Selection::Range(r) => Selection::Range(SelectionRange {
+                            start: layout.on_a_cluster(r.start),
+                            end: layout.on_a_cluster(r.end),
+                        }),
+                    };
+                }
+            }
+            let selected = if deletes { carets.take_ranges() } else { Vec::new() };
+            for _ in 0..op.repeat.max(1) {
+                // Only a CHARACTER step collapses an active range to its edge (the Left/Right rule). Word,
+                // visual-line, Home/End and document jumps are movements and must actually be performed.
+                carets.move_all_cursors(extends || deletes, matches!(op.step, SelectionStep::Character), |block, c| {
+                    texts.get(&block).map_or(*c, |(dense, layout, blank)| {
+                        Self::resolve_step_with(verify, dense.as_deref(), layout, blank, c, op.direction, op.step)
+                    })
+                });
+            }
+            carets.selections.extend(selected);
+            carets.merge_overlapping();
+        }
+        if deletes {
+            let forward = matches!(op.direction, SelectionDirection::Forward);
+            return self.delete_selection_for_seat(seat_id, target, forward).is_some();
+        }
+        self.repaint_carets(dom_id);
+        true
     }
 
     /// Ctrl+A for the focus on `focused` (`SystemChange::SelectAllText`):
@@ -20775,13 +20746,10 @@ impl LayoutWindow {
         let (Some(first), Some(last)) = (text_target.first_caret(), text_target.last_caret()) else {
             return false;
         };
-        self.text_edit_manager.set_seat_selection(
-            seat_id,
-            target,
-            text_target.block,
-            last,
-            Some(first),
-        );
+        let block = text_target.block;
+        let key = self.contenteditable_session_key(dom_id, block.container());
+        let all = Selection::Range(SelectionRange { start: first, end: last });
+        self.text_edit_manager.open_seat(seat_id, block, all, key);
         self.repaint_carets(dom_id);
         true
     }
@@ -20794,173 +20762,6 @@ impl LayoutWindow {
     pub fn seat_selected_text(&self, seat_id: u64) -> Option<String> {
         self.seat_selected_content_for_clipboard(seat_id)
             .map(|content| content.plain_text.as_str().to_string())
-    }
-
-    /// The non-primary half of `apply_selection_op_for_seat` (9b-ii-a-i-d-ii-b).
-    /// A seat without a caret in `target` starts at the end of its text (where
-    /// its first keystroke would land too). Move collapses an anchored
-    /// selection to its edge on a character step, as the multi-cursor does;
-    /// Extend keeps the anchor; Delete removes the selection, or one step -
-    /// a word / line step first extends to that boundary - then the other
-    /// carets on the node shift across the change.
-    #[allow(clippy::too_many_arguments)]
-    fn apply_seat_selection_op(
-        &mut self,
-        seat_id: u64,
-        target: DomNodeId,
-        block: TextBlock,
-        op: &azul_core::events::SelectionOp,
-        layout: &UnifiedLayout,
-        dense: Option<&crate::text3::dense::DenseText>,
-    ) -> bool {
-        use azul_core::events::{SelectionDirection, SelectionMode, SelectionStep};
-
-        use crate::block_content::BlockContent;
-
-        let dom_id = target.dom;
-        // The seat's key edits the element of ITS caret's block, in the
-        // caret's numbering - as the primary's does (`delete_selection`).
-        // Keyed to the focused host, it spliced the host's flattened text,
-        // where every paragraph's runs are numbered one after the other: a
-        // seat caret in the second paragraph deleted in the first. `None` - no
-        // edit - for a caret in an anonymous block.
-        let edit_node = self.edit_element(target, Some(block));
-        let content = edit_node
-            .map_or_default(|element| self.element_content(dom_id, element));
-        // A seat with no caret here starts at the end of the text - in the
-        // SHAPED layout's own terms (a trailing cursor on the last cluster),
-        // which is what the step resolver can walk from; the byte-past-the-end
-        // form the edit path uses is not a cluster it knows.
-        let blank = self.blank_runs(block);
-        let end = layout
-            .blank_edge(true, &blank)
-            .or_else(|| dense.and_then(crate::text3::dense::DenseText::last_cluster_cursor))
-            .or_else(|| layout.get_last_cluster_cursor())
-            .unwrap_or_else(|| Self::end_of_content_cursor(content.items()));
-        let mut caret = self
-            .text_edit_manager
-            .seat_caret(seat_id)
-            .filter(|c| c.node == target)
-            .unwrap_or(crate::managers::text_edit::SeatCaret {
-                node: target,
-                block,
-                cursor: end,
-                anchor: None,
-            });
-        let verify = self.dense_text_verify();
-        let step = |c: &TextCursor| {
-            Self::resolve_step_with(verify, dense, layout, &blank, c, op.direction, op.step)
-        };
-
-        match op.mode {
-            SelectionMode::Move => {
-                for _ in 0..op.repeat.max(1) {
-                    match caret.anchor {
-                        Some(anchor) if matches!(op.step, SelectionStep::Character) => {
-                            // Collapse to the selection's edge in the direction.
-                            let (lo, hi) = if anchor <= caret.cursor {
-                                (anchor, caret.cursor)
-                            } else {
-                                (caret.cursor, anchor)
-                            };
-                            caret.cursor = match op.direction {
-                                SelectionDirection::Backward => lo,
-                                SelectionDirection::Forward => hi,
-                            };
-                            caret.anchor = None;
-                        }
-                        _ => {
-                            caret.cursor = step(&caret.cursor);
-                            caret.anchor = None;
-                        }
-                    }
-                }
-                self.text_edit_manager
-                    .set_seat_selection(seat_id, target, block, caret.cursor, None);
-                self.repaint_carets(dom_id);
-                true
-            }
-            SelectionMode::Extend => {
-                let anchor = caret.anchor.unwrap_or(caret.cursor);
-                for _ in 0..op.repeat.max(1) {
-                    caret.cursor = step(&caret.cursor);
-                }
-                self.text_edit_manager.set_seat_selection(
-                    seat_id,
-                    target,
-                    block,
-                    caret.cursor,
-                    Some(anchor),
-                );
-                self.repaint_carets(dom_id);
-                true
-            }
-            SelectionMode::Delete => {
-                let Some(edit_node) = edit_node else {
-                    return false;
-                };
-                if caret.anchor.is_none() && !matches!(op.step, SelectionStep::Character) {
-                    let anchor = caret.cursor;
-                    for _ in 0..op.repeat.max(1) {
-                        caret.cursor = step(&caret.cursor);
-                    }
-                    caret.anchor = Some(anchor);
-                }
-                let (mut content, generated) = content.into_parts();
-                let edit = match op.direction {
-                    SelectionDirection::Forward => crate::text3::edit::TextEdit::DeleteForward,
-                    SelectionDirection::Backward => crate::text3::edit::TextEdit::DeleteBackward,
-                };
-                let current =
-                    BlockContent::selections_past_generated(vec![caret.selection()], generated);
-                let (new_content, new_selections) =
-                    match crate::text3::edit::edit_text_outcome(&content, &current, &edit) {
-                        crate::text3::edit::EditOutcome::Applied {
-                            content,
-                            selections,
-                        } => (content, selections),
-                        crate::text3::edit::EditOutcome::NoOp(_) => return false,
-                    };
-                // The marker is not text: Backspace before the first character
-                // has nothing of the block's own to delete.
-                if new_content.get(..generated) != content.get(..generated) {
-                    return false;
-                }
-                let changes = crate::text3::edit::run_text_diff(&content, &new_content);
-                // Undo and the overlay hold the text only; the reshape re-adds
-                // the marker.
-                let content = content.split_off(generated);
-                let new_content = {
-                    let mut with_prefix = new_content;
-                    with_prefix.split_off(generated)
-                };
-                self.record_delete_undo(
-                    target,
-                    edit_node,
-                    content,
-                    new_content.clone(),
-                    &current,
-                    seat_id,
-                );
-                if let Some(Selection::Cursor(cursor)) = new_selections.first() {
-                    self.text_edit_manager
-                        .set_seat_selection(seat_id, target, block, *cursor, None);
-                }
-                if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-                    if mc.block == block {
-                        mc.shift_all_across_diff(&changes);
-                    }
-                }
-                self.text_edit_manager.shift_seat_carets_across_diff(
-                    target,
-                    &changes,
-                    Some(seat_id),
-                );
-                self.update_text_cache_after_edit(dom_id, edit_node, new_content);
-                self.repaint_carets(dom_id);
-                true
-            }
-        }
     }
 
     /// The app's `MoveCursor` (`CallbackChange::MoveCursor`): the caret to
@@ -21034,29 +20835,6 @@ impl LayoutWindow {
                 // No anchor, or the focus walked back onto it: a range of zero
                 // width is a caret.
                 _ => mc.set_single_cursor(new_cursor),
-            }
-        }
-
-        self.repaint_carets(dom_id);
-    }
-
-    /// Move all cursors in a `MultiCursorState` using a movement function.
-    /// This is the multi-cursor version of `handle_cursor_movement`.
-    pub fn handle_multi_cursor_movement(
-        &mut self,
-        dom_id: DomId,
-        node_id: NodeId,
-        extend_selection: bool,
-        move_fn: impl Fn(&TextCursor) -> TextCursor,
-    ) {
-        if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-            mc.move_all_cursors(extend_selection, &move_fn);
-        } else {
-            // Single cursor fallback via get_primary_cursor
-            if let Some(cursor) = self.text_edit_manager.get_primary_cursor() {
-                let new_cursor = move_fn(&cursor);
-                self.handle_cursor_movement(dom_id, node_id, new_cursor, extend_selection);
-                return;
             }
         }
 
@@ -25187,7 +24965,7 @@ impl LayoutWindow {
     }
 
     pub fn get_focused_cursor_rect(&self) -> Option<LogicalRect> {
-        let session_block = self.text_edit_manager.multi_cursor.as_ref()?.block;
+        let session_block = self.text_edit_manager.get_editing_block()?;
         let cursor = self.text_edit_manager.get_primary_cursor()?;
         self.cursor_rect_for(session_block, &cursor)
     }
@@ -25350,7 +25128,7 @@ impl LayoutWindow {
     /// coordinate rebasing were missing.
     #[must_use]
     pub fn focused_byte_offset_for_point(&self, point: LogicalPosition) -> Option<usize> {
-        let session_block = self.text_edit_manager.multi_cursor.as_ref()?.block;
+        let session_block = self.text_edit_manager.get_editing_block()?;
         let cursor = self.focused_cursor_for_point(point)?;
         self.byte_offset_of_cursor(session_block, &cursor)
     }
@@ -25387,8 +25165,8 @@ impl LayoutWindow {
                 [focus, anchor]
             });
         }
-        let mc = self.text_edit_manager.multi_cursor.as_ref()?;
-        let Selection::Range(range) = mc.get_primary()?.selection else {
+        let primary = self.text_edit_manager.multi_cursor.as_ref()?.get_primary()?;
+        let Selection::Range(range) = primary.selection else {
             return None;
         };
         if range.start == range.end {
@@ -25399,7 +25177,7 @@ impl LayoutWindow {
         } else {
             (range.end, range.start)
         };
-        Some([(mc.block, lo), (mc.block, hi)])
+        Some([(primary.block, lo), (primary.block, hi)])
     }
 
     /// The text block whose flat text the IME's byte offsets index while
@@ -25561,11 +25339,7 @@ impl LayoutWindow {
             else {
                 return false;
             };
-            let already_there = self
-                .text_edit_manager
-                .multi_cursor
-                .as_ref()
-                .is_some_and(|mc| mc.block == anchor_block);
+            let already_there = self.text_edit_manager.get_editing_block() == Some(anchor_block);
             if !already_there {
                 // A new caret ends the document selection everywhere else;
                 // this one only moves to its other end, and the selection
@@ -25684,7 +25458,7 @@ impl LayoutWindow {
     /// could turn the engine's cursor into an offset.
     #[must_use]
     pub fn focused_caret_byte_offset(&self) -> Option<usize> {
-        let session_block = self.text_edit_manager.multi_cursor.as_ref()?.block;
+        let session_block = self.text_edit_manager.get_editing_block()?;
         let cursor = self.text_edit_manager.get_primary_cursor()?;
         self.byte_offset_of_cursor(session_block, &cursor)
     }
@@ -25699,9 +25473,8 @@ impl LayoutWindow {
     pub fn focused_selection_byte_range(&self) -> Option<(usize, usize)> {
         use azul_core::selection::Selection;
 
-        let mc = self.text_edit_manager.multi_cursor.as_ref()?;
-        let session_block = mc.block;
-        let primary = mc.get_primary()?;
+        let primary = self.text_edit_manager.multi_cursor.as_ref()?.get_primary()?;
+        let session_block = primary.block;
         match &primary.selection {
             Selection::Cursor(c) => {
                 let at = self.byte_offset_of_cursor(session_block, c)?;
@@ -25772,19 +25545,11 @@ impl LayoutWindow {
     /// Returns the union of all selection rects in absolute coordinates.
     pub fn calculate_selection_bounding_rect(&self) -> Option<LogicalRect> {
         let mc = self.text_edit_manager.multi_cursor.as_ref()?;
+        let block = mc.block()?;
 
-        // Collect Range selections
-        let ranges: Vec<_> = mc
-            .selections
-            .iter()
-            .filter_map(|s| {
-                if let Selection::Range(ref r) = s.selection {
-                    Some(*r)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        // What is selected in the primary's block.
+        let ranges: Vec<_> =
+            mc.selections.iter().filter(|s| s.block == block).filter_map(IdentifiedSelection::range).collect();
 
         if ranges.is_empty() {
             return None;
@@ -25792,7 +25557,7 @@ impl LayoutWindow {
 
         // Get the inline layout for the node the SESSION is anchored on, in
         // its own dom (see `block_inline_geometry`).
-        let (inline_layout, calc_pos) = self.block_inline_geometry(mc.block)?;
+        let (inline_layout, calc_pos) = self.block_inline_geometry(block)?;
 
         let mut min_x = f32::MAX;
         let mut min_y = f32::MAX;
@@ -25881,16 +25646,15 @@ impl LayoutWindow {
         let Some(mc) = self.text_edit_manager.multi_cursor.as_ref() else {
             return false;
         };
-        let block = mc.block;
+        // The primary is what Ctrl+D extends.
+        let Some((block, primary)) = mc.get_primary().map(|s| (s.block, s.selection)) else {
+            return false;
+        };
         // The occurrence search reads the block's ELEMENT's text; an
         // anonymous block has none.
         if block.element().is_none() {
             return false;
         }
-        // The LOCAL primary (U3): what Ctrl+D extends.
-        let Some(primary) = mc.get_primary().map(|s| s.selection) else {
-            return false;
-        };
         let word_range = match primary {
             Selection::Range(r) => r,
             Selection::Cursor(c) => {
@@ -25930,9 +25694,10 @@ impl LayoutWindow {
         // itself included, for a caret about to become it), and where the
         // search goes on from: after the last of them.
         let mut taken: Vec<(usize, usize)> = mc
-            .local_selections()
-            .filter_map(|s| {
-                let (x, y) = match s.selection {
+            .selections_in(block)
+            .into_iter()
+            .filter_map(|selection| {
+                let (x, y) = match selection {
                     Selection::Cursor(c) => (c, c),
                     Selection::Range(r) => (r.start, r.end),
                 };
@@ -25973,12 +25738,10 @@ impl LayoutWindow {
         };
         // A caret becomes its word first.
         if need_word_expand {
-            if let Some(primary) = mc.get_primary_mut() {
-                primary.selection = Selection::Range(word_range);
-            }
+            mc.set_primary(Selection::Range(word_range));
         }
         if let Some(range) = new_range {
-            let _ = mc.add_selection(range);
+            let _ = mc.add(block, Selection::Range(range));
         }
         self.text_edit_manager.mark_dirty();
         true
@@ -26003,7 +25766,7 @@ impl LayoutWindow {
     /// For scroll-into-view calculations (absolute coordinates), use `get_focused_cursor_rect()`.
     pub fn get_focused_cursor_rect_viewport(&self) -> Option<LogicalRect> {
         let cursor_rect = self.get_focused_cursor_rect()?;
-        let session_block = self.text_edit_manager.multi_cursor.as_ref()?.block;
+        let session_block = self.text_edit_manager.get_editing_block()?;
         self.cursor_rect_viewport_for(session_block, cursor_rect)
     }
 
@@ -26012,11 +25775,8 @@ impl LayoutWindow {
     /// candidate window. The primary's for seat 0.
     #[must_use]
     pub fn seat_cursor_rect_viewport(&self, seat_id: u64) -> Option<LogicalRect> {
-        if seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
-            return self.get_focused_cursor_rect_viewport();
-        }
-        let caret = self.text_edit_manager.seat_caret(seat_id)?;
-        let rect = self.cursor_rect_for(caret.block, &caret.cursor)?;
+        let caret = self.text_edit_manager.caret_of(seat_id)?;
+        let rect = self.cursor_rect_for(caret.block, &caret.cursor())?;
         self.cursor_rect_viewport_for(caret.block, rect)
     }
 
@@ -26465,9 +26225,8 @@ impl LayoutWindow {
         let scroll_container = if let Some(found) = session_box { found } else {
             let anchor_node = self
                 .text_edit_manager
-                .multi_cursor
-                .as_ref()
-                .map(|mc| mc.block.container_dom_node())
+                .get_editing_block()
+                .map(|block| block.container_dom_node())
                 .or(self.focus_manager.focused_node);
             let Some(anchor_node) = anchor_node else {
                 return false;
@@ -26743,8 +26502,7 @@ impl LayoutWindow {
             return false;
         }
         let has_range = self.text_edit_manager.multi_cursor.as_ref().is_some_and(|mc| {
-            mc.local_selections()
-                .any(|s| matches!(s.selection, Selection::Range(_)))
+            mc.selections.iter().any(|s| s.range().is_some())
         });
         self.reveal_for_input(if has_range {
             RevealRequest::Selection
@@ -26762,8 +26520,7 @@ impl LayoutWindow {
     pub(crate) fn request_session_reveal(&mut self) {
         use crate::managers::scroll_state::RevealRequest;
         let has_range = self.text_edit_manager.multi_cursor.as_ref().is_some_and(|mc| {
-            mc.local_selections()
-                .any(|s| matches!(s.selection, Selection::Range(_)))
+            mc.selections.iter().any(|s| s.range().is_some())
         });
         self.scroll_manager.request_reveal(if has_range {
             RevealRequest::Selection
@@ -27147,7 +26904,6 @@ impl LayoutWindow {
                         z.retained.styled_dom.dom_id,
                         false,
                         Vec::new(),
-                        Default::default(), // owner_colors (U1)
                         Vec::new(),         /* seat_focus_rings (9b-ii-a-i-d-iii): geometry pass
                                              * paints no ring */
                         false, // paint_selection_handles (U2-a)
@@ -30265,6 +30021,29 @@ impl LayoutWindow {
         }
     }
 
+    /// The keyboard of seat `seat_id` changed the text of `block`: its carets there are where the edit left them,
+    /// everybody else's move along.
+    fn follow_an_edit(
+        &mut self,
+        seat_id: u64,
+        block: TextBlock,
+        after: &[Selection],
+        changes: &azul_core::selection::RunTextDiff,
+    ) {
+        let is_first = seat_id == azul_core::window::PRIMARY_POINTER_SEAT;
+        match self.text_edit_manager.carets_of_mut(seat_id) {
+            Some(carets) if is_first || carets.blocks().contains(&block) => carets.update_from_edit_result(block, after),
+            _ if is_first => {}
+            _ => {
+                let key = self.contenteditable_session_key(block.dom(), block.container());
+                if let Some(caret) = after.first() {
+                    self.text_edit_manager.open_seat(seat_id, block, *caret, key);
+                }
+            }
+        }
+        self.text_edit_manager.shift_across_diff(block, changes, Some(seat_id));
+    }
+
     /// Drains and applies all queued text changesets in FIFO order after user callbacks finish.
     ///
     /// Updates cursor positions and returns dirty nodes along with whether a full relayout is needed.
@@ -30361,11 +30140,6 @@ impl LayoutWindow {
         mut changeset: PendingTextEdit,
         seat_id: u64,
     ) -> TextChangesetResult {
-        use crate::{
-            managers::changeset::{TextOpInsertText, TextOperation},
-            text3::edit::{edit_text, TextEdit},
-        };
-
         // Whatever recorded it (a keystroke, an input method, assistive technology, an app's
         // callback), the text lands holding its characters as the input rule has them, as
         // every text that comes in does.
@@ -30464,22 +30238,65 @@ impl LayoutWindow {
         // stays correct either way: `collect_text_from_children` composes
         // children through the per-node overlay.
         //
-        // The caret is the SEAT's: the primary's session block for seat 0,
-        // another seat's own caret block for its keystroke - keyed to the
-        // primary's block, a second person typing in the paragraph below
-        // wrote into the host's flattened text at their caret's run number,
-        // which there names the FIRST paragraph. A seat with no caret here
-        // yet types at the end, in the last block the node holds.
-        let caret_block = if is_primary_seat {
-            self.text_edit_manager.get_editing_block()
-        } else {
-            self.text_edit_manager
-                .seat_caret(seat_id)
-                .filter(|c| c.node == changeset.node)
-                .map(|c| c.block)
-                .or_else(|| self.text_block_of(changeset.node))
-                .or_else(|| self.text_blocks_within(changeset.node).last().copied())
+        // Every caret of that keyboard gets the text, each in its own block. A keyboard with no caret here yet
+        // types at the end, in the last block the node holds.
+        let mut blocks: Vec<Option<TextBlock>> =
+            self.blocks_to_edit(seat_id, changeset.node).into_iter().map(Some).collect();
+        if blocks.is_empty() {
+            let last = (!is_primary_seat).then(|| {
+                self.text_block_of(changeset.node)
+                    .or_else(|| self.text_blocks_within(changeset.node).last().copied())
+            });
+            blocks.push(last.flatten());
+        }
+        let mut landed = empty;
+        for block in blocks {
+            let result = self.insert_in_block(&changeset, seat_id, block);
+            landed.needs_relayout |= result.needs_relayout;
+            landed.dirty_nodes.extend(result.dirty_nodes);
+        }
+        landed
+    }
+
+    /// The blocks an edit for `node` goes to: those in it with a caret of the keyboard of seat `seat_id`. The
+    /// first keyboard edits at its caret also when `node` is another one.
+    fn blocks_to_edit(&self, seat_id: u64, node: DomNodeId) -> Vec<TextBlock> {
+        let Some(carets) = self.text_edit_manager.carets_of(seat_id) else {
+            return Vec::new();
         };
+        let mut blocks = carets.blocks();
+        blocks.retain(|block| self.is_in_node(*block, node));
+        if blocks.is_empty() && seat_id == azul_core::window::PRIMARY_POINTER_SEAT {
+            blocks.extend(carets.block());
+        }
+        blocks
+    }
+
+    /// Whether `block` lies in `node`, or its text is that of `node`.
+    #[must_use]
+    pub fn is_in_node(&self, block: TextBlock, node: DomNodeId) -> bool {
+        block.dom() == node.dom
+            && (self.text_block_of(node) == Some(block)
+                || node.node.into_crate_internal().is_some_and(|node| {
+                    self.node_is_self_or_descendant(block.dom(), block.container(), node)
+                }))
+    }
+
+    /// The text of `changeset` at every caret the keyboard of seat `seat_id` has in `caret_block`.
+    fn insert_in_block(
+        &mut self,
+        changeset: &PendingTextEdit,
+        seat_id: u64,
+        caret_block: Option<TextBlock>,
+    ) -> TextChangesetResult {
+        use crate::{
+            managers::changeset::{TextOpInsertText, TextOperation},
+            text3::edit::{edit_text, TextEdit},
+        };
+
+        let is_primary_seat = seat_id == azul_core::window::PRIMARY_POINTER_SEAT;
+        let dom_id = changeset.node.dom;
+        let empty = TextChangesetResult { dirty_nodes: Vec::new(), needs_relayout: false };
         let Some(node_id) = self.edit_element(changeset.node, caret_block) else {
             // A caret in an anonymous block: no element to key the edit to.
             return empty;
@@ -30492,43 +30309,22 @@ impl LayoutWindow {
         let (mut content, generated) = self.element_content(dom_id, node_id).into_parts();
         self.seed_empty_run(dom_id, node_id, &mut content, generated);
 
-        // Get current cursor/selection — prefer non-empty MultiCursorState, fall back to legacy
-        let mc_selections = if is_primary_seat {
-            self.text_edit_manager
-                .multi_cursor
-                .as_ref()
-                .map_or_default(azul_core::selection::MultiCursorState::to_selections)
-        } else {
-            Vec::new()
-        };
-        let seat_selection = if is_primary_seat {
-            None
-        } else {
-            Some(
-                self.text_edit_manager
-                    .seat_caret(seat_id)
-                    .filter(|c| c.node == changeset.node)
-                    .map_or_else(
-                        || Selection::Cursor(Self::end_of_content_cursor(&content)),
-                        |c| c.selection(),
-                    ),
-            )
-        };
-        let current_selection = if let Some(selection) = seat_selection {
-            vec![selection]
-        } else if !mc_selections.is_empty() {
-            mc_selections
-        } else if let Some(cursor) = self.text_edit_manager.get_primary_cursor() {
-            vec![Selection::Cursor(cursor)]
-        } else {
-            vec![Selection::Cursor(TextCursor {
-                cluster_id: GraphemeClusterId {
-                    source_run: 0,
-                    start_byte_in_run: 0,
-                },
-                affinity: CursorAffinity::Leading,
-            })]
-        };
+        let mut current_selection = self
+            .text_edit_manager
+            .carets_of(seat_id)
+            .zip(caret_block)
+            .map_or_default(|(carets, block)| carets.selections_in(block));
+        if current_selection.is_empty() {
+            // Nobody has put a caret here: the first keyboard types in front of the text, another one behind it.
+            current_selection.push(Selection::Cursor(if is_primary_seat {
+                TextCursor {
+                    cluster_id: GraphemeClusterId { source_run: 0, start_byte_in_run: 0 },
+                    affinity: CursorAffinity::Leading,
+                }
+            } else {
+                Self::end_of_content_cursor(&content)
+            }));
+        }
         let current_selection = crate::block_content::BlockContent::selections_past_generated(
             current_selection,
             generated,
@@ -30631,41 +30427,15 @@ impl LayoutWindow {
 
         // Update cursors from edit result
         let changes = crate::text3::edit::run_text_diff(&content, &new_content);
-        if is_primary_seat {
-            if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-                mc.update_from_edit_result(&new_selections);
-                // Peers' carets move with the text the edit changed (U3-a),
-                // across a run merge / split too (U3-a-i).
-                mc.shift_peers_across_diff(&changes);
-            }
-        } else {
-            // The seat's own caret follows its edit; the primary's caret and
-            // peers in this block shift across it like across any edit.
-            let edited_block = self
-                .text_block_of(DomNodeId {
-                    dom: dom_id,
-                    node: NodeHierarchyItemId::from_crate_internal(Some(node_id)),
-                })
-                .or_else(|| self.text_blocks_within(changeset.node).first().copied());
-            if let (Some(Selection::Cursor(cursor)), Some(block)) =
-                (new_selections.first(), edited_block)
-            {
-                self.text_edit_manager
-                    .set_seat_caret(seat_id, changeset.node, block, *cursor);
-            }
-            if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-                if Some(mc.block) == edited_block {
-                    mc.shift_all_across_diff(&changes);
-                }
-            }
+        let edited_block = caret_block.or_else(|| {
+            self.text_block_of(DomNodeId {
+                dom: dom_id,
+                node: NodeHierarchyItemId::from_crate_internal(Some(node_id)),
+            })
+        });
+        if let Some(block) = edited_block {
+            self.follow_an_edit(seat_id, block, &new_selections, &changes);
         }
-        // The other seats' carets on this node move too (9b-ii-a-i-d-ii).
-        self.text_edit_manager.shift_seat_carets_across_diff(
-            changeset.node,
-            &changes,
-            Some(seat_id),
-        );
-        // No legacy cursor manager sync needed -- multi_cursor is the source of truth
 
         // MWA-C-undo_redo: styled pre/post snapshots so undo/redo restore
         // the REAL styled content instead of rebuilding with
@@ -30739,7 +30509,7 @@ impl LayoutWindow {
             pre_content_snapshot,
             post_content_snapshot,
             TextOperation::InsertText(TextOpInsertText {
-                text: changeset.inserted_text,
+                text: changeset.inserted_text.clone(),
                 position: old_cursor_pos,
                 new_cursor,
             }),
@@ -31820,7 +31590,7 @@ impl LayoutWindow {
             .text_edit_manager
             .multi_cursor
             .as_ref()
-            .filter(|mc| mc.block.dom() == dom_id && mc.block.element() == Some(node_id))
+            .filter(|mc| mc.block().is_some_and(|b| b.dom() == dom_id && b.element() == Some(node_id)))
             .map(|mc| mc.contenteditable_key);
         if let Some(key) = snapshot_key {
             let (numbered, _) = self.element_content(dom_id, node_id).into_parts();
@@ -32048,8 +31818,9 @@ impl LayoutWindow {
             .text_edit_manager
             .multi_cursor
             .as_ref()
-            .filter(|mc| mc.block.dom() == dom_id)
-            .map(|mc| mc.block.first_node());
+            .and_then(MultiCursorState::block)
+            .filter(|block| block.dom() == dom_id)
+            .map(|block| block.first_node());
 
         if let Some(caret) = caret {
             if let Some(pos) = children
@@ -32805,6 +32576,7 @@ impl LayoutWindow {
                 ));
             }
         }
+        let composed_in = DomNodeId { dom: dom_id, node: NodeHierarchyItemId::from_crate_internal(Some(node_id)) };
         for (seat, shaped) in &self.seat_preedit_shaped {
             if *shaped != (dom_id, node_id) {
                 continue;
@@ -32816,12 +32588,11 @@ impl LayoutWindow {
             else {
                 continue;
             };
-            let Some(caret) = self.text_edit_manager.seat_caret(*seat).filter(|c| {
-                c.node.dom == dom_id && c.node.node.into_crate_internal() == Some(node_id)
-            }) else {
+            let Some(caret) = self.text_edit_manager.caret_of(*seat).filter(|c| self.is_in_node(c.block, composed_in))
+            else {
                 continue;
             };
-            let Some((run, byte)) = block_content.run_byte_of(&caret.cursor) else {
+            let Some((run, byte)) = block_content.run_byte_of(&caret.cursor()) else {
                 continue;
             };
             inserts.push((run, byte.0, *seat, p.text.clone()));
@@ -32943,9 +32714,11 @@ impl LayoutWindow {
             }
             return;
         }
+        let composed_in = DomNodeId { dom: dom_id, node: NodeHierarchyItemId::from_crate_internal(Some(node_id)) };
         if self
             .text_edit_manager
-            .seat_caret(seat_id).as_ref().is_none_or(|c| !(c.node.dom == dom_id && c.node.node.into_crate_internal() == Some(node_id)))
+            .caret_of(seat_id)
+            .is_none_or(|c| !self.is_in_node(c.block, composed_in))
         {
             return;
         }
@@ -33158,7 +32931,7 @@ impl LayoutWindow {
         (self.caret_editable_is_focused()
             && (self.text_edit_manager.should_draw_cursor()
                 || self.text_edit_manager.tween.is_active()))
-            || self.text_edit_manager.seat_carets_solid()
+            || self.text_edit_manager.others_are_solid()
     }
 
     /// The caret blink without a display-list rebuild: the carets of `dom_id`'s
@@ -33724,7 +33497,6 @@ impl LayoutWindow {
             fragmentation_context: None,
             cursor_is_visible: self.cursor_is_visible_now(),
             cursor_locations: self.text_edit_manager.build_cursor_locations(),
-            owner_colors: self.text_edit_manager.owner_colors.clone(),
             seat_focus_rings: self.seat_focus_rings(),
             paint_selection_handles: self.text_edit_manager.selection_handles,
             preedit_text: self.text_edit_manager.preedit_text.clone(),
@@ -34607,11 +34379,7 @@ impl LayoutWindow {
             .seat_focus
             .iter()
             .map(|(seat, node)| {
-                let color = self
-                    .text_edit_manager
-                    .owner_color(azul_core::selection::SelectionOwner::seat(*seat))
-                    .unwrap_or_else(|| crate::managers::text_edit::seat_owner_color(*seat));
-                (*node, color)
+                (*node, self.text_edit_manager.color_of_owner(azul_core::selection::SelectionOwner::seat(*seat)))
             })
             .collect()
     }
@@ -35492,7 +35260,6 @@ impl LayoutWindow {
                 self.text_edit_manager.blink.set_blink_timer_active(true);
             }
         }
-        // No legacy cursor manager sync needed -- multi_cursor is the source of truth
 
         // The display list is the caller's: it rebuilds the lists the selection is painted in
         // (`process_mouse_click_for_selection`), which a collapsed caret in text that cannot be
@@ -35542,12 +35309,12 @@ impl LayoutWindow {
         // The anchor was set by process_mouse_click_for_selection.
         // IMPORTANT: For Range selections, the anchor is .start (fixed),
         // NOT .end (which moves with each drag event).
-        let mc = self.text_edit_manager.multi_cursor.as_ref()?;
-        let anchor = match &mc.get_primary()?.selection {
+        let primary = self.text_edit_manager.multi_cursor.as_ref()?.get_primary()?;
+        let anchor = match &primary.selection {
             Selection::Cursor(c) => *c,
             Selection::Range(r) => r.start, // anchor stays fixed during drag
         };
-        let block = mc.block;
+        let block = primary.block;
         let dom_id = block.dom();
         let dom_node_id = block.container_dom_node();
 
@@ -35632,7 +35399,7 @@ impl LayoutWindow {
 
         // Update primary selection: Cursor → Range(anchor, focus)
         let mc = self.text_edit_manager.multi_cursor.as_mut()?;
-        if let Some(primary) = mc.get_primary_mut() {
+        if let Some(primary) = mc.get_primary().copied() {
             let selection = if moved {
                 Selection::Range(SelectionRange {
                     start: anchor,
@@ -35642,7 +35409,7 @@ impl LayoutWindow {
                 Selection::Cursor(anchor)
             };
             changed |= primary.selection != selection;
-            primary.selection = selection;
+            mc.set_primary(selection);
         }
         // A pointer move that ends on the caret position the drag already
         // ended on changes no highlight: no list is owed, and no frame. (A
@@ -35953,45 +35720,42 @@ impl LayoutWindow {
             .text_edit_manager
             .multi_cursor
             .as_ref()
-            .map_or(0, azul_core::selection::MultiCursorState::local_len);
+            .map_or(0, |mc| mc.selections.len());
         let lines: Vec<&str> = text.lines().collect();
         if caret_count < 2 || lines.len() != caret_count {
             return false;
         }
-        let Some((session_block, selections)) = self
-            .text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .map(|mc| (mc.block, mc.to_selections()))
-        else {
-            return false;
-        };
-        let dom_id = session_block.dom();
-        let target = self
-            .focus_manager
-            .focused_node
-            .filter(|f| f.dom == dom_id)
-            .unwrap_or_else(|| session_block.container_dom_node());
-        let Some(node_id) = self.edit_element(target, Some(session_block)) else {
-            return false;
-        };
-        // In the carets' own numbering: in a list item the text is run 1,
-        // behind the `::marker`, and the DOM's text alone has no run 1 to
-        // paste into.
-        let (content, generated) = self.element_content(dom_id, node_id).into_parts();
-        let selections =
-            crate::block_content::BlockContent::selections_past_generated(selections, generated);
-        let (mut new_content, new_selections) =
-            crate::text3::edit::edit_text_multi(&content, &selections, &lines);
-        // Undo and the overlay hold the text only; the reshape re-adds the
-        // generated items.
-        let text_before = content.get(generated..).unwrap_or(&[]);
-        let text_after = new_content.split_off(generated.min(new_content.len()));
-        self.record_paste_undo(target, node_id, text_before, &text_after, &selections);
-        if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-            mc.update_from_edit_result(&new_selections);
+        let blocks = self.text_edit_manager.multi_cursor.as_ref().map_or_default(MultiCursorState::blocks);
+        let mut rest = lines.as_slice();
+        for block in blocks {
+            let selections =
+                self.text_edit_manager.multi_cursor.as_ref().map_or_default(|mc| mc.selections_in(block));
+            let (here, after) = rest.split_at(selections.len().min(rest.len()));
+            rest = after;
+            let dom_id = block.dom();
+            let target = self
+                .focus_manager
+                .focused_node
+                .filter(|f| f.dom == dom_id)
+                .unwrap_or_else(|| block.container_dom_node());
+            let Some(node_id) = self.edit_element(target, Some(block)) else {
+                continue;
+            };
+            // In the carets' own numbering: in a list item the text is run 1,
+            // behind the `::marker`, and the DOM's text alone has no run 1 to
+            // paste into.
+            let (content, generated) = self.element_content(dom_id, node_id).into_parts();
+            let selections = crate::block_content::BlockContent::selections_past_generated(selections, generated);
+            let (mut new_content, new_selections) = crate::text3::edit::edit_text_multi(&content, &selections, here);
+            // Undo and the overlay hold the text only; the reshape re-adds the
+            // generated items.
+            let text_before = content.get(generated..).unwrap_or(&[]);
+            let changes = crate::text3::edit::run_text_diff(&content, &new_content);
+            let text_after = new_content.split_off(generated.min(new_content.len()));
+            self.record_paste_undo(target, node_id, text_before, &text_after, &selections);
+            self.follow_an_edit(azul_core::window::PRIMARY_POINTER_SEAT, block, &new_selections, &changes);
+            self.update_text_cache_after_edit(dom_id, node_id, text_after);
         }
-        self.update_text_cache_after_edit(dom_id, node_id, text_after);
         self.text_edit_manager.mark_dirty();
         true
     }
@@ -36072,7 +35836,7 @@ impl LayoutWindow {
     ) -> Option<(SelectionRange, String)> {
         let scope = target.node.into_crate_internal()?;
         let mc = self.text_edit_manager.multi_cursor.as_ref()?;
-        let block = mc.block;
+        let block = mc.block()?;
         if block.dom() != target.dom
             || !self.node_is_self_or_descendant(target.dom, block.first_node(), scope)
         {
@@ -36080,11 +35844,9 @@ impl LayoutWindow {
         }
         let element = block.element()?;
         let selection = mc
-            .local_selections()
-            .find_map(|s| match s.selection {
-                Selection::Range(r) => Some(Selection::Range(r)),
-                Selection::Cursor(_) => None,
-            })
+            .selections_in(block)
+            .into_iter()
+            .find(|s| matches!(s, Selection::Range(_)))
             .or_else(|| mc.get_primary_cursor().map(Selection::Cursor))?;
         let (content, generated) = self.element_content(block.dom(), element).into_parts();
         let selection = crate::block_content::BlockContent::selections_past_generated(
@@ -36104,6 +35866,16 @@ impl LayoutWindow {
     }
 
     pub fn delete_selection(&mut self, target: DomNodeId, forward: bool) -> Option<Vec<DomNodeId>> {
+        self.delete_selection_for_seat(azul_core::window::PRIMARY_POINTER_SEAT, target, forward)
+    }
+
+    /// [`Self::delete_selection`] at the carets of the keyboard of seat `seat_id`.
+    fn delete_selection_for_seat(
+        &mut self,
+        seat_id: u64,
+        target: DomNodeId,
+        forward: bool,
+    ) -> Option<Vec<DomNodeId>> {
         let dom_id = target.dom;
         // A DOCUMENT selection spans several text blocks and is held beside
         // the primary cursor, not on it: deleting through the single-node
@@ -36113,7 +35885,9 @@ impl LayoutWindow {
         // through the cross-block path; every delete does now.
         // Only one inside `target`, though: a leftover elsewhere is ended, not
         // deleted (Backspace in one field used to wipe another's paragraphs).
-        if self.text_edit_manager.get_cross_block_selection().is_some() {
+        if seat_id == azul_core::window::PRIMARY_POINTER_SEAT
+            && self.text_edit_manager.get_cross_block_selection().is_some()
+        {
             if self.document_selection_belongs_to(target) {
                 let affected: Vec<DomNodeId> = self
                     .text_edit_manager
@@ -36128,24 +35902,30 @@ impl LayoutWindow {
             }
             self.text_edit_manager.clear_cross_block_selection();
         }
+        let mut deleted = false;
+        for block in self.blocks_to_edit(seat_id, target) {
+            deleted |= self.delete_in_block(seat_id, target, block, forward).is_some();
+        }
+        if !deleted {
+            return None;
+        }
+        self.repaint_carets(dom_id);
+        Some(vec![target])
+    }
+
+    /// Deletes at every caret the keyboard of seat `seat_id` has in `block`. `None` when nothing went.
+    fn delete_in_block(&mut self, seat_id: u64, target: DomNodeId, block: TextBlock, forward: bool) -> Option<()> {
+        let dom_id = target.dom;
         // `target` is the focused HOST (the undo stack's key); the content
         // is keyed to the caret's IFC owner, exactly like typing is. Keying
         // deletions to the host spliced the host-flattened blob at per-IFC
         // cursor offsets and handed the app an edit node it could not map
         // to any block (the word count froze on Backspace).
-        let node_id =
-            self.edit_element(target, self.text_edit_manager.get_editing_block())?;
+        let node_id = self.edit_element(target, Some(block))?;
 
         // In the carets' numbering (behind a list item's marker).
         let (mut content, generated) = self.element_content(dom_id, node_id).into_parts();
-
-        // Multi-cursor path: use edit_text with DeleteBackward/DeleteForward
-        let current_selections = if let Some(ref mc) = self.text_edit_manager.multi_cursor {
-            mc.to_selections()
-        } else {
-            let cursor = self.text_edit_manager.get_primary_cursor()?;
-            vec![Selection::Cursor(cursor)]
-        };
+        let current_selections = self.text_edit_manager.carets_of(seat_id)?.selections_in(block);
         let current_selections = crate::block_content::BlockContent::selections_past_generated(
             current_selections,
             generated,
@@ -36176,7 +35956,7 @@ impl LayoutWindow {
         }
         // What the delete did to the text, taken while `content` is still
         // ours - it is moved into the undo record below (U3-a).
-        let peer_changes = crate::text3::edit::run_text_diff(&content, &new_content);
+        let changes = crate::text3::edit::run_text_diff(&content, &new_content);
 
         // Undo snapshots and the overlay hold the text only; the reshape
         // re-adds the marker.
@@ -36197,22 +35977,11 @@ impl LayoutWindow {
             content,
             new_content.clone(),
             &current_selections,
-            azul_core::window::PRIMARY_POINTER_SEAT,
+            seat_id,
         );
-
-        // Update multi-cursor state
-        if let Some(ref mut mc) = self.text_edit_manager.multi_cursor {
-            mc.update_from_edit_result(&new_selections);
-            // Peers' carets move with the text the delete removed (U3-a),
-            // across a merged run too (U3-a-i).
-            mc.shift_peers_across_diff(&peer_changes);
-        }
-        // No legacy cursor manager sync needed -- multi_cursor is the source of truth
-
+        self.follow_an_edit(seat_id, block, &new_selections, &changes);
         self.update_text_cache_after_edit(dom_id, node_id, new_content);
-        self.repaint_carets(dom_id);
-
-        Some(vec![target])
+        Some(())
     }
 
     /// Seat `seat_id`'s selection as styled clipboard content
@@ -36223,14 +35992,9 @@ impl LayoutWindow {
         &self,
         seat_id: u64,
     ) -> Option<crate::managers::selection::ClipboardContent> {
-        let caret = self.text_edit_manager.seat_caret(seat_id)?;
-        let Selection::Range(range) = caret.selection() else {
-            return None;
-        };
-        let runs = self.selection_runs_for_block(caret.block);
-        let mut acc = ClipboardExtract::default();
-        Self::push_layout_range(&mut acc, &runs, &range);
-        acc.finish()
+        let carets = self.text_edit_manager.carets_of(seat_id)?;
+        let ranges: Vec<_> = carets.selections.iter().filter_map(|s| Some((s.block, s.range()?))).collect();
+        self.clipboard_of_ranges(&ranges)
     }
 
     /// Push the text `range` covers onto `acc`, read from `runs` - the
@@ -36326,56 +36090,14 @@ impl LayoutWindow {
             }
         }
 
-        let Some(mc) = self.text_edit_manager.multi_cursor.as_ref() else {
+        let copied = self.seat_selected_content_for_clipboard(azul_core::window::PRIMARY_POINTER_SEAT);
+        if copied.is_none() {
             copy_trace(|| {
-                String::from(
-                    "[copy] no cross-block selection and no multi_cursor — nothing to extract",
-                )
-            });
-            return None;
-        };
-        let block = mc.block;
-
-        // Collect the LOCAL range selections (collapsed cursors contribute
-        // nothing to a copy; a peer's range is not the local user's to copy).
-        let ranges: Vec<_> = mc
-            .local_selections()
-            .filter_map(|s| match &s.selection {
-                Selection::Range(r) => Some(*r),
-                Selection::Cursor(_) => None,
-            })
-            .collect();
-        if ranges.is_empty() {
-            copy_trace(|| {
-                format!(
-                    "[copy] multi_cursor on {:?} holds {} selection(s) but no RANGE — nothing to \
-                     extract",
-                    block,
-                    mc.selections.len()
-                )
-            });
-            return None;
-        }
-
-        // The layout's runs, as the multi-block copy reads them - not the DOM
-        // walk, which has no `::marker` and uncollapsed white space.
-        let runs = self.selection_runs_for_block(block);
-        let mut acc = ClipboardExtract::default();
-        for range in &ranges {
-            Self::push_layout_range(&mut acc, &runs, range);
-        }
-        let out = acc.finish();
-        if out.is_none() {
-            copy_trace(|| {
-                format!(
-                    "[copy] {} range(s) on {block:?} cover no text of the {} layout run(s) they \
-                     index",
-                    ranges.len(),
-                    runs.len()
-                )
+                let carets = self.text_edit_manager.carets_of(azul_core::window::PRIMARY_POINTER_SEAT);
+                format!("[copy] no text is selected; the carets: {carets:?}")
             });
         }
-        out
+        copied
     }
 
     /// Check if a scrolled node is a `VirtualView` that needs re-invocation. If so,
@@ -36888,7 +36610,6 @@ impl LayoutWindow {
             // caret; rebuild it so the caret is painted where it landed.
             if let Some(dom_id) = self.place_pending_caret() {
                 self.regenerate_display_list_for_dom(dom_id);
-                self.request_session_reveal();
             }
         }
 
@@ -37546,6 +37267,7 @@ impl LayoutWindow {
             // layout tail, nothing to remap here.
             pending_caret_restore: _,
             pending_block_caret: _,
+            pending_people: _,
             // Places in the text; the nodes that hold them follow below.
             left_editing,
         pending_editor_reset: _,
@@ -39508,9 +39230,9 @@ mod autotest_generated {
         w.extract_text_from_inline_content(&content)
     }
 
-    /// U3-b: text the APP's generation changed under the carets moves them -
-    /// the local caret and a peer alike - and a pass that changes nothing
-    /// moves nothing.
+
+    /// Text the app changed under the carets moves them, another person's too; a pass that changes nothing moves
+    /// none.
     #[test]
     fn a_generation_that_changes_the_text_shifts_every_caret() {
         use azul_core::selection::{
@@ -39547,12 +39269,8 @@ mod autotest_generated {
             77,
         );
         let bob = SelectionOwner::new(2, 2);
-        assert!(w
-            .text_edit_manager
-            .multi_cursor
-            .as_mut()
-            .unwrap()
-            .set_owner_selections(bob, &[Selection::Cursor(at(8))]));
+        let block = w.text_edit_manager.get_editing_block().unwrap();
+        w.text_edit_manager.set_person(bob, &[(block, Selection::Cursor(at(8)))]);
         // First pass: nothing to compare against yet - snapshot only.
         w.shift_carets_across_generation();
         assert_eq!(w.text_edit_manager.get_primary_cursor(), Some(at(6)));
@@ -39568,17 +39286,7 @@ mod autotest_generated {
             Some(at(8)),
             "local"
         );
-        let peer = w
-            .text_edit_manager
-            .multi_cursor
-            .as_ref()
-            .unwrap()
-            .selections
-            .iter()
-            .find(|s| s.owner == bob)
-            .unwrap()
-            .selection;
-        assert_eq!(peer, Selection::Cursor(at(10)), "peer");
+        assert_eq!(w.text_edit_manager.people[0].selection, Selection::Cursor(at(10)), "peer");
 
         // An unchanged generation moves nothing.
         w.shift_carets_across_generation();
@@ -40263,24 +39971,6 @@ mod autotest_generated {
     // Selection (documented no-ops)
     // ==================================================================
 
-    #[test]
-    fn selection_accessors_are_the_documented_no_ops() {
-        let mut w = fresh_window();
-        let state = SelectionState {
-            selections: Vec::<Selection>::new().into(),
-            node_id: DomNodeId {
-                dom: DomId::ROOT_ID,
-                node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(0))),
-            },
-        };
-        assert!(w.get_selection(DomId::ROOT_ID).is_none());
-        w.set_selection(DomId::ROOT_ID, state.clone());
-        // `set_selection` is a no-op and `get_selection` is `const fn -> None`.
-        assert!(w.get_selection(DomId::ROOT_ID).is_none());
-        assert!(w.get_selection(DomId { inner: usize::MAX }).is_none());
-        w.set_selection(DomId { inner: 42 }, state);
-        assert!(w.get_selection(DomId { inner: 42 }).is_none());
-    }
 
     // ==================================================================
     // clear_caches
