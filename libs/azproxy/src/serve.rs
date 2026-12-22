@@ -450,6 +450,15 @@ pub fn serve(store: &Store, config: &Config, limits: &Limits, opener: &(dyn Open
                 });
             });
         }
+        // The backups of the databases that sites here use on another server.
+        scope.spawn({
+            let (flag, tx) = (Arc::clone(&control_stop), tx.clone());
+            move || {
+                crate::database::copies::run(store, &flag, &mut |line| {
+                    let _ = tx.send(format!("backups: {line}"));
+                });
+            }
+        });
         // The numbers of the visitors: one thread for the proxy, whatever the number of sites.
         scope.spawn({
             let (flag, tx, sites, runtime) = (Arc::clone(&control_stop), tx.clone(), Arc::clone(&started.fleet.sites), config.runtime.clone());

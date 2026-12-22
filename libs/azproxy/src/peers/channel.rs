@@ -445,4 +445,4 @@ impl Receiving {
 
 #[cfg(test)]
 #[path = "channel_test.rs"]
-mod tests;
+pub(crate) mod tests;

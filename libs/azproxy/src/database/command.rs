@@ -1,0 +1,188 @@
+//! `azproxy database SUB`: a database on the owner's own server. From the owner's computer with `--proxy` (the server of the database) and
+//! `--network` (all servers whose site uses it); `here` is the one that runs on a server, with `--root`.
+
+use std::io::Write;
+
+use azdrive_cli::tools::exit::{self, Failure};
+
+use crate::{
+    args::Parsed,
+    cli::{say, Env},
+    relay::command::{root_of, site_of},
+};
+
+/// `azproxy database SUB --site HOST ...`.
+///
+/// # Errors
+///
+/// A usage failure (64), a refusal (2) that says what stands in the way, the failure of a step on a server.
+pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+    let sub = parsed.positionals.first().map_or("", String::as_str);
+    if sub == "here" {
+        let host = site_of(parsed, "database here")?;
+        let root = root_of(parsed, "database here")?;
+        say(out, &format!("{}\n", super::here::answer(&root, host)?))?;
+        return Ok(exit::OK);
+    }
+    #[cfg(feature = "install")]
+    return remote::run(sub, parsed, env, out, err);
+    #[cfg(not(feature = "install"))]
+    {
+        let _ = (env, err);
+        Err(Failure::usage("database: this program is the one of a server and knows only: database here --site HOST --root DIR"))
+    }
+}
+
+#[cfg(feature = "install")]
+mod remote {
+    use azul_crypto::rng::OsRng;
+    use serde_json::{json, Value};
+
+    use super::*;
+    use crate::{
+        cli::{home_of, CliSsh},
+        database::{
+            look::{Look, Own},
+            owner::{removal_code, Ask, Done, Owner, Step},
+        },
+    };
+
+    pub(super) fn run(sub: &str, parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, Failure> {
+        let (ssh, home) = (CliSsh::of(env), home_of(env)?);
+        let owner = Owner { ssh: &ssh, home: &home };
+        let server = parsed.value("proxy").ok_or_else(|| Failure::usage(format!("database {sub}: say which server has the database: --proxy NAME")))?.to_string();
+        let ask = || -> Result<Ask, Failure> { Ok(Ask { site: site_of(parsed, "database")?.to_string(), server: server.clone(), network: parsed.value("network").map(str::to_string) }) };
+        let as_json = parsed.has("json");
+        let mut on = |step: Step| {
+            let _ = writeln!(err, "[{}/{}] {}", step.at, step.of, words(step.word));
+        };
+        match sub {
+            "plan" => {
+                let plan = owner.plan(&ask()?)?;
+                say(out, &if as_json { format!("{}\n", plan.to_json()) } else { plan.to_text() })?;
+                if let Some(word) = &plan.blocked {
+                    return Err(crate::database::owner::blocked(word, &server));
+                }
+                Ok(exit::OK)
+            }
+            "install" => {
+                let ask = ask()?;
+                let done = owner.set_up(&ask, &mut OsRng, &mut on)?;
+                finish(&done, as_json, out, &format!("{} uses a database on {server}", ask.site))
+            }
+            "status" => {
+                let look = owner.look(&server)?;
+                say(out, &if as_json { format!("{}\n", status_json(&look)) } else { status_text(&look, &server) })?;
+                Ok(if look.sites.iter().any(|own| own.last.as_ref().is_some_and(|last| !last.ok)) { exit::FAILED } else { exit::OK })
+            }
+            "backups" => {
+                let (own, copies) = owner.backups(&ask()?)?;
+                let copies: Vec<Value> = copies.iter().map(|(name, bytes)| json!({ "name": name, "bytes": bytes })).collect();
+                if as_json {
+                    let own: Vec<Value> = own.iter().map(|one| json!({ "name": one.name, "bytes": one.bytes })).collect();
+                    say(out, &format!("{}\n", json!({ "backups": own, "copies": copies })))?;
+                } else {
+                    own.iter().try_for_each(|one| say(out, &format!("{}  {}\n", one.name, crate::sitelist::bytes_text(one.bytes))))?;
+                    copies.iter().try_for_each(|one| say(out, &format!("{}  {}  copy\n", one["name"].as_str().unwrap_or(""), crate::sitelist::bytes_text(one["bytes"].as_u64().unwrap_or(0)))))?;
+                }
+                Ok(exit::OK)
+            }
+            "backup" => {
+                let name = owner.back_up(&server, &ask()?.site, true)?;
+                say(out, &if as_json { format!("{}\n", json!({ "backup": name })) } else { format!("{name} is written, and was read back into an empty server\n") })?;
+                Ok(exit::OK)
+            }
+            "restore" => {
+                let ask = ask()?;
+                let done = if parsed.has("back") {
+                    owner.go_back(&ask, &mut on)?
+                } else {
+                    let from = parsed.value("from").ok_or_else(|| Failure::usage("database restore: say which backup: --from NAME (azproxy database backups lists them), or --back for the database from before the last restore"))?;
+                    let (name, copy) = from.strip_prefix("copy:").map_or((from, false), |name| (name, true));
+                    owner.restore(&ask, name, copy, &mut on)?
+                };
+                finish(&done, as_json, out, &format!("{} is on the restored database. The one from before stays: azproxy database restore --back", ask.site))
+            }
+            "update" => {
+                let (before, now) = owner.update(&server, &mut on)?;
+                say(out, &if as_json { format!("{}\n", json!({ "before": before, "version": now })) } else if before == now { format!("{now} is the newest version of this system\n") } else { format!("{before} -> {now}\n") })?;
+                Ok(exit::OK)
+            }
+            "remove" => {
+                let (ask, all) = (ask()?, parsed.has("with-backups"));
+                let code = removal_code(&ask, all);
+                if parsed.value("confirm") != Some(code.as_str()) {
+                    let backups = if all { "its backups on that server" } else { "NOT its backups, which stay on that server" };
+                    return Err(Failure::new(exit::REFUSED, "database-confirm", format!("this deletes the database of {} on {server} with all its rows, and {backups}; the site has no database after it. If that is right, run the command again with --confirm {code}", ask.site)));
+                }
+                let done = owner.remove(&ask, all, &mut on)?;
+                finish(&done, as_json, out, &format!("{} has no database on {server} any more", ask.site))
+            }
+            other => Err(Failure::usage(format!("database: {other:?} is none of plan, install, status, backup, backups, restore, update and remove"))),
+        }
+    }
+
+    /// What the command line says while a step runs.
+    fn words(word: &str) -> &'static str {
+        match word {
+            "look" => "looking at the servers",
+            "packages" => "installing the packages",
+            "database" => "making the database and its user",
+            "connect" => "connecting the site",
+            "backup" => "making a backup",
+            "load" => "loading the backup into a new database",
+            "remove" => "removing the database",
+            _ => "checking",
+        }
+    }
+
+    fn finish(done: &Done, as_json: bool, out: &mut dyn Write, line: &str) -> Result<i32, Failure> {
+        if as_json {
+            let missed: Vec<Value> = done.missed.iter().map(|(server, why)| json!({ "server": server, "error": why })).collect();
+            say(out, &format!("{}\n", json!({ "servers": done.servers, "missed": missed, "version": done.version, "backup": done.backup, "kept": done.kept, "server_removed": done.server_gone })))?;
+        } else {
+            say(out, &format!("{line}\n"))?;
+            if let Some(kept) = &done.kept {
+                say(out, &format!("its backups are in {kept}\n"))?;
+            }
+            for (server, why) in &done.missed {
+                say(out, &format!("not on {server}: {why}. Run the command again when that is mended\n"))?;
+            }
+        }
+        Ok(if done.missed.is_empty() { exit::OK } else { exit::TRY_LATER })
+    }
+
+    fn status_json(look: &Look) -> Value {
+        let sites: Vec<Value> = look
+            .sites
+            .iter()
+            .map(|own| {
+                let last = own.last.as_ref().map(|last| json!({ "ok": last.ok, "at": last.at, "bytes": last.bytes, "tables": last.tables, "tested": last.tested, "why": last.why }));
+                json!({ "site": own.site, "database": own.database, "before": own.before, "kilobytes": own.kilobytes, "tables": own.tables, "backups": own.backups.len(), "last_backup": last })
+            })
+            .collect();
+        json!({ "os": look.os, "version": look.have, "ours": look.ours, "newest": look.candidate, "sites": sites })
+    }
+
+    fn status_text(look: &Look, server: &str) -> String {
+        let mut out = match (&look.have, look.ours) {
+            (None, _) => format!("{server} has no database server\n"),
+            (Some(have), true) => format!("{server}: {have} ({})\n", look.os),
+            (Some(have), false) => format!("{server}: {have} ({}), not set up by azproxy\n", look.os),
+        };
+        for Own { site, database, kilobytes, tables, last, backups, .. } in &look.sites {
+            let size = kilobytes.map_or_else(|| "size not known".to_string(), |size| crate::sitelist::bytes_text(size * 1024));
+            let backup = match last {
+                None => "no backup yet".to_string(),
+                Some(last) if last.ok => format!("{} backups, the last one {}", backups.len(), if last.tested { "was read back" } else { "was not read back" }),
+                Some(last) => format!("THE LAST BACKUP FAILED ({}), {} are there", last.why, backups.len()),
+            };
+            out.push_str(&format!("  {site}  {database}  {size}, {} tables  {backup}\n", tables.map_or_else(|| "?".to_string(), |tables| tables.to_string())));
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+#[path = "command_test.rs"]
+mod tests;

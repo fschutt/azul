@@ -212,6 +212,18 @@ static RELAY_FLAGS: [Flag; 30] = [
     JSON_FLAG,
 ];
 
+static DATABASE_FLAGS: [Flag; 9] = [
+    Flag { name: "site", value: Some("HOST"), help: "the site" },
+    Flag { name: "proxy", value: Some("NAME"), help: "the server that has the database, installed from this computer; its login has to be root or have sudo without a password" },
+    Flag { name: "network", value: Some("NAME"), help: "the site uses the database on every server of this network; without it on the server of the database alone" },
+    Flag { name: "from", value: Some("BACKUP"), help: "restore: the name of a backup, as backups lists them; copy:NAME for one that this server holds for another one" },
+    Flag { name: "back", value: None, help: "restore: go back to the database from before the last restore" },
+    Flag { name: "with-backups", value: None, help: "remove: delete the backups on the server of the database too" },
+    Flag { name: "confirm", value: Some("CODE"), help: "remove: the code that the command prints when it is called without it" },
+    Flag { name: "root", value: Some("DIR"), help: "here: on a server, the state folder of the proxy" },
+    JSON_FLAG,
+];
+
 static ACCESS_FLAGS: [Flag; 10] = [
     Flag { name: "site", value: Some("HOST"), help: "the site" },
     Flag { name: "proxy", value: Some("NAME"), help: "the proxy that serves the site (a name of this computer)" },
@@ -362,7 +374,7 @@ static ANNOUNCE_FLAGS: [Flag; 4] = [
 ];
 
 /// Every command, in the order the help prints them.
-pub static COMMANDS: [Command; 40] = [
+pub static COMMANDS: [Command; 41] = [
     Command {
         name: "install",
         summary: "put azproxy on a server over ssh and start it, or bring it to this version",
@@ -479,6 +491,15 @@ pub static COMMANDS: [Command; 40] = [
         flags: &RELAY_FLAGS,
         positionals: 32,
         examples: &["azproxy relay bind --site wp.azlin.io --network main --engine mysql --url mysql://wp@db.example.org:3306/wp --access rw --secret DB_PASSWORD", "azproxy relay check --site wp.azlin.io --network main", "azproxy relay audit --site wp.azlin.io --proxy web1 --verify"],
+    },
+    Command {
+        name: "database",
+        summary: "a database for a site on a server of your own: set up, back up, restore, update, remove",
+        usage: "database (plan | install | status | backup | backups | restore | update | remove) --proxy SERVER [--site HOST] [--network NAME] [--from BACKUP | --back] [--with-backups] [--confirm CODE] [--json]",
+        details: "plan lists everything that install changes and changes nothing. install takes MariaDB from the packages of the server's own system (apt or dnf), so its security updates come with the ones of the system. It listens on 127.0.0.1 and nowhere else; the other servers of the network reach it over the sealed link between the servers, and no port is opened. The site gets a database and a user of its own, who reaches nothing else. The password is made by this command, goes to the servers as the secret DB_PASSWORD and is shown to nobody. The database is empty: what the site has in its SQLite file does not move into it.\n\nOne server has the database. The others keep copies of its last seven backups; they do not read from them and do not take over by themselves. When that server is lost, install a database on another one and restore it there from copy:NAME.\n\nEvery night at about 02:30 a backup is made, loaded into an empty server of its own and counted; only then an old one goes. Seven days and four weeks are kept in /var/lib/azproxy-database/backups. restore makes a backup of what is there, loads the one you name into a new database and moves the site over; the one from before stays until the next restore, and --back returns to it. update takes the newest version of the system's packages after a backup. remove makes a last backup, which stays, and deletes the database; it takes MariaDB away when nothing else is in it.\n\nA MariaDB or MySQL that azproxy did not set up is left alone: enter its address with azproxy relay bind.",
+        flags: &DATABASE_FLAGS,
+        positionals: 1,
+        examples: &["azproxy database plan --site wp.example.org --proxy vps1 --network main", "azproxy database install --site wp.example.org --proxy vps1 --network main", "azproxy database restore --site wp.example.org --proxy vps1 --network main --from 2026-12-22T023000Z.sql.gz"],
     },
     Command {
         name: "access",

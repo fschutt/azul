@@ -142,6 +142,8 @@ fn answer(hub: &Arc<Hub>, channel: &mut Channel, question: &str, limits: &Limits
             None => say(channel, "none", b"", ""),
         },
         ["pass", app] => pass(hub, channel, app, rest, limits),
+        ["backups", site] => crate::database::copies::say_list(hub, channel, site),
+        ["backup", site, name] => crate::database::copies::say_file(hub, channel, site, name),
         ["numbers", words @ ..] => {
             let (first, body) = crate::numbers::sync::answer(hub, &channel.peer.clone(), words);
             say(channel, &first, &body, "")

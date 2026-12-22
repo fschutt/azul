@@ -93,17 +93,30 @@ impl Way {
     ///
     /// The error of the link, or what the other server said.
     pub fn open(&self, site: &str) -> io::Result<Pipe> {
+        self.begin(&format!("{WORD}{site}")).and_then(|(word, pipe)| if word == OPEN { Ok(pipe) } else { Err(io::Error::other(format!("{}: it gave no answer", self.server))) })
+    }
+
+    /// Asks a question on a link of its own; returns the first words of the answer and what follows them.
+    ///
+    /// # Errors
+    ///
+    /// The error of the link, or what the other server said (`refused WHY`).
+    pub fn begin(&self, question: &str) -> io::Result<(String, Pipe)> {
         let mut channel = self.link()?;
         channel.set_write_time(RECORD_TIME)?;
-        channel.send(Kind::Ask, format!("{WORD}{site}").as_bytes())?;
+        channel.send(Kind::Ask, question.as_bytes())?;
         let (kind, answer) = channel.receive(Instant::now() + CONNECT_TIME + RECORD_TIME)?;
         let answer = String::from_utf8_lossy(&answer).into_owned();
-        match (kind, answer.as_str()) {
-            (Kind::Reply, word) if word == OPEN => Ok(Pipe { channel, held: Vec::new(), at: 0, time: Cell::new(RECORD_TIME), ended: false }),
-            (Kind::Reply, "unknown") => Err(io::Error::other(format!("the azproxy of {} is too old to share a database: update it", self.server))),
-            (Kind::Reply, why) => Err(io::Error::other(format!("{}: {}", self.server, why.strip_prefix("refused ").unwrap_or("it gave no answer")))),
-            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "the answer does not start as one")),
+        if kind != Kind::Reply {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "the answer does not start as one"));
         }
+        if answer == "unknown" {
+            return Err(io::Error::other(format!("the azproxy of {} is too old to share a database: update it", self.server)));
+        }
+        if let Some(why) = answer.strip_prefix("refused ") {
+            return Err(io::Error::other(format!("{}: {why}", self.server)));
+        }
+        Ok((answer, Pipe { channel, held: Vec::new(), at: 0, time: Cell::new(RECORD_TIME), ended: false }))
     }
 
     fn link(&self) -> io::Result<Channel> {
@@ -206,7 +219,7 @@ pub fn wanted(question: &str) -> Option<&str> {
 /// # Errors
 ///
 /// A sentence for the owner of the other server. It names no address and no user.
-fn address_here(root: &Path, site: &str) -> Result<SocketAddr, String> {
+pub(crate) fn address_here(root: &Path, site: &str) -> Result<SocketAddr, String> {
     let not_lent = || format!("it lends no database of {site}");
     let folder = Store::new(root).site(site).map_err(|_| not_lent())?.relay_dir();
     if !folder.join("config.toml").is_file() {
