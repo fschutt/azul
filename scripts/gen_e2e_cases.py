@@ -49,7 +49,8 @@ key (lowercased, punctuation-stripped, whitespace-collapsed) and inserted into a
 set; a collision is a hard assert, not a silent drop.
 
 Usage:  python3 scripts/gen_e2e_cases.py            # writes scripts/E2E_TESTS.txt + coverage table
-        python3 scripts/gen_e2e_cases.py --check    # verify the checked-in file is up to date
+        python3 scripts/gen_e2e_cases.py --check    # is the file on disk up to date? It is not tracked:
+                                                    # `azul-doc gen-e2e` writes it when it is missing
 """
 
 import json

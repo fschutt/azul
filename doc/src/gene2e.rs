@@ -4,7 +4,7 @@
 //! It GENERATES tests, it does not run them (`azul-doc reftest` / the debug
 //! server's E2E runner execute them later).
 //!
-//! The corpus (`scripts/E2E_TESTS.txt`) is one test per line, each tagged
+//! The corpus (`scripts/E2E_TESTS.txt`, written by `scripts/gen_e2e_cases.py` when it is missing) is one test per line, each tagged
 //! `[category/sub] description…`. One line → one agent → one
 //! `<out-dir>/<NNNNN>-<slug>.json`.
 //!
@@ -3045,11 +3045,32 @@ pub fn parse_corpus(corpus: &str, out_dir: &Path) -> Vec<Work> {
     work
 }
 
+/// The corpus, relative to the repository. It is not tracked (17 MB that a script makes in seconds).
+const CORPUS_TXT: &str = "scripts/E2E_TESTS.txt";
+
+/// Makes the corpus from the engine's sources: `scripts/gen_e2e_cases.py`.
+fn write_corpus(project_root: &Path) -> Result<()> {
+    println!("gen-e2e: {CORPUS_TXT} is not there: scripts/gen_e2e_cases.py writes it");
+    let status = std::process::Command::new("python3")
+        .arg(project_root.join("scripts/gen_e2e_cases.py"))
+        .current_dir(project_root)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .context("gen-e2e: python3 did not start")?;
+    if !status.success() {
+        bail!("gen-e2e: scripts/gen_e2e_cases.py ended with {status}");
+    }
+    Ok(())
+}
+
 pub fn run(project_root: &Path, opts: &GenE2eOptions) -> Result<()> {
     let txt = resolve(project_root, &opts.txt);
     let out_dir = resolve(project_root, &opts.out_dir);
 
     let schema = parse_schema(project_root)?;
+    if !txt.exists() && txt.ends_with(CORPUS_TXT) {
+        write_corpus(project_root)?;
+    }
     let corpus = fs::read_to_string(&txt)
         .with_context(|| format!("gen-e2e: cannot read {}", txt.display()))?;
 
