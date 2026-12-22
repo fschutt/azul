@@ -180,12 +180,15 @@ extern "C" fn on_folder_done(mut app: RefAny, mut msg: RefAny, mut info: Callbac
     let mut refresh = false;
     let of_data = answer.tag == store::TAG_DATA;
     let taken = if of_data {
-        s.data.take(&mut s.data_writes, answer, crate::outside::is_readable)
+        s.data.take(&mut s.data_writes, answer)
     } else {
-        s.todo.take(&mut s.task_writes, answer, |file| task_sync::is_readable(&file.key, &file.bytes))
+        s.todo.take(&mut s.task_writes, answer)
     };
     for (key, why) in &taken.errors {
         eprintln!("[azcalendar] {key}: {why}");
+    }
+    if of_data && !taken.of_batch {
+        crate::outside::name_unread(s);
     }
     refresh |= if of_data {
         crate::outside::take_data(s, &taken.changes)

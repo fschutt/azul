@@ -857,6 +857,8 @@ pub(crate) fn toggle_open_task(s: &mut CalState, index: usize) -> bool {
     };
     let next = tasks::toggle_done(task, chrono::Local::now().naive_local());
     let task = task.clone();
+    // The next occurrence may be there already: ticked off on another device too.
+    let next = next.filter(|next| !s.tasks.iter().any(|t| t.id == next.id));
     for changed in std::iter::once(task).chain(next.clone()) {
         s.store_task(&changed);
     }
@@ -877,7 +879,7 @@ pub(crate) fn delete_event(s: &mut CalState, id: &str) {
     s.selected = None;
     s.notice = crate::ui_sheet::deleted_text(&previous.title);
     s.undo_says = s.notice.clone();
-    s.undo = Some(previous);
+    s.undo = Some(crate::Undo::Deleted(previous));
 }
 
 /// The repeating event `id` skips the day `day`: the notice says so and offers Undo.
@@ -902,7 +904,7 @@ pub(crate) fn skip_occurrence(s: &mut CalState, id: &str, day: NaiveDate) {
                 )],
             );
             s.undo_says = s.notice.clone();
-            s.undo = Some(previous);
+            s.undo = Some(crate::Undo::Skipped(previous, day));
         }
         Err(message) => s.notice = azul_appkit::l10n::Text::plain(message),
     }
@@ -911,13 +913,19 @@ pub(crate) fn skip_occurrence(s: &mut CalState, id: &str, day: NaiveDate) {
 /// Undo: the last deleted event (or the series before its occurrence was skipped) comes back.
 pub(crate) extern "C" fn on_undo(mut data: RefAny, _info: CallbackInfo) -> Update {
     with_state(&mut data, |s| {
-        if let Some(previous) = s.undo.take() {
-            let title = previous.title.clone();
-            let back = match s.events.iter().find(|e| e.id == previous.id) {
-                // The series is there: only the skipped day comes back, whatever else changed since.
-                Some(now) => event::Event { except: previous.except, ..now.clone() },
-                None => previous,
+        if let Some(undo) = s.undo.take() {
+            let now = |previous: &event::Event| s.events.iter().find(|e| e.id == previous.id).cloned();
+            // An event that is there is as another device or the user made it since: only the skipped day
+            // comes back.
+            let back = match undo {
+                crate::Undo::Deleted(previous) => now(&previous).unwrap_or(previous),
+                crate::Undo::Skipped(previous, day) => {
+                    let mut back = now(&previous).unwrap_or(previous);
+                    back.except.retain(|d| *d != day);
+                    back
+                }
             };
+            let title = back.title.clone();
             let _ = s.store_event(back);
             s.notice = crate::l10n::say("azcalendar-restored-event", &[("title", Arg::from(title))]);
         }

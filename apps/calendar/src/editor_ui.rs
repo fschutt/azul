@@ -1113,7 +1113,7 @@ extern "C" fn on_delete_occurrence(mut data: RefAny, mut info: CallbackInfo) -> 
                 )],
             );
             s.undo_says = s.notice.clone();
-            s.undo = Some(previous);
+            s.undo = Some(crate::Undo::Skipped(previous, day));
             closed(s);
             info.close_window();
             Update::RefreshDomAllWindows

@@ -20,6 +20,7 @@ pub const DATA_RULES: Rules = Rules {
     reads: shared::is_merged,
     merged: shared::is_merged,
     merge: shared::merge_file,
+    kind: shared::kind,
 };
 
 /// The To-Do bar's tasks in the task store.
@@ -28,6 +29,7 @@ pub const TASK_RULES: Rules = Rules {
     reads: task_sync::reads,
     merged: task_sync::reads,
     merge: task_merge::merge_file,
+    kind: task_sync::kind,
 };
 
 /// The reply tag of a batch written into the calendar's data folder.

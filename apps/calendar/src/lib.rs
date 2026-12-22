@@ -315,9 +315,8 @@ pub(crate) struct CalState {
     /// The pen of the location is a field now, and what it holds.
     pub(crate) goto_editing: bool,
     pub(crate) goto_text: String,
-    /// The event the last delete took (or the series before an occurrence was skipped): Undo puts
-    /// it back.
-    pub(crate) undo: Option<Event>,
+    /// The event the last delete took, or the day its series skips now: Undo puts it back.
+    pub(crate) undo: Option<Undo>,
     /// The notice the undo belongs to: another notice offers none ([`CalState::undo_offered`]).
     pub(crate) undo_says: azul_appkit::l10n::Text,
     /// The language of the words (`--language`, else Options', else the system's).
@@ -1006,6 +1005,15 @@ extern "C" fn on_window_key(mut data: RefAny, mut info: CallbackInfo) -> Update 
     Update::DoNothing
 }
 
+/// What Undo puts back.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Undo {
+    /// A deleted event.
+    Deleted(Event),
+    /// A day a repeating event (as it was before) skips.
+    Skipped(Event, NaiveDate),
+}
+
 /// The window is up: pending meeting links start being sent (now and every
 /// `AZCAL_SYNC_SECONDS`), reminders are looked for, and `--screen editor` opens the editor.
 extern "C" fn on_app_mounted(mut data: RefAny, mut info: CallbackInfo) -> Update {
@@ -1666,7 +1674,7 @@ pub fn start() {
         }
     }
     let mut data = SharedFolder::new(store::TAG_DATA, &data_dir, "", store::DATA_RULES);
-    let data_changes = data.read_now(outside::is_readable).unwrap_or_else(|e| {
+    let data_changes = data.read_now().unwrap_or_else(|e| {
         eprintln!("[azcalendar] {} could not be read: {e}", data_dir.display());
         Vec::new()
     });
@@ -1680,12 +1688,10 @@ pub fn start() {
         Err(e) => eprintln!("[azcalendar] the old To-Do bar's tasks could not be moved: {e}"),
     }
     let mut todo = SharedFolder::new(store::TAG_TASKS, &tasks_root, azul_pim::task::TASKS_DIR, store::TASK_RULES);
-    let task_changes = todo
-        .read_now(|file| azul_pim::task_sync::is_readable(&file.key, &file.bytes))
-        .unwrap_or_else(|e| {
-            eprintln!("[azcalendar] the tasks in {} could not be read: {e}", tasks_root.display());
-            Vec::new()
-        });
+    let task_changes = todo.read_now().unwrap_or_else(|e| {
+        eprintln!("[azcalendar] the tasks in {} could not be read: {e}", tasks_root.display());
+        Vec::new()
+    });
     let saved = settings::read(&drive);
     if let Some(text) = &saved {
         data.saw(settings::FILE_NAME, text.clone().into_bytes());

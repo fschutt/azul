@@ -6,7 +6,7 @@ use azcal_core::shared;
 use azul_appkit::l10n::Arg;
 use azul_pim::{
     records::{self, Record},
-    shared_files::{Change, Found},
+    shared_files::Change,
     task::{Settings, TaskList},
     task_sync::{Book, TaskFiles},
 };
@@ -21,25 +21,16 @@ pub(crate) struct TodoBook {
     pub(crate) settings: Settings,
 }
 
-/// Whether a file of the data folder reads; what does not is named.
-pub(crate) fn is_readable(file: &Found) -> bool {
-    let (key, bytes) = (file.key.as_str(), file.bytes.as_slice());
-    let reads = key == shared::SETTINGS_FILE
-        || Event::read(key, bytes).is_some()
-        || Event::read_copy(key, bytes).is_some()
-        || Calendar::read(key, bytes).is_some()
-        || Calendar::read_copy(key, bytes).is_some();
-    if !reads {
+/// Names the files the last look left out.
+pub(crate) fn name_unread(s: &CalState) {
+    for key in s.data.known.unread() {
         eprintln!("[azcalendar] left out {key}: it is no event and no calendar");
     }
-    reads
 }
 
-/// Takes in changes of the data folder; whether the window shows something else now.
+/// Takes in changes of the data folder; whether the window shows something else now. Called after every
+/// batch and look, also without a change ([`records::apply`]).
 pub(crate) fn take_data(s: &mut CalState, changes: &[Change]) -> bool {
-    if changes.is_empty() {
-        return false;
-    }
     let (calendars, others): (Vec<Change>, Vec<Change>) =
         changes.iter().cloned().partition(|c| c.key.starts_with(shared::PREFIXES[1]));
     let (settings, events): (Vec<Change>, Vec<Change>) =
@@ -66,9 +57,7 @@ pub(crate) fn take_data(s: &mut CalState, changes: &[Change]) -> bool {
             s.notice = crate::l10n::say("azcalendar-both-kept", &[("title", Arg::from(title))]);
         }
     }
-    if !calendars.is_empty() {
-        changed |= take_calendars(s, &calendars);
-    }
+    changed |= take_calendars(s, &calendars);
     changed
 }
 
@@ -99,11 +88,8 @@ fn take_calendars(s: &mut CalState, changes: &[Change]) -> bool {
     true
 }
 
-/// Takes in changes of the task store.
+/// Takes in changes of the task store; called after every batch and look.
 pub(crate) fn take_tasks(s: &mut CalState, changes: Vec<Change>) -> bool {
-    if changes.is_empty() {
-        return false;
-    }
     let mut book = Book {
         lists: &mut s.todo_book.lists,
         tasks: &mut s.tasks,
