@@ -13,6 +13,8 @@ use crate::{
     ws_connect::ConnectAct,
     ws_look::{self, button, controls, danger, plain},
     ws_pages::PagesAct,
+    ws_site::SiteAct,
+    ws_site_keys::KeysAct,
 };
 
 /// The title, what happens, and the red button of the question before `act`.
@@ -30,6 +32,8 @@ pub(crate) fn words(ws: &Ws, act: &Act) -> (&'static str, Words, &'static str) {
             let host = ws.workspace.page(id).map(|page| page.address.clone()).unwrap_or_default();
             ("azworkspace-ask-renewal-title", Words::new("azworkspace-ask-renewal").arg("host", host), "azworkspace-ask-renewal-go")
         }
+        Act::Site(SiteAct::Keys(KeysAct::Stop { name, .. })) => ("azworkspace-ask-site-key-title", Words::new("azworkspace-ask-site-key").arg("name", name), "azworkspace-site-keys-stop"),
+        Act::Site(SiteAct::Keys(KeysAct::Let(yes))) => ("azworkspace-ask-site-let-title", Words::new("azworkspace-ask-site-let").arg("version", yes.version), "azworkspace-site-keys-let"),
         Act::StartAgain => ("azworkspace-ask-setup-title", Words::new("azworkspace-ask-setup"), "azworkspace-ask-setup-go"),
         _ => ("azworkspace-ask-title", Words::new("azworkspace-ask-other"), "azworkspace-ask-go"),
     }

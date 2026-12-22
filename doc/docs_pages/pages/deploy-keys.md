@@ -84,8 +84,8 @@ A pipeline that you start in your project for a merge request from a fork gets t
 azproxy deploy-key create NAME --may (preview | ask | live) --site HOST (--proxy NAME | --network NAME | --root DIR)
                           [--days N] [--previews N] [--mb-day N] [--key-file FILE] [--json]
 azproxy deploy-key list --site HOST (--proxy NAME | --network NAME | --root DIR) [--json]
-azproxy deploy-key approve VERSION --site HOST (--proxy NAME | --network NAME | --root DIR) [--yes]
-azproxy deploy-key revoke NAME --site HOST (--proxy NAME | --network NAME | --root DIR)
+azproxy deploy-key approve VERSION --site HOST (--proxy NAME | --network NAME | --root DIR) [--yes] [--asks HEX]
+azproxy deploy-key revoke NAME --site HOST (--proxy NAME | --network NAME | --root DIR) [--json]
 
 azproxy deploy FOLDER (--key-env NAME | --key-file FILE | --key-stdin) [--site HOST] [--preview | --ask]
                       [--minutes N] [--commit ID] [--at ADDRESS] [--json]

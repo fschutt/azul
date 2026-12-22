@@ -326,7 +326,7 @@ static DEPLOY_FLAGS: [Flag; 27] = [
     Flag { name: "json", value: None, help: "with a deploy key: print what was done as one line of JSON, with the link of a preview" },
 ];
 
-static DEPLOY_KEY_FLAGS: [Flag; 11] = [
+static DEPLOY_KEY_FLAGS: [Flag; 12] = [
     Flag { name: "site", value: Some("HOST"), help: "the site" },
     Flag { name: "proxy", value: Some("NAME"), help: "the proxy that serves the site (a name of this computer)" },
     Flag { name: "network", value: Some("NAME"), help: "every proxy of this network: they hold the same keys, and a key that is stopped is over on each of them" },
@@ -337,6 +337,7 @@ static DEPLOY_KEY_FLAGS: [Flag; 11] = [
     Flag { name: "mb-day", value: Some("N"), help: "create: at most N MiB in 24 hours (default 1024)" },
     Flag { name: "key-file", value: Some("FILE"), help: "create: write the key into this new file, which only you can read, and do not show it" },
     Flag { name: "yes", value: None, help: "approve: also when the version asks for something new" },
+    Flag { name: "asks", value: Some("HEX"), help: "approve: only what this digest names, as list --json gave it with the version" },
     JSON_FLAG,
 ];
 
@@ -521,7 +522,7 @@ pub static COMMANDS: [Command; 42] = [
     Command {
         name: "deploy-key",
         summary: "keys that let a CI job put versions on one site: create, list, stop",
-        usage: "deploy-key (create NAME --may (preview | ask | live) | list | revoke NAME | approve VERSION) --site HOST (--proxy NAME | --network NAME | --root DIR) [--days N] [--previews N] [--mb-day N] [--key-file FILE] [--yes] [--json]",
+        usage: "deploy-key (create NAME --may (preview | ask | live) | list | revoke NAME | approve VERSION) --site HOST (--proxy NAME | --network NAME | --root DIR) [--days N] [--previews N] [--mb-day N] [--key-file FILE] [--yes] [--asks HEX] [--json]",
         details: "A deploy key is for a program that has no account on your servers, a CI job for one. It puts versions of one site on every server of the site, over HTTPS: azproxy deploy FOLDER --key-env NAME. create makes a key, signs the list of the site's keys with your control key and shows the key once. list shows the keys, when each was used last, from where and for which commit, and the versions that wait for you. revoke stops a key on every server; its previews close, and what is live stays. approve lets a version live that waits.\n\nA version of a key never asks for more than the last version that you put on the site yourself: no new host, secret, database, file or program. So the site needs a first version from you (azproxy deploy FOLDER). A key with ask may send such a version; it waits, and approve shows what is new.\n\nWhoever has the key can change what the site shows. For a site with an app that is its program too, which reads the secrets and the database of the site. A preview is on the address of the site, so a site with an app, server functions or a sign-in takes previews from a key that may go live only.",
         flags: &DEPLOY_KEY_FLAGS,
         positionals: 2,

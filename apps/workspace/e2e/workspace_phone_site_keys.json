@@ -1,0 +1,267 @@
+[
+  {
+    "name": "azworkspace_phone_site_keys",
+    "description": "The deploy keys of a site, a new one, and a version that waits for a yes, on the phone's layout (Pixel 8, 412 x 915, flora), with invented keys.",
+    "only_on": [
+      "linux",
+      "windows",
+      "macos"
+    ],
+    "steps": [
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "set_display_preset",
+        "preset": "pixel8"
+      },
+      {
+        "op": "resize",
+        "width": 412,
+        "height": 915
+      },
+      {
+        "op": "set_mode",
+        "mode": "light"
+      },
+      {
+        "op": "set_theme",
+        "theme": "flora"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-keys"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-site-keys"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-key-new"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-key-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-key-stop-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-key-2"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-site-keys-problem"
+      },
+      {
+        "op": "assert_not_exists",
+        "selector": "#workspace-site-keys-none"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The deploy keys of a site: what each may, until when, and its last upload"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-keys-new"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-key-sheet"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-key-name"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-key-may-preview"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-key-days-90"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-key-place-store"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-key-secret"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-key-make"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The form of a new key"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-keys-shown"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-key-sheet"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-key-shown"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-key-copy"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-close"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The secret half of a new key, shown once"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-keys-stop"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-question"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-question-go"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-sheet-cancel"
+      },
+      {
+        "op": "print",
+        "text": "SHOT The question before a key is stopped"
+      },
+      {
+        "op": "take_screenshot"
+      },
+      {
+        "op": "azworkspace_scene",
+        "name": "site-versions"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "wait_settled",
+        "timeout_ms": 3000
+      },
+      {
+        "op": "wait_frame"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-page-site-versions"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-waits-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-asks-0"
+      },
+      {
+        "op": "assert_exists",
+        "selector": "#workspace-site-let-0"
+      },
+      {
+        "op": "print",
+        "text": "SHOT A version that a key uploaded waits for a yes, with what is new in it"
+      },
+      {
+        "op": "take_screenshot"
+      }
+    ]
+  }
+]

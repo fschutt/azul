@@ -133,7 +133,7 @@ fn people_runners_pages_and_databases_have_a_row_each_before_updates() {
     assert_eq!(Section::Databases.views(), &[View::Databases]);
     assert_eq!(Section::People.views(), &[View::People, View::Groups, View::Permissions]);
     assert_eq!(Section::Runners.views(), &[View::Runners, View::Runs, View::Secrets, View::Agents, View::Compute, View::Stores, View::Times]);
-    assert_eq!(Section::Pages.views(), &[View::Pages, View::PagesVms, View::Links, View::Requests, View::SiteVisitors, View::SiteLoad, View::SiteMonitor, View::SiteVersions, View::SiteHealth, View::SiteChanges]);
+    assert_eq!(Section::Pages.views(), &[View::Pages, View::PagesVms, View::Links, View::Requests, View::SiteVisitors, View::SiteLoad, View::SiteMonitor, View::SiteVersions, View::SiteHealth, View::SiteChanges, View::SiteKeys]);
 }
 
 #[test]

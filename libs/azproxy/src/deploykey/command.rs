@@ -98,7 +98,12 @@ pub fn run(parsed: &Parsed, env: &Env, out: &mut dyn Write, err: &mut dyn Write)
         "create" => create(parsed, env, &home, &place, site, need("a name for the key, as in: deploy-key create GitHub")?, out, err),
         "revoke" => {
             let name = need("the name or the id of the key")?;
-            change(&home, env, &place, site, &Change::Stop(name.to_string()), out, err)?.said(out, err, &format!("the deploy key {name} of {site} is stopped"))?;
+            let sent = change(&home, env, &place, site, &Change::Stop(name.to_string()), out, err)?;
+            if parsed.has("json") {
+                say(out, &format!("{}\n", json!({"site": site, "stopped": name, "given": sent.given, "failed": sent.failed_json()})))?;
+                return Ok(exit::OK);
+            }
+            sent.said(out, err, &format!("the deploy key {name} of {site} is stopped"))?;
             say(out, &format!("Its previews are closed. A version of it that is live stays live: azproxy site show {site} names it, azproxy rollback goes back.\n"))?;
             Ok(exit::OK)
         }
@@ -146,6 +151,10 @@ struct Sent {
 }
 
 impl Sent {
+    fn failed_json(&self) -> Vec<Value> {
+        self.failed.iter().map(|(name, why)| json!({"proxy": name, "error": why})).collect()
+    }
+
     fn said(&self, out: &mut dyn Write, err: &mut dyn Write, what: &str) -> Result<(), Failure> {
         say(out, &format!("{what}, on {}\n", self.given.join(", ")))?;
         for (name, why) in &self.failed {
@@ -211,9 +220,8 @@ fn create(parsed: &Parsed, env: &Env, home: &Home, place: &Where, site: &str, na
     let id = secret.id().map_err(|refusal| Failure::new(exit::FAILED, refusal.code, refusal.text))?;
     let until = env.now + days * 86_400;
     if parsed.has("json") {
-        let failed: Vec<Value> = sent.failed.iter().map(|(name, why)| json!({"proxy": name, "error": why})).collect();
         let key = if file.is_some() { Value::Null } else { Value::String(secret.to_text().to_string()) };
-        say(out, &zeroize::Zeroizing::new(format!("{}\n", json!({"site": site, "name": name, "id": hex(&id), "may": may.word(), "until": until, "key": key, "given": sent.given, "failed": failed}))))?;
+        say(out, &zeroize::Zeroizing::new(format!("{}\n", json!({"site": site, "name": name, "id": hex(&id), "may": may.word(), "until": until, "key": key, "given": sent.given, "failed": sent.failed_json()}))))?;
         return Ok(exit::OK);
     }
     sent.said(out, err, &format!("the deploy key {name} of {site} may {} until {}", may.word(), http_date(until)))?;
@@ -319,6 +327,12 @@ fn approve(parsed: &Parsed, env: &Env, home: &Home, place: &Where, site: &str, w
         }
     };
     let version = one.signed.ticket.version;
+    // What was shown on another screen: a yes to that is no yes to something else.
+    if let (Some(shown), Ok((asks, _))) = (parsed.value("asks"), &one.asks) {
+        if hex(asks) != shown {
+            return Err(Failure::new(exit::REFUSED, "deploy-changed", format!("what version {version} of {site} asks for is not what was shown: look again (azproxy deploy-key list --site {site})")));
+        }
+    }
     let (asks, new) = one.asks.as_ref().map_err(|why| Failure::new(exit::REFUSED, "deploy-unsure", format!("version {version} of {site} cannot be let live: {why}")))?;
     say(out, &format!("version {version} of {site}, uploaded with the key {}{}\n", one.key, commit_words(&one.signed)))?;
     let silent = silent(&seen);
@@ -384,7 +398,7 @@ fn shown(site: &str, seen: &Seen, now: u64) -> Value {
             Ok((_, new)) => (json!(new), Value::Null),
             Err(why) => (Value::Null, json!(why)),
         };
-        json!({"version": ticket.version, "build": hex(&ticket.build), "commit": ticket.commit, "key": one.key, "at": ticket.issued, "on": one.on, "new": new, "unsure": unsure})
+        json!({"version": ticket.version, "build": hex(&ticket.build), "commit": ticket.commit, "key": one.key, "at": ticket.issued, "on": one.on, "new": new, "all": one.all, "asks": one.asks.as_ref().ok().map(|(asks, _)| hex(asks)), "unsure": unsure})
     }).collect();
     let servers: Vec<Value> = seen.servers.iter().map(|(name, state)| match state {
         Ok(Value::Null) => json!({"proxy": name, "site": false}),

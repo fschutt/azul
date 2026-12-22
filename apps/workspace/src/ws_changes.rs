@@ -174,6 +174,8 @@ fn text(entry: &Entry) -> Words {
             _ => "azworkspace-changes-access",
         }),
         (what::RUNS_ON, "azworkspace-changes-runs-on"),
+        (what::DEPLOY_KEYS, if more == "none" { "azworkspace-changes-no-deploy-keys" } else { "azworkspace-changes-deploy-keys" }),
+        (what::KEY_PREVIEW, "azworkspace-changes-key-preview"),
         (what::BROWSERS, "azworkspace-changes-browsers"),
         (what::APPROVAL, if name == "off" { "azworkspace-changes-no-approval" } else { "azworkspace-changes-approval" }),
         (what::PINNED, if on { "azworkspace-changes-pinned" } else { "azworkspace-changes-unpinned" }),

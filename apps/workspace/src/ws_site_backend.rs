@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use crate::{
     ws_changes::{self, Seen},
     ws_connect_real::AzproxyConnect,
+    ws_site_keys::{self, Made, Wish, Yes},
 };
 
 /// What one server of the network said.
@@ -45,6 +46,22 @@ pub(crate) trait SiteBackend: Send + Sync {
     /// Makes the replica `name` the primary: the sentences for the person, and the servers that were not told. `admin` is an
     /// administrator of the database and the password, for this one call.
     fn promote(&self, network: &str, host: &str, name: &str, lost: bool, admin: Option<(&str, &Secret)>) -> Result<(Vec<String>, Vec<String>), Words>;
+    /// The deploy keys of a site, and the versions of them that wait for a yes.
+    fn deploy_keys(&self, _network: &str, _host: &str) -> Result<ws_site_keys::Seen, Words> {
+        Err(Words::new("azworkspace-pages-backend-unreachable"))
+    }
+    /// Makes a deploy key and signs it onto the list of the site.
+    fn deploy_key_make(&self, _network: &str, _host: &str, _wish: &Wish) -> Result<Made, Words> {
+        Err(Words::new("azworkspace-pages-backend-unreachable"))
+    }
+    /// Stops the key with this id: the servers that were not told.
+    fn deploy_key_stop(&self, _network: &str, _host: &str, _id: &str) -> Result<Vec<String>, Words> {
+        Err(Words::new("azworkspace-pages-backend-unreachable"))
+    }
+    /// Lets a version go live with what the person saw that it asks for.
+    fn deploy_key_let(&self, _network: &str, _host: &str, _yes: &Yes) -> Result<(), Words> {
+        Err(Words::new("azworkspace-pages-backend-unreachable"))
+    }
     /// Writes a password on every server of the network.
     fn secret(&self, network: &str, host: &str, name: &str, value: &Secret) -> Result<(), Words>;
 }
@@ -135,6 +152,37 @@ impl SiteBackend for AzproxySite {
         Ok((list("notes"), list("missed")))
     }
 
+    fn deploy_keys(&self, network: &str, host: &str) -> Result<ws_site_keys::Seen, Words> {
+        let ran = self.call(&["deploy-key", "list", "--site", host, "--network", network, "--json"], None)?;
+        let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
+        ws_site_keys::Seen::of_json(&value).ok_or_else(|| failed(&ran.why))
+    }
+
+    fn deploy_key_make(&self, network: &str, host: &str, wish: &Wish) -> Result<Made, Words> {
+        let days = wish.days.to_string();
+        let ran = self.call(&["deploy-key", "create", &wish.name, "--may", wish.may.word(), "--days", &days, "--site", host, "--network", network, "--json"], None)?;
+        let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
+        Made::of_json(&value).ok_or_else(|| failed(&ran.why))
+    }
+
+    fn deploy_key_stop(&self, network: &str, host: &str, id: &str) -> Result<Vec<String>, Words> {
+        let ran = self.call(&["deploy-key", "revoke", id, "--site", host, "--network", network, "--json"], None)?;
+        let value: Value = serde_json::from_slice(&ran.out).map_err(|_| failed(&ran.why))?;
+        if ran.status != 0 {
+            return Err(failed(&ran.why));
+        }
+        Ok(value["failed"].as_array().into_iter().flatten().filter_map(|one| one["proxy"].as_str()).take(64).map(str::to_string).collect())
+    }
+
+    fn deploy_key_let(&self, network: &str, host: &str, yes: &Yes) -> Result<(), Words> {
+        let mut line = vec!["deploy-key", "approve", &yes.build, "--asks", &yes.asks, "--site", host, "--network", network];
+        if yes.sure {
+            line.push("--yes");
+        }
+        let ran = self.call(&line, None)?;
+        if ran.status == 0 { Ok(()) } else { Err(failed(&ran.why)) }
+    }
+
     fn secret(&self, network: &str, host: &str, name: &str, value: &Secret) -> Result<(), Words> {
         let ran = self.call(&["set", "--site", host, "--secret", name, "--network", network], Some(value))?;
         if ran.status == 0 {
@@ -153,11 +201,12 @@ pub(crate) struct SampleSite {
     now: u64,
     failing: bool,
     topology: Mutex<Option<Topology>>,
+    keys: Mutex<ws_site_keys::Seen>,
 }
 
 impl SampleSite {
     pub(crate) fn new(now: u64, failing: bool, topology: Option<Topology>) -> SampleSite {
-        SampleSite { now, failing, topology: Mutex::new(topology) }
+        SampleSite { now, failing, topology: Mutex::new(topology), keys: Mutex::new(ws_site_keys::sample(now)) }
     }
 
     fn held(&self) -> std::sync::MutexGuard<'_, Option<Topology>> {
@@ -230,6 +279,30 @@ impl SiteBackend for SampleSite {
         }
         topology.epoch += 1;
         Ok((Vec::new(), Vec::new()))
+    }
+
+    fn deploy_keys(&self, _network: &str, _host: &str) -> Result<ws_site_keys::Seen, Words> {
+        Ok(self.keys.lock().unwrap_or_else(PoisonError::into_inner).clone())
+    }
+
+    fn deploy_key_make(&self, _network: &str, host: &str, wish: &Wish) -> Result<Made, Words> {
+        let mut seen = self.keys.lock().unwrap_or_else(PoisonError::into_inner);
+        if seen.keys.iter().any(|key| key.name == wish.name) {
+            return Err(failed(&format!("{host} has a deploy key {} already", wish.name)));
+        }
+        let id = format!("{:064x}", seen.keys.len() + 1);
+        seen.keys.push(ws_site_keys::Key { id: id.clone(), name: wish.name.clone(), may: wish.may, until: self.now + wish.days * 86_400, last: None });
+        Ok(Made { id, name: wish.name.clone(), key: format!("azlin-deploy-1:{host}:3:{}", "5e".repeat(32)).into(), missed: Vec::new() })
+    }
+
+    fn deploy_key_stop(&self, _network: &str, _host: &str, id: &str) -> Result<Vec<String>, Words> {
+        self.keys.lock().unwrap_or_else(PoisonError::into_inner).keys.retain(|key| key.id != id);
+        Ok(Vec::new())
+    }
+
+    fn deploy_key_let(&self, _network: &str, _host: &str, yes: &Yes) -> Result<(), Words> {
+        self.keys.lock().unwrap_or_else(PoisonError::into_inner).waiting.retain(|one| one.build != yes.build);
+        Ok(())
     }
 
     fn secret(&self, _network: &str, _host: &str, _name: &str, _value: &Secret) -> Result<(), Words> {

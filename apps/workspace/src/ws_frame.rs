@@ -294,7 +294,7 @@ fn page(m: &Manager, app: &RefAny, lines: &[Line]) -> Dom {
         View::Stores => crate::ws_secrets_ui::page(m, app),
         View::Times => crate::ws_host_times::page(m, app),
         View::Pages | View::PagesVms | View::Links => crate::ws_host_pages::page(m, app),
-        View::SiteVisitors | View::SiteLoad | View::SiteMonitor | View::SiteVersions | View::SiteHealth | View::SiteChanges => crate::ws_host_site::page(m, app),
+        View::SiteVisitors | View::SiteLoad | View::SiteMonitor | View::SiteVersions | View::SiteHealth | View::SiteChanges | View::SiteKeys => crate::ws_host_site::page(m, app),
         View::Requests => crate::ws_host_requests::page(&m.ws, app),
         View::Databases => crate::ws_host_databases::page(m, app),
         View::Fleet => crate::ws_host_fleet::page(m, app),

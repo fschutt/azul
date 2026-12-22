@@ -42,7 +42,7 @@ pub const FOUND: &str = "azworkspace_found";
 pub const STATE: &str = "azworkspace_state";
 
 /// The scenes: one per page of the window, one per page of the first setup, and the sheets.
-pub(crate) static SCENES: [&str; 348] = [
+pub(crate) static SCENES: [&str; 352] = [
     "overview",
     "servers",
     "server-detail",
@@ -362,6 +362,10 @@ pub(crate) static SCENES: [&str; 348] = [
     "site-changes",
     "site-changes-all",
     "site-changes-file",
+    "site-keys",
+    "site-keys-new",
+    "site-keys-stop",
+    "site-keys-shown",
     "site-monitor",
     "site-versions",
     "site-versions-back",
@@ -425,6 +429,8 @@ fn sheet_name(sheet: &Sheet) -> &'static str {
         Sheet::Networks(sheet) => crate::ws_networks::name(sheet),
         Sheet::Databases(sheet) => crate::ws_databases::name(sheet),
         Sheet::Deploy(sheet) => crate::ws_deploy::name(sheet),
+        Sheet::SiteKeys(crate::ws_site_keys::KeySheet::New) => "site-key",
+        Sheet::SiteKeys(crate::ws_site_keys::KeySheet::Shown) => "site-key-shown",
         Sheet::Mesh(sheet) => crate::ws_mesh::name(sheet),
         Sheet::PageConnect(sheet) => crate::ws_connect::name(sheet),
         Sheet::Requests(_) => "page-request",

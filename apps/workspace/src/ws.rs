@@ -323,6 +323,8 @@ pub(crate) enum Field {
     Databases(crate::ws_databases::DatabaseField),
     /// A text of the advanced part of the databases (a password among them).
     Adv(crate::ws_advdb::AdvField),
+    /// The form of a new deploy key.
+    SiteKeys(crate::ws_site_keys::KeyField),
     /// A text of the Runners section (the name of a secret or of an agent being put into the list; never the secret itself).
     Runners(crate::ws_runners::RunnerField),
     /// A text of the SSH keys (a passphrase, a password: in memory only, cleared when used).
@@ -409,7 +411,7 @@ impl Drafts {
             Field::MoveFile => &self.move_file,
             Field::Buy(field) => self.buy.get(*field),
             Field::Secrets(field) => self.secrets.get(*field),
-            Field::Deploy(_) => "",
+            Field::Deploy(_) | Field::SiteKeys(_) => "",
             // the texts of "Connect" are kept by its screen (`Ws::draft`)
             Field::PageConnect(_) => "",
             // the texts of the requests are kept by their screen (`Ws::draft`)
@@ -465,7 +467,7 @@ impl Drafts {
                 self.secrets.set(*field, text);
                 return;
             }
-            Field::Deploy(_) => return,
+            Field::Deploy(_) | Field::SiteKeys(_) => return,
             // the texts of "Connect" are kept by its screen (`Ws::keep_draft`)
             Field::PageConnect(_) => return,
             // the texts of the requests are kept by their screen (`Ws::keep_draft`)
@@ -612,6 +614,8 @@ pub(crate) enum Sheet {
     Databases(crate::ws_databases::DatabaseSheet),
     /// A call to the machines that serve a page: deploy, roll out, roll back, preview, the links.
     Deploy(crate::ws_deploy::DeploySheet),
+    /// The form of a new deploy key, or its secret half, once.
+    SiteKeys(crate::ws_site_keys::KeySheet),
     /// The `.sdt` file that was opened, and where it goes.
     File(crate::ws_openfile::FileSheet),
     /// The question before servers go back, or before imported key files are deleted.
@@ -849,6 +853,7 @@ impl Ws {
             Sheet::Secrets(_) => crate::ws_secrets::closed(self),
             Sheet::Programs(_) => crate::ws_host_programs::closed(self),
             Sheet::Deploy(_) => crate::ws_host_deploy::closed(self),
+            Sheet::SiteKeys(_) => self.site_ui.keys.closed(),
             Sheet::PageConnect(_) => crate::ws_host_connect::closed(self),
             Sheet::Databases(_) => crate::ws_host_databases::closed(self),
             Sheet::Requests(_) => crate::ws_host_requests::closed(self),
@@ -909,6 +914,7 @@ impl Ws {
         self.connect_ui.forget();
         self.databases_ui.clear_secret();
         self.deploy_ui.forget_links();
+        self.site_ui.keys.closed();
         self.vm.session = None;
         self.buy.session = None;
         self.ssh_ui.agent.drafts = crate::ws_sshagent::SshDrafts::default();

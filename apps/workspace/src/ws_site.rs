@@ -9,6 +9,7 @@ use std::{
 use azworkspace_core::{
     admin_model::Workspace,
     pages::PageMode,
+    secret_stores::SecretStores,
     site_day::{ServerDay, SiteDay},
     site_numbers::tally::View,
     words::Words,
@@ -20,6 +21,7 @@ use crate::{
     ws_changes::{ChangesAct, ChangesUi, Scope, Seen},
     ws_numbers::{NumbersAct, NumbersUi},
     ws_site_backend::SiteBackend,
+    ws_site_keys::{self, After, KeySheet, KeysAct, KeysAnswer, KeysCall, KeysUi, Step},
 };
 
 /// The seconds after which an open screen asks again.
@@ -59,6 +61,8 @@ pub(crate) enum SiteAct {
     Numbers(NumbersAct),
     /// Something on the Changes screen.
     Changes(ChangesAct),
+    /// Something about the deploy keys, or a version that one of them uploaded.
+    Keys(KeysAct),
     Adv(AdvAct),
 }
 
@@ -72,6 +76,7 @@ pub(crate) struct SiteUi {
     pub(crate) problem: BTreeMap<String, Words>,
     pub(crate) numbers: NumbersUi,
     pub(crate) changes: ChangesUi,
+    pub(crate) keys: KeysUi,
     pub(crate) adv: AdvUi,
     /// The sites whose database is being changed: one change at a time.
     pub(crate) running: BTreeSet<String>,
@@ -102,6 +107,8 @@ impl SiteUi {
 #[derive(Clone)]
 pub(crate) struct Job {
     pub(crate) backend: Arc<dyn SiteBackend>,
+    /// The stores of secrets, for a new deploy key: the window puts them in.
+    pub(crate) stores: Option<Arc<dyn SecretStores>>,
     pub(crate) site: Site,
     pub(crate) call: Call,
 }
@@ -113,7 +120,15 @@ pub(crate) enum Call {
     Numbers(u32),
     /// The changes of the servers: of this site, or of all.
     Changes(Scope),
+    Keys(KeysCall),
     Adv(AdvCall),
+}
+
+impl Job {
+    /// Whether a closed window would stop it in the middle.
+    pub(crate) fn is_change(&self) -> bool {
+        matches!(&self.call, Call::Keys(call) if call.is_change())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -121,6 +136,7 @@ pub(crate) enum Answer {
     Day { host: String, result: Result<SiteDay, Words> },
     Numbers { host: String, days: u32, result: Box<Result<View, Words>> },
     Changes { scope: Scope, result: Result<Seen, Words> },
+    Keys { host: String, answer: Box<KeysAnswer> },
     Adv { host: String, answer: Box<AdvAnswer> },
 }
 
@@ -210,6 +226,7 @@ pub(crate) fn run(job: Job) -> Answer {
         Call::Numbers(days) => Answer::Numbers { result: Box::new(numbers(&*job.backend, &job.site.networks, &host, days)), host, days },
         Call::Changes(scope) => Answer::Changes { result: changes(&*job.backend, &scope), scope },
         // A change goes to a page with one network only (`update`), and a look asks the first one.
+        Call::Keys(call) => Answer::Keys { answer: Box::new(ws_site_keys::run(&*job.backend, job.stores.as_deref(), job.site.networks.first().map_or("", String::as_str), &host, call)), host },
         Call::Adv(call) => Answer::Adv { answer: Box::new(crate::ws_advdb::run(&*job.backend, job.site.networks.first().map_or("", String::as_str), &host, call)), host },
     }
 }
@@ -220,12 +237,12 @@ pub(crate) enum Out {
     Job { busy: &'static str, job: Job },
 }
 
-pub(crate) type Cmd = screen::Cmd<(), Out>;
+pub(crate) type Cmd = screen::Cmd<KeySheet, Out>;
 
 fn ask(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, cmds: &mut Vec<Cmd>) {
     if let Some(site) = st.shown(model) {
         st.asked.insert(site.host.clone(), f.now);
-        cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-site", job: Job { backend: f.backends.site.clone(), site, call: Call::Day } }));
+        cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-site", job: Job { backend: f.backends.site.clone(), stores: None, site, call: Call::Day } }));
     }
 }
 
@@ -237,6 +254,11 @@ pub(crate) fn due(st: &SiteUi, model: &Workspace, f: &Facts<'_>) -> bool {
 /// Whether the numbers of the last days are old, and nothing else is going on.
 pub(crate) fn numbers_due(st: &SiteUi, model: &Workspace, f: &Facts<'_>) -> bool {
     f.calm && st.shown(model).is_some_and(|site| st.numbers.is_due(&site.host, f.now))
+}
+
+/// Whether what the servers said of the deploy keys is old, and nothing else is going on.
+pub(crate) fn keys_due(st: &SiteUi, model: &Workspace, f: &Facts<'_>) -> bool {
+    f.calm && st.shown(model).is_some_and(|site| st.keys.is_due(&site.host, f.now))
 }
 
 /// Whether the changes are old, and nothing else is going on.
@@ -270,7 +292,7 @@ pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: Sit
             let is_asked = act == NumbersAct::Look || matches!(act, NumbersAct::Range(_)) && st.numbers.is_due(&site.host, f.now);
             if is_asked {
                 let days = st.numbers.ask(&site.host, f.now);
-                cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-site", job: Job { backend: f.backends.site.clone(), site, call: Call::Numbers(days) } }));
+                cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-site", job: Job { backend: f.backends.site.clone(), stores: None, site, call: Call::Numbers(days) } }));
             }
         }
         SiteAct::Changes(act) => {
@@ -284,7 +306,23 @@ pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: Sit
             let scope = st.changes.scope(&site.networks, &site.host);
             if act == ChangesAct::Look || matches!(act, ChangesAct::All(_)) && st.changes.is_due(&scope, f.now) {
                 st.changes.ask(&scope, f.now);
-                cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-site", job: Job { backend: f.backends.site.clone(), site, call: Call::Changes(scope) } }));
+                cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-site", job: Job { backend: f.backends.site.clone(), stores: None, site, call: Call::Changes(scope) } }));
+            }
+        }
+        SiteAct::Keys(act) => {
+            let Some(site) = st.shown(model) else { return cmds };
+            match ws_site_keys::update(&mut st.keys, model, f, site.networks.len(), act) {
+                Step::Nothing => {}
+                Step::Open(sheet) => cmds.extend([Cmd::Notice(None), Cmd::Open(sheet)]),
+                Step::Copy(text) => cmds.push(Cmd::Copy(text)),
+                Step::Refused(words) => cmds.push(Cmd::Notice(Some(words))),
+                Step::Call(call) => {
+                    st.keys.ask(&site.host, f.now);
+                    if call.is_change() {
+                        cmds.push(Cmd::Notice(None));
+                    }
+                    cmds.push(Cmd::Out(Out::Job { busy: call.busy(), job: Job { backend: f.backends.site.clone(), stores: None, site, call: Call::Keys(call) } }));
+                }
             }
         }
         SiteAct::Adv(act) => {
@@ -313,7 +351,7 @@ pub(crate) fn update(st: &mut SiteUi, model: &Workspace, f: &Facts<'_>, act: Sit
                         st.told.remove(&site.host);
                     }
                     cmds.push(Cmd::Notice(None));
-                    cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-databases", job: Job { backend: f.backends.site.clone(), site, call: Call::Adv(call) } }));
+                    cmds.push(Cmd::Out(Out::Job { busy: "azworkspace-busy-databases", job: Job { backend: f.backends.site.clone(), stores: None, site, call: Call::Adv(call) } }));
                 }
                 Err(words) => cmds.push(Cmd::Notice(Some(words))),
             }
@@ -345,6 +383,12 @@ pub(crate) fn apply(st: &mut SiteUi, model: &Workspace, answer: Answer) -> Vec<C
             st.changes.take(scope, result);
             Vec::new()
         }
+        Answer::Keys { host, answer } => match ws_site_keys::apply(&mut st.keys, &host, *answer) {
+            After::Nothing => Vec::new(),
+            After::Stored(words) => vec![Cmd::Close, Cmd::Notice(Some(words))],
+            After::Say(words) | After::Fault(words) => vec![Cmd::Notice(Some(words))],
+            After::Show => vec![Cmd::Notice(None), Cmd::Open(KeySheet::Shown)],
+        },
         Answer::Adv { host, answer } => {
             if answer.end != End::Looked {
                 st.running.remove(&host);

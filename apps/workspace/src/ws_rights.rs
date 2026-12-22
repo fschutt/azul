@@ -15,7 +15,7 @@ use crate::{
     ws::Ws, ws_login::Step, ws_access::AccessAct, ws_actions::Act, ws_advdb::AdvAct, ws_buy::BuyAct, ws_connect::ConnectAct, ws_databases::DatabasesAct, ws_deploy::DeployAct, ws_drive::DriveAct,
     ws_fleet::FleetAct, ws_groups_file::FileAct as GroupsFileAct, ws_mail_relay::RelayAct, ws_mail_reputation::RepAct, ws_mail_work::MailAct, ws_mesh::MeshAct, ws_monitor::MonitorAct,
     ws_move_dns::MoveAct, ws_networks::NetworksAct, ws_openfile::FileAct, ws_pages::PagesAct, ws_port25::Port25Act, ws_programs::ProgramsAct, ws_requests::RequestsAct,
-    ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_sshagent::AgentAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
+    ws_runners::RunnersAct, ws_secrets::SecretsAct, ws_site::SiteAct, ws_site_keys::KeysAct, ws_sshagent::AgentAct, ws_sshkeys::SshAct, ws_sync::SyncAct, ws_upgrade::UpAct, ws_vm_picker::VmAct,
 };
 
 /// What an action needs.
@@ -101,6 +101,8 @@ pub(crate) fn needs(act: &Act) -> Need {
         Act::Databases(_) => servers(DATABASES),
         Act::Site(SiteAct::Pick(_) | SiteAct::Look | SiteAct::Numbers(_) | SiteAct::Changes(_) | SiteAct::Adv(AdvAct::Toggle | AdvAct::Look | AdvAct::Back | AdvAct::Undo)) => Need::Person,
         Act::Site(SiteAct::Adv(_)) => servers(DATABASES),
+        Act::Site(SiteAct::Keys(KeysAct::Look | KeysAct::CopyShown)) => Need::Person,
+        Act::Site(SiteAct::Keys(_)) => servers(PAGES),
         Act::Deploy(DeployAct::Look | DeployAct::Back(_) | DeployAct::CopyLink(_)) => Need::Person,
         Act::Deploy(_) => servers(PAGES),
         Act::Mesh(MeshAct::Look | MeshAct::Check | MeshAct::OpenRequest(_) | MeshAct::Find | MeshAct::Close) => Need::Person,

@@ -82,7 +82,12 @@ fn a_version_that_wants_more_is_named_before_it_is_let_live() {
     let (code, out, err) = go(&bed, &["approve", "3"]);
     assert!(code == exit::REFUSED && out.contains("api.example.net") && err.contains("--yes"), "{out}{err}");
     assert_eq!(bed.live(), 2);
-    assert_eq!((go(&bed, &["approve", "3", "--yes"]).0, bed.live()), (0, 3));
+    // A yes to what was shown on a screen is no yes to something else.
+    let (code, _, err) = go(&bed, &["approve", "3", "--yes", "--asks", &"00".repeat(32)]);
+    assert!(code == exit::REFUSED && err.contains("not what was shown") && bed.live() == 2, "{err}");
+    let shown: Value = serde_json::from_str(&go(&bed, &["list", "--json"]).1).unwrap();
+    let asks = shown["waiting"][0]["asks"].as_str().unwrap().to_string();
+    assert_eq!((go(&bed, &["approve", "3", "--yes", "--asks", &asks]).0, bed.live()), (0, 3));
     let (code, _, err) = go(&bed, &["approve", "3"]);
     assert!(code == exit::REFUSED && err.contains("no version 3"), "{err}");
 }

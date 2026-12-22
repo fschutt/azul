@@ -97,7 +97,7 @@ fn chart(id: &str, title: &str, unit: &str, width: f32, kind: ChartKind, lines: 
 /// The chips of the sites, the button that asks again, and how old the numbers are.
 fn head(st: &SiteUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, shown: &Site, view: View) -> Vec<Dom> {
     // What the day could not say is no news on the pages of the longer times: they have their own.
-    let of_day = !matches!(view, View::SiteVisitors | View::SiteLoad | View::SiteChanges);
+    let of_day = !matches!(view, View::SiteVisitors | View::SiteLoad | View::SiteChanges | View::SiteKeys);
     let all = sites(model);
     let mut out = Vec::new();
     if all.len() > 1 {
@@ -130,6 +130,7 @@ pub(crate) fn page(st: &SiteUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, 
         View::SiteVersions => "workspace-page-site-versions",
         View::SiteHealth => "workspace-page-site-health",
         View::SiteChanges => "workspace-page-site-changes",
+        View::SiteKeys => "workspace-page-site-keys",
         _ => "workspace-page-site-monitor",
     };
     let Some(shown) = st.shown(model) else {
@@ -145,6 +146,13 @@ pub(crate) fn page(st: &SiteUi, model: &Workspace, f: &Facts<'_>, app: &RefAny, 
         children.extend(crate::ws_changes_ui::part(&st.changes, &shown.networks, &shown.host, f, app));
         children.extend(file);
         return frame_page(id, children);
+    }
+    if view == View::SiteKeys {
+        children.extend(crate::ws_site_keys_ui::part(&st.keys, &shown, model, f, app));
+        return frame_page(id, children);
+    }
+    if view == View::SiteVersions {
+        children.extend(crate::ws_site_keys_ui::waiting(&st.keys, &shown.host, model, f, app));
     }
     match st.days.get(&shown.host) {
         None => children.push(muted(&t("azworkspace-site-no-numbers")).with_id("workspace-site-empty")),

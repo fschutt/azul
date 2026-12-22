@@ -7,7 +7,7 @@ use azproxy::relay::topology::config::{even_map, Kind, Node, Role, Topology};
 use azworkspace_core::stalwart_plan::Secret;
 
 use crate::{
-    ws::Ws,
+    ws::{Sheet, Ws},
     ws_actions::{Act, Effect},
     ws_advdb::{AdvAct, AdvField},
     ws_databases::{DatabaseSheet, DatabasesAct},
@@ -17,9 +17,10 @@ use crate::{
     ws_numbers::{File, NumbersAct},
     ws_site::SiteAct,
     ws_site_backend::SampleSite,
+    ws_site_keys::{KeyField, KeysAct, Place},
 };
 
-const SCENES: [&str; 16] = ["site-changes", "site-changes-all", "site-changes-file", "site-visitors", "site-visitors-today", "site-visitors-apart", "site-load", "site-load-file", "site-monitor", "site-versions", "site-versions-back", "site-health", "databases-advanced", "databases-replicas", "databases-promote", "databases-shards"];
+const SCENES: [&str; 20] = ["site-keys", "site-keys-new", "site-keys-stop", "site-keys-shown", "site-changes", "site-changes-all", "site-changes-file", "site-visitors", "site-visitors-today", "site-visitors-apart", "site-load", "site-load-file", "site-monitor", "site-versions", "site-versions-back", "site-health", "databases-advanced", "databases-replicas", "databases-promote", "databases-shards"];
 
 pub(crate) fn is_scene(name: &str) -> bool {
     SCENES.contains(&name)
@@ -100,6 +101,26 @@ pub(crate) fn scene(ws: &mut Ws, name: &str) -> Result<(), String> {
         "site-versions" | "site-versions-back" => {
             start(ws, View::SiteVersions, None, name == "site-versions-back");
             act(ws, SiteAct::Look);
+            act(ws, SiteAct::Keys(KeysAct::Look));
+        }
+        "site-keys" | "site-keys-new" | "site-keys-stop" | "site-keys-shown" => {
+            start(ws, View::SiteKeys, None, false);
+            act(ws, SiteAct::Keys(KeysAct::Look));
+            match name {
+                "site-keys-stop" => {
+                    let stop = ws.site_ui.shown(&ws.workspace).and_then(|site| ws.site_ui.keys.seen(&site.host)).and_then(|seen| seen.keys.first()).map(|key| KeysAct::Stop { id: key.id.clone(), name: key.name.clone() });
+                    ws.sheet = Sheet::Question(Box::new(Act::Site(SiteAct::Keys(stop.ok_or("no key")?))));
+                }
+                "site-keys-new" | "site-keys-shown" => {
+                    act(ws, SiteAct::Keys(KeysAct::New));
+                    ws.site_ui.keys.form.set(KeyField::Name, "GitHub");
+                    if name == "site-keys-shown" {
+                        act(ws, SiteAct::Keys(KeysAct::Place(Place::Show)));
+                        act(ws, SiteAct::Keys(KeysAct::Make));
+                    }
+                }
+                _ => {}
+            }
         }
         "site-health" => {
             start(ws, View::SiteHealth, None, false);

@@ -142,6 +142,8 @@ mod ws_advdb_ui;
 mod ws_host_site;
 mod ws_site;
 mod ws_site_backend;
+mod ws_site_keys;
+mod ws_site_keys_ui;
 mod ws_site_ui;
 mod ws_databases_ui;
 mod ws_networks;
