@@ -243,6 +243,9 @@ fn serve_loop(store: &Store, how: Serve) -> Result<u8, String> {
         server.say(&format!("  id {id}, port {port}, disk maximum {} MiB ({disk_source})", limit >> 20));
         server.say(&format!("  another machine on this network joins with:  azci join {net_name} --lan"));
         server.say(&format!("  without multicast:                         azci join {net_name} --at {id}@{at}:{port}"));
+        if let Some(line) = crate::landlock::third_party_notice(&conf) {
+            server.say(line);
+        }
         server.say(&format!("A request to join shows here and in `azci node requests`; it stays open {} minutes and is never accepted by itself.", lifetime.as_secs() / 60));
         let stop = Arc::new(tokio::sync::Notify::new());
         if how.console {

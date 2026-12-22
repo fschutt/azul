@@ -70,8 +70,8 @@ pub struct Settings {
     pub jobs_keep_failed: Option<u64>,
     /// `[jobs] max_mb`: the size the work folders of finished jobs stay under.
     pub jobs_max_mb: Option<u64>,
-    /// `[jobs] third_party`: true lets this node take jobs of repositories that are not the owner's (they run jailed, apart from the
-    /// cache signing key). Without it the node refuses them.
+    /// `[jobs] third_party`: whether this node takes jobs of repositories that are not the owner's. No node takes a native one now
+    /// (`landlock::THIRD_PARTY_REFUSED`), and a node that says true is told so.
     pub jobs_third_party: Option<bool>,
     /// `[cache] lane`: `wasm` on a node that compiles in the WASM lane only, `native` on one that compiles natively. The entries this
     /// node makes name it.

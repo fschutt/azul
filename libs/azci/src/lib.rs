@@ -321,7 +321,12 @@ pub fn command(args: &[String]) -> Result<u8, String> {
         "advise" => return advise::command(rest),
         "context-pack" => return context_pack::command(rest),
         "export" => return export::command(rest),
-        "check" => return check::command(rest),
+        "check" => {
+            if let Some(line) = landlock::third_party_notice(&mesh::settings::load(&store)) {
+                eprintln!("AzCI: {line}");
+            }
+            return check::command(rest);
+        }
         "__ci-watch" => return ci_watch::serve(&store, rest),
         "plan" => return plan::command(&store, rest),
         "cache" => return cache_cmd::command(&store, rest),

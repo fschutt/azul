@@ -8,38 +8,34 @@ fn folder(name: &str) -> PathBuf {
 }
 
 #[test]
-fn a_node_without_a_mode_refuses_third_party_jobs_with_one_line_that_names_what_is_missing() {
+fn the_jail_alone_never_lets_a_third_party_job_in() {
     let key = Path::new("/nonexistent-folder/sign/cache-sign.key");
-    let line = require_isolation_with(key, None, None, None).unwrap_err();
-    assert!(line.starts_with("AzCI: third-party jobs are refused: "), "{line}");
-    assert!(line.contains("Landlock in the kernel") && line.contains("Yama (ptrace_scope)"), "{line}");
-    assert!(!line.contains('\n'));
-    let line = require_isolation_with(key, Some(4), Some(0), None).unwrap_err();
-    assert!(line.contains("ptrace_scope 1 or more (it is 0)") && !line.contains("Landlock in the kernel"), "{line}");
-    assert_eq!(require_isolation_with(key, Some(4), Some(1), None), Ok(Isolation::Landlock(4)));
-    assert_eq!(require_isolation_with(key, Some(1), Some(3), None), Ok(Isolation::Landlock(1)));
-}
-
-#[cfg(unix)]
-#[test]
-fn a_key_folder_of_another_user_is_a_mode_of_its_own() {
-    let key = Path::new("/nonexistent-folder/sign/cache-sign.key");
-    // an owner that is not this user: no Landlock and no Yama are needed
-    let other = my_uid().wrapping_add(1);
-    assert_eq!(require_isolation_with(key, None, None, Some(other)), Ok(Isolation::SeparateUser));
-    assert!(require_isolation_with(key, None, None, Some(my_uid())).is_err());
+    for owner in [None, Some(my_uid())] {
+        let line = require_isolation_with(key, owner).unwrap_err();
+        assert!(line.starts_with("AzCI: third-party jobs are refused: ") && line.contains("cache-sign.key"), "{line}");
+        assert!(!line.contains('\n'));
+    }
+    assert_eq!(require_isolation_with(key, Some(my_uid().wrapping_add(1))), Ok(Isolation::SeparateUser));
 }
 
 #[test]
-fn the_jobs_of_the_owner_run_as_before_and_a_third_party_job_needs_the_file_of_the_node() {
+fn the_jobs_of_the_owner_run_as_before_and_a_third_party_job_is_refused_whatever_the_node_says() {
     let none = |_: &str| None;
     assert!(jail_for_job(JobOwner::Own, false, &none).unwrap().is_none());
     assert!(jail_for_job(JobOwner::Own, true, &none).unwrap().is_none());
-    // the variables of the environment change nothing: only the file of the node says third parties are taken
-    let said = |name: &str| (name == "AZCI_THIRD_PARTY_JOBS").then(|| "1".to_string());
-    let line = jail_for_job(JobOwner::ThirdParty, false, &said).unwrap_err();
-    assert!(line.starts_with("AzCI: third-party job refused: ") && line.contains("[jobs] third_party = true"), "{line}");
-    assert!(!line.contains('\n'));
+    let home = |name: &str| (name == "AZCI_HOME").then(|| "/nonexistent-folder".to_string());
+    for (accepts, get) in [(false, &none as &dyn Fn(&str) -> Option<String>), (true, &none), (true, &home)] {
+        let line = jail_for_job(JobOwner::ThirdParty, accepts, get).err().expect("a refusal");
+        assert!(line.starts_with("AzCI: third-party job") && line.contains("refused: ") && !line.contains('\n'), "{line}");
+    }
+}
+
+#[test]
+fn a_node_whose_file_still_takes_third_party_jobs_is_told_that_it_does_not() {
+    let settings = |text: &str| crate::mesh::settings::parse(text, "ci.toml");
+    assert!(third_party_notice(&settings("[jobs]\nthird_party = true\n")).is_some_and(|line| line.contains("has no effect")));
+    assert_eq!(third_party_notice(&settings("[jobs]\nthird_party = false\n")), None);
+    assert_eq!(third_party_notice(&settings("")), None);
 }
 
 #[cfg(target_os = "linux")]
