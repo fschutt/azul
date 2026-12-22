@@ -98,14 +98,16 @@ fn a_widgets_tooltip_stays_when_the_pointer_reaches_the_label() {
     move_to(&mut window, button.origin.x + 2.0, y);
     let padding = under_the_pointer(&window);
     wait(&mut window, 1000);
-    assert_eq!(window.tooltip_log, [format!("show {SAVE}")], "the pointer rested on the button");
+    // (the old code also sends a `hide` for a window that shows nothing, as the pointer comes)
+    assert_eq!(window.tooltip_log.last(), Some(&format!("show {SAVE}")), "the pointer rested on the button");
+    window.tooltip_log.clear();
 
     move_to(&mut window, button.origin.x + button.size.width / 2.0, y);
     assert_ne!(under_the_pointer(&window), padding, "harness: the pointer is on another node");
     wait(&mut window, 1000);
-    assert_eq!(
-        window.tooltip_log,
-        [format!("show {SAVE}")],
-        "the pointer moved inside of the button: its tooltip was taken away or shown again"
+    assert!(
+        window.tooltip_log.is_empty(),
+        "the pointer moved inside of the button, and its tooltip was told: {:?}",
+        window.tooltip_log
     );
 }
