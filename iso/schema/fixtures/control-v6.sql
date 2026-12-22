@@ -83,7 +83,7 @@ create table if not exists access_keys (     -- optional long-lived keys for thi
   id text primary key,                  -- the S3 access key ID
   bucket text not null references buckets(name),
   secret_sealed text not null,          -- S3 secret, sealed to the block's box_pubkey
-  perms text not null default 'rw',     -- 'rw' | 'ro'
+  perms text not null default 'rw',     -- creds::KeyRights: 'rw' | 'ro', or with a folder 'wo:backups/web1/' (wo: only adds)
   created_at integer not null, expires_at integer not null, revoked_at integer,
   sig text,                             -- Ed25519 of the row by a token-master generation (§4.9)
   revoked_sig text);                    -- AZLINSEC17: the signed revocation (id, revoked_at)
@@ -891,8 +891,9 @@ create table if not exists credit_topups (
   request text not null unique,         -- a keyed hash of the order's key: asked again, it is the same top-up
   said text not null,                   -- a hash of what the order said: its key names one order
   account_tag text not null,            -- a keyed hash of the account
-  link text not null,                   -- sealed: the account, the name of its deposits, and the way to pay an automatic charge was asked with
-  gen integer not null,                 -- the token-master generation of the two above
+  code_tag text not null unique,        -- a keyed hash of its redeem code
+  link text not null,                   -- sealed: the account, the name of its deposits, its redeem code and the machine that is told it, and the way to pay an automatic charge was asked with
+  gen integer not null,                 -- the token-master generation of the tags and the seal
   currency text not null, amount_micros integer not null,
   page text,                            -- the payer's page, while it is open
   auto integer not null default 0,      -- 1: made by the automatic top-up

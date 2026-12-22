@@ -73,12 +73,12 @@ pub const SCHEMA_SHA256_OPS: &str =
 /// The same for `accounts`: `common.sql` and `accounts.sql`.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const SCHEMA_SHA256_ACCOUNTS: &str =
-    "0dc33a6e4d1d6a7e3e25696abdada7d3f0305a980b424ba6e5cfc8bae5d09861";
+    "4018173c8a2414de00f5638434e868a45b53cf981b664e9e3dbf73f7a80dfb0c";
 
 /// The same for `biz`: `common.sql` and `biz.sql` (the five tables of the former tax.sql are in it).
 #[cfg_attr(not(test), allow(dead_code))]
 pub const SCHEMA_SHA256_BIZ: &str =
-    "72c8e0dd1960741f16008b944429aa5fb36ad2509a8cc492b89ca1f6841d9cca";
+    "68149b9aee7f041b8aed6ac0c11e4d0fa5ce4539b30bcae7430d27de54ba5311";
 
 /// The pin of every database that has a schema file, with the name of its const (the test writes a pin by that name): one
 /// pin per file, so a change to `accounts.sql` is not covered by a bump made for `biz.sql` (ARCH29 9.12.3).
@@ -98,7 +98,7 @@ pub const SCHEMA_PINS: &[(Db, &str, &str)] = &[
 /// higher one (`repin`, in the tests), so no change gets its pin without its version and
 /// migration, or its squash.
 #[cfg_attr(not(test), allow(dead_code))]
-pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 5);
+pub const SCHEMA_SHA256_AT: (i64, i64) = (1, 8);
 
 /// The numbered steps after [`FIRST`]: version `n` is what a database at `n - 1` runs to get there
 /// (`(2, include_str!("../../../../schema/migrations/002.sql"))`, ..).

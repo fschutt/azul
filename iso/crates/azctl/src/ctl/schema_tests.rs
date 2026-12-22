@@ -610,6 +610,15 @@ const V3_SQL: &str = include_str!("../../../../schema/fixtures/control-v3.sql");
 /// control.sql as version 4 had it, before the private databases (ARCH31-4P, version 5). Never edited: [`FIXTURES`] pins its hash.
 const V4_SQL: &str = include_str!("../../../../schema/fixtures/control-v4.sql");
 
+/// The five files as version 5 had them, before the credits (version 6). Never edited: [`FIXTURES`] pins its hash.
+const V5_SQL: &str = include_str!("../../../../schema/fixtures/control-v5.sql");
+
+/// The five files as version 6 had them, before the seals of the money rows and the closings (version 7). Never edited: [`FIXTURES`] pins its hash.
+const V6_SQL: &str = include_str!("../../../../schema/fixtures/control-v6.sql");
+
+/// The five files as version 7 had them, before the withdrawals (version 8). Never edited: [`FIXTURES`] pins its hash.
+const V7_SQL: &str = include_str!("../../../../schema/fixtures/control-v7.sql");
+
 /// tax.sql as version 4 had it: the file the five tax tables were in until version 5 moved them into biz.sql, which a database of
 /// version 4 (or older: the file did not change) has beside the tables of [`V4_SQL`]. Never edited: its hash is pinned in
 /// [`t2_12_every_step_starts_from_a_fixture_that_is_never_edited`].
@@ -636,6 +645,21 @@ const FIXTURES: &[(i64, &str, &str)] = &[
         4,
         V4_SQL,
         "9e76edf22549c0553ce2a12dd9cb3bd7ce7a94b71af107ea738630d2a745f63a",
+    ),
+    (
+        5,
+        V5_SQL,
+        "56e67a44e373c4b91b6de4bf5a52356a25508309b07fdf93ba9b99a60a1389a0",
+    ),
+    (
+        6,
+        V6_SQL,
+        "54241f7c906151045935e53ef55378266e483003615d0d53b2bfa726c493c135",
+    ),
+    (
+        7,
+        V7_SQL,
+        "0a9516e3c4cb2c05dea4f07af3bfdf853c9e2b1077b20ef4b357e590ccbd2c77",
     ),
 ];
 
@@ -922,18 +946,68 @@ fn arch31_4p_a_split_ctl_applies_its_own_schema_file_only() {
     });
 }
 
+/// The steps from version 5 on add tables and columns only (the credits, the seals and the closings, the withdrawals): from
+/// each of their fixtures a database comes to the schema a fresh one has, object for object.
+#[test]
+fn t2_12_a_database_migrated_from_version_5_6_or_7_has_the_schema_a_fresh_one_has() {
+    let shape_of = |from: Option<(i64, &'static str)>| -> Vec<String> {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let dir = tempfile::tempdir().unwrap();
+        let out = seen.clone();
+        with_db(dir.path(), "trial", |ctl| async move {
+            match from {
+                Some((version, sql)) => {
+                    ctl.client.apply_schema(sql).await.unwrap();
+                    ctl.client
+                        .execute(
+                            "insert into schema_meta(id, epoch, version, applied_at) values(1, ?, ?, 1)",
+                            azlin_proto::args![EPOCH, version],
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(gate(&ctl).await.unwrap(), Gated::Migrated { from: version });
+                }
+                None => {
+                    ctl.apply_schema().await.unwrap();
+                }
+            }
+            *out.lock().unwrap() = shape(&ctl).await;
+        });
+        let seen = seen.lock().unwrap().clone();
+        seen
+    };
+    let fresh = shape_of(None);
+    for from in [(5, V5_SQL), (6, V6_SQL), (7, V7_SQL)] {
+        let migrated = shape_of(Some(from));
+        let only_in = |a: &[String], b: &[String]| -> Vec<String> {
+            a.iter().filter(|x| !b.contains(x)).cloned().collect()
+        };
+        let (extra, missing) = (only_in(&migrated, &fresh), only_in(&fresh, &migrated));
+        assert!(
+            extra.is_empty() && missing.is_empty(),
+            "from version {}: only migrated {extra:#?}, only fresh {missing:#?}",
+            from.0
+        );
+    }
+}
+
 /// The fixtures are what they claim: each is the control.sql of its version (its hash is the pin it was
 /// made at), and the newest step starts from a fixture, so a step cannot be written without the schema
 /// it starts from.
 #[test]
 fn t2_12_every_step_starts_from_a_fixture_that_is_never_edited() {
-    for (version, sql, pin) in FIXTURES {
-        assert_eq!(
-            schema_hash(sql),
-            *pin,
-            "schema/fixtures/control-v{version}.sql was edited: it is the schema of version {version}, as it was"
-        );
-    }
+    let holds: Vec<(i64, String)> = FIXTURES
+        .iter()
+        .map(|(version, sql, _)| (*version, schema_hash(sql)))
+        .collect();
+    let pins: Vec<(i64, String)> = FIXTURES
+        .iter()
+        .map(|(version, _, pin)| (*version, (*pin).to_string()))
+        .collect();
+    assert_eq!(
+        holds, pins,
+        "a file schema/fixtures/control-v<version>.sql was edited: it is the schema of that version, as it was"
+    );
     assert_eq!(
         schema_hash(V4_TAX_SQL),
         V4_TAX_SHA256,
