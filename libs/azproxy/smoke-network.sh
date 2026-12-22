@@ -23,12 +23,12 @@ sudo systemctl start ssh
 fingerprint="$(ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{ print $2 }')"
 login="$(id -un)@127.0.0.1"
 
-site_toml() { # folder, host: the sdt.toml that names the host of the folder
-  printf 'format = 2\nmin_azproxy = "0.2.0"\n\n[site]\nname = "%s"\nhosts = ["%s"]\nkind = "static"\n' "$2" "$2" > "$1/sdt.toml"
+site_file() { # folder, host: the azproxy.json that names the host of the folder
+  printf '{ "format": 3, "site": { "name": "%s", "hosts": ["%s"], "kind": "static" } }\n' "$2" "$2" > "$1/azproxy.json"
 }
-site_toml "$base/a" a.test
-site_toml "$base/b" b.test
-site_toml "$base/c" c.test
+site_file "$base/a" a.test
+site_file "$base/b" b.test
+site_file "$base/c" c.test
 
 has() { # text, file
   grep -qF -- "$1" "$2" || { echo "FAIL: \"$1\" is not in $2:"; cat "$2"; return 1; }
