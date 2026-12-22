@@ -266,3 +266,25 @@ fn a_guest_opens_reads_and_writes_through_the_desk_and_gets_nothing_else() {
     let after = desk.lock().unwrap().answer(&by, &[7; 32], &Question::People(0), 0, now() * 1000);
     assert_eq!(after, Answer::Refused);
 }
+
+#[test]
+fn a_new_key_after_somebody_went_opens_for_those_who_were_there_all_the_time() {
+    let w = world(Role::Editor);
+    let space = w.anna.space("team", false).unwrap();
+    let third = Computer::new(w.root.path(), "Cleo");
+    let cleo = third.join(&w.anna.invite_member("Cleo").unwrap()).unwrap();
+    space.grant("Cleo", Role::Editor).unwrap();
+    let (mut anna, mut ben, mut cleos) = (w.doc(&w.anna), w.doc(&w.ben), w.doc(&cleo));
+    for (n, doc) in [&mut anna, &mut ben, &mut cleos].into_iter().enumerate() {
+        doc.add(0, format!("{n}").as_bytes()).unwrap();
+    }
+    assert!(space.revoke("Cleo").unwrap());
+    // Ben's device is the first to see it, and makes the new key.
+    ben.refresh().unwrap();
+    assert_eq!(ben.newest_key(), 2);
+    anna.refresh().unwrap();
+    assert_eq!(anna.newest_key(), 2, "she was there before the space had its new key");
+    assert_eq!(anna.add(0, b"after").unwrap(), 4);
+    assert!(cleos.add(0, b"no").is_err() && cleos.my_right().is_none());
+    assert_eq!(texts(&mut ben)[3].as_deref(), Some("after"));
+}

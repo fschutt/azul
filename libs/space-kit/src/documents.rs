@@ -858,9 +858,23 @@ impl Document {
         Ok((known && may && self.verify(&body.by, KEY_DOMAIN, raw, sig)).then_some(body))
     }
 
-    fn open_box(&self, body: &KeyBody) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    /// The keys of the space, read again: it gets a new one when somebody goes.
+    fn space_keys(&mut self) -> Result<()> {
+        let Me::Member(svc, _) = &self.me else { return Ok(()) };
+        let svc = Arc::clone(svc);
+        // (Somebody who has no role in the space any more has no newer keys.)
+        if let Some(space) = Space::open_id(&crate::Service { inner: Arc::clone(&svc) }, self.space)? {
+            self.me = Me::Member(svc, space.document_keys()?);
+        }
+        Ok(())
+    }
+
+    fn open_box(&mut self, body: &KeyBody) -> Result<Option<Zeroizing<Vec<u8>>>> {
         let what = "a key of a document";
         let number = u64::from(body.number);
+        if matches!(&self.me, Me::Member(_, keys) if !keys.iter().any(|(epoch, _)| *epoch == body.space_epoch)) {
+            self.space_keys()?;
+        }
         match &self.me {
             Me::Member(_, keys) => {
                 let Some((_, key)) = keys.iter().find(|(epoch, _)| *epoch == body.space_epoch) else { return Ok(None) };
