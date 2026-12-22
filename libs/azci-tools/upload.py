@@ -428,6 +428,8 @@ def conformance_refusal(t, out):
         if record.get("engine_sha384") != digest or not record.get("complete") or {"FALSE PASS", "NOT RUN", "GAP CHANGED"} & set(counts) or not counts.get("ok"):
             return "the conformance suite has no complete run without a false pass on this engine file"
         return None
+    if not record.get("all_cases_of_a_tool"):
+        return "the conformance suite ran single cases only: run every case of the tool (--tool, not --case)"
     row = record["tools"].get(t["name"])
     if row is None:
         return f"the conformance suite has no case for it: add one to conformance/cases.json (what must fail, and with which code) and one that must succeed"

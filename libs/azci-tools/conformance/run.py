@@ -189,7 +189,7 @@ def main(argv=None):
                     records.setdefault(tool, {}).setdefault(verdict, []).append(case["id"])
         engine = subprocess.run([args.engine, "--version"], capture_output=True, text=True).stdout.strip()
         if args.out:
-            out = {"engine": engine, "engine_sha384": sha384(shutil.which(args.engine) or args.engine), "complete": not args.case and not args.tool, "counts": counts, "tools": {}}
+            out = {"engine": engine, "engine_sha384": sha384(shutil.which(args.engine) or args.engine), "complete": not args.case and not args.tool, "all_cases_of_a_tool": not args.case, "counts": counts, "tools": {}}
             for tool, by in sorted(records.items()):
                 # the base of a job is what ran, whatever the folder of the tools has under that name
                 file = (args.base or args.files) / f"{tool}.webc" if tool in ("bash", "coreutils") else suite.file_of(tool)
