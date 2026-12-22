@@ -16,10 +16,10 @@
 use alloc::{string::String, vec::Vec};
 
 use azul_core::{
-    dom::{DomId, DomNodeId, NodeId},
+    dom::{DomId, DomNodeId, NodeData, NodeId},
     events::{EventFilter, FocusEventFilter},
     selection::{CursorAffinity, DocumentPosition, DocumentSelectionSpan, SelectionRange, TextBlock, TextCursor},
-    styled_dom::NodeHierarchyItemId,
+    styled_dom::{NodeHierarchyItemId, StyledDom},
 };
 
 use azul_css::AzString;
@@ -296,6 +296,42 @@ impl LayoutWindow {
         // The session stands at the anchor, as a drag leaves it.
         self.open_session(from, at);
         let _ = self.set_cross_block_selection(from, at.start, to, until.end);
+        true
+    }
+
+    /// Puts the caret in front of the first text of the host of blocks `node` is in. `false`, having changed
+    /// nothing, for a field and for a host that is not laid out.
+    pub(crate) fn open_at_the_top(&mut self, node: DomNodeId) -> bool {
+        let first = self
+            .find_contenteditable_host(node)
+            .filter(|host| self.is_host_of_blocks(*host))
+            .and_then(|host| self.text_blocks_within(host.dom_node()).first().copied());
+        let Some((first, caret)) = first.and_then(|first| Some((first, self.block_edge_caret(first, false)?))) else {
+            return false;
+        };
+        let caret = self.caret_past_markers(first, caret);
+        self.open_session(first, SelectionRange { start: caret, end: caret });
+        true
+    }
+
+    /// The editor the focus was in has gone with a rebuild, and `page` has one with the same DOM id: it shows
+    /// another document now. Who wrote in the one before goes on in this one, from its top.
+    pub fn follow_the_editor(&mut self, gone: &NodeData, dom: DomId, page: &StyledDom) -> bool {
+        let id_of = |node: &NodeData| {
+            let ids = node.attributes().as_ref();
+            ids.iter().find_map(|attribute| attribute.as_id().map(String::from))
+        };
+        let Some(id) = id_of(gone).filter(|_| gone.is_contenteditable()) else {
+            return false;
+        };
+        let nodes = page.node_data.as_ref();
+        let Some(next) = nodes.iter().position(|node| node.is_contenteditable() && node.has_id(&id)) else {
+            return false;
+        };
+        self.focus_mounted_autofocus(DomNodeId {
+            dom,
+            node: NodeHierarchyItemId::from_crate_internal(Some(NodeId::new(next))),
+        });
         true
     }
 
