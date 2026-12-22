@@ -468,3 +468,36 @@ fn nobody_waits_for_the_log_to_show_what_others_type() {
     }
     assert!(w.replica(0).line() > floor);
 }
+
+#[test]
+fn what_a_later_line_brings_is_not_done_again() {
+    let mut w = World::new(34, 3);
+    write(&mut w, 0, 0, "hello");
+    w.settle();
+    let before = w.shared.borrow().members.latest();
+    // The second types an X, which the first sees before it is in the log.
+    write(&mut w, 1, 5, "X");
+    tick(&mut w.sites[1]);
+    let theirs = Line::Changes(w.sites[1].session.replica.steps_from(0)).encode();
+    // The first types an "a", and its line is on the way: the answer to it was lost.
+    write(&mut w, 0, 0, "a");
+    let mine = w.sites[0].session.replica.line_to_add().expect("a line");
+    tick(&mut w.sites[0]);
+    assert_eq!(text(w.replica(0)), "ahelloX");
+    // It goes on behind the X; meanwhile the second is put out, and the X is refused.
+    write(&mut w, 0, 7, "b");
+    set_role(&w, 1, Role::None);
+    let after = w.shared.borrow().members.latest();
+    let add = |w: &World, by: u8, rights: u64, body: Vec<u8>| {
+        let mut s = w.shared.borrow_mut();
+        let number = s.log.len() as u64 + 1;
+        s.log.push(Entry { number, by: person(by), rights, body });
+    };
+    add(&w, 2, after, Line::Changes(Vec::new()).encode());
+    add(&w, 1, before, theirs);
+    add(&w, 0, after, mine);
+    rounds(&mut w, &[1], 4, 5_000);
+    for site in [0, 2] {
+        assert_eq!(text(w.replica(site)), "ahellob", "site {site}");
+    }
+}
