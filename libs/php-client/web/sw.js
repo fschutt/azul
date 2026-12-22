@@ -9,6 +9,7 @@
 //   azl-state  /_azl/state           {"cur": VERSION, "prev": VERSION or null}: one write makes a version the current one
 //              /_azl/m/VERSION.json  the list of a version (its name is the hash of its bytes)
 //              /_azl/c/CLIENT        the version a tab began with
+//              /_azl/who             {"server": true}: this visitor has a session at the server (or may have one), so the server gives every page
 "use strict";
 
 const FILES = "azl-files";
@@ -40,6 +41,12 @@ async function listOf(version) {
     lists.set(version, list);
   }
   return lists.get(version);
+}
+
+/** Something may have signed this visitor in or out: a form was sent, or a page of the server's own was opened. The cookie that says so is one that
+ *  no script can read, so the server gives the pages until start.js has asked it (/_azl/version). */
+async function unsure() {
+  await (await caches.open(STATE)).put(key("/_azl/who"), new Response('{"server":true,"unsure":true}'));
 }
 
 /** Remembers which version a tab shows. The worker may be stopped at any time, so it is written down as well. */
@@ -135,10 +142,15 @@ function ask(client, request) {
   });
 }
 
+/** Whether the PHP of the browser makes the page at a path. */
+function inBrowser(list, path) {
+  const rule = list.pages[best(list.pages.map(([pattern]) => pattern), path)];
+  return (rule ? rule[1] : list.php.runs) === "browser" && !list.never.some((pattern) => covers(pattern, path));
+}
+
 /** The page of a PHP site from the PHP of a tab that shows the same version. */
 async function fromPhp(event, version, list, url, path) {
-  const rule = list.pages[best(list.pages.map(([pattern]) => pattern), path)];
-  if ((rule ? rule[1] : list.php.runs) !== "browser") return null;
+  if (!inBrowser(list, path) || (await readJson("/_azl/who"))?.server) return null;
   if (/\.[a-z0-9]{1,8}$/i.test(path) && !path.endsWith(".php")) return null; // a file: the server knows whether it is there
   const all = await self.clients.matchAll({ type: "window" });
   all.sort((a, b) => Number(b.focused) - Number(a.focused) || Number(b.visibilityState === "visible") - Number(a.visibilityState === "visible"));
@@ -146,7 +158,7 @@ async function fromPhp(event, version, list, url, path) {
     if ((await versionOf(client.id)) !== version) continue;
     const page = await ask(client, { url: url.href, referrer: event.request.referrer });
     if (!page) continue;
-    if (page.status >= 500 || !(page.body?.byteLength || (page.status >= 300 && page.status < 400))) return null; // the server has a good copy, or its own error page
+    if (page.status >= 400 || !(page.body?.byteLength || page.status >= 300)) return null; // the server has a good copy, or its own error page
     const headers = new Headers(page.headers.filter(([name]) => !/^(set-cookie|content-length|content-encoding|transfer-encoding|connection)$/i.test(name)));
     for (const [pattern, set] of list.headers) if (covers(pattern, path)) for (const name of Object.keys(set)) headers.set(name, set[name]);
     headers.set("Azl-From", "browser");
@@ -170,6 +182,7 @@ async function fromApp(list, path) {
 async function navigate(event, url, path) {
   const now = await stateNow(true); // another tab may have changed it
   const list = now && (await listOf(now.cur));
+  if (list?.php && (path === null || !inBrowser(list, path))) await unsure();
   if (list && path !== null && !list.never.some((pattern) => covers(pattern, path))) {
     const page = list.kind === "app" ? await fromApp(list, path) : list.php ? await fromPhp(event, now.cur, list, url, path) : null;
     if (page) {
@@ -198,6 +211,9 @@ self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim(
 
 self.addEventListener("fetch", (event) => {
   const { request } = event;
+  if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && new URL(request.url).origin === self.location.origin && !new URL(request.url).pathname.startsWith("/_azl/")) {
+    return event.waitUntil(unsure().catch(() => {})); // the request itself goes to the server as it is
+  }
   // A request that names its version is start.js loading a new one: this worker has nothing to say about it.
   if (request.method !== "GET" || request.headers.has("range") || request.headers.has("azl-version")) return;
   const url = new URL(request.url);

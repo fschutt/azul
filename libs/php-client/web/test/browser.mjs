@@ -239,6 +239,7 @@ export class Server {
     this.log = [];
     this.kill = undefined;
     this.off = false;
+    this.session = false; //  the visitor sends the cookie of a login
     this.broken = null; // (path) => true: the answer is cut
     this.rendered = 0;
   }
@@ -263,7 +264,7 @@ export class Server {
   /** What the PHP in a tab answers. */
   async php(request, worker) {
     if (this.phpAnswer) return this.phpAnswer(request, worker);
-    return { status: 200, headers: [["Content-Type", "text/html"], ["Set-Cookie", "a=b"]], body: new TextEncoder().encode(`browser ${new URL(request.url).pathname}`).buffer };
+    return { status: 200, headers: [["Content-Type", "text/html"], ["Content-Length", "3"]], body: new TextEncoder().encode(`browser ${new URL(request.url).pathname}`).buffer };
   }
 
   async handle(request) {
@@ -272,7 +273,7 @@ export class Server {
     if (this.away) throw new TypeError("offline");
     if (this.broken?.(pathname)) return new Response("half", { status: 200 });
     if (pathname === "/_azl/sw.js") return new Response(code(this.off ? "off.js" : "sw.js"));
-    if (pathname === "/_azl/version") return Response.json({ v: this.current, ...(this.kill && { kill: this.kill }) });
+    if (pathname === "/_azl/version") return Response.json({ v: this.current, ...(this.kill && { kill: this.kill }), ...(this.session && { server: true }) });
     const list = /^\/_azl\/m\/([0-9a-f]{32})\.json$/.exec(pathname);
     if (list) return this.versions.has(list[1]) ? new Response(this.versions.get(list[1]).text) : new Response("", { status: 404 });
     const version = this.versions.get(request.headers.get("Azl-Version")) || this.versions.get(this.current);

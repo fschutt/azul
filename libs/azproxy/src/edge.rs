@@ -11,6 +11,7 @@ use azlin_sdt::{
     hashed::is_hashed,
     pattern::{expand, Captures, Pattern},
     sitemeta::{CacheRule, Hashed, SiteMeta},
+    sitemeta_web::is_framework,
 };
 
 use crate::http::encode_path;
@@ -227,10 +228,14 @@ impl Rules {
     /// the cache rule that matches first, else the immutable policy for a name that carries its hash, else `no-cache`; then the
     /// header rules that match, in order, a later one replacing an earlier one of the same name; then the headers of the
     /// version. A header rule that names `Cache-Control` replaces the cache rule.
+    ///
+    /// The framework and the runtime have their hash in their address: they are kept for good, whatever the site says about its own files. The
+    /// Content-Security-Policy of the site is one for its pages; on the script of a worker it would be the policy of the worker, and forbid WebAssembly.
     #[must_use]
     pub fn dress(&self, request_path: &str, file: &str) -> Dress {
         let mut cache_control = self.caches.iter().find(|(pattern, _)| pattern.matches(request_path).is_some()).map(|(_, text)| text.clone());
         let mut extra: Vec<(String, String)> = Vec::new();
+        let own = crate::webclient::is_file(request_path);
         for (pattern, set) in &self.headers {
             if pattern.matches(request_path).is_none() {
                 continue;
@@ -238,6 +243,8 @@ impl Rules {
             for (name, value) in set {
                 if name.eq_ignore_ascii_case("cache-control") {
                     cache_control = Some(value.clone());
+                } else if own && name.to_ascii_lowercase().starts_with("content-security-policy") {
+                    continue;
                 } else if let Some(at) = extra.iter().position(|(known, _)| known.eq_ignore_ascii_case(name)) {
                     extra[at] = (name.clone(), value.clone());
                 } else {
@@ -249,6 +256,9 @@ impl Rules {
             if !extra.iter().any(|(known, _)| known.eq_ignore_ascii_case(name)) {
                 extra.push((name.clone(), value.clone()));
             }
+        }
+        if own || is_framework(request_path) {
+            return Dress { cache_control: IMMUTABLE.to_string(), extra };
         }
         let cache_control = cache_control.unwrap_or_else(|| if self.hashed.as_ref().is_some_and(|rule| is_hashed(&format!("/{file}"), rule)) { IMMUTABLE.to_string() } else { REVALIDATE.to_string() });
         Dress { cache_control, extra }
