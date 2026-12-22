@@ -699,6 +699,13 @@ fn the_last_good_backup_is_taken_and_not_the_damaged_copy() {
     assert!(out.stderr.contains(&format!("backup verify {good}")) && out.stderr.contains(&damaged), "{}", out.stderr);
     let list = w.run(&["backup", "list", "app"], b"").out();
     assert!(list.contains(&format!("{damaged}  copy of a damaged database\n")), "{list}");
+    // An older one lacks what came after it: a restore asks which one to take.
+    let to = w.path("back.db").display().to_string();
+    let restored = w.run(&["restore", "db", "sqlite", "app", "--to", &to], b"");
+    assert_eq!(restored.code, 65, "{}", restored.stderr);
+    assert!(restored.stderr.contains(&good) && restored.stderr.contains(&damaged), "{}", restored.stderr);
+    assert!(!w.path("back.db").exists());
+    assert_eq!(w.run(&["restore", "db", "sqlite", &good, "--to", &to], b"").code, 0);
     let by_name = w.run(&["backup", "verify", &damaged], b"");
     assert!(by_name.stderr.contains(&format!("backup verify {damaged}")), "{}", by_name.stderr);
 }

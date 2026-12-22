@@ -408,6 +408,9 @@ pub struct Own {
     /// Their keys, as the computer kept them. `None`: the user gave the server its mark and answers for
     /// it, so the mark is enough (a container has no place to keep names).
     pub made: Option<HashSet<String>>,
+    /// The key of the backup that was just stored: it stays, also when another one has a later name (two
+    /// runs in one minute, or a clock that was wrong once).
+    pub new: Option<String>,
 }
 
 impl Own {
@@ -431,6 +434,11 @@ pub enum Whose<'a> {
 }
 
 impl Whose<'_> {
+    /// Whether `key` was stored just now by the run that asks.
+    fn is_new(self, key: &str) -> bool {
+        matches!(self, Whose::Run { own, .. } if own.new.as_deref() == Some(key))
+    }
+
     fn holds(self, item: &Candidate, kind: &str) -> bool {
         if item.disputed {
             return false;
@@ -480,7 +488,11 @@ pub fn prune(
     // The rules are checked also when there is nothing to remove.
     plan_prune(&[], policy)?;
     for ((by, _, _), group) in &groups {
-        for decision in plan_prune(group, policy)? {
+        for mut decision in plan_prune(group, policy)? {
+            if whose.is_new(&decision.key) && !decision.keep {
+                decision.keep = true;
+                decision.reasons.push("new".to_string());
+            }
             if decision.keep {
                 kept.push(decision);
             } else {
