@@ -100,13 +100,13 @@ azchat-no-directory = Kein Firmenverzeichnis verbunden. Erstellen Sie die Unterh
 azchat-join-link = Link
 azchat-join-placeholder = azlin://chat/...
 azchat-link-invalid = Das ist kein Link zu einer Unterhaltung.
-azchat-service-down = Der Meeting-Dienst antwortet nicht. Nachrichten bleiben auf diesem Gerät und werden gesendet, sobald er erreichbar ist.
-azchat-service-refused = Der Meeting-Dienst hat diese Unterhaltung abgelehnt. Nachrichten bleiben auf diesem Gerät.
+azchat-service-down = Der Besprechungsdienst antwortet nicht. Nachrichten bleiben auf diesem Gerät und werden gesendet, sobald er erreichbar ist.
+azchat-service-refused = Der Besprechungsdienst hat diese Unterhaltung abgelehnt. Nachrichten bleiben auf diesem Gerät.
 azchat-link-no-secret = Diesem Link fehlt sein Schlüssel. Bitten Sie um den vollständigen Link.
-azchat-no-server = Kein Meeting-Dienst eingestellt. Die Unterhaltung bleibt auf diesem Gerät. Den Dienst stellen Sie in den Azlin-Einstellungen ein.
+azchat-no-server = Kein Besprechungsdienst eingestellt. Die Unterhaltung bleibt auf diesem Gerät. Den Dienst stellen Sie in den Azlin-Einstellungen ein.
 azchat-joined-link = Der Unterhaltung beigetreten.
 azchat-no-random = Es gibt keine Zufallszahlen, um einen Schlüssel zu erzeugen.
-azchat-call-needs-connection = Ein Anruf braucht einen Meeting-Dienst. Den Dienst stellen Sie in den Azlin-Einstellungen ein.
+azchat-call-needs-connection = Ein Anruf braucht einen Besprechungsdienst. Den Dienst stellen Sie in den Azlin-Einstellungen ein.
 azchat-call-not-opened = AzMeet konnte nicht geöffnet werden. Installieren Sie AzMeet, um am Anruf teilzunehmen.
 
 ## People of a conversation
@@ -201,8 +201,8 @@ azchat-limit-channel-people = Ein Kanal fasst höchstens { $limit } Personen.
 azchat-limit-history = Dieses Gerät behält höchstens { $limit } Nachrichten einer Unterhaltung.
 azchat-limit-spaces = Dieses Gerät listet höchstens { $limit } Unterhaltungen.
 azchat-limit-live-rooms = Dieses Gerät hält höchstens { $limit } Unterhaltungen gleichzeitig aktuell. Zum Aktualisieren eine öffnen.
-azchat-limit-peers = Dieses Gerät verbindet sich direkt mit höchstens { $limit } anderen Geräten gleichzeitig. Alle anderen erhalten die Nachrichten über den Meeting-Dienst.
-azchat-no-network = Direkte Verbindungen sind nicht verfügbar ({ $why }). Nachrichten laufen über den Meeting-Dienst.
+azchat-limit-peers = Dieses Gerät verbindet sich direkt mit höchstens { $limit } anderen Geräten gleichzeitig. Alle anderen erhalten die Nachrichten über den Besprechungsdienst.
+azchat-no-network = Direkte Verbindungen sind nicht verfügbar ({ $why }). Nachrichten laufen über den Besprechungsdienst.
 azchat-store-failed = Die Chats konnten nicht gespeichert werden: { $why }
 azchat-segments-skipped = { $count ->
     [one] 1 gespeichertes Stück des Verlaufs konnte nicht gelesen werden

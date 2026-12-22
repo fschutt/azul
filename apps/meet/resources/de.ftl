@@ -24,7 +24,7 @@ azmeet-badge-speaking = spricht
 azmeet-badge-deafened = Ton aus
 azmeet-asking-to-join = Möchten beitreten
 azmeet-admit = Zulassen
-azmeet-mark-verified = Als verifiziert markieren
+azmeet-mark-verified = Bestätigen
 azmeet-no-messages = Noch keine Nachrichten
 azmeet-you-sending = Ich (wird gesendet...)
 azmeet-you = Ich
@@ -37,7 +37,7 @@ azmeet-share-link = Link teilen
 azmeet-share-link-title = Einladung in meinen AzMeet-Raum
 azmeet-open-busy = Eine Besprechung läuft. Zuerst verlassen, um den Link eines anderen Raums zu öffnen.
 azmeet-your-safety-code = Mein Sicherheitscode
-azmeet-compare-codes = Den eigenen Code mit dem vergleichen, den jedes Mitglied sieht, und umgekehrt. Danach als verifiziert markieren.
+azmeet-compare-codes = Den eigenen Code mit dem vergleichen, den jedes Mitglied sieht, und umgekehrt. Stimmen beide überein, bestätigen Sie sie.
 azmeet-sealed-failed = { $before } vor dem Beitritt versiegelt, { $failed } mit fehlgeschlagener Prüfung.
 azmeet-members-count = Mitglieder ({ $count })
 azmeet-join-call = Anruf beitreten
@@ -99,14 +99,13 @@ azmeet-quality-low = Niedrig (bis 180p)
 azmeet-mirror = Mein Video spiegeln
 azmeet-video-received = Video, das ich empfange
 azmeet-video-quality = Videoqualität
-azmeet-mirror-note = Spiegelt nur die eigene Vorschau.
 azmeet-join-muted = Mit ausgeschaltetem Mikrofon beitreten
 azmeet-join-camera-off = Mit ausgeschalteter Kamera beitreten
 azmeet-device-safety-code = Sicherheitscode dieses Geräts
 azmeet-waiting-room-note = Der Warteraum beginnt mit diesen Einstellungen.
 azmeet-encryption-note = Räume und Chats sind mit dem Schlüssel dieses Geräts Ende-zu-Ende-verschlüsselt. Sicherheitscodes in der Teilnehmerliste vergleichen, um Teilnehmer zu prüfen.
 azmeet-recordings-go-to = Aufzeichnungen landen in
-azmeet-about-summary = Ende-zu-Ende-verschlüsselte Videobesprechungen und Chaträume über azul.iroh mit Kamera, Bildschirmfreigabe und lokal verschlüsselter Ablage.
+azmeet-about-summary = Ende-zu-Ende-verschlüsselte Videobesprechungen und Chaträume.
 azmeet-someone = Jemand
 azmeet-camera-on = Kamera an
 azmeet-camera-off = Kamera aus
@@ -176,7 +175,7 @@ azmeet-making-chat-room = Ein neuer Chatraum wird erstellt...
 azmeet-making-meeting = Der Besprechungsserver wird um eine neue Besprechung gebeten...
 azmeet-not-a-link = Kein gültiger Besprechungslink. Einen azlin://meet/...-Link, eine Besprechungs-URL oder einen Raumcode einfügen.
 azmeet-looking-up = Die Besprechung wird gesucht...
-azmeet-schedule-bad-start = Beginn als 2026-10-09 14:00 eingeben (Ortszeit).
+azmeet-schedule-bad-start = Geben Sie den Beginn als Jahr-Monat-Tag Stunde:Minute ein, zum Beispiel 2027-01-15 14:00 (Ortszeit).
 azmeet-schedule-bad-length = Dauer der Besprechung in Minuten eingeben (1 bis 10080).
 azmeet-schedule-past = Diese Zeit ist vorbei. Einen Beginn in der Zukunft eingeben.
 azmeet-preview-cannot-join = Diese Besprechung ist auf diesem Gerät angelegt: Der Besprechungsdienst antwortet nicht, darum kann niemand beitreten. Seine Adresse steht unter Einstellungen > Besprechungen.
@@ -203,13 +202,13 @@ azmeet-leaving-room = Der Raum wird verlassen...
 azmeet-members-only-call = Nur ein Mitglied des Raums tritt seinem Anruf bei.
 azmeet-left-meeting = Die Besprechung wurde verlassen.
 azmeet-server-saved = in den Einstellungen gespeichert
-azmeet-server-built-in = eingebaut (AZMEET_DEFAULT_WORKER)
+azmeet-server-built-in = eingebaut
 azmeet-no-network = Keine Netzwerkverbindung, daher ist niemand erreichbar: { $why }
 
 ## AzMeet: rooms, identity, times
 
 azmeet-identity-keyring = im Systemschlüsselbund aufbewahrt
-azmeet-identity-file = in { $path } aufbewahrt (--identity-file)
+azmeet-identity-file = in { $path } aufbewahrt
 azmeet-identity-session = nur für diesen Lauf: Der Systemschlüsselbund { $why }
 azmeet-span-min = { $min } Min.
 azmeet-span-h = { $h } Std.
@@ -229,7 +228,7 @@ azmeet-shortcut-camera = Die Kamera starten oder beenden
 
 azmeet-lobby-no-server = Kein Besprechungsdienst ist festgelegt.
 azmeet-lobby-server-silent = Der Besprechungsdienst antwortet nicht.
-azmeet-connection-settings = Verbindungseinstellungen
+azmeet-connection-settings = Verbindung
 azmeet-server-locked = Besprechungsdienst und Relay lassen sich außerhalb einer Besprechung oder eines Raums ändern.
 
 ## Der Tontest (der Warteraum, Einstellungen > Audio und Video)
@@ -252,7 +251,7 @@ azmeet-relay-default = Standard (die öffentlichen Relays von n0)
 azmeet-relay-azlin = Azlin (connect.azlin.io)
 azmeet-relay-custom = Eigenes
 azmeet-relay-none = Keines (nur direkte Verbindungen)
-azmeet-relay-off = Diesmal kein Relay (--relay off oder lokaler Dienst); die Teilnehmer verbinden sich direkt.
+azmeet-relay-off = Diesmal kein Relay; die Geräte verbinden sich direkt.
 azmeet-relay-not-address = Gültige Relay-Adresse angeben (beginnt mit https:// oder http://).
 azmeet-relay-note = Das Relay trägt eine Verbindung nur, wenn zwei Teilnehmer einander nicht direkt erreichen. Es leitet verschlüsselte Pakete weiter, die es nicht lesen kann. Eine Firma kann ein eigenes betreiben und seine Adresse unter „Eigenes“ eintragen.
 

@@ -1521,9 +1521,6 @@ fn settings_sections(view: &CallView, data: &RefAny, actions: &Actions) -> Vec<A
         }
         audio_video = audio_video.with_child(kit::row("", level_meter(view, data)));
     }
-    let audio_video = audio_video
-        .with_child(kit::note("azmeet-mirror-note"))
-        .with_child(kit::note(&s.codec));
     let meetings = Dom::create_div()
         .with_css("display: flex; flex-direction: column;")
         .with_child(kit::row("azmeet-your-name", name_field(&s.name, data, actions)))

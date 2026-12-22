@@ -510,7 +510,14 @@ pub(crate) extern "C" fn on_wake(mut data: RefAny, _info: CallbackInfo) -> Updat
 
 /// The start page's form for a meeting at a set time.
 pub(crate) extern "C" fn on_scheduling(mut data: RefAny, _info: CallbackInfo) -> Update {
-    with(&mut data, |s| s.call.scheduling = !s.call.scheduling)
+    with(&mut data, |s| {
+        s.call.scheduling = !s.call.scheduling;
+        // the form opens with the next full hour: a date is easier changed than typed
+        if let Some(room) = s.room.as_mut().filter(|room| s.call.scheduling && room.schedule_start.trim().is_empty()) {
+            let now = azul_storage::time::now_unix();
+            room.schedule_start = crate::rooms::next_full_hour(now, crate::data_tree::local_offset_at(now));
+        }
+    })
 }
 
 /// The room page's facts at its side, or the conversation alone.
